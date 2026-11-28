@@ -50,9 +50,16 @@ structure BatchMember where
   id : EventId
   kind : ItemKind
   deriving DecidableEq
+/-- attempt を開始した経路。後続の recovery / resend 可否を区別する。 -/
+inductive BatchAttemptOrigin where
+  | initialSend
+  | processRestartRecovery
+  | operatorResend
+  deriving DecidableEq
 /-- batch 内の一回の send-start と、その後に確定した結果。`none` は結果待ち。 -/
 structure BatchAttempt where
   attempt : AttemptId
+  origin : BatchAttemptOrigin
   result : Option SendResult
   deriving DecidableEq
 /-- batch ID、初回に固定した ordered membership、上書きしない attempt / result 履歴。 -/
@@ -116,6 +123,7 @@ inductive Event where
   | batchSendResult (batch : BatchId) (attempt : AttemptId) (result : SendResult)
   | batchRecoverySendStarted (batch : BatchId) (source : AttemptId) (attempt : AttemptId)
       (envelope : BatchRecoveryEnvelope)
+  | batchOperatorResendStarted (batch : BatchId) (source : AttemptId) (attempt : AttemptId)
   deriving DecidableEq
 /-- 観測される受理、send 開始時の dispatch、明示破棄。 -/
 inductive Observation where
@@ -128,15 +136,12 @@ inductive Observation where
 def BatchMemberObservations (members : List BatchMember) (attempt : AttemptId) :
     List Observation :=
   members.map fun member => .dispatched member.id attempt
-/-- 指定した試行が直近で、結果不明として記録されている。 -/
-def LastUnknownBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
-  ∃ priorAttempts, record.attempts = priorAttempts ++
-    [{ attempt := attempt, result := some .unknown }]
 /--
-operator input member に限った trace 射影。batch result を既存の `.sendResult` に、
-batch recovery dispatch を `NoAutomaticInputReplay` が認める
-`.restartRecoveryDispatch` に写す。初回 event は send-start のまま保ち、観測だけを
-対象 input member に絞る。worker member は射影しない。
+operator input member 一つに対する event 単位の射影。batch result は既存の
+`.sendResult`、restart recovery は `.restartRecoveryDispatch`、明示再送は
+`.operatorResend` に写す。初回 send-start の観測は対象 ID のみに絞る。
+trace 全体の transition と到達例は `BatchRecovery.lean` の
+`BatchInputReplayStep` が定める。worker member は input 射影に含めない。
 -/
 def BatchInputReplayProjection (record : BatchRecord) (member : BatchMember)
     (event : Event) (obs : List Observation) : Option (Event × List Observation) :=
@@ -157,8 +162,32 @@ def BatchInputReplayProjection (record : BatchRecord) (member : BatchMember)
           some (.restartRecoveryDispatch member.id attempt,
             [.dispatched member.id attempt])
         else none
+    | .batchOperatorResendStarted batch _ attempt =>
+        if batch = record.id then
+          some (.operatorResend member.id attempt,
+            [.dispatched member.id attempt])
+        else none
     | _ => none
   else none
+/-- 直近 attempt が未確定である。 -/
+def LastStartedBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
+  ∃ priorAttempts origin, record.attempts = priorAttempts ++
+    [{ attempt := attempt, origin := origin, result := none }]
+/-- 直近 attempt が結果不明である。origin は復旧経路の判定に使う。 -/
+def LastUnknownBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
+  ∃ priorAttempts origin, record.attempts = priorAttempts ++
+    [{ attempt := attempt, origin := origin, result := some .unknown }]
+/-- process restart recovery が source にできる unknown attempt。operator resend 後は除く。 -/
+def LastUnknownBatchAttemptNotOperatorResend
+    (record : BatchRecord) (attempt : AttemptId) : Prop :=
+  ∃ priorAttempts origin, origin ≠ .operatorResend ∧
+    record.attempts = priorAttempts ++
+      [{ attempt := attempt, origin := origin, result := some .unknown }]
+/-- 直近 attempt が明示 operator resend であり、失敗確定している。 -/
+def LastFailedOperatorResendBatchAttempt
+    (record : BatchRecord) (attempt : AttemptId) : Prop :=
+  ∃ priorAttempts, record.attempts = priorAttempts ++
+    [{ attempt := attempt, origin := .operatorResend, result := some .failed }]
 /-- 具体的モデルが与える遷移関係。1 遷移で複数の観測が生じてよい。 -/
 abbrev Transition := State → Event → List Observation → State → Prop
 /-- 有限の実行。初期状態と具体的遷移は呼び出し側が与える。 -/
@@ -227,7 +256,16 @@ def ObservationConsistent (step : Transition) : Prop :=
         ⟨id, kind⟩ ∈ record.members ∧
         s.items id = some ⟨kind, .dispatched⟩ ∧
         t.items id = some ⟨kind, .dispatched⟩ ∧
-        t.lastAttempt id = some attempt ∧ ¬ s.completed attempt)) ∧
+        t.lastAttempt id = some attempt ∧ ¬ s.completed attempt) ∨
+      (∃ batch source record,
+        e = .batchOperatorResendStarted batch source attempt ∧
+        s.batchHistory batch = some record ∧ record.id = batch ∧
+        (LastUnknownBatchAttempt record source ∨
+          LastFailedOperatorResendBatchAttempt record source) ∧
+        ∃ kind, ⟨id, kind⟩ ∈ record.members ∧
+          s.items id = some ⟨kind, .dispatched⟩ ∧
+          t.items id = some ⟨kind, .dispatched⟩ ∧
+          t.lastAttempt id = some attempt ∧ ¬ s.completed attempt)) ∧
     (∀ id, .discarded id ∈ obs ↔ ∃ kind, Pending s id kind ∧ t.items id = some ⟨kind, .discarded⟩) ∧
     (∀ id, .requeued id ∈ obs ↔ s.items id = some ⟨.watchReport, .dispatched⟩ ∧
       t.items id = some ⟨.watchReport, .pending⟩) ∧

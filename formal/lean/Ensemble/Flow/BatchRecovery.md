@@ -1,61 +1,63 @@
 # Flow の batch recovery 契約
 
-この文書と `BatchRecovery.lean` は、delivery-unknown となった logical batch を同じ ID・member で再送開始する抽象契約を記述する。根拠は Issue #918 と accepted ADR 0088 §4、#855 の Flow property である。
+この文書と `BatchRecovery.lean` は、delivery-unknown となった logical batch を同じ ID・member で再送開始する抽象契約を記述する。根拠は Issue #918、accepted ADR 0088 §4、#855 の Flow property である。
 
 ## 抽象 send-start と既存 schedule
 
-既存の `Event.schedule`、`ScheduledDispatches`、`SchedulerFair`、`HoldExemptDelivered`、`ReconnectResumes` は変更していない。これらは現状どおり、schedule の遷移と dispatch 観測を結び付ける既存の抽象境界である。ADR 0087 が候補として挙げる具体 selection / send-start 列への refinement は、この変更でも証明しない。
+既存の `Event.schedule`、`ScheduledDispatches`、`SchedulerFair`、`HoldExemptDelivered`、`ReconnectResumes` は変更していない。これらはこれまでどおり schedule と dispatch observation の関係を表す。ADR 0087 が候補とする concrete selection / send-start への refinement も、この変更では証明しない。
 
-batch 初回送信は `Event.batchSendStarted` で記録する。この event は Flow 上の抽象 send-start を表し、同じ一遷移で batch record を作り、全 member の `.dispatched` 観測と `lastAttempt` を更新する。batch を選んだだけの状態や、選択から send-start までの中間状態は追加していない。従って、この event は実際の `ConductorAgent.send()` 呼び出しや永続化を示さない。
+batch 初回送信は `Event.batchSendStarted` で記録する。この event は Flow 上の抽象 send-start を表し、同じ一遷移で batch record、全 member の `.dispatched` observation、`lastAttempt` を更新する。schedule で選んだだけの状態や、選択から send-start までの中間状態は追加していない。従って、event は実際の `ConductorAgent.send()` 呼び出しや永続化を示さない。
 
 ## membership・attempt・result
 
-`State.batchHistory` は `BatchId` から `BatchRecord` への抽象 ledger である。record には初回 send-start 時の member 列と、時系列順の `BatchAttempt` 列を持たせる。`BatchAttempt.result = none` は結果未確定、`some .unknown` / `.failed` / `.completed` はその attempt の確定結果を表す。結果は既存履歴を置き換えず、recovery attempt を末尾に追加する。
+`State.batchHistory` は `BatchId` から `BatchRecord` への抽象 ledger である。record には初回 send-start 時の member 列と、時系列順の `BatchAttempt` 列を持たせる。member 列は ID 重複のない非空列で、順序は初回 request の内容として保存する。recovery observation の順序は契約しないため、coverage は `List.Perm` で照合する。欠落・追加・重複・ID 差し替え・attempt 不一致は許さない。
 
-member 列は ID 重複のない非空列に限る。順序は初回 request の内容を記録するため保持するが、ADR 0088 は recovery observation の列挙順までは指定していない。このため coverage は `List.Perm` で照合する。これは ID・attempt の個数も含めて全 member と観測の一対一対応を求める。member の kind は observation 自体には含めず、record と state の kind が一致し、recovery 後も同じ kind / ID の item が `dispatched` のままであることを検査する。
+`BatchAttemptIdsUnique` は各 record 内で attempt ID が重複しない条件である。新しい attempt を記録する transition は、record をまたいで `¬ BatchAttemptRecorded` を要求する。これにより正しい初期 ledger からの実行では既存 ID を再利用できない。`BatchAttemptFreshInFlowState` は `completed` と現在の `lastAttempt` に残る ID との衝突も除く。`batch_recovery_preserves_attempt_history_unique` は各 transition 後も record 内の一意性が保たれることを証明する。
 
-`Event.batchSendResult batch attempt result` は結果を batch と attempt の両方に結び付ける。recovery はその batch の直近 attempt が `.unknown` の場合だけ許し、全 member の `lastAttempt` が同じ source attempt を指すことを求める。recovery event は member list を受け取らず、record に保存された同一 membership を使う。新 attempt による全 member の observation と state 更新は一つの Transition で行うため、途中まで反映した有限 prefix は completed recovery ではない。
+`Event.batchSendResult batch attempt result` は batch と attempt の両方に結果を結び付ける。transition はその attempt が直近の未確定 attempt であること、全 member の `lastAttempt` が一致すること、全 member が同じ kind のまま dispatched であることを要求する。`recordBatchResult_updates_exact_latest` は一意な直近 attempt の結果だけが更新され、過去の attempt は変わらないことを証明する。結果更新後も attempt ID 列と一意性は保たれる。
 
-## request envelope と input replay
+recovery は同じ batch の直近 unknown attempt だけを source にできる。record に保存された同じ membership を使い、各 member を新しい共通 attempt で一段に dispatch する。operator resend は unknown attempt、または失敗した operator resend を明示的な source として受け取る。restart recovery は operator resend を unknown source として扱わない。completed と通常 send の failed はどちらの再送 source にもならない。
 
-`BatchRecoveryEnvelope.processRestartNotice` は再開通知を同じ request の envelope に含める印であり、batch member や dispatch observation には数えない。envelope の本文・formatter は対象外である。
+## operator input と `NoAutomaticInputReplay`
 
-既存の `NoAutomaticInputReplay` 定義は変更していない。`BatchInputReplayProjection` は trace 全体の変換ではなく、operator input member 一つに対する batch event の項目単位の射影である。初回 dispatch 観測をその ID に絞り、batch result を既存の `.sendResult` に、batch recovery dispatch を既存の `.restartRecoveryDispatch` に写す。worker member はこの射影から除く。`mixed_input_recovery_is_valid_existing_exception` は、実際に到達可能な batch recovery 遷移と input 射影が同じ attempt 1 の unknown から attempt 2 の既存例外へつながることを確認する。
+既存の `NoAutomaticInputReplay` 定義は変更していない。`BatchInputReplayStep id` は batch transition を operator input ID `id` に射影する Flow transition であり、accepted event から send-start・result・restart recovery・operator resend までを同じ有限 trace に含める。
 
-さらに `batch_recovery_input_projection_preserves_existing_exception` は任意の `BatchRecoveryStep` について、record に属する各 input member の dispatch が実際の観測列に含まれ、その一件が同じ ID / 新 attempt の `.restartRecoveryDispatch` に射影されることを示す。`batch_result_projection_preserves_attempt_and_result` は batch result の attempt と分類を既存 `.sendResult` に保つ。
-
-| 既存の input 条件 | batch model / 既存 property での扱い |
+| batch transition | input trace での event / observation |
 |---|---|
-| 通常送信の `failed` 後 | `failed` は `LastUnknownBatchAttempt` を満たさず、この process-restart recovery を開始できない。既存 `NoAutomaticInputReplay` の failed 条件も変更していない。 |
-| `unknown` 後 | unknown result を同じ source attempt の `.sendResult` に射影し、batch recovery の input 観測を `.restartRecoveryDispatch` に射影する。 |
-| 明示 `.operatorResend` 後の `failed` | 既存 property が後続 dispatch を `.operatorResend` に限る条件をそのまま保つ。この batch relation は operator resend 操作自体の再実装・検証はしない。 |
-| `completed` 後 | completed attempt は recovery source にならない。既存 Flow の ack-only 説明・性質を維持し、再投入を追加しない。 |
+| operator input の受理 | `.operation (.input id)` / `.accepted id .operatorInput` |
+| 初回 batch send-start | `.schedule id` / batch observation から当該 ID の `.dispatched` だけを射影 |
+| batch result | 同じ attempt / result の `.sendResult` / observation なし |
+| process restart recovery | `.restartRecoveryDispatch id newAttempt` / 同じ ID・attempt の `.dispatched` |
+| operator resend | `.operatorResend id newAttempt` / 同じ ID・attempt の `.dispatched` |
+| worker member | operator input 射影には含めない |
 
-この射影は operator input ID に限る既存 property との event 対応であり、worker に input replay 制約を広げない。event tag から process 再開や TTY operator の選択が実際に起きたとは推論しない。
+`mixed_input_replay_trace_reachable` は、operator input と worker を含む非空 batch を受理、初回 send-start、unknown result、restart recovery の順で通す。`mixed_input_restart_and_operator_resend_trace_reachable` は同じ accepted batch から `.operatorResend` までを含む trace を構成する。従って accepted、初回 send-start の抽象記録、元 attempt の結果、復旧 attempt と結果の対応、operator resend が、一つの batch 記録とその input 射影で結び付く。
 
-## 証明と反例
+既存 property の replay 条件との対応は次のとおり。
 
-`BatchRecoveryObservationConsistent` は transition relation に対する全称 property で、記録済み batch・unknown source・全 member の状態保持・完全な observation coverage を要求する。`batch_recovery_observation_consistent` が `BatchRecoveryStep` についてこれを証明する。
+| 直近 attempt の結果・origin | 許される後続 dispatch |
+|---|---|
+| 通常送信の `failed` | recovery は unknown source 条件で拒否される。operator resend も unknown または failed operator resend を source に要求するため拒否される。 |
+| `unknown`（operator resend 以外） | process restart recovery または明示 operator resend。input projection はそれぞれ既存の `.restartRecoveryDispatch` / `.operatorResend` に写す。`batchInputReplayRun_unknown_dispatch_only` は、dispatched 済み input の任意の有限 suffix で dispatch event がこの二つに限られることを示す。 |
+| operator resend の `failed` | restart recovery は origin 条件により拒否される。次の resend を開始できる source は `LastFailedOperatorResendBatchAttempt` に限られ、その event は `.operatorResend` に写る。既存 `NoAutomaticInputReplay` の operator-only 例外に対応する。 |
+| `completed` | attempt は recovery / operator resend の source にならない。既存 Flow の ack-only 境界を維持し、再 dispatch を追加しない。 |
 
-空虚な含意だけに頼らないよう、`mixed_batch_recovery_reachable` は次の実行で最終状態へ到達することを構成する。
+`NoAutomaticInputReplay` の既存契約では、通常 failed 後は同じ ID を再 dispatch せず、unknown 後は restart recovery / operator resend を許し、失敗した operator resend の後は operator resend event に限る。batch relation はその判断に使う event と同じ ID / attempt を供給する。`batchInputReplay_unknown_NoAutomaticInputReplay_clause` は unknown result の observation が空であることと、任意の有限 suffix の dispatch event が restart recovery / operator resend に限られることを示す。`failedNonOperatorResend_no_replay_source` と `failedOperatorResend_not_restart_source` は failed source の区別を証明し、固定 witness では通常 failed / completed の recovery・operator resend を負例で確認する。
 
-1. operator input ID 10 と worker ID 20 の非空 batch 7 を attempt 1 で send-start する。
-2. batch 7 / attempt 1 の結果を unknown と記録する。
-3. 同じ batch 7 の attempt 1 を source として recovery を開始し、ID 10・20 の両方を attempt 2 で一度ずつ観測する。
+この formalization は `NoAutomaticInputReplay` 定義を変更せず、かつ batch 射影に適用できる event 対応と unknown suffix clause を示す。failed 後の source gate は transition relation の条件として定義している。event tag は process restart や TTY operator の実際の選択を検証するものではない。結果分類、環境準備、operator 操作の実装もモデル化しない。
 
-`recovery_accepts_reordered_members` は観測順を入れ替えても成立する。全域証明と明示的な境界例は次のとおり。
+## 観測の整合性と証明例
 
-- `recovery_rejects_missing_member`、`recovery_rejects_extra_member`: member coverage の欠落・追加。
-- `recovery_rejects_replaced_or_mismatched_attempt`: ID 差し替え・member ごとの attempt 不一致。
-- `recovery_rejects_wrong_source_attempt`: record にない source attempt。
-- `failed_attempt_cannot_start_recovery`、`completed_attempt_cannot_start_recovery`: failed / completed と unknown の区別。
-- `recovery_rejects_wrong_member_kind`: record と item state の kind 不一致。
-- `prefix_before_recovery_is_incomplete`: recovery event 前に終わる prefix は未完了。
+`batch_observation_consistent` は generic `ObservationConsistent BatchRecoveryStep` を証明する。各遷移の accepted・dispatched・discarded・requeued observation と状態変化、completion、attempt 対応の整合性を扱う。
 
-これらは bounded exploration ではなく Lean theorem であり、`sorry` / `native_decide` は使わない。axiom 依存は `BatchRecoveryAxioms.lean` の `#print axioms` で個別に確認する。
+`BatchRecoveryObservationConsistent` と `batch_recovery_observation_consistent` は recovery 専用の companion であり、generic property を置き換えるものではない。generic property に加え、保存済み batch record、unknown source、全 member の状態保持、batch 全体の observation coverage をまとめて要求する、より強い recovery 契約である。
+
+到達可能な混在 witness は異なる kind の operator input ID 10 と worker ID 20 を含み、両 member を同じ batch attempt で記録・dispatch する。recovery では同一 batch の attempt 1 unknown から attempt 2 へ進み、両 ID を一度ずつ観測する。別証明では観測順を逆にしても coverage が成立する。負例は member の欠落・追加・ID 差し替え・attempt 不一致、誤った source、kind 不一致、通常 failed / completed を扱う。
+
+`prefix_before_recovery_is_incomplete` は、この witness の recovery event より前で終わる具体 prefix の例であり、任意の prefix 全体についての定理ではない。全域性は transition property と各補題で示し、witness は正の到達例として使う。
 
 ## 保証の境界
 
-この model が示す atomicity は Flow の一段遷移内の論理的一括更新だけである。process が途中で落ちても batch record が復元されること、実際の send invocation、provider が request を受け取ったか、agent の部分実行、外部副作用の重複・deduplication、電源断後の保持、producer outbox handoff、ack、最終配信は証明しない。`BatchId` と `EventId` はこの model 内の識別子で runtime の永続 ID との同一性はない。
+atomicity は Flow の一段遷移における論理上の一括更新を指す。process が途中で落ちても record が復元されること、実際の provider invocation、provider の受領、agent の部分実行、外部副作用の重複排除、電源断後の保持、producer outbox handoff、ack、最終配信は証明しない。`BatchId` / `EventId` はこの model 内の識別子であり、runtime の永続 ID と同一だとは主張しない。
 
-初回 selection から send-start までの crash 境界も表現しない。#897 の To-Be core が本契約を使う際の state/event refinement と、ADR 0088 が要求する永続 store / recovery 実装は別途検証が必要である。fairness、有限時間内の再開、eventual dispatch / delivery もこの issue では追加しない。
+初回 selection から send-start までの crash 境界も表現しない。#897 の To-Be core がこの契約を使う際の state/event refinement と、ADR 0088 が要求する永続 store / recovery 実装は別途検証が必要である。fairness、有限時間内の再開、eventual dispatch / delivery もこの Issue では追加しない。
