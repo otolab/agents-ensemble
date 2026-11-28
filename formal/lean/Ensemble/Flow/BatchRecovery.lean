@@ -28,6 +28,11 @@ def LastFailedNonOperatorResendBatchAttempt
     record.attempts = prior ++
       [{ attempt := attempt, origin := origin, result := some .failed }]
 
+/-- 直近 attempt が completed result である。 -/
+def LastCompletedBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
+  ∃ prior origin, record.attempts = prior ++
+    [{ attempt := attempt, origin := origin, result := some .completed }]
+
 /-- failed operator resend を restart recovery の source として扱わない。 -/
 theorem failedOperatorResend_not_restart_source
     (record : BatchRecord) (attempt : AttemptId)
@@ -177,6 +182,39 @@ theorem updateBatchAttemptResult_preserves_id
     (updateBatchAttemptResult entry attempt result).attempt = entry.attempt := by
   unfold updateBatchAttemptResult
   split <;> rfl
+
+/-- result 更新は attempt origin を変更しない。 -/
+theorem updateBatchAttemptResult_preserves_origin
+    (entry : BatchAttempt) (attempt : AttemptId) (result : SendResult) :
+    (updateBatchAttemptResult entry attempt result).origin = entry.origin := by
+  unfold updateBatchAttemptResult
+  split <;> rfl
+
+/-- result map 内の entry は元 entry と同じ ID / origin を持つ。 -/
+theorem recordBatchResult_attempt_preimage
+    (record : BatchRecord) (attempt : AttemptId) (result : SendResult)
+    (entry : BatchAttempt)
+    (present : entry ∈ (recordBatchResult record attempt result).attempts) :
+    ∃ previous, previous ∈ record.attempts ∧
+      previous.attempt = entry.attempt ∧ previous.origin = entry.origin := by
+  have mapped : entry ∈ record.attempts.map
+      (fun previous => updateBatchAttemptResult previous attempt result) := by
+    simpa [recordBatchResult] using present
+  rcases List.mem_map.mp mapped with ⟨previous, previousPresent, entryEq⟩
+  refine ⟨previous, previousPresent, ?_, ?_⟩
+  · have ids := congrArg BatchAttempt.attempt entryEq
+    simpa [updateBatchAttemptResult_preserves_id] using ids
+  · have origins := congrArg BatchAttempt.origin entryEq
+    simpa [updateBatchAttemptResult_preserves_origin] using origins
+
+/-- 元 record の entry は result 更新後も ID / origin を保った entry として残る。 -/
+theorem recordBatchResult_attempt_image
+    (record : BatchRecord) (attempt : AttemptId) (result : SendResult)
+    (entry : BatchAttempt) (present : entry ∈ record.attempts) :
+    updateBatchAttemptResult entry attempt result ∈
+      (recordBatchResult record attempt result).attempts := by
+  apply List.mem_map.mpr
+  exact ⟨entry, present, rfl⟩
 
 /-- 対象 ID が存在しない list の result 更新は list を変えない。 -/
 theorem updateBatchAttemptResult_map_of_fresh
@@ -390,6 +428,36 @@ inductive BatchRecoveryStep : Transition where
       BatchRecoveryStep s (.batchOperatorResendStarted batch source attempt) obs
         (batchOperatorResendStartedState s batch record attempt)
 
+/-- batch recovery relation の observation に acceptance は含まれない。 -/
+theorem batchRecoveryStep_no_accepted
+    {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchRecoveryStep s event obs t) :
+    ∀ id kind, .accepted id kind ∉ obs := by
+  cases step with
+  | @batchSendStarted s batch members attempt obs historyUnique batchUnused
+      membersValid attemptFresh attemptFreshInFlowState membersPending coverage =>
+      intro id kind accepted
+      have expected := coverage.mem_iff.mp accepted
+      simp [BatchMemberObservations] at expected
+  | @batchSendResult s batch record attempt result historyUnique recordPresent
+      recordIdentity recordUnique latest membersLastAttempt membersDispatched
+      attemptNotCompleted =>
+      simp
+  | @batchRecoverySendStarted s batch record source attempt envelope obs
+      historyUnique recordPresent recordIdentity membersValid recordUnique
+      sourceUnknown membersLastAttempt membersDispatched attemptFresh
+      attemptFreshInFlowState coverage =>
+      intro id kind accepted
+      have expected := coverage.mem_iff.mp accepted
+      simp [BatchMemberObservations] at expected
+  | @batchOperatorResendStarted s batch record source attempt obs
+      historyUnique recordPresent recordIdentity membersValid recordUnique
+      sourceAllowed membersLastAttempt membersDispatched attemptFresh
+      attemptFreshInFlowState coverage =>
+      intro id kind accepted
+      have expected := coverage.mem_iff.mp accepted
+      simp [BatchMemberObservations] at expected
+
 /-- batch transition 全体が ledger の attempt ID 一意性を保存する。 -/
 theorem batch_recovery_preserves_attempt_history_unique
     {s t : State} {event : Event} {obs : List Observation}
@@ -438,6 +506,131 @@ def BatchInputReplayStep (id : EventId) : Transition :=
       t = acceptBatchMemberState s id .operatorInput) ∨
     ∃ batchEvent batchObs, BatchRecoveryStep s batchEvent batchObs t ∧
       projectBatchInputEvent id s batchEvent batchObs = (event, obs)
+
+/-- Input 射影上の dispatch event が表す attempt origin。 -/
+def BatchInputTraceAttemptMatches (id : EventId) (entry : Event × List Observation)
+    (attempt : AttemptId) (origin : BatchAttemptOrigin) : Prop :=
+  .dispatched id attempt ∈ entry.2 ∧
+    match origin with
+    | .initialSend => entry.1 = .schedule id
+    | .processRestartRecovery => entry.1 = .restartRecoveryDispatch id attempt
+    | .operatorResend => entry.1 = .operatorResend id attempt
+
+/-- 対象 input の attempt ledger と、その attempt を導入した trace entry の対応。 -/
+def BatchInputAttemptTraceCorrespondence
+    (id : EventId) (trace : List (Event × List Observation))
+    (s : State) : Prop :=
+  (∀ batch record, s.batchHistory batch = some record →
+      record.id = batch → (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members →
+      ∀ entry, entry ∈ record.attempts →
+        ∃ traceEntry, traceEntry ∈ trace ∧
+          BatchInputTraceAttemptMatches id traceEntry entry.attempt entry.origin) ∧
+  (∀ traceEntry, traceEntry ∈ trace → ∀ attempt,
+      .dispatched id attempt ∈ traceEntry.2 →
+        ∃ batch record entry, s.batchHistory batch = some record ∧
+          record.id = batch ∧
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+          entry ∈ record.attempts ∧ entry.attempt = attempt ∧
+          BatchInputTraceAttemptMatches id traceEntry attempt entry.origin)
+
+/-- 到達可能な input replay prefix では対象 input の batch owner は一つで、
+owner が存在すれば input は dispatch 済みである。 -/
+def BatchInputOwnerInvariant (id : EventId) (s : State) : Prop :=
+  (∀ batch record, s.batchHistory batch = some record →
+      record.id = batch → (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members →
+      s.items id = some ⟨.operatorInput, .dispatched⟩) ∧
+  (∀ batch₁ record₁ batch₂ record₂,
+      s.batchHistory batch₁ = some record₁ → record₁.id = batch₁ →
+      (⟨id, .operatorInput⟩ : BatchMember) ∈ record₁.members →
+      s.batchHistory batch₂ = some record₂ → record₂.id = batch₂ →
+      (⟨id, .operatorInput⟩ : BatchMember) ∈ record₂.members →
+      batch₁ = batch₂)
+
+/-- 通常 failed 直後の対象 input owner record。 -/
+def BatchInputFailedNonOperatorOwner (id : EventId) (s : State) : Prop :=
+  ∃ batch record attempt, s.batchHistory batch = some record ∧
+    record.id = batch ∧
+    (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+    LastFailedNonOperatorResendBatchAttempt record attempt
+
+/-- completed result 直後の対象 input owner record。 -/
+def BatchInputCompletedOwner (id : EventId) (s : State) : Prop :=
+  ∃ batch record attempt, s.batchHistory batch = some record ∧
+    record.id = batch ∧
+    (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+    LastCompletedBatchAttempt record attempt
+
+/-- 最新 attempt が operator resend として記録された対象 input owner。 -/
+def BatchInputLatestOperatorResendOwner (id : EventId) (s : State) : Prop :=
+  ∃ batch record prior attempt result, s.batchHistory batch = some record ∧
+    record.id = batch ∧
+    (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+    record.attempts = prior ++
+      [{ attempt := attempt, origin := .operatorResend, result := result }]
+
+/-- prefix invariant: owner, attempt ID 一意性、ledger と input trace の対応をまとめる。 -/
+def BatchInputReplayPrefixInvariant
+    (id : EventId) (trace : List (Event × List Observation)) (s : State) : Prop :=
+  BatchInputOwnerInvariant id s ∧
+    BatchAttemptHistoryIdsUnique s.batchHistory ∧
+    BatchInputAttemptTraceCorrespondence id trace s
+
+/-- owner invariant は既存 record の membership を保つ履歴更新で保存される。 -/
+theorem batchInputOwnerInvariant_replace_record
+    (id batch : EventId) (s : State) (oldRecord newRecord : BatchRecord)
+    (oldPresent : s.batchHistory batch = some oldRecord)
+    (oldIdentity : oldRecord.id = batch)
+    (sameMembers : newRecord.members = oldRecord.members)
+    (invariant : BatchInputOwnerInvariant id s) :
+    BatchInputOwnerInvariant id
+      { s with batchHistory := setBatchRecord s.batchHistory batch (some newRecord) } := by
+  rcases invariant with ⟨ownerDispatched, ownerUnique⟩
+  constructor
+  · intro other record recordPresent recordIdentity memberPresent
+    by_cases sameBatch : other = batch
+    · rw [sameBatch] at recordPresent recordIdentity
+      simp [setBatchRecord] at recordPresent
+      have recordEq : record = newRecord := recordPresent.symm
+      rw [recordEq] at memberPresent
+      rw [sameMembers] at memberPresent
+      exact ownerDispatched batch oldRecord oldPresent oldIdentity memberPresent
+    · have oldLookup : s.batchHistory other = some record := by
+        simpa [setBatchRecord, sameBatch] using recordPresent
+      exact ownerDispatched other record oldLookup recordIdentity memberPresent
+  · intro batch₁ record₁ batch₂ record₂ firstPresent firstIdentity firstMember
+      secondPresent secondIdentity secondMember
+    by_cases firstSame : batch₁ = batch
+    · rw [firstSame] at firstPresent firstIdentity
+      simp [setBatchRecord] at firstPresent
+      have firstEq : record₁ = newRecord := firstPresent.symm
+      rw [firstEq] at firstMember
+      by_cases secondSame : batch₂ = batch
+      · exact firstSame.trans secondSame.symm
+      · have secondOld : s.batchHistory batch₂ = some record₂ := by
+          simpa [setBatchRecord, secondSame] using secondPresent
+        have firstMemberOnOld : (⟨id, .operatorInput⟩ : BatchMember) ∈ oldRecord.members := by
+          rw [sameMembers] at firstMember
+          exact firstMember
+        have same := ownerUnique batch oldRecord batch₂ record₂ oldPresent
+          oldIdentity firstMemberOnOld secondOld secondIdentity secondMember
+        exact firstSame.trans same
+    · have firstOld : s.batchHistory batch₁ = some record₁ := by
+        simpa [setBatchRecord, firstSame] using firstPresent
+      by_cases secondSame : batch₂ = batch
+      · rw [secondSame] at secondPresent secondIdentity
+        simp [setBatchRecord] at secondPresent
+        have secondEq : record₂ = newRecord := secondPresent.symm
+        rw [secondEq] at secondMember
+        have oldMember : (⟨id, .operatorInput⟩ : BatchMember) ∈ oldRecord.members := by
+          rw [sameMembers] at secondMember
+          exact secondMember
+        have same := ownerUnique batch₁ record₁ batch oldRecord firstOld
+          firstIdentity firstMember oldPresent oldIdentity oldMember
+        exact same.trans secondSame.symm
+      · have secondOld : s.batchHistory batch₂ = some record₂ := by
+          simpa [setBatchRecord, secondSame] using secondPresent
+        exact ownerUnique batch₁ record₁ batch₂ record₂ firstOld firstIdentity
+          firstMember secondOld secondIdentity secondMember
 
 /-- dispatched 済み operator input の再 dispatch は recovery / operator resend に限る。 -/
 theorem batchInputReplayStep_dispatched_event
@@ -569,6 +762,145 @@ theorem batchInputReplayStep_dispatched_event
           rw [← obsEq] at observed
           simp at observed
 
+/-- replay dispatch observation は同じ owner の recovery / operator-resend source を持つ。 -/
+theorem batchInputReplayStep_dispatch_source
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (itemDispatched : s.items id = some ⟨.operatorInput, .dispatched⟩)
+    {attempt : AttemptId} (observed : .dispatched id attempt ∈ obs) :
+    ∃ batch record source, s.batchHistory batch = some record ∧
+      record.id = batch ∧
+      (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+      (event = .restartRecoveryDispatch id attempt ∧
+          LastUnknownBatchAttemptNotOperatorResend record source ∨
+        event = .operatorResend id attempt ∧
+          (LastUnknownBatchAttempt record source ∨
+            LastFailedOperatorResendBatchAttempt record source)) := by
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projectionEq⟩
+  · rcases accepted with ⟨_, obsEq, _, _⟩
+    rw [obsEq] at observed
+    simp at observed
+  · cases batchStep with
+    | @batchSendStarted s batch members nextAttempt batchObs historyUnique
+        batchUnused membersValid attemptFresh attemptFreshInFlowState
+        membersPending coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ members
+        · have pending := membersPending ⟨id, .operatorInput⟩ memberPresent
+          rw [itemDispatched] at pending
+          simp at pending
+        · have projectedEq : (Event.tick 0, []) = (event, obs) := by
+            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
+          have obsEq := congrArg Prod.snd projectedEq
+          change [] = obs at obsEq
+          rw [← obsEq] at observed
+          simp at observed
+    | @batchSendResult s batch record nextAttempt result historyUnique
+        recordPresent recordIdentity recordUnique latest membersLastAttempt
+        membersDispatched notCompleted =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.sendResult nextAttempt result, []) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have obsEq := congrArg Prod.snd projectedEq
+          change [] = obs at obsEq
+          rw [← obsEq] at observed
+          simp at observed
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have obsEq := congrArg Prod.snd projectedEq
+          change [] = obs at obsEq
+          rw [← obsEq] at observed
+          simp at observed
+    | @batchRecoverySendStarted s batch record source nextAttempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.restartRecoveryDispatch id nextAttempt,
+                [Observation.dispatched id nextAttempt]) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have obsEq : obs = [Observation.dispatched id nextAttempt] := by
+            have h := congrArg Prod.snd projectedEq
+            change [Observation.dispatched id nextAttempt] = obs at h
+            exact h.symm
+          rw [obsEq] at observed
+          have attemptEq : attempt = nextAttempt := by
+            simpa using List.mem_singleton.mp observed
+          have eventEq : event = .restartRecoveryDispatch id nextAttempt := by
+            have h := congrArg Prod.fst projectedEq
+            change .restartRecoveryDispatch id nextAttempt = event at h
+            exact h.symm
+          subst attempt
+          exact ⟨batch, record, source, recordPresent, recordIdentity,
+            memberPresent, Or.inl ⟨eventEq, sourceUnknown⟩⟩
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have obsEq := congrArg Prod.snd projectedEq
+          change [] = obs at obsEq
+          rw [← obsEq] at observed
+          simp at observed
+    | @batchOperatorResendStarted s batch record source nextAttempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.operatorResend id nextAttempt,
+                [Observation.dispatched id nextAttempt]) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have obsEq : obs = [Observation.dispatched id nextAttempt] := by
+            have h := congrArg Prod.snd projectedEq
+            change [Observation.dispatched id nextAttempt] = obs at h
+            exact h.symm
+          rw [obsEq] at observed
+          have attemptEq : attempt = nextAttempt := by
+            simpa using List.mem_singleton.mp observed
+          have eventEq : event = .operatorResend id nextAttempt := by
+            have h := congrArg Prod.fst projectedEq
+            change .operatorResend id nextAttempt = event at h
+            exact h.symm
+          subst attempt
+          exact ⟨batch, record, source, recordPresent, recordIdentity,
+            memberPresent, Or.inr ⟨eventEq, sourceAllowed⟩⟩
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) = (event, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have obsEq := congrArg Prod.snd projectedEq
+          change [] = obs at obsEq
+          rw [← obsEq] at observed
+          simp at observed
+
 /-- batch input 射影で dispatched の状態は後続 event でも保たれる。 -/
 theorem batchInputReplayStep_preserves_dispatched
     {id : EventId} {s t : State} {event : Event} {obs : List Observation}
@@ -602,6 +934,867 @@ theorem batchInputReplayStep_preserves_dispatched
         sourceAllowed membersLastAttempt membersDispatched attemptFresh
         attemptFreshInFlowState coverage =>
         simpa [batchOperatorResendStartedState] using itemDispatched
+
+/-- replay 初期状態では input を含む batch record がまだ存在しない。 -/
+theorem batchInputOwnerInvariant_initial
+    {id : EventId} {s : State} (initial : BatchReplayInitial id s) :
+    BatchInputOwnerInvariant id s := by
+  rcases initial with ⟨emptyHistory, _, _, _⟩
+  constructor
+  · intro batch record present _ _
+    rw [emptyHistory batch] at present
+    cases present
+  · intro batch₁ record₁ batch₂ record₂ firstPresent _ _ secondPresent _ _
+    rw [emptyHistory batch₁] at firstPresent
+    cases firstPresent
+
+/-- 初回 batch 作成と既存 owner が競合しないため、owner と dispatch 状態は保存される。 -/
+theorem batchInputOwnerInvariant_step
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (invariant : BatchInputOwnerInvariant id s) :
+    BatchInputOwnerInvariant id t := by
+  rcases step with ⟨_, _, itemAbsent, stateEq⟩ |
+    ⟨batchEvent, batchObs, batchStep, _⟩
+  · rcases invariant with ⟨ownerDispatched, ownerUnique⟩
+    subst t
+    constructor
+    · intro batch record present identity member
+      have oldPresent : s.batchHistory batch = some record := by
+        simpa [acceptBatchMemberState] using present
+      have dispatched := ownerDispatched batch record oldPresent identity member
+      rw [itemAbsent] at dispatched
+      simp at dispatched
+    · intro batch₁ record₁ batch₂ record₂ firstPresent firstIdentity firstMember
+        secondPresent secondIdentity secondMember
+      have oldFirst : s.batchHistory batch₁ = some record₁ := by
+        simpa [acceptBatchMemberState] using firstPresent
+      have oldSecond : s.batchHistory batch₂ = some record₂ := by
+        simpa [acceptBatchMemberState] using secondPresent
+      exact ownerUnique batch₁ record₁ batch₂ record₂ oldFirst firstIdentity
+        firstMember oldSecond secondIdentity secondMember
+  · cases batchStep with
+    | @batchSendStarted s batch members attempt batchObs historyUnique batchUnused
+        membersValid attemptFresh attemptFreshInFlowState membersPending coverage =>
+        rcases invariant with ⟨ownerDispatched, ownerUnique⟩
+        let newRecord : BatchRecord :=
+          ⟨batch, members, [{ attempt := attempt, origin := .initialSend, result := none }]⟩
+        constructor
+        · intro other record recordPresent recordIdentity memberPresent
+          by_cases isNew : other = batch
+          · rw [isNew] at recordPresent
+            simp [batchSendStartedState, setBatchRecord, newRecord] at recordPresent
+            have recordEq : record = newRecord := recordPresent.symm
+            rw [recordEq] at memberPresent
+            have pending := membersPending ⟨id, .operatorInput⟩ memberPresent
+            change dispatchBatchItems s.items members id =
+              some ⟨.operatorInput, .dispatched⟩
+            exact dispatchBatchItems_of_member s.items members
+              ⟨id, .operatorInput⟩ memberPresent pending
+          · have oldPresent : s.batchHistory other = some record := by
+              simpa [batchSendStartedState, setBatchRecord, isNew] using recordPresent
+            have oldDispatched :=
+              ownerDispatched other record oldPresent recordIdentity memberPresent
+            have noMemberId : ∀ member, member ∈ members → member.id = id → False := by
+              intro member memberInList memberId
+              have pending := membersPending member memberInList
+              rw [memberId, oldDispatched] at pending
+              simp at pending
+            have noAny : members.any (fun member => member.id == id) = false := by
+              cases any : members.any (fun member => member.id == id) with
+              | false => rfl
+              | true =>
+                  have existsMember := List.any_eq_true.mp any
+                  rcases existsMember with ⟨member, memberInList, memberId⟩
+                  have memberIdEq : member.id = id := by simpa using memberId
+                  exact False.elim (noMemberId member memberInList memberIdEq)
+            have noMember : ¬ (⟨id, .operatorInput⟩ : BatchMember) ∈ members := by
+              intro memberInList
+              exact noMemberId ⟨id, .operatorInput⟩ memberInList rfl
+            change dispatchBatchItems s.items members id =
+              some ⟨.operatorInput, .dispatched⟩
+            simp [dispatchBatchItems, noAny, oldDispatched]
+        · intro batch₁ record₁ batch₂ record₂ firstPresent firstIdentity firstMember
+            secondPresent secondIdentity secondMember
+          by_cases firstNew : batch₁ = batch
+          · by_cases secondNew : batch₂ = batch
+            · exact firstNew.trans secondNew.symm
+            · rw [firstNew] at firstPresent
+              simp [batchSendStartedState, setBatchRecord, newRecord] at firstPresent
+              have firstEq : record₁ = newRecord := firstPresent.symm
+              rw [firstEq] at firstMember
+              have secondOld : s.batchHistory batch₂ = some record₂ := by
+                simpa [batchSendStartedState, setBatchRecord, secondNew] using secondPresent
+              have oldDispatched :=
+                ownerDispatched batch₂ record₂ secondOld secondIdentity secondMember
+              have pending := membersPending ⟨id, .operatorInput⟩ firstMember
+              rw [oldDispatched] at pending
+              simp at pending
+          · by_cases secondNew : batch₂ = batch
+            · rw [secondNew] at secondPresent
+              simp [batchSendStartedState, setBatchRecord, newRecord] at secondPresent
+              have secondEq : record₂ = newRecord := secondPresent.symm
+              rw [secondEq] at secondMember
+              have firstOld : s.batchHistory batch₁ = some record₁ := by
+                simpa [batchSendStartedState, setBatchRecord, firstNew] using firstPresent
+              have oldDispatched :=
+                ownerDispatched batch₁ record₁ firstOld firstIdentity firstMember
+              have pending := membersPending ⟨id, .operatorInput⟩ secondMember
+              rw [oldDispatched] at pending
+              simp at pending
+            · have firstOld : s.batchHistory batch₁ = some record₁ := by
+                simpa [batchSendStartedState, setBatchRecord, firstNew] using firstPresent
+              have secondOld : s.batchHistory batch₂ = some record₂ := by
+                simpa [batchSendStartedState, setBatchRecord, secondNew] using secondPresent
+              exact ownerUnique batch₁ record₁ batch₂ record₂ firstOld firstIdentity
+                firstMember secondOld secondIdentity secondMember
+    | @batchSendResult s batch record attempt result historyUnique recordPresent
+        recordIdentity recordUnique latest membersLastAttempt membersDispatched notCompleted =>
+        have preserved := batchInputOwnerInvariant_replace_record id batch s record
+          (recordBatchResult record attempt result) recordPresent recordIdentity
+          (by rfl) invariant
+        change BatchInputOwnerInvariant id
+          (batchSendResultState s batch record attempt result)
+        exact preserved
+    | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        let newRecord : BatchRecord :=
+          { record with attempts := record.attempts ++
+            [{ attempt := attempt, origin := .processRestartRecovery, result := none }] }
+        have sameMembers : newRecord.members = record.members := by
+          rfl
+        have preserved := batchInputOwnerInvariant_replace_record id batch s record
+          newRecord recordPresent recordIdentity sameMembers invariant
+        change BatchInputOwnerInvariant id
+          (batchRecoverySendStartedState s batch record attempt)
+        exact preserved
+    | @batchOperatorResendStarted s batch record source attempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        let newRecord : BatchRecord :=
+          { record with attempts := record.attempts ++
+            [{ attempt := attempt, origin := .operatorResend, result := none }] }
+        have sameMembers : newRecord.members = record.members := by
+          rfl
+        have preserved := batchInputOwnerInvariant_replace_record id batch s record
+          newRecord recordPresent recordIdentity sameMembers invariant
+        change BatchInputOwnerInvariant id
+          (batchOperatorResendStartedState s batch record attempt)
+        exact preserved
+
+/-- BatchReplayInitial からの空 prefix は owner / attempt / trace invariant を満たす。 -/
+theorem batchInputReplayPrefixInvariant_initial
+    {id : EventId} {s : State} (initial : BatchReplayInitial id s) :
+    BatchInputReplayPrefixInvariant id [] s := by
+  rcases initial with ⟨emptyHistory, itemEmpty, lastAttemptEmpty, completedEmpty⟩
+  have initialAgain : BatchReplayInitial id s :=
+    ⟨emptyHistory, itemEmpty, lastAttemptEmpty, completedEmpty⟩
+  refine ⟨batchInputOwnerInvariant_initial initialAgain, ?_, ?_⟩
+  · intro batch record present
+    rw [emptyHistory batch] at present
+    cases present
+  · constructor
+    · intro batch record present identity member attemptEntry attemptPresent
+      rw [emptyHistory batch] at present
+      cases present
+    · intro traceEntry tracePresent attempt observed
+      simp at tracePresent
+
+/-- batch result は attempt の ID/origin 履歴を保ったまま input trace 対応を保存する。 -/
+theorem batchInputAttemptTraceCorrespondence_result
+    {id : EventId} {s : State} {trace : List (Event × List Observation)}
+    (correspondence : BatchInputAttemptTraceCorrespondence id trace s)
+    (batch : BatchId) (record : BatchRecord) (attempt : AttemptId)
+    (result : SendResult) (recordPresent : s.batchHistory batch = some record)
+    (recordIdentity : record.id = batch)
+    {event : Event} {obs : List Observation}
+    (projection :
+      projectBatchInputEvent id s (.batchSendResult batch attempt result) [] =
+        (event, obs)) :
+    BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+      { s with batchHistory :=
+        (setBatchRecord s.batchHistory batch
+          (some (recordBatchResult record attempt result))) } := by
+  rcases correspondence with ⟨forward, reverse⟩
+  have obsEmpty : obs = [] := by
+    by_cases memberPresent :
+        (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members
+    · have conditionTrue : record.id = batch ∧
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members :=
+        ⟨recordIdentity, memberPresent⟩
+      have projected :
+          (Event.sendResult attempt result, []) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_pos conditionTrue] using projection
+      exact (congrArg Prod.snd projected).symm
+    · have conditionFalse :
+          ¬ (record.id = batch ∧
+            (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members) :=
+        fun condition => memberPresent condition.2
+      have projected : (Event.tick 0, []) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_neg conditionFalse] using projection
+      exact (congrArg Prod.snd projected).symm
+  constructor
+  · intro other currentRecord currentPresent currentIdentity currentMember
+      currentEntry currentEntryPresent
+    by_cases sameBatch : other = batch
+    · rw [sameBatch] at currentPresent currentIdentity
+      simp [setBatchRecord] at currentPresent
+      have currentRecordEq :
+          currentRecord = recordBatchResult record attempt result :=
+        currentPresent.symm
+      rw [currentRecordEq] at currentMember currentEntryPresent
+      have oldMember : (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members := by
+        simpa [recordBatchResult] using currentMember
+      obtain ⟨oldEntry, oldEntryPresent, sameAttempt, sameOrigin⟩ :=
+        recordBatchResult_attempt_preimage record attempt result currentEntry
+          currentEntryPresent
+      obtain ⟨traceEntry, traceEntryPresent, oldMatch⟩ :=
+        forward batch record recordPresent recordIdentity oldMember
+          oldEntry oldEntryPresent
+      refine ⟨traceEntry, List.mem_cons_of_mem _ traceEntryPresent, ?_⟩
+      simpa [BatchInputTraceAttemptMatches, sameAttempt, sameOrigin] using oldMatch
+    · have oldPresent : s.batchHistory other = some currentRecord := by
+        simpa [setBatchRecord, sameBatch] using currentPresent
+      obtain ⟨traceEntry, traceEntryPresent, oldMatch⟩ :=
+        forward other currentRecord oldPresent currentIdentity currentMember
+          currentEntry currentEntryPresent
+      exact ⟨traceEntry, List.mem_cons_of_mem _ traceEntryPresent, oldMatch⟩
+  · intro traceEntry traceEntryPresent observedAttempt observed
+    rcases List.mem_cons.mp traceEntryPresent with head | tail
+    · subst traceEntry
+      rw [obsEmpty] at observed
+      simp at observed
+    · obtain ⟨oldBatch, oldRecord, oldEntry, oldPresent, oldIdentity,
+        oldMember, oldEntryPresent, oldAttempt, oldMatch⟩ :=
+        reverse traceEntry tail observedAttempt observed
+      by_cases sameBatch : oldBatch = batch
+      · rw [sameBatch] at oldPresent oldIdentity
+        have oldRecordEq : oldRecord = record :=
+          Option.some.inj (oldPresent.symm.trans recordPresent)
+        subst oldRecord
+        let newEntry : BatchAttempt :=
+          updateBatchAttemptResult oldEntry attempt result
+        have newEntryPresent :
+            newEntry ∈ (recordBatchResult record attempt result).attempts :=
+          recordBatchResult_attempt_image record attempt result oldEntry oldEntryPresent
+        refine ⟨batch, recordBatchResult record attempt result, newEntry, ?_,
+          ?_, ?_, newEntryPresent, ?_, ?_⟩
+        · simp [setBatchRecord]
+        · simpa [recordBatchResult] using recordIdentity
+        · simpa [recordBatchResult] using oldMember
+        · have newAttempt : newEntry.attempt = observedAttempt := by
+            simpa [newEntry, updateBatchAttemptResult_preserves_id] using oldAttempt
+          exact newAttempt
+        · simpa [BatchInputTraceAttemptMatches, newEntry,
+            updateBatchAttemptResult_preserves_origin] using oldMatch
+      · have currentPresent : s.batchHistory oldBatch = some oldRecord := by
+          simpa [setBatchRecord, sameBatch] using oldPresent
+        refine ⟨oldBatch, oldRecord, oldEntry, ?_, oldIdentity, oldMember,
+          oldEntryPresent, oldAttempt, oldMatch⟩
+        simpa [setBatchRecord, sameBatch] using currentPresent
+
+/-- recovery / resend attempt の追記は既存対応を保ち、新 entry を先頭 event に結ぶ。 -/
+theorem batchInputAttemptTraceCorrespondence_append_record
+    {id : EventId} {s : State} {trace : List (Event × List Observation)}
+    (correspondence : BatchInputAttemptTraceCorrespondence id trace s)
+    (batch : BatchId) (record newRecord : BatchRecord) (newEntry : BatchAttempt)
+    (recordPresent : s.batchHistory batch = some record)
+    (recordIdentity : record.id = batch) (newIdentity : newRecord.id = batch)
+    (inputMember : Prop)
+    (inputMemberExact : inputMember ↔
+      (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members)
+    (sameMembers : newRecord.members = record.members)
+    (attemptsAppend : newRecord.attempts = record.attempts ++ [newEntry])
+    {event : Event} {obs : List Observation}
+    (headMatches : (inputMember) →
+      BatchInputTraceAttemptMatches id (event, obs)
+        newEntry.attempt newEntry.origin)
+    (headSound : ∀ observedAttempt, .dispatched id observedAttempt ∈ obs →
+      observedAttempt = newEntry.attempt ∧
+        inputMember ∧
+        BatchInputTraceAttemptMatches id (event, obs)
+          newEntry.attempt newEntry.origin) :
+    BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+      { s with batchHistory := setBatchRecord s.batchHistory batch (some newRecord) } := by
+  rcases correspondence with ⟨forward, reverse⟩
+  constructor
+  · intro other currentRecord currentPresent currentIdentity currentMember
+      currentEntry currentEntryPresent
+    by_cases sameBatch : other = batch
+    · rw [sameBatch] at currentPresent
+      simp [setBatchRecord] at currentPresent
+      have currentEq : currentRecord = newRecord := currentPresent.symm
+      rw [currentEq] at currentMember
+      rw [currentEq, attemptsAppend] at currentEntryPresent
+      have oldMember : (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members := by
+        rw [← sameMembers]
+        exact currentMember
+      rcases List.mem_append.mp currentEntryPresent with oldEntry | newAttempt
+      · obtain ⟨traceEntry, traceEntryPresent, oldMatch⟩ :=
+          forward batch record recordPresent recordIdentity oldMember
+            currentEntry oldEntry
+        exact ⟨traceEntry, List.mem_cons_of_mem _ traceEntryPresent, oldMatch⟩
+      · have entryEq : currentEntry = newEntry :=
+          List.mem_singleton.mp newAttempt
+        rw [entryEq]
+        exact ⟨(event, obs), List.mem_cons_self,
+          headMatches (inputMemberExact.mpr oldMember)⟩
+    · have oldPresent : s.batchHistory other = some currentRecord := by
+        simpa [setBatchRecord, sameBatch] using currentPresent
+      obtain ⟨traceEntry, traceEntryPresent, oldMatch⟩ :=
+        forward other currentRecord oldPresent currentIdentity currentMember
+          currentEntry currentEntryPresent
+      exact ⟨traceEntry, List.mem_cons_of_mem _ traceEntryPresent, oldMatch⟩
+  · intro traceEntry traceEntryPresent observedAttempt observed
+    rcases List.mem_cons.mp traceEntryPresent with head | tail
+    · subst traceEntry
+      obtain ⟨attemptEq, inputMemberProof, observedMatch⟩ :=
+        headSound observedAttempt observed
+      have memberPresent := inputMemberExact.mp inputMemberProof
+      have observedMatch' :
+          BatchInputTraceAttemptMatches id (event, obs)
+            observedAttempt newEntry.origin := by
+        rw [attemptEq]
+        exact observedMatch
+      refine ⟨batch, newRecord, newEntry, ?_, newIdentity, ?_, ?_,
+        attemptEq.symm, observedMatch'⟩
+      · simp [setBatchRecord]
+      · rw [sameMembers]
+        exact memberPresent
+      · rw [attemptsAppend]
+        exact List.mem_append.mpr (Or.inr (by simp))
+    · obtain ⟨oldBatch, oldRecord, oldEntry, oldPresent, oldIdentity,
+        oldMember, oldEntryPresent, oldAttempt, oldMatch⟩ :=
+        reverse traceEntry tail observedAttempt observed
+      by_cases sameBatch : oldBatch = batch
+      · rw [sameBatch] at oldPresent
+        have oldRecordEq : oldRecord = record :=
+          Option.some.inj (oldPresent.symm.trans recordPresent)
+        subst oldRecord
+        refine ⟨batch, newRecord, oldEntry, ?_, newIdentity, ?_, ?_,
+          oldAttempt, oldMatch⟩
+        · simp [setBatchRecord]
+        · rw [sameMembers]
+          exact oldMember
+        · rw [attemptsAppend]
+          exact List.mem_append.mpr (Or.inl oldEntryPresent)
+      · have currentPresent : s.batchHistory oldBatch = some oldRecord := by
+          exact oldPresent
+        have newPresent :
+            ({ s with batchHistory :=
+              setBatchRecord s.batchHistory batch (some newRecord) }).batchHistory
+              oldBatch = some oldRecord := by
+          simpa [setBatchRecord, sameBatch] using currentPresent
+        exact ⟨oldBatch, oldRecord, oldEntry, newPresent, oldIdentity,
+          oldMember, oldEntryPresent, oldAttempt, oldMatch⟩
+
+/-- restart recovery の dispatch は同じ input ID と新しい recovery origin に対応する。 -/
+theorem batchInputAttemptTraceCorrespondence_recoveryStart
+    {id : EventId} {s : State} {trace : List (Event × List Observation)}
+    (correspondence : BatchInputAttemptTraceCorrespondence id trace s)
+    (batch : BatchId) (record : BatchRecord) (source attempt : AttemptId)
+    (envelope : BatchRecoveryEnvelope)
+    (recordPresent : s.batchHistory batch = some record)
+    (recordIdentity : record.id = batch)
+    {event : Event} {obs batchObs : List Observation}
+    (projection :
+      projectBatchInputEvent id s
+        (.batchRecoverySendStarted batch source attempt envelope) batchObs =
+          (event, obs)) :
+    BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+      (batchRecoverySendStartedState s batch record attempt) := by
+  let newEntry : BatchAttempt :=
+    ⟨attempt, .processRestartRecovery, none⟩
+  let newRecord : BatchRecord :=
+    { record with attempts := record.attempts ++ [newEntry] }
+  have newIdentity : newRecord.id = batch := by
+    simp [newRecord, recordIdentity]
+  have sameMembers : newRecord.members = record.members := rfl
+  have attemptsAppend :
+      newRecord.attempts = record.attempts ++ [newEntry] := rfl
+  apply batchInputAttemptTraceCorrespondence_append_record
+    correspondence batch record newRecord newEntry recordPresent
+      recordIdentity newIdentity (⟨id, .operatorInput⟩ ∈ record.members)
+      Iff.rfl sameMembers attemptsAppend
+  · intro memberPresent
+    have conditionTrue : record.id = batch ∧
+        (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members :=
+      ⟨recordIdentity, memberPresent⟩
+    have projected :
+        (Event.restartRecoveryDispatch id attempt,
+          [Observation.dispatched id attempt]) = (event, obs) := by
+      simpa [projectBatchInputEvent, recordPresent,
+        if_pos conditionTrue] using projection
+    refine ⟨?_, ?_⟩
+    · have obsEq : obs = [Observation.dispatched id attempt] := by
+        have h := congrArg Prod.snd projected
+        change [Observation.dispatched id attempt] = obs at h
+        exact h.symm
+      simpa [newEntry, obsEq]
+    · have eventEq : event = .restartRecoveryDispatch id attempt := by
+        have h := congrArg Prod.fst projected
+        change .restartRecoveryDispatch id attempt = event at h
+        exact h.symm
+      simpa [newEntry] using eventEq
+  · intro observedAttempt observed
+    by_cases memberPresent :
+        (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members
+    · have conditionTrue : record.id = batch ∧
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members :=
+        ⟨recordIdentity, memberPresent⟩
+      have projected :
+          (Event.restartRecoveryDispatch id attempt,
+            [Observation.dispatched id attempt]) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_pos conditionTrue] using projection
+      have obsEq : obs = [Observation.dispatched id attempt] := by
+        have h := congrArg Prod.snd projected
+        change [Observation.dispatched id attempt] = obs at h
+        exact h.symm
+      rw [obsEq] at observed
+      have attemptEq : observedAttempt = attempt := by
+        have observationEq := List.mem_singleton.mp observed
+        injection observationEq
+      have eventEq : event = .restartRecoveryDispatch id attempt := by
+        have h := congrArg Prod.fst projected
+        change .restartRecoveryDispatch id attempt = event at h
+        exact h.symm
+      have matchProof :
+          BatchInputTraceAttemptMatches id (event, obs) attempt
+            .processRestartRecovery := by
+        exact ⟨by simpa [obsEq], eventEq⟩
+      exact ⟨attemptEq, memberPresent, matchProof⟩
+    · have conditionFalse :
+          ¬ (record.id = batch ∧
+            (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members) :=
+        fun condition => memberPresent condition.2
+      have projected : (Event.tick 0, []) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_neg conditionFalse] using projection
+      have obsEq : obs = [] := by
+        have h := congrArg Prod.snd projected
+        change [] = obs at h
+        exact h.symm
+      rw [obsEq] at observed
+      simp at observed
+
+/-- operator resend は同じ input ID と明示 resend origin に対応する。 -/
+theorem batchInputAttemptTraceCorrespondence_operatorResendStart
+    {id : EventId} {s : State} {trace : List (Event × List Observation)}
+    (correspondence : BatchInputAttemptTraceCorrespondence id trace s)
+    (batch : BatchId) (record : BatchRecord) (source attempt : AttemptId)
+    (recordPresent : s.batchHistory batch = some record)
+    (recordIdentity : record.id = batch)
+    {event : Event} {obs batchObs : List Observation}
+    (projection :
+      projectBatchInputEvent id s
+        (.batchOperatorResendStarted batch source attempt) batchObs =
+          (event, obs)) :
+    BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+      (batchOperatorResendStartedState s batch record attempt) := by
+  let newEntry : BatchAttempt :=
+    ⟨attempt, .operatorResend, none⟩
+  let newRecord : BatchRecord :=
+    { record with attempts := record.attempts ++ [newEntry] }
+  have newIdentity : newRecord.id = batch := by
+    simp [newRecord, recordIdentity]
+  have sameMembers : newRecord.members = record.members := rfl
+  have attemptsAppend :
+      newRecord.attempts = record.attempts ++ [newEntry] := rfl
+  apply batchInputAttemptTraceCorrespondence_append_record
+    correspondence batch record newRecord newEntry recordPresent
+      recordIdentity newIdentity (⟨id, .operatorInput⟩ ∈ record.members)
+      Iff.rfl sameMembers attemptsAppend
+  · intro memberPresent
+    have conditionTrue : record.id = batch ∧
+        (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members :=
+      ⟨recordIdentity, memberPresent⟩
+    have projected :
+        (Event.operatorResend id attempt,
+          [Observation.dispatched id attempt]) = (event, obs) := by
+      simpa [projectBatchInputEvent, recordPresent,
+        if_pos conditionTrue] using projection
+    refine ⟨?_, ?_⟩
+    · have obsEq : obs = [Observation.dispatched id attempt] := by
+        have h := congrArg Prod.snd projected
+        change [Observation.dispatched id attempt] = obs at h
+        exact h.symm
+      simpa [newEntry, obsEq]
+    · have eventEq : event = .operatorResend id attempt := by
+        have h := congrArg Prod.fst projected
+        change .operatorResend id attempt = event at h
+        exact h.symm
+      simpa [newEntry] using eventEq
+  · intro observedAttempt observed
+    by_cases memberPresent :
+        (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members
+    · have conditionTrue : record.id = batch ∧
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members :=
+        ⟨recordIdentity, memberPresent⟩
+      have projected :
+          (Event.operatorResend id attempt,
+            [Observation.dispatched id attempt]) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_pos conditionTrue] using projection
+      have obsEq : obs = [Observation.dispatched id attempt] := by
+        have h := congrArg Prod.snd projected
+        change [Observation.dispatched id attempt] = obs at h
+        exact h.symm
+      rw [obsEq] at observed
+      have attemptEq : observedAttempt = attempt := by
+        have observationEq := List.mem_singleton.mp observed
+        injection observationEq
+      have eventEq : event = .operatorResend id attempt := by
+        have h := congrArg Prod.fst projected
+        change .operatorResend id attempt = event at h
+        exact h.symm
+      have matchProof :
+          BatchInputTraceAttemptMatches id (event, obs) attempt
+            .operatorResend := by
+        exact ⟨by simpa [obsEq], eventEq⟩
+      exact ⟨attemptEq, memberPresent, matchProof⟩
+    · have conditionFalse :
+          ¬ (record.id = batch ∧
+            (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members) :=
+        fun condition => memberPresent condition.2
+      have projected : (Event.tick 0, []) = (event, obs) := by
+        simpa [projectBatchInputEvent, recordPresent,
+          if_neg conditionFalse] using projection
+      have obsEq : obs = [] := by
+        have h := congrArg Prod.snd projected
+        change [] = obs at h
+        exact h.symm
+      rw [obsEq] at observed
+      simp at observed
+
+/-- 初回 send-start は新しい initial attempt を trace に一度だけ対応付ける。 -/
+theorem batchInputAttemptTraceCorrespondence_initialSend
+    {id : EventId} {s : State} {trace : List (Event × List Observation)}
+    (correspondence : BatchInputAttemptTraceCorrespondence id trace s)
+    (owners : BatchInputOwnerInvariant id s)
+    (batch : BatchId) (members : List BatchMember) (attempt : AttemptId)
+    (batchObs : List Observation)
+    (batchUnused : s.batchHistory batch = none)
+    (membersPending : ∀ member, member ∈ members →
+      s.items member.id = some ⟨member.kind, .pending⟩)
+    (coverage : batchObs.Perm (BatchMemberObservations members attempt))
+    {event : Event} {obs : List Observation}
+    (projection :
+      projectBatchInputEvent id s (.batchSendStarted batch members attempt)
+        batchObs = (event, obs)) :
+    BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+      (batchSendStartedState s batch members attempt) := by
+  rcases correspondence with ⟨forward, reverse⟩
+  rcases owners with ⟨ownerDispatched, ownerUnique⟩
+  let initialEntry : BatchAttempt :=
+    ⟨attempt, .initialSend, none⟩
+  let newRecord : BatchRecord := ⟨batch, members, [initialEntry]⟩
+  constructor
+  · intro other currentRecord currentPresent currentIdentity currentMember
+      currentEntry currentEntryPresent
+    by_cases sameBatch : other = batch
+    · rw [sameBatch] at currentPresent
+      simp [batchSendStartedState, setBatchRecord, newRecord] at currentPresent
+      have currentEq : currentRecord = newRecord := currentPresent.symm
+      rw [currentEq] at currentMember currentEntryPresent
+      have memberPresent :
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ members := by
+        simpa [newRecord] using currentMember
+      have entryEq : currentEntry = initialEntry := by
+        simpa [newRecord] using currentEntryPresent
+      subst currentEntry
+      have projected :
+          (Event.schedule id,
+            batchObs.filter fun observation =>
+              match observation with
+              | .dispatched observedId _ => observedId = id
+              | _ => False) = (event, obs) := by
+        simpa [projectBatchInputEvent, memberPresent] using projection
+      have eventEq : event = .schedule id := (congrArg Prod.fst projected).symm
+      have obsEq : obs = batchObs.filter (fun observation =>
+          match observation with
+          | .dispatched observedId _ => observedId = id
+          | _ => False) := (congrArg Prod.snd projected).symm
+      have inputObs : .dispatched id attempt ∈ batchObs := by
+        apply coverage.mem_iff.mpr
+        unfold BatchMemberObservations
+        apply List.mem_map.mpr
+        exact ⟨⟨id, .operatorInput⟩, memberPresent, by simp⟩
+      have filteredObs :
+          .dispatched id attempt ∈ batchObs.filter fun observation =>
+            match observation with
+            | .dispatched observedId _ => observedId = id
+            | _ => False := by
+        exact List.mem_filter.mpr ⟨inputObs, by simp⟩
+      refine ⟨(event, obs), List.mem_cons_self, ?_⟩
+      exact ⟨by simpa [obsEq] using filteredObs, eventEq⟩
+    · have oldPresent : s.batchHistory other = some currentRecord := by
+        simpa [batchSendStartedState, setBatchRecord, sameBatch] using currentPresent
+      obtain ⟨traceEntry, traceEntryPresent, oldMatch⟩ :=
+        forward other currentRecord oldPresent currentIdentity currentMember
+          currentEntry currentEntryPresent
+      exact ⟨traceEntry, List.mem_cons_of_mem _ traceEntryPresent, oldMatch⟩
+  · intro traceEntry traceEntryPresent observedAttempt observed
+    rcases List.mem_cons.mp traceEntryPresent with head | tail
+    · subst traceEntry
+      by_cases memberPresent :
+          (⟨id, .operatorInput⟩ : BatchMember) ∈ members
+      · have projected :
+            (Event.schedule id,
+              batchObs.filter fun observation =>
+                match observation with
+                | .dispatched observedId _ => observedId = id
+                | _ => False) = (event, obs) := by
+          simpa [projectBatchInputEvent, memberPresent] using projection
+        have eventEq : event = .schedule id := (congrArg Prod.fst projected).symm
+        have obsEq : obs = batchObs.filter (fun observation =>
+            match observation with
+            | .dispatched observedId _ => observedId = id
+            | _ => False) := (congrArg Prod.snd projected).symm
+        have observedFilter :
+            .dispatched id observedAttempt ∈ batchObs.filter (fun observation =>
+              match observation with
+              | .dispatched observedId _ => observedId = id
+              | _ => False) := by
+          rw [← obsEq]
+          exact observed
+        have inFiltered := List.mem_filter.mp observedFilter
+        have inExpected := coverage.mem_iff.mp inFiltered.1
+        have attemptEq : attempt = observedAttempt := by
+          simp [BatchMemberObservations] at inExpected
+          rcases inExpected with ⟨member, memberInList, memberId, attemptSame⟩
+          exact attemptSame
+        refine ⟨batch, newRecord, initialEntry, ?_, ?_, memberPresent, ?_,
+          ?_, ?_⟩
+        · simp [batchSendStartedState, setBatchRecord, newRecord, initialEntry]
+        · rfl
+        · simp [newRecord]
+        · simp [initialEntry, attemptEq.symm]
+        · exact ⟨by simpa [obsEq] using observed, eventEq⟩
+      · have projected : (Event.tick 0, []) = (event, obs) := by
+          simpa [projectBatchInputEvent, memberPresent] using projection
+        have obsEmpty : obs = [] := (congrArg Prod.snd projected).symm
+        rw [obsEmpty] at observed
+        simp at observed
+    · obtain ⟨oldBatch, oldRecord, oldEntry, oldPresent, oldIdentity,
+        oldMember, oldEntryPresent, oldAttempt, oldMatch⟩ :=
+        reverse traceEntry tail observedAttempt observed
+      have oldBatchNe : oldBatch ≠ batch := by
+        intro equal
+        rw [equal] at oldPresent
+        rw [batchUnused] at oldPresent
+        cases oldPresent
+      have oldStillPresent :
+          (batchSendStartedState s batch members attempt).batchHistory oldBatch =
+            some oldRecord := by
+        simpa [batchSendStartedState, setBatchRecord, oldBatchNe] using oldPresent
+      exact ⟨oldBatch, oldRecord, oldEntry, oldStillPresent, oldIdentity,
+        oldMember, oldEntryPresent, oldAttempt, oldMatch⟩
+
+/-- 各 input replay 遷移が owner・attempt・trace の prefix invariant を保存する。 -/
+theorem batchInputReplayPrefixInvariant_step
+    {id : EventId} {s t : State} {trace : List (Event × List Observation)}
+    {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (invariant : BatchInputReplayPrefixInvariant id trace s) :
+    BatchInputReplayPrefixInvariant id ((event, obs) :: trace) t := by
+  rcases invariant with ⟨owners, historyUnique, correspondence⟩
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projection⟩
+  · rcases accepted with ⟨eventEq, obsEq, itemAbsent, stateEq⟩
+    subst event
+    subst obs
+    subst t
+    have acceptedStep : BatchInputReplayStep id s
+        (.operation (.input id)) [.accepted id .operatorInput]
+        (acceptBatchMemberState s id .operatorInput) := by
+      exact Or.inl ⟨rfl, rfl, itemAbsent, rfl⟩
+    refine ⟨batchInputOwnerInvariant_step acceptedStep owners,
+      historyUnique, ?_⟩
+    rcases correspondence with ⟨forward, reverse⟩
+    constructor
+    · intro batch record present identity member entry entryPresent
+      have oldPresent : s.batchHistory batch = some record := by
+        simpa [acceptBatchMemberState] using present
+      obtain ⟨traceEntry, tracePresent, matchProof⟩ :=
+        forward batch record oldPresent identity member entry entryPresent
+      exact ⟨traceEntry, List.mem_cons_of_mem _ tracePresent, matchProof⟩
+    · intro traceEntry tracePresent attempt observed
+      rcases List.mem_cons.mp tracePresent with head | tail
+      · subst traceEntry
+        simp at observed
+      · obtain ⟨batch, record, entry, present, identity, member,
+          entryPresent, attemptEq, matchProof⟩ :=
+          reverse traceEntry tail attempt observed
+        exact ⟨batch, record, entry, by simpa [acceptBatchMemberState] using present,
+          identity, member, entryPresent, attemptEq, matchProof⟩
+  · have replayStep : BatchInputReplayStep id s event obs t :=
+      Or.inr ⟨batchEvent, batchObs, batchStep, projection⟩
+    have owners' := batchInputOwnerInvariant_step replayStep owners
+    have historyUnique' :=
+      batch_recovery_preserves_attempt_history_unique batchStep historyUnique
+    cases batchStep with
+    | @batchSendStarted s batch members attempt batchObs
+        historyUnique batchUnused membersValid attemptFresh
+        attemptFreshInFlowState membersPending coverage =>
+        have correspondence' :=
+          batchInputAttemptTraceCorrespondence_initialSend correspondence owners
+            batch members attempt batchObs batchUnused membersPending coverage
+            projection
+        refine ⟨owners', historyUnique', ?_⟩
+        change BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+          (batchSendStartedState s batch members attempt)
+        exact correspondence'
+    | @batchSendResult s batch record attempt result
+        historyUnique recordPresent recordIdentity recordUnique latest
+        membersLastAttempt membersDispatched notCompleted =>
+        have correspondence' :=
+          batchInputAttemptTraceCorrespondence_result correspondence batch
+            record attempt result recordPresent recordIdentity projection
+        refine ⟨owners', historyUnique', ?_⟩
+        change BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+          (batchSendResultState s batch record attempt result)
+        exact correspondence'
+    | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        have correspondence' :=
+          batchInputAttemptTraceCorrespondence_recoveryStart correspondence
+            batch record source attempt envelope recordPresent recordIdentity
+            projection
+        refine ⟨owners', historyUnique', ?_⟩
+        change BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+          (batchRecoverySendStartedState s batch record attempt)
+        exact correspondence'
+    | @batchOperatorResendStarted s batch record source attempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        have correspondence' :=
+          batchInputAttemptTraceCorrespondence_operatorResendStart correspondence
+            batch record source attempt recordPresent recordIdentity projection
+        refine ⟨owners', historyUnique', ?_⟩
+        change BatchInputAttemptTraceCorrespondence id ((event, obs) :: trace)
+          (batchOperatorResendStartedState s batch record attempt)
+        exact correspondence'
+
+/-- run に遷移を一段ずつ加えると、invariant trace は run trace の逆順で伸びる。 -/
+theorem batchInputReplayRun_preserves_prefixInvariant
+    {id : EventId} {s t : State}
+    {trace priorTrace : List (Event × List Observation)}
+    (run : Run (BatchInputReplayStep id) s trace t)
+    (invariant : BatchInputReplayPrefixInvariant id priorTrace s) :
+    BatchInputReplayPrefixInvariant id (trace.reverse ++ priorTrace) t := by
+  induction run generalizing priorTrace with
+  | nil s =>
+      simpa using invariant
+  | @cons s middle t event obs rest first restRun inductionHypothesis =>
+      have afterFirst :=
+        batchInputReplayPrefixInvariant_step first invariant
+      simpa [List.reverse_cons, List.append_assoc] using
+        (inductionHypothesis afterFirst)
+
+/-- BatchReplayInitial からの run は各 prefix で双方向対応と owner 一意性を保つ。 -/
+theorem batchInputReplayRun_prefixInvariant_initial
+    {id : EventId} {s t : State} {trace : List (Event × List Observation)}
+    (initial : BatchReplayInitial id s)
+    (run : Run (BatchInputReplayStep id) s trace t) :
+    BatchInputReplayPrefixInvariant id trace.reverse t := by
+  simpa using batchInputReplayRun_preserves_prefixInvariant run
+    (batchInputReplayPrefixInvariant_initial initial)
+
+/-- unique な attempt ID は `LastStarted` が指す末尾 entry と同一である。 -/
+theorem batchAttemptEntry_eq_lastStarted
+    (record : BatchRecord) (attempt : AttemptId) (origin : BatchAttemptOrigin)
+    (prior : List BatchAttempt)
+    (unique : BatchAttemptIdsUnique record)
+    (latestHistory : record.attempts = prior ++
+      [{ attempt := attempt, origin := origin, result := none }])
+    (entry : BatchAttempt) (entryPresent : entry ∈ record.attempts)
+    (entryAttempt : entry.attempt = attempt) :
+    entry = ⟨attempt, origin, none⟩ := by
+  have idsUnique : (record.attempts.map (·.attempt)).Nodup := unique
+  rw [latestHistory] at idsUnique
+  simp only [List.map_append, List.map_cons, List.map_nil] at idsUnique
+  have attemptNotInPrior : attempt ∉ prior.map (·.attempt) := by
+    intro attemptInPrior
+    have disjoint := (List.nodup_append.mp idsUnique).2.2
+      attempt attemptInPrior attempt (by simp)
+    exact disjoint rfl
+  have entryNotInPrior : entry ∉ prior := by
+    intro entryInPrior
+    apply attemptNotInPrior
+    exact List.mem_map.mpr ⟨entry, entryInPrior, entryAttempt⟩
+  rw [latestHistory] at entryPresent
+  rcases List.mem_append.mp entryPresent with entryInPrior | entryLast
+  · exact False.elim (entryNotInPrior entryInPrior)
+  · have entryEq := List.mem_singleton.mp entryLast
+    simpa using entryEq
+
+/-- operator resend の trace 記録は、その時点の最新 attempt origin と同値。 -/
+theorem batchInputReplayPrefix_resendRecorded_iff_latestResend
+    {id : EventId} {before : List (Event × List Observation)} {s : State}
+    (invariant : BatchInputReplayPrefixInvariant id before.reverse s)
+    (batch : BatchId) (record : BatchRecord) (attempt : AttemptId)
+    (recordPresent : s.batchHistory batch = some record)
+    (recordIdentity : record.id = batch)
+    (memberPresent : (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members)
+    (latest : LastStartedBatchAttempt record attempt) :
+    OperatorResendDispatchRecorded before id attempt ↔
+      ∃ prior, record.attempts = prior ++
+        [{ attempt := attempt, origin := .operatorResend, result := none }] := by
+  rcases invariant with ⟨owners, historyUnique, correspondence⟩
+  rcases correspondence with ⟨forward, reverse⟩
+  rcases latest with ⟨prior, latestOrigin, latestHistory⟩
+  constructor
+  · rintro ⟨traceEntry, tracePresent, eventEq, observed⟩
+    have tracePresentReverse : traceEntry ∈ before.reverse := by
+      simpa using tracePresent
+    obtain ⟨otherBatch, otherRecord, entry, otherPresent, otherIdentity,
+      otherMember, entryPresent, entryAttempt, matchProof⟩ :=
+      reverse traceEntry tracePresentReverse attempt observed
+    have sameBatch := owners.2 batch record otherBatch otherRecord
+      recordPresent recordIdentity memberPresent otherPresent otherIdentity
+      otherMember
+    have batchEq : otherBatch = batch := sameBatch.symm
+    have otherPresentAtBatch : s.batchHistory batch = some otherRecord := by
+      simpa [batchEq] using otherPresent
+    have recordEq : otherRecord = record :=
+      Option.some.inj (otherPresentAtBatch.symm.trans recordPresent)
+    subst otherRecord
+    rcases matchProof with ⟨_, eventMatch⟩
+    have entryOrigin : entry.origin = .operatorResend := by
+      cases originCase : entry.origin with
+      | initialSend =>
+          simp [BatchInputTraceAttemptMatches, originCase, eventEq] at eventMatch
+      | processRestartRecovery =>
+          simp [BatchInputTraceAttemptMatches, originCase, eventEq] at eventMatch
+      | operatorResend => rfl
+    have entryEq := batchAttemptEntry_eq_lastStarted record attempt
+      latestOrigin prior (historyUnique batch record recordPresent)
+      latestHistory entry entryPresent entryAttempt
+    have latestOriginEq : latestOrigin = .operatorResend := by
+      have originEq := congrArg BatchAttempt.origin entryEq
+      rw [entryOrigin] at originEq
+      simpa using originEq.symm
+    exact ⟨prior, by rw [latestHistory, latestOriginEq]⟩
+  · rintro ⟨prior, history⟩
+    have resendEntry :
+        { attempt := attempt, origin := BatchAttemptOrigin.operatorResend,
+          result := none } ∈ record.attempts := by
+      rw [history]
+      simp
+    obtain ⟨traceEntry, tracePresent, matchProof⟩ :=
+      forward batch record recordPresent recordIdentity memberPresent
+        ⟨attempt, .operatorResend, none⟩ resendEntry
+    have tracePresentBefore : traceEntry ∈ before := by
+      simpa using tracePresent
+    exact ⟨traceEntry, tracePresentBefore, matchProof.2, matchProof.1⟩
 
 /-- input に射影された sendResult は、保存 batch の同じ input member に対応する。 -/
 theorem batchInputReplayStep_send_result_target_dispatched
@@ -721,6 +1914,753 @@ theorem batchInputReplayStep_send_result_target_dispatched
           have eventEq := congrArg Prod.fst projectedEq
           cases eventEq
 
+/-- input replay result event は、その input を含む batch の最新 attempt result である。 -/
+theorem batchInputReplayStep_send_result_owner
+    {id : EventId} {s t : State} {attempt : AttemptId} {result : SendResult}
+    {obs : List Observation}
+    (step : BatchInputReplayStep id s (.sendResult attempt result) obs t) :
+    ∃ batch record, s.batchHistory batch = some record ∧ record.id = batch ∧
+      (⟨id, .operatorInput⟩ : BatchMember) ∈ record.members ∧
+      BatchAttemptIdsUnique record ∧ LastStartedBatchAttempt record attempt ∧
+      t.batchHistory batch = some (recordBatchResult record attempt result) := by
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projectionEq⟩
+  · rcases accepted with ⟨eventEq, _, _, _⟩
+    cases eventEq
+  · cases batchStep with
+    | @batchSendStarted s batch members nextAttempt batchObs historyUnique
+        batchUnused membersValid attemptFresh attemptFreshInFlowState
+        membersPending coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ members
+        · have projectedEq :
+              (Event.schedule id,
+                batchObs.filter fun observation =>
+                  match observation with
+                  | .dispatched observedId _ => observedId = id
+                  | _ => False) =
+                (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, memberPresent] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+        · have projectedEq : (Event.tick 0, []) =
+              (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+    | @batchSendResult s batch record nextAttempt batchResult historyUnique
+        recordPresent recordIdentity recordUnique latest membersLastAttempt
+        membersDispatched notCompleted =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.sendResult nextAttempt batchResult, []) =
+                (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          injection eventEq with sameAttempt sameResult
+          refine ⟨batch, record, recordPresent, recordIdentity, memberPresent,
+            recordUnique, ?_, ?_⟩
+          · simpa [sameAttempt] using latest
+          · simpa [batchSendResultState, setBatchRecord, sameAttempt, sameResult]
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) =
+              (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+    | @batchRecoverySendStarted s batch record source nextAttempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.restartRecoveryDispatch id nextAttempt,
+                [Observation.dispatched id nextAttempt]) =
+                (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) =
+              (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+    | @batchOperatorResendStarted s batch record source nextAttempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases memberPresent :
+            (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members
+        · have conditionTrue : record.id = batch ∧
+              (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
+            ⟨recordIdentity, memberPresent⟩
+          have projectedEq :
+              (Event.operatorResend id nextAttempt,
+                [Observation.dispatched id nextAttempt]) =
+                (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_pos conditionTrue] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+        · have conditionFalse :
+              ¬ (record.id = batch ∧
+                (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
+            fun condition => memberPresent condition.2
+          have projectedEq : (Event.tick 0, []) =
+              (.sendResult attempt result, obs) := by
+            simpa [projectBatchInputEvent, recordPresent,
+              if_neg conditionFalse] using projectionEq
+          have eventEq := congrArg Prod.fst projectedEq
+          cases eventEq
+
+/-- failed result の直前 trace と ledger が、通常 failed / resend failed を区別する。 -/
+theorem batchInputReplayStep_failedResult_owner
+    {id : EventId} {before : List (Event × List Observation)}
+    {s t : State} {attempt : AttemptId} {obs : List Observation}
+    (prefixInvariant : BatchInputReplayPrefixInvariant id before.reverse s)
+    (step : BatchInputReplayStep id s (.sendResult attempt .failed) obs t) :
+    (¬ OperatorResendDispatchRecorded before id attempt ∧
+        BatchInputFailedNonOperatorOwner id t) ∨
+      (OperatorResendDispatchRecorded before id attempt ∧
+        BatchInputLatestOperatorResendOwner id t) := by
+  have prefixKeep := prefixInvariant
+  rcases prefixInvariant with ⟨_, historyUnique, _⟩
+  obtain ⟨batch, record, recordPresent, recordIdentity, memberPresent,
+    recordUnique, latest, updatedPresent⟩ :=
+    batchInputReplayStep_send_result_owner step
+  obtain ⟨prior, origin, latestHistory, updatedHistory⟩ :=
+    recordBatchResult_updates_exact_latest record attempt .failed
+      (historyUnique batch record recordPresent) latest
+  have resendRecordedIff :=
+    batchInputReplayPrefix_resendRecorded_iff_latestResend prefixKeep batch record
+      attempt recordPresent recordIdentity memberPresent latest
+  by_cases resendRecorded : OperatorResendDispatchRecorded before id attempt
+  · obtain ⟨resendPrior, resendHistory⟩ :=
+      resendRecordedIff.mp resendRecorded
+    have resendEntry :
+        ({ attempt := attempt, origin := .operatorResend, result := none } :
+          BatchAttempt) ∈ record.attempts := by
+      rw [resendHistory]
+      simp
+    have resendEntryEq := batchAttemptEntry_eq_lastStarted record attempt origin
+      prior (historyUnique batch record recordPresent) latestHistory
+      ⟨attempt, .operatorResend, none⟩ resendEntry rfl
+    have originEq : origin = .operatorResend := by
+      have h := congrArg BatchAttempt.origin resendEntryEq
+      simpa using h.symm
+    have updatedResendHistory :
+        (recordBatchResult record attempt .failed).attempts =
+          prior ++
+            [{ attempt := attempt, origin := .operatorResend,
+                result := some .failed }] := by
+      simpa [originEq] using updatedHistory
+    exact Or.inr ⟨resendRecorded,
+      batch, recordBatchResult record attempt .failed,
+      prior, attempt, some .failed, updatedPresent, recordIdentity,
+      memberPresent, updatedResendHistory⟩
+  · have originNotResend : origin ≠ .operatorResend := by
+      intro originIsResend
+      apply resendRecorded
+      apply resendRecordedIff.mpr
+      exact ⟨prior, by simpa [originIsResend] using latestHistory⟩
+    have updatedFailedHistory :
+        (recordBatchResult record attempt .failed).attempts =
+          prior ++
+            [{ attempt := attempt, origin := origin,
+                result := some .failed }] := by
+      exact updatedHistory
+    exact Or.inl ⟨resendRecorded,
+      batch, recordBatchResult record attempt .failed, attempt,
+      updatedPresent, recordIdentity, memberPresent,
+      ⟨prior, origin, originNotResend, updatedFailedHistory⟩⟩
+
+/-- completed result は対象 input の batch record にも最終結果として残る。 -/
+theorem batchInputReplayStep_completedResult_owner
+    {id : EventId} {s t : State} {attempt : AttemptId} {obs : List Observation}
+    (step : BatchInputReplayStep id s (.sendResult attempt .completed) obs t) :
+    BatchInputCompletedOwner id t := by
+  obtain ⟨batch, record, recordPresent, recordIdentity, memberPresent,
+    recordUnique, latest, updatedPresent⟩ :=
+    batchInputReplayStep_send_result_owner step
+  obtain ⟨prior, origin, _, updatedHistory⟩ :=
+    recordBatchResult_updates_exact_latest record attempt .completed
+      recordUnique latest
+  exact ⟨batch, recordBatchResult record attempt .completed, attempt,
+    updatedPresent, recordIdentity, memberPresent,
+    ⟨prior, origin, updatedHistory⟩⟩
+
+/-- 最新 operator-resend origin は result 更新後も末尾に残る。 -/
+theorem recordBatchResult_preserves_latest_resend_origin
+    (record : BatchRecord) (attempt : AttemptId) (result : SendResult)
+    (unique : BatchAttemptIdsUnique record)
+    (latest : LastStartedBatchAttempt record attempt)
+    (lastResend : ∃ prior oldAttempt oldResult,
+      record.attempts = prior ++
+        [{ attempt := oldAttempt, origin := .operatorResend, result := oldResult }]) :
+    ∃ prior, (recordBatchResult record attempt result).attempts =
+      prior ++
+        [{ attempt := attempt, origin := .operatorResend,
+            result := some result }] := by
+  obtain ⟨_, oldAttempt, oldResult, oldHistory⟩ := lastResend
+  obtain ⟨latestPrior, latestOrigin, latestHistory⟩ := latest
+  have sameHistory := oldHistory.symm.trans latestHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  have lastEntryEq : (⟨oldAttempt, .operatorResend, oldResult⟩ : BatchAttempt) =
+      ⟨attempt, latestOrigin, none⟩ := by
+    have someEq :
+        some (⟨oldAttempt, .operatorResend, oldResult⟩ : BatchAttempt) =
+          some (⟨attempt, latestOrigin, none⟩ : BatchAttempt) := by
+      simpa using sameLast
+    exact Option.some.inj someEq
+  have latestOriginEq : latestOrigin = .operatorResend := by
+    have originEq := congrArg BatchAttempt.origin lastEntryEq
+    simpa using originEq.symm
+  have idsUnique : (record.attempts.map (·.attempt)).Nodup := unique
+  rw [latestHistory] at idsUnique
+  simp only [List.map_append, List.map_cons, List.map_nil] at idsUnique
+  have attemptNotInPrior : attempt ∉ latestPrior.map (·.attempt) := by
+    intro attemptInPrior
+    have disjoint := (List.nodup_append.mp idsUnique).2.2
+      attempt attemptInPrior attempt (by simp)
+    exact disjoint rfl
+  refine ⟨latestPrior, ?_⟩
+  rw [recordBatchResult, latestHistory, List.map_append,
+    updateBatchAttemptResult_map_of_fresh latestPrior attempt result
+      attemptNotInPrior]
+  simp [updateBatchAttemptResult, latestOriginEq]
+
+/-- 最新 resend origin は process restart recovery の source にならない。 -/
+theorem latestOperatorResend_not_restartSource
+    (record : BatchRecord) (source : AttemptId)
+    (lastResend : ∃ prior attempt result,
+      record.attempts = prior ++
+        [{ attempt := attempt, origin := .operatorResend, result := result }])
+    (sourceUnknown : LastUnknownBatchAttemptNotOperatorResend record source) :
+    False := by
+  obtain ⟨_, attempt, result, resendHistory⟩ := lastResend
+  obtain ⟨unknownPrior, unknownOrigin, originNotResend, unknownHistory⟩ :=
+    sourceUnknown
+  have sameHistory := resendHistory.symm.trans unknownHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  simp at sameLast
+  rcases sameLast with ⟨_, originEq, _⟩
+  exact originNotResend originEq.symm
+
+/-- failed result は同じ attempt の再度の send-start 結果を受け付けない。 -/
+theorem failedNonOperatorResend_not_lastStarted
+    (record : BatchRecord) (failedAttempt latestAttempt : AttemptId)
+    (failed : LastFailedNonOperatorResendBatchAttempt record failedAttempt)
+    (latest : LastStartedBatchAttempt record latestAttempt) :
+    False := by
+  rcases failed with ⟨failedPrior, origin, _, failedHistory⟩
+  rcases latest with ⟨latestPrior, latestOrigin, latestHistory⟩
+  have sameHistory := failedHistory.symm.trans latestHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  simp at sameLast
+
+/-- 二種類の結果分類は同じ record の最新結果として同時には成立しない。 -/
+theorem failedNonOperatorResend_not_anyUnknown
+    (record : BatchRecord) (failedAttempt source : AttemptId)
+    (failed : LastFailedNonOperatorResendBatchAttempt record failedAttempt)
+    (unknown : LastUnknownBatchAttempt record source) :
+    False := by
+  rcases failed with ⟨failedPrior, failedOrigin, _, failedHistory⟩
+  rcases unknown with ⟨unknownPrior, unknownOrigin, unknownHistory⟩
+  have sameHistory := failedHistory.symm.trans unknownHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  simp at sameLast
+
+/-- 通常 failed と failed operator resend は同じ record の最新結果にはなれない。 -/
+theorem failedNonOperatorResend_not_anyFailedOperatorResend
+    (record : BatchRecord) (failedAttempt source : AttemptId)
+    (failed : LastFailedNonOperatorResendBatchAttempt record failedAttempt)
+    (resendFailed : LastFailedOperatorResendBatchAttempt record source) :
+    False := by
+  rcases failed with ⟨failedPrior, failedOrigin, originNotResend, failedHistory⟩
+  rcases resendFailed with ⟨resendPrior, resendHistory⟩
+  have sameHistory := failedHistory.symm.trans resendHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  have sameEntry :
+      (⟨failedAttempt, failedOrigin, some SendResult.failed⟩ : BatchAttempt) =
+        ⟨source, .operatorResend, some SendResult.failed⟩ := by
+    have someEq :
+        some (⟨failedAttempt, failedOrigin, some SendResult.failed⟩ : BatchAttempt) =
+          some (⟨source, .operatorResend, some SendResult.failed⟩ : BatchAttempt) := by
+      simpa using sameLast
+    exact Option.some.inj someEq
+  have originEq := congrArg BatchAttempt.origin sameEntry
+  exact originNotResend originEq
+
+/-- completed result は同じ record の最新 attempt として再開できない。 -/
+theorem completedBatchAttempt_not_anyLastStarted
+    (record : BatchRecord) (completedAttempt latestAttempt : AttemptId)
+    (completed : LastCompletedBatchAttempt record completedAttempt)
+    (latest : LastStartedBatchAttempt record latestAttempt) :
+    False := by
+  rcases completed with ⟨completedPrior, completedOrigin, completedHistory⟩
+  rcases latest with ⟨latestPrior, latestOrigin, latestHistory⟩
+  have sameHistory := completedHistory.symm.trans latestHistory
+  have sameLast := congrArg List.getLast? sameHistory
+  simp at sameLast
+
+/-- completed result は recovery / operator resend の source にならない。 -/
+theorem completedBatchAttempt_no_replay_source
+    (record : BatchRecord) (completedAttempt source : AttemptId)
+    (completed : LastCompletedBatchAttempt record completedAttempt) :
+    ¬ LastUnknownBatchAttempt record source ∧
+      ¬ LastFailedOperatorResendBatchAttempt record source := by
+  constructor
+  · intro unknown
+    rcases completed with ⟨completedPrior, completedOrigin, completedHistory⟩
+    rcases unknown with ⟨unknownPrior, unknownOrigin, unknownHistory⟩
+    have sameHistory := completedHistory.symm.trans unknownHistory
+    have sameLast := congrArg List.getLast? sameHistory
+    simp at sameLast
+  · intro failedResend
+    rcases completed with ⟨completedPrior, completedOrigin, completedHistory⟩
+    rcases failedResend with ⟨resendPrior, resendHistory⟩
+    have sameHistory := completedHistory.symm.trans resendHistory
+    have sameLast := congrArg List.getLast? sameHistory
+    simp at sameLast
+
+/-- completed owner は全 batch transition 後も履歴に残る。 -/
+theorem batchInputCompletedOwner_step
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owner : BatchInputCompletedOwner id s) :
+    BatchInputCompletedOwner id t := by
+  rcases owner with ⟨ownerBatch, ownerRecord, completedAttempt, ownerPresent,
+    ownerIdentity, ownerMember, completed⟩
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projection⟩
+  · rcases accepted with ⟨_, _, _, stateEq⟩
+    subst t
+    exact ⟨ownerBatch, ownerRecord, completedAttempt,
+      by simpa [acceptBatchMemberState] using ownerPresent,
+      ownerIdentity, ownerMember, completed⟩
+  · cases batchStep with
+    | @batchSendStarted s batch members attempt batchObs
+        historyUnique batchUnused membersValid attemptFresh
+        attemptFreshInFlowState membersPending coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          rw [batchUnused] at ownerPresent
+          cases ownerPresent
+        · refine ⟨ownerBatch, ownerRecord, completedAttempt, ?_,
+            ownerIdentity, ownerMember, completed⟩
+          simpa [batchSendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchSendResult s batch record attempt result historyUnique
+        recordPresent recordIdentity recordUnique latest membersLastAttempt
+        membersDispatched notCompleted =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          exact False.elim
+            (completedBatchAttempt_not_anyLastStarted record completedAttempt
+              attempt completed latest)
+        · refine ⟨ownerBatch, ownerRecord, completedAttempt, ?_,
+            ownerIdentity, ownerMember, completed⟩
+          simpa [batchSendResultState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          have sourceUnknown' : LastUnknownBatchAttempt record source := by
+            rcases sourceUnknown with ⟨prior, origin, _, history⟩
+            exact ⟨prior, origin, history⟩
+          exact False.elim
+            ((completedBatchAttempt_no_replay_source record completedAttempt source
+              completed).1 sourceUnknown')
+        · refine ⟨ownerBatch, ownerRecord, completedAttempt, ?_,
+            ownerIdentity, ownerMember, completed⟩
+          simpa [batchRecoverySendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchOperatorResendStarted s batch record source attempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          have noReplaySource :=
+            completedBatchAttempt_no_replay_source record completedAttempt source
+              completed
+          rcases sourceAllowed with unknown | failedResend
+          · exact False.elim (noReplaySource.1 unknown)
+          · exact False.elim (noReplaySource.2 failedResend)
+        · refine ⟨ownerBatch, ownerRecord, completedAttempt, ?_,
+            ownerIdentity, ownerMember, completed⟩
+          simpa [batchOperatorResendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+
+/-- completed owner の後は recovery/resend source がなく、新しい dispatch は出ない。 -/
+theorem batchInputReplayStep_completed_no_dispatch
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owners : BatchInputOwnerInvariant id s)
+    (completedOwner : BatchInputCompletedOwner id s) :
+    ∀ attempt, .dispatched id attempt ∉ obs := by
+  rcases completedOwner with ⟨ownerBatch, ownerRecord, completedAttempt,
+    ownerPresent, ownerIdentity, ownerMember, completed⟩
+  have itemDispatched :=
+    owners.1 ownerBatch ownerRecord ownerPresent ownerIdentity ownerMember
+  intro attempt observed
+  obtain ⟨batch, record, source, recordPresent, recordIdentity,
+    memberPresent, sourceCase⟩ :=
+    batchInputReplayStep_dispatch_source step itemDispatched observed
+  have sameBatch := owners.2 ownerBatch ownerRecord batch record
+    ownerPresent ownerIdentity ownerMember recordPresent recordIdentity
+    memberPresent
+  have recordPresentAtOwner : s.batchHistory ownerBatch = some record := by
+    simpa [sameBatch] using recordPresent
+  have recordEq : record = ownerRecord :=
+    Option.some.inj (recordPresentAtOwner.symm.trans ownerPresent)
+  subst record
+  have noReplaySource :=
+    completedBatchAttempt_no_replay_source ownerRecord completedAttempt source
+      completed
+  rcases sourceCase with ⟨_, sourceUnknown⟩ | ⟨_, sourceAllowed⟩
+  · have sourceUnknown' : LastUnknownBatchAttempt ownerRecord source := by
+      rcases sourceUnknown with ⟨prior, origin, _, history⟩
+      exact ⟨prior, origin, history⟩
+    exact False.elim (noReplaySource.1 sourceUnknown')
+  · rcases sourceAllowed with unknown | failedResend
+    · exact False.elim (noReplaySource.1 unknown)
+    · exact False.elim (noReplaySource.2 failedResend)
+
+/-- 通常 failed owner はどの batch transition でも同じ record のまま保たれる。 -/
+theorem batchInputFailedNonOperatorOwner_step
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owner : BatchInputFailedNonOperatorOwner id s) :
+    BatchInputFailedNonOperatorOwner id t := by
+  rcases owner with ⟨ownerBatch, ownerRecord, failedAttempt, ownerPresent,
+    ownerIdentity, ownerMember, failed⟩
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projection⟩
+  · rcases accepted with ⟨_, _, _, stateEq⟩
+    subst t
+    exact ⟨ownerBatch, ownerRecord, failedAttempt,
+      by simpa [acceptBatchMemberState] using ownerPresent,
+      ownerIdentity, ownerMember, failed⟩
+  · cases batchStep with
+    | @batchSendStarted s batch members attempt batchObs
+        historyUnique batchUnused membersValid attemptFresh
+        attemptFreshInFlowState membersPending coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          rw [batchUnused] at ownerPresent
+          cases ownerPresent
+        · refine ⟨ownerBatch, ownerRecord, failedAttempt, ?_,
+            ownerIdentity, ownerMember, failed⟩
+          simpa [batchSendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchSendResult s batch record attempt result historyUnique
+        recordPresent recordIdentity recordUnique latest membersLastAttempt
+        membersDispatched notCompleted =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          exact False.elim
+            (failedNonOperatorResend_not_lastStarted record failedAttempt attempt
+              failed latest)
+        · refine ⟨ownerBatch, ownerRecord, failedAttempt, ?_,
+            ownerIdentity, ownerMember, failed⟩
+          simpa [batchSendResultState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          have sourceUnknown' : LastUnknownBatchAttempt record source := by
+            rcases sourceUnknown with ⟨prior, origin, _, history⟩
+            exact ⟨prior, origin, history⟩
+          exact False.elim
+            (failedNonOperatorResend_not_anyUnknown record failedAttempt source
+              failed sourceUnknown')
+        · refine ⟨ownerBatch, ownerRecord, failedAttempt, ?_,
+            ownerIdentity, ownerMember, failed⟩
+          simpa [batchRecoverySendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchOperatorResendStarted s batch record source attempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          rcases sourceAllowed with unknown | resendFailed
+          · exact False.elim
+              (failedNonOperatorResend_not_anyUnknown record failedAttempt source
+                failed unknown)
+          · exact False.elim
+              (failedNonOperatorResend_not_anyFailedOperatorResend record
+                failedAttempt source failed resendFailed)
+        · refine ⟨ownerBatch, ownerRecord, failedAttempt, ?_,
+            ownerIdentity, ownerMember, failed⟩
+          simpa [batchOperatorResendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+
+/-- result 以外の input replay 遷移は、operator-resend の最新 origin を保つ。 -/
+theorem batchInputLatestOperatorResendOwner_step
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owner : BatchInputLatestOperatorResendOwner id s) :
+    BatchInputLatestOperatorResendOwner id t := by
+  rcases owner with ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+    ownerPresent, ownerIdentity, ownerMember, ownerHistory⟩
+  rcases step with accepted | ⟨batchEvent, batchObs, batchStep, projection⟩
+  · rcases accepted with ⟨_, _, _, stateEq⟩
+    subst t
+    exact ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+      by simpa [acceptBatchMemberState] using ownerPresent,
+      ownerIdentity, ownerMember, ownerHistory⟩
+  · cases batchStep with
+    | @batchSendStarted s batch members attempt batchObs
+        historyUnique batchUnused membersValid attemptFresh
+        attemptFreshInFlowState membersPending coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          rw [batchUnused] at ownerPresent
+          cases ownerPresent
+        · refine ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+            ?_, ownerIdentity, ownerMember, ownerHistory⟩
+          simpa [batchSendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchSendResult s batch record attempt result historyUnique
+        recordPresent recordIdentity recordUnique latest membersLastAttempt
+        membersDispatched notCompleted =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          obtain ⟨newPrior, resultHistory⟩ :=
+            recordBatchResult_preserves_latest_resend_origin record attempt result
+              recordUnique latest ⟨prior, oldAttempt, oldResult, ownerHistory⟩
+          refine ⟨batch, recordBatchResult record attempt result, newPrior,
+            attempt, some result, ?_, recordIdentity, ?_, resultHistory⟩
+          · simp [batchSendResultState, setBatchRecord]
+          · simpa [recordBatchResult] using ownerMember
+        · refine ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+            ?_, ownerIdentity, ownerMember, ownerHistory⟩
+          simpa [batchSendResultState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceUnknown membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          exact False.elim
+            (latestOperatorResend_not_restartSource record source
+              ⟨prior, oldAttempt, oldResult, ownerHistory⟩ sourceUnknown)
+        · refine ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+            ?_, ownerIdentity, ownerMember, ownerHistory⟩
+          simpa [batchRecoverySendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+    | @batchOperatorResendStarted s batch record source attempt batchObs
+        historyUnique recordPresent recordIdentity membersValid recordUnique
+        sourceAllowed membersLastAttempt membersDispatched attemptFresh
+        attemptFreshInFlowState coverage =>
+        by_cases sameBatch : ownerBatch = batch
+        · rw [sameBatch] at ownerPresent
+          have recordEq : ownerRecord = record :=
+            Option.some.inj (ownerPresent.symm.trans recordPresent)
+          subst ownerRecord
+          let newRecord : BatchRecord :=
+            { record with attempts := record.attempts ++
+              [{ attempt := attempt, origin := .operatorResend, result := none }] }
+          refine ⟨batch, newRecord,
+            (prior ++ [⟨oldAttempt, .operatorResend, oldResult⟩]),
+            attempt, none, ?_, ?_, ?_, ?_⟩
+          · simp [batchOperatorResendStartedState, setBatchRecord, newRecord]
+          · simp [newRecord, recordIdentity]
+          · simpa [newRecord, ownerHistory] using ownerMember
+          · simp [newRecord, ownerHistory, List.append_assoc]
+        · refine ⟨ownerBatch, ownerRecord, prior, oldAttempt, oldResult,
+            ?_, ownerIdentity, ownerMember, ownerHistory⟩
+          simpa [batchOperatorResendStartedState, setBatchRecord, sameBatch] using
+            ownerPresent
+
+/-- 通常 failed owner の後には、その input を含む resend/recovery source がない。 -/
+theorem batchInputReplayStep_failedNonOperator_no_dispatch
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owners : BatchInputOwnerInvariant id s)
+    (failedOwner : BatchInputFailedNonOperatorOwner id s) :
+    ∀ attempt, .dispatched id attempt ∉ obs := by
+  rcases failedOwner with ⟨ownerBatch, ownerRecord, failedAttempt, ownerPresent,
+    ownerIdentity, ownerMember, failed⟩
+  have itemDispatched :=
+    owners.1 ownerBatch ownerRecord ownerPresent ownerIdentity ownerMember
+  intro attempt observed
+  obtain ⟨batch, record, source, recordPresent, recordIdentity,
+    memberPresent, sourceCase⟩ :=
+    batchInputReplayStep_dispatch_source step itemDispatched observed
+  have sameBatch := owners.2 ownerBatch ownerRecord batch record
+    ownerPresent ownerIdentity ownerMember recordPresent recordIdentity
+    memberPresent
+  have recordPresentAtOwner : s.batchHistory ownerBatch = some record := by
+    simpa [sameBatch] using recordPresent
+  have recordEq : record = ownerRecord :=
+    Option.some.inj (recordPresentAtOwner.symm.trans ownerPresent)
+  subst record
+  rcases sourceCase with ⟨_, sourceUnknown⟩ | ⟨_, sourceAllowed⟩
+  · have sourceUnknown' : LastUnknownBatchAttempt ownerRecord source := by
+      rcases sourceUnknown with ⟨prior, origin, _, history⟩
+      exact ⟨prior, origin, history⟩
+    exact False.elim
+      (failedNonOperatorResend_not_anyUnknown ownerRecord failedAttempt source
+        failed sourceUnknown')
+  · rcases sourceAllowed with sourceUnknown | resendFailed
+    · exact False.elim
+        (failedNonOperatorResend_not_anyUnknown ownerRecord failedAttempt source
+          failed sourceUnknown)
+    · exact False.elim
+        (failedNonOperatorResend_not_anyFailedOperatorResend ownerRecord
+          failedAttempt source failed resendFailed)
+
+/-- operator resend が最新 origin の間、dispatch は operator resend event に限る。 -/
+theorem batchInputReplayStep_latestResend_dispatch_only
+    {id : EventId} {s t : State} {event : Event} {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (owners : BatchInputOwnerInvariant id s)
+    (resendOwner : BatchInputLatestOperatorResendOwner id s) :
+    ∀ attempt, .dispatched id attempt ∈ obs →
+      event = .operatorResend id attempt := by
+  rcases resendOwner with ⟨ownerBatch, ownerRecord, prior, oldAttempt, result,
+    ownerPresent, ownerIdentity, ownerMember, ownerHistory⟩
+  have itemDispatched :=
+    owners.1 ownerBatch ownerRecord ownerPresent ownerIdentity ownerMember
+  intro attempt observed
+  obtain ⟨batch, record, source, recordPresent, recordIdentity,
+    memberPresent, sourceCase⟩ :=
+    batchInputReplayStep_dispatch_source step itemDispatched observed
+  have sameBatch := owners.2 ownerBatch ownerRecord batch record
+    ownerPresent ownerIdentity ownerMember recordPresent recordIdentity
+    memberPresent
+  have recordPresentAtOwner : s.batchHistory ownerBatch = some record := by
+    simpa [sameBatch] using recordPresent
+  have recordEq : record = ownerRecord :=
+    Option.some.inj (recordPresentAtOwner.symm.trans ownerPresent)
+  subst record
+  rcases sourceCase with ⟨_, sourceUnknown⟩ | ⟨eventEq, _⟩
+  · exact False.elim
+      (latestOperatorResend_not_restartSource ownerRecord source
+        ⟨prior, oldAttempt, result, ownerHistory⟩ sourceUnknown)
+  · exact eventEq
+
+/-- 通常 failed result 後の任意の有限 suffix に対象 input の dispatch はない。 -/
+theorem batchInputReplayRun_failedNonOperator_no_dispatch
+    {id : EventId} {s t : State} {trace : List (Event × List Observation)}
+    {priorTrace : List (Event × List Observation)}
+    (run : Run (BatchInputReplayStep id) s trace t)
+    (prefixInvariant : BatchInputReplayPrefixInvariant id priorTrace s)
+    (failedOwner : BatchInputFailedNonOperatorOwner id s) :
+    ¬ Dispatched trace id := by
+  induction run generalizing priorTrace with
+  | nil _ =>
+      simp [Dispatched, Observed]
+  | @cons s middle t event obs rest first restRun inductionHypothesis =>
+      intro dispatched
+      rcases dispatched with ⟨attempt, entry, entryPresent, observed⟩
+      rcases List.mem_cons.mp entryPresent with head | tail
+      · subst entry
+        exact batchInputReplayStep_failedNonOperator_no_dispatch first
+          prefixInvariant.1 failedOwner attempt observed
+      · have nextPrefix :=
+          batchInputReplayPrefixInvariant_step first prefixInvariant
+        have nextFailed := batchInputFailedNonOperatorOwner_step first failedOwner
+        exact inductionHypothesis nextPrefix nextFailed
+          ⟨attempt, entry, tail, observed⟩
+
+/-- completed result 後の任意の有限 suffix に対象 input の dispatch はない。 -/
+theorem batchInputReplayRun_completed_no_dispatch
+    {id : EventId} {s t : State} {trace : List (Event × List Observation)}
+    {priorTrace : List (Event × List Observation)}
+    (run : Run (BatchInputReplayStep id) s trace t)
+    (prefixInvariant : BatchInputReplayPrefixInvariant id priorTrace s)
+    (completedOwner : BatchInputCompletedOwner id s) :
+    ¬ Dispatched trace id := by
+  induction run generalizing priorTrace with
+  | nil _ =>
+      simp [Dispatched, Observed]
+  | @cons s middle t event obs rest first restRun inductionHypothesis =>
+      intro dispatched
+      rcases dispatched with ⟨attempt, entry, entryPresent, observed⟩
+      rcases List.mem_cons.mp entryPresent with head | tail
+      · subst entry
+        exact batchInputReplayStep_completed_no_dispatch first
+          prefixInvariant.1 completedOwner attempt observed
+      · have nextPrefix :=
+          batchInputReplayPrefixInvariant_step first prefixInvariant
+        have nextCompleted := batchInputCompletedOwner_step first completedOwner
+        exact inductionHypothesis nextPrefix nextCompleted
+          ⟨attempt, entry, tail, observed⟩
+
+/-- failed operator resend 後の任意 suffix では dispatch event がすべて operator resend。 -/
+theorem batchInputReplayRun_failedOperatorResend_dispatch_only
+    {id : EventId} {s t : State} {trace : List (Event × List Observation)}
+    {priorTrace : List (Event × List Observation)}
+    (run : Run (BatchInputReplayStep id) s trace t)
+    (prefixInvariant : BatchInputReplayPrefixInvariant id priorTrace s)
+    (resendOwner : BatchInputLatestOperatorResendOwner id s) :
+    ExplicitOperatorResendDispatchOnly trace id := by
+  induction run generalizing priorTrace with
+  | nil _ =>
+      intro entry entryPresent attempt observed
+      simp at entryPresent
+  | @cons s middle t event obs rest first restRun inductionHypothesis =>
+      intro entry entryPresent attempt observed
+      rcases List.mem_cons.mp entryPresent with head | tail
+      · subst entry
+        exact batchInputReplayStep_latestResend_dispatch_only first
+          prefixInvariant.1 resendOwner attempt observed
+      · have nextPrefix :=
+          batchInputReplayPrefixInvariant_step first prefixInvariant
+        have nextResend := batchInputLatestOperatorResendOwner_step first resendOwner
+        exact inductionHypothesis nextPrefix nextResend entry tail attempt observed
+
 /-- unknown result 後の有限 suffix では dispatch は既存の二つの例外だけ。 -/
 theorem batchInputReplayRun_unknown_dispatch_only
     {id : EventId} {s t : State} {trace : List (Event × List Observation)}
@@ -756,6 +2696,135 @@ theorem batchInputReplay_unknown_NoAutomaticInputReplay_clause
     rw [obsEmpty] at observed
     simp at observed
   · exact batchInputReplayRun_unknown_dispatch_only run targetDispatched
+
+/-- input 射影で acceptance として出る operator input は対象 ID だけである。 -/
+theorem projectBatchInputEvent_no_accepted
+    {projectedId : EventId} {s t : State} {batchEvent : Event}
+    {batchObs : List Observation}
+    (step : BatchRecoveryStep s batchEvent batchObs t) :
+    ∀ observedId kind,
+      .accepted observedId kind ∉
+        (projectBatchInputEvent projectedId s batchEvent batchObs).2 := by
+  cases step with
+  | @batchSendStarted s batch members attempt batchObs
+      historyUnique batchUnused membersValid attemptFresh
+      attemptFreshInFlowState membersPending coverage =>
+      intro observedId kind accepted
+      simp only [projectBatchInputEvent] at accepted
+      split at accepted <;> simp at accepted
+  | @batchSendResult s batch record attempt result historyUnique recordPresent
+      recordIdentity recordUnique latest membersLastAttempt membersDispatched
+      attemptNotCompleted =>
+      intro observedId kind accepted
+      simp only [projectBatchInputEvent, recordPresent] at accepted
+      split at accepted <;> simp at accepted
+  | @batchRecoverySendStarted s batch record source attempt envelope batchObs
+      historyUnique recordPresent recordIdentity membersValid recordUnique
+      sourceUnknown membersLastAttempt membersDispatched attemptFresh
+      attemptFreshInFlowState coverage =>
+      intro observedId kind accepted
+      simp only [projectBatchInputEvent, recordPresent] at accepted
+      split at accepted <;> simp at accepted
+  | @batchOperatorResendStarted s batch record source attempt batchObs
+      historyUnique recordPresent recordIdentity membersValid recordUnique
+      sourceAllowed membersLastAttempt membersDispatched attemptFresh
+      attemptFreshInFlowState coverage =>
+      intro observedId kind accepted
+      simp only [projectBatchInputEvent, recordPresent] at accepted
+      split at accepted <;> simp at accepted
+
+theorem batchInputReplayStep_acceptOperatorInput_id
+    {id observedId : EventId} {s t : State} {event : Event}
+    {obs : List Observation}
+    (step : BatchInputReplayStep id s event obs t)
+    (accepted : .accepted observedId .operatorInput ∈ obs) :
+    observedId = id := by
+  rcases step with ⟨_, obsEq, _, _⟩ |
+    ⟨batchEvent, batchObs, batchStep, projection⟩
+  · have acceptedSingleton :
+        Observation.accepted observedId .operatorInput ∈
+          [Observation.accepted id .operatorInput] := by
+      simpa [obsEq] using accepted
+    simpa using List.mem_singleton.mp acceptedSingleton
+  · have noAccepted :=
+      projectBatchInputEvent_no_accepted (projectedId := id) batchStep
+        observedId .operatorInput
+    have projectedObs := congrArg Prod.snd projection
+    change (projectBatchInputEvent id s batchEvent batchObs).2 = obs at projectedObs
+    rw [← projectedObs] at accepted
+    exact (noAccepted accepted).elim
+
+/-- 実行 trace の acceptance observation も対象 operator input ID に限られる。 -/
+theorem batchInputReplayRun_acceptOperatorInput_id
+    {id observedId : EventId} {s t : State}
+    {trace : List (Event × List Observation)}
+    (run : Run (BatchInputReplayStep id) s trace t)
+    (accepted : Observed trace (.accepted observedId .operatorInput)) :
+    observedId = id := by
+  induction run with
+  | nil _ =>
+      simp [Observed] at accepted
+  | @cons s middle t event obs rest first restRun inductionHypothesis =>
+      rcases accepted with ⟨entry, entryPresent, observed⟩
+      rcases List.mem_cons.mp entryPresent with head | tail
+      · subst entry
+        exact batchInputReplayStep_acceptOperatorInput_id first observed
+      · exact inductionHypothesis ⟨entry, tail, observed⟩
+
+/-- operator input 射影は既存の `NoAutomaticInputReplay` 契約を満たす。 -/
+theorem batchInputReplay_noAutomaticInputReplay (id : EventId) :
+    NoAutomaticInputReplay (BatchReplayInitial id) (BatchInputReplayStep id) := by
+  intro start before s t u attempt result observedId obs after
+  intro initial runBefore accepted dispatched resultNotCompleted resultStep runAfter
+  have observedIdEq :=
+    batchInputReplayRun_acceptOperatorInput_id runBefore accepted
+  subst observedId
+  have prefixBefore :=
+    batchInputReplayRun_prefixInvariant_initial initial runBefore
+  obtain ⟨_, obsEmpty, _⟩ :=
+    batchInputReplayStep_send_result_target_dispatched resultStep
+  refine ⟨?_, ?_⟩
+  · intro next observed
+    rw [obsEmpty] at observed
+    simp at observed
+  · constructor
+    · intro failedCondition
+      cases result with
+      | completed => simp at failedCondition
+      | unknown => simp at failedCondition
+      | failed =>
+          have failedStep : BatchInputReplayStep id s
+              (.sendResult attempt .failed) obs t := by
+            simpa using resultStep
+          have failedClass :=
+            batchInputReplayStep_failedResult_owner prefixBefore failedStep
+          have prefixAfter :=
+            batchInputReplayPrefixInvariant_step resultStep prefixBefore
+          rcases failedClass with normal | resend
+          · rcases normal with ⟨notRecorded, failedOwner⟩
+            refine ⟨?_, ?_⟩
+            · intro recorded
+              exact False.elim (notRecorded recorded)
+            · intro _
+              exact batchInputReplayRun_failedNonOperator_no_dispatch runAfter
+                prefixAfter failedOwner
+          · rcases resend with ⟨recorded, resendOwner⟩
+            refine ⟨?_, ?_⟩
+            · intro _
+              exact batchInputReplayRun_failedOperatorResend_dispatch_only runAfter
+                prefixAfter resendOwner
+            · intro notRecorded
+              exact False.elim (notRecorded recorded)
+    · intro unknownCondition
+      cases result with
+      | completed => simp at unknownCondition
+      | failed => simp at unknownCondition
+      | unknown =>
+          have unknownStep : BatchInputReplayStep id s
+              (.sendResult attempt .unknown) obs t := by
+            simpa using resultStep
+          exact (batchInputReplay_unknown_NoAutomaticInputReplay_clause
+            unknownStep runAfter).2
 
 /-- `List.Perm` coverage は各 member ID の dispatch をちょうど反映する。 -/
 theorem batch_observation_mem_iff

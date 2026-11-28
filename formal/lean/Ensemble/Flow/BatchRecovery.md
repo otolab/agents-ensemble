@@ -33,6 +33,10 @@ recovery は同じ batch の直近 unknown attempt だけを source にできる
 
 `mixed_input_replay_trace_reachable` は、operator input と worker を含む非空 batch を受理、初回 send-start、unknown result、restart recovery の順で通す。`mixed_input_restart_and_operator_resend_trace_reachable` は同じ accepted batch から `.operatorResend` までを含む trace を構成する。従って accepted、初回 send-start の抽象記録、元 attempt の結果、復旧 attempt と結果の対応、operator resend が、一つの batch 記録とその input 射影で結び付く。
 
+全域性は witness とは別に示す。`BatchInputReplayPrefixInvariant` は、owner の一意性、batch ledger 全体での attempt ID 一意性、input trace と ledger attempt の双方向対応をまとめる。`batchInputReplayRun_prefixInvariant_initial` は `BatchReplayInitial` の空 history から全ての `BatchInputReplayStep` を帰納し、この invariant を任意の有限 trace prefix で保つ。`BatchReplayInitial` が要求する初期条件は batch history が空、対象 item が未受理、全 ID の `lastAttempt` が空、全 attempt が未完了である。別 batch の更新は owner record を書き換えず、初回 batch 作成は target input が pending であることを要求するため、既存 owner と競合しない。
+
+`batchInputReplayPrefix_resendRecorded_iff_latestResend` は、結果 event が指す最新 attempt について、prefix trace に `.operatorResend` dispatch が記録されていることと、同じ owner record の最新 attempt origin が operator resend であることを同値にする。reverse 側では owner 一意性と ledger 全域の attempt ID 一意性を使い、古い resend event を後続 attempt の source と取り違えない。result 更新が正確に最新 entry だけを書き換えることは `recordBatchResult_updates_exact_latest` が支える。
+
 既存 property の replay 条件との対応は次のとおり。
 
 | 直近 attempt の結果・origin | 許される後続 dispatch |
@@ -40,11 +44,13 @@ recovery は同じ batch の直近 unknown attempt だけを source にできる
 | 通常送信の `failed` | recovery は unknown source 条件で拒否される。operator resend も unknown または failed operator resend を source に要求するため拒否される。 |
 | `unknown`（operator resend 以外） | process restart recovery または明示 operator resend。input projection はそれぞれ既存の `.restartRecoveryDispatch` / `.operatorResend` に写す。`batchInputReplayRun_unknown_dispatch_only` は、dispatched 済み input の任意の有限 suffix で dispatch event がこの二つに限られることを示す。 |
 | operator resend の `failed` | restart recovery は origin 条件により拒否される。次の resend を開始できる source は `LastFailedOperatorResendBatchAttempt` に限られ、その event は `.operatorResend` に写る。既存 `NoAutomaticInputReplay` の operator-only 例外に対応する。 |
-| `completed` | attempt は recovery / operator resend の source にならない。既存 Flow の ack-only 境界を維持し、再 dispatch を追加しない。 |
+| `completed` | attempt は recovery / operator resend の source にならない。`batchInputReplayRun_completed_no_dispatch` は completed record を保つ任意有限 suffix で対象 input の dispatch がないことを示す。既存 Flow の ack-only 境界を維持する。 |
 
-`NoAutomaticInputReplay` の既存契約では、通常 failed 後は同じ ID を再 dispatch せず、unknown 後は restart recovery / operator resend を許し、失敗した operator resend の後は operator resend event に限る。batch relation はその判断に使う event と同じ ID / attempt を供給する。`batchInputReplay_unknown_NoAutomaticInputReplay_clause` は unknown result の observation が空であることと、任意の有限 suffix の dispatch event が restart recovery / operator resend に限られることを示す。`failedNonOperatorResend_no_replay_source` と `failedOperatorResend_not_restart_source` は failed source の区別を証明し、固定 witness では通常 failed / completed の recovery・operator resend を負例で確認する。
+`batchInputReplay_noAutomaticInputReplay` は既存 `NoAutomaticInputReplay` 定義を変更せず、`BatchReplayInitial` と `BatchInputReplayStep` に対して契約全体を証明する。通常 failed の suffix 補題は、failed record が後続遷移でも保たれ、その最新結果が unknown / failed operator resend の source 条件を満たせないことから dispatch 不在を示す。operator resend failed の suffix 補題は、最新 resend origin の保存と recovery source の排除を帰納し、後続の dispatch event を `.operatorResend` に限る。unknown branch は `batchInputReplayRun_unknown_dispatch_only` と `batchInputReplay_unknown_NoAutomaticInputReplay_clause` で既存の二例外に接続する。どの branch でも result event 自体の observation は空である。
 
-この formalization は `NoAutomaticInputReplay` 定義を変更せず、かつ batch 射影に適用できる event 対応と unknown suffix clause を示す。failed 後の source gate は transition relation の条件として定義している。event tag は process restart や TTY operator の実際の選択を検証するものではない。結果分類、環境準備、operator 操作の実装もモデル化しない。
+既存 `NoAutomaticInputReplay` は completed result を前提から除く（`result ≠ .completed`）。completed をその property の範囲に含めたとは解釈しない。completed 後の非再送は別に、`batchInputReplayStep_completedResult_owner` が ledger の最終結果を記録し、`batchInputReplayRun_completed_no_dispatch` が任意有限 suffix の dispatch 不在を証明する。
+
+これらは `BatchInputReplayStep` 上の抽象契約である。event tag は process restart や TTY operator の実際の選択を検証しない。結果分類、環境準備、operator 操作の実装もモデル化しない。
 
 ## 観測の整合性と証明例
 
