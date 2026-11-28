@@ -9,6 +9,7 @@ open Ensemble.Flow
 
 #print axioms batch_recovery_observation_consistent
 #print axioms batch_observation_consistent
+#print axioms batchRecoveryStep_processRestartNotice_separate_from_members
 #print axioms failedOperatorResend_not_restart_source
 #print axioms failedNonOperatorResend_no_replay_source
 #print axioms setBatchMemberAttempts_of_mem
@@ -84,5 +85,6 @@ open Ensemble.Flow
 #print axioms completed_attempt_cannot_start_recovery
 #print axioms completed_attempt_cannot_start_operator_resend
 #print axioms recovery_rejects_wrong_source_attempt
+#print axioms recovery_rejects_missing_process_restart_notice
 #print axioms recovery_rejects_wrong_member_kind
 #print axioms prefix_before_recovery_is_incomplete

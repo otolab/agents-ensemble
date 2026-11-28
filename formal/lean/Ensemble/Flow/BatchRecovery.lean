@@ -361,6 +361,8 @@ def batchOperatorResendStartedState (s : State) (batch : BatchId)
 抽象 batch 遷移。初回記録は batch send-start と同時であり、member の dispatch 観測を一段で出す。
 結果は batch / attempt の組に記録する。recovery は直近の unknown attempt のみを参照し、
 同じ batch・kind・ID の全 member を新しい共通 attempt で一段に dispatch する。
+process restart recovery では `.processRestartNotice` envelope を必須とし、notice は
+member list と dispatch observation の対象から分けて表す。
 `schedule` の一般的意味は変更せず、この relation で concrete refinement も主張しない。
 -/
 inductive BatchRecoveryStep : Transition where
@@ -405,7 +407,8 @@ inductive BatchRecoveryStep : Transition where
         s.items member.id = some ⟨member.kind, .dispatched⟩)
       (attemptFresh : ¬ BatchAttemptRecorded s.batchHistory attempt)
       (attemptFreshInFlowState : BatchAttemptFreshInFlowState s attempt)
-      (coverage : obs.Perm (BatchMemberObservations record.members attempt)) :
+      (coverage : obs.Perm (BatchMemberObservations record.members attempt))
+      (noticeRequired : envelope = .processRestartNotice) :
       BatchRecoveryStep s (.batchRecoverySendStarted batch source attempt envelope) obs
         (batchRecoverySendStartedState s batch record attempt)
   | batchOperatorResendStarted {s : State} {batch : BatchId} {record : BatchRecord}
@@ -2867,6 +2870,25 @@ theorem batch_recovery_observation_consistent :
       refine ⟨hdispatched, hdispatched, ?_⟩
       exact setBatchMemberAttempts_of_mem s.lastAttempt _ attempt member hmember
 
+/-- process restart recovery event は通知付きであり、観測 coverage は batch member のみ。 -/
+theorem batchRecoveryStep_processRestartNotice_separate_from_members
+    {s t : State} {batch : BatchId} {source attempt : AttemptId}
+    {envelope : BatchRecoveryEnvelope} {obs : List Observation}
+    (step : BatchRecoveryStep s
+      (.batchRecoverySendStarted batch source attempt envelope) obs t) :
+    envelope = .processRestartNotice ∧
+      ∃ record, s.batchHistory batch = some record ∧ record.id = batch ∧
+        obs.Perm (BatchMemberObservations record.members attempt) := by
+  refine ⟨?_, ?_⟩
+  · cases step with
+    | batchRecoverySendStarted _ _ _ _ _ _ _ _ _ _ _ noticeRequired =>
+        exact noticeRequired
+  · obtain ⟨record, recordPresent, recordIdentity, _, coverage, _⟩ :=
+      batch_recovery_observation_consistent
+        (s := s) (t := t) (batch := batch) (source := source)
+        (attempt := attempt) (envelope := envelope) (obs := obs) step
+    exact ⟨record, recordPresent, recordIdentity, coverage⟩
+
 /-- operator resend も全 member を一段で更新・観測する。 -/
 theorem batch_operator_resend_observation_consistent :
     ∀ s t batch source attempt obs,
@@ -3082,7 +3104,7 @@ theorem batch_observation_consistent :
             simp [batchSendResultState, hitem]
   | batchRecoverySendStarted historyUnique recordPresent recordIdentity
       membersValid recordUnique sourceUnknown membersLastAttempt membersDispatched
-      attemptFresh attemptFreshInFlowState coverage =>
+      attemptFresh attemptFreshInFlowState coverage _noticeRequired =>
       rename_i batch _record source attempt envelope
       have whole := batch_recovery_observation_consistent
         (s := s) (t := batchRecoverySendStartedState s batch _record attempt)
@@ -3590,6 +3612,7 @@ theorem mixed_batch_recovery_started :
       simp [mixedAfterUnknown, mixedAfterStart, batchSendResultState,
         batchSendStartedState, setBatchMemberAttempts, mixedMembers, mixedInitial]
   · simp [mixedMembers, mixedUnknownRecord, BatchMemberObservations]
+  · rfl
 
 /-- attempt 3 は unknown batch ledger で未使用。 -/
 theorem mixedAttempt3Fresh : ¬ BatchAttemptRecorded mixedAfterUnknown.batchHistory 3 := by
@@ -3812,7 +3835,7 @@ theorem recovery_accepts_reordered_members :
       (.batchRecoverySendStarted 7 1 2 .processRestartNotice)
       [.dispatched 20 2, .dispatched 10 2] t := by
   refine ⟨mixedAfterRecovery,
-    BatchRecoveryStep.batchRecoverySendStarted ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_⟩
+    BatchRecoveryStep.batchRecoverySendStarted ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_⟩
   · exact mixedAfterUnknownAttemptHistoryUnique
   · rfl
   · rfl
@@ -3838,6 +3861,7 @@ theorem recovery_accepts_reordered_members :
       simp [mixedAfterUnknown, mixedAfterStart, batchSendResultState,
         batchSendStartedState, setBatchMemberAttempts, mixedMembers, mixedInitial]
   · simp [BatchMemberObservations, mixedMembers, List.Perm.swap]
+  · rfl
 
 /-- ID 差し替えまたは member ごとの attempt 不一致は完全 coverage にならない。 -/
 theorem recovery_rejects_replaced_or_mismatched_attempt :
@@ -3980,6 +4004,16 @@ theorem recovery_rejects_wrong_source_attempt :
   cases priorAttempts with
   | nil => simp at history
   | cons first rest => simp at history
+
+/-- process restart notice を欠く `.none` envelope の recovery は遷移できない。 -/
+theorem recovery_rejects_missing_process_restart_notice :
+    ¬ ∃ obs t, BatchRecoveryStep mixedAfterUnknown
+      (.batchRecoverySendStarted 7 1 2 .none) obs t := by
+  intro h
+  obtain ⟨obs, t, step⟩ := h
+  have notice := batchRecoveryStep_processRestartNotice_separate_from_members step
+  exact (by decide : (BatchRecoveryEnvelope.none : BatchRecoveryEnvelope) ≠
+    .processRestartNotice) notice.1
 
 /-- record と state の kind が食い違うと、batch recovery を適用できない。 -/
 def mixedWrongKindState : State :=
