@@ -1,9 +1,9 @@
 # ADR 0091: conductor の結果不明 send に対する保守的な retry budget
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-30
 - Related: [Issue #855](https://github.com/otolab/agents-ensemble/issues/855), [Issue #896](https://github.com/otolab/agents-ensemble/issues/896), [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #918](https://github.com/otolab/agents-ensemble/issues/918), [Issue #932](https://github.com/otolab/agents-ensemble/issues/932), [#897 ADR work instruction](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7271359222), [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md), [ADR 0087](0087-conductor-dispatch-transition-core.md), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md), [#897 operator agreement: unknown invocation](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270322561), [#897 operator agreement: marker and crash boundary](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270462264)
-- Supersedes in part, if accepted: [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md) の自動 send 回数を実 invocation 数で数える判断と、3 invocation を物理的な上限とする記述に限る
+- Supersedes in part: [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md) の自動 send 回数を実 invocation 数で数える判断と、3 invocation を物理的な上限とする記述に限る
 
 ## Context
 
@@ -20,9 +20,9 @@ send invocation の直前に出す `conductor.send.started` と既存 `sendCount
 ### 適用範囲
 
 - 対象は ADR 0088 の Issue workflow における同一 logical batch の**自動 send retry budget**と、その目安に達したときの自動送信停止・operator 案内である。
-- 本 ADR が受け入れられた場合、ADR 0088 §4 の「合計3回まで」「実際の invocation 数で数える」とする retry-count の規則、および同節の `Retry exhausted` が物理的上限到達を意味する部分を本 ADR の規則に置き換える。ADR 0088 §5 のこの停止 gate への参照も、厳密な上限ではなく本 ADR の budget threshold を指すものとして読む。
+- 本 ADR により、ADR 0088 §4 の「合計3回まで」「実際の invocation 数で数える」とする retry-count の規則、および同節の `Retry exhausted` が物理的上限到達を意味する部分を置き換える。ADR 0088 §5 のこの停止 gate への参照も、厳密な上限ではなく本 ADR の budget threshold を指すものとして読む。
 - ADR 0088 の他の判断は維持する。ADR 0072 への既存の部分 supersede 範囲も変更しない。
-- これは将来契約の変更案である。受け入れられるまでは ADR 0088 が現行の承認済み将来契約であり、現行 runtime の挙動は lifecycle 文書の As-Is に従う。
+- これは Issue workflow の将来契約であり、durable inbox 等の実装済み挙動を記述するものではない。現行 runtime の挙動は lifecycle 文書の As-Is に従う。
 
 ### retry budget と3回の意味
 
@@ -97,8 +97,7 @@ Flow 変更が必要となった場合も、Flow 更新は新しい契約判断�
 ## Consequences
 
 - operator が確認する3回相当の数値は、無闇な自動 retry を抑える目安であり、物理 invocation 数の証明や絶対上限ではない。保守的な計上による早めの停止と、明示 resend による実 invocation 数の超過が起こりうる。
-- 本 ADR が `proposed` の間は、この内容は採択前の案である。merge だけでは ADR 0088 の承認済み retry-count 規則を変更せず、dispatch lifecycle 文書も現行の参照を保つ。したがって #897 は retry-count 契約の確定を前提とする作業について blocker が残る。
-- operator がこの方針を明示的に採択した場合、採択を反映する commit をこの PR に追加できる。その場合は本 ADR を `accepted` にし、ADR 0088 は Status 行のみを「0091 により retry-count 規則の一部を supersede」と更新し、ADR index の 0088 / 0091 の状態を反映し、[conductor dispatch lifecycle](../conductor-dispatch-lifecycle.md) の将来契約参照を「0088 の他の条項を維持し、retry count / 3回の意味は0091に従う」と更新する。ADR 0088 の本文と lifecycle の As-Is 記述は書き換えない。採択前にこれらの更新を適用して承認済みと示すことはしない。
-- 採択・merge 後の正本は分担する。retry unit と3回相当での停止案内は ADR 0091、その他の batch / inbox / recovery 契約は ADR 0088、現在の実装説明は lifecycle の As-Is である。ADR index は状態と部分 supersede の案内を示す。operator が提案のみの merge を選ぶ場合は ADR 0088 と現 lifecycle の参照が引き続き承認済み将来契約であり、#897 の blocker も解消しない。
+- この PR の merge により本 ADR の retry-count 判断が採択される。ADR 0088 は Status 行のみを本 ADR による部分 supersede とし、本文は変更しない。ADR index と [conductor dispatch lifecycle](../conductor-dispatch-lifecycle.md) の将来契約参照も同じ PR で更新する。lifecycle の As-Is 記述は現行 runtime が変わらないため維持する。
+- merge 後の正本は分担する。retry unit と3回相当での停止案内は ADR 0091、その他の batch / inbox / recovery 契約は ADR 0088、現在の実装説明は lifecycle の As-Is である。ADR index は両 ADR の状態と部分 supersede の範囲を示す。
 - durable marker、保存失敗時の送信可否、曖昧な commit の解決、operator status の内訳は実装に影響する。これらは本 ADR で選んだ保証として扱わず、実装案と障害 trace をレビュー可能にしてから決める。
 - この判断は provider が request を受理したこと、worker/conductor 内部の処理段階、tool や外部副作用の回数、durable restore、有限時間内の回復を保証しない。ADR 0088 が明示する application commit と power-loss の境界も変えない。

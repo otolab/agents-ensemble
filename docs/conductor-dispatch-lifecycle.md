@@ -6,7 +6,7 @@
 
 ## 将来契約の参照
 
-[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する承認済み将来契約を記録する。これは現行 runtime には未実装である。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
+[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する将来契約を記録する。[ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md) はそのうち、自動 send の retry-count の単位と3回相当で停止・operator 案内を行う意味だけを部分 supersede する。ADR 0088 のその他の batch / inbox / recovery 判断は維持する。いずれも現行 runtime には未実装である。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
 
 ## 状態の正本
 
@@ -189,6 +189,7 @@ Core 間の abstract event identity は trace 上で受理項目を結び付け�
 
 - [ADR 0056](adr/0056-permission-stall-dispatch-hold.md): dispatch hold 中の permission stall。
 - [ADR 0072](adr/0072-conductor-dispatch-lifecycle-and-recovery-boundary.md): single lease、no replay、recovery inbox、confirmation gate。
-- [ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md): Issue workflow の durable inbox と restart recovery の承認済み将来契約。現行未実装。
+- [ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md): Issue workflow の durable inbox と restart recovery の将来契約。retry-count と3回の意味は ADR 0091 により部分 supersede。現行未実装。
+- [ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md): invocation 不明分を保守的に数える retry budget と、3回相当での停止・operator 案内。将来契約。marker の保存方式・commit 不明時の動作は未決。
 - [ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md): Lean を中間言語とする Phase 0 / Phase 1 の位置づけ。
 - [ADR 0087](adr/0087-conductor-dispatch-transition-core.md): transition core と execution layer の分離、trace 接続。
