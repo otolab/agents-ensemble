@@ -195,26 +195,30 @@ export function resolveConductorPiResourcePaths(options: {
   config?: EnsembleConfig;
   env?: NodeJS.ProcessEnv;
 }): { agentDir?: string; projectDir: string } {
+  const env = options.env ?? process.env;
+  const home = env.HOME || homedir();
   const configured = options.config?.conductor?.pi;
-  const agentDir =
-    configured?.agentDir ??
-    (options.env ?? process.env).PI_CODING_AGENT_DIR;
+  const agentDir = configured?.agentDir ?? env.PI_CODING_AGENT_DIR;
   return {
     ...(agentDir
-      ? { agentDir: resolveConfiguredPath(agentDir, options.repoRoot) }
+      ? { agentDir: resolveConfiguredPath(agentDir, options.repoRoot, home) }
       : {}),
     projectDir: configured?.projectDir
-      ? resolveConfiguredPath(configured.projectDir, options.repoRoot)
+      ? resolveConfiguredPath(configured.projectDir, options.repoRoot, home)
       : join(options.repoRoot, '.ensemble', 'pi'),
   };
 }
 
-function resolveConfiguredPath(path: string, repoRoot: string): string {
+function resolveConfiguredPath(
+  path: string,
+  repoRoot: string,
+  home: string,
+): string {
   if (path === '~') {
-    return homedir();
+    return home;
   }
   if (path.startsWith('~/')) {
-    return join(homedir(), path.slice(2));
+    return join(home, path.slice(2));
   }
   return isAbsolute(path) ? path : resolve(repoRoot, path);
 }

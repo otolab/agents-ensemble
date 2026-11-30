@@ -1265,6 +1265,60 @@ describe('PiConductorAgent', () => {
     await conductor.close();
   });
 
+  it('keeps Pi HOME .agents skills discovery independent from agentDir', async () => {
+    const isolatedHome = join(cwd, 'isolated-home');
+    const trustedProjectRoot = join(cwd, 'trusted-project');
+    const workerCwd = join(trustedProjectRoot, 'worktrees', 'issue-921');
+    const homeSkillDir = join(
+      isolatedHome,
+      '.agents',
+      'skills',
+      'home-skill',
+    );
+    const ancestorSkillDir = join(
+      trustedProjectRoot,
+      '.agents',
+      'skills',
+      'ancestor-skill',
+    );
+    await Promise.all([
+      mkdir(homeSkillDir, { recursive: true }),
+      mkdir(ancestorSkillDir, { recursive: true }),
+      mkdir(workerCwd, { recursive: true }),
+    ]);
+    await writeFile(
+      join(homeSkillDir, 'SKILL.md'),
+      '---\ndescription: skill from the isolated HOME\n---\nhome skill',
+    );
+    await writeFile(
+      join(ancestorSkillDir, 'SKILL.md'),
+      '---\ndescription: skill from a trusted cwd ancestor\n---\nancestor skill',
+    );
+    vi.stubEnv('HOME', isolatedHome);
+
+    const conductor = await createPiAgent({
+      cwd: workerCwd,
+      pi: { agentDir: join(cwd, 'separate-agent-dir') },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'issue session system',
+    });
+
+    const sessionOptions = mockCreateAgentSession.mock.calls[0]![0];
+    expect(sessionOptions.resourceLoader.getSkills().skills).toContainEqual(
+      expect.objectContaining({
+        name: 'home-skill',
+        filePath: join(homeSkillDir, 'SKILL.md'),
+      }),
+    );
+    expect(sessionOptions.resourceLoader.getSkills().skills).toContainEqual(
+      expect.objectContaining({
+        name: 'ancestor-skill',
+        filePath: join(ancestorSkillDir, 'SKILL.md'),
+      }),
+    );
+    await conductor.close();
+  });
+
   it('opts out of internal Pi extensions and keeps only explicitly supplied tools', async () => {
     const conductor = await createPiAgent({
       cwd,

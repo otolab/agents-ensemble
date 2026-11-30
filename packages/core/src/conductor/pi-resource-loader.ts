@@ -167,7 +167,7 @@ export function resolvePiResourceRoots(
   options: PiResourceLoaderOptions,
 ): PiResourceRoots {
   const env = options.env ?? process.env;
-  const home = options.home ?? homedir();
+  const home = options.home ?? (env.HOME || homedir());
   return {
     agentDir: resolveRootPath(
       options.pi?.agentDir ?? env.PI_CODING_AGENT_DIR,
