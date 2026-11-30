@@ -356,7 +356,7 @@ legacy location に残る session data は読み取り対象にせず、runtime 
 
 operator-agent の `list_operator_sessions` は `issueUrl` / `conductorAgentId` でも絞り込めます。同一 Issue の複数 run は別々の Store として返し、各行の `conductorAgentId` を後続照会に使います。`openQuestionHistory` は Open Questions YAML を正本として全状態の質問・回答を返します。YAML が見つからない旧 session だけは `SessionResumeStore.openQuestions` の互換コピーを使い、出力元を明示します。YAML が壊れている場合は履歴を `unavailable` とし、古い互換コピーへ黙って切り替えません。保存 worker 名と profile 上の worker 構成も別々に示し、構成にあるのに session record がない worker を識別できます。
 
-`list_worker_messages` は Issue URL、run の `conductorAgentId`、worker 名を使って保存 ACP transcript を読みます。対応 preset でも保存 session record や transcript が見つからない場合は `unavailable` と理由を返します。worker prompt lifecycle / failure event は harness log sink へ出ますが SessionResumeStore には保存されません。終了 JSON の `workerFailureCount` から失敗件数は分かりますが、どの worker かは分かりません。worker ごとの failure を特定できるのは captured harness log など詳細を残した記録がある場合に限られます。session record や transcript がないことを prompt failure と解釈してはいけません。
+`list_worker_messages` は Issue URL、run の `conductorAgentId`、worker 名を使って保存 ACP transcript を読みます。対応 preset でも保存 session record や transcript が見つからない場合は `unavailable` と理由を返します。worker prompt lifecycle telemetry と `worker.failed` event は SessionLogger の sink へ best effort で出力されますが、event 自体は SessionResumeStore に保存されず、sink が永続化する保証もありません。これとは別に、SessionResumeStore の `workerFailures[name]` には worker ごとの失敗試行の詳細履歴が保存され、`ensemble session show` で確認できます。終了 JSON の `workerFailureCount` は集計件数だけを示し、worker 名や失敗理由は含みません。Store の保存結果が不確かな場合は新しい履歴の永続化を保証できず、出力済みの event / log も best effort の記録にとどまります。`session show` は読み込んだ Store snapshot の内容を表示します。session record や transcript がないことを prompt failure と解釈してはいけません。
 
 ### legacy data の一括 inventory / copy
 
