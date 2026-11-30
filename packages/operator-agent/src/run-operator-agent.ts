@@ -328,6 +328,7 @@ export async function runOperatorAgent(
           operatorPiMcpMode: 'direct' as const,
           onCompactionEvent: (event) => {
             piActivity.listener?.({ kind: 'compaction', value: event });
+            if (event.type === 'input') return;
             const reason = { manual: '手動', threshold: '自動', overflow: 'context 超過' }[event.reason];
             if (event.type === 'start') {
               ttyChannels.harness(`operator: compaction 開始（${reason}）`);
