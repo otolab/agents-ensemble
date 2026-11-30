@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-11-30
-- Related: [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #932](https://github.com/otolab/agents-ensemble/issues/932), [#897 ADR work instruction](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7271359222), [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md), [#897 operator agreement: unknown invocation](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270322561), [#897 operator agreement: marker and crash boundary](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270462264)
+- Related: [Issue #855](https://github.com/otolab/agents-ensemble/issues/855), [Issue #896](https://github.com/otolab/agents-ensemble/issues/896), [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #918](https://github.com/otolab/agents-ensemble/issues/918), [Issue #932](https://github.com/otolab/agents-ensemble/issues/932), [#897 ADR work instruction](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7271359222), [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md), [ADR 0087](0087-conductor-dispatch-transition-core.md), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md), [#897 operator agreement: unknown invocation](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270322561), [#897 operator agreement: marker and crash boundary](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270462264)
 - Supersedes in part, if accepted: [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md) の自動 send 回数を実 invocation 数で数える判断と、3 invocation を物理的な上限とする記述に限る
 
 ## Context
@@ -43,9 +43,43 @@ send invocation の直前に出す `conductor.send.started` と既存 `sendCount
 | invocation 後、結果または記録の確定前の crash | invocation の有無・結果が不明なら1 unit として扱う。provider 処理が続いている可能性があり、restart 後の recovery send と外部副作用が重複しうる。 | provider の処理を照合・取消す共通手段はなく、重複を排除する方法も選定しない。 |
 | OS / 電源断 | ADR 0088 の application commit と fsync の境界を維持し、電源断後の marker 保持を追加保証しない。 | fsync や directory sync を導入するかは未選定。 |
 
-保守的な計上を実装で成立させるには、pre-invocation marker または同等の回復可能な記録が候補になる。一方で、marker を invocation より前に確定する方式は invocation が起きなかった attempt も予算に含める。記録を invocation 後にだけ確定する方式は crash によって過少計上しうる。marker 保存に失敗したとき送信を fail-closed にする案、commit 結果を読み直して確定する案、または別の回復手段を設ける案にはそれぞれ異なる利用者影響があるが、operator は現時点でその選択をしていない。本 ADR はいずれも採択せず、実装 PR は具体案と crash trace を示して判断を求める。
+保存失敗と commit 結果不明には、少なくとも次の実装上の選択肢がある。表は利用者への帰結を比較するものであり、いずれかを本 ADR で選んだものではない。
+
+| 選択肢 | 利用者への帰結 | retry budget との関係・限界 |
+|---|---|---|
+| marker 保存の失敗が分かった時点で fail-closed にし、send を始めない | batch を保持して停止・通知する。保存が直るまで dispatch の可用性が下がり、長時間または無期限に待つ可能性がある。 | invocation 前に止められるため、その試行を実 invocation と誤認しない。ただし commit の成否が不明なら、永続状態を確認するまで再開できない。 |
+| commit 不明時に保存先を読み直して照合する | 読み直しが確定すれば停止時間を短くできる。照合中は send を待たせ、読み直しも失敗・不明なら停止と operator 通知が続く。 | marker が存在すれば invocation がなくても1単位を消費しうる。存在しないと確認できれば未消費として扱える。読み直しだけで電源断耐性や provider 状態は保証しない。 |
+| commit 不明を保守的に消費済みとして扱い、耐久記録が確認できるまで停止する | 早めに予算目安へ達し、明示選択を求める可能性がある。永続状態を確認できない間は自動送信を再開しないため、可用性が下がる。 | 過少計上を避ける方針と整合しやすいが、保存先が不明のまま process が再起動すれば消費記録自体を失うおそれがある。再起動後にも保守的な扱いを保つ durable な記録方式が別途要る。 |
+| 保存エラー後も send を続ける、または invocation 後にだけ記録する | 直ちに停止しないため短期の可用性は高い。一方、crash 後に同じ batch が再送されれば、利用者から見える副作用と記録上の retry 数が食い違う可能性がある。 | invocation が起きたのに記録が残らず、合意した保守的な計上を下回るおそれがある。現 ADR 案の方針を保証する実装にはならない。 |
+
+保存エラーの返却だけでは、旧 snapshot と新 snapshot のどちらが commit 済みか決められない。読み直し不能時に停止を続けるか、明示 resend / discard を可能にするか、停止状態を再起動後どう保持するかは未決である。operator は保存失敗時の具体動作を選んでいない。実装案では、各選択肢について保存開始・commit・応答喪失・読み直し・invocation・crash の順を示し、利用者に何を約束するかを改めて判断できるようにする。
 
 ここでいう同一 process 内の二重 invocation 防止は、単一 live lifecycle が同じ attempt を並行して二度開始しない既存 single-flight 境界を指す。process 再起動後に以前の provider 処理が残っている間に recovery send が始まる可能性は別であり、本 ADR はこれを禁止せず、重複の可能性を取り除かない。
+
+### #896 / #855 / #918 の形式モデルとの対応
+
+本節は retry budget の新しい Lean 保証を追加しない。#896 の conductor transition core と実行層の境界、#855 の合意済み性質、#918 / ADR 0088 の batch 契約を、この retry 方針がどこまで参照するかを明確にする。
+
+| 根拠 | 既存の意味 | 本 ADR 案との関係 |
+|---|---|---|
+| Issue #896 と ADR 0087 | To-Be conductor core は状態と event に対する一段遷移を扱い、外部 send、永続化、process lifecycle は実行層に残す。 | retry unit / marker は実 invocation や durable commit そのものを core event から証明しない。Lean 上の attempt/tag があっても、永続保存・provider 呼び出し・外部副作用の証明にはならない。 |
+| Issue #855 `RecoveryPossible` | Flow の到達可能な state に pending item があるとき、`RecoveryEvent` だけから `Eligible` へ至る有限経路が**存在する**という性質。環境が成功すること、その経路が実行されること、配信や期限を保証しない。 | この性質だけでは stopped state、durable restore、marker commit、retry count を扱わない。停止を含む concrete state から直接 RecoveryPossible を主張する根拠にはしない。 |
+| Issue #855 `NoAutomaticInputReplay` / scheduler properties | `NoAutomaticInputReplay` は同一 abstract operator-input ID の再 dispatch を対象にする。#918 が承認した restart recovery 等の例外も Flow の event domain に従う。scheduler fairness は eligibility が継続する場合の条件付き性質であり、実行層の send 応答を保証しない。 | batch 全体の再送・worker notification item の意味を operator-input 向け property に混ぜない。retry budget は別の count / stop gate であり、この性質の証明内容を増やさない。 |
+| Issue #918 / `Flow/BatchRecovery`、ADR 0088 | `BatchRecoveryObservationConsistent` は recovery 開始 event の観測と全 member の状態更新を対応づける。batch の membership・attempt・result を保ち、結果不明後の recovery を同じ batch のまとまりで表す。batch recovery の性質と operator-input の `NoAutomaticInputReplay` は別の対象を持つ。 | 本 ADR は同一 batch の identity・membership・再送境界を変えず、retry count の記録単位だけの変更案を示す。Flow の batch event は実 invocation や durable marker の存在を示さない。 |
+
+`RestoreRel` は、durable store から復元された concrete state と Flow state の間に置く**候補の関係名**であり、現行 Flow / Lean に定義済みの関係ではない。#897 がこの bridge を証明する場合、少なくとも次を示す必要がある。
+
+- 復元後の concrete pending item が対応する Flow item と同じ ID / kind を持ち、同一 batch の membership・attempt・結果分類・履歴を保つ。
+- concrete state に対する Flow state が初期 state から正当な event trace で到達可能であり、関係が core の対象 transition と観測について保たれる。単に任意の Flow state を選んで `RecoveryPossible` を適用しない。
+- Flow の有限 `RecoveryEvent` path を concrete core の有限経路へ持ち上げられる。これは回復環境がその経路を実行すること、send / provider が成功すること、外部副作用が一度だけ起きることを意味しない。
+- marker の存在は「invocation が確実に起きた」と読み替えない。commit 前後のどちらの concrete state から復元した場合も、その不確定さを対応関係が保持する。retry budget や保存成否まで Flow state に写さない場合、それらについて Flow theorem を主張しない。
+
+以上を満たす `RestoreRel` と有限経路の lifting が得られれば、Flow 自体に stopped state や durable store を追加せず、復元後に対応する reachable Flow state 上で既存 property を使える可能性がある。これは relation の定義・simulation・lifting の証明が必要な条件付き案であり、現時点で成立済みではない。次の場合は Flow の変更が必要かを再判断する。
+
+1. 要求が「復元後の対応 Flow state」ではなく、shutdown 直後の concrete state 自体に対する `RecoveryPossible` を直接含める場合。現行 Flow には stop / restore / 未開始 lease の状態・event がなく、停止後も正当な concrete trace を表現できない。
+2. batch、marker の不確定性、未開始 lease の解放を隠さず写す `RestoreRel` と有限経路 lifting が成立せず、Flow の現在の state / event domain で concrete trace を意味保存できない場合。
+
+Flow 変更が必要となった場合も、Flow 更新は新しい契約判断そのものを代替しない。停止後の保持・再開・lease 解放・不確定 marker の意味を先行判断し、#897 の受け入れ条件と既存性質を保った更新案を示す。いずれの条件も満たさないまま、停止 trace を前提から除くことや「全到達可能 state」と称する範囲を狭めることはしない。
 
 ### 維持する契約と対象外
 
@@ -63,6 +97,8 @@ send invocation の直前に出す `conductor.send.started` と既存 `sendCount
 ## Consequences
 
 - operator が確認する3回相当の数値は、無闇な自動 retry を抑える目安であり、物理 invocation 数の証明や絶対上限ではない。保守的な計上による早めの停止と、明示 resend による実 invocation 数の超過が起こりうる。
-- ADR 0088 の受け入れ時に、旧 ADR の本文は履歴として変更しない。新 ADR が受け入れられた時点で ADR 0088 の Status だけを部分 supersede に更新し、ADR index と dispatch lifecycle の将来契約への参照を更新する。現行 runtime の As-Is 記述は実装が変わらない限り維持する。
+- 本 ADR が `proposed` の間は、この内容は採択前の案である。merge だけでは ADR 0088 の承認済み retry-count 規則を変更せず、dispatch lifecycle 文書も現行の参照を保つ。したがって #897 は retry-count 契約の確定を前提とする作業について blocker が残る。
+- operator がこの方針を明示的に採択した場合、採択を反映する commit をこの PR に追加できる。その場合は本 ADR を `accepted` にし、ADR 0088 は Status 行のみを「0091 により retry-count 規則の一部を supersede」と更新し、ADR index の 0088 / 0091 の状態を反映し、[conductor dispatch lifecycle](../conductor-dispatch-lifecycle.md) の将来契約参照を「0088 の他の条項を維持し、retry count / 3回の意味は0091に従う」と更新する。ADR 0088 の本文と lifecycle の As-Is 記述は書き換えない。採択前にこれらの更新を適用して承認済みと示すことはしない。
+- 採択・merge 後の正本は分担する。retry unit と3回相当での停止案内は ADR 0091、その他の batch / inbox / recovery 契約は ADR 0088、現在の実装説明は lifecycle の As-Is である。ADR index は状態と部分 supersede の案内を示す。operator が提案のみの merge を選ぶ場合は ADR 0088 と現 lifecycle の参照が引き続き承認済み将来契約であり、#897 の blocker も解消しない。
 - durable marker、保存失敗時の送信可否、曖昧な commit の解決、operator status の内訳は実装に影響する。これらは本 ADR で選んだ保証として扱わず、実装案と障害 trace をレビュー可能にしてから決める。
 - この判断は provider が request を受理したこと、worker/conductor 内部の処理段階、tool や外部副作用の回数、durable restore、有限時間内の回復を保証しない。ADR 0088 が明示する application commit と power-loss の境界も変えない。
