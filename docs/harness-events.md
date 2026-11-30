@@ -60,7 +60,7 @@ stderr 整形: core の SessionLogEvent representation（`packages/core/src/repr
 | `conductor.send.started` | 各 `agent.send` 開始直前 | verbose 時のみ `[harness] conductor.send.started n=N source=...` | なし（TUI Workers ペインで `conductor: thinking`） |
 | `conductor.send.progress` | conductor ターン中の SDK ツール開始 | **なし**（log 相当。活動ログ / stderr には出さない [#161](https://github.com/otolab/agents-ensemble/issues/161)） | なし（TUI: 活動ヒントのみ。例: `conductor: reading`） |
 | `conductor.output_phase` | Pi conductor の thinking / writing 通知 | なし | TUI の状態行 |
-| `conductor.compaction` | Pi conductor の compaction 開始・終了 | 失敗時は `[harness]` と失敗ログ | TUI の状態行 |
+| `conductor.compaction` | Pi conductor の compaction 開始・終了 | 失敗時は `[harness]` と失敗ログ。3回連続失敗すると追加の `harness.warning` を1度表示し、成功・中断で連続失敗状態を解除 | TUI の状態行 |
 | `conductor.retry` | Pi conductor の provider / summarization retry | 最終失敗は `[harness]`、retry 開始・provider 最終失敗は失敗ログ | TUI の状態行 |
 | `conductor.send` | 各 `agent.send` 完了後 | 成功は verbose 時のみ `[harness] conductor.send n=N status=finished ...`。失敗は既定でも障害種別・復旧ヒント付き | `sendCount`, `lastRunStatus`, `lastResult`, `lastError`（TUI Workers ペインで `conductor: idle`） |
 | `conductor.outbound` | conductor の 1 send 中に `prompt_worker` で送った worker を send 完了時に集約 | `[harness] worker.prompt workers=N mode=conductor names=...` | なし |
@@ -68,7 +68,7 @@ stderr 整形: core の SessionLogEvent representation（`packages/core/src/repr
 | `worker.failed` | worker attach / prompt 失敗。該当 worker の pending permission は conductor への通知前に deny | `[harness] worker.failed name=... kind=... error=...` | `workerFailures` に追記 |
 | `permission.pending` | permission が pending 登録直後（`decidePermission`） | `[harness] permission.pending worker=... tool=... cmd=... id=...` | なし |
 | `permission.cleanup` | worker failure / teardown で pending permission を deny・解消した直後 | `[harness] permission.cleanup reason=worker.failed worker=... count=... ids=...` | なし |
-| `harness.warning` | [#125](https://github.com/otolab/agents-ensemble/issues/125) pending permission が閾値まで継続したとき（worker / attach の活動状態は問わない）。GitHub 認証トークン未解決時（#222）。dispatch hold reminder（既定 30 分ごと）。未完了 conductor send の operator 向け通知、recovery inbox 容量待ち、worker ACP thread の復旧時 | `[harness] warning: ...`（permission 停滞 / GitHub 認証不足 / dispatch hold reminder / send status・failure class・attempt ID・snapshot ID / worker の新 session 開始） | なし。permission 停滞時は同じ検知で conductor 向け `permission.stall` も 1 回 enqueue。dispatch hold reminder と recovery warning は operator 向けのみ。recovery 本文・raw error は含めない |
+| `harness.warning` | [#125](https://github.com/otolab/agents-ensemble/issues/125) pending permission が閾値まで継続したとき（worker / attach の活動状態は問わない）。GitHub 認証トークン未解決時（#222）。dispatch hold reminder（既定 30 分ごと）。未完了 conductor send の operator 向け通知、recovery inbox 容量待ち、worker ACP thread の復旧時。Pi compaction が3回連続で失敗したとき | `[harness] warning: ...`（permission 停滞 / GitHub 認証不足 / dispatch hold reminder / send status・failure class・attempt ID・snapshot ID / worker の新 session 開始 / compaction 連続失敗） | なし。permission 停滞時は同じ検知で conductor 向け `permission.stall` も 1 回 enqueue。dispatch hold reminder と recovery warning は operator 向けのみ。recovery 本文・raw error は含めない |
 | `worker.process.stderr` | worker 子プロセス（`agent acp`）の stderr 1 行 | `[harness] worker.stderr name=...` | なし（詳細は [session-logging.md](session-logging.md)） |
 | `conductor.auth.reconnect` | auth-like error 後の自動 `resume(sameId)` | `[auth] ...`（status と source を含む） | なし |
 | `conductor.auth.recovery` | 最終 `send` 結果が auth error のとき。resume の成功・失敗を含む | `[auth] ...`（PR #99 互換） | なし（詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md)） |

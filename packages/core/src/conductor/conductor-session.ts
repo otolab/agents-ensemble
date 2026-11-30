@@ -377,6 +377,7 @@ export interface ConductorSessionResult {
 }
 
 const OPEN_QUESTION_CONTROL_DRAIN_TIMEOUT_MS = 5_000;
+const COMPACTION_FAILURE_WARNING_THRESHOLD = 3;
 const RECORDED_ANSWER_UNKNOWN_DISPATCH = {
   outcome: 'unknown',
   answerStatus: 'recorded',
@@ -1735,6 +1736,8 @@ async function runConductorSessionWithStartupGuard(
     .registerAll(reportSessionStateTool)
     .registerAll(dispatchHoldTools);
 
+  let consecutiveCompactionFailures = 0;
+  let compactionFailureWarningEmitted = false;
   const conductorOptions: ConductorAgentCreateOptions = {
     cwd: conductorCwd,
     systemPrompt,
@@ -1774,7 +1777,29 @@ async function runConductorSessionWithStartupGuard(
             const logEvent = { type: 'conductor.compaction' as const, event };
             conductorFailureLog.emit(logEvent);
             sessionLogger.emit(logEvent);
+            if (event.type !== 'end') return;
+            if (event.outcome === 'failed') {
+              consecutiveCompactionFailures += 1;
+              if (
+                consecutiveCompactionFailures >=
+                  COMPACTION_FAILURE_WARNING_THRESHOLD &&
+                !compactionFailureWarningEmitted
+              ) {
+                compactionFailureWarningEmitted = true;
+                sessionLogger.emit({
+                  type: 'harness.warning',
+                  message:
+                    `Pi conductor の compaction が${COMPACTION_FAILURE_WARNING_THRESHOLD}回連続で失敗しました。` +
+                    '直近の会話は圧縮されていません。活動ログで失敗内容を確認してください。',
+                });
+              }
+              return;
+            }
+            consecutiveCompactionFailures = 0;
+            compactionFailureWarningEmitted = false;
           },
+          onWarning: (message) =>
+            sessionLogger.emit({ type: 'harness.warning', message }),
           onRetryEvent: (event) => {
             const logEvent = { type: 'conductor.retry' as const, event };
             conductorFailureLog.emit(logEvent);

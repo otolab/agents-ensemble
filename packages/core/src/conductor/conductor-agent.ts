@@ -51,6 +51,8 @@ export interface ConductorAgentCreateOptions {
   onRetryEvent?: (event: ConductorRetryEvent) => void;
   /** Pi backend only: observational compaction lifecycle notifications. */
   onCompactionEvent?: (event: ConductorCompactionEvent) => void;
+  /** Pi backend only: non-fatal settings and startup warnings. */
+  onWarning?: (message: string) => void;
   apiKey?: string;
   /**
    * Resolved model override. `default` selects the backend default; omission

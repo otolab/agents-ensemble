@@ -64,6 +64,7 @@ import type {
 import { markConductorAgentFactoryCleanupIncomplete } from './conductor-agent-factory-cleanup.js';
 import { toPiCodingAgentTools } from './conductor-tool-pi-adapter.js';
 import {
+  getUnknownPiCompactionModelOverrideKeys,
   getPiHeadlessSettingsManagerOverrides,
   getPiHeadlessSetting,
   getPiSkillsDiscoverySettingsOverrides,
@@ -1049,6 +1050,24 @@ async function createPiConductorSessionLocked(
     authContext,
     commandAuthRequestGate,
   );
+  const unknownCompactionModelOverrideKeys =
+    getUnknownPiCompactionModelOverrideKeys(resources.settings, [
+      ...authContext.modelRegistry.getAll(),
+      ...Object.entries(resources.models.providers).flatMap(
+        ([provider, config]) =>
+          (config.models ?? []).map((model) => ({ provider, id: model.id })),
+      ),
+      { provider: resolved.provider, id: resolved.modelId },
+    ]);
+  if (unknownCompactionModelOverrideKeys.length > 0) {
+    try {
+      options.onWarning?.(
+        `Pi の settings.json compaction.modelOverrides に既知のモデルと一致しないキーがあります: ${JSON.stringify(unknownCompactionModelOverrideKeys)}。キーは provider/id 形式で指定してください。一致しない設定は適用されません。`,
+      );
+    } catch {
+      // Observational callbacks cannot stop the Pi session from starting.
+    }
+  }
   const thinkingLevel =
     options.reasoning !== undefined
       ? resolvePiConductorThinkingLevel(
