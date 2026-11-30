@@ -1,0 +1,90 @@
+import Ensemble.Flow.BatchRecovery
+
+/-! # batch recovery 定理の axiom audit
+
+各定理の kernel 依存を表示する。許容するのは propext / Classical.choice / Quot.sound。
+-/
+
+open Ensemble.Flow
+
+#print axioms batch_recovery_observation_consistent
+#print axioms batch_observation_consistent
+#print axioms batchRecoveryStep_processRestartNotice_separate_from_members
+#print axioms failedOperatorResend_not_restart_source
+#print axioms failedNonOperatorResend_no_replay_source
+#print axioms setBatchMemberAttempts_of_mem
+#print axioms recordBatchResult_preserves_attempt_ids
+#print axioms recordBatchResult_preserves_unique_attempt_ids
+#print axioms recordBatchResult_updates_exact_latest
+#print axioms appendBatchAttempt_preserves_unique
+#print axioms batch_recovery_preserves_attempt_history_unique
+#print axioms batchInputReplayStep_dispatched_event
+#print axioms batchInputReplayStep_preserves_dispatched
+#print axioms batchInputReplayStep_send_result_target_dispatched
+#print axioms batchInputReplayStep_send_result_owner
+#print axioms batchAttemptEntry_eq_lastStarted
+#print axioms batchInputReplayPrefix_resendRecorded_iff_latestResend
+#print axioms batchInputReplayPrefixInvariant_initial
+#print axioms batchInputReplayPrefixInvariant_step
+#print axioms batchInputReplayRun_prefixInvariant_initial
+#print axioms batchInputReplayStep_dispatch_source
+#print axioms failedNonOperatorResend_not_lastStarted
+#print axioms failedNonOperatorResend_not_anyUnknown
+#print axioms failedNonOperatorResend_not_anyFailedOperatorResend
+#print axioms completedBatchAttempt_not_anyLastStarted
+#print axioms completedBatchAttempt_no_replay_source
+#print axioms batchInputCompletedOwner_step
+#print axioms batchInputReplayStep_completedResult_owner
+#print axioms batchInputReplayStep_completed_no_dispatch
+#print axioms batchInputReplayRun_completed_no_dispatch
+#print axioms latestOperatorResend_not_restartSource
+#print axioms batchInputReplayStep_failedResult_owner
+#print axioms batchInputFailedNonOperatorOwner_step
+#print axioms recordBatchResult_preserves_latest_resend_origin
+#print axioms batchInputLatestOperatorResendOwner_step
+#print axioms batchInputReplayRun_failedNonOperator_no_dispatch
+#print axioms batchInputReplayRun_failedOperatorResend_dispatch_only
+#print axioms batchInputReplay_noAutomaticInputReplay
+#print axioms batchInputReplayRun_unknown_dispatch_only
+#print axioms batchInputReplay_unknown_NoAutomaticInputReplay_clause
+#print axioms batch_send_started_records_exact_batch
+#print axioms mixed_input_projection_preserves_send_start
+#print axioms mixed_input_projection_preserves_unknown_result
+#print axioms mixed_input_projection_uses_restart_exception
+#print axioms mixed_worker_has_no_input_replay_projection
+#print axioms mixedUnknownHistory
+#print axioms mixedAttempt2Fresh
+#print axioms mixedMembersValid
+#print axioms mixedFailedHistory
+#print axioms mixedCompletedHistory
+#print axioms mixed_batch_send_started
+#print axioms mixed_batch_result_unknown
+#print axioms mixed_batch_recovery_started
+#print axioms mixed_input_recovery_is_valid_existing_exception
+#print axioms mixed_batch_recovery_reachable
+#print axioms mixedReplayInitial_valid
+#print axioms mixedReplayAccepted_eq_mixedInitial
+#print axioms mixed_replay_accept
+#print axioms mixed_replay_send_started
+#print axioms mixed_replay_unknown_result
+#print axioms mixed_replay_recovery_started
+#print axioms mixed_replay_operator_resend_started
+#print axioms mixed_input_replay_trace_reachable
+#print axioms mixed_input_restart_and_operator_resend_trace_reachable
+#print axioms mixed_batch_is_nonempty_and_mixed
+#print axioms mixed_batch_keeps_attempt_and_result_history
+#print axioms batch_recovery_input_projection_preserves_existing_exception
+#print axioms batch_result_projection_preserves_attempt_and_result
+#print axioms mixed_input_result_is_existing_send_result
+#print axioms recovery_rejects_missing_member
+#print axioms recovery_rejects_extra_member
+#print axioms recovery_accepts_reordered_members
+#print axioms recovery_rejects_replaced_or_mismatched_attempt
+#print axioms failed_attempt_cannot_start_recovery
+#print axioms failed_attempt_cannot_start_operator_resend
+#print axioms completed_attempt_cannot_start_recovery
+#print axioms completed_attempt_cannot_start_operator_resend
+#print axioms recovery_rejects_wrong_source_attempt
+#print axioms recovery_rejects_missing_process_restart_notice
+#print axioms recovery_rejects_wrong_member_kind
+#print axioms prefix_before_recovery_is_incomplete
