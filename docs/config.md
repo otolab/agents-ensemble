@@ -696,6 +696,10 @@ conductor は Pi 1.x の `createAgentSession` / `DefaultResourceLoader` を head
 | `compaction.*` | `settings-manager-override` | Pi の `AgentSession` が行う manual / automatic compaction。`enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides` だけを user → project の deep merge 結果から `SettingsManager` へ渡します。 |
 | `branchSummary.*` | `settings-manager-override` | Pi の branch summary。`reserveTokens` / `skipPrompt` だけを `compaction.*` と同じ merge 結果から `SettingsManager` へ渡します。 |
 
+`settings.json` の `compaction.modelOverrides` は、Pi の `SettingsManager` が参照するモデル別の token 設定です。キーは `provider/id` 形式で、たとえば `"myprovider/my-model"` のように指定します。`"my-model"` のように provider を省いたキーは一致せず、設定は適用されません。既知の Pi model に一致しないキーがあると、conductor 起動時に警告します。
+
+これは `models.json` の `providers.<provider>.modelOverrides` とは別の設定です。前者は全 provider 共通の `compaction` 設定で、キーに `provider/id` を使い、`reserveTokens` / `keepRecentTokens` を調整します。後者は特定 provider の model 定義を補正するもので、provider の内側では model ID だけをキーにします。たとえば `models.json` では `"my-model"` のように記述し、`contextWindow` や `maxTokens` などの model metadata を設定します。
+
 #### Pi 標準の `<cwd>/.pi/settings.json` との関係
 
 Pi SDK の file-backed `SettingsManager` は通常、`agentDir/settings.json` と `<cwd>/.pi/settings.json` を自動的に読み込みます。しかし headless conductor はこの経路を使わず、**`SettingsManager.inMemory()` にコード正本で allowlist した settings-manager チャネルだけを渡します**。したがって、`<cwd>/.pi/settings.json`（および Pi 標準の `agentDir/settings.json`）に書いた値が headless conductor へ漏れることはありません。

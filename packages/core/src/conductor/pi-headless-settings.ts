@@ -110,6 +110,20 @@ export function getPiHeadlessSettingsManagerOverrides(
   return overrides;
 }
 
+/** Return compaction override keys that do not identify a known Pi model. */
+export function getUnknownPiCompactionModelOverrideKeys(
+  settings: Record<string, unknown>,
+  knownModels: readonly { provider: string; id: string }[],
+): string[] {
+  const compaction = settings.compaction;
+  if (!isRecord(compaction) || !isRecord(compaction.modelOverrides)) return [];
+
+  const knownKeys = new Set(
+    knownModels.map((model) => `${model.provider}/${model.id}`),
+  );
+  return Object.keys(compaction.modelOverrides).filter((key) => !knownKeys.has(key));
+}
+
 function pickRecord(
   value: Record<string, unknown>,
   keys: readonly string[],

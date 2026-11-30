@@ -3507,6 +3507,7 @@ process.stdin.on('data', chunk => {
     let originalOptions!: ConductorAgentCreateOptions;
     mockCreate.mockImplementationOnce(async (options: ConductorAgentCreateOptions) => {
       originalOptions = options;
+      options.onWarning?.('Pi settings warning');
       options.onCompactionEvent?.({ type: 'start', reason: 'overflow' });
       options.onCompactionEvent?.({ type: 'end', reason: 'overflow', outcome: 'failed', errorMessage: 'failed' });
       options.onRetryEvent?.({ type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' });
@@ -3541,8 +3542,109 @@ process.stdin.on('data', chunk => {
       { type: 'conductor.compaction', event: { type: 'end', reason: 'overflow', outcome: 'failed', errorMessage: 'failed' } },
       { type: 'conductor.retry', event: { type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' } },
     ]);
+    expect(events).toContainEqual({
+      type: 'harness.warning',
+      message: 'Pi settings warning',
+    });
     originalOptions.onRetryEvent?.({ type: 'auto_retry_end', success: false, attempt: 3, finalError: 'late' });
     expect(await readFile(conductorFailureLogPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' }), 'utf8')).toBe(resumedLog);
+  });
+
+  it('warns once after three consecutive compaction failures and resets after a non-failure', async () => {
+    const events: SessionLogEvent[] = [];
+    const sessionLogger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    sessionLogger.subscribe((event) => events.push(event));
+    let conductorOptions!: ConductorAgentCreateOptions;
+    mockCreate.mockImplementationOnce(async (options: ConductorAgentCreateOptions) => {
+      conductorOptions = options;
+      return {
+        agentId: 'agent-test',
+        send: mockSend,
+        close: mockClose,
+        getUsage: createMockConductorGetUsage(),
+      };
+    });
+    await runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      sessionLogger,
+      profile: { conductor: { backend: 'pi' }, workers: [] },
+      permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: false,
+    });
+
+    const failed = {
+      type: 'end' as const,
+      reason: 'threshold' as const,
+      outcome: 'failed' as const,
+      errorMessage: 'not included in the operator warning',
+    };
+    const aborted = {
+      type: 'end' as const,
+      reason: 'manual' as const,
+      outcome: 'aborted' as const,
+    };
+    const succeeded = {
+      type: 'end' as const,
+      reason: 'threshold' as const,
+      outcome: 'success' as const,
+    };
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(aborted);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(0);
+
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+
+    conductorOptions.onCompactionEvent?.(succeeded);
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(2);
+
+    const warnings = events.filter(
+      (event) =>
+        event.type === 'harness.warning' &&
+        event.message.includes('compaction が3回連続で失敗'),
+    );
+    expect(warnings.every((event) => !event.message.includes('not included'))).toBe(true);
   });
 
   it('shares Pi tokens and successful compactions with get_session_usage while omitting estimated cost', async () => {

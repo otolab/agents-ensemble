@@ -1974,6 +1974,57 @@ describe('PiConductorAgent', () => {
     await conductor.close();
   });
 
+  it('warns only for compaction model override keys absent from known Pi models', async () => {
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(agentDir, 'settings.json'),
+      JSON.stringify({
+        compaction: {
+          modelOverrides: {
+            'anthropic/model-1': { reserveTokens: 1_000 },
+            'local/custom-model': { reserveTokens: 2_000 },
+            'model-1': { reserveTokens: 3_000 },
+            'missing/provider-model': { reserveTokens: 4_000 },
+          },
+        },
+      }),
+    );
+    await writeFile(
+      join(projectDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          local: {
+            api: 'openai-completions',
+            baseUrl: 'http://127.0.0.1:11434/v1',
+            models: [{ id: 'custom-model', contextWindow: 128_000, maxTokens: 8_000 }],
+            modelOverrides: {
+              'custom-model': { maxTokens: 7_000 },
+            },
+          },
+        },
+      }),
+    );
+    mockGetProviders.mockReturnValue(['anthropic']);
+    mockGetModels.mockReturnValue([{ id: 'model-1' }]);
+    const onWarning = vi.fn();
+
+    const conductor = await createPiAgent({
+      cwd,
+      pi: { agentDir, projectDir },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'system',
+      onWarning,
+    });
+
+    expect(onWarning).toHaveBeenCalledOnce();
+    expect(onWarning.mock.calls[0]?.[0]).toContain(
+      '["model-1","missing/provider-model"]',
+    );
+    expect(onWarning.mock.calls[0]?.[0]).toContain('provider/id');
+    await conductor.close();
+  });
+
   it('reapplies the startup settings snapshot after the Pi session reloads settings', async () => {
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
