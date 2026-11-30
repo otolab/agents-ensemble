@@ -107,7 +107,7 @@ it('delivers Pi SDK compaction events to operator activity while queued input pr
     await type('second\r');
     await vi.waitFor(() => expect(transcript).toContain('compaction 中断'));
     expect(transcript).toContain('compaction 開始（自動）');
-    expect(transcript).toContain('compaction 成功（このプロセスで 1 回、圧縮前 200 tokens）');
+    expect(transcript).toContain('compaction 成功（このプロセスで 1 回、圧縮前 200 tokens、圧縮後推定 80 tokens');
     expect(transcript).toContain('compaction 開始（手動）');
     expect(transcript).toContain('compaction 失敗: synthetic failure');
     expect(transcript).toContain('compaction 開始（context 超過）');

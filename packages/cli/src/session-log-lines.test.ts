@@ -8,10 +8,87 @@ import {
 } from './session-log-lines.js';
 
 describe('session-log-lines', () => {
-  it('logs Pi compaction and retry failures', () => {
-    expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'end', reason: 'overflow', outcome: 'failed', errorMessage: 'failed' } })).toContain('compaction failed');
+  it('logs compaction input diagnostics, outcomes, and successful usage', () => {
+    const input = formatHarnessLogBody({
+      type: 'conductor.compaction',
+      event: {
+        type: 'input',
+        reason: 'overflow',
+        messagesToSummarize: 7,
+        estimatedTokens: 1234,
+        tokensBefore: 4096,
+        isSplitTurn: true,
+      },
+    });
+    const failed = formatHarnessLogBody({
+      type: 'conductor.compaction',
+      event: {
+        type: 'end',
+        reason: 'overflow',
+        outcome: 'failed',
+        errorMessage: 'generation hit the token cap',
+      },
+    });
+    const success = formatHarnessLogBody({
+      type: 'conductor.compaction',
+      event: {
+        type: 'end',
+        reason: 'threshold',
+        outcome: 'success',
+        tokensBefore: 4096,
+        estimatedTokensAfter: 512,
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 80,
+          totalTokens: 1080,
+          reasoningTokens: 12,
+          cacheReadTokens: 4,
+          cacheWriteTokens: 2,
+        },
+      },
+    });
+
+    expect(input).toBe(
+      'conductor.compaction input reason=overflow messages=7 estimatedTokens=1234 tokensBefore=4096 isSplitTurn=true',
+    );
+    expect(failed).toContain('compaction failed');
+    expect(failed).toContain('generation hit the token cap');
+    expect(success).toContain('compaction success');
+    expect(success).toContain('estimatedTokensAfter=512');
+    expect(success).toContain('usage=input:1000,output:80,total:1080');
+    expect(success).toContain('reasoning=12');
+    expect(success).toContain('cacheRead=4');
+    expect(success).toContain('cacheWrite=2');
     expect(formatHarnessLogBody({ type: 'conductor.retry', event: { type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' } })).toContain('retry failed');
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'start', reason: 'overflow' } })).toBeUndefined();
+  });
+
+  it('keeps the input diagnostic visible alongside the existing failed compaction detail', () => {
+    const rows = [
+      formatHarnessLogBody({
+        type: 'conductor.compaction',
+        event: {
+          type: 'input',
+          reason: 'overflow',
+          messagesToSummarize: 3,
+          estimatedTokens: 900,
+          tokensBefore: 1500,
+          isSplitTurn: false,
+        },
+      }),
+      formatHarnessLogBody({
+        type: 'conductor.compaction',
+        event: {
+          type: 'end',
+          reason: 'overflow',
+          outcome: 'failed',
+          errorMessage: 'Auto-compaction failed',
+        },
+      }),
+    ];
+
+    expect(rows[0]).toContain('estimatedTokens=900');
+    expect(rows[1]).toContain('error=Auto-compaction failed');
   });
   it('includes operator delivery mode in verbose session log rows', () => {
     expect(

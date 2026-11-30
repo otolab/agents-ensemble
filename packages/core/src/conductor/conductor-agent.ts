@@ -24,7 +24,23 @@ export type ConductorRetryEvent =
   | { type: 'summarization_retry_finished' };
 export type ConductorCompactionEvent =
   | { type: 'start'; reason: 'manual' | 'threshold' | 'overflow' }
-  | { type: 'end'; reason: 'manual' | 'threshold' | 'overflow'; outcome: 'success' | 'failed' | 'aborted'; tokensBefore?: number; errorMessage?: string };
+  | {
+      type: 'input';
+      reason: 'manual' | 'threshold' | 'overflow';
+      messagesToSummarize: number;
+      estimatedTokens: number;
+      tokensBefore: number;
+      isSplitTurn: boolean;
+    }
+  | {
+      type: 'end';
+      reason: 'manual' | 'threshold' | 'overflow';
+      outcome: 'success' | 'failed' | 'aborted';
+      tokensBefore?: number;
+      estimatedTokensAfter?: number;
+      usage?: ConductorTokenUsage;
+      errorMessage?: string;
+    };
 
 /** Backend-neutral options used when creating or resuming a conductor. */
 export interface ConductorAgentCreateOptions {

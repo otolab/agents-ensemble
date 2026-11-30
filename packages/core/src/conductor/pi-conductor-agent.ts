@@ -26,6 +26,7 @@ import {
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
+  estimateTokens,
   DefaultResourceLoader,
   ModelRuntime,
   type ModelRuntimeAuthOverrides,
@@ -626,6 +627,12 @@ export class PiConductorAgent implements ConductorAgent {
                 ? 'failed'
                 : 'success',
             ...(event.result ? { tokensBefore: event.result.tokensBefore } : {}),
+            ...(event.result?.estimatedTokensAfter !== undefined
+              ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
+              : {}),
+            ...(event.result?.usage
+              ? { usage: toConductorCompactionUsage(event.result.usage) }
+              : {}),
             ...(event.errorMessage != null
               ? { errorMessage: event.errorMessage }
               : chunkedFailure ? { errorMessage: chunkedFailure } : {}),
@@ -1182,6 +1189,7 @@ async function createPiConductorSessionLocked(
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),
+      createPiCompactionTelemetryExtension(options.onCompactionEvent),
     ],
   });
   let session: AgentSession | undefined;
@@ -1436,6 +1444,34 @@ function createPiSystemPromptExtension(
       // Change only Pi's custom preamble. MCP/codemode sections assembled by
       // the official extensions remain intact on every request and resume.
       event.systemPromptOptions.customPrompt = systemPromptRef.value;
+    });
+  };
+}
+
+function createPiCompactionTelemetryExtension(
+  onCompactionEvent: ConductorAgentCreateOptions['onCompactionEvent'],
+): ExtensionFactory {
+  return (pi) => {
+    if (!onCompactionEvent) return;
+    pi.on('session_before_compact', (event) => {
+      // This observer only reads the preparation. A telemetry failure must not
+      // prevent Pi from proceeding with its compaction.
+      try {
+        const { preparation } = event;
+        onCompactionEvent({
+          type: 'input',
+          reason: event.reason,
+          messagesToSummarize: preparation.messagesToSummarize.length,
+          estimatedTokens: preparation.messagesToSummarize.reduce(
+            (total, message) => total + estimateTokens(message),
+            0,
+          ),
+          tokensBefore: preparation.tokensBefore,
+          isSplitTurn: preparation.isSplitTurn,
+        });
+      } catch {
+        // Telemetry is observational and cannot interrupt compaction.
+      }
     });
   };
 }
@@ -1817,6 +1853,21 @@ function toConductorTokenUsage(usage: AssistantMessage['usage']): ConductorToken
     totalTokens: usage.totalTokens,
     cacheReadTokens: usage.cacheRead,
     cacheWriteTokens: usage.cacheWrite,
+  };
+}
+
+function toConductorCompactionUsage(
+  usage: NonNullable<
+    NonNullable<
+      Extract<AgentSessionEvent, { type: 'compaction_end' }>['result']
+    >['usage']
+  >,
+): ConductorTokenUsage {
+  return {
+    ...toConductorTokenUsage(usage),
+    ...(usage.reasoning !== undefined
+      ? { reasoningTokens: usage.reasoning }
+      : {}),
   };
 }
 

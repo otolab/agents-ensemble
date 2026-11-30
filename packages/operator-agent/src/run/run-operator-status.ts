@@ -26,6 +26,7 @@ export function createOperatorStatus(
   const listener: NonNullable<OperatorPiActivity['listener']> = (notification) => {
     if (signal.aborted) return;
     const event = notification.value;
+    if (notification.kind === 'compaction' && event.type === 'input') return;
     if (event.type === 'start' || event.type === 'auto_retry_start' || event.type === 'summarization_retry_scheduled' || (event.type === 'summarization_retry_attempt_start' && !summaryRetry)) {
       if (baseStatus !== 'reconnecting') {
         baseStatus = isAgentSendInFlight() ? '処理中' : '待機中';
