@@ -940,6 +940,21 @@ describe('runConductorSession resume / shutdown', () => {
       .mockResolvedValueOnce(bootstrapFailed)
       .mockResolvedValueOnce(recreated)
       .mockResolvedValueOnce(restarted);
+    const recreationSnapshots: SessionResumeStore[] = [];
+    const persistResumeStore = sessionResumeStoreModule.saveSessionResumeStore;
+    vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+      .mockImplementation(async (path, store, owner, lease) => {
+        const worker = store.workers.implementer;
+        if (
+          worker?.acpSessionId === 'current-session-3' &&
+          worker.generations?.some(
+            (generation) => generation.nextSessionId === 'current-session-3',
+          )
+        ) {
+          recreationSnapshots.push(structuredClone(store));
+        }
+        return persistResumeStore(path, store, owner, lease);
+      });
     let tools: Parameters<typeof mockCreate>[0]['customTools'];
     mockCreate.mockImplementationOnce(async (options) => {
       tools = options.customTools;
@@ -1016,6 +1031,35 @@ describe('runConductorSession resume / shutdown', () => {
 
       await tools!.recreate_worker!.execute({ worker: 'implementer' });
       saved = await loadSessionResumeStore(storePath);
+      expect(recreationSnapshots).toHaveLength(1);
+      expect(recreationSnapshots[0]).toMatchObject({
+        workers: {
+          implementer: {
+            acpSessionId: 'current-session-3',
+            generations: [
+              {
+                acpSessionId: 'original-session',
+                nextSessionId: 'current-session-3',
+                reason: 'explicit',
+              },
+            ],
+          },
+        },
+        workerFailures: {
+          implementer: [
+            {
+              acpSessionId: 'issued-but-unconfigured-session',
+              restartSessionId: 'original-session',
+              error: 'config option could not be applied',
+            },
+            {
+              acpSessionId: 'bootstrap-failed-session',
+              restartSessionId: 'original-session',
+              error: 'bootstrap failed',
+            },
+          ],
+        },
+      });
       expect(saved?.workers.implementer?.acpSessionId).toBe('current-session-3');
       expect(saved?.workers.implementer?.generations).toMatchObject([
         {
@@ -1175,6 +1219,9 @@ describe('runConductorSession resume / shutdown', () => {
       expect((await loadSessionResumeStore(storePath))?.workers.implementer).toMatchObject({
         acpSessionId: 'saved-current-session',
       });
+      expect(
+        (await loadSessionResumeStore(storePath))?.workerFailures?.implementer,
+      ).toBeUndefined();
       expect(
         emitted.some(
           (event) =>
