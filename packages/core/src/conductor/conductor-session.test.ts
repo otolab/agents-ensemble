@@ -74,6 +74,7 @@ import {
 } from '../session/open-question-control.js';
 import * as openQuestionControlModule from '../session/open-question-control.js';
 import { SessionLogger, type SessionLogEvent } from './session/session-logger.js';
+import { formatSessionEventForConductor } from './session/format-session-event.js';
 import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
 import type { OperatorInputBindingApi } from './operator-input-binding.js';
@@ -885,6 +886,142 @@ describe('runConductorSession resume / shutdown', () => {
       await session;
     }
   });
+
+  it.each(['before', 'after'] as const)(
+    'does not report an initial attach ID as restartable when its Store save fails %s rename',
+    async (failurePoint) => {
+      stubUnusedControlServer();
+      const candidateId = `uncertain-first-session-${failurePoint}`;
+      const failedBridge = {
+        newSession: vi.fn().mockResolvedValue(candidateId),
+        loadSession: vi.fn(),
+        promptSession: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+        cancelSession: vi.fn(),
+      } as unknown as AcpBridge;
+      const connectAcp = vi.fn().mockResolvedValue(failedBridge);
+      const persist = sessionResumeStoreModule.saveSessionResumeStore;
+      let candidateSaveAttempts = 0;
+      vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+        .mockImplementation(async (path, store, owner, lease) => {
+          if (store.workers.implementer?.acpSessionId === candidateId) {
+            candidateSaveAttempts++;
+            if (failurePoint === 'after') {
+              await persist(path, store, owner, lease);
+            }
+            throw new Error(`injected ${failurePoint}-rename session ID save failure`);
+          }
+          return persist(path, store, owner, lease);
+        });
+
+      let tools: Parameters<typeof mockCreate>[0]['customTools'];
+      mockCreate.mockImplementationOnce(async (options) => {
+        tools = options.customTools;
+        return {
+          agentId: 'agent-test',
+          send: mockSend,
+          close: mockClose,
+          getUsage: createMockConductorGetUsage(),
+        };
+      });
+      mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+      const sessionLogger = new SessionLogger({
+        issueUrl: TEST_ISSUE.url,
+        repoRoot,
+      });
+      const emitted: SessionLogEvent[] = [];
+      sessionLogger.subscribe((event) => emitted.push(event));
+      const config = {
+        ...DEFAULT_ENSEMBLE_CONFIG,
+        session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+      };
+      const onPostLoopWait = vi.fn();
+      let api: OperatorInputBindingApi | undefined;
+      const session = runConductorSession({
+        issueUrl: TEST_ISSUE.url,
+        repoRoot,
+        profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+        ensembleConfig: config,
+        defaultAcp: { config, env: {} },
+        connectAcp,
+        workerWorktree: {
+          path: repoRoot,
+          branch: 'ensemble/issue-1',
+          issue: TEST_ISSUE,
+          inRepo: true,
+        },
+        permissionPipeline: new PermissionPipeline({}),
+        disableGitHubMonitor: true,
+        maxTurns: 5,
+        registerProcessSignalHandlers: false,
+        waitForOperatorExit: true,
+        onPostLoopWait,
+        sessionLogger,
+        bindOperatorInput: (binding) => { api = binding; },
+      });
+      const storePath = sessionResumeStorePath({
+        repoRoot,
+        conductorAgentId: 'agent-test',
+      });
+
+      try {
+        await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+        await tools!.prompt_worker!.execute({
+          worker: 'implementer',
+          instruction: 'trigger first attach',
+        });
+        await vi.waitFor(() => {
+          expect(emitted.some((event) => event.type === 'worker.failed')).toBe(true);
+          expect(
+            emitted.some(
+              (event) =>
+                event.type === 'harness.warning' &&
+                event.message.includes('failure history を SessionResumeStore に保存できませんでした'),
+            ),
+          ).toBe(true);
+        });
+
+        const failureEvent = emitted.find(
+          (event): event is Extract<SessionLogEvent, { type: 'worker.failed' }> =>
+            event.type === 'worker.failed',
+        );
+        expect(failureEvent?.failure).toMatchObject({
+          scope: 'worker',
+          failureStage: 'attach',
+          acpSessionId: candidateId,
+        });
+        expect(failureEvent?.failure.error).toContain('save outcome is unknown');
+        expect(failureEvent?.failure).not.toHaveProperty('restartSessionId');
+        const conductorMessage = formatSessionEventForConductor({
+          type: 'worker.failed',
+          failure: failureEvent!.failure,
+        });
+        expect(conductorMessage).toContain(`acpSessionId: ${candidateId}`);
+        expect(conductorMessage).not.toContain('restartSessionId');
+
+        expect(candidateSaveAttempts).toBe(1);
+        const saved = await loadSessionResumeStore(storePath);
+        expect(saved?.workers.implementer?.acpSessionId).toBe(
+          failurePoint === 'after' ? candidateId : undefined,
+        );
+        expect(saved?.workerFailures?.implementer).toBeUndefined();
+        expect(failedBridge.promptSession).not.toHaveBeenCalled();
+        expect(failedBridge.loadSession).not.toHaveBeenCalled();
+
+        await expect(
+          tools!.restart_worker!.execute({ worker: 'implementer' }),
+        ).rejects.toThrow();
+        await expect(
+          tools!.recreate_worker!.execute({ worker: 'implementer' }),
+        ).rejects.toThrow();
+        expect(connectAcp).toHaveBeenCalledOnce();
+        expect(failedBridge.newSession).toHaveBeenCalledOnce();
+      } finally {
+        api?.submit('/exit');
+        await session.catch(() => undefined);
+      }
+    },
+  );
 
   it('retains failed candidate IDs across repeated recreation and restarts only the current ID', async () => {
     stubUnusedControlServer();

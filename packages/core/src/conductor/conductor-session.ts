@@ -2210,7 +2210,9 @@ async function runConductorSessionWithStartupGuard(
           workerSession.runtime.cancelAllActivePrompts();
         }
         throw new Error(
-          `Worker "${notification.name}" ACP session ID could not be saved; the previous saved session ID was retained.`,
+          previous
+            ? `Worker "${notification.name}" ACP session ID could not be saved; the previous saved session ID was retained.`
+            : `Worker "${notification.name}" ACP session ID save outcome is unknown; inspect the saved current session ID before retrying.`,
           { cause: error },
         );
       }

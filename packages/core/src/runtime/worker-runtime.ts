@@ -1216,6 +1216,7 @@ export class WorkerRuntime {
       kind: started.kind,
     });
     let attached: AttachedWorker | undefined;
+    let sessionIdSaveFailed = false;
     try {
       attached = await this.attachStartedWorker(started);
 
@@ -1227,13 +1228,18 @@ export class WorkerRuntime {
       }
 
       if (!attached.session.recovery) {
-        await this.options.onWorkerSessionAttached?.({
-          workerId: started.workerId,
-          name: started.name,
-          kind: started.kind,
-          acpSessionId: attached.session.sessionId,
-          acpCwd: attached.session.acpCwd,
-        });
+        try {
+          await this.options.onWorkerSessionAttached?.({
+            workerId: started.workerId,
+            name: started.name,
+            kind: started.kind,
+            acpSessionId: attached.session.sessionId,
+            acpCwd: attached.session.acpCwd,
+          });
+        } catch (error) {
+          sessionIdSaveFailed = true;
+          throw error;
+        }
       }
       if (this.forceShutdownRequested) {
         attaching.queue.length = 0;
@@ -1280,10 +1286,11 @@ export class WorkerRuntime {
         attached?.session.sessionId ??
         failedAcpSessionId(error) ??
         started.resumeAcpSessionId;
-      const restartSessionId =
-        attached?.session.recovery?.previousSessionId ??
-        started.resumeAcpSessionId ??
-        (attached ? attached.session.sessionId : undefined);
+      const restartSessionId = sessionIdSaveFailed
+        ? undefined
+        : attached?.session.recovery?.previousSessionId ??
+          started.resumeAcpSessionId ??
+          (attached ? attached.session.sessionId : undefined);
       const message =
         failureError instanceof Error ? failureError.message : String(failureError);
       this.failedWorkers.set(started.name, {
