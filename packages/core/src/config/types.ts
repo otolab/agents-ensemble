@@ -29,7 +29,7 @@ export interface EnsembleAcpPiConfig {
 export interface EnsemblePiChunkedCompactionConfig {
   /** Defaults to enabled. */
   enabled?: boolean;
-  /** Maximum estimated conversation tokens per summary request. */
+  /** High watermark for estimated message tokens per summary batch. */
   chunkTokens?: number;
 }
 

@@ -3,6 +3,7 @@ import type { RetryCallbacks, RetryPolicy, Usage } from '@earendil-works/pi-ai';
 import {
   compact,
   convertToLlm,
+  estimateTokens,
   generateSummaryWithUsage,
   serializeConversation,
   type ExtensionFactory,
@@ -11,6 +12,8 @@ import {
 import type { ConductorRetryEvent } from '../../conductor/conductor-agent.js';
 
 export const DEFAULT_CHUNKED_COMPACTION_TOKENS = 32_000;
+
+export const DEFAULT_CHUNKED_COMPACTION_LOW_RATIO = 0.5;
 
 const SUMMARIZATION_PROMPT_RESERVE_TOKENS = 4_096;
 
@@ -21,7 +24,7 @@ export interface ChunkedCompactionFailureState {
 export interface ChunkedCompactionOptions {
   /** Omit or set true to keep Pi's automatic/manual compaction enabled. */
   enabled?: boolean;
-  /** Maximum estimated conversation tokens in each summary request. */
+  /** High watermark for estimated message tokens in each summary batch. */
   chunkTokens?: number;
   /** Retry policy from Pi's SettingsManager. */
   retry?: RetryPolicy;
@@ -49,28 +52,36 @@ export function createChunkedCompactionExtension(
       const turnPrefixMessages = preparation.isSplitTurn
         ? preparation.turnPrefixMessages
         : [];
-      const messagesTokenEstimate =
-        estimateMessagesTokens(messagesToSummarize) +
-        estimateMessagesTokens(turnPrefixMessages);
-
-      if (options.enabled === false || messagesTokenEstimate === 0) {
+      if (
+        options.enabled === false ||
+        (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0)
+      ) {
         return undefined;
       }
 
       const currentModel = context.model;
       if (!currentModel) return undefined;
 
-      const availableTokens =
-        currentModel.contextWindow -
-        currentModel.maxTokens -
-        SUMMARIZATION_PROMPT_RESERVE_TOKENS;
-      if (availableTokens <= 0) return undefined;
-
-      const chunkBudget = Math.min(
-        options.chunkTokens ?? DEFAULT_CHUNKED_COMPACTION_TOKENS,
-        availableTokens,
-      );
-      if (messagesTokenEstimate <= chunkBudget) return undefined;
+      const highTokens =
+        options.chunkTokens ?? DEFAULT_CHUNKED_COMPACTION_TOKENS;
+      const historyNeedsChunking = needsChunkedCompaction({
+        messages: messagesToSummarize,
+        previousSummary: preparation.previousSummary,
+        customInstructions: event.customInstructions,
+        highTokens,
+        contextWindow: currentModel.contextWindow,
+        outputReserveTokens: currentModel.maxTokens,
+      });
+      const prefixNeedsChunking =
+        turnPrefixMessages.length > 0 &&
+        needsChunkedCompaction({
+          messages: turnPrefixMessages,
+          customInstructions: event.customInstructions,
+          highTokens,
+          contextWindow: currentModel.contextWindow,
+          outputReserveTokens: currentModel.maxTokens,
+        });
+      if (!historyNeedsChunking && !prefixNeedsChunking) return undefined;
 
       // streamSimple resolves credentials and virtual-model routing at request
       // time, as Pi's model runtime does for summaries.
@@ -97,7 +108,9 @@ export function createChunkedCompactionExtension(
         const history = await summarizeMessages({
           messages: messagesToSummarize,
           initialSummary: preparation.previousSummary,
-          chunkBudget,
+          highTokens,
+          contextWindow: currentModel.contextWindow,
+          outputReserveTokens: currentModel.maxTokens,
           common,
         });
         const historyText = history.summary ?? 'No prior history.';
@@ -107,8 +120,15 @@ export function createChunkedCompactionExtension(
         let fileOperationsAlreadyAppended = false;
 
         if (turnPrefixMessages.length > 0) {
-          const prefixTokenEstimate = estimateMessagesTokens(turnPrefixMessages);
-          if (prefixTokenEstimate <= chunkBudget) {
+          const prefixFitsOneRequest = requestFitsHardLimit({
+            messages: turnPrefixMessages,
+            customInstructions: event.customInstructions,
+            contextWindow: currentModel.contextWindow,
+            outputReserveTokens: currentModel.maxTokens,
+          });
+          const prefixFitsOneBatch =
+            estimateMessagesTokens(turnPrefixMessages) <= highTokens;
+          if (prefixFitsOneRequest && prefixFitsOneBatch) {
             // Pi's public compact() keeps its native split-turn prompt and output
             // format. Only the already summarized history is supplied as context.
             const nativePrefix = await compact(
@@ -140,7 +160,9 @@ export function createChunkedCompactionExtension(
               ]
                 .filter(Boolean)
                 .join('\n\n'),
-              chunkBudget,
+              highTokens,
+              contextWindow: currentModel.contextWindow,
+              outputReserveTokens: currentModel.maxTokens,
               common: {
                 ...common,
                 customInstructions: undefined,
@@ -186,68 +208,42 @@ export function createChunkedCompactionExtension(
 export function estimateMessagesTokens(
   messages: readonly AgentMessage[],
 ): number {
-  return messages.reduce(
-    (total, message) => total + estimateMessageTokens(message),
-    0,
+  return estimateTextTokens(
+    serializeConversation(convertToLlm([...messages])),
   );
 }
 
 export function splitMessagesIntoChunks(
   messages: readonly AgentMessage[],
-  tokenBudget: number,
+  highTokens: number,
+  lowTokens = Math.max(
+    1,
+    Math.floor(highTokens * DEFAULT_CHUNKED_COMPACTION_LOW_RATIO),
+  ),
 ): AgentMessage[][] {
-  if (!Number.isFinite(tokenBudget) || tokenBudget <= 0) {
-    throw new Error('Chunked compaction token budget must be positive.');
-  }
-
-  const turns = groupMessagesIntoTurns(messages);
+  validateWatermarks(highTokens, lowTokens);
   const chunks: AgentMessage[][] = [];
-  let current: AgentMessage[] = [];
-  let currentTokens = 0;
-
-  const flush = () => {
-    if (current.length > 0) chunks.push(current);
-    current = [];
-    currentTokens = 0;
-  };
-
-  for (const turn of turns) {
-    const turnTokens = turn.reduce(
-      (total, message) => total + estimateMessageTokens(message),
-      0,
+  const remaining = [...messages];
+  while (remaining.length > 0) {
+    const batch = selectNextMessageBatch(
+      remaining,
+      highTokens,
+      lowTokens,
+      () => true,
     );
-    if (turnTokens <= tokenBudget) {
-      if (current.length > 0 && currentTokens + turnTokens > tokenBudget) {
-        flush();
-      }
-      current.push(...turn);
-      currentTokens += turnTokens;
-      continue;
-    }
-
-    flush();
-    for (const unit of groupToolCallResults(turn)) {
-      const unitTokens = unit.reduce(
-        (total, message) => total + estimateMessageTokens(message),
-        0,
-      );
-      if (current.length > 0 && currentTokens + unitTokens > tokenBudget) {
-        flush();
-      }
-      current.push(...unit);
-      currentTokens += unitTokens;
-      if (currentTokens >= tokenBudget) flush();
-    }
-    flush();
+    chunks.push(batch);
+    remaining.splice(0, batch.length);
   }
-  flush();
   return chunks;
 }
 
-function estimateMessageTokens(message: AgentMessage): number {
-  return estimateSerializedTokens(
-    serializeConversation(convertToLlm([message])),
-  );
+function estimateTextTokens(value: string): number {
+  const piEstimate = estimateTokens({
+    role: 'user',
+    content: [{ type: 'text', text: value }],
+    timestamp: 0,
+  });
+  return Math.max(piEstimate, estimateSerializedTokens(value));
 }
 
 function groupMessagesIntoTurns(
@@ -303,11 +299,128 @@ function isTurnStart(message: AgentMessage): boolean {
   );
 }
 
+function estimateSummaryInputTokens(input: {
+  messages: readonly AgentMessage[];
+  previousSummary?: string;
+  customInstructions?: string;
+}): number {
+  let tokens =
+    SUMMARIZATION_PROMPT_RESERVE_TOKENS +
+    estimateMessagesTokens(input.messages);
+  if (input.previousSummary) {
+    tokens += estimateTextTokens(
+      `<previous-summary>\n${input.previousSummary}\n</previous-summary>\n\n`,
+    );
+  }
+  if (input.customInstructions) {
+    tokens += estimateTextTokens(
+      `Additional focus: ${input.customInstructions}`,
+    );
+  }
+  return tokens;
+}
+
+function requestFitsHardLimit(input: {
+  messages: readonly AgentMessage[];
+  previousSummary?: string;
+  customInstructions?: string;
+  contextWindow: number;
+  outputReserveTokens: number;
+}): boolean {
+  return (
+    estimateSummaryInputTokens(input) + input.outputReserveTokens <=
+    input.contextWindow
+  );
+}
+
+function needsChunkedCompaction(input: {
+  messages: readonly AgentMessage[];
+  previousSummary?: string;
+  customInstructions?: string;
+  highTokens: number;
+  contextWindow: number;
+  outputReserveTokens: number;
+}): boolean {
+  if (input.messages.length === 0) return false;
+  return (
+    estimateMessagesTokens(input.messages) > input.highTokens ||
+    !requestFitsHardLimit(input)
+  );
+}
+
+function validateWatermarks(highTokens: number, lowTokens: number): void {
+  if (
+    !Number.isSafeInteger(highTokens) ||
+    highTokens <= 0 ||
+    !Number.isSafeInteger(lowTokens) ||
+    lowTokens <= 0 ||
+    lowTokens > highTokens
+  ) {
+    throw new Error('Compaction low/high watermarks must be positive integers with low <= high.');
+  }
+}
+
+function selectNextMessageBatch(
+  messages: readonly AgentMessage[],
+  highTokens: number,
+  lowTokens: number,
+  canFitHardLimit: (candidate: readonly AgentMessage[]) => boolean,
+): AgentMessage[] {
+  validateWatermarks(highTokens, lowTokens);
+  const turns = groupMessagesIntoTurns(messages);
+  let current: AgentMessage[] = [];
+
+  for (const turn of turns) {
+    const withTurn = [...current, ...turn];
+    if (
+      estimateMessagesTokens(withTurn) <= highTokens &&
+      canFitHardLimit(withTurn)
+    ) {
+      current = withTurn;
+      if (estimateMessagesTokens(current) >= lowTokens) return current;
+      continue;
+    }
+
+    if (current.length > 0) return current;
+
+    // A turn can cross a watermark, so split only at tool-call/result groups.
+    // Preserve an atomic group even when it is over the soft high watermark;
+    // the caller separately enforces the model's hard context limit.
+    for (const unit of groupToolCallResults(turn)) {
+      if (!canFitHardLimit(unit)) {
+        throw new Error(
+          'An indivisible compaction message group exceeds the estimated model input limit.',
+        );
+      }
+      const withUnit = [...current, ...unit];
+      if (
+        current.length > 0 &&
+        (estimateMessagesTokens(withUnit) > highTokens ||
+          !canFitHardLimit(withUnit))
+      ) {
+        return current;
+      }
+      if (current.length === 0 && estimateMessagesTokens(unit) > highTokens) {
+        return unit;
+      }
+      current = withUnit;
+      if (estimateMessagesTokens(current) >= lowTokens) return current;
+    }
+  }
+
+  if (current.length === 0) {
+    throw new Error('Could not form a compaction summary batch.');
+  }
+  return current;
+}
+
 async function summarizeMessages(input: {
   messages: readonly AgentMessage[];
   initialSummary?: string;
   customInstructions?: string;
-  chunkBudget: number;
+  highTokens: number;
+  contextWindow: number;
+  outputReserveTokens: number;
   common: {
     model: Parameters<typeof generateSummaryWithUsage>[1];
     signal: AbortSignal;
@@ -323,17 +436,54 @@ async function summarizeMessages(input: {
   let usage: Usage | undefined;
 
   while (remaining.length > 0) {
-    const summaryTokens = summary ? estimateTextTokens(summary) : 0;
-    const effectiveBudget = input.chunkBudget - summaryTokens;
-    if (effectiveBudget <= 0) {
+    const customInstructions =
+      input.customInstructions ?? input.common.customInstructions;
+    const emptyRequestFits = requestFitsHardLimit({
+      messages: [],
+      previousSummary: summary,
+      customInstructions,
+      contextWindow: input.contextWindow,
+      outputReserveTokens: input.outputReserveTokens,
+    });
+    if (!emptyRequestFits) {
       throw new Error(
-        'Previous compaction summary leaves no room for another summary chunk.',
+        'Previous compaction summary exceeds the estimated model input limit.',
       );
     }
-    const [chunk] = splitMessagesIntoChunks(remaining, effectiveBudget);
-    if (!chunk || chunk.length === 0) {
-      throw new Error('Could not form a compaction summary chunk.');
+    const fixedRequestTokens = estimateSummaryInputTokens({
+      messages: [],
+      previousSummary: summary,
+      customInstructions,
+    });
+    const hardMessageRoom =
+      input.contextWindow -
+      input.outputReserveTokens -
+      fixedRequestTokens;
+    if (hardMessageRoom <= 0) {
+      throw new Error(
+        'The current summary leaves no room for another compaction message group.',
+      );
     }
+    const effectiveHigh = Math.min(input.highTokens, hardMessageRoom);
+    const effectiveLow = Math.max(
+      1,
+      Math.floor(
+        effectiveHigh * DEFAULT_CHUNKED_COMPACTION_LOW_RATIO,
+      ),
+    );
+    const chunk = selectNextMessageBatch(
+      remaining,
+      effectiveHigh,
+      effectiveLow,
+      (candidate) =>
+        requestFitsHardLimit({
+          messages: candidate,
+          previousSummary: summary,
+          customInstructions,
+          contextWindow: input.contextWindow,
+          outputReserveTokens: input.outputReserveTokens,
+        }),
+    );
 
     const result = await generateSummaryWithUsage(
       chunk,
@@ -359,10 +509,6 @@ async function summarizeMessages(input: {
     ...(summary !== undefined ? { summary } : {}),
     ...(usage ? { usage } : {}),
   };
-}
-
-function estimateTextTokens(value: string): number {
-  return estimateSerializedTokens(value);
 }
 
 function estimateSerializedTokens(value: string): number {

@@ -48,6 +48,26 @@ describe('chunked compaction extension', () => {
     expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
   });
 
+  it('gathers message batches to low and stops before crossing high', () => {
+    const messages = [
+      userMessage('a'.repeat(160)),
+      userMessage('b'.repeat(160)),
+      userMessage('c'.repeat(160)),
+    ];
+    const oneMessageTokens = estimateMessagesTokens([messages[0]]);
+    const chunks = splitMessagesIntoChunks(
+      messages,
+      oneMessageTokens * 3,
+      oneMessageTokens * 2,
+    );
+
+    expect(chunks).toEqual([
+      [messages[0], messages[1]],
+      [messages[2]],
+    ]);
+    expect(chunks.flat()).toEqual(messages);
+  });
+
   it('summarizes chunks in order, carries previous summaries, and returns Pi-compatible file details and usage', async () => {
     const messages = [
       userMessage('a'.repeat(200)),
@@ -102,6 +122,84 @@ describe('chunked compaction extension', () => {
         },
       },
     });
+  });
+
+  it('includes previousSummary in the hard budget and recalculates after each update', async () => {
+    const messages = [
+      userMessage('a'.repeat(12_000)),
+      userMessage('b'.repeat(12_000)),
+      userMessage('c'.repeat(12_000)),
+    ];
+    const previousSummary = 's'.repeat(300_000);
+    mockGenerateSummaryWithUsage
+      .mockResolvedValueOnce({ text: 'updated summary', usage: usage(2) })
+      .mockResolvedValueOnce({ text: 'final summary', usage: usage(3) });
+
+    const handler = createHandler({ chunkTokens: 100_000 });
+    const result = await handler(
+      event({
+        messagesToSummarize: messages,
+        previousSummary,
+      }),
+      context(),
+    );
+
+    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(2);
+    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[0]).toEqual([
+      messages[0],
+    ]);
+    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[7]).toBe(
+      previousSummary,
+    );
+    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[0]).toEqual([
+      messages[1],
+      messages[2],
+    ]);
+    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[7]).toBe(
+      'updated summary',
+    );
+    expect(result?.compaction?.summary).toContain('final summary');
+  });
+
+  it('fails without calling Pi when previousSummary alone exceeds the hard limit', async () => {
+    const failureState: { errorMessage?: string } = {};
+    const handler = createHandler({
+      chunkTokens: 100,
+      failureState,
+    });
+    const result = await handler(
+      event({
+        messagesToSummarize: [userMessage('new message')],
+        previousSummary: 's'.repeat(400_000),
+      }),
+      context(),
+    );
+
+    expect(result).toEqual({ cancel: true });
+    expect(failureState.errorMessage).toContain(
+      'Previous compaction summary exceeds',
+    );
+    expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
+  });
+
+  it('fails without splitting an indivisible message over the hard limit', async () => {
+    const failureState: { errorMessage?: string } = {};
+    const handler = createHandler({
+      chunkTokens: 1_000,
+      failureState,
+    });
+    const result = await handler(
+      event({
+        messagesToSummarize: [userMessage('x'.repeat(400_000))],
+      }),
+      context(),
+    );
+
+    expect(result).toEqual({ cancel: true });
+    expect(failureState.errorMessage).toContain(
+      'indivisible compaction message group',
+    );
+    expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
   });
 
   it('keeps Pi’s native split-turn prefix summary when the prefix fits the chunk budget', async () => {
@@ -330,6 +428,52 @@ describe('chunked compaction extension', () => {
 
     expect(chunks).toEqual([[toolCall, toolResult]]);
   });
+
+  it('keeps tool call/result groups intact while batching in message order', () => {
+    const toolCall = {
+      role: 'assistant',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'call-2',
+          name: 'read',
+          arguments: { path: 'file.ts' },
+        },
+      ],
+      api: 'openai-completions',
+      provider: 'test',
+      model: 'model',
+      responseModel: 'model',
+      usage: usage(1),
+      stopReason: 'toolUse',
+      timestamp: 1,
+    } as AgentMessage;
+    const toolResult = {
+      role: 'toolResult',
+      toolCallId: 'call-2',
+      toolName: 'read',
+      content: [{ type: 'text', text: 'result' }],
+      isError: false,
+      timestamp: 2,
+    } as AgentMessage;
+    const messages = [
+      userMessage('before'),
+      toolCall,
+      toolResult,
+      userMessage('after'),
+    ];
+    const pairTokens = estimateMessagesTokens([toolCall, toolResult]);
+    const chunks = splitMessagesIntoChunks(
+      messages,
+      pairTokens + estimateMessagesTokens([messages[0], messages[3]]),
+      pairTokens,
+    );
+
+    expect(chunks.flat()).toEqual(messages);
+    for (const chunk of chunks) {
+      expect(chunk.includes(toolCall)).toBe(chunk.includes(toolResult));
+    }
+  });
 });
 
 function createHandler(options: Parameters<
@@ -382,15 +526,18 @@ function event(
   };
 }
 
-function context(): ExtensionContext {
+function context(options: {
+  contextWindow?: number;
+  maxTokens?: number;
+} = {}): ExtensionContext {
   return {
     model: {
       id: 'model',
       name: 'Test',
       provider: 'test',
       api: 'openai-completions',
-      contextWindow: 100_000,
-      maxTokens: 16_000,
+      contextWindow: options.contextWindow ?? 100_000,
+      maxTokens: options.maxTokens ?? 16_000,
     } as ExtensionContext['model'],
     modelRegistry: {
       getApiKeyAndHeaders: vi.fn(async () => ({

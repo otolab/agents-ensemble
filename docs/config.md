@@ -68,7 +68,7 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は 32,000 です。モデルの context window から出力上限と prompt 分の余裕を差し引いた値が小さい場合は、その範囲まで自動で抑えます。入力がその予算以内なら `session_before_compact` は結果を返さず、Pi 標準の要約を使います。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。入力が high watermark 以内で hard limit にも収まる場合、`session_before_compact` は結果を返さず Pi 標準の要約を使います。
 
 ```yaml
 version: 1
