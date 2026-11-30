@@ -75,7 +75,7 @@ export interface WorkerSessionOptions {
     workerId: string;
     entries: PendingPermission[];
   }) => void;
-  onWorkerFailed?: (failure: WorkerFailureRecord) => void;
+  onWorkerFailed?: (failure: WorkerFailureRecord) => void | Promise<void>;
   onPromptTelemetry?: (event: import('./types.js').WorkerPromptTelemetry) => void;
   onAcpUpdate?: (event: import('./types.js').WorkerAcpUpdateTelemetry) => void;
   onWorkerState?: (event: import('./types.js').WorkerStateTelemetry) => void;
@@ -145,7 +145,7 @@ export class WorkerSession {
           workerId: failure.workerId,
           entries,
         });
-        options.onWorkerFailed?.(failure);
+        return options.onWorkerFailed?.(failure);
       },
     });
   }

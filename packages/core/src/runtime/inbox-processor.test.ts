@@ -96,6 +96,7 @@ describe('startInboxProcessor', () => {
   it('notifies on worker failure', async () => {
     const inbox = new ConductorInbox();
     const onWorkerFailed = vi.fn();
+    const failedAt = 1_796_012_329_232;
 
     const processor = startInboxProcessor({
       inbox,
@@ -113,6 +114,7 @@ describe('startInboxProcessor', () => {
         repoRoot: '/repo',
       },
       new Error('dispatch failed'),
+      { failedAt },
     );
 
     await processor.stop();
@@ -122,6 +124,7 @@ describe('startInboxProcessor', () => {
       issueUrl: 'https://github.com/org/repo/issues/1',
       kind: 'ping',
       error: 'dispatch failed',
+      failedAt,
     });
   });
 });

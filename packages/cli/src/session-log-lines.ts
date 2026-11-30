@@ -169,8 +169,26 @@ export function formatHarnessLogBody(
     case 'worker.round':
       if (!verbose) return undefined;
       return `worker.round name=${event.dispatch.name} kind=${event.dispatch.kind} source=${event.dispatch.source ?? 'conductor'} stopReason=${event.dispatch.promptResult.stopReason} path=${event.dispatch.worktree.path}`;
-    case 'worker.failed':
-      return `worker.failed name=${event.failure.name} kind=${event.failure.kind} error=${event.failure.error}`;
+    case 'worker.failed': {
+      const failure = event.failure;
+      const scope = failure.scope ?? 'worker';
+      const label =
+        scope === 'round'
+          ? 'worker.round.failed'
+          : scope === 'recreate'
+            ? 'worker.session.recreate.failed'
+            : 'worker.failed';
+      const stage = failure.failureStage
+        ? ` stage=${escapeTerminalControlCharacters(failure.failureStage)}`
+        : '';
+      const acpSessionId = failure.acpSessionId
+        ? ` acpSessionId=${escapeTerminalControlCharacters(failure.acpSessionId)}`
+        : '';
+      const restartSessionId = failure.restartSessionId
+        ? ` restartSessionId=${escapeTerminalControlCharacters(failure.restartSessionId)}`
+        : '';
+      return `${label} name=${escapeTerminalControlCharacters(failure.name)} kind=${escapeTerminalControlCharacters(failure.kind)}${stage}${acpSessionId}${restartSessionId} error=${escapeTerminalControlCharacters(failure.error)}`;
+    }
     case 'worker.process.stderr': {
       const name = event.workerName ? ` name=${event.workerName}` : '';
       return `worker.stderr${name} ${event.line}`;

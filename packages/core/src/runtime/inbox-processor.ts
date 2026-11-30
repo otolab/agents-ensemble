@@ -16,7 +16,7 @@ export interface InboxProcessorOptions {
     requestId: string,
   ) => PermissionDecisionOutcome | Promise<PermissionDecisionOutcome>;
   onWorkerCompleted?: (result: WorkerDispatchResult) => void;
-  onWorkerFailed?: (failure: WorkerFailureRecord) => void;
+  onWorkerFailed?: (failure: WorkerFailureRecord) => void | Promise<void>;
 }
 
 export interface InboxProcessorHandle {
@@ -50,12 +50,19 @@ export function startInboxProcessor(
     }
 
     if (message.type === 'worker.failed') {
-      options.onWorkerFailed?.({
+      await options.onWorkerFailed?.({
         workerId: message.workerId,
         name: message.name,
         error: message.error,
         issueUrl: message.issueUrl,
         kind: message.kind,
+        ...(message.scope ? { scope: message.scope } : {}),
+        ...(message.failureStage ? { failureStage: message.failureStage } : {}),
+        ...(message.acpSessionId ? { acpSessionId: message.acpSessionId } : {}),
+        ...(message.restartSessionId
+          ? { restartSessionId: message.restartSessionId }
+          : {}),
+        ...(message.failedAt !== undefined ? { failedAt: message.failedAt } : {}),
       });
     }
   });

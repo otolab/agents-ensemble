@@ -18,6 +18,10 @@ import {
   it,
 } from 'vitest';
 import { resolveEnsemblePaths } from '@agents-ensemble/core/operator-runtime';
+import type {
+  WorkerSessionFailure,
+  WorkerSessionGeneration,
+} from '@agents-ensemble/core/operator-runtime';
 import {
   copyCursorAcpStoreFixture,
   CURSOR_ACP_FIXTURE_CWD,
@@ -1263,7 +1267,38 @@ describe('ensemble session commands', () => {
     );
   });
 
-  it('shows YAML paths and counts without printing free-text values', () => {
+  it('shows current and historical worker session IDs without exposing free-text values', async () => {
+    await writeResumeStore({
+      acpSessionId: 'tracked-current-session',
+      generations: [
+        {
+          acpSessionId: 'tracked-original-session',
+          nextSessionId: 'tracked-current-session',
+          repoRoot,
+          issueUrl: ISSUE_URL,
+          replacedAt: 1_800_000_000_001,
+          reason: 'explicit',
+        },
+      ],
+      failures: [
+        {
+          scope: 'recreate',
+          acpSessionId: 'failed-candidate-session',
+          restartSessionId: 'tracked-original-session',
+          stage: 'init',
+          error: 'bootstrap could not complete',
+          failedAt: 1_800_000_000_002,
+        },
+        {
+          scope: 'round',
+          acpSessionId: 'tracked-current-session',
+          restartSessionId: 'tracked-current-session',
+          stage: 'round',
+          error: 'ordinary prompt failed',
+          failedAt: 1_800_000_000_003,
+        },
+      ],
+    });
     const result = runCli([
       'session',
       'show',
@@ -1301,9 +1336,37 @@ describe('ensemble session commands', () => {
         reason: expect.stringContaining('未対応'),
       },
     ]);
+    expect(output.workerSessions).toMatchObject([
+      {
+        worker: 'implementer',
+        currentSessionId: 'tracked-current-session',
+        generations: [
+          {
+            acpSessionId: 'tracked-original-session',
+            nextSessionId: 'tracked-current-session',
+            reason: 'explicit',
+          },
+        ],
+        failures: [
+          {
+            scope: 'recreate',
+            acpSessionId: 'failed-candidate-session',
+            restartSessionId: 'tracked-original-session',
+            stage: 'init',
+            error: 'bootstrap could not complete',
+          },
+          {
+            scope: 'round',
+            acpSessionId: 'tracked-current-session',
+            restartSessionId: 'tracked-current-session',
+            stage: 'round',
+            error: 'ordinary prompt failed',
+          },
+        ],
+      },
+    ]);
     for (const secret of [
       'SESSION_ENV_SECRET',
-      'ACP_SESSION_SECRET',
       'QUESTION_SECRET',
       'ANSWER_SECRET',
       'STATUS_SECRET',
@@ -1311,6 +1374,22 @@ describe('ensemble session commands', () => {
     ]) {
       expect(result.stdout).not.toContain(secret);
     }
+    expect(result.stdout).toContain('tracked-current-session');
+    expect(result.stdout).toContain('failed-candidate-session');
+
+    const sessionShowText = runCli([
+      'session',
+      'show',
+      conductorAgentId,
+      '--repo-root',
+      repoRoot,
+    ]);
+    expect(sessionShowText.status).toBe(0);
+    expect(sessionShowText.stdout).toContain('restart 対象 current ID=tracked-current-session');
+    expect(sessionShowText.stdout).toContain('過去世代 1: ID=tracked-original-session');
+    expect(sessionShowText.stdout).toContain('scope=recreate stage=init');
+    expect(sessionShowText.stdout).toContain('scope=round stage=round');
+    expect(sessionShowText.stdout).toContain('ACP ID=failed-candidate-session');
 
     const text = runCli([
       'session',
@@ -1322,6 +1401,104 @@ describe('ensemble session commands', () => {
     expect(text.status).toBe(0);
     expect(text.stdout).toContain('implementer (custom): 未対応');
   });
+
+  it('shows a trace-only failed attach without presenting its candidate as current', async () => {
+    await writeResumeStore({
+      acpSessionId: null,
+      failures: [
+        {
+          scope: 'worker',
+          acpSessionId: 'unconfirmed-first-session',
+          stage: 'attach',
+          error: 'configuration rejected',
+          failedAt: 1_800_000_000_010,
+        },
+      ],
+    });
+    const json = runCli([
+      'session',
+      'show',
+      conductorAgentId,
+      '--repo-root',
+      repoRoot,
+      '--json',
+    ]);
+    expect(json.status).toBe(0);
+    expect(JSON.parse(json.stdout).workerSessions).toMatchObject([
+      {
+        worker: 'implementer',
+        currentSessionId: null,
+        failures: [
+          {
+            acpSessionId: 'unconfirmed-first-session',
+            error: 'configuration rejected',
+          },
+        ],
+      },
+    ]);
+    const text = runCli([
+      'session',
+      'show',
+      conductorAgentId,
+      '--repo-root',
+      repoRoot,
+    ]);
+    expect(text.stdout).toContain('restart 対象 current ID=なし（未確定）');
+    expect(text.stdout).toContain('ACP ID=unconfirmed-first-session');
+  });
+
+  it.each(['before', 'after'] as const)(
+    'shows the SessionResumeStore current after an uncertain recovery save failed %s rename',
+    async (failurePoint) => {
+      const currentSessionId =
+        failurePoint === 'after' ? 'saved-new-session' : 'saved-old-session';
+      const generations =
+        failurePoint === 'after'
+          ? [
+              {
+                acpSessionId: 'saved-old-session',
+                nextSessionId: 'saved-new-session',
+                repoRoot,
+                issueUrl: ISSUE_URL,
+                replacedAt: 1_800_000_000_011,
+                reason: 'explicit' as const,
+              },
+            ]
+          : [];
+      await writeResumeStore({ acpSessionId: currentSessionId, generations });
+
+      const json = runCli([
+        'session',
+        'show',
+        conductorAgentId,
+        '--repo-root',
+        repoRoot,
+        '--json',
+      ]);
+      expect(json.status).toBe(0);
+      expect(JSON.parse(json.stdout).workerSessions).toMatchObject([
+        {
+          worker: 'implementer',
+          currentSessionId,
+          generations,
+          failures: [],
+        },
+      ]);
+
+      const text = runCli([
+        'session',
+        'show',
+        conductorAgentId,
+        '--repo-root',
+        repoRoot,
+      ]);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain(
+        `restart 対象 current ID=${currentSessionId}`,
+      );
+      expect(text.stdout).not.toContain('restart 対象=saved-old-session');
+    },
+  );
 
   it('reads provider history from the local Pi fixture and omits tool and thinking content', () => {
     const json = runCli([
@@ -1995,12 +2172,14 @@ describe('ensemble session commands', () => {
     options: {
       preset?: 'pi' | 'codex' | 'cursor' | 'custom';
       acpCwd?: string;
-      acpSessionId?: string;
+      acpSessionId?: string | null;
       piRuntime?: 'builtin';
       piWorkerHome?: string;
       issueUrl?: string;
       harnessPhase?: 'running' | 'exit';
       conductorBackend?: 'pi' | 'cursor';
+      generations?: WorkerSessionGeneration[];
+      failures?: WorkerSessionFailure[];
     } = {},
   ): Promise<void> {
     const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
@@ -2027,12 +2206,19 @@ describe('ensemble session commands', () => {
           },
           openQuestions: [],
           sequence: 0,
-          workers: {
-            implementer: {
-              acpSessionId: options.acpSessionId ?? 'ACP_SESSION_SECRET',
+          workers:
+            options.acpSessionId === null
+              ? {}
+              : {
+                  implementer: {
+                    acpSessionId:
+                      options.acpSessionId ?? 'ACP_SESSION_SECRET',
               ...(options.acpCwd ? { acpCwd: options.acpCwd } : {}),
               ...(options.piWorkerHome
                 ? { piWorkerHome: options.piWorkerHome }
+                : {}),
+              ...(options.generations
+                ? { generations: options.generations }
                 : {}),
               acpSpawn: {
                 preset,
@@ -2055,8 +2241,11 @@ describe('ensemble session commands', () => {
                   ? { piRuntime: options.piRuntime }
                   : {}),
               },
-            },
-          },
+                  },
+                },
+          ...(options.failures
+            ? { workerFailures: { implementer: options.failures } }
+            : {}),
           ...(preset === 'codex'
             ? {
                 acpModelConfigDigest: ACP_MODEL_CONFIG_DIGEST_SECRET,

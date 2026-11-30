@@ -128,6 +128,17 @@ export interface WorkerSessionGeneration {
   nextSessionId: string;
 }
 
+export interface WorkerSessionFailure {
+  scope: 'round' | 'worker' | 'recreate';
+  /** ACP session involved in this failure, when the agent returned an ID. */
+  acpSessionId?: string;
+  /** Current saved session eligible for strict restart at the time of failure. */
+  restartSessionId?: string;
+  stage: 'attach' | 'init' | 'restart' | 'round' | 'recreate';
+  error: string;
+  failedAt: number;
+}
+
 function parseWorkerSessionGenerations(value: unknown, name: string): WorkerSessionGeneration[] {
   if (!Array.isArray(value)) throw new Error(`Invalid worker session generations: ${name}`);
   return value.map((item: unknown) => {
@@ -161,6 +172,31 @@ function parseWorkerSessionGenerations(value: unknown, name: string): WorkerSess
   });
 }
 
+function parseWorkerSessionFailures(value: unknown, name: string): WorkerSessionFailure[] {
+  if (!Array.isArray(value)) throw new Error(`Invalid worker session failures: ${name}`);
+  return value.map((item: unknown) => {
+    if (!item || typeof item !== 'object') throw new Error(`Invalid worker session failure: ${name}`);
+    const failure = item as Record<string, unknown>;
+    if (
+      !['round', 'worker', 'recreate'].includes(String(failure.scope)) ||
+      (failure.acpSessionId !== undefined && typeof failure.acpSessionId !== 'string') ||
+      (failure.restartSessionId !== undefined && typeof failure.restartSessionId !== 'string') ||
+      !['attach', 'init', 'restart', 'round', 'recreate'].includes(String(failure.stage)) ||
+      typeof failure.error !== 'string' ||
+      typeof failure.failedAt !== 'number' ||
+      !Number.isFinite(failure.failedAt)
+    ) throw new Error(`Invalid worker session failure: ${name}`);
+    return {
+      scope: failure.scope as WorkerSessionFailure['scope'],
+      ...(typeof failure.acpSessionId === 'string' ? { acpSessionId: failure.acpSessionId } : {}),
+      ...(typeof failure.restartSessionId === 'string' ? { restartSessionId: failure.restartSessionId } : {}),
+      stage: failure.stage as WorkerSessionFailure['stage'],
+      error: failure.error,
+      failedAt: failure.failedAt,
+    };
+  });
+}
+
 export interface SessionResumeStore {
   version: typeof SESSION_RESUME_STORE_VERSION | typeof WORKSPACE_RENAME_SESSION_RESUME_STORE_VERSION;
   conductorAgentId: string;
@@ -185,6 +221,8 @@ export interface SessionResumeStore {
   openQuestions: OpenQuestion[];
   sequence: number;
   workers: Record<string, WorkerSessionResumeStore>;
+  /** Failure history is independent of current sessions so first-attach failures are representable. */
+  workerFailures?: Record<string, WorkerSessionFailure[]>;
   /** GitHub 監視カーソルと未配送更新（#39）。 */
   githubMonitor?: GitHubMonitorCursor;
   /** Harness-resolved MCP map digest retained as diagnostic metadata. */
@@ -1422,6 +1460,19 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     };
   }
 
+  let workerFailures: Record<string, WorkerSessionFailure[]> | undefined;
+  if (record.workerFailures !== undefined) {
+    if (!record.workerFailures || typeof record.workerFailures !== 'object' || Array.isArray(record.workerFailures)) {
+      throw new Error('Invalid session resume store workerFailures');
+    }
+    workerFailures = Object.fromEntries(
+      Object.entries(record.workerFailures).map(([name, failures]) => [
+        name,
+        parseWorkerSessionFailures(failures, name),
+      ]),
+    );
+  }
+
   return {
     version: record.version as SessionResumeStore['version'],
     conductorAgentId: record.conductorAgentId,
@@ -1453,6 +1504,7 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     openQuestions: record.openQuestions as OpenQuestion[],
     sequence: record.sequence,
     workers,
+    ...(workerFailures ? { workerFailures } : {}),
     ...(githubMonitor ? { githubMonitor } : {}),
     ...(typeof record.mcpConfigDigest === 'string'
       ? { mcpConfigDigest: record.mcpConfigDigest }

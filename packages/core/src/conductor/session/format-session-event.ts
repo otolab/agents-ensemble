@@ -28,7 +28,13 @@ function formatSingleSessionEventForConductor(event: SessionEvent): string {
     case 'worker.completed':
       return ['## worker ラウンド完了', '', formatEventBodyForConductor(event)].join('\n');
     case 'worker.failed':
-      return ['## worker 失敗', '', formatEventBodyForConductor(event)].join('\n');
+      return [
+        event.failure.scope === 'round'
+          ? '## worker ラウンド失敗'
+          : '## worker 失敗',
+        '',
+        formatEventBodyForConductor(event),
+      ].join('\n');
     case 'worker.session.recovered':
       return [event.recreateRequired ? '## worker session 再作成待ち' : '## worker session 復旧', '', formatEventBodyForConductor(event)].join('\n');
     case 'permission.pending':
@@ -77,7 +83,10 @@ function formatEventBodyForConductor(event: SessionEvent): string {
     case 'worker.completed':
       return fencedYaml('worker.completed', event.result);
     case 'worker.failed':
-      return fencedYaml('worker.failed', event.failure);
+      return fencedYaml(
+        event.failure.scope === 'round' ? 'worker.round.failed' : 'worker.failed',
+        event.failure,
+      );
     case 'worker.session.recovered':
       return fencedYaml('worker.session.recovered', {
         name: event.name,
@@ -217,14 +226,22 @@ function batchHeadingForEvents(events: SessionEvent[]): string {
     const completedCount = workerEvents.filter(
       (event) => event.type === 'worker.completed',
     ).length;
+    const roundFailureCount = workerEvents.filter(
+      (event) =>
+        event.type === 'worker.failed' && event.failure.scope === 'round',
+    ).length;
     const failedCount = workerEvents.filter(
-      (event) => event.type === 'worker.failed',
+      (event) =>
+        event.type === 'worker.failed' && event.failure.scope !== 'round',
     ).length;
     if (recoveredCount > 0) {
       return `## worker 通知（${name}・${count} 件）`;
     }
-    if (failedCount > 0 && completedCount > 0) {
+    if (failedCount > 0 && (completedCount > 0 || roundFailureCount > 0)) {
       return `## worker 通知（${name}・${count} 件）`;
+    }
+    if (roundFailureCount === count) {
+      return `## worker ラウンド失敗（${name}・${count} 件）`;
     }
     if (failedCount === count) {
       return `## worker 失敗（${name}・${count} 件）`;
