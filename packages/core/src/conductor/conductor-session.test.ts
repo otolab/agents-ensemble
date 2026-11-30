@@ -1025,8 +1025,20 @@ describe('runConductorSession resume / shutdown', () => {
         },
       ]);
       expect(saved?.workerFailures?.implementer).toMatchObject([
-        { acpSessionId: 'issued-but-unconfigured-session' },
-        { acpSessionId: 'bootstrap-failed-session' },
+        {
+          scope: 'recreate',
+          acpSessionId: 'issued-but-unconfigured-session',
+          restartSessionId: 'original-session',
+          stage: 'attach',
+          error: 'config option could not be applied',
+        },
+        {
+          scope: 'recreate',
+          acpSessionId: 'bootstrap-failed-session',
+          restartSessionId: 'original-session',
+          stage: 'init',
+          error: 'bootstrap failed',
+        },
       ]);
 
       const handoff = await tools!.inspect_worker_handoff!.execute({
