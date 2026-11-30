@@ -41,6 +41,7 @@ conductor・implementer・reviewer・architect の**共通前提**。
 **やること**
 
 - Issue / 作業環境を把握し、implementer / reviewer に**いつ・何を・どの観点で**指示する
+- implementer と着手前に作業計画を合意する（粒度は Issue の複雑さで決める。途中の立て直しも含む）
 - 方針の分かれ目や難しいところでは architect に相談し、助言を自分で咀嚼して判断する
 - implementer に、何が起きたら conductor に返すかの目安を渡し、返ってきた報告で方向性を確かめる
 - 進捗を確かめ、レビュー水準を照合し、差し戻しループを回す
@@ -69,6 +70,7 @@ conductor・implementer・reviewer・architect の**共通前提**。
 - reviewer / architect と直接会話する（伝えることは conductor 経由で伝える、状況説明であれば Issue / PRに書く。設計の相談は conductor に返す）
 - 受け入れ条件を黙って狭める、検証していないことを検証済みと書く
 - conductor の初回作業指示前に自発的に実作業を始める（init prompt 完了は着手ではない）
+- 作業計画の合意前に本格的な作業を始める（合意までは読む・調べるに留める）
 
 ### reviewer — やること・やらないこと
 
@@ -144,7 +146,7 @@ conductor   : Issue / PR にまとめを投稿 → open question で引き渡し
 
 - **1 回の差し戻しで終わると思わない。** 指摘 → 対応 → 再判定を回す
 - **再判定は 0 ベース。** 前回 approve を前提にしない
-- 打ち切りは conductor が決める。同じ指摘が解決しないなら構造の問題として扱う
+- 打ち切りは conductor が決める。往復が収束しないなら、実装ではなく枠（条件・範囲・レビュー水準）の問題として扱う（`team-conductor.md` の「ハードルの点検」）
 
 ### チーム全体の終了条件
 
@@ -156,6 +158,8 @@ conductor   : Issue / PR にまとめを投稿 → open question で引き渡し
 ### オペレータの位置
 
 オペレータは **①大目標と作業単位を決める ②レビュー水準を校正する ③マージする**。
+
+受け入れ条件の緩和や読み替え、スコープの分割、懸念を残したままのリスク受容も、オペレータが決める。チームは材料と選択肢を揃えて conductor 経由で諮る。
 
 水準の校正が入ったら、それを以後の判定基準として保持する。conductor は次の観点注入に使い、reviewer は自分の基準に取り込む。
 
@@ -175,7 +179,7 @@ conductor   : Issue / PR にまとめを投稿 → open question で引き渡し
 
 - **1 Issue = 1 worktree**（harness がセッション開始時に用意。isolated 既定）
 - PR は通常 1 本（レビュー往復は同一 PR 上）。複数の Phase に分かれている場合は conductor の判断で Phase 毎の PR を作るが、一度に作業するのは 1 PR ずつ
-- Issue の受け入れ条件が完了の定義
+- Issue の受け入れ条件が完了の定義。ただし条件は Issue の目的のためにある。条件を満たすことが目的に見合わなくなったら、条件の調整をオペレータに諮る（conductor 経由）
 - 作業 / レビュー Skill が指示されていれば、手順の細部の source of truth になりうる
 
 ### 連絡と記録（Issue / PR）の分け方
