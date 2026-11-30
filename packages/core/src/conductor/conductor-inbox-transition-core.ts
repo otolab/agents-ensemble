@@ -26,7 +26,8 @@ export interface ConductorInboxBatch {
   readonly itemIds: readonly string[];
   readonly holdClass: ConductorInboxHoldClass;
   readonly status: ConductorInboxBatchStatus;
-  readonly automaticSendInvocations: number;
+  /** Conservative automatic retry units; this is not a provider call count. */
+  readonly automaticRetryBudgetUnits: number;
   readonly restartRecoveryAvailable?: boolean;
   readonly processResumeNotice?: unknown;
   readonly sendAttempt?: {
@@ -150,13 +151,13 @@ export type ConductorInboxCoreEvent =
       readonly deliveryUnknownBatches?: readonly {
         readonly id: string;
         readonly itemIds: readonly string[];
-        readonly automaticSendInvocations: number;
+        readonly automaticRetryBudgetUnits: number;
         readonly processResumeNotice: unknown;
       }[];
       readonly sizeBlockedBatches?: readonly {
         readonly id: string;
         readonly itemIds: readonly string[];
-        readonly automaticSendInvocations: number;
+        readonly automaticRetryBudgetUnits: number;
         readonly holdClass: ConductorInboxHoldClass;
       }[];
     }
@@ -182,6 +183,7 @@ export type ConductorInboxCoreEvent =
   | {
       readonly type: 'inbox.send.result';
       readonly attemptId: string;
+      /** deliveryUnknown also covers attempts whose invocation was not confirmed. */
       readonly outcome:
         | 'finished'
         | 'deliveryUnknown'
@@ -209,7 +211,8 @@ export type ConductorInboxCoreEvent =
       readonly committed: boolean;
     };
 
-const MAX_AUTOMATIC_SEND_INVOCATIONS = 3;
+// Operational stop threshold; explicit resend is separate from this budget.
+const AUTOMATIC_RETRY_BUDGET_THRESHOLD = 3;
 const EMPTY_EFFECTS: readonly ConductorInboxCoreEffect[] = [];
 
 export function createConductorInboxCoreState(
@@ -226,7 +229,7 @@ export function createConductorInboxCoreState(
 }
 
 /**
- * Pure projection of ADR 0088's inbox and delivery lifecycle.
+ * Pure projection of ADR 0088's inbox lifecycle and ADR 0091's retry budget.
  *
  * Persistence, formatting, producer handoff, size calculation, timers, and
  * provider calls are represented only by actions and result events. The
@@ -281,11 +284,11 @@ export function stepConductorInboxCore(
           ...batch,
           holdClass: 'deliveryUnknown' as const,
           restartRecoveryAvailable:
-            batch.automaticSendInvocations <
-            MAX_AUTOMATIC_SEND_INVOCATIONS,
+            batch.automaticRetryBudgetUnits <
+            AUTOMATIC_RETRY_BUDGET_THRESHOLD,
           status:
-            batch.automaticSendInvocations >=
-            MAX_AUTOMATIC_SEND_INVOCATIONS
+            batch.automaticRetryBudgetUnits >=
+            AUTOMATIC_RETRY_BUDGET_THRESHOLD
               ? ('retryExhausted' as const)
               : ('deliveryUnknown' as const),
         })),
@@ -344,7 +347,7 @@ export function stepConductorInboxCore(
         itemIds: [...event.itemIds],
         holdClass: holdClassForBatch(items),
         status: 'sizeChecking',
-        automaticSendInvocations: 0,
+        automaticRetryBudgetUnits: 0,
       };
       return {
         state: { ...state, batches: [...state.batches, batch] },
@@ -418,8 +421,8 @@ export function stepConductorInboxCore(
         ...(active.reason === 'operatorResend'
           ? {}
           : {
-              automaticSendInvocations:
-                batch.automaticSendInvocations + 1,
+              automaticRetryBudgetUnits:
+                batch.automaticRetryBudgetUnits + 1,
             }),
         sendAttempt: { ...active, invoked: true },
       };
@@ -480,7 +483,11 @@ export function stepConductorInboxCore(
           candidate.sendAttempt?.attemptId === event.attemptId,
       );
       const active = batch?.sendAttempt;
-      if (!batch || !active || !active.invoked) {
+      if (
+        !batch ||
+        !active ||
+        (!active.invoked && event.outcome !== 'deliveryUnknown')
+      ) {
         return { state, effects: EMPTY_EFFECTS };
       }
       if (
@@ -512,13 +519,17 @@ export function stepConductorInboxCore(
           ],
         };
       }
+      const automaticRetryBudgetUnits =
+        active.reason !== 'operatorResend' && !active.invoked
+          ? batch.automaticRetryBudgetUnits + 1
+          : batch.automaticRetryBudgetUnits;
       const retryExhausted =
         active.reason === 'operatorResend' ||
         event.outcome === 'operatorResendFailureConfirmed' ||
-        batch.automaticSendInvocations >=
-          MAX_AUTOMATIC_SEND_INVOCATIONS;
+        automaticRetryBudgetUnits >= AUTOMATIC_RETRY_BUDGET_THRESHOLD;
       const updated = {
         ...batch,
+        automaticRetryBudgetUnits,
         sendAttempt: undefined,
         status: retryExhausted
           ? ('retryExhausted' as const)

@@ -66,7 +66,7 @@ describe('conductor durable inbox transition projection', () => {
     ]);
   });
 
-  it('restores the same unknown batch, counts actual invocations, and keeps ack retry separate', () => {
+  it('restores the same unknown batch, tracks retry budget units, and keeps ack retry separate', () => {
     const item: ConductorInboxItem = {
       id: 'item-1',
       payload: { text: 'original payload' },
@@ -90,7 +90,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'batch-1',
           itemIds: [item.id],
-          automaticSendInvocations: 2,
+          automaticRetryBudgetUnits: 2,
           processResumeNotice: { text: 'the process resumed' },
         },
       ],
@@ -129,7 +129,7 @@ describe('conductor durable inbox transition projection', () => {
       attemptId: 'attempt-3',
     });
     expect(
-      invoked.state.durableInbox.batches[0]?.automaticSendInvocations,
+      invoked.state.durableInbox.batches[0]?.automaticRetryBudgetUnits,
     ).toBe(3);
     expect(observations(invoked.effects)).toContainEqual({
       type: 'inbox.dispatched',
@@ -173,7 +173,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(
       explicitInvocation.state.durableInbox.batches[0]
-        ?.automaticSendInvocations,
+        ?.automaticRetryBudgetUnits,
     ).toBe(3);
 
     const finished = stepConductorCore(explicitInvocation.state, {
@@ -226,7 +226,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'recovery-batch',
           itemIds: [item.id],
-          automaticSendInvocations: 1,
+          automaticRetryBudgetUnits: 1,
           processResumeNotice: { text: 'the process resumed' },
         },
       ],
@@ -253,7 +253,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(
       beforeLimitInvoked.state.durableInbox.batches[0]
-        ?.automaticSendInvocations,
+        ?.automaticRetryBudgetUnits,
     ).toBe(2);
     const beforeLimitUnknown = stepConductorCore(beforeLimitInvoked.state, {
       type: 'inbox.send.result',
@@ -297,7 +297,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'recovery-batch',
           itemIds: [item.id],
-          automaticSendInvocations: 2,
+          automaticRetryBudgetUnits: 2,
           processResumeNotice: { text: 'the process resumed again' },
         },
       ],
@@ -326,7 +326,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(
       atLimitUnknown.state.durableInbox.batches[0]
-        ?.automaticSendInvocations,
+        ?.automaticRetryBudgetUnits,
     ).toBe(3);
     expect(atLimitUnknown.state.durableInbox.stopGates).toEqual([
       { kind: 'retryExhausted', batchId: 'recovery-batch' },
@@ -382,7 +382,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(explicitResend.state.dispatchHold).toBe(true);
     expect(
       explicitResend.state.durableInbox.batches[0]
-        ?.automaticSendInvocations,
+        ?.automaticRetryBudgetUnits,
     ).toBe(3);
   });
 
@@ -405,7 +405,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'recovery-batch',
           itemIds: [recoveryItem.id],
-          automaticSendInvocations: 1,
+          automaticRetryBudgetUnits: 1,
           processResumeNotice: { text: 'resume' },
         },
       ],
@@ -413,7 +413,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'size-batch',
           itemIds: [oversizedItem.id],
-          automaticSendInvocations: 0,
+          automaticRetryBudgetUnits: 0,
           holdClass: 'ordinary',
         },
       ],
@@ -585,7 +585,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(invoked.state.sendStartedAttemptId).toBe('attempt-1');
     expect(
-      invoked.state.durableInbox.batches[0]?.automaticSendInvocations,
+      invoked.state.durableInbox.batches[0]?.automaticRetryBudgetUnits,
     ).toBe(1);
     expect(observations(invoked.effects)).toContainEqual({
       type: 'inbox.dispatched',
@@ -647,7 +647,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(notInvoked.state.lease).toBeUndefined();
     expect(notInvoked.state.durableInbox.batches[0]).toMatchObject({
       status: 'ready',
-      automaticSendInvocations: 0,
+      automaticRetryBudgetUnits: 0,
       sendAttempt: undefined,
     });
     expect(actions(notInvoked.effects)).toEqual([
@@ -670,7 +670,7 @@ describe('conductor durable inbox transition projection', () => {
       attemptId: 'attempt-after-call',
     });
     expect(invoked.state.durableInbox.batches[0]).toMatchObject({
-      automaticSendInvocations: 1,
+      automaticRetryBudgetUnits: 1,
     });
     const misreportedTransient = stepConductorCore(invoked.state, {
       type: 'inbox.send.preInvocationTransientFailure',
@@ -678,6 +678,80 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(misreportedTransient.state.lease).toEqual(invoked.state.lease);
     expect(actions(misreportedTransient.effects)).toEqual([]);
+  });
+
+  it('charges an uncertain automatic send even when invocation was not confirmed', () => {
+    const item: ConductorInboxItem = {
+      id: 'uncertain-item',
+      payload: { text: 'the invocation boundary is unknown' },
+      holdClass: 'deliveryUnknown',
+    };
+    const restored = stepConductorCore(createConductorCoreState(), {
+      type: 'inbox.restore',
+      pendingItems: [item],
+      dispatchHold: true,
+      deliveryUnknownBatches: [
+        {
+          id: 'uncertain-batch',
+          itemIds: [item.id],
+          automaticRetryBudgetUnits: 2,
+          processResumeNotice: { text: 'resume the original batch' },
+        },
+      ],
+    });
+    const started = stepConductorCore(restored.state, {
+      type: 'inbox.batch.start',
+      batchId: 'uncertain-batch',
+      attemptId: 'uncertain-attempt',
+      reason: 'restartRecovery',
+    });
+    expect(actions(started.effects)).toContainEqual(
+      expect.objectContaining({
+        type: 'startInboxBatchSend',
+        attemptId: 'uncertain-attempt',
+        reason: 'restartRecovery',
+      }),
+    );
+    expect(started.state.durableInbox.batches[0]).toMatchObject({
+      status: 'sending',
+      automaticRetryBudgetUnits: 2,
+      sendAttempt: { invoked: false },
+    });
+
+    const unknown = stepConductorCore(started.state, {
+      type: 'inbox.send.result',
+      attemptId: 'uncertain-attempt',
+      outcome: 'deliveryUnknown',
+    });
+    expect(unknown.state.durableInbox.batches[0]).toMatchObject({
+      status: 'retryExhausted',
+      automaticRetryBudgetUnits: 3,
+      sendAttempt: undefined,
+    });
+    expect(unknown.state.durableInbox.stopGates).toContainEqual({
+      kind: 'retryExhausted',
+      batchId: 'uncertain-batch',
+    });
+    expect(actions(unknown.effects)).toContainEqual({
+      type: 'notifyInboxOperator',
+      reason: 'retryExhausted',
+      batchId: 'uncertain-batch',
+    });
+    expect(observations(unknown.effects)).not.toContainEqual({
+      type: 'inbox.dispatched',
+      attemptId: 'uncertain-attempt',
+      batchId: 'uncertain-batch',
+      itemIds: [item.id],
+    });
+
+    const automaticRetry = stepConductorCore(unknown.state, {
+      type: 'inbox.batch.start',
+      batchId: 'uncertain-batch',
+      attemptId: 'automatic-retry-after-threshold',
+      reason: 'restartRecovery',
+    });
+    expect(automaticRetry.state).toBe(unknown.state);
+    expect(actions(automaticRetry.effects)).toEqual([]);
   });
 
   it('does not let an exempt item make a mixed batch bypass a later hold', () => {
@@ -743,7 +817,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'retry-batch',
           itemIds: [retryItem.id],
-          automaticSendInvocations: 3,
+          automaticRetryBudgetUnits: 3,
           processResumeNotice: { text: 'resumed' },
         },
       ],
@@ -751,7 +825,7 @@ describe('conductor durable inbox transition projection', () => {
         {
           id: 'size-batch',
           itemIds: [sizeItem.id],
-          automaticSendInvocations: 0,
+          automaticRetryBudgetUnits: 0,
           holdClass: 'ordinary',
         },
       ],
