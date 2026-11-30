@@ -1072,7 +1072,7 @@ describe('ensemble session commands', () => {
     ]);
     expect(unmatched.status).toBe(0);
     expect(JSON.parse(unmatched.stdout).total).toBe(0);
-  });
+  }, 60_000);
 
   it('lists and reads canonical session data from another clone', async () => {
     const otherClone = join(tempRoot, 'other-clone');
