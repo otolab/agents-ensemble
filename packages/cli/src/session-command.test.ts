@@ -1021,11 +1021,24 @@ describe('ensemble session commands', () => {
           lifecycle: 'closed',
           harnessPhase: 'close',
           workers: ['implementer'],
+          workerSummaries: [],
         },
       ],
     });
     expect(result.stdout).not.toContain('SESSION_ENV_SECRET');
     expect(result.stdout).not.toContain('ACP_SESSION_SECRET');
+
+    const legacyText = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+    ]);
+    expect(legacyText.status).toBe(0);
+    expect(legacyText.stdout).toContain('workers: implementer');
+    expect(legacyText.stdout).not.toContain('worker の保存済み失敗履歴');
 
     const firstPage = runCli([
       'session',
@@ -1072,6 +1085,185 @@ describe('ensemble session commands', () => {
     ]);
     expect(unmatched.status).toBe(0);
     expect(JSON.parse(unmatched.stdout).total).toBe(0);
+  });
+
+  it('lists the latest saved worker failure without merging its ID with current state', async () => {
+    const latestReason = `provider rejected request: ${'additional diagnostic context '.repeat(8)}`;
+    const failures: WorkerSessionFailure[] = [
+      {
+        scope: 'worker',
+        acpSessionId: 'older-failed-acp-id',
+        restartSessionId: 'current-acp-id',
+        stage: 'restart',
+        error: 'older failure',
+        failedAt: 1_800_000_000_020,
+      },
+      {
+        scope: 'recreate',
+        acpSessionId: 'failed-candidate-acp-id',
+        restartSessionId: 'current-acp-id',
+        stage: 'recreate',
+        error: latestReason,
+        failedAt: 1_800_000_000_030,
+      },
+    ];
+    await writeResumeStore({
+      acpSessionId: 'current-acp-id',
+      failures,
+    });
+
+    const jsonResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+      '--json',
+    ]);
+    expect(jsonResult.status).toBe(0);
+    const session = JSON.parse(jsonResult.stdout).sessions[0];
+    expect(session.workers).toEqual(['implementer']);
+    expect(session.workerSummaries).toEqual([
+      {
+        worker: 'implementer',
+        currentSessionId: 'current-acp-id',
+        failureCount: 2,
+        latestFailure: failures[1],
+      },
+    ]);
+
+    const textResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+    ]);
+    expect(textResult.status).toBe(0);
+    expect(textResult.stdout).toContain('worker の保存済み失敗履歴:');
+    expect(textResult.stdout).toContain('保存済み 2 件（最新:');
+    expect(textResult.stdout).toContain('recreate/recreate）');
+    expect(textResult.stdout).toContain(
+      'current / restart 対象 ID: current-acp-id',
+    );
+    expect(textResult.stdout).toContain(
+      '失敗記録の ACP session ID（restart 対象は current ID で判定）: failed-candidate-acp-id',
+    );
+    expect(textResult.stdout).toContain(
+      '失敗時の restart 対象 ID: current-acp-id',
+    );
+    expect(textResult.stdout).toContain(
+      `理由: ${Array.from(latestReason).slice(0, 160).join('')}…`,
+    );
+    expect(textResult.stdout).not.toContain(latestReason);
+    expect(textResult.stdout).not.toContain('older failure');
+
+    const shown = runCli([
+      'session',
+      'show',
+      conductorAgentId,
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+      '--json',
+    ]);
+    expect(shown.status).toBe(0);
+    expect(JSON.parse(shown.stdout).workerSessions[0].failures).toEqual(
+      failures,
+    );
+  });
+
+  it('keeps a trace-only candidate separate from the restartable current ID', async () => {
+    const traceOnlyFailure: WorkerSessionFailure = {
+      scope: 'worker',
+      acpSessionId: 'trace-only-candidate-id',
+      stage: 'attach',
+      error: 'initial attach failed',
+      failedAt: 1_800_000_000_030,
+    };
+    await writeResumeStore({
+      acpSessionId: null,
+      failures: [traceOnlyFailure],
+    });
+
+    const jsonResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+      '--json',
+    ]);
+    expect(jsonResult.status).toBe(0);
+    const session = JSON.parse(jsonResult.stdout).sessions[0];
+    expect(session).toMatchObject({
+      workers: ['implementer'],
+      workerSummaries: [
+        {
+          worker: 'implementer',
+          currentSessionId: null,
+          failureCount: 1,
+          latestFailure: traceOnlyFailure,
+        },
+      ],
+    });
+    expect(session.workerSummaries[0].latestFailure).not.toHaveProperty(
+      'restartSessionId',
+    );
+
+    const textResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+    ]);
+    expect(textResult.status).toBe(0);
+    expect(textResult.stdout).toContain('worker の保存済み失敗履歴:');
+    expect(textResult.stdout).toContain(
+      'current / restart 対象 ID: なし（未確定）',
+    );
+    expect(textResult.stdout).toContain(
+      '失敗記録の ACP session ID（restart 対象は current ID で判定）: trace-only-candidate-id',
+    );
+    expect(textResult.stdout).toContain('失敗時の restart 対象 ID: 記録なし');
+  });
+
+  it('does not infer failure history when the saved ResumeStore has no failure records', async () => {
+    await writeResumeStore({ acpSessionId: null, failures: [] });
+
+    const jsonResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+      '--json',
+    ]);
+    expect(jsonResult.status).toBe(0);
+    expect(JSON.parse(jsonResult.stdout).sessions[0]).toMatchObject({
+      workers: [],
+      workerSummaries: [],
+    });
+
+    const textResult = runCli([
+      'session',
+      'list',
+      '--repo-root',
+      repoRoot,
+      '--issue-url',
+      ISSUE_URL,
+    ]);
+    expect(textResult.status).toBe(0);
+    expect(textResult.stdout).toContain('workers: なし');
+    expect(textResult.stdout).not.toContain('worker の保存済み失敗履歴');
+    expect(textResult.stdout).not.toContain('trace-only-candidate-id');
   });
 
   it('lists and reads canonical session data from another clone', async () => {
