@@ -225,7 +225,7 @@ describe('usage operator integration', () => {
     });
   });
 
-  it('get_session_usage marks recorded token scope after a worker failure without usage', async () => {
+  it('get_session_usage marks recorded token scope after a worker round failure without usage', async () => {
     const streams = createInProcessStreamPair();
     const fakeServer = startFakeAcpServer({
       readable: streams.serverReadable,
@@ -254,7 +254,7 @@ describe('usage operator integration', () => {
         };
       }
 
-      if (message.includes('## worker 失敗')) {
+      if (message.includes('## worker ラウンド失敗')) {
         const summaryResult = await conductorTools.get_session_usage!.execute(
           {},
           {},
