@@ -5011,7 +5011,7 @@ process.stdin.on('data', chunk => {
     expect(afterRestart?.workers.implementer?.generations).toHaveLength(1);
   });
 
-  it.each(['before', 'after'])('stops without overwriting a recovery save whose outcome is %s', async (failurePoint) => {
+  it.each(['before', 'after'])('does not claim a restart target when recovery save fails %s rename', async (failurePoint) => {
     const agentId = `recovery-save-${failurePoint}`;
     const path = sessionResumeStorePath({ repoRoot, conductorAgentId: agentId });
     await saveSessionResumeStore(path, {
@@ -5055,6 +5055,12 @@ process.stdin.on('data', chunk => {
       return { runId: 'run', status: 'finished', result: 'done' };
     });
     stubUnusedControlServer();
+    const sessionLogger = new SessionLogger({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+    });
+    const emitted: SessionLogEvent[] = [];
+    sessionLogger.subscribe((event) => emitted.push(event));
     await runConductorSession({
       issueUrl: TEST_ISSUE.url, repoRoot,
       profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
@@ -5064,9 +5070,31 @@ process.stdin.on('data', chunk => {
       maxTurns: 10, disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true,
       permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
       waitForOperatorExit: false,
+      sessionLogger,
     });
+    const failureEvent = emitted.find(
+      (event): event is Extract<SessionLogEvent, { type: 'worker.failed' }> =>
+        event.type === 'worker.failed' &&
+        event.failure.acpSessionId === 'new',
+    );
+    expect(failureEvent?.failure).toMatchObject({
+      acpSessionId: 'new',
+    });
+    expect(failureEvent?.failure.error).toContain(
+      'Worker session switch could not be confirmed',
+    );
+    expect(failureEvent?.failure).not.toHaveProperty('restartSessionId');
+    expect(
+      sessionLogger.workerFailures.find(
+        (failure) => failure.acpSessionId === 'new',
+      ),
+    ).not.toHaveProperty('restartSessionId');
+
     const saved = await loadSessionResumeStore(path);
-    expect(saved?.workers.implementer?.acpSessionId).toBe(failurePoint === 'after' ? 'new' : 'old');
+    expect(saved?.workers.implementer?.acpSessionId).toBe(
+      failurePoint === 'after' ? 'new' : 'old',
+    );
+    expect(saved?.workerFailures?.implementer).toBeUndefined();
     if (failurePoint === 'after') {
       expect(saved?.workers.implementer?.generations).toEqual([
         expect.objectContaining({ acpSessionId: 'old', nextSessionId: 'new' }),

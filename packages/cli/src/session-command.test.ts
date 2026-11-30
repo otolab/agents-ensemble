@@ -1447,6 +1447,59 @@ describe('ensemble session commands', () => {
     expect(text.stdout).toContain('ACP ID=unconfirmed-first-session');
   });
 
+  it.each(['before', 'after'] as const)(
+    'shows the SessionResumeStore current after an uncertain recovery save failed %s rename',
+    async (failurePoint) => {
+      const currentSessionId =
+        failurePoint === 'after' ? 'saved-new-session' : 'saved-old-session';
+      const generations =
+        failurePoint === 'after'
+          ? [
+              {
+                acpSessionId: 'saved-old-session',
+                nextSessionId: 'saved-new-session',
+                repoRoot,
+                issueUrl: ISSUE_URL,
+                replacedAt: 1_800_000_000_011,
+                reason: 'explicit' as const,
+              },
+            ]
+          : [];
+      await writeResumeStore({ acpSessionId: currentSessionId, generations });
+
+      const json = runCli([
+        'session',
+        'show',
+        conductorAgentId,
+        '--repo-root',
+        repoRoot,
+        '--json',
+      ]);
+      expect(json.status).toBe(0);
+      expect(JSON.parse(json.stdout).workerSessions).toMatchObject([
+        {
+          worker: 'implementer',
+          currentSessionId,
+          generations,
+          failures: [],
+        },
+      ]);
+
+      const text = runCli([
+        'session',
+        'show',
+        conductorAgentId,
+        '--repo-root',
+        repoRoot,
+      ]);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain(
+        `restart 対象 current ID=${currentSessionId}`,
+      );
+      expect(text.stdout).not.toContain('restart 対象=saved-old-session');
+    },
+  );
+
   it('reads provider history from the local Pi fixture and omits tool and thinking content', () => {
     const json = runCli([
       'session',

@@ -616,6 +616,7 @@ async function runConductorSessionWithStartupGuard(
   const unconfirmedWorkerFailures = new Map<string, Set<number>>();
   const unassignedWorkerFailures = new Map<string, number[]>();
   const workerFailureIds = new WeakMap<WorkerFailureRecord, number>();
+  const uncertainRecoveryWorkers = new Set<string>();
   const resumeNoticeDetails = new Set<string>();
   const reportResumeNotice = (message: string): void => {
     if (resumeNoticeDetails.has(message)) return;
@@ -1406,30 +1407,41 @@ async function runConductorSessionWithStartupGuard(
     onWorkerFailed: (failure) => {
       // Notifications are serialized by the inbox, preserving each worker's
       // telemetry order even if a later round fails before this one is sent.
+      let failureForRecord = failure;
+      if (
+        uncertainRecoveryWorkers.has(failure.name) &&
+        failure.restartSessionId
+      ) {
+        // A failed recovery snapshot may have been renamed already. Keep the
+        // candidate ID for tracing, but don't claim the previous ID is still
+        // the current session that strict restart would load.
+        failureForRecord = { ...failure };
+        delete failureForRecord.restartSessionId;
+      }
       const pending = unassignedWorkerFailures.get(failure.workerId);
       const id = pending?.shift();
-      if (id !== undefined) workerFailureIds.set(failure, id);
+      if (id !== undefined) workerFailureIds.set(failureForRecord, id);
       if (pending?.length === 0) unassignedWorkerFailures.delete(failure.workerId);
-      sessionLogger.emit({ type: 'worker.failed', failure });
-      eventQueue.enqueue({ type: 'worker.failed', failure });
+      sessionLogger.emit({ type: 'worker.failed', failure: failureForRecord });
+      eventQueue.enqueue({ type: 'worker.failed', failure: failureForRecord });
       const stage: WorkerSessionFailure['stage'] =
-        failure.failureStage === 'restart' ||
-        failure.failureStage === 'init' ||
-        failure.failureStage === 'round' ||
-        failure.failureStage === 'recreate'
-          ? failure.failureStage
+        failureForRecord.failureStage === 'restart' ||
+        failureForRecord.failureStage === 'init' ||
+        failureForRecord.failureStage === 'round' ||
+        failureForRecord.failureStage === 'recreate'
+          ? failureForRecord.failureStage
           : 'attach';
       const recordedFailure: WorkerSessionFailure = {
-        scope: failure.scope ?? 'worker',
-        ...(failure.acpSessionId
-          ? { acpSessionId: failure.acpSessionId }
+        scope: failureForRecord.scope ?? 'worker',
+        ...(failureForRecord.acpSessionId
+          ? { acpSessionId: failureForRecord.acpSessionId }
           : {}),
-        ...(failure.restartSessionId
-          ? { restartSessionId: failure.restartSessionId }
+        ...(failureForRecord.restartSessionId
+          ? { restartSessionId: failureForRecord.restartSessionId }
           : {}),
         stage,
-        error: failure.error,
-        failedAt: failure.failedAt ?? Date.now(),
+        error: failureForRecord.error,
+        failedAt: failureForRecord.failedAt ?? Date.now(),
       };
       workerSessionFailures.set(failure.name, [
         ...(workerSessionFailures.get(failure.name) ?? []),
@@ -1446,7 +1458,7 @@ async function runConductorSessionWithStartupGuard(
             const detail = error instanceof Error ? error.message : String(error);
             sessionLogger.emit({
               type: 'harness.warning',
-              message: `worker ${failure.name} の failure history を SessionResumeStore に保存できませんでした。保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。failure log は best effort です。 error=${detail}`,
+              message: `worker ${failureForRecord.name} の failure history を SessionResumeStore に保存できませんでした。保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。failure log は best effort です。 error=${detail}`,
             });
           }
         },
@@ -2281,6 +2293,7 @@ async function runConductorSessionWithStartupGuard(
         await saveSessionResumeStore(activeResumeStorePath!, snapshot, ownershipLifecycle.get(), lease);
       } catch (error) {
         recoverySaveUncertain = true;
+        uncertainRecoveryWorkers.add(notification.name);
         shutdownIntentController.abort();
         operatorTerminationController.abort();
         workerSession.runtime.cancelAllActivePrompts();
