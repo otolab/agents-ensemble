@@ -189,6 +189,8 @@ GitHub API トークンを直接渡す場合は、`gh auth login` の代わり�
 
 Pi builtin worker は Pi conductor と同じ user resource root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi/`）にある `auth.json` と Pi の provider 環境変数を使います。worker の新規 session map と transcript もこの実効 root の `worker/<repoKey>/issue-<issueNumber>/<workerKey>/` に分離され、workspace は `worker/<repoKey>/workspace/<slugKey>/<workerKey>/` を使います。設定がない場合は従来どおり user root 配下です。各 session の worker HOME は SessionResumeStore に記録されるため、設定変更後の resume も同じ root を使います。operator-agent の `common.pi.agentDir` は operator 自身の Pi resources 用で、worker の保存先には影響しません。Pi CLI とその shell command には利用者の `HOME` / `USERPROFILE` が渡るため、Git identity、SSH 設定・key、GitHub CLI 設定などは通常の user home から読み込まれます。別の home を使う場合は `acp.env.HOME` または `acp.env.USERPROFILE` を指定してください。`ensemble auth login --provider <id>` は選択中の conductor backend に従います。Cursor を config / profile で選んでいる場合、`--provider` だけでは Pi login に切り替わらないため、Pi backend を選ぶか Pi CLI の provider 環境変数を設定してください。Pi worker に使える credential がない場合、初回 attach は `AUTH_REQUIRED` で失敗します。
 
+Pi CLI child の user / project resources、HOME 由来 skills、adapter が読む prompt command の経路と trust の扱いは、[Pi worker runtime の説明](../config.md#pi-worker-runtime)を参照してください。
+
 リポジトリを clone したディレクトリで、対象 Issue を指定して起動します。
 
 ```bash

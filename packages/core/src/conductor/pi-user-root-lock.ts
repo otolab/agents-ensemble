@@ -1,6 +1,5 @@
 import { lock } from 'proper-lockfile';
 import { lstat, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
 import {
   getProjectWriteBoundaryPaths,
   isPathWithinAnyRoot,
@@ -14,8 +13,6 @@ const LOCK_RETRIES = {
   randomize: true,
 };
 
-const USER_ROOT_LOCK_DIRECTORY = '.ensemble-user-root.lock';
-
 /**
  * Serialize user-root operations across ensemble processes.
  *
@@ -28,11 +25,13 @@ export async function withPiUserRootLock<T>(
   projectPiDirs: readonly string[],
   operation: () => Promise<T>,
 ): Promise<T> {
-  // Keep the coordination lock inside the configured root. Resolve that exact
-  // path before acquisition so project-owned symlink and case aliases are
-  // rejected before mkdir/stale-lock cleanup can touch them.
+  // Keep proper-lockfile's legacy `${realpath(root)}.lock` path so older and
+  // newer Ensemble processes continue to coordinate during upgrades. This is
+  // an intentional sibling exception to the Pi data stored inside agentDir.
+  // Resolve that exact path before acquisition so project-owned symlink and
+  // case aliases are rejected before mkdir/stale-lock cleanup can touch it.
   const canonicalAgentDir = await realpath(agentDir);
-  const lockfilePath = join(canonicalAgentDir, USER_ROOT_LOCK_DIRECTORY);
+  const lockfilePath = `${canonicalAgentDir}.lock`;
   const protectedProjectRoots = await getProjectWriteBoundaryPaths(
     cwd,
     projectPiDirs,
@@ -54,7 +53,6 @@ export async function withPiUserRootLock<T>(
 
   const release = await lock(canonicalAgentDir, {
     realpath: false,
-    lockfilePath,
     retries: LOCK_RETRIES,
   });
   try {
