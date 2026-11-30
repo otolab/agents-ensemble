@@ -661,7 +661,11 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 - `themes/`: Pi 標準 JSON として読み込み、project 同名を優先します。conductor は headless `AgentSession` のため TUI renderer がなく、theme の色・表示設定はモデル入出力には適用しません。
 - MCP の `mcp.log`、OAuth credential の `mcp-auth.json`、OAuth refresh lock は user resource root（`conductor.pi.agentDir`）の配下に置きます。Pi SDK の標準 `getAgentDir()` が参照する `PI_CODING_AGENT_DIR` / `~/.pi/agent/` の既定先には依存しません。
 
-Pi builtin worker も実効 user resource root を Pi CLI の `PI_CODING_AGENT_DIR` に渡すため、`agentDir/extensions/` の extension は worker の Pi CLI から読み込まれます。一方、`pi-acp-builtin` が user prompts と startup info 用の extension 一覧を探す先は worker ごとの HOME にある `~/.pi/agent/prompts/` / `extensions/` です。したがって共有 `agentDir/prompts/` は builtin worker の prompts には使われず、worker の prompt 一覧・startup info は各 worker HOME から独立して解決します。worker HOME は session ごとに分離されます（[Pi worker runtime](#pi-worker-runtime)）。
+Pi builtin worker では、`pi-acp@0.0.35` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK は user settings に従って `agentDir/skills/` と `agentDir/prompts/` を読みます。prompt は `get_commands` RPC に載り、adapter が ACP の `available_commands_update` として公開します。`agentDir/extensions/` も Pi CLI child が読み込み、extension code は worker の Pi session 内で実行されます。extension は worker process の権限で動くため、信頼できるものだけを置いてください。
+
+Pi CLI child の `HOME` は通常の host HOME です。`acp.env.HOME`（Windows では `acp.env.USERPROFILE` も）を指定すると、その値が Pi CLI child と shell command に渡されます。Pi SDK はその HOME の `.agents/skills/` と、trust 済み worker cwd の祖先にある `.agents/skills/` を探索します。これらは `agentDir` の外に残り、`agentDir` を設定しても入力全体が隔離されるわけではありません。
+
+一方、`pi-acp-builtin` adapter 自身には worker ごとの HOME を設定します。この HOME は session map / transcript の保存に使われます。また adapter の startup info は、ここにある `~/.pi/agent/prompts/` の command 名、`~/.pi/agent/extensions/` の extension path、`~/.agents/skills/` の skill file path を案内します。file-based command は adapter 側の別経路でも解決されますが、extension path の案内は extension の実行を意味しません。Pi CLI child が実際に読む extension は `agentDir/extensions/` です。`acp.env.HOME` は Pi CLI child の HOME を変えますが、adapter の worker HOME は変えません（[Pi worker runtime](#pi-worker-runtime)）。
 
 Pi conductor transcript と operator-agent の会話記録・state は Pi resource root とは別の保存先を使います。`agentDir` の切替だけではそれらの path は移動しません。各保存先は [session logging](session-logging.md) と [operator-agent の構成](architecture.md#operator-agent-の設定会話状態)を参照してください。
 

@@ -127,6 +127,12 @@ describe('runOperatorAgent', () => {
   });
 
   it('starts operator Pi MCP inside its configured root with an isolated HOME', async () => {
+    const isolatedHome = join(fixture.repoRoot, 'operator-home');
+    await mkdir(isolatedHome, { recursive: true });
+    vi.stubEnv('HOME', isolatedHome);
+    if (process.platform === 'win32') {
+      vi.stubEnv('USERPROFILE', isolatedHome);
+    }
     const userRoot = join(fixture.repoRoot, '.ensemble');
     const agentDir = join(userRoot, 'pi-user');
     await writeFile(
@@ -217,7 +223,7 @@ describe('runOperatorAgent', () => {
       readFile(join(agentDir, 'mcp.log'), 'utf8'),
     ).resolves.toContain('operator-mcp-log-under-configured-agentDir');
     await expect(
-      access(join(fixture.repoRoot, '.pi', 'agent')),
+      access(join(isolatedHome, '.pi', 'agent')),
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
