@@ -35,7 +35,7 @@ export function createTuiTelemetrySink(
     }
     if (event.type === 'conductor.compaction') {
       if (event.event.type === 'start') compactionStatus = status(`compacting (${event.event.reason})`);
-      else {
+      else if (event.event.type === 'end') {
         compactionStatus = undefined;
         if (event.event.outcome === 'failed') failureStatus = status('compaction failed');
       }
@@ -55,7 +55,7 @@ export function createTuiTelemetrySink(
         summarizationRetry = undefined;
       }
     }
-    if (event.type === 'conductor.send.started' || event.type === 'conductor.send.progress' || event.type === 'conductor.output_phase' || event.type === 'conductor.send' || event.type === 'conductor.compaction' || event.type === 'conductor.retry') {
+    if (event.type === 'conductor.send.started' || event.type === 'conductor.send.progress' || event.type === 'conductor.output_phase' || event.type === 'conductor.send' || (event.type === 'conductor.compaction' && event.event.type !== 'input') || event.type === 'conductor.retry') {
       viewModel.setConductorStatus(providerRetry ?? summarizationRetry ?? compactionStatus ?? failureStatus ?? baseStatus);
     }
     const harnessBody = formatHarnessLogBody(event, {

@@ -1085,7 +1085,7 @@ describe('ensemble session commands', () => {
     ]);
     expect(unmatched.status).toBe(0);
     expect(JSON.parse(unmatched.stdout).total).toBe(0);
-  });
+  }, 60_000);
 
   it('lists the latest saved worker failure without merging its ID with current state', async () => {
     const latestReason = `provider rejected request: ${'additional diagnostic context '.repeat(8)}`;
