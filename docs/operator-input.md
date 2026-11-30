@@ -137,7 +137,11 @@ TTY では各 `agent.send` の開始時に `[harness] operator: 処理中` を�
 
 入力欄の直上には operator-agent 自身の状態と、その状態に入ってからの経過秒数を表示します。状態行はその場で更新され、活動ログには追加されません。端末幅が足りない場合は状態名を省略し、経過秒数を優先して表示します。send 中はまず「処理中」、Pi の thinking / 本文出力の開始・出力通知で `thinking` / `writing`、tool 開始通知で `calling <tool>`、Pi の compaction 中は `compacting`、再試行中は `retrying`（通知に試行回数と上限があれば併記）、再接続中は `reconnecting`、処理終了後は「待機中」と表示します。tool が並行している場合は最後に開始した未完了の tool を表示し、終了すると残る tool のうち最後に開始したものに戻ります。最後の tool が終了すると「処理中」に戻り、次の出力通知を待ちます。同名の tool も呼び出しごとに経過時間を数えます。Cursor は thinking と本文出力の開始を観測できないため、tool 実行中以外は「処理中」と表示します。状態が重なる場合は再接続、再試行、compaction の順で表示します。終了後は観測済みの状態を表示し、通知のない期間を推測しません。既存の send 開始・tool 開始の活動ログは履歴として残します。`NO_COLOR` でも文字で状態を確認できます。
 
-Pi backend では operator-agent 自身の compaction の開始理由と、成功・失敗・中断を活動ログに表示します。失敗時はエラー、成功時は取得できた圧縮前 token 数と、このプロセスでの成功回数を表示します。resume 時も回数は 0 から数えます。表示は入力や report の保留・配送を止めません。Cursor backend は compaction を観測できないため表示しません。表示がないことは compaction が起きていないことを意味しません。watch 対象の Issue session の compaction は表示対象外です。
+Pi backend では operator-agent 自身の compaction の開始理由と、成功・失敗・中断を活動ログに表示します。要約の準備段階では理由・対象メッセージ数・`estimateTokens` による入力 token 数の推定合計・`tokensBefore`・`isSplitTurn` を表示します。成功時はこのプロセスでの成功回数と圧縮前 token 数に加え、Pi が公開する usage（input / output / total、および取得できる reasoning / cache 項目）と `estimatedTokensAfter`（圧縮後の推定 token 数）を表示します。resume 時も成功回数は 0 から数えます。
+
+失敗時は、先行する入力診断に加えて compaction の理由と既存の `errorMessage` を確認できます。ただし Pi 1.6.1 の共通 API は失敗した要約の usage と `stopReason` を公開しないため、これらは記録・表示されません。provider 固有の応答解析も行いません。ログは観測専用で、compaction の判断や処理は変えません。表示は入力や report の保留・配送を止めません。
+
+Cursor backend は compaction を観測できないため表示しません。表示がないことは compaction が起きていないことを意味しません。watch 対象の Issue session の compaction は表示対象外です。
 
 会話画面は Ink のシンプルな TUI です。会話と活動ログは上側に順に追記され、端末のスクロールバックからも確認できます。入力欄は画面下端に固定されます。入力中や operator-agent の応答中にログが増えても、下書きとカーソル位置は保たれます。端末サイズを変えると画面と端末のスクロールバックを消去し、この会話の活動ログを順に再描画して入力欄を下端に戻します。operator-agent 起動前の端末履歴は復元されません。終了時には raw mode とカーソル表示を復元します。終了時にサイズ変更が続く場合は最大1秒待ち、収束しなければ最後に取得したサイズで画面とスクロールバックを消去し、保持した会話・活動ログを順に再描画して端末を復元します。その後もサイズが変わると最終画面が折り返されることがあります。
 
@@ -197,7 +201,7 @@ question がないときの pane / stream の Operator input は、通常時・p
 
 `pane` では Workers / Orchestration / Operator input を固定表示し、未回答の open question があるときだけ Open questions ペインをその上に追加します。Orchestration はアプリ内の windowing と `PgUp` / `PgDn` / `End` で操作します。`PgUp` 中に新着 activity log が追記された場合は、表示行数の差分を detached offset に反映して同じログ行を維持します。`End` で最新へ追従します。
 
-conductor の状態行は通知を受けて処理中・tool 実行・Pi の compaction / retry と経過秒数を表示します。compaction / retry の失敗は活動ログにも残ります。状態は通知に基づいて更新します。進行中の provider retry、summarization retry、compaction の順で優先表示し、重なった状態から復帰しても元の開始時刻から経過時間を数えます。失敗後も別の処理が進行中ならその状態を表示し、進行中の処理がなくなると直近の失敗を表示します。send 終了時には待機中に戻ります。
+conductor の状態行は通知を受けて処理中・tool 実行・Pi の compaction / retry と経過秒数を表示します。compaction / retry の失敗は活動ログにも残ります。Pi compaction が3回続けて失敗すると、活動ログに `[harness]` 警告を1度表示します。成功または中断で連続失敗の状態を解除し、その後あらためて3回続けて失敗した場合は再度警告します。状態は通知に基づいて更新します。進行中の provider retry、summarization retry、compaction の順で優先表示し、重なった状態から復帰しても元の開始時刻から経過時間を数えます。失敗後も別の処理が進行中ならその状態を表示し、進行中の処理がなくなると直近の失敗を表示します。send 終了時には待機中に戻ります。
 
 Workers ペインの高さは内容駆動です。conductor と登録 worker の各状態行、または worker 未登録時の待機表示に合わせて高さを取り、端末内では Open questions・Operator input と Orchestration の最低高さを保てる範囲が上限になります。短い端末や worker 数が多い場合、枠に収まらない状態行はクリップされます。Workers ペイン内のスクロールは行いません。
 
@@ -410,7 +414,7 @@ SessionResumeStore には conductor agent ID、worker ACP session ID / cwd、pro
 
 同じ conductor ID の session は user root 内の SQLite lock により一つの process だけが所有します。競合時は先に起動した process を確認し、終了後に再試行してください。migration の apply は同じ user root の session が一つでも稼働中なら失敗し、実行中は新しい session を開始できません。lock は同じ user root と、SQLite の process 間ロックをサポートする filesystem を使う協調 process 間で有効です。lock DB の削除・交換や古い非対応バージョンとの同時実行は避けてください。
 
-ACP session の作成と store 保存は一つの transaction ではありません。確定前に process が強制終了すると、旧 ID は保存されたまま候補 session が孤立する場合があります。結果が不明なときは、他の process が停止していることを確かめ、`ensemble session workers generations` で保存された ID と履歴を確認してから再開してください。候補を推測して自動採用しません。保存は一時ファイルから rename しますが、電源断や OS crash に対する fsync の耐久性は保証しません。
+ACP session の作成と Store 保存は一つの transaction ではありません。確定前に process が強制終了すると、旧 ID は保存されたまま候補 session が孤立する場合があります。初回 attach で current ID の Store 保存が失敗した場合、failure log には候補 ID を追跡用に残しますが、restart 対象とは示しません。保存結果が不明な同一 process では restart / recreate を拒否し、failure history も保存済みとは扱いません。結果が不明なときは、他の process が停止していることを確かめ、`ensemble session workers generations` で保存 snapshot の current ID と履歴を確認してから再開してください。新しい process は実際に読み込んだ snapshot の current ID だけを restart 根拠とし、実 provider が失敗後の候補 session を保持して load できることは保証しません。候補を推測して自動採用しません。保存は一時ファイルから rename しますが、電源断や OS crash に対する fsync の耐久性は保証しません。
 
 `session/load` が成功しても、provider / account の暗号化履歴を読めない場合は新 session を bootstrap します。切替の保存後に operator と conductor へ通知し、中断した instruction と復旧中の待機指示は自動実行しません。worktree と外部操作の結果を確認し、不足する情報を揃えてから新しい指示を送ってください。idle または failed worker は `restart_worker` で ACP process を再起動し、保存済み ID の履歴を strict load できます。load に失敗した場合は新 session を作らず、旧 ID を保持して failed のまま再試行できます。processing 中・attach 中・queue が残る場合と、session ID を確認できない場合は拒否します。旧 session ID の履歴を引き継がない選択をする場合は `recreate_worker` を使います。これは別 session を作る操作で、中断した作業と副作用を調べてから指示を再開してください。builtin Pi の予期しない load failure も自動再作成せず、`restart_worker` の strict load が失敗したことを報告します。
 

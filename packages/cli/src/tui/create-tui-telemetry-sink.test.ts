@@ -17,6 +17,21 @@ describe('createTuiTelemetrySink', () => {
     expect(model.getSnapshot().conductorStatus?.text).toBe('thinking');
     sink({ type: 'conductor.compaction', event: { type: 'start', reason: 'overflow' } });
     expect(model.getSnapshot().conductorStatus?.text).toBe('compacting (overflow)');
+    sink({
+      type: 'conductor.compaction',
+      event: {
+        type: 'input',
+        reason: 'overflow',
+        messagesToSummarize: 8,
+        estimatedTokens: 2048,
+        tokensBefore: 4096,
+        isSplitTurn: false,
+      },
+    });
+    expect(model.getSnapshot().conductorStatus?.text).toBe('compacting (overflow)');
+    expect(model.getSnapshot().activityLog.some((entry) =>
+      entry.text.includes('estimatedTokens=2048 tokensBefore=4096'),
+    )).toBe(true);
     sink({ type: 'conductor.retry', event: { type: 'summarization_retry_scheduled', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'failed' } });
     expect(model.getSnapshot().conductorStatus?.text).toBe('retrying 1/3');
     sink({ type: 'conductor.retry', event: { type: 'summarization_retry_finished' } });

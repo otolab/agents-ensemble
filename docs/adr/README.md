@@ -159,9 +159,10 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0085](0085-ensemble-run-workspaces-and-notes.md) | `ensemble run`、workspaces 永続化、Notes | accepted |
 | [0086](0086-lean-formal-model-for-dispatch-flow.md) | 形式モデル（Lean 4）を dispatch フローの中間言語として導入する | proposed |
 | [0087](0087-conductor-dispatch-transition-core.md) | conductor dispatch transition core と実行層の分離 | accepted |
-| [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | accepted（将来契約。runtime 未実装） |
+| [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | superseded in part → [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count と3回の意味のみ。将来契約、runtime 未実装） |
 | [0089](0089-builtin-pi-worker-storage-root-per-session.md) | Builtin Pi worker の保存 root を session ごとに固定する | accepted |
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
+| [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
 
 ## 追加するとき
 

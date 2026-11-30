@@ -26,6 +26,7 @@ import {
 import * as acpBinModule from '../acp/resolve-bundled-acp-bin.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import type { AcpBridge } from '../acp/acp-bridge.js';
+import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
 import * as issueContextModule from '../github/issue-context.js';
 import * as resolveGitHubAuthTokenModule from '../github/resolve-github-auth-token.js';
@@ -73,6 +74,7 @@ import {
 } from '../session/open-question-control.js';
 import * as openQuestionControlModule from '../session/open-question-control.js';
 import { SessionLogger, type SessionLogEvent } from './session/session-logger.js';
+import { formatSessionEventForConductor } from './session/format-session-event.js';
 import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
 import type { OperatorInputBindingApi } from './operator-input-binding.js';
@@ -790,6 +792,602 @@ describe('runConductorSession resume / shutdown', () => {
     }
   });
 
+  it('keeps a failed first-attach candidate as trace-only, not a restart target', async () => {
+    stubUnusedControlServer();
+    const failedBridge = {
+      newSession: vi.fn().mockRejectedValue(
+        new AcpSessionConfigOptionError('configuration rejected', {
+          acpSessionId: 'unconfirmed-first-session',
+        }),
+      ),
+      loadSession: vi.fn(),
+      promptSession: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const connectAcp = vi.fn().mockResolvedValue(failedBridge);
+    let tools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return {
+        agentId: 'agent-test',
+        send: mockSend,
+        close: mockClose,
+        getUsage: createMockConductorGetUsage(),
+      };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const config = {
+      ...DEFAULT_ENSEMBLE_CONFIG,
+      session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+    };
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config,
+      defaultAcp: { defaultAcpCommand: process.execPath, config, env: {} },
+      connectAcp,
+      workerWorktree: {
+        path: repoRoot,
+        branch: 'ensemble/issue-1',
+        issue: TEST_ISSUE,
+        inRepo: true,
+      },
+      permissionPipeline: new PermissionPipeline({}),
+      disableGitHubMonitor: true,
+      maxTurns: 5,
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: true,
+      onPostLoopWait,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    const storePath = sessionResumeStorePath({
+      repoRoot,
+      conductorAgentId: 'agent-test',
+    });
+
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      await expect(
+        tools!.prompt_worker!.execute({
+          worker: 'implementer',
+          instruction: 'trigger first attach',
+        }),
+      ).resolves.toMatchObject({
+        structuredContent: { status: 'sent', worker: 'implementer' },
+      });
+      await vi.waitFor(async () => {
+        expect(
+          (await loadSessionResumeStore(storePath))?.workerFailures?.implementer,
+        ).toHaveLength(1);
+      });
+      const saved = await loadSessionResumeStore(storePath);
+      expect(saved?.workers.implementer).toBeUndefined();
+      expect(saved?.workerFailures?.implementer).toMatchObject([
+          {
+            scope: 'worker',
+            acpSessionId: 'unconfirmed-first-session',
+            stage: 'attach',
+            error: 'configuration rejected',
+          },
+        ]);
+      await expect(
+        tools!.restart_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/no confirmed current ACP session ID/u);
+      await expect(
+        tools!.recreate_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/no confirmed current ACP session ID/u);
+      expect(failedBridge.loadSession).not.toHaveBeenCalled();
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
+  it.each(['before', 'after'] as const)(
+    'does not report an initial attach ID as restartable when its Store save fails %s rename',
+    async (failurePoint) => {
+      stubUnusedControlServer();
+      const candidateId = `uncertain-first-session-${failurePoint}`;
+      const failedBridge = {
+        newSession: vi.fn().mockResolvedValue(candidateId),
+        loadSession: vi.fn(),
+        promptSession: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+        cancelSession: vi.fn(),
+      } as unknown as AcpBridge;
+      const connectAcp = vi.fn().mockResolvedValue(failedBridge);
+      const persist = sessionResumeStoreModule.saveSessionResumeStore;
+      let candidateSaveAttempts = 0;
+      vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+        .mockImplementation(async (path, store, owner, lease) => {
+          if (store.workers.implementer?.acpSessionId === candidateId) {
+            candidateSaveAttempts++;
+            if (failurePoint === 'after') {
+              await persist(path, store, owner, lease);
+            }
+            throw new Error(`injected ${failurePoint}-rename session ID save failure`);
+          }
+          return persist(path, store, owner, lease);
+        });
+
+      let tools: Parameters<typeof mockCreate>[0]['customTools'];
+      mockCreate.mockImplementationOnce(async (options) => {
+        tools = options.customTools;
+        return {
+          agentId: 'agent-test',
+          send: mockSend,
+          close: mockClose,
+          getUsage: createMockConductorGetUsage(),
+        };
+      });
+      mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+      const sessionLogger = new SessionLogger({
+        issueUrl: TEST_ISSUE.url,
+        repoRoot,
+      });
+      const emitted: SessionLogEvent[] = [];
+      sessionLogger.subscribe((event) => emitted.push(event));
+      const config = {
+        ...DEFAULT_ENSEMBLE_CONFIG,
+        session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+      };
+      const onPostLoopWait = vi.fn();
+      let api: OperatorInputBindingApi | undefined;
+      const session = runConductorSession({
+        issueUrl: TEST_ISSUE.url,
+        repoRoot,
+        profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+        ensembleConfig: config,
+        defaultAcp: { defaultAcpCommand: process.execPath, config, env: {} },
+        connectAcp,
+        workerWorktree: {
+          path: repoRoot,
+          branch: 'ensemble/issue-1',
+          issue: TEST_ISSUE,
+          inRepo: true,
+        },
+        permissionPipeline: new PermissionPipeline({}),
+        disableGitHubMonitor: true,
+        maxTurns: 5,
+        registerProcessSignalHandlers: false,
+        waitForOperatorExit: true,
+        onPostLoopWait,
+        sessionLogger,
+        bindOperatorInput: (binding) => { api = binding; },
+      });
+      const storePath = sessionResumeStorePath({
+        repoRoot,
+        conductorAgentId: 'agent-test',
+      });
+
+      try {
+        await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+        await tools!.prompt_worker!.execute({
+          worker: 'implementer',
+          instruction: 'trigger first attach',
+        });
+        await vi.waitFor(() => {
+          expect(emitted.some((event) => event.type === 'worker.failed')).toBe(true);
+          expect(
+            emitted.some(
+              (event) =>
+                event.type === 'harness.warning' &&
+                event.message.includes('failure history を SessionResumeStore に保存できませんでした'),
+            ),
+          ).toBe(true);
+        });
+
+        const failureEvent = emitted.find(
+          (event): event is Extract<SessionLogEvent, { type: 'worker.failed' }> =>
+            event.type === 'worker.failed',
+        );
+        expect(failureEvent?.failure).toMatchObject({
+          scope: 'worker',
+          failureStage: 'attach',
+          acpSessionId: candidateId,
+        });
+        expect(failureEvent?.failure.error).toContain('save outcome is unknown');
+        expect(failureEvent?.failure).not.toHaveProperty('restartSessionId');
+        const conductorMessage = formatSessionEventForConductor({
+          type: 'worker.failed',
+          failure: failureEvent!.failure,
+        });
+        expect(conductorMessage).toContain(`acpSessionId: ${candidateId}`);
+        expect(conductorMessage).not.toContain('restartSessionId');
+
+        expect(candidateSaveAttempts).toBe(1);
+        const saved = await loadSessionResumeStore(storePath);
+        expect(saved?.workers.implementer?.acpSessionId).toBe(
+          failurePoint === 'after' ? candidateId : undefined,
+        );
+        expect(saved?.workerFailures?.implementer).toBeUndefined();
+        expect(failedBridge.promptSession).not.toHaveBeenCalled();
+        expect(failedBridge.loadSession).not.toHaveBeenCalled();
+
+        await expect(
+          tools!.restart_worker!.execute({ worker: 'implementer' }),
+        ).rejects.toThrow();
+        await expect(
+          tools!.recreate_worker!.execute({ worker: 'implementer' }),
+        ).rejects.toThrow();
+        expect(connectAcp).toHaveBeenCalledOnce();
+        expect(failedBridge.newSession).toHaveBeenCalledOnce();
+      } finally {
+        api?.submit('/exit');
+        await session.catch(() => undefined);
+      }
+    },
+  );
+
+  it('retains failed candidate IDs across repeated recreation and restarts only the current ID', async () => {
+    stubUnusedControlServer();
+    const original = {
+      newSession: vi.fn().mockResolvedValue('original-session'),
+      loadSession: vi.fn(),
+      promptSession: vi.fn().mockResolvedValue({
+        stopReason: 'end_turn',
+        responseText: 'ready',
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const configFailed = {
+      newSession: vi.fn().mockRejectedValue(
+        new AcpSessionConfigOptionError('config option could not be applied', {
+          acpSessionId: 'issued-but-unconfigured-session',
+        }),
+      ),
+      loadSession: vi.fn(),
+      promptSession: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const bootstrapFailed = {
+      newSession: vi.fn().mockResolvedValue('bootstrap-failed-session'),
+      loadSession: vi.fn(),
+      promptSession: vi.fn().mockRejectedValue(new Error('bootstrap failed')),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const recreated = {
+      newSession: vi.fn().mockResolvedValue('current-session-3'),
+      promptSession: vi.fn()
+        .mockResolvedValueOnce({
+          stopReason: 'end_turn',
+          responseText: 'handoff report',
+        })
+        .mockRejectedValueOnce(new Error('ordinary prompt failed')),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const restarted = {
+      newSession: vi.fn(),
+      loadSession: vi.fn().mockResolvedValue(undefined),
+      promptSession: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const connectAcp = vi.fn()
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(configFailed)
+      .mockResolvedValueOnce(bootstrapFailed)
+      .mockResolvedValueOnce(recreated)
+      .mockResolvedValueOnce(restarted);
+    const recreationSnapshots: SessionResumeStore[] = [];
+    const persistResumeStore = sessionResumeStoreModule.saveSessionResumeStore;
+    vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+      .mockImplementation(async (path, store, owner, lease) => {
+        const worker = store.workers.implementer;
+        if (
+          worker?.acpSessionId === 'current-session-3' &&
+          worker.generations?.some(
+            (generation) => generation.nextSessionId === 'current-session-3',
+          )
+        ) {
+          recreationSnapshots.push(structuredClone(store));
+        }
+        return persistResumeStore(path, store, owner, lease);
+      });
+    let tools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return {
+        agentId: 'agent-test',
+        send: mockSend,
+        close: mockClose,
+        getUsage: createMockConductorGetUsage(),
+      };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      workerWorktree: {
+        path: repoRoot,
+        branch: 'ensemble/issue-1',
+        issue: TEST_ISSUE,
+        inRepo: true,
+      },
+      defaultAcp: { defaultAcpCommand: process.execPath },
+      connectAcp,
+      disableGitHubMonitor: true,
+      maxTurns: 5,
+      permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: true,
+      onPostLoopWait,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    const storePath = sessionResumeStorePath({
+      repoRoot,
+      conductorAgentId: 'agent-test',
+    });
+
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      await expect(
+        tools!.recreate_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/config option could not be applied/u);
+      let saved = await loadSessionResumeStore(storePath);
+      expect(saved?.workers.implementer?.acpSessionId).toBe('original-session');
+      expect(saved?.workerFailures?.implementer).toMatchObject([
+        {
+          scope: 'recreate',
+          acpSessionId: 'issued-but-unconfigured-session',
+          restartSessionId: 'original-session',
+          stage: 'attach',
+        },
+      ]);
+
+      await expect(
+        tools!.recreate_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/bootstrap failed/u);
+      saved = await loadSessionResumeStore(storePath);
+      expect(saved?.workers.implementer?.acpSessionId).toBe('original-session');
+      expect(saved?.workerFailures?.implementer).toMatchObject([
+        {
+          scope: 'recreate',
+          acpSessionId: 'issued-but-unconfigured-session',
+          restartSessionId: 'original-session',
+          stage: 'attach',
+        },
+        {
+          scope: 'recreate',
+          acpSessionId: 'bootstrap-failed-session',
+          restartSessionId: 'original-session',
+          stage: 'init',
+        },
+      ]);
+
+      await tools!.recreate_worker!.execute({ worker: 'implementer' });
+      saved = await loadSessionResumeStore(storePath);
+      expect(recreationSnapshots).toHaveLength(1);
+      expect(recreationSnapshots[0]).toMatchObject({
+        workers: {
+          implementer: {
+            acpSessionId: 'current-session-3',
+            generations: [
+              {
+                acpSessionId: 'original-session',
+                nextSessionId: 'current-session-3',
+                reason: 'explicit',
+              },
+            ],
+          },
+        },
+        workerFailures: {
+          implementer: [
+            {
+              acpSessionId: 'issued-but-unconfigured-session',
+              restartSessionId: 'original-session',
+              error: 'config option could not be applied',
+            },
+            {
+              acpSessionId: 'bootstrap-failed-session',
+              restartSessionId: 'original-session',
+              error: 'bootstrap failed',
+            },
+          ],
+        },
+      });
+      expect(saved?.workers.implementer?.acpSessionId).toBe('current-session-3');
+      expect(saved?.workers.implementer?.generations).toMatchObject([
+        {
+          acpSessionId: 'original-session',
+          nextSessionId: 'current-session-3',
+          reason: 'explicit',
+        },
+      ]);
+      expect(saved?.workerFailures?.implementer).toMatchObject([
+        {
+          scope: 'recreate',
+          acpSessionId: 'issued-but-unconfigured-session',
+          restartSessionId: 'original-session',
+          stage: 'attach',
+          error: 'config option could not be applied',
+        },
+        {
+          scope: 'recreate',
+          acpSessionId: 'bootstrap-failed-session',
+          restartSessionId: 'original-session',
+          stage: 'init',
+          error: 'bootstrap failed',
+        },
+      ]);
+
+      const handoff = await tools!.inspect_worker_handoff!.execute({
+        worker: 'implementer',
+      });
+      const handoffToken = JSON.stringify(handoff).match(
+        /Confirmation token: ([a-f0-9-]+)/u,
+      )?.[1];
+      expect(handoffToken).toBeDefined();
+      await tools!.confirm_worker_handoff!.execute({
+        worker: 'implementer',
+        token: handoffToken,
+      });
+      await tools!.prompt_worker!.execute({
+        worker: 'implementer',
+        instruction: 'run one ordinary prompt',
+      });
+      await vi.waitFor(async () => {
+        const current = await loadSessionResumeStore(storePath);
+        expect(current?.workerFailures?.implementer).toHaveLength(3);
+      });
+      saved = await loadSessionResumeStore(storePath);
+      expect(saved?.workerFailures?.implementer?.[2]).toMatchObject({
+        scope: 'round',
+        acpSessionId: 'current-session-3',
+        restartSessionId: 'current-session-3',
+        stage: 'round',
+        error: 'ordinary prompt failed',
+      });
+      const status = await tools!.list_workers!.execute({});
+      expect(status.structuredContent).toMatchObject({
+        workerFailureCount: 2,
+        workers: [{ name: 'implementer', state: 'idle' }],
+      });
+
+      await tools!.restart_worker!.execute({ worker: 'implementer' });
+      expect(restarted.loadSession).toHaveBeenCalledWith(
+        'current-session-3',
+        repoRoot,
+        expect.any(Function),
+      );
+      expect(restarted.newSession).not.toHaveBeenCalled();
+      expect(original.loadSession).not.toHaveBeenCalled();
+      expect(configFailed.loadSession).not.toHaveBeenCalled();
+      expect(bootstrapFailed.loadSession).not.toHaveBeenCalled();
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
+  it('logs and notifies when failure history cannot be saved, then blocks session changes', async () => {
+    stubUnusedControlServer();
+    const original = {
+      newSession: vi.fn().mockResolvedValue('saved-current-session'),
+      promptSession: vi.fn().mockResolvedValue({
+        stopReason: 'end_turn',
+        responseText: 'ready',
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const failedCandidate = {
+      newSession: vi.fn().mockRejectedValue(
+        new AcpSessionConfigOptionError('configuration rejected', {
+          acpSessionId: 'issued-candidate-session',
+        }),
+      ),
+      close: vi.fn().mockResolvedValue(undefined),
+      cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    const connectAcp = vi.fn()
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(failedCandidate);
+    const persist = sessionResumeStoreModule.saveSessionResumeStore;
+    vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+      .mockImplementation(async (path, store, owner, lease) => {
+        if (store.workerFailures?.implementer?.length) {
+          throw new Error('injected failure-history save error');
+        }
+        return persist(path, store, owner, lease);
+      });
+    let tools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return {
+        agentId: 'agent-test',
+        send: mockSend,
+        close: mockClose,
+        getUsage: createMockConductorGetUsage(),
+      };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const sessionLogger = new SessionLogger({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+    });
+    const emitted: SessionLogEvent[] = [];
+    sessionLogger.subscribe((event) => emitted.push(event));
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      workerWorktree: {
+        path: repoRoot,
+        branch: 'ensemble/issue-1',
+        issue: TEST_ISSUE,
+        inRepo: true,
+      },
+      defaultAcp: { defaultAcpCommand: process.execPath },
+      connectAcp,
+      disableGitHubMonitor: true,
+      maxTurns: 5,
+      permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: true,
+      onPostLoopWait,
+      sessionLogger,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    const storePath = sessionResumeStorePath({
+      repoRoot,
+      conductorAgentId: 'agent-test',
+    });
+
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      await expect(
+        tools!.recreate_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/configuration rejected/u);
+      expect(failedCandidate.close).toHaveBeenCalledOnce();
+      expect((await loadSessionResumeStore(storePath))?.workers.implementer).toMatchObject({
+        acpSessionId: 'saved-current-session',
+      });
+      expect(
+        (await loadSessionResumeStore(storePath))?.workerFailures?.implementer,
+      ).toBeUndefined();
+      expect(
+        emitted.some(
+          (event) =>
+            event.type === 'worker.failed' &&
+            event.failure.scope === 'recreate' &&
+            event.failure.acpSessionId === 'issued-candidate-session',
+        ),
+      ).toBe(true);
+      expect(
+        emitted.some(
+          (event) =>
+            event.type === 'harness.warning' &&
+            event.message.includes('failure history を SessionResumeStore に保存できませんでした') &&
+            event.message.includes('failure log は best effort'),
+        ),
+      ).toBe(true);
+      await expect(
+        tools!.restart_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/save outcome is unknown/u);
+      await expect(
+        tools!.recreate_worker!.execute({ worker: 'implementer' }),
+      ).rejects.toThrow(/save outcome is unknown/u);
+      expect(connectAcp).toHaveBeenCalledTimes(2);
+    } finally {
+      api?.submit('/exit');
+      await session.catch(() => undefined);
+    }
+  });
+
   it('retains ownership while a delayed worker recreation finishes after /close', async () => {
     stubUnusedControlServer();
     const candidateGate = createDeferred<AcpBridge>();
@@ -972,7 +1570,7 @@ describe('runConductorSession resume / shutdown', () => {
       return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
     });
     mockSend.mockImplementation(async (message: string) => {
-      if (message.includes('worker.failed')) {
+      if (message.includes('worker.failed') || message.includes('worker.round.failed')) {
         failureSends++;
         if (failureSends === 1 || failureSends === 3) {
           failureSendStarted = true;
@@ -2909,6 +3507,7 @@ process.stdin.on('data', chunk => {
     let originalOptions!: ConductorAgentCreateOptions;
     mockCreate.mockImplementationOnce(async (options: ConductorAgentCreateOptions) => {
       originalOptions = options;
+      options.onWarning?.('Pi settings warning');
       options.onCompactionEvent?.({ type: 'start', reason: 'overflow' });
       options.onCompactionEvent?.({ type: 'end', reason: 'overflow', outcome: 'failed', errorMessage: 'failed' });
       options.onRetryEvent?.({ type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' });
@@ -2943,8 +3542,109 @@ process.stdin.on('data', chunk => {
       { type: 'conductor.compaction', event: { type: 'end', reason: 'overflow', outcome: 'failed', errorMessage: 'failed' } },
       { type: 'conductor.retry', event: { type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' } },
     ]);
+    expect(events).toContainEqual({
+      type: 'harness.warning',
+      message: 'Pi settings warning',
+    });
     originalOptions.onRetryEvent?.({ type: 'auto_retry_end', success: false, attempt: 3, finalError: 'late' });
     expect(await readFile(conductorFailureLogPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' }), 'utf8')).toBe(resumedLog);
+  });
+
+  it('warns once after three consecutive compaction failures and resets after a non-failure', async () => {
+    const events: SessionLogEvent[] = [];
+    const sessionLogger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    sessionLogger.subscribe((event) => events.push(event));
+    let conductorOptions!: ConductorAgentCreateOptions;
+    mockCreate.mockImplementationOnce(async (options: ConductorAgentCreateOptions) => {
+      conductorOptions = options;
+      return {
+        agentId: 'agent-test',
+        send: mockSend,
+        close: mockClose,
+        getUsage: createMockConductorGetUsage(),
+      };
+    });
+    await runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      sessionLogger,
+      profile: { conductor: { backend: 'pi' }, workers: [] },
+      permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: false,
+    });
+
+    const failed = {
+      type: 'end' as const,
+      reason: 'threshold' as const,
+      outcome: 'failed' as const,
+      errorMessage: 'not included in the operator warning',
+    };
+    const aborted = {
+      type: 'end' as const,
+      reason: 'manual' as const,
+      outcome: 'aborted' as const,
+    };
+    const succeeded = {
+      type: 'end' as const,
+      reason: 'threshold' as const,
+      outcome: 'success' as const,
+    };
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(aborted);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(0);
+
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+
+    conductorOptions.onCompactionEvent?.(succeeded);
+    conductorOptions.onCompactionEvent?.(failed);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(1);
+    conductorOptions.onCompactionEvent?.(failed);
+    expect(
+      events.filter(
+        (event) =>
+          event.type === 'harness.warning' &&
+          event.message.includes('compaction が3回連続で失敗'),
+      ),
+    ).toHaveLength(2);
+
+    const warnings = events.filter(
+      (event) =>
+        event.type === 'harness.warning' &&
+        event.message.includes('compaction が3回連続で失敗'),
+    );
+    expect(warnings.every((event) => !event.message.includes('not included'))).toBe(true);
   });
 
   it('shares Pi tokens and successful compactions with get_session_usage while omitting estimated cost', async () => {
@@ -4413,7 +5113,7 @@ process.stdin.on('data', chunk => {
     expect(afterRestart?.workers.implementer?.generations).toHaveLength(1);
   });
 
-  it.each(['before', 'after'])('stops without overwriting a recovery save whose outcome is %s', async (failurePoint) => {
+  it.each(['before', 'after'])('does not claim a restart target when recovery save fails %s rename', async (failurePoint) => {
     const agentId = `recovery-save-${failurePoint}`;
     const path = sessionResumeStorePath({ repoRoot, conductorAgentId: agentId });
     await saveSessionResumeStore(path, {
@@ -4457,6 +5157,12 @@ process.stdin.on('data', chunk => {
       return { runId: 'run', status: 'finished', result: 'done' };
     });
     stubUnusedControlServer();
+    const sessionLogger = new SessionLogger({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+    });
+    const emitted: SessionLogEvent[] = [];
+    sessionLogger.subscribe((event) => emitted.push(event));
     await runConductorSession({
       issueUrl: TEST_ISSUE.url, repoRoot,
       profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
@@ -4466,9 +5172,31 @@ process.stdin.on('data', chunk => {
       maxTurns: 10, disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true,
       permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
       waitForOperatorExit: false,
+      sessionLogger,
     });
+    const failureEvent = emitted.find(
+      (event): event is Extract<SessionLogEvent, { type: 'worker.failed' }> =>
+        event.type === 'worker.failed' &&
+        event.failure.acpSessionId === 'new',
+    );
+    expect(failureEvent?.failure).toMatchObject({
+      acpSessionId: 'new',
+    });
+    expect(failureEvent?.failure.error).toContain(
+      'Worker session switch could not be confirmed',
+    );
+    expect(failureEvent?.failure).not.toHaveProperty('restartSessionId');
+    expect(
+      sessionLogger.workerFailures.find(
+        (failure) => failure.acpSessionId === 'new',
+      ),
+    ).not.toHaveProperty('restartSessionId');
+
     const saved = await loadSessionResumeStore(path);
-    expect(saved?.workers.implementer?.acpSessionId).toBe(failurePoint === 'after' ? 'new' : 'old');
+    expect(saved?.workers.implementer?.acpSessionId).toBe(
+      failurePoint === 'after' ? 'new' : 'old',
+    );
+    expect(saved?.workerFailures?.implementer).toBeUndefined();
     if (failurePoint === 'after') {
       expect(saved?.workers.implementer?.generations).toEqual([
         expect.objectContaining({ acpSessionId: 'old', nextSessionId: 'new' }),

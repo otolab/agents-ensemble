@@ -25,9 +25,11 @@ export async function withPiUserRootLock<T>(
   projectPiDirs: readonly string[],
   operation: () => Promise<T>,
 ): Promise<T> {
-  // proper-lockfile@4.1.2 creates `${realpath(root)}.lock` as a directory.
+  // Keep proper-lockfile's legacy `${realpath(root)}.lock` path so older and
+  // newer Ensemble processes continue to coordinate during upgrades. This is
+  // an intentional sibling exception to the Pi data stored inside agentDir.
   // Resolve that exact path before acquisition so project-owned symlink and
-  // case aliases are rejected before mkdir/stale-lock cleanup can touch them.
+  // case aliases are rejected before mkdir/stale-lock cleanup can touch it.
   const canonicalAgentDir = await realpath(agentDir);
   const lockfilePath = `${canonicalAgentDir}.lock`;
   const protectedProjectRoots = await getProjectWriteBoundaryPaths(

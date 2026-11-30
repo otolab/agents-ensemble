@@ -11,6 +11,8 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -285,15 +287,582 @@ describe.skipIf(process.platform === 'win32')(
   'upstream pi-acp builtin worker model reasoning integration',
   () => {
     let tempRoot = '';
+    let modelServer: ReturnType<typeof createServer> | undefined;
     const clients = new Set<Awaited<ReturnType<typeof spawnAcpProcess>>>();
 
     afterEach(async () => {
       await Promise.all([...clients].map((client) => client.close()));
       clients.clear();
+      if (modelServer?.listening) {
+        await new Promise<void>((resolve, reject) => {
+          modelServer!.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+      modelServer = undefined;
       vi.unstubAllEnvs();
       if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
       tempRoot = '';
     });
+
+    it(
+      'loads Pi CLI and adapter resources from their distinct roots and executes prompt RPCs',
+      async () => {
+        tempRoot = await mkdtemp(
+          join(tmpdir(), 'ensemble-pi-acp-resource-roots-'),
+        );
+        const hostHome = join(tempRoot, 'host-home');
+        const acpHome = join(tempRoot, 'acp-home');
+        const userRoot = join(tempRoot, 'ensemble-user');
+        const agentDir = join(tempRoot, 'pi-agent');
+        const repoRoot = join(tempRoot, 'repo');
+        const workerCwd = join(
+          repoRoot,
+          '.ensemble',
+          'worktrees',
+          'issue-921',
+        );
+        const probeBin = join(tempRoot, 'probe-bin');
+        const extensionMarker = join(tempRoot, 'agent-extension-loaded');
+        const projectExtensionMarker = join(
+          tempRoot,
+          'project-extension-loaded',
+        );
+        const adapterExtensionMarker = join(
+          tempRoot,
+          'adapter-extension-loaded',
+        );
+        const stderrLines: string[] = [];
+        const modelRequestBodies: Array<Record<string, unknown>> = [];
+
+        modelServer = createServer((request, response) => {
+          if (
+            request.method !== 'POST' ||
+            request.url !== '/v1/chat/completions'
+          ) {
+            response.writeHead(404).end();
+            return;
+          }
+          void (async () => {
+            let body = '';
+            for await (const chunk of request) body += chunk.toString();
+            modelRequestBodies.push(JSON.parse(body) as Record<string, unknown>);
+            response.writeHead(200, {
+              'content-type': 'text/event-stream',
+              'cache-control': 'no-cache',
+            });
+            response.end(
+              `data: ${JSON.stringify({
+                id: 'resource-fixture-response',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: 'resource-fixture-model',
+                choices: [
+                  {
+                    index: 0,
+                    delta: { content: 'resource fixture response' },
+                    finish_reason: 'stop',
+                  },
+                ],
+              })}\n\ndata: [DONE]\n\n`,
+            );
+          })().catch((error: unknown) => {
+            response.writeHead(500).end(
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        });
+        modelServer.listen(0, '127.0.0.1');
+        await once(modelServer, 'listening');
+        const modelAddress = modelServer.address();
+        if (!modelAddress || typeof modelAddress === 'string') {
+          throw new Error('Pi resource fixture did not bind a TCP port.');
+        }
+
+        vi.stubEnv('HOME', hostHome);
+        vi.stubEnv('USERPROFILE', hostHome);
+        vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+        const resolvedRuntime = configurePiWorkerRuntime(
+          {
+            preset: 'pi',
+            command: 'pi-acp',
+            args: [],
+            piRuntime: 'builtin',
+            env: { HOME: acpHome },
+          },
+          {
+            repoRoot,
+            issueNumber: 921,
+            workerName: 'implementer',
+            agentDir,
+          },
+        );
+        const runtimeEnv = resolvedRuntime.env!;
+        const workerHome = runtimeEnv.HOME!;
+        await Promise.all([
+          mkdir(join(agentDir, 'prompts'), { recursive: true }),
+          mkdir(join(agentDir, 'extensions'), { recursive: true }),
+          mkdir(join(agentDir, 'skills', 'agent-dir-skill'), {
+            recursive: true,
+          }),
+          mkdir(join(workerCwd, '.pi', 'prompts'), { recursive: true }),
+          mkdir(join(workerCwd, '.pi', 'extensions'), { recursive: true }),
+          mkdir(join(workerCwd, '.pi', 'skills', 'project-pi-skill'), {
+            recursive: true,
+          }),
+          mkdir(
+            join(acpHome, '.agents', 'skills', 'acp-home-skill'),
+            { recursive: true },
+          ),
+          mkdir(
+            join(hostHome, '.agents', 'skills', 'host-home-only-skill'),
+            { recursive: true },
+          ),
+          mkdir(
+            join(repoRoot, '.agents', 'skills', 'trusted-ancestor-skill'),
+            { recursive: true },
+          ),
+          mkdir(probeBin, { recursive: true }),
+          mkdir(workerCwd, { recursive: true }),
+          mkdir(join(workerHome, '.pi', 'agent', 'prompts'), {
+            recursive: true,
+          }),
+          mkdir(join(workerHome, '.pi', 'agent', 'extensions'), {
+            recursive: true,
+          }),
+          mkdir(
+            join(workerHome, '.agents', 'skills', 'adapter-home-only-skill'),
+            { recursive: true },
+          ),
+          mkdir(join(repoRoot, '.git'), { recursive: true }),
+        ]);
+        await Promise.all([
+          writeFile(
+            join(agentDir, 'settings.json'),
+            JSON.stringify({
+              defaultProvider: 'resource-fixture',
+              defaultModel: 'resource-fixture-model',
+              defaultProjectTrust: 'always',
+              enableSkillCommands: true,
+              apiKeys: { 'resource-fixture': 'fixture-api-key' },
+            }),
+          ),
+          writeFile(
+            join(agentDir, 'models.json'),
+            JSON.stringify({
+              providers: {
+                'resource-fixture': {
+                  api: 'openai-completions',
+                  baseUrl: `http://127.0.0.1:${modelAddress.port}/v1`,
+                  authHeader: true,
+                  models: [
+                    {
+                      id: 'resource-fixture-model',
+                      name: 'Pi resource fixture model',
+                      contextWindow: 16_000,
+                      maxTokens: 1_000,
+                      reasoning: false,
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+          writeFile(
+            join(agentDir, 'prompts', 'agent-dir-prompt.md'),
+            '---\ndescription: Pi CLI prompt from agentDir\n---\nagentDir RPC template: $1',
+          ),
+          writeFile(
+            join(agentDir, 'prompts', 'shared-command.md'),
+            '---\ndescription: Pi SDK user command\n---\nPi SDK agentDir command',
+          ),
+          writeFile(
+            join(agentDir, 'extensions', 'agent-dir-probe.js'),
+            [
+              "import { writeFileSync } from 'node:fs';",
+              'export default (pi) => {',
+              "  pi.on('session_start', () => {",
+              `    writeFileSync(${JSON.stringify(extensionMarker)}, 'loaded');`,
+              '  });',
+              '};',
+              '',
+            ].join('\n'),
+          ),
+          writeFile(
+            join(agentDir, 'skills', 'agent-dir-skill', 'SKILL.md'),
+            '---\nname: agent-dir-skill\ndescription: Pi user-root skill\n---\nAgent directory skill',
+          ),
+          writeFile(
+            join(workerCwd, '.pi', 'prompts', 'project-pi-prompt.md'),
+            '---\ndescription: trusted Pi project prompt\n---\nTrusted project prompt template: $1',
+          ),
+          writeFile(
+            join(workerCwd, '.pi', 'prompts', 'shared-command.md'),
+            '---\ndescription: trusted Pi project command\n---\nPi SDK project command; adapter cwd loses: $1',
+          ),
+          writeFile(
+            join(workerCwd, '.pi', 'extensions', 'project-pi-probe.js'),
+            [
+              "import { writeFileSync } from 'node:fs';",
+              'export default (pi) => {',
+              "  pi.on('session_start', () => {",
+              `    writeFileSync(${JSON.stringify(projectExtensionMarker)}, 'loaded');`,
+              '  });',
+              '};',
+              '',
+            ].join('\n'),
+          ),
+          writeFile(
+            join(
+              workerCwd,
+              '.pi',
+              'skills',
+              'project-pi-skill',
+              'SKILL.md',
+            ),
+            '---\nname: project-pi-skill\ndescription: trusted Pi project skill\n---\nProject Pi skill',
+          ),
+          writeFile(
+            join(acpHome, '.agents', 'skills', 'acp-home-skill', 'SKILL.md'),
+            '---\nname: acp-home-skill\ndescription: skill from acp.env.HOME\n---\nACP HOME skill',
+          ),
+          writeFile(
+            join(
+              hostHome,
+              '.agents',
+              'skills',
+              'host-home-only-skill',
+              'SKILL.md',
+            ),
+            '---\nname: host-home-only-skill\ndescription: decoy host skill\n---\nHost HOME skill',
+          ),
+          writeFile(
+            join(
+              repoRoot,
+              '.agents',
+              'skills',
+              'trusted-ancestor-skill',
+              'SKILL.md',
+            ),
+            '---\nname: trusted-ancestor-skill\ndescription: trusted ancestor skill\n---\nTrusted ancestor skill',
+          ),
+          writeFile(
+            join(
+              workerHome,
+              '.pi',
+              'agent',
+              'prompts',
+              'adapter-home-prompt.md',
+            ),
+            'Adapter HOME prompt fixture',
+          ),
+          writeFile(
+            join(workerHome, '.pi', 'agent', 'prompts', 'shared-command.md'),
+            '---\ndescription: adapter HOME command\n---\nAdapter HOME wins: $1',
+          ),
+          writeFile(
+            join(workerCwd, '.pi', 'prompts', 'adapter-project-command.md'),
+            '---\ndescription: adapter cwd command\n---\nAdapter cwd template: $1',
+          ),
+          writeFile(
+            join(
+              workerHome,
+              '.pi',
+              'agent',
+              'extensions',
+              'adapter-home-probe.js',
+            ),
+            [
+              "import { writeFileSync } from 'node:fs';",
+              'export default (pi) => {',
+              "  pi.on('session_start', () => {",
+              `    writeFileSync(${JSON.stringify(adapterExtensionMarker)}, 'loaded');`,
+              '  });',
+              '};',
+              '',
+            ].join('\n'),
+          ),
+          writeFile(
+            join(
+              workerHome,
+              '.agents',
+              'skills',
+              'adapter-home-only-skill',
+              'SKILL.md',
+            ),
+            '---\nname: adapter-home-only-skill\ndescription: adapter HOME decoy\n---\nAdapter HOME skill',
+          ),
+          writeFile(
+            join(probeBin, 'pi'),
+            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+          ),
+          writeFile(
+            join(probeBin, 'npm'),
+            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+          ),
+        ]);
+        await Promise.all([
+          chmod(join(probeBin, 'pi'), 0o755),
+          chmod(join(probeBin, 'npm'), 0o755),
+        ]);
+
+        const spawnOptions = resolvedAcpSpawnToOptions(
+          finalizeResolvedAcpSpawn(resolvedRuntime),
+        );
+        const path = [probeBin, process.env.PATH]
+          .filter((entry): entry is string => Boolean(entry))
+          .join(delimiter);
+        const isolatedEnv: NodeJS.ProcessEnv = {
+          ...runtimeEnv,
+          PATH: path,
+          ...(process.platform === 'win32'
+            ? { SystemRoot: process.env.SystemRoot }
+            : {}),
+        };
+        const client = await spawnAcpProcess({
+          ...spawnOptions,
+          cwd: workerCwd,
+          env: isolatedEnv,
+          onProcessStdioLine: ({ line }) => stderrLines.push(line),
+        });
+        clients.add(client);
+        const commandUpdates: Array<{
+          sessionId?: string;
+          update?: {
+            sessionUpdate?: string;
+            availableCommands?: Array<{ name: string; description?: string }>;
+          };
+        }> = [];
+        const handleNotification = client.handleNotification.bind(client);
+        client.handleNotification = (notification) => {
+          if (notification.method === 'session/update') {
+            commandUpdates.push(
+              notification.params as (typeof commandUpdates)[number],
+            );
+          }
+          handleNotification(notification);
+        };
+
+        let sessionId: string;
+        let startupInfo: string;
+        try {
+          await client.connect();
+          const session = (await client.peer.request('session/new', {
+            cwd: workerCwd,
+            mcpServers: [],
+          })) as {
+            sessionId: string;
+            _meta?: { piAcp?: { startupInfo?: string | null } };
+          };
+          sessionId = session.sessionId;
+          startupInfo = session._meta?.piAcp?.startupInfo ?? '';
+        } catch (error) {
+          throw new Error(
+            `builtin Pi resource fixture failed:\n${stderrLines.join('\n')}`,
+            { cause: error },
+          );
+        }
+
+        await vi.waitFor(() => {
+          expect(
+            commandUpdates.some(
+              (notification) =>
+                notification.sessionId === sessionId &&
+                notification.update?.sessionUpdate ===
+                  'available_commands_update',
+            ),
+          ).toBe(true);
+        });
+        const availableCommands =
+          commandUpdates.find(
+            (notification) =>
+              notification.sessionId === sessionId &&
+              notification.update?.sessionUpdate ===
+                'available_commands_update',
+          )?.update?.availableCommands ?? [];
+        const commandNames = availableCommands.map((command) => command.name);
+        expect(
+          availableCommands.find((command) => command.name === 'shared-command')
+            ?.description,
+        ).toContain('trusted Pi project command');
+        expect(commandNames).toEqual(
+          expect.arrayContaining([
+            'agent-dir-prompt',
+            'project-pi-prompt',
+            'skill:agent-dir-skill',
+            'skill:project-pi-skill',
+            'skill:acp-home-skill',
+            'skill:trusted-ancestor-skill',
+          ]),
+        );
+        expect(commandNames).not.toContain('skill:host-home-only-skill');
+        expect(commandNames).not.toContain('skill:adapter-home-only-skill');
+        expect(startupInfo).toContain('/adapter-home-prompt');
+        expect(startupInfo).toContain('/shared-command');
+        expect(startupInfo).toContain('adapter-home-probe.js');
+        expect(startupInfo).toContain('adapter-home-only-skill/SKILL.md');
+        expect(startupInfo).not.toContain('agent-dir-probe.js');
+        await expect(readFile(extensionMarker, 'utf8')).resolves.toBe('loaded');
+        await expect(readFile(projectExtensionMarker, 'utf8')).resolves.toBe(
+          'loaded',
+        );
+        await expect(readFile(adapterExtensionMarker, 'utf8')).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+
+        await client.peer.request('session/prompt', {
+          sessionId,
+          prompt: [
+            { type: 'text', text: '/agent-dir-prompt rpc-argument' },
+          ],
+        });
+        await vi.waitFor(() => expect(modelRequestBodies).toHaveLength(1));
+        const agentDirRpcBody = JSON.stringify(modelRequestBodies[0]);
+        expect(agentDirRpcBody).toContain(
+          'agentDir RPC template: rpc-argument',
+        );
+        expect(agentDirRpcBody).not.toContain('/agent-dir-prompt');
+
+        await client.peer.request('session/prompt', {
+          sessionId,
+          prompt: [{ type: 'text', text: '/shared-command adapter-argument' }],
+        });
+        await vi.waitFor(() => expect(modelRequestBodies).toHaveLength(2));
+        const adapterCommandBody = JSON.stringify(modelRequestBodies[1]);
+        expect(adapterCommandBody).toContain(
+          'Adapter HOME wins: adapter-argument',
+        );
+        expect(adapterCommandBody).not.toContain('adapter cwd loses');
+        expect(adapterCommandBody).not.toContain('Pi SDK agentDir command');
+        expect(adapterCommandBody).not.toContain('Pi SDK project command');
+
+        await client.peer.request('session/prompt', {
+          sessionId,
+          prompt: [
+            { type: 'text', text: '/adapter-project-command cwd-argument' },
+          ],
+        });
+        await vi.waitFor(() => expect(modelRequestBodies).toHaveLength(3));
+        expect(JSON.stringify(modelRequestBodies[2])).toContain(
+          'Adapter cwd template: cwd-argument',
+        );
+
+        const untrustedCwd = join(repoRoot, 'untrusted-worker');
+        const untrustedProjectExtensionMarker = join(
+          tempRoot,
+          'untrusted-project-extension-loaded',
+        );
+        await Promise.all([
+          mkdir(
+            join(untrustedCwd, '.pi', 'extensions'),
+            { recursive: true },
+          ),
+          mkdir(
+            join(untrustedCwd, '.pi', 'skills', 'untrusted-project-skill'),
+            { recursive: true },
+          ),
+          mkdir(join(untrustedCwd, '.pi', 'prompts'), { recursive: true }),
+        ]);
+        await Promise.all([
+          writeFile(
+            join(agentDir, 'settings.json'),
+            JSON.stringify({
+              defaultProvider: 'resource-fixture',
+              defaultModel: 'resource-fixture-model',
+              enableSkillCommands: true,
+              apiKeys: { 'resource-fixture': 'fixture-api-key' },
+            }),
+          ),
+          writeFile(
+            join(
+              untrustedCwd,
+              '.pi',
+              'extensions',
+              'untrusted-project-probe.js',
+            ),
+            [
+              "import { writeFileSync } from 'node:fs';",
+              'export default (pi) => {',
+              "  pi.on('session_start', () => {",
+              `    writeFileSync(${JSON.stringify(untrustedProjectExtensionMarker)}, 'loaded');`,
+              '  });',
+              '};',
+              '',
+            ].join('\n'),
+          ),
+          writeFile(
+            join(
+              untrustedCwd,
+              '.pi',
+              'skills',
+              'untrusted-project-skill',
+              'SKILL.md',
+            ),
+            '---\nname: untrusted-project-skill\ndescription: should stay untrusted\n---\nUntrusted project skill',
+          ),
+          writeFile(
+            join(
+              untrustedCwd,
+              '.pi',
+              'prompts',
+              'untrusted-project-prompt.md',
+            ),
+            '---\ndescription: Pi SDK project prompt requiring trust\n---\nUntrusted SDK prompt',
+          ),
+          writeFile(
+            join(untrustedCwd, '.pi', 'prompts', 'untrusted-adapter-command.md'),
+            '---\ndescription: adapter command in untrusted cwd\n---\nUntrusted cwd adapter command',
+          ),
+        ]);
+        const untrustedSession = (await client.peer.request('session/new', {
+          cwd: untrustedCwd,
+          mcpServers: [],
+        })) as {
+          sessionId: string;
+          _meta?: { piAcp?: { startupInfo?: string | null } };
+        };
+        await vi.waitFor(() => {
+          expect(
+            commandUpdates.some(
+              (notification) =>
+                notification.sessionId === untrustedSession.sessionId &&
+                notification.update?.sessionUpdate ===
+                  'available_commands_update',
+            ),
+          ).toBe(true);
+        });
+        const untrustedCommandNames =
+          commandUpdates.find(
+            (notification) =>
+              notification.sessionId === untrustedSession.sessionId &&
+              notification.update?.sessionUpdate ===
+                'available_commands_update',
+          )?.update?.availableCommands?.map((command) => command.name) ?? [];
+        expect(untrustedCommandNames).not.toContain('untrusted-project-prompt');
+        expect(untrustedCommandNames).not.toContain(
+          'skill:untrusted-project-skill',
+        );
+        expect(untrustedCommandNames).not.toContain(
+          'skill:trusted-ancestor-skill',
+        );
+        await client.peer.request('session/prompt', {
+          sessionId: untrustedSession.sessionId,
+          prompt: [
+            { type: 'text', text: '/untrusted-adapter-command direct-argument' },
+          ],
+        });
+        await vi.waitFor(() => expect(modelRequestBodies).toHaveLength(4));
+        expect(JSON.stringify(modelRequestBodies[3])).toContain(
+          'Untrusted cwd adapter command',
+        );
+        await expect(
+          readFile(untrustedProjectExtensionMarker, 'utf8'),
+        ).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(runtimeEnv.HOME).not.toBe(acpHome);
+        expect(runtimeEnv.ENSEMBLE_PI_CLI_HOME).toBe(acpHome);
+        expect(runtimeEnv.PI_CODING_AGENT_DIR).toBe(agentDir);
+      },
+      30_000,
+    );
 
     it(
       'applies model and thought level through the pinned adapter on session/new and session/load without an LLM call',

@@ -6,7 +6,7 @@
 
 ## 将来契約の参照
 
-[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する承認済み将来契約を記録する。これは現行 runtime には未実装である。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
+[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する将来契約を記録する。[ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md) はそのうち、自動 send の retry budget の計上単位と、3単位相当の閾値で停止・operator 案内を行う意味だけを部分 supersede する。3単位は実 invocation 数の上限ではない。ADR 0088 のその他の batch / inbox / recovery 判断は維持する。いずれも現行 runtime には未実装である。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
 
 ## 状態の正本
 
@@ -133,9 +133,9 @@ dispatch hold は自動解除しない。`permission.pending` と通常 trigger 
 | dispatch hold / 待機 | hold と各 gate は独立している。permission stall は hold 中も回復判断の契機になりうる | hold の自動解除、即時 dispatch、固定時間内の解除は保証しない |
 | #855 の回復可能性 | `RecoveryPossible` は回復操作に加えて send / reconnect の環境結果や時刻を含む有限経路の**存在**を述べる | 環境が成功すること、その経路を実行すること、配信または有限時間内の回復を保証しない |
 | #855 の進行性 | `SchedulerFair` は対象が以後ずっと eligible な無限実行を前提に、scheduler がいつか選ぶ条件付き性質。`ReconnectResumes` / `HoldExemptDelivered` にも他の停止要因が介入しない条件がある | 実時間期限、無条件の公平性、有限実行での進行、send 完了や tool effect 成功は保証しない。有限実行だけでは無限実行の性質が空虚になりうる |
-| #855 の重複・保持性 | `NoAutomaticInputReplay` は失敗確定後の同一 abstract ID の再 dispatch を禁じる。結果不明後は、process 再開時の `restartRecoveryDispatch` と、3回上限後に TTY operator が選ぶ `operatorResend` を別 event として同じ ID の例外に表す。両方とも Issue #909 で承認された To-Be であり、現行 runtime はどちらも実装していない | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・3回到達・TTY 操作を検証しない。形式性質は batch identity・永続化・send 回数上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない |
+| #855 の重複・保持性 | `NoAutomaticInputReplay` は失敗確定後の同一 abstract ID の再 dispatch を禁じる。結果不明後は、process 再開時の `restartRecoveryDispatch` と、自動 retry budget が3単位相当の閾値に達したときに TTY operator が選ぶ `operatorResend` を別 event として同じ ID の例外に表す。明示 resend が失敗確定した後、operator が改めて選ぶ場合も同じ tag を使う。両経路とも Issue #909 で承認された To-Be であり、現行 runtime は未実装 | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・budget 閾値への到達・TTY 操作を検証しない。形式性質は batch identity・永続化・実 invocation 数の上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない |
 
-Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。Issue #909 は、process 再開時の delivery-unknown recovery と、3回上限後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Spec.lean` はこの property-specific な合意範囲を明記する。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
+Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Spec.lean` の docstring にある「3回上限到達後」は、この PR が merge された場合、ADR 0091 の3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
 
 ## Transition core と実行層
 
@@ -195,6 +195,7 @@ Core 間の abstract event identity は trace 上で受理項目を結び付け�
 
 - [ADR 0056](adr/0056-permission-stall-dispatch-hold.md): dispatch hold 中の permission stall。
 - [ADR 0072](adr/0072-conductor-dispatch-lifecycle-and-recovery-boundary.md): single lease、no replay、recovery inbox、confirmation gate。
-- [ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md): Issue workflow の durable inbox と restart recovery の承認済み将来契約。現行未実装。
+- [ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md): Issue workflow の durable inbox と restart recovery の将来契約。自動 retry の計上単位と3単位相当の budget 閾値は ADR 0091 で部分 supersede。現行未実装。
+- [ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md): invocation 不明分を保守的に数える retry budget と、3単位相当の閾値での停止・operator 案内。実 invocation 数の上限ではない将来契約。marker の保存方式・commit 不明時の動作は未決。
 - [ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md): Lean を中間言語とする Phase 0 / Phase 1 の位置づけ。
 - [ADR 0087](adr/0087-conductor-dispatch-transition-core.md): transition core と execution layer の分離、trace 接続。

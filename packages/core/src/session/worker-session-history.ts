@@ -209,6 +209,11 @@ export async function readWorkerSessionHistory(input: {
   }
   const currentWorker = located.resumeStore.workers[workerName];
   if (!currentWorker) {
+    if (located.resumeStore.workerFailures?.[workerName]?.length) {
+      throw new WorkerSessionHistoryUnavailableError(
+        '確定済み current ACP session ID がありません。失敗候補 ID は transcript 読み取りや restart に自動選択しません。',
+      );
+    }
     throw new Error(
       `No saved worker session found for ${workerName} in ${conductorAgentId}.`,
     );

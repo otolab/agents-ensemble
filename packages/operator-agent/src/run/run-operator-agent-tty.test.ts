@@ -698,6 +698,15 @@ describe('runOperatorAgent', () => {
       await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
       options!.onCompactionEvent!({ type: 'start', reason: 'threshold' });
       await status('compacting');
+      options!.onCompactionEvent!({
+        type: 'input',
+        reason: 'threshold',
+        messagesToSummarize: 12,
+        estimatedTokens: 1600,
+        tokensBefore: 2000,
+        isSplitTurn: false,
+      });
+      await status('compacting');
       options!.onRetryEvent!({ type: 'summarization_retry_scheduled', attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: 'failed' });
       await status('retrying (1/3)');
       input.write('draft');
@@ -746,8 +755,38 @@ describe('runOperatorAgent', () => {
     await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'));
     const emit = options!.onCompactionEvent!;
     emit({ type: 'start', reason: 'threshold' });
-    emit({ type: 'end', reason: 'threshold', outcome: 'success', tokensBefore: 200 });
+    emit({
+      type: 'input',
+      reason: 'threshold',
+      messagesToSummarize: 18,
+      estimatedTokens: 2400,
+      tokensBefore: 2800,
+      isSplitTurn: false,
+    });
+    emit({
+      type: 'end',
+      reason: 'threshold',
+      outcome: 'success',
+      tokensBefore: 2800,
+      estimatedTokensAfter: 350,
+      usage: {
+        inputTokens: 2400,
+        outputTokens: 120,
+        totalTokens: 2520,
+        reasoningTokens: 20,
+        cacheReadTokens: 30,
+        cacheWriteTokens: 10,
+      },
+    });
     emit({ type: 'start', reason: 'manual' });
+    emit({
+      type: 'input',
+      reason: 'manual',
+      messagesToSummarize: 7,
+      estimatedTokens: 900,
+      tokensBefore: 1000,
+      isSplitTurn: true,
+    });
     emit({ type: 'end', reason: 'manual', outcome: 'failed', errorMessage: 'failure detail' });
     emit({ type: 'start', reason: 'overflow' });
     emit({ type: 'end', reason: 'overflow', outcome: 'aborted' });
@@ -755,9 +794,12 @@ describe('runOperatorAgent', () => {
     finishFirst!({ runId: 'first', status: 'completed', result: 'first done' });
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
     await vi.waitFor(() => expect(output.capturedText()).toContain('second done'));
-    const transcript = output.capturedText();
+    const transcript = normalizeTtyText(output.capturedText());
+    expect(transcript).toContain('compaction 入力診断（自動、対象 18 件、推定 2400 tokens、圧縮前 2800 tokens、分割ターン なし）');
     expect(transcript).toContain('compaction 開始（自動）');
-    expect(transcript).toContain('compaction 成功（このプロセスで 1 回、圧縮前 200 tokens）');
+    expect(transcript).toContain('compaction 成功（このプロセスで 1 回、圧縮前 2800 tokens、圧縮後推定 350 tokens、usage input=2400 output=120 total=2520 reasoning=20 cacheRead=30 cacheWrite=10）');
+    expect(transcript).toContain('compaction 入力診断（手動、対象 7 件、推定 900 tokens、圧縮前 1000 tokens、分割ターン あり）');
+    expect(transcript).toContain('compaction 開始（手動）');
     expect(transcript).toContain('compaction 失敗: failure detail');
     expect(transcript).toContain('compaction 中断');
     input.write('/exit\n');

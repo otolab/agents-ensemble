@@ -292,7 +292,16 @@ Pi v1.6.1 の `AgentSessionEvent.compaction_end` は成功時に `result` を含
 1. セッションの `~/.ensemble/sessions/github.com/<owner>/<repo>/<agentId>.json` にある `conductorBackend`（古い SessionResumeStore で省略されている場合は Cursor 扱い）と起動時の設定を確認する。Pi 選択でもカスタム `conductorAgentFactory` を使う構成なら、このカウンターは有効にならない。Cursor conductor では行が出ないのが想定どおり。
 2. Pi の有効な設定で `compaction.enabled` を確認する。Pi headless conductor が SettingsManager に適用する `compaction.*` は [Pi headless 設定の対応範囲](config.md) の許可項目に限られる。無効なら自動圧縮イベントは期待できない。設定が有効でも、実際に条件へ達したことまではサマリで分からない。
 3. `conductor ターン` と `コンテキスト: N%` を併せて見る。後者は記録された各ラウンドの `inputTokens` 累計を指定 context limit と比べた値で、現在の Pi prompt の占有率や圧縮閾値への到達を表さない（[§3.1 context utilization](#31-セッションサマリ-sessionusagesummary)）。ターンが少ない、または累計が低いなら未到達の可能性があるが、これだけで圧縮の有無は断定できない。
-4. 試行や失敗まで確認するには Pi 側のイベント payload / ログを別途確認する。Pi transcript の compaction entry は手掛かりになるが、harness は compaction の試行・失敗・中断や `compaction_end` payload をログ出力しないため、終了サマリ単独ではそれらを特定できない。イベントを採取できるログがある場合は成功した `compaction_end` とカウンターを照合し、失敗・中断はこの件数に含まれないものとして読む。
+4. 試行の内容は TTY の活動ログで確認する。`conductor.compaction input` 行には `session_before_compact` から得た要約対象メッセージ数、`estimateTokens` による推定合計、`tokensBefore`、`isSplitTurn`、`reason` が出る。終了行には成功／失敗／中断が出て、成功時は Pi の `compaction_end.result` が公開する `usage` と `estimatedTokensAfter` も表示する。失敗時は入力診断の行に続いて Pi の `reason` と `errorMessage` が出る。
+
+   Pi 1.6.1 は要約生成が失敗すると response の usage を共通 compaction event に含めない。また、`compaction_end` / `CompactionResult` に `stopReason` はありません。したがって、失敗時は入力規模とエラー文面までは確認できますが、失敗応答の usage / `stopReason` を使った原因の切り分けはできません。TTY の活動ログは保存されません。非 TTY では harness 行が stderr に出ます。終了 summary と `conductor-failures.jsonl` にこれらの compaction 詳細は含まれないため、必要な行は外部ログなどに残してください。
+
+   LiteLLM などの proxy が出力を途中で制限していないか調べる場合は、次の順に確認する。
+
+   1. 対象セッションで選択された provider / model ID を確認する。設定済み resource root の `models.json`（既定は user の `~/.ensemble/pi/models.json` と project の `<repoRoot>/.ensemble/pi/models.json`）で、`providers.<provider>.models[].id` または適用中の `modelOverrides` を確認する（[Pi resource root](config.md#pi-resource-root)）。
+   2. proxy の管理画面・設定・運用担当者への確認を通じて、対象 model / route / deployment で実際に適用される出力上限を調べる。共通の default だけでなく model 別・route / deployment 側の上限と、上流 model 自体の最大値も確認し、そのうち最も小さい値を実効上限として扱う。
+   3. 同じ provider / model 定義にある `maxTokens` と実効上限を照合する。値が異なる場合は `maxTokens` を実効上限に合わせる。`contextWindow` は入力窓の設定なので、出力上限の代わりにはならない。
+   4. 設定反映後に同じ経路で compaction を再現し、成功時の usage と compaction 結果、または失敗時の入力推定値と `errorMessage` を見比べる。これらのログだけで失敗応答の `stopReason` や usage が得られるわけではない。
 
 ---
 

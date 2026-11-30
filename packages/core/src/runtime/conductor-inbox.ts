@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
 import { parsePermissionRequest } from '../permission/permission-request.js';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
-import type { InboxListener, InboxMessage, WorkerStartedInfo } from './types.js';
+import type {
+  InboxListener,
+  InboxMessage,
+  WorkerFailureRecord,
+  WorkerStartedInfo,
+} from './types.js';
 
 interface PermissionWaiter {
   resolve: (decision: PermissionDecision) => void;
@@ -74,7 +79,14 @@ export class ConductorInbox {
     this.enqueueNotify({ type: 'worker.completed', workerId, result });
   }
 
-  publishWorkerFailed(started: WorkerStartedInfo, error: unknown): void {
+  publishWorkerFailed(
+    started: WorkerStartedInfo,
+    error: unknown,
+    details: Pick<
+      WorkerFailureRecord,
+      'scope' | 'failureStage' | 'acpSessionId' | 'restartSessionId' | 'failedAt'
+    > = {},
+  ): void {
     const message = error instanceof Error ? error.message : String(error);
     this.enqueueNotify({
       type: 'worker.failed',
@@ -83,6 +95,8 @@ export class ConductorInbox {
       error: message,
       issueUrl: started.issueUrl,
       kind: started.kind,
+      ...details,
+      failedAt: details.failedAt ?? Date.now(),
     });
   }
 

@@ -372,6 +372,25 @@ describe('resolveConductorPiResourcePaths', () => {
       projectDir: '/repo/.ensemble/pi',
     });
   });
+
+  it('expands tilde paths against HOME, matching the Pi SDK', () => {
+    expect(
+      resolveConductorPiResourcePaths({
+        repoRoot: '/repo',
+        config: {
+          ...projectConfig,
+          conductor: {
+            ...projectConfig.conductor,
+            pi: { agentDir: '~/pi-agent', projectDir: '~/project-pi' },
+          },
+        },
+        env: { HOME: '/isolated-home' },
+      }),
+    ).toEqual({
+      agentDir: '/isolated-home/pi-agent',
+      projectDir: '/isolated-home/project-pi',
+    });
+  });
 });
 
 describe('resolveDefaultAcpPresetSetting', () => {

@@ -21,6 +21,7 @@ import {
   listSessionSidecars,
   loadSessionResumeStore,
   loadSessionSidecar,
+  parseSessionResumeStore,
   requireSessionResumeStoreForResume as requireStoreWithLease,
   requireLocatedSessionResumeStoreForResume as requireLocatedWithLease,
   requireSessionSidecarForResume as requireSidecarWithLease,
@@ -107,10 +108,12 @@ describe('SessionResumeStore', () => {
       conductorAgentId: 'agent-1',
       workers: { worker: { acpSessionId: 'old', recreateRequired: true } },
     }));
-    expect(await loadSessionResumeStore(path)).toMatchObject({
+    const versionTwo = await loadSessionResumeStore(path);
+    expect(versionTwo).toMatchObject({
       version: 2,
       workers: { worker: { acpSessionId: 'old', recreateRequired: true } },
     });
+    expect(versionTwo?.workerFailures).toBeUndefined();
     await writeFile(path, JSON.stringify(baseResumeStore({
       conductorAgentId: 'agent-1',
       workers: { worker: { acpSessionId: 'old', recreateRequired: true } },
@@ -160,6 +163,34 @@ describe('SessionResumeStore', () => {
           ],
         },
       },
+      workerFailures: {
+        implementer: [
+          {
+            scope: 'worker',
+            acpSessionId: 'sess-0',
+            restartSessionId: 'sess-0',
+            stage: 'restart',
+            error: 'session/load failed',
+            failedAt: 10,
+          },
+          {
+            scope: 'recreate',
+            acpSessionId: 'sess-candidate-1',
+            restartSessionId: 'sess-1',
+            stage: 'init',
+            error: 'bootstrap failed',
+            failedAt: 20,
+          },
+          {
+            scope: 'round',
+            acpSessionId: 'sess-1',
+            restartSessionId: 'sess-1',
+            stage: 'round',
+            error: 'ordinary prompt failed',
+            failedAt: 30,
+          },
+        ],
+      },
       conductorCwd: '/repo/.ensemble/worktrees/issue-1',
       createdHarnessCliVersion: '0.19.0',
       cursorBootstrapRunId: 'run-bootstrap-1',
@@ -203,6 +234,34 @@ describe('SessionResumeStore', () => {
           ],
         },
       },
+      workerFailures: {
+        implementer: [
+          {
+            scope: 'worker',
+            acpSessionId: 'sess-0',
+            restartSessionId: 'sess-0',
+            stage: 'restart',
+            error: 'session/load failed',
+            failedAt: 10,
+          },
+          {
+            scope: 'recreate',
+            acpSessionId: 'sess-candidate-1',
+            restartSessionId: 'sess-1',
+            stage: 'init',
+            error: 'bootstrap failed',
+            failedAt: 20,
+          },
+          {
+            scope: 'round',
+            acpSessionId: 'sess-1',
+            restartSessionId: 'sess-1',
+            stage: 'round',
+            error: 'ordinary prompt failed',
+            failedAt: 30,
+          },
+        ],
+      },
     });
     expect(loaded?.githubMonitor?.explicitPullRequests).toEqual({
       '354': {
@@ -235,6 +294,31 @@ describe('SessionResumeStore', () => {
           .legacySessionResumeStorePath('agent-1'),
       ),
     ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('accepts trace-only worker failures without inventing a current session ID', async () => {
+    const value = parseSessionResumeStore(baseResumeStore({
+      conductorAgentId: 'trace-only-agent',
+      workerFailures: {
+        implementer: [
+          {
+            scope: 'worker',
+            acpSessionId: 'issued-but-unconfigured-session',
+            stage: 'attach',
+            error: 'configuration could not be applied',
+            failedAt: 10,
+          },
+        ],
+      },
+    }));
+    expect(value.workers.implementer).toBeUndefined();
+    expect(value.workerFailures?.implementer).toMatchObject([
+      {
+        scope: 'worker',
+        acpSessionId: 'issued-but-unconfigured-session',
+        stage: 'attach',
+      },
+    ]);
   });
 
   it('rejects non-absolute builtin Pi worker home paths', async () => {

@@ -154,6 +154,8 @@ export {
   type SessionResumeStoreSelector,
   type SessionResumeStoreLocation,
   type SessionResumeStore,
+  type WorkerSessionFailure,
+  type WorkerSessionGeneration,
 } from './session/session-resume-store.js';
 export {
   sessionSnapshotPaths,

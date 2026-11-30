@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { AcpClient, terminateChildProcess } from './acp-client.js';
+import {
+  AcpClient,
+  AcpSessionConfigOptionError,
+  terminateChildProcess,
+} from './acp-client.js';
 import { createInProcessStreamPair } from './testing/stream-pair.js';
 import { startFakeAcpServer } from './testing/fake-acp-server.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
@@ -394,6 +398,63 @@ describe('AcpClient', () => {
     expect(onPrompt).not.toHaveBeenCalled();
 
     await client.close();
+  });
+
+  it('retains a session/new ID when config setup fails and a later process can load it', async () => {
+    const firstStreams = createInProcessStreamPair();
+    startFakeAcpServer({
+      readable: firstStreams.serverReadable,
+      writable: firstStreams.serverWritable,
+      sessionConfigOptions: [
+        {
+          id: 'effort',
+          type: 'select',
+          currentValue: 'low',
+          options: [{ value: 'low', name: 'Low' }],
+        },
+      ],
+    });
+    const firstClient = AcpClient.create(
+      {
+        readable: firstStreams.clientReadable,
+        writable: firstStreams.clientWritable,
+      },
+      {
+        authenticate: { kind: 'skip' },
+        sessionConfigOptionOverrides: [{ id: 'effort', value: 'high' }],
+      },
+    );
+    await firstClient.connect();
+    let issuedSessionId: string | undefined;
+    try {
+      await firstClient.newSession('/tmp');
+      throw new Error('expected session config setup to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AcpSessionConfigOptionError);
+      issuedSessionId = (error as AcpSessionConfigOptionError).acpSessionId;
+    }
+    expect(issuedSessionId).toBe('fake-session-1');
+    await firstClient.close();
+
+    const loadStreams = createInProcessStreamPair();
+    const onLoadSession = vi.fn();
+    startFakeAcpServer({
+      readable: loadStreams.serverReadable,
+      writable: loadStreams.serverWritable,
+      initialSessions: [issuedSessionId!],
+      onLoadSession,
+    });
+    const loadClient = AcpClient.create({
+      readable: loadStreams.clientReadable,
+      writable: loadStreams.clientWritable,
+    }, { authenticate: { kind: 'skip' } });
+    await loadClient.connect();
+    await loadClient.loadSession(issuedSessionId!, '/tmp');
+
+    expect(onLoadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'fake-session-1' }),
+    );
+    await loadClient.close();
   });
 
   it('fails when the setter response does not confirm the requested current value', async () => {
