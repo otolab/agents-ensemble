@@ -28,7 +28,6 @@ import {
   runOperatorAgent,
   type OperatorAgentInput,
 } from '../run-operator-agent.js';
-import { resolveOperatorRuntime } from './run-operator-bootstrap.js';
 import {
   OPERATOR_WATCH_ACK_MAX_RETRIES,
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
@@ -44,7 +43,6 @@ import {
   loadOperatorAgentState,
   listOperatorAgentStates,
   operatorAgentStatePath,
-  operatorPiSessionDirectory,
   saveOperatorAgentState,
   type OperatorAgentState,
 } from './operator-agent-state.js';
@@ -205,36 +203,22 @@ describe('runOperatorAgent', () => {
     );
     vi.stubEnv('PI_CODING_AGENT_DIR', '');
 
-    const runtime = await resolveOperatorRuntime(
+    await runOperatorAgent(
       { newSession: true },
       {
+        stdin: createInput('/exit\n'),
+        stdout: createOutput(),
         userEnsembleRoot: userRoot,
         autoDiscoverSessions: false,
       },
     );
-    expect(runtime.piResourceRoots.agentDir).toBe(agentDir);
-    const operator = await PiConductorAgent.create({
-      cwd: runtime.workspace,
-      sessionDir: operatorPiSessionDirectory(userRoot, 'isolated-operator'),
-      pi: runtime.piResourceRoots,
-      modelId: runtime.modelId,
-      systemPrompt: runtime.systemPrompt,
-      mcpServers: runtime.mcpServers,
-      builtinTools: false,
-      piExtensions: false,
-      operatorPiMcpMode: 'direct',
-    });
 
-    try {
-      await expect(readFile(join(agentDir, 'mcp.log'), 'utf8')).resolves.toContain(
-        'operator-mcp-log-under-configured-agentDir',
-      );
-      await expect(
-        access(join(fixture.repoRoot, '.pi', 'agent')),
-      ).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await operator.close();
-    }
+    await expect(
+      readFile(join(agentDir, 'mcp.log'), 'utf8'),
+    ).resolves.toContain('operator-mcp-log-under-configured-agentDir');
+    await expect(
+      access(join(fixture.repoRoot, '.pi', 'agent')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('uses an explicit default config in the legacy workspace and ignores generic project config', async () => {
