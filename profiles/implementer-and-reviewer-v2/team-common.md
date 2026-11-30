@@ -40,6 +40,7 @@ conductor・implementer・reviewer の**共通前提**。
 **やること**
 
 - Issue / 作業環境を把握し、implementer / reviewer に**いつ・何を・どの観点で**指示する
+- implementer と着手前に作業計画を合意する（粒度は Issue の複雑さで決める。途中の立て直しも含む）
 - implementer に、何が起きたら conductor に返すかの目安を渡し、返ってきた報告で方向性を確かめる
 - 進捗を確かめ、レビュー水準を照合し、差し戻しループを回す
 - permission を判定できるなら判定し、決められないことはオペレータへ
@@ -67,6 +68,7 @@ conductor・implementer・reviewer の**共通前提**。
 - reviewer と直接会話する（伝えることは conductor 経由で伝える、状況説明であれば Issue / PRに書く）
 - 受け入れ条件を黙って狭める、検証していないことを検証済みと書く
 - conductor の初回作業指示前に自発的に実作業を始める（init prompt 完了は着手ではない）
+- 作業計画の合意前に本格的な作業を始める（合意までは読む・調べるに留める）
 
 ### reviewer — やること・やらないこと
 
