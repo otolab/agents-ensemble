@@ -131,7 +131,7 @@ CLI メッセージと `ENSEMBLE_OPERATOR_MESSAGE` は同時に指定できま�
 
 ## operator-agent の会話中の監視 hold
 
-operator-agent は Issue TUI と別の会話 runtime です。`~/.ensemble/operator-agents.config.yaml` の profile と user workspace を使い、global `operatorAgentId` を選択して再開します。CLI option、profile、会話の選び方は [CLI README の operator-agent 節](cli/README.md#operator-agent)を参照してください。
+operator-agent は Issue TUI と別の会話 runtime です。既定では `~/.ensemble/operator-agents.config.yaml` を使い、`--config <path>` で別 config を選べます。workspace / watch state は config namespace と profile に属し、会話は global `operatorAgentId` を選択して再開します。CLI option、profile、会話の選び方は [CLI README の operator-agent 節](cli/README.md#operator-agent)を参照してください。
 
 TTY では各 `agent.send` の開始時に `[harness] operator: 処理中` を表示し、backend から tool 開始 callback が届いた場合は `[harness] operator: calling <tool>` を追加します。thinking / reasoning 本文や tool 引数は表示しません。`NO_COLOR` が有効な場合も活動表示は残し、色だけを抑制します。operator-agent は stdin と stdout の TTY を必要とするため、非 TTY では起動せず、活動表示も行いません。
 
@@ -412,7 +412,9 @@ SessionResumeStore には conductor agent ID、worker ACP session ID / cwd、pro
 
 ACP session の作成と store 保存は一つの transaction ではありません。確定前に process が強制終了すると、旧 ID は保存されたまま候補 session が孤立する場合があります。結果が不明なときは、他の process が停止していることを確かめ、`ensemble session workers generations` で保存された ID と履歴を確認してから再開してください。候補を推測して自動採用しません。保存は一時ファイルから rename しますが、電源断や OS crash に対する fsync の耐久性は保証しません。
 
-`session/load` が成功しても、provider / account の暗号化履歴を読めない場合は新 session を bootstrap します。切替の保存後に operator と conductor へ通知し、中断した instruction と復旧中の待機指示は自動実行しません。worktree と外部操作の結果を確認し、不足する情報を揃えてから新しい指示を送ってください。idle または failed worker は conductor の `recreate_worker` でも明示的に再作成できます。builtin Pi の予期しない load failure は自動再作成しません。
+`session/load` が成功しても、provider / account の暗号化履歴を読めない場合は新 session を bootstrap します。切替の保存後に operator と conductor へ通知し、中断した instruction と復旧中の待機指示は自動実行しません。worktree と外部操作の結果を確認し、不足する情報を揃えてから新しい指示を送ってください。idle または failed worker は `restart_worker` で ACP process を再起動し、保存済み ID の履歴を strict load できます。load に失敗した場合は新 session を作らず、旧 ID を保持して failed のまま再試行できます。processing 中・attach 中・queue が残る場合と、session ID を確認できない場合は拒否します。旧 session ID の履歴を引き継がない選択をする場合は `recreate_worker` を使います。これは別 session を作る操作で、中断した作業と副作用を調べてから指示を再開してください。builtin Pi の予期しない load failure も自動再作成せず、`restart_worker` の strict load が失敗したことを報告します。
+
+`restart_worker` は、元の owned ACP bridge を閉じて直下 ACP child process の exit を確認した後に、新しい process から同じ ID を読み込みます。close または終了確認に失敗した場合は新しい process を起動しません。終了処理は stdin EOF、猶予後の SIGTERM、さらに SIGKILL の順で直下 child に行います。spawn は独立した process group を作らないため、adapter が起動した MCP server / tool subprocess などの子孫 process については終了を確認せず、停止も保証しません。残留 process は再起動後も動作し続ける可能性があり、この制約は [Issue #802](https://github.com/otolab/agents-ensemble/issues/802) で追跡しています。再起動成功をもって子孫まで停止したとは判断しないでください。
 
 切替後は引き継ぎ確認待ちになり、worker は新しい指示を受け付けません。worker の確認用 prompt が正常に完了し、内容のある報告が届くまでは `confirm_worker_handoff` を受け付けません。conductor は `inspect_worker_handoff` で報告と確認 token を取得し、その報告、中断操作の結果、不足情報を確認して token とともに呼ぶと解除されます。attach や確認用 prompt が失敗・中断した場合は確認待ちを維持し、session を再開して確認をやり直します。再作成を試みると、それまでの確認 token は失効します。切替の保存後に旧接続の close が失敗した場合は、保存された新 session の報告を改めて取得し、旧接続の状態も確認してください。保存結果が不明な場合は session を停止して保存状態を確認し、再開してから報告を取得し直します。この確認待ちは保存され、process を再開しても引き継がれます。
 
@@ -432,7 +434,7 @@ SessionResumeStore は、conductor send / worker prompt の in-flight がある�
 
 `list_operator_sessions` は保存済み run を1 run 1行で返し、`statusLine` / `reportedAt`、保存 phase、live connectivity と最終観測時刻をそれぞれ分けて示します。watch 観測は採用時に10秒以内か確認します。採用した質問・報告はその観測時刻とともに保持し、接続の `freshness` / `ageMs` は GitHub 情報の取得後、応答直前の `dataAsOf` で再評価します。その時点で10秒を超えた観測は `freshness: stale`、`connectivity: unknown` とし、`lastKnownConnectivity` に結果を残します。`liveConnectivity` filter も同じ判定を使います。観測自体がなければ `not_observed` です。保存済み phase は live probe に失敗しても別項目として残ります。
 
-既存 SessionResumeStore の `updatedAt` は作成時刻ではなく flush 時刻です。その値から新着 run を推測しません。新着順は repository watch が保存する `firstObservedAt`（初めて一覧で確認した時刻）を使い、記録がまだない legacy run は時刻不明として既知時刻の後に並べます。repository watch は operator-agent の `register_repository_watch` で有効化します。登録時に存在する run はその時点で baseline 化し、それ以降を scan interval（既定30秒、5〜300秒）で検出します。登録・初回観測時刻・停止抑制状態は `~/.ensemble/operator-agents/<profile>/watch/repository-watch-state.json` に保存され、再起動後の初回 scan で停止中に追加された run も補います。重複登録は設定を更新し、既存の観測時刻を上書きしません。`unregister_repository_watch` は repository scan とその管理下の自動 session watch を止めます。明示登録した個別 session watch と別経路の live 自動発見は維持します。履歴は再登録に備えて残します。
+既存 SessionResumeStore の `updatedAt` は作成時刻ではなく flush 時刻です。その値から新着 run を推測しません。新着順は repository watch が保存する `firstObservedAt`（初めて一覧で確認した時刻）を使い、記録がまだない legacy run は時刻不明として既知時刻の後に並べます。repository watch は operator-agent の `register_repository_watch` で有効化します。登録時に存在する run はその時点で baseline 化し、それ以降を scan interval（既定30秒、5〜300秒）で検出します。登録・初回観測時刻・停止抑制状態は選択 config namespace 内の `<profile>/watch/repository-watch-state.json`（既定 config は `~/.ensemble/operator-agents/<profile>/watch/repository-watch-state.json`）に保存され、再起動後の初回 scan で停止中に追加された run も補います。重複登録は設定を更新し、既存の観測時刻を上書きしません。`unregister_repository_watch` は repository scan とその管理下の自動 session watch を止めます。明示登録した個別 session watch と別経路の live 自動発見は維持します。履歴は再登録に備えて残します。
 
 repository watch の登録数は選択中 profile あたり最大20 repository です。登録対象は `owner/repo` 形式の個別 repository で、profile の include 設定と起動時の `--repo-filter` の両方が許可範囲を決めます。21件目以降の新規登録は「At most 20 repositories can be watched in one profile.」というエラーで拒否され、登録済み watch はそのままです。同じ repository の再登録は枠を追加消費せず、上限到達後も scan / poll 設定を更新できます。`unregister_repository_watch` で登録を解除すると枠が空きます。登録と解除は profile の保存状態に反映され、再起動時も登録済み repository 数として上限に数えます。解除後も発見履歴は再登録時の新着判定用に保持します。
 

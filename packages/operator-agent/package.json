@@ -1,6 +1,6 @@
 {
   "name": "@agents-ensemble/operator-agent",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "type": "module",
   "description": "Embedded operator-role agent runtime for agents-ensemble",
   "main": "dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/operator-agent-config.d.ts",
+      "import": "./dist/config/operator-agent-config.js"
     }
   },
   "scripts": {
