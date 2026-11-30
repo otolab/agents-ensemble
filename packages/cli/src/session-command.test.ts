@@ -1234,37 +1234,104 @@ describe('ensemble session commands', () => {
     expect(textResult.stdout).toContain('失敗時の restart 対象 ID: 記録なし');
   });
 
-  it('does not infer failure history when the saved ResumeStore has no failure records', async () => {
-    await writeResumeStore({ acpSessionId: null, failures: [] });
+  it.each(['before', 'after'] as const)(
+    'does not list observed worker failure events as saved history for the %s-rename Store snapshot',
+    async (failurePoint) => {
+      const candidateId = `uncertain-first-session-${failurePoint}`;
+      const failureReason =
+        'configuration rejected; failure history save outcome is unknown';
+      const currentSessionId = failurePoint === 'after' ? candidateId : null;
+      await writeResumeStore({ acpSessionId: currentSessionId });
 
-    const jsonResult = runCli([
-      'session',
-      'list',
-      '--repo-root',
-      repoRoot,
-      '--issue-url',
-      ISSUE_URL,
-      '--json',
-    ]);
-    expect(jsonResult.status).toBe(0);
-    expect(JSON.parse(jsonResult.stdout).sessions[0]).toMatchObject({
-      workers: [],
-      workerSummaries: [],
-    });
+      // Mirrors the worker.failed event and harness.warning captured by the real
+      // uncertain-save seam in conductor-session.test.ts. SessionLogger events
+      // are best effort; this observed log is not a durable failure-history source.
+      const paths = resolveEnsemblePaths({
+        repoRoot,
+        userEnsembleRoot: userRoot,
+      });
+      const resumeStorePath = paths.canonicalSessionResumeStorePath(
+        ISSUE_URL,
+        conductorAgentId,
+      );
+      const observedEvents = [
+        {
+          type: 'worker.failed',
+          failure: {
+            workerId: 'implementer-worker',
+            name: 'implementer',
+            kind: 'implementer',
+            issueUrl: ISSUE_URL,
+            scope: 'worker',
+            failureStage: 'attach',
+            acpSessionId: candidateId,
+            error: failureReason,
+            failedAt: 1_800_000_000_020,
+          },
+        },
+        {
+          type: 'harness.warning',
+          message:
+            `worker implementer の failure history を SessionResumeStore に保存できませんでした。` +
+            `保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。` +
+            `failure log は best effort です。 error=${failureReason}`,
+        },
+      ];
+      const observedLogPath = join(
+        dirname(resumeStorePath),
+        'observed-worker-events.jsonl',
+      );
+      await writeFile(
+        observedLogPath,
+        `${observedEvents.map((event) => JSON.stringify(event)).join('\n')}\n`,
+      );
 
-    const textResult = runCli([
-      'session',
-      'list',
-      '--repo-root',
-      repoRoot,
-      '--issue-url',
-      ISSUE_URL,
-    ]);
-    expect(textResult.status).toBe(0);
-    expect(textResult.stdout).toContain('workers: なし');
-    expect(textResult.stdout).not.toContain('worker の保存済み失敗履歴');
-    expect(textResult.stdout).not.toContain('trace-only-candidate-id');
-  });
+      const observedLog = await readFile(observedLogPath, 'utf8');
+      expect(observedLog).toContain('worker.failed');
+      expect(observedLog).toContain('harness.warning');
+      expect(observedLog).toContain(candidateId);
+      expect(observedLog).toContain(failureReason);
+      const savedStore = JSON.parse(await readFile(resumeStorePath, 'utf8'));
+      expect(savedStore.workerFailures).toBeUndefined();
+      expect(savedStore.workers.implementer?.acpSessionId).toBe(
+        currentSessionId ?? undefined,
+      );
+
+      const jsonResult = runCli([
+        'session',
+        'list',
+        '--repo-root',
+        repoRoot,
+        '--issue-url',
+        ISSUE_URL,
+        '--json',
+      ]);
+      expect(jsonResult.status).toBe(0);
+      expect(JSON.parse(jsonResult.stdout).sessions[0].workerSummaries).toEqual(
+        [],
+      );
+      expect(jsonResult.stdout).not.toContain(candidateId);
+      expect(jsonResult.stdout).not.toContain(failureReason);
+      expect(jsonResult.stdout).not.toContain('失敗履歴');
+      expect(jsonResult.stdout).not.toContain('保存済み');
+      expect(jsonResult.stdout).not.toContain('保存結果が不明');
+
+      const textResult = runCli([
+        'session',
+        'list',
+        '--repo-root',
+        repoRoot,
+        '--issue-url',
+        ISSUE_URL,
+      ]);
+      expect(textResult.status).toBe(0);
+      expect(textResult.stdout).not.toContain(candidateId);
+      expect(textResult.stdout).not.toContain(failureReason);
+      expect(textResult.stdout).not.toContain('失敗履歴');
+      expect(textResult.stdout).not.toContain('保存結果が不明');
+      expect(textResult.stdout).not.toContain('保存済み');
+    },
+  );
 
   it('lists and reads canonical session data from another clone', async () => {
     const otherClone = join(tempRoot, 'other-clone');
