@@ -871,6 +871,10 @@ describe('WorkerRuntime', () => {
 
   it('emits prompt.failed telemetry when init prompt fails', async () => {
     const inbox = new ConductorInbox();
+    const failures: Array<{ scope?: string; failureStage?: string; acpSessionId?: string }> = [];
+    inbox.subscribe((message) => {
+      if (message.type === 'worker.failed') failures.push(message);
+    });
     const promptTelemetry: Array<{ phase: string; error?: string }> = [];
     const runtime = new WorkerRuntime({
       inbox,
@@ -906,6 +910,14 @@ describe('WorkerRuntime', () => {
       { phase: 'failed', error: 'prompt failed' },
     ]);
     expect(runtime.attachedCount).toBe(1);
+    expect(runtime.getWorkerStatus('ping-1')?.state).toBe('idle');
+    expect(failures).toMatchObject([
+      {
+        scope: 'round',
+        failureStage: 'round',
+        acpSessionId: 'sess-1',
+      },
+    ]);
   });
 
   it('replaces an unreadable resumed thread and does not replay the interrupted conductor instruction', async () => {

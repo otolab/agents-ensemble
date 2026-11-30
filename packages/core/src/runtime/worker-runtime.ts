@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as scheduleTimeout, clearTimeout as cancelTimeout } from 'node:timers';
 import { extractAcpToolName } from '../acp/extract-acp-tool-name.js';
+import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
 import type { SpawnAcpProcessOptions } from '../acp/acp-process.js';
 import {
   attachWorker,
@@ -100,12 +101,37 @@ interface FailedWorker {
   workerId: string;
   name: string;
   kind: string;
-  failureStage: 'attach' | 'init';
+  failureStage: 'attach' | 'init' | 'restart';
   error: string;
-  /** Session eligible for strict restart, when known. */
+  /** Current session eligible for strict restart, never a historical generation. */
   sessionId?: string;
+  /** Session involved in the failure; may be an uncommitted replacement. */
+  failureSessionId?: string;
   /** A process whose shutdown failed; retry its close before spawning another. */
   cleanupSession?: WorkerAcpSession;
+}
+
+function failedAcpSessionId(error: unknown): string | undefined {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || seen.has(current)) continue;
+    seen.add(current);
+    if (
+      current instanceof AcpSessionConfigOptionError &&
+      current.acpSessionId
+    ) {
+      return current.acpSessionId;
+    }
+    if (current instanceof AggregateError) {
+      pending.push(...current.errors);
+    }
+    if (current instanceof Error && current.cause !== undefined) {
+      pending.push(current.cause);
+    }
+  }
+  return undefined;
 }
 
 class InterruptedInstructionAfterHandoffError extends Error {
@@ -322,7 +348,9 @@ export class WorkerRuntime {
         message:
           failed.failureStage === 'init'
             ? `Worker "${name}" failed to initialize: ${failed.error}`
-            : `Worker "${name}" failed to attach: ${failed.error}`,
+            : failed.failureStage === 'restart'
+              ? `Worker "${name}" failed to restart: ${failed.error}`
+              : `Worker "${name}" failed to attach: ${failed.error}`,
       };
     }
 
@@ -540,7 +568,10 @@ export class WorkerRuntime {
   }
 
   /** Restart an idle or failed worker by loading its existing ACP session ID. */
-  async restartWorker(name: string): Promise<string> {
+  async restartWorker(
+    name: string,
+    expectedCurrentSessionId?: string,
+  ): Promise<string> {
     const started = this.configuredWorkers.get(name);
     if (!started) throw new Error(`Worker "${name}" is not registered.`);
     if (
@@ -581,6 +612,14 @@ export class WorkerRuntime {
     if (!sessionId?.trim()) {
       throw new Error(
         `Worker "${name}" has no confirmed ACP session ID. restart_worker cannot guess one, and recreate_worker also requires a saved prior ID to record the history boundary. Inspect the saved state before choosing another recovery path.`,
+      );
+    }
+    if (
+      expectedCurrentSessionId !== undefined &&
+      sessionId !== expectedCurrentSessionId
+    ) {
+      throw new Error(
+        `Worker "${name}" runtime session ID does not match the SessionResumeStore current ID. Refusing to load either ID; inspect the saved and in-memory state before retrying.`,
       );
     }
 
@@ -645,14 +684,22 @@ export class WorkerRuntime {
         workerId: started.workerId,
         name,
         kind: started.kind,
-        failureStage: 'attach',
+        failureStage: 'restart',
         error: detail,
         sessionId,
+        failureSessionId: candidate?.session.sessionId ?? sessionId,
         ...(!previousClosed && (previous?.attached.session ?? failed?.cleanupSession)
           ? { cleanupSession: previous?.attached.session ?? failed?.cleanupSession }
           : {}),
       });
       this.emitWorkerState(started.workerId, name, started.kind, 'failed');
+      this.options.inbox.publishWorkerFailed(started, error, {
+        scope: 'worker',
+        failureStage: 'restart',
+        acpSessionId: candidate?.session.sessionId ?? sessionId,
+        restartSessionId: sessionId,
+      });
+      await this.options.inbox.drain();
       if (candidate) {
         try {
           await this.closeTrackedAcpSession(candidate.session);
@@ -747,6 +794,30 @@ export class WorkerRuntime {
         }
       }
       return bootstrap.promptResult.responseText ?? '';
+    } catch (error) {
+      if (!committed && !this.forceShutdownRequested) {
+        const failureSessionId =
+          candidate?.session.sessionId ?? failedAcpSessionId(error);
+        const failureStage = candidate ? 'init' : 'attach';
+        if (failed) {
+          this.failedWorkers.set(name, {
+            ...failed,
+            failureStage,
+            error: error instanceof Error ? error.message : String(error),
+            sessionId: previousSessionId,
+            ...(failureSessionId ? { failureSessionId } : {}),
+          });
+          this.emitWorkerState(started.workerId, name, started.kind, 'failed');
+        }
+        this.options.inbox.publishWorkerFailed(started, error, {
+          scope: 'recreate',
+          failureStage: commitAttempted ? 'recreate' : failureStage,
+          ...(failureSessionId ? { acpSessionId: failureSessionId } : {}),
+          restartSessionId: previousSessionId,
+        });
+        await this.options.inbox.drain();
+      }
+      throw error;
     } finally {
       if (commitAttempted && !committed) this.handoffReports.delete(name);
       this.recreating.delete(name);
@@ -1039,6 +1110,12 @@ export class WorkerRuntime {
       this.options.inbox.publishWorkerFailed(
         resident.started,
         new Error(`Worker "${resident.started.name}" changed session; ${discarded} queued instructions were discarded. Inspect interrupted work before sending new instructions.`),
+        {
+          scope: 'round',
+          failureStage: 'round',
+          acpSessionId: resident.attached.session.sessionId,
+          restartSessionId: resident.attached.session.sessionId,
+        },
       );
     }
     resident.pendingSessionRecovery = undefined;
@@ -1197,23 +1274,27 @@ export class WorkerRuntime {
       if (this.forceShutdownRequested) {
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const failureError = error;
+      const failureSessionId =
+        attached?.session.recovery?.newSessionId ??
+        attached?.session.sessionId ??
+        failedAcpSessionId(error) ??
+        started.resumeAcpSessionId;
+      const restartSessionId =
+        attached?.session.recovery?.previousSessionId ??
+        started.resumeAcpSessionId ??
+        (attached ? attached.session.sessionId : undefined);
+      const message =
+        failureError instanceof Error ? failureError.message : String(failureError);
       this.failedWorkers.set(started.name, {
         workerId: started.workerId,
         name: started.name,
         kind: started.kind,
         failureStage: 'attach',
         error: message,
-        ...(attached
-          ? {
-              sessionId:
-                attached.session.recovery?.previousSessionId ??
-                attached.session.sessionId,
-              cleanupSession: attached.session,
-            }
-          : started.resumeAcpSessionId
-            ? { sessionId: started.resumeAcpSessionId }
-            : {}),
+        ...(restartSessionId ? { sessionId: restartSessionId } : {}),
+        ...(failureSessionId ? { failureSessionId } : {}),
+        ...(attached ? { cleanupSession: attached.session } : {}),
       });
       if (attached) {
         try {
@@ -1241,7 +1322,12 @@ export class WorkerRuntime {
         kind: started.kind,
         error: message,
       });
-      this.options.inbox.publishWorkerFailed(started, error);
+      this.options.inbox.publishWorkerFailed(started, failureError, {
+        scope: 'worker',
+        failureStage: 'attach',
+        ...(failureSessionId ? { acpSessionId: failureSessionId } : {}),
+        ...(restartSessionId ? { restartSessionId } : {}),
+      });
     } finally {
       this.attachInFlight--;
       this.resolveIdleIfReady();
@@ -1344,6 +1430,9 @@ export class WorkerRuntime {
             resident.pendingSessionRecovery?.previousSessionId ??
             resident.attached.session.recovery?.previousSessionId ??
             resident.attached.session.sessionId,
+          failureSessionId:
+            resident.attached.session.recovery?.newSessionId ??
+            resident.attached.session.sessionId,
         });
         this.residents.delete(resident.started.name);
         this.emitPromptTelemetry({
@@ -1360,7 +1449,17 @@ export class WorkerRuntime {
           resident.started.kind,
           'failed',
         );
-        this.options.inbox.publishWorkerFailed(resident.started, failure);
+        this.options.inbox.publishWorkerFailed(resident.started, failure, {
+          scope: 'worker',
+          failureStage: 'init',
+          acpSessionId:
+            resident.attached.session.recovery?.newSessionId ??
+            resident.attached.session.sessionId,
+          restartSessionId:
+            resident.pendingSessionRecovery?.previousSessionId ??
+            resident.attached.session.recovery?.previousSessionId ??
+            resident.attached.session.sessionId,
+        });
       } else if (
         resident.sessionRecoveryInProgress &&
         !this.forceShutdownRequested
@@ -1381,6 +1480,9 @@ export class WorkerRuntime {
             resident.pendingSessionRecovery?.previousSessionId ??
             resident.attached.session.recovery?.previousSessionId ??
             resident.attached.session.sessionId,
+          failureSessionId:
+            resident.attached.session.recovery?.newSessionId ??
+            resident.attached.session.sessionId,
         });
         this.residents.delete(resident.started.name);
         this.emitPromptTelemetry({
@@ -1400,6 +1502,17 @@ export class WorkerRuntime {
         this.options.inbox.publishWorkerFailed(
           resident.started,
           new Error(failureMessage, { cause: error }),
+          {
+            scope: 'worker',
+            failureStage: 'init',
+            acpSessionId:
+              resident.attached.session.recovery?.newSessionId ??
+              resident.attached.session.sessionId,
+            restartSessionId:
+              resident.pendingSessionRecovery?.previousSessionId ??
+              resident.attached.session.recovery?.previousSessionId ??
+              resident.attached.session.sessionId,
+          },
         );
       } else if (!this.forceShutdownRequested && !resident.preemptInstruction) {
         const message = error instanceof Error ? error.message : String(error);
@@ -1411,7 +1524,12 @@ export class WorkerRuntime {
           kind: resident.started.kind,
           error: message,
         });
-        this.options.inbox.publishWorkerFailed(resident.started, error);
+        this.options.inbox.publishWorkerFailed(resident.started, error, {
+          scope: 'round',
+          failureStage: 'round',
+          acpSessionId: resident.attached.session.sessionId,
+          restartSessionId: resident.attached.session.sessionId,
+        });
         if (error instanceof InterruptedInstructionAfterHandoffError) {
           await this.options.inbox.drain();
           if (!this.forceShutdownRequested) {

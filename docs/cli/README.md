@@ -344,7 +344,7 @@ ensemble session timeline <conductorAgentId> \
 
 `--repo-root <path>` は各 subcommand で指定できます（既定値は現在のディレクトリ）。session data の保存・通常読み取りは canonical slug を使い、`--repo-root` は clone 固有の実行 context / Pi の transcript 内 CWD 判定に使います。path-hash や project-local legacy data は通常読み取りません。各 subcommand の `--json` は JSON を出力します。テキスト表示は `NO_COLOR` が空でない値に設定されていると色を使いません。
 
-`list` は user root の canonical GitHub slug に保存された SessionResumeStore の要約を更新時刻の新しい順に返します。slug 配下では保存時の `repoRoot` が現在 clone と一致するかを条件にしません。path-hash / project-local Store は通常の列挙対象ではありません。`show` は sidecar の許可したメタデータ、sidecar と関連 YAML のパス、Open Questions の件数、session-state の報告時刻・履歴件数を表示します。worker ごとに保存 preset と transcript reader の対応状況も表示します。ここで示すのは preset に対する reader の有無で、transcript file が現在読み取れるかまでは確認しません。
+`list` は user root の canonical GitHub slug に保存された SessionResumeStore の要約を更新時刻の新しい順に返します。slug 配下では保存時の `repoRoot` が現在 clone と一致するかを条件にしません。path-hash / project-local Store は通常の列挙対象ではありません。`show` は sidecar と関連 YAML のパス、Open Questions の件数、session-state の報告時刻・履歴件数に加えて、worker ごとの restart 対象 current ID（未確定なら「なし」）、成功した切替の generation、失敗した attach / 初期化 / restart / 再作成 / prompt round の履歴を表示します。`list` は worker の ACP ID を表示しません。失敗履歴には ACP error message が含まれます。worker ごとに保存 preset と transcript reader の対応状況も表示します。ここで示すのは preset に対する reader の有無で、transcript file が現在読み取れるかまでは確認しません。
 
 長い session の横断調査・共有・スクリプト化では `session export` を使い、bundle をオフライン調査の正本にしてください。`list` / `show` と live の `messages` / `workers messages` / `timeline` は必要な箇所を素早く確かめる quick peek 用です。
 
@@ -394,7 +394,7 @@ Timeline の provider history は成功した user inbound / final response の�
 
 `messages` はローカルの信頼できる端末でのデバッグに使ってください。stdout の pipe / redirect 先も生データを受け取ります。結果を Issue / PR、ログ、集計・蓄積先へ転記・保存する前に、利用側でサニタイズしてください。機密値を会話へ入力しない既存の運用方針も引き続き有効ですが、過去の入力を出力時に保護する保証ではありません。
 
-`list` / `show` は保存済みデータの構造化ビューです。許可した sidecar メタデータと YAML の件数・時刻だけを表示し、質問・statusLine・profile 本文や worker session ID は出しません。旧形式に残る ACP 環境変数の平文値も SessionResumeStore の読取 API が除外します。この保護は `messages` と `workers messages` の会話本文には適用されません。
+`list` / `show` は保存済みデータの構造化ビューです。`list` は worker session ID を出しません。`show` は追跡のために current / historical ACP session ID と failure error message を表示するため、秘密値の redaction はしません。text 表示では端末制御文字を可視化しますが、JSON には保存値がそのまま含まれます。質問・statusLine・profile 本文は表示しません。旧形式に残る ACP 環境変数の平文値も SessionResumeStore の読取 API が除外します。この保護は `messages` と `workers messages` の会話本文には適用されません。
 
 会話画面は Ink TUI で、入力欄が画面下端に固定され、会話・活動ログはその上へ追記されます。入力欄では `ensemble issue` と同じキー操作を使い、`Enter` で送信、`Shift+Enter` で改行します。複数行貼り付けは一つの下書きとして入り、明示的に Enter を押すまで送信されません。ログが増えても編集中の本文とカーソル位置は維持され、agent の応答中も入力できます。端末サイズを変更すると画面とスクロールバックを消去し、会話の活動ログを再描画します。起動前の端末履歴は復元されません。終了時にサイズ変更が続く場合は最大1秒待ち、収束しなければ最後に取得したサイズで画面とスクロールバックを消去し、保持した会話・活動ログを順に再描画して端末を復元します。その後もサイズが変わると最終画面が折り返されることがあります。`user>` / `operator>` は対話、`[harness]` は watch・dispatch・hold の状態と障害、`[observation]` は起動・終了・再接続などの運用通知です。`user>` は控えめに、`operator>` はシアンで表示し、operator の本文は次の行から表示します。監視報告 hold は理由と保留件数を `[harness]` の同じ形式で、状態が変わったときに更新します。`NO_COLOR` が設定されている場合は色を使いません。チャネルの詳細は [セッションロギング](../session-logging.md)、共通の編集キーは [TTY 入力ショートカット](../cli-text-input-keybindings.md) を参照してください。
 

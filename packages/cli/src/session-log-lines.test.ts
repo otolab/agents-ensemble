@@ -115,6 +115,40 @@ describe('session-log-lines', () => {
     ).toBe('warning: test warning');
   });
 
+  it('distinguishes round failures from worker failures and retains session IDs', () => {
+    expect(formatHarnessLogBody({
+      type: 'worker.failed',
+      failure: {
+        workerId: 'worker-uuid',
+        name: 'implementer',
+        kind: 'implementer',
+        scope: 'round',
+        failureStage: 'round',
+        acpSessionId: 'session-current',
+        error: 'round prompt failed',
+        issueUrl: 'https://github.com/org/repo/issues/913',
+      },
+    })).toBe(
+      'worker.round.failed name=implementer kind=implementer stage=round acpSessionId=session-current error=round prompt failed',
+    );
+    expect(formatHarnessLogBody({
+      type: 'worker.failed',
+      failure: {
+        workerId: 'worker-uuid',
+        name: 'implementer',
+        kind: 'implementer',
+        scope: 'recreate',
+        failureStage: 'init',
+        acpSessionId: 'session-candidate',
+        restartSessionId: 'session-current',
+        error: 'bootstrap failed',
+        issueUrl: 'https://github.com/org/repo/issues/913',
+      },
+    })).toBe(
+      'worker.session.recreate.failed name=implementer kind=implementer stage=init acpSessionId=session-candidate restartSessionId=session-current error=bootstrap failed',
+    );
+  });
+
   it('formats GitHub monitor recovery summaries', () => {
     expect(
       formatHarnessLogBody({

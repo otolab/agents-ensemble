@@ -59,11 +59,34 @@ export function createWorkerStatusTools(
           throw new Error(`get_worker_status: worker "${worker}" not found`);
         }
 
-        const failures = options.getWorkerFailures();
-        const failure = failures.find((entry) => entry.name === worker);
-        const payload: WorkerStatusDetail & { lastFailure?: { error: string } } = {
+        const failure = latestWorkerFailure(options.getWorkerFailures(), worker);
+        const payload: WorkerStatusDetail & {
+          lastFailure?: {
+            scope?: 'worker' | 'recreate';
+            failureStage?: string;
+            acpSessionId?: string;
+            restartSessionId?: string;
+            error: string;
+          };
+        } = {
           ...detail,
-          ...(failure ? { lastFailure: { error: failure.error } } : {}),
+          ...(failure
+            ? {
+                lastFailure: {
+                  scope: failure.scope === 'recreate' ? 'recreate' : 'worker',
+                  ...(failure.failureStage
+                    ? { failureStage: failure.failureStage }
+                    : {}),
+                  ...(failure.acpSessionId
+                    ? { acpSessionId: failure.acpSessionId }
+                    : {}),
+                  ...(failure.restartSessionId
+                    ? { restartSessionId: failure.restartSessionId }
+                    : {}),
+                  error: failure.error,
+                },
+              }
+            : {}),
         };
 
         return yamlToolResult('get_worker_status', payload);
@@ -75,7 +98,9 @@ export function createWorkerStatusTools(
 function buildSessionSummary(
   options: WorkerStatusToolOptions,
 ): WorkerSessionStatusSummary {
-  const failures = options.getWorkerFailures();
+  const failures = options
+    .getWorkerFailures()
+    .filter((failure) => failure.scope !== 'round');
   return {
     runningCount: options.runtime.runningCount,
     attachedCount: options.runtime.attachedCount,
@@ -83,4 +108,16 @@ function buildSessionSummary(
     workerFailureCount: failures.length,
     workers: options.runtime.listWorkerStatuses(),
   };
+}
+
+function latestWorkerFailure(
+  failures: WorkerFailureRecord[],
+  workerName: string,
+): WorkerFailureRecord | undefined {
+  return [...failures]
+    .reverse()
+    .find(
+      (failure) =>
+        failure.name === workerName && failure.scope !== 'round',
+    );
 }

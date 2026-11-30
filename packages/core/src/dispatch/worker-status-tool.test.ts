@@ -237,6 +237,69 @@ describe('createWorkerStatusTools', () => {
     expect(runtime.attachedCount).toBe(0);
   });
 
+  it('does not present a normal round failure as a failed worker', async () => {
+    const runtime = new WorkerRuntime({ inbox: new ConductorInbox() });
+    runtime.start(
+      {
+        name: 'implementer',
+        issueUrl: TEST_WORKTREE.issue.url,
+        kind: 'implementer',
+        prompt: { instructions: ['work'] },
+        worktree: TEST_WORKTREE,
+        sessionState: {
+          workers: [{ name: 'implementer', kind: 'implementer' }],
+          kinds: ['implementer'],
+        },
+      },
+      { lazy: true },
+    );
+    const failures = [
+      {
+        workerId: 'round-1',
+        name: 'implementer',
+        error: 'prompt failed',
+        issueUrl: TEST_WORKTREE.issue.url,
+        kind: 'implementer',
+        scope: 'round' as const,
+        failureStage: 'round' as const,
+        acpSessionId: 'session-1',
+      },
+    ];
+    const tools = createWorkerStatusTools({
+      runtime,
+      workerNames: ['implementer'],
+      getWorkerFailures: () => failures,
+    });
+
+    const listed = await tools.list_workers.execute({});
+    const detail = await tools.get_worker_status.execute({ worker: 'implementer' });
+    expect(listed.structuredContent).toMatchObject({ workerFailureCount: 0 });
+    expect(detail.structuredContent).not.toHaveProperty('lastFailure');
+
+    failures.push({
+      workerId: 'worker-2',
+      name: 'implementer',
+      error: 'session load failed',
+      issueUrl: TEST_WORKTREE.issue.url,
+      kind: 'implementer',
+      scope: 'worker' as const,
+      failureStage: 'restart' as const,
+      acpSessionId: 'session-1',
+      restartSessionId: 'session-1',
+    });
+    const failedWorker = await tools.get_worker_status.execute({ worker: 'implementer' });
+    expect(failedWorker.structuredContent).toMatchObject({
+      lastFailure: {
+        scope: 'worker',
+        failureStage: 'restart',
+        acpSessionId: 'session-1',
+        restartSessionId: 'session-1',
+        error: 'session load failed',
+      },
+    });
+    await runtime.shutdown();
+  });
+
   it('throws when worker is unknown', async () => {
     const runtime = new WorkerRuntime({ inbox: new ConductorInbox() });
     const tools = createWorkerStatusTools({

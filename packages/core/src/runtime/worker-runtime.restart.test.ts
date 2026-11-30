@@ -118,6 +118,33 @@ describe('WorkerRuntime.restartWorker', () => {
     }
   });
 
+  it('refuses restart when the runtime ID differs from the saved current ID', async () => {
+    const connections: FakeConnection[] = [];
+    const plans = [[], ['fake-session-1']];
+    const connectAcp = vi.fn(async () => {
+      const connection = await connectFakeAcp(plans.shift() ?? []);
+      connections.push(connection);
+      return connection.bridge;
+    });
+    const runtime = createRuntime(connectAcp);
+    try {
+      await runtime.waitForIdle();
+      await expect(
+        runtime.restartWorker('implementer', 'stale-session-id'),
+      ).rejects.toThrow(/does not match the SessionResumeStore current ID/u);
+      expect(connectAcp).toHaveBeenCalledOnce();
+      expect(connections[0]?.close).not.toHaveBeenCalled();
+
+      await expect(
+        runtime.restartWorker('implementer', 'fake-session-1'),
+      ).resolves.toBe('fake-session-1');
+      expect(connections[1]?.loadedSessions).toEqual(['fake-session-1']);
+    } finally {
+      await runtime.shutdown();
+      for (const connection of connections) connection.server.stop();
+    }
+  });
+
   it('keeps the old ID after strict load failure and retries that ID without creating a session', async () => {
     const connections: FakeConnection[] = [];
     const plans = [[], [], ['fake-session-1']];

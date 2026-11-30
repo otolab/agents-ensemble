@@ -21,7 +21,7 @@ conductor セッションには性質の異なる出力が混在する。
 | **exit report** | e2e / CI / スクリプト | 終了時 JSON（`stopReason`, `workerResponses` 等） |
 | **resume 状態** | 次回 `ensemble issue --resume` | SessionResumeStore JSON と open question YAML |
 | **operator 状態** | `list_operator_sessions` | Issue / run で絞り込んだ SessionResumeStore、session-state YAML、Open Questions YAML |
-| **保存 session の CLI 閲覧** | `ensemble session list/show` | SessionResumeStore の要約と関連 YAML の件数・時刻 |
+| **保存 session の CLI 閲覧** | `ensemble session list/show` | SessionResumeStore の要約、worker の現在 / 過去 ID と失敗履歴、関連 YAML の件数・時刻 |
 | **conductor 履歴の CLI 閲覧** | `ensemble session messages` | provider session history |
 | **worker 履歴の閲覧** | `ensemble session workers messages` / operator-agent `list_worker_messages` | Pi / Codex / Cursor ACP transcript |
 | **障害調査 timeline** | `ensemble session timeline` | ResumeStore / provider history と、任意の終了サマリ・captured harness log の send 番号照合 |
@@ -187,7 +187,7 @@ await runIssueSession({ sessionLogger: logger, ... });
 | `harness.worker.bootstrap` | eager はセッション開始時の init prompt 群、lazy は初回 instruction 時に attach する worker を要約 | なし（sink のみ。既定は `worker.prompt` 要約） |
 | `conductor.dispatch_hold` | `set_dispatch_hold` の切替、または held trigger 件数の変化 | なし（TUI の保留表示と observation のみ） |
 | `worker.round` | worker 1 ラウンド完了（init prompt 含む） | `workerDispatches` に追記 |
-| `worker.failed` | worker 失敗 | `workerFailures` に追記 |
+| `worker.failed` | worker failure または通常 round の失敗（`scope` で区別） | `workerFailures` に段階・ID・理由を追記 |
 | `permission.cleanup` | worker failure / teardown で pending permission を deny・解消した直後 | なし（sink のみ） |
 | `worker.process.stderr` | worker 子プロセス（`agent acp`）の stderr 1 行 | なし（sink のみ） |
 | `session.stop` | セッション終了直前 | `stopReason` を確定 |
@@ -255,7 +255,7 @@ try {
 
 resume 時に legacy 情報を除去する `requireSessionResumeStoreForResume` / `requireLocatedSessionResumeStoreForResume` にも所有権と lease が必要です。旧 `saveSessionSidecar` と `requireSessionSidecarForResume` も同じ契約です。
 
-`ensemble session list/show` は core の SessionResumeStore / YAML 読取 API を使う読み取り専用 CLI です。`list` は省略時に全てのローカル canonical GitHub slug group を対象とし、`githubRepo` / `issueUrl` / `conductorAgentId` と `limit` / `cursor` で絞り込み・ページングできます。GitHub API による repository 探索はしません。session ID を受け取る `show` / `export` / `messages` / `workers messages` / `timeline` は `githubRepo` または `issueUrl` の scope を必須とし、ID だけで repository を推測しません。両方の filter が異なる slug を指す場合はエラーです。harness への接続や agent 起動は行わず、sidecar は許可したメタデータだけ、YAML は件数・時刻だけを表示します。旧形式の SessionResumeStore に残る ACP 環境変数の平文値も読取 API が除外します。`show` の `workerReaders` は、保存 preset に対応する transcript reader の有無と未対応理由を worker ごとに示します。transcript の保存先が現在読めるかどうかは、この表示では確認しません。
+`ensemble session list/show` は core の SessionResumeStore / YAML 読取 API を使う読み取り専用 CLI です。`list` は省略時に全てのローカル canonical GitHub slug group を対象とし、`githubRepo` / `issueUrl` / `conductorAgentId` と `limit` / `cursor` で絞り込み・ページングできます。GitHub API による repository 探索はしません。session ID を受け取る `show` / `export` / `messages` / `workers messages` / `timeline` は `githubRepo` または `issueUrl` の scope を必須とし、ID だけで repository を推測しません。両方の filter が異なる slug を指す場合はエラーです。harness への接続や agent 起動は行いません。`list` は ACP worker session ID を出さず、`show` は worker ごとの restart 対象 current ID、保存済み generation と失敗履歴を表示します。失敗理由には provider の error message が含まれ、秘密値の redaction はしません。旧形式の SessionResumeStore に残る ACP 環境変数の平文値は読取 API が除外します。`show` の `workerReaders` は、保存 preset に対応する transcript reader の有無と未対応理由を worker ごとに示します。transcript の保存先が現在読めるかどうかは、この表示では確認しません。
 
 `ensemble session messages` は operator-agent の `list_conductor_messages` と同じ `listConductorProviderHistory` を使い、provider が保存した user inbound / final response の本文をそのまま返すローカルデバッグ表示です。Pi conductor transcript は Issue の canonical repository slug または workspace の保存先を読みます。`Pi SessionManager` に渡す cwd は保存済み `conductorCwd` です。旧 path-hash / project-local transcript を移行していない場合、履歴は見つからず利用できません。テキストと JSON の両方で redaction は行いません。会話本文に秘密値や repository 内の非公開情報があれば、そのまま stdout に出ます。pipe / redirect 先も生データとして扱い、集計・蓄積・共有する前に利用側でサニタイズしてください。構造化された SessionResumeStore の秘密値保護は、この会話本文には適用されません。core API から後段へ渡す前に sanitizer を適用する契約は [provider history list API](live-open-question-control-api.md#operator-agent-の-provider-history-list)を参照してください。
 
@@ -272,6 +272,8 @@ Cursor conductor は SDK の local run API から取得できた全ページの 
 export は `messages` / `workers messages` と同水準の raw data です。API key・token・password、tool 出力、repository 内の非公開情報を自動 redaction しません。manifest に source の絶対 path が記録される場合もあるため、bundle と manifest を機密情報として扱い、Issue / PR・log・蓄積先へ載せる前に利用者側でサニタイズしてください。任意入力や補助 YAML、各 provider transcript の欠落・読取不能は黙って省かず、manifest の source status と warning に記録します。ResumeStore が見つからない場合は bundle を作らず error にします。
 
 `ensemble session workers generations <conductorAgentId> --worker <name> --issue-url <url>` は確認済み世代を古い順に表示します。`workers messages` に `--generation <番号>` を渡すと当時の cwd / preset / runtime と repository / workspace identity を使って旧 transcript を参照します。番号を省略すると現在の session を読みます。世代履歴に本文を複製せず、保存件数の上限は設けていません。旧形式に履歴がない場合、それ以前の世代は推測しません。provider のデータが消えている場合や reader が非対応の場合は理由を表示します。
+
+各 worker の `workers[name].acpSessionId` は現在の strict restart 対象です。`generations` は成功した session 切替の履歴、トップレベルの `workerFailures[name]` は失敗した attach / 初期化 / restart / 再作成と通常 prompt round の履歴で、候補 ACP ID と失敗時点の restart 対象を別々に記録します。current がまだない初回 attach failure も、current session entry を作らず trace-only で保存できます。通常 prompt round は `scope: round` として残りますが、worker の lifecycle state や `workerFailureCount` を failed にはしません。失敗候補や `generations` の過去 ID を暗黙に `session/load` へ使うことはありません。失敗履歴は複数回分を残します。`session/new` 後に config option の適用が失敗した場合も返された ID を記録しますが、current へは昇格させません。fake provider で `session/load` に渡せることは確認済みでも、実 provider がその session を保持するかは保証しません。SessionResumeStore の保存に失敗した場合は警告を log sink へ best effort で出し、保存結果が不明なら worker session の切替と後続 Store 上書きを停止します。SessionLogEvent は sink が保存しない限り永続化されないため、保存記録として扱わないでください。
 
 `ensemble session workers messages <conductorAgentId> --worker <name>` と operator-agent の `list_worker_messages` は、共通の `WorkerSessionHistoryReader` を使います。SessionResumeStore に保存された ACP session ID / cwd からローカルの worker transcript を読みます。ACP process の起動、`session/load` による再接続、Codex state DB の参照は行いません。共通 message 形は `source` / `providerId` / `role` / `at` / `text` です。
 

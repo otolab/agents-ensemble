@@ -50,10 +50,16 @@ export interface AcpSessionConfigOptionOverride {
 }
 
 export class AcpSessionConfigOptionError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(
+    message: string,
+    options: { acpSessionId?: string; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'AcpSessionConfigOptionError';
+    this.acpSessionId = options.acpSessionId;
   }
+
+  readonly acpSessionId?: string;
 }
 
 export type SessionUpdateHandler = (
@@ -139,10 +145,20 @@ export class AcpClient {
       mcpServers,
       ...(this.options.sessionMeta ? { _meta: this.options.sessionMeta } : {}),
     })) as { sessionId: string; configOptions?: unknown };
-    await this.applySessionConfigOptionOverrides(
-      result.sessionId,
-      result.configOptions,
-    );
+    try {
+      await this.applySessionConfigOptionOverrides(
+        result.sessionId,
+        result.configOptions,
+      );
+    } catch (error) {
+      if (error instanceof AcpSessionConfigOptionError) {
+        throw new AcpSessionConfigOptionError(error.message, {
+          acpSessionId: result.sessionId,
+          cause: error,
+        });
+      }
+      throw error;
+    }
     return result.sessionId;
   }
 

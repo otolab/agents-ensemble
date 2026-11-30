@@ -151,6 +151,7 @@ import {
   type SessionLifecycle,
   type EnsembleConfigDigestScheme,
   type SessionResumeStore,
+  type WorkerSessionFailure,
   type WorkerSessionResumeStore,
   type LocatedSessionResumeStore,
 } from '../session/session-resume-store.js';
@@ -653,6 +654,8 @@ async function runConductorSessionWithStartupGuard(
     string,
     WorkerSessionResumeStore
   >();
+  const workerSessionFailures = new Map<string, WorkerSessionFailure[]>();
+  let workerFailureHistoryWriteQueue: Promise<void> = Promise.resolve();
   const workerSessionOrigins = new Map<string, { repoRoot: string; issueUrl: string }>();
   let githubMonitorCursor: GitHubMonitorCursor | undefined;
   let githubMonitor: GitHubMonitor | undefined;
@@ -925,6 +928,11 @@ async function runConductorSessionWithStartupGuard(
         repoRoot: worker.repoRoot ?? resumeStore.repoRoot,
         issueUrl: worker.issueUrl ?? resumeStore.issueUrl,
       });
+    }
+    for (const [name, failures] of Object.entries(
+      resumeStore.workerFailures ?? {},
+    )) {
+      workerSessionFailures.set(name, failures);
     }
   }
 
@@ -1243,7 +1251,26 @@ async function runConductorSessionWithStartupGuard(
     lazyWorkers: activeLazyWorkers,
     sessionState,
     ...(userInstructions ? { userInstructions } : {}),
-    restoredWorkerSessions: Object.fromEntries(workerSessions),
+    restoredWorkerSessions: Object.fromEntries(
+      [...workerSessions].flatMap(([name, worker]) =>
+        worker.acpSessionId
+          ? [[name, {
+              acpSessionId: worker.acpSessionId,
+              ...(worker.acpCwd ? { acpCwd: worker.acpCwd } : {}),
+              ...(worker.acpSpawn ? { acpSpawn: worker.acpSpawn } : {}),
+              ...(worker.handoffPending
+                ? { handoffPending: worker.handoffPending }
+                : {}),
+              ...(worker.workspacePromptVersion !== undefined
+                ? { workspacePromptVersion: worker.workspacePromptVersion }
+                : {}),
+              ...(worker.recreateRequired
+                ? { recreateRequired: worker.recreateRequired }
+                : {}),
+            }]]
+          : [],
+      ),
+    ),
     permissionPipeline,
     ...(options.connectAcp ? { connectAcp: options.connectAcp } : {}),
     ...(options.ownsWorkerAcpConnections !== undefined
@@ -1385,6 +1412,45 @@ async function runConductorSessionWithStartupGuard(
       if (pending?.length === 0) unassignedWorkerFailures.delete(failure.workerId);
       sessionLogger.emit({ type: 'worker.failed', failure });
       eventQueue.enqueue({ type: 'worker.failed', failure });
+      const stage: WorkerSessionFailure['stage'] =
+        failure.failureStage === 'restart' ||
+        failure.failureStage === 'init' ||
+        failure.failureStage === 'round' ||
+        failure.failureStage === 'recreate'
+          ? failure.failureStage
+          : 'attach';
+      const recordedFailure: WorkerSessionFailure = {
+        scope: failure.scope ?? 'worker',
+        ...(failure.acpSessionId
+          ? { acpSessionId: failure.acpSessionId }
+          : {}),
+        ...(failure.restartSessionId
+          ? { restartSessionId: failure.restartSessionId }
+          : {}),
+        stage,
+        error: failure.error,
+        failedAt: failure.failedAt ?? Date.now(),
+      };
+      workerSessionFailures.set(failure.name, [
+        ...(workerSessionFailures.get(failure.name) ?? []),
+        recordedFailure,
+      ]);
+      // Do not await here: the worker runtime can drain this same inbox while
+      // finishing the failed round. Restart/recreate wait for this write queue.
+      workerFailureHistoryWriteQueue = workerFailureHistoryWriteQueue.then(
+        async () => {
+          try {
+            await flushSessionResumeStore();
+          } catch (error) {
+            recoverySaveUncertain = true;
+            const detail = error instanceof Error ? error.message : String(error);
+            sessionLogger.emit({
+              type: 'harness.warning',
+              message: `worker ${failure.name} の failure history を SessionResumeStore に保存できませんでした。保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。failure log は best effort です。 error=${detail}`,
+            });
+          }
+        },
+      );
     },
     onPromptTelemetry: (event) => {
       switch (event.phase) {
@@ -1564,8 +1630,25 @@ async function runConductorSessionWithStartupGuard(
       },
       async execute(args) {
         if (teardownStarted) throw new Error('Worker restart is unavailable during shutdown.');
+        await workerFailureHistoryWriteQueue;
+        if (recoverySaveUncertain) throw new Error('Worker session save outcome is unknown. Stop and inspect the saved current session ID and generation history before restarting.');
         const name = String(args.worker ?? '').trim();
-        const sessionId = await workerSession.runtime.restartWorker(name);
+        const currentSessionId = workerSessions.get(name)?.acpSessionId;
+        if (!currentSessionId) {
+          throw new Error(
+            `Worker "${name}" has no confirmed current ACP session ID. Failure candidates and prior generations are not restart targets.`,
+          );
+        }
+        let sessionId: string;
+        try {
+          sessionId = await workerSession.runtime.restartWorker(
+            name,
+            currentSessionId,
+          );
+        } catch (error) {
+          await workerFailureHistoryWriteQueue;
+          throw error;
+        }
         return {
           content: [{
             type: 'text',
@@ -1586,10 +1669,25 @@ async function runConductorSessionWithStartupGuard(
       },
       async execute(args) {
         if (teardownStarted) throw new Error('Worker recreation is unavailable during shutdown.');
+        await workerFailureHistoryWriteQueue;
+        if (recoverySaveUncertain) throw new Error('Worker session save outcome is unknown. Stop and inspect the saved current session ID and generation history before recreating.');
         const name = String(args.worker ?? '').trim();
         const previous = workerSessions.get(name);
-        if (!previous) throw new Error(`No saved worker session for "${name}".`);
-        const handoff = await workerSession.runtime.recreateWorker(name, previous.acpSessionId);
+        if (!previous?.acpSessionId) {
+          throw new Error(
+            `Worker "${name}" has no confirmed current ACP session ID. Failure history is available, but restart/recreate cannot select a candidate ID implicitly.`,
+          );
+        }
+        let handoff: string;
+        try {
+          handoff = await workerSession.runtime.recreateWorker(
+            name,
+            previous.acpSessionId,
+          );
+        } catch (error) {
+          await workerFailureHistoryWriteQueue;
+          throw error;
+        }
         return {
           content: [{ type: 'text', text: `worker「${name}」を新しい session として再作成しました。旧会話は引き継がれていません。指示を送る前に、中断した作業と副作用を確認してください。\n引き継ぎ報告:\n${handoff || '(報告なし)'}` }],
         };
@@ -2020,6 +2118,9 @@ async function runConductorSessionWithStartupGuard(
       openQuestions: snapshot.openQuestions,
       sequence: snapshot.sequence,
       workers,
+      ...(workerSessionFailures.size > 0
+        ? { workerFailures: Object.fromEntries(workerSessionFailures) }
+        : {}),
       mcpConfigDigest,
       ...(ensembleConfigDigestScheme !== undefined
         ? { ensembleConfigDigestScheme }
@@ -2069,7 +2170,10 @@ async function runConductorSessionWithStartupGuard(
         throw new Error('Cannot save a worker session ID during shutdown or an uncertain save.');
       }
       const previous = workerSessions.get(notification.name);
-      if (previous && previous.acpSessionId !== notification.acpSessionId) {
+      if (
+        previous?.acpSessionId !== undefined &&
+        previous.acpSessionId !== notification.acpSessionId
+      ) {
         throw new Error(
           `Worker "${notification.name}" session changed before its ID could be saved; inspect the saved state before retrying.`,
         );
@@ -2115,11 +2219,17 @@ async function runConductorSessionWithStartupGuard(
     });
   commitWorkerSessionRecovery = (notification) =>
     enqueueSessionResumeStoreWrite(async (lease) => {
+      if (recoverySaveUncertain) {
+        throw new Error('Worker session save outcome is unknown; refusing to switch sessions.');
+      }
       if (terminalResumeStoreFinalFlushQueued || teardownStarted) {
         throw new Error('Cannot commit worker session recovery during shutdown; resume the prior session.');
       }
       const previous = workerSessions.get(notification.name);
-      if (!previous || previous.acpSessionId !== notification.previousSessionId) {
+      if (
+        !previous?.acpSessionId ||
+        previous.acpSessionId !== notification.previousSessionId
+      ) {
         throw new Error(`Worker "${notification.name}" session changed during recovery; inspect saved state before retrying.`);
       }
       const origin = workerSessionOrigins.get(notification.name) ?? {

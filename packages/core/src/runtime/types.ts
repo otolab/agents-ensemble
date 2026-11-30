@@ -37,6 +37,14 @@ export interface WorkerFailureRecord {
   error: string;
   issueUrl: string;
   kind: string;
+  /** Distinguishes a failed dispatch or recreation attempt from a failed worker. */
+  scope?: 'round' | 'worker' | 'recreate';
+  failureStage?: 'attach' | 'init' | 'restart' | 'round' | 'recreate';
+  /** Session involved in the failure; it may differ from the saved restart target. */
+  acpSessionId?: string;
+  /** Current ID strict restart would load; never inferred from generation history. */
+  restartSessionId?: string;
+  failedAt?: number;
 }
 
 export interface WorkerSessionRecoveredNotification {
@@ -79,6 +87,11 @@ export type InboxMessage =
       error: string;
       issueUrl: string;
       kind: string;
+      scope?: WorkerFailureRecord['scope'];
+      failureStage?: WorkerFailureRecord['failureStage'];
+      acpSessionId?: string;
+      restartSessionId?: string;
+      failedAt?: number;
     };
 
 export type InboxListener = (message: InboxMessage) => void | Promise<void>;
