@@ -1,5 +1,21 @@
 # @agents-ensemble/cli
 
+## 0.25.4
+
+### Patch Changes
+
+- 44e36b5: `ensemble session list` で保存済み worker failure history の最新概要を確認できるようにし、current ID と失敗記録の ID を区別します。
+- bb044d5: worker session の current ID と失敗履歴を分けて保存し、session show とログから旧 ID・失敗理由を追跡できるようにします。
+- dc8e02e: Pi conductor の compaction 前入力規模と、共通イベントで取得できる結果・成功時 usage を活動ログに記録します。
+- Updated dependencies [bb044d5]
+- Updated dependencies [10bacb3]
+- Updated dependencies [8307124]
+- Updated dependencies [dc8e02e]
+- Updated dependencies [431b77c]
+- Updated dependencies [c7ac53b]
+  - @agents-ensemble/core@0.25.4
+  - @agents-ensemble/operator-agent@0.8.4
+
 ## 0.25.3
 
 ### Patch Changes
