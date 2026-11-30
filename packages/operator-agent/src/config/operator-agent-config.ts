@@ -220,11 +220,12 @@ async function resolveOperatorAgentConfigIdentity(
 }
 
 function resolveOperatorAgentConfigPath(value: string): string {
+  const home = process.env.HOME || homedir();
   const expanded =
     value === '~'
-      ? homedir()
+      ? home
       : value.startsWith('~/')
-        ? join(homedir(), value.slice(2))
+        ? join(home, value.slice(2))
         : value;
   return isAbsolute(expanded) ? resolve(expanded) : resolve(process.cwd(), expanded);
 }
@@ -287,9 +288,10 @@ export function validateProfileName(name: string): string {
 }
 
 export function resolveOperatorPath(value: string, base: string): string {
-  if (value === '~') return resolve(process.env.HOME ?? homedir(), '.');
+  const home = process.env.HOME || homedir();
+  if (value === '~') return resolve(home, '.');
   if (value.startsWith('~/')) {
-    return resolve(process.env.HOME ?? homedir(), value.slice(2));
+    return resolve(home, value.slice(2));
   }
   return isAbsolute(value) ? resolve(value) : resolve(base, value);
 }

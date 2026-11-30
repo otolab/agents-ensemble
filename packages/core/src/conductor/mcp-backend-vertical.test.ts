@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createAgentSession,
   createMcpExtension,
   DefaultResourceLoader,
+  getAgentDir,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -17,6 +18,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 import { PiConductorAgent, loadPiMcpConfig } from './pi-conductor-agent.js';
+import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
 import { resolveConductorMcpServers } from '../mcp/load-mcp-config.js';
 
 const { mockCursorCreate, mockCursorResume } = vi.hoisted(() => ({
@@ -43,6 +45,10 @@ import { CursorSdkConductorAgent } from './cursor-sdk-conductor-agent.js';
 const SHARED_RESULT = 'shared-stdio-result';
 
 describe('shared mcp.json backend path', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('passes one resolved stdio definition to Cursor and the official Pi MCP extension shape', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'mcp-backend-vertical-'));
     const projectMcpRoot = join(cwd, '.agents');
@@ -186,8 +192,15 @@ describe('shared mcp.json backend path', () => {
 
   it('exposes a resolved stdio server through the real Pi MCP extension', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'mcp-pi-extension-'));
+    const home = join(cwd, 'isolated-home');
     const agentDir = join(cwd, 'pi-agent');
+    await mkdir(home, { recursive: true });
     await mkdir(agentDir, { recursive: true });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PI_CODING_AGENT_DIR', '');
+    expect(getAgentDir()).toBe(join(home, '.pi', 'agent'));
+    const mcpAgentRootOptions =
+      await createPiMcpAgentRootOptions(agentDir);
     const serverScript = String.raw`
       const readline = require('node:readline');
       const tools = [{
@@ -200,9 +213,18 @@ describe('shared mcp.json backend path', () => {
         }
       }];
       const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+      const notify = (method, params) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
       const fail = (id, message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message } }) + '\n');
       readline.createInterface({ input: process.stdin }).on('line', (line) => {
         const message = JSON.parse(line);
+        if (message.method === 'notifications/initialized') {
+          notify('notifications/message', {
+            level: 'info',
+            logger: 'fixture-mcp',
+            data: 'mcp-log-under-configured-agentDir'
+          });
+          return;
+        }
         if (message.id === undefined) return;
         if (message.method === 'initialize') {
           send(message.id, {
@@ -308,8 +330,8 @@ describe('shared mcp.json backend path', () => {
       systemPrompt: 'fixture system prompt',
       extensionFactories: [
         createMcpExtension({
+          ...mcpAgentRootOptions,
           loadConfig: () => piConfig,
-          logPath: join(cwd, 'mcp.log'),
           startupWaitMs: 2_000,
         }),
       ],
@@ -373,6 +395,12 @@ describe('shared mcp.json backend path', () => {
     expect(modelDeclaredTools).not.toContain('codemode');
     expect(mcpToolResult).toBe('model-invoked-mcp-tool');
     expect(workspaceToolResult).toBe('workspace-file-result');
+    await expect(
+      readFile(join(agentDir, 'mcp.log'), 'utf8'),
+    ).resolves.toContain('mcp-log-under-configured-agentDir');
+    await expect(access(join(home, '.pi', 'agent'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
     expect(session.messages).toContainEqual(
       expect.objectContaining({
         role: 'assistant',
@@ -390,8 +418,13 @@ describe('shared mcp.json backend path', () => {
 
   it('fails Pi conductor startup with the official MCP connection error', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'mcp-pi-unreachable-'));
+    const home = join(cwd, 'isolated-home');
     const agentDir = join(cwd, 'pi-agent');
+    await mkdir(home, { recursive: true });
     await mkdir(agentDir, { recursive: true });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(cwd, '.ensemble'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', '');
     await writeFile(
       join(agentDir, 'settings.json'),
       JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'fixture-model' }),
@@ -445,5 +478,9 @@ describe('shared mcp.json backend path', () => {
     ).rejects.toThrow(
       /Pi MCP startup failed|MCP server "unreachable-http".*failed to connect/i,
     );
+
+    await expect(access(join(home, '.pi', 'agent'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });

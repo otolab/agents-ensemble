@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import chalk, { Chalk } from 'chalk';
+import { escapeTerminalControlCharacters } from '@agents-ensemble/core';
 import {
   CONDUCTOR_MESSAGE_PAGE_DEFAULT_LIMIT,
   CONDUCTOR_PROVIDER_HISTORY_LIMIT,
@@ -21,6 +22,8 @@ import {
   type SessionResumeStoreLocation,
   type WorkerSessionHistoryReaderSupport,
   type WorkerSessionHistoryResult,
+  type WorkerSessionFailure,
+  type WorkerSessionGeneration,
 } from '@agents-ensemble/core/operator-runtime';
 
 export interface SessionListEntry {
@@ -31,7 +34,15 @@ export interface SessionListEntry {
   lifecycle: SessionLifecycle;
   harnessPhase: HarnessPhase | null;
   workers: string[];
+  workerSummaries: SessionListWorkerSummary[];
   location: SessionResumeStoreLocation;
+}
+
+export interface SessionListWorkerSummary {
+  worker: string;
+  currentSessionId: string | null;
+  failureCount: number;
+  latestFailure: WorkerSessionFailure;
 }
 
 export interface SessionListResult {
@@ -48,6 +59,12 @@ export interface SessionShowResult {
   workerReaders: Array<
     WorkerSessionHistoryReaderSupport & { worker: string }
   >;
+  workerSessions: Array<{
+    worker: string;
+    currentSessionId: string | null;
+    generations: WorkerSessionGeneration[];
+    failures: WorkerSessionFailure[];
+  }>;
   paths: {
     sessionResumeStore: string;
   };
@@ -143,11 +160,27 @@ export async function showSavedSession(input: {
         workerResumeStore.acpSpawn?.preset,
       ),
     }));
+  const workerNames = [
+    ...new Set([
+      ...Object.keys(located.resumeStore.workers),
+      ...Object.keys(located.resumeStore.workerFailures ?? {}),
+    ]),
+  ].sort((left, right) => left.localeCompare(right));
+  const workerSessions = workerNames.map((worker) => {
+    const workerResumeStore = located.resumeStore.workers[worker];
+    return {
+      worker,
+      currentSessionId: workerResumeStore?.acpSessionId ?? null,
+      generations: workerResumeStore?.generations ?? [],
+      failures: located.resumeStore.workerFailures?.[worker] ?? [],
+    };
+  });
 
   return {
     repoRoot,
     session: summarizeSession(located.resumeStore, located.location),
     workerReaders,
+    workerSessions,
     paths: {
       sessionResumeStore: located.path,
     },
@@ -285,8 +318,8 @@ export function formatSessionListText(result: SessionListResult): string {
 
   const color = outputChalk();
   const text = result.sessions
-    .map((session) =>
-      [
+    .map((session) => {
+      const lines = [
         `${color.bold(session.conductorAgentId)} (${color.cyan(session.conductorBackend)})`,
         `  Issue: ${session.issueUrl}`,
         `  更新: ${formatTimestamp(session.updatedAt)}`,
@@ -294,8 +327,25 @@ export function formatSessionListText(result: SessionListResult): string {
         `  workers: ${
           session.workers.length > 0 ? session.workers.join(', ') : 'なし'
         }`,
-      ].join('\n'),
-    )
+      ];
+      const failureSummaries = session.workerSummaries.filter(
+        (worker) => worker.failureCount > 0,
+      );
+      if (failureSummaries.length > 0) {
+        lines.push('  worker の保存済み失敗履歴:');
+        for (const worker of failureSummaries) {
+          const failure = worker.latestFailure;
+          lines.push(
+            `    ${worker.worker}: 保存済み ${worker.failureCount} 件（最新: ${formatTimestamp(failure.failedAt)} ${failure.stage}/${failure.scope}）`,
+            `      current / restart 対象 ID: ${worker.currentSessionId === null ? 'なし（未確定）' : escapeTerminalControlCharacters(worker.currentSessionId)}`,
+            `      失敗記録の ACP session ID（restart 対象は current ID で判定）: ${failure.acpSessionId === undefined ? '記録なし' : escapeTerminalControlCharacters(failure.acpSessionId)}`,
+            `      失敗時の restart 対象 ID: ${failure.restartSessionId === undefined ? '記録なし' : escapeTerminalControlCharacters(failure.restartSessionId)}`,
+            `      理由: ${truncateSessionListFailureReason(failure.error)}`,
+          );
+        }
+      }
+      return lines.join('\n');
+    })
     .join('\n\n');
   return result.nextCursor
     ? `${text}\n\n次のページ: --cursor ${result.nextCursor}`
@@ -313,6 +363,7 @@ export function formatSessionShowText(result: SessionShowResult): string {
     `更新: ${formatTimestamp(session.updatedAt)}`,
     `状態: ${session.harnessPhase ?? session.lifecycle}`,
     formatWorkerReaders(result.workerReaders),
+    formatWorkerSessionTracking(result.workerSessions),
     `SessionResumeStore: ${result.paths.sessionResumeStore}`,
     formatOpenQuestionsSummary(questions),
     formatSessionStateSummary(state),
@@ -388,6 +439,24 @@ function summarizeSession(
   location: SessionResumeStoreLocation,
 ): SessionListEntry {
   const lifecycle = resumeStore.lifecycle ?? 'unknown';
+  const workerNames = [
+    ...new Set([
+      ...Object.keys(resumeStore.workers),
+      ...Object.entries(resumeStore.workerFailures ?? {})
+        .filter(([, failures]) => failures.length > 0)
+        .map(([worker]) => worker),
+    ]),
+  ].sort();
+  const workerSummaries = workerNames.flatMap((worker) => {
+    const failures = resumeStore.workerFailures?.[worker] ?? [];
+    if (failures.length === 0) return [];
+    return [{
+      worker,
+      currentSessionId: resumeStore.workers[worker]?.acpSessionId ?? null,
+      failureCount: failures.length,
+      latestFailure: latestWorkerFailure(failures),
+    }];
+  });
   return {
     conductorAgentId: resumeStore.conductorAgentId,
     issueUrl: resumeStore.issueUrl,
@@ -397,9 +466,64 @@ function summarizeSession(
     harnessPhase:
       resumeStore.harnessPhase ??
       harnessPhaseFromLegacyLifecycle(lifecycle),
-    workers: Object.keys(resumeStore.workers).sort(),
+    workers: workerNames,
+    workerSummaries,
     location,
   };
+}
+
+function latestWorkerFailure(
+  failures: readonly WorkerSessionFailure[],
+): WorkerSessionFailure {
+  const [first, ...remaining] = failures;
+  if (first === undefined) {
+    throw new Error('Cannot select a latest failure from empty history.');
+  }
+  return remaining.reduce(
+    (latest, failure) =>
+      failure.failedAt >= latest.failedAt ? failure : latest,
+    first,
+  );
+}
+
+const SESSION_LIST_FAILURE_REASON_MAX_LENGTH = 160;
+
+function truncateSessionListFailureReason(reason: string): string {
+  const escaped = escapeTerminalControlCharacters(reason);
+  const characters = [...escaped];
+  if (characters.length <= SESSION_LIST_FAILURE_REASON_MAX_LENGTH) {
+    return escaped;
+  }
+  return `${characters.slice(0, SESSION_LIST_FAILURE_REASON_MAX_LENGTH).join('')}…`;
+}
+
+function formatWorkerSessionTracking(
+  workers: SessionShowResult['workerSessions'],
+): string {
+  if (workers.length === 0) return 'worker sessions: なし';
+  const lines = ['worker sessions:'];
+  for (const worker of workers) {
+    lines.push(
+      `  ${worker.worker}: restart 対象 current ID=${worker.currentSessionId === null ? 'なし（未確定）' : escapeTerminalControlCharacters(worker.currentSessionId)}`,
+    );
+    worker.generations.forEach((generation, index) => {
+      lines.push(
+        `    過去世代 ${index + 1}: ID=${escapeTerminalControlCharacters(generation.acpSessionId)} reason=${generation.reason} next=${escapeTerminalControlCharacters(generation.nextSessionId)}`,
+      );
+    });
+    worker.failures.forEach((failure) => {
+      const sessionId = failure.acpSessionId
+        ? ` ACP ID=${escapeTerminalControlCharacters(failure.acpSessionId)}`
+        : '';
+      const restartId = failure.restartSessionId
+        ? ` restart 対象=${escapeTerminalControlCharacters(failure.restartSessionId)}`
+        : '';
+      lines.push(
+        `    失敗 ${formatTimestamp(failure.failedAt)} scope=${failure.scope} stage=${failure.stage}${sessionId}${restartId} error=${escapeTerminalControlCharacters(failure.error)}`,
+      );
+    });
+  }
+  return lines.join('\n');
 }
 
 function formatWorkerReaders(

@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
 import {
   expandPiResourcePrompt,
   loadPiResources,
@@ -18,6 +19,28 @@ export default (pi) => pi.registerTool({
 `;
 
 describe('Pi resource loader', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('distinguishes the Pi SDK default agentDir from ensemble resource defaults', () => {
+    const home = join(tmpdir(), 'pi-resource-isolated-home');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PI_CODING_AGENT_DIR', '');
+
+    expect(getAgentDir()).toBe(join(home, '.pi', 'agent'));
+    expect(resolvePiResourceRoots({ cwd: '/workspace', home }).agentDir).toBe(
+      join(home, '.ensemble', 'pi'),
+    );
+  });
+
+  it('uses PI_CODING_AGENT_DIR for the Pi SDK default resolver', () => {
+    const agentDir = join(tmpdir(), 'pi-sdk-env-agent');
+    vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
+
+    expect(getAgentDir()).toBe(agentDir);
+  });
+
   it('resolves user/project roots and loads standard resources with project precedence', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-resource-project-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-resource-user-'));
@@ -251,6 +274,19 @@ describe('Pi resource loader', () => {
       }),
     ).toEqual({
       agentDir: '/custom/pi',
+      projectDir: '/repo/.ensemble/pi',
+    });
+  });
+
+  it('uses HOME for tilde paths when HOME is injected without an OS home override', () => {
+    expect(
+      resolvePiResourceRoots({
+        cwd: '/repo',
+        env: { HOME: '/isolated-home' },
+        pi: { agentDir: '~/pi-agent' },
+      }),
+    ).toEqual({
+      agentDir: '/isolated-home/pi-agent',
       projectDir: '/repo/.ensemble/pi',
     });
   });

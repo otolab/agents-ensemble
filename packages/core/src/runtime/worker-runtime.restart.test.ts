@@ -118,6 +118,33 @@ describe('WorkerRuntime.restartWorker', () => {
     }
   });
 
+  it('refuses restart when the runtime ID differs from the saved current ID', async () => {
+    const connections: FakeConnection[] = [];
+    const plans = [[], ['fake-session-1']];
+    const connectAcp = vi.fn(async () => {
+      const connection = await connectFakeAcp(plans.shift() ?? []);
+      connections.push(connection);
+      return connection.bridge;
+    });
+    const runtime = createRuntime(connectAcp);
+    try {
+      await runtime.waitForIdle();
+      await expect(
+        runtime.restartWorker('implementer', 'stale-session-id'),
+      ).rejects.toThrow(/does not match the SessionResumeStore current ID/u);
+      expect(connectAcp).toHaveBeenCalledOnce();
+      expect(connections[0]?.close).not.toHaveBeenCalled();
+
+      await expect(
+        runtime.restartWorker('implementer', 'fake-session-1'),
+      ).resolves.toBe('fake-session-1');
+      expect(connections[1]?.loadedSessions).toEqual(['fake-session-1']);
+    } finally {
+      await runtime.shutdown();
+      for (const connection of connections) connection.server.stop();
+    }
+  });
+
   it('keeps the old ID after strict load failure and retries that ID without creating a session', async () => {
     const connections: FakeConnection[] = [];
     const plans = [[], [], ['fake-session-1']];
@@ -412,7 +439,7 @@ describe('WorkerRuntime.restartWorker', () => {
     }
   });
 
-  it('waits for an attach failure cleanup already in flight before opening a new process', async () => {
+  it('does not use an unsaved initial attach ID as a restart target', async () => {
     let releaseClose!: () => void;
     const closeGate = new Promise<void>((resolve) => {
       releaseClose = resolve;
@@ -432,8 +459,16 @@ describe('WorkerRuntime.restartWorker', () => {
     const connectAcp = vi.fn()
       .mockResolvedValueOnce(firstBridge)
       .mockResolvedValueOnce(restartedBridge);
+    const inbox = new ConductorInbox();
+    const failures: Array<{
+      acpSessionId?: string;
+      restartSessionId?: string;
+    }> = [];
+    inbox.subscribe((message) => {
+      if (message.type === 'worker.failed') failures.push(message);
+    });
     const runtime = new WorkerRuntime({
-      inbox: new ConductorInbox(),
+      inbox,
       connectAcp,
       onWorkerSessionAttached: vi.fn().mockRejectedValue(new Error('ID save failed')),
     });
@@ -450,15 +485,19 @@ describe('WorkerRuntime.restartWorker', () => {
     runtime.sendWorkerMessage('implementer', 'start attach');
     try {
       await vi.waitFor(() => expect(firstBridge.close).toHaveBeenCalledOnce());
-      const restarting = runtime.restartWorker('implementer');
-      await Promise.resolve();
+      await expect(runtime.restartWorker('implementer')).rejects.toThrow(
+        /no confirmed ACP session ID/u,
+      );
       expect(connectAcp).toHaveBeenCalledOnce();
-
       releaseClose();
-      await expect(restarting).resolves.toBe('lazy-session');
       await runtime.waitForIdle();
-      expect(connectAcp).toHaveBeenCalledTimes(2);
-      expect(restartedBridge.loadSession).toHaveBeenCalledOnce();
+      await inbox.drain();
+      expect(connectAcp).toHaveBeenCalledOnce();
+      expect(restartedBridge.loadSession).not.toHaveBeenCalled();
+      expect(failures).toContainEqual(
+        expect.objectContaining({ acpSessionId: 'lazy-session' }),
+      );
+      expect(failures[0]).not.toHaveProperty('restartSessionId');
     } finally {
       releaseClose();
       await runtime.shutdown();

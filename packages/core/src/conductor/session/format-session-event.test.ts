@@ -87,6 +87,48 @@ describe('formatSessionEventForConductor', () => {
     expect(message).toContain('source: harness');
   });
 
+  it('labels a normal worker round failure as a round outcome', () => {
+    const message = formatSessionEventForConductor({
+      type: 'worker.failed',
+      failure: {
+        workerId: 'worker-id',
+        name: 'implementer',
+        kind: 'implementer',
+        scope: 'round',
+        failureStage: 'round',
+        acpSessionId: 'current-session',
+        error: 'prompt failed',
+        issueUrl: TEST_ISSUE.url,
+      },
+    });
+
+    expect(message).toContain('## worker ラウンド失敗');
+    expect(message).toContain('# worker.round.failed');
+    expect(message).toContain('scope: round');
+    expect(message).not.toContain('# worker.failed');
+  });
+
+  it('keeps terminal worker failures under the worker failed label', () => {
+    const message = formatSessionEventForConductor({
+      type: 'worker.failed',
+      failure: {
+        workerId: 'worker-id',
+        name: 'implementer',
+        kind: 'implementer',
+        scope: 'worker',
+        failureStage: 'restart',
+        acpSessionId: 'failed-session',
+        restartSessionId: 'current-session',
+        error: 'session/load failed',
+        issueUrl: TEST_ISSUE.url,
+      },
+    });
+
+    expect(message).toContain('## worker 失敗');
+    expect(message).toContain('# worker.failed');
+    expect(message).toContain('restartSessionId: current-session');
+  });
+
   it('formats worker session recovery for standalone and batched notifications', () => {
     const recovery = {
       type: 'worker.session.recovered' as const,

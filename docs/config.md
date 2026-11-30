@@ -190,7 +190,7 @@ lock-wait の比較は選択から commit まで100 ms、OQ 到着から commit 
 
 profile は `--profile` > `ENSEMBLE_OPERATOR_AGENT_PROFILE` > 再開対象 conversation に記録された profile > `defaultProfile` > 唯一の profile の順に選びます。暗黙の保存 conversation 選択では現在の config namespace に属する record だけを候補にし、旧 record（config scope の記録がないもの）は既定 config のものとして扱います。`--resume <operatorAgentId>` は明示選択なので config をまたいで global record を指定でき、その起動では現在選択した config / profile で復元を試します。record の再保存後は選択中 namespace に属します。まだ複数 profile 候補が残る場合は TTY で選択します。保存 conversation の profile が config から消えていて選び直す場合は、その差を表示します。
 
-`backend` / `model` / `reasoning` は `ENSEMBLE_OPERATOR_AGENT_BACKEND` / `ENSEMBLE_OPERATOR_AGENT_MODEL` / `ENSEMBLE_OPERATOR_AGENT_REASONING` > 選択 profile > `common.conductor` > 既定値の順です。operator-agent は `CONDUCTOR_*`、generic config、project config、team profile から値を継承しません。Pi 共通 root は `common.pi.agentDir` > `PI_CODING_AGENT_DIR` > `~/.ensemble/pi`、profile root は `profiles.<name>.pi.projectDir` > `<profile workspace>/pi` の順です。config 既定の profile root は config ごとに分かれますが、明示した absolute root や同じ relative `common.pi.agentDir`、`PI_CODING_AGENT_DIR` は config 間で共有されます。Pi がその root 内の設定・認証・resource file を更新する場合、異なる config の実行同士は同じ Pi root を共有し競合し得ます。Pi は指定した user root と選択 profile root のみを読み、launch cwd や profile workspace から `.ensemble/pi` を自動探索しません。
+`backend` / `model` / `reasoning` は `ENSEMBLE_OPERATOR_AGENT_BACKEND` / `ENSEMBLE_OPERATOR_AGENT_MODEL` / `ENSEMBLE_OPERATOR_AGENT_REASONING` > 選択 profile > `common.conductor` > 既定値の順です。operator-agent は `CONDUCTOR_*`、generic config、project config、team profile から値を継承しません。Pi 共通 root は `common.pi.agentDir` > `PI_CODING_AGENT_DIR` > `~/.ensemble/pi`、profile root は `profiles.<name>.pi.projectDir` > `<profile workspace>/pi` の順です。相対 `common.pi.agentDir` は `${ENSEMBLE_USER_ROOT}`（既定 `~/.ensemble`）基準です。config 既定の profile root は config ごとに分かれますが、明示した absolute root や同じ relative `common.pi.agentDir`、`PI_CODING_AGENT_DIR` は config 間で共有されます。Pi がその root 内の設定・認証・resource file を更新する場合、異なる config の実行同士は同じ Pi root を共有し競合し得ます。Pi は指定した user root と選択 profile root のみを読み、launch cwd や profile workspace から `.ensemble/pi` を自動探索しません。
 
 会話 record と Pi transcript は引き続き `operatorAgentId` ごとの global 保存です。別 config から同じ ID を同時に `--resume` すると transcript や provider session の共有資源を並行利用し得ます。config namespace の watch / workspace lock は会話 ID や明示共有した Pi root を直列化しないため、同じ会話 ID の同時 resume は避けてください。
 
@@ -656,9 +656,24 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 - `settings.json` / `auth.json`: user → project の deep merge。credential は provider 単位で project entry を優先します。
 - `models.json`: Pi 標準の `providers` / `models` / built-in `modelOverrides` / request headers を model 解決へ反映します。Google Gemini 3+ を model ID に世代が現れない名前で提供する場合は、`google-generative-ai` / `google-vertex` model の `compat.supportsStrictMode: true` で strict tool schema 対応を明示できます。
 - `extensions/`: ExtensionAPI の tool を読み込み、fixed harness tools と local extension tools を conductor の custom tools として追加します。同名の harness tool は上書きしません。MCP は下記の Pi 公式 extension が担当します。
-- `skills/`: Pi 標準の skill discovery（`DefaultResourceLoader`）で索引します。system prompt には name / description / location のカタログを載せ、本文は `read` または `/skill:<name>` で読みます。`settings.json` の `skills` 配列で `.claude/skills` 等の追加パスを指定できます。profile の `conductor.piSkills`（省略時は有効）で無効化できます。
+- `skills/`: Pi 標準の skill discovery（`DefaultResourceLoader`）で索引します。system prompt には name / description / location のカタログを載せ、本文は `read` または `/skill:<name>` で読みます。Pi SDK は resource root の `skills/` と設定で追加した path に加え、`$HOME/.agents/skills/` と trust 済み cwd の祖先にある `.agents/skills/` も discovery します。これら `.agents/skills` の探索先は `agentDir` では変わりません。`settings.json` の `skills` 配列で `.claude/skills` 等の追加パスを指定できます。profile の `conductor.piSkills`（省略時は有効）で無効化できます。
 - `prompts/`: Markdown template を読み込み、`/name args` の user prompt を Pi 標準の引数置換で展開します。
 - `themes/`: Pi 標準 JSON として読み込み、project 同名を優先します。conductor は headless `AgentSession` のため TUI renderer がなく、theme の色・表示設定はモデル入出力には適用しません。
+- MCP の `mcp.log`、OAuth credential の `mcp-auth.json`、OAuth refresh lock は user resource root（`conductor.pi.agentDir`）の配下に置きます。Pi SDK の標準 `getAgentDir()` が参照する `PI_CODING_AGENT_DIR` / `~/.pi/agent/` の既定先には依存しません。Ensemble が設定・認証情報の read-modify-write を直列化する lock は `${agentDir}.lock` として sibling に置きます。これは Pi/MCP の保存データではなく、旧版・新版 Ensemble 間でも同じ lock を使い続けるための意図的な例外です。
+
+Pi builtin worker では、`pi-acp@0.0.35` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+
+Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` は **Pi CLI がその project を trust した場合に限り**読み込まれます。trust は `project_trust` handler や Pi の trust store による判断を優先し、それがなければ `defaultProjectTrust`（`always` / `never` / `ask`）で決まります。builtin worker の Pi CLI child は RPC mode で対話 UI を持たないため、既定値 `ask` は未 trust として扱われます。未 trust の project extension は実行されず、project skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
+
+`pi-acp@0.0.35` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
+
+HOME 由来の resource も別経路です。Pi CLI child の HOME は通常の host HOME が既定で、`acp.env.HOME`（Windows では `acp.env.USERPROFILE` も）を指定すると Pi CLI child と shell command の HOME が変わります。Pi SDK は child HOME の `.agents/skills/` を user skill として読み、trust 済み worker cwd の祖先にある `.agents/skills/` も project skill として探索します。どちらも `agentDir` の外です。
+
+さらに `pi-acp-builtin` adapter 自身には worker ごとの HOME を設定します。この HOME は session map / transcript の保存に使われ、adapter の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` は上記 file command 経路で参照されます。adapter HOME の `~/.pi/agent/extensions/` と `~/.agents/skills/` は startup info に path が案内されますが、Pi CLI child の extension / skill resource root ではありません。child が実行する extension は `agentDir/extensions/` と、trust 済みの場合の worker cwd `.pi/extensions/` から読み込まれます。`acp.env.HOME` は Pi CLI child の HOME を変えますが、adapter 専用 HOME は変えません（[Pi worker runtime](#pi-worker-runtime)）。
+
+このように `agentDir` は Pi user resources の root であり、builtin worker が参照する全 resource や入力を隔離する設定ではありません。
+
+Pi conductor transcript と operator-agent の会話記録・state は Pi resource root とは別の保存先を使います。`agentDir` の切替だけではそれらの path は移動しません。各保存先は [session logging](session-logging.md) と [operator-agent の構成](architecture.md#operator-agent-の設定会話状態)を参照してください。
 
 `ensemble models show [model]` は Pi の組み込み model 情報と、同じ user → project resource から解決した `models.json` / `modelOverrides` を使って `contextWindow` などを表示します。認証情報や headers の解決、remote catalog access は行いません。表示値は Pi の組み込み情報またはローカル定義に由来し、provider の実上限を検証した値ではありません。Cursor SDK など Pi 以外の backend では `contextWindow` を取得できないことを明示します。CLI の設定優先順、provider の選択、custom model の既定値は [Pi conductor セットアップと認証](pi-conductor-setup.md)を参照してください。
 
@@ -680,6 +695,10 @@ conductor は Pi 1.x の `createAgentSession` / `DefaultResourceLoader` を head
 | `extensions` / `skills` / `prompts` / `themes` | `resource-path` | 各 resource root を基準に追加で読む path。通常の `extensions/` 等の discovery と併用します。 |
 | `compaction.*` | `settings-manager-override` | Pi の `AgentSession` が行う manual / automatic compaction。`enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides` だけを user → project の deep merge 結果から `SettingsManager` へ渡します。 |
 | `branchSummary.*` | `settings-manager-override` | Pi の branch summary。`reserveTokens` / `skipPrompt` だけを `compaction.*` と同じ merge 結果から `SettingsManager` へ渡します。 |
+
+`settings.json` の `compaction.modelOverrides` は、Pi の `SettingsManager` が参照するモデル別の token 設定です。キーは `provider/id` 形式で、たとえば `"myprovider/my-model"` のように指定します。`"my-model"` のように provider を省いたキーは一致せず、設定は適用されません。既知の Pi model に一致しないキーがあると、conductor 起動時に警告します。
+
+これは `models.json` の `providers.<provider>.modelOverrides` とは別の設定です。前者は全 provider 共通の `compaction` 設定で、キーに `provider/id` を使い、`reserveTokens` / `keepRecentTokens` を調整します。後者は特定 provider の model 定義を補正するもので、provider の内側では model ID だけをキーにします。たとえば `models.json` では `"my-model"` のように記述し、`contextWindow` や `maxTokens` などの model metadata を設定します。
 
 #### Pi 標準の `<cwd>/.pi/settings.json` との関係
 

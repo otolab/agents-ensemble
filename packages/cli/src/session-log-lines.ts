@@ -121,10 +121,51 @@ export function formatHarnessLogBody(
     }
     case 'conductor.send.progress':
       return undefined;
-    case 'conductor.compaction':
-      return event.event.type === 'end' && event.event.outcome === 'failed'
-        ? `conductor.compaction failed reason=${event.event.reason} error=${escapeTerminalControlCharacters(event.event.errorMessage ?? 'unknown')}`
-        : undefined;
+    case 'conductor.compaction': {
+      const compaction = event.event;
+      if (compaction.type === 'input') {
+        return [
+          'conductor.compaction input',
+          `reason=${compaction.reason}`,
+          `messages=${compaction.messagesToSummarize}`,
+          `estimatedTokens=${compaction.estimatedTokens}`,
+          `tokensBefore=${compaction.tokensBefore}`,
+          `isSplitTurn=${compaction.isSplitTurn}`,
+        ].join(' ');
+      }
+      if (compaction.type !== 'end') return undefined;
+      if (compaction.outcome === 'failed') {
+        return `conductor.compaction failed reason=${compaction.reason} error=${escapeTerminalControlCharacters(compaction.errorMessage ?? 'unknown')}`;
+      }
+      if (compaction.outcome === 'aborted') {
+        return `conductor.compaction aborted reason=${compaction.reason}`;
+      }
+      const details = [
+        `reason=${compaction.reason}`,
+        ...(compaction.tokensBefore !== undefined
+          ? [`tokensBefore=${compaction.tokensBefore}`]
+          : []),
+        ...(compaction.estimatedTokensAfter !== undefined
+          ? [`estimatedTokensAfter=${compaction.estimatedTokensAfter}`]
+          : []),
+      ];
+      if (compaction.usage) {
+        const usage = compaction.usage;
+        details.push(
+          `usage=input:${usage.inputTokens},output:${usage.outputTokens},total:${usage.totalTokens}`,
+        );
+        if (usage.reasoningTokens !== undefined) {
+          details.push(`reasoning=${usage.reasoningTokens}`);
+        }
+        if (usage.cacheReadTokens !== undefined) {
+          details.push(`cacheRead=${usage.cacheReadTokens}`);
+        }
+        if (usage.cacheWriteTokens !== undefined) {
+          details.push(`cacheWrite=${usage.cacheWriteTokens}`);
+        }
+      }
+      return `conductor.compaction success ${details.join(' ')}`;
+    }
     case 'conductor.retry':
       return event.event.type === 'auto_retry_end' && !event.event.success
         ? `conductor.retry failed attempt=${event.event.attempt} error=${escapeTerminalControlCharacters(event.event.finalError ?? 'unknown')}`
@@ -169,8 +210,26 @@ export function formatHarnessLogBody(
     case 'worker.round':
       if (!verbose) return undefined;
       return `worker.round name=${event.dispatch.name} kind=${event.dispatch.kind} source=${event.dispatch.source ?? 'conductor'} stopReason=${event.dispatch.promptResult.stopReason} path=${event.dispatch.worktree.path}`;
-    case 'worker.failed':
-      return `worker.failed name=${event.failure.name} kind=${event.failure.kind} error=${event.failure.error}`;
+    case 'worker.failed': {
+      const failure = event.failure;
+      const scope = failure.scope ?? 'worker';
+      const label =
+        scope === 'round'
+          ? 'worker.round.failed'
+          : scope === 'recreate'
+            ? 'worker.session.recreate.failed'
+            : 'worker.failed';
+      const stage = failure.failureStage
+        ? ` stage=${escapeTerminalControlCharacters(failure.failureStage)}`
+        : '';
+      const acpSessionId = failure.acpSessionId
+        ? ` acpSessionId=${escapeTerminalControlCharacters(failure.acpSessionId)}`
+        : '';
+      const restartSessionId = failure.restartSessionId
+        ? ` restartSessionId=${escapeTerminalControlCharacters(failure.restartSessionId)}`
+        : '';
+      return `${label} name=${escapeTerminalControlCharacters(failure.name)} kind=${escapeTerminalControlCharacters(failure.kind)}${stage}${acpSessionId}${restartSessionId} error=${escapeTerminalControlCharacters(failure.error)}`;
+    }
     case 'worker.process.stderr': {
       const name = event.workerName ? ` name=${event.workerName}` : '';
       return `worker.stderr${name} ${event.line}`;

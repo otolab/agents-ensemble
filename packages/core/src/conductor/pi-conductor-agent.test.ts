@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelsError } from '@earendil-works/pi-ai/models';
+import { estimateTokens } from '@earendil-works/pi-coding-agent';
 
 const {
   mockCreateAgentSession,
@@ -1038,7 +1039,21 @@ describe('PiConductorAgent', () => {
         firstKeptEntryId: 'entry-2',
         tokensBefore: 200,
         estimatedTokensAfter: 80,
-        usage: {},
+        usage: {
+          input: 100,
+          output: 20,
+          cacheRead: 5,
+          cacheWrite: 2,
+          reasoning: 8,
+          totalTokens: 127,
+          cost: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          },
+        },
         details: '',
       },
       aborted: false,
@@ -1051,8 +1066,106 @@ describe('PiConductorAgent', () => {
       { type: 'start', reason: 'manual' },
       { type: 'end', reason: 'manual', outcome: 'aborted' },
       { type: 'start', reason: 'overflow' },
-      { type: 'end', reason: 'overflow', outcome: 'success', tokensBefore: 200 },
+      {
+        type: 'end',
+        reason: 'overflow',
+        outcome: 'success',
+        tokensBefore: 200,
+        estimatedTokensAfter: 80,
+        usage: {
+          inputTokens: 100,
+          outputTokens: 20,
+          totalTokens: 127,
+          reasoningTokens: 8,
+          cacheReadTokens: 5,
+          cacheWriteTokens: 2,
+        },
+      },
     ]);
+    await conductor.close();
+  });
+
+  it('observes the Pi pre-compaction preparation without changing it', async () => {
+    const onCompactionEvent = vi.fn();
+    const conductor = await createPiAgent({
+      cwd,
+      pi: { agentDir },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'system',
+      onCompactionEvent,
+    });
+    const resourceLoader = mockCreateAgentSession.mock.calls[0]![0].resourceLoader;
+    const extensions = resourceLoader.getExtensions().extensions;
+    const handler = extensions
+      .flatMap((extension: { handlers: Map<string, Array<(event: unknown) => void>> }) =>
+        extension.handlers.get('session_before_compact') ?? [],
+      )
+      .at(-1);
+    expect(handler).toBeTypeOf('function');
+
+    const messagesToSummarize = [
+      { role: 'user', content: 'summary input one', timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'summary input two' }], timestamp: 2 },
+    ];
+    const preparation = {
+      messagesToSummarize,
+      tokensBefore: 400,
+      isSplitTurn: true,
+    };
+    const extensionResult = await handler!(
+      {
+        type: 'session_before_compact',
+        preparation,
+        reason: 'overflow',
+        willRetry: true,
+      },
+      {} as never,
+    );
+    expect(extensionResult).toBeUndefined();
+
+    expect(onCompactionEvent).toHaveBeenCalledWith({
+      type: 'input',
+      reason: 'overflow',
+      messagesToSummarize: 2,
+      estimatedTokens: messagesToSummarize.reduce(
+        (total, message) => total + estimateTokens(message as never),
+        0,
+      ),
+      tokensBefore: 400,
+      isSplitTurn: true,
+    });
+    sessionListener?.({
+      type: 'compaction_end',
+      reason: 'overflow',
+      result: undefined,
+      aborted: false,
+      willRetry: false,
+      errorMessage: 'Auto-compaction failed',
+    });
+    expect(onCompactionEvent.mock.calls.map(([event]) => event)).toEqual([
+      {
+        type: 'input',
+        reason: 'overflow',
+        messagesToSummarize: 2,
+        estimatedTokens: messagesToSummarize.reduce(
+          (total, message) => total + estimateTokens(message as never),
+          0,
+        ),
+        tokensBefore: 400,
+        isSplitTurn: true,
+      },
+      {
+        type: 'end',
+        reason: 'overflow',
+        outcome: 'failed',
+        errorMessage: 'Auto-compaction failed',
+      },
+    ]);
+    expect(preparation).toEqual({
+      messagesToSummarize,
+      tokensBefore: 400,
+      isSplitTurn: true,
+    });
     await conductor.close();
   });
 
@@ -1262,6 +1375,60 @@ describe('PiConductorAgent', () => {
       expandPromptTemplates: false,
       source: 'rpc',
     });
+    await conductor.close();
+  });
+
+  it('keeps Pi HOME .agents skills discovery independent from agentDir', async () => {
+    const isolatedHome = join(cwd, 'isolated-home');
+    const trustedProjectRoot = join(cwd, 'trusted-project');
+    const workerCwd = join(trustedProjectRoot, 'worktrees', 'issue-921');
+    const homeSkillDir = join(
+      isolatedHome,
+      '.agents',
+      'skills',
+      'home-skill',
+    );
+    const ancestorSkillDir = join(
+      trustedProjectRoot,
+      '.agents',
+      'skills',
+      'ancestor-skill',
+    );
+    await Promise.all([
+      mkdir(homeSkillDir, { recursive: true }),
+      mkdir(ancestorSkillDir, { recursive: true }),
+      mkdir(workerCwd, { recursive: true }),
+    ]);
+    await writeFile(
+      join(homeSkillDir, 'SKILL.md'),
+      '---\ndescription: skill from the isolated HOME\n---\nhome skill',
+    );
+    await writeFile(
+      join(ancestorSkillDir, 'SKILL.md'),
+      '---\ndescription: skill from a trusted cwd ancestor\n---\nancestor skill',
+    );
+    vi.stubEnv('HOME', isolatedHome);
+
+    const conductor = await createPiAgent({
+      cwd: workerCwd,
+      pi: { agentDir: join(cwd, 'separate-agent-dir') },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'issue session system',
+    });
+
+    const sessionOptions = mockCreateAgentSession.mock.calls[0]![0];
+    expect(sessionOptions.resourceLoader.getSkills().skills).toContainEqual(
+      expect.objectContaining({
+        name: 'home-skill',
+        filePath: join(homeSkillDir, 'SKILL.md'),
+      }),
+    );
+    expect(sessionOptions.resourceLoader.getSkills().skills).toContainEqual(
+      expect.objectContaining({
+        name: 'ancestor-skill',
+        filePath: join(ancestorSkillDir, 'SKILL.md'),
+      }),
+    );
     await conductor.close();
   });
 
@@ -1917,6 +2084,57 @@ describe('PiConductorAgent', () => {
       expect.objectContaining({ id: expect.any(String) }),
     );
 
+    await conductor.close();
+  });
+
+  it('warns only for compaction model override keys absent from known Pi models', async () => {
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(agentDir, 'settings.json'),
+      JSON.stringify({
+        compaction: {
+          modelOverrides: {
+            'anthropic/model-1': { reserveTokens: 1_000 },
+            'local/custom-model': { reserveTokens: 2_000 },
+            'model-1': { reserveTokens: 3_000 },
+            'missing/provider-model': { reserveTokens: 4_000 },
+          },
+        },
+      }),
+    );
+    await writeFile(
+      join(projectDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          local: {
+            api: 'openai-completions',
+            baseUrl: 'http://127.0.0.1:11434/v1',
+            models: [{ id: 'custom-model', contextWindow: 128_000, maxTokens: 8_000 }],
+            modelOverrides: {
+              'custom-model': { maxTokens: 7_000 },
+            },
+          },
+        },
+      }),
+    );
+    mockGetProviders.mockReturnValue(['anthropic']);
+    mockGetModels.mockReturnValue([{ id: 'model-1' }]);
+    const onWarning = vi.fn();
+
+    const conductor = await createPiAgent({
+      cwd,
+      pi: { agentDir, projectDir },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'system',
+      onWarning,
+    });
+
+    expect(onWarning).toHaveBeenCalledOnce();
+    expect(onWarning.mock.calls[0]?.[0]).toContain(
+      '["model-1","missing/provider-model"]',
+    );
+    expect(onWarning.mock.calls[0]?.[0]).toContain('provider/id');
     await conductor.close();
   });
 

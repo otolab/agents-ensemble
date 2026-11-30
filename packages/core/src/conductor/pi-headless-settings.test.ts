@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getPiHeadlessSettingsManagerOverrides,
   getPiSkillsDiscoverySettingsOverrides,
+  getUnknownPiCompactionModelOverrideKeys,
   PI_HEADLESS_SETTING_DEFINITIONS,
 } from './pi-headless-settings.js';
 
@@ -47,6 +48,27 @@ describe('Pi headless settings contract', () => {
       },
       branchSummary: { reserveTokens: 3_000, skipPrompt: true },
     });
+  });
+
+  it('matches compaction overrides against exact known provider/id model keys', () => {
+    expect(
+      getUnknownPiCompactionModelOverrideKeys(
+        {
+          compaction: {
+            modelOverrides: {
+              'anthropic/claude-sonnet': { reserveTokens: 10_000 },
+              'local/review-model': { keepRecentTokens: 5_000 },
+              'claude-sonnet': { reserveTokens: 20_000 },
+              'local/missing-model': { reserveTokens: 30_000 },
+            },
+          },
+        },
+        [
+          { provider: 'anthropic', id: 'claude-sonnet' },
+          { provider: 'local', id: 'review-model' },
+        ],
+      ),
+    ).toEqual(['claude-sonnet', 'local/missing-model']);
   });
 
   it('maps settings.skills into SettingsManager overrides for Pi discovery', () => {

@@ -26,6 +26,7 @@ import {
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
+  estimateTokens,
   DefaultResourceLoader,
   ModelRuntime,
   type ModelRuntimeAuthOverrides,
@@ -64,6 +65,7 @@ import type {
 import { markConductorAgentFactoryCleanupIncomplete } from './conductor-agent-factory-cleanup.js';
 import { toPiCodingAgentTools } from './conductor-tool-pi-adapter.js';
 import {
+  getUnknownPiCompactionModelOverrideKeys,
   getPiHeadlessSettingsManagerOverrides,
   getPiHeadlessSetting,
   getPiSkillsDiscoverySettingsOverrides,
@@ -85,6 +87,7 @@ import {
   resolveMcpServerConfigMapPlaceholders,
   type McpServerConfigMap,
 } from '../mcp/load-mcp-config.js';
+import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
 
 export const PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE =
   'agents-ensemble/conductor-message-history/v1';
@@ -612,6 +615,12 @@ export class PiConductorAgent implements ConductorAgent {
             type: 'end', reason: event.reason,
             outcome: event.aborted ? 'aborted' : event.errorMessage != null || event.result == null ? 'failed' : 'success',
             ...(event.result ? { tokensBefore: event.result.tokensBefore } : {}),
+            ...(event.result?.estimatedTokensAfter !== undefined
+              ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
+              : {}),
+            ...(event.result?.usage
+              ? { usage: toConductorCompactionUsage(event.result.usage) }
+              : {}),
             ...(event.errorMessage != null ? { errorMessage: event.errorMessage } : {}),
           });
         }
@@ -1049,6 +1058,24 @@ async function createPiConductorSessionLocked(
     authContext,
     commandAuthRequestGate,
   );
+  const unknownCompactionModelOverrideKeys =
+    getUnknownPiCompactionModelOverrideKeys(resources.settings, [
+      ...authContext.modelRegistry.getAll(),
+      ...Object.entries(resources.models.providers).flatMap(
+        ([provider, config]) =>
+          (config.models ?? []).map((model) => ({ provider, id: model.id })),
+      ),
+      { provider: resolved.provider, id: resolved.modelId },
+    ]);
+  if (unknownCompactionModelOverrideKeys.length > 0) {
+    try {
+      options.onWarning?.(
+        `Pi の settings.json compaction.modelOverrides に既知のモデルと一致しないキーがあります: ${JSON.stringify(unknownCompactionModelOverrideKeys)}。キーは provider/id 形式で指定してください。一致しない設定は適用されません。`,
+      );
+    } catch {
+      // Observational callbacks cannot stop the Pi session from starting.
+    }
+  }
   const thinkingLevel =
     options.reasoning !== undefined
       ? resolvePiConductorThinkingLevel(
@@ -1061,6 +1088,10 @@ async function createPiConductorSessionLocked(
   if (options.apiKey !== undefined) {
     await authContext.modelRuntime.setRuntimeApiKey(resolved.provider, options.apiKey);
   }
+
+  const mcpAgentRootOptions = mcpLifecycleState.enabled
+    ? await createPiMcpAgentRootOptions(authContext.agentDir)
+    : {};
 
   await mkdir(sessionDir, { recursive: true, mode: 0o700 });
   await chmod(sessionDir, 0o700);
@@ -1119,6 +1150,7 @@ async function createPiConductorSessionLocked(
       ...(piInternalExtensions
         ? [
             createMcpExtension({
+              ...mcpAgentRootOptions,
               loadConfig: () =>
                 loadPiMcpConfig(
                   mcpLifecycleState.enabled ? options.mcpServers : undefined,
@@ -1132,6 +1164,7 @@ async function createPiConductorSessionLocked(
           ]
         : []),
       createPiSystemPromptExtension(systemPromptRef),
+      createPiCompactionTelemetryExtension(options.onCompactionEvent),
     ],
   });
   let session: AgentSession | undefined;
@@ -1385,6 +1418,34 @@ function createPiSystemPromptExtension(
       // Change only Pi's custom preamble. MCP/codemode sections assembled by
       // the official extensions remain intact on every request and resume.
       event.systemPromptOptions.customPrompt = systemPromptRef.value;
+    });
+  };
+}
+
+function createPiCompactionTelemetryExtension(
+  onCompactionEvent: ConductorAgentCreateOptions['onCompactionEvent'],
+): ExtensionFactory {
+  return (pi) => {
+    if (!onCompactionEvent) return;
+    pi.on('session_before_compact', (event) => {
+      // This observer only reads the preparation. A telemetry failure must not
+      // prevent Pi from proceeding with its compaction.
+      try {
+        const { preparation } = event;
+        onCompactionEvent({
+          type: 'input',
+          reason: event.reason,
+          messagesToSummarize: preparation.messagesToSummarize.length,
+          estimatedTokens: preparation.messagesToSummarize.reduce(
+            (total, message) => total + estimateTokens(message),
+            0,
+          ),
+          tokensBefore: preparation.tokensBefore,
+          isSplitTurn: preparation.isSplitTurn,
+        });
+      } catch {
+        // Telemetry is observational and cannot interrupt compaction.
+      }
     });
   };
 }
@@ -1766,6 +1827,21 @@ function toConductorTokenUsage(usage: AssistantMessage['usage']): ConductorToken
     totalTokens: usage.totalTokens,
     cacheReadTokens: usage.cacheRead,
     cacheWriteTokens: usage.cacheWrite,
+  };
+}
+
+function toConductorCompactionUsage(
+  usage: NonNullable<
+    NonNullable<
+      Extract<AgentSessionEvent, { type: 'compaction_end' }>['result']
+    >['usage']
+  >,
+): ConductorTokenUsage {
+  return {
+    ...toConductorTokenUsage(usage),
+    ...(usage.reasoning !== undefined
+      ? { reasoningTokens: usage.reasoning }
+      : {}),
   };
 }
 

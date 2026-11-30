@@ -21,7 +21,7 @@ conductor セッションには性質の異なる出力が混在する。
 | **exit report** | e2e / CI / スクリプト | 終了時 JSON（`stopReason`, `workerResponses` 等） |
 | **resume 状態** | 次回 `ensemble issue --resume` | SessionResumeStore JSON と open question YAML |
 | **operator 状態** | `list_operator_sessions` | Issue / run で絞り込んだ SessionResumeStore、session-state YAML、Open Questions YAML |
-| **保存 session の CLI 閲覧** | `ensemble session list/show` | SessionResumeStore の要約と関連 YAML の件数・時刻 |
+| **保存 session の CLI 閲覧** | `ensemble session list/show` | SessionResumeStore の要約、list の worker current ID / 最新失敗要約、show の全 ID・失敗履歴、関連 YAML の件数・時刻 |
 | **conductor 履歴の CLI 閲覧** | `ensemble session messages` | provider session history |
 | **worker 履歴の閲覧** | `ensemble session workers messages` / operator-agent `list_worker_messages` | Pi / Codex / Cursor ACP transcript |
 | **障害調査 timeline** | `ensemble session timeline` | ResumeStore / provider history と、任意の終了サマリ・captured harness log の send 番号照合 |
@@ -104,7 +104,7 @@ operator-agent の watch polling 警告には例外本文を含めず、Open Que
 
 Builtin Pi worker の session map と transcript は、実効 Pi user root の `worker/` 以下に保存します。POSIX では専用 parent と worker storage tree の directory を `0700`、既存 file を `0600` にし、wrapper の `umask 077` で新規 file も owner read/write に制限します。Windows では wrapper が標準の `icacls.exe` で専用 parent と起動した repository の storage tree を現在の account SID だけに許可する DACL にし、PowerShell の .NET ACL API で owner と ACE を読み戻して検証します。upstream が指定された map / transcript directory 内に通常の方法で作る file / directory は、その ACL を継承します。PowerShell / `icacls.exe` の起動、ACL 設定、検証のいずれかに失敗した場合は adapter を起動しません。対象は builtin worker の map / transcript 保存先であり、共有 Pi settings / auth root や BYO 保存先には適用しません。同じ OS account の別 process、管理者 / SYSTEM / backup privilege、ACL を無視する storage、または将来の upstream が対象 directory の外へ書く・権限を明示的に広げる動作は保護しません。権限を書き換えられない既存データがある場合も起動は失敗します。POSIX の builtin storage 内に symlink / reparse point または特殊 file がある場合は wrapper が起動を拒否します。
 
-Pi conductor の compaction / retry 通知は SessionLogger に流し、失敗を `[harness]` の活動ログに表示します。TTY 活動ログ自体はファイルに保存されません。
+Pi conductor の compaction 前入力診断と結果、および retry 通知は SessionLogger に流し、`[harness]` の活動ログに表示します。成功時は Pi が公開する usage と圧縮後の推定 token 数も確認できます。失敗時は入力診断と既存の reason / errorMessage を表示します。compaction が3回連続で失敗すると、通常の失敗記録に加えてオペレータ向けの `[harness]` warning を一度表示します。成功または中断で連続失敗の状態を解除します。TTY 活動ログ自体はファイルに保存されません。取得項目と失敗時の制約は [session metrics §3.4](session-metrics.md#34-context-compaction-回数)を参照してください。
 
 compaction の失敗と retry の開始・最終失敗は、TTY / 非 TTY を問わず `~/.ensemble/sessions/github.com/<owner>/<repo>/<conductorAgentId>/conductor-failures.jsonl` に追記します（`ENSEMBLE_USER_ROOT` が設定されていればその配下）。各行は時刻、固定のイベント種別、既知の reason / source、検証済みの試行回数だけを持ちます。未知の reason は `unknown`、不正な回数は `null` にし、エラー本文は保存しません。このためファイルだけでは provider の具体的なエラー原因を復元できません。詳細が必要な場合は活動ログを確認し、共有前に機密情報を取り除いてください。
 
@@ -187,7 +187,7 @@ await runIssueSession({ sessionLogger: logger, ... });
 | `harness.worker.bootstrap` | eager はセッション開始時の init prompt 群、lazy は初回 instruction 時に attach する worker を要約 | なし（sink のみ。既定は `worker.prompt` 要約） |
 | `conductor.dispatch_hold` | `set_dispatch_hold` の切替、または held trigger 件数の変化 | なし（TUI の保留表示と observation のみ） |
 | `worker.round` | worker 1 ラウンド完了（init prompt 含む） | `workerDispatches` に追記 |
-| `worker.failed` | worker 失敗 | `workerFailures` に追記 |
+| `worker.failed` | worker failure または通常 round の失敗（`scope` で区別） | `workerFailures` に段階・ID・理由を追記 |
 | `permission.cleanup` | worker failure / teardown で pending permission を deny・解消した直後 | なし（sink のみ） |
 | `worker.process.stderr` | worker 子プロセス（`agent acp`）の stderr 1 行 | なし（sink のみ） |
 | `session.stop` | セッション終了直前 | `stopReason` を確定 |
@@ -255,7 +255,7 @@ try {
 
 resume 時に legacy 情報を除去する `requireSessionResumeStoreForResume` / `requireLocatedSessionResumeStoreForResume` にも所有権と lease が必要です。旧 `saveSessionSidecar` と `requireSessionSidecarForResume` も同じ契約です。
 
-`ensemble session list/show` は core の SessionResumeStore / YAML 読取 API を使う読み取り専用 CLI です。`list` は省略時に全てのローカル canonical GitHub slug group を対象とし、`githubRepo` / `issueUrl` / `conductorAgentId` と `limit` / `cursor` で絞り込み・ページングできます。GitHub API による repository 探索はしません。session ID を受け取る `show` / `export` / `messages` / `workers messages` / `timeline` は `githubRepo` または `issueUrl` の scope を必須とし、ID だけで repository を推測しません。両方の filter が異なる slug を指す場合はエラーです。harness への接続や agent 起動は行わず、sidecar は許可したメタデータだけ、YAML は件数・時刻だけを表示します。旧形式の SessionResumeStore に残る ACP 環境変数の平文値も読取 API が除外します。`show` の `workerReaders` は、保存 preset に対応する transcript reader の有無と未対応理由を worker ごとに示します。transcript の保存先が現在読めるかどうかは、この表示では確認しません。
+`ensemble session list/show` は core の SessionResumeStore / YAML 読取 API を使う読み取り専用 CLI です。`list` は省略時に全てのローカル canonical GitHub slug group を対象とし、`githubRepo` / `issueUrl` / `conductorAgentId` と `limit` / `cursor` で絞り込み・ページングできます。GitHub API による repository 探索はしません。session ID を受け取る `show` / `export` / `messages` / `workers messages` / `timeline` は `githubRepo` または `issueUrl` の scope を必須とし、ID だけで repository を推測しません。両方の filter が異なる slug を指す場合はエラーです。harness への接続や agent 起動は行いません。`list` は保存済み `workerFailures` がある worker に限って current ID と最新の failure record の要約を表示します。failure record の ACP ID と、記録があれば失敗時の restart 対象 ID は別項目です。restart は SessionResumeStore の current ID のみを根拠にし、失敗候補や過去世代へ fallback しません。text の理由は160文字までに短縮します。JSON と `show` では理由全文を確認できます。SessionLogger にだけ残る event / log や保存結果が不明な失敗は履歴として表示しません。`show` は worker ごとの restart 対象 current ID、保存済み generation と failure history 全件を表示します。失敗理由には provider の error message が含まれ、秘密値の redaction はしません。旧形式の SessionResumeStore に残る ACP 環境変数の平文値は読取 API が除外します。`show` の `workerReaders` は、保存 preset に対応する transcript reader の有無と未対応理由を worker ごとに示します。transcript の保存先が現在読めるかどうかは、この表示では確認しません。
 
 `ensemble session messages` は operator-agent の `list_conductor_messages` と同じ `listConductorProviderHistory` を使い、provider が保存した user inbound / final response の本文をそのまま返すローカルデバッグ表示です。Pi conductor transcript は Issue の canonical repository slug または workspace の保存先を読みます。`Pi SessionManager` に渡す cwd は保存済み `conductorCwd` です。旧 path-hash / project-local transcript を移行していない場合、履歴は見つからず利用できません。テキストと JSON の両方で redaction は行いません。会話本文に秘密値や repository 内の非公開情報があれば、そのまま stdout に出ます。pipe / redirect 先も生データとして扱い、集計・蓄積・共有する前に利用側でサニタイズしてください。構造化された SessionResumeStore の秘密値保護は、この会話本文には適用されません。core API から後段へ渡す前に sanitizer を適用する契約は [provider history list API](live-open-question-control-api.md#operator-agent-の-provider-history-list)を参照してください。
 
@@ -272,6 +272,10 @@ Cursor conductor は SDK の local run API から取得できた全ページの 
 export は `messages` / `workers messages` と同水準の raw data です。API key・token・password、tool 出力、repository 内の非公開情報を自動 redaction しません。manifest に source の絶対 path が記録される場合もあるため、bundle と manifest を機密情報として扱い、Issue / PR・log・蓄積先へ載せる前に利用者側でサニタイズしてください。任意入力や補助 YAML、各 provider transcript の欠落・読取不能は黙って省かず、manifest の source status と warning に記録します。ResumeStore が見つからない場合は bundle を作らず error にします。
 
 `ensemble session workers generations <conductorAgentId> --worker <name> --issue-url <url>` は確認済み世代を古い順に表示します。`workers messages` に `--generation <番号>` を渡すと当時の cwd / preset / runtime と repository / workspace identity を使って旧 transcript を参照します。番号を省略すると現在の session を読みます。世代履歴に本文を複製せず、保存件数の上限は設けていません。旧形式に履歴がない場合、それ以前の世代は推測しません。provider のデータが消えている場合や reader が非対応の場合は理由を表示します。
+
+各 worker の `workers[name].acpSessionId` は現在の strict restart 対象です。conductor はこの Store current ID を runtime に渡し、runtime-held ID は一致確認に使います。不一致ならどちらも選ばず、current がない場合も失敗候補や過去世代を `session/load` に暗黙に使いません。`generations` は成功した session 切替の履歴で、`reason` は切替理由を示します。トップレベルの `workerFailures[name]` は失敗した attach / 初期化 / restart / 再作成と通常 prompt round の履歴です。各記録には関与した ACP ID、確認できた場合の失敗時点の restart 対象、失敗理由を残します。同じ ID が両方に現れても、generation は成功した切替、failure record は失敗した試行を表します。current がまだない初回 attach failure も、current session entry を作らず trace-only で保存できます。通常 prompt round は `scope: round` として残りますが、worker の lifecycle state や `workerFailureCount` を failed にはしません。失敗履歴は複数回分を残します。`session/new` 後に config option の適用が失敗した場合も返された ID を記録しますが、current へは昇格させません。fake provider で `session/load` に渡せることは確認済みでも、実 provider がその session を保持するかは保証しません。
+
+成功した再作成は、新 current ID・旧 ID からの generation・既存 failure history を含む一つの SessionResumeStore snapshot を保存してから切り替わります。失敗した試行の record は current / generation を変えずに追記します。初回 attach の `onWorkerSessionAttached` 保存と再作成 snapshot の保存が失敗したときは、best-effort failure event / log に候補 ID を残しますが、保存結果が不明なので `restartSessionId` は省きます。再作成では旧 ID も restart 根拠としては示しません。failure history の後続 Store flush も既存の不確定状態 guard に拒否され、記録済みとは扱いません。同じ process の restart / recreate は拒否します。Store の更新は一時ファイルからの rename で行うため、保存結果が不明なときは旧 snapshot または新 snapshot のどちらかを次回読み込むことになります。どちらが残ったかを処理中に断定せず、後続 Store 上書きを停止します。新しい process が再開する場合は読み込んだ snapshot の current だけを restart 根拠にします。`ensemble session show` は保存済み snapshot を読むため、SessionLogger にだけ出たイベントを保存済み failure history としては表示しません。また current ID には、実際に読み込んだ snapshot の値を表示します。保存エラーと警告は log sink へ best effort で出します。SessionLogEvent は sink が保存しない限り永続化されないため、保存記録として扱わないでください。
 
 `ensemble session workers messages <conductorAgentId> --worker <name>` と operator-agent の `list_worker_messages` は、共通の `WorkerSessionHistoryReader` を使います。SessionResumeStore に保存された ACP session ID / cwd からローカルの worker transcript を読みます。ACP process の起動、`session/load` による再接続、Codex state DB の参照は行いません。共通 message 形は `source` / `providerId` / `role` / `at` / `text` です。
 
@@ -352,7 +356,7 @@ legacy location に残る session data は読み取り対象にせず、runtime 
 
 operator-agent の `list_operator_sessions` は `issueUrl` / `conductorAgentId` でも絞り込めます。同一 Issue の複数 run は別々の Store として返し、各行の `conductorAgentId` を後続照会に使います。`openQuestionHistory` は Open Questions YAML を正本として全状態の質問・回答を返します。YAML が見つからない旧 session だけは `SessionResumeStore.openQuestions` の互換コピーを使い、出力元を明示します。YAML が壊れている場合は履歴を `unavailable` とし、古い互換コピーへ黙って切り替えません。保存 worker 名と profile 上の worker 構成も別々に示し、構成にあるのに session record がない worker を識別できます。
 
-`list_worker_messages` は Issue URL、run の `conductorAgentId`、worker 名を使って保存 ACP transcript を読みます。対応 preset でも保存 session record や transcript が見つからない場合は `unavailable` と理由を返します。worker prompt lifecycle / failure event は harness log sink へ出ますが SessionResumeStore には保存されません。終了 JSON の `workerFailureCount` から失敗件数は分かりますが、どの worker かは分かりません。worker ごとの failure を特定できるのは captured harness log など詳細を残した記録がある場合に限られます。session record や transcript がないことを prompt failure と解釈してはいけません。
+`list_worker_messages` は Issue URL、run の `conductorAgentId`、worker 名を使って保存 ACP transcript を読みます。対応 preset でも保存 session record や transcript が見つからない場合は `unavailable` と理由を返します。worker prompt lifecycle telemetry と `worker.failed` event は SessionLogger の sink へ best effort で出力されますが、event 自体は SessionResumeStore に保存されず、sink が永続化する保証もありません。これとは別に、SessionResumeStore の `workerFailures[name]` には worker ごとの失敗試行の詳細履歴が保存され、`ensemble session show` で確認できます。終了 JSON の `workerFailureCount` は集計件数だけを示し、worker 名や失敗理由は含みません。Store の保存結果が不確かな場合は新しい履歴の永続化を保証できず、出力済みの event / log も best effort の記録にとどまります。`session show` は読み込んだ Store snapshot の内容を表示します。session record や transcript がないことを prompt failure と解釈してはいけません。
 
 ### legacy data の一括 inventory / copy
 

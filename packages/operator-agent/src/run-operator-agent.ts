@@ -329,12 +329,29 @@ export async function runOperatorAgent(
           onCompactionEvent: (event) => {
             piActivity.listener?.({ kind: 'compaction', value: event });
             const reason = { manual: '手動', threshold: '自動', overflow: 'context 超過' }[event.reason];
-            if (event.type === 'start') {
+            if (event.type === 'input') {
+              ttyChannels.harness(
+                `operator: compaction 入力診断（${reason}、対象 ${event.messagesToSummarize} 件、推定 ${event.estimatedTokens} tokens、圧縮前 ${event.tokensBefore} tokens、分割ターン ${event.isSplitTurn ? 'あり' : 'なし'}）`,
+              );
+            } else if (event.type === 'start') {
               ttyChannels.harness(`operator: compaction 開始（${reason}）`);
             } else if (event.outcome === 'success') {
               compactionCount += 1;
               const tokens = event.tokensBefore === undefined ? '' : `、圧縮前 ${event.tokensBefore} tokens`;
-              ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}）`);
+              const estimatedTokensAfter = event.estimatedTokensAfter === undefined
+                ? ''
+                : `、圧縮後推定 ${event.estimatedTokensAfter} tokens`;
+              const usage = event.usage
+                ? `、usage ${[
+                    `input=${event.usage.inputTokens}`,
+                    `output=${event.usage.outputTokens}`,
+                    `total=${event.usage.totalTokens}`,
+                    ...(event.usage.reasoningTokens === undefined ? [] : [`reasoning=${event.usage.reasoningTokens}`]),
+                    ...(event.usage.cacheReadTokens === undefined ? [] : [`cacheRead=${event.usage.cacheReadTokens}`]),
+                    ...(event.usage.cacheWriteTokens === undefined ? [] : [`cacheWrite=${event.usage.cacheWriteTokens}`]),
+                  ].join(' ')}`
+                : '';
+              ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}）`);
             } else if (event.outcome === 'aborted') {
               ttyChannels.harness('operator: compaction 中断');
             } else {
