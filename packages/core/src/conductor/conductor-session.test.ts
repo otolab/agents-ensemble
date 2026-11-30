@@ -828,7 +828,7 @@ describe('runConductorSession resume / shutdown', () => {
       repoRoot,
       profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
       ensembleConfig: config,
-      defaultAcp: { config, env: {} },
+      defaultAcp: { defaultAcpCommand: process.execPath, config, env: {} },
       connectAcp,
       workerWorktree: {
         path: repoRoot,
@@ -942,7 +942,7 @@ describe('runConductorSession resume / shutdown', () => {
         repoRoot,
         profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
         ensembleConfig: config,
-        defaultAcp: { config, env: {} },
+        defaultAcp: { defaultAcpCommand: process.execPath, config, env: {} },
         connectAcp,
         workerWorktree: {
           path: repoRoot,
