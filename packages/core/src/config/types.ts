@@ -26,6 +26,13 @@ export interface EnsembleAcpPiConfig {
   runtime?: AcpPiRuntime;
 }
 
+export interface EnsemblePiChunkedCompactionConfig {
+  /** Defaults to enabled. */
+  enabled?: boolean;
+  /** Maximum estimated conversation tokens per summary request. */
+  chunkTokens?: number;
+}
+
 /** Model catalog entry after all config layers have been merged. */
 export interface AcpModelDefinition {
   model: string;
@@ -44,6 +51,8 @@ export interface EnsembleConductorPiConfig {
   agentDir?: string;
   /** Pi の project resource root。絶対パスまたは repoRoot 基準の相対パス。 */
   projectDir?: string;
+  /** 大きな compaction 入力を分割要約する設定。 */
+  chunkedCompaction?: EnsemblePiChunkedCompactionConfig;
 }
 
 export interface EnsembleConductorConfig {

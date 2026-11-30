@@ -797,6 +797,47 @@ describe('runOperatorAgent', () => {
     expect(agentOptions?.customTools).toHaveProperty('write_operator_workspace_file');
   });
 
+  it('passes profile chunked-compaction settings to the Pi conductor factory', async () => {
+    await writeOperatorSettings(
+      fixture.repoRoot,
+      'pi',
+      undefined,
+      undefined,
+      {
+        common: { enabled: false, chunkTokens: 24_000 },
+        profile: { enabled: true },
+      },
+    );
+    let agentOptions: ConductorAgentCreateOptions | undefined;
+    await runOperatorAgent(
+      { newSession: true },
+      {
+        stdin: createInput('/exit\n'),
+        stdout: createOutput(),
+        agentFactory: {
+          create: async (options) => {
+            agentOptions = options;
+            return createFakeAgent({
+              send: async () => ({
+                runId: 'unused',
+                status: 'completed',
+                result: '',
+              }),
+            });
+          },
+          resume: async () => {
+            throw new Error('not used');
+          },
+        },
+      },
+    );
+
+    expect(agentOptions?.piChunkedCompaction).toEqual({
+      enabled: true,
+      chunkTokens: 24_000,
+    });
+  });
+
   it('disables Cursor ambient settings for operator-agent while passing selected MCP', async () => {
     await writeOperatorSettings(fixture.repoRoot, 'cursor', undefined, {
       profile: ['cursor-selected'],

@@ -36,6 +36,8 @@ export const RESUME_FEASIBILITY_CONFIG_CLASSIFICATION = {
   'conductor.verbose': 'neutral',
   'conductor.pi.agentDir': 'neutral',
   'conductor.pi.projectDir': 'neutral',
+  'conductor.pi.chunkedCompaction.enabled': 'neutral',
+  'conductor.pi.chunkedCompaction.chunkTokens': 'neutral',
   'acp.defaultPreset': 'critical',
   'acp.pi.runtime': 'critical',
   'acp.env': 'neutral',

@@ -1974,6 +1974,38 @@ describe('PiConductorAgent', () => {
     await conductor.close();
   });
 
+  it('registers the chunked compaction extension by default and allows disabling it', async () => {
+    const enabled = await createPiAgent({
+      cwd,
+      pi: { agentDir },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'system',
+    });
+    const enabledFactories = (
+      mockCreateAgentSession.mock.calls[0]![0].resourceLoader as {
+        extensionFactories: unknown[];
+      }
+    ).extensionFactories;
+    expect(enabledFactories).toHaveLength(5);
+    await enabled.close();
+
+    mockCreateAgentSession.mockClear();
+    const disabled = await createPiAgent({
+      cwd,
+      pi: { agentDir },
+      piChunkedCompaction: { enabled: false },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'system',
+    });
+    const disabledFactories = (
+      mockCreateAgentSession.mock.calls[0]![0].resourceLoader as {
+        extensionFactories: unknown[];
+      }
+    ).extensionFactories;
+    expect(disabledFactories).toHaveLength(4);
+    await disabled.close();
+  });
+
   it('warns only for compaction model override keys absent from known Pi models', async () => {
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });

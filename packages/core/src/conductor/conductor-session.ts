@@ -1867,6 +1867,12 @@ async function runConductorSessionWithStartupGuard(
             repoRoot: options.repoRoot,
             config: ensembleConfig,
           }),
+          ...(ensembleConfig.conductor.pi?.chunkedCompaction
+            ? {
+                piChunkedCompaction:
+                  ensembleConfig.conductor.pi.chunkedCompaction,
+              }
+            : {}),
           ...(activeLocatedResumeStore
             ? {
                 resumeCwds: [

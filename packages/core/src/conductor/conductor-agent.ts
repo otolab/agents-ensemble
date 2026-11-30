@@ -8,6 +8,13 @@ export interface ConductorPiResourceOptions {
   projectDir?: string;
 }
 
+export interface ConductorPiChunkedCompactionOptions {
+  /** Defaults to enabled for Pi conductor sessions. */
+  enabled?: boolean;
+  /** Maximum estimated conversation tokens per summary request. */
+  chunkTokens?: number;
+}
+
 /** Pi retry lifecycle events. Summarization completion does not report an outcome. */
 export type ConductorRetryEvent =
   | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
@@ -40,6 +47,8 @@ export interface ConductorAgentCreateOptions {
    * extensions; omitted means enabled.
    */
   piInternalExtensions?: boolean;
+  /** Pi backend only: split oversized compaction summaries into chunks. */
+  piChunkedCompaction?: ConductorPiChunkedCompactionOptions;
   /**
    * Operator-agent Pi only: publish MCP tools directly and omit the Codemode extension.
    * Omitted for Issue conductors, which keep the existing MCP exposure policy.

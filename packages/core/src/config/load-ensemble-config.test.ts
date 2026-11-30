@@ -193,6 +193,25 @@ describe('parseEnsembleConfig', () => {
     ).toThrow(/acp\.models\.high\.model must be a non-empty string/);
   });
 
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '32000'])(
+    'rejects an invalid conductor compaction chunk budget %s',
+    (chunkTokens) => {
+      expect(() =>
+        parseEnsembleConfig({
+          conductor: { pi: { chunkedCompaction: { chunkTokens } } },
+        }),
+      ).toThrow(/conductor\.pi\.chunkedCompaction\.chunkTokens/);
+    },
+  );
+
+  it('rejects a non-boolean conductor compaction toggle', () => {
+    expect(() =>
+      parseEnsembleConfig({
+        conductor: { pi: { chunkedCompaction: { enabled: 'yes' } } },
+      }),
+    ).toThrow(/conductor\.pi\.chunkedCompaction\.enabled/);
+  });
+
   it('parses Phase 1 keys', () => {
     expect(
       parseEnsembleConfig({
@@ -202,7 +221,11 @@ describe('parseEnsembleConfig', () => {
           reasoning: ' high ',
           backend: 'pi',
           verbose: true,
-          pi: { agentDir: '~/.ensemble/pi', projectDir: '.ensemble/pi' },
+          pi: {
+            agentDir: '~/.ensemble/pi',
+            projectDir: '.ensemble/pi',
+            chunkedCompaction: { enabled: false, chunkTokens: 12_000 },
+          },
         },
         acp: {
           defaultPreset: 'claude',
@@ -234,7 +257,11 @@ describe('parseEnsembleConfig', () => {
         reasoning: 'high',
         backend: 'pi',
         verbose: true,
-        pi: { agentDir: '~/.ensemble/pi', projectDir: '.ensemble/pi' },
+        pi: {
+          agentDir: '~/.ensemble/pi',
+          projectDir: '.ensemble/pi',
+          chunkedCompaction: { enabled: false, chunkTokens: 12_000 },
+        },
       },
       acp: {
         defaultPreset: 'claude',
