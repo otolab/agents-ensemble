@@ -2,7 +2,7 @@ import { setupRunnerSuite } from '../../test/support/runner-suite.js';
 import { readSchedulingStats } from '../../../cli/src/session-scheduling-stats.js';
 import { createFakeAgent, createOutput, writeOperatorSettings } from '../../test/support/operator-fixtures.js';
 import { waitForNotification } from '../../test/support/wait.js';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join } from 'node:path';
 import { createInteractiveInput } from '../../test/support/interactive-input.js';
@@ -28,6 +28,7 @@ import {
   runOperatorAgent,
   type OperatorAgentInput,
 } from '../run-operator-agent.js';
+import { resolveOperatorRuntime } from './run-operator-bootstrap.js';
 import {
   OPERATOR_WATCH_ACK_MAX_RETRIES,
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
@@ -125,6 +126,115 @@ describe('runOperatorAgent', () => {
     ).rejects.toThrow('requires an interactive TTY');
     expect(loadConfig).not.toHaveBeenCalled();
     expect(output.capturedText()).not.toContain('\u001b[');
+  });
+
+  it('starts operator Pi MCP inside its configured root with an isolated HOME', async () => {
+    const userRoot = join(fixture.repoRoot, '.ensemble');
+    const agentDir = join(userRoot, 'pi-user');
+    await writeFile(
+      join(userRoot, 'operator-agents.config.yaml'),
+      [
+        'version: 1',
+        'defaultProfile: smoke',
+        'common:',
+        '  conductor:',
+        '    backend: pi',
+        '    model: anthropic/claude-sonnet-4-5',
+        '  pi:',
+        '    agentDir: pi-user',
+        '  mcp:',
+        '    servers:',
+        '      - representative',
+        'profiles:',
+        '  smoke:',
+        '    pi:',
+        '      projectDir: pi-project',
+        '',
+      ].join('\n'),
+    );
+    const serverScript = String.raw`
+      const readline = require('node:readline');
+      const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+      readline.createInterface({ input: process.stdin }).on('line', (line) => {
+        const message = JSON.parse(line);
+        if (message.method === 'notifications/initialized') {
+          send({
+            jsonrpc: '2.0',
+            method: 'notifications/message',
+            params: {
+              level: 'info',
+              logger: 'operator-fixture',
+              data: 'operator-mcp-log-under-configured-agentDir'
+            }
+          });
+          return;
+        }
+        if (message.id === undefined) return;
+        if (message.method === 'initialize') {
+          send({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: message.params?.protocolVersion ?? '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'operator-fixture', version: '1.0.0' }
+            }
+          });
+        } else if (message.method === 'tools/list') {
+          send({ jsonrpc: '2.0', id: message.id, result: { tools: [] } });
+        } else {
+          send({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32601, message: 'method not found' }
+          });
+        }
+      });
+    `;
+    await writeFile(
+      join(userRoot, MCP_CONFIG_FILE),
+      JSON.stringify({
+        mcpServers: {
+          representative: {
+            type: 'stdio',
+            command: process.execPath,
+            args: ['-e', serverScript],
+          },
+        },
+      }),
+    );
+    vi.stubEnv('PI_CODING_AGENT_DIR', '');
+
+    const runtime = await resolveOperatorRuntime(
+      { newSession: true },
+      {
+        userEnsembleRoot: userRoot,
+        autoDiscoverSessions: false,
+      },
+    );
+    expect(runtime.piResourceRoots.agentDir).toBe(agentDir);
+    const operator = await PiConductorAgent.create({
+      cwd: runtime.workspace,
+      sessionDir: operatorPiSessionDirectory(userRoot, 'isolated-operator'),
+      pi: runtime.piResourceRoots,
+      modelId: runtime.modelId,
+      systemPrompt: runtime.systemPrompt,
+      mcpServers: runtime.mcpServers,
+      builtinTools: false,
+      piExtensions: false,
+      operatorPiMcpMode: 'direct',
+    });
+
+    try {
+      await expect(readFile(join(agentDir, 'mcp.log'), 'utf8')).resolves.toContain(
+        'operator-mcp-log-under-configured-agentDir',
+      );
+      await expect(
+        access(join(fixture.repoRoot, '.pi', 'agent')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await operator.close();
+    }
   });
 
   it('uses an explicit default config in the legacy workspace and ignores generic project config', async () => {

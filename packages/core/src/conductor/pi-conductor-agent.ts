@@ -85,6 +85,7 @@ import {
   resolveMcpServerConfigMapPlaceholders,
   type McpServerConfigMap,
 } from '../mcp/load-mcp-config.js';
+import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
 
 export const PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE =
   'agents-ensemble/conductor-message-history/v1';
@@ -1062,6 +1063,10 @@ async function createPiConductorSessionLocked(
     await authContext.modelRuntime.setRuntimeApiKey(resolved.provider, options.apiKey);
   }
 
+  const mcpAgentRootOptions = mcpLifecycleState.enabled
+    ? await createPiMcpAgentRootOptions(authContext.agentDir)
+    : {};
+
   await mkdir(sessionDir, { recursive: true, mode: 0o700 });
   await chmod(sessionDir, 0o700);
   let sessionManager: SessionManager;
@@ -1119,6 +1124,7 @@ async function createPiConductorSessionLocked(
       ...(piInternalExtensions
         ? [
             createMcpExtension({
+              ...mcpAgentRootOptions,
               loadConfig: () =>
                 loadPiMcpConfig(
                   mcpLifecycleState.enabled ? options.mcpServers : undefined,

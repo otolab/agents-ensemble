@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it, vi } from 'vitest';
 import { loginPiConductor } from './conductor-pi-auth.js';
+import { withPiUserRootLock } from './pi-user-root-lock.js';
 
 const workerRole = process.env.PI_AUTH_PROCESS_TEST_ROLE;
 
@@ -67,6 +68,32 @@ if (workerRole === 'first' || workerRole === 'second' || workerRole === 'third')
 }
 
 describe('Pi user-root lock through production OAuth login', () => {
+  it('creates and removes its lock directory inside the configured agentDir', async () => {
+    const fixture = await createAuthFixture();
+    const lockPath = join(
+      await realpath(fixture.agentDir),
+      '.ensemble-user-root.lock',
+    );
+
+    try {
+      await withPiUserRootLock(
+        fixture.agentDir,
+        fixture.cwd,
+        [fixture.projectDir],
+        async () => {
+          await expect(access(lockPath)).resolves.toBeUndefined();
+          await expect(access(`${fixture.agentDir}.lock`)).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        },
+      );
+
+      await expect(access(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(fixture.baseDir, { recursive: true, force: true });
+    }
+  });
+
   it(
     'keeps the runtime and persisted device ID stable across concurrent processes and a later login',
     async () => {
@@ -151,21 +178,24 @@ describe('Pi user-root lock through production OAuth login', () => {
   );
 
   it.each([
-    'project file symlink to the lock sidecar',
-    'lock sidecar file symlink to a project file',
-    'lock sidecar directory symlink to a project directory',
-  ])('rejects a project-owned lock sidecar alias: %s', async (aliasKind) => {
+    'project directory symlink to the root lock',
+    'root lock symlink to a project file',
+    'root lock symlink to a project directory',
+  ])('rejects a project-owned root lock alias: %s', async (aliasKind) => {
     const fixture = await createAuthFixture();
-    const lockPath = `${await realpath(fixture.agentDir)}.lock`;
+    const lockPath = join(
+      await realpath(fixture.agentDir),
+      '.ensemble-user-root.lock',
+    );
     const ensembleDir = dirname(fixture.projectDir);
     const runtimeLogin = vi
       .spyOn(ModelRuntime.prototype, 'login')
       .mockResolvedValue(mockOAuthCredential());
 
     try {
-      if (aliasKind === 'project file symlink to the lock sidecar') {
-        await symlink(lockPath, join(ensembleDir, 'lock-sidecar-alias'), 'dir');
-      } else if (aliasKind === 'lock sidecar file symlink to a project file') {
+      if (aliasKind === 'project directory symlink to the root lock') {
+        await symlink(lockPath, join(ensembleDir, 'root-lock-alias'), 'dir');
+      } else if (aliasKind === 'root lock symlink to a project file') {
         const projectFile = join(ensembleDir, 'owned-file');
         await writeFile(projectFile, 'project-owned');
         await symlink(projectFile, lockPath, 'file');
@@ -184,10 +214,10 @@ describe('Pi user-root lock through production OAuth login', () => {
       ).rejects.toThrow(/Refusing to create Pi user-root lock/);
 
       expect(runtimeLogin).not.toHaveBeenCalled();
-      if (aliasKind !== 'project file symlink to the lock sidecar') {
+      if (aliasKind !== 'project directory symlink to the root lock') {
         expect((await stat(fixture.projectDir)).isDirectory()).toBe(true);
         expect(await readlink(lockPath)).toBe(
-          aliasKind === 'lock sidecar file symlink to a project file'
+          aliasKind === 'root lock symlink to a project file'
             ? join(ensembleDir, 'owned-file')
             : fixture.projectDir,
         );
@@ -200,7 +230,10 @@ describe('Pi user-root lock through production OAuth login', () => {
 
   it('detects a case-only project alias of the lock path on case-insensitive volumes', async () => {
     const fixture = await createAuthFixture();
-    const lockPath = `${await realpath(fixture.agentDir)}.lock`;
+    const lockPath = join(
+      await realpath(fixture.agentDir),
+      '.ensemble-user-root.lock',
+    );
     const alternateCaseLockPath = alternateCase(lockPath);
     const projectAlias = join(dirname(fixture.projectDir), 'case-lock-alias');
     const caseInsensitive = await hasCaseInsensitiveDirectoryNames(fixture.baseDir);

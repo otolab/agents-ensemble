@@ -1265,6 +1265,31 @@ describe('PiConductorAgent', () => {
     await conductor.close();
   });
 
+  it('keeps Pi HOME .agents skills discovery independent from agentDir', async () => {
+    const homeSkillDir = join(cwd, '.agents', 'skills', 'home-skill');
+    await mkdir(homeSkillDir, { recursive: true });
+    await writeFile(
+      join(homeSkillDir, 'SKILL.md'),
+      '---\ndescription: skill from the isolated HOME\n---\nhome skill',
+    );
+
+    const conductor = await createPiAgent({
+      cwd,
+      pi: { agentDir: join(cwd, 'separate-agent-dir') },
+      modelId: 'anthropic/model-1',
+      systemPrompt: 'issue session system',
+    });
+
+    const sessionOptions = mockCreateAgentSession.mock.calls[0]![0];
+    expect(sessionOptions.resourceLoader.getSkills().skills).toContainEqual(
+      expect.objectContaining({
+        name: 'home-skill',
+        filePath: join(homeSkillDir, 'SKILL.md'),
+      }),
+    );
+    await conductor.close();
+  });
+
   it('opts out of internal Pi extensions and keeps only explicitly supplied tools', async () => {
     const conductor = await createPiAgent({
       cwd,

@@ -1,7 +1,7 @@
-import { link, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   loadOperatorAgentConfiguration,
   loadOperatorAgentConfigurationWithSource,
@@ -20,6 +20,7 @@ describe('operator-agent config', () => {
   let userRoot = '';
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     if (userRoot) await rm(userRoot, { recursive: true, force: true });
     userRoot = '';
   });
@@ -224,6 +225,27 @@ describe('operator-agent config', () => {
     expect(
       resolveOperatorPath('~/shared-pi', '/home/user/.ensemble'),
     ).toBe(join(process.env.HOME ?? '/home/user', 'shared-pi'));
+  });
+
+  it('uses HOME consistently when expanding operator config and Pi paths', async () => {
+    userRoot = await mkdtemp(join(tmpdir(), 'ensemble-operator-home-'));
+    const configuredHome = join(userRoot, 'configured-home');
+    const osHome = join(userRoot, 'os-home');
+    const configPath = join(configuredHome, '.ensemble', 'operator.yaml');
+    await mkdir(join(configuredHome, '.ensemble'), { recursive: true });
+    await writeFile(configPath, 'version: 1\nprofiles:\n  work: {}\n');
+    vi.stubEnv('HOME', configuredHome);
+    vi.stubEnv('USERPROFILE', osHome);
+
+    await expect(
+      loadOperatorAgentConfigurationWithSource(
+        join(userRoot, 'state'),
+        '~/.ensemble/operator.yaml',
+      ),
+    ).resolves.toMatchObject({ configPath: await realpath(configPath) });
+    expect(resolveOperatorPath('~/pi-agent', userRoot)).toBe(
+      join(configuredHome, 'pi-agent'),
+    );
   });
 
   it('resolves scheduling defaults with field-wise profile overrides', () => {
