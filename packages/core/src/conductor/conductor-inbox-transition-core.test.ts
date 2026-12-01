@@ -887,6 +887,166 @@ describe('conductor durable inbox transition projection', () => {
     });
   });
 
+  it('keeps a retry-exhausted stop until discard commits, then resumes other batches', () => {
+    const retryItem: ConductorInboxItem = {
+      id: 'retry-item',
+      payload: { text: 'delivery result is unknown' },
+      holdClass: 'deliveryUnknown',
+    };
+    const ordinaryItem: ConductorInboxItem = {
+      id: 'ordinary-item',
+      payload: { text: 'later work' },
+      holdClass: 'ordinary',
+    };
+    const restored = stepConductorCore(createConductorCoreState(), {
+      type: 'inbox.restore',
+      pendingItems: [retryItem, ordinaryItem],
+      dispatchHold: false,
+      deliveryUnknownBatches: [
+        {
+          id: 'retry-batch',
+          itemIds: [retryItem.id],
+          automaticRetryBudgetUnits: 2,
+          processResumeNotice: { text: 'resumed' },
+        },
+      ],
+    });
+    const selected = stepConductorCore(restored.state, {
+      type: 'inbox.batch.select',
+      batchId: 'ordinary-batch',
+      itemIds: [ordinaryItem.id],
+    });
+    const ready = stepConductorCore(selected.state, {
+      type: 'inbox.sizePreflight.result',
+      batchId: 'ordinary-batch',
+      withinLimit: true,
+    });
+    const retryStarted = stepConductorCore(ready.state, {
+      type: 'inbox.batch.start',
+      batchId: 'retry-batch',
+      attemptId: 'retry-attempt',
+      reason: 'restartRecovery',
+    });
+    const retryExhausted = stepConductorCore(retryStarted.state, {
+      type: 'inbox.send.result',
+      attemptId: 'retry-attempt',
+      outcome: 'deliveryUnknown',
+    });
+    expect(retryExhausted.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'retry-batch' },
+    ]);
+    expect(retryExhausted.state.durableInbox.batches).toContainEqual(
+      expect.objectContaining({
+        id: 'retry-batch',
+        status: 'retryExhausted',
+        automaticRetryBudgetUnits: 3,
+      }),
+    );
+    const recoveryConfirmed = stepConductorCore(retryExhausted.state, {
+      type: 'recovery.confirm',
+      expectedAttemptId: 'retry-attempt',
+    });
+    expect(recoveryConfirmed.state.attentionAttemptId).toBeUndefined();
+    expect(recoveryConfirmed.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'retry-batch' },
+    ]);
+
+    const discardRequested = stepConductorCore(recoveryConfirmed.state, {
+      type: 'inbox.batch.discard',
+      batchId: 'retry-batch',
+      gateKind: 'retryExhausted',
+    });
+    expect(actions(discardRequested.effects)).toContainEqual({
+      type: 'persistInboxBatchDiscard',
+      batchId: 'retry-batch',
+      itemIds: [retryItem.id],
+      gateKind: 'retryExhausted',
+    });
+    expect(discardRequested.state.durableInbox.pendingDiscard).toEqual({
+      batchId: 'retry-batch',
+      gateKind: 'retryExhausted',
+    });
+    expect(discardRequested.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'retry-batch' },
+    ]);
+
+    const discardFailed = stepConductorCore(discardRequested.state, {
+      type: 'inbox.batch.discard.result',
+      batchId: 'retry-batch',
+      gateKind: 'retryExhausted',
+      committed: false,
+    });
+    expect(discardFailed.state.durableInbox.pendingDiscard).toBeUndefined();
+    expect(discardFailed.state.durableInbox.pendingItems).toEqual([
+      retryItem,
+      ordinaryItem,
+    ]);
+    expect(discardFailed.state.durableInbox.batches).toContainEqual(
+      expect.objectContaining({ id: 'retry-batch', status: 'retryExhausted' }),
+    );
+    expect(discardFailed.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'retry-batch' },
+    ]);
+    expect(actions(discardFailed.effects)).toContainEqual({
+      type: 'notifyInboxOperator',
+      reason: 'discardFailed',
+      batchId: 'retry-batch',
+    });
+    const stillStopped = stepConductorCore(discardFailed.state, {
+      type: 'inbox.batch.start',
+      batchId: 'ordinary-batch',
+      attemptId: 'ordinary-attempt-before-commit',
+      reason: 'initial',
+    });
+    expect(stillStopped.state).toBe(discardFailed.state);
+    expect(actions(stillStopped.effects)).toEqual([]);
+
+    const discardRetried = stepConductorCore(discardFailed.state, {
+      type: 'inbox.batch.discard',
+      batchId: 'retry-batch',
+      gateKind: 'retryExhausted',
+    });
+    expect(discardRetried.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'retry-batch' },
+    ]);
+    const discardCommitted = stepConductorCore(discardRetried.state, {
+      type: 'inbox.batch.discard.result',
+      batchId: 'retry-batch',
+      gateKind: 'retryExhausted',
+      committed: true,
+    });
+    expect(discardCommitted.state.durableInbox.pendingDiscard).toBeUndefined();
+    expect(discardCommitted.state.durableInbox.pendingItems).toEqual([
+      ordinaryItem,
+    ]);
+    expect(discardCommitted.state.durableInbox.discardedItemIds).toContain(
+      retryItem.id,
+    );
+    expect(discardCommitted.state.durableInbox.batches).toEqual([
+      expect.objectContaining({ id: 'ordinary-batch', status: 'ready' }),
+    ]);
+    expect(discardCommitted.state.durableInbox.stopGates).toEqual([]);
+    expect(observations(discardCommitted.effects)).toContainEqual({
+      type: 'inbox.discarded',
+      batchId: 'retry-batch',
+      itemIds: [retryItem.id],
+    });
+
+    const resumed = stepConductorCore(discardCommitted.state, {
+      type: 'inbox.batch.start',
+      batchId: 'ordinary-batch',
+      attemptId: 'ordinary-attempt-after-commit',
+      reason: 'initial',
+    });
+    expect(actions(resumed.effects)).toContainEqual(
+      expect.objectContaining({
+        type: 'startInboxBatchSend',
+        batchId: 'ordinary-batch',
+        attemptId: 'ordinary-attempt-after-commit',
+      }),
+    );
+  });
+
   it('blocks hold bypass under a size stop and clears only the committed discard gate', () => {
     const sizeItem: ConductorInboxItem = {
       id: 'oversized-item',
