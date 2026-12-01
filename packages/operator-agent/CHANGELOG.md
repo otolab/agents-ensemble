@@ -1,5 +1,21 @@
 # @agents-ensemble/operator-agent
 
+## 0.8.4
+
+### Patch Changes
+
+- 2f30f10: Pi conductor と operator-agent の大きな compaction 要約を、設定可能な token 予算で逐次分割できるようにしました。
+- dc8e02e: Pi conductor の compaction 前入力規模と、共通イベントで取得できる結果・成功時 usage を活動ログに記録します。
+- 431b77c: Pi の agentDir に MCP のログと OAuth 認証情報を保存し、HOME による設定 path の解決を揃えます。
+- Updated dependencies [bb044d5]
+- Updated dependencies [10bacb3]
+- Updated dependencies [8307124]
+- Updated dependencies [2f30f10]
+- Updated dependencies [dc8e02e]
+- Updated dependencies [431b77c]
+- Updated dependencies [c7ac53b]
+  - @agents-ensemble/core@0.25.4
+
 ## 0.8.3
 
 ### Patch Changes

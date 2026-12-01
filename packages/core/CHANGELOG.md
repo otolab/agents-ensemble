@@ -1,5 +1,17 @@
 # @agents-ensemble/core
 
+## 0.25.4
+
+### Patch Changes
+
+- bb044d5: worker session の current ID と失敗履歴を分けて保存し、session show とログから旧 ID・失敗理由を追跡できるようにします。
+- 10bacb3: Pi conductor の `compaction.modelOverrides` が既知モデルに一致しない場合に警告し、compaction が 3 回続けて失敗した場合はオペレータへ通知します。
+- 8307124: Issue の条件を字面どおりに追い続けてレビューの往復が伸びる問題に対処するため、プロンプトを調整した。Issue セッションの共通プロンプトに「Issue は正だが絶対ではなく、優先するのは Issue の目的」であることと、条件の調整をオペレータに諮る出口を加えた。conductor のエスカレーション条件には、枠の中で見合ったコストで解決できない場合を加えた。`implementer-and-reviewer-v2` と `with-architect` には、conductor の「ハードルの点検」と、reviewer の出力区分「是正が見合わないもの」を加えた。`with-architect` には着手前の作業計画の合意も加えた。
+- 2f30f10: Pi conductor と operator-agent の大きな compaction 要約を、設定可能な token 予算で逐次分割できるようにしました。
+- dc8e02e: Pi conductor の compaction 前入力規模と、共通イベントで取得できる結果・成功時 usage を活動ログに記録します。
+- 431b77c: Pi の agentDir に MCP のログと OAuth 認証情報を保存し、HOME による設定 path の解決を揃えます。
+- c7ac53b: `implementer-and-reviewer-v2` に、着手前の作業計画の合意を加えた。conductor と implementer は実装に入る前に作業計画を合意し、計画の粒度は Issue の複雑さに応じて conductor が決める。合意前の implementer は読む・調べるに留める。
+
 ## 0.25.3
 
 ### Patch Changes
