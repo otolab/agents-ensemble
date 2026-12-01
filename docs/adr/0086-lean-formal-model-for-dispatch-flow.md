@@ -68,28 +68,33 @@ Lean 4 は「**LLM が書き、人が定理の文面と日本語説明をレビ�
 
 ### 2. 配置
 
-リポジトリ直下に `formal/lean/` を置く。独立した Lake パッケージとし、`packages/*` の外に置いて `package.json` は置かない（pnpm workspace に参加させない）。`formal/` は形式手法全体の置き場とし、Lean 以外の手法（TLA+ 等）を採る場合も `formal/` 配下に並べる。
+当初案では、`formal/lean/` を独立した Lake パッケージとし、`packages/*` の外に置く方針だった。#947 の比較では、`formal/lean` を project root にしたまま `packages/` を参照する構成と symlink のどちらも Lake build は通った一方、lean-lsp-mcp は `packages/` の file に対して `no lean-toolchain ancestor` となった。リポジトリルートを Lake project root にする C-1 では、上部・下部の両方で build と LSP が動いた。この結果を受け、まだ `proposed` の本 ADR では配置の判断を次のように改める。
+
+Lake project はリポジトリルートに置く。上部の `Ensemble` library は `srcDir = "formal/lean"` として既存 module 名を保ち、下部の `Packages` library は `srcDir = "packages"` とする。下部 module は `roots` に明示列挙する。`formal/lean/` にはモデルと作業規約を置き、Lake project の設定は置かない。`formal/` を形式手法全体の置き場とする考え方は維持し、Lean 以外の手法（TLA+ 等）を採る場合も `formal/` 配下に並べる。Lean 用の `package.json` は追加せず、既存の pnpm workspace 構成は維持する。
 
 ### 3. 構成
 
 ```text
+lakefile.toml             # Ensemble と Packages の単一 Lake project
+lean-toolchain
+lake-manifest.json
 formal/lean/
   README.md              # LLM 向け作業規約
-  lean-toolchain
-  lakefile.toml
-  lake-manifest.json
   Ensemble/
     Flow/Spec.lean       # フロー全体の抽象仕様と性質の文面（人がレビュー）
     AsIs/                # 現行 TS の忠実な写し
       Counterexamples.lean   # 性質が破れる反例イベント列
     ToBe/                # 再設計案と証明
     Oracle/              # 後段: 差分テスト用 JSON-lines 実行ファイル
+packages/
+  <package>/src/         # 下部契約。Packages.roots に module 名を列挙
 ```
 
 - `Flow/Spec.lean` は、As-Is と To-Be が共通に満たすべき抽象仕様と性質の文面を持つ。人のレビュー対象の中心である。
 - `AsIs/` は、現行 TS の状態と遷移を、再設計せず忠実にモデル化する。仕様を満たさないイベント列は `Counterexamples.lean` に具体例として残す。
 - `ToBe/` は再設計案と、`Flow/Spec` の性質に対する証明を持つ。
 - `Oracle/` は、イベント列を JSON-lines で受け取り状態列を返す実行ファイルとする。差分テストで使う。
+- 下部 module 名は `packages/` からの相対 path を `.` でつないだものとする（例: `packages/operator-agent/src/Contract.lean` → `«operator-agent».src.Contract`）。ハイフンを含む component は guillemets で囲む。`roots` に明示列挙し、広い glob は `dist/`・`node_modules/` 内の file も拾うこと、globs では guillemets を扱えないことから使わない。`Packages` は `defaultTargets` に含める。空の `roots` では no-op となり、将来 module を列挙すると通常のルート build に含まれることを確認した。
 
 ### 4. 方式
 
@@ -116,7 +121,7 @@ Lean から TS へのコード生成は行わない。モデルと実装は別�
 |-------|------|--------|
 | 0 | As-Is モデル（`ConductorDispatchLifecycle` + dispatch hold + operator hold を対象）と、性質の文面の合意 | **反例一覧と日本語説明が最初の成果物。ここで導入の継続を判断する** |
 | 1 | To-Be の設計と証明。TS リファクタリング方針は別 ADR にする | |
-| 2 | Lean オラクル化と差分テスト。CI へ組み込む（[lean-action](https://github.com/leanprover/lean-action)、`lake-package-directory: formal/lean`） | |
+| 2 | Lean オラクル化と差分テスト。CI へ組み込む（[lean-action](https://github.com/leanprover/lean-action)、`lake-package-directory: .`） | |
 | 3 | 「テストのテスト」: 既存 vitest のイベントログを Lean で再生し、遷移・性質のカバレッジを集計する。Stryker のミューテーションスコアと比較する（仕様ミューテーションは [Ammann & Black](https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir6403.pdf) を参照） | |
 
 各 Phase の受け入れ条件と進捗は Issue を正本とする。本 ADR は段階の順序と、Phase 0 を判断点とすることだけを決める。
