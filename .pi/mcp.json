@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "lean-lsp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["lean-lsp-mcp==0.33.0"]
+    }
+  }
+}
