@@ -3,8 +3,8 @@ import Ensemble.ToBe
 /-!
 # To-Be conductor 定理の公理監査
 
-未開始 lease の有限回復入力に関する新しい定理と、条件付き進行性・batch 対応定理の
-kernel 依存を確認する。
+未開始 lease の有限回復入力、confirmation attempt 相関、主 reducer に統合した inbox
+gate の定理と、条件付き進行性・batch 対応定理の kernel 依存を確認する。
 -/
 
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
@@ -19,6 +19,15 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnitPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_incrementsSelectedBatch
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_preservesOtherBatch
+#print axioms Ensemble.ToBe.ConductorCore.staleRecoveryConfirmationIsNoop
+#print axioms Ensemble.ToBe.ConductorCore.omittedRecoveryConfirmationClearsAttention
+#print axioms Ensemble.ToBe.ConductorCore.matchingRecoveryConfirmationClearsAttention
+#print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationWithoutAttentionIsNoop
+#print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
+#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesCoreAttemptView
+#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
+#print axioms Ensemble.ToBe.ConductorCore.stepInboxGatePreservesCoreAttemptView
+#print axioms Ensemble.ToBe.ConductorCore.stepInboxGatePreservesItems
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesOtherBatch
@@ -63,6 +72,14 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorCore.reachableRecoveryBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.reachableOperatorResendBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepPreservesCorePayload
+#print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepUsesMainReducer
+#print axioms Ensemble.ToBe.ConductorGateTrace.reducerRunTraceIsCoreRun
+#print axioms Ensemble.ToBe.ConductorGateTrace.reachableStaleConfirmationIsNoop
+#print axioms Ensemble.ToBe.ConductorGateTrace.reachableMatchingConfirmationKeepsRetryGate
+#print axioms Ensemble.ToBe.ConductorGateTrace.retryExhaustedConfirmationTraceIsReachable
+#print axioms Ensemble.ToBe.ConductorGateTrace.reachableAckCommitReleasesOnlyOwnedGates
+#print axioms Ensemble.ToBe.ConductorGateTrace.recoveryConfirmationIsCorrelatedInCoreRun
+#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitThenSchedulesBIsMainCoreRun
 #print axioms Ensemble.ToBe.ConductorGateTrace.thresholdUnknownTraceA2B0
 #print axioms Ensemble.ToBe.ConductorGateTrace.thresholdConfirmationKeepsSharedGate
 #print axioms Ensemble.ToBe.ConductorGateTrace.belowThresholdUnknownIsOnlyLifecycleAttention

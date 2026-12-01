@@ -1,7 +1,7 @@
 import Ensemble.ToBe.ConductorCore
 
 /-!
-# durable inbox の gate と batch budget の対応
+# inbox gate と batch budget の対応
 
 ここでは #906 の inbox stop-gate 部分を conductor core に射影する。`attention` は lifecycle
 確認待ち、`stopGates` は inbox 全体の dispatch gate であり、両者を別欄に保つ。
@@ -10,6 +10,10 @@ TS の queue 全体、operator の実操作、永続化結果の正しさはこ�
 namespace Ensemble.ToBe.ConductorGateTrace
 
 open Ensemble.ToBe.ConductorCore
+
+/-- inbox gate reducer は主 reducer の event domain から同じ state/effect を返す。 -/
+theorem inboxGateStepUsesMainReducer (s : State) (event : InboxGateEvent) :
+    step s (.inboxGate event) = stepInboxGate s event := rfl
 
 /-- A の直近 unknown batch と、通常 dispatch 可能な B を含む比較用 core state。 -/
 def budgetTraceInitial (aBudget : Nat) : State :=
@@ -65,6 +69,7 @@ theorem inboxGateStepPreservesCorePayload (s : State) (event : InboxGateEvent) :
       (stepInboxGate s event).1.batchHistory = s.batchHistory ∧
       (stepInboxGate s event).1.autoSendBudgetUnits = s.autoSendBudgetUnits ∧
       (stepInboxGate s event).1.attention = s.attention ∧
+      (stepInboxGate s event).1.attentionAttemptId = s.attentionAttemptId ∧
       (stepInboxGate s event).1.active = s.active := by
   cases event with
   | sizePreflightBlocked batch =>
@@ -119,7 +124,7 @@ theorem thresholdConfirmationKeepsSharedGate :
       step (afterRecoveryConfirmation 2) (.schedule normalSelectionB) =
         (afterRecoveryConfirmation 2, []) := by
   simp [afterRecoveryConfirmation, afterRecoveryUnknown, recoverySelectionA,
-    normalSelectionB, budgetTraceInitial, initialState, step,
+    normalSelectionB, budgetTraceInitial, initialState, step, stepRecoveryConfirm,
     selectionEligible, stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, recordBatchStart, recordBatchResult, addStopGate,
     recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Flow.setBatchRecord,
@@ -137,11 +142,428 @@ theorem belowThresholdUnknownIsOnlyLifecycleAttention :
         (afterRecoveryConfirmation 1) operatorResendSelectionA = false := by
   simp [afterRecoveryConfirmation, afterRecoveryUnknown, recoverySelectionA,
     operatorResendSelectionA, normalSelectionB, budgetTraceInitial, initialState, step,
+    stepRecoveryConfirm,
     selectionEligible, stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, selectionItemEligible, itemEligible, holdExempt,
     recordBatchStart, recordBatchResult,
     recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Flow.setBatchRecord,
     Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+
+/-- matching recovery attempt を持つ非空 state を作る batch result trace。 -/
+theorem afterRecoveryUnknownCarriesAttentionAttempt :
+    (afterRecoveryUnknown 2).active = none ∧
+      (afterRecoveryUnknown 2).attentionAttemptId = some 1 := by
+  simp [afterRecoveryUnknown, recoverySelectionA, budgetTraceInitial,
+    initialState, step, selectionEligible, stopGatesPermitSelection,
+    batchRecoverySelectionEligible, batchSourceEligible, recordBatchStart,
+    recordBatchResult, recordAutomaticBudgetUnit, recordDispatchCause,
+    addStopGate, Ensemble.Flow.setBatchRecord, Ensemble.Flow.recordBatchResult,
+    Ensemble.Flow.updateBatchAttemptResult]
+
+/-- 古い confirmation は、その直後も同じ state / 空 effect のまま。 -/
+theorem staleRecoveryConfirmationKeepsCurrentAttention :
+    step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0)) =
+      (afterRecoveryUnknown 2, []) := by
+  rcases afterRecoveryUnknownCarriesAttentionAttempt with ⟨hActive, hTarget⟩
+  have hNoop := staleRecoveryConfirmationIsNoop
+    (afterRecoveryUnknown 2) 0 1 hActive hTarget (by decide)
+  simpa [step] using hNoop
+
+/-- matching confirmation は attention と対象 ID だけを消し、共有 retry gate を保つ。 -/
+theorem matchingRecoveryConfirmationKeepsSharedGate :
+    (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 1))).1.attention = false ∧
+      (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 1))).1.attentionAttemptId = none ∧
+      (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 1))).1.stopGates =
+        (afterRecoveryUnknown 2).stopGates := by
+  rcases afterRecoveryUnknownCarriesAttentionAttempt with ⟨hActive, hTarget⟩
+  have hMatch := matchingRecoveryConfirmationClearsAttention
+    (afterRecoveryUnknown 2) 1 hActive hTarget
+  simp only [step]
+  rw [hMatch]
+  simp
+
+/--
+主 CoreRun 上の stale → matching confirmation trace。最初の event は state stutter、
+二つ目だけが対象 attention を解除し、retry gate を残す。
+-/
+theorem recoveryConfirmationIsCorrelatedInCoreRun :
+    CoreRun transition (afterRecoveryUnknown 2)
+      [ (.recoveryConfirm (some 0),
+          observations (step (afterRecoveryUnknown 2)
+            (.recoveryConfirm (some 0))).2)
+      , (.recoveryConfirm (some 1),
+          observations (step
+            (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1
+            (.recoveryConfirm (some 1))).2)
+      ]
+      (step
+        (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1
+        (.recoveryConfirm (some 1))).1 ∧
+    (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1 =
+      afterRecoveryUnknown 2 ∧
+    (step
+      (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1
+      (.recoveryConfirm (some 1))).1.attentionAttemptId = none ∧
+    (step
+      (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1
+      (.recoveryConfirm (some 1))).1.stopGates =
+      (afterRecoveryUnknown 2).stopGates := by
+  constructor
+  · exact CoreRun.cons (transitionOfReducerStep _ _)
+      (CoreRun.cons (transitionOfReducerStep _ _) (CoreRun.nil _))
+  constructor
+  · have hStale := staleRecoveryConfirmationKeepsCurrentAttention
+    simpa using congrArg Prod.fst hStale
+  · rcases matchingRecoveryConfirmationKeepsSharedGate with ⟨hAttention, hId, hGates⟩
+    have hStaleState :
+        (step (afterRecoveryUnknown 2) (.recoveryConfirm (some 0))).1 =
+          afterRecoveryUnknown 2 := by
+      simpa using congrArg Prod.fst staleRecoveryConfirmationKeepsCurrentAttention
+    rw [hStaleState]
+    exact ⟨hId, hGates⟩
+
+/-- 初期状態から confirmation / gate trace に使う同一 batch の初回 selection。 -/
+def reachableInitialSelection : Selection :=
+  ⟨[7], .scheduled, 7, none⟩
+
+/-- unknown attempt 0 の結果を根拠にする recovery selection。 -/
+def reachableRecoverySelection0 : Selection :=
+  ⟨[7], .restartRecovery, 7, some 0⟩
+
+/-- unknown attempt 1 の結果を根拠にする recovery selection。 -/
+def reachableRecoverySelection1 : Selection :=
+  ⟨[7], .restartRecovery, 7, some 1⟩
+
+/-- 3 budget unit 到達後に operator が選ぶ同一 batch resend。 -/
+def reachableOperatorResendSelection : Selection :=
+  ⟨[7], .operatorResend, 7, some 2⟩
+
+/-- 初期状態から operator input 7 を受理した state。 -/
+def reachableAfterArrival : State :=
+  (step initialState (.arrival .operatorInput 7)).1
+
+/-- 初回 batch の schedule reducer 後の state。 -/
+def reachableAfterInitialSchedule : State :=
+  (step reachableAfterArrival (.schedule reachableInitialSelection)).1
+
+/-- attempt 0 の matching sendStarted 後の state。 -/
+def reachableAfterInitialStart : State :=
+  (step reachableAfterInitialSchedule (.sendStarted 0)).1
+
+/-- attempt 0 の結果不明後の state。 -/
+def reachableAfterUnknown0 : State :=
+  (step reachableAfterInitialStart (.sendResult 0 .unknown)).1
+
+/-- attempt 0 の omitted confirmation 後の state。 -/
+def reachableAfterConfirm0 : State :=
+  (step reachableAfterUnknown0 (.recoveryConfirm none)).1
+
+/-- attempt 0 を source にした recovery schedule 後の state。 -/
+def reachableAfterRecoverySchedule0 : State :=
+  (step reachableAfterConfirm0 (.schedule reachableRecoverySelection0)).1
+
+/-- attempt 1 の matching sendStarted 後の state。 -/
+def reachableAfterRecoveryStart1 : State :=
+  (step reachableAfterRecoverySchedule0 (.sendStarted 1)).1
+
+/-- attempt 1 の結果不明後の state。 -/
+def reachableAfterUnknown1 : State :=
+  (step reachableAfterRecoveryStart1 (.sendResult 1 .unknown)).1
+
+/-- attempt 1 の omitted confirmation 後の state。 -/
+def reachableAfterConfirm1 : State :=
+  (step reachableAfterUnknown1 (.recoveryConfirm none)).1
+
+/-- attempt 1 を source にした recovery schedule 後の state。 -/
+def reachableAfterRecoverySchedule1 : State :=
+  (step reachableAfterConfirm1 (.schedule reachableRecoverySelection1)).1
+
+/-- attempt 2 の matching sendStarted 後の state。 -/
+def reachableAfterRecoveryStart2 : State :=
+  (step reachableAfterRecoverySchedule1 (.sendStarted 2)).1
+
+/-- attempt 2 の結果不明により retry gate が立った state。 -/
+def reachableAfterThirdUnknown : State :=
+  (step reachableAfterRecoveryStart2 (.sendResult 2 .unknown)).1
+
+/-- main reducer の event と、同じ一段から得る observation 列。 -/
+def reducerTraceEntry (s : State) (event : Event) :
+    Event × List CoreObservation :=
+  (event, observations (step s event).2)
+
+/-- event 列を main reducer に順に与えた終端 state。 -/
+def reducerRunState (s : State) : List Event → State
+  | [] => s
+  | event :: rest => reducerRunState (step s event).1 rest
+
+/-- event 列と、各時点の main reducer observation を対にした trace。 -/
+def reducerRunTrace (s : State) : List Event → List (Event × List CoreObservation)
+  | [] => []
+  | event :: rest =>
+      reducerTraceEntry s event :: reducerRunTrace (step s event).1 rest
+
+/-- 任意の有限 event 列は、主 reducer の一段遷移を連ねた `CoreRun` になる。 -/
+theorem reducerRunTraceIsCoreRun (s : State) (events : List Event) :
+    CoreRun transition s (reducerRunTrace s events) (reducerRunState s events) := by
+  induction events generalizing s with
+  | nil =>
+      exact CoreRun.nil s
+  | cons event rest ih =>
+      simp only [reducerRunTrace, reducerRunState]
+      exact CoreRun.cons (transitionOfReducerStep s event)
+        (ih (step s event).1)
+
+/-- 初期 state から三つの automatic unknown までを通る main Event trace。 -/
+def reachableRetryExhaustedTrace : List (Event × List CoreObservation) :=
+  reducerRunTrace initialState
+    [ .arrival .operatorInput 7
+    , .schedule reachableInitialSelection
+    , .sendStarted 0
+    , .sendResult 0 .unknown
+    , .recoveryConfirm none
+    , .schedule reachableRecoverySelection0
+    , .sendStarted 1
+    , .sendResult 1 .unknown
+    , .recoveryConfirm none
+    , .schedule reachableRecoverySelection1
+    , .sendStarted 2
+    , .sendResult 2 .unknown
+    ]
+
+/-- 主 trace で stale confirmation を処理した後の state。 -/
+def reachableAfterStaleConfirmation : State :=
+  (step reachableAfterThirdUnknown (.recoveryConfirm (some 1))).1
+
+/-- 主 trace で matching confirmation を処理した後の state。 -/
+def reachableAfterMatchingConfirmation : State :=
+  (step reachableAfterStaleConfirmation (.recoveryConfirm (some 2))).1
+
+/-- operator resend の schedule 後の state。 -/
+def reachableAfterResendSchedule : State :=
+  (step reachableAfterMatchingConfirmation
+    (.schedule reachableOperatorResendSelection)).1
+
+/-- operator resend attempt 3 の開始後の state。 -/
+def reachableAfterResendStart : State :=
+  (step reachableAfterResendSchedule (.sendStarted 3)).1
+
+/-- operator resend 成功後、delivery ack 待ちとなった state。 -/
+def reachableAfterResendCompleted : State :=
+  (step reachableAfterResendStart (.sendResult 3 .completed)).1
+
+/-- batch 8 の size gate を追加した state。 -/
+def reachableAfterOtherSizeGate : State :=
+  (step reachableAfterResendCompleted
+    (.inboxGate (.sizePreflightBlocked 8))).1
+
+/-- size gate 中も worker item 8 の到着を受理した state。 -/
+def reachableAfterOtherArrival : State :=
+  (step reachableAfterOtherSizeGate (.arrival .worker 8)).1
+
+/-- batch 7 の ack commit 後、batch 8 の size gate を残す state。 -/
+def reachableAfterAckCommit : State :=
+  (step reachableAfterOtherArrival
+    (.inboxGate (.deliveryAckResult 7 true))).1
+
+/-- 残った batch 8 gate により通常 selection が拒否された state。 -/
+def reachableAfterBlockedB : State :=
+  (step reachableAfterAckCommit (.schedule normalSelectionB)).1
+
+/-- stale confirmation は current attempt 2 と shared retry gate を変更しない。 -/
+theorem reachableStaleConfirmationIsNoop :
+    reachableAfterThirdUnknown.attention = true ∧
+      reachableAfterThirdUnknown.attentionAttemptId = some 2 ∧
+      step reachableAfterThirdUnknown (.recoveryConfirm (some 1)) =
+        (reachableAfterThirdUnknown, []) := by
+  refine ⟨by decide, by decide, ?_⟩
+  exact staleRecoveryConfirmationIsNoop
+      reachableAfterThirdUnknown 1 2
+      (by decide) (by decide) (by decide)
+
+/-- matching confirmation だけが attention を解除し、retry gate を保つ。 -/
+theorem reachableMatchingConfirmationKeepsRetryGate :
+    (step reachableAfterStaleConfirmation
+      (.recoveryConfirm (some 2))).1.attention = false ∧
+      (step reachableAfterStaleConfirmation
+        (.recoveryConfirm (some 2))).1.attentionAttemptId = none ∧
+      (step reachableAfterStaleConfirmation
+        (.recoveryConfirm (some 2))).1.stopGates = [⟨7, .retryExhausted⟩] ∧
+      (step reachableAfterStaleConfirmation
+        (.recoveryConfirm (some 2))).2 = [] := by
+  decide
+
+/--
+初期 state から三 attempt の automatic recovery を経て、主 Event / step / CoreRun 上で
+stale confirmation と matching confirmation の両方を実行できる。各 schedule は受理される。
+-/
+theorem retryExhaustedConfirmationTraceIsReachable :
+    CoreRun transition initialState reachableRetryExhaustedTrace
+      reachableAfterThirdUnknown ∧
+      CoreReachable (fun state => state = initialState) transition
+        reachableAfterThirdUnknown ∧
+      (selectionEligible reachableAfterArrival reachableInitialSelection = true ∧
+        (step reachableAfterArrival
+          (.schedule reachableInitialSelection)).2 =
+            [ .observation (.scheduled reachableInitialSelection)
+            , .action (.startSend 0 reachableInitialSelection)
+            ]) ∧
+      (selectionEligible reachableAfterConfirm0 reachableRecoverySelection0 = true ∧
+        (step reachableAfterConfirm0
+          (.schedule reachableRecoverySelection0)).2 =
+            [ .observation (.scheduled reachableRecoverySelection0)
+            , .action (.startSend 1 reachableRecoverySelection0)
+            ]) ∧
+      (selectionEligible reachableAfterConfirm1 reachableRecoverySelection1 = true ∧
+        (step reachableAfterConfirm1
+          (.schedule reachableRecoverySelection1)).2 =
+            [ .observation (.scheduled reachableRecoverySelection1)
+            , .action (.startSend 2 reachableRecoverySelection1)
+            ]) ∧
+      (reachableAfterThirdUnknown.autoSendBudgetUnits 7 = 3 ∧
+        reachableAfterThirdUnknown.attentionAttemptId = some 2 ∧
+        reachableAfterThirdUnknown.stopGates = [⟨7, .retryExhausted⟩]) ∧
+      (step reachableAfterThirdUnknown (.recoveryConfirm (some 1)) =
+        (reachableAfterThirdUnknown, [])) ∧
+      (step reachableAfterStaleConfirmation
+        (.recoveryConfirm (some 2))).1.attention = false ∧
+      (step reachableAfterStaleConfirmation
+        (.recoveryConfirm (some 2))).1.stopGates =
+          [⟨7, .retryExhausted⟩] := by
+  have hRun : CoreRun transition initialState reachableRetryExhaustedTrace
+      reachableAfterThirdUnknown := by
+    change CoreRun transition initialState
+      (reducerRunTrace initialState
+        [ .arrival .operatorInput 7
+        , .schedule reachableInitialSelection
+        , .sendStarted 0
+        , .sendResult 0 .unknown
+        , .recoveryConfirm none
+        , .schedule reachableRecoverySelection0
+        , .sendStarted 1
+        , .sendResult 1 .unknown
+        , .recoveryConfirm none
+        , .schedule reachableRecoverySelection1
+        , .sendStarted 2
+        , .sendResult 2 .unknown
+        ])
+      (reducerRunState initialState
+        [ .arrival .operatorInput 7
+        , .schedule reachableInitialSelection
+        , .sendStarted 0
+        , .sendResult 0 .unknown
+        , .recoveryConfirm none
+        , .schedule reachableRecoverySelection0
+        , .sendStarted 1
+        , .sendResult 1 .unknown
+        , .recoveryConfirm none
+        , .schedule reachableRecoverySelection1
+        , .sendStarted 2
+        , .sendResult 2 .unknown
+        ])
+    exact reducerRunTraceIsCoreRun initialState _
+  have hReachable :
+      CoreReachable (fun state => state = initialState) transition
+        reachableAfterThirdUnknown :=
+    ⟨initialState, reachableRetryExhaustedTrace, rfl, hRun⟩
+  refine ⟨hRun, hReachable, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · decide
+  · decide
+  · decide
+  · decide
+  · exact reachableStaleConfirmationIsNoop.2.2
+  · exact reachableMatchingConfirmationKeepsRetryGate.1
+  · exact reachableMatchingConfirmationKeepsRetryGate.2.2.1
+
+/-- stale・matching confirmation から同一 batch resend、別 gate、ack 解放までの main trace。 -/
+def reachableConfirmationGateTrace : List (Event × List CoreObservation) :=
+  reducerRunTrace reachableAfterThirdUnknown
+    [ .recoveryConfirm (some 1)
+    , .recoveryConfirm (some 2)
+    , .schedule reachableOperatorResendSelection
+    , .sendStarted 3
+    , .sendResult 3 .completed
+    , .inboxGate (.sizePreflightBlocked 8)
+    , .arrival .worker 8
+    , .inboxGate (.deliveryAckResult 7 true)
+    , .schedule normalSelectionB
+    ]
+
+/-- retry gate と ack gate の commit 後も、別 batch の size gate は残って B を止める。 -/
+theorem reachableAckCommitReleasesOnlyOwnedGates :
+    reachableAfterResendCompleted.stopGates =
+        [⟨7, .retryExhausted⟩, ⟨7, .ackPending⟩] ∧
+      (step reachableAfterResendCompleted
+        (.inboxGate (.sizePreflightBlocked 8))).2 =
+          [.action (.notifyOperator .sizeBlocked 8)] ∧
+      reachableAfterAckCommit.stopGates = [⟨8, .sizeBlocked⟩] ∧
+      step reachableAfterAckCommit (.schedule normalSelectionB) =
+        (reachableAfterAckCommit, []) ∧
+      selectionEligible reachableAfterMatchingConfirmation
+        reachableOperatorResendSelection = true ∧
+      (step reachableAfterMatchingConfirmation
+        (.schedule reachableOperatorResendSelection)).2 =
+          [ .observation (.scheduled reachableOperatorResendSelection)
+          , .action (.startSend 3 reachableOperatorResendSelection)
+          ] ∧
+      (step reachableAfterResendStart (.sendResult 3 .completed)).2 =
+        [.action (.persistDeliveryAck 7 [7])] ∧
+      (step reachableAfterOtherArrival
+        (.inboxGate (.deliveryAckResult 7 true))).2 = [] ∧
+      CoreRun transition reachableAfterThirdUnknown
+        reachableConfirmationGateTrace reachableAfterBlockedB ∧
+      CoreRun transition initialState
+        (reachableRetryExhaustedTrace ++ reachableConfirmationGateTrace)
+        reachableAfterBlockedB ∧
+      CoreReachable (fun state => state = initialState) transition
+        reachableAfterBlockedB := by
+  have hRun : CoreRun transition reachableAfterThirdUnknown
+      reachableConfirmationGateTrace reachableAfterBlockedB := by
+    change CoreRun transition reachableAfterThirdUnknown
+      (reducerRunTrace reachableAfterThirdUnknown
+        [ .recoveryConfirm (some 1)
+        , .recoveryConfirm (some 2)
+        , .schedule reachableOperatorResendSelection
+        , .sendStarted 3
+        , .sendResult 3 .completed
+        , .inboxGate (.sizePreflightBlocked 8)
+        , .arrival .worker 8
+        , .inboxGate (.deliveryAckResult 7 true)
+        , .schedule normalSelectionB
+        ])
+      (reducerRunState reachableAfterThirdUnknown
+        [ .recoveryConfirm (some 1)
+        , .recoveryConfirm (some 2)
+        , .schedule reachableOperatorResendSelection
+        , .sendStarted 3
+        , .sendResult 3 .completed
+        , .inboxGate (.sizePreflightBlocked 8)
+        , .arrival .worker 8
+        , .inboxGate (.deliveryAckResult 7 true)
+        , .schedule normalSelectionB
+        ])
+    exact reducerRunTraceIsCoreRun reachableAfterThirdUnknown _
+  have hReachable :=
+    coreReachable_alongRun (fun state => state = initialState)
+      reachableAfterThirdUnknown reachableAfterBlockedB
+      reachableConfirmationGateTrace
+      retryExhaustedConfirmationTraceIsReachable.2.1 hRun
+  have hFullRun :=
+    coreRun_append retryExhaustedConfirmationTraceIsReachable.1 hRun
+  have hBlocked :
+      selectionEligible reachableAfterAckCommit normalSelectionB = false := by
+    decide
+  have hNoop :
+      step reachableAfterAckCommit (.schedule normalSelectionB) =
+        (reachableAfterAckCommit, []) := by
+    simp [step, hBlocked]
+  refine ⟨?_, ?_, ?_, hNoop, ?_, ?_, ?_, ?_, hRun, hFullRun, hReachable⟩
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
 
 /-- retry gate 単独なら resend を許す。成功は ack gate と永続 ack action を追加し、budget は不変。 -/
 theorem operatorResendThenAckPending :
@@ -158,7 +580,7 @@ theorem operatorResendThenAckPending :
           [.action (.persistDeliveryAck 7 [7])] := by
   simp [afterOperatorResendCompleted, afterRecoveryConfirmation,
     afterRecoveryUnknown, recoverySelectionA, operatorResendSelectionA,
-    budgetTraceInitial, initialState, step, selectionEligible,
+    budgetTraceInitial, initialState, step, stepRecoveryConfirm, selectionEligible,
     stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, recordBatchStart, recordBatchResult,
     recordAutomaticBudgetUnit, recordDispatchCause, addStopGate, Ensemble.Flow.setBatchRecord,
@@ -171,7 +593,7 @@ theorem ackCommitReleasesSharedGateForB :
       (stepInboxGate afterOperatorResendCompleted
         (.deliveryAckResult 7 true)).1
       normalSelectionB = true := by
-  simp [stepInboxGate, removeAcknowledgedBatchGates,
+  simp [stepInboxGate, stepRecoveryConfirm, removeAcknowledgedBatchGates,
     afterOperatorResendCompleted, afterRecoveryConfirmation, normalSelectionB,
     afterRecoveryUnknown, recoverySelectionA, operatorResendSelectionA,
     budgetTraceInitial, initialState, step, selectionEligible,
@@ -191,7 +613,7 @@ theorem ackCommitThenSchedulesB :
         [ .observation (.scheduled normalSelectionB)
         , .action (.startSend 3 normalSelectionB)
         ] := by
-  simp [step, stepInboxGate, removeAcknowledgedBatchGates,
+  simp [step, stepInboxGate, stepRecoveryConfirm, removeAcknowledgedBatchGates,
     afterOperatorResendCompleted, afterRecoveryConfirmation,
     afterRecoveryUnknown, recoverySelectionA, operatorResendSelectionA,
     normalSelectionB, budgetTraceInitial, initialState, selectionEligible,
@@ -221,6 +643,35 @@ theorem ackRetryThenCommittedRelease :
         [⟨7, .retryExhausted⟩, ⟨7, .ackPending⟩] :=
     operatorResendThenAckPending.2.2.1
   simp [hGates, stepInboxGate, removeAcknowledgedBatchGates]
+
+/--
+ack commit と次 batch の schedule は主 `Event → step → transition → CoreRun` に現れる。
+gate helper を別の trace domain に残した場合の補題だけではない。
+-/
+theorem ackCommitThenSchedulesBIsMainCoreRun :
+    let afterAck :=
+      (step afterOperatorResendCompleted
+        (.inboxGate (.deliveryAckResult 7 true))).1
+    let afterSchedule := (step afterAck (.schedule normalSelectionB)).1
+    CoreRun transition afterOperatorResendCompleted
+      [ (.inboxGate (.deliveryAckResult 7 true),
+          observations (step afterOperatorResendCompleted
+            (.inboxGate (.deliveryAckResult 7 true))).2)
+      , (.schedule normalSelectionB,
+          observations (step afterAck (.schedule normalSelectionB)).2)
+      ] afterSchedule ∧
+      afterAck.stopGates = [] ∧
+      (step afterAck (.schedule normalSelectionB)).2 =
+        [ .observation (.scheduled normalSelectionB)
+        , .action (.startSend 3 normalSelectionB)
+        ] := by
+  dsimp
+  refine ⟨?_, ?_, ?_⟩
+  · exact CoreRun.cons (transitionOfReducerStep _ _)
+      (CoreRun.cons (transitionOfReducerStep _ _) (CoreRun.nil _))
+  · simpa [inboxGateStepUsesMainReducer] using
+      (ackRetryThenCommittedRelease).2.2.1
+  · simpa [inboxGateStepUsesMainReducer] using ackCommitThenSchedulesB
 
 /-- B の size gate を discard commit で解除した後の core gate state。 -/
 def afterSizeGateCommittedDiscard : State :=
@@ -256,7 +707,7 @@ theorem anotherGateBlocksResendUntilCommittedDiscard :
           [.observation (.inboxDiscarded 8 [8])] ∧
       afterSizeGateCommittedDiscard.stopGates = [⟨7, .retryExhausted⟩] ∧
       selectionEligible afterSizeGateCommittedDiscard operatorResendSelectionA = true := by
-  simp [stepInboxGate, afterRecoveryConfirmation, afterRecoveryUnknown,
+  simp [stepInboxGate, stepRecoveryConfirm, afterRecoveryConfirmation, afterRecoveryUnknown,
     afterSizeGateCommittedDiscard, recoverySelectionA, operatorResendSelectionA, budgetTraceInitial,
     initialState, step, selectionEligible, stopGatesPermitSelection,
     batchRecoverySelectionEligible, batchSourceEligible, recordBatchStart,

@@ -63,6 +63,20 @@ inductive OperatorNotice where
   | discardFailed
   deriving DecidableEq
 
+/--
+inbox gate 専用の入力。結果 event は対応する外部 persistence 結果を受け取った後に限り
+与えられる。ここで表すのは gate projection とその action / observation で、batch item
+の durable 削除や保存成功自体は保証しない。
+-/
+inductive InboxGateEvent where
+  | sizePreflightBlocked (batch : Ensemble.Flow.BatchId)
+  | deliveryAckResult (batch : Ensemble.Flow.BatchId) (committed : Bool)
+  | discardRequested (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
+      (ids : List EventId)
+  | discardResult (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
+      (ids : List EventId) (committed : Bool)
+  deriving DecidableEq
+
 /-- scheduler が選んだ一 batch。ADR 0088 の logical batch 単位で cause を共有する。 -/
 structure Selection where
   ids : List EventId
@@ -80,6 +94,10 @@ inductive Active where
 inductive Event where
   | arrival (kind : ItemKind) (id : EventId)
   | operation (op : Operation)
+  /-- API の optional attempt ID。`none` は TS の引数省略 / `undefined` に対応する。 -/
+  | recoveryConfirm (expectedAttemptId : Option AttemptId)
+  /-- durable inbox gate 入力を主 reducer と trace に含める。 -/
+  | inboxGate (event : InboxGateEvent)
   | schedule (selection : Selection)
   | sendStarted (attempt : AttemptId)
   | sendResult (attempt : AttemptId) (result : SendResult)
@@ -124,6 +142,8 @@ structure State where
   active : Option Active
   available : Bool
   attention : Bool
+  /-- confirmation が解除できる attention の attempt。TS の optional ID に対応する。 -/
+  attentionAttemptId : Option AttemptId := none
   dispatchHold : Bool
   held : List EventId
   items : EventId → Option Item
@@ -167,20 +187,6 @@ def stopGatesPermitSelection (s : State) (selection : Selection) : Bool :=
         s.stopGates.all (fun gate =>
           gate.batch == selection.batch && gate.kind == .retryExhausted)
   | .scheduled | .restartRecovery => s.stopGates.isEmpty
-
-/--
-inbox gate 専用の入力。結果 event は対応する外部 persistence 結果を受け取った後に限り
-与えられる。ここで表すのは gate projection とその action / observation で、batch item
-の durable 削除や保存成功自体は保証しない。
--/
-inductive InboxGateEvent where
-  | sizePreflightBlocked (batch : Ensemble.Flow.BatchId)
-  | deliveryAckResult (batch : Ensemble.Flow.BatchId) (committed : Bool)
-  | discardRequested (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
-      (ids : List EventId)
-  | discardResult (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
-      (ids : List EventId) (committed : Bool)
-  deriving DecidableEq
 
 /-- 外部処理・operator core の状態を neutral 値に置く Flow state projection。 -/
 def projectState (s : State) : Ensemble.Flow.State where
@@ -289,6 +295,10 @@ theorem projectedReconnectSuccessHasExplicitLease
       simp [projectReconnectEvent] at hProjection
   | operation op =>
       simp [projectReconnectEvent] at hProjection
+  | recoveryConfirm expectedAttemptId =>
+      simp [projectReconnectEvent] at hProjection
+  | inboxGate gateEvent =>
+      simp [projectReconnectEvent] at hProjection
   | schedule selection =>
       simp [projectReconnectEvent] at hProjection
   | sendStarted attempt =>
@@ -349,6 +359,7 @@ def initialState : State where
   batchHistory := fun _ => none
   nextAttempt := 0
   autoSendBudgetUnits := fun _ => 0
+  attentionAttemptId := none
   stopGates := []
   pendingDiscard := none
   now := 0
@@ -395,6 +406,164 @@ def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
       else
         ({ s with pendingDiscard := none },
           [.action (.notifyOperator .discardFailed batch)])
+
+/--
+TS `recovery.confirm(expectedAttemptId?)` の pure reducer 対応。`none` は引数省略と
+明示的な `undefined` を同じ値として表す。active lease 中、attention の対象がない場合、
+または指定 ID が対象と異なる場合は state / effect とも変更しない。
+-/
+def stepRecoveryConfirm (s : State) (expectedAttemptId : Option AttemptId) :
+    State × List Effect :=
+  if s.active.isSome then
+    (s, [])
+  else
+    match s.attentionAttemptId with
+    | none => (s, [])
+    | some attentionAttempt =>
+        if expectedAttemptId.isNone || expectedAttemptId == some attentionAttempt then
+          ({ s with attention := false, attentionAttemptId := none }, [])
+        else
+          (s, [])
+
+/-- 古い attempt を指定した confirmation は state と effect の両方を変えない。 -/
+theorem staleRecoveryConfirmationIsNoop
+    (s : State) (expectedAttempt attentionAttempt : AttemptId)
+    (hNoActive : s.active = none)
+    (hAttention : s.attentionAttemptId = some attentionAttempt)
+    (hStale : expectedAttempt ≠ attentionAttempt) :
+    stepRecoveryConfirm s (some expectedAttempt) = (s, []) := by
+  simp [stepRecoveryConfirm, hNoActive, hAttention, hStale]
+
+/-- TS の optional 省略は、active lease がなく attention target があればそれを解除する。 -/
+theorem omittedRecoveryConfirmationClearsAttention
+    (s : State) (attentionAttempt : AttemptId)
+    (hNoActive : s.active = none)
+    (hAttention : s.attentionAttemptId = some attentionAttempt) :
+    stepRecoveryConfirm s none =
+      ({ s with attention := false, attentionAttemptId := none }, []) := by
+  simp [stepRecoveryConfirm, hNoActive, hAttention]
+
+/-- 対象 attempt の明示 confirmation は attention のみを解除し、gate 等を保持する。 -/
+theorem matchingRecoveryConfirmationClearsAttention
+    (s : State) (attentionAttempt : AttemptId)
+    (hNoActive : s.active = none)
+    (hAttention : s.attentionAttemptId = some attentionAttempt) :
+    stepRecoveryConfirm s (some attentionAttempt) =
+      ({ s with attention := false, attentionAttemptId := none }, []) := by
+  simp [stepRecoveryConfirm, hNoActive, hAttention]
+
+/-- attention がない state では optional ID の値にかかわらず confirmation は no-op。 -/
+theorem recoveryConfirmationWithoutAttentionIsNoop
+    (s : State) (expectedAttempt : Option AttemptId)
+    (hNoAttention : s.attentionAttemptId = none) :
+    stepRecoveryConfirm s expectedAttempt = (s, []) := by
+  simp [stepRecoveryConfirm, hNoAttention]
+
+/-- active lease 中は一致する confirmation も no-op。 -/
+theorem recoveryConfirmationDuringActiveLeaseIsNoop
+    (s : State) (expectedAttempt : Option AttemptId) (active : Active)
+    (hActive : s.active = some active) :
+    stepRecoveryConfirm s expectedAttempt = (s, []) := by
+  simp [stepRecoveryConfirm, hActive]
+
+/-- confirmation は attempt allocator と batch ledger を変更しない。 -/
+theorem stepRecoveryConfirmPreservesCoreAttemptView
+    (s : State) (expectedAttempt : Option AttemptId) :
+    (stepRecoveryConfirm s expectedAttempt).1.active = s.active ∧
+      (stepRecoveryConfirm s expectedAttempt).1.nextAttempt = s.nextAttempt ∧
+      (stepRecoveryConfirm s expectedAttempt).1.batchHistory = s.batchHistory ∧
+      (stepRecoveryConfirm s expectedAttempt).1.lastAttempt = s.lastAttempt ∧
+      (stepRecoveryConfirm s expectedAttempt).1.completed = s.completed := by
+  cases hActive : s.active with
+  | none =>
+      cases hAttention : s.attentionAttemptId with
+      | none => simp [stepRecoveryConfirm, hActive, hAttention]
+      | some attentionAttempt =>
+          by_cases hExpected :
+              expectedAttempt.isNone || expectedAttempt == some attentionAttempt
+          · simp [stepRecoveryConfirm, hActive, hAttention, hExpected]
+          · simp [stepRecoveryConfirm, hActive, hAttention, hExpected]
+  | some active =>
+      simp [stepRecoveryConfirm, hActive]
+
+/-- confirmation は inbox item payload と observation effect を変更しない。 -/
+theorem stepRecoveryConfirmPreservesItemsAndHasNoEffects
+    (s : State) (expectedAttempt : Option AttemptId) :
+    (stepRecoveryConfirm s expectedAttempt).1.items = s.items ∧
+      (stepRecoveryConfirm s expectedAttempt).2 = [] := by
+  cases hActive : s.active with
+  | none =>
+      cases hAttention : s.attentionAttemptId with
+      | none => simp [stepRecoveryConfirm, hActive, hAttention]
+      | some attentionAttempt =>
+          by_cases hExpected :
+              expectedAttempt.isNone || expectedAttempt == some attentionAttempt
+          · simp [stepRecoveryConfirm, hActive, hAttention, hExpected]
+          · simp [stepRecoveryConfirm, hActive, hAttention, hExpected]
+  | some active =>
+      simp [stepRecoveryConfirm, hActive]
+
+/-- inbox gate projection は lifecycle・attempt・batch payload を変更しない。 -/
+theorem stepInboxGatePreservesCoreAttemptView (s : State) (event : InboxGateEvent) :
+    (stepInboxGate s event).1.active = s.active ∧
+      (stepInboxGate s event).1.nextAttempt = s.nextAttempt ∧
+      (stepInboxGate s event).1.batchHistory = s.batchHistory ∧
+      (stepInboxGate s event).1.lastAttempt = s.lastAttempt ∧
+      (stepInboxGate s event).1.completed = s.completed := by
+  cases event with
+  | sizePreflightBlocked batch =>
+      simp [stepInboxGate]
+  | deliveryAckResult batch committed =>
+      by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
+      · by_cases hCommitted : committed
+        · simp [stepInboxGate, hGate, hCommitted]
+        · simp [stepInboxGate, hGate, hCommitted]
+      · simp [stepInboxGate, hGate]
+  | discardRequested batch kind ids =>
+      by_cases hAck : kind = .ackPending
+      · simp [stepInboxGate, hAck]
+      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+        · by_cases hPending : s.pendingDiscard.isSome
+          · simp [stepInboxGate, hGate, hPending]
+          · simp [stepInboxGate, hAck, hGate, hPending]
+        · simp [stepInboxGate, hGate]
+  | discardResult batch kind ids committed =>
+      by_cases hPending : s.pendingDiscard = some (batch, kind)
+      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+        · by_cases hCommitted : committed
+          · simp [stepInboxGate, hPending, hGate, hCommitted]
+          · simp [stepInboxGate, hPending, hGate, hCommitted]
+        · simp [stepInboxGate, hPending, hGate]
+      · simp [stepInboxGate, hPending]
+
+/-- inbox gate transition は queue item を変更しない。 -/
+theorem stepInboxGatePreservesItems (s : State) (event : InboxGateEvent) :
+    (stepInboxGate s event).1.items = s.items := by
+  cases event with
+  | sizePreflightBlocked batch =>
+      simp [stepInboxGate]
+  | deliveryAckResult batch committed =>
+      by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
+      · by_cases hCommitted : committed
+        · simp [stepInboxGate, hGate, hCommitted]
+        · simp [stepInboxGate, hGate, hCommitted]
+      · simp [stepInboxGate, hGate]
+  | discardRequested batch kind ids =>
+      by_cases hAck : kind = .ackPending
+      · simp [stepInboxGate, hAck]
+      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+        · by_cases hPending : s.pendingDiscard.isSome
+          · simp [stepInboxGate, hGate, hPending]
+          · simp [stepInboxGate, hAck, hGate, hPending]
+        · simp [stepInboxGate, hGate]
+  | discardResult batch kind ids committed =>
+      by_cases hPending : s.pendingDiscard = some (batch, kind)
+      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+        · by_cases hCommitted : committed
+          · simp [stepInboxGate, hPending, hGate, hCommitted]
+          · simp [stepInboxGate, hPending, hGate, hCommitted]
+        · simp [stepInboxGate, hPending, hGate]
+      · simp [stepInboxGate, hPending]
 
 /-- 項目が dispatch hold の対象外かどうか。 -/
 def holdExempt (kind : ItemKind) : Bool :=
@@ -989,7 +1158,11 @@ def step (s : State) : Event → State × List Effect
       else
         (s, [])
   | .operation .recoveryContinue =>
-      if s.active.isNone then ({ s with attention := false }, []) else (s, [])
+      stepRecoveryConfirm s none
+  | .recoveryConfirm expectedAttemptId =>
+      stepRecoveryConfirm s expectedAttemptId
+  | .inboxGate event =>
+      stepInboxGate s event
   | .operation (.setDispatchHold enabled) =>
       ({ s with
         dispatchHold := enabled
@@ -1026,6 +1199,7 @@ def step (s : State) : Event → State × List Effect
               ({ recorded with
                 active := none
                 attention := false
+                attentionAttemptId := none
                 stopGates := addStopGate recorded.stopGates
                   ⟨selection.batch, .ackPending⟩
                 sendResults := fun query =>
@@ -1038,6 +1212,7 @@ def step (s : State) : Event → State × List Effect
               ({ recorded with
                 active := none
                 attention := true
+                attentionAttemptId := some attempt
                 stopGates :=
                   if retryExhausted then
                     addStopGate recorded.stopGates
@@ -1676,10 +1851,17 @@ theorem activeSendLeasePreservedOrReleased
           exact ⟨started, by simp [step, hLease]⟩
       | recoveryContinue =>
           left
-          exact ⟨started, by simp [step, hLease]⟩
+          exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
       | setDispatchHold enabled =>
           left
           exact ⟨started, by simp [step, hLease]⟩
+  | recoveryConfirm expectedAttemptId =>
+      left
+      exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
+  | inboxGate gateEvent =>
+      left
+      have hActive := (stepInboxGatePreservesCoreAttemptView s gateEvent).1
+      exact ⟨started, by simpa [step] using hActive.trans hLease⟩
   | schedule nextSelection =>
       left
       exact ⟨started, by simp [step, selectionEligible, hLease]⟩
@@ -1827,6 +2009,11 @@ def transition (s : State) (event : Event)
     (obs : List CoreObservation) (t : State) : Prop :=
   let (next, effects) := step s event
   t = next ∧ obs = observations effects
+
+/-- reducer が返す一段遷移を主 transition 関係の event として記録できる。 -/
+theorem transitionOfReducerStep (s : State) (event : Event) :
+    transition s event (observations (step s event).2) (step s event).1 :=
+  ⟨rfl, rfl⟩
 
 /--
 明示 reconnect 射影が定める Flow の一段関係。成功 event を生める core event を
@@ -2494,13 +2681,10 @@ theorem coreBatchHistoryInvariant_preserved
                 s.batchHistory := by simp [step, hCanStart]
             exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
       | recoveryContinue =>
-          by_cases hNoActive : s.active.isNone
-          · have hNext : (step s (.operation .recoveryContinue)).1.batchHistory =
-                s.batchHistory := by simp [step, hNoActive]
-            exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          · have hNext : (step s (.operation .recoveryContinue)).1.batchHistory =
-                s.batchHistory := by simp [step, hNoActive]
-            exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
+          have hNext : (step s (.operation .recoveryContinue)).1.batchHistory =
+              s.batchHistory :=
+            (stepRecoveryConfirmPreservesCoreAttemptView s none).2.2.1
+          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
       | setDispatchHold enabled =>
           have hNext : (step s (.operation (.setDispatchHold enabled))).1.batchHistory =
               s.batchHistory := by simp [step]
@@ -2513,6 +2697,15 @@ theorem coreBatchHistoryInvariant_preserved
       · have hNext : (step s (.schedule selection)).1.batchHistory =
             s.batchHistory := by simp [step, hEligible]
         exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
+  | recoveryConfirm expectedAttemptId =>
+      have hNext : (step s (.recoveryConfirm expectedAttemptId)).1.batchHistory =
+          s.batchHistory :=
+        (stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId).2.2.1
+      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
+  | inboxGate gateEvent =>
+      have hNext : (step s (.inboxGate gateEvent)).1.batchHistory =
+          s.batchHistory := (stepInboxGatePreservesCoreAttemptView s gateEvent).2.2.1
+      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | sendStarted attempt =>
       cases hActive : s.active with
       | none =>
@@ -2713,15 +2906,28 @@ theorem coreBatchAttemptInvariant_preserved
               Nat.lt_succ_self _⟩
           · simpa [step, hCanStart] using hInvariant
       | recoveryContinue =>
-          by_cases hNoActive : s.active.isNone
-          · refine coreBatchAttemptInvariant_ofAttemptViewEq
-              s (step s (.operation .recoveryContinue)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-            all_goals simp [step, hNoActive]
-          · refine coreBatchAttemptInvariant_ofAttemptViewEq
-              s (step s (.operation .recoveryContinue)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-            all_goals simp [step, hNoActive]
+          rcases stepRecoveryConfirmPreservesCoreAttemptView s none with
+            ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
+          exact coreBatchAttemptInvariant_ofAttemptViewEq s
+            (step s (.operation .recoveryContinue)).1 hInvariant
+            (by simpa [step] using hHistory)
+            hLast hCompleted hNext hActive
       | setDispatchHold enabled =>
           simpa [step, CoreBatchAttemptInvariant, AttemptLedgerBelow] using hInvariant
+  | recoveryConfirm expectedAttemptId =>
+      rcases stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId with
+        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
+      exact coreBatchAttemptInvariant_ofAttemptViewEq s
+        (step s (.recoveryConfirm expectedAttemptId)).1 hInvariant
+        (by simpa [step] using hHistory)
+        hLast hCompleted hNext hActive
+  | inboxGate gateEvent =>
+      rcases stepInboxGatePreservesCoreAttemptView s gateEvent with
+        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
+      exact coreBatchAttemptInvariant_ofAttemptViewEq s
+        (step s (.inboxGate gateEvent)).1 hInvariant
+        (by simpa [step] using hHistory)
+        hLast hCompleted hNext hActive
   | schedule selection =>
       by_cases hEligible : selectionEligible s selection = true
       · rcases hInvariant with ⟨hBelow, _hActive⟩
@@ -2833,6 +3039,8 @@ theorem coreBatchAttemptInvariant_preserved
                           { recordBatchResult s selection.batch activeAttempt result with
                             active := none
                             attention := !(result == .completed)
+                            attentionAttemptId :=
+                              if result == .completed then none else some activeAttempt
                             stopGates :=
                               if result == .completed then
                                 addStopGate
@@ -3069,9 +3277,15 @@ theorem coreAttemptView_preservedBeforeSendStarted
       | reconnect =>
           simp [step, hLease]
       | recoveryContinue =>
-          simp [step, hLease]
+          simp [step, stepRecoveryConfirm, hLease]
       | setDispatchHold enabled =>
           simp [step]
+  | recoveryConfirm expectedAttemptId =>
+      simp [step, stepRecoveryConfirm, hLease]
+  | inboxGate gateEvent =>
+      rcases stepInboxGatePreservesCoreAttemptView s gateEvent with
+        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
+      exact ⟨hHistory, hLast, hCompleted, hNext, hActive⟩
   | schedule nextSelection =>
       simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3119,7 +3333,12 @@ theorem selectedItemPreservedBeforeSendStarted
         simp only [step]
         split <;> simp [hDifferent]
   | operation op =>
-      cases op <;> simp [step, hLease]
+      cases op <;> simp [step, stepRecoveryConfirm, hLease]
+  | recoveryConfirm expectedAttemptId =>
+      simp [step, stepRecoveryConfirm, hLease]
+  | inboxGate gateEvent =>
+      have hItems := stepInboxGatePreservesItems s gateEvent
+      simpa [step] using congrFun hItems id
   | schedule nextSelection =>
       simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3690,8 +3909,36 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
   | operation op =>
       cases op with
       | reconnect => simp [step, observations, hLease]
-      | recoveryContinue => simp [step, observations, hLease]
+      | recoveryContinue => simp [step, stepRecoveryConfirm, observations, hLease]
       | setDispatchHold enabled => simp [step, observations]
+  | recoveryConfirm expectedAttemptId =>
+      simp [step, stepRecoveryConfirm, observations, hLease]
+  | inboxGate gateEvent =>
+      cases gateEvent with
+      | sizePreflightBlocked batch =>
+          simp [step, stepInboxGate, observations, hLease]
+      | deliveryAckResult batch committed =>
+          by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
+          · cases committed with
+            | false => simp [step, stepInboxGate, observations, hGate]
+            | true => simp [step, stepInboxGate, observations, hGate]
+          · simp [step, stepInboxGate, observations, hGate]
+      | discardRequested batch kind ids =>
+          by_cases hAck : kind == .ackPending
+          · simp [step, stepInboxGate, observations, hAck]
+          · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+            · by_cases hPending : s.pendingDiscard.isSome
+              · simp [step, stepInboxGate, observations, hAck, hGate, hPending]
+              · simp [step, stepInboxGate, observations, hAck, hGate, hPending]
+            · simp [step, stepInboxGate, observations, hAck, hGate]
+      | discardResult batch kind ids committed =>
+          by_cases hPending : s.pendingDiscard = some (batch, kind)
+          · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
+            · by_cases hCommitted : committed
+              · simp [step, stepInboxGate, observations, hPending, hGate, hCommitted]
+              · simp [step, stepInboxGate, observations, hPending, hGate, hCommitted]
+            · simp [step, stepInboxGate, observations, hPending, hGate]
+          · simp [step, stepInboxGate, observations, hPending]
   | schedule nextSelection =>
       simp [step, observations, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3858,21 +4105,30 @@ theorem pendingChangeHasObservation
               simp [step, hCanStart]
             exact (hChanged hSame).elim
       | recoveryContinue =>
-          by_cases hCanContinue : s.active.isNone
-          · have hSame :
-                (step s (.operation .recoveryContinue)).1.items id = s.items id := by
-              simp [step, hCanContinue]
-            exact (hChanged hSame).elim
-          · have hSame :
-                (step s (.operation .recoveryContinue)).1.items id = s.items id := by
-              simp [step, hCanContinue]
-            exact (hChanged hSame).elim
+          have hSame :
+              (step s (.operation .recoveryContinue)).1.items id = s.items id := by
+            simpa [step] using
+              congrFun
+                (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
+          exact (hChanged hSame).elim
       | setDispatchHold enabled =>
           have hSame :
               (step s (.operation (.setDispatchHold enabled))).1.items id =
                 s.items id := by
             simp [step]
           exact (hChanged hSame).elim
+  | recoveryConfirm expectedAttemptId =>
+      have hSame :
+          (step s (.recoveryConfirm expectedAttemptId)).1.items id = s.items id := by
+        simpa [step] using
+          congrFun
+            (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expectedAttemptId).1 id
+      exact (hChanged hSame).elim
+  | inboxGate gateEvent =>
+      have hItems := stepInboxGatePreservesItems s gateEvent
+      have hSame : (step s (.inboxGate gateEvent)).1.items id = s.items id := by
+        simpa [step] using congrFun hItems id
+      exact (hChanged hSame).elim
   | schedule selection =>
       by_cases hEligible : selectionEligible s selection
       · have hSame : (step s (.schedule selection)).1.items id = s.items id := by
@@ -4169,10 +4425,51 @@ theorem acceptedObservationLeavesPending
           by_cases hCanStart : !s.stopped && s.active.isNone <;>
             simp [step, observations, hCanStart] at hAccepted
       | recoveryContinue =>
-          by_cases hCanContinue : s.active.isNone <;>
-            simp [step, observations, hCanContinue] at hAccepted
+          have hEffects :
+              (step s (.operation .recoveryContinue)).2 = [] := by
+            simpa [step] using
+              (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).2
+          rw [hEffects] at hAccepted
+          simp [observations] at hAccepted
       | setDispatchHold enabled =>
           simp [step, observations] at hAccepted
+  | recoveryConfirm expectedAttemptId =>
+      simp only [transition] at hstep
+      rcases hstep with ⟨rfl, hobs⟩
+      subst obs
+      have hEffects :
+          (step s (.recoveryConfirm expectedAttemptId)).2 = [] := by
+        simpa [step] using
+          (stepRecoveryConfirmPreservesItemsAndHasNoEffects
+            s expectedAttemptId).2
+      rw [hEffects] at hAccepted
+      simp [observations] at hAccepted
+  | inboxGate gateEvent =>
+      simp only [transition] at hstep
+      rcases hstep with ⟨rfl, hobs⟩
+      subst obs
+      cases gateEvent with
+      | sizePreflightBlocked batch =>
+          simp [step, stepInboxGate, observations] at hAccepted
+      | deliveryAckResult batch committed =>
+          by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
+          · by_cases hCommitted : committed <;>
+              simp [step, stepInboxGate, observations, hGate, hCommitted] at hAccepted
+          · simp [step, stepInboxGate, observations, hGate] at hAccepted
+      | discardRequested batch discardKind ids =>
+          by_cases hAck : discardKind == .ackPending
+          · simp [step, stepInboxGate, observations, hAck] at hAccepted
+          · by_cases hGate : (⟨batch, discardKind⟩ : StopGate) ∈ s.stopGates
+            · by_cases hPending : s.pendingDiscard.isSome <;>
+                simp [step, stepInboxGate, observations, hAck, hGate, hPending] at hAccepted
+            · simp [step, stepInboxGate, observations, hAck, hGate] at hAccepted
+      | discardResult batch discardKind ids committed =>
+          by_cases hPending : s.pendingDiscard = some (batch, discardKind)
+          · by_cases hGate : (⟨batch, discardKind⟩ : StopGate) ∈ s.stopGates
+            · by_cases hCommitted : committed <;>
+                simp [step, stepInboxGate, observations, hPending, hGate, hCommitted] at hAccepted
+            · simp [step, stepInboxGate, observations, hPending, hGate] at hAccepted
+          · simp [step, stepInboxGate, observations, hPending] at hAccepted
   | schedule selection =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
@@ -5349,11 +5646,12 @@ theorem releaseIndependent : CoreReleaseIndependent := by
   | recoveryContinue =>
       simp [transition, step] at hstep
       rcases hstep with ⟨rfl, _⟩
-      by_cases hCanContinue : s.active.isNone
-      · have hCond : s.active = none := by simpa using hCanContinue
-        simp [projectState, hCond]
-      · have hCond : s.active ≠ none := by simpa using hCanContinue
-        simp [projectState, hCond]
+      cases hActive : s.active with
+      | none =>
+          cases hAttention : s.attentionAttemptId <;>
+            simp [projectState, stepRecoveryConfirm, hActive, hAttention]
+      | some active =>
+          simp [projectState, stepRecoveryConfirm, hActive]
   | setDispatchHold enabled =>
       have hfalse : enabled = false := by
         simpa using hop
@@ -5704,13 +6002,17 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
       | reconnect =>
           simp [step, hLease, hPending]
       | recoveryContinue =>
-          simp [step, hLease, hPending]
+          simp [step, stepRecoveryConfirm, hLease, hPending]
       | setDispatchHold enabled =>
           cases enabled with
           | false =>
               simp [step, hLease, hPending]
           | true =>
               simp [CoreRecoveryEvent] at hRecovery
+  | recoveryConfirm expectedAttemptId =>
+      simp [CoreRecoveryEvent] at hRecovery
+  | inboxGate gateEvent =>
+      simp [CoreRecoveryEvent] at hRecovery
   | schedule scheduled =>
       simp [CoreRecoveryEvent] at hRecovery
   | sendStarted startedAttempt =>

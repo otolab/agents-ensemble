@@ -388,6 +388,7 @@ def restoreSelectedUnknown
       { unknown with
         active := none
         attention := true
+        attentionAttemptId := some snapshot.attempt
         stopped := false
         stopGates :=
           if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
@@ -689,7 +690,7 @@ theorem restoredUnknownRecoveryContinueClearsAttention
     (hRestore : RestoreRel snapshot restored) :
     (step restored.core (.operation .recoveryContinue)).1.attention = false := by
   rw [hRestore.restoredState]
-  simp [restoreSelectedUnknown, step]
+  simp [restoreSelectedUnknown, step, stepRecoveryConfirm]
 
 /--
 任意の `RestoreRel` snapshot の全 member は、同じ ID / kind の dispatched item として
@@ -775,8 +776,10 @@ theorem restoreRelRecoverySelectionEligible
   have hRecoveryContinue :
       (step (restoreSelectedUnknown snapshot).core
         (.operation .recoveryContinue)).1 =
-        { (restoreSelectedUnknown snapshot).core with attention := false } := by
-    simp [step, restoreSelectedUnknown]
+        { (restoreSelectedUnknown snapshot).core with
+          attention := false
+          attentionAttemptId := none } := by
+    simp [step, stepRecoveryConfirm, restoreSelectedUnknown]
   rw [hRecoveryContinue]
   simp [
     recoverySelection,
@@ -848,11 +851,9 @@ theorem restoreRelConditionalRecoveryPathExists
     snapshot restored hRestore hAvailable hBelowThreshold hNoStopGates
   have hEligible' : selectionEligible afterContinue selection = true := by
     simpa [afterContinue, selection] using hEligible
-  have hRestoredLeaseNone :
-      restored.core.active = none :=
-    (restoreRelResetsGenerationLease snapshot restored hRestore).2.1
   have hContinueNextAttempt : afterContinue.nextAttempt = restored.core.nextAttempt := by
-    simp [afterContinue, step, hRestoredLeaseNone]
+    simpa [afterContinue, step] using
+      (stepRecoveryConfirmPreservesCoreAttemptView restored.core none).2.1
   have hLease :
       afterSchedule.active = some (.send attempt selection false) := by
     change (step afterContinue (.schedule selection)).1.active =
@@ -1274,12 +1275,14 @@ theorem selectedShutdownRestoreAndRecoveryTrace :
     simpa [restoredWitness] using
       (restoreSelectedUnknownPreservesNextAttempt selectedUnknownWitness).trans
         hSourceNext
-  have hRestoredLeaseNone :
-      restoredWitness.core.active = none :=
-    (restoreRelResetsGenerationLease selectedUnknownWitness restoredWitness hRestore).2.1
   have hAfterContinueNextAttempt : witnessAfterRecoveryContinue.nextAttempt = 1 := by
-    simp [witnessAfterRecoveryContinue, step, hRestoredLeaseNone,
-      hRestoredNextAttempt]
+    have hContinueNext :
+        (step restoredWitness.core (.operation .recoveryContinue)).1.nextAttempt =
+          restoredWitness.core.nextAttempt := by
+      simpa [step] using
+        (stepRecoveryConfirmPreservesCoreAttemptView restoredWitness.core none).2.1
+    simpa [witnessAfterRecoveryContinue] using
+      hContinueNext.trans hRestoredNextAttempt
   have hStartLease :
       witnessAfterRecoverySchedule.active =
         some (.send 1 witnessRecoverySelection false) := by
