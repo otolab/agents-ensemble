@@ -668,6 +668,13 @@ describe('stepConductorCore', () => {
     expect(failed.state.attentionAttemptId).toBe('send-1');
     expect(failed.state.lastFailureClass).toBe('transport');
 
+    const staleConfirmation = stepConductorCore(failed.state, {
+      type: 'recovery.confirm',
+      expectedAttemptId: 'stale',
+    });
+    expect(staleConfirmation.state).toBe(failed.state);
+    expect(staleConfirmation.effects).toEqual([]);
+
     const confirmed = stepConductorCore(failed.state, {
       type: 'recovery.confirm',
       expectedAttemptId: 'send-1',
