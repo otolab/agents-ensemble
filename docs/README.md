@@ -21,6 +21,7 @@
 | conductor send の再接続・失敗後の recovery 設計 | [conductor-auth-reconnect.md](conductor-auth-reconnect.md) | 認証設定そのものの正本ではない |
 | 現行の技術構成 | [architecture.md](architecture.md) | 判断の履歴は ADR |
 | 形式モデル | [作業規約](../formal/lean/README.md)、[抽象仕様](../formal/lean/Ensemble/Flow/Spec.lean) | Lean による dispatch フローのモデル |
+| 形式化の方法論（契約ベースの三層） | [contract-layers.md](contract-layers.md) | 上部・下部・中間の定義、循環、導入手順。導入の判断は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
 | テスト分類・実行方針 | [testing-strategy.md](testing-strategy.md) | unittest / integration / e2e |
 | 開発環境・テスト実行 | [development.md](development.md) | worktree・pnpm・ブランチ運用の注意 |
 | 文書の更新ルール | [documentation-policy.md](documentation-policy.md) | ADR 不変性・索引の役割 |
@@ -56,6 +57,7 @@
 |------|------|
 | [architecture.md](architecture.md) | operator-agent、Cursor SDK / Pi conductor、ACP worker の現行技術アーキテクチャ |
 | [conductor-dispatch-lifecycle.md](conductor-dispatch-lifecycle.md) | conductor dispatch の状態所有者・関数対応・利用者保証・core / execution 境界 |
+| [contract-layers.md](contract-layers.md) | 契約ベースの三層（上部・下部・中間）による形式化とリファクタリングの方法論 |
 | [elements.md](elements.md) | skill、worker、profile、Issue、PR などの構成要素 |
 | [orchestrator.md](orchestrator.md) | conductor / orchestrator の責務の整理 |
 | [harness-events.md](harness-events.md) | harness の SessionLogEvent / SessionEvent と出力語彙 |
@@ -81,6 +83,7 @@
 | [prompts/issue-workflow.md](prompts/issue-workflow.md) | Issue 作業フローの参考フレーム |
 | [prompts/worker-bootstrap.md](prompts/worker-bootstrap.md) | worker 起動プロンプトのパターン例 |
 | [prompts/release.md](prompts/release.md) | changeset・Release PR・npm 公開 |
+| [../.agents/skills/contract-layers/SKILL.md](../.agents/skills/contract-layers/SKILL.md) | 契約ベースの三層リファクタリングの観点（上部・下部・中間） |
 
 ## 参考
 

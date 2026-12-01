@@ -158,11 +158,12 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0084](0084-conductor-mcp-selection.md) | conductor MCP server の明示選択 | accepted |
 | [0085](0085-ensemble-run-workspaces-and-notes.md) | `ensemble run`、workspaces 永続化、Notes | accepted |
 | [0086](0086-lean-formal-model-for-dispatch-flow.md) | 形式モデル（Lean 4）を dispatch フローの中間言語として導入する | proposed |
-| [0087](0087-conductor-dispatch-transition-core.md) | conductor dispatch transition core と実行層の分離 | accepted |
+| [0087](0087-conductor-dispatch-transition-core.md) | conductor dispatch transition core と実行層の分離 | superseded → [0092](0092-contract-based-three-layer-formalization.md) |
 | [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | superseded in part → [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count と3回の意味のみ。将来契約、runtime 未実装） |
 | [0089](0089-builtin-pi-worker-storage-root-per-session.md) | Builtin Pi worker の保存 root を session ごとに固定する | accepted |
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
 | [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
+| [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする） |
 
 ## 追加するとき
 
