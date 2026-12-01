@@ -212,6 +212,95 @@ describe('conductor durable inbox transition projection', () => {
     expect(ackCommitted.state.durableInbox.stopGates).toEqual([]);
   });
 
+  it('keeps retry budgets batch-local while retry exhaustion stops shared dispatch', () => {
+    const batchAItem: ConductorInboxItem = {
+      id: 'batch-a-item',
+      payload: { text: 'retry batch A' },
+      holdClass: 'deliveryUnknown',
+    };
+    const batchBItem: ConductorInboxItem = {
+      id: 'batch-b-item',
+      payload: { text: 'retry batch B' },
+      holdClass: 'deliveryUnknown',
+    };
+    const restored = stepConductorCore(createConductorCoreState(), {
+      type: 'inbox.restore',
+      pendingItems: [batchAItem, batchBItem],
+      dispatchHold: true,
+      deliveryUnknownBatches: [
+        {
+          id: 'batch-a',
+          itemIds: [batchAItem.id],
+          automaticRetryBudgetUnits: 2,
+          processResumeNotice: { text: 'resume batch A' },
+        },
+        {
+          id: 'batch-b',
+          itemIds: [batchBItem.id],
+          automaticRetryBudgetUnits: 0,
+          processResumeNotice: { text: 'resume batch B' },
+        },
+      ],
+    });
+    expect(
+      restored.state.durableInbox.batches.map((batch) => [
+        batch.id,
+        batch.automaticRetryBudgetUnits,
+      ]),
+    ).toEqual([
+      ['batch-a', 2],
+      ['batch-b', 0],
+    ]);
+
+    const startedA = stepConductorCore(restored.state, {
+      type: 'inbox.batch.start',
+      batchId: 'batch-a',
+      attemptId: 'batch-a-attempt',
+      reason: 'restartRecovery',
+    });
+    const invokedA = stepConductorCore(startedA.state, {
+      type: 'inbox.send.invoked',
+      attemptId: 'batch-a-attempt',
+    });
+
+    expect(
+      invokedA.state.durableInbox.batches.map((batch) => [
+        batch.id,
+        batch.automaticRetryBudgetUnits,
+      ]),
+    ).toEqual([
+      ['batch-a', 3],
+      ['batch-b', 0],
+    ]);
+
+    const unknownA = stepConductorCore(invokedA.state, {
+      type: 'inbox.send.result',
+      attemptId: 'batch-a-attempt',
+      outcome: 'deliveryUnknown',
+    });
+    expect(unknownA.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'batch-a' },
+    ]);
+    const blockedB = stepConductorCore(unknownA.state, {
+      type: 'inbox.batch.start',
+      batchId: 'batch-b',
+      attemptId: 'batch-b-attempt',
+      reason: 'restartRecovery',
+    });
+
+    expect(blockedB.state).toBe(unknownA.state);
+    expect(actions(blockedB.effects)).toEqual([]);
+    expect(
+      blockedB.state.durableInbox.batches.map((batch) => [
+        batch.id,
+        batch.automaticRetryBudgetUnits,
+      ]),
+    ).toEqual([
+      ['batch-a', 3],
+      ['batch-b', 0],
+    ]);
+  });
+
   it('projects unknown durable send results into shared lifecycle across the retry limit', () => {
     const item: ConductorInboxItem = {
       id: 'recovery-item',
