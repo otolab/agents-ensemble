@@ -1,0 +1,12 @@
+name = "Ensemble"
+version = "0.1.0"
+defaultTargets = ["Ensemble", "Packages"]
+
+[[lean_lib]]
+name = "Ensemble"
+srcDir = "formal/lean"
+
+[[lean_lib]]
+name = "Packages"
+srcDir = "packages"
+roots = []
