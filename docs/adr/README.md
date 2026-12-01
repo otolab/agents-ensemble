@@ -163,6 +163,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0089](0089-builtin-pi-worker-storage-root-per-session.md) | Builtin Pi worker の保存 root を session ごとに固定する | accepted |
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
 | [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
+| [0092](0092-index-module-lean-contracts-meet-in-the-middle.md) | dispatch 形式化の二層（上・下）と index モジュール Lean 契約（中間合流型・叩き） | proposed |
 
 ## 追加するとき
 

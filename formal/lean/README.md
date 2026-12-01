@@ -1,6 +1,6 @@
 # Lean 形式モデルの作業規約
 
-この独立した Lake パッケージは dispatch フローの形式モデルを置く。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。`packages/*` の外にあり、pnpm workspace には参加しない。
+この独立した Lake パッケージは dispatch フローの形式モデルを置く。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。ボトムアップ層（`index.ts` モジュールごとの `index.contract.lean` / `index.spec.lean`）の方針は [ADR 0092（proposed）](../../docs/adr/0092-index-module-lean-contracts-meet-in-the-middle.md) を参照する。`packages/*` の外にあり、pnpm workspace には参加しない。
 
 ## 構成と役割
 
