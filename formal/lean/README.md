@@ -23,7 +23,7 @@
 
 ```sh
 lake build
-lake build -- --wfail
+lake build --wfail
 ```
 
 証明した各定理について、対象モジュールを import する Lean ファイルに `#print axioms 定理名` を書いて `lake env lean ファイル名.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。

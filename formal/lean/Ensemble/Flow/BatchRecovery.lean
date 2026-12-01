@@ -80,7 +80,7 @@ def projectBatchInputEvent (id : EventId) (s : State) (event : Event)
   match event with
   | .operation (.input inputId) =>
       if inputId = id then (event, obs) else (.tick 0, [])
-  | .arrival kind inputId =>
+  | .arrival _kind inputId =>
       if inputId = id then (event, obs) else (.tick 0, [])
   | .batchSendStarted _ members _ =>
       if members.contains ⟨id, .operatorInput⟩ then
@@ -657,7 +657,7 @@ theorem batchInputReplayStep_dispatched_event
           simp at pending
         · have projectedEq :
               (Event.tick 0, []) = (event, obs) := by
-            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
+            simpa [projectBatchInputEvent, ite_eq_right memberPresent] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -672,7 +672,7 @@ theorem batchInputReplayStep_dispatched_event
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
               ⟨recordIdentity, memberPresent⟩
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -683,7 +683,7 @@ theorem batchInputReplayStep_dispatched_event
                   (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
               fun condition => memberPresent condition.2
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -701,7 +701,7 @@ theorem batchInputReplayStep_dispatched_event
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
               ⟨recordIdentity, memberPresent⟩
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have eventEq := congrArg Prod.fst projectedEq
           change Event.restartRecoveryDispatch id nextAttempt = event at eventEq
           have obsEq := congrArg Prod.snd projectedEq
@@ -721,7 +721,7 @@ theorem batchInputReplayStep_dispatched_event
                   (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
               fun condition => memberPresent condition.2
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -739,7 +739,7 @@ theorem batchInputReplayStep_dispatched_event
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
               ⟨recordIdentity, memberPresent⟩
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have eventEq := congrArg Prod.fst projectedEq
           change Event.operatorResend id nextAttempt = event at eventEq
           have obsEq := congrArg Prod.snd projectedEq
@@ -759,7 +759,7 @@ theorem batchInputReplayStep_dispatched_event
                   (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
               fun condition => memberPresent condition.2
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -793,7 +793,7 @@ theorem batchInputReplayStep_dispatch_source
           rw [itemDispatched] at pending
           simp at pending
         · have projectedEq : (Event.tick 0, []) = (event, obs) := by
-            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
+            simpa [projectBatchInputEvent, ite_eq_right memberPresent] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -809,7 +809,7 @@ theorem batchInputReplayStep_dispatch_source
           have projectedEq :
               (Event.sendResult nextAttempt result, []) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -820,7 +820,7 @@ theorem batchInputReplayStep_dispatch_source
             fun condition => memberPresent condition.2
           have projectedEq : (Event.tick 0, []) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -838,7 +838,7 @@ theorem batchInputReplayStep_dispatch_source
               (Event.restartRecoveryDispatch id nextAttempt,
                 [Observation.dispatched id nextAttempt]) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have obsEq : obs = [Observation.dispatched id nextAttempt] := by
             have h := congrArg Prod.snd projectedEq
             change [Observation.dispatched id nextAttempt] = obs at h
@@ -859,7 +859,7 @@ theorem batchInputReplayStep_dispatch_source
             fun condition => memberPresent condition.2
           have projectedEq : (Event.tick 0, []) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -877,7 +877,7 @@ theorem batchInputReplayStep_dispatch_source
               (Event.operatorResend id nextAttempt,
                 [Observation.dispatched id nextAttempt]) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have obsEq : obs = [Observation.dispatched id nextAttempt] := by
             have h := congrArg Prod.snd projectedEq
             change [Observation.dispatched id nextAttempt] = obs at h
@@ -898,7 +898,7 @@ theorem batchInputReplayStep_dispatch_source
             fun condition => memberPresent condition.2
           have projectedEq : (Event.tick 0, []) = (event, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
+              ite_eq_right conditionFalse] using projectionEq
           have obsEq := congrArg Prod.snd projectedEq
           change [] = obs at obsEq
           rw [← obsEq] at observed
@@ -922,8 +922,7 @@ theorem batchInputReplayStep_preserves_dispatched
         · have pending := membersPending ⟨id, .operatorInput⟩ memberPresent
           rw [itemDispatched] at pending
           simp at pending
-        · simp [batchSendStartedState, dispatchBatchItems, memberPresent,
-            itemDispatched]
+        · simp [batchSendStartedState, dispatchBatchItems, itemDispatched]
     | @batchSendResult s batch record attempt result historyUnique
         recordPresent recordIdentity recordUnique latest notCompleted =>
         simpa [batchSendResultState] using itemDispatched
@@ -986,7 +985,7 @@ theorem batchInputOwnerInvariant_step
         · intro other record recordPresent recordIdentity memberPresent
           by_cases isNew : other = batch
           · rw [isNew] at recordPresent
-            simp [batchSendStartedState, setBatchRecord, newRecord] at recordPresent
+            simp [batchSendStartedState, setBatchRecord] at recordPresent
             have recordEq : record = newRecord := recordPresent.symm
             rw [recordEq] at memberPresent
             have pending := membersPending ⟨id, .operatorInput⟩ memberPresent
@@ -1023,7 +1022,7 @@ theorem batchInputOwnerInvariant_step
           · by_cases secondNew : batch₂ = batch
             · exact firstNew.trans secondNew.symm
             · rw [firstNew] at firstPresent
-              simp [batchSendStartedState, setBatchRecord, newRecord] at firstPresent
+              simp [batchSendStartedState, setBatchRecord] at firstPresent
               have firstEq : record₁ = newRecord := firstPresent.symm
               rw [firstEq] at firstMember
               have secondOld : s.batchHistory batch₂ = some record₂ := by
@@ -1035,7 +1034,7 @@ theorem batchInputOwnerInvariant_step
               simp at pending
           · by_cases secondNew : batch₂ = batch
             · rw [secondNew] at secondPresent
-              simp [batchSendStartedState, setBatchRecord, newRecord] at secondPresent
+              simp [batchSendStartedState, setBatchRecord] at secondPresent
               have secondEq : record₂ = newRecord := secondPresent.symm
               rw [secondEq] at secondMember
               have firstOld : s.batchHistory batch₁ = some record₁ := by
@@ -1131,7 +1130,7 @@ theorem batchInputAttemptTraceCorrespondence_result
       have projected :
           (Event.sendResult attempt result, []) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_pos conditionTrue] using projection
+          ite_eq_left conditionTrue] using projection
       exact (congrArg Prod.snd projected).symm
     · have conditionFalse :
           ¬ (record.id = batch ∧
@@ -1139,7 +1138,7 @@ theorem batchInputAttemptTraceCorrespondence_result
         fun condition => memberPresent condition.2
       have projected : (Event.tick 0, []) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_neg conditionFalse] using projection
+          ite_eq_right conditionFalse] using projection
       exact (congrArg Prod.snd projected).symm
   constructor
   · intro other currentRecord currentPresent currentIdentity currentMember
@@ -1332,13 +1331,13 @@ theorem batchInputAttemptTraceCorrespondence_recoveryStart
         (Event.restartRecoveryDispatch id attempt,
           [Observation.dispatched id attempt]) = (event, obs) := by
       simpa [projectBatchInputEvent, recordPresent,
-        if_pos conditionTrue] using projection
+        ite_eq_left conditionTrue] using projection
     refine ⟨?_, ?_⟩
     · have obsEq : obs = [Observation.dispatched id attempt] := by
         have h := congrArg Prod.snd projected
         change [Observation.dispatched id attempt] = obs at h
         exact h.symm
-      simpa [newEntry, obsEq]
+      simp [newEntry, obsEq]
     · have eventEq : event = .restartRecoveryDispatch id attempt := by
         have h := congrArg Prod.fst projected
         change .restartRecoveryDispatch id attempt = event at h
@@ -1354,7 +1353,7 @@ theorem batchInputAttemptTraceCorrespondence_recoveryStart
           (Event.restartRecoveryDispatch id attempt,
             [Observation.dispatched id attempt]) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_pos conditionTrue] using projection
+          ite_eq_left conditionTrue] using projection
       have obsEq : obs = [Observation.dispatched id attempt] := by
         have h := congrArg Prod.snd projected
         change [Observation.dispatched id attempt] = obs at h
@@ -1370,7 +1369,7 @@ theorem batchInputAttemptTraceCorrespondence_recoveryStart
       have matchProof :
           BatchInputTraceAttemptMatches id (event, obs) attempt
             .processRestartRecovery := by
-        exact ⟨by simpa [obsEq], eventEq⟩
+        exact ⟨by simp [obsEq], eventEq⟩
       exact ⟨attemptEq, memberPresent, matchProof⟩
     · have conditionFalse :
           ¬ (record.id = batch ∧
@@ -1378,7 +1377,7 @@ theorem batchInputAttemptTraceCorrespondence_recoveryStart
         fun condition => memberPresent condition.2
       have projected : (Event.tick 0, []) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_neg conditionFalse] using projection
+          ite_eq_right conditionFalse] using projection
       have obsEq : obs = [] := by
         have h := congrArg Prod.snd projected
         change [] = obs at h
@@ -1421,13 +1420,13 @@ theorem batchInputAttemptTraceCorrespondence_operatorResendStart
         (Event.operatorResend id attempt,
           [Observation.dispatched id attempt]) = (event, obs) := by
       simpa [projectBatchInputEvent, recordPresent,
-        if_pos conditionTrue] using projection
+        ite_eq_left conditionTrue] using projection
     refine ⟨?_, ?_⟩
     · have obsEq : obs = [Observation.dispatched id attempt] := by
         have h := congrArg Prod.snd projected
         change [Observation.dispatched id attempt] = obs at h
         exact h.symm
-      simpa [newEntry, obsEq]
+      simp [newEntry, obsEq]
     · have eventEq : event = .operatorResend id attempt := by
         have h := congrArg Prod.fst projected
         change .operatorResend id attempt = event at h
@@ -1443,7 +1442,7 @@ theorem batchInputAttemptTraceCorrespondence_operatorResendStart
           (Event.operatorResend id attempt,
             [Observation.dispatched id attempt]) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_pos conditionTrue] using projection
+          ite_eq_left conditionTrue] using projection
       have obsEq : obs = [Observation.dispatched id attempt] := by
         have h := congrArg Prod.snd projected
         change [Observation.dispatched id attempt] = obs at h
@@ -1459,7 +1458,7 @@ theorem batchInputAttemptTraceCorrespondence_operatorResendStart
       have matchProof :
           BatchInputTraceAttemptMatches id (event, obs) attempt
             .operatorResend := by
-        exact ⟨by simpa [obsEq], eventEq⟩
+        exact ⟨by simp [obsEq], eventEq⟩
       exact ⟨attemptEq, memberPresent, matchProof⟩
     · have conditionFalse :
           ¬ (record.id = batch ∧
@@ -1467,7 +1466,7 @@ theorem batchInputAttemptTraceCorrespondence_operatorResendStart
         fun condition => memberPresent condition.2
       have projected : (Event.tick 0, []) = (event, obs) := by
         simpa [projectBatchInputEvent, recordPresent,
-          if_neg conditionFalse] using projection
+          ite_eq_right conditionFalse] using projection
       have obsEq : obs = [] := by
         have h := congrArg Prod.snd projected
         change [] = obs at h
@@ -1483,7 +1482,7 @@ theorem batchInputAttemptTraceCorrespondence_initialSend
     (batch : BatchId) (members : List BatchMember) (attempt : AttemptId)
     (batchObs : List Observation)
     (batchUnused : s.batchHistory batch = none)
-    (membersPending : ∀ member, member ∈ members →
+    (_membersPending : ∀ member, member ∈ members →
       s.items member.id = some ⟨member.kind, .pending⟩)
     (coverage : batchObs.Perm (BatchMemberObservations members attempt))
     {event : Event} {obs : List Observation}
@@ -1502,7 +1501,7 @@ theorem batchInputAttemptTraceCorrespondence_initialSend
       currentEntry currentEntryPresent
     by_cases sameBatch : other = batch
     · rw [sameBatch] at currentPresent
-      simp [batchSendStartedState, setBatchRecord, newRecord] at currentPresent
+      simp [batchSendStartedState, setBatchRecord] at currentPresent
       have currentEq : currentRecord = newRecord := currentPresent.symm
       rw [currentEq] at currentMember currentEntryPresent
       have memberPresent :
@@ -1774,9 +1773,9 @@ theorem batchInputReplayPrefix_resendRecorded_iff_latestResend
     have entryOrigin : entry.origin = .operatorResend := by
       cases originCase : entry.origin with
       | initialSend =>
-          simp [BatchInputTraceAttemptMatches, originCase, eventEq] at eventMatch
+          simp [originCase, eventEq] at eventMatch
       | processRestartRecovery =>
-          simp [BatchInputTraceAttemptMatches, originCase, eventEq] at eventMatch
+          simp [originCase, eventEq] at eventMatch
       | operatorResend => rfl
     have entryEq := batchAttemptEntry_eq_lastStarted record attempt
       latestOrigin prior (historyUnique batch record recordPresent)
@@ -1814,21 +1813,8 @@ theorem batchInputReplayStep_send_result_target_dispatched
         membersValid attemptFresh attemptFreshInFlowState membersPending coverage =>
         by_cases memberPresent :
             (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ members
-        · have projectedEq :
-              (Event.schedule id,
-                batchObs.filter fun observation =>
-                  match observation with
-                  | .dispatched observedId _ => observedId = id
-                  | _ => False) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, memberPresent] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
-        · have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+        · simp [projectBatchInputEvent, memberPresent] at projectionEq
+        · simp [projectBatchInputEvent, ite_eq_right memberPresent] at projectionEq
     | @batchSendResult s batch record nextAttempt batchResult historyUnique
         recordPresent recordIdentity recordUnique latest membersLastAttempt
         membersDispatched notCompleted =>
@@ -1841,7 +1827,7 @@ theorem batchInputReplayStep_send_result_target_dispatched
               (Event.sendResult nextAttempt batchResult, []) =
                 (.sendResult attempt result, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have eventEq := congrArg Prod.fst projectedEq
           have sameAttempt : nextAttempt = attempt := by
             injection eventEq
@@ -1856,12 +1842,8 @@ theorem batchInputReplayStep_send_result_target_dispatched
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
     | @batchRecoverySendStarted s batch record source nextAttempt envelope batchObs
         historyUnique recordPresent recordIdentity membersValid recordUnique
         sourceUnknown membersLastAttempt membersDispatched attemptFresh
@@ -1871,24 +1853,14 @@ theorem batchInputReplayStep_send_result_target_dispatched
         · have conditionTrue : record.id = batch ∧
               (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
             ⟨recordIdentity, memberPresent⟩
-          have projectedEq :
-              (Event.restartRecoveryDispatch id nextAttempt,
-                [Observation.dispatched id nextAttempt]) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_left conditionTrue] at projectionEq
         · have conditionFalse :
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
     | @batchOperatorResendStarted s batch record source nextAttempt batchObs
         historyUnique recordPresent recordIdentity membersValid recordUnique
         sourceAllowed membersLastAttempt membersDispatched attemptFresh
@@ -1898,24 +1870,14 @@ theorem batchInputReplayStep_send_result_target_dispatched
         · have conditionTrue : record.id = batch ∧
               (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
             ⟨recordIdentity, memberPresent⟩
-          have projectedEq :
-              (Event.operatorResend id nextAttempt,
-                [Observation.dispatched id nextAttempt]) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_left conditionTrue] at projectionEq
         · have conditionFalse :
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
 
 /-- input replay result event は、その input を含む batch の最新 attempt result である。 -/
 theorem batchInputReplayStep_send_result_owner
@@ -1935,21 +1897,8 @@ theorem batchInputReplayStep_send_result_owner
         membersPending coverage =>
         by_cases memberPresent :
             (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ members
-        · have projectedEq :
-              (Event.schedule id,
-                batchObs.filter fun observation =>
-                  match observation with
-                  | .dispatched observedId _ => observedId = id
-                  | _ => False) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, memberPresent] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
-        · have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, if_neg memberPresent] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+        · simp [projectBatchInputEvent, memberPresent] at projectionEq
+        · simp [projectBatchInputEvent, ite_eq_right memberPresent] at projectionEq
     | @batchSendResult s batch record nextAttempt batchResult historyUnique
         recordPresent recordIdentity recordUnique latest membersLastAttempt
         membersDispatched notCompleted =>
@@ -1962,23 +1911,19 @@ theorem batchInputReplayStep_send_result_owner
               (Event.sendResult nextAttempt batchResult, []) =
                 (.sendResult attempt result, obs) := by
             simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
+              ite_eq_left conditionTrue] using projectionEq
           have eventEq := congrArg Prod.fst projectedEq
           injection eventEq with sameAttempt sameResult
           refine ⟨batch, record, recordPresent, recordIdentity, memberPresent,
             recordUnique, ?_, ?_⟩
           · simpa [sameAttempt] using latest
-          · simpa [batchSendResultState, setBatchRecord, sameAttempt, sameResult]
+          · simp [batchSendResultState, setBatchRecord, sameAttempt, sameResult]
         · have conditionFalse :
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
     | @batchRecoverySendStarted s batch record source nextAttempt envelope batchObs
         historyUnique recordPresent recordIdentity membersValid recordUnique
         sourceUnknown membersLastAttempt membersDispatched attemptFresh
@@ -1988,24 +1933,14 @@ theorem batchInputReplayStep_send_result_owner
         · have conditionTrue : record.id = batch ∧
               (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
             ⟨recordIdentity, memberPresent⟩
-          have projectedEq :
-              (Event.restartRecoveryDispatch id nextAttempt,
-                [Observation.dispatched id nextAttempt]) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_left conditionTrue] at projectionEq
         · have conditionFalse :
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
     | @batchOperatorResendStarted s batch record source nextAttempt batchObs
         historyUnique recordPresent recordIdentity membersValid recordUnique
         sourceAllowed membersLastAttempt membersDispatched attemptFresh
@@ -2015,24 +1950,14 @@ theorem batchInputReplayStep_send_result_owner
         · have conditionTrue : record.id = batch ∧
               (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members :=
             ⟨recordIdentity, memberPresent⟩
-          have projectedEq :
-              (Event.operatorResend id nextAttempt,
-                [Observation.dispatched id nextAttempt]) =
-                (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_pos conditionTrue] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_left conditionTrue] at projectionEq
         · have conditionFalse :
               ¬ (record.id = batch ∧
                 (⟨id, ItemKind.operatorInput⟩ : BatchMember) ∈ record.members) :=
             fun condition => memberPresent condition.2
-          have projectedEq : (Event.tick 0, []) =
-              (.sendResult attempt result, obs) := by
-            simpa [projectBatchInputEvent, recordPresent,
-              if_neg conditionFalse] using projectionEq
-          have eventEq := congrArg Prod.fst projectedEq
-          cases eventEq
+          simp [projectBatchInputEvent, recordPresent,
+            ite_eq_right conditionFalse] at projectionEq
 
 /-- failed result の直前 trace と ledger が、通常 failed / resend failed を区別する。 -/
 theorem batchInputReplayStep_failedResult_owner
@@ -2995,7 +2920,7 @@ theorem batch_observation_consistent :
             subst id
             have startItem := dispatchBatchItems_of_member s.items members member
               memberPresent (membersPending member memberPresent)
-            simp [Pending, batchSendStartedState, startItem] at discardedAfter
+            simp [batchSendStartedState, startItem] at discardedAfter
           · have hAny := anyFalse id memberExists
             simp [Pending, batchSendStartedState, dispatchBatchItems, hAny] at pendingBefore discardedAfter
             rw [pendingBefore] at discardedAfter
@@ -3009,8 +2934,7 @@ theorem batch_observation_consistent :
           · rcases memberExists with ⟨member, memberPresent, memberId⟩
             subst id
             have pendingItem := membersPending member memberPresent
-            simp [batchSendStartedState, dispatchBatchItems_of_member,
-              Pending, pendingItem] at dispatchedBefore
+            simp [pendingItem] at dispatchedBefore
           · have hAny := anyFalse id memberExists
             simp [batchSendStartedState, dispatchBatchItems, hAny] at pendingAfter
             rw [pendingAfter] at dispatchedBefore
@@ -3144,7 +3068,7 @@ theorem batch_observation_consistent :
           have expected := coverage.mem_iff.mp observed
           simp [BatchMemberObservations] at expected
         · rintro ⟨kind, pendingBefore, discardedAfter⟩
-          simp [batchRecoverySendStartedState, setBatchRecord] at discardedAfter
+          simp [batchRecoverySendStartedState] at discardedAfter
           rw [pendingBefore] at discardedAfter
           simp at discardedAfter
       · intro id
@@ -3153,14 +3077,14 @@ theorem batch_observation_consistent :
           have expected := coverage.mem_iff.mp observed
           simp [BatchMemberObservations] at expected
         · rintro ⟨dispatchedBefore, pendingAfter⟩
-          simp [batchRecoverySendStartedState, setBatchRecord] at pendingAfter
+          simp [batchRecoverySendStartedState] at pendingAfter
           rw [pendingAfter] at dispatchedBefore
           simp at dispatchedBefore
       · intro id observed
         have expected := coverage.mem_iff.mp observed
         simp [BatchMemberObservations] at expected
       · intro completedAttempt
-        simp [batchRecoverySendStartedState, setBatchRecord]
+        simp [batchRecoverySendStartedState]
       · intro id
         by_cases memberExists : ∃ member, member ∈ _record.members ∧ member.id = id
         · rcases memberExists with ⟨member, memberPresent, memberId⟩
@@ -3180,7 +3104,7 @@ theorem batch_observation_consistent :
           simp [batchRecoverySendStartedState, setBatchMemberAttempts, hAnyFalse]
       · intro id
         cases hitem : s.items id with
-        | none => left; simp [batchRecoverySendStartedState, setBatchRecord, hitem]
+        | none => left; simp [batchRecoverySendStartedState, hitem]
         | some item =>
             right
             right
@@ -3228,7 +3152,7 @@ theorem batch_observation_consistent :
           have expected := coverage.mem_iff.mp observed
           simp [BatchMemberObservations] at expected
         · rintro ⟨kind, pendingBefore, discardedAfter⟩
-          simp [batchOperatorResendStartedState, setBatchRecord] at discardedAfter
+          simp [batchOperatorResendStartedState] at discardedAfter
           rw [pendingBefore] at discardedAfter
           simp at discardedAfter
       · intro id
@@ -3237,14 +3161,14 @@ theorem batch_observation_consistent :
           have expected := coverage.mem_iff.mp observed
           simp [BatchMemberObservations] at expected
         · rintro ⟨dispatchedBefore, pendingAfter⟩
-          simp [batchOperatorResendStartedState, setBatchRecord] at pendingAfter
+          simp [batchOperatorResendStartedState] at pendingAfter
           rw [pendingAfter] at dispatchedBefore
           simp at dispatchedBefore
       · intro id observed
         have expected := coverage.mem_iff.mp observed
         simp [BatchMemberObservations] at expected
       · intro completedAttempt
-        simp [batchOperatorResendStartedState, setBatchRecord]
+        simp [batchOperatorResendStartedState]
       · intro id
         by_cases memberExists : ∃ member, member ∈ _record.members ∧ member.id = id
         · rcases memberExists with ⟨member, memberPresent, memberId⟩
@@ -3264,7 +3188,7 @@ theorem batch_observation_consistent :
           simp [batchOperatorResendStartedState, setBatchMemberAttempts, hAnyFalse]
       · intro id
         cases hitem : s.items id with
-        | none => left; simp [batchOperatorResendStartedState, setBatchRecord, hitem]
+        | none => left; simp [batchOperatorResendStartedState, hitem]
         | some item =>
             right
             right
@@ -3405,7 +3329,7 @@ theorem mixedReplayAccepted_eq_mixedInitial :
     mixedReplayAcceptedState = mixedInitial := by
   unfold mixedReplayAcceptedState acceptBatchMemberState
     mixedReplayInitialState mixedInitial
-  simp only [State.mk.injEq]
+  simp only
 
 /-- 混在 witness の初回抽象 send-start 後。 -/
 def mixedAfterStart : State :=
@@ -3540,11 +3464,11 @@ theorem mixed_batch_send_started :
   · rfl
   · exact mixedMembersValid
   · simp [BatchAttemptRecorded, mixedInitial]
-  · constructor <;> simp [BatchAttemptFreshInFlowState, mixedInitial]
+  · constructor <;> simp [mixedInitial]
   · intro member memberPresent
     simp [mixedMembers] at memberPresent
     rcases memberPresent with rfl | rfl <;> simp [mixedInitial]
-  · simp [mixedMembers, mixedUnknownRecord, BatchMemberObservations]
+  · simp [mixedMembers, BatchMemberObservations]
 
 /-- 混在 witness の初回 attempt 1 は unknown として同じ batch record に残る。 -/
 theorem mixed_batch_result_unknown :
@@ -3611,7 +3535,7 @@ theorem mixed_batch_recovery_started :
     · intro id
       simp [mixedAfterUnknown, mixedAfterStart, batchSendResultState,
         batchSendStartedState, setBatchMemberAttempts, mixedMembers, mixedInitial]
-  · simp [mixedMembers, mixedUnknownRecord, BatchMemberObservations]
+  · simp [mixedMembers, BatchMemberObservations]
   · rfl
 
 /-- attempt 3 は unknown batch ledger で未使用。 -/
@@ -3729,7 +3653,7 @@ theorem mixed_replay_unknown_result :
   refine ⟨.batchSendResult 7 1 .unknown, [],
     mixed_batch_result_unknown, ?_⟩
   simp [projectBatchInputEvent, mixedAfterStart, batchSendStartedState,
-    setBatchRecord, recordBatchResult, mixedInitial, mixedMembers]
+    setBatchRecord, mixedInitial, mixedMembers]
 
 /-- recovery の input 射影は既存 restart recovery 例外の event / observation になる。 -/
 theorem mixed_replay_recovery_started :
