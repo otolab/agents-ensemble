@@ -673,7 +673,7 @@ theorem ackCommitThenSchedulesBIsMainCoreRun :
       (ackRetryThenCommittedRelease).2.2.1
   · simpa [inboxGateStepUsesMainReducer] using ackCommitThenSchedulesB
 
-/-- B の size gate を discard commit で解除した後の core gate state。 -/
+/-- helper 比較用 state で B の size gate を discard commit により解除した後の state。 -/
 def afterSizeGateCommittedDiscard : State :=
   let afterSizeGate :=
     (stepInboxGate (afterRecoveryConfirmation 2)
@@ -682,7 +682,11 @@ def afterSizeGateCommittedDiscard : State :=
     (stepInboxGate afterSizeGate (.discardRequested 8 .sizeBlocked [8])).1
   (stepInboxGate afterDiscardRequest (.discardResult 8 .sizeBlocked [8] true)).1
 
-/-- 別 batch の size gate は A の operator resend を止め、commit discard 後も A の retry gate を保つ。 -/
+/--
+helper を直接呼ぶ比較用 state では、別 batch の size gate が A の operator resend を止め、
+commit discard 後も A の retry gate を保つ。この補題だけでは initial state からの到達性を
+主張しない。
+-/
 theorem anotherGateBlocksResendUntilCommittedDiscard :
     (stepInboxGate (afterRecoveryConfirmation 2)
       (.sizePreflightBlocked 8)).2 =
@@ -714,5 +718,80 @@ theorem anotherGateBlocksResendUntilCommittedDiscard :
     recordBatchResult, recordAutomaticBudgetUnit, recordDispatchCause, addStopGate,
     removeStopGate, Ensemble.Flow.setBatchRecord, Ensemble.Flow.setBatchMemberAttempts,
     Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+
+/-- third unknown 後、confirmation を経て別 batch の size gate が加わる到達可能 state。 -/
+def reachableBeforeDiscardGateResolution : State :=
+  reducerRunState reachableAfterThirdUnknown
+    [ .recoveryConfirm (some 1)
+    , .recoveryConfirm (some 2)
+    , .arrival .worker 8
+    , .inboxGate (.sizePreflightBlocked 8)
+    ]
+
+/-- discard 要求の後、外部 commit 結果を待つ到達可能 state。 -/
+def reachableAfterDiscardRequested : State :=
+  (step reachableBeforeDiscardGateResolution
+    (.inboxGate (.discardRequested 8 .sizeBlocked [8]))).1
+
+/-- B の size gate を commit discard した後の到達可能 state。 -/
+def reachableAfterDiscardCommitted : State :=
+  (step reachableAfterDiscardRequested
+    (.inboxGate (.discardResult 8 .sizeBlocked [8] true))).1
+
+/-- helper state の discard 性質を initial state 起点の main CoreRun に持ち上げる event 列。 -/
+def reachableDiscardCommitTrace : List (Event × List CoreObservation) :=
+  reducerRunTrace reachableAfterThirdUnknown
+    [ .recoveryConfirm (some 1)
+    , .recoveryConfirm (some 2)
+    , .arrival .worker 8
+    , .inboxGate (.sizePreflightBlocked 8)
+    , .schedule reachableOperatorResendSelection
+    , .inboxGate (.discardRequested 8 .sizeBlocked [8])
+    , .inboxGate (.discardResult 8 .sizeBlocked [8] true)
+    ]
+
+/--
+initial state からの三回 unknown recovery に続けて、B の gate による A resend の停止と
+discard commit 後の再許可を主 `CoreRun` / `CoreReachable` 上で示す。gate helper だけを
+直接呼ぶ比較用定理とは別に、discard の到達可能性も含める。
+-/
+theorem reachableDiscardCommitReleasesOnlyOwnedGate :
+    CoreRun transition initialState
+      (reachableRetryExhaustedTrace ++ reachableDiscardCommitTrace)
+      reachableAfterDiscardCommitted ∧
+      CoreReachable (fun state => state = initialState) transition
+        reachableAfterDiscardCommitted ∧
+      reachableBeforeDiscardGateResolution.stopGates =
+        [⟨7, .retryExhausted⟩, ⟨8, .sizeBlocked⟩] ∧
+      selectionEligible reachableBeforeDiscardGateResolution
+        reachableOperatorResendSelection = false ∧
+      (step reachableBeforeDiscardGateResolution
+        (.inboxGate (.discardRequested 8 .sizeBlocked [8]))).2 =
+          [.action (.persistBatchDiscard 8 .sizeBlocked [8])] ∧
+      reachableAfterDiscardCommitted.stopGates = [⟨7, .retryExhausted⟩] ∧
+      (step reachableAfterDiscardRequested
+        (.inboxGate (.discardResult 8 .sizeBlocked [8] true))).2 =
+          [.observation (.inboxDiscarded 8 [8])] ∧
+      selectionEligible reachableAfterDiscardCommitted
+        reachableOperatorResendSelection = true := by
+  have hPrefix :
+      CoreRun transition initialState reachableRetryExhaustedTrace
+        reachableAfterThirdUnknown :=
+    retryExhaustedConfirmationTraceIsReachable.1
+  have hSuffix :
+      CoreRun transition reachableAfterThirdUnknown reachableDiscardCommitTrace
+        reachableAfterDiscardCommitted := by
+    exact reducerRunTraceIsCoreRun reachableAfterThirdUnknown _
+  have hRun :=
+    coreRun_append hPrefix hSuffix
+  refine ⟨hRun, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact ⟨initialState, reachableRetryExhaustedTrace ++ reachableDiscardCommitTrace,
+      rfl, hRun⟩
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
 
 end Ensemble.ToBe.ConductorGateTrace

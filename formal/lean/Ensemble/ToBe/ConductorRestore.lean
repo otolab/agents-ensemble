@@ -14,6 +14,7 @@ namespace Ensemble.ToBe.ConductorRestore
 open Ensemble.Flow
 open Ensemble.ToBe.ConductorCore
 
+/-- restore 関係で用いる conductor core state の略記。 -/
 abbrev CoreState := Ensemble.ToBe.ConductorCore.State
 
 /-- snapshot 上で区別する送信・結果の分類。 -/
@@ -488,6 +489,7 @@ theorem recordBatchStartPreservesNextAttempt
                 hCause, hSource, hRecord,
                 Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt]
 
+/-- batch result の ledger 更新は次の attempt ID を進めない。 -/
 theorem recordBatchResultPreservesNextAttempt
     (s : CoreState) (batch : BatchId)
     (attempt : Ensemble.ToBe.ConductorCore.AttemptId) (result : SendResult) :
@@ -543,6 +545,7 @@ theorem recordBatchStartPreservesCompleted
                 hCause, hSource, hRecord,
                 Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesCompleted]
 
+/-- 仮想 unknown restore の ledger 更新は次の attempt ID を保つ。 -/
 theorem restoreSelectedUnknownPreservesNextAttempt
     (snapshot : DurableSnapshot) :
     (restoreSelectedUnknown snapshot).core.nextAttempt =
