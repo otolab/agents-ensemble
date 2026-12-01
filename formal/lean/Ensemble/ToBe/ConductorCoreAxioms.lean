@@ -1,0 +1,44 @@
+import Ensemble.ToBe
+
+/-!
+# To-Be conductor 定理の公理監査
+
+未開始 lease の有限回復入力に関する新しい定理と、条件付き進行性・batch 対応定理の
+kernel 依存を確認する。
+-/
+
+#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
+#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun
+#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeaseCannotBecomeFlowEligible
+#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath
+#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateReachable
+#print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedAfterShutdown
+#print axioms Ensemble.ToBe.ConductorCore.scheduleRejectedWhileStopped
+#print axioms Ensemble.ToBe.ConductorCore.sendResultBeforeMatchingStartIsStutter
+#print axioms Ensemble.ToBe.ConductorCore.automaticSelectionRejectedAtBudgetThreshold
+#print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnitPreservesNextAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
+#print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
+#print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesNextAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultPreservesNextAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultUnknownPreservesCompleted
+#print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesCompleted
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesNextAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesCompleted
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelDoesNotAssumeOldProviderStopped
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelResetsGenerationLease
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelConservativelyIncrementsCoreBudget
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesBatchAndUnknownAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.restoredUnknownRecoveryContinueClearsAttention
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesEveryBatchMember
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelRecoverySelectionEligible
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelConditionalRecoveryPathExists
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelMembersAreNotPending
+#print axioms Ensemble.ToBe.ConductorRestore.staleSendResultAfterRestoreIsStutter
+#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownHasNonemptyRestoreRel
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownAddsEvenWhenSnapshotBudgetIsOne
+#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
+#print axioms Ensemble.ToBe.ConductorCore.conditionalCoreEventualDispatch
+#print axioms Ensemble.ToBe.ConductorCore.reachableScheduledBatchSendStartedCorresponds
+#print axioms Ensemble.ToBe.ConductorCore.reachableRecoveryBatchSendStartedCorresponds
+#print axioms Ensemble.ToBe.ConductorCore.reachableOperatorResendBatchSendStartedCorresponds
