@@ -42,6 +42,27 @@ inductive DispatchCause where
   | operatorResend
   deriving DecidableEq
 
+/-- durable inbox 全体の dispatch を止める gate の理由。 -/
+inductive StopGateKind where
+  | ackPending
+  | retryExhausted
+  | sizeBlocked
+  deriving DecidableEq
+
+/-- inbox gate は全体に作用するが、発生理由と所有 batch を保持する。 -/
+structure StopGate where
+  batch : Ensemble.Flow.BatchId
+  kind : StopGateKind
+  deriving DecidableEq
+
+/-- operator への通知理由。discard 失敗は gate そのものではない。 -/
+inductive OperatorNotice where
+  | ackPending
+  | retryExhausted
+  | sizeBlocked
+  | discardFailed
+  deriving DecidableEq
+
 /-- scheduler が選んだ一 batch。ADR 0088 の logical batch 単位で cause を共有する。 -/
 structure Selection where
   ids : List EventId
@@ -75,6 +96,11 @@ inductive Event where
 inductive Action where
   | startSend (attempt : AttemptId) (selection : Selection)
   | startReconnect (attempt : AttemptId)
+  | persistDeliveryAck (batch : Ensemble.Flow.BatchId) (ids : List EventId)
+  | retryDeliveryAck (batch : Ensemble.Flow.BatchId)
+  | persistBatchDiscard (batch : Ensemble.Flow.BatchId)
+      (kind : StopGateKind) (ids : List EventId)
+  | notifyOperator (notice : OperatorNotice) (batch : Ensemble.Flow.BatchId)
   deriving DecidableEq
 
 /-- core の状態遷移を記録する観測。schedule と Flow 共通観測を区別する。 -/
@@ -83,6 +109,8 @@ inductive CoreObservation where
   | flow (observation : Ensemble.Flow.Observation)
   /-- batch の各 dispatch observation に対応する Flow event tag を記録する。 -/
   | taggedDispatches (entries : List (Ensemble.Flow.Event × Ensemble.Flow.Observation))
+  /-- inbox discard の結果。Flow observation ではなく #906 inbox projection の観測。 -/
+  | inboxDiscarded (batch : Ensemble.Flow.BatchId) (ids : List EventId)
   deriving DecidableEq
 
 /-- reducer が返す作用依頼または状態遷移の観測。 -/
@@ -108,8 +136,51 @@ structure State where
   nextAttempt : AttemptId
   /-- ADR 0091 の自動送信 budget。logical batch ごとに保持し、provider invocation 数とは同一視しない。 -/
   autoSendBudgetUnits : Ensemble.Flow.BatchId → Nat
+  /-- inbox 全体にかかる停止 gate。batch ごとの retry count とは別状態。 -/
+  stopGates : List StopGate := []
+  /-- discard の永続化結果を待つ pending gate projection。 -/
+  pendingDiscard : Option (Ensemble.Flow.BatchId × StopGateKind) := none
   now : Time
   stopped : Bool
+
+/-- stop gate を重複なく加える。 -/
+def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
+  if gate ∈ gates then gates else gates ++ [gate]
+
+/-- batch と理由が一致する stop gate を除く。 -/
+def removeStopGate (gates : List StopGate) (batch : Ensemble.Flow.BatchId)
+    (kind : StopGateKind) : List StopGate :=
+  gates.filter fun gate => !(gate.batch == batch && gate.kind == kind)
+
+/-- successful delivery acknowledgement は同じ batch の ack / retry gate を解放する。 -/
+def removeAcknowledgedBatchGates (gates : List StopGate)
+    (batch : Ensemble.Flow.BatchId) : List StopGate :=
+  gates.filter fun gate =>
+    !(gate.batch == batch &&
+      (gate.kind == .ackPending || gate.kind == .retryExhausted))
+
+/-- retry gate 単独の batch に限り、明示 operator resend を許す。 -/
+def stopGatesPermitSelection (s : State) (selection : Selection) : Bool :=
+  match selection.cause with
+  | .operatorResend =>
+      !s.stopGates.isEmpty &&
+        s.stopGates.all (fun gate =>
+          gate.batch == selection.batch && gate.kind == .retryExhausted)
+  | .scheduled | .restartRecovery => s.stopGates.isEmpty
+
+/--
+inbox gate 専用の入力。結果 event は対応する外部 persistence 結果を受け取った後に限り
+与えられる。ここで表すのは gate projection とその action / observation で、batch item
+の durable 削除や保存成功自体は保証しない。
+-/
+inductive InboxGateEvent where
+  | sizePreflightBlocked (batch : Ensemble.Flow.BatchId)
+  | deliveryAckResult (batch : Ensemble.Flow.BatchId) (committed : Bool)
+  | discardRequested (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
+      (ids : List EventId)
+  | discardResult (batch : Ensemble.Flow.BatchId) (kind : StopGateKind)
+      (ids : List EventId) (committed : Bool)
+  deriving DecidableEq
 
 /-- 外部処理・operator core の状態を neutral 値に置く Flow state projection。 -/
 def projectState (s : State) : Ensemble.Flow.State where
@@ -278,8 +349,52 @@ def initialState : State where
   batchHistory := fun _ => none
   nextAttempt := 0
   autoSendBudgetUnits := fun _ => 0
+  stopGates := []
+  pendingDiscard := none
   now := 0
   stopped := false
+
+/--
+TS inbox reducer の gate 射影。gate の全追加・解除分岐を定義する。batch 自体の削除、
+discard tombstone、provider / persistence の実行はこの射影の外に置く。
+-/
+def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
+  | .sizePreflightBlocked batch =>
+      let gate : StopGate := ⟨batch, .sizeBlocked⟩
+      ({ s with stopGates := addStopGate s.stopGates gate },
+        [.action (.notifyOperator .sizeBlocked batch)])
+  | .deliveryAckResult batch committed =>
+      if ⟨batch, .ackPending⟩ ∈ s.stopGates then
+        if committed then
+          ({ s with stopGates := removeAcknowledgedBatchGates s.stopGates batch },
+            [])
+        else
+          (s,
+            [ .action (.retryDeliveryAck batch)
+            , .action (.notifyOperator .ackPending batch)
+            ])
+      else
+        (s, [])
+  | .discardRequested batch kind ids =>
+      if kind == .ackPending ||
+          (⟨batch, kind⟩ ∉ s.stopGates) ||
+          s.pendingDiscard.isSome then
+        (s, [])
+      else
+        ({ s with pendingDiscard := some (batch, kind) },
+          [.action (.persistBatchDiscard batch kind ids)])
+  | .discardResult batch kind ids committed =>
+      if s.pendingDiscard != some (batch, kind) ||
+          ⟨batch, kind⟩ ∉ s.stopGates then
+        (s, [])
+      else if committed then
+        ({ s with
+          pendingDiscard := none
+          stopGates := removeStopGate s.stopGates batch kind
+        }, [.observation (.inboxDiscarded batch ids)])
+      else
+        ({ s with pendingDiscard := none },
+          [.action (.notifyOperator .discardFailed batch)])
 
 /-- 項目が dispatch hold の対象外かどうか。 -/
 def holdExempt (kind : ItemKind) : Bool :=
@@ -337,6 +452,7 @@ def selectionEligible (s : State) (selection : Selection) : Bool :=
     s.available &&
     !s.attention &&
     !s.stopped &&
+    stopGatesPermitSelection s selection &&
     !s.completed s.nextAttempt &&
     (selection.cause == .operatorResend ||
       s.autoSendBudgetUnits selection.batch < 3) &&
@@ -797,6 +913,7 @@ def projectObservations (observations : List CoreObservation) :
     | .scheduled _ => none
     | .flow observation => some observation
     | .taggedDispatches _ => none
+    | .inboxDiscarded _ _ => none
 
 /-- 観測列の連結は Flow 射影後も連結に対応する。 -/
 theorem projectObservations_append (left right : List CoreObservation) :
@@ -905,12 +1022,33 @@ def step (s : State) : Event → State × List Effect
           if activeAttempt = attempt then
             let completed := result == .completed
             let recorded := recordBatchResult s selection.batch attempt result
-            ({ recorded with
-              active := none
-              attention := !completed
-              sendResults := fun query =>
-                if query = attempt then some result else s.sendResults query
-            }, [])
+            if completed then
+              ({ recorded with
+                active := none
+                attention := false
+                stopGates := addStopGate recorded.stopGates
+                  ⟨selection.batch, .ackPending⟩
+                sendResults := fun query =>
+                  if query = attempt then some result else s.sendResults query
+              }, [.action (.persistDeliveryAck selection.batch selection.ids)])
+            else
+              let retryExhausted :=
+                selection.cause == .operatorResend ||
+                  3 ≤ s.autoSendBudgetUnits selection.batch
+              ({ recorded with
+                active := none
+                attention := true
+                stopGates :=
+                  if retryExhausted then
+                    addStopGate recorded.stopGates
+                      ⟨selection.batch, .retryExhausted⟩
+                  else recorded.stopGates
+                sendResults := fun query =>
+                  if query = attempt then some result else s.sendResults query
+              },
+                if retryExhausted then
+                  [.action (.notifyOperator .retryExhausted selection.batch)]
+                else [])
           else
             (s, [])
       | _ => (s, [])
@@ -1311,8 +1449,9 @@ theorem batchSendResultCorresponds
     · intro member memberPresent
       simpa [projectBatchLedgerState] using membersDispatched member memberPresent
     · simpa [projectBatchLedgerState] using attemptNotCompleted
-  · simp [projectBatchLedgerState, step, hLease, recordBatchResult, hRecord,
-      Ensemble.Flow.batchSendResultState]
+  · cases result <;>
+      simp [projectBatchLedgerState, step, hLease, recordBatchResult, hRecord,
+        Ensemble.Flow.batchSendResultState]
 
 /-- operator input と worker を含む、結果不明後の同一 logical batch の例。 -/
 def mixedRecoveryMembers : List Ensemble.Flow.BatchMember :=
@@ -1566,7 +1705,7 @@ theorem activeSendLeasePreservedOrReleased
           · subst sentAttempt
             right
             refine ⟨rfl, result, rfl, ?_⟩
-            simp [step, hLease]
+            cases result <;> simp [step, hLease]
           · left
             exact ⟨true, by simp [step, hLease, hMatch]⟩
   | reconnectResult reconnectAttempt success =>
@@ -2444,7 +2583,7 @@ theorem coreBatchHistoryInvariant_preserved
                     have hNext :
                         (step s (.sendResult activeAttempt result)).1.batchHistory =
                           (recordBatchResult s selection.batch activeAttempt result).batchHistory := by
-                      simp [step, hActive]
+                      cases result <;> simp [step, hActive]
                     simp only [CoreBatchHistoryInvariant]
                     rw [hNext]
                     exact recordBatchResult_preserves_historyUnique
@@ -2694,9 +2833,21 @@ theorem coreBatchAttemptInvariant_preserved
                           { recordBatchResult s selection.batch activeAttempt result with
                             active := none
                             attention := !(result == .completed)
+                            stopGates :=
+                              if result == .completed then
+                                addStopGate
+                                  (recordBatchResult s selection.batch activeAttempt result).stopGates
+                                  ⟨selection.batch, .ackPending⟩
+                              else if selection.cause == .operatorResend ||
+                                  3 ≤ s.autoSendBudgetUnits selection.batch then
+                                addStopGate
+                                  (recordBatchResult s selection.batch activeAttempt result).stopGates
+                                  ⟨selection.batch, .retryExhausted⟩
+                              else
+                                (recordBatchResult s selection.batch activeAttempt result).stopGates
                             sendResults := fun query =>
                               if query = activeAttempt then some result else s.sendResults query } := by
-                      simp [step, hActive]
+                      cases result <;> simp [step, hActive]
                     have hResultCounter :
                         (recordBatchResult s selection.batch activeAttempt result).nextAttempt =
                           s.nextAttempt := by
@@ -3819,7 +3970,8 @@ theorem pendingChangeHasObservation
                   by_cases hMatch : activeAttempt = attempt
                   · have hSame :
                         (step s (.sendResult attempt result)).1.items id = s.items id := by
-                      cases hRecord : s.batchHistory selection.batch <;>
+                      cases result <;>
+                        cases hRecord : s.batchHistory selection.batch <;>
                         simp [step, hActive, hMatch, recordBatchResult, hRecord]
                     exact (hChanged hSame).elim
                   · have hSame :
@@ -4075,7 +4227,11 @@ theorem acceptedObservationLeavesPending
                   simp [step, observations, hActive] at hAccepted
               | true =>
                   by_cases hMatch : activeAttempt = attempt <;>
-                    simp [step, observations, hActive, hMatch] at hAccepted
+                    cases result <;>
+                      by_cases hRetry :
+                        selection.cause == .operatorResend ||
+                          3 ≤ s.autoSendBudgetUnits selection.batch <;>
+                      simp [step, observations, hActive, hMatch, hRetry] at hAccepted
   | reconnectResult attempt success =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
@@ -4247,17 +4403,21 @@ theorem singletonSelectionProjectsEligible
     (hEligible : selectionEligible s ⟨[id], .scheduled, batch, none⟩ = true) :
     Ensemble.Flow.Eligible (projectState s) id := by
   have hParts :
-      ((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
-        s.stopped = false) ∧ s.completed s.nextAttempt = false) ∧
+      (((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
+        s.stopped = false) ∧
+        stopGatesPermitSelection s ⟨[id], .scheduled, batch, none⟩ = true) ∧
+        s.completed s.nextAttempt = false) ∧
         s.autoSendBudgetUnits batch < 3) ∧
         (s.batchHistory batch = none ∧
           selectionItemEligible s .scheduled id = true)) := by
     simpa [selectionEligible] using hEligible
   rcases hParts with ⟨hLifecycleBudget, hItemEligible⟩
-  rcases hLifecycleBudget with ⟨hLifecycle, _hBudget⟩
-  rcases hLifecycle with ⟨hBeforeStopped, _hStopped⟩
+  rcases hLifecycleBudget with ⟨hLifecycleCompleted, hBudget⟩
+  rcases hLifecycleCompleted with ⟨hLifecycleGate, hCompleted⟩
+  rcases hLifecycleGate with ⟨hLifecycle, _hGatePermission⟩
+  rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
   rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
-  rcases hBeforeAttention with ⟨hActive, hAvailable⟩
+  rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
   rcases hItemEligible with ⟨_hBatchUnused, hItemEligible⟩
   cases hLookup : s.items id with
   | none =>
@@ -4283,7 +4443,7 @@ theorem singletonSelectionProjectsEligible
             change status = .pending at hPending
             simp [Ensemble.Flow.Pending, projectState, hLookup, hPending]
       · simp [Ensemble.Flow.LifecycleReady, projectState,
-          hActive, hAvailable]
+          hActive, hAgentAvailable, hAttention]
       · simpa [projectState] using hAllowedFlow
       · simp [projectState]
 
@@ -4301,7 +4461,7 @@ theorem selectionMemberProjectsEligible
   rcases hPrefix with ⟨hPrefix, _hNonempty⟩
   rcases hPrefix with ⟨hPrefix, hNotStopped⟩
   rcases hPrefix with ⟨hPrefix, hNotAttention⟩
-  rcases hPrefix with ⟨hActive, hAvailable⟩
+  rcases hPrefix with ⟨hLifecycle, hGatePermission⟩
   rw [hScheduled] at hCauseParts
   simp only [Bool.and_eq_true] at hCauseParts
   have hAll : selection.ids.all (selectionItemEligible s .scheduled) = true :=
@@ -4312,11 +4472,18 @@ theorem selectionMemberProjectsEligible
     (List.all_eq_true.mp hAll) id hMember
   have hBudget : s.autoSendBudgetUnits selection.batch < 3 := by
     simpa [hScheduled] using hNotStopped
+  have hGateEmpty : s.stopGates.isEmpty = true := by
+    simpa [stopGatesPermitSelection, hScheduled] using hGatePermission
+  have hNotCompleted : s.completed s.nextAttempt = false := by
+    simpa using hNotAttention
+  rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
+  rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
+  rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
   have hSingleton :
       selectionEligible s ⟨[id], .scheduled, selection.batch, none⟩ = true := by
     unfold selectionEligible
-    simp [hActive, hAvailable, hNotAttention, hBudget,
-      hBatchUnused, hItem]
+    simp [stopGatesPermitSelection, hActive, hAgentAvailable, hAttention, hStopped,
+      hGateEmpty, hNotCompleted, hBudget, hBatchUnused, hItem]
   exact singletonSelectionProjectsEligible s selection.batch id hSingleton
 
 /--

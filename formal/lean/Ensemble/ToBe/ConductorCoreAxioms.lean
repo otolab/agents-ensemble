@@ -22,6 +22,7 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesOtherBatch
+#print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownKeyStableAcrossSnapshotGeneration
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultUnknownPreservesCompleted
@@ -32,6 +33,7 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelResetsGenerationLease
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelUsesOncePerAttemptBudget
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownUsesBatchBudget
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownOperatorResendKeepsRetryGate
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesOtherBatchBudget
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesBatchAndUnknownAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.restoredUnknownRecoveryContinueClearsAttention
@@ -48,3 +50,12 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorCore.reachableScheduledBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.reachableRecoveryBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.reachableOperatorResendBatchSendStartedCorresponds
+#print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepPreservesCorePayload
+#print axioms Ensemble.ToBe.ConductorGateTrace.thresholdUnknownTraceA2B0
+#print axioms Ensemble.ToBe.ConductorGateTrace.thresholdConfirmationKeepsSharedGate
+#print axioms Ensemble.ToBe.ConductorGateTrace.belowThresholdUnknownIsOnlyLifecycleAttention
+#print axioms Ensemble.ToBe.ConductorGateTrace.operatorResendThenAckPending
+#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitReleasesSharedGateForB
+#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitThenSchedulesB
+#print axioms Ensemble.ToBe.ConductorGateTrace.ackRetryThenCommittedRelease
+#print axioms Ensemble.ToBe.ConductorGateTrace.anotherGateBlocksResendUntilCommittedDiscard

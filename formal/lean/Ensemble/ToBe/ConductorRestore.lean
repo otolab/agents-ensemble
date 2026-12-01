@@ -31,6 +31,8 @@ logical batch を構成する同じ member と同じ attempt の予算計上 key
 core の attempt allocator が restore をまたいで identity を保つ抽象条件の下で使う。
 -/
 structure UnknownAttemptKey where
+  /-- attempt が最初に選ばれた generation。restore 後も同じ attempt なら値を維持する。 -/
+  originGeneration : Nat
   batch : BatchId
   members : List BatchMember
   attempt : Ensemble.ToBe.ConductorCore.AttemptId
@@ -38,11 +40,14 @@ structure UnknownAttemptKey where
 
 /-- stop 時に保存された durable snapshot の抽象入力。 -/
 structure DurableSnapshot where
+  /-- snapshot を作った generation。 -/
   sourceGeneration : Nat
   core : CoreState
   selection : Ensemble.ToBe.ConductorCore.Selection
   members : List BatchMember
   attempt : Ensemble.ToBe.ConductorCore.AttemptId
+  /-- `attempt` の起点 generation。再 restore 時に同じ論理 attempt なら caller が維持する。 -/
+  attemptOriginGeneration : Nat
   classification : SnapshotClass
   /-- 選択中 logical batch の予算単位数。snapshot producer が core state と一致させる。 -/
   automaticBudgetUnits : Nat
@@ -55,6 +60,8 @@ structure DurableSnapshot where
 structure RestoredGeneration where
   generation : Nat
   core : CoreState
+  /-- 同じ未確定 attempt を再 restore する間、caller が保持すべき起点 generation。 -/
+  attemptOriginGeneration : Nat
   /-- 選択中 logical batch の予算単位数。 -/
   automaticBudgetUnits : Nat
   /-- restore 後にも引き継ぐ計上済み attempt key。永続保持を保証しない。 -/
@@ -80,7 +87,8 @@ def chargeUnknownAttemptOnce
 
 /-- selected-unknown snapshot の logical batch と attempt から安定 key を作る。 -/
 def selectedUnknownKey (snapshot : DurableSnapshot) : UnknownAttemptKey :=
-  ⟨snapshot.selection.batch, snapshot.members, snapshot.attempt⟩
+  ⟨snapshot.attemptOriginGeneration, snapshot.selection.batch,
+    snapshot.members, snapshot.attempt⟩
 
 /-- snapshot の batch 別予算と計上済み key から unknown attempt を一度だけ計上する。 -/
 def restoreRetryBudgetLedger (snapshot : DurableSnapshot) : RetryBudgetLedger :=
@@ -116,6 +124,13 @@ theorem chargeUnknownAttemptOnce_preservesOtherBatch
     chargeUnknownAttemptOnce ledger key = ledger := by
   simp [chargeUnknownAttemptOnce, hBatch]
 
+/-- snapshot 作成 generation が変わっても attempt 起点を保てば key は変わらない。 -/
+theorem selectedUnknownKeyStableAcrossSnapshotGeneration
+    (snapshot : DurableSnapshot) (nextGeneration : Nat) :
+    selectedUnknownKey { snapshot with sourceGeneration := nextGeneration } =
+      selectedUnknownKey snapshot := by
+  rfl
+
 /--
 選択済みだが `sendStarted` を受け取る前に停止した batch を、保守的 unknown として復元する
 抽象規則。履歴には同じ batch / member / attempt を残し、送信結果を unknown と記録する。
@@ -138,12 +153,19 @@ def restoreSelectedUnknown
         active := none
         attention := true
         stopped := false
+        stopGates :=
+          if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
+            Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates
+              ⟨snapshot.selection.batch, .retryExhausted⟩
+          else
+            unknown.stopGates
         autoSendBudgetUnits := fun batch =>
           if batch = snapshot.selection.batch then budget.units
           else snapshot.core.autoSendBudgetUnits batch
         sendResults := fun query =>
           if query = snapshot.attempt then some .unknown
           else unknown.sendResults query }
+    attemptOriginGeneration := snapshot.attemptOriginGeneration
     automaticBudgetUnits := budget.units
     chargedUnknownAttempts := budget.charged }
 
@@ -154,6 +176,34 @@ theorem restoreSelectedUnknownUsesBatchBudget
         snapshot.selection.batch =
       (restoreRetryBudgetLedger snapshot).units := by
   simp [restoreSelectedUnknown]
+
+/-- 明示 operator resend の結果不明は budget 閾値未満でも retry gate を残す。 -/
+theorem restoreSelectedUnknownOperatorResendKeepsRetryGate
+    (snapshot : DurableSnapshot)
+    (hCause : snapshot.selection.cause = .operatorResend) :
+    (⟨snapshot.selection.batch, .retryExhausted⟩ :
+      Ensemble.ToBe.ConductorCore.StopGate) ∈
+      (restoreSelectedUnknown snapshot).core.stopGates := by
+  let started :=
+    Ensemble.ToBe.ConductorCore.recordBatchStart
+      snapshot.core snapshot.selection snapshot.attempt
+  let unknown :=
+    Ensemble.ToBe.ConductorCore.recordBatchResult
+      started snapshot.selection.batch snapshot.attempt .unknown
+  let gate : Ensemble.ToBe.ConductorCore.StopGate :=
+    ⟨snapshot.selection.batch, .retryExhausted⟩
+  have hGate :
+      gate ∈ Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates gate := by
+    unfold Ensemble.ToBe.ConductorCore.addStopGate
+    by_cases h : gate ∈ unknown.stopGates <;> simp [h]
+  change gate ∈
+    (if snapshot.selection.cause == .operatorResend ||
+        3 ≤ (restoreRetryBudgetLedger snapshot).units then
+      Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates gate
+    else unknown.stopGates)
+  rw [hCause]
+  simp only [beq_self_eq_true]
+  exact hGate
 
 /-- restore は選択されていない別 batch の counter を変更しない。 -/
 theorem restoreSelectedUnknownPreservesOtherBatchBudget
@@ -293,6 +343,8 @@ theorem restoreSelectedUnknownPreservesCompleted
 -/
 structure RestoreRel (snapshot : DurableSnapshot) (restored : RestoredGeneration) : Prop where
   classification : snapshot.classification = .selectedUnknown
+  attemptOriginNotFuture :
+    snapshot.attemptOriginGeneration ≤ snapshot.sourceGeneration
   stopped : snapshot.core.stopped = true
   oldLease :
     snapshot.core.active =
@@ -315,6 +367,8 @@ structure RestoreRel (snapshot : DurableSnapshot) (restored : RestoredGeneration
     snapshot.core.autoSendBudgetUnits snapshot.selection.batch =
       snapshot.automaticBudgetUnits
   newGeneration : restored.generation = snapshot.sourceGeneration + 1
+  attemptOriginPreserved :
+    restored.attemptOriginGeneration = snapshot.attemptOriginGeneration
   conservativeBudget : restored.automaticBudgetUnits =
     (restoreRetryBudgetLedger snapshot).units
   coreBudgetMatches :
@@ -332,7 +386,7 @@ theorem restoreRelDoesNotAssumeOldProviderStopped
       snapshot.oldProviderMayContinue = false := by
   cases snapshot.oldProviderMayContinue <;> simp
 
-/-- restore は新 generation の lease を解放し、停止 gate を新 process state へ持ち越さない。 -/
+/-- restore は新 generation の lease を解放し、停止状態を解除する。 -/
 theorem restoreRelResetsGenerationLease
     (snapshot : DurableSnapshot) (restored : RestoredGeneration)
     (hRestore : RestoreRel snapshot restored) :
@@ -340,6 +394,13 @@ theorem restoreRelResetsGenerationLease
       restored.core.active = none ∧ restored.core.stopped = false := by
   rw [hRestore.restoredState]
   simp [restoreSelectedUnknown]
+
+/-- restore 中は未確定 attempt の起点 generation を変えず、同じ key を再利用できる。 -/
+theorem restoreRelPreservesAttemptOrigin
+    (snapshot : DurableSnapshot) (restored : RestoredGeneration)
+    (hRestore : RestoreRel snapshot restored) :
+    restored.attemptOriginGeneration = snapshot.attemptOriginGeneration := by
+  exact hRestore.attemptOriginPreserved
 
 /-- restore relation は同じ batch の予算を attempt key で一度だけ計上する。 -/
 theorem restoreRelUsesOncePerAttemptBudget
@@ -428,22 +489,24 @@ theorem restoreRelPreservesEveryBatchMember
       Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesLastAttempt] using hMarked.2
 
 /--
-RestoreRel の任意の対象 state で availability が戻り、保守的 budget が閾値未満なら、
-明示的な recoveryContinue 後に同一 batch を自動 recovery に選べる。Eligibility は結論として導く。
+RestoreRel の任意の対象 state で availability が戻り、保守的 budget が閾値未満で、
+他の inbox stop gate が残っていなければ、明示的な recoveryContinue 後に同一 batch を
+自動 recovery に選べる。Eligibility は結論として導く。
 -/
 theorem restoreRelRecoverySelectionEligible
     (snapshot : DurableSnapshot) (restored : RestoredGeneration)
     (hRestore : RestoreRel snapshot restored)
     (hAvailable : restored.core.available = true)
     (hBelowThreshold :
-      restored.core.autoSendBudgetUnits snapshot.selection.batch < 3) :
+      restored.core.autoSendBudgetUnits snapshot.selection.batch < 3)
+    (hNoStopGates : restored.core.stopGates = []) :
     selectionEligible
       (step restored.core (.operation .recoveryContinue)).1
       (recoverySelection snapshot) = true := by
   have hRestoreFixed : RestoreRel snapshot (restoreSelectedUnknown snapshot) := by
     rw [← hRestore.restoredState]
     exact hRestore
-  rw [hRestore.restoredState] at hAvailable hBelowThreshold ⊢
+  rw [hRestore.restoredState] at hAvailable hBelowThreshold hNoStopGates ⊢
   have hAttemptFresh :
       ¬ (restoreSelectedUnknown snapshot).core.completed
         (restoreSelectedUnknown snapshot).core.nextAttempt := by
@@ -482,6 +545,7 @@ theorem restoreRelRecoverySelectionEligible
   simp [
     recoverySelection,
     selectionEligible,
+    Ensemble.ToBe.ConductorCore.stopGatesPermitSelection,
     batchRecoverySelectionEligible,
     batchSourceEligible,
     hAvailable,
@@ -496,7 +560,8 @@ theorem restoreRelRecoverySelectionEligible
     hRecordMembers,
     hRecordAttempts,
     hActiveNone,
-    hStoppedFalse
+    hStoppedFalse,
+    hNoStopGates
   ]
   intro member hMember
   exact hMemberFacts member hMember
@@ -511,7 +576,8 @@ theorem restoreRelConditionalRecoveryPathExists
     (hRestore : RestoreRel snapshot restored)
     (hAvailable : restored.core.available = true)
     (hBelowThreshold :
-      restored.core.autoSendBudgetUnits snapshot.selection.batch < 3) :
+      restored.core.autoSendBudgetUnits snapshot.selection.batch < 3)
+    (hNoStopGates : restored.core.stopGates = []) :
     ∃ final,
       CoreRun transition restored.core
         [ (.operation .recoveryContinue,
@@ -543,7 +609,7 @@ theorem restoreRelConditionalRecoveryPathExists
   let afterSchedule := (step afterContinue (.schedule selection)).1
   let attempt := restored.core.nextAttempt
   have hEligible := restoreRelRecoverySelectionEligible
-    snapshot restored hRestore hAvailable hBelowThreshold
+    snapshot restored hRestore hAvailable hBelowThreshold hNoStopGates
   have hEligible' : selectionEligible afterContinue selection = true := by
     simpa [afterContinue, selection] using hEligible
   have hRestoredLeaseNone :
@@ -630,6 +696,7 @@ def selectedUnknownWitness : DurableSnapshot where
   selection := Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection
   members := [⟨7, .worker⟩]
   attempt := 0
+  attemptOriginGeneration := 0
   classification := .selectedUnknown
   automaticBudgetUnits := 0
   chargedUnknownAttempts := []
@@ -737,6 +804,7 @@ theorem selectedShutdownHasNonemptyRestoreRel :
   constructor
   · constructor
     · rfl
+    · decide
     · change
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.stopped = true
       exact hStoppedFacts.1
@@ -794,6 +862,7 @@ theorem selectedShutdownHasNonemptyRestoreRel :
     · change
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.nextAttempt = 1
       rw [hStoppedShape]
+    · rfl
     · rfl
     · rfl
     · rfl
