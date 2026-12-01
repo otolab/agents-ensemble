@@ -192,4 +192,4 @@ Core 間の abstract event identity は trace 上で受理項目を結び付け�
 - [ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md): Issue workflow の durable inbox と restart recovery の将来契約。自動 retry の計上単位と3単位相当の budget 閾値は ADR 0091 で部分 supersede。現行未実装。
 - [ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md): invocation 不明分を保守的に数える retry budget と、3単位相当の閾値での停止・operator 案内。実 invocation 数の上限ではない将来契約。marker の保存方式・commit 不明時の動作は未決。
 - [ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md): Lean を中間言語とする Phase 0 / Phase 1 の位置づけ。
-- [ADR 0087](adr/0087-conductor-dispatch-transition-core.md): transition core と execution layer の分離、trace 接続。
+- [ADR 0087](adr/0087-conductor-dispatch-transition-core.md): transition core と execution layer の分離、trace 接続（[ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が引き継いで置き換え）。

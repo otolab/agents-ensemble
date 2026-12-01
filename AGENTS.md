@@ -28,6 +28,14 @@
 
 作業の記録・受け入れ条件は **GitHub Issue** を正本とする。
 
+## リポジトリのスキル
+
+`.agents/skills/` に、このリポジトリ固有の作業スキルを置いている。該当する作業に入るときは、各スキルの `SKILL.md` を読んでから始める。
+
+| スキル | 使う場面 |
+|------|------|
+| [contract-layers](.agents/skills/contract-layers/SKILL.md) | Lean の契約（上部・下部・中間）と既存コードの突き合わせ、`Contract.lean` の作成、ズレの分類。方法論の正本は [docs/contract-layers.md](docs/contract-layers.md) |
+
 ## PR 完結性と認証統合
 
 PR は受け入れ条件だけでなく、変更が及ぶ利用者向け文書・運用導線まで完結させる。Pi backend の `ensemble auth` 統合は [Issue #356](https://github.com/otolab/agents-ensemble/issues/356) で実装済みであり、この PR は既存の backend 分岐を再利用する。builtin Pi worker の認証 root は `conductor.pi.agentDir` と揃える。レビュー時の判断基準は [PR レビュー手順](docs/prompts/pr-review.md) を参照する。

@@ -2,7 +2,8 @@
 
 - Status: proposed
 - Date: 2026-12-01
-- Related: [ADR 0086](0086-lean-formal-model-for-dispatch-flow.md), [ADR 0087](0087-conductor-dispatch-transition-core.md), [Issue #848](https://github.com/otolab/agents-ensemble/issues/848), [Issue #942](https://github.com/otolab/agents-ensemble/issues/942), [Issue #943](https://github.com/otolab/agents-ensemble/issues/943), [Issue #947](https://github.com/otolab/agents-ensemble/issues/947), [Issue #948](https://github.com/otolab/agents-ensemble/issues/948)
+- Supersedes: [ADR 0087](0087-conductor-dispatch-transition-core.md)
+- Related: [ADR 0086](0086-lean-formal-model-for-dispatch-flow.md), [Issue #848](https://github.com/otolab/agents-ensemble/issues/848), [Issue #942](https://github.com/otolab/agents-ensemble/issues/942), [Issue #943](https://github.com/otolab/agents-ensemble/issues/943), [Issue #947](https://github.com/otolab/agents-ensemble/issues/947), [Issue #948](https://github.com/otolab/agents-ensemble/issues/948)
 
 ## Context
 
@@ -14,7 +15,7 @@ conductor / operator-agent の dispatch は、停止・再開・エラー復帰�
 
 ### これまでの形式化と、足りないもの
 
-ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lean`）と、現行 TypeScript を写した集約モデル（`Ensemble/AsIs/`）を進めた。ADR 0087 は transition core と実行層の分離を定めた。
+ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lean`）と、現行 TypeScript を写した集約モデル（`Ensemble/AsIs/`）を進めた。ADR 0087 は transition core と実行層の分離を定め、Lean と TS の対応を To-Be Lean（`Ensemble/ToBe/`）の theorem による全域証明と、state / event trace の照合で確かめる進め方を採った。この進め方は、To-Be の定義が固まるまで TS 側の作業の完了を判定できず、上部から下部へ落とす直列の流れになっていた。
 
 足りないのは、下から積む層の置き場と作業の意味である。現行 TypeScript は、`index.ts` の export 境界と、Lean で素直に書ける同期コアが一致していない（長寿命のループ、副作用、主体をまたぐ処理）。集約モデルを忠実に写す作業だけでは、リファクタリングの判断に使える契約が下部に残らない。また、上部から下部を導出する直列の進め方（ADR 0086 §6 の Phase）は、稼働中のシステムのリファクタリングでは機能しにくいと判断した。
 
@@ -93,7 +94,7 @@ ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lea
 | 未接続の可視化 | 対応表を `formal/lean/BRIDGE.md` に 1 枚置く。対応先のない項目は `unmapped` として残す。ファイルの作成はフォローアップとする |
 | ズレの観測記録 | 下部の `Contract.lean` を追加・変更する PR の本文と、該当する定義の docstring に、数行で書く。ズレは[ガイド 5 章](../contract-layers.md#5-循環で現実を寄せる)の A〜D に分類する。A か B かは人が裁定する |
 | 端点の型の共有（任意） | 同名異義になりやすい識別子や終端状態だけを共有する場合は、`formal/lean/Ensemble/Vocabulary.lean` に置く。振る舞いは持ち込まない。必要になるまで作らない |
-| 実行事実の射影 | 本 ADR では決めない。conductor の state / event trace の照合は ADR 0087 §3 と [Issue #899](https://github.com/otolab/agents-ensemble/issues/899) が扱う |
+| 実行事実の射影 | 導入の時期と入力にするログは本 ADR では決めない。conductor の state / event trace の照合（[Issue #899](https://github.com/otolab/agents-ensemble/issues/899)）は、この圧力の手段として位置づける |
 
 **ハードゲート化の禁止（過渡期）**: 未接続（`unmapped`）や上下のズレを、CI の失敗条件にしない。つながらないとマージできない強制をかけると、ビルドを通すためだけの辻褄合わせが生まれる。
 
@@ -122,7 +123,8 @@ ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lea
 | `Ensemble/AsIs/Composition`（合成の試作） | 中間への早い試作であり、中間の正本とはみなさない |
 | `Ensemble/AsIs/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表 | 現状のまま残す。`BRIDGE.md` との役割分担は、`BRIDGE.md` を作る時点で整理する |
 | ADR 0086 | 置き換えない。§1（位置づけ）、§2（配置）、§4（方式）、§5（規約）、§7（適用範囲の限界）は引き継ぐ。§3 と §6 の一部を、下記のとおり本 ADR で上書きする |
-| ADR 0087 | 変更しない。transition core と実行層の分離、conductor と operator の state 所有、各 event の意味は有効なまま。0087 §3 の To-Be の進め方と、本 ADR §1（上部から下部を導出しない）との関係は、実施の段で Issue により整理する |
+| ADR 0087 | 本 ADR で発展的に置き換える（supersede）。引き継ぐ判断と置き換える判断は §10 に書く |
+| `Ensemble/ToBe/`（To-Be Lean） | 移行期の資産とする。上部から下部を導出する本線とはみなさない。得られた定義・trace・論点は、下部の契約と中間の対応表の材料として使う |
 
 **ADR 0086 のうち、本 ADR で上書きする節**
 
@@ -130,6 +132,27 @@ ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lea
 - **§6 段階**: Phase の直列順（As-Is → To-Be → Oracle → テストのテスト）と、Phase 0 の判断点（反例一覧と日本語説明を最初の成果物とし、ここで導入の継続を判断する）を上書きする。本 ADR §7 の 1 関心事・1 モジュールの小さな循環に置き換える。継続の判断は、パイロットの結果をもとにした本 ADR の accepted への更新で行う。
 
 §2（配置）は、現行の本文がすでにルートの Lake project を前提にしており、上書きしない。
+
+### 10. ADR 0087 の置き換え
+
+[ADR 0087](0087-conductor-dispatch-transition-core.md) を、本 ADR で発展的に置き換える。0087 の設計判断のうち、transition core の形と意味は三層の下部・中間の考え方とそのまま整合するため引き継ぐ。Lean と TS の対応の進め方（0087 §3）は、本 ADR の方針で置き換える。
+
+**引き継ぐもの**
+
+- **0087 §1 transition core と実行層**: 純粋な一段関数 `step(state, event) -> (nextState, effects)` と、非同期・I/O を実行層に置く分離。`schedule(selection)` と `sendStarted(attempt)` を別の event とし、#855 の `Observation.dispatched` を実 send 開始の意味のまま保つこと。reconnect を開始要求と成功 / 失敗結果だけのモックとすること。transition core は、本 ADR §3 でいう下部のモジュールにあたる。
+- **0087 §2 二つの core と event contract**: conductor と operator を別の core / state owner とし、意味を定めた event contract でつなぐこと。event contract の正本は引き続き [conductor dispatch lifecycle](../conductor-dispatch-lifecycle.md) とする。
+- **0087 §4 既存の意味**: ADR 0056、ADR 0072、Issue #855 の意味と保証を変えないこと。変える必要が出たら、現行挙動との差分を示して operator の判断と ADR を得ること。
+
+**置き換えるもの（0087 §3）**
+
+| 0087 §3 | 本 ADR |
+|---|---|
+| Lean と TS で二重に記述するのは transition core に限り、To-Be Lean（`Ensemble/ToBe/`）と対応させる | transition core の契約は下部として、TS モジュールと同じディレクトリの `Contract.lean` / `ContractChecks.lean` に書く（§4）。To-Be Lean は移行期の資産とする（§9） |
+| As-Is Lean は参照用に凍結し、新規の Lean は To-Be に置く | As-Is は移行期の資産とする（§9）。新たに書く下部の Lean は、TS が保証しようとしている意図を書く |
+| To-Be の性質は theorem による全域証明を求める | 証明の要求は層ごとに置く。上部の性質は `Flow/` に置き、下部は局所の検証から積む。上下の対応は中間の課題とし、証明済みでないことはガイド 6 章の根拠の区分で示す |
+| state / event trace の照合で Lean と TS の対応を調べる | trace の照合は、中間の圧力「実行事実の射影」の手段とする（§6）。上下のズレは記録して A〜D に分類し、過渡期にはマージや CI の条件にしない |
+
+0087 の Consequences にあるリスク・制約（抽象 `.schedule` と具体遷移列の対応が未証明であること、trace 照合が非同期 interleaving や外部副作用を網羅しないこと、#855 の記録差が未解決であること）は、本 ADR の下でもそのまま残る。
 
 ## Consequences
 

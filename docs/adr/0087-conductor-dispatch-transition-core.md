@@ -1,6 +1,6 @@
 # ADR 0087: conductor dispatch transition core と実行層の分離
 
-- Status: accepted
+- Status: superseded by [0092](0092-contract-based-three-layer-formalization.md)
 - Date: 2026-11-27
 - Related: [Issue #894](https://github.com/otolab/agents-ensemble/issues/894), [Issue #896](https://github.com/otolab/agents-ensemble/issues/896), [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #898](https://github.com/otolab/agents-ensemble/issues/898), [ADR 0056](0056-permission-stall-dispatch-hold.md), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md), [ADR 0086](0086-lean-formal-model-for-dispatch-flow.md)
 
