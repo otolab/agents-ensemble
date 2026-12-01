@@ -38,6 +38,11 @@ As-Is の変更には、対象モデルの文書または Issue に次の形式�
 
 ## lean-lsp-mcp
 
-エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。elan と [uv](https://docs.astral.sh/uv/) を導入し、先にこのディレクトリで `lake build` を実行する。クライアントのローカル MCP 設定で stdio コマンドを `uvx`、引数を `lean-lsp-mcp` とし、環境変数 `LEAN_PROJECT_PATH` にこの worktree の `formal/lean` の絶対パスを設定する。設定形式や再起動方法はクライアントごとに異なるため、[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)を参照する。
+エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。リポジトリルートの `.mcp.json` に、プロジェクト単位の MCP サーバー `lean-lsp` として登録してある（`uvx lean-lsp-mcp==0.33.0`。版は固定する）。Claude Code では、初回起動時にこのサーバーの利用を承認する。
+
+- 事前に elan と [uv](https://docs.astral.sh/uv/) を導入し、このディレクトリで `lake build` を実行しておく。未ビルドだと初回の診断が遅く、タイムアウトしやすい。
+- `LEAN_PROJECT_PATH` は設定しない。lean-lsp-mcp は対象ファイルの祖先にある `lean-toolchain` からプロジェクトを見つける（`formal/lean/` 配下で、正常なファイルとエラーを含むファイルの両方の診断が返ることを確認済み）。
+- `packages/` 配下の Lean ファイルは、`lean-toolchain` を持つ祖先がないため現状は扱えない。Lake パッケージのルート移行（[#949](https://github.com/otolab/agents-ensemble/issues/949)）で対応する。
+- 版を上げるときは `.mcp.json` の版を書き換える。Claude Code 以外のクライアントでは、同じコマンドと引数をクライアントの設定に書く（[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)）。
 
 編集後は `lean_diagnostic_messages` に対象ファイルを指定してエラー・警告を確認する。証明中は `lean_goal` にファイルと行・列を指定してその位置の証明状態を確認し、必要に応じて `lean_hover_info` で定義や型を調べる。MCP の診断に加え、上記のビルドと公理の確認を行う。
