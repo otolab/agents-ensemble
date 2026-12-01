@@ -22,6 +22,8 @@
 | [docs/prompts/issue-workflow.md](docs/prompts/issue-workflow.md) | Issue 作業フローの参考フレーム |
 | [docs/prompts/worker-bootstrap.md](docs/prompts/worker-bootstrap.md) | worker 起動プロンプトのパターン例 |
 | [docs/prompts/release.md](docs/prompts/release.md) | changeset・Release PR・npm 公開 |
+| [docs/contract-layers.md](docs/contract-layers.md) | 契約ベースの三層（上部・下部・中間）の形式化とリファクタリングの方法論 |
+| [.agents/skills/contract-layers/SKILL.md](.agents/skills/contract-layers/SKILL.md) | 上記の作業スキル。Lean の契約化・ズレの分類で使う |
 | [docs/development.md](docs/development.md) | 開発環境・テスト・ブランチ運用の注意 |
 
 作業の記録・受け入れ条件は **GitHub Issue** を正本とする。
