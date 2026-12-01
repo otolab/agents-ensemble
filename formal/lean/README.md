@@ -1,6 +1,6 @@
 # Lean 形式モデルの作業規約
 
-この独立した Lake パッケージは dispatch フローの形式モデルを置く。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。`packages/*` の外にあり、pnpm workspace には参加しない。
+dispatch フローの形式モデルを置く。Lean の Lake project はリポジトリルートにあり、上部モデルは `formal/lean/`、下部の契約は各 TypeScript package の `packages/*/src/` に置く。Lake の library 名は上部が `Ensemble`、下部が `Packages`。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。
 
 ## 構成と役割
 
@@ -12,6 +12,12 @@
 
 `AsIs.lean` と `ToBe.lean` は各ディレクトリの入口として使う。モデルやオラクルの実装は必要になった段階で追加する。
 
+## 下部モジュール
+
+Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages` library の `srcDir` は `packages` で、`roots` は初期状態では空である。下部に Lean file を追加したら、拡張子を除いた `packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
+
+ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
+
 ## 記述と検証
 
 - mathlib に依存しない。標準ライブラリのほかに依存を追加する場合は Batteries / Plausible までとし、バージョンを固定して manifest を更新する。
@@ -19,14 +25,14 @@
 - 性質の文面は `Flow/Spec.lean` に置き、証明は別ファイルに置く。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
 - `sorry`、`native_decide`、標準外の公理を使わない。
 
-[elan の公式手順](https://lean-lang.org/install/)で elan を導入し、このディレクトリで次を実行する。`lean-toolchain` の固定版が使われる。
+[elan の公式手順](https://lean-lang.org/install/)で elan を導入し、リポジトリルートで次を実行する。ルートの `lean-toolchain` に固定した版が使われる。
 
 ```sh
 lake build
-lake build -- --wfail
+lake build --wfail
 ```
 
-証明した各定理について、対象モジュールを import する Lean ファイルに `#print axioms 定理名` を書いて `lake env lean ファイル名.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。
+証明した各定理について、対象モジュールを import する Lean file に `#print axioms 定理名` を書いて、リポジトリルートから `lake env lean formal/lean/確認用ファイル.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。
 
 ## TypeScript との対応
 
@@ -38,6 +44,15 @@ As-Is の変更には、対象モデルの文書または Issue に次の形式�
 
 ## lean-lsp-mcp
 
-エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。elan と [uv](https://docs.astral.sh/uv/) を導入し、先にこのディレクトリで `lake build` を実行する。クライアントのローカル MCP 設定で stdio コマンドを `uvx`、引数を `lean-lsp-mcp` とし、環境変数 `LEAN_PROJECT_PATH` にこの worktree の `formal/lean` の絶対パスを設定する。設定形式や再起動方法はクライアントごとに異なるため、[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)を参照する。
+エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。プロジェクト単位の MCP サーバー `lean-lsp` として、次の 2 か所に登録してある（どちらも `uvx lean-lsp-mcp==0.33.0`。版は固定する）。
+
+- Claude Code: リポジトリルートの `.mcp.json`。初回起動時にこのサーバーの利用を承認する。
+- Codex: リポジトリルートの `.codex/config.toml`。Codex はプロジェクトが trusted のときにだけこのファイルを読む（`~/.codex/config.toml` の `[projects."<リポジトリのパス>"]` に `trust_level = "trusted"`）。`codex mcp list` に `lean-lsp` が出ることで確認できる。
+
+使い方の前提は次のとおり。
+
+- 事前に elan と [uv](https://docs.astral.sh/uv/) を導入し、リポジトリルートで `lake build` を実行しておく。未ビルドだと初回の診断が遅く、タイムアウトしやすい。
+- `LEAN_PROJECT_PATH` は設定しない。lean-lsp-mcp は対象ファイルの祖先にある `lean-toolchain`（リポジトリルート）からプロジェクトを見つける。上部（`formal/lean/`）・下部（`packages/`）とも同じ project root になる。
+- 版を上げるときは `.mcp.json` と `.codex/config.toml` の両方を書き換える。ほかのクライアントでは、同じコマンドと引数をクライアントの設定に書く（[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)）。
 
 編集後は `lean_diagnostic_messages` に対象ファイルを指定してエラー・警告を確認する。証明中は `lean_goal` にファイルと行・列を指定してその位置の証明状態を確認し、必要に応じて `lean_hover_info` で定義や型を調べる。MCP の診断に加え、上記のビルドと公理の確認を行う。
