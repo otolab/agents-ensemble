@@ -3,7 +3,7 @@ import type { SessionEventQueue } from './session-event-queue.js';
 import {
   createConductorCoreState,
   stepConductorCore,
-} from '../conductor-transition-core.js';
+} from '../transition-core/index.js';
 
 /** Driver 内だけで生存する dispatch 保留状態。SessionResumeStore には保存しない。 */
 export interface DispatchHoldState {

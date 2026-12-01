@@ -3,7 +3,7 @@ import {
   canTriggerConductorDispatchCore,
   isTriggerSessionEventCore,
   sessionEventDispatchModeCore,
-} from '../conductor-transition-core.js';
+} from '../transition-core/index.js';
 
 /**
  * harness イベントの conductor dispatch モード（#148）。

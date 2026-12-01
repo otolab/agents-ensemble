@@ -17,7 +17,7 @@ import {
   isConductorDispatchCompletedCore,
   stepConductorCore,
   type ConductorCoreState,
-} from './conductor-transition-core.js';
+} from './transition-core/index.js';
 
 export type ConductorDispatchState =
   | 'ready'

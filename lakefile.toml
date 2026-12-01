@@ -9,4 +9,7 @@ srcDir = "formal/lean"
 [[lean_lib]]
 name = "Packages"
 srcDir = "packages"
-roots = []
+roots = [
+  "«core».src.conductor.«transition-core».Contract",
+  "«core».src.conductor.«transition-core».ContractChecks",
+]

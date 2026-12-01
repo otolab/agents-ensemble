@@ -1,4 +1,4 @@
-import { DEFAULT_DISPATCH_HOLD_REMINDER_MS } from '../conductor-transition-core.js';
+import { DEFAULT_DISPATCH_HOLD_REMINDER_MS } from '../transition-core/index.js';
 
 /** dispatch hold の operator 向けリマインド間隔（ms）。 */
 export { DEFAULT_DISPATCH_HOLD_REMINDER_MS };
