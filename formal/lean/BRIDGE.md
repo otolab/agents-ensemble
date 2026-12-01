@@ -11,7 +11,7 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 | 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
 | `ObservationConsistent` の受理・dispatch 観測 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 下部 Lean は send lease と `startSend` action の局所射影のみ。Flow の item 状態、観測との双方向整合、全 event の trace は対応していない。 |
-| `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。batch ledger、全 member coverage、retry budget、永続化、実行層との接続は `unmapped`。 |
+| `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。重複判定も pending acceptance / pending item の二集合に限り、discard tombstone と `batches[].itemIds` は `unmapped`。batch ledger、全 member coverage、retry budget、永続化、実行層との接続も未対応。 |
 | `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
 | **unmapped: 境界値の JSON シリアライズ可能性** | ADR 0092 §3 の module boundary 条件。TS の `unknown` 群と Lean `BoundaryPayload` | `Flow/Spec.lean` に JSON 表現やシリアライズ性の述語はない。下部 Lean は呼び出し側が `serializabilityAssumption` を与える前提を置くのみで、性質を定義・証明・検証しない。ADR の条件は維持され、#955 時点で未達。 |
 
@@ -39,11 +39,24 @@ ADR 0092 は、境界型を class instance や function を含まない plain ob
 
 Contract.lean は serializability を呼び出し側の**仮定**として明記する。Checks の fixture もその仮定を形式的に満たすだけで、JSON 検証ではない。この C の解消は [#956](https://github.com/otolab/agents-ensemble/issues/956) で境界型の整理と、必要な場合の実行時検証として追う。
 
-本記録では A（実装バグ）または B（契約の見落とし）とは判定していない。具体的に A/B の裁定が必要な例が見つかった場合は、人に返す。
+ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
+
+### Inbox の重複 ID 判定 — A/B の裁定待ち
+
+TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discardedItemIds`、`batches[].itemIds` の四箇所を照合する。commit 済み discard の ID は tombstone に残り、同じ ID の再取り込みを拒否する。`conductor-inbox-transition-core.test.ts` の discard test（1136–1144 行）はこの拒否を確認している。
+
+一方、Lean の `InboxState` は pending acceptance と pending item しか持たず、`inboxHasItemId` もその二集合だけを見る。discard tombstone を表せないため、TS の discard test と同じ状況を表現できず、対応する state を tombstone 抜きで比べれば Lean 側は受理する。batch membership も state / 判定に含まれない。TS helper がそこを照合することは確認できたが、それが到達可能な state で独立した判定差になるかは未確認である。
+
+この射影の判定を TS と照合できるのは、対象 ID が `discardedItemIds` と `batches[].itemIds` のどちらにもない場合に限る。さらに string ID と `Nat` の対応自体が未定義である。`ContractChecks.lean` の `#guard` は空 state への fresh `Nat` ID 11 の受理だけを確かめ、discard 後の再取り込み拒否や batch membership による重複拒否は確認しない。TS の discard test が示す拒否を Lean が検証したかのようには扱わない。
+
+A/B のどちらかはオペレータの裁定待ちで、ここでは決めていない。
+
+- **B の候補:** discard 済み item の再取り込みを防ぐことが意図された契約なら、TS の tombstone と test はその挙動を示す一方、Lean の state / predicate は前提を落としている。根拠は TS state の tombstone コメント、helper、discard test。ただし、これらは実装上の根拠であり契約の意図そのものを確定しない。
+- **A の候補:** discard により同じ ID の再利用を許すのが意図された契約なら、tombstone が残る間も拒否する TS helper が余分な制約になりうる。現状、その意図を定める上位契約や判断記録は確認できていないため、条件付きの候補に留める。
 
 ## 下部 Lean が扱わないもの
 
 - `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
-- `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
+- `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - JSON 互換性の実装・確認は #956 に残し、#955 の未達記録を適合済みへ読み替えない。

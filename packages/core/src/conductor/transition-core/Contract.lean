@@ -25,7 +25,12 @@ structure BoundaryPayload (Payload : Type) (isJsonSerializable : Payload → Pro
   /-- 外部が与える仮定。Lean は JSON 互換性を定義も検証もしない。 -/
   serializabilityAssumption : isJsonSerializable value
 
-/-- dispatch を開始する send lease の attempt ID。 -/
+/--
+dispatch を開始する send lease の attempt ID。
+TypeScript 側は `string` だが、この射影では `Nat` を使う。両表現の変換、
+同一性を保つ対応、または一意性の条件は定義していない。`#guard` が比べるのは
+`Nat` 上の値だけであり、TypeScript の ID と同じ意味だとは示さない（C）。
+-/
 abbrev AttemptId := Nat
 
 /-- reducer が参照する dispatch gate と、opaque payload を持つ lease の射影。 -/
@@ -79,21 +84,35 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop}
       else
         { state := state, actions := [] }
 
-/-- Durable inbox が永続化前に保持する item の識別子と opaque payload。 -/
+/--
+Durable inbox が永続化前に保持する item の識別子と opaque payload。
+TypeScript 側の item ID は `string`。この `Nat` との変換や同一性を保つ条件は
+定義しておらず、Lean 内の比較だけでは境界 ID の対応を示さない（C）。
+-/
 structure InboxItem (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- item ID。文字列 ID を抽象化した値。 -/
+  /-- item ID の `Nat` 射影。対応関係が未定義のため TypeScript の string ID とは照合できない。 -/
   id : Nat
   /-- reducer が内容を参照しない item payload。 -/
   payload : BoundaryPayload Payload isJsonSerializable
 
-/-- restart recovery 用 batch のうち ID と再開通知だけを抜き出した射影。 -/
+/--
+restart recovery 用 batch のうち ID と再開通知だけを抜き出した射影。
+TypeScript 側の batch ID は `string` だが、この射影の `Nat` との変換・同一性条件は
+定義していない（C）。
+-/
 structure InboxBatch (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- batch ID。 -/
+  /-- batch ID の `Nat` 射影。TypeScript の string ID との対応は未定義。 -/
   id : Nat
   /-- 復元時に受け取り、restart recovery action にだけ渡す opaque 通知。 -/
   processResumeNotice : Option (BoundaryPayload Payload isJsonSerializable)
 
-/-- inbox reducer の受理待ち・pending item・復元 batch の状態射影。 -/
+/--
+inbox reducer の受理待ち・pending item・復元 batch の状態射影。
+TypeScript の `hasItemId` が重複判定に使う `discardedItemIds`（discard tombstone）と
+`batches[].itemIds` はこの state にない。Lean の受理判定を TypeScript と照合できるのは、
+対象 ID がそれら二つの集合に含まれないという前提の範囲に限る。その前提が到達可能な
+全状態で成り立つか、batch membership が独立した判定差を生むかは確認していない。
+-/
 structure InboxState (Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- 永続化結果を待つ item。 -/
   pendingAcceptances : List (InboxItem Payload isJsonSerializable)
@@ -127,7 +146,15 @@ structure InboxTransition (Payload : Type) (isJsonSerializable : Payload → Pro
   /-- 永続化または send の要求。 -/
   actions : List (InboxAction Payload isJsonSerializable)
 
-/-- item ID が既に受理待ちまたは pending にあるかを判定する。 -/
+/--
+item ID が受理待ちまたは pending にあるかだけを判定する。
+TypeScript の `hasItemId` はこの二集合に加え、`discardedItemIds` と
+`batches[].itemIds` も照合する。従って TypeScript と重複判定を比べるには、
+対象 ID が後者二集合にないことが事前条件になる（string / `Nat` の対応自体も未定義）。
+discard 完了後の ID は TypeScript では tombstone により再取り込みを拒否するが、
+この射影には tombstone がなく、その拒否を表現できない。これが契約の見落とし（B）か、
+TypeScript 側の余分な拒否（A）かはオペレータの裁定待ちである。
+-/
 def inboxHasItemId {Payload : Type} {isJsonSerializable : Payload → Prop}
     (state : InboxState Payload isJsonSerializable) (itemId : Nat) : Bool :=
   state.pendingAcceptances.any (fun item => item.id == itemId) ||
@@ -136,7 +163,11 @@ def inboxHasItemId {Payload : Type} {isJsonSerializable : Payload → Prop}
 /--
 Inbox reducer の payload 受け渡し射影。accept では item 全体を保存 action に渡し、
 restart recovery では復元 batch の通知を内容を見ずに action へ渡す。
-retry budget、hold、batch の全状態遷移は省略している。
+accept の重複判定は pending acceptance / pending item のみを参照する。TypeScript の
+`hasItemId` が参照する discard tombstone と batch membership はモデル化していないため、
+両者を照合する場合は対象 ID がその集合にないことが前提となる。fresh ID の受理を示す
+guard は tombstone 後の再取り込み拒否を検証しない。差の A/B 裁定は未了である。
+retry budget、hold、batch の全状態遷移も省略している。
 -/
 def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
     (state : InboxState Payload isJsonSerializable)

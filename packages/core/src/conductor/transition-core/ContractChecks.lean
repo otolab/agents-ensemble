@@ -56,7 +56,11 @@ def blockedSendResult :=
 #guard blockedSendResult.state.shutdown
 #guard blockedSendResult.actions.isEmpty
 
-/-- inbox item の payload が保存 action と受理待ち state に保たれる。 -/
+/--
+空の inbox state に新規 ID 11 を渡したときの受理と payload pass-through。
+これは fresh ID の受理だけを確認する。重複 ID、discard tombstone、
+batch membership は試しておらず、TypeScript の重複判定との一致を示さない。
+-/
 def inboxItem : InboxItem Nat fixtureAssumption :=
   { id := 11, payload := fixturePayload 23 }
 
