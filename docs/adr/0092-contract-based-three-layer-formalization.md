@@ -1,6 +1,6 @@
 # ADR 0092: dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-01
 - Supersedes: [ADR 0087](0087-conductor-dispatch-transition-core.md)
 - Related: [ADR 0086](0086-lean-formal-model-for-dispatch-flow.md), [Issue #848](https://github.com/otolab/agents-ensemble/issues/848), [Issue #942](https://github.com/otolab/agents-ensemble/issues/942), [Issue #943](https://github.com/otolab/agents-ensemble/issues/943), [Issue #947](https://github.com/otolab/agents-ensemble/issues/947), [Issue #948](https://github.com/otolab/agents-ensemble/issues/948)
