@@ -88,6 +88,9 @@ import {
   type McpServerConfigMap,
 } from '../mcp/load-mcp-config.js';
 import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
+import createChunkedCompactionExtension, {
+  type ChunkedCompactionFailureState,
+} from '../pi-extensions/chunked-compaction/index.js';
 
 export const PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE =
   'agents-ensemble/conductor-message-history/v1';
@@ -342,6 +345,7 @@ export class PiConductorAgent implements ConductorAgent {
     private readonly onContextCompaction?: () => void,
     private readonly onRetryEvent?: ConductorAgentCreateOptions['onRetryEvent'],
     private readonly onCompactionEvent?: ConductorAgentCreateOptions['onCompactionEvent'],
+    private readonly chunkedCompactionFailureState: ChunkedCompactionFailureState = {},
   ) {
     this.unsubscribe = this.session.subscribe((event) => this.handleEvent(event));
   }
@@ -609,11 +613,19 @@ export class PiConductorAgent implements ConductorAgent {
       // Observers must not interfere with the Pi session or its send lifecycle.
       try {
         if (event.type === 'compaction_start') {
+          delete this.chunkedCompactionFailureState.errorMessage;
           this.onCompactionEvent?.({ type: 'start', reason: event.reason });
         } else {
+          const chunkedFailure =
+            this.chunkedCompactionFailureState.errorMessage;
+          delete this.chunkedCompactionFailureState.errorMessage;
           this.onCompactionEvent?.({
             type: 'end', reason: event.reason,
-            outcome: event.aborted ? 'aborted' : event.errorMessage != null || event.result == null ? 'failed' : 'success',
+            outcome: event.aborted
+              ? chunkedFailure ? 'failed' : 'aborted'
+              : event.errorMessage != null || event.result == null
+                ? 'failed'
+                : 'success',
             ...(event.result ? { tokensBefore: event.result.tokensBefore } : {}),
             ...(event.result?.estimatedTokensAfter !== undefined
               ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
@@ -621,7 +633,9 @@ export class PiConductorAgent implements ConductorAgent {
             ...(event.result?.usage
               ? { usage: toConductorCompactionUsage(event.result.usage) }
               : {}),
-            ...(event.errorMessage != null ? { errorMessage: event.errorMessage } : {}),
+            ...(event.errorMessage != null
+              ? { errorMessage: event.errorMessage }
+              : chunkedFailure ? { errorMessage: chunkedFailure } : {}),
           });
         }
       } catch {
@@ -1127,6 +1141,7 @@ async function createPiConductorSessionLocked(
   // (.ensemble/pi), so use an in-memory manager and populate it only through
   // the code-level headless settings allowlist below.
   const settingsManager = SettingsManager.inMemory();
+  const chunkedCompactionFailureState: ChunkedCompactionFailureState = {};
   if (piSkills && piPromptResources) {
     applyPiHeadlessSettings(
       settingsManager,
@@ -1163,6 +1178,16 @@ async function createPiConductorSessionLocked(
             createToolSearchExtension(),
           ]
         : []),
+      ...(options.piChunkedCompaction?.enabled === false
+        ? []
+        : [
+            createChunkedCompactionExtension({
+              chunkTokens: options.piChunkedCompaction?.chunkTokens,
+              retry: settingsManager.getRetrySettings(),
+              onRetryEvent: options.onRetryEvent,
+              failureState: chunkedCompactionFailureState,
+            }),
+          ]),
       createPiSystemPromptExtension(systemPromptRef),
       createPiCompactionTelemetryExtension(options.onCompactionEvent),
     ],
@@ -1239,6 +1264,7 @@ async function createPiConductorSessionLocked(
       options.onContextCompaction,
       options.onRetryEvent,
       options.onCompactionEvent,
+      chunkedCompactionFailureState,
     );
     if (resumeWork) {
       const committed = await resumeWork.commit();

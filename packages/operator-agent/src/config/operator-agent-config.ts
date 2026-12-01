@@ -4,7 +4,10 @@ import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import type { ConductorBackend } from '@agents-ensemble/core/operator-runtime';
+import type {
+  ConductorBackend,
+  ConductorPiChunkedCompactionOptions,
+} from '@agents-ensemble/core/operator-runtime';
 
 export const OPERATOR_AGENT_CONFIG_FILE = 'operator-agents.config.yaml';
 export const OPERATOR_AGENT_PROFILE_ENV = 'ENSEMBLE_OPERATOR_AGENT_PROFILE';
@@ -21,11 +24,13 @@ export interface OperatorAgentSettings {
 
 export interface OperatorAgentPiCommonConfig {
   agentDir?: string;
+  chunkedCompaction?: ConductorPiChunkedCompactionOptions;
 }
 
 export interface OperatorAgentPiProfileConfig {
   projectDir?: string;
   skills?: boolean;
+  chunkedCompaction?: ConductorPiChunkedCompactionOptions;
 }
 
 export interface OperatorAgentMcpConfig {
@@ -369,6 +374,17 @@ export function resolveOperatorAgentScheduling(
   };
 }
 
+export function resolveOperatorAgentPiChunkedCompaction(
+  common?: ConductorPiChunkedCompactionOptions,
+  profile?: ConductorPiChunkedCompactionOptions,
+): ConductorPiChunkedCompactionOptions {
+  const chunkTokens = profile?.chunkTokens ?? common?.chunkTokens;
+  return {
+    enabled: profile?.enabled ?? common?.enabled ?? true,
+    ...(chunkTokens !== undefined ? { chunkTokens } : {}),
+  };
+}
+
 function parseScheduling(
   value: unknown,
   source: string,
@@ -447,9 +463,19 @@ function parseCommonPi(
   source: string,
 ): OperatorAgentPiCommonConfig {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['agentDir'], source);
+  assertOnlyKeys(record, ['agentDir', 'chunkedCompaction'], source);
   const agentDir = optionalString(record.agentDir, `${source}.agentDir`, source);
-  return agentDir ? { agentDir } : {};
+  const chunkedCompaction =
+    record.chunkedCompaction === undefined
+      ? undefined
+      : parsePiChunkedCompaction(
+          record.chunkedCompaction,
+          `${source}.chunkedCompaction`,
+        );
+  return {
+    ...(agentDir ? { agentDir } : {}),
+    ...(chunkedCompaction ? { chunkedCompaction } : {}),
+  };
 }
 
 function parseProfilePi(
@@ -457,7 +483,7 @@ function parseProfilePi(
   source: string,
 ): OperatorAgentPiProfileConfig {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['projectDir', 'skills'], source);
+  assertOnlyKeys(record, ['projectDir', 'skills', 'chunkedCompaction'], source);
   const projectDir = optionalString(
     record.projectDir,
     `${source}.projectDir`,
@@ -466,9 +492,44 @@ function parseProfilePi(
   if (record.skills !== undefined && typeof record.skills !== 'boolean') {
     throw new Error(`Invalid ${source}.skills: expected a boolean.`);
   }
+  const chunkedCompaction =
+    record.chunkedCompaction === undefined
+      ? undefined
+      : parsePiChunkedCompaction(
+          record.chunkedCompaction,
+          `${source}.chunkedCompaction`,
+        );
   return {
     ...(projectDir ? { projectDir } : {}),
     ...(record.skills !== undefined ? { skills: record.skills } : {}),
+    ...(chunkedCompaction ? { chunkedCompaction } : {}),
+  };
+}
+
+function parsePiChunkedCompaction(
+  value: unknown,
+  source: string,
+): ConductorPiChunkedCompactionOptions {
+  const record = asRecord(value, source);
+  assertOnlyKeys(record, ['enabled', 'chunkTokens'], source);
+  if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
+    throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
+  }
+  if (
+    record.chunkTokens !== undefined &&
+    (typeof record.chunkTokens !== 'number' ||
+      !Number.isSafeInteger(record.chunkTokens) ||
+      record.chunkTokens <= 0)
+  ) {
+    throw new Error(
+      `Invalid ${source}.chunkTokens: expected a positive safe integer.`,
+    );
+  }
+  return {
+    ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
+    ...(record.chunkTokens !== undefined
+      ? { chunkTokens: record.chunkTokens }
+      : {}),
   };
 }
 
