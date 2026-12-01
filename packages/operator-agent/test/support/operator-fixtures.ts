@@ -36,6 +36,10 @@ export async function writeOperatorSettings(
   backend: 'pi' | 'cursor',
   reasoning?: string,
   mcp?: { common?: string[]; profile?: string[] },
+  piChunkedCompaction?: {
+    common?: { enabled?: boolean; chunkTokens?: number };
+    profile?: { enabled?: boolean; chunkTokens?: number };
+  },
 ): Promise<void> {
   const model = backend === 'pi' ? 'smoke-model' : 'cursor-model';
   await writeFile(
@@ -50,6 +54,21 @@ export async function writeOperatorSettings(
       ...(reasoning ? [`    reasoning: ${reasoning}`] : []),
       '  pi:',
       '    agentDir: pi-user',
+      ...(piChunkedCompaction?.common
+        ? [
+            '    chunkedCompaction:',
+            ...(piChunkedCompaction.common.enabled !== undefined
+              ? [
+                  `      enabled: ${piChunkedCompaction.common.enabled}`,
+                ]
+              : []),
+            ...(piChunkedCompaction.common.chunkTokens !== undefined
+              ? [
+                  `      chunkTokens: ${piChunkedCompaction.common.chunkTokens}`,
+                ]
+              : []),
+          ]
+        : []),
       ...(mcp?.common !== undefined
         ? [
             '  mcp:',
@@ -68,6 +87,21 @@ export async function writeOperatorSettings(
       '        - Profile operator guidance.',
       '    pi:',
       '      projectDir: pi-project',
+      ...(piChunkedCompaction?.profile
+        ? [
+            '      chunkedCompaction:',
+            ...(piChunkedCompaction.profile.enabled !== undefined
+              ? [
+                  `        enabled: ${piChunkedCompaction.profile.enabled}`,
+                ]
+              : []),
+            ...(piChunkedCompaction.profile.chunkTokens !== undefined
+              ? [
+                  `        chunkTokens: ${piChunkedCompaction.profile.chunkTokens}`,
+                ]
+              : []),
+          ]
+        : []),
       ...(mcp?.profile !== undefined
         ? [
             '    mcp:',

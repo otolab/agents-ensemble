@@ -139,12 +139,46 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
   }
   const agentDir = readString(obj.agentDir);
   const projectDir = readString(obj.projectDir);
-  if (agentDir === undefined && projectDir === undefined) {
+  let chunkedCompaction:
+    | EnsembleConductorPiConfig['chunkedCompaction']
+    | undefined;
+  if (obj.chunkedCompaction !== undefined) {
+    const rawChunkedCompaction = readObject(obj.chunkedCompaction);
+    if (!rawChunkedCompaction) {
+      throw new Error('conductor.pi.chunkedCompaction must be an object');
+    }
+    const enabled = readBoolean(rawChunkedCompaction.enabled);
+    if (
+      rawChunkedCompaction.enabled !== undefined &&
+      enabled === undefined
+    ) {
+      throw new Error('conductor.pi.chunkedCompaction.enabled must be a boolean');
+    }
+    const chunkTokens = readNumber(rawChunkedCompaction.chunkTokens);
+    if (
+      rawChunkedCompaction.chunkTokens !== undefined &&
+      (!Number.isSafeInteger(chunkTokens) || (chunkTokens ?? 0) <= 0)
+    ) {
+      throw new Error(
+        'conductor.pi.chunkedCompaction.chunkTokens must be a positive safe integer',
+      );
+    }
+    chunkedCompaction = {
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(chunkTokens !== undefined ? { chunkTokens } : {}),
+    };
+  }
+  if (
+    agentDir === undefined &&
+    projectDir === undefined &&
+    chunkedCompaction === undefined
+  ) {
     return undefined;
   }
   return {
     ...(agentDir !== undefined ? { agentDir } : {}),
     ...(projectDir !== undefined ? { projectDir } : {}),
+    ...(chunkedCompaction !== undefined ? { chunkedCompaction } : {}),
   };
 }
 

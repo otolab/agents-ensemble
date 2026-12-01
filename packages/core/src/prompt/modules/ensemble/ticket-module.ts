@@ -26,6 +26,8 @@ export const ticketModule: PromptModule<EnsembleContext> = {
     },
   ],
   methodology: [
+    '- Issue に書かれたことを満たして終えるのが目標。ただし Issue は絶対ではない。優先するのは Issue の目的（起票者の意図、解決したい課題）である',
+    '- 条件を字面どおりに満たすことが目的に見合わなくなったら、枠内で押し切らない。出口（条件・範囲）の調整を conductor 経由でオペレータに諮る。条件を自分で書き換えない',
     '- マージはオペレータが決めて行う',
     '- worker 群はセッション開始時に harness へ登録される。設定により全員を eager attach するか、初回 `prompt_worker` まで ACP attach を遅らせる。一度 attach した worker はセッション終了まで常駐する。同時に Issue 向け worktree も harness が解決する（isolated なら作成または再利用、in_repo ならリポジトリルート）',
   ],

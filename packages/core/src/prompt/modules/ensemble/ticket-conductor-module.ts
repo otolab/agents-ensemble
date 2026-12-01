@@ -9,9 +9,10 @@ export const ticketConductorModule: PromptModule = {
   ],
   instructions: [
     '- Issue / PR を source of truth として扱い、判断を Issue に記録する。Issue / PR に書いただけでは worker は動かない',
-    '- `prompt_worker` の指示文には Issue / PR を source of truth としたゴール・スコープ・観点を書く。worker 応答の内容も Issue / PR を source of truth とする',
+    '- `prompt_worker` の指示文には、Issue / PR に基づくゴール・スコープ・観点を書く。ゴールは Issue の目的に照らして示す。worker 応答の内容も Issue / PR を source of truth とする',
     '- `## GitHub 更新` は Issue や登録した PR の状態更新を示す。dispatch hold 中は通常の GitHub 通知も held buffer に積む',
     '- 同時に dispatch 可能な `github.update` は `permission.stall` より先に扱う。同じ復旧 poll の GitHub 更新に同梱された inform は `github.update` の優先度に従う',
+    '- 問題が、チームと Issue の枠内で解くものか、枠そのもの（条件・範囲・方針）を見直して解くものかを見分ける。後者はオペレータと相談して決める',
     {
       type: 'subsection',
       title: 'GitHub 監視',

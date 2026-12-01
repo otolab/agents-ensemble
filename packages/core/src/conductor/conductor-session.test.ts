@@ -3855,7 +3855,7 @@ process.stdin.on('data', chunk => {
     );
   });
 
-  it('passes resolved Pi resource root overrides to create options', async () => {
+  it('passes resolved Pi resource roots and chunked-compaction settings to create options', async () => {
     mockSend.mockResolvedValue({
       runId: 'run-pi-resources',
       status: 'finished',
@@ -3874,6 +3874,7 @@ process.stdin.on('data', chunk => {
           pi: {
             agentDir: '~/.custom-pi',
             projectDir: '.custom-project-pi',
+            chunkedCompaction: { enabled: false, chunkTokens: 16_000 },
           },
         },
       },
@@ -3888,6 +3889,7 @@ process.stdin.on('data', chunk => {
           agentDir: join(homedir(), '.custom-pi'),
           projectDir: join(repoRoot, '.custom-project-pi'),
         },
+        piChunkedCompaction: { enabled: false, chunkTokens: 16_000 },
       }),
     );
   });
