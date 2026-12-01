@@ -15,7 +15,7 @@ agents:
 workers:
   - name: implementer
     kind: implementer
-    modelTag: default
+    modelTag: fast
   - name: reviewer
     kind: reviewer
     modelTag: default

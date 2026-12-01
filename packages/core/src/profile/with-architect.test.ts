@@ -17,7 +17,7 @@ describe('with-architect bundled profile', () => {
 
     expect(profilePath).toBe(bundledProfilePath('with-architect'));
     expect(profile.workers.map(({ name, kind, modelTag }) => ({ name, kind, modelTag }))).toEqual([
-      { name: 'implementer', kind: 'implementer', modelTag: 'default' },
+      { name: 'implementer', kind: 'implementer', modelTag: 'fast' },
       { name: 'reviewer', kind: 'reviewer', modelTag: 'default' },
       { name: 'architect', kind: 'architect', modelTag: 'high' },
     ]);
