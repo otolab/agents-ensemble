@@ -106,8 +106,8 @@ structure State where
   /-- process 内で保持する logical batch 履歴。durable restore は表さない。 -/
   batchHistory : Ensemble.Flow.BatchId → Option Ensemble.Flow.BatchRecord
   nextAttempt : AttemptId
-  /-- ADR 0091 の自動送信 budget 単位。provider invocation 数とは同一視しない。 -/
-  autoSendBudgetUnits : Nat
+  /-- ADR 0091 の自動送信 budget。logical batch ごとに保持し、provider invocation 数とは同一視しない。 -/
+  autoSendBudgetUnits : Ensemble.Flow.BatchId → Nat
   now : Time
   stopped : Bool
 
@@ -277,7 +277,7 @@ def initialState : State where
   sendResults := fun _ => none
   batchHistory := fun _ => none
   nextAttempt := 0
-  autoSendBudgetUnits := 0
+  autoSendBudgetUnits := fun _ => 0
   now := 0
   stopped := false
 
@@ -338,7 +338,8 @@ def selectionEligible (s : State) (selection : Selection) : Bool :=
     !s.attention &&
     !s.stopped &&
     !s.completed s.nextAttempt &&
-    (selection.cause == .operatorResend || s.autoSendBudgetUnits < 3) &&
+    (selection.cause == .operatorResend ||
+      s.autoSendBudgetUnits selection.batch < 3) &&
     !selection.ids.isEmpty &&
     selection.ids.Nodup &&
     (match selection.cause with
@@ -353,7 +354,7 @@ def selectionEligible (s : State) (selection : Selection) : Bool :=
 theorem automaticSelectionRejectedAtBudgetThreshold
     (s : State) (selection : Selection)
     (hAutomatic : selection.cause ≠ .operatorResend)
-    (hThreshold : 3 ≤ s.autoSendBudgetUnits) :
+    (hThreshold : 3 ≤ s.autoSendBudgetUnits selection.batch) :
     selectionEligible s selection = false := by
   cases hCause : selection.cause with
   | scheduled =>
@@ -367,8 +368,41 @@ theorem automaticSelectionRejectedAtBudgetThreshold
 def recordAutomaticBudgetUnit (s : State) (selection : Selection) : State :=
   match selection.cause with
   | .scheduled | .restartRecovery =>
-      { s with autoSendBudgetUnits := s.autoSendBudgetUnits + 1 }
+      { s with autoSendBudgetUnits := fun batch =>
+          if batch = selection.batch then
+            s.autoSendBudgetUnits batch + 1
+          else
+            s.autoSendBudgetUnits batch }
   | .operatorResend => s
+
+/-- 自動 send の計上は対象 logical batch の単位だけを一つ進める。 -/
+theorem recordAutomaticBudgetUnit_incrementsSelectedBatch
+    (s : State) (selection : Selection)
+    (hAutomatic : selection.cause ≠ .operatorResend) :
+    (recordAutomaticBudgetUnit s selection).autoSendBudgetUnits selection.batch =
+      s.autoSendBudgetUnits selection.batch + 1 := by
+  cases hCause : selection.cause with
+  | scheduled =>
+      simp [recordAutomaticBudgetUnit, hCause]
+  | restartRecovery =>
+      simp [recordAutomaticBudgetUnit, hCause]
+  | operatorResend =>
+      exact False.elim (hAutomatic hCause)
+
+/-- 別 logical batch の budget は対象 attempt の計上で変化しない。 -/
+theorem recordAutomaticBudgetUnit_preservesOtherBatch
+    (s : State) (selection : Selection) (batch : Ensemble.Flow.BatchId)
+    (hAutomatic : selection.cause ≠ .operatorResend)
+    (hOther : batch ≠ selection.batch) :
+    (recordAutomaticBudgetUnit s selection).autoSendBudgetUnits batch =
+      s.autoSendBudgetUnits batch := by
+  cases hCause : selection.cause with
+  | scheduled =>
+      simp [recordAutomaticBudgetUnit, hCause, hOther]
+  | restartRecovery =>
+      simp [recordAutomaticBudgetUnit, hCause, hOther]
+  | operatorResend =>
+      exact False.elim (hAutomatic hCause)
 
 /-- budget 記録は attempt allocator を変えない。 -/
 theorem recordAutomaticBudgetUnitPreservesNextAttempt
@@ -1310,7 +1344,7 @@ def mixedRecoveryReadyState : State where
   sendResults := fun _ => none
   batchHistory := fun batch => if batch = 7 then some mixedUnknownRecord else none
   nextAttempt := 4
-  autoSendBudgetUnits := 1
+  autoSendBudgetUnits := fun batch => if batch = 7 then 1 else 0
   now := 0
   stopped := false
 
@@ -4215,7 +4249,7 @@ theorem singletonSelectionProjectsEligible
   have hParts :
       ((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
         s.stopped = false) ∧ s.completed s.nextAttempt = false) ∧
-        s.autoSendBudgetUnits < 3) ∧
+        s.autoSendBudgetUnits batch < 3) ∧
         (s.batchHistory batch = none ∧
           selectionItemEligible s .scheduled id = true)) := by
     simpa [selectionEligible] using hEligible
@@ -4276,7 +4310,7 @@ theorem selectionMemberProjectsEligible
     simpa using hCauseParts.1.2
   have hItem : selectionItemEligible s .scheduled id = true :=
     (List.all_eq_true.mp hAll) id hMember
-  have hBudget : s.autoSendBudgetUnits < 3 := by
+  have hBudget : s.autoSendBudgetUnits selection.batch < 3 := by
     simpa [hScheduled] using hNotStopped
   have hSingleton :
       selectionEligible s ⟨[id], .scheduled, selection.batch, none⟩ = true := by

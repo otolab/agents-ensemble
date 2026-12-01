@@ -17,8 +17,11 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorCore.sendResultBeforeMatchingStartIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.automaticSelectionRejectedAtBudgetThreshold
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnitPreservesNextAttempt
+#print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_incrementsSelectedBatch
+#print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_preservesOtherBatch
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
+#print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesOtherBatch
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultUnknownPreservesCompleted
@@ -27,7 +30,9 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesCompleted
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelDoesNotAssumeOldProviderStopped
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelResetsGenerationLease
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelConservativelyIncrementsCoreBudget
+#print axioms Ensemble.ToBe.ConductorRestore.restoreRelUsesOncePerAttemptBudget
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownUsesBatchBudget
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesOtherBatchBudget
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesBatchAndUnknownAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.restoredUnknownRecoveryContinueClearsAttention
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesEveryBatchMember
@@ -36,7 +41,8 @@ kernel 依存を確認する。
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelMembersAreNotPending
 #print axioms Ensemble.ToBe.ConductorRestore.staleSendResultAfterRestoreIsStutter
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownHasNonemptyRestoreRel
-#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownAddsEvenWhenSnapshotBudgetIsOne
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownDoesNotDoubleChargeMarkedAttempt
+#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownChargesOnlyItsBatch
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
 #print axioms Ensemble.ToBe.ConductorCore.conditionalCoreEventualDispatch
 #print axioms Ensemble.ToBe.ConductorCore.reachableScheduledBatchSendStartedCorresponds
