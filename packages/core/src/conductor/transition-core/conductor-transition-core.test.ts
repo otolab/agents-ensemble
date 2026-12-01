@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { SessionEvent } from './session/session-event.js';
+import type { SessionEvent } from '../session/session-event.js';
 import {
   createConductorCoreState,
   stepConductorCore,
-} from './conductor-transition-core.js';
+} from './index.js';
 
 function actionEffects(
   effects: ReturnType<typeof stepConductorCore>['effects'],
@@ -68,22 +68,28 @@ describe('stepConductorCore', () => {
     ]);
     expect(scheduled.state.lease).toBeUndefined();
 
+    const sendPayload = [operatorMessage];
     const leased = stepConductorCore(scheduled.state, {
       type: 'send.requested',
       attemptId: '1',
       id: 1,
-      payload: [operatorMessage],
+      payload: sendPayload,
     });
     expect(actionEffects(leased.effects)).toEqual([
-      { type: 'startSend', attemptId: '1', payload: [operatorMessage] },
+      { type: 'startSend', attemptId: '1', payload: sendPayload },
     ]);
+    expect(
+      actionEffects(leased.effects).find((effect) => effect.type === 'startSend')
+        ?.payload,
+    ).toBe(sendPayload);
     expect(observations(leased.effects)).toEqual([]);
     expect(leased.state.lease).toEqual({
       kind: 'send',
       attemptId: '1',
       id: 1,
-      payload: [operatorMessage],
+      payload: sendPayload,
     });
+    expect(leased.state.lease?.payload).toBe(sendPayload);
 
     const started = stepConductorCore(leased.state, {
       type: 'send.started',
@@ -180,6 +186,24 @@ describe('stepConductorCore', () => {
     expect(actionEffects(heldRequestAfterShutdown.effects)).toEqual([]);
     expect(heldRequestAfterShutdown.state.lease).toBeUndefined();
     expect(heldRequestAfterShutdown.state.heldEvents).toEqual([heldEvent]);
+  });
+
+  it('passes an opaque function payload without checking JSON serializability', () => {
+    const opaquePayload = () => 'not representable in JSON';
+    expect(JSON.stringify(opaquePayload)).toBeUndefined();
+
+    const result = stepConductorCore(createConductorCoreState(), {
+      type: 'send.requested',
+      attemptId: 'opaque-payload',
+      id: 3,
+      payload: opaquePayload,
+    });
+    const startSend = actionEffects(result.effects).find(
+      (effect) => effect.type === 'startSend',
+    );
+
+    expect(startSend?.payload).toBe(opaquePayload);
+    expect(result.state.lease?.payload).toBe(opaquePayload);
   });
 
   it('arbitrates a released hold in the existing immediate/held/queue order', () => {

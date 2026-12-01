@@ -1,4 +1,4 @@
-import type { ConductorRecoveryFailureClass } from './conductor-recovery-inbox.js';
+import type { ConductorRecoveryFailureClass } from '../conductor-recovery-inbox.js';
 import {
   createConductorInboxCoreState,
   stepConductorInboxCore,
@@ -9,8 +9,8 @@ import type {
   ConductorInboxCoreObservation,
   ConductorInboxCoreState,
 } from './conductor-inbox-transition-core.js';
-import { CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from './conductor-recovery-constants.js';
-import type { SessionEvent } from './session/session-event.js';
+import { CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '../conductor-recovery-constants.js';
+import type { SessionEvent } from '../session/session-event.js';
 
 export const DEFAULT_DISPATCH_HOLD_REMINDER_MS = 1_800_000;
 
@@ -35,7 +35,11 @@ export type ConductorCoreLease =
       readonly id?: number;
       /** Durable inbox sends share the same single-send lease. */
       readonly purpose?: 'durableInbox';
-      /** Payload remains owned by this lease until the matching result. */
+      /**
+       * Opaque payload kept by the lease until its matching result. The reducer
+       * does not inspect it; ADR 0092's JSON-serializability requirement is not
+       * established by this `unknown` type (follow-up: #956).
+       */
       readonly payload: unknown;
     }
   | {
@@ -113,6 +117,10 @@ export type ConductorCoreObservation =
 
 export type ConductorCoreAction =
   | ConductorInboxCoreAction
+  /**
+   * The reducer forwards this opaque payload unchanged. `unknown` does not
+   * establish ADR 0092's JSON-serializability requirement; see #956.
+   */
   | { type: 'startSend'; attemptId: string; payload: unknown }
   | { type: 'startReconnect'; attemptId: string }
   | { type: 'dispatchSelection'; result?: SelectDispatchBatchResult }
@@ -219,6 +227,10 @@ export type ConductorCoreEvent =
       type: 'send.requested';
       attemptId: string;
       id: number;
+      /**
+       * Opaque input copied into the send lease and `startSend` action. The
+       * reducer makes no JSON-serializability check; see #956.
+       */
       payload: unknown;
     }
   | {

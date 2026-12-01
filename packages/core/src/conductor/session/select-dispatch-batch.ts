@@ -7,12 +7,12 @@ import {
   type ConductorCoreDispatchBatchState,
   type SelectDispatchBatchInput,
   type SelectDispatchBatchResult,
-} from '../conductor-transition-core.js';
+} from '../transition-core/index.js';
 export type {
   DispatchBatch,
   SelectDispatchBatchInput,
   SelectDispatchBatchResult,
-} from '../conductor-transition-core.js';
+} from '../transition-core/index.js';
 
 /** dispatch 束の source key（[ADR 0014](../../../docs/adr/0014-conductor-dispatch-batch-coalescing.md)）。 */
 export type DispatchSourceKey = string;

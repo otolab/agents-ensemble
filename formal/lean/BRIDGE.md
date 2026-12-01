@@ -1,0 +1,49 @@
+# 下部契約パイロットの対応表
+
+Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) の conductor
+transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
+本表は #955 時点の静的な対応と未接続を示し、上下の同値や実行 trace の refinement を主張しない。
+`packages/core/src/conductor/transition-core/index.ts` は今回の内部 import 入口として追加し、
+既存の本番 call site をこの barrel 経由に切り替えた。npm package exports や外部利用者向け API は追加していない。
+
+## 対応
+
+| 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
+|---|---|---|
+| `ObservationConsistent` の受理・dispatch 観測 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 下部 Lean は send lease と `startSend` action の局所射影のみ。Flow の item 状態、観測との双方向整合、全 event の trace は対応していない。 |
+| `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。batch ledger、全 member coverage、retry budget、永続化、実行層との接続は `unmapped`。 |
+| `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
+| **unmapped: 境界値の JSON シリアライズ可能性** | ADR 0092 §3 の module boundary 条件。TS の `unknown` 群と Lean `BoundaryPayload` | `Flow/Spec.lean` に JSON 表現やシリアライズ性の述語はない。下部 Lean は呼び出し側が `serializabilityAssumption` を与える前提を置くのみで、性質を定義・証明・検証しない。ADR の条件は維持され、#955 時点で未達。 |
+
+## `unknown` 境界の棚卸し
+
+| TypeScript の型・フィールド | 生成元・利用 | reducer での扱い |
+|---|---|---|
+| `ConductorCoreEvent` の `send.requested.payload` | `ConductorSessionDriver` が `ConductorDispatchPayload`（`events`、`sourceKey`、`operatorInputTexts`）を `beginSend` に渡す経路を確認した。`SessionEvent` 内には `PermissionPending` の `request.raw: unknown` もある。 | `canDispatchConductorCore` の gate だけで受理を決める。値の内容は検査せず、lease と `startSend` action に同じ参照のまま渡す。 |
+| `ConductorCoreLease` の `payload` | 上記 `send.requested` から lease に保持される。 | matching result まで保持する。内容の判定・変換はしない。 |
+| `ConductorCoreAction` の `startSend.payload` | 上記 lease acquisition と同時に出す action。 | 実行層へ opaque 値として渡す。reducer 自体は JSON 検査をしない。 |
+| `ConductorInboxItem.payload` | reducer の API とテストで値を確認した。production producer / 呼び出し元がこの reducer に接続しているかは確認できていない。 | 重複判定は item ID、dispatch hold 判定は hold class を使う。payload は item として保存 action・state に渡し、判定材料にはしない。 |
+| `ConductorInboxBatch.processResumeNotice?` | `inbox.restore.deliveryUnknownBatches[].processResumeNotice` から batch に保持する。production での生成・復元経路は確認できていない。 | 遷移の適格性は `reason === 'restartRecovery'` と batch / gate の状態で決まる。notice の内容は判定に使わず、`undefined` でない場合だけ action field に含める。 |
+| `ConductorInboxCoreAction.startInboxBatchSend.processResumeNotice?` | `inbox.batch.start` の restart recovery 経路。 | 上記 batch 値をそのまま action に含める。シリアライズ性は検証しない。 |
+| `ConductorInboxCoreEvent` の `inbox.restore.deliveryUnknownBatches[].processResumeNotice` | restore 入力の nested field。production での値の実流通は未確認。 | reducer は batch にコピーする。batch start 時に restart recovery action へ転送する。 |
+
+`CursorBootstrapProjection.status` に含まれる文字列リテラル `'unknown'` は通常の状態値であり、上表の `unknown` 型とは別物である。
+
+## ズレの分類
+
+### C — 境界の型
+
+ADR 0092 は、境界型を class instance や function を含まない plain object / tagged union に揃え、JSON で Lean と値を受け渡せることを要求する。一方、上表の TS payload / notice は `unknown` のままで、reducer の型から JSON 互換性を保証できない。Lean はそれらを型変数 `Payload` として不透明に扱い、内容を調べず lease / action / inbox の state と action へ保持・転送する。この抽象化が表すのは値の受け渡しまでで、JSON への変換可能性は導かれない。
+
+実装には非シリアライズ値が実際に流れると確認したわけではない。synthetic な TS test では function payload が reducer を通過することを示すが、これは境界に型・実行時の制約がないことの例であり、本番 producer がその値を渡す証拠ではない。通常 send の producer 経路は確認したが、実際の値の JSON 互換性は未確認である。inbox 側の production producer / 呼び出し元も未確認である。
+
+Contract.lean は serializability を呼び出し側の**仮定**として明記する。Checks の fixture もその仮定を形式的に満たすだけで、JSON 検証ではない。この C の解消は [#956](https://github.com/otolab/agents-ensemble/issues/956) で境界型の整理と、必要な場合の実行時検証として追う。
+
+本記録では A（実装バグ）または B（契約の見落とし）とは判定していない。具体的に A/B の裁定が必要な例が見つかった場合は、人に返す。
+
+## 下部 Lean が扱わないもの
+
+- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
+- `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
+- TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
+- JSON 互換性の実装・確認は #956 に残し、#955 の未達記録を適合済みへ読み替えない。

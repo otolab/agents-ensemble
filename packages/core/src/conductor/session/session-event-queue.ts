@@ -2,7 +2,7 @@ import type { SessionEvent } from './session-event.js';
 import {
   createConductorCoreState,
   stepConductorCore,
-} from '../conductor-transition-core.js';
+} from '../transition-core/index.js';
 
 /** ConductorSession の単一イベント列（旧 inbox + conductor Queue の統合）。 */
 export class SessionEventQueue {

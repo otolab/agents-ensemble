@@ -1,0 +1,166 @@
+/-!
+# conductor transition core の下部契約
+
+この契約は二つの reducer のうち、dispatch lease と inbox payload の受け渡しに
+関わる局所射影を記述する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
+trace refinement は示さない。
+
+**仮定:** 境界を渡る payload は JSON シリアライズ可能である。この契約では
+`BoundaryPayload` の構築時に呼び出し側がその性質を証拠として渡すものとするが、
+JSON の定義・encoder・検証器はなく、TypeScript の `unknown` からこの証拠が得られる
+ことも確認していない。この仮定は証明・検証済みではない。ADR 0092 の条件は維持し、
+パイロット時点で未達とする。
+
+`unknown` の値は Lean では型変数 `Payload` の値として不透明に扱う。reducer が内容を
+調べず受け渡す性質だけを記し、opaque 化によってシリアライズ可能性が導かれるとはしない。
+inbox の全 gate、永続化、外部送信、producer とこの module の接続は対象外である。
+-/
+
+namespace ConductorTransitionContract
+
+/-- JSON シリアライズ可能性を呼び出し側が仮定して渡す、不透明な境界値。 -/
+structure BoundaryPayload (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- reducer が内容を解釈しない値。 -/
+  value : Payload
+  /-- 外部が与える仮定。Lean は JSON 互換性を定義も検証もしない。 -/
+  serializabilityAssumption : isJsonSerializable value
+
+/-- dispatch を開始する send lease の attempt ID。 -/
+abbrev AttemptId := Nat
+
+/-- reducer が参照する dispatch gate と、opaque payload を持つ lease の射影。 -/
+structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 進行中 send lease。 -/
+  lease : Option (AttemptId × BoundaryPayload Payload isJsonSerializable)
+  /-- agent が send を受け付けられる状態か。 -/
+  agentAvailable : Bool
+  /-- 利用者確認待ちの gate。 -/
+  attention : Bool
+  /-- shutdown 後の新規 dispatch 禁止。 -/
+  shutdown : Bool
+  /-- durable inbox が dispatch を止めているか。 -/
+  inboxBlocked : Bool
+
+/-- Conductor reducer に関係する send 要求の入力射影。 -/
+inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- send payload は内容を調べず lease と action へ引き継ぐ。 -/
+  | sendRequested (attempt : AttemptId)
+      (payload : BoundaryPayload Payload isJsonSerializable)
+
+/-- Conductor reducer が実行層へ返す send action の射影。 -/
+inductive ConductorAction (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 外部 send の開始要求。実際の呼び出し・結果は実行層の責務。 -/
+  | startSend (attempt : AttemptId)
+      (payload : BoundaryPayload Payload isJsonSerializable)
+
+/-- Conductor reducer の次状態と action 列。 -/
+structure ConductorTransition (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 次の reducer state。 -/
+  state : ConductorState Payload isJsonSerializable
+  /-- 実行層への要求。 -/
+  actions : List (ConductorAction Payload isJsonSerializable)
+
+/-- send 要求を受け付けられるかを、この契約で扱う gate に限って判定する。 -/
+def canDispatch {Payload : Type} {isJsonSerializable : Payload → Prop}
+    (state : ConductorState Payload isJsonSerializable) : Bool :=
+  state.lease.isNone && state.agentAvailable && !state.attention &&
+    !state.shutdown && !state.inboxBlocked
+
+/-- send 要求を lease と action に反映する同期遷移。 -/
+def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop}
+    (state : ConductorState Payload isJsonSerializable)
+    (event : ConductorEvent Payload isJsonSerializable) :
+    ConductorTransition Payload isJsonSerializable :=
+  match event with
+  | .sendRequested attempt payload =>
+      if canDispatch state then
+        { state := { state with lease := some (attempt, payload) }
+          actions := [.startSend attempt payload] }
+      else
+        { state := state, actions := [] }
+
+/-- Durable inbox が永続化前に保持する item の識別子と opaque payload。 -/
+structure InboxItem (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- item ID。文字列 ID を抽象化した値。 -/
+  id : Nat
+  /-- reducer が内容を参照しない item payload。 -/
+  payload : BoundaryPayload Payload isJsonSerializable
+
+/-- restart recovery 用 batch のうち ID と再開通知だけを抜き出した射影。 -/
+structure InboxBatch (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- batch ID。 -/
+  id : Nat
+  /-- 復元時に受け取り、restart recovery action にだけ渡す opaque 通知。 -/
+  processResumeNotice : Option (BoundaryPayload Payload isJsonSerializable)
+
+/-- inbox reducer の受理待ち・pending item・復元 batch の状態射影。 -/
+structure InboxState (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 永続化結果を待つ item。 -/
+  pendingAcceptances : List (InboxItem Payload isJsonSerializable)
+  /-- commit 済みで dispatch を待つ item。 -/
+  pendingItems : List (InboxItem Payload isJsonSerializable)
+  /-- restart recovery notice を持つ復元 batch の射影。 -/
+  deliveryUnknownBatch : Option (InboxBatch Payload isJsonSerializable)
+
+/-- inbox reducer に対応する payload 受け渡しイベントの射影。 -/
+inductive InboxEvent (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- item を永続化前の受理待ちにする。 -/
+  | accept (item : InboxItem Payload isJsonSerializable)
+  /-- 復元した delivery-unknown batch と通知を保持する。 -/
+  | restoreDeliveryUnknown (batchId : Nat)
+      (notice : Option (BoundaryPayload Payload isJsonSerializable))
+  /-- restart recovery action の payload 受け渡しを表す。 -/
+  | startRestartRecovery (batchId : Nat) (attempt : AttemptId)
+
+/-- inbox reducer から実行層へ返す payload 関連 action の射影。 -/
+inductive InboxAction (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- item を durable inbox に保存する要求。 -/
+  | persistInboxItem (item : InboxItem Payload isJsonSerializable)
+  /-- batch 送信要求。process resume notice は値がある場合だけ含める。 -/
+  | startInboxBatchSend (batchId : Nat) (attempt : AttemptId)
+      (processResumeNotice : Option (BoundaryPayload Payload isJsonSerializable))
+
+/-- Inbox reducer の次状態と action 列。 -/
+structure InboxTransition (Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 次の reducer state。 -/
+  state : InboxState Payload isJsonSerializable
+  /-- 永続化または send の要求。 -/
+  actions : List (InboxAction Payload isJsonSerializable)
+
+/-- item ID が既に受理待ちまたは pending にあるかを判定する。 -/
+def inboxHasItemId {Payload : Type} {isJsonSerializable : Payload → Prop}
+    (state : InboxState Payload isJsonSerializable) (itemId : Nat) : Bool :=
+  state.pendingAcceptances.any (fun item => item.id == itemId) ||
+    state.pendingItems.any (fun item => item.id == itemId)
+
+/--
+Inbox reducer の payload 受け渡し射影。accept では item 全体を保存 action に渡し、
+restart recovery では復元 batch の通知を内容を見ずに action へ渡す。
+retry budget、hold、batch の全状態遷移は省略している。
+-/
+def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
+    (state : InboxState Payload isJsonSerializable)
+    (event : InboxEvent Payload isJsonSerializable) :
+    InboxTransition Payload isJsonSerializable :=
+  match event with
+  | .accept item =>
+      if inboxHasItemId state item.id then
+        { state := state, actions := [] }
+      else
+        { state := { state with pendingAcceptances := state.pendingAcceptances ++ [item] }
+          actions := [.persistInboxItem item] }
+  | .restoreDeliveryUnknown batchId notice =>
+      let batch : InboxBatch Payload isJsonSerializable :=
+        { id := batchId, processResumeNotice := notice }
+      { state := { state with deliveryUnknownBatch := some batch }, actions := [] }
+  | .startRestartRecovery batchId attempt =>
+      match state.deliveryUnknownBatch with
+      | some batch =>
+          if batch.id == batchId then
+            { state := state
+              actions := [.startInboxBatchSend batch.id attempt batch.processResumeNotice] }
+          else
+            { state := state, actions := [] }
+      | none => { state := state, actions := [] }
+
+end ConductorTransitionContract

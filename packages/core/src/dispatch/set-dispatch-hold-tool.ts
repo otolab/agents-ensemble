@@ -6,7 +6,7 @@ import type {
 import {
   createConductorCoreState,
   stepConductorCore,
-} from '../conductor/conductor-transition-core.js';
+} from '../conductor/transition-core/index.js';
 import { yamlToolResult } from './yaml-tool-result.js';
 
 export interface SetDispatchHoldToolOptions {

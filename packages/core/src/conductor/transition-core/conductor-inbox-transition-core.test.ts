@@ -3,12 +3,12 @@ import {
   canDispatchConductorCore,
   createConductorCoreState,
   stepConductorCore,
-} from './conductor-transition-core.js';
+} from './index.js';
 import type {
   ConductorCoreAction,
   ConductorCoreObservation,
-} from './conductor-transition-core.js';
-import type { ConductorInboxItem } from './conductor-inbox-transition-core.js';
+  ConductorInboxItem,
+} from './index.js';
 
 function actions(
   effects: ReturnType<typeof stepConductorCore>['effects'],
@@ -28,9 +28,10 @@ function observations(
 
 describe('conductor durable inbox transition projection', () => {
   it('accepts an item only after the inbox commit result', () => {
+    const payload = { text: 'resume the work' };
     const item: ConductorInboxItem = {
       id: 'operator-item-1',
-      payload: { text: 'resume the work' },
+      payload,
       holdClass: 'ordinary',
     };
     const requested = stepConductorCore(createConductorCoreState(), {
@@ -39,9 +40,18 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(requested.state.durableInbox.pendingItems).toEqual([]);
     expect(requested.state.durableInbox.pendingAcceptances).toEqual([item]);
-    expect(actions(requested.effects)).toEqual([
+    const requestedActions = actions(requested.effects);
+    expect(requestedActions).toEqual([
       { type: 'persistInboxItem', item },
     ]);
+    const persistedItem = requestedActions[0];
+    expect(persistedItem?.type).toBe('persistInboxItem');
+    if (persistedItem?.type === 'persistInboxItem') {
+      expect(persistedItem.item.payload).toBe(payload);
+    }
+    expect(requested.state.durableInbox.pendingAcceptances[0]?.payload).toBe(
+      payload,
+    );
 
     const failed = stepConductorCore(requested.state, {
       type: 'inbox.accept.result',
@@ -67,6 +77,7 @@ describe('conductor durable inbox transition projection', () => {
   });
 
   it('restores the same unknown batch, tracks retry budget units, and keeps ack retry separate', () => {
+    const processResumeNotice = { text: 'the process resumed' };
     const item: ConductorInboxItem = {
       id: 'item-1',
       payload: { text: 'original payload' },
@@ -91,7 +102,7 @@ describe('conductor durable inbox transition projection', () => {
           id: 'batch-1',
           itemIds: [item.id],
           automaticRetryBudgetUnits: 2,
-          processResumeNotice: { text: 'the process resumed' },
+          processResumeNotice,
         },
       ],
     });
@@ -121,8 +132,16 @@ describe('conductor durable inbox transition projection', () => {
       batchId: 'batch-1',
       itemIds: [item.id],
       reason: 'restartRecovery',
-      processResumeNotice: { text: 'the process resumed' },
+      processResumeNotice,
     });
+    const startBatchSend = actions(retry.effects).find(
+      (action) => action.type === 'startInboxBatchSend',
+    );
+    expect(
+      startBatchSend?.type === 'startInboxBatchSend'
+        ? startBatchSend.processResumeNotice
+        : undefined,
+    ).toBe(processResumeNotice);
 
     const invoked = stepConductorCore(retry.state, {
       type: 'inbox.send.invoked',

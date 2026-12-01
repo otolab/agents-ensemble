@@ -10,7 +10,7 @@ import {
   type ConductorCoreDispatchBatchState,
   type IssueLoopStopInput,
   type IssueLoopStopReason,
-} from './conductor-transition-core.js';
+} from './transition-core/index.js';
 
 export type { IssueLoopStopInput, IssueLoopStopReason };
 

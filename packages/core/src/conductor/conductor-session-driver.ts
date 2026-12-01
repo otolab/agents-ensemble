@@ -14,7 +14,7 @@ import {
   createConductorCoreState,
   isConductorDispatchCompletedCore,
   stepConductorCore,
-} from './conductor-transition-core.js';
+} from './transition-core/index.js';
 import type {
   ConductorDispatchLease,
   ConductorReconnectLease,
