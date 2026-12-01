@@ -44,6 +44,15 @@ As-Is の変更には、対象モデルの文書または Issue に次の形式�
 
 ## lean-lsp-mcp
 
-エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。elan と [uv](https://docs.astral.sh/uv/) を導入し、先にリポジトリルートで `lake build` を実行する。クライアントのローカル MCP 設定で stdio コマンドを `uvx`、引数を `lean-lsp-mcp` とし、環境変数 `LEAN_PROJECT_PATH` にこの worktree のリポジトリルートの絶対パスを設定する。上部・下部とも同じ project root を使う。設定形式や再起動方法はクライアントごとに異なるため、[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)を参照する。
+エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。プロジェクト単位の MCP サーバー `lean-lsp` として、次の 2 か所に登録してある（どちらも `uvx lean-lsp-mcp==0.33.0`。版は固定する）。
+
+- Claude Code: リポジトリルートの `.mcp.json`。初回起動時にこのサーバーの利用を承認する。
+- Codex: リポジトリルートの `.codex/config.toml`。Codex はプロジェクトが trusted のときにだけこのファイルを読む（`~/.codex/config.toml` の `[projects."<リポジトリのパス>"]` に `trust_level = "trusted"`）。`codex mcp list` に `lean-lsp` が出ることで確認できる。
+
+使い方の前提は次のとおり。
+
+- 事前に elan と [uv](https://docs.astral.sh/uv/) を導入し、リポジトリルートで `lake build` を実行しておく。未ビルドだと初回の診断が遅く、タイムアウトしやすい。
+- `LEAN_PROJECT_PATH` は設定しない。lean-lsp-mcp は対象ファイルの祖先にある `lean-toolchain`（リポジトリルート）からプロジェクトを見つける。上部（`formal/lean/`）・下部（`packages/`）とも同じ project root になる。
+- 版を上げるときは `.mcp.json` と `.codex/config.toml` の両方を書き換える。ほかのクライアントでは、同じコマンドと引数をクライアントの設定に書く（[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)）。
 
 編集後は `lean_diagnostic_messages` に対象ファイルを指定してエラー・警告を確認する。証明中は `lean_goal` にファイルと行・列を指定してその位置の証明状態を確認し、必要に応じて `lean_hover_info` で定義や型を調べる。MCP の診断に加え、上記のビルドと公理の確認を行う。
