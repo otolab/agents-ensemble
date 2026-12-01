@@ -334,7 +334,7 @@ retry の期限が、別々の時計で 2 回付けられる経路がありま�
 
 ## 9. 未決事項と次の調査
 
-- **Lake のビルド構成の最終確認**: 上部と下部を 1 つの Lake パッケージでビルドする構成は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) §5 にあります。残っているのは、**下部の Lean を実際に置いた状態での `lake build --wfail` と lean-lsp-mcp の診断の確認**です。
+- **Lake のビルド構成の最終確認**: 上部と下部を 1 つの Lake パッケージでビルドする構成は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) §5 にあります。仮の下部ファイルでの `lake build --wfail` は通りました。残っているのは、**lean-lsp-mcp で下部のファイルの診断が取れることの確認**です。
 - **パイロットモジュールの選定**: 作業の Issue で決めます。巨大な `index.ts` を持つモジュールは、契約化の前に export の分割が要ります。
 - **既存の対応表との関係**: `formal/lean/Ensemble/AsIs/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と、新設する `BRIDGE.md` の役割分担は未整理です。
 - **既存の作業・資産との再整理**: 次の 2 点は、いま進めている Lean の作業が終わった時点でまとめて整理し直します。それまでは個別に手を入れません。

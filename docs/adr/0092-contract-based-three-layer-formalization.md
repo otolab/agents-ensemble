@@ -81,7 +81,7 @@ ADR 0086 は Lean 4 を `formal/lean/` に置き、抽象仕様（`Flow/Spec.lea
 - 警告の失敗扱いは `lake build --wfail` と書く。`lake build -- --wfail` では `--` より後ろが Lake に無視される（#948）。
 - lean-lsp-mcp は、プロジェクト単位の MCP サーバーとして登録済みである（[formal/lean/README.md](../../formal/lean/README.md)）。
 
-**accepted にする前の確認事項**: 下部の Lean を実際に置いた状態で、`lake build --wfail` と lean-lsp-mcp の診断が通ること。現在の `Packages.roots` は空なので、下部のファイルを扱えることは、まだ実ファイルで確かめていない。
+**確認済みの範囲と残り**: 仮の下部ファイル（`packages/core/src/workspace/` に置き、`import Ensemble.Flow.Spec` を含むもの）を `roots` に足した状態で、ルートの `lake build --wfail` が警告なしで通ることを確かめた（確認後に取り除いたため、`Packages.roots` は空のまま）。lean-lsp-mcp で `packages/` 配下のファイルの診断が取れることは、まだ確かめていない。最初の下部モジュールを置く作業で確かめる。
 
 ### 6. 中間の扱い
 
