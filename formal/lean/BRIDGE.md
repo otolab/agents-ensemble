@@ -41,7 +41,7 @@ Contract.lean は serializability を呼び出し側の**仮定**として明記
 
 ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
 
-### Inbox の重複 ID 判定 — A/B の裁定待ち
+### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
 TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discardedItemIds`、`batches[].itemIds` の四箇所を照合する。commit 済み discard の ID は tombstone に残り、同じ ID の再取り込みを拒否する。`conductor-inbox-transition-core.test.ts` の discard test（1136–1144 行）はこの拒否を確認している。
 
@@ -49,10 +49,9 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 この射影の判定を TS と照合できるのは、対象 ID が `discardedItemIds` と `batches[].itemIds` のどちらにもない場合に限る。さらに string ID と `Nat` の対応自体が未定義である。`ContractChecks.lean` の `#guard` は空 state への fresh `Nat` ID 11 の受理だけを確かめ、discard 後の再取り込み拒否や batch membership による重複拒否は確認しない。TS の discard test が示す拒否を Lean が検証したかのようには扱わない。
 
-A/B のどちらかはオペレータの裁定待ちで、ここでは決めていない。
+この差はオペレータにより **B（Lean 契約側の見落とし）** と裁定された。判断の経緯は [Issue #955 のコメント](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534) に記録されている。したがって tombstone による再取り込み拒否を下部契約が扱うべき性質として記録する。ただし今回のパイロットでは Lean の state / predicate を拡張しておらず、この性質を Lean で表現・検証したとは主張しない。`batches[].itemIds` も Lean では未モデル化のままであり、そこだけで独立した判定差となる到達可能状態は未確認である。
 
-- **B の候補:** discard 済み item の再取り込みを防ぐことが意図された契約なら、TS の tombstone と test はその挙動を示す一方、Lean の state / predicate は前提を落としている。根拠は TS state の tombstone コメント、helper、discard test。ただし、これらは実装上の根拠であり契約の意図そのものを確定しない。
-- **A の候補:** discard により同じ ID の再利用を許すのが意図された契約なら、tombstone が残る間も拒否する TS helper が余分な制約になりうる。現状、その意図を定める上位契約や判断記録は確認できていないため、条件付きの候補に留める。
+上記の比較条件と未検証範囲を保ち、A/B の裁定は完了済みとして扱う。string ID と `Nat` の対応未定義は別の C として残す。
 
 ## 下部 Lean が扱わないもの
 

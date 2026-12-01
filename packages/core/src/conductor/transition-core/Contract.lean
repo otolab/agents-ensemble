@@ -152,8 +152,10 @@ TypeScript の `hasItemId` はこの二集合に加え、`discardedItemIds` と
 `batches[].itemIds` も照合する。従って TypeScript と重複判定を比べるには、
 対象 ID が後者二集合にないことが事前条件になる（string / `Nat` の対応自体も未定義）。
 discard 完了後の ID は TypeScript では tombstone により再取り込みを拒否するが、
-この射影には tombstone がなく、その拒否を表現できない。これが契約の見落とし（B）か、
-TypeScript 側の余分な拒否（A）かはオペレータの裁定待ちである。
+この射影には tombstone がなく、その拒否を表現できない。オペレータはこの重複判定の差を
+契約の見落とし（B）と裁定した（[Issue #955 の判断記録](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)）。
+このパイロットでは Lean の状態・判定を拡張せず、未モデル化の事実を記録するにとどめる。
+`batches[].itemIds` も射影にないが、そこだけで独立した差になる到達可能状態は未確認である。
 -/
 def inboxHasItemId {Payload : Type} {isJsonSerializable : Payload → Prop}
     (state : InboxState Payload isJsonSerializable) (itemId : Nat) : Bool :=
@@ -165,8 +167,10 @@ Inbox reducer の payload 受け渡し射影。accept では item 全体を保�
 restart recovery では復元 batch の通知を内容を見ずに action へ渡す。
 accept の重複判定は pending acceptance / pending item のみを参照する。TypeScript の
 `hasItemId` が参照する discard tombstone と batch membership はモデル化していないため、
-両者を照合する場合は対象 ID がその集合にないことが前提となる。fresh ID の受理を示す
-guard は tombstone 後の再取り込み拒否を検証しない。差の A/B 裁定は未了である。
+両者を照合する場合は対象 ID がその集合にないことが前提となる。重複判定差はオペレータにより
+B（Lean 契約側の見落とし）と裁定された（[Issue #955 の判断記録](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)）。
+fresh ID の受理を示す guard は tombstone 後の再取り込み拒否を検証しない。このパイロットでは
+モデルを拡張しておらず、batch membership が独立した差になる到達可能状態も未確認である。
 retry budget、hold、batch の全状態遷移も省略している。
 -/
 def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
