@@ -35,8 +35,8 @@ const piBuiltinAdapterManifest = require.resolve(
   'pi-acp-builtin/package.json',
 );
 
-describe('Pi ACP upstream dependency selection', () => {
-  it('keeps BYO on 0.0.33 and updates builtin to 0.0.35', () => {
+describe('Pi ACP dependency selection', () => {
+  it('pins both BYO and builtin aliases to the usage fork', () => {
     const byo = JSON.parse(
       readFileSync(piByoAdapterManifest, 'utf8'),
     ) as { name: string; version: string };
@@ -44,8 +44,8 @@ describe('Pi ACP upstream dependency selection', () => {
       readFileSync(piBuiltinAdapterManifest, 'utf8'),
     ) as { name: string; version: string };
 
-    expect(byo).toMatchObject({ name: 'pi-acp', version: '0.0.33' });
-    expect(builtin).toMatchObject({ name: 'pi-acp', version: '0.0.35' });
+    expect(byo).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
+    expect(builtin).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
   });
 });
 
@@ -284,7 +284,7 @@ describe.skipIf(!claudeAdapter)(
 );
 
 describe.skipIf(process.platform === 'win32')(
-  'upstream pi-acp builtin worker model reasoning integration',
+  'fork pi-acp builtin worker model reasoning integration',
   () => {
     let tempRoot = '';
     let modelServer: ReturnType<typeof createServer> | undefined;
@@ -1579,7 +1579,7 @@ describe.skipIf(process.platform === 'win32')(
 );
 
 describe.skipIf(process.platform === 'win32')(
-  'upstream pi-acp BYO compatibility integration',
+  'fork pi-acp BYO compatibility integration',
   () => {
     let tempRoot = '';
     const clients = new Set<Awaited<ReturnType<typeof spawnAcpProcess>>>();

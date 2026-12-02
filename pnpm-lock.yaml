@@ -105,11 +105,11 @@ importers:
         specifier: 4.1.0
         version: 4.1.0
       pi-acp:
-        specifier: 0.0.33
-        version: 0.0.33
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.2
+        version: '@otolab/pi-acp@0.0.35-otolab.2'
       pi-acp-builtin:
-        specifier: npm:pi-acp@0.0.35
-        version: pi-acp@0.0.35
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.2
+        version: '@otolab/pi-acp@0.0.35-otolab.2'
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -767,6 +767,11 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@otolab/pi-acp@0.0.35-otolab.2':
+    resolution: {integrity: sha512-NuCIHSlEJa/J5gtH4A3z8Fhkc670NYt3QZkFJVbK3CjIsz3GtZtvBl2H7m8P++Icqq5k9LGlZckktqGBCKfcWQ==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   '@otolab/react-ink-textarea@0.4.1-otolab.3':
     resolution: {integrity: sha512-dYmxkB47vYXoYo4qxQJmSkiTjfcxP2T1Xkdho1lfMAbkzI7DwOp2+r8fHBKnB717KUQQgPZv49lRmIESck9DtA==}
@@ -1894,16 +1899,6 @@ packages:
   pathval@2.0.1:
     resolution: {integrity: sha512-//nshmD55c46FuFw26xV/xFAaB5HF9Xdap7HJBBnrKdAd6/GxDBaNA1870O79+9ueg61cZLSVc+OaFlfmObYVQ==}
     engines: {node: '>= 14.16'}
-
-  pi-acp@0.0.33:
-    resolution: {integrity: sha512-vX9kY1tK14E72G4dBAx+RGCk/k7XPjTHls6dLUxA8WSkBav6B6JHuSBv3eusp50LCR/GTRsR2kIKsG0Z5jANzw==}
-    engines: {node: '>=20'}
-    hasBin: true
-
-  pi-acp@0.0.35:
-    resolution: {integrity: sha512-JZAhYG9PRJ5HTyfQnkKHDTtzqnuPFMPWoANttrkByN+6l/j8wLSqzE/vUCkGWOdpLzLkFIE1VEyox91zyQinTQ==}
-    engines: {node: '>=20'}
-    hasBin: true
 
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
@@ -3178,6 +3173,12 @@ snapshots:
   '@openai/codex@0.171.0-win32-x64':
     optional: true
 
+  '@otolab/pi-acp@0.0.35-otolab.2':
+    dependencies:
+      '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
+      cross-spawn: 7.0.6
+      zod: 3.25.76
+
   '@otolab/react-ink-textarea@0.4.1-otolab.3(ink@7.1.1(@types/react@19.2.2)(react@19.2.0))(react@19.2.0)':
     dependencies:
       ansi-styles: 6.2.3
@@ -4271,17 +4272,6 @@ snapshots:
   pathe@2.0.3: {}
 
   pathval@2.0.1: {}
-
-  pi-acp@0.0.33:
-    dependencies:
-      '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      zod: 3.25.76
-
-  pi-acp@0.0.35:
-    dependencies:
-      '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      cross-spawn: 7.0.6
-      zod: 3.25.76
 
   picocolors@1.1.1: {}
 

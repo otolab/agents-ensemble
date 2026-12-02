@@ -279,6 +279,7 @@ function fromConductorTokenUsage(usage: ConductorTokenUsage): LlmUsageRecord {
 function fromAcpUsage(usage: NonNullable<PromptResult['usage']>): LlmUsageRecord {
   return {
     source: 'acp',
+    ...(usage.piAcp ? { piAcp: { ...usage.piAcp } } : {}),
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     totalTokens:

@@ -73,7 +73,7 @@ describe('builtin Pi runtime helpers', () => {
     expect(resolveBundledPiCliPath(pathToFileURL(callerPath))).toBe(cliPath);
   });
 
-  it('resolves the builtin-only alias to the pinned upstream adapter bin', async () => {
+  it('resolves the builtin-only alias to the pinned fork adapter bin', async () => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-acp-'));
     const packageRoot = join(tempRoot, 'node_modules', 'pi-acp-builtin');
     const callerPath = join(tempRoot, 'app', 'entry.mjs');
@@ -85,8 +85,8 @@ describe('builtin Pi runtime helpers', () => {
     await writeFile(
       join(packageRoot, 'package.json'),
       JSON.stringify({
-        name: 'pi-acp',
-        version: '0.0.35',
+        name: '@otolab/pi-acp',
+        version: '0.0.35-otolab.2',
         bin: { 'pi-acp': 'dist/index.js' },
       }),
     );
@@ -98,7 +98,7 @@ describe('builtin Pi runtime helpers', () => {
     ).toBe(realpathSync(entrypoint));
   });
 
-  it('resolves the installed builtin adapter alias to upstream pi-acp@0.0.35', () => {
+  it('resolves the installed builtin adapter alias to @otolab/pi-acp@0.0.35-otolab.2', () => {
     const require = createRequire(import.meta.url);
     const manifestPath = require.resolve('pi-acp-builtin/package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
@@ -106,10 +106,27 @@ describe('builtin Pi runtime helpers', () => {
       version: string;
     };
 
-    expect(manifest).toMatchObject({ name: 'pi-acp', version: '0.0.35' });
+    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
     expect(resolveBuiltinPiAcpEntrypointPath()).toBe(
       realpathSync(join(dirname(manifestPath), 'dist', 'index.js')),
     );
+  });
+
+  it.each([
+    { name: 'pi-acp', version: '0.0.35-otolab.2' },
+    { name: '@otolab/pi-acp', version: '0.0.35-otolab.1' },
+    { name: '@otolab/pi-acp', version: '0.0.35' },
+  ])('rejects an unexpected builtin adapter package $name@$version', async (manifest) => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-acp-invalid-'));
+    const packageRoot = join(tempRoot, 'node_modules', 'pi-acp-builtin');
+    const callerPath = join(tempRoot, 'app', 'entry.mjs');
+    await mkdir(packageRoot, { recursive: true });
+    await mkdir(dirname(callerPath), { recursive: true });
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify(manifest));
+    await writeFile(callerPath, '');
+
+    expect(() => resolveBuiltinPiAcpEntrypointPath(pathToFileURL(callerPath)))
+      .toThrow('expected @otolab/pi-acp@0.0.35-otolab.2');
   });
 
   it('resolves core wrappers from the published dist layout', async () => {

@@ -99,6 +99,47 @@ describe('SessionUsageTracker', () => {
     });
   });
 
+  it('keeps optional Pi partial metadata in the in-memory record and JSON roundtrip without affecting totals', () => {
+    const tracker = new SessionUsageTracker();
+    const metadata = { usageComplete: false as const, measuredMessages: 1, unmeasuredMessages: 2 };
+    const partial = tracker.recordWorkerRound({
+      name: 'partial', kind: 'implementer', prompt: 'task',
+      promptResult: { stopReason: 'end_turn', usage: {
+        inputTokens: 65, outputTokens: 10, totalTokens: 90, cacheReadTokens: 12,
+        piAcp: metadata,
+      } },
+    });
+    expect(partial.usage?.piAcp).toEqual(metadata);
+    expect(partial.usage?.piAcp).not.toBe(metadata);
+    expect(JSON.parse(JSON.stringify(partial)).usage).toEqual({
+      source: 'acp', inputTokens: 65, outputTokens: 10, totalTokens: 90,
+      cacheReadTokens: 12, piAcp: metadata,
+    });
+    const legacy = tracker.recordWorkerRound({
+      name: 'legacy', kind: 'implementer', prompt: 'task',
+      promptResult: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3 } },
+    });
+    expect(JSON.parse(JSON.stringify(legacy)).usage).toEqual({
+      source: 'acp', inputTokens: 2, outputTokens: 3, totalTokens: 5,
+    });
+    expect(tracker.getLatestRound({ agent: 'partial' })?.usage?.piAcp).toEqual(metadata);
+    expect(tracker.getSessionSummary().totals.tokens).toEqual({
+      inputTokens: 67, outputTokens: 13, totalTokens: 95, cacheReadTokens: 12,
+    });
+    expect(tracker.getSessionSummary().latestRound?.usage).not.toHaveProperty('piAcp');
+  });
+
+  it('does not attach Pi metadata to estimated usage', () => {
+    const tracker = new SessionUsageTracker();
+    const round = tracker.recordWorkerRound({
+      name: 'worker', kind: 'implementer', prompt: 'hello world',
+      promptResult: { stopReason: 'end_turn', responseText: 'ok' },
+    });
+    expect(round.usage).toMatchObject({ source: 'estimated', inputTokens: 3, outputTokens: 1 });
+    expect(round.usage).not.toHaveProperty('piAcp');
+    expect(JSON.parse(JSON.stringify(round)).usage).not.toHaveProperty('piAcp');
+  });
+
   it('returns null context percent without limit', () => {
     const tracker = new SessionUsageTracker();
     tracker.recordConductorRound({

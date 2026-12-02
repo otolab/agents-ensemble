@@ -19,6 +19,7 @@ interface AcpWireUsage {
   cachedReadTokens?: number;
   cachedWriteTokens?: number;
   thoughtTokens?: number;
+  _meta?: unknown;
 }
 
 interface AcpWirePromptResult {
@@ -367,7 +368,9 @@ function errorMessage(error: unknown): string {
 }
 
 function normalizeAcpUsage(usage: AcpWireUsage): LlmUsageSnapshot {
+  const piAcp = normalizePiAcpUsageMetadata(usage._meta);
   return {
+    ...(piAcp ? { piAcp } : {}),
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     ...(usage.totalTokens !== undefined
@@ -383,6 +386,26 @@ function normalizeAcpUsage(usage: AcpWireUsage): LlmUsageSnapshot {
       ? { reasoningTokens: usage.thoughtTokens }
       : {}),
   };
+}
+
+function normalizePiAcpUsageMetadata(meta: unknown): LlmUsageSnapshot['piAcp'] {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+  const value = (meta as Record<string, unknown>).piAcp;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  const { measuredMessages, unmeasuredMessages } = candidate;
+  if (
+    candidate.usageComplete !== false ||
+    typeof measuredMessages !== 'number' ||
+    !Number.isSafeInteger(measuredMessages) ||
+    measuredMessages < 1 ||
+    typeof unmeasuredMessages !== 'number' ||
+    !Number.isSafeInteger(unmeasuredMessages) ||
+    unmeasuredMessages < 1
+  ) {
+    return undefined;
+  }
+  return { usageComplete: false, measuredMessages, unmeasuredMessages };
 }
 
 function optionsClientName(options: AcpClientOptions): string {
