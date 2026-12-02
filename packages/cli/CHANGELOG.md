@@ -1,5 +1,18 @@
 # @agents-ensemble/cli
 
+## 0.27.0
+
+### Patch Changes
+
+- f681b55: TTY（pane / stream）で入力欄に内容がある状態のまま open question が新しく届いても、回答モードへ自動で切り替えず、書きかけの通常メッセージを自由入力として送れるようにしました。質問が無いところへ最初の question が届いたときに入力を自由入力として保持し、質問ペインには新着を表示します。既存の回答先への入力や、質問が既にあるときの追加到着では選択を変えません。選択中の question が消えた場合は、同じ ID が存続していれば回答先を維持し、下書きがあるまま対象が消失したときは自由入力へ退避します。
+- 1dda516: 未回答の open question があるときも、TTY（pane / stream）で回答ではない自由入力を通常の `operator.message` として送れるようにしました。Open questions 一覧の末尾に「自由入力（回答しない）」を Shift+↑/↓ の選択対象として加え、選択中は回答候補を出さず、質問を解決せずに送信します。`OperatorInputSubmitOptions` に排他的な `general` を追加し、既存の非解決送信経路を再利用します。非 TTY の単独質問への自動回答は従来どおりです。
+- Updated dependencies [a04968d]
+- Updated dependencies [1dda516]
+- Updated dependencies [f78c9dc]
+- Updated dependencies [6ce351c]
+  - @agents-ensemble/core@0.27.0
+  - @agents-ensemble/operator-agent@0.8.7
+
 ## 0.26.0
 
 ### Minor Changes
