@@ -4,7 +4,7 @@
 
 ## 固定点と実行
 
-- 基準 commit は `64ebef70fae16a14015a035ffa3ad4c8ba16495c`。`fixtures/conductor/manifest.json` は fixture v1、adapter v1 と source / adapter / fixture の SHA-256 を固定する。TS reducer 2本、その runtime import、Lean 下部契約、runner、Lake 設定を検査する。過去の #898 snapshot や `Ensemble.ToBe` を fallback にしない。
+- 基準 commit は `64ebef70fae16a14015a035ffa3ad4c8ba16495c`。`fixtures/conductor/manifest.json` は fixture v1、adapter v2 と source / adapter / fixture の SHA-256 を固定する。TS reducer 2本、その runtime import、Lean 下部契約、runner、Lake 設定を検査する。過去の #898 snapshot や `Ensemble.ToBe` を fallback にしない。
 - `fixtures/conductor/traces.json` は初期状態、イベント、各段の **TS の完全な state と順序付き effects の固定 snapshot** を持つ。snapshot は baseline の実行から作成した観測値であり、単独で期待契約の根拠ではない。下表の正本・既存テストと照合して読む。
 - Lean executable `Ensemble/Oracle/ConductorTrace.lean` は JSON を読んで `ConductorTransitionContract.stepConductor` / `stepInbox` を呼ぶ。各 fixture の初期状態から独立して開始する。途中の TS 状態を Lean に注入したり、未対応 event を no-op にしたりしない。未対応後は同一 trace の後続を `unmapped` とする。
 - `ids` は **各 fixture 内**の string → Nat の一対一表で、adapter は値の重複・非整数を拒否する。これは一般の ID の一意性・変換規則を証明しない。payload は JSON 値として手渡すが、Lean の `True` は `unknown` の JSON 互換性の証明ではない。#956 と [BRIDGE.md](BRIDGE.md) の C を参照。
@@ -20,6 +20,8 @@ CONDUCTOR_TRACE_REPORT=/tmp/conductor-trace-report.json \
   pnpm --filter @agents-ensemble/core exec vitest run \
   --config test/conductor-trace/vitest.config.ts
 ```
+
+プロトコルの対応 domain は、conductor の `send.requested`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。未対応より前は、対応 event に `calculated`、それ以外に `unsupported` を要求し、未対応以後は event に関わらず `unmapped` を要求する。不正な status は出力破損であり、意味上の未接続ではない。出力 action の型は conductor では `startSend`、inbox では `persistInboxItem` / `startInboxBatchSend` に限り、ID・field も検査する。一方、特定遷移がどの action や状態値を返すべきかはプロトコルとして再実装せず、型が合う値の違いは `different` として扱う。この domain は既存 Lean adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
 `lake` が PATH にない場合だけ Lean 比較を理由付き skip し、TS replay と固定点検査は実施する。コマンドが存在するが toolchain・build・起動に失敗する場合は失敗にする。JSON 破損、source drift、fixture の ID 対応不備、Lean の出力形式違反もインフラ失敗。意味上の不一致・未接続は非失敗で全行を標準出力し、上記環境変数を使えば同じ JSON を保存する。`tsExpected` は TS と固定 snapshot、`comparison` は TS 射影と Lean 計算の**別々の比較**。`equal` / `different` は比較実行済み、`unsupported` は対象契約に対応遷移がない、`unmapped` は対応関係または連続性がない。Lean 不在時は `lean-unavailable` であり、一致とはしない。
 

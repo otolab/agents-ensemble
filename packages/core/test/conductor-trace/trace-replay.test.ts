@@ -52,11 +52,19 @@ describe('shared finite trace fixture', () => {
       version: 1,
       cases: [{ id: c.id, steps: [
         { status: 'calculated', state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attention: false, shutdown: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] },
-        { status: 'unsupported', reason: 'test' },
+        { status: 'calculated', state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attention: false, shutdown: false, inboxBlocked: false }, effects: [] },
       ] }],
     };
     const parsed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
-    expect(observe({ version: 1, cases: [c] }, parsed).map(r => r.comparison)).toEqual(['equal', 'unsupported']);
+    expect(observe({ version: 1, cases: [c] }, parsed).map(r => r.comparison)).toEqual(['equal', 'equal']);
+    for (const status of ['unsupported', 'unmapped']) {
+      const damaged = JSON.parse(JSON.stringify(fake));
+      damaged.cases[0].steps[0] = { status, reason: 'damaged output' };
+      expect(() => parseLean(JSON.stringify(damaged), { version: 1, cases: [c] })).toThrow('expected calculated');
+    }
+    const wrongEffect = JSON.parse(JSON.stringify(fake));
+    wrongEffect.cases[0].steps[0].effects = [{ type: 'persistInboxItem', item: { id: 1, payload: null } }];
+    expect(() => parseLean(JSON.stringify(wrongEffect), { version: 1, cases: [c] })).toThrow('Lean conductor effect: invalid type');
     fake.cases[0]!.steps[0]!.state!.agentAvailable = false;
     const changed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
     expect(observe({ version: 1, cases: [c] }, changed)[0]?.comparison).toBe('different');
@@ -73,6 +81,11 @@ describe('shared finite trace fixture', () => {
     expect(observe({ version: 1, cases: [selection] }, parsedDisconnected).map(r => r.comparison))
       .toEqual(['unsupported', 'unmapped', 'unmapped']);
     expect(observe({ version: 1, cases: [selection] }, parsedDisconnected)[0]?.causeClassification).toBe('pending');
+    for (const [index, status, expectedStatus] of [[0, 'unmapped', 'unsupported'], [1, 'unsupported', 'unmapped'], [2, 'calculated', 'unmapped']] as const) {
+      const damaged = structuredClone(disconnected);
+      damaged.cases[0]!.steps[index]!.status = status;
+      expect(() => parseLean(JSON.stringify(damaged), { version: 1, cases: [selection] })).toThrow(`expected ${expectedStatus}`);
+    }
     expect(() => parseLean('{bad', fixture)).toThrow();
     const wrong = JSON.parse(readFileSync(FIXTURE, 'utf8'));
     expect(() => parseLean(JSON.stringify(wrong), fixture)).toThrow();
@@ -88,6 +101,54 @@ describe('shared finite trace fixture', () => {
     run('lake', ['build', '--wfail', 'conductorTrace']);
     const output = run(resolveBinary(), [FIXTURE]);
     const parsed = parseLean(output, fixture);
+    // Reproduce the review: other calculated steps remain, but both send steps disappear.
+    const damaged = JSON.parse(output);
+    damaged.cases[0].steps = [
+      { status: 'unsupported', reason: 'damaged output' },
+      { status: 'unmapped', reason: 'damaged output' },
+    ];
+    expect(() => parseLean(JSON.stringify(damaged), fixture)).toThrow('expected calculated');
+    // Check each supported event against both spurious statuses, and each disconnected
+    // step against an attempted reconnection. Only the status domain is asserted.
+    const real = JSON.parse(output);
+    for (let ci = 0; ci < real.cases.length; ci++) {
+      for (let si = 0; si < real.cases[ci].steps.length; si++) {
+        const status = real.cases[ci].steps[si].status;
+        const forbidden = status === 'calculated' ? ['unsupported', 'unmapped'] :
+          status === 'unsupported' ? ['unmapped', 'calculated'] : ['unsupported', 'calculated'];
+        for (const replacement of forbidden) {
+          const copy = structuredClone(real);
+          copy.cases[ci].steps[si] = { status: replacement, reason: 'damaged output' };
+          expect(() => parseLean(JSON.stringify(copy), fixture)).toThrow();
+        }
+      }
+    }
+    const inboxEffect = structuredClone(real);
+    const inboxIndex = fixture.cases.findIndex(c => c.id === 'inbox-accept-and-duplicate');
+    inboxEffect.cases[inboxIndex].steps[0].effects = [{ type: 'startSend', attempt: 1, payload: null }];
+    expect(() => parseLean(JSON.stringify(inboxEffect), fixture)).toThrow('Lean inbox effect: invalid type');
+    // A valid inbox constructor is a semantic difference, even on an accept step.
+    const validButDifferent = structuredClone(real);
+    validButDifferent.cases[inboxIndex].steps[0].effects = [{ type: 'startInboxBatchSend', batch: 2, attempt: 3, notice: null }];
+    expect(observe(fixture, parseLean(JSON.stringify(validButDifferent), fixture))
+      .find(row => row.trace === 'inbox-accept-and-duplicate' && row.step === 1)?.comparison).toBe('different');
+    const semanticDifference = structuredClone(real);
+    semanticDifference.cases[0].steps[0].state.agentAvailable = false;
+    expect(observe(fixture, parseLean(JSON.stringify(semanticDifference), fixture))[0]?.comparison).toBe('different');
+    // The same event type with a non-recovery reason is genuinely unsupported.
+    const recovery = structuredClone(fixture.cases.find(c => c.id === 'restore-and-restart-recovery')!);
+    const start = recovery.steps[1]!.event;
+    if (start.type !== 'inbox.batch.start') throw new Error('recovery fixture changed');
+    recovery.steps[1]!.event = { ...start, reason: 'initial' };
+    const variant = { version: 1 as const, cases: [recovery] };
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-trace-variant-'));
+    try {
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify(variant));
+      const variantLean = parseLean(run(resolveBinary(), [path]), variant);
+      expect(variantLean.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'unsupported']);
+      expect(observe(variant, variantLean)[1]?.comparison).toBe('unsupported');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
     // Ensure the oracle was actually exercised, without asserting semantic equality.
     expect(parsed.cases.flatMap(c => c.steps).some(s => s.status === 'calculated')).toBe(true);
     report(observe(fixture, parsed));

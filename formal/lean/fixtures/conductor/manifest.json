@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "adapterVersion": 1,
+  "adapterVersion": 2,
   "sourceCommit": "64ebef70fae16a14015a035ffa3ad4c8ba16495c",
   "sha256": {
     "formal/lean/fixtures/conductor/traces.json": "59eccc68fa35cf277e4d79e53809d564a0945dd49e4f9d9b205acf95e5e7b753",
@@ -12,8 +12,8 @@
     "packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts": "912576562bd2d551cfab6bc1dcb6245b9aedf789a851b341cbd7048a06275f00",
     "packages/core/src/conductor/conductor-recovery-constants.ts": "53e1fa0b2dfc6b30d6be87cf035f83eb9cdf4042182b293bf23452ab59edb99f",
     "packages/core/src/conductor/transition-core/index.ts": "813f839c2e6a99df920313fd046b6bd7e3b6a83b96d09fc497d1f3578d79a4eb",
-    "packages/core/test/conductor-trace/trace-replay.ts": "d78b8ac79c5fc359c9d93b8a2b982e9d4ed6bf225399a4927e0859c989e9fc8a",
-    "packages/core/test/conductor-trace/trace-replay.test.ts": "be47cdd4e0f07ac9439878ea2100b498cf0b95d3fbe23953eacedb07d91736f1",
+    "packages/core/test/conductor-trace/trace-replay.ts": "c3e20792b4591c80409b1c3e7dc985df206016863d7e64a363fd670b62f8f4ef",
+    "packages/core/test/conductor-trace/trace-replay.test.ts": "1f3bdfafe26b5ab4832ade65873ac1924838fd2b423bea818a1ad8503b47daf0",
     "packages/core/test/conductor-trace/vitest.config.ts": "6983fad694aad43be0a264e865174efeeea513926bcef24540b0803ef43866bb"
   }
 }

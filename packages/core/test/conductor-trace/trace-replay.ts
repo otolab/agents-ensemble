@@ -6,7 +6,7 @@ import { createConductorCoreState, stepConductorCore } from '../../src/conductor
 import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition } from '../../src/conductor/transition-core/index.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
-export const ADAPTER_VERSION = 1;
+export const ADAPTER_VERSION = 2;
 export const ROOT = resolve(import.meta.dirname, '../../../../');
 export const FIXTURE = resolve(ROOT, 'formal/lean/fixtures/conductor/traces.json');
 export const MANIFEST = resolve(ROOT, 'formal/lean/fixtures/conductor/manifest.json');
@@ -194,11 +194,23 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
   }
   for (const effect of step.effects) {
     object(effect, 'Lean effect');
+    // Validate the action sum type, not which action a particular transition should emit.
+    if (c.projection === 'conductor' ? effect.type !== 'startSend' :
+      effect.type !== 'persistInboxItem' && effect.type !== 'startInboxBatchSend') {
+      throw new Error(`Lean ${c.projection} effect: invalid type`);
+    }
     if (effect.type === 'startSend') { keys(effect, ['type', 'attempt', 'payload'], 'Lean startSend'); nat(effect.attempt, 'Lean attempt'); }
     else if (effect.type === 'persistInboxItem') { keys(effect, ['type', 'item'], 'Lean persist'); item(effect.item); }
     else if (effect.type === 'startInboxBatchSend') { keys(effect, ['type', 'batch', 'attempt', 'notice'], 'Lean startInboxBatchSend'); nat(effect.batch, 'Lean batch'); nat(effect.attempt, 'Lean attempt'); }
     else throw new Error('Lean effect: unknown type');
   }
+}
+
+/** Adapter v2 protocol domain only; does not predict state, effects, or reducer guards. */
+function supportedEvent(c: TraceCase, event: ConductorCoreEvent): boolean {
+  if (c.projection === 'conductor') return event.type === 'send.requested';
+  return event.type === 'inbox.accept' || event.type === 'inbox.restore' ||
+    (event.type === 'inbox.batch.start' && event.reason === 'restartRecovery');
 }
 
 /** Validate the executable protocol before interpreting any mismatch semantically. */
@@ -220,16 +232,19 @@ export function parseLean(text: string, fixture: Fixture): LeanResult {
     for (let si = 0; si < c.steps.length; si++) {
       const step = c.steps[si];
       object(step, 'Lean output step');
+      const required = disconnected ? 'unmapped' :
+        supportedEvent(expected, expected.steps[si]!.event) ? 'calculated' : 'unsupported';
+      if (step.status !== required) {
+        throw new Error(`Lean output ${expected.id}:${si + 1}: expected ${required}, got ${String(step.status)}`);
+      }
       if (step.status === 'calculated') {
         keys(step, ['status', 'state', 'effects'], 'Lean calculated step');
-        if (disconnected) throw new Error('Lean output reconnects without a reset');
         validateProjection(expected, si, step);
-      } else if (step.status === 'unsupported' || step.status === 'unmapped') {
+      } else {
         keys(step, ['status', 'reason'], 'Lean unavailable step');
         if (typeof step.reason !== 'string' || !step.reason) throw new Error('Lean output missing reason');
-        if (disconnected && step.status !== 'unmapped') throw new Error('Lean output invalid continuity');
         disconnected = true;
-      } else throw new Error('Lean output unknown status');
+      }
     }
   }
   return data as unknown as LeanResult;
