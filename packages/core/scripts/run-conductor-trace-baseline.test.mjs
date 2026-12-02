@@ -1,24 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runBaseline } from './run-conductor-trace-baseline.mjs';
 
 const repo = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const root = mkdtempSync(join(tmpdir(), 'conductor-trace-wrapper-tests-'));
 const lock = execFileSync('git', ['show', '1cbbd89745f1051a1f947d5f209773c87f7d4396:pnpm-lock.yaml'], { cwd: repo });
+const coreManifest = execFileSync('git', ['show', '1cbbd89745f1051a1f947d5f209773c87f7d4396:packages/core/package.json'], { cwd: repo });
 const plainEnv = { ...process.env, HOME: root, XDG_CACHE_HOME: join(root, 'cache'), XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data') };
 delete plainEnv.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT;
-const dependencies = process.env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT ?? join(root, 'baseline-dependencies');
-if (!process.env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT) {
-  mkdirSync(join(dependencies, 'packages/core'), { recursive: true });
-  writeFileSync(join(dependencies, 'pnpm-lock.yaml'), lock);
-  symlinkSync(join(repo, 'node_modules'), join(dependencies, 'node_modules'), 'junction');
-  symlinkSync(join(repo, 'packages/core/node_modules'), join(dependencies, 'packages/core/node_modules'), 'junction');
-}
+const dependencies = process.env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT ?? repo;
 const env = { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: dependencies };
 after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -51,6 +46,29 @@ function installLocks(dir, installed = lock) {
   if (installed !== undefined) writeFileSync(join(dir, 'node_modules/.pnpm/lock.yaml'), installed);
 }
 
+function installCoreManifest(dir) {
+  mkdirSync(join(dir, 'packages/core'), { recursive: true });
+  writeFileSync(join(dir, 'packages/core/package.json'), coreManifest);
+}
+
+function linkCorePackages(dir) {
+  installCoreManifest(dir);
+  const manifest = JSON.parse(coreManifest);
+  const modules = join(dir, 'packages/core/node_modules');
+  mkdirSync(modules, { recursive: true });
+  for (const alias of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies })) {
+    const source = join(dependencies, 'packages/core/node_modules', alias);
+    let target;
+    try { target = realpathSync(source); } catch {
+      if (alias in manifest.optionalDependencies) continue;
+      throw new Error(`Test requires a prepared historical dependency root: ${source}`);
+    }
+    const destination = join(modules, alias);
+    mkdirSync(dirname(destination), { recursive: true });
+    symlinkSync(target, destination, 'dir');
+  }
+}
+
 test('fails explicitly if the baseline commit is absent', () => {
   const dir = emptyRepo();
   assert.throws(() => quietRun({ repo: dir, env }), /Baseline commit .* unavailable.*shallow clone/);
@@ -78,6 +96,68 @@ test('rejects missing installed dependencies and missing Lean rather than skippi
   installLocks(missing);
   assert.throws(() => quietRun({ repo: missing, env: plainEnv }), /dependencies are missing/);
   assert.throws(() => quietRun({ repo, env: { ...env, CONDUCTOR_TRACE_LEAN_BIN: join(root, 'missing-lean') } }), /Lean 4\.36\.0 dependency missing/);
+});
+
+test('rejects copied baseline locks that point the whole core importer into the current workspace', () => {
+  const fake = cloneRepo();
+  installLocks(fake);
+  installCoreManifest(fake);
+  symlinkSync(join(repo, 'packages/core/node_modules'), join(fake, 'packages/core/node_modules'), 'junction');
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake } }), /core node_modules resolves outside the historical dependency root/);
+});
+
+test('rejects workspace node_modules and virtual store escapes', () => {
+  const modules = cloneRepo();
+  writeFileSync(join(modules, 'pnpm-lock.yaml'), lock);
+  symlinkSync(join(repo, 'node_modules'), join(modules, 'node_modules'), 'junction');
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: modules } }), /workspace node_modules resolves outside/);
+  const virtual = cloneRepo();
+  mkdirSync(join(virtual, 'node_modules'), { recursive: true });
+  writeFileSync(join(virtual, 'pnpm-lock.yaml'), lock);
+  symlinkSync(join(repo, 'node_modules/.pnpm'), join(virtual, 'node_modules/.pnpm'), 'junction');
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: virtual } }), /pnpm virtual store resolves outside/);
+});
+
+test('rejects wrong importer manifest, missing direct dependency, wrong alias and workspace package hop', () => {
+  const fake = cloneRepo();
+  installLocks(fake);
+  linkCorePackages(fake);
+  const fakeEnv = { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake };
+  const manifest = join(fake, 'packages/core/package.json');
+  appendFileSync(manifest, '\n');
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /core importer manifest does not match/);
+  writeFileSync(manifest, coreManifest);
+  const modules = join(fake, 'packages/core/node_modules');
+  const yaml = join(modules, 'js-yaml');
+  const yamlTarget = realpathSync(yaml);
+  rmSync(yaml);
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /dependency js-yaml is missing/);
+  symlinkSync(yamlTarget, yaml);
+  const builtin = join(modules, 'pi-acp-builtin');
+  const builtinTarget = realpathSync(builtin);
+  rmSync(builtin);
+  symlinkSync(realpathSync(join(modules, 'pi-acp')), builtin);
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /pi-acp-builtin resolves to pi-acp@0\.0\.33, expected pi-acp@0\.0\.35/);
+  rmSync(builtin); symlinkSync(builtinTarget, builtin);
+  const vitest = join(modules, 'vitest');
+  rmSync(vitest); symlinkSync(join(repo, 'packages/core/node_modules/vitest'), vitest);
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /dependency vitest .*resolves via the current workspace/);
+  const intermediate = join(fake, 'indirect-vitest');
+  symlinkSync(join(repo, 'packages/core/node_modules/vitest'), intermediate);
+  rmSync(vitest); symlinkSync(intermediate, vitest);
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /dependency vitest .*resolves via the current workspace/);
+  // A different Vitest 3.2.4 is not enough: its actual tool peer context
+  // must agree with the core importer in the baseline lock.
+  rmSync(vitest);
+  const stubModules = join(fake, 'other-tool/node_modules');
+  for (const [name, version] of [['vitest', '3.2.4'], ['vite', '7.3.6'], ['@types/node', '0.0.0']]) {
+    const dir = join(stubModules, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version }));
+  }
+  writeFileSync(join(stubModules, 'vitest/vitest.mjs'), '');
+  symlinkSync(join(stubModules, 'vitest'), vitest);
+  assert.throws(() => quietRun({ repo, env: fakeEnv }), /Vitest peer context does not match.*@types\/node resolves to @types\/node@0\.0\.0, expected @types\/node@26\.6\.4/);
 });
 
 test('runs the historical suite and resolves relative report paths from invocation cwd', () => {
