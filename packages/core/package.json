@@ -1,6 +1,6 @@
 {
   "name": "@agents-ensemble/core",
-  "version": "0.25.4",
+  "version": "0.25.5",
   "type": "module",
   "description": "Core types and orchestration logic for agents-ensemble",
   "main": "dist/index.js",
@@ -59,7 +59,9 @@
     "dist"
   ],
   "publishConfig": {
-    "executableFiles": ["./assets/pi/pi-cli-env-wrapper.sh"],
+    "executableFiles": [
+      "./assets/pi/pi-cli-env-wrapper.sh"
+    ],
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
