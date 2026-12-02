@@ -9,6 +9,7 @@ import type { WatchPollContext } from './operator-watch-poll.js';
 import type { createSchedulingEventWriter } from '../dispatch/operator-scheduling-events.js';
 
 export interface WatchDispatchContext extends WatchPollContext {
+  readonly syncPendingReportsToQueue: () => void;
   readonly eventWriter: ReturnType<typeof createSchedulingEventWriter>;
   readonly recordQueued: (
     report: OperatorWatchState['pendingReports'][number],
@@ -18,9 +19,12 @@ export interface WatchDispatchContext extends WatchPollContext {
 
 const acknowledgeCommittedIds = Symbol('acknowledgeCommittedIds');
 const capturedAckIds = new WeakMap<readonly OperatorDispatchEvent[], readonly string[]>();
+const capturedRetryBatches = new WeakMap<readonly OperatorDispatchEvent[], OperatorDispatchBatch>();
 const committedBatches = new WeakMap<OperatorDispatchBatch, {
   sourceKey: string; batchId: string | undefined; payload: string | undefined;
   events: readonly OperatorDispatchEvent[]; types: readonly string[]; reportIds: readonly (string | undefined)[];
+  conductorIds: readonly (string | undefined)[]; reportTypes: readonly (string | undefined)[];
+  frozenIds: readonly (string | undefined)[]; frozenPayloads: readonly (string | undefined)[];
 }>();
 
 function captureCommittedBatch(batch: OperatorDispatchBatch): void {
@@ -29,6 +33,10 @@ function captureCommittedBatch(batch: OperatorDispatchBatch): void {
     sourceKey: batch.sourceKey, batchId: batch.batchId, payload: batch.payload,
     events: [...batch.events], types: batch.events.map(event => event.type),
     reportIds: batch.events.map(event => event.type === 'report' ? event.reportId : undefined),
+    conductorIds: batch.events.map(event => event.type === 'report' ? event.conductorAgentId : undefined),
+    reportTypes: batch.events.map(event => event.type === 'report' ? event.reportType : undefined),
+    frozenIds: batch.events.map(event => event.type === 'report' ? event.frozenBatchId : undefined),
+    frozenPayloads: batch.events.map(event => event.type === 'report' ? event.frozenPayload : undefined),
   });
 }
 
@@ -46,12 +54,20 @@ export function committedReportReferences(batch: OperatorDispatchBatch): readonl
 /** Ensure IDs and references still match the actual durable commit, not a later mutation. */
 export function assertCommittedReportBatch(pool: OperatorWatchPool, batch: OperatorDispatchBatch): void {
   if (!(pool as OperatorWatchPool & Partial<CommittedIdAcknowledger>)[acknowledgeCommittedIds]) return;
+  assertCapturedBatch(batch);
+}
+
+function assertCapturedBatch(batch: OperatorDispatchBatch): void {
   const committed = committedBatches.get(batch);
   if (!committed) throw new Error('Committed watch batch identity is unavailable; inspect its frozen state.');
   if (batch.sourceKey !== committed.sourceKey || batch.batchId !== committed.batchId || batch.payload !== committed.payload ||
       batch.events.length !== committed.events.length || batch.events.some((event, i) =>
         event !== committed.events[i] || event.type !== committed.types[i] ||
-        (event.type === 'report' ? event.reportId : undefined) !== committed.reportIds[i])) {
+        (event.type === 'report' ? event.reportId : undefined) !== committed.reportIds[i] ||
+        (event.type === 'report' ? event.conductorAgentId : undefined) !== committed.conductorIds[i] ||
+        (event.type === 'report' ? event.reportType : undefined) !== committed.reportTypes[i] ||
+        (event.type === 'report' ? event.frozenBatchId : undefined) !== committed.frozenIds[i] ||
+        (event.type === 'report' ? event.frozenPayload : undefined) !== committed.frozenPayloads[i])) {
     throw new Error('Committed watch batch identity changed; inspect its frozen state before resuming.');
   }
 }
@@ -79,6 +95,18 @@ export async function acknowledgeCommittedReports(
     throw new Error('Committed report identities changed; acknowledgement requires manual reconciliation.');
   }
   await pool.acknowledge(originalEvents);
+}
+
+/** Carry the committed identity into the private lock-scoped retry guard. */
+export async function recordCommittedReportRetry(
+  pool: OperatorWatchPool, batch: OperatorDispatchBatch, retryReadyAt: number,
+): Promise<void> {
+  assertConductorDispatchValue(batch);
+  assertCommittedReportBatch(pool, batch);
+  const events = batch.events;
+  capturedRetryBatches.set(events, batch);
+  try { await pool.recordRetry?.(events, retryReadyAt); }
+  finally { capturedRetryBatches.delete(events); }
 }
 
 export function createWatchDispatchOperations(
@@ -267,21 +295,48 @@ export function createWatchDispatchOperations(
       }
     },
     async recordRetry(events, retryReadyAt) {
+      const batch = capturedRetryBatches.get(events);
       const reports = events.filter(
         (event): event is Extract<OperatorDispatchEvent, { type: 'report' }> =>
           event.type === 'report' && event.reportId !== undefined,
       );
-      if (reports.length === 0) return;
+      if (reports.length === 0 && !batch) return;
       await withStateLock(async () => {
         const reportsById = new Map(
           context.state.pendingReports.map((report) => [report.reportId, report]),
         );
-        for (const event of reports) {
-          const stored = reportsById.get(event.reportId!);
-          if (stored) stored.retryReadyAt = retryReadyAt;
+        if (batch) {
+          // The lock and disk refresh both awaited. Validate *before* updating
+          // any report, using the commit-time control identity, not live IDs.
+          assertConductorDispatchValue(batch);
+          assertCapturedBatch(batch);
+          const committed = committedBatches.get(batch)!;
+          const stored = committed.reportIds.flatMap((id, i) => {
+            if (id === undefined) return [];
+            const report = reportsById.get(id);
+            if (!report || report.conductorAgentId !== committed.conductorIds[i] ||
+                report.reportType !== committed.reportTypes[i] || report.frozenBatchId !== committed.frozenIds[i] ||
+                report.frozenPayload !== committed.frozenPayloads[i]) {
+              throw new Error('Committed watch report or frozen identity changed; inspect before retry.');
+            }
+            return [report];
+          });
+          for (const report of stored) report.retryReadyAt = retryReadyAt;
+        } else {
+          for (const event of reports) {
+            const stored = reportsById.get(event.reportId!);
+            if (stored) stored.retryReadyAt = retryReadyAt;
+          }
         }
         await persist();
-      });
+        if (batch) {
+          // Refresh other arrivals only after the protected write. A shared
+          // value may also have changed while persist awaited.
+          assertConductorDispatchValue(batch);
+          assertCapturedBatch(batch);
+          context.syncPendingReportsToQueue();
+        }
+      }, !batch);
     },
   };
 }

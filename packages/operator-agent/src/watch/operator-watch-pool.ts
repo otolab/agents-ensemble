@@ -461,7 +461,7 @@ export async function createOperatorWatchPool(
     timers, messageTimers, reportedResumeStoreDuplicates, reportUnassignedBundle,
     onResumeStoreDuplicate, findSession, isAmbiguousResumeStoreError,
     autoWatches, polling, pollCompletions, messagePolling, liveStatuses,
-    withStateLock, persist, retainReadyBatch, recordQueued, eventWriter,
+    withStateLock, persist, retainReadyBatch, recordQueued, eventWriter, syncPendingReportsToQueue,
     get closed() { return closed; },
     get idleCandidateObservationVersion() { return idleCandidateObservationVersion; },
     set idleCandidateObservationVersion(value: number) { idleCandidateObservationVersion = value; },

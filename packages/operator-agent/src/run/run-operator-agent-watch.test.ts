@@ -2,7 +2,7 @@ import { setupRunnerSuite } from '../../test/support/runner-suite.js';
 import { readSchedulingStats } from '../../../cli/src/session-scheduling-stats.js';
 import { createFakeAgent, createOutput, writeOperatorSettings } from '../../test/support/operator-fixtures.js';
 import { getUnsentAttentionReferences, listUnsentAttention } from '@agents-ensemble/core/unsent-attention';
-import { waitForNotification } from '../../test/support/wait.js';
+import { waitForNotification, waitForSignal } from '../../test/support/wait.js';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -18,6 +18,7 @@ import {
 } from '@agents-ensemble/core';
 import {
   MCP_CONFIG_FILE,
+  ConductorDispatchLifecycle,
   listUserLocatedSessionResumeStoresPage,
 } from '@agents-ensemble/core/operator-runtime';
 import type {
@@ -34,7 +35,8 @@ import {
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
   retryOperatorWatchAcknowledgement,
 } from '../watch/operator-watch-ack.js';
-import { createOperatorDispatchQueue, type OperatorDispatchBatch } from '../dispatch/operator-dispatch.js';
+import { createOperatorDispatchQueue, type OperatorDispatchBatch, type OperatorDispatchQueue } from '../dispatch/operator-dispatch.js';
+import type { OperatorWatchPool } from '../watch/types.js';
 import { withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
 import {
   createOperatorWatchPool,
@@ -55,6 +57,7 @@ const watchPollHarness = vi.hoisted(() => ({
   onAcknowledged: undefined as (() => void) | undefined,
   onCommitted: undefined as ((batch: OperatorDispatchBatch) => void) | undefined,
   onBatchSent: undefined as (() => void) | undefined,
+  onPool: undefined as ((pool: OperatorWatchPool, queue: OperatorDispatchQueue) => void) | undefined,
 }));
 
 vi.mock('../watch/operator-watch-pool.js', async (importOriginal) => {
@@ -103,6 +106,7 @@ vi.mock('../watch/operator-watch-pool.js', async (importOriginal) => {
         }
         return result;
       };
+      watchPollHarness.onPool?.(pool, args[0].dispatchQueue);
       return pool;
     },
   };
@@ -1464,6 +1468,145 @@ describe('runOperatorAgent', () => {
       await run.catch(() => {});
     }
   }, 40_000);
+
+  it.each([
+    ['error', 'send'], ['unknown', 'send'], ['error', 'lock'], ['unknown', 'lock'],
+    ['error-unrelated', 'send'], ['unknown-unrelated', 'send'],
+    ['error-unrelated', 'lock'], ['unknown-unrelated', 'lock'],
+    ['invalid', 'send'], ['frozen-id', 'send'], ['frozen-payload', 'send'], ['event-ref', 'send'],
+    ['event-source', 'send'], ['report-type', 'send'],
+    ['notification', 'send'], ['success', 'send'],
+  ] as const)('isolates committed report identity on %s result during %s', async (scenario, phase) => {
+    let snapshot: SessionObservationSnapshot = { sequence: 1, openQuestions: [] };
+    const server = await startOpenQuestionControlServer({
+      listOpenQuestions: () => [], observeSession: async () => snapshot,
+      answerOpenQuestion: async () => { throw new Error('unused'); },
+    });
+    fixture.closeServers.push(() => server.close());
+    const resumePath = canonicalBaseResumeStorePath(fixture.repoRoot);
+    const resume = JSON.parse(await readFile(resumePath, 'utf8')) as Record<string, unknown>;
+    await writeFile(resumePath, JSON.stringify({ ...resume, harnessSocketPath: server.socketPath }));
+    const setup = await createOperatorWatchPool({ repoRoot: fixture.repoRoot,
+      userEnsembleRoot: join(fixture.repoRoot, '.ensemble'), profile: 'smoke', dispatchQueue: createOperatorDispatchQueue() });
+    try {
+      await setup.register('conductor-one', { pollIntervalMs: 60_000, debounceMs: 0 });
+      await setup.pollOnce('conductor-one');
+      snapshot = { sequence: 2, openQuestions: [{ id: 'inq-id-only', question: 'Original report?',
+        responseType: 'yes_no', source: 'conductor', status: 'open', askedAt: 10 }] };
+      expect(await setup.pollOnce('conductor-one')).toBe(1);
+    } finally { setup.close(); }
+    const statePath = baseWatchStatePath(fixture.repoRoot);
+    type Stored = { reportId: string; frozenBatchId?: string; frozenPayload?: string; retryReadyAt?: number };
+    const readReports = async () => (JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Stored[] }).pendingReports;
+    const originalId = (await readReports())[0]!.reportId;
+    const workspace = await realpath(join(fixture.repoRoot, '.ensemble', 'operator-agents', 'smoke'));
+    let batch!: OperatorDispatchBatch;
+    let pool!: OperatorWatchPool;
+    let queue!: OperatorDispatchQueue;
+    let otherId!: string;
+    let requeue!: ReturnType<typeof vi.spyOn>;
+    let retry!: ReturnType<typeof vi.spyOn>;
+    let release!: () => void;
+    let held: Promise<void> | undefined;
+    let sawContention = false;
+    let lockSpy: ReturnType<typeof vi.spyOn> | undefined;
+    const beginSend = vi.spyOn(ConductorDispatchLifecycle.prototype, 'beginSend');
+    watchPollHarness.onPool = (value, q) => {
+      pool = value; queue = q;
+      requeue = vi.spyOn(q, 'requeue');
+      retry = vi.spyOn(value, 'recordRetry');
+    };
+    watchPollHarness.onCommitted = value => { batch = value; };
+    if (scenario === 'notification') watchPollHarness.onBatchSent = () => { throw new Error('notification only'); };
+    const result = { runId: 'real-result', status: scenario.startsWith('unknown') ? 'unknown-provider-status' : scenario === 'success' ? 'finished' : 'error', result: 'provider result' };
+    const changedId = () => scenario.endsWith('-unrelated') ? 'different-valid-report-id' : otherId;
+    const send = vi.fn(async () => {
+      otherId = (await pool.enqueueIdleCandidate!({ conductorAgentId: 'conductor-one', text: 'Other pending report', kind: 'idle_phase', fingerprint: 'other' }))!;
+      expect(otherId).toBeTruthy();
+      if (phase === 'lock') {
+        let entered!: () => void;
+        const acquired = new Promise<void>(resolve => { entered = resolve; });
+        const barrier = new Promise<void>(resolve => { release = resolve; });
+        held = withOperatorWorkspaceLock(workspace, async () => { entered(); await barrier; });
+        await acquired;
+        const original = DatabaseSync.prototype.exec;
+        lockSpy = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+          try { return original.call(this, sql); }
+          catch (error) {
+            if (sql === 'BEGIN IMMEDIATE' && error instanceof Error && /locked|busy/iu.test(error.message)) sawContention = true;
+            throw error;
+          }
+        });
+      } else {
+        const report = batch.events[0]!;
+        if (report.type !== 'report') throw new Error('expected report');
+        if (scenario === 'invalid') Object.assign(report, { invalid: Infinity });
+        else if (scenario === 'frozen-id') report.frozenBatchId = 'different-frozen-batch';
+        else if (scenario === 'frozen-payload') report.frozenPayload = 'different-frozen-payload';
+        else if (scenario === 'event-ref') batch.events[0] = { ...report };
+        else if (scenario === 'event-source') report.conductorAgentId = 'different-session';
+        else if (scenario === 'report-type') report.reportType = 'idle_candidate';
+        else if (scenario !== 'notification') report.reportId = changedId();
+      }
+      return result;
+    });
+    const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
+      stdin: input, stdout: output, stderr: createOutput(), autoDiscoverSessions: false,
+      agentFactory: { create: async () => createFakeAgent({ send }), resume: async () => { throw new Error('unused'); } },
+    });
+    const outcome = run.then(() => undefined, error => error as Error & { sendResult?: unknown });
+    try {
+      if (phase === 'lock') {
+        await vi.waitFor(() => expect(sawContention).toBe(true), { timeout: 8_000, interval: 5 });
+        lockSpy?.mockRestore(); lockSpy = undefined;
+        expect(beginSend.mock.contexts[0]?.state).toBe('attention');
+        input.write('/recovery continue\n');
+        await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('対象の attempt は確認できません'));
+        expect(beginSend.mock.contexts[0]?.state).toBe('attention');
+        const report = batch.events[0]!;
+        if (report.type !== 'report') throw new Error('expected report');
+        report.reportId = changedId();
+        release(); await held; held = undefined;
+      }
+      const error = await waitForSignal(outcome, 'identity failure stops runner', 12_000);
+      expect(error).toBeInstanceOf(Error);
+      expect(error!.sendResult).toBe(result);
+      if (scenario !== 'success') expect(error!.message).toContain(batch.batchId);
+      expect(beginSend.mock.contexts[0]?.state).toBe(scenario === 'success' ? 'ready' : 'attention');
+      expect(send).toHaveBeenCalledOnce();
+      expect(requeue).not.toHaveBeenCalled();
+      if (phase === 'lock') expect(retry).toHaveBeenCalled();
+      else expect(retry).not.toHaveBeenCalled();
+      const after = await readReports();
+      const other = after.find(item => item.reportId === otherId)!;
+      expect(other).toBeDefined();
+      expect(other.retryReadyAt).toBeUndefined();
+      expect(other.frozenBatchId).toBeUndefined();
+      const report = batch.events[0]!;
+      if (report.type !== 'report') throw new Error('expected report');
+      const count = queue.pendingEventCount;
+      queue.enqueueReport({ ...report, reportId: otherId }, 0);
+      expect(queue.pendingEventCount).toBe(count); // other report remains queued
+      if (scenario === 'success') {
+        expect(after.some(item => item.reportId === originalId)).toBe(false);
+        queue.enqueueReport({ ...report, reportId: originalId }, 0);
+        expect(queue.pendingEventCount).toBe(count + 1); // ack released original in-flight ID
+      } else {
+        const original = after.find(item => item.reportId === originalId)!;
+        expect(original).toMatchObject({ frozenBatchId: batch.batchId, frozenPayload: batch.payload });
+        expect(original.retryReadyAt).toBeUndefined();
+        queue.enqueueReport({ ...report, reportId: originalId }, 0);
+        expect(queue.pendingEventCount).toBe(count); // original ID is still in-flight
+      }
+    } finally {
+      beginSend.mockRestore(); lockSpy?.mockRestore();
+      if (held) { release(); await held; }
+      watchPollHarness.onPool = undefined; watchPollHarness.onCommitted = undefined; watchPollHarness.onBatchSent = undefined;
+      input.end(); await outcome;
+    }
+  }, 25_000);
 
   it.each(['finished', 'error'] as const)('preserves durable report identity after its shared event mutates during a %s send', async (status) => {
     let liveSnapshot: SessionObservationSnapshot = { sequence: 1, openQuestions: [] };

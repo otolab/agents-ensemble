@@ -48,7 +48,7 @@ import {
   type OperatorDispatchBatch,
   type OperatorDispatchState,
 } from '../dispatch/operator-dispatch.js';
-import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation, committedReportReferences } from '../watch/operator-watch-dispatch.js';
+import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation, committedReportReferences, recordCommittedReportRetry } from '../watch/operator-watch-dispatch.js';
 import {
   OPERATOR_WATCH_ACK_MAX_RETRIES,
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
@@ -142,6 +142,8 @@ export async function runTtyConversation(options: {
   let pendingReconnects = 0;
   let sendCount = 0;
   let agentSendInFlight = false;
+  // A failed report remains gated until its lock-scoped retry is fully prepared.
+  let preparingReportRetry = false;
   let lastActualResult: ConductorSendResult | undefined;
   let primaryFailure: unknown;
   let hasPrimaryFailure = false;
@@ -204,9 +206,9 @@ export async function runTtyConversation(options: {
       : {}),
     clearRecoverySnapshot: (recoveryId: string) =>
       options.recoveryInbox.remove(recoveryId),
-    continueAfterRecovery: () => options.dispatchLifecycle.confirmRecovery(),
+    continueAfterRecovery: () => !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(),
     continueAfterRecoveryForAttempt: (expectedAttemptId: string) =>
-      options.dispatchLifecycle.confirmRecovery(expectedAttemptId),
+      !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(expectedAttemptId),
     recoveryAttentionAttemptId: () =>
       options.dispatchLifecycle.pendingAttemptId,
   };
@@ -645,6 +647,8 @@ export async function runTtyConversation(options: {
       })();
       if (!prepared) continue;
       const { prompt } = prepared;
+      const frozenLocation = !selectedWasUser ? committedReportBatchLocation(batch) : undefined;
+      const frozenDetail = frozenLocation ? ` Frozen batch: ${frozenLocation}.` : '';
       lastActualResult = undefined;
       const nextSendCount = sendCount + 1;
       let notificationError: unknown;
@@ -775,13 +779,16 @@ export async function runTtyConversation(options: {
       }
       lastActualResult = result;
       let payloadInvalid = false;
+      let identityInvalid = false;
       try { assertConductorDispatchValue(lease.payload); } catch { payloadInvalid = true; }
+      try { if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch); } catch { identityInvalid = true; }
       sendCount = nextSendCount;
       dispatchState.lastDispatchedSourceKey = prepared.sourceKey;
       dispatchState.continuationConsumed = prepared.usedContinuation;
       const sendCompleted =
         result.status === 'finished' || result.status === 'completed';
       if (sendCompleted) cursorBootstrapComplete = true;
+      preparingReportRetry = !sendCompleted && !selectedWasUser;
       const settled = settleConductorDispatch({
         lifecycle: options.dispatchLifecycle,
         lease,
@@ -799,7 +806,7 @@ export async function runTtyConversation(options: {
           : {}),
         toolCallStarted,
         captureFailure: options.operatorCanInspectRecovery,
-        requiresConfirmation: payloadInvalid || operatorInputTexts.length > 0,
+        requiresConfirmation: payloadInvalid || identityInvalid || preparingReportRetry || operatorInputTexts.length > 0,
         ...(result.status === 'send_rejected'
           ? { agentAvailable: false }
           : {}),
@@ -835,29 +842,38 @@ export async function runTtyConversation(options: {
           );
         }
         try { assertConductorDispatchValue(lease.payload); } catch { payloadInvalid = true; }
-        if (!payloadInvalid && prepared.sourceKey.startsWith('session:')) {
+        try { if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch); } catch { identityInvalid = true; }
+        if (!payloadInvalid && !identityInvalid && prepared.sourceKey.startsWith('session:')) {
           noteNotificationError(() => options.dispatchQueue.completeReportRequest(prepared.events));
         }
-        if (payloadInvalid || notificationError || settled.settlementIssue) {
-          throw operatorPostSendFailure(result, 'Operator send completed and committed report IDs were acknowledged, but payload validation or notification failed; stop and inspect before resuming.', notificationError ?? settled.settlementIssue);
+        if (payloadInvalid || identityInvalid || notificationError || settled.settlementIssue) {
+          throw operatorPostSendFailure(result, 'Operator send completed and committed report IDs were acknowledged, but payload/identity validation or notification failed; stop and inspect before resuming.', notificationError ?? settled.settlementIssue);
         }
       } else {
-        if (payloadInvalid || notificationError || settled.settlementIssue) {
-          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.`, notificationError);
+        if (payloadInvalid || identityInvalid || notificationError || settled.settlementIssue) {
+          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.${frozenDetail}`, notificationError);
         }
         try {
         const retryReadyAt = Date.now() + 5_000;
         const retryRecord = await retryWatchLock(
-          async () => options.watchPool.recordRetry?.(batch.events, retryReadyAt),
+          async () => selectedWasUser ? options.watchPool.recordRetry?.(batch.events, retryReadyAt)
+            : recordCommittedReportRetry(options.watchPool, batch, retryReadyAt),
           '再送時刻の保存',
           true,
         );
         if (retryRecord.stopped) return exitContinuity;
-        try { assertConductorDispatchValue(lease.payload); } catch {
-          throw new Error('Watch payload changed while recording retry; frozen reports were retained. Stop and inspect them before resuming.');
-        }
+        assertConductorDispatchValue(lease.payload);
+        if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
         for (const event of prepared.events) {
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
           if (event.type === 'report') options.dispatchQueue.requeue(event, 5_000);
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
+        }
+        if (preparingReportRetry && operatorInputTexts.length === 0) {
+          preparingReportRetry = false;
+          if (!options.dispatchLifecycle.confirmRecovery(lease.attemptId)) {
+            throw new Error('Report retry attention changed before it could be released.');
+          }
         }
         if (operatorInputTexts.length > 0) {
           const recoveryDetails = options.operatorCanInspectRecovery
@@ -913,7 +929,7 @@ export async function runTtyConversation(options: {
           );
         }
         } catch (error) {
-          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); post-send handling failed. Inspect recovery and frozen reports before resuming.`, error);
+          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); post-send handling failed. Inspect recovery and frozen reports before resuming.${frozenDetail}`, error);
         }
       }
       try {

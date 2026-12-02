@@ -391,6 +391,8 @@ TTY operator input binding で次を実行します。
 
 送信前検証で拒否された選択値は未送信として通常 queue から隔離し、process 終了まで同一参照を保持して attention で止めます。`list` に `unsent-…` ID・理由・所在・attempt を表示し、対話 TTY の `held-show <unsentId>` は変更前に確保した operator input を表示します。不正な参照そのものは表示・JSON 化・ログ出力しません。operator user input に frozen batch はありません。watch report は表示された frozen batch と照合してください。確認後の `continue` は隔離入力の requeue / 再送を行いません。process 終了時に隔離参照は失われ、Issue driver の restart 復元はありません。非 TTY では本文を表示できません。
 
+watch report の send 未完了後は、retry 時刻の保存と requeue の準備中も確認待ちを解除できません。commit 時の report ID・参照・frozen batch が変わった場合は、自動 retry を進めず runner を停止します。エラーに示された frozen batch と実際の送信結果・外部副作用を照合してから再開してください。保存済み frozen report は残るため、再起動後の配送は重複する可能性があります。成功済み send の ack は確保済み ID にだけ行い、変更後の ID には適用しません。
+
 `/recovery list` の後に引数なしの `continue` を実行すると、その list で表示された attempt を確認します。`continue <attemptId>` では対象を明示できます。表示後に確認対象が変わった場合や、既に確認済みの場合は解除せず、再度 `list` での確認を求めます。送信・再接続中も確認できません。list を使わず最初に引数なしで `continue` を実行した場合は、その時点の確認待ち attempt が対象です。その後は同じ ID を保持するため、別の attempt を確認するときは、誤った重複確認を防ぐために `list` を再表示するか ID を明示してください。
 
 attempt ID の取得と原子的な照合は別の capability です。getter と旧 `continueAfterRecovery` だけを持つ binding では、表示後に対象が変わっても callback が別の attempt を解除し得るため、共通コマンドは callback を呼びません。binding は `continueAfterRecoveryForAttempt` を実装し、指定 ID と現在の対象の比較および確認を一体で行う必要があります。ID getter のない旧 callback 専用 binding では、引数なし `continue` は従来どおり callback に委ねます。この場合、共通コマンドは対象 ID を照合できません。ID を明示する操作は利用できません。
