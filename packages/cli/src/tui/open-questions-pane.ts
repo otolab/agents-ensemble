@@ -363,6 +363,74 @@ export function clampOpenQuestionSelectionIndex(
   return Math.max(0, Math.min(selectedIndex, questionCount - 1));
 }
 
+/** 質問 ID 列の内容が等しいか（順序込み）。 */
+export function areOpenQuestionIdListsEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+export interface AdjustOpenQuestionSelectionParams {
+  /** 直前の選択。 */
+  current: OpenQuestionEntrySelection;
+  /** 直前 render の質問 ID 列（順序込み）。 */
+  previousIds: readonly string[];
+  /** 今回 render の質問 ID 列。 */
+  nextIds: readonly string[];
+  /** 入力欄に下書きがあるか（`inputValue.length > 0`。trim しない）。 */
+  hasDraft: boolean;
+}
+
+/**
+ * 質問集合の変化に合わせて選択を調整する（#962）。
+ *
+ * - general は集合の増減で崩さず保持する。
+ * - 質問なしから最初の質問が届いたとき、下書きがあれば general を確定し、
+ *   書きかけの通常メッセージが新着への回答になるのを防ぐ。
+ * - 選択中質問が存続するなら同じ ID を回答先として維持する（index ずれ防止）。
+ * - 下書きありで選択中質問が消失したら general へ退避し、別質問へ下書きを転用しない。
+ */
+export function adjustOpenQuestionSelectionOnListChange(
+  params: AdjustOpenQuestionSelectionParams,
+): OpenQuestionEntrySelection {
+  const { current, previousIds, nextIds, hasDraft } = params;
+
+  // 明示・自動を問わず general は集合変化で保持する。
+  if (current.kind === 'general') {
+    return current;
+  }
+
+  const arrival = previousIds.length === 0 && nextIds.length > 0;
+  if (arrival && hasDraft) {
+    return { kind: 'general' };
+  }
+
+  const previousSelectedId = previousIds[current.index];
+
+  // 選択中 question の消失（全消失を含む）。下書きは別質問へ転用せず general へ退避する。
+  if (previousSelectedId !== undefined && !nextIds.includes(previousSelectedId)) {
+    if (hasDraft) {
+      return { kind: 'general' };
+    }
+    return { kind: 'question', index: 0 };
+  }
+
+  if (nextIds.length === 0) {
+    return current;
+  }
+
+  if (previousSelectedId !== undefined) {
+    const remappedIndex = nextIds.indexOf(previousSelectedId);
+    return { kind: 'question', index: remappedIndex };
+  }
+
+  return {
+    kind: 'question',
+    index: clampOpenQuestionSelectionIndex(current.index, nextIds.length),
+  };
+}
+
 export function advanceOpenQuestionSelection(
   selectedIndex: number,
   direction: 'up' | 'down',

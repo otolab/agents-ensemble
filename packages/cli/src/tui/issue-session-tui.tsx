@@ -30,7 +30,8 @@ import type { OperatorInputSubmitOptions } from '@agents-ensemble/core';
 import {
   advanceOpenQuestionEntrySelection,
   advanceOpenQuestionsScrollOffset,
-  clampOpenQuestionSelectionIndex,
+  adjustOpenQuestionSelectionOnListChange,
+  areOpenQuestionIdListsEqual,
   resolveOpenQuestionsPaneViewport,
   resolveOpenQuestionsPaneLayout,
   type OpenQuestionEntrySelection,
@@ -509,6 +510,13 @@ export function IssueSessionTui({
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
   const [selectedAnswerSuggestionIndex, setSelectedAnswerSuggestionIndex] = useState(0);
   const [selection, setSelection] = useState<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
+  // 質問 ID 列の前回値は ref で保持する。render 中の state 調整と、送信時の
+  // 再計算の両方から同じ「前回値」を参照するため。
+  const seenIdsRef = useRef<string[]>([]);
+  // 送信ハンドラは直近 commit の closure を掴むため、新着到着など同じ render で
+  // Enter が届くと古い選択を読みうる。render 中に確定した実効選択を ref に置き、
+  // 送信時は最新 snapshot の ID 列と突き合わせて再計算する。
+  const effectiveSelectionRef = useRef<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
   const selectedQuestionIndex = selection.kind === 'question' ? selection.index : 0;
   const generalSelected = selection.kind === 'general';
   const [openQuestionLinesFromTop, setOpenQuestionLinesFromTop] = useState(0);
@@ -536,6 +544,23 @@ export function IssueSessionTui({
   const operatorPrompt = OPERATOR_INPUT_PROMPT;
   const maxInputDisplayLines = computeMaxInputDisplayLines(liveFrameRows);
   const openQuestions = getTuiOpenQuestions(snapshot);
+  const openQuestionIds = openQuestions.map((question) => question.id);
+  // 質問集合の変化に合わせて選択を調整する。effect の commit 後更新だと
+  // 新着描画直後の Enter が古い選択を読む窓がありうるため、render 中に同じ
+  // commit で確定させる（React の state 調整パターン）。下書き有無はこの時点の
+  // `inputValue` を使う。
+  let effectiveSelection = selection;
+  if (!areOpenQuestionIdListsEqual(seenIdsRef.current, openQuestionIds)) {
+    effectiveSelection = adjustOpenQuestionSelectionOnListChange({
+      current: selection,
+      previousIds: seenIdsRef.current,
+      nextIds: openQuestionIds,
+      hasDraft: inputValue.length > 0,
+    });
+    seenIdsRef.current = openQuestionIds;
+    setSelection(effectiveSelection);
+  }
+  effectiveSelectionRef.current = effectiveSelection;
   const openQuestionsLayout = useMemo(
     () =>
       resolveOpenQuestionsPaneLayout({
@@ -692,17 +717,6 @@ export function IssueSessionTui({
       );
     });
   }, [displayLineCount, maxLinesFromBottom, snapshot.activityLog]);
-
-  useEffect(() => {
-    setSelection((current) =>
-      current.kind === 'general'
-        ? current
-        : {
-            kind: 'question',
-            index: clampOpenQuestionSelectionIndex(current.index, openQuestions.length),
-          },
-    );
-  }, [openQuestions]);
 
   useEffect(() => {
     setOpenQuestionLinesFromTop(0);
@@ -963,7 +977,39 @@ export function IssueSessionTui({
       return;
     }
 
-    if (suggestionsVisible && answerSuggestions.length > 0) {
+    // 候補補完の判定より先に、送信時点の最新の質問集合と選択を解決する。
+    // 選択対象が消えていれば（general へ退避すべき場合）古い候補で本文を
+    // 書き換えないよう、補完せずそのまま送信する。
+    const currentOpenQuestions = getTuiOpenQuestions(viewModel.getSnapshot());
+    const currentIds = currentOpenQuestions.map((question) => question.id);
+    const submitSelection = areOpenQuestionIdListsEqual(seenIdsRef.current, currentIds)
+      ? effectiveSelectionRef.current
+      : adjustOpenQuestionSelectionOnListChange({
+          current: effectiveSelectionRef.current,
+          previousIds: seenIdsRef.current,
+          nextIds: currentIds,
+          hasDraft: value.length > 0,
+        });
+    // 送信時再計算した選択を、入力クリアより前に保存する。保存しないと次 render
+    // で空入力として同じ集合変化を再処理し、回答モードへ戻ってしまう。
+    if (submitSelection !== effectiveSelectionRef.current) {
+      seenIdsRef.current = currentIds;
+      effectiveSelectionRef.current = submitSelection;
+      setSelection(submitSelection);
+    }
+    const targetQuestionId =
+      submitSelection.kind === 'question'
+        ? currentOpenQuestions[submitSelection.index]?.id
+        : undefined;
+    // 回答候補は、解決後の回答先が現在も回答モードで、候補の持ち主と一致する
+    // ときだけ補完する。対象が消えた・変わった場合は古い候補で本文を変えない。
+    // 空入力でも先頭候補を補完できるよう、空入力の early return より前に置く。
+    if (
+      targetQuestionId !== undefined &&
+      targetQuestionId === selectedQuestion?.id &&
+      suggestionsVisible &&
+      answerSuggestions.length > 0
+    ) {
       applyAnswerSuggestion();
       return;
     }
@@ -975,10 +1021,10 @@ export function IssueSessionTui({
 
     onSubmit(
       trimmed,
-      generalSelected
+      submitSelection.kind === 'general'
         ? { general: true }
-        : selectedQuestion && openQuestions.length > 0
-          ? { targetOpenQuestionId: selectedQuestion.id }
+        : targetQuestionId !== undefined
+          ? { targetOpenQuestionId: targetQuestionId }
           : undefined,
     );
     inputHistoryRef.current.submit(trimmed);

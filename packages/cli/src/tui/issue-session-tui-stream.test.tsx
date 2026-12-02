@@ -2200,4 +2200,363 @@ describe('IssueSessionTuiStream', () => {
     expect(lastFrame() ?? '').toContain('context-line-00');
     expect(lastFrame() ?? '').not.toContain('context-line-39');
   });
+  describe('free input retention on new question arrival (#962)', () => {
+    const setQuestions = (
+      viewModel: ReturnType<typeof createTuiViewModel>,
+      openQuestions: OpenQuestion[],
+    ) => {
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions,
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+    };
+
+    it('keeps a draft when the first question arrives and submits it as general', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('unrelated instruction');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      await flushInkStdin();
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('inq-1');
+      expect(frame).toContain('自由入力（回答しない）');
+      expect(frame).not.toContain('› yes');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('unrelated instruction', { general: true });
+    });
+
+    it('keeps the automatic selection when the first question arrives with an empty input', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Proceed?' })]);
+      await flushInkStdin();
+      stdin.write('answer');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('answer', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('keeps an existing answer target when another question is appended', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('answer');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+      ]);
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('answer', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('holds the committed general selection across clear and submit', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+
+      for (let index = 0; index < 5; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('second message', { general: true });
+
+      stdin.write('third message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('third message', { general: true });
+    });
+
+    it('keeps the same answer target when an earlier question is removed', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+        createOpenQuestion({ id: 'inq-3', question: 'Third' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('3/3');
+      stdin.write('third answer');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+        createOpenQuestion({ id: 'inq-3', question: 'Third' }),
+      ]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('2/2');
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('third answer', { targetOpenQuestionId: 'inq-3' });
+    });
+
+    it('falls back to general when the selected question disappears with a draft', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
+    });
+
+    it('retains general when all questions disappear, the draft is cleared, then a new question arrives', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('answer draft');
+      await flushInkStdin();
+      setQuestions(viewModel, []);
+      await flushInkStdin();
+      for (let index = 0; index < 'answer draft'.length; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('a later message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('a later message', { general: true });
+    });
+
+    it('treats whitespace and newline-only multi-line drafts as content', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('   ');
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftEnter);
+      await flushInkStdin();
+      stdin.write('   ');
+      await flushInkStdin();
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit.mock.calls.at(-1)?.[1]).toEqual({ general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a first-arrival update without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      // Select the question explicitly, then type a draft so the intent is its answer.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
+      stdin.write('first message');
+      await flushInkStdin();
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('does not complete a stale answer candidate when the selected question is replaced without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      // The initial selection is question(0) = inq-1; candidates are visible.
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
+      expect(lastFrame() ?? '').not.toContain('▸ 自由入力');
+      let frame = lastFrame() ?? '';
+      const operatorInputFrame = frame.slice(frame.indexOf('Operator input'));
+      expect(operatorInputFrame).toContain('› yes');
+
+      stdin.write('y');
+      await flushInkStdin();
+      frame = lastFrame() ?? '';
+      expect(frame.slice(frame.indexOf('Operator input'))).toContain('> y');
+
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-2', question: 'Other?', responseType: 'yes_no' }),
+      ]);
+      stdin.write('\r');
+      await flushInkStdin();
+
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'y', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps the explicit question target when switching away from general', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      for (let index = 0; index < 'draft'.length; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write('yes');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('yes', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('holds general through arrival and re-arrival under StrictMode', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <React.StrictMode>
+          <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />
+        </React.StrictMode>,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      setQuestions(viewModel, []);
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
+    });
+  });
+
 });
