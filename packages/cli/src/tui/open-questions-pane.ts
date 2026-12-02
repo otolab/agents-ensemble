@@ -9,6 +9,9 @@ import {
   wrapInlineMarkdownToWidth,
 } from './wrap-text-to-width.js';
 import {
+  OPEN_QUESTIONS_GENERAL_ENTRY_DETAIL,
+  OPEN_QUESTIONS_GENERAL_ENTRY_ID,
+  OPEN_QUESTIONS_GENERAL_ENTRY_LABEL,
   OPEN_QUESTIONS_PANE_MAX_DISPLAY_LINES,
   OPEN_QUESTIONS_PANE_MAX_HEIGHT_RATIO,
   OPEN_QUESTIONS_PANE_MIN_HEIGHT,
@@ -22,6 +25,8 @@ export interface OpenQuestionListItemRender {
   lines: InlineMarkdownLine[];
   isSelected: boolean;
   compact: boolean;
+  /** 一覧末尾の「自由入力」項目。未回答件数の対象外。 */
+  general?: boolean;
 }
 
 export interface OpenQuestionsPaneLayout {
@@ -50,12 +55,25 @@ export function computeMaxOpenQuestionsDisplayLines(terminalRows: number): numbe
   return Math.max(1, Math.min(OPEN_QUESTIONS_PANE_MAX_DISPLAY_LINES, ratioCap));
 }
 
+/**
+ * Open questions ペインタイトルを組み立てる。
+ *
+ * 質問を選択中は `(n/N)`、自由入力を選択中は質問総数だけを示す
+ * 「未回答 N 件」を表示し、選択中の質問があるように読ませない。
+ */
 export function formatOpenQuestionsPaneTitle(
   selectedIndex: number,
   totalCount: number,
+  generalSelected = false,
 ): { titleText: string; titleSuffix?: string } {
   if (totalCount === 0) {
     return { titleText: OPEN_QUESTIONS_PANE_TITLE };
+  }
+
+  if (generalSelected) {
+    return {
+      titleText: `${OPEN_QUESTIONS_PANE_TITLE}（未回答 ${totalCount} 件 · Shift+↑↓で質問選択）`,
+    };
   }
 
   const titleText = `${OPEN_QUESTIONS_PANE_TITLE} (${selectedIndex + 1}/${totalCount}${OPEN_QUESTIONS_SELECTION_HINT})`;
@@ -98,13 +116,52 @@ function buildQuestionDetailLines(
   return lines;
 }
 
+function buildGeneralEntryItem(
+  contentWidth: number,
+  selected: boolean,
+): OpenQuestionListItemRender {
+  const prefix = selected ? '▸ ' : '  ';
+  const lines = wrapInlineMarkdownToWidth(
+    [
+      { text: `${prefix}${OPEN_QUESTIONS_GENERAL_ENTRY_LABEL}` },
+      { text: ' ' },
+    ],
+    contentWidth,
+  );
+  if (selected) {
+    lines.push(
+      ...wrapInlineMarkdownToWidth(
+        [{ text: `    ${OPEN_QUESTIONS_GENERAL_ENTRY_DETAIL}` }],
+        contentWidth,
+      ),
+    );
+  }
+  return {
+    id: OPEN_QUESTIONS_GENERAL_ENTRY_ID,
+    lines,
+    isSelected: selected,
+    compact: !selected,
+    general: true,
+  };
+}
+
+export interface BuildOpenQuestionListItemsOptions {
+  /** 明示的に「自由入力」を選択しているか。 */
+  generalSelected?: boolean;
+  /** 一覧末尾に「自由入力」項目を加えるか。通常は未回答が 1 件以上のとき true。 */
+  includeGeneral?: boolean;
+}
+
 export function buildOpenQuestionListItems(
   openQuestions: OpenQuestion[],
   selectedIndex: number,
   contentWidth: number,
+  options: BuildOpenQuestionListItemsOptions = {},
 ): OpenQuestionListItemRender[] {
-  return openQuestions.map((question, index) => {
-    if (index === selectedIndex) {
+  const generalSelected = options.generalSelected === true;
+  const includeGeneral = options.includeGeneral === true;
+  const items = openQuestions.map((question, index) => {
+    if (index === selectedIndex && !generalSelected) {
       return buildSelectedQuestionItem(question, contentWidth);
     }
 
@@ -132,6 +189,12 @@ export function buildOpenQuestionListItems(
       compact: true,
     };
   });
+
+  if (includeGeneral) {
+    items.push(buildGeneralEntryItem(contentWidth, generalSelected));
+  }
+
+  return items;
 }
 
 function buildPrefixedSegments(
@@ -146,8 +209,12 @@ export function countOpenQuestionsDisplayLines(items: OpenQuestionListItemRender
 }
 
 /**
- * Window the selected question's full wrapped lines while keeping other
- * questions in their compact form.
+ * Window the selected entry's full wrapped lines while keeping other
+ * entries in their compact form. Selection is the item flagged
+ * `isSelected` (question or the trailing general entry).
+ *
+ * 合計行数は `visibleLineCount` を超えない。選択項目は必ず 1 行以上残し、
+ * 収まらない compact 項目は選択位置から遠いものから省く。
  */
 export function resolveOpenQuestionsPaneViewport(params: {
   items: OpenQuestionListItemRender[];
@@ -156,17 +223,38 @@ export function resolveOpenQuestionsPaneViewport(params: {
   linesFromTop: number;
 }): OpenQuestionsPaneViewport {
   const { items } = params;
-  const selectedIndex = clampOpenQuestionSelectionIndex(
+  const visibleLineCount = Math.max(1, Math.floor(params.visibleLineCount));
+  const clampedIndex = clampOpenQuestionSelectionIndex(
     params.selectedIndex,
     items.length,
   );
-  const compactLineCount = items.reduce(
-    (sum, item) => sum + (item.compact ? item.lines.length : 0),
-    0,
-  );
-  const selectedItem = items[selectedIndex];
-  const visibleLineCount = Math.max(1, Math.floor(params.visibleLineCount));
-  const selectedLineBudget = Math.max(1, visibleLineCount - compactLineCount);
+  const flaggedIndex = items.findIndex((item) => item.isSelected);
+  const activeIndex = flaggedIndex >= 0 ? flaggedIndex : clampedIndex;
+  const selectedItem = items[activeIndex];
+
+  // 選択項目を除く compact 項目を、選択位置から近い順に予算へ詰める。
+  // 全体が予算に収まるときは従来どおりすべて残し、選択 detail に残りを割り当てる。
+  const compactIndexes: number[] = [];
+  for (let distance = 1; distance < items.length; distance += 1) {
+    for (const candidateIndex of [activeIndex - distance, activeIndex + distance]) {
+      if (candidateIndex < 0 || candidateIndex >= items.length) continue;
+      if (candidateIndex === activeIndex) continue;
+      compactIndexes.push(candidateIndex);
+    }
+  }
+  const keptCompactIndexes = new Set<number>();
+  let compactLineTotal = 0;
+  for (const index of compactIndexes) {
+    const lineCount = items[index]!.lines.length;
+    // 選択項目のために最低 1 行を残す。
+    if (compactLineTotal + lineCount > visibleLineCount - 1) {
+      continue;
+    }
+    keptCompactIndexes.add(index);
+    compactLineTotal += lineCount;
+  }
+
+  const selectedLineBudget = Math.max(1, visibleLineCount - compactLineTotal);
   const maxLinesFromTop = Math.max(
     0,
     (selectedItem?.lines.length ?? 0) - selectedLineBudget,
@@ -175,17 +263,17 @@ export function resolveOpenQuestionsPaneViewport(params: {
     0,
     Math.min(Math.floor(params.linesFromTop), maxLinesFromTop),
   );
-  const visibleItems = items.map((item, index) =>
-    index === selectedIndex
-      ? {
-          ...item,
-          lines: item.lines.slice(
-            linesFromTop,
-            linesFromTop + selectedLineBudget,
-          ),
-        }
-      : item,
-  );
+  const slicedActiveLines = selectedItem
+    ? selectedItem.lines.slice(linesFromTop, linesFromTop + selectedLineBudget)
+    : [];
+
+  const visibleItems = items
+    .map((item, index) =>
+      index === activeIndex
+        ? { ...item, lines: slicedActiveLines }
+        : item,
+    )
+    .filter((_item, index) => index === activeIndex || keptCompactIndexes.has(index));
 
   return {
     visibleItems,
@@ -212,10 +300,17 @@ export function resolveOpenQuestionsPaneLayout(params: {
   selectedIndex: number;
   contentWidth: number;
   terminalRows: number;
+  /** 明示的に「自由入力」を選択しているか。 */
+  generalSelected?: boolean;
 }): OpenQuestionsPaneLayout {
   const totalCount = params.openQuestions.length;
   const selectedIndex = clampOpenQuestionSelectionIndex(params.selectedIndex, totalCount);
-  const { titleText, titleSuffix } = formatOpenQuestionsPaneTitle(selectedIndex, totalCount);
+  const { titleText, titleSuffix } = formatOpenQuestionsPaneTitle(
+    selectedIndex,
+    totalCount,
+    params.generalSelected === true,
+  );
+  const generalSelected = params.generalSelected === true;
 
   if (totalCount === 0) {
     return {
@@ -233,10 +328,11 @@ export function resolveOpenQuestionsPaneLayout(params: {
     params.openQuestions,
     selectedIndex,
     params.contentWidth,
+    { generalSelected, includeGeneral: true },
   );
   const viewport = resolveOpenQuestionsPaneViewport({
     items: fullItems,
-    selectedIndex,
+    selectedIndex: generalSelected ? fullItems.length - 1 : selectedIndex,
     visibleLineCount: maxContentLines,
     linesFromTop: 0,
   });
@@ -279,4 +375,35 @@ export function advanceOpenQuestionSelection(
     return selectedIndex <= 0 ? questionCount - 1 : selectedIndex - 1;
   }
   return selectedIndex >= questionCount - 1 ? 0 : selectedIndex + 1;
+}
+
+/**
+ * 質問一覧末尾の「自由入力」を含めた選択軸。
+ *
+ * 未回答が 1 件以上あるとき、エントリは `[質問..., 自由入力]` の
+ * `questionCount + 1` 個。質問 index と「自由入力」は排他的な union で表し、
+ * 組み合わせの矛盾を型で防ぐ。端点の循環は `advanceOpenQuestionSelection`
+ * と同規則。
+ */
+export type OpenQuestionEntrySelection =
+  | { kind: 'question'; index: number }
+  | { kind: 'general' };
+
+export function advanceOpenQuestionEntrySelection(
+  selection: OpenQuestionEntrySelection,
+  direction: 'up' | 'down',
+  questionCount: number,
+): OpenQuestionEntrySelection {
+  if (questionCount <= 0) {
+    return selection;
+  }
+  const entryCount = questionCount + 1;
+  const current =
+    selection.kind === 'general'
+      ? questionCount
+      : Math.max(0, Math.min(selection.index, questionCount - 1));
+  const next = advanceOpenQuestionSelection(current, direction, entryCount);
+  return next >= questionCount
+    ? { kind: 'general' }
+    : { kind: 'question', index: next };
 }

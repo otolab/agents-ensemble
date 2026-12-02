@@ -35,7 +35,7 @@ import {
   ROUND_BORDER_WIDTH,
   WORKER_PANE_TITLE,
 } from './tui-layout-constants.js';
-import type { OpenQuestion } from '@agents-ensemble/core';
+import type { OpenQuestion, OperatorInputSubmitOptions } from '@agents-ensemble/core';
 import {
   createTuiResizeController,
   createTuiTerminalSizeStore,
@@ -2139,7 +2139,7 @@ describe('IssueSessionTui', () => {
     };
     setOperatorQuestions(restoredQuestions);
     const selectedIndex = restoredQuestions.length > 1 ? 1 : 0;
-    let submittedOptions: { targetOpenQuestionId?: string } | undefined;
+    let submittedOptions: OperatorInputSubmitOptions | undefined;
 
     const { stdin, lastFrame } = render(
       <IssueSessionTui
@@ -2625,6 +2625,149 @@ describe('IssueSessionTui', () => {
       expect(frame).not.toContain('▸ inq-1');
     });
 
+    it('selects the trailing free-input entry with Shift+arrows and submits it as a general message', async () => {
+      const viewModel = createTuiViewModel();
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions: [
+          createOpenQuestion({
+            id: 'inq-1',
+            question: 'Choose',
+            responseType: 'choice',
+            choices: [
+              { id: 'A', label: 'Approve' },
+              { id: 'B', label: 'Reject' },
+            ],
+          }),
+          createOpenQuestion({ id: 'inq-2', question: 'Second question' }),
+        ],
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      // Shift+Up from the first question wraps to the trailing free-input entry.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      let frame = lastFrame() ?? '';
+      expect(frame).toContain('自由入力（回答しない）');
+      // Answer candidates and the answer target must disappear for free input.
+      expect(frame).not.toContain('A: Approve');
+      expect(frame).not.toContain('への回答');
+      expect(frame).toContain('通常メッセージ');
+      // While the free-input entry is selected, the title shows only the unanswered
+      // count so it does not read as if a question were selected.
+      expect(frame).toContain('未回答 2 件');
+      expect(frame).not.toContain('/2');
+
+      stdin.write('free follow-up');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+
+      expect(onSubmit).toHaveBeenCalledWith('free follow-up', { general: true });
+      expect(viewModel.getSnapshot().displayState.openQuestions).toHaveLength(2);
+    });
+
+    it('keeps the explicit free-input selection across question removal and re-arrival', async () => {
+      const viewModel = createTuiViewModel();
+      const setQuestions = (openQuestions: OpenQuestion[]) => {
+        viewModel.setDisplayState({
+          workers: {},
+          conductorOutput: null,
+          openQuestions,
+          dispatchHold: { hold: false, heldEventCount: 0 },
+        });
+      };
+      const first = createOpenQuestion({ id: 'inq-1', question: 'First' });
+      setQuestions([first]);
+
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={() => {}} />,
+      );
+
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      // The title only shows the unanswered count while free input is selected.
+      expect(lastFrame() ?? '').toContain('未回答 1 件');
+      expect(lastFrame() ?? '').not.toContain('1/1');
+
+      // All questions disappear: the explicit general selection is held.
+      setQuestions([]);
+      await flushInkStdin();
+      // A new question arrives later: general selection must remain.
+      setQuestions([createOpenQuestion({ id: 'inq-2', question: 'Late question' })]);
+      await flushInkStdin();
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('自由入力（回答しない）');
+      expect(frame).toContain('▸ 自由入力');
+      expect(frame).toContain('未回答 1 件');
+      expect(frame).not.toContain('▸ inq-2');
+    });
+
+    it('keeps the selected free input visible in the pane frame with many questions at a short height', async () => {
+      Object.defineProperty(process.stdout, 'rows', { configurable: true, value: 12 });
+      Object.defineProperty(process.stdout, 'columns', { configurable: true, value: 80 });
+      const viewModel = createTuiViewModel();
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions: Array.from({ length: 8 }, (_, index) =>
+          createOpenQuestion({ id: `inq-${index}`, question: `Question ${index}` }),
+        ),
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={() => {}} />,
+      );
+
+      // Shift+Up from the first question wraps to the trailing free-input entry.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+
+      const frame = lastFrame() ?? '';
+      const openQuestionsPane = frame
+        .slice(frame.indexOf('Open questions'))
+        .split('Operator input')[0] ?? '';
+      // The selected free-input row must actually be rendered in the pane frame.
+      expect(openQuestionsPane).toContain('▸ 自由入力（回答しない）');
+      expect(frame).toContain('未回答 8 件');
+    });
+
+    it('keeps the selected question visible in the pane frame with many questions at a short height', async () => {
+      Object.defineProperty(process.stdout, 'rows', { configurable: true, value: 12 });
+      Object.defineProperty(process.stdout, 'columns', { configurable: true, value: 80 });
+      const viewModel = createTuiViewModel();
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions: Array.from({ length: 8 }, (_, index) =>
+          createOpenQuestion({ id: `inq-${index}`, question: `Question ${index}` }),
+        ),
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={() => {}} />,
+      );
+
+      for (let index = 0; index < 3; index++) {
+        stdin.write(INK_TEST_KEYS.shiftDownArrow);
+        await flushInkStdin();
+      }
+
+      const frame = lastFrame() ?? '';
+      const openQuestionsPane = frame
+        .slice(frame.indexOf('Open questions'))
+        .split('Operator input')[0] ?? '';
+      expect(openQuestionsPane).toContain('▸ inq-3');
+      expect(frame).toContain('4/8');
+    });
+
     it('does not change selection on plain arrow keys', async () => {
       const viewModel = createTuiViewModel();
       viewModel.setDisplayState({
@@ -2660,7 +2803,7 @@ describe('IssueSessionTui', () => {
         dispatchHold: { hold: false, heldEventCount: 0 },
       });
       let submitted = '';
-      let submitOptions: { targetOpenQuestionId?: string } | undefined;
+      let submitOptions: OperatorInputSubmitOptions | undefined;
       const { stdin, lastFrame } = render(
         <IssueSessionTui
           viewModel={viewModel}

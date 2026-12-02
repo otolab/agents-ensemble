@@ -6,6 +6,7 @@ import type {
   OperatorInputSubmitOptions,
   SessionLogSink,
 } from '@agents-ensemble/core';
+import { hasConflictingOperatorInputSubmitOptions } from '@agents-ensemble/core';
 import type { SessionLogEvent } from '@agents-ensemble/core';
 import type { SessionDisplayBackend } from '../display/session-display-backend.js';
 import { formatConductorActivityBody } from '../session-log-lines.js';
@@ -101,7 +102,11 @@ function createBindTuiOperatorInput(
     onSubmitRef.current = (text: string, options?: OperatorInputSubmitOptions) => {
       const trimmed = trimBlankLinesOnly(text);
       if (trimmed) {
-        if (options?.targetOpenQuestionId === undefined) {
+        const conflicting = hasConflictingOperatorInputSubmitOptions(options);
+        const targeted =
+          options !== undefined &&
+          typeof options.targetOpenQuestionId === 'string';
+        if (!targeted && !conflicting) {
           const recoveryCommand = executeRecoveryInboxCommand(api, trimmed, {
             canDisplaySensitiveContent:
               process.stdin.isTTY === true &&
@@ -113,7 +118,10 @@ function createBindTuiOperatorInput(
             return;
           }
         }
-        hideRecoveryInspection();
+        // 曖昧な option は recovery 処理をせず core へ渡し、binding 側で拒否させる。
+        if (!conflicting) {
+          hideRecoveryInspection();
+        }
         api.submit(trimmed, options);
       }
     };

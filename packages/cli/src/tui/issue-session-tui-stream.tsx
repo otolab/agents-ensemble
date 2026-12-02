@@ -11,11 +11,12 @@ import {
 import type { OperatorInputSubmitOptions } from '@agents-ensemble/core';
 import { getTuiOpenQuestions, type TuiViewModel } from './tui-view-model.js';
 import {
+  advanceOpenQuestionEntrySelection,
   advanceOpenQuestionsScrollOffset,
-  advanceOpenQuestionSelection,
   clampOpenQuestionSelectionIndex,
   resolveOpenQuestionsPaneViewport,
   resolveOpenQuestionsPaneLayout,
+  type OpenQuestionEntrySelection,
 } from './open-questions-pane.js';
 import {
   INPUT_PANE_TITLE,
@@ -165,7 +166,9 @@ export function IssueSessionTuiStream({
   const [recoveryLinesFromBottom, setRecoveryLinesFromBottom] = useState(0);
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
   const [selectedAnswerSuggestionIndex, setSelectedAnswerSuggestionIndex] = useState(0);
-  const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(0);
+  const [selection, setSelection] = useState<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
+  const selectedQuestionIndex = selection.kind === 'question' ? selection.index : 0;
+  const generalSelected = selection.kind === 'general';
   const [openQuestionLinesFromTop, setOpenQuestionLinesFromTop] = useState(0);
   const [hiddenAnswerSuggestionQuestionId, setHiddenAnswerSuggestionQuestionId] =
     useState<string>();
@@ -186,10 +189,13 @@ export function IssueSessionTuiStream({
         selectedIndex: selectedQuestionIndex,
         contentWidth,
         terminalRows,
+        generalSelected,
       }),
-    [openQuestions, selectedQuestionIndex, contentWidth, terminalRows],
+    [openQuestions, selectedQuestionIndex, contentWidth, terminalRows, generalSelected],
   );
-  const selectedQuestion = openQuestions[openQuestionsLayout.selectedIndex];
+  const selectedQuestion = generalSelected
+    ? undefined
+    : openQuestions[openQuestionsLayout.selectedIndex];
   const commandSuggestions = getOperatorCommandSuggestions(inputValue);
   const commandSuggestionLines = getOperatorCommandSuggestionLines(
     inputValue,
@@ -206,11 +212,13 @@ export function IssueSessionTuiStream({
         }
       : undefined,
     shuttingDown: snapshot.shuttingDown,
+    generalSelected,
   });
   const isSlashInput = /^[\t ]*\//u.test(inputValue);
   const answerSuggestions =
     operatorInputDisplay.mode === 'withQuestions' &&
     !snapshot.shuttingDown &&
+    !generalSelected &&
     !isSlashInput &&
     selectedQuestion?.id !== hiddenAnswerSuggestionQuestionId
       ? getOpenQuestionAnswerSuggestions(inputValue, selectedQuestion)
@@ -330,7 +338,9 @@ export function IssueSessionTuiStream({
   );
   const openQuestionViewport = resolveOpenQuestionsPaneViewport({
     items: openQuestionsLayout.items,
-    selectedIndex: openQuestionsLayout.selectedIndex,
+    selectedIndex: generalSelected
+      ? openQuestionsLayout.items.length - 1
+      : openQuestionsLayout.selectedIndex,
     visibleLineCount: Math.max(
       1,
       streamOpenQuestionsLayout.paneHeight - PANE_BORDER_ROWS,
@@ -339,8 +349,13 @@ export function IssueSessionTuiStream({
   });
 
   useEffect(() => {
-    setSelectedQuestionIndex((current) =>
-      clampOpenQuestionSelectionIndex(current, openQuestions.length),
+    setSelection((current) =>
+      current.kind === 'general'
+        ? current
+        : {
+            kind: 'question',
+            index: clampOpenQuestionSelectionIndex(current.index, openQuestions.length),
+          },
     );
   }, [openQuestions]);
 
@@ -450,22 +465,18 @@ export function IssueSessionTuiStream({
 
     if (openQuestions.length > 0 && key.shift) {
       if (key.upArrow) {
-        setSelectedQuestionIndex((current) =>
-          advanceOpenQuestionSelection(current, 'up', openQuestions.length),
+        setSelection((current) =>
+          advanceOpenQuestionEntrySelection(current, 'up', openQuestions.length),
         );
-        if (openQuestions.length > 1) {
-          setOpenQuestionLinesFromTop(0);
-        }
+        setOpenQuestionLinesFromTop(0);
         return;
       }
 
       if (key.downArrow) {
-        setSelectedQuestionIndex((current) =>
-          advanceOpenQuestionSelection(current, 'down', openQuestions.length),
+        setSelection((current) =>
+          advanceOpenQuestionEntrySelection(current, 'down', openQuestions.length),
         );
-        if (openQuestions.length > 1) {
-          setOpenQuestionLinesFromTop(0);
-        }
+        setOpenQuestionLinesFromTop(0);
         return;
       }
     }
@@ -611,9 +622,11 @@ export function IssueSessionTuiStream({
 
     onSubmit(
       trimmed,
-      selectedQuestion && openQuestions.length > 0
-        ? { targetOpenQuestionId: selectedQuestion.id }
-        : undefined,
+      generalSelected
+        ? { general: true }
+        : selectedQuestion && openQuestions.length > 0
+          ? { targetOpenQuestionId: selectedQuestion.id }
+          : undefined,
     );
     inputHistoryRef.current.submit(trimmed);
     setInputValue('');

@@ -6210,6 +6210,142 @@ process.stdin.on('data', chunk => {
     },
   );
 
+  it('routes explicit general input to a non-resolving operator message and preserves delivery', async () => {
+    const agentId = 'resume-general-input';
+    await saveSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }), {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      openQuestions: [{
+        id: 'inq-1', question: 'Question?', responseType: 'text',
+        source: 'conductor', status: 'open', askedAt: 1,
+      }],
+      sequence: 1, workers: {}, updatedAt: 0,
+    });
+    const activeSend = createDeferred<{ runId: string; status: string; result: string }>();
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    mockSend.mockReturnValueOnce(activeSend.promise).mockResolvedValue({
+      runId: 'next', status: 'finished', result: 'done',
+    });
+    mockResume.mockResolvedValue({
+      agentId, send: mockSend, cancel, close: mockClose, getUsage: createMockConductorGetUsage(),
+    });
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, resumeAgentId: agentId,
+      maxTurns: 5, permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      // A single open question must stay open even though it is the only one.
+      expect(api!.submit('start', { targetOpenQuestionId: 'missing' })).toBe(true);
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
+      expect(api!.submit('free input', { general: true, delivery: 'idle' })).toBe(true);
+      expect(api!.getContext().openQuestions).toHaveLength(1);
+      expect(api!.getContext().openQuestions[0]).toMatchObject({ id: 'inq-1', status: 'open' });
+      expect(api!.getContext().queuedMessages).toContainEqual(
+        expect.objectContaining({ text: 'free input', delivery: 'idle', openQuestionAnswer: false }),
+      );
+      // No answer preview must be attached to a general message.
+      const generalEvent = api!.getContext().queuedMessages?.find(
+        (message) => message.text === 'free input',
+      );
+      expect(generalEvent?.answerPreview).toBeUndefined();
+      expect(cancel).not.toHaveBeenCalled();
+      // Command intercepts and delivery prefixes still apply to explicit general input.
+      expect(api!.submit('/idle keep', { general: true })).toBe(true);
+      expect(api!.getContext().openQuestions).toHaveLength(1);
+      expect(api!.getContext().queuedMessages).toContainEqual(
+        expect.objectContaining({ text: 'keep', delivery: 'idle', openQuestionAnswer: false }),
+      );
+      expect(api!.submit('/close', { general: true })).toBe(false);
+    } finally {
+      activeSend.resolve({ runId: 'active', status: 'finished', result: 'done' });
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
+  it('rejects ambiguous submit options before side effects and leaves questions open', async () => {
+    const agentId = 'resume-ambiguous-options';
+    await saveSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }), {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      openQuestions: [{
+        id: 'inq-1', question: 'Question?', responseType: 'text',
+        source: 'conductor', status: 'open', askedAt: 1,
+      }],
+      sequence: 1, workers: {}, updatedAt: 0,
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'done' });
+    let api: OperatorInputBindingApi | undefined;
+    const warnings: string[] = [];
+    const sessionLogger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    sessionLogger.subscribe((event) => {
+      if (event.type === 'harness.warning') warnings.push(event.message);
+    });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, resumeAgentId: agentId,
+      maxTurns: 5, permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      sessionLogger,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      // Cast through unknown to model JS callers / untyped external bindings.
+      const submit = api!.submit as (message: string, options?: unknown) => boolean;
+      // Ambiguous: explicit target together with the general flag.
+      expect(submit('ambiguous target+general', { targetOpenQuestionId: 'inq-1', general: true })).toBe(false);
+      // Ambiguous: targetOpenQuestionId attribute present but undefined, with general.
+      expect(submit('ambiguous undefined target+general', { targetOpenQuestionId: undefined, general: true })).toBe(false);
+      // Ambiguous: a real target with a general attribute present (undefined).
+      expect(submit('ambiguous target flag', { targetOpenQuestionId: 'inq-1', general: undefined })).toBe(false);
+      // No question was resolved and nothing was enqueued by the rejected calls.
+      expect(api!.getContext().openQuestions).toHaveLength(1);
+      expect(api!.getContext().openQuestions[0]).toMatchObject({ id: 'inq-1', status: 'open' });
+      expect(api!.getContext().queuedMessages ?? []).toEqual([]);
+      expect(warnings.some((message) => message.includes('併記'))).toBe(true);
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
+  it('treats a delivery-only option as auto instead of general', async () => {
+    const agentId = 'resume-delivery-only';
+    await saveSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }), {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      openQuestions: [{
+        id: 'inq-1', question: 'Question?', responseType: 'text',
+        source: 'conductor', status: 'open', askedAt: 1,
+      }],
+      sequence: 1, workers: {}, updatedAt: 0,
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'done' });
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, resumeAgentId: agentId,
+      maxTurns: 5, permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      // delivery-only keeps the legacy auto interpretation: the sole question is answered.
+      expect(api!.submit('legacy answer', { delivery: 'next' })).toBe(true);
+      expect(api!.getContext().openQuestions).toHaveLength(0);
+      expect(api!.getContext().queuedMessages).toContainEqual(
+        expect.objectContaining({ openQuestionAnswer: true, answerPreview: 'inq-1: legacy answer' }),
+      );
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
   it('starts without MCP when no selection exists and rejects an undefined selection', async () => {
     const projectMcpRoot = join(repoRoot, '.agents');
     await mkdir(projectMcpRoot, { recursive: true });

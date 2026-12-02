@@ -133,6 +133,19 @@ describe('resolveOperatorInputDisplayMode', () => {
       hintLines: [OPERATOR_INPUT_SHUTTING_DOWN_HINT],
     });
   });
+
+  it('shows the free-input hint while an explicit general selection is active', () => {
+    const resolution = resolveOperatorInputDisplayMode({
+      openQuestions: [OPEN_QUESTION],
+      selection: { id: OPEN_QUESTION.id, index: 0, total: 1 },
+      generalSelected: true,
+    });
+
+    expect(resolution.mode).toBe('withQuestions');
+    expect(resolution.hintLines).toHaveLength(1);
+    expect(resolution.hintLines[0]).toContain('通常メッセージ');
+    expect(resolution.hintLines[0]).not.toContain('への回答');
+  });
 });
 
 describe('Issue reference formatting', () => {

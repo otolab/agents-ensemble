@@ -1,6 +1,7 @@
 import type { EnsembleConfig, OpenQuestion, OperatorInputContext } from '@agents-ensemble/core';
 import { buildIssueUrl, parseIssueUrl, resolveForceHyperlinkSetting } from '@agents-ensemble/core';
 import {
+  OPERATOR_INPUT_GENERAL_HINT,
   OPERATOR_INPUT_PROMPT,
   OPERATOR_INPUT_SHUTTING_DOWN_HINT,
 } from './tui-layout-constants.js';
@@ -171,6 +172,8 @@ export function resolveOperatorInputDisplayMode(params: {
   openQuestions: readonly OpenQuestion[];
   selection?: OpenQuestionSelectionContext;
   shuttingDown?: boolean;
+  /** 明示的に「自由入力」を選択しているか。 */
+  generalSelected?: boolean;
 }): OperatorInputDisplayResolution {
   const mode: OperatorInputDisplayMode =
     params.openQuestions.length > 0 ? 'withQuestions' : 'noQuestions';
@@ -183,6 +186,9 @@ export function resolveOperatorInputDisplayMode(params: {
   }
 
   if (mode === 'withQuestions') {
+    if (params.generalSelected === true) {
+      return { mode, hintLines: [OPERATOR_INPUT_GENERAL_HINT] };
+    }
     const questionHint = params.selection
       ? `${params.selection.id} (${params.selection.index + 1}/${params.selection.total}) への回答 — Shift+↑↓で選択 · Enter で送信`
       : 'open question あり — Shift+↑↓で選択して回答';
