@@ -24,6 +24,20 @@ describe('ensureBuiltinPiConfig', () => {
       defaultThinkingLevel: 'medium',
       enableSkillCommands: true,
     });
+    await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
+      .resolves.toEqual({ permission: { '*': 'ask' } });
+  });
+
+  it('preserves an existing permission policy even when settings are absent', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-policy-'));
+    const agentDir = join(tempRoot, 'agent');
+    const policyPath = join(agentDir, 'extensions/pi-permission-system/config.json');
+    await mkdir(join(agentDir, 'extensions/pi-permission-system'), { recursive: true });
+    const policy = '{"permission":{"*":"deny"}}\n';
+    await writeFile(policyPath, policy);
+    ensureBuiltinPiConfig({ agentDir });
+    await expect(readFile(policyPath, 'utf8')).resolves.toBe(policy);
+    await expect(readFile(join(agentDir, 'settings.json'), 'utf8')).resolves.toContain('defaultThinkingLevel');
   });
 
   it('preserves existing user settings', async () => {
@@ -39,5 +53,7 @@ describe('ensureBuiltinPiConfig', () => {
     ensureBuiltinPiConfig({ agentDir, defaultsPath });
 
     await expect(readFile(settingsPath, 'utf8')).resolves.toBe(userSettings);
+    await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
+      .resolves.toEqual({ permission: { '*': 'ask' } });
   });
 });

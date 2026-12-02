@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ import {
   resolveBuiltinPiAcpWrapperPath,
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
+  resolveBundledPiPermissionExtensionPath,
 } from './pi-runtime.js';
 import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
@@ -71,6 +73,27 @@ describe('builtin Pi runtime helpers', () => {
     await writeFile(callerPath, '');
 
     expect(resolveBundledPiCliPath(pathToFileURL(callerPath))).toBe(cliPath);
+  });
+
+  it('resolves and validates the pinned permission extension manifest', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-permission-'));
+    const packageRoot = join(tempRoot, 'node_modules', '@gotgenes', 'pi-permission-system');
+    const callerPath = join(tempRoot, 'app', 'entry.mjs');
+    const entrypoint = join(packageRoot, 'src', 'index.ts');
+    await mkdir(dirname(entrypoint), { recursive: true });
+    await mkdir(dirname(callerPath), { recursive: true });
+    await writeFile(callerPath, '');
+    await writeFile(entrypoint, '');
+    const manifestPath = join(packageRoot, 'package.json');
+    const manifest = { name: '@gotgenes/pi-permission-system', version: '46.1.0', pi: { extensions: ['./src/index.ts'] } };
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    expect(resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toBe(entrypoint);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.0.0' }));
+    expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['../../outside.ts'] } }));
+    expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['./src/missing.ts'] } }));
+    expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
   });
 
   it('resolves the builtin-only alias to the pinned fork adapter bin', async () => {
@@ -163,6 +186,21 @@ describe('builtin Pi runtime helpers', () => {
     expect(resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath))).toBe(
       wrapperPath,
     );
+  });
+
+  it('passes the required extension and original arguments through the platform wrapper', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi launcher '));
+    const fakeCli = join(tempRoot, 'fake cli.cjs');
+    const extension = join(tempRoot, 'permission extension.ts');
+    const home = join(tempRoot, 'pi home');
+    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION}));');
+    const wrapper = resolveBuiltinPiCliEnvWrapperPath();
+    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension };
+    const result = process.platform === 'win32'
+      ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc"`], { env, encoding: 'utf8' })
+      : spawnSync(wrapper, ['--mode', 'rpc'], { env, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', extension, '--mode', 'rpc'], home });
   });
 
   it('rejects a non-executable POSIX Pi CLI environment wrapper with its path', async () => {
@@ -260,6 +298,7 @@ describe('configurePiWorkerRuntime', () => {
         process.platform === 'win32' ? hostUserProfile : hostHome,
       ENSEMBLE_PI_CLI_USERPROFILE: hostUserProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,
+      ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
       PI_CODING_AGENT_SESSION_DIR:
         resolveEnsemblePaths({ repoRoot }).piWorkerSessionsDir(
           'implementer',

@@ -20,6 +20,7 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import {
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
+  resolveBundledPiPermissionExtensionPath,
 } from './pi-runtime.js';
 
 describe('resolveDefaultAcpSpawn', () => {
@@ -932,6 +933,7 @@ describe('profileWorkersToSessionSpecs', () => {
           implementer?.ENSEMBLE_PI_CLI_USERPROFILE ?? '',
         ENSEMBLE_PI_CLI_NODE: process.execPath,
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
+        ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
@@ -999,6 +1001,7 @@ describe('profileWorkersToSessionSpecs', () => {
           implementer?.ENSEMBLE_PI_CLI_USERPROFILE ?? '',
         ENSEMBLE_PI_CLI_NODE: process.execPath,
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
+        ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,

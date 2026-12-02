@@ -1,0 +1,125 @@
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnAcpProcess } from '../../src/acp/acp-process.js';
+import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
+import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
+import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
+import type { EnsembleConfig } from '../../src/config/types.js';
+
+const provider = 'permission-fixture';
+const model = 'permission-model';
+
+describe.skipIf(process.platform === 'win32')('builtin Pi permission via real ACP and loopback model', () => {
+  let root = '';
+  let server: Server | undefined;
+  let client: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
+  afterEach(async () => {
+    await client?.close();
+    client = undefined;
+    if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+    server = undefined;
+    if (root) await rm(root, { recursive: true, force: true });
+    root = '';
+  });
+
+  it.each([
+    { name: 'default policy asks', tool: 'bash', policy: null, response: 'deny', expectedRequests: 1, ran: false },
+    { name: 'malformed policy asks', tool: 'bash', policy: '{invalid', response: 'deny', expectedRequests: 1, ran: false },
+    { name: 'ask allow', tool: 'bash', policy: { '*': 'ask' }, response: 'allow', expectedRequests: 1, ran: true },
+    { name: 'ask deny', tool: 'bash', policy: { '*': 'ask' }, response: 'deny', expectedRequests: 1, ran: false },
+    { name: 'explicit No', tool: 'bash', policy: { '*': 'ask' }, response: 'no', expectedRequests: 1, ran: false },
+    { name: 'cancelled', tool: 'bash', policy: { '*': 'ask' }, response: 'cancelled', expectedRequests: 1, ran: false },
+    { name: 'unknown option', tool: 'bash', policy: { '*': 'ask' }, response: 'unknown', expectedRequests: 1, ran: false },
+    { name: 'tool deny', tool: 'write', policy: { '*': 'allow', write: 'deny' }, response: 'deny', expectedRequests: 0, ran: false },
+    { name: 'bash deny', tool: 'bash', policy: { '*': 'allow', bash: { '*': 'deny' } }, response: 'deny', expectedRequests: 0, ran: false },
+  ])('$name preserves the permission decision and file side effect', async ({ tool, policy, response, expectedRequests, ran }) => {
+    root = await mkdtemp(join(tmpdir(), 'ensemble-pi-permission-integration-'));
+    const cwd = join(root, 'work');
+    const agentDir = join(root, 'agent');
+    const home = join(root, 'home');
+    const marker = join(cwd, 'marker.txt');
+    await Promise.all([mkdir(cwd, { recursive: true }), mkdir(home, { recursive: true }), mkdir(join(agentDir, 'extensions/pi-permission-system'), { recursive: true })]);
+    const policyPath = join(agentDir, 'extensions/pi-permission-system/config.json');
+    if (policy !== null) {
+      await writeFile(policyPath, typeof policy === 'string' ? policy : JSON.stringify({ permission: policy }));
+    }
+    let requestCount = 0;
+    const command = 'printf fixture-marker > marker.txt';
+    const input = tool === 'bash' ? { command } : { path: marker, content: 'fixture-marker' };
+    server = createServer((request, response) => {
+      void (async () => {
+        for await (const _chunk of request) { /* consume request */ }
+        requestCount += 1;
+        const delta = requestCount === 1
+          ? { tool_calls: [{ index: 0, id: 'fixture-call', type: 'function', function: { name: tool, arguments: JSON.stringify(input) } }] }
+          : { content: 'fixture complete' };
+        const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason: requestCount === 1 ? null : 'stop' }] };
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        if (requestCount === 1) response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+        response.end('data: [DONE]\n\n');
+      })().catch(() => response.writeHead(500).end());
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('loopback bind failed');
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
+    const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
+    const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 973, workerName: 'fixture', agentDir });
+    const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home } });
+    const inbox = new ConductorInbox();
+    const fulfill = vi.spyOn(inbox, 'fulfillPermission');
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    const requests: Array<{ raw: unknown }> = [];
+    inbox.subscribe((message) => {
+      if (message.type !== 'permission.request') return;
+      const outcome = pipeline.evaluate(message.id, message.workerId, message.request);
+      expect(outcome.status).toBe('deferred');
+      requests.push({ raw: message.request.raw });
+      if (response === 'allow' || response === 'deny') {
+        pipeline.resolveAndFulfill(inbox, message.id, response === 'allow');
+      } else if (response === 'cancelled') {
+        pipeline.pending.take(message.id);
+        inbox.fulfillPermission(message.id, { outcome: { outcome: 'cancelled' } });
+      } else {
+        pipeline.pending.take(message.id);
+        const optionId = response === 'no'
+          ? message.request.options?.find((option) => option.name === 'No')?.optionId
+          : 'unknown-fixture-id';
+        if (!optionId) throw new Error('No option missing');
+        inbox.fulfillPermission(message.id, { outcome: { outcome: 'selected', optionId } });
+      }
+    });
+    client = await spawnAcpProcess({ ...options, permissionHandler: inbox.createPermissionHandler('fixture') });
+    await client.connect();
+    const session = await client.newSession(cwd);
+    const result = await client.prompt(session, 'Run the fixture tool.');
+    expect(result.stopReason).toBe('end_turn');
+    expect(requestCount).toBe(2);
+    expect(requests).toHaveLength(expectedRequests);
+    if (expectedRequests) {
+      const raw = requests[0]!.raw as { toolCall: { rawInput: { title: string } }; options: Array<{ name: string; optionId: string; kind: string }> };
+      expect(raw.toolCall.rawInput.title).toContain(command);
+      expect(raw.options[0]).toEqual({ name: 'Yes', optionId: 'choice-0', kind: 'allow_once' });
+      const no = raw.options.find((option) => option.name === 'No');
+      expect(no).toMatchObject({ kind: 'allow_once' });
+      const outcome = response === 'cancelled' ? { outcome: 'cancelled' } : {
+        outcome: 'selected', optionId: response === 'allow' ? 'choice-0' : response === 'deny' ? 'deny' : response === 'no' ? no?.optionId : 'unknown-fixture-id',
+      };
+      expect(fulfill).toHaveBeenCalledWith(expect.any(String), { outcome });
+    }
+    expect(existsSync(marker)).toBe(ran);
+    if (ran) expect(await readFile(marker, 'utf8')).toBe('fixture-marker');
+    if (policy === null) expect(JSON.parse(await readFile(policyPath, 'utf8'))).toEqual({ permission: { '*': 'ask' } });
+    if (typeof policy === 'string') expect(await readFile(policyPath, 'utf8')).toBe(policy);
+  }, 30000);
+});

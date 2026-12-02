@@ -35,21 +35,24 @@ export function ensureBuiltinPiConfig(
       process.env.PI_CODING_AGENT_DIR ??
       join(homedir(), '.pi', 'agent'),
   );
-  const settingsPath = join(agentDir, 'settings.json');
-  const defaultsPath = options.defaultsPath ?? bundledDefaultsPath();
-
+  const permissionDir = join(agentDir, 'extensions', 'pi-permission-system');
   mkdirSync(agentDir, { recursive: true });
-  try {
-    copyFileSync(defaultsPath, settingsPath, constants.COPYFILE_EXCL);
-  } catch (error) {
-    if (
-      error &&
-      typeof error === 'object' &&
-      'code' in error &&
-      error.code === 'EEXIST'
-    ) {
-      return;
+  mkdirSync(permissionDir, { recursive: true });
+  const files: Array<[string, string]> = [
+    [options.defaultsPath ?? bundledDefaultsPath(), join(agentDir, 'settings.json')],
+    [
+      fileURLToPath(new URL('../../assets/pi/permission-config.json', import.meta.url)),
+      join(permissionDir, 'config.json'),
+    ],
+  ];
+  for (const [source, destination] of files) {
+    try {
+      copyFileSync(source, destination, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') {
+        continue;
+      }
+      throw error;
     }
-    throw error;
   }
 }
