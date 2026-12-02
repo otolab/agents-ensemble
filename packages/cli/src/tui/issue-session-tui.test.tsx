@@ -3347,32 +3347,12 @@ describe('IssueSessionTui', () => {
       );
       await flushInkStdin();
 
-      stdin.write('first message');
+      // Select the question explicitly, then type a draft so the intent is its answer.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
       await flushInkStdin();
-
-      // Replace the question set and Enter in the same tick (no flush).
-      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
-      stdin.write('\r');
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
       await flushInkStdin();
-      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
-
-      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
-      stdin.write('second message');
-      await flushInkStdin();
-      stdin.write('\r');
-      await flushInkStdin();
-      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
-    });
-
-    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
-      const viewModel = createTuiViewModel();
-      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
-      const onSubmit = vi.fn();
-      const { stdin, lastFrame } = render(
-        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
-      );
-      await flushInkStdin();
-
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
       stdin.write('first message');
       await flushInkStdin();
 
@@ -3401,12 +3381,19 @@ describe('IssueSessionTui', () => {
       );
       await flushInkStdin();
 
-      // Explicitly select the question and type a prefix so an answer candidate is visible.
-      stdin.write(INK_TEST_KEYS.shiftUpArrow);
-      await flushInkStdin();
+      // The initial selection is question(0) = inq-1; the answer candidates are
+      // visible and inq-1 is the answer target.
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
+      expect(lastFrame() ?? '').not.toContain('▸ 自由入力');
+      let frame = lastFrame() ?? '';
+      const operatorInputFrame = frame.slice(frame.indexOf('Operator input'));
+      expect(operatorInputFrame).toContain('› yes');
+
+      // Type a prefix that matches a candidate (y -> yes) so a completion is available.
       stdin.write('y');
       await flushInkStdin();
-      expect(lastFrame() ?? '').toContain('yes');
+      frame = lastFrame() ?? '';
+      expect(frame.slice(frame.indexOf('Operator input'))).toContain('> y');
 
       // Replace the selected question and Enter in the same tick (no flush).
       setQuestions(viewModel, [
@@ -3415,16 +3402,16 @@ describe('IssueSessionTui', () => {
       stdin.write('\r');
       await flushInkStdin();
 
-      // The stale candidate must not be completed into an answer; the intent is
-      // free input because the selected question is gone.
-      expect(onSubmit).toHaveBeenCalledWith('y', { general: true });
+      // The stale candidate must not rewrite the draft into an answer; the intent
+      // is free input because the selected question is gone.
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'y', { general: true });
 
       expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
       stdin.write('second message');
       await flushInkStdin();
       stdin.write('\r');
       await flushInkStdin();
-      expect(onSubmit).toHaveBeenLastCalledWith('second message', { general: true });
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
     });
 
     it('keeps the explicit question target when the operator switches away from general and presses Enter', async () => {

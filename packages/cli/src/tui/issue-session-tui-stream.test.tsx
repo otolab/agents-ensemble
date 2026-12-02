@@ -2442,32 +2442,15 @@ describe('IssueSessionTuiStream', () => {
       );
       await flushInkStdin();
 
+      // Select the question explicitly, then type a draft so the intent is its answer.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
       stdin.write('first message');
       await flushInkStdin();
-      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
-      stdin.write('\r');
-      await flushInkStdin();
-      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
 
-      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
-      stdin.write('second message');
-      await flushInkStdin();
-      stdin.write('\r');
-      await flushInkStdin();
-      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
-    });
-
-    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
-      const viewModel = createTuiViewModel();
-      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
-      const onSubmit = vi.fn();
-      const { stdin, lastFrame } = render(
-        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
-      );
-      await flushInkStdin();
-
-      stdin.write('first message');
-      await flushInkStdin();
       setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
       stdin.write('\r');
       await flushInkStdin();
@@ -2492,11 +2475,17 @@ describe('IssueSessionTuiStream', () => {
       );
       await flushInkStdin();
 
-      stdin.write(INK_TEST_KEYS.shiftUpArrow);
-      await flushInkStdin();
+      // The initial selection is question(0) = inq-1; candidates are visible.
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
+      expect(lastFrame() ?? '').not.toContain('▸ 自由入力');
+      let frame = lastFrame() ?? '';
+      const operatorInputFrame = frame.slice(frame.indexOf('Operator input'));
+      expect(operatorInputFrame).toContain('› yes');
+
       stdin.write('y');
       await flushInkStdin();
-      expect(lastFrame() ?? '').toContain('yes');
+      frame = lastFrame() ?? '';
+      expect(frame.slice(frame.indexOf('Operator input'))).toContain('> y');
 
       setQuestions(viewModel, [
         createOpenQuestion({ id: 'inq-2', question: 'Other?', responseType: 'yes_no' }),
@@ -2504,14 +2493,14 @@ describe('IssueSessionTuiStream', () => {
       stdin.write('\r');
       await flushInkStdin();
 
-      expect(onSubmit).toHaveBeenCalledWith('y', { general: true });
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'y', { general: true });
 
       expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
       stdin.write('second message');
       await flushInkStdin();
       stdin.write('\r');
       await flushInkStdin();
-      expect(onSubmit).toHaveBeenLastCalledWith('second message', { general: true });
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
     });
 
     it('keeps the explicit question target when switching away from general', async () => {

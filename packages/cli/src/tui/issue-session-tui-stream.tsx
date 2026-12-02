@@ -623,26 +623,18 @@ export function IssueSessionTuiStream({
       return;
     }
 
-    if (suggestionsVisible && answerSuggestions.length > 0) {
-      applyAnswerSuggestion();
-      return;
-    }
-
-    const trimmed = trimBlankLinesOnly(value);
-    if (!trimmed) {
-      return;
-    }
-
+    // 候補補完の判定より先に、送信時点の最新の質問集合と選択を解決する。
+    // 選択対象が消えていれば（general へ退避すべき場合）古い候補で本文を
+    // 書き換えないよう、補完せずそのまま送信する。
     const currentOpenQuestions = getTuiOpenQuestions(viewModel.getSnapshot());
     const currentIds = currentOpenQuestions.map((question) => question.id);
-    // 直前 render 以降に質問集合が変わっていれば、送信時点の値で再計算する。
     const submitSelection = areOpenQuestionIdListsEqual(seenIdsRef.current, currentIds)
       ? effectiveSelectionRef.current
       : adjustOpenQuestionSelectionOnListChange({
           current: effectiveSelectionRef.current,
           previousIds: seenIdsRef.current,
           nextIds: currentIds,
-          hasDraft: trimmed.length > 0,
+          hasDraft: value.length > 0,
         });
     // 送信時再計算した選択を、入力クリアより前に保存する。保存しないと次 render
     // で空入力として同じ集合変化を再処理し、回答モードへ戻ってしまう。
@@ -655,6 +647,24 @@ export function IssueSessionTuiStream({
       submitSelection.kind === 'question'
         ? currentOpenQuestions[submitSelection.index]?.id
         : undefined;
+    // 回答候補は、解決後の回答先が現在も回答モードで、候補の持ち主と一致する
+    // ときだけ補完する。対象が消えた・変わった場合は古い候補で本文を変えない。
+    // 空入力でも先頭候補を補完できるよう、空入力の early return より前に置く。
+    if (
+      targetQuestionId !== undefined &&
+      targetQuestionId === selectedQuestion?.id &&
+      suggestionsVisible &&
+      answerSuggestions.length > 0
+    ) {
+      applyAnswerSuggestion();
+      return;
+    }
+
+    const trimmed = trimBlankLinesOnly(value);
+    if (!trimmed) {
+      return;
+    }
+
     onSubmit(
       trimmed,
       submitSelection.kind === 'general'
