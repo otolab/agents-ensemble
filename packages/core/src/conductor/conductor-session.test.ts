@@ -255,13 +255,12 @@ describe('runConductorSession resume / shutdown', () => {
   let userEnsembleRoot = '';
 
   beforeEach(async () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-'));
     userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-user-'));
     vi.stubEnv('HOME', userEnsembleRoot);
-    // Keep the default user root unique per test even when the test runner
-    // supplies an isolated ENSEMBLE_USER_ROOT in its environment.
+    // Keep the normal HOME/.ensemble layout even when the caller sets a user root.
     vi.stubEnv('ENSEMBLE_USER_ROOT', join(userEnsembleRoot, '.ensemble'));
-    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
 
     vi.spyOn(issueContextModule, 'fetchIssueContext').mockResolvedValue({
       issue: TEST_ISSUE,
