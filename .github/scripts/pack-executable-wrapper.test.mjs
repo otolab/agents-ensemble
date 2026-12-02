@@ -14,7 +14,7 @@ const coreDir = path.join(repoRoot, 'packages', 'core');
 const posix = process.platform !== 'win32';
 
 test(
-  'packed @agents-ensemble/core keeps the POSIX Pi CLI env wrapper executable',
+  'packed @agents-ensemble/core keeps the POSIX wrapper executable without a bin',
   { skip: !posix },
   () => {
     const dest = mkdtempSync(path.join(os.tmpdir(), 'core-pack-mode-'));
@@ -26,6 +26,10 @@ test(
       const tarballs = readdirSync(dest).filter((name) => name.endsWith('.tgz'));
       assert.equal(tarballs.length, 1, `expected one tarball, got ${tarballs}`);
       const tarball = path.join(dest, tarballs[0]);
+      const manifest = JSON.parse(
+        execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' }),
+      );
+      assert.equal(manifest.bin, undefined, 'core must not expose a bin');
       const list = execFileSync('tar', ['-tvf', tarball], { encoding: 'utf8' });
       const wrapperLine = list
         .split('\n')

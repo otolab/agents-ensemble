@@ -31,7 +31,7 @@
 | `@agents-ensemble/operator-agent` | unit | `pnpm --filter @agents-ensemble/operator-agent test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22.19 以上、事前の core と operator-agent の build、書き込み可能な repository `.tmp/`、ローカル UDS。watch-state の stale owner / pending handoff は別 Node process fixture で検証し、外部 agent / service は不要 |
 | Builtin Pi storage ACL (Windows) | unit / filesystem smoke | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-session-map.test.ts` | はい。`windows-latest` の専用 job | `icacls.exe` による現在の account の ACL 更新と .NET での読み戻し、temp directory。実 Pi CLI / provider は起動しない |
 | Builtin Pi runtime (Windows) | unit | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-runtime.test.ts` | はい。`windows-latest` の専用 job | `.cmd` 解決など Windows 経路を確認。POSIX 実行ビットは検査しない |
-| `.github/scripts` | Node test | `pnpm test:release-workflow` | はい | Node.js 22 と Git。一時 Git repository を使い、GitHub には接続しない。POSIX では pnpm pack・tar と一時領域を使い、core tarball の launcher の mode と HOME / 引数の受け渡しを検証する |
+| `.github/scripts` | Node test | `pnpm test:release-workflow` | はい | Node.js 22 と Git。一時 Git repository を使い、GitHub には接続しない。POSIX では pnpm pack・tar と一時領域を使い、core tarball の launcher の mode、manifest の bin 不在、HOME / 引数の受け渡しを検証する |
 | `scripts/remote-ensemble-issue.test.mjs` | 補助 Node test | `node --test scripts/remote-ensemble-issue.test.mjs` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Bash 3.2+、POSIX shell、fake SSH / gcloud / tmux fixture。Python 3 の標準 `pty` module があれば TTY 経路も実行する。実 SSH / gcloud 接続・認証は行わない |
 | `scripts/pi` | Node test | `node --test scripts/pi/cached-auth.test.mjs` | いいえ | Node.js。Linux 固有の PID namespace / procfs を検証する2ケースは非Linuxで skip。CI 対応は Issue #475 の範囲 |
 
@@ -47,6 +47,25 @@ pnpm test:integration  # core integration 全体。設定済み実依存 suite �
 pnpm test:e2e          # CLI e2e 全体。Issue workflow suite は設定・認証時のみ実行
 pnpm test:all          # test:run → test:integration → test:e2e
 ```
+
+### 公開 tarball の builtin Pi CLI smoke（手動）
+
+POSIX、Node.js 22.19 以上、Git、ローカル TCP bind、pnpm 10.33.4 と npm が必要。repository root で以下を実行する。npm cache に全依存がある場合は `--offline` を追加できる。実行後は表示された一時ディレクトリを削除する。
+
+```bash
+pnpm build
+repo="$PWD"
+d="$(mktemp -d)"
+for pkg in core operator-agent cli; do
+  (cd "$repo/packages/$pkg" && pnpm pack --pack-destination "$d")
+done
+mkdir "$d/install"
+(cd "$d/install" && npm init -y && npm install --ignore-scripts --omit=optional "$d"/*.tgz)
+node "$repo/packages/cli/test/e2e/fixtures/packed-pi-smoke.mjs" "$d/install"
+echo "一時 tarball/install: $d"
+```
+
+スクリプトは一時 Git repo・HOME と GitHub GET fixture・loopback model fixture を使い、インストール済 CLI の issue 起動から実 pi-acp / Pi CLI の worker attach、終了、resume、session map・transcript と HOME / 内部環境変数を確認する。fixture の fetch は GitHub と指定 loopback 以外を拒否するが、OS レベルの network sandbox ではない。実 GitHub、provider、認証は使わない。これは手動 smoke であり CI の pack regression とは別。失敗時に一時データを調べるには `SMOKE_KEEP_TMP=1` を指定する。
 
 `pnpm test:all` にはビルドが含まれない。CLI の dist を使う unit / e2e も通す場合は、先に `pnpm build` を実行する。
 `session-resume.integration.test.ts` も CLI の run command と core harness を接続するため、単独実行前に `pnpm build` が必要。
