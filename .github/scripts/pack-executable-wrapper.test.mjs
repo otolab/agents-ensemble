@@ -57,6 +57,7 @@ test('POSIX launcher restores the Pi home, forwards argv and removes its interna
       HOME: '/worker home', USERPROFILE: '/worker profile',
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_CLI_EXECUTABLE: fixture,
+      ENSEMBLE_PI_PERMISSION_EXTENSION: path.join(dest, 'permission extension.ts'),
       ENSEMBLE_PI_CLI_HOME: '/operator home',
       ENSEMBLE_PI_CLI_USERPROFILE: '/operator profile',
       PI_ACP_PI_COMMAND: wrapper,
@@ -64,12 +65,12 @@ test('POSIX launcher restores the Pi home, forwards argv and removes its interna
       ENSEMBLE_PI_RESUME_CWD: '/saved cwd',
     };
     const result = JSON.parse(execFileSync(wrapper, ['--mode', 'rpc', '--session', '/path with spaces'], { env, encoding: 'utf8' }));
-    assert.deepEqual(result.argv, ['--mode', 'rpc', '--session', '/path with spaces']);
+    assert.deepEqual(result.argv, ['-e', path.join(dest, 'permission extension.ts'), '--mode', 'rpc', '--session', '/path with spaces']);
     assert.equal(result.env.HOME, '/operator home');
     assert.equal(result.env.USERPROFILE, '/operator profile');
     assert.equal(result.env.ENSEMBLE_PI_RESUME_SESSION_ID, 'saved-session');
     assert.equal(result.env.ENSEMBLE_PI_RESUME_CWD, '/saved cwd');
-    for (const name of ['ENSEMBLE_PI_CLI_NODE', 'ENSEMBLE_PI_CLI_EXECUTABLE', 'ENSEMBLE_PI_CLI_HOME', 'ENSEMBLE_PI_CLI_USERPROFILE', 'PI_ACP_PI_COMMAND']) {
+    for (const name of ['ENSEMBLE_PI_CLI_NODE', 'ENSEMBLE_PI_CLI_EXECUTABLE', 'ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_CLI_HOME', 'ENSEMBLE_PI_CLI_USERPROFILE', 'PI_ACP_PI_COMMAND']) {
       assert.equal(result.env[name], undefined, `${name} must not reach Pi`);
     }
     const direct = spawnSync(wrapper, [], { env: { PATH: process.env.PATH }, encoding: 'utf8' });

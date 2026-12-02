@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -194,13 +194,21 @@ describe('builtin Pi runtime helpers', () => {
     const extension = join(tempRoot, 'permission extension.ts');
     const home = join(tempRoot, 'pi home');
     await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION}));');
-    const wrapper = resolveBuiltinPiCliEnvWrapperPath();
+    let wrapper = resolveBuiltinPiCliEnvWrapperPath();
+    if (process.platform === 'win32') {
+      const spacedWrapper = join(tempRoot, 'pi wrapper.cmd');
+      await copyFile(wrapper, spacedWrapper);
+      wrapper = spacedWrapper;
+    }
     const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension };
+    // cmd.exe /s /c needs its outer quotes passed verbatim; Node's usual
+    // Windows argument escaping would add another layer before cmd parses it.
     const result = process.platform === 'win32'
-      ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc"`], { env, encoding: 'utf8' })
-      : spawnSync(wrapper, ['--mode', 'rpc'], { env, encoding: 'utf8' });
+      ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc "argument with spaces""`], { env, encoding: 'utf8', windowsVerbatimArguments: true })
+      : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', extension, '--mode', 'rpc'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
   });
 
   it('rejects a non-executable POSIX Pi CLI environment wrapper with its path', async () => {
