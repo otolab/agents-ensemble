@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "adapterVersion": 1,
+  "sourceCommit": "64ebef70fae16a14015a035ffa3ad4c8ba16495c",
+  "sha256": {
+    "formal/lean/fixtures/conductor/traces.json": "59eccc68fa35cf277e4d79e53809d564a0945dd49e4f9d9b205acf95e5e7b753",
+    "formal/lean/Ensemble/Oracle/ConductorTrace.lean": "ddc79c7c4f447af24fae51e7d25d41f5d981db6a208d1e7e61db9d8085042c6b",
+    "lakefile.toml": "d19bb2a28710c6058343be490999ff7dcbd5def0daf71d5dc30be0da08ad96ff",
+    "lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
+    "packages/core/src/conductor/transition-core/Contract.lean": "3572a102df193f70d7b509fc32702b4c2bcacaea7220f518271085103f62f0d4",
+    "packages/core/src/conductor/transition-core/conductor-transition-core.ts": "720728761004c537532f5e93f36bffcfa5b1179302ee75c943bf2e0926b5ca33",
+    "packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts": "912576562bd2d551cfab6bc1dcb6245b9aedf789a851b341cbd7048a06275f00",
+    "packages/core/src/conductor/conductor-recovery-constants.ts": "53e1fa0b2dfc6b30d6be87cf035f83eb9cdf4042182b293bf23452ab59edb99f",
+    "packages/core/src/conductor/transition-core/index.ts": "813f839c2e6a99df920313fd046b6bd7e3b6a83b96d09fc497d1f3578d79a4eb",
+    "packages/core/test/conductor-trace/trace-replay.ts": "d78b8ac79c5fc359c9d93b8a2b982e9d4ed6bf225399a4927e0859c989e9fc8a",
+    "packages/core/test/conductor-trace/trace-replay.test.ts": "be47cdd4e0f07ac9439878ea2100b498cf0b95d3fbe23953eacedb07d91736f1",
+    "packages/core/test/conductor-trace/vitest.config.ts": "6983fad694aad43be0a264e865174efeeea513926bcef24540b0803ef43866bb"
+  }
+}

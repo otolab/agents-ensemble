@@ -1,0 +1,1735 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "send-lease-and-rejected-second-send",
+      "projection": "conductor",
+      "initial": {},
+      "ids": {
+        "send-a": 1,
+        "send-b": 2
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-a",
+            "id": 1,
+            "payload": {
+              "text": "hello"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "hello"
+                }
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startSend",
+                  "attemptId": "send-a",
+                  "payload": {
+                    "text": "hello"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-b",
+            "id": 2,
+            "payload": {
+              "text": "later"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "hello"
+                }
+              }
+            },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "send-blocked-by-initial-shutdown",
+      "projection": "conductor",
+      "initial": {
+        "shutdownMode": "close"
+      },
+      "ids": {
+        "send-a": 1
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-a",
+            "id": 1,
+            "payload": {
+              "text": "blocked"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "shutdownMode": "close"
+            },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "shutdown-after-lease-before-start",
+      "projection": "conductor",
+      "initial": {},
+      "ids": {
+        "send-a": 1
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-a",
+            "id": 1,
+            "payload": {
+              "text": "issued"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "issued"
+                }
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startSend",
+                  "attemptId": "send-a",
+                  "payload": {
+                    "text": "issued"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "session.shutdown",
+            "mode": "signal"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "issued"
+                }
+              },
+              "shutdownMode": "signal"
+            },
+            "effects": []
+          }
+        },
+        {
+          "event": {
+            "type": "send.started",
+            "attemptId": "send-a",
+            "sourceKey": "operator",
+            "events": [
+              {
+                "type": "operator.message",
+                "text": "issued"
+              }
+            ]
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "issued"
+                }
+              },
+              "shutdownMode": "signal",
+              "sendStartedAttemptId": "send-a"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "dispatched",
+                  "attemptId": "send-a",
+                  "sourceKey": "operator",
+                  "events": [
+                    {
+                      "type": "operator.message",
+                      "text": "issued"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "send.result",
+            "attemptId": "send-a",
+            "completed": true
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "shutdownMode": "signal"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "send.result",
+                  "attemptId": "send-a",
+                  "completed": true
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "selection-shutdown-before-send",
+      "projection": "conductor",
+      "initial": {
+        "queue": [
+          {
+            "type": "operator.message",
+            "text": "continue"
+          }
+        ]
+      },
+      "ids": {
+        "send-a": 1
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "dispatch.schedule",
+            "input": {
+              "maxTurns": 5
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [
+                {
+                  "type": "operator.message",
+                  "text": "continue"
+                }
+              ],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchSelection",
+                  "result": {
+                    "batch": {
+                      "events": [
+                        {
+                          "type": "operator.message",
+                          "text": "continue"
+                        }
+                      ],
+                      "sourceKey": "operator"
+                    },
+                    "remainingQueue": []
+                  }
+                }
+              },
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "scheduled",
+                  "sourceKey": "operator",
+                  "events": [
+                    {
+                      "type": "operator.message",
+                      "text": "continue"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "session.shutdown",
+            "mode": "close"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [
+                {
+                  "type": "operator.message",
+                  "text": "continue"
+                }
+              ],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "shutdownMode": "close"
+            },
+            "effects": []
+          }
+        },
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-a",
+            "id": 1,
+            "payload": {
+              "text": "continue"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [
+                {
+                  "type": "operator.message",
+                  "text": "continue"
+                }
+              ],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "shutdownMode": "close"
+            },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "reconnect-success-and-failure",
+      "projection": "conductor",
+      "initial": {
+        "agentAvailable": false,
+        "attentionAttemptId": "send-failed"
+      },
+      "ids": {},
+      "steps": [
+        {
+          "event": {
+            "type": "reconnect.requested",
+            "attemptId": "reconnect-a",
+            "id": 1
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": false,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-failed",
+              "lease": {
+                "kind": "reconnect",
+                "attemptId": "reconnect-a",
+                "id": 1
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startReconnect",
+                  "attemptId": "reconnect-a"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "reconnect.result",
+            "attemptId": "reconnect-a",
+            "succeeded": true
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-failed"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "reconnect.result",
+                  "attemptId": "reconnect-a",
+                  "succeeded": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "reconnect.requested",
+            "attemptId": "reconnect-b",
+            "id": 2
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-failed",
+              "lease": {
+                "kind": "reconnect",
+                "attemptId": "reconnect-b",
+                "id": 2
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startReconnect",
+                  "attemptId": "reconnect-b"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "reconnect.result",
+            "attemptId": "reconnect-b",
+            "succeeded": false
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": false,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-failed"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "reconnect.result",
+                  "attemptId": "reconnect-b",
+                  "succeeded": false
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "dispatch-hold-set-release",
+      "projection": "conductor",
+      "initial": {},
+      "ids": {},
+      "steps": [
+        {
+          "event": {
+            "type": "dispatchHold.set",
+            "enabled": true
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": true,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchHoldChanged",
+                  "status": "enabled",
+                  "hold": true,
+                  "heldEventCount": 0
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "dispatchHold.set",
+            "enabled": false
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchHoldChanged",
+                  "status": "released",
+                  "hold": false,
+                  "heldEventCount": 0,
+                  "flushedEventCount": 0
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "held-item-release-and-reselection",
+      "projection": "conductor",
+      "initial": {
+        "queue": [
+          {
+            "type": "worker.completed",
+            "result": {
+              "name": "implementer",
+              "kind": "implementer",
+              "acpSessionId": "worker-session",
+              "status": "finished",
+              "result": "held result"
+            }
+          }
+        ]
+      },
+      "ids": {},
+      "steps": [
+        {
+          "event": {
+            "type": "dispatchHold.set",
+            "enabled": true
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [
+                {
+                  "type": "worker.completed",
+                  "result": {
+                    "name": "implementer",
+                    "kind": "implementer",
+                    "acpSessionId": "worker-session",
+                    "status": "finished",
+                    "result": "held result"
+                  }
+                }
+              ],
+              "dispatchHold": true,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchHoldChanged",
+                  "status": "enabled",
+                  "hold": true,
+                  "heldEventCount": 0
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "dispatchHold.buffer",
+            "queue": [
+              {
+                "type": "worker.completed",
+                "result": {
+                  "name": "implementer",
+                  "kind": "implementer",
+                  "acpSessionId": "worker-session",
+                  "status": "finished",
+                  "result": "held result"
+                }
+              }
+            ]
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": true,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [
+                {
+                  "type": "worker.completed",
+                  "result": {
+                    "name": "implementer",
+                    "kind": "implementer",
+                    "acpSessionId": "worker-session",
+                    "status": "finished",
+                    "result": "held result"
+                  }
+                }
+              ],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchHoldChanged",
+                  "status": "updated",
+                  "hold": true,
+                  "heldEventCount": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "dispatchHold.set",
+            "enabled": false
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [
+                {
+                  "type": "worker.completed",
+                  "result": {
+                    "name": "implementer",
+                    "kind": "implementer",
+                    "acpSessionId": "worker-session",
+                    "status": "finished",
+                    "result": "held result"
+                  }
+                }
+              ],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchHoldChanged",
+                  "status": "released",
+                  "hold": false,
+                  "heldEventCount": 1,
+                  "flushedEventCount": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "dispatch.schedule",
+            "input": {
+              "maxTurns": 5
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [
+                {
+                  "type": "worker.completed",
+                  "result": {
+                    "name": "implementer",
+                    "kind": "implementer",
+                    "acpSessionId": "worker-session",
+                    "status": "finished",
+                    "result": "held result"
+                  }
+                }
+              ],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "dispatchSelection",
+                  "result": {
+                    "batch": {
+                      "events": [
+                        {
+                          "type": "worker.completed",
+                          "result": {
+                            "name": "implementer",
+                            "kind": "implementer",
+                            "acpSessionId": "worker-session",
+                            "status": "finished",
+                            "result": "held result"
+                          }
+                        }
+                      ],
+                      "sourceKey": "dispatch-hold"
+                    },
+                    "remainingQueue": [],
+                    "fromHeldEvents": true
+                  }
+                }
+              },
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "scheduled",
+                  "sourceKey": "dispatch-hold",
+                  "events": [
+                    {
+                      "type": "worker.completed",
+                      "result": {
+                        "name": "implementer",
+                        "kind": "implementer",
+                        "acpSessionId": "worker-session",
+                        "status": "finished",
+                        "result": "held result"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "failure-and-stale-confirmation",
+      "projection": "conductor",
+      "initial": {},
+      "ids": {
+        "send-a": 1
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "send.requested",
+            "attemptId": "send-a",
+            "id": 1,
+            "payload": {
+              "text": "recover"
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "recover"
+                }
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startSend",
+                  "attemptId": "send-a",
+                  "payload": {
+                    "text": "recover"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "send.started",
+            "attemptId": "send-a",
+            "sourceKey": "operator",
+            "events": [
+              {
+                "type": "operator.message",
+                "text": "recover"
+              }
+            ]
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "attemptId": "send-a",
+                "id": 1,
+                "payload": {
+                  "text": "recover"
+                }
+              },
+              "sendStartedAttemptId": "send-a"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "dispatched",
+                  "attemptId": "send-a",
+                  "sourceKey": "operator",
+                  "events": [
+                    {
+                      "type": "operator.message",
+                      "text": "recover"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "send.result",
+            "attemptId": "send-a",
+            "completed": false,
+            "failureClass": "transport"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-a",
+              "lastFailureClass": "transport"
+            },
+            "effects": [
+              {
+                "kind": "observation",
+                "observation": {
+                  "type": "send.result",
+                  "attemptId": "send-a",
+                  "completed": false,
+                  "failureClass": "transport"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "recovery.confirm",
+            "expectedAttemptId": "stale"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "attentionAttemptId": "send-a",
+              "lastFailureClass": "transport"
+            },
+            "effects": []
+          }
+        },
+        {
+          "event": {
+            "type": "recovery.confirm",
+            "expectedAttemptId": "send-a"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lastFailureClass": "transport"
+            },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "inbox-accept-and-duplicate",
+      "projection": "inbox",
+      "initial": {},
+      "ids": {
+        "item-a": 11
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "inbox.accept",
+            "item": {
+              "id": "item-a",
+              "holdClass": "ordinary",
+              "payload": {
+                "text": "input"
+              }
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [
+                  {
+                    "id": "item-a",
+                    "holdClass": "ordinary",
+                    "payload": {
+                      "text": "input"
+                    }
+                  }
+                ],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "persistInboxItem",
+                  "item": {
+                    "id": "item-a",
+                    "holdClass": "ordinary",
+                    "payload": {
+                      "text": "input"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": {
+            "type": "inbox.accept",
+            "item": {
+              "id": "item-a",
+              "holdClass": "ordinary",
+              "payload": {
+                "text": "input"
+              }
+            }
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [],
+                "pendingAcceptances": [
+                  {
+                    "id": "item-a",
+                    "holdClass": "ordinary",
+                    "payload": {
+                      "text": "input"
+                    }
+                  }
+                ],
+                "discardedItemIds": [],
+                "batches": [],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "restore-and-restart-recovery",
+      "projection": "inbox",
+      "initial": {},
+      "ids": {
+        "batch-a": 21,
+        "send-a": 1
+      },
+      "steps": [
+        {
+          "event": {
+            "type": "inbox.restore",
+            "pendingItems": [
+              {
+                "id": "item-a",
+                "holdClass": "ordinary",
+                "payload": {
+                  "text": "input"
+                }
+              }
+            ],
+            "dispatchHold": false,
+            "deliveryUnknownBatches": [
+              {
+                "id": "batch-a",
+                "itemIds": [
+                  "item-a"
+                ],
+                "automaticRetryBudgetUnits": 1,
+                "processResumeNotice": {
+                  "message": "resumed"
+                }
+              }
+            ]
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [
+                  {
+                    "id": "item-a",
+                    "holdClass": "ordinary",
+                    "payload": {
+                      "text": "input"
+                    }
+                  }
+                ],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [
+                  {
+                    "id": "batch-a",
+                    "itemIds": [
+                      "item-a"
+                    ],
+                    "automaticRetryBudgetUnits": 1,
+                    "processResumeNotice": {
+                      "message": "resumed"
+                    },
+                    "holdClass": "deliveryUnknown",
+                    "restartRecoveryAvailable": true,
+                    "status": "deliveryUnknown"
+                  }
+                ],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              }
+            },
+            "effects": []
+          }
+        },
+        {
+          "event": {
+            "type": "inbox.batch.start",
+            "batchId": "batch-a",
+            "attemptId": "send-a",
+            "reason": "restartRecovery"
+          },
+          "expected": {
+            "state": {
+              "agentAvailable": true,
+              "queue": [],
+              "dispatchHold": false,
+              "dispatchHoldReminderIntervalMs": 1800000,
+              "heldEvents": [],
+              "dispatchBatchState": {},
+              "autonomousTurns": 0,
+              "recoveryConfirmationRequired": false,
+              "operatorCanInspectRecovery": false,
+              "durableInbox": {
+                "pendingItems": [
+                  {
+                    "id": "item-a",
+                    "holdClass": "ordinary",
+                    "payload": {
+                      "text": "input"
+                    }
+                  }
+                ],
+                "pendingAcceptances": [],
+                "discardedItemIds": [],
+                "batches": [
+                  {
+                    "id": "batch-a",
+                    "itemIds": [
+                      "item-a"
+                    ],
+                    "automaticRetryBudgetUnits": 1,
+                    "processResumeNotice": {
+                      "message": "resumed"
+                    },
+                    "holdClass": "deliveryUnknown",
+                    "restartRecoveryAvailable": false,
+                    "status": "sending",
+                    "sendAttempt": {
+                      "attemptId": "send-a",
+                      "reason": "restartRecovery",
+                      "invoked": false
+                    }
+                  }
+                ],
+                "stopGates": []
+              },
+              "continueAfterIssueLoopStop": false,
+              "workerInboxDrained": false,
+              "postLoopWaiting": false,
+              "cursorBootstrap": {
+                "backend": "other",
+                "skipInitialSend": false,
+                "completedThisDriver": false
+              },
+              "lease": {
+                "kind": "send",
+                "purpose": "durableInbox",
+                "attemptId": "send-a",
+                "payload": {
+                  "type": "startInboxBatchSend",
+                  "attemptId": "send-a",
+                  "batchId": "batch-a",
+                  "itemIds": [
+                    "item-a"
+                  ],
+                  "reason": "restartRecovery",
+                  "processResumeNotice": {
+                    "message": "resumed"
+                  }
+                }
+              }
+            },
+            "effects": [
+              {
+                "kind": "action",
+                "action": {
+                  "type": "startInboxBatchSend",
+                  "attemptId": "send-a",
+                  "batchId": "batch-a",
+                  "itemIds": [
+                    "item-a"
+                  ],
+                  "reason": "restartRecovery",
+                  "processResumeNotice": {
+                    "message": "resumed"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
