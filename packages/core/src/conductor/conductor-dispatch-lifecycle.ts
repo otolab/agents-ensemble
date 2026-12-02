@@ -282,6 +282,16 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     this[finishSendAttempt](lease, outcome);
   }
 
+  /** Gate dispatch when a selected input is rejected before a lease exists. */
+  markUnleasedUnsentAttention(): void {
+    if (!this.canDispatch || this.coreState.lease !== undefined) throw new Error('Cannot mark unsent attention during another operation.');
+    const attemptId = String(++this.sequence);
+    const state = { ...this.coreState, attentionAttemptId: attemptId };
+    assertBoundaryValue(state);
+    this.coreState = state;
+    this.notify();
+  }
+
   /** Only for a matching attempt whose actual send was not started. */
   abortUnsent(lease: ConductorDispatchLease<T>): void {
     this[claimSendAttempt](lease);

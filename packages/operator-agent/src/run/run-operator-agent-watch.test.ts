@@ -1,6 +1,7 @@
 import { setupRunnerSuite } from '../../test/support/runner-suite.js';
 import { readSchedulingStats } from '../../../cli/src/session-scheduling-stats.js';
 import { createFakeAgent, createOutput, writeOperatorSettings } from '../../test/support/operator-fixtures.js';
+import { getUnsentAttentionReferences, listUnsentAttention } from '@agents-ensemble/core/unsent-attention';
 import { waitForNotification } from '../../test/support/wait.js';
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -1538,25 +1539,34 @@ describe('runOperatorAgent', () => {
     } finally { setupPool.close(); }
     const statePath = baseWatchStatePath(fixture.repoRoot);
     const before = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string }> };
+    let originalReport: object | undefined;
     watchPollHarness.onCommitted = batch => {
       const report = batch.events[0]!;
       if (report.type !== 'report') throw new Error('expected report');
+      originalReport = report;
       report.reportId = 'different-valid-id';
     };
     const send = vi.fn();
     const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const countBefore = listUnsentAttention().length;
     const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
-      stdin: input, stdout: createOutput(),
+      stdin: input, stdout: output, stderr: createOutput(),
       agentFactory: { create: async () => createFakeAgent({ send }), resume: async () => { throw new Error('unused'); } },
     });
     try {
-      const error = await run.catch(caught => caught as Error);
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toContain('rejected before send');
+      await vi.waitFor(() => expect(listUnsentAttention().length).toBeGreaterThan(countBefore));
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained).toMatchObject({ workflow: 'operator', outcome: 'not-sent', location: 'process-memory' });
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(originalReport);
       expect(send).not.toHaveBeenCalled();
       const after = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string; frozenBatchId?: string }> };
       expect(after.pendingReports).toEqual([expect.objectContaining({ reportId: before.pendingReports[0]!.reportId, frozenBatchId: expect.any(String) })]);
-      expect((error as Error).message).toContain(`frozen batch ${after.pendingReports[0]!.frozenBatchId}`);
+      expect(retained.frozenBatchId).toBe(after.pendingReports[0]!.frozenBatchId);
+      input.write('/recovery list\n');
+      await vi.waitFor(() => expect(output.capturedText()).toContain(retained.id));
+      input.write('\u0003');
+      await run;
     } finally {
       watchPollHarness.onCommitted = undefined;
       input.end();

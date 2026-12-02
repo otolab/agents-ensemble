@@ -38,6 +38,11 @@ export function committedReportBatchLocation(batch: OperatorDispatchBatch): stri
   return id && /^[a-zA-Z0-9-]{1,128}$/.test(id) ? id : undefined;
 }
 
+/** Isolation-only identities secured at durable commit, including reports added under the lock. */
+export function committedReportReferences(batch: OperatorDispatchBatch): readonly OperatorDispatchEvent[] | undefined {
+  return committedBatches.get(batch)?.events;
+}
+
 /** Ensure IDs and references still match the actual durable commit, not a later mutation. */
 export function assertCommittedReportBatch(pool: OperatorWatchPool, batch: OperatorDispatchBatch): void {
   if (!(pool as OperatorWatchPool & Partial<CommittedIdAcknowledger>)[acknowledgeCommittedIds]) return;

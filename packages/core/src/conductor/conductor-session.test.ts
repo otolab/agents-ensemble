@@ -76,6 +76,8 @@ import * as openQuestionControlModule from '../session/open-question-control.js'
 import { SessionLogger, type SessionLogEvent } from './session/session-logger.js';
 import { formatSessionEventForConductor } from './session/format-session-event.js';
 import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
+import { SessionEventQueue } from './session/session-event-queue.js';
+import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
 import type { OperatorInputBindingApi } from './operator-input-binding.js';
 import * as worktreeModule from '../worktree/worktree.js';
@@ -1716,6 +1718,41 @@ describe('runConductorSession resume / shutdown', () => {
       thirdFailingRound.resolve({ stopReason: 'end_turn' });
       roundA.resolve({ stopReason: 'end_turn' }); roundB.resolve({ stopReason: 'end_turn' });
       pool?.close(); api?.submit('/exit');
+      await settleWithin(session, 10_000);
+    }
+  }, 30_000);
+
+  it('keeps a rejected Issue input inspectable in the live process without sending it', async () => {
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', result: 'ready' });
+    let api: OperatorInputBindingApi | undefined;
+    let rejected: object | undefined;
+    const begin = SessionEventQueue.prototype.beginProvisionalRemoval;
+    vi.spyOn(SessionEventQueue.prototype, 'beginProvisionalRemoval').mockImplementation(function (events) {
+      const transaction = begin.call(this, events);
+      const event = events.find(item => item.type === 'operator.message' && item.text === 'unsent vertical input');
+      if (event) { rejected = event; Object.assign(event, { invalid: Infinity }); }
+      return transaction;
+    });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
+      disableGitHubMonitor: true, waitForOperatorExit: true, operatorCanInspectRecovery: true,
+      bindOperatorInput: binding => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalled());
+      const calls = mockSend.mock.calls.length;
+      expect(api!.submit('unsent vertical input')).toBe(true);
+      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).toBeDefined());
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained).toMatchObject({ workflow: 'issue', outcome: 'not-sent', reason: 'invalid-boundary-before-send' });
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(rejected);
+      expect(mockSend).toHaveBeenCalledTimes(calls);
+      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(retained.id);
+      expect(executeRecoveryInboxCommand(api, `/recovery held-show ${retained.id}`, { canDisplaySensitiveContent: true }).inspection?.text).toContain('unsent vertical input');
+    } finally {
+      api?.submit('/exit');
       await settleWithin(session, 10_000);
     }
   }, 30_000);

@@ -21,6 +21,7 @@ import type {
   ConductorReconnectLease,
 } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
+import { retainUnsentAttention, type UnsentAttentionSummary } from './unsent-attention.js';
 import type {
   ConductorRecoveryBackend,
   ConductorRecoveryFailureClass,
@@ -46,6 +47,7 @@ import type {
 import type { ConductorSessionEvent } from './session/conductor-session-event.js';
 import {
   beginProvisionalHeldRemoval,
+  detachRejectedHeldSelection,
   bufferDispatchHoldEvents,
   createDispatchHoldState,
   visibleHeldEvents,
@@ -148,6 +150,8 @@ export interface ConductorSessionDriverOptions {
   onSendProgress?: (info: ConductorSendProgressInfo) => void;
   onOutputPhase?: (phase: 'thinking' | 'writing') => void;
   onSendComplete: (info: ConductorSendCompleteInfo) => void;
+  /** Isolation-only handoff: events may no longer satisfy the normal boundary. */
+  onUnsentDispatchBatch?: (input: { events: readonly ConductorSessionEvent[]; summary: UnsentAttentionSummary; error: Error }) => void;
   onDispatchBatchSettled?: (input: {
     events: SessionEvent[];
     result?: ConductorSendResult;
@@ -688,6 +692,18 @@ export async function runConductorSessionDriver(
         onDispatchHoldChanged: options.onDispatchHoldChanged,
         onOperatorQueueChanged: options.onOperatorQueueChanged,
         onRecoveryCapacityBlocked: options.onRecoveryCapacityBlocked,
+        onInvalidReservationSelection: ({ events, inputTexts, fromHeldEvents }) => {
+          const summary = retainUnsentAttention({ attemptId: 'unleased', workflow: 'issue', references: events, inputTexts, reason: 'invalid-boundary-before-send' });
+          const rejection = new Error(`Conductor batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore it.`);
+          let cleanupError: unknown;
+          try {
+            if (fromHeldEvents) detachRejectedHeldSelection(dispatchHoldState, events);
+            else options.eventQueue.detachRejectedSelection(events);
+          } catch (error) { cleanupError = error; }
+          try { lifecycle.markUnleasedUnsentAttention(); } catch (error) { cleanupError ??= error; }
+          try { options.onUnsentDispatchBatch?.({ events, summary, error: rejection }); } catch (error) { cleanupError ??= error; }
+          if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
+        },
         isPermissionPending: options.isPermissionPending,
         canDispatchIdleOperatorMessage: () =>
           canDispatchIdleOperatorMessage({
@@ -751,10 +767,36 @@ export async function runConductorSessionDriver(
     let lease: ReturnType<typeof lifecycle.beginSend>;
     const selectedEvents = dispatchResult.selectedEvents ?? [];
     const selectedEventTypes = dispatchResult.selectedEventTypes ?? [];
+    const holdUnsent = (attemptId: string, leaseToSettle?: ConductorDispatchLease<ConductorDispatchPayload>): Error => {
+      let reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed';
+      try { assertBoundaryValue(payload); } catch { reason = 'invalid-boundary-before-send'; }
+      const summary = retainUnsentAttention({ attemptId, workflow: 'issue', references: selectedEvents, inputTexts: dispatchResult.operatorInputTexts, reason });
+      const rejection = new Error(`Conductor batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore it.`);
+      let cleanupError: unknown;
+      try {
+        if (dispatchResult.fromHeldEvents) detachRejectedHeldSelection(dispatchHoldState, selectedEvents);
+        else options.eventQueue.detachRejectedSelection(selectedEvents);
+      } catch (error) { cleanupError = error; }
+      try { if (reservation) recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
+      try {
+        if (leaseToSettle) lifecycle.settleSend(leaseToSettle, { completed: false, requiresConfirmation: true });
+        else lifecycle.markUnleasedUnsentAttention();
+      } catch (error) { cleanupError ??= error; }
+      try { options.onUnsentDispatchBatch?.({ events: selectedEvents, summary, error: rejection }); }
+      catch (error) { cleanupError ??= error; }
+      if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
+      return rejection;
+    };
     try {
       assertBoundaryValue(payload);
       lease = lifecycle.beginSend(payload);
     } catch (error) {
+      try { assertBoundaryValue(payload); }
+      catch {
+        const rejection = holdUnsent('unleased');
+        if (!options.operatorCanInspectRecovery) throw rejection;
+        continue;
+      }
       try { if (reservation) recoveryInbox.release(reservation); }
       finally {
         if (selectedEventTypes.includes('operator.message')) {
@@ -772,7 +814,6 @@ export async function runConductorSessionDriver(
     let sendAbandoned = false;
     const noteSendError = (error: unknown) => { sendNotificationError ??= error; };
     let dispatchSend: Promise<ConductorSendResult>;
-    const hadSelectedOperatorMessage = selectedEventTypes.includes('operator.message');
     let provisionalRemoval: ReturnType<SessionEventQueue['beginProvisionalRemoval']> | undefined;
     let provisionalHeldRemoval: ReturnType<typeof beginProvisionalHeldRemoval> | undefined;
     try {
@@ -905,22 +946,11 @@ export async function runConductorSessionDriver(
       }
       return result;
     });
-    } catch (error) {
+    } catch {
       inFlightOnShutdown = undefined;
-      const rejection = new Error('Conductor batch rejected before send; inspect the selected events before resuming.', { cause: error });
-      let cleanupError: unknown;
-      try { provisionalRemoval?.rollback(); provisionalHeldRemoval?.rollback(); }
-      catch (failure) { cleanupError = failure; }
-      try { if (reservation) recoveryInbox.release(reservation); }
-      catch (failure) { cleanupError ??= failure; }
-      try { lifecycle.abortUnsent(lease); }
-      catch (failure) { cleanupError ??= failure; }
-      if (hadSelectedOperatorMessage) {
-        try { options.onDispatchBatchSettled?.({ events: selectedEvents, error: rejection }); }
-        catch (failure) { cleanupError ??= failure; }
-      }
-      if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
-      throw rejection;
+      const rejection = holdUnsent(lease.attemptId, lease);
+      if (!options.operatorCanInspectRecovery) throw rejection;
+      continue;
     }
     inFlightSend = dispatchSend;
     dispatchBatchState = dispatchBatchStateAfterSend(dispatchResult.sourceKey);
@@ -1099,6 +1129,7 @@ async function waitForDispatchBatch(input: {
   onDispatchHoldChanged?: (change: DispatchHoldChange) => void;
   onOperatorQueueChanged?: () => void;
   onRecoveryCapacityBlocked?: () => void;
+  onInvalidReservationSelection: (input: { events: ConductorSessionEvent[]; inputTexts: string[]; fromHeldEvents: boolean }) => void;
   isPermissionPending?: (requestId: string) => boolean;
   canDispatchIdleOperatorMessage: () => boolean;
 }): Promise<DispatchBatchResult | undefined> {
@@ -1168,9 +1199,18 @@ async function waitForDispatchBatch(input: {
           ? [event.operatorInput ?? event.text]
           : [],
       );
-      const reserved = input.operatorCanInspectRecovery
-        ? input.recoveryInbox.reserve(operatorInputTexts)
-        : { ok: true as const, reservation: undefined };
+      let reserved: ReturnType<ConductorRecoveryInbox['reserve']>;
+      try {
+        reserved = input.operatorCanInspectRecovery
+          ? input.recoveryInbox.reserve(operatorInputTexts)
+          : { ok: true, reservation: undefined };
+      } catch (error) {
+        try { assertBoundaryValue(dispatch.events); } catch {
+          input.onInvalidReservationSelection({ events: selectedEvents, inputTexts: operatorInputTexts, fromHeldEvents: dispatch.fromHeldEvents === true });
+          return undefined;
+        }
+        throw error;
+      }
       if (!reserved.ok) {
         if (reserved.reason === 'input_too_large') {
           throw new Error(

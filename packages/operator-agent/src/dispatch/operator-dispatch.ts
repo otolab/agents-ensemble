@@ -523,6 +523,14 @@ const realOperatorClock: OperatorClock = {
 
 type ProvisionalUserCommit = { finish(): void; rollback(): void };
 const userCommitControllers = new WeakMap<OperatorDispatchQueue, (batch: OperatorDispatchBatch, events: readonly OperatorDispatchEvent[]) => ProvisionalUserCommit>();
+const rejectedDetachControllers = new WeakMap<OperatorDispatchQueue, (events: readonly OperatorDispatchEvent[]) => void>();
+
+/** Isolation-only: detach previously selected identities, never replay or validate rejected values. */
+export function detachRejectedOperatorSelection(queue: OperatorDispatchQueue, events: readonly OperatorDispatchEvent[]): void {
+  const detach = rejectedDetachControllers.get(queue);
+  if (!detach) throw new Error('Unsent attention requires the built-in dispatch queue.');
+  detach(events);
+}
 
 /** Keep selected user references in their original queue until the provider call starts. */
 export function beginProvisionalUserCommit(queue: OperatorDispatchQueue, batch: OperatorDispatchBatch, events: readonly OperatorDispatchEvent[]): ProvisionalUserCommit {
@@ -1349,6 +1357,14 @@ export function createOperatorDispatchQueue(
       return scheduling.batchMaxWaitMs;
     },
   };
+  rejectedDetachControllers.set(queue, events => {
+    const selected = new Set(events);
+    const remaining = pending.filter(event => !selected.has(event));
+    validateDispatch(remaining);
+    pending = remaining;
+    provisional = undefined;
+    notify();
+  });
   userCommitControllers.set(queue, (batch, events) => {
     if (provisional) throw new Error('A provisional user commit is already active.');
     const active = { batch, selected: new Set<OperatorDispatchEvent>(), ordered: [...events], hidden: false };

@@ -64,6 +64,15 @@ export function beginProvisionalHeldRemoval(state: DispatchHoldState, events: re
   };
 }
 
+/** Remove only the previously selected identities during an unsent handoff. */
+export function detachRejectedHeldSelection(state: DispatchHoldState, events: readonly ConductorSessionEvent[]): void {
+  const selected = new Set(events);
+  const remaining = state.heldEvents.filter(event => !selected.has(event));
+  assertConductorSessionEvents(remaining);
+  state.heldEvents = remaining;
+  provisionalHeld.delete(state);
+}
+
 export type DispatchHoldChangeStatus = 'enabled' | 'updated' | 'released';
 
 export interface DispatchHoldChange {

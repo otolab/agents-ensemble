@@ -17,6 +17,10 @@
     "./operator-runtime": {
       "types": "./dist/operator-runtime.d.ts",
       "import": "./dist/operator-runtime.js"
+    },
+    "./unsent-attention": {
+      "types": "./dist/conductor/unsent-attention.d.ts",
+      "import": "./dist/conductor/unsent-attention.js"
     }
   },
   "scripts": {

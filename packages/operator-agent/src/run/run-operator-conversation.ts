@@ -1,3 +1,4 @@
+import { retainUnsentAttention, type UnsentAttentionSummary } from '@agents-ensemble/core/unsent-attention';
 import { createOperatorWaiters } from './run-operator-waiters.js';
 import { createOperatorStatus } from './run-operator-status.js';
 import { ANSI_RED } from '../internal/operator-utils.js';
@@ -42,11 +43,12 @@ import { OperatorLockTimeoutError, withOperatorWorkspaceLock } from '../workspac
 import {
   createOperatorDispatchQueue,
   beginProvisionalUserCommit,
+  detachRejectedOperatorSelection,
   formatOperatorDispatchBatch,
   type OperatorDispatchBatch,
   type OperatorDispatchState,
 } from '../dispatch/operator-dispatch.js';
-import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation } from '../watch/operator-watch-dispatch.js';
+import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation, committedReportReferences } from '../watch/operator-watch-dispatch.js';
 import {
   OPERATOR_WATCH_ACK_MAX_RETRIES,
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
@@ -266,6 +268,9 @@ export async function runTtyConversation(options: {
       inputEnding.abort();
       tui.setInputEnabled(false);
       writeChannelLine('observation', 'session ended.');
+      // An attention gate cannot drain pending input; /exit must still end the
+      // stopped session without treating those later inputs as sent.
+      if (options.dispatchLifecycle.confirmationRequired) requestStop();
       options.dispatchQueue.wake();
       return;
     }
@@ -453,13 +458,44 @@ export async function runTtyConversation(options: {
       assertConductorDispatchValue(batch);
       const selectedSourceKey = batch.sourceKey;
       const selectedWasUser = selectedSourceKey === 'user';
-      const selectedUserEvents = selectedWasUser ? [...batch.events] : [];
+      const selectedEvents = [...batch.events];
+      const selectedUserEvents = selectedWasUser ? selectedEvents : [];
       const operatorInputTexts = batch.events.flatMap((event) =>
         event.type === 'user' ? [event.text] : [],
       );
-      const reservationResult = options.operatorCanInspectRecovery
-        ? options.recoveryInbox.reserve(operatorInputTexts)
-        : { ok: true as const, reservation: undefined };
+      let reservation: Extract<ReturnType<typeof options.recoveryInbox.reserve>, { ok: true }>['reservation'];
+      const holdUnsent = (attemptId: string, leaseToSettle?: NonNullable<ReturnType<typeof options.dispatchLifecycle.beginSend>>, reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed'): Error => {
+        const frozenBatchId = committedReportBatchLocation(batch);
+        const retainedEvents = committedReportReferences(batch) ?? selectedEvents;
+        if (reason === 'pre-send-check-or-callback-failed') {
+          try { assertConductorDispatchValue(batch); } catch { reason = 'invalid-boundary-before-send'; }
+        }
+        const summary = retainUnsentAttention({ attemptId, workflow: 'operator', references: retainedEvents, inputTexts: operatorInputTexts, reason, ...(frozenBatchId ? { frozenBatchId } : {}) });
+        const rejection = new Error(`Operator batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit${frozenBatchId ? `; frozen batch ${frozenBatchId}` : ''}). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore the held references.`);
+        let cleanupError: unknown;
+        try { detachRejectedOperatorSelection(options.dispatchQueue, retainedEvents); } catch (error) { cleanupError = error; }
+        try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
+        try {
+          if (leaseToSettle) options.dispatchLifecycle.settleSend(leaseToSettle, { completed: false, requiresConfirmation: true });
+          else options.dispatchLifecycle.markUnleasedUnsentAttention();
+        } catch (error) { cleanupError ??= error; }
+        try { writeChannelLine('harness', rejection.message, { color: ANSI_RED }); } catch (error) { cleanupError ??= error; }
+        if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
+        return rejection;
+      };
+      let reservationResult: ReturnType<typeof options.recoveryInbox.reserve>;
+      try {
+        reservationResult = options.operatorCanInspectRecovery
+          ? options.recoveryInbox.reserve(operatorInputTexts)
+          : { ok: true, reservation: undefined };
+      } catch (error) {
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        throw error;
+      }
       if (!reservationResult.ok) {
         if (reservationResult.reason === 'input_too_large') {
           writeChannelLine(
@@ -482,11 +518,16 @@ export async function runTtyConversation(options: {
         continue;
       }
       recoveryCapacityNoticeSent = false;
-      const reservation = reservationResult.reservation;
+      reservation = reservationResult.reservation;
       let lease: ReturnType<typeof options.dispatchLifecycle.beginSend>;
       try {
         lease = options.dispatchLifecycle.beginSend({ batch });
       } catch (error) {
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
         if (reservation) options.recoveryInbox.release(reservation);
         throw error;
       }
@@ -495,12 +536,18 @@ export async function runTtyConversation(options: {
         continue;
       }
       let provisionalUser: ReturnType<typeof beginProvisionalUserCommit> | undefined;
-      const abortUnsent = () => {
-        try { provisionalUser?.rollback(); }
-        finally {
-          try { if (reservation) options.recoveryInbox.release(reservation); }
-          finally { options.dispatchLifecycle.abortUnsent(lease); }
+      const abortUnsent = (): Error | undefined => {
+        let cleanupError: unknown;
+        try { provisionalUser?.rollback(); } catch (error) { cleanupError = error; }
+        try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
+        try { options.dispatchLifecycle.abortUnsent(lease); } catch (error) { cleanupError ??= error; }
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (cleanupError !== undefined) Object.defineProperty(rejection, 'abortCleanupError', { value: cleanupError });
+          return rejection;
         }
+        if (cleanupError !== undefined) throw cleanupError;
+        return undefined;
       };
       // Keep candidate generation gated while the selected batch is frozen.
       // Committing hides its user event before agent.send begins, so that
@@ -510,31 +557,47 @@ export async function runTtyConversation(options: {
         idleCandidateMonitor.notifyActivityChanged();
       } catch (error) {
         agentSendInFlight = false;
-        abortUnsent();
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent(lease.attemptId, lease);
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        const rejection = abortUnsent();
+        if (rejection) {
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
         throw error;
       }
       let committed: boolean;
       let commitStopped = false;
+      let commitAttempted = false;
       const deliveryKind = batch.batchId ? 'frozen_replay' : 'initial';
       try {
         assertConductorDispatchValue(lease.payload);
         if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before commit.');
         if (selectedWasUser) provisionalUser = beginProvisionalUserCommit(options.dispatchQueue, batch, selectedUserEvents);
+        commitAttempted = true;
         const result = await retryWatchLock(
           () => options.watchPool.commitBatch(batch, dispatchState),
           '送信準備',
         );
         commitStopped = result.stopped;
         committed = result.stopped ? false : result.value;
-      } catch (error) {
+      } catch {
         agentSendInFlight = false;
-        abortUnsent();
-        const location = committedReportBatchLocation(batch);
-        throw new Error(`Watch batch commit failed or its state is uncertain; inspect the watch state${location ? ` (frozen batch ${location})` : ''} before resuming.`, { cause: error });
+        const rejection = holdUnsent(lease.attemptId, lease, commitAttempted ? 'watch-commit-uncertain-before-send' : 'pre-send-check-or-callback-failed');
+        if (!options.operatorCanInspectRecovery) throw rejection;
+        continue;
       }
       if (!committed) {
         agentSendInFlight = false;
-        abortUnsent();
+        const rejection = abortUnsent();
+        if (rejection) {
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          if (commitStopped) return exitContinuity;
+          continue;
+        }
         idleCandidateMonitor.notifyActivityChanged();
         if (commitStopped) return exitContinuity;
         continue;
@@ -573,13 +636,14 @@ export async function runTtyConversation(options: {
           };
           provisionalUser?.finish();
           return value;
-        } catch (error) {
+        } catch {
           agentSendInFlight = false;
-          abortUnsent();
-          const location = committedReportBatchLocation(batch);
-          throw new Error(`Operator batch rejected before send; inspect the queue and watch state${location ? ` (frozen batch ${location})` : ''} before resuming.`, { cause: error });
+          const rejection = holdUnsent(lease.attemptId, lease);
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          return undefined;
         }
       })();
+      if (!prepared) continue;
       const { prompt } = prepared;
       lastActualResult = undefined;
       const nextSendCount = sendCount + 1;

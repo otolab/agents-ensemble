@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ConductorDispatchLifecycle, ConductorRecoveryInbox } from '@agents-ensemble/core/operator-runtime';
+import { getUnsentAttentionReferences, listUnsentAttention } from '@agents-ensemble/core/unsent-attention';
 import { createInteractiveInput } from '../../test/support/interactive-input.js';
 import { createFakeAgent, createOutput } from '../../test/support/operator-fixtures.js';
 import { resolveOperatorAgentScheduling } from '../config/operator-agent-config.js';
@@ -72,30 +73,112 @@ describe('runTtyConversation reservation', () => {
     const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-presend-'));
     const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
     const commitBatch = watchPool.commitBatch.bind(watchPool);
+    const release = vi.spyOn(recoveryInbox, 'release');
+    let unsubscribe = () => {};
     let batch: OperatorDispatchBatch | undefined;
     vi.spyOn(watchPool, 'commitBatch').mockImplementation(async (selected, state) => {
       const committed = await commitBatch(selected, state);
       batch = selected;
       expect(queue.enqueueUser('arrived while commit was pending')).toBe(true);
       Object.assign(selected.events[0]!, { invalid: Infinity });
+      unsubscribe = recoveryInbox.subscribe(() => { throw new Error('release notification failed'); });
       return committed;
     });
     try {
-      await expect(runTtyConversation({
+      const conversation = runTtyConversation({
         agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
         backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
         ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
-      })).rejects.toThrow('rejected before send');
+      });
+      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained.reason).toBe('invalid-boundary-before-send');
+      expect(retained).toMatchObject({ attemptId: '1', outcome: 'not-sent', location: 'process-memory' });
+      expect(retained.frozenBatchId).toBeUndefined();
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(batch!.events[0]);
       expect(send).not.toHaveBeenCalled();
-      expect(lifecycle.state).toBe('ready');
-      Reflect.deleteProperty(batch!.events[0]!, 'invalid');
-      expect(queue.pendingUserCount).toBe(2);
+      expect(release).toHaveBeenCalledOnce();
+      expect(lifecycle.state).toBe('attention');
+      expect(lifecycle.canDispatch).toBe(false);
+      expect(queue.pendingUserCount).toBe(1);
       const remaining = queue.selectBatch({ continuationConsumed: false })!;
-      expect(remaining.events[0]).toBe(batch!.events[0]);
-      expect(remaining.events.map(event => event.text)).toEqual(['must remain recoverable', 'arrived while commit was pending']);
-    } finally { watchPool.close(); recoveryInbox.dispose(); input.destroy(); output.end(); }
+      expect(remaining.events.map(event => event.text)).toEqual(['arrived while commit was pending']);
+      input.write(`/recovery held-show ${retained.id}\n`);
+      await vi.waitFor(() => expect(output.capturedText()).toContain('must remain recoverable'));
+      expect(send).not.toHaveBeenCalled();
+      input.write('/exit\n');
+      await conversation;
+      expect(queue.pendingUserCount).toBe(1);
+    } finally { unsubscribe(); watchPool.close(); recoveryInbox.dispose(); input.destroy(); output.end(); }
+  });
+
+  it('isolates an invalid user selection when an unsuccessful commit would roll it back', async () => {
+    const queue = createOperatorDispatchQueue(); queue.enqueueUser('failed commit input');
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const inbox = new ConductorRecoveryInbox();
+    const input = createInteractiveInput();
+    const output = createOutput();
+    const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-invalid-rollback-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
+    let event: object | undefined;
+    vi.spyOn(watchPool, 'commitBatch').mockImplementation(async batch => {
+      event = batch.events[0]!;
+      Object.assign(event, { invalid: Infinity });
+      return false;
+    });
+    const send = vi.fn();
+    try {
+      const conversation = runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained.reason).toBe('invalid-boundary-before-send');
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(queue.pendingUserCount).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+      input.write('/exit\n');
+      await conversation;
+    } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); }
+  });
+
+  it('sends a valid metadata mutation without changing commit visibility', async () => {
+    const queue = createOperatorDispatchQueue(); queue.enqueueUser('valid unchanged input');
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const inbox = new ConductorRecoveryInbox();
+    const input = createInteractiveInput();
+    const output = createOutput();
+    const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-valid-mutation-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
+    const commit = watchPool.commitBatch.bind(watchPool);
+    vi.spyOn(watchPool, 'commitBatch').mockImplementation(async (batch, state) => {
+      const result = await commit(batch, state);
+      expect(queue.pendingUserCount).toBe(0);
+      Object.assign(batch.events[0]!, { metadata: 'valid' });
+      return result;
+    });
+    const send = vi.fn(async () => {
+      setImmediate(() => input.write('\u0003'));
+      return { runId: 'valid', status: 'finished' as const };
+    });
+    const before = listUnsentAttention().length;
+    try {
+      await runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      expect(listUnsentAttention()).toHaveLength(before);
+    } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); }
   });
 
   it('does not commit a user selection whose source changes during reservation', async () => {
@@ -118,17 +201,23 @@ describe('runTtyConversation reservation', () => {
     const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-source-change-'));
     const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
     try {
-      await expect(runTtyConversation({
+      const conversation = runTtyConversation({
         agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
         backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
         ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
-      })).rejects.toThrow('commit failed');
+      });
+      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
       expect(send).not.toHaveBeenCalled();
-      expect(queue.pendingUserCount).toBe(1);
-      expect(lifecycle.state).toBe('ready');
+      expect(queue.pendingUserCount).toBe(0);
+      expect(lifecycle.state).toBe('attention');
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained.reason).toBe('pre-send-check-or-callback-failed');
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(selected!.events[0]);
       expect(release).toHaveBeenCalledOnce();
+      input.write('\u0003');
+      await conversation;
     } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); }
   });
 
@@ -172,17 +261,20 @@ describe('runTtyConversation reservation', () => {
       scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
     };
     try {
-      await expect(runTtyConversation(options)).rejects.toThrow('Invalid transition boundary value');
+      const conversation = runTtyConversation(options);
+      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
       const result = reserveSpy.mock.results[0]?.value;
       if (!result?.ok || !result.reservation || !selected) throw new Error('expected reserved selection');
       expect(releaseSpy).toHaveBeenCalledExactlyOnceWith(result.reservation);
       expect(releaseSpy.mock.results[0]?.value).toBe(true);
-      expect(queue.pendingUserCount).toBe(1);
-      const original = selected.events[0];
-      Reflect.deleteProperty(original!, 'invalid');
-      const retained = select({ continuationConsumed: false });
-      expect(retained?.events[0]).toBe(original);
+      expect(queue.pendingUserCount).toBe(0);
+      const retained = listUnsentAttention().at(-1)!;
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(selected.events[0]);
+      expect(retained.reason).toBe('invalid-boundary-before-send');
+      expect(lifecycle.state).toBe('attention');
       expect(send).not.toHaveBeenCalled();
+      input.write('\u0003');
+      await conversation;
     } finally {
       watchPool.close();
       recoveryInbox.dispose();

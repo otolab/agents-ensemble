@@ -3280,6 +3280,24 @@ async function runConductorSessionWithStartupGuard(
             : 'recovery inbox の容量が上限に達しました。入力を保持したまま dispatch を待っています。この実行環境では本文を確認できません。',
         });
       },
+      // Isolation-only: identify receipts by reference without reading rejected values.
+      onUnsentDispatchBatch: ({ events, error }) => {
+        try {
+          sessionLogger.emit({ type: 'harness.warning', message: error.message });
+        } finally {
+          for (const event of events) {
+            const receipt = openQuestionDispatchReceipts.get(event);
+            if (!receipt) continue;
+            openQuestionDispatchReceipts.delete(event);
+            pendingOpenQuestionDispatchReceipts.delete(receipt);
+            receipt.reject(new OpenQuestionControlOperationError(
+              -32005,
+              'The answer was recorded, but conductor notification was not sent. Inspect the unsent attention record before continuing.',
+              RECORDED_ANSWER_UNKNOWN_DISPATCH,
+            ));
+          }
+        }
+      },
       onDispatchBatchSettled: ({ events, result, error }) => {
         for (const event of events) {
           const receipt = openQuestionDispatchReceipts.get(event);

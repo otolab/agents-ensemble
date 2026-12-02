@@ -380,6 +380,7 @@ TTY operator input binding で次を実行します。
 ```text
 /recovery list
 /recovery show <recoveryId>
+/recovery held-show <unsentId>
 /recovery clear <recoveryId>
 /recovery hide
 /recovery continue
@@ -387,6 +388,8 @@ TTY operator input binding で次を実行します。
 ```
 
 `list` は本文を表示せず、workflow / backend、failure class、send・event metadata、byte 数、reconnect の結果、tool 開始 callback の観測有無、期限を示します。`show` は operator が明示したときだけ本文を表示し、conductor send / replay を起こしません。`clear` は inbox から該当 snapshot の参照を外します。`hide` / TUI の Escape は表示 pane を閉じます。`continue` は表示中の確認待ち attempt を一つだけ確認し、failure の内容を再送しません。通常の確認待ちであれば後続 queue の dispatch も再開します。明示 interrupt で中断された worker failure 通知は interrupt の処理を妨げませんが、配信結果が不明なため別途確認が必要です。後続の send にも確認待ちがある場合はそちらを先に表示し、その確認後に interrupt された attempt を表示します。agent が unavailable の場合は先に `/reconnect` を実行します。
+
+送信前検証で拒否された選択値は未送信として通常 queue から隔離し、process 終了まで同一参照を保持して attention で止めます。`list` に `unsent-…` ID・理由・所在・attempt を表示し、対話 TTY の `held-show <unsentId>` は変更前に確保した operator input を表示します。不正な参照そのものは表示・JSON 化・ログ出力しません。operator user input に frozen batch はありません。watch report は表示された frozen batch と照合してください。確認後の `continue` は隔離入力の requeue / 再送を行いません。process 終了時に隔離参照は失われ、Issue driver の restart 復元はありません。非 TTY では本文を表示できません。
 
 `/recovery list` の後に引数なしの `continue` を実行すると、その list で表示された attempt を確認します。`continue <attemptId>` では対象を明示できます。表示後に確認対象が変わった場合や、既に確認済みの場合は解除せず、再度 `list` での確認を求めます。送信・再接続中も確認できません。list を使わず最初に引数なしで `continue` を実行した場合は、その時点の確認待ち attempt が対象です。その後は同じ ID を保持するため、別の attempt を確認するときは、誤った重複確認を防ぐために `list` を再表示するか ID を明示してください。
 

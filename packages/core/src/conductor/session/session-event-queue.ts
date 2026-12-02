@@ -123,6 +123,18 @@ export class SessionEventQueue {
     };
   }
 
+  /** Remove previously selected identities for an unsent attention handoff.
+   * The rejected values never enter the transition core; the remainder must
+   * still validate. This operation cannot restore or dispatch the values. */
+  detachRejectedSelection(events: readonly ConductorSessionEvent[]): void {
+    const selected = new Set(events);
+    const remaining = this.queue.filter(event => !selected.has(event));
+    assertConductorSessionEvents(remaining);
+    this.queue.splice(0, this.queue.length, ...remaining);
+    this.provisional = undefined;
+    this.notifyChanged();
+  }
+
   /** キュー全体を置き換える（dispatch 束の除去後など）。 */
   replaceQueue(next: SessionEvent[]): void {
     assertConductorSessionEvents(next);
