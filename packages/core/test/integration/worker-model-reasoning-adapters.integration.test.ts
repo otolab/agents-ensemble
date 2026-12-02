@@ -44,8 +44,8 @@ describe('Pi ACP dependency selection', () => {
       readFileSync(piBuiltinAdapterManifest, 'utf8'),
     ) as { name: string; version: string };
 
-    expect(byo).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.1' });
-    expect(builtin).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.1' });
+    expect(byo).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
+    expect(builtin).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
   });
 });
 

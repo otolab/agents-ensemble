@@ -224,6 +224,8 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
       undefined,
       { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
       { prompt_tokens: 7 },
+      // Synthetic edge case: reasoning is normally included in completion_tokens.
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, completion_tokens_details: { reasoning_tokens: 4 } },
     ];
     server = createServer((request, response) => {
       if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -440,8 +442,15 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
       cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
     });
     expect(partialFields.usage).not.toHaveProperty('piAcp');
-    expect(requestCount).toBe(11);
-    expect(workerRequestHosts).toEqual(Array(11).fill(`127.0.0.1:${address.port}`));
+    const reasoningOnly = await workerClient.prompt(sessionId, 'Reply with synthetic reasoning-only usage.');
+    expect(reasoningOnly.usage).toEqual({
+      inputTokens: 0, outputTokens: 0, totalTokens: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 4,
+    });
+    expect(tracker.recordWorkerRound({ name: 'implementer', kind: 'implementer', prompt: 'reasoning-only', promptResult: reasoningOnly }).usage)
+      .toMatchObject({ source: 'acp', ...reasoningOnly.usage });
+    expect(requestCount).toBe(12);
+    expect(workerRequestHosts).toEqual(Array(12).fill(`127.0.0.1:${address.port}`));
     const workerHome = runtime === 'builtin' ? resolveEnsemblePaths({
       repoRoot,
       piAgentDir: agentDir,

@@ -428,7 +428,7 @@ tui:
 
 `claude` / `codex` / `pi` preset は core 同梱の adapter を使います。欠落時はエラーになり、PATH 上の同名コマンドには切り替わりません。別の adapter を使うには `--default-acp-command codex-acp` のように明示します。これは custom preset となり、built-in 固有のモデル注入や認証設定は適用されません。詳細は [ACP preset の解決](settings.md#パターン-c--acp-preset-解決)を参照してください。
 
-Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は core 同梱の `@otolab/pi-acp@0.0.35-otolab.1` と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
+Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は core 同梱の `@otolab/pi-acp@0.0.35-otolab.2` と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
 
 > **BYO CLI 更新:** この adapter は旧 Pi CLI 0.80.6 にない RPC を要求します。BYO 利用者は Pi CLI を更新してください。Pi CLI 1.6.1 は実 adapter で検証した推奨版です。0.81.0 は RPC の存在のみ確認しており、最低対応版とは断定していません（[ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md)）。usage の既知制約は [token usage semantics](token-usage-semantics.md) を参照してください。
 
@@ -449,7 +449,7 @@ acp:
     runtime: builtin
 ```
 
-`builtin` は core に別名 dependency として同梱する同じ `@otolab/pi-acp@0.0.35-otolab.1` を core 内の wrapper から起動し、core dependency に含まれる Pi CLI を adapter へ渡します。Pi CLI の global install、PATH 設定、`~/.pi` の事前準備は不要です。この runtime は Node.js **22.19.0 以上**を要求します。builtin を選んだときだけ起動前に fork adapter、Pi CLI、Node.js の版を検証します。旧版分割の経緯は [ADR 0069](adr/0069-pi-acp-version-split-for-byo-compatibility.md)、新方針は [ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md) を参照してください。
+`builtin` は core に別名 dependency として同梱する同じ `@otolab/pi-acp@0.0.35-otolab.2` を core 内の wrapper から起動し、core dependency に含まれる Pi CLI を adapter へ渡します。Pi CLI の global install、PATH 設定、`~/.pi` の事前準備は不要です。この runtime は Node.js **22.19.0 以上**を要求します。builtin を選んだときだけ起動前に fork adapter、Pi CLI、Node.js の版を検証します。旧版分割の経緯は [ADR 0069](adr/0069-pi-acp-version-split-for-byo-compatibility.md)、新方針は [ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md) を参照してください。
 
 POSIX 用 launcher は、core の `publishConfig.executableFiles` により公開 tarball で実行権を保ちます。bin に登録しないため、この launcher 用の `.bin` link や PATH 上のコマンドは作られず、インストール時の bin 補正もありません。runtime は core 内の launcher を直接解決します。実行権がない場合は起動前にパスを含むエラーを出します。インストール状態と filesystem の実行権を確認してください。Windows は従来どおり `.cmd` を使います。
 
@@ -687,11 +687,11 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 - `themes/`: Pi 標準 JSON として読み込み、project 同名を優先します。conductor は headless `AgentSession` のため TUI renderer がなく、theme の色・表示設定はモデル入出力には適用しません。
 - MCP の `mcp.log`、OAuth credential の `mcp-auth.json`、OAuth refresh lock は user resource root（`conductor.pi.agentDir`）の配下に置きます。Pi SDK の標準 `getAgentDir()` が参照する `PI_CODING_AGENT_DIR` / `~/.pi/agent/` の既定先には依存しません。Ensemble が設定・認証情報の read-modify-write を直列化する lock は `${agentDir}.lock` として sibling に置きます。これは Pi/MCP の保存データではなく、旧版・新版 Ensemble 間でも同じ lock を使い続けるための意図的な例外です。
 
-Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.1` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.2` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
 Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` は **Pi CLI がその project を trust した場合に限り**読み込まれます。trust は `project_trust` handler や Pi の trust store による判断を優先し、それがなければ `defaultProjectTrust`（`always` / `never` / `ask`）で決まります。builtin worker の Pi CLI child は RPC mode で対話 UI を持たないため、既定値 `ask` は未 trust として扱われます。未 trust の project extension は実行されず、project skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
 
-同梱 `@otolab/pi-acp@0.0.35-otolab.1` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
+同梱 `@otolab/pi-acp@0.0.35-otolab.2` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
 
 HOME 由来の resource も別経路です。Pi CLI child の HOME は通常の host HOME が既定で、`acp.env.HOME`（Windows では `acp.env.USERPROFILE` も）を指定すると Pi CLI child と shell command の HOME が変わります。Pi SDK は child HOME の `.agents/skills/` を user skill として読み、trust 済み worker cwd の祖先にある `.agents/skills/` も project skill として探索します。どちらも `agentDir` の外です。
 

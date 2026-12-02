@@ -45,8 +45,8 @@
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@modular-prompt/core": "0.3.0",
     "js-yaml": "4.1.0",
-    "pi-acp": "npm:@otolab/pi-acp@0.0.35-otolab.1",
-    "pi-acp-builtin": "npm:@otolab/pi-acp@0.0.35-otolab.1",
+    "pi-acp": "npm:@otolab/pi-acp@0.0.35-otolab.2",
+    "pi-acp-builtin": "npm:@otolab/pi-acp@0.0.35-otolab.2",
     "proper-lockfile": "4.1.2",
     "yaml": "2.9.1"
   },

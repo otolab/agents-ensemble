@@ -134,7 +134,7 @@ describe('resolveBundledAcpBin(pi)', () => {
       version: string;
     };
 
-    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.1' });
+    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
   });
 
   it.skipIf(process.platform === 'win32')(

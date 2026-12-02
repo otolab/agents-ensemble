@@ -51,6 +51,17 @@ describe('AcpClient', () => {
       },
     },
     {
+      name: 'propagates reasoning-only thoughtTokens even when other counters are zero',
+      wireUsage: {
+        inputTokens: 0, outputTokens: 0, totalTokens: 0,
+        cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 4,
+      },
+      expectedUsage: {
+        inputTokens: 0, outputTokens: 0, totalTokens: 0,
+        cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 4,
+      },
+    },
+    {
       name: 'preserves validated Pi partial usage without arbitrary metadata',
       wireUsage: {
         inputTokens: 65, outputTokens: 10, totalTokens: 90,

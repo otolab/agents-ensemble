@@ -102,7 +102,7 @@ jobs:
             for (const alias of ["pi-acp", "pi-acp-builtin"]) {
               const manifestPath = require.resolve(`${alias}/package.json`);
               const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.1" || typeof manifest.bin?.["pi-acp"] !== "string") {
+              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.2" || typeof manifest.bin?.["pi-acp"] !== "string") {
                 throw new Error(`Unexpected ${alias} package or pi-acp bin`);
               }
               accessSync(resolve(dirname(manifestPath), manifest.bin["pi-acp"]), constants.X_OK);
