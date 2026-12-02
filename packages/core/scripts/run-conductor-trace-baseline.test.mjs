@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,8 +9,17 @@ import { runBaseline } from './run-conductor-trace-baseline.mjs';
 
 const repo = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const root = mkdtempSync(join(tmpdir(), 'conductor-trace-wrapper-tests-'));
-const lock = readFileSync(join(repo, 'pnpm-lock.yaml'));
-const env = { ...process.env, HOME: root, XDG_CACHE_HOME: join(root, 'cache'), XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data') };
+const lock = execFileSync('git', ['show', '1cbbd89745f1051a1f947d5f209773c87f7d4396:pnpm-lock.yaml'], { cwd: repo });
+const plainEnv = { ...process.env, HOME: root, XDG_CACHE_HOME: join(root, 'cache'), XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'data') };
+delete plainEnv.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT;
+const dependencies = process.env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT ?? join(root, 'baseline-dependencies');
+if (!process.env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT) {
+  mkdirSync(join(dependencies, 'packages/core'), { recursive: true });
+  writeFileSync(join(dependencies, 'pnpm-lock.yaml'), lock);
+  symlinkSync(join(repo, 'node_modules'), join(dependencies, 'node_modules'), 'junction');
+  symlinkSync(join(repo, 'packages/core/node_modules'), join(dependencies, 'packages/core/node_modules'), 'junction');
+}
+const env = { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: dependencies };
 after(() => rmSync(root, { recursive: true, force: true }));
 
 function quietRun(options) {
@@ -51,20 +60,23 @@ test('rejects workspace and installed lock mismatch and missing installed lock',
   const workspace = cloneRepo();
   installLocks(workspace);
   writeFileSync(join(workspace, 'pnpm-lock.yaml'), 'not the baseline');
-  assert.throws(() => quietRun({ repo: workspace, env }), /workspace lockfile does not match baseline/);
+  assert.throws(() => quietRun({ repo: workspace, env: plainEnv }), /workspace lockfile does not match baseline/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: workspace } }), /workspace lockfile does not match baseline/);
   const installed = cloneRepo();
   installLocks(installed, Buffer.from('not the baseline'));
-  assert.throws(() => quietRun({ repo: installed, env }), /installed pnpm lockfile does not match baseline/);
+  assert.throws(() => quietRun({ repo: installed, env: plainEnv }), /installed pnpm lockfile does not match baseline/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: installed } }), /installed pnpm lockfile does not match baseline/);
   const missing = cloneRepo();
   mkdirSync(join(missing, 'node_modules/.pnpm'), { recursive: true });
   writeFileSync(join(missing, 'pnpm-lock.yaml'), lock);
-  assert.throws(() => quietRun({ repo: missing, env }), /installed pnpm lockfile missing/);
+  assert.throws(() => quietRun({ repo: missing, env: plainEnv }), /installed pnpm lockfile missing/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: join(root, 'missing-root') } }), /dependency root is missing/);
 });
 
 test('rejects missing installed dependencies and missing Lean rather than skipping', () => {
   const missing = cloneRepo();
   installLocks(missing);
-  assert.throws(() => quietRun({ repo: missing, env }), /dependencies are missing/);
+  assert.throws(() => quietRun({ repo: missing, env: plainEnv }), /dependencies are missing/);
   assert.throws(() => quietRun({ repo, env: { ...env, CONDUCTOR_TRACE_LEAN_BIN: join(root, 'missing-lean') } }), /Lean 4\.36\.0 dependency missing/);
 });
 

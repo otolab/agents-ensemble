@@ -35,11 +35,19 @@ export function runBaseline({ repo = defaultRepo, env = process.env, cwd = env.I
     run('git', ['archive', `--output=${archive}`, BASELINE], { cwd: repo, env });
     run('tar', ['-xf', archive, '-C', snapshot], { cwd: repo, env });
 
+    // The current workspace may have moved past #899's lockfile. An explicitly
+    // prepared dependency root can supply the historical install, but both of
+    // its locks must still match the archived baseline byte-for-byte.
+    let dependencyRoot = repo;
+    if (env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT) {
+      try { dependencyRoot = realpathSync(resolve(cwd, env.CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT)); }
+      catch { throw new Error('Historical baseline dependency root is missing or inaccessible.'); }
+    }
     const baselineLock = readFileSync(join(snapshot, 'pnpm-lock.yaml'));
-    sameFile(baselineLock, join(repo, 'pnpm-lock.yaml'), 'workspace lockfile');
-    sameFile(baselineLock, join(repo, 'node_modules/.pnpm/lock.yaml'), 'installed pnpm lockfile');
-    const modules = join(repo, 'node_modules');
-    const coreModules = join(repo, 'packages/core/node_modules');
+    sameFile(baselineLock, join(dependencyRoot, 'pnpm-lock.yaml'), 'workspace lockfile');
+    sameFile(baselineLock, join(dependencyRoot, 'node_modules/.pnpm/lock.yaml'), 'installed pnpm lockfile');
+    const modules = join(dependencyRoot, 'node_modules');
+    const coreModules = join(dependencyRoot, 'packages/core/node_modules');
     const vitest = join(coreModules, 'vitest/vitest.mjs');
     if (!existsSync(modules) || !existsSync(coreModules) || !existsSync(vitest)) {
       throw new Error('Installed baseline dependencies are missing, including core Vitest; install them separately without running this command.');
