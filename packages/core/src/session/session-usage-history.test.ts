@@ -1,17 +1,35 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionOwnership } from './session-ownership.js';
 import { loadSessionUsageHistory, saveSessionUsageRun, summarizeRecordedUsage, type RecordedUsageRun } from './session-usage-history.js';
 
-const renameFailure = vi.hoisted(() => ({ enabled: false }));
+const controls = vi.hoisted(() => ({
+  renameFailure: false,
+  openPath: '',
+  simulateNoFollow: false,
+  beforeOpen: undefined as (() => Promise<void>) | undefined,
+  openCalls: 0,
+}));
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
-    if (renameFailure.enabled) throw new Error('disk failure');
-    return actual.rename(...args);
-  } };
+  return {
+    ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (controls.renameFailure) throw new Error('disk failure');
+      return actual.rename(...args);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (args[0] === controls.openPath) {
+        controls.openCalls++;
+        if (controls.simulateNoFollow && typeof args[1] === 'number') args[1] &= ~(constants.O_NOFOLLOW ?? 0);
+        await controls.beforeOpen?.();
+      }
+      return actual.open(...args);
+    },
+  };
 });
 
 const run: RecordedUsageRun = {
@@ -22,7 +40,15 @@ const run: RecordedUsageRun = {
 
 describe('usage history', () => {
   let root = '';
-  afterEach(async () => { renameFailure.enabled = false; vi.restoreAllMocks(); if (root) await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => {
+    controls.renameFailure = false;
+    controls.openPath = '';
+    controls.simulateNoFollow = false;
+    controls.beforeOpen = undefined;
+    controls.openCalls = 0;
+    vi.restoreAllMocks();
+    if (root) await rm(root, { recursive: true, force: true });
+  });
   async function setup() {
     root = await mkdtemp(join(tmpdir(), 'usage-history-'));
     const store = join(root, 'agent.json');
@@ -45,6 +71,66 @@ describe('usage history', () => {
       expect(summarizeRecordedUsage({ version: 1, runs: [history!.runs[1]!] }).totals).toMatchObject({ inputTokens: 0, outputTokens: 0 });
     } finally { await owner.closeWritesAndDrain(); owner.release(); }
   });
+  it('reads a regular history without O_NOFOLLOW and rejects a changed path before open', async () => {
+    const { owner, save, path } = await setup();
+    try {
+      await save(run);
+      controls.openPath = path;
+      controls.simulateNoFollow = true;
+      expect((await loadSessionUsageHistory(path))?.runs).toEqual([run]);
+      controls.beforeOpen = async () => {
+        await rename(path, `${path}.original`);
+        await writeFile(path, JSON.stringify({ version: 1, runs: [{ ...run, runId: 'replacement' }] }));
+      };
+      await expect(loadSessionUsageHistory(path)).rejects.toThrow('Unsafe usage history file');
+      expect(controls.openCalls).toBe(2);
+    } finally { await owner.closeWritesAndDrain(); owner.release(); }
+  });
+
+  it('rejects a final-component symlink even without O_NOFOLLOW', async (context) => {
+    const { owner, save, path } = await setup();
+    try {
+      await save(run);
+      const target = `${path}.target`;
+      await rename(path, target);
+      try {
+        await symlink(target, path, 'file');
+      } catch (error) {
+        if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+          context.skip();
+          return;
+        }
+        throw error;
+      }
+      controls.openPath = path;
+      controls.simulateNoFollow = true;
+      await expect(loadSessionUsageHistory(path)).rejects.toThrow('Unsafe usage history file');
+      expect(controls.openCalls).toBe(0);
+
+      // Replace a regular file with a symlink between lstat and open. With
+      // no-follow disabled, opened-file identity must still reject the target.
+      await rm(path);
+      await rename(target, path);
+      await writeFile(target, JSON.stringify({ version: 1, runs: [{ ...run, runId: 'link-target' }] }));
+      controls.beforeOpen = async () => {
+        await rename(path, `${path}.original`);
+        await symlink(target, path, 'file');
+      };
+      await expect(loadSessionUsageHistory(path)).rejects.toThrow('Unsafe usage history file');
+      expect(controls.openCalls).toBe(1);
+
+      // Even a symlink back to the original inode must fail the post-read lstat.
+      await rm(path);
+      await rename(`${path}.original`, path);
+      controls.beforeOpen = async () => {
+        await rename(path, `${path}.original`);
+        await symlink(`${path}.original`, path, 'file');
+      };
+      await expect(loadSessionUsageHistory(path)).rejects.toThrow('Unsafe usage history file');
+      expect(controls.openCalls).toBe(2);
+    } finally { await owner.closeWritesAndDrain(); owner.release(); }
+  });
+
   it('derives agent totals while retaining estimated source and requested model', async () => {
     const { owner, save, path } = await setup();
     try {
@@ -66,7 +152,7 @@ describe('usage history', () => {
     try {
       await save(run);
       const before = await readFile(path, 'utf8');
-      renameFailure.enabled = true;
+      controls.renameFailure = true;
       await expect(save({ ...run, runId: 'run-2' })).rejects.toThrow('disk failure');
       expect(await readFile(path, 'utf8')).toBe(before);
       expect((await loadSessionUsageHistory(path))?.runs).toHaveLength(1);

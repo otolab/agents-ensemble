@@ -31,18 +31,25 @@ export function sessionUsageHistoryPath(input: { repoRoot: string; issueUrl: str
 /** Missing history is different from a recorded run with zero usage. */
 export async function loadSessionUsageHistory(path: string): Promise<RecordedUsageHistory | undefined> {
   let file;
+  let before;
   try {
     const dir = await lstat(dirname(path));
     if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error('Unsafe usage directory');
-    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    before = await lstat(path);
+    if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) throw new Error('Unsafe usage history file');
+    const noFollow = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0);
+    file = await open(path, constants.O_RDONLY | noFollow);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
   try {
-    const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1) throw new Error('Unsafe usage history file');
-    return parseHistory(JSON.parse(await file.readFile('utf8')));
+    const opened = await file.stat();
+    if (!opened.isFile() || opened.nlink !== 1 || before.dev !== opened.dev || before.ino !== opened.ino) throw new Error('Unsafe usage history file');
+    const contents = await file.readFile('utf8');
+    const after = await lstat(path);
+    if (after.isSymbolicLink() || !after.isFile() || after.nlink !== 1 || after.dev !== opened.dev || after.ino !== opened.ino) throw new Error('Unsafe usage history file');
+    return parseHistory(JSON.parse(contents));
   } finally {
     await file.close();
   }
