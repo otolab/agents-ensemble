@@ -4,6 +4,7 @@ import { estimateTokenUsageFromText } from './estimate-token-usage.js';
 import type {
   LlmTokenCounts,
   LlmUsageRecord,
+  RecordedUsageGroup,
   SessionContextUtilization,
   SessionUsageAgentTotals,
   SessionUsageCacheStats,
@@ -142,6 +143,29 @@ export class SessionUsageTracker {
     };
   }
 
+  /** Copy the recorded rounds into source/model groups without retaining tracker references. */
+  getRecordedUsageGroups(): RecordedUsageGroup[] {
+    const groups = new Map<string, { group: Omit<RecordedUsageGroup, 'tokens'>; records: LlmUsageRecord[] }>();
+    for (const round of this.rounds) {
+      if (!round.usage) continue;
+      const group: Omit<RecordedUsageGroup, 'tokens'> = {
+        agentKind: round.agentKind,
+        ...(round.agentName ? { agentName: round.agentName } : {}),
+        ...(round.workerKind ? { workerKind: round.workerKind } : {}),
+        ...(round.agentKind === 'conductor' && round.modelId ? { modelId: round.modelId } : {}),
+        source: round.usage.source,
+      };
+      const key = JSON.stringify(group);
+      const existing = groups.get(key);
+      if (existing) existing.records.push(round.usage);
+      else groups.set(key, { group, records: [round.usage] });
+    }
+    return [...groups.values()].map(({ group, records }) => ({
+      ...group,
+      tokens: sumUsageRecords(records)!,
+    }));
+  }
+
   private buildCacheSummary(
     workerNames: string[],
   ): SessionUsageCacheSummary | undefined {
@@ -255,6 +279,7 @@ function fromConductorTokenUsage(usage: ConductorTokenUsage): LlmUsageRecord {
 function fromAcpUsage(usage: NonNullable<PromptResult['usage']>): LlmUsageRecord {
   return {
     source: 'acp',
+    ...(usage.piAcp ? { piAcp: { ...usage.piAcp } } : {}),
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     totalTokens:
@@ -271,6 +296,7 @@ function summarizeAgent(rounds: SessionUsageRound[]): SessionUsageAgentTotals {
     rounds: rounds.length,
     roundsWithUsage: withUsage.length,
     tokens: sumUsageRecords(withUsage.map((round) => round.usage!)),
+    estimated: withUsage.some((round) => round.usage?.source === 'estimated'),
   };
 }
 

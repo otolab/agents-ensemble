@@ -94,21 +94,21 @@ export class SessionOwnership {
     }
   }
 
-  async assertResourcePath(path: string, kind: 'store' | 'questions' | 'state' | 'history'): Promise<void> {
+  async assertResourcePath(path: string, kind: 'store' | 'questions' | 'state' | 'history' | 'usage'): Promise<void> {
     this.assertActive();
     await assertUnaliasedFile(path);
     if (kind === 'store') {
       if (this.kind !== 'session') throw new Error('Session ownership is required');
       return this.assertStorePath(path);
     }
-    if ((kind === 'state' || kind === 'history' || kind === 'questions') !== (this.kind === 'provider')) {
+    if ((kind === 'state' || kind === 'history' || kind === 'questions' || kind === 'usage') !== (this.kind === 'provider')) {
       throw new Error('Session ownership does not match the resource kind');
     }
     const name = basename(this.storePath).replace(/\.json$/, '');
     const base = dirname(this.storePath);
     const expected = kind === 'history'
       ? join(base, `${name}.tool-calls`)
-      : join(base, name, kind === 'questions' ? 'open-questions.yaml' : 'session-state.yaml');
+      : join(base, name, kind === 'questions' ? 'open-questions.yaml' : kind === 'usage' ? 'usage.json' : 'session-state.yaml');
     const expectedParent = dirname(expected);
     await mkdir(expectedParent, { recursive: true, mode: 0o700 });
     const actual = join(await realpath(dirname(path)), basename(path));

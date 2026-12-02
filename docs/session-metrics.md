@@ -188,6 +188,7 @@ input / output / cache の source ごとの意味、provider 課金との違い�
 | `totals.tokens` | `LlmTokenCounts \| null` | usage が記録されたラウンドの合算 | 同上・TTY テキスト | `null` |
 | `byAgent.conductor` | `SessionUsageAgentTotals` | conductor ラウンドのみ | 同上 | rounds `0`, tokens `null` |
 | `byAgent.workers` | `Record<string, SessionUsageAgentTotals>` | worker 名別 | 同上 | `{}` |
+| `byAgent.*.estimated` | `boolean?` | 各 agent の記録 usage に推定値が含まれるか | 同上・TTY | 旧形式では省略可。tracker は常に真偽値を返す |
 | `context` | `SessionContextUtilization` | 下表 | 同上・TTY（limit 既知時） | 下表 |
 | `cacheStats` | `SessionUsageCacheSummary?` | cache counters を報告した round から算出 | 同上・TTY（agent ごとの cache read / write 値があれば表示。hit rate は算出可能な場合のみ表示） | 全 round で cache fields が無ければ省略 |
 | `compactionCount` | `number?` | 下記の backend 固有イベント | 同上・TTY | 信頼できる counter が無い backend では省略。Pi では `0` も counter 利用可能を表す値として返す |
@@ -243,7 +244,7 @@ sum(cacheReadTokens) / sum(inputTokens + cacheReadTokens)
 | `usage` | `LlmUsageRecord \| null` | 下表 | `get_usage` | `null` |
 | `recordedAt` | `number` | `Date.now()` | `get_usage` | — |
 
-`LlmUsageRecord` = `LlmTokenCounts` + `source`:
+`LlmUsageRecord` = `LlmTokenCounts` + `source` + optional `piAcp`。Pi fork の部分 message 報告時は `piAcp: { usageComplete: false, measuredMessages, unmeasuredMessages }` が入る。metadata の不在は完全報告を意味しない。round は実行中のメモリにあり、終了 summary の round 詳細は最新のみ。Issue session の run 単位の集計 group は best effort で保存されるが、個別 round や `piAcp` は保存・復元されないため、保存履歴・export から部分報告の有無を特定できない。合計や TTY は metadata を集約・表示しない。詳細と制約は [token-usage-semantics.md](token-usage-semantics.md) を参照。
 
 | `source` | 意味 | いつ |
 |----------|------|------|
@@ -304,6 +305,14 @@ Pi v1.6.1 の `AgentSessionEvent.compaction_end` は成功時に `result` を含
    4. 設定反映後に同じ経路で compaction を再現し、成功時の usage と compaction 結果、または失敗時の入力推定値と `errorMessage` を見比べる。これらのログだけで失敗応答の `stopReason` や usage が得られるわけではない。
 
 ---
+
+### 3.5 再開をまたぐ usage 履歴
+
+`ensemble issue` は run（起動から終了まで）ごとに、従来の終了サマリ生成時点の token・source・モデル情報を固定し、停止処理後に session の `usage.json` へ best effort で保存する。既存 ownership の下で atomic に置換し、run ID が同じ場合は重複させない。保存先は `~/.ensemble/sessions/github.com/<owner>/<repo>/<conductorAgentId>/usage.json`（`ENSEMBLE_USER_ROOT` 設定時はその配下）で、POSIX では directory `0700` / file `0600`。Windows では利用者が ACL を制限する。`--resume` / `--continue` は新しい run として追加される。保存できなければ警告し、終了や所有権解放を妨げない。
+
+`ensemble session export <conductorAgentId> --output <dir>` の `session/usage.json` に、保存済み run 履歴とそこから導出した agent 別・全体の input / output 合計を出力する。`status: not-recorded` は履歴がない旧 session であり、記録されたゼロと異なる。記録 run に token がなければ `totals: null`、ゼロ値の usage が記録された場合は数値のゼロとなる。
+
+この累計は**保存された分のみの概算**。正常停止中でも snapshot 後に届いた usage や、保存失敗・異常終了で失われた run は含まれない。`includesEstimated` は推定値を含むかを別途示し、各 run の `groups` は source と conductor の報告モデルごとに分ける。報告がないモデルを補完しない。worker の `requestedModel` は設定上の要求で、実際の使用モデルを証明しない。新しい累計の `cost.status: unsupported` は cost 非対応を示し、ゼロを意味しない。既存終了サマリの conductor 実課金は変更しない。workspace session の履歴は対象外。
 
 ## 4. Harness worker 状態（runtime）
 

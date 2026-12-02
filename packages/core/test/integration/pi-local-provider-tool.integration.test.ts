@@ -1,12 +1,12 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { delimiter, dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnAcpProcess } from '../../src/acp/acp-process.js';
-import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBundledPiCliPath } from '../../src/acp/pi-runtime.js';
 import { resolveEnsemblePaths } from '../../src/ensemble-paths.js';
 import {
   resolveWorkerAcpSpawn,
@@ -14,6 +14,7 @@ import {
 } from '../../src/acp/resolve-acp-spawn.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { createPiConductorAgentFactory } from '../../src/conductor/pi-conductor-agent.js';
+import { SessionUsageTracker } from '../../src/usage/session-usage-tracker.js';
 import type { ConductorAgent } from '../../src/conductor/conductor-agent.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 
@@ -27,6 +28,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
   let server: ReturnType<typeof createServer> | undefined;
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await agent?.close();
     agent = undefined;
     await workerClient?.close();
@@ -190,18 +192,41 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     expect(requests.every((request) => request.authorization === 'Bearer not-a-provider-credential')).toBe(true);
   });
 
-  it('runs the bundled Pi ACP worker through a loopback model tool call', async () => {
+  it.skipIf(process.platform === 'win32').each(['builtin', 'byo'] as const)('runs the %s Pi preset through real adapter, CLI and loopback usage', async (runtime) => {
     root = await mkdtemp(join(tmpdir(), 'pi-worker-local-provider-'));
     const repoRoot = join(root, 'repo');
     const agentDir = join(root, 'pi-user');
     const markerPath = join(root, 'worker-tool-marker');
+    const byoHome = join(root, 'byo-home');
+    const binDir = join(root, 'bin');
     await Promise.all([
       mkdir(join(repoRoot, '.ensemble'), { recursive: true }),
       mkdir(agentDir, { recursive: true }),
+      mkdir(byoHome, { recursive: true }),
+      mkdir(binDir, { recursive: true }),
     ]);
+    await symlink(resolveBundledPiCliPath(), join(binDir, 'pi'));
+    vi.stubEnv('PATH', `${binDir}${delimiter}${process.env.PATH ?? ''}`);
 
     let requestCount = 0;
     const workerRequestHosts: string[] = [];
+    let signalCancellationReady!: () => void;
+    const cancellationReady = new Promise<void>((resolve) => { signalCancellationReady = resolve; });
+    const fixtureUsages = [
+      { prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: 5 }, completion_tokens_details: { reasoning_tokens: 4 } },
+      { prompt_tokens: 80, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 12, cache_write_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 2 } },
+      { prompt_tokens: 20, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 1 }, completion_tokens_details: { reasoning_tokens: 1 } },
+      undefined,
+      undefined,
+      { prompt_tokens: 9, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 1, cache_write_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } },
+      undefined,
+      { prompt_tokens: 80, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 12, cache_write_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 2 } },
+      undefined,
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      { prompt_tokens: 7 },
+      // Synthetic edge case: reasoning is normally included in completion_tokens.
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, completion_tokens_details: { reasoning_tokens: 4 } },
+    ];
     server = createServer((request, response) => {
       if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
         response.writeHead(404).end();
@@ -213,8 +238,19 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
         for await (const _chunk of request) {
           // The request is deliberately consumed only by this loopback fixture.
         }
+        if (requestCount === 4) {
+          response.writeHead(200, { 'content-type': 'text/event-stream' });
+          response.write(`data: ${JSON.stringify({ id: 'cancelled', object: 'chat.completion.chunk', created: 1, model: MODEL_ID, choices: [{ index: 0, delta: { content: 'waiting' }, finish_reason: null }] })}\n\n`);
+          signalCancellationReady();
+          return;
+        }
+        if (requestCount === 5) {
+          response.writeHead(400, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ error: { message: 'fixture failure', type: 'invalid_request_error' } }));
+          return;
+        }
         const chunks =
-          requestCount === 1
+          requestCount === 1 || requestCount === 8
             ? [
                 {
                   id: 'local-worker-tool',
@@ -265,6 +301,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
         for (const chunk of chunks) {
           response.write(`data: ${JSON.stringify(chunk)}\n\n`);
         }
+        response.write(`data: ${JSON.stringify({ id: `usage-${requestCount}`, object: 'chat.completion.chunk', created: 3, model: MODEL_ID, choices: [], usage: fixtureUsages[requestCount - 1] })}\n\n`);
         response.end('data: [DONE]\n\n');
       })().catch((error: unknown) => {
         response.writeHead(500).end(error instanceof Error ? error.message : String(error));
@@ -302,7 +339,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
 
     const config = {
       acp: {
-        pi: { runtime: 'builtin' },
+        pi: { runtime },
         models: { smoke: { model: `${PROVIDER}/${MODEL_ID}` } },
         tags: { implementer: 'smoke' },
       },
@@ -318,9 +355,11 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
       finalizeResolvedAcpSpawn(resolved),
       {
         env: {
-          PATH: process.env.PATH,
-          HOME: resolved.env?.HOME,
-          USERPROFILE: resolved.env?.USERPROFILE,
+          PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+          HOME: resolved.env?.HOME ?? byoHome,
+          USERPROFILE: resolved.env?.USERPROFILE ?? byoHome,
+          PI_CODING_AGENT_DIR: agentDir,
+          PI_CODING_AGENT_SESSION_DIR: join(byoHome, 'sessions'),
           ENSEMBLE_USER_ROOT: join(root, 'ensemble-user'),
         },
       },
@@ -340,24 +379,89 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     );
 
     expect(result.responseText).toContain('loopback worker fixture finished');
+    expect(result.usage).toEqual({
+      inputTokens: 130, outputTokens: 30, totalTokens: 210,
+      cacheReadTokens: 42, cacheWriteTokens: 8, reasoningTokens: 6,
+    });
+    const tracker = new SessionUsageTracker();
+    const firstRound = tracker.recordWorkerRound({
+      name: 'implementer', kind: 'implementer', prompt: 'first', promptResult: result,
+    });
+    expect(firstRound.usage).toMatchObject({ source: 'acp', ...result.usage });
+    const second = await workerClient.prompt(sessionId, 'Reply once more.');
+    expect(second.usage).toEqual({
+      inputTokens: 17, outputTokens: 4, totalTokens: 24,
+      cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 1,
+    });
+    const secondRound = tracker.recordWorkerRound({
+      name: 'implementer', kind: 'implementer', prompt: 'second', promptResult: second,
+    });
+    expect(secondRound.usage).toMatchObject({ source: 'acp', ...second.usage });
+    expect(tracker.getSessionSummary().byAgent.workers.implementer?.tokens).toMatchObject({
+      inputTokens: 147, outputTokens: 34, totalTokens: 234,
+      cacheReadTokens: 44, cacheWriteTokens: 9, reasoningTokens: 7,
+    });
     expect(existsSync(markerPath)).toBe(true);
     expect(await readFile(markerPath, 'utf8')).toBe('worker-tool-ran');
-    expect(requestCount).toBe(2);
-    expect(workerRequestHosts).toEqual([
-      `127.0.0.1:${address.port}`,
-      `127.0.0.1:${address.port}`,
-    ]);
-    const workerHome = resolveEnsemblePaths({
+    const cancelledPromise = workerClient.prompt(sessionId, 'Cancel this turn.');
+    await cancellationReady;
+    workerClient.cancelSession(sessionId);
+    const cancelled = await cancelledPromise;
+    expect(cancelled.stopReason).toBe('cancelled');
+    expect(cancelled.usage).toBeUndefined();
+
+    const failed = await workerClient.prompt(sessionId, 'Trigger the local provider error.');
+    expect(failed.usage).toBeUndefined();
+    const recovered = await workerClient.prompt(sessionId, 'Recover with a new turn.');
+    expect(recovered.usage).toEqual({
+      inputTokens: 8, outputTokens: 3, totalTokens: 12,
+      cacheReadTokens: 1, cacheWriteTokens: 0, reasoningTokens: 0,
+    });
+    const unreported = await workerClient.prompt(sessionId, 'Reply without provider usage.');
+    expect(unreported.usage).toBeUndefined();
+    const unreportedRound = tracker.recordWorkerRound({
+      name: 'implementer', kind: 'implementer', prompt: 'unreported', promptResult: unreported,
+    });
+    expect(unreportedRound.usage).toMatchObject({ source: 'estimated' });
+    const partial = await workerClient.prompt(sessionId, 'Run the fixture tool again.');
+    expect(partial.usage).toEqual({
+      inputTokens: 65, outputTokens: 10, totalTokens: 90,
+      cacheReadTokens: 12, cacheWriteTokens: 3, reasoningTokens: 2,
+      piAcp: { usageComplete: false, measuredMessages: 1, unmeasuredMessages: 1 },
+    });
+    const partialRound = tracker.recordWorkerRound({
+      name: 'implementer', kind: 'implementer', prompt: 'partial', promptResult: partial,
+    });
+    expect(partialRound.usage).toMatchObject({ source: 'acp', ...partial.usage });
+    const explicitZero = await workerClient.prompt(sessionId, 'Reply with explicit zero usage.');
+    expect(explicitZero.usage).toBeUndefined();
+    expect(tracker.recordWorkerRound({ name: 'implementer', kind: 'implementer', prompt: 'zero', promptResult: explicitZero }).usage?.source).toBe('estimated');
+    const partialFields = await workerClient.prompt(sessionId, 'Reply with one usage field.');
+    expect(partialFields.usage).toEqual({
+      inputTokens: 7, outputTokens: 0, totalTokens: 7,
+      cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+    });
+    expect(partialFields.usage).not.toHaveProperty('piAcp');
+    const reasoningOnly = await workerClient.prompt(sessionId, 'Reply with synthetic reasoning-only usage.');
+    expect(reasoningOnly.usage).toEqual({
+      inputTokens: 0, outputTokens: 0, totalTokens: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 4,
+    });
+    expect(tracker.recordWorkerRound({ name: 'implementer', kind: 'implementer', prompt: 'reasoning-only', promptResult: reasoningOnly }).usage)
+      .toMatchObject({ source: 'acp', ...reasoningOnly.usage });
+    expect(requestCount).toBe(12);
+    expect(workerRequestHosts).toEqual(Array(12).fill(`127.0.0.1:${address.port}`));
+    const workerHome = runtime === 'builtin' ? resolveEnsemblePaths({
       repoRoot,
       piAgentDir: agentDir,
-    }).piWorkerDir('implementer', 888);
+    }).piWorkerDir('implementer', 888) : byoHome;
     const sessionMapPath = join(
       workerHome,
       '.pi',
       'pi-acp',
       'session-map.json',
     );
-    expect(resolved.env?.HOME).toBe(workerHome);
+    if (runtime === 'builtin') expect(resolved.env?.HOME).toBe(workerHome);
     expect(existsSync(sessionMapPath)).toBe(true);
     const sessionMap = JSON.parse(await readFile(sessionMapPath, 'utf8')) as {
       sessions: Record<string, { sessionFile: string }>;
@@ -368,5 +472,9 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     expect(transcriptPath && dirname(transcriptPath)).toBe(
       join(workerHome, 'sessions'),
     );
-  });
+    await workerClient.close();
+    workerClient = await spawnAcpProcess({ ...spawnOptions, cwd: repoRoot });
+    await workerClient.connect();
+    await expect(workerClient.loadSession(sessionId, repoRoot)).resolves.toBeUndefined();
+  }, 30_000);
 });

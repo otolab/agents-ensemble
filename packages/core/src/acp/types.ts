@@ -18,7 +18,16 @@ export interface SessionUpdateNotification {
   };
 }
 
+/** The Pi ACP fork's message-level partial-usage report, when present. */
+export interface PiAcpUsageMetadata {
+  usageComplete: false;
+  measuredMessages: number;
+  unmeasuredMessages: number;
+}
+
 export interface LlmUsageSnapshot {
+  /** Absent means unknown, not complete. */
+  piAcp?: PiAcpUsageMetadata;
   inputTokens: number;
   outputTokens: number;
   totalTokens?: number;

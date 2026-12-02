@@ -216,7 +216,7 @@ export function formatIssueSessionSummaryText(summary: SessionSummary): string {
           agent.tokens.inputTokens,
           agent.tokens.outputTokens,
           usage.cacheStats?.byAgent.workers[name] ?? null,
-          estimatedWorkers.has(name),
+          agent.estimated ?? estimatedWorkers.has(name),
         ),
       );
     }

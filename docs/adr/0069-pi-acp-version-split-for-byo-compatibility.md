@@ -1,6 +1,6 @@
 # ADR 0069: BYO / builtin の Pi ACP dependency version を分ける
 
-- Status: accepted
+- Status: superseded by [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md)
 - Date: 2026-11-12
 - Supersedes in part: [ADR 0067](0067-pi-acp-upstream-package-wrapper.md)（dependency version assignment only）
 - Related: [Issue #670](https://github.com/otolab/agents-ensemble/issues/670)

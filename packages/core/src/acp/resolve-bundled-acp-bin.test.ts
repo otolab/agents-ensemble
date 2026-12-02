@@ -118,7 +118,7 @@ for (const { preset, packageName, binName } of optionalPresets) {
 }
 
 describe('resolveBundledAcpBin(pi)', () => {
-  it('resolves the upstream npm adapter as a bundled executable', () => {
+  it('resolves the npm alias adapter as a bundled executable', () => {
     const bundled = resolveBundledAcpBin('pi');
 
     expect(bundled).toBeDefined();
@@ -127,18 +127,18 @@ describe('resolveBundledAcpBin(pi)', () => {
     accessSync(bundled!, constants.X_OK);
   });
 
-  it('keeps the default BYO adapter pinned to upstream pi-acp@0.0.33', () => {
+  it('resolves the default BYO alias to the pinned usage fork', () => {
     const manifestPath = packageRequire.resolve('pi-acp/package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
       name: string;
       version: string;
     };
 
-    expect(manifest).toMatchObject({ name: 'pi-acp', version: '0.0.33' });
+    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
   });
 
   it.skipIf(process.platform === 'win32')(
-    'prefers the upstream dependency when another pi-acp is on PATH',
+    'prefers the bundled dependency when another pi-acp is on PATH',
     async () => {
       const binDirectory = await mkdtemp(join(tmpdir(), 'pi-acp-path-'));
       const pathAdapter = join(binDirectory, 'pi-acp');
@@ -159,6 +159,42 @@ describe('resolveBundledAcpBin(pi)', () => {
     },
   );
 });
+
+it.skipIf(process.platform === 'win32')(
+  'resolves a renamed npm alias for BYO while leaving an explicit external adapter custom',
+  async () => {
+    const { fixtureRoot, coreDirectory, callerModuleUrl } = await createCorePackageFixture();
+    const alias = join(coreDirectory, 'node_modules', 'pi-acp');
+    const binDirectory = join(fixtureRoot, 'path-bin');
+    const externalAdapter = join(binDirectory, 'pi-acp');
+    try {
+      await mkdir(alias, { recursive: true });
+      await mkdir(binDirectory, { recursive: true });
+      await writeFile(join(alias, 'package.json'), JSON.stringify({
+        name: '@otolab/pi-acp', bin: { 'pi-acp': 'index.js' },
+      }));
+      await writeFile(join(alias, 'index.js'), '#!/bin/sh\n');
+      await writeFile(externalAdapter, '#!/bin/sh\n');
+      await writeFile(join(binDirectory, 'pi'), '#!/bin/sh\n');
+      await Promise.all([
+        chmod(join(alias, 'index.js'), 0o755),
+        chmod(externalAdapter, 0o755),
+        chmod(join(binDirectory, 'pi'), 0o755),
+      ]);
+      vi.stubEnv('PATH', `${binDirectory}${delimiter}${process.env.PATH ?? ''}`);
+      const options = { fromModuleUrl: callerModuleUrl };
+      expect(finalizeResolvedAcpSpawn(
+        { preset: 'pi', command: 'pi-acp', args: [] }, options,
+      ).command).toBe(realpathSync(join(alias, 'index.js')));
+      expect(finalizeResolvedAcpSpawn(
+        { preset: 'custom', command: 'pi-acp', args: ['--external'] }, options,
+      )).toMatchObject({ preset: 'custom', command: externalAdapter, args: ['--external'] });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('resolve-bundled-acp-bin when the optional package is absent', () => {
   it('returns undefined when the optional package cannot be resolved', async () => {

@@ -17,7 +17,8 @@ import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
 const PI_CODING_AGENT_PACKAGE = '@earendil-works/pi-coding-agent';
 const BUILTIN_PI_ACP_PACKAGE = 'pi-acp-builtin';
-const BUILTIN_PI_ACP_VERSION = '0.0.35';
+const BUILTIN_PI_ACP_NAME = '@otolab/pi-acp';
+const BUILTIN_PI_ACP_VERSION = '0.0.35-otolab.2';
 export const BUILTIN_PI_MIN_NODE_VERSION = '22.19.0';
 
 export function isBuiltinPiNodeVersionSupported(
@@ -107,7 +108,7 @@ export function resolveBundledPiCliPath(
   return binPath;
 }
 
-/** Resolve the builtin-only alias to the pinned upstream pi-acp package. */
+/** Resolve the builtin-only alias to the pinned Pi ACP fork. */
 export function resolveBuiltinPiAcpEntrypointPath(
   fromModuleUrl: string | URL = import.meta.url,
 ): string {
@@ -119,7 +120,7 @@ export function resolveBuiltinPiAcpEntrypointPath(
     );
   } catch (error) {
     throw new Error(
-      `[acp] builtin Pi runtime could not resolve upstream pi-acp@${BUILTIN_PI_ACP_VERSION} (${BUILTIN_PI_ACP_PACKAGE}). Reinstall @agents-ensemble/core with its dependencies.`,
+      `[acp] builtin Pi runtime could not resolve ${BUILTIN_PI_ACP_NAME}@${BUILTIN_PI_ACP_VERSION} (${BUILTIN_PI_ACP_PACKAGE}). Reinstall @agents-ensemble/core with its dependencies.`,
       { cause: error },
     );
   }
@@ -130,9 +131,9 @@ export function resolveBuiltinPiAcpEntrypointPath(
     version?: unknown;
     bin?: unknown;
   };
-  if (pkg.name !== 'pi-acp' || pkg.version !== BUILTIN_PI_ACP_VERSION) {
+  if (pkg.name !== BUILTIN_PI_ACP_NAME || pkg.version !== BUILTIN_PI_ACP_VERSION) {
     throw new Error(
-      `[acp] builtin Pi runtime expected upstream pi-acp@${BUILTIN_PI_ACP_VERSION}, but resolved an unexpected package.`,
+      `[acp] builtin Pi runtime expected ${BUILTIN_PI_ACP_NAME}@${BUILTIN_PI_ACP_VERSION}, but resolved an unexpected package.`,
     );
   }
 
@@ -146,7 +147,7 @@ export function resolveBuiltinPiAcpEntrypointPath(
         : undefined;
   if (typeof bin !== 'string' || bin.trim() === '') {
     throw new Error(
-      `[acp] upstream pi-acp@${BUILTIN_PI_ACP_VERSION} does not declare its \`pi-acp\` bin.`,
+      `[acp] ${BUILTIN_PI_ACP_NAME}@${BUILTIN_PI_ACP_VERSION} does not declare its \`pi-acp\` bin.`,
     );
   }
 
@@ -158,7 +159,7 @@ export function resolveBuiltinPiAcpEntrypointPath(
     !existsSync(entrypoint)
   ) {
     throw new Error(
-      `[acp] upstream pi-acp@${BUILTIN_PI_ACP_VERSION} declares a missing or invalid \`pi-acp\` bin.`,
+      `[acp] ${BUILTIN_PI_ACP_NAME}@${BUILTIN_PI_ACP_VERSION} declares a missing or invalid \`pi-acp\` bin.`,
     );
   }
   return entrypoint;

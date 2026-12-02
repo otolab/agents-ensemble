@@ -51,6 +51,28 @@ describe('AcpClient', () => {
       },
     },
     {
+      name: 'propagates reasoning-only thoughtTokens even when other counters are zero',
+      wireUsage: {
+        inputTokens: 0, outputTokens: 0, totalTokens: 0,
+        cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 4,
+      },
+      expectedUsage: {
+        inputTokens: 0, outputTokens: 0, totalTokens: 0,
+        cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 4,
+      },
+    },
+    {
+      name: 'preserves validated Pi partial usage without arbitrary metadata',
+      wireUsage: {
+        inputTokens: 65, outputTokens: 10, totalTokens: 90,
+        _meta: { piAcp: { usageComplete: false, measuredMessages: 1, unmeasuredMessages: 1, ignored: 'secret' }, unrelated: 'ignored' },
+      },
+      expectedUsage: {
+        inputTokens: 65, outputTokens: 10, totalTokens: 90,
+        piAcp: { usageComplete: false, measuredMessages: 1, unmeasuredMessages: 1 },
+      },
+    },
+    {
       name: 'omits absent optional usage fields',
       wireUsage: {
         inputTokens: 100,
@@ -109,6 +131,29 @@ describe('AcpClient', () => {
     });
     expect(round.usage).toMatchObject({ source: 'acp', ...expectedUsage });
 
+    await client.close();
+  });
+
+  it.each([
+    null, [], 'bad', {}, { piAcp: null }, { piAcp: [] },
+    { piAcp: { usageComplete: true, measuredMessages: 1, unmeasuredMessages: 1 } },
+    { piAcp: { usageComplete: false, measuredMessages: 0, unmeasuredMessages: 1 } },
+    { piAcp: { usageComplete: false, measuredMessages: 1, unmeasuredMessages: -1 } },
+    { piAcp: { usageComplete: false, measuredMessages: 1.5, unmeasuredMessages: 1 } },
+    { piAcp: { usageComplete: false, measuredMessages: Number.MAX_SAFE_INTEGER + 1, unmeasuredMessages: 1 } },
+    { piAcp: { usageComplete: false, measuredMessages: '1', unmeasuredMessages: 1 } },
+    { piAcp: { usageComplete: false, measuredMessages: 1 } },
+  ])('ignores malformed Pi metadata without changing numeric usage: %j', async (meta) => {
+    const streams = createInProcessStreamPair();
+    startFakeAcpServer({
+      readable: streams.serverReadable, writable: streams.serverWritable,
+      onPrompt: () => ({ stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3, _meta: meta } }),
+    });
+    const client = AcpClient.create({ readable: streams.clientReadable, writable: streams.clientWritable });
+    await client.connect();
+    const session = await client.newSession('/tmp');
+    const result = await client.prompt(session, 'hello');
+    expect(result.usage).toEqual({ inputTokens: 2, outputTokens: 3 });
     await client.close();
   });
 

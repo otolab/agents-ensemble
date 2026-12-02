@@ -6,7 +6,7 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { acquireSessionMigrationReadLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { readWorkspaceAnchor } from '../workspace-run/slug-key.js';
 import { stat } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
 import {
@@ -199,6 +199,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
+import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
@@ -1239,6 +1240,8 @@ async function runConductorSessionWithStartupGuard(
     });
   }
 
+  const usageRunId = randomUUID();
+  let recordedUsageRun: RecordedUsageRun | undefined;
   const sessionUsageTracker = new SessionUsageTracker({
     contextLimitTokens: options.contextLimitTokens,
     trackCompactions:
@@ -2843,6 +2846,34 @@ async function runConductorSessionWithStartupGuard(
     }
   }
 
+  function captureUsageSnapshot() {
+    const usageSnapshot = sessionUsageTracker.getSessionSummary();
+    const modelsSnapshot = buildSessionModelsSummary({
+      backend: conductorBackend,
+      explicitConductorModelId: resolvedConductorModelId,
+      explicitConductorReasoning: conductorReasoning,
+      config: ensembleConfig,
+      workers,
+      usageTracker: sessionUsageTracker,
+    });
+    if (!workspaceSession) {
+      recordedUsageRun = {
+        runId: usageRunId,
+        startedAt: sessionLogger.startedAt,
+        snapshotAt: Date.now(),
+        models: {
+          conductor: { ...modelsSnapshot.conductor },
+          workers: modelsSnapshot.workers.map(({ model, ...worker }) => ({
+            ...worker,
+            ...(model ? { requestedModel: model } : {}),
+          })),
+        },
+        groups: sessionUsageTracker.getRecordedUsageGroups(),
+      };
+    }
+    return { usageSnapshot, modelsSnapshot };
+  }
+
   try {
     if (workers.length > 0 && !activeLazyWorkers) {
       sessionLogger.emit({
@@ -3464,8 +3495,10 @@ async function runConductorSessionWithStartupGuard(
         operatorRequestedExit ||
         operatorRequestedClose ||
         shutdownSignal.aborted;
+      // Capture tokens, source and models in one synchronous turn before cost I/O.
+      const { usageSnapshot, modelsSnapshot } = captureUsageSnapshot();
       const sessionUsage = await enrichSessionUsageWithCost(
-        sessionUsageTracker.getSessionSummary(),
+        usageSnapshot,
         skipUsageCostFetch
           ? undefined
           : async () => {
@@ -3477,14 +3510,7 @@ async function runConductorSessionWithStartupGuard(
         agentId: conductorHandle.conductor.agentId,
         escalations,
         openQuestions: openQuestions.list(),
-        sessionModels: buildSessionModelsSummary({
-          backend: conductorBackend,
-          explicitConductorModelId: resolvedConductorModelId,
-          explicitConductorReasoning: conductorReasoning,
-          config: ensembleConfig,
-          workers,
-          usageTracker: sessionUsageTracker,
-        }),
+        sessionModels: modelsSnapshot,
         sessionUsage:
           sessionUsage.totals.rounds > 0 ||
           sessionUsage.cost != null ||
@@ -3493,6 +3519,13 @@ async function runConductorSessionWithStartupGuard(
             : undefined,
       });
     }
+  } catch (error) {
+    // If the driver failed before producing a summary, capture what is available
+    // before teardown starts; do not let telemetry obscure the original error.
+    if (!recordedUsageRun && !workspaceSession) {
+      try { captureUsageSnapshot(); } catch { /* best effort */ }
+    }
+    throw error;
   } finally {
     disposeOperatorInput?.();
     disposeOperatorInput = undefined;
@@ -3746,6 +3779,23 @@ async function runConductorSessionWithStartupGuard(
       }
       teardownCompleted = true;
     } finally {
+      if (recordedUsageRun) {
+        try {
+          const path = sessionUsageHistoryPath({
+            repoRoot: options.repoRoot,
+            issueUrl: options.issueUrl,
+            conductorAgentId: conductorHandle.conductor.agentId,
+          });
+          const owner = ownershipLifecycle.getProvider();
+          const snapshot = recordedUsageRun;
+          await owner.runWrite((lease) => saveSessionUsageRun(path, snapshot, owner, lease));
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          try {
+            sessionLogger.emit({ type: 'harness.warning', message: `usage 履歴を保存できませんでした。今回の run は集計に含まれない場合があります。 error=${detail}` });
+          } catch { /* A failing observer must not interrupt teardown. */ }
+        }
+      }
       try {
         emitTeardownPhase('flushSessionResumeStore');
         await sessionStateWriteQueue;
