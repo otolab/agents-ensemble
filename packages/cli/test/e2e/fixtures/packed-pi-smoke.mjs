@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,7 @@ const cli = join(install, 'node_modules', '.bin', 'ensemble');
 const manifest = JSON.parse(await readFile(join(core, 'package.json'), 'utf8'));
 assert.equal(manifest.bin, undefined, 'core must not expose a bin');
 await access(join(core, 'assets', 'pi', 'pi-cli-env-wrapper.sh'), constants.X_OK);
-await assert.rejects(access(join(install, 'node_modules', '.bin', 'agents-ensemble-pi-cli-env-wrapper')),
+await assert.rejects(lstat(join(install, 'node_modules', '.bin', 'agents-ensemble-pi-cli-env-wrapper')),
   { code: 'ENOENT' });
 
 const root = await mkdtemp(join(tmpdir(), 'ensemble-packed-pi-'));
