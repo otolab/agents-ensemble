@@ -1,6 +1,6 @@
 {
   "name": "@agents-ensemble/core",
-  "version": "0.25.5",
+  "version": "0.26.0",
   "type": "module",
   "description": "Core types and orchestration logic for agents-ensemble",
   "main": "dist/index.js",
@@ -17,12 +17,18 @@
     "./operator-runtime": {
       "types": "./dist/operator-runtime.d.ts",
       "import": "./dist/operator-runtime.js"
+    },
+    "./unsent-attention": {
+      "types": "./dist/conductor/unsent-attention.d.ts",
+      "import": "./dist/conductor/unsent-attention.js"
     }
   },
   "scripts": {
     "build": "tsc --build && node scripts/copy-profiles.mjs",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:conductor-trace": "node scripts/run-conductor-trace-baseline.mjs",
+    "test:conductor-trace-wrapper": "node --test scripts/run-conductor-trace-baseline.test.mjs",
     "test:integration": "vitest run --config vitest.config.integration.ts",
     "prepublishOnly": "pnpm exec tsc --build --force && node scripts/copy-profiles.mjs"
   },

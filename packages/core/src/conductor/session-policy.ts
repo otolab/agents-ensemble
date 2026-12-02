@@ -1,5 +1,6 @@
 import type { ConductorSendResult } from './conductor-agent.js';
 import type { SessionEvent } from './session/session-event.js';
+import { assertConductorSessionEvent, assertConductorSessionEvents } from './session/conductor-session-event.js';
 import type { OpenQuestionRegistry } from '../escalation/open-question.js';
 import type { PermissionPipeline } from '../permission/permission-pipeline.js';
 import type { WorkerSession } from '../runtime/worker-session.js';
@@ -96,6 +97,8 @@ export interface IssueLoopDriverDecision {
 export function decideIssueLoopDriver(
   input: IssueLoopDriverDecisionInput,
 ): IssueLoopDriverDecision {
+  assertConductorSessionEvents(input.queue);
+  assertConductorSessionEvents(input.heldEvents);
   const transition = stepConductorCore(
     createConductorCoreState({
       issueLoop: input,
@@ -207,6 +210,8 @@ export function allowIdleOperatorMessages(input: {
   maxTurns: number;
   runningWorkers: number;
 }): boolean {
+  assertConductorSessionEvents(input.queue);
+  assertConductorSessionEvents(input.heldEvents);
   const transition = stepConductorCore(
     createConductorCoreState({
       issueLoop: {
@@ -242,6 +247,7 @@ export function canDispatchConductorSend(
   autonomousTurns: number,
   maxTurns: number,
 ): boolean {
+  assertConductorSessionEvent(event);
   const transition = stepConductorCore(
     createConductorCoreState({ autonomousTurns }),
     {
@@ -266,6 +272,7 @@ export function autonomousTurnsAfterConductorSend(
   event: SessionEvent,
   autonomousTurns: number,
 ): number {
+  assertConductorSessionEvent(event);
   const transition = stepConductorCore(
     createConductorCoreState({ autonomousTurns }),
     { type: 'dispatch.turnsAfterSend', event },
@@ -278,6 +285,7 @@ export function autonomousTurnsAfterConductorBatch(
   events: SessionEvent[],
   autonomousTurns: number,
 ): number {
+  assertConductorSessionEvents(events);
   const transition = stepConductorCore(
     createConductorCoreState({ autonomousTurns }),
     { type: 'dispatch.turnsAfterBatch', events },

@@ -1,6 +1,10 @@
-import { CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '@agents-ensemble/core/operator-runtime';
+import { assertConductorDispatchValue, CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '@agents-ensemble/core/operator-runtime';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_OPERATOR_AGENT_SCHEDULING } from '../config/operator-agent-config.js';
+
+function validateDispatch(value: unknown): void {
+  assertConductorDispatchValue(value);
+}
 
 export type OperatorDispatchPriority = 'open_question' | 'normal' | 'idle';
 
@@ -517,6 +521,25 @@ const realOperatorClock: OperatorClock = {
   clearTimeout: (timer) => clearTimeout(timer),
 };
 
+type ProvisionalUserCommit = { finish(): void; rollback(): void };
+const userCommitControllers = new WeakMap<OperatorDispatchQueue, (batch: OperatorDispatchBatch, events: readonly OperatorDispatchEvent[]) => ProvisionalUserCommit>();
+const rejectedDetachControllers = new WeakMap<OperatorDispatchQueue, (events: readonly OperatorDispatchEvent[]) => void>();
+
+/** Isolation-only: detach previously selected identities, never replay or validate rejected values. */
+export function detachRejectedOperatorSelection(queue: OperatorDispatchQueue, events: readonly OperatorDispatchEvent[]): void {
+  const detach = rejectedDetachControllers.get(queue);
+  if (!detach) throw new Error('Unsent attention requires the built-in dispatch queue.');
+  detach(events);
+}
+
+/** Keep selected user references in their original queue until the provider call starts. */
+export function beginProvisionalUserCommit(queue: OperatorDispatchQueue, batch: OperatorDispatchBatch, events: readonly OperatorDispatchEvent[]): ProvisionalUserCommit {
+  if (batch.sourceKey !== 'user') throw new Error('Selected user source changed before commit.');
+  const begin = userCommitControllers.get(queue);
+  if (!begin) throw new Error('Provisional user commit requires the built-in dispatch queue.');
+  return begin(batch, events);
+}
+
 export function createOperatorDispatchQueue(
   scheduling: OperatorDispatchScheduling = DEFAULT_OPERATOR_DISPATCH_SCHEDULING,
   clock: OperatorClock = realOperatorClock,
@@ -525,6 +548,10 @@ export function createOperatorDispatchQueue(
   let arrival = 0;
   let held: Extract<OperatorDispatchEvent, { type: 'report' }>[] = [];
   let pending: OperatorDispatchEvent[] = [];
+  let provisional: { batch: OperatorDispatchBatch; selected: Set<OperatorDispatchEvent>; ordered: OperatorDispatchEvent[]; hidden: boolean } | undefined;
+  const visiblePending = () => provisional?.hidden
+    ? pending.filter(event => !provisional!.selected.has(event))
+    : pending;
   const readyHeads = new WeakSet<OperatorDispatchEvent>();
   const deadlineReasons = new WeakMap<OperatorDispatchEvent, NonNullable<OperatorDispatchBatch['deadlineReason']>>();
   const inFlightReportIds = new Set<string>();
@@ -571,7 +598,7 @@ export function createOperatorDispatchQueue(
     reports: Extract<OperatorDispatchEvent, { type: 'report' }>[],
   ) => reports.sort(compareDispatchEvents);
   const eligibleReports = (now: number, ignoreFocus = false): OperatorDispatchEvent[] => {
-    if (scheduling.pushThreshold === undefined || !scheduling.reportWeights) return pending;
+    if (scheduling.pushThreshold === undefined || !scheduling.reportWeights) return visiblePending();
     const groups = new Map<string, Extract<OperatorDispatchEvent, { type: 'report' }>[]>();
     for (const event of pending) {
       if (event.type !== 'report') continue;
@@ -618,7 +645,7 @@ export function createOperatorDispatchQueue(
         eligible.add(id);
       }
     }
-    return pending.filter((event) => event.type === 'user' || eligible.has(event.conductorAgentId));
+    return visiblePending().filter((event) => event.type === 'user' || eligible.has(event.conductorAgentId));
   };
   const recordFocusDeferral = (
     state: OperatorDispatchState,
@@ -698,7 +725,7 @@ export function createOperatorDispatchQueue(
     for (const listener of [...listeners]) listener();
   };
 
-  return {
+  const queue: OperatorDispatchQueue = {
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1035,6 +1062,7 @@ export function createOperatorDispatchQueue(
       return [...counts].map(([conductorAgentId, count]) => ({ conductorAgentId, count }));
     },
     selectBatch(state, now = clock.now()) {
+      validateDispatch(pending);
       clearExpiredFocus(now);
       const selected = selectOperatorDispatchBatch(
         eligibleReports(now),
@@ -1089,6 +1117,14 @@ export function createOperatorDispatchQueue(
       return true;
     },
     commitBatch(batch, finalize) {
+      // Includes reports that arrived after selection while the watch lock was held.
+      // Check before formatting, removing, freezing, or persisting any of them.
+      validateDispatch(batch);
+      validateDispatch(pending);
+      if (provisional?.batch === batch && (batch.sourceKey !== 'user' || batch.events.length !== provisional.ordered.length ||
+          batch.events.some((event, i) => event !== provisional!.ordered[i] || event.type !== 'user'))) {
+        throw new Error('Selected user identities changed before commit.');
+      }
       let events = batch.events;
       if (batch.sourceKey !== 'user' && !batch.batchId) {
         const appendable = orderReports(
@@ -1137,9 +1173,14 @@ export function createOperatorDispatchQueue(
         }
       }
       const selected = new Set(events);
-      const previousLength = pending.length;
-      pending = pending.filter((event) => !selected.has(event));
-      if (pending.length === previousLength) return false;
+      if (!pending.some(event => selected.has(event))) return false;
+      if (provisional?.batch === batch && batch.sourceKey === 'user') {
+        provisional.selected = selected;
+        provisional.ordered = [...events];
+        provisional.hidden = true;
+      } else {
+        pending = pending.filter((event) => !selected.has(event));
+      }
       for (const event of events) {
         if (event.type === 'report' && event.reportId) {
           inFlightReportIds.add(event.reportId);
@@ -1185,7 +1226,7 @@ export function createOperatorDispatchQueue(
         string,
         Extract<OperatorDispatchEvent, { type: 'report' }>[]
       >();
-      for (const event of pending) {
+      for (const event of visiblePending()) {
         if (event.type === 'user') {
           nextUserReadyAt =
             nextUserReadyAt === undefined
@@ -1289,10 +1330,10 @@ export function createOperatorDispatchQueue(
       return held.length;
     },
     get pendingEventCount() {
-      return pending.length;
+      return visiblePending().length;
     },
     get pendingUserCount() {
-      return pending.filter((event) => event.type === 'user').length;
+      return visiblePending().filter((event) => event.type === 'user').length;
     },
     get conversationHold() {
       return conversationHold;
@@ -1316,4 +1357,37 @@ export function createOperatorDispatchQueue(
       return scheduling.batchMaxWaitMs;
     },
   };
+  rejectedDetachControllers.set(queue, events => {
+    const selected = new Set(events);
+    const remaining = pending.filter(event => !selected.has(event));
+    validateDispatch(remaining);
+    pending = remaining;
+    provisional = undefined;
+    notify();
+  });
+  userCommitControllers.set(queue, (batch, events) => {
+    if (provisional) throw new Error('A provisional user commit is already active.');
+    const active = { batch, selected: new Set<OperatorDispatchEvent>(), ordered: [...events], hidden: false };
+    provisional = active;
+    return {
+      finish() {
+        if (provisional !== active || !active.hidden) throw new Error('Stale provisional user commit.');
+        validateDispatch(pending);
+        validateDispatch(batch);
+        if (batch.sourceKey !== 'user' || batch.events.length !== active.ordered.length ||
+            batch.events.some((event, i) => event !== active.ordered[i] || event.type !== 'user')) {
+          throw new Error('Committed user selection changed before send.');
+        }
+        pending = pending.filter(event => !active.selected.has(event));
+        provisional = undefined;
+      },
+      rollback() {
+        if (provisional !== active) return;
+        const wasHidden = active.hidden;
+        provisional = undefined;
+        if (wasHidden) notify();
+      },
+    };
+  });
+  return queue;
 }

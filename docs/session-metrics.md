@@ -70,6 +70,8 @@
 | `lastResult` | `string?` | 直近 `conductor.send` の応答末尾 | 終了 JSON | 省略 |
 | `lastError` | `{ message, code? }?` | 直近 `conductor.send` 失敗 | 終了 JSON | 省略 |
 
+shutdown 後の観測専用 `conductor.send`（`late: true`）は上記の終了 summary や固定済み usage / model snapshot を変更しない。
+
 ### 2.2 worker ラウンド・失敗
 
 | フィールド | 型 | ソース | 出力先 | 未取得時 |

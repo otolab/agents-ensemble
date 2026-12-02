@@ -1,5 +1,18 @@
 # @agents-ensemble/cli
 
+## 0.26.0
+
+### Minor Changes
+
+- eda401f: Record Issue session run usage and include a recorded-runs-only token estimate in session exports.
+
+### Patch Changes
+
+- Updated dependencies [99ed26a]
+- Updated dependencies [eda401f]
+  - @agents-ensemble/core@0.26.0
+  - @agents-ensemble/operator-agent@0.8.6
+
 ## 0.25.5
 
 ### Patch Changes

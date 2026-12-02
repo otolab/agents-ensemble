@@ -146,6 +146,8 @@ export interface ConductorSendProgressEvent {
 
 export interface ConductorSendEvent {
   type: 'conductor.send';
+  /** Observation after shutdown settled the attempt unknown; not a new settlement. */
+  late?: true;
   sendCount: number;
   runId: string;
   status: string;

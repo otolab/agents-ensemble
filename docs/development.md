@@ -40,6 +40,8 @@ pnpm install --frozen-lockfile
 
 テストレベルの定義と使い分けは [testing-strategy.md](testing-strategy.md) を参照する。
 
+テスト用の `home` や `userEnsembleRoot` の指定だけでは、継承した `PI_CODING_AGENT_DIR` 等による実ユーザー設定へのアクセスを防げない。Pi setup / resource test は `env` も明示し、一時 HOME と一時 Pi / Ensemble root を使う。session test で ownership lock を扱う場合は test ごとに user root を分ける。実ユーザー設定を fixture として使わない。広範な suite を不明な環境で実行する場合は、環境を最小化した上で書き込み先を worktree と専用 temporary directory に制限し、必要な通信も個別に確認する。環境変数の隔離だけで子 process のファイル書き込みは防げない。Unix socket を使う test と localhost TCP / 実認証を使う integration・e2e は、必要な権限と検証範囲を分ける。
+
 ```bash
 # unittest（CI 必須）
 pnpm test:run

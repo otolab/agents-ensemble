@@ -30,6 +30,8 @@ conductor セッションには性質の異なる出力が混在する。
 
 **原則**: 観測は `SessionLogger` に集約し、**sink** で出力先・フォーマットを分離する。resume に必要な harness 状態は SessionResumeStore（JSON）と open question YAML に永続化し、operator 向けの statusLine は session-state YAML に保存する（会話本文は SDK / ACP 側）。
 
+shutdown により in-flight send を結果不明として停止した後、provider の結果が届けば `late: true` の `conductor.send` を観測用に通知する。これは best effort で、lease の再決済、入力や GitHub 更新の acknowledgement、確定済み usage / model snapshot や終了 summary の更新、再送は行わない。worker 件数は shutdown 時点の値であり、それ以後の活動を含まない。process 終了後の通知は保証しない。
+
 `conductor.send` は status によって表示チャネルが分かれる。`status=finished` の `result` は
 conductor が実際に返した応答なので対話チャネル（`conductor>` / TUI 活動ログの
 `conductor`）に表示する。一方、`status=error` は SDK / transport が応答を返せなかった

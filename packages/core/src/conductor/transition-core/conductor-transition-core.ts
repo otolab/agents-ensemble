@@ -10,7 +10,8 @@ import type {
   ConductorInboxCoreState,
 } from './conductor-inbox-transition-core.js';
 import { CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '../conductor-recovery-constants.js';
-import type { SessionEvent } from '../session/session-event.js';
+import type { ConductorSessionEvent as SessionEvent } from '../session/conductor-session-event.js';
+import { assertBoundaryValue, type BoundaryValue } from './boundary-value.js';
 
 export const DEFAULT_DISPATCH_HOLD_REMINDER_MS = 1_800_000;
 
@@ -35,12 +36,8 @@ export type ConductorCoreLease =
       readonly id?: number;
       /** Durable inbox sends share the same single-send lease. */
       readonly purpose?: 'durableInbox';
-      /**
-       * Opaque payload kept by the lease until its matching result. The reducer
-       * does not inspect it; ADR 0092's JSON-serializability requirement is not
-       * established by this `unknown` type (follow-up: #956).
-       */
-      readonly payload: unknown;
+      /** Payload kept unchanged by the lease until its matching result. */
+      readonly payload: BoundaryValue;
     }
   | {
       readonly kind: 'reconnect';
@@ -117,11 +114,8 @@ export type ConductorCoreObservation =
 
 export type ConductorCoreAction =
   | ConductorInboxCoreAction
-  /**
-   * The reducer forwards this opaque payload unchanged. `unknown` does not
-   * establish ADR 0092's JSON-serializability requirement; see #956.
-   */
-  | { type: 'startSend'; attemptId: string; payload: unknown }
+  /** The reducer forwards this payload unchanged. */
+  | { type: 'startSend'; attemptId: string; payload: BoundaryValue }
   | { type: 'startReconnect'; attemptId: string }
   | { type: 'dispatchSelection'; result?: SelectDispatchBatchResult }
   | { type: 'dispatchGate'; allowed: boolean }
@@ -227,11 +221,8 @@ export type ConductorCoreEvent =
       type: 'send.requested';
       attemptId: string;
       id: number;
-      /**
-       * Opaque input copied into the send lease and `startSend` action. The
-       * reducer makes no JSON-serializability check; see #956.
-       */
-      payload: unknown;
+      /** Input copied unchanged into the send lease and `startSend` action. */
+      payload: BoundaryValue;
     }
   | {
       type: 'send.started';
@@ -1075,6 +1066,9 @@ export function stepConductorCore(
       ) {
         return { state, effects: transition.effects };
       }
+      // The action is an interface rather than an index-signature object;
+      // validate it before using the same object as a boundary payload.
+      assertBoundaryValue(startEffect.action);
       return {
         state: {
           ...state,
@@ -1201,8 +1195,14 @@ export function stepConductorCore(
   }
 }
 
-function applySendResultLifecycle(
-  state: ConductorCoreState,
+interface SendResultLifecycleFields {
+  readonly agentAvailable: boolean;
+  readonly attentionAttemptId?: string;
+  readonly lastFailureClass?: ConductorRecoveryFailureClass;
+}
+
+export function applySendResultLifecycle<T extends SendResultLifecycleFields>(
+  state: T,
   result: {
     readonly attemptId: string;
     readonly completed: boolean;
@@ -1210,7 +1210,7 @@ function applySendResultLifecycle(
     readonly agentAvailable?: boolean;
     readonly requiresConfirmation?: boolean;
   },
-): ConductorCoreState {
+): Omit<T, keyof SendResultLifecycleFields> & SendResultLifecycleFields {
   return {
     ...state,
     ...(result.agentAvailable !== undefined

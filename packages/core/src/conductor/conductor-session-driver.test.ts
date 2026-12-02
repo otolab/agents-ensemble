@@ -7,6 +7,7 @@ import type { ConductorAgentHandle } from './conductor-send-reconnect.js';
 import type { CursorBootstrapState } from './cursor-bootstrap-state.js';
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
+import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSessionDriver } from './conductor-session-driver.js';
 import type { SessionEvent } from './session/session-event.js';
 import { createSetDispatchHoldTool } from '../dispatch/set-dispatch-hold-tool.js';
@@ -206,6 +207,253 @@ describe('runConductorSessionDriver', () => {
     } finally {
       recoveryInbox.dispose();
     }
+  });
+
+  it('releases the reservation and retains the selected event when beginSend rejects a mutated payload', async () => {
+    const eventQueue = new SessionEventQueue();
+    const operatorMessage = { type: 'operator.message' as const, text: 'keep on validation failure' };
+    eventQueue.enqueue(operatorMessage);
+    const recoveryInbox = new ConductorRecoveryInbox();
+    const reserve = recoveryInbox.reserve.bind(recoveryInbox);
+    const reserveSpy = vi.spyOn(recoveryInbox, 'reserve').mockImplementation((texts) => {
+      const result = reserve(texts);
+      Object.assign(operatorMessage, { invalid: () => undefined });
+      return result;
+    });
+    const releaseSpy = vi.spyOn(recoveryInbox, 'release');
+    const send = vi.fn();
+    const shutdown = new AbortController();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }),
+        skipInitialSend: true,
+        operatorCanInspectRecovery: true,
+        recoveryInbox, shutdownSignal: shutdown.signal,
+        onUnsentDispatchBatch: () => shutdown.abort(),
+      });
+      const result = reserveSpy.mock.results[0]?.value;
+      if (!result?.ok || !result.reservation) throw new Error('expected reservation');
+      expect(releaseSpy).toHaveBeenCalledExactlyOnceWith(result.reservation);
+      expect(releaseSpy.mock.results[0]?.value).toBe(true);
+      const retained = listUnsentAttention().at(-1)!;
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(operatorMessage);
+      expect(eventQueue.snapshot()).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      recoveryInbox.dispose();
+    }
+  });
+
+  it('isolates a selection even when the reservation notification mutates and throws', async () => {
+    const event = { type: 'operator.message' as const, text: 'reservation notification' };
+    const eventQueue = new SessionEventQueue(); eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle();
+    const shutdown = new AbortController();
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const unsubscribe = inbox.subscribe(() => { Object.assign(event, { invalid: Infinity }); throw new Error('notification failed'); });
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true, operatorCanInspectRecovery: true,
+        recoveryInbox: inbox, dispatchLifecycle: lifecycle, shutdownSignal: shutdown.signal,
+        onUnsentDispatchBatch: () => shutdown.abort(),
+      });
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained.reason).toBe('invalid-boundary-before-send');
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(eventQueue.snapshot()).toEqual([]);
+      expect(lifecycle.state).toBe('attention');
+      expect(send).not.toHaveBeenCalled();
+      unsubscribe();
+      const slots = Array.from({ length: 4 }, () => inbox.reserve(['next']));
+      expect(slots.every(slot => slot.ok)).toBe(true);
+      for (const slot of slots) if (slot.ok && slot.reservation) inbox.release(slot.reservation);
+    } finally { unsubscribe(); inbox.dispose(); }
+  });
+
+  it('sends normally when a valid metadata mutation does not change the prepared input', async () => {
+    const event = { type: 'operator.message' as const, text: 'unchanged input' };
+    const eventQueue = new SessionEventQueue(); eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const shutdown = new AbortController();
+    const send = vi.fn().mockResolvedValue({ runId: 'valid', status: 'finished' });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const unsent = vi.fn();
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true, recoveryInbox: inbox,
+        operatorCanInspectRecovery: true, shutdownSignal: shutdown.signal, onUnsentDispatchBatch: unsent,
+        onSendStarted: () => Object.assign(event, { metadata: 'valid' }),
+        onDispatchBatchSettled: () => shutdown.abort(),
+      });
+      expect(send).toHaveBeenCalledOnce();
+      expect(unsent).not.toHaveBeenCalled();
+      expect(eventQueue.snapshot()).toEqual([]);
+    } finally { inbox.dispose(); }
+  });
+
+  it('retains a selected event if onSendStarted makes it invalid before the provider send', async () => {
+    const event = { type: 'operator.message' as const, text: 'must remain recoverable' };
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle();
+    const send = vi.fn();
+    const settled = vi.fn();
+    const shutdown = new AbortController();
+    let failure: Error & { cleanupError?: unknown };
+    const unsent = vi.fn(({ error }: { error: Error }) => { failure = error; shutdown.abort(); throw new Error('notification failed'); });
+    const release = vi.spyOn(inbox, 'release');
+    const later = { type: 'operator.message' as const, text: 'arrived during callback' };
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
+        operatorCanInspectRecovery: true, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        shutdownSignal: shutdown.signal, onDispatchBatchSettled: settled, onUnsentDispatchBatch: unsent,
+        onSendStarted: () => { eventQueue.enqueue(later); Object.assign(event, { invalid: Infinity }); },
+      });
+      const retained = listUnsentAttention().at(-1)!;
+      expect(failure!.message).toContain(retained.id);
+      expect(failure!.message).toContain('not sent');
+      expect(failure!.message).toContain('invalid-boundary-before-send');
+      expect(failure!.cleanupError).toEqual(expect.any(Error));
+      expect(retained).toMatchObject({ attemptId: '1', location: 'process-memory', outcome: 'not-sent' });
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(send).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+      expect(lifecycle.state).toBe('attention');
+      expect(lifecycle.canDispatch).toBe(false);
+      expect(settled).not.toHaveBeenCalled();
+      expect(unsent).toHaveBeenCalledOnce();
+      expect(eventQueue.snapshot()).toEqual([later]);
+    } finally { inbox.dispose(); }
+  });
+
+  it('settles the selected receipt if a reservation notification invalidates its shared event', async () => {
+    const event = { type: 'operator.message' as const, text: 'before reserve' };
+    const eventQueue = new SessionEventQueue(); eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const reserve = inbox.reserve.bind(inbox);
+    vi.spyOn(inbox, 'reserve').mockImplementation(texts => {
+      const result = reserve(texts);
+      Object.assign(event, { invalid: Infinity });
+      return result;
+    });
+    const release = vi.spyOn(inbox, 'release');
+    const send = vi.fn();
+    const shutdown = new AbortController();
+    const settled = vi.fn(() => shutdown.abort());
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
+        operatorCanInspectRecovery: true, recoveryInbox: inbox, shutdownSignal: shutdown.signal, onUnsentDispatchBatch: settled,
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledOnce();
+      expect(settled.mock.calls[0]![0]).toMatchObject({ events: [event], error: expect.any(Error) });
+      const retained = listUnsentAttention().at(-1)!;
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(eventQueue.snapshot()).toEqual([]);
+    } finally { inbox.dispose(); }
+  });
+
+  it('does not send stale formatted input when a shared event changes validly in onSendStarted', async () => {
+    const event = { type: 'operator.message' as const, text: 'before' };
+    const eventQueue = new SessionEventQueue(); eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const send = vi.fn();
+    const shutdown = new AbortController();
+    const settled = vi.fn(() => shutdown.abort());
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
+        operatorCanInspectRecovery: true, recoveryInbox: inbox, shutdownSignal: shutdown.signal, onUnsentDispatchBatch: settled,
+        onSendStarted: () => { event.text = 'after'; },
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(settled).toHaveBeenCalledOnce();
+      const retained = listUnsentAttention().at(-1)!;
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(eventQueue.snapshot()).toEqual([]);
+    } finally { inbox.dispose(); }
+  });
+
+  it('retains a held event if it becomes invalid before the provider send', async () => {
+    const event = { type: 'worker.completed' as const, result: { name: 'worker', acpSessionId: 's', status: 'finished' as const, result: 'held' } };
+    const held = createDispatchHoldState();
+    held.heldEvents.push(event);
+    const eventQueue = new SessionEventQueue();
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle();
+    const send = vi.fn();
+    const shutdown = new AbortController();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    try {
+      await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true, dispatchHoldState: held,
+        operatorCanInspectRecovery: true, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        shutdownSignal: shutdown.signal, onUnsentDispatchBatch: () => shutdown.abort(),
+        onSendStarted: () => { Object.assign(event, { invalid: Infinity }); },
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(lifecycle.state).toBe('attention');
+      const retained = listUnsentAttention().at(-1)!;
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
+      expect(held.heldEvents).toEqual([]);
+    } finally { inbox.dispose(); }
+  });
+
+  it.each(['finished', 'error'] as const)('preserves %s across post-send mutation and notification failure', async (status) => {
+    const event = { type: 'operator.message' as const, text: 'retained operator input' };
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue(event);
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle();
+    const release = vi.spyOn(inbox, 'release');
+    const commit = vi.spyOn(inbox, 'commit');
+    let unsubscribe = () => {};
+    const result = { runId: 'known-result', status, result: 'actual result' };
+    const send = vi.fn(() => {
+      Object.assign(event, { invalid: Infinity });
+      if (status === 'error') unsubscribe = inbox.subscribe(() => { throw new Error('post-commit notification'); });
+      return Promise.resolve(result);
+    });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const delivered = vi.fn();
+    const settled = vi.fn();
+    try {
+      let error: (Error & { sendResult?: unknown }) | undefined;
+      try {
+        await runConductorSessionDriver({
+          ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
+          operatorCanInspectRecovery: true, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+          onSendComplete: () => { throw new Error('completion notification'); },
+          onWorkerFailuresDelivered: delivered, onDispatchBatchSettled: settled,
+        });
+      } catch (caught) { error = caught as typeof error; }
+      expect(error?.message).toContain(`send result was ${status}`);
+      expect(error?.sendResult).toBe(result);
+      expect(send).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ events: [event], result });
+      expect(lifecycle.state).toBe(status === 'finished' ? 'ready' : 'attention');
+      if (status === 'finished') {
+        expect(delivered).toHaveBeenCalledExactlyOnceWith([event]);
+        expect(release).toHaveBeenCalledOnce();
+        expect(commit).not.toHaveBeenCalled();
+      } else {
+        expect(delivered).not.toHaveBeenCalled();
+        expect(commit).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled();
+        expect(inbox.list()).toHaveLength(1);
+      }
+    } finally { unsubscribe(); inbox.dispose(); }
   });
 
   it('continues the leased send through synchronous shutdown reentry after queue removal', async () => {
@@ -2044,11 +2292,9 @@ describe('runConductorSessionDriver', () => {
       ]);
 
       resolveResume(lateAgent);
-      await vi.waitFor(() =>
-        expect(driverOptions.onSendComplete).toHaveBeenCalledTimes(2),
-      );
+      await vi.waitFor(() => expect(lateAgentClose).toHaveBeenCalledOnce());
+      expect(driverOptions.onSendComplete).toHaveBeenCalledOnce();
       expect(driverOptions.conductorHandle.conductor).toBe(conductor);
-      expect(lateAgentClose).toHaveBeenCalledOnce();
       expect(resumedSend).not.toHaveBeenCalled();
       expect(originalClose).toHaveBeenCalledOnce();
     } finally {
@@ -3505,6 +3751,43 @@ describe('runConductorSessionDriver', () => {
     });
   });
 
+  it('settles an unknown shutdown and its receipt even if reservation release notification throws', async () => {
+    let resolveSend!: (value: { runId: string; status: string; result: string }) => void;
+    const slowSend = new Promise<{ runId: string; status: string; result: string }>(resolve => { resolveSend = resolve; });
+    const send = vi.fn().mockReturnValue(slowSend);
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const eventQueue = new SessionEventQueue();
+    const event = { type: 'operator.message' as const, text: 'retain receipt' }; eventQueue.enqueue(event);
+    const shutdown = new AbortController();
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const release = inbox.release.bind(inbox);
+    vi.spyOn(inbox, 'release').mockImplementation(reservation => { release(reservation); throw new Error('release notification'); });
+    const settled = vi.fn();
+    const late = vi.fn();
+    try {
+      const driver = runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
+        shutdownSignal: shutdown.signal, operatorCanInspectRecovery: true, recoveryInbox: inbox,
+        dispatchLifecycle: lifecycle, onDispatchBatchSettled: settled, onLateSendComplete: late,
+      });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      shutdown.abort();
+      await expect(driver).rejects.toThrow('cleanup or notification failed');
+      expect(lifecycle.state).toBe('attention');
+      expect(settled).toHaveBeenCalledOnce();
+      expect(settled.mock.calls[0]![0]).toMatchObject({ events: [event], error: expect.any(Error) });
+      expect(lifecycle.confirmRecovery()).toBe(true);
+      const nextLease = lifecycle.beginSend({ events: [], sourceKey: 'next', operatorInputTexts: [] })!;
+      resolveSend({ runId: 'late', status: 'finished', result: 'late result' });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(late).toHaveBeenCalledWith(expect.objectContaining({ runId: 'late', status: 'finished', result: 'late result' }));
+      expect(settled).toHaveBeenCalledOnce();
+      expect(lifecycle.state).toBe('in_flight');
+      lifecycle.settleSend(nextLease, { completed: true });
+    } finally { inbox.dispose(); }
+  });
+
   it('stops with interrupted when shutdown aborts during the initial conductor send', async () => {
     let resolveInitialSend!: (value: {
       runId: string;
@@ -3532,12 +3815,15 @@ describe('runConductorSessionDriver', () => {
     const shutdown = new AbortController();
     const dispatchLifecycle = new ConductorDispatchLifecycle();
     const onSendComplete = vi.fn();
+    const onLateSendComplete = vi.fn(() => { throw new Error('late observer failed'); });
+    const baseOptions = createDriverOptions({ eventQueue, conductor });
 
     const driverPromise = runConductorSessionDriver({
-      ...createDriverOptions({ eventQueue, conductor }),
+      ...baseOptions,
       dispatchLifecycle,
       shutdownSignal: shutdown.signal,
       onSendComplete,
+      onLateSendComplete,
     });
 
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
@@ -3553,15 +3839,27 @@ describe('runConductorSessionDriver', () => {
         text: 'must remain queued during bootstrap',
       }),
     ]);
-    expect(dispatchLifecycle.state).toBe('in_flight');
+    expect(dispatchLifecycle.state).toBe('attention');
+    expect(dispatchLifecycle.confirmRecovery()).toBe(true);
+    const nextLease = dispatchLifecycle.beginSend({ events: [], sourceKey: 'next', operatorInputTexts: [] })!;
+    // Work from a later attempt must not be attributed to the abandoned send.
+    baseOptions.workerDispatches.push({} as never);
+    baseOptions.workerFailures.push({} as never);
 
     resolveInitialSend({
       runId: 'run-initial',
       status: 'finished',
       result: 'late bootstrap completion',
     });
-    await vi.waitFor(() => expect(dispatchLifecycle.state).toBe('ready'));
-    expect(onSendComplete).toHaveBeenCalledOnce();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(dispatchLifecycle.state).toBe('in_flight');
+    expect(onSendComplete).not.toHaveBeenCalled();
+    expect(onLateSendComplete).toHaveBeenCalledOnce();
+    expect(onLateSendComplete).toHaveBeenCalledWith(expect.objectContaining({
+      runId: 'run-initial', status: 'finished', result: 'late bootstrap completion',
+      workerDispatches: 0, workerFailures: 0,
+    }));
+    dispatchLifecycle.settleSend(nextLease, { completed: true });
     expect(send).toHaveBeenCalledTimes(1);
   });
 

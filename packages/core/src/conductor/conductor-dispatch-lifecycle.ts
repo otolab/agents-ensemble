@@ -1,4 +1,11 @@
 import type { ConductorSendResult } from './conductor-agent.js';
+import { settleSendAttemptControl, type SendAttemptControl, type SendAttemptOutcome } from './conductor-dispatch-control.js';
+import {
+  assertBoundaryValue,
+  type BoundaryCompatible,
+  type BoundaryPayload,
+  type BoundaryRoot,
+} from './transition-core/boundary-value.js';
 import {
   classifyConductorRecoveryFailure,
   type ConductorRecoveryAttemptMetadata,
@@ -26,7 +33,7 @@ export type ConductorDispatchState =
   | 'unavailable'
   | 'attention';
 
-export interface ConductorDispatchLease<T> {
+export interface ConductorDispatchLease<T extends BoundaryRoot & BoundaryCompatible<T>> {
   readonly id: number;
   readonly attemptId: string;
   readonly kind: 'send';
@@ -41,7 +48,7 @@ export interface ConductorReconnectLease {
   readonly token: symbol;
 }
 
-export interface SettleConductorDispatchInput<T> {
+export interface SettleConductorDispatchInput<T extends BoundaryRoot & BoundaryCompatible<T>> {
   lifecycle: ConductorDispatchLifecycle<T>;
   lease: ConductorDispatchLease<T>;
   inbox?: ConductorRecoveryInbox;
@@ -68,98 +75,99 @@ export interface SettleConductorDispatchResult {
   completed: boolean;
   failureClass?: ConductorRecoveryFailureClass;
   snapshot?: ConductorRecoverySnapshotSummary;
+  /** Cleanup/notification failed; caller must report and stop after any success ack. */
+  settlementIssue?: 'recovery-commit-failed' | 'recovery-release-failed' | 'lifecycle-notification-failed';
 }
+
+const claimSendAttempt = Symbol('claimSendAttempt');
+const finishSendAttempt = Symbol('finishSendAttempt');
 
 /**
  * Applies one final send result to the shared lifecycle and optional inbox.
  * Workflow queues retain their own event-specific acknowledgement behavior.
  */
-export function settleConductorDispatch<T>(
+export function settleConductorDispatch<T extends BoundaryRoot & BoundaryCompatible<T>>(
   input: SettleConductorDispatchInput<T>,
 ): SettleConductorDispatchResult {
   const completed = isConductorDispatchCompletedCore(
     input.result.status,
     input.workflow,
   );
-  if (completed) {
-    if (input.reservation) input.inbox?.release(input.reservation);
-    input.lifecycle.settleSend(input.lease, { completed: true });
-    return { completed: true };
+  const failureClass = completed ? undefined : classifyConductorRecoveryFailure(input.result);
+  if ((input.agentAvailable !== undefined && typeof input.agentAvailable !== 'boolean') ||
+      (input.requiresConfirmation !== undefined && typeof input.requiresConfirmation !== 'boolean')) {
+    throw new TypeError('Invalid conductor send control outcome.');
   }
-
-  const failureClass = classifyConductorRecoveryFailure(input.result);
+  // Claim before touching reservations; listener reentrancy and stale callbacks cannot
+  // release or commit another attempt's data.
+  input.lifecycle[claimSendAttempt](input.lease);
   let snapshot: ConductorRecoverySnapshotSummary | undefined;
-  const shouldCapture = input.captureFailure !== false;
-  if (shouldCapture && input.operatorInputTexts.length > 0) {
-    if (!input.inbox || !input.reservation) {
-      throw new Error(
-        'Operator input failed without an admitted recovery inbox reservation.',
-      );
+  let settlementIssue: SettleConductorDispatchResult['settlementIssue'];
+  let committed = false;
+  const recoveryId = `conductor-recovery-${input.lease.attemptId}`;
+  try {
+    if (!completed && input.captureFailure !== false && input.operatorInputTexts.length > 0) {
+      if (!input.inbox || !input.reservation ||
+          input.operatorInputTexts.reduce((total, text) => total + Buffer.byteLength(text, 'utf8'), 0) > CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT) {
+        throw new Error('Recovery input could not be committed.');
+      }
+      const metadata: ConductorRecoveryAttemptMetadata = {
+        recoveryId, workflow: input.workflow, backend: input.backend, sendCount: input.sendCount,
+        ...(input.result.runId ? { runId: input.result.runId } : {}),
+        sourceKey: input.sourceKey, eventTypes: [...new Set(input.eventTypes)],
+        status: input.result.status, failureClass: failureClass!,
+        ...(input.automaticReconnect ? { automaticReconnect: { ...input.automaticReconnect } } : {}),
+        automaticRetryAttempts: 0, toolCallStarted: input.toolCallStarted,
+      };
+      snapshot = input.inbox.commit(input.reservation, metadata, input.operatorInputTexts);
+      if (!snapshot) throw new Error('Recovery input could not be committed.');
+      committed = true;
     }
-    if (
-      input.operatorInputTexts.reduce(
-        (total, text) => total + Buffer.byteLength(text, 'utf8'),
-        0,
-      ) > CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT
-    ) {
-      throw new Error(
-        'Operator input exceeded the recovery admission limit after selection.',
-      );
+  } catch {
+    settlementIssue = 'recovery-commit-failed';
+    // A listener can throw *after* commit installed the snapshot. Never re-commit.
+    try {
+      snapshot = input.inbox?.list().find(item => item.recoveryId === recoveryId);
+      committed = snapshot !== undefined;
+    } catch { /* The location remains uncertain and must be reported. */ }
+  } finally {
+    if (input.reservation && input.inbox && !committed) {
+      try { input.inbox.release(input.reservation); }
+      catch { settlementIssue ??= 'recovery-release-failed'; }
     }
-    const metadata: ConductorRecoveryAttemptMetadata = {
-      recoveryId: `conductor-recovery-${input.lease.attemptId}`,
-      workflow: input.workflow,
-      backend: input.backend,
-      sendCount: input.sendCount,
-      ...(input.result.runId ? { runId: input.result.runId } : {}),
-      sourceKey: input.sourceKey,
-      eventTypes: [...new Set(input.eventTypes)],
-      status: input.result.status,
-      failureClass,
-      ...(input.automaticReconnect
-        ? { automaticReconnect: { ...input.automaticReconnect } }
-        : {}),
-      automaticRetryAttempts: 0,
-      toolCallStarted: input.toolCallStarted,
-    };
-    snapshot = input.inbox.commit(
-      input.reservation,
-      metadata,
-      input.operatorInputTexts,
-    );
-    if (!snapshot) {
-      throw new Error(
-        'Could not commit a reserved operator input to the recovery inbox.',
-      );
+    try {
+      input.lifecycle[finishSendAttempt](input.lease, {
+        completed,
+        ...(failureClass ? { failureClass } : {}),
+        ...(input.agentAvailable !== undefined ? { agentAvailable: input.agentAvailable } : {}),
+        ...(settlementIssue && !completed ? { requiresConfirmation: true } :
+          input.requiresConfirmation !== undefined ? { requiresConfirmation: input.requiresConfirmation } : {}),
+      });
+    } catch (error) {
+      // A listener can throw only after the terminal state has been committed.
+      if (input.lifecycle.state === 'in_flight') throw error;
+      settlementIssue ??= 'lifecycle-notification-failed';
     }
-  } else if (input.reservation) {
-    input.inbox?.release(input.reservation);
   }
-
-  input.lifecycle.settleSend(input.lease, {
-    completed: false,
-    failureClass,
-    ...(input.agentAvailable !== undefined
-      ? { agentAvailable: input.agentAvailable }
-      : {}),
-    ...(input.requiresConfirmation !== undefined
-      ? { requiresConfirmation: input.requiresConfirmation }
-      : {}),
-  });
-  return { completed: false, failureClass, ...(snapshot ? { snapshot } : {}) };
+  return { completed, ...(failureClass ? { failureClass } : {}),
+    ...(snapshot ? { snapshot } : {}), ...(settlementIssue ? { settlementIssue } : {}) };
 }
 
 /**
  * Owns the single in-flight conductor operation and its post-failure gate.
  * Workflow queues keep their selectors and settle their own event types.
  */
-export class ConductorDispatchLifecycle<T> {
+export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompatible<T>> {
   private sequence = 0;
+  // Payload remains on the caller's lease; only attempt identity is retained here.
   private coreState: ConductorCoreState = createConductorCoreState();
+  private activeSend: SendAttemptControl['lease'] | undefined;
   private activeToken: symbol | undefined;
+  private settlingSend = false;
   private readonly listeners = new Set<() => void>();
 
   get state(): ConductorDispatchState {
+    if (this.activeSend) return 'in_flight';
     return dispatchStateFromCore(this.coreState);
   }
 
@@ -180,7 +188,7 @@ export class ConductorDispatchLifecycle<T> {
   }
 
   get canDispatch(): boolean {
-    return canDispatchConductorCore(this.coreState);
+    return !this.settlingSend && !this.activeSend && canDispatchConductorCore(this.coreState);
   }
 
   subscribe(listener: () => void): () => void {
@@ -188,7 +196,8 @@ export class ConductorDispatchLifecycle<T> {
     return () => this.listeners.delete(listener);
   }
 
-  beginSend(payload: T): ConductorDispatchLease<T> | undefined {
+  beginSend(payload: T & BoundaryPayload<T>): ConductorDispatchLease<T> | undefined {
+    assertBoundaryValue(payload);
     if (!this.canDispatch) return undefined;
     const id = this.sequence + 1;
     const attemptId = String(id);
@@ -209,10 +218,19 @@ export class ConductorDispatchLifecycle<T> {
     ) {
       return undefined;
     }
+    const previousState = this.coreState;
     this.sequence = id;
-    this.coreState = transition.state;
+    this.coreState = { ...transition.state, lease: undefined };
+    this.activeSend = { id, attemptId, kind: 'send' };
     this.activeToken = token;
-    this.notify();
+    try {
+      this.notify();
+    } catch (error) {
+      this.coreState = previousState;
+      this.activeSend = undefined;
+      this.activeToken = undefined;
+      throw error;
+    }
     return {
       id,
       attemptId,
@@ -223,7 +241,7 @@ export class ConductorDispatchLifecycle<T> {
   }
 
   beginReconnect(): ConductorReconnectLease | undefined {
-    if (this.coreState.lease !== undefined) return undefined;
+    if (this.settlingSend || this.activeSend || this.coreState.lease !== undefined) return undefined;
     const id = this.sequence + 1;
     const attemptId = String(id);
     const token = Symbol(`conductor-reconnect-${id}`);
@@ -260,21 +278,54 @@ export class ConductorDispatchLifecycle<T> {
       requiresConfirmation?: boolean;
     },
   ): void {
+    this[claimSendAttempt](lease);
+    this[finishSendAttempt](lease, outcome);
+  }
+
+  /** Gate dispatch when a selected input is rejected before a lease exists. */
+  markUnleasedUnsentAttention(): void {
+    if (!this.canDispatch || this.coreState.lease !== undefined) throw new Error('Cannot mark unsent attention during another operation.');
+    const attemptId = String(++this.sequence);
+    const state = { ...this.coreState, attentionAttemptId: attemptId };
+    assertBoundaryValue(state);
+    this.coreState = state;
+    this.notify();
+  }
+
+  /** Only for a matching attempt whose actual send was not started. */
+  abortUnsent(lease: ConductorDispatchLease<T>): void {
+    this[claimSendAttempt](lease);
+    try {
+      this.activeSend = undefined;
+      this.activeToken = undefined;
+      this.notify();
+    } finally { this.settlingSend = false; }
+  }
+
+  [claimSendAttempt](lease: ConductorDispatchLease<T>): void {
     this.assertActiveLease(lease, 'send');
-    this.applyCoreEvent({
-      type: 'send.result',
-      attemptId: lease.attemptId,
-      completed: outcome.completed,
-      ...(outcome.failureClass
-        ? { failureClass: outcome.failureClass }
-        : {}),
-      ...(outcome.agentAvailable !== undefined
-        ? { agentAvailable: outcome.agentAvailable }
-        : {}),
-      ...(outcome.requiresConfirmation !== undefined
-        ? { requiresConfirmation: outcome.requiresConfirmation }
-        : {}),
-    });
+    if (this.settlingSend) throw new Error('Conductor send settlement is already in progress.');
+    this.settlingSend = true;
+  }
+
+  [finishSendAttempt](lease: ConductorDispatchLease<T>, outcome: SendAttemptOutcome): void {
+    if (!this.settlingSend) throw new Error('Conductor send settlement was not claimed.');
+    try { this.finishSend(lease, outcome); }
+    finally { this.settlingSend = false; }
+  }
+
+  private finishSend(lease: ConductorDispatchLease<T>, outcome: SendAttemptOutcome): void {
+    this.assertActiveLease(lease, 'send');
+    const control = settleSendAttemptControl({
+      lease: this.activeSend!,
+      agentAvailable: this.coreState.agentAvailable,
+      attentionAttemptId: this.coreState.attentionAttemptId,
+      lastFailureClass: this.coreState.lastFailureClass,
+    }, outcome);
+    const nextState = { ...this.coreState, ...control };
+    assertBoundaryValue(nextState);
+    this.coreState = nextState;
+    this.activeSend = undefined;
     this.activeToken = undefined;
     this.notify();
   }
@@ -302,6 +353,7 @@ export class ConductorDispatchLifecycle<T> {
 
   /** Explicit operator confirmation releases the later-dispatch gate. */
   confirmRecovery(expectedAttemptId?: string): boolean {
+    if (this.settlingSend || this.activeSend) return false;
     const previousState = this.coreState;
     this.applyCoreEvent({
       type: 'recovery.confirm',
@@ -325,7 +377,7 @@ export class ConductorDispatchLifecycle<T> {
     },
     kind: 'send' | 'reconnect',
   ): void {
-    const activeLease = this.coreState.lease;
+    const activeLease = this.activeSend ?? this.coreState.lease;
     if (
       this.activeToken !== lease.token ||
       activeLease === undefined ||

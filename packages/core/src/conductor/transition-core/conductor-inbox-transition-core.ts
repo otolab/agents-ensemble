@@ -1,3 +1,5 @@
+import type { BoundaryValue } from './boundary-value.js';
+
 export type ConductorInboxHoldClass =
   | 'ordinary'
   | 'permissionStall'
@@ -7,13 +9,8 @@ export type ConductorInboxHoldClass =
 
 export interface ConductorInboxItem {
   readonly id: string;
-  /**
-   * Opaque item data. The reducer uses the item ID and hold class for its
-   * decisions, then carries the item through persistence actions unchanged.
-   * `unknown` does not establish ADR 0092's JSON-serializability requirement;
-   * production values crossing this boundary have not been verified (#956).
-   */
-  readonly payload: unknown;
+  /** Data carried unchanged through persistence actions. */
+  readonly payload: BoundaryValue;
   readonly holdClass: ConductorInboxHoldClass;
 }
 
@@ -36,10 +33,9 @@ export interface ConductorInboxBatch {
   readonly automaticRetryBudgetUnits: number;
   readonly restartRecoveryAvailable?: boolean;
   /**
-   * Opaque resume metadata. It is forwarded only for a restart-recovery send;
-   * the reducer does not inspect or validate its contents. See #956.
+   * Resume metadata forwarded only for a restart-recovery send.
    */
-  readonly processResumeNotice?: unknown;
+  readonly processResumeNotice?: BoundaryValue;
   readonly sendAttempt?: {
     readonly attemptId: string;
     readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
@@ -86,7 +82,7 @@ export type ConductorInboxCoreAction =
       readonly itemIds: readonly string[];
       readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
       /** Forwarded unchanged from the restored batch on restart recovery. */
-      readonly processResumeNotice?: unknown;
+      readonly processResumeNotice?: BoundaryValue;
     }
   | {
       readonly type: 'retryInboxSendBeforeInvocation';
@@ -164,7 +160,7 @@ export type ConductorInboxCoreEvent =
         readonly itemIds: readonly string[];
         readonly automaticRetryBudgetUnits: number;
         /** Opaque restored metadata; only forwarded for restart recovery. */
-        readonly processResumeNotice: unknown;
+        readonly processResumeNotice: BoundaryValue;
       }[];
       readonly sizeBlockedBatches?: readonly {
         readonly id: string;

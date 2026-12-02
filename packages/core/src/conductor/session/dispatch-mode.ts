@@ -1,4 +1,5 @@
 import type { SessionEvent } from './session-event.js';
+import { assertConductorSessionEvent } from './conductor-session-event.js';
 import {
   canTriggerConductorDispatchCore,
   isTriggerSessionEventCore,
@@ -17,6 +18,7 @@ export const DEFAULT_SESSION_EVENT_DISPATCH_MODE: DispatchMode = 'trigger';
 
 /** SessionEvent に載せる optional `dispatchMode` の読み取り。 */
 export function sessionEventDispatchMode(event: SessionEvent): DispatchMode {
+  assertConductorSessionEvent(event);
   return sessionEventDispatchModeCore(event);
 }
 
@@ -27,5 +29,6 @@ export function canTriggerConductorDispatch(mode: DispatchMode): boolean {
 
 /** `selectDispatchBatch` の eligible 判定用。inform は単独束にならない。 */
 export function isTriggerSessionEvent(event: SessionEvent): boolean {
+  assertConductorSessionEvent(event);
   return isTriggerSessionEventCore(event);
 }

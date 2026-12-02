@@ -1,3 +1,4 @@
+import { retainUnsentAttention, type UnsentAttentionSummary } from '@agents-ensemble/core/unsent-attention';
 import { createOperatorWaiters } from './run-operator-waiters.js';
 import { createOperatorStatus } from './run-operator-status.js';
 import { ANSI_RED } from '../internal/operator-utils.js';
@@ -12,6 +13,7 @@ import {
   DEFAULT_ENSEMBLE_CONFIG,
 } from '@agents-ensemble/core';
 import {
+  assertConductorDispatchValue,
   closeConductorAgentOnce,
   createConductorAgentFactory,
   ConductorDispatchLifecycle,
@@ -40,10 +42,13 @@ import { operatorBaseModule } from './operator-base-module.js';
 import { OperatorLockTimeoutError, withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
 import {
   createOperatorDispatchQueue,
+  beginProvisionalUserCommit,
+  detachRejectedOperatorSelection,
   formatOperatorDispatchBatch,
   type OperatorDispatchBatch,
   type OperatorDispatchState,
 } from '../dispatch/operator-dispatch.js';
+import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation, committedReportReferences, recordCommittedReportRetry } from '../watch/operator-watch-dispatch.js';
 import {
   OPERATOR_WATCH_ACK_MAX_RETRIES,
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
@@ -137,6 +142,11 @@ export async function runTtyConversation(options: {
   let pendingReconnects = 0;
   let sendCount = 0;
   let agentSendInFlight = false;
+  // A failed report remains gated until its lock-scoped retry is fully prepared.
+  let preparingReportRetry = false;
+  let lastActualResult: ConductorSendResult | undefined;
+  let primaryFailure: unknown;
+  let hasPrimaryFailure = false;
   const automaticReconnectResult: {
     current?: ConductorRecoveryReconnect;
   } = {};
@@ -196,9 +206,9 @@ export async function runTtyConversation(options: {
       : {}),
     clearRecoverySnapshot: (recoveryId: string) =>
       options.recoveryInbox.remove(recoveryId),
-    continueAfterRecovery: () => options.dispatchLifecycle.confirmRecovery(),
+    continueAfterRecovery: () => !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(),
     continueAfterRecoveryForAttempt: (expectedAttemptId: string) =>
-      options.dispatchLifecycle.confirmRecovery(expectedAttemptId),
+      !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(expectedAttemptId),
     recoveryAttentionAttemptId: () =>
       options.dispatchLifecycle.pendingAttemptId,
   };
@@ -260,6 +270,9 @@ export async function runTtyConversation(options: {
       inputEnding.abort();
       tui.setInputEnabled(false);
       writeChannelLine('observation', 'session ended.');
+      // An attention gate cannot drain pending input; /exit must still end the
+      // stopped session without treating those later inputs as sent.
+      if (options.dispatchLifecycle.confirmationRequired) requestStop();
       options.dispatchQueue.wake();
       return;
     }
@@ -444,12 +457,47 @@ export async function runTtyConversation(options: {
         if (didStop) return exitContinuity;
         continue;
       }
+      assertConductorDispatchValue(batch);
+      const selectedSourceKey = batch.sourceKey;
+      const selectedWasUser = selectedSourceKey === 'user';
+      const selectedEvents = [...batch.events];
+      const selectedUserEvents = selectedWasUser ? selectedEvents : [];
       const operatorInputTexts = batch.events.flatMap((event) =>
         event.type === 'user' ? [event.text] : [],
       );
-      const reservationResult = options.operatorCanInspectRecovery
-        ? options.recoveryInbox.reserve(operatorInputTexts)
-        : { ok: true as const, reservation: undefined };
+      let reservation: Extract<ReturnType<typeof options.recoveryInbox.reserve>, { ok: true }>['reservation'];
+      const holdUnsent = (attemptId: string, leaseToSettle?: NonNullable<ReturnType<typeof options.dispatchLifecycle.beginSend>>, reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed'): Error => {
+        const frozenBatchId = committedReportBatchLocation(batch);
+        const retainedEvents = committedReportReferences(batch) ?? selectedEvents;
+        if (reason === 'pre-send-check-or-callback-failed') {
+          try { assertConductorDispatchValue(batch); } catch { reason = 'invalid-boundary-before-send'; }
+        }
+        const summary = retainUnsentAttention({ attemptId, workflow: 'operator', references: retainedEvents, inputTexts: operatorInputTexts, reason, ...(frozenBatchId ? { frozenBatchId } : {}) });
+        const rejection = new Error(`Operator batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit${frozenBatchId ? `; frozen batch ${frozenBatchId}` : ''}). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore the held references.`);
+        let cleanupError: unknown;
+        try { detachRejectedOperatorSelection(options.dispatchQueue, retainedEvents); } catch (error) { cleanupError = error; }
+        try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
+        try {
+          if (leaseToSettle) options.dispatchLifecycle.settleSend(leaseToSettle, { completed: false, requiresConfirmation: true });
+          else options.dispatchLifecycle.markUnleasedUnsentAttention();
+        } catch (error) { cleanupError ??= error; }
+        try { writeChannelLine('harness', rejection.message, { color: ANSI_RED }); } catch (error) { cleanupError ??= error; }
+        if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
+        return rejection;
+      };
+      let reservationResult: ReturnType<typeof options.recoveryInbox.reserve>;
+      try {
+        reservationResult = options.operatorCanInspectRecovery
+          ? options.recoveryInbox.reserve(operatorInputTexts)
+          : { ok: true, reservation: undefined };
+      } catch (error) {
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        throw error;
+      }
       if (!reservationResult.ok) {
         if (reservationResult.reason === 'input_too_large') {
           writeChannelLine(
@@ -472,59 +520,141 @@ export async function runTtyConversation(options: {
         continue;
       }
       recoveryCapacityNoticeSent = false;
-      const reservation = reservationResult.reservation;
-      const lease = options.dispatchLifecycle.beginSend({ batch });
+      reservation = reservationResult.reservation;
+      let lease: ReturnType<typeof options.dispatchLifecycle.beginSend>;
+      try {
+        lease = options.dispatchLifecycle.beginSend({ batch });
+      } catch (error) {
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        if (reservation) options.recoveryInbox.release(reservation);
+        throw error;
+      }
       if (!lease) {
         if (reservation) options.recoveryInbox.release(reservation);
         continue;
       }
+      let provisionalUser: ReturnType<typeof beginProvisionalUserCommit> | undefined;
+      const abortUnsent = (): Error | undefined => {
+        let cleanupError: unknown;
+        try { provisionalUser?.rollback(); } catch (error) { cleanupError = error; }
+        try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
+        try { options.dispatchLifecycle.abortUnsent(lease); } catch (error) { cleanupError ??= error; }
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent('unleased');
+          if (cleanupError !== undefined) Object.defineProperty(rejection, 'abortCleanupError', { value: cleanupError });
+          return rejection;
+        }
+        if (cleanupError !== undefined) throw cleanupError;
+        return undefined;
+      };
       // Keep candidate generation gated while the selected batch is frozen.
-      // Committing removes its user event before agent.send begins, so that
+      // Committing hides its user event before agent.send begins, so that
       // gap must not look like an actual gate-clear edge.
       agentSendInFlight = true;
-      idleCandidateMonitor.notifyActivityChanged();
+      try {
+        idleCandidateMonitor.notifyActivityChanged();
+      } catch (error) {
+        agentSendInFlight = false;
+        try { assertConductorDispatchValue(batch); } catch {
+          const rejection = holdUnsent(lease.attemptId, lease);
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        const rejection = abortUnsent();
+        if (rejection) {
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        throw error;
+      }
       let committed: boolean;
+      let commitStopped = false;
+      let commitAttempted = false;
       const deliveryKind = batch.batchId ? 'frozen_replay' : 'initial';
       try {
+        assertConductorDispatchValue(lease.payload);
+        if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before commit.');
+        if (selectedWasUser) provisionalUser = beginProvisionalUserCommit(options.dispatchQueue, batch, selectedUserEvents);
+        commitAttempted = true;
         const result = await retryWatchLock(
           () => options.watchPool.commitBatch(batch, dispatchState),
           '送信準備',
         );
-        if (result.stopped) {
-          agentSendInFlight = false;
-          idleCandidateMonitor.notifyActivityChanged();
-          if (reservation) options.recoveryInbox.release(reservation);
-          options.dispatchLifecycle.settleSend(lease, { completed: true });
-          return exitContinuity;
-        }
-        committed = result.value;
-      } catch (error) {
+        commitStopped = result.stopped;
+        committed = result.stopped ? false : result.value;
+      } catch {
         agentSendInFlight = false;
-        idleCandidateMonitor.notifyActivityChanged();
-        if (reservation) options.recoveryInbox.release(reservation);
-        options.dispatchLifecycle.settleSend(lease, {
-          completed: false,
-          requiresConfirmation: false,
-        });
-        throw error;
+        const rejection = holdUnsent(lease.attemptId, lease, commitAttempted ? 'watch-commit-uncertain-before-send' : 'pre-send-check-or-callback-failed');
+        if (!options.operatorCanInspectRecovery) throw rejection;
+        continue;
       }
       if (!committed) {
         agentSendInFlight = false;
+        const rejection = abortUnsent();
+        if (rejection) {
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          if (commitStopped) return exitContinuity;
+          continue;
+        }
         idleCandidateMonitor.notifyActivityChanged();
-        if (reservation) options.recoveryInbox.release(reservation);
-        options.dispatchLifecycle.settleSend(lease, { completed: true });
+        if (commitStopped) return exitContinuity;
         continue;
       }
 
       // The watch pool resolves only after the frozen manifest is durable.
       // Keep this path synchronous until sendConductorWithReconnect is invoked.
-      const prompt =
-        options.backend === 'cursor' && !cursorBootstrapComplete
-          ? `${options.systemPrompt}\n\n## User message\n\n${batch.payload ?? formatOperatorDispatchBatch(batch.events)}`
-          : batch.payload ?? formatOperatorDispatchBatch(batch.events);
-      setStatus('処理中');
-      writeChannelLine('harness', 'operator: 処理中');
+      const prepared = (() => {
+        try {
+          assertConductorDispatchValue(lease.payload);
+          if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before send.');
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
+          const prompt = options.backend === 'cursor' && !cursorBootstrapComplete
+            ? `${options.systemPrompt}\n\n## User message\n\n${batch.payload ?? formatOperatorDispatchBatch(batch.events)}`
+            : batch.payload ?? formatOperatorDispatchBatch(batch.events);
+          setStatus('処理中');
+          writeChannelLine('harness', 'operator: 処理中');
+          // Synchronous callbacks above may have changed the shared values.
+          assertConductorDispatchValue(lease.payload);
+          if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before send.');
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
+          const currentMessage = batch.payload ?? formatOperatorDispatchBatch(batch.events);
+          const currentPrompt = options.backend === 'cursor' && !cursorBootstrapComplete
+            ? `${options.systemPrompt}\n\n## User message\n\n${currentMessage}` : currentMessage;
+          if (prompt !== currentPrompt) throw new Error('Dispatch content changed after prompt preparation.');
+          const currentInputs = batch.events.flatMap(event => event.type === 'user' ? [event.text] : []);
+          if (currentInputs.length !== operatorInputTexts.length || currentInputs.some((value, i) => value !== operatorInputTexts[i])) {
+            throw new Error('Reserved operator input changed before send.');
+          }
+          const events = [...batch.events]; // references only; payload is never cloned
+          const value = {
+            prompt, events, sourceKey: batch.sourceKey, batchId: batch.batchId,
+            usedContinuation: batch.usedContinuation,
+            reportIds: events.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []),
+            eventTypes: events.map(event => event.type === 'user' ? 'operator.message' : `watch.${event.reportType}`),
+          };
+          provisionalUser?.finish();
+          return value;
+        } catch {
+          agentSendInFlight = false;
+          const rejection = holdUnsent(lease.attemptId, lease);
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          return undefined;
+        }
+      })();
+      if (!prepared) continue;
+      const { prompt } = prepared;
+      const frozenLocation = !selectedWasUser ? committedReportBatchLocation(batch) : undefined;
+      const frozenDetail = frozenLocation ? ` Frozen batch: ${frozenLocation}.` : '';
+      lastActualResult = undefined;
       const nextSendCount = sendCount + 1;
+      let notificationError: unknown;
+      const noteNotificationError = (fn: () => void) => {
+        try { fn(); } catch (error) { notificationError ??= error; }
+      };
       let toolCallStarted = false;
       let acceptingActivity = true;
       const activeTools = new Map<string, { tool: string; since: number }>();
@@ -629,29 +759,36 @@ export async function runTtyConversation(options: {
         ]);
       } finally {
         acceptingActivity = false;
-        status.clearActivity();
-        setStatus('待機中');
+        noteNotificationError(() => status.clearActivity());
+        noteNotificationError(() => setStatus('待機中'));
         agentSendInFlight = false;
-        idleCandidateMonitor.notifyActivityChanged();
+        noteNotificationError(() => idleCandidateMonitor.notifyActivityChanged());
       }
-      if (batch.batchId) {
+      if (prepared.batchId) {
         const completedAt = Date.now();
-        options.watchPool.recordSchedulingEvent?.({
-          type: 'batch.sent', ts: completedAt, batchId: batch.batchId,
+        noteNotificationError(() => options.watchPool.recordSchedulingEvent?.({
+          type: 'batch.sent', ts: completedAt, batchId: prepared.batchId!,
           sendCount: nextSendCount, status: result?.status ?? 'interrupted',
           startedAt: sendStartedAt, completedAt, deliveryKind, focusState,
-        });
+        }));
       }
       if (!result) {
-        if (reservation) options.recoveryInbox.release(reservation);
+        try { if (reservation) options.recoveryInbox.release(reservation); }
+        finally { options.dispatchLifecycle.settleSend(lease, { completed: false, requiresConfirmation: true }); }
         return exitContinuity;
       }
+      lastActualResult = result;
+      let payloadInvalid = false;
+      let identityInvalid = false;
+      try { assertConductorDispatchValue(lease.payload); } catch { payloadInvalid = true; }
+      try { if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch); } catch { identityInvalid = true; }
       sendCount = nextSendCount;
-      dispatchState.lastDispatchedSourceKey = batch.sourceKey;
-      dispatchState.continuationConsumed = batch.usedContinuation;
+      dispatchState.lastDispatchedSourceKey = prepared.sourceKey;
+      dispatchState.continuationConsumed = prepared.usedContinuation;
       const sendCompleted =
         result.status === 'finished' || result.status === 'completed';
       if (sendCompleted) cursorBootstrapComplete = true;
+      preparingReportRetry = !sendCompleted && !selectedWasUser;
       const settled = settleConductorDispatch({
         lifecycle: options.dispatchLifecycle,
         lease,
@@ -660,10 +797,8 @@ export async function runTtyConversation(options: {
         workflow: 'operator-agent',
         backend: options.backend,
         sendCount,
-        sourceKey: batch.sourceKey,
-        eventTypes: batch.events.map((event) =>
-          event.type === 'user' ? 'operator.message' : `watch.${event.reportType}`,
-        ),
+        sourceKey: prepared.sourceKey,
+        eventTypes: prepared.eventTypes,
         operatorInputTexts,
         result,
         ...(automaticReconnectResult.current
@@ -671,7 +806,7 @@ export async function runTtyConversation(options: {
           : {}),
         toolCallStarted,
         captureFailure: options.operatorCanInspectRecovery,
-        requiresConfirmation: operatorInputTexts.length > 0,
+        requiresConfirmation: payloadInvalid || identityInvalid || preparingReportRetry || operatorInputTexts.length > 0,
         ...(result.status === 'send_rejected'
           ? { agentAvailable: false }
           : {}),
@@ -679,14 +814,14 @@ export async function runTtyConversation(options: {
       automaticReconnectResult.current = undefined;
       if (sendCompleted) {
         const acknowledgement = await retryOperatorWatchAcknowledgement(
-          () => options.watchPool.acknowledge(batch.events),
+          () => acknowledgeCommittedReports(options.watchPool, prepared.reportIds, prepared.events),
           waitForAcknowledgementRetry,
           (retryNumber) => {
-            writeChannelLine(
+            noteNotificationError(() => writeChannelLine(
               'harness',
               `監視報告の ack 保存に失敗しました。完了済み turn は再送せず、${OPERATOR_WATCH_ACK_RETRY_DELAY_MS / 1_000} 秒後に ack だけを再試行します（${retryNumber}/${OPERATOR_WATCH_ACK_MAX_RETRIES}）。`,
               { color: ANSI_RED },
-            );
+            ));
           },
         );
         if (acknowledgement.status === 'stopped') {
@@ -697,28 +832,48 @@ export async function runTtyConversation(options: {
             `監視報告の ack 保存に${OPERATOR_WATCH_ACK_MAX_RETRIES}回の retry 後も失敗しました。` +
             'pending state は保持されています。重複 turn を避けるため runner を停止します。' +
             '再起動後は同じ report ID を再送する場合があります。';
-          writeChannelLine('harness', message, { color: ANSI_RED });
+          noteNotificationError(() => writeChannelLine('harness', message, { color: ANSI_RED }));
           // Commit the final Static log entry before teardown unmounts Ink.
           await new Promise<void>((resolve) => setImmediate(resolve));
-          requestStop(1);
-          throw new Error(
+          noteNotificationError(() => requestStop(1));
+          throw operatorPostSendFailure(result,
             `Operator watch report acknowledgement failed after ${OPERATOR_WATCH_ACK_MAX_RETRIES} retries; pending reports were retained. Restart may redeliver the same report IDs.`,
-            { cause: acknowledgement.error },
+            acknowledgement.error ?? notificationError,
           );
         }
-        if (batch.sourceKey.startsWith('session:')) {
-          options.dispatchQueue.completeReportRequest(batch.events);
+        try { assertConductorDispatchValue(lease.payload); } catch { payloadInvalid = true; }
+        try { if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch); } catch { identityInvalid = true; }
+        if (!payloadInvalid && !identityInvalid && prepared.sourceKey.startsWith('session:')) {
+          noteNotificationError(() => options.dispatchQueue.completeReportRequest(prepared.events));
+        }
+        if (payloadInvalid || identityInvalid || notificationError || settled.settlementIssue) {
+          throw operatorPostSendFailure(result, 'Operator send completed and committed report IDs were acknowledged, but payload/identity validation or notification failed; stop and inspect before resuming.', notificationError ?? settled.settlementIssue);
         }
       } else {
+        if (payloadInvalid || identityInvalid || notificationError || settled.settlementIssue) {
+          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.${frozenDetail}`, notificationError);
+        }
+        try {
         const retryReadyAt = Date.now() + 5_000;
         const retryRecord = await retryWatchLock(
-          async () => options.watchPool.recordRetry?.(batch.events, retryReadyAt),
+          async () => selectedWasUser ? options.watchPool.recordRetry?.(batch.events, retryReadyAt)
+            : recordCommittedReportRetry(options.watchPool, batch, retryReadyAt),
           '再送時刻の保存',
           true,
         );
         if (retryRecord.stopped) return exitContinuity;
-        for (const event of batch.events) {
+        assertConductorDispatchValue(lease.payload);
+        if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
+        for (const event of prepared.events) {
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
           if (event.type === 'report') options.dispatchQueue.requeue(event, 5_000);
+          if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
+        }
+        if (preparingReportRetry && operatorInputTexts.length === 0) {
+          preparingReportRetry = false;
+          if (!options.dispatchLifecycle.confirmRecovery(lease.attemptId)) {
+            throw new Error('Report retry attention changed before it could be released.');
+          }
         }
         if (operatorInputTexts.length > 0) {
           const recoveryDetails = options.operatorCanInspectRecovery
@@ -773,7 +928,11 @@ export async function runTtyConversation(options: {
             `send not completed (status=${escapeTerminalControlCharacters(result.status)}); watched reports retained for retry.`,
           );
         }
+        } catch (error) {
+          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); post-send handling failed. Inspect recovery and frozen reports before resuming.${frozenDetail}`, error);
+        }
       }
+      try {
       if (sendCompleted && result.result?.trim()) {
         const response = normalizeOperatorResponse(result.result);
         tui.appendOperatorResponse(response);
@@ -785,26 +944,51 @@ export async function runTtyConversation(options: {
       }
       if (
         sendCompleted &&
-        batch.events.some((event) => event.type === 'user') &&
+        prepared.eventTypes.includes('operator.message') &&
         options.dispatchQueue.conversationHold &&
         options.dispatchQueue.pendingUserCount === 0
       ) {
         options.dispatchQueue.setConversationHold(false);
       }
+      } catch (error) {
+        throw operatorPostSendFailure(result, `Operator send result was ${result.status}, but output notification failed; stop and inspect before resuming.`, error);
+      }
     }
+  } catch (error) {
+    hasPrimaryFailure = true;
+    primaryFailure = error;
+    throw error;
   } finally {
-    options.piActivity.listener = undefined;
-    options.stdin.off('end', handleInputEnd);
-    process.off('SIGINT', handleInterrupt);
-    process.off('SIGTERM', handleTermination);
-    tui.setInputEnabled(false);
-    idleCandidateMonitor.close();
-    await tui.dispose();
-    unsubscribeTtyLogRouter();
-    unsubscribeHoldChanges();
-    unsubscribeLifecycle();
-    unsubscribeRecoveryInbox();
+    let cleanupFailure: unknown;
+    const cleanup = (fn: () => void) => {
+      try { fn(); } catch (error) { cleanupFailure ??= error; }
+    };
+    cleanup(() => { options.piActivity.listener = undefined; });
+    cleanup(() => { options.stdin.off('end', handleInputEnd); });
+    cleanup(() => { process.off('SIGINT', handleInterrupt); });
+    cleanup(() => { process.off('SIGTERM', handleTermination); });
+    cleanup(() => tui.setInputEnabled(false));
+    cleanup(() => idleCandidateMonitor.close());
+    try { await tui.dispose(); } catch (error) { cleanupFailure ??= error; }
+    cleanup(unsubscribeTtyLogRouter);
+    cleanup(unsubscribeHoldChanges);
+    cleanup(unsubscribeLifecycle);
+    cleanup(unsubscribeRecoveryInbox);
+    if (cleanupFailure !== undefined) {
+      if (hasPrimaryFailure && primaryFailure instanceof Error) {
+        Object.defineProperty(primaryFailure, 'cleanupError', { value: cleanupFailure });
+      } else if (!hasPrimaryFailure) {
+        if (lastActualResult) throw operatorPostSendFailure(lastActualResult, `Operator send result was ${lastActualResult.status}, but teardown notification failed.`, cleanupFailure);
+        throw cleanupFailure;
+      }
+    }
   }
+}
+
+function operatorPostSendFailure(result: ConductorSendResult, message: string, cause: unknown): Error {
+  const error = new Error(message, { cause });
+  Object.defineProperty(error, 'sendResult', { value: result });
+  return error;
 }
 
 function formatReportHoldStatus(

@@ -115,7 +115,7 @@ batch と singleton Flow `.schedule id` の関係では、全 concrete prefix �
 
 Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages` library の `srcDir` は `packages` で、`roots` は初期状態では空である。下部に Lean file を追加したら、拡張子を除いた `packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
 
-下部のファイルは、モジュールの `index.ts` と同じディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
+下部のファイルは、モジュールの `index.ts` と同じディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降は必要に応じてモジュール直下に `formal/` を設けられる。たとえば conductor transition core の wire は `transition-core/formal/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
 
 ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
 
@@ -131,6 +131,13 @@ Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages`
 ```sh
 lake build
 lake build --wfail
+```
+
+transition core の JSON wire を TypeScript と Lean の間で往復する任意の fixture test は、上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
+
+```sh
+ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \
+  pnpm --filter @agents-ensemble/core exec vitest run src/conductor/transition-core/boundary-wire-lean.test.ts
 ```
 
 証明した各定理について、対象モジュールを import する Lean file に `#print axioms 定理名` を書いて、リポジトリルートから `lake env lean formal/lean/確認用ファイル.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。

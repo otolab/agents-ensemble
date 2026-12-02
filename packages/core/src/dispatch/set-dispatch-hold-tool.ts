@@ -1,7 +1,8 @@
 import type { ConductorToolSet } from '../conductor/conductor-tool.js';
-import type {
-  DispatchHoldChange,
-  DispatchHoldState,
+import {
+  visibleHeldEvents,
+  type DispatchHoldChange,
+  type DispatchHoldState,
 } from '../conductor/session/dispatch-hold.js';
 import {
   createConductorCoreState,
@@ -52,7 +53,7 @@ export function createSetDispatchHoldTool(
           const transition = stepConductorCore(
             createConductorCoreState({
               dispatchHold: options.state.dispatchHold,
-              heldEvents: options.state.heldEvents,
+              heldEvents: visibleHeldEvents(options.state),
             }),
             { type: 'dispatchHold.set', enabled: true },
           );
@@ -61,7 +62,7 @@ export function createSetDispatchHoldTool(
           if (change) options.onChanged?.(change);
           return yamlToolResult('set_dispatch_hold', {
             dispatchHold: true,
-            heldEventCount: options.state.heldEvents.length,
+            heldEventCount: visibleHeldEvents(options.state).length,
             sendScheduled: false,
           });
         }
@@ -70,7 +71,7 @@ export function createSetDispatchHoldTool(
         const transition = stepConductorCore(
           createConductorCoreState({
             dispatchHold: options.state.dispatchHold,
-            heldEvents: options.state.heldEvents,
+            heldEvents: visibleHeldEvents(options.state),
           }),
           { type: 'dispatchHold.set', enabled: false },
         );
