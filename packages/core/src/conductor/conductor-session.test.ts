@@ -3606,7 +3606,7 @@ process.stdin.on('data', chunk => {
     expect(history?.runs).toHaveLength(1);
     expect(history?.runs[0]?.models.conductor.lastUsedModelId).toBe('early-model');
     expect(history?.runs[0]?.groups).toEqual([expect.objectContaining({ agentKind: 'conductor', modelId: 'early-model', tokens: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } })]);
-    expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'after-signal')).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'after-signal', late: true }));
   });
 
   it('keeps the fixed usage and model snapshot when a send completes during teardown', async () => {
@@ -3630,6 +3630,7 @@ process.stdin.on('data', chunk => {
     const run = (await loadSessionUsageHistory(path))?.runs[0];
     expect(run?.groups).toEqual([]);
     expect(run?.models.conductor.lastUsedModelId).toBeUndefined();
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'late', late: true }));
   });
 
   it('does not wait for or include a conductor send completed after the usage snapshot', async () => {
@@ -3638,16 +3639,23 @@ process.stdin.on('data', chunk => {
     const events: SessionLogEvent[] = [];
     const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
     logger.subscribe((event) => events.push(event));
+    const onSendComplete = vi.fn();
     let api!: OperatorInputBindingApi;
-    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, bindOperatorInput: (binding) => { api = binding; } });
+    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, onSendComplete, bindOperatorInput: (binding) => { api = binding; } });
     await vi.waitFor(() => expect(mockSend).toHaveBeenCalledOnce());
     api.submit('/close');
     const result = await session;
     expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
     const path = sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' });
     expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
+    const snapshot = () => logger.snapshot({ agentId: 'agent-test', escalations: [], openQuestions: [], sessionModels: result.sessionModels });
+    const before = snapshot();
     pending.resolve({ runId: 'late', status: 'finished', result: 'done', modelId: 'late-model', usage: { inputTokens: 99, outputTokens: 9, totalTokens: 108 } });
     await vi.waitFor(() => expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'late')).toBe(true));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'late', late: true }));
+    expect(onSendComplete).toHaveBeenCalledWith(expect.objectContaining({ runId: 'late', late: true }));
+    expect(snapshot()).toMatchObject({ sendCount: before.sendCount, lastRunStatus: before.lastRunStatus, lastResult: before.lastResult });
+    expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
     expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
   });
 

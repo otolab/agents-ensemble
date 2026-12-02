@@ -121,6 +121,10 @@ export interface ConductorSendCompleteInfo {
   autonomousTurns: number;
 }
 
+/** Observation only: never settles a lease, acknowledges input, or updates usage. */
+export type ConductorLateSendInfo = Pick<ConductorSendCompleteInfo,
+  'sendCount' | 'runId' | 'status' | 'result' | 'error' | 'workerDispatches' | 'workerFailures'>;
+
 export interface ConductorSessionDriverOptions {
   issueUrl: string;
   /** Compiled system prompt sent as the SDK backend's initial user turn. */
@@ -150,6 +154,8 @@ export interface ConductorSessionDriverOptions {
   onSendProgress?: (info: ConductorSendProgressInfo) => void;
   onOutputPhase?: (phase: 'thinking' | 'writing') => void;
   onSendComplete: (info: ConductorSendCompleteInfo) => void;
+  /** Best-effort observation of a result arriving after shutdown settled it unknown. */
+  onLateSendComplete?: (info: ConductorLateSendInfo) => void;
   /** Isolation-only handoff: events may no longer satisfy the normal boundary. */
   onUnsentDispatchBatch?: (input: { events: readonly ConductorSessionEvent[]; summary: UnsentAttentionSummary; error: Error }) => void;
   onDispatchBatchSettled?: (input: {
@@ -461,6 +467,7 @@ export async function runConductorSessionDriver(
     let initialNotificationError: unknown;
     let initialTerminal = false;
     let initialAbandoned = false;
+    let freezeInitialLateCounts = () => {};
     const noteInitialError = (error: unknown) => { initialNotificationError ??= error; };
     let initialSend: Promise<ConductorSendResult>;
     try {
@@ -484,6 +491,8 @@ export async function runConductorSessionDriver(
       beforeSend: () => assertBoundaryValue(initialLease.payload),
       isActive: () => !initialAbandoned,
       onNotificationError: noteInitialError,
+      onLateSendComplete: options.onLateSendComplete,
+      onAbandonReady: (freeze) => { freezeInitialLateCounts = freeze; },
       resetOutboundDispatchesThisSend: options.resetOutboundDispatchesThisSend,
       getOutboundDispatchesThisSend: options.getOutboundDispatchesThisSend,
       onSendStarted: options.onSendStarted,
@@ -538,6 +547,7 @@ export async function runConductorSessionDriver(
     if (awaitedInitialSend.aborted || options.shutdownSignal.aborted) {
       if (!initialTerminal) {
         initialAbandoned = true;
+        freezeInitialLateCounts();
         lifecycle.settleSend(initialLease, { completed: false, requiresConfirmation: true });
       }
       stopReason = 'interrupted';
@@ -812,6 +822,7 @@ export async function runConductorSessionDriver(
     let sendNotificationError: unknown;
     let sendTerminal = false;
     let sendAbandoned = false;
+    let freezeLateCounts = () => {};
     const noteSendError = (error: unknown) => { sendNotificationError ??= error; };
     let dispatchSend: Promise<ConductorSendResult>;
     let provisionalRemoval: ReturnType<SessionEventQueue['beginProvisionalRemoval']> | undefined;
@@ -850,6 +861,7 @@ export async function runConductorSessionDriver(
     inFlightOnShutdown = () => {
       if (sendTerminal || sendAbandoned) return;
       sendAbandoned = true;
+      freezeLateCounts();
       let shutdownError: unknown;
       try { if (reservation) recoveryInbox.release(reservation); } catch (error) { shutdownError = error; }
       try { lifecycle.settleSend(lease, { completed: false, requiresConfirmation: true }); } catch (error) { shutdownError ??= error; }
@@ -872,6 +884,8 @@ export async function runConductorSessionDriver(
       autonomousTurns: autonomousTurnsAfter,
       dispatchSource: dispatchResult.sourceKey,
       onNotificationError: noteSendError,
+      onLateSendComplete: options.onLateSendComplete,
+      onAbandonReady: (freeze) => { freezeLateCounts = freeze; },
       isActive: () => !sendAbandoned,
       beforeSend: () => {
         assertBoundaryValue(lease.payload);
@@ -1018,6 +1032,8 @@ function runEventConductorSend(input: {
   onSendProgress?: (info: ConductorSendProgressInfo) => void;
   onOutputPhase?: (phase: 'thinking' | 'writing') => void;
   onSendComplete: (info: ConductorSendCompleteInfo) => void;
+  onLateSendComplete?: (info: ConductorLateSendInfo) => void;
+  onAbandonReady: (freezeCounts: () => void) => void;
   beforeSend: () => void;
   isActive: () => boolean;
   onNotificationError: (error: unknown) => void;
@@ -1025,6 +1041,16 @@ function runEventConductorSend(input: {
   const workersBefore = input.workerDispatches.length;
   const failuresBefore = input.workerFailures.length;
   const nextSendCount = input.sendCount + 1;
+  let lateCounts = { workerDispatches: input.workerOutcomeDispatches ?? 0, workerFailures: input.workerOutcomeFailures ?? 0 };
+  input.onAbandonReady(() => {
+    // Freeze counts at abandonment: later sends may mutate these shared arrays.
+    let outbound = 0;
+    try { outbound = input.getOutboundDispatchesThisSend?.() ?? 0; } catch { /* observation only */ }
+    lateCounts = {
+      workerDispatches: input.workerOutcomeDispatches ?? Math.max(0, outbound, input.workerDispatches.length - workersBefore),
+      workerFailures: input.workerOutcomeFailures ?? Math.max(0, input.workerFailures.length - failuresBefore),
+    };
+  });
 
   input.resetOutboundDispatchesThisSend?.();
 
@@ -1044,7 +1070,7 @@ function runEventConductorSend(input: {
         sendCount: nextSendCount,
         ...(input.dispatchSource ? { dispatchSource: input.dispatchSource } : {}),
       },
-      onOutputPhase: input.onOutputPhase,
+      onOutputPhase: input.onOutputPhase && ((phase) => { if (input.isActive()) input.onOutputPhase?.(phase); }),
       onToolCallStarted: (info) => {
         if (!input.isActive()) return;
         input.onSendProgress?.({
@@ -1062,7 +1088,17 @@ function runEventConductorSend(input: {
       return { runId: '', status: 'send_rejected' } as ConductorSendResult;
     })
     .then((sendResult) => {
-    if (!input.isActive()) return sendResult;
+    if (!input.isActive()) {
+      // The attempt is already settled unknown. Notify only the observation
+      // channel; never call completion/acknowledgement or touch a newer lease.
+      try {
+        input.onLateSendComplete?.({
+          sendCount: nextSendCount, runId: sendResult.runId, status: sendResult.status,
+          result: sendResult.result, error: sendResult.error, ...lateCounts,
+        });
+      } catch { /* Observation after shutdown must not reject the abandoned send. */ }
+      return sendResult;
+    }
     try {
     const completedDuringSend = input.workerDispatches.length - workersBefore;
     const outboundDispatches = input.getOutboundDispatchesThisSend?.() ?? 0;

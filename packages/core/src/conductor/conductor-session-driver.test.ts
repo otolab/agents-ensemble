@@ -3764,11 +3764,12 @@ describe('runConductorSessionDriver', () => {
     const release = inbox.release.bind(inbox);
     vi.spyOn(inbox, 'release').mockImplementation(reservation => { release(reservation); throw new Error('release notification'); });
     const settled = vi.fn();
+    const late = vi.fn();
     try {
       const driver = runConductorSessionDriver({
         ...createDriverOptions({ eventQueue, conductor }), skipInitialSend: true,
         shutdownSignal: shutdown.signal, operatorCanInspectRecovery: true, recoveryInbox: inbox,
-        dispatchLifecycle: lifecycle, onDispatchBatchSettled: settled,
+        dispatchLifecycle: lifecycle, onDispatchBatchSettled: settled, onLateSendComplete: late,
       });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       shutdown.abort();
@@ -3776,10 +3777,14 @@ describe('runConductorSessionDriver', () => {
       expect(lifecycle.state).toBe('attention');
       expect(settled).toHaveBeenCalledOnce();
       expect(settled.mock.calls[0]![0]).toMatchObject({ events: [event], error: expect.any(Error) });
+      expect(lifecycle.confirmRecovery()).toBe(true);
+      const nextLease = lifecycle.beginSend({ events: [], sourceKey: 'next', operatorInputTexts: [] })!;
       resolveSend({ runId: 'late', status: 'finished', result: 'late result' });
       await new Promise(resolve => setTimeout(resolve, 0));
+      expect(late).toHaveBeenCalledWith(expect.objectContaining({ runId: 'late', status: 'finished', result: 'late result' }));
       expect(settled).toHaveBeenCalledOnce();
-      expect(lifecycle.state).toBe('attention');
+      expect(lifecycle.state).toBe('in_flight');
+      lifecycle.settleSend(nextLease, { completed: true });
     } finally { inbox.dispose(); }
   });
 
@@ -3810,12 +3815,15 @@ describe('runConductorSessionDriver', () => {
     const shutdown = new AbortController();
     const dispatchLifecycle = new ConductorDispatchLifecycle();
     const onSendComplete = vi.fn();
+    const onLateSendComplete = vi.fn(() => { throw new Error('late observer failed'); });
+    const baseOptions = createDriverOptions({ eventQueue, conductor });
 
     const driverPromise = runConductorSessionDriver({
-      ...createDriverOptions({ eventQueue, conductor }),
+      ...baseOptions,
       dispatchLifecycle,
       shutdownSignal: shutdown.signal,
       onSendComplete,
+      onLateSendComplete,
     });
 
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
@@ -3834,6 +3842,9 @@ describe('runConductorSessionDriver', () => {
     expect(dispatchLifecycle.state).toBe('attention');
     expect(dispatchLifecycle.confirmRecovery()).toBe(true);
     const nextLease = dispatchLifecycle.beginSend({ events: [], sourceKey: 'next', operatorInputTexts: [] })!;
+    // Work from a later attempt must not be attributed to the abandoned send.
+    baseOptions.workerDispatches.push({} as never);
+    baseOptions.workerFailures.push({} as never);
 
     resolveInitialSend({
       runId: 'run-initial',
@@ -3843,6 +3854,11 @@ describe('runConductorSessionDriver', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(dispatchLifecycle.state).toBe('in_flight');
     expect(onSendComplete).not.toHaveBeenCalled();
+    expect(onLateSendComplete).toHaveBeenCalledOnce();
+    expect(onLateSendComplete).toHaveBeenCalledWith(expect.objectContaining({
+      runId: 'run-initial', status: 'finished', result: 'late bootstrap completion',
+      workerDispatches: 0, workerFailures: 0,
+    }));
     dispatchLifecycle.settleSend(nextLease, { completed: true });
     expect(send).toHaveBeenCalledTimes(1);
   });

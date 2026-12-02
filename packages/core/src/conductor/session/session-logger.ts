@@ -107,6 +107,15 @@ export class SessionLogger {
         break;
     }
 
+    this.notifySinks(event);
+  }
+
+  /** Publish an abandoned send's eventual result without changing the summary. */
+  emitLateConductorSend(event: Extract<SessionLogEvent, { type: 'conductor.send' }>): void {
+    this.notifySinks({ ...event, late: true });
+  }
+
+  private notifySinks(event: SessionLogEvent): void {
     for (const sink of this.sinks) {
       sink(event);
     }

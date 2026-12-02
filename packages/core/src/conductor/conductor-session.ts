@@ -320,8 +320,9 @@ export interface RunConductorSessionOptions {
   contextLimitTokens?: number;
   onWorkerDispatched?: (result: WorkerDispatchResult) => void;
   onWorkerFailed?: (failure: WorkerFailureRecord) => void;
-  /** `agent.send` 完了ごと（CLI 進捗ログ等）。 */
+  /** `agent.send` 完了ごと（CLI 進捗ログ等）。late は結果不明で停止した後の観測。 */
   onSendComplete?: (info: {
+    late?: true;
     sendCount: number;
     runId: string;
     status: ConductorSendResult['status'];
@@ -3260,6 +3261,11 @@ async function runConductorSessionWithStartupGuard(
         });
       },
       onSendComplete: recordSendComplete,
+      // An abandoned lease stays unknown even if the provider later reports a
+      // result. Publish it without mutating usage, models, receipts or summary.
+      onLateSendComplete: (info) => sessionLogger.emitLateConductorSend({
+        type: 'conductor.send', ...info,
+      }),
       onRecoveryAttention: ({
         attemptId,
         sourceKey,
@@ -3906,6 +3912,7 @@ function attachLegacySessionCallbacks(
     switch (event.type) {
       case 'conductor.send':
         options.onSendComplete?.({
+          ...(event.late ? { late: true as const } : {}),
           sendCount: event.sendCount,
           runId: event.runId,
           status: event.status as ConductorSendResult['status'],
