@@ -3310,6 +3310,123 @@ describe('IssueSessionTui', () => {
       expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
     });
 
+    it('keeps general for a second message when Enter follows a first-arrival update without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+
+      // First question arrives and Enter follows in the same tick (no flush).
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      // The fallback selection must have been persisted: the next message is
+      // still free input, not an answer to the arrived question.
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+
+      // Replace the question set and Enter in the same tick (no flush).
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+
+      // Replace the question set and Enter in the same tick (no flush).
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('does not complete a stale answer candidate when the selected question is replaced without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      // Explicitly select the question and type a prefix so an answer candidate is visible.
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write('y');
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('yes');
+
+      // Replace the selected question and Enter in the same tick (no flush).
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-2', question: 'Other?', responseType: 'yes_no' }),
+      ]);
+      stdin.write('\r');
+      await flushInkStdin();
+
+      // The stale candidate must not be completed into an answer; the intent is
+      // free input because the selected question is gone.
+      expect(onSubmit).toHaveBeenCalledWith('y', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('second message', { general: true });
+    });
+
     it('keeps the explicit question target when the operator switches away from general and presses Enter', async () => {
       const viewModel = createTuiViewModel();
       setQuestions(viewModel, []);

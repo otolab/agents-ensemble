@@ -999,6 +999,13 @@ export function IssueSessionTui({
           nextIds: currentIds,
           hasDraft: trimmed.length > 0,
         });
+    // 送信時再計算した選択を、入力クリアより前に保存する。保存しないと次 render
+    // で空入力として同じ集合変化を再処理し、回答モードへ戻ってしまう。
+    if (submitSelection !== effectiveSelectionRef.current) {
+      seenIdsRef.current = currentIds;
+      effectiveSelectionRef.current = submitSelection;
+      setSelection(submitSelection);
+    }
     const targetQuestionId =
       submitSelection.kind === 'question'
         ? currentOpenQuestions[submitSelection.index]?.id

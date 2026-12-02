@@ -2409,6 +2409,111 @@ describe('IssueSessionTuiStream', () => {
       expect(onSubmit.mock.calls.at(-1)?.[1]).toEqual({ general: true });
     });
 
+    it('keeps general for a second message when Enter follows a first-arrival update without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('keeps general for a second message when Enter follows a question-set replacement without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write('first message');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(1, 'first message', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenNthCalledWith(2, 'second message', { general: true });
+    });
+
+    it('does not complete a stale answer candidate when the selected question is replaced without a flush', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+      await flushInkStdin();
+
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write('y');
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('yes');
+
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-2', question: 'Other?', responseType: 'yes_no' }),
+      ]);
+      stdin.write('\r');
+      await flushInkStdin();
+
+      expect(onSubmit).toHaveBeenCalledWith('y', { general: true });
+
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('second message', { general: true });
+    });
+
     it('keeps the explicit question target when switching away from general', async () => {
       const viewModel = createTuiViewModel();
       setQuestions(viewModel, []);
