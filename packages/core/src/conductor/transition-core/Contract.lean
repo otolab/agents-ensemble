@@ -1,3 +1,5 @@
+import «core».src.conductor.«transition-core».Wire
+
 /-!
 # conductor transition core の下部契約
 
@@ -5,25 +7,35 @@
 関わる局所射影を記述する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
 trace refinement は示さない。
 
-**仮定:** 境界を渡る payload は JSON シリアライズ可能である。この契約では
-`BoundaryPayload` の構築時に呼び出し側がその性質を証拠として渡すものとするが、
-JSON の定義・encoder・検証器はなく、TypeScript の `unknown` からこの証拠が得られる
-ことも確認していない。この仮定は証明・検証済みではない。ADR 0092 の条件は維持し、
-パイロット時点で未達とする。
-
-`unknown` の値は Lean では型変数 `Payload` の値として不透明に扱う。reducer が内容を
-調べず受け渡す性質だけを記し、opaque 化によってシリアライズ可能性が導かれるとはしない。
-inbox の全 gate、永続化、外部送信、producer とこの module の接続は対象外である。
+`Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。
+この reducer の一般化された `BoundaryPayload` は引き続き呼び出し側の述語と証拠を
+受け取り、opaque 値の受け渡しだけを扱う。具体的な wire table については
+`WirePayload` が wire の往復条件を述語に使う。TypeScript の validator や codec との
+全入力についての同値性、wire から JavaScript 値への復元、producer と module の
+接続はこの Lean 契約では証明しない。inbox の全 gate、永続化、外部送信も対象外。
 -/
 
 namespace ConductorTransitionContract
 
-/-- JSON シリアライズ可能性を呼び出し側が仮定して渡す、不透明な境界値。 -/
+/-- 呼び出し側が述語の証拠を渡す、不透明な境界値。 -/
 structure BoundaryPayload (Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- reducer が内容を解釈しない値。 -/
   value : Payload
-  /-- 外部が与える仮定。Lean は JSON 互換性を定義も検証もしない。 -/
+  /-- 呼び出し側が選んだ述語の証拠。 -/
   serializabilityAssumption : isJsonSerializable value
+
+/-- Lean の JSON decoder で往復できる wire table を有効とする。 -/
+def WireValid (table : Wire.Table) : Prop :=
+  match Wire.fromJson (Wire.toJson table) with
+  | .ok decoded => decoded = table
+  | .error _ => False
+
+instance (table : Wire.Table) : Decidable (WireValid table) := by
+  unfold WireValid
+  split <;> infer_instance
+
+/-- 具体的な JSON wire table に特化した payload。 -/
+abbrev WirePayload := BoundaryPayload Wire.Table WireValid
 
 /--
 dispatch を開始する send lease の attempt ID。

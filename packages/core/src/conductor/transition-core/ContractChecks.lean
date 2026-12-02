@@ -1,9 +1,9 @@
 import core.src.conductor.«transition-core».Contract
 
 /-!
-`BoundaryPayload` の仮定を与えた場合に、opaque 値が遷移の出力へ保たれることを
-小さな例で確認する。ここで使う predicate は fixture を構成するための `True` であり、
-JSON シリアライズ可能性の定義・検証ではない。
+一般化された opaque payload の受け渡しと、具体的な wire table の例を確認する。
+Nat fixture の predicate は引き続き `True` であり JSON 互換性を示さない。
+wire fixture の判定も個別例であり、TypeScript との全入力同値性の証明ではない。
 -/
 
 namespace ConductorTransitionContractChecks
@@ -98,5 +98,32 @@ def recoveryNoticeResult :=
   stepInbox restored.state (.startRestartRecovery 19 9)
 
 #guard resumedNotices recoveryNoticeResult.actions == [31]
+
+/-- 孤立 surrogate の key、undefined と負のゼロを含む fixture。 -/
+def wireFixture : Wire.Table :=
+  { root := 0, nodes := #[
+      .object .null #[ (#[55296], 1), (#[120], 2), (#[121], 3) ],
+      .string #[56320], .undefined, .negativeZero ] }
+
+#guard match Wire.fromJson (Wire.toJson wireFixture) with
+  | .ok result => result == wireFixture
+  | .error _ => false
+#guard match Wire.fromJson (Wire.toJson { root := 0, nodes := #[.array #[0]] }) with
+  | .error _ => true
+  | .ok _ => false
+#guard match Wire.fromJson (Wire.toJson { root := 0, nodes := #[.null, .null] }) with
+  | .error _ => true
+  | .ok _ => false
+
+/-- 有効 wire payload を受理できる状態。 -/
+def concreteReady : ConductorState Wire.Table WireValid :=
+  { lease := none, agentAvailable := true, attention := false, shutdown := false,
+    inboxBlocked := false }
+
+/-- 有効な wire payload は send 後の lease に保持される。 -/
+theorem concreteSendRetains (payload : WirePayload) :
+    ((stepConductor concreteReady (.sendRequested 7 payload)).state.lease.map
+      fun lease => lease.2.value) = some payload.value := by
+  rfl
 
 end ConductorTransitionContractChecks

@@ -2,9 +2,9 @@
 
 Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) の conductor
 transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
-本表は #955 時点の静的な対応と未接続を示し、上下の同値や実行 trace の refinement を主張しない。
+本表は #955 の対応と #956 の境界整備を記録し、上下の同値や実行 trace の refinement を主張しない。
 `packages/core/src/conductor/transition-core/index.ts` は今回の内部 import 入口として追加し、
-既存の本番 call site をこの barrel 経由に切り替えた。npm package exports や外部利用者向け API は追加していない。
+既存の本番 call site をこの barrel 経由に切り替えた。npm package exports や外部利用者向け API は追加していないが、既存の `@agents-ensemble/core/operator-runtime` が公開する `ConductorDispatchLifecycle` は payload の型制約と実行時拒否が変わる。
 
 ## 対応
 
@@ -13,31 +13,33 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 | `ObservationConsistent` の受理・dispatch 観測 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 下部 Lean は send lease と `startSend` action の局所射影のみ。Flow の item 状態、観測との双方向整合、全 event の trace は対応していない。 |
 | `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。重複判定も pending acceptance / pending item の二集合に限り、discard tombstone と `batches[].itemIds` は `unmapped`。batch ledger、全 member coverage、retry budget、永続化、実行層との接続も未対応。 |
 | `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
-| **unmapped: 境界値の JSON シリアライズ可能性** | ADR 0092 §3 の module boundary 条件。TS の `unknown` 群と Lean `BoundaryPayload` | `Flow/Spec.lean` に JSON 表現やシリアライズ性の述語はない。下部 Lean は呼び出し側が `serializabilityAssumption` を与える前提を置くのみで、性質を定義・証明・検証しない。ADR の条件は維持され、#955 時点で未達。 |
+| 境界値と JSON wire | `boundary-value.ts`、`Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
-## `unknown` 境界の棚卸し
+## 公開境界の棚卸し（#956）
 
-| TypeScript の型・フィールド | 生成元・利用 | reducer での扱い |
-|---|---|---|
-| `ConductorCoreEvent` の `send.requested.payload` | `ConductorSessionDriver` が `ConductorDispatchPayload`（`events`、`sourceKey`、`operatorInputTexts`）を `beginSend` に渡す経路を確認した。`SessionEvent` 内には `PermissionPending` の `request.raw: unknown` もある。 | `canDispatchConductorCore` の gate だけで受理を決める。値の内容は検査せず、lease と `startSend` action に同じ参照のまま渡す。 |
-| `ConductorCoreLease` の `payload` | 上記 `send.requested` から lease に保持される。 | matching result まで保持する。内容の判定・変換はしない。 |
-| `ConductorCoreAction` の `startSend.payload` | 上記 lease acquisition と同時に出す action。 | 実行層へ opaque 値として渡す。reducer 自体は JSON 検査をしない。 |
-| `ConductorInboxItem.payload` | reducer の API とテストで値を確認した。production producer / 呼び出し元がこの reducer に接続しているかは確認できていない。 | 重複判定は item ID、dispatch hold 判定は hold class を使う。payload は item として保存 action・state に渡し、判定材料にはしない。 |
-| `ConductorInboxBatch.processResumeNotice?` | `inbox.restore.deliveryUnknownBatches[].processResumeNotice` から batch に保持する。production での生成・復元経路は確認できていない。 | 遷移の適格性は `reason === 'restartRecovery'` と batch / gate の状態で決まる。notice の内容は判定に使わず、`undefined` でない場合だけ action field に含める。 |
-| `ConductorInboxCoreAction.startInboxBatchSend.processResumeNotice?` | `inbox.batch.start` の restart recovery 経路。 | 上記 batch 値をそのまま action に含める。シリアライズ性は検証しない。 |
-| `ConductorInboxCoreEvent` の `inbox.restore.deliveryUnknownBatches[].processResumeNotice` | restore 入力の nested field。production での値の実流通は未確認。 | reducer は batch にコピーする。batch start 時に restart recovery action へ転送する。 |
+`transition-core/index.ts` の定数以外の conductor / inbox 公開関数は共通 wrapper で**全引数と正常戻り値**を検証する。`create*State` の初期値、各 `step` の state / event / state・effect、選択・判定・射影 helper の引数と戻り値も対象。出力検証には、有限値の加算が overflow する場合も含む。値を変更せず再投入時に再検証する。内部 reducer を直接 import するコードは公開境界外であり、この wrapper の保証は及ばない。
 
-`CursorBootstrapProjection.status` に含まれる文字列リテラル `'unknown'` は通常の状態値であり、上表の `unknown` 型とは別物である。
+| 入出力・生成元 | 取り扱い |
+|---|---|
+| `send.requested.payload` → lease / `startSend.payload` | driver の `ConductorDispatchPayload` と operator-agent の `{ batch }` が `beginSend` に渡る。型制約と runtime 検証の後、元の参照を受け渡す。例外時は予約を解放し、選択イベントを消費しない。 |
+| `SessionEvent` / permission `request.raw` | ACP / broker の `raw: unknown` は維持。conductor permission は policy 評価と pending 登録前に検証し、queue の取り込みでも検証する。conductor 専用の絞り込み型を使用する。登録後の失敗では新規 pending を除去し、inbox processor は待機側を reject する。 |
+| `ConductorInboxItem.payload` | durable inbox 側の入力から受理・永続化 action / state に移る opaque 値。`BoundaryValue` と wrapper で制約する。値の内容は重複判定に使わない。 |
+| `deliveryUnknownBatches[].processResumeNotice` → batch / restart action | 復元時の optional 値を保持し、restart recovery 時に `undefined` でなければ action に渡す。正常戻り値も検証する。実環境でどの値が生成されるかは未確認。 |
+| codec / assertion | `assertBoundaryValue` は値そのものを検証し、`encodeBoundaryValue` は毎回再検証して新しい wire を作り、`decodeBoundaryValue` は wire と graph を検証する。通常の reducer 実行で codec を通さない。 |
+
+`CursorBootstrapProjection.status` の `'unknown'` は文字列リテラルであり、未検証 `unknown` 型ではない。
+
+### 値域と wire
+
+値域は `undefined`、`null`、boolean、string、有限 number、穴のない通常配列、通常または null prototype の plain object。共有は許可し、循環、Proxy、accessor、symbol / 非列挙 key、配列の追加 property、非有限数と特殊 prototype は拒否する。optional property の不在と存在する `undefined`、`null`、`-0`、object prototype を区別する。property の writable / configurable 等と参照同一性は wire の保証外（通常経路の参照は維持）。
+
+wire は `version`、`root` と平坦な node table からなる tagged JSON。文字列と object key は UTF-16 code unit の整数列で、Lean JSON parser が孤立 surrogate を U+FFFD に置換する問題を避ける。Lean の `Wire.fromJson` / `toJson` は node / graph の検証と表現を持ち、`WireValid` はその Lean 側往復を条件とする。`ContractChecks.lean` は wire fixture の実行確認と、有効な wire payload の保持定理を置き、TS ↔ Lean の fixture は `boundary-wire-lean.test.ts` を使う。これは有限個のテストであり、TS validator と Lean parser が任意の malformed JSON や任意の値で一致するという証明ではない。特に Lean の JSON 数値表現は JavaScript の `-0` や丸めをそのままモデル化しないため、生成された正規 wire を用いる。既存の ACP、送信本文、watch state の serialization は変更しない。
 
 ## ズレの分類
 
 ### C — 境界の型
 
-ADR 0092 は、境界型を class instance や function を含まない plain object / tagged union に揃え、JSON で Lean と値を受け渡せることを要求する。一方、上表の TS payload / notice は `unknown` のままで、reducer の型から JSON 互換性を保証できない。Lean はそれらを型変数 `Payload` として不透明に扱い、内容を調べず lease / action / inbox の state と action へ保持・転送する。この抽象化が表すのは値の受け渡しまでで、JSON への変換可能性は導かれない。
-
-実装には非シリアライズ値が実際に流れると確認したわけではない。synthetic な TS test では function payload が reducer を通過することを示すが、これは境界に型・実行時の制約がないことの例であり、本番 producer がその値を渡す証拠ではない。通常 send の producer 経路は確認したが、実際の値の JSON 互換性は未確認である。inbox 側の production producer / 呼び出し元も未確認である。
-
-Contract.lean は serializability を呼び出し側の**仮定**として明記する。Checks の fixture もその仮定を形式的に満たすだけで、JSON 検証ではない。この C の解消は [#956](https://github.com/otolab/agents-ensemble/issues/956) で境界型の整理と、必要な場合の実行時検証として追う。
+#955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
 ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
 
@@ -58,4 +60,4 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 - `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
-- JSON 互換性の実装・確認は #956 に残し、#955 の未達記録を適合済みへ読み替えない。
+- codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

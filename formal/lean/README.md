@@ -133,6 +133,13 @@ lake build
 lake build --wfail
 ```
 
+transition core の JSON wire を TypeScript と Lean の間で往復する任意の fixture test は、上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
+
+```sh
+ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \
+  pnpm --filter @agents-ensemble/core exec vitest run src/conductor/transition-core/boundary-wire-lean.test.ts
+```
+
 証明した各定理について、対象モジュールを import する Lean file に `#print axioms 定理名` を書いて、リポジトリルートから `lake env lean formal/lean/確認用ファイル.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。
 
 ## TypeScript との対応
