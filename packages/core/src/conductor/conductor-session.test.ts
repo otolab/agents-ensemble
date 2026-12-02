@@ -258,6 +258,10 @@ describe('runConductorSession resume / shutdown', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-'));
     userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-user-'));
     vi.stubEnv('HOME', userEnsembleRoot);
+    // Keep the default user root unique per test even when the test runner
+    // supplies an isolated ENSEMBLE_USER_ROOT in its environment.
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(userEnsembleRoot, '.ensemble'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
 
     vi.spyOn(issueContextModule, 'fetchIssueContext').mockResolvedValue({
       issue: TEST_ISSUE,
