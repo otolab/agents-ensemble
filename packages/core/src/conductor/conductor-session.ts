@@ -111,6 +111,7 @@ import type {
 } from './cursor-bootstrap-state.js';
 import { SessionLogger } from './session/session-logger.js';
 import { SessionEventQueue } from './session/session-event-queue.js';
+import { admitConductorPermission } from './session/admit-permission.js';
 import type {
   OperatorMessageDelivery,
   OperatorMessageEvent,
@@ -120,6 +121,7 @@ import {
   bufferDispatchHoldEvents,
   createDispatchHoldState,
   pruneStalePermissionEvents,
+  visibleHeldEvents,
   type DispatchHoldChange,
 } from './session/dispatch-hold.js';
 import {
@@ -319,8 +321,9 @@ export interface RunConductorSessionOptions {
   contextLimitTokens?: number;
   onWorkerDispatched?: (result: WorkerDispatchResult) => void;
   onWorkerFailed?: (failure: WorkerFailureRecord) => void;
-  /** `agent.send` 完了ごと（CLI 進捗ログ等）。 */
+  /** `agent.send` 完了ごと（CLI 進捗ログ等）。late は結果不明で停止した後の観測。 */
   onSendComplete?: (info: {
+    late?: true;
     sendCount: number;
     runId: string;
     status: ConductorSendResult['status'];
@@ -619,6 +622,8 @@ async function runConductorSessionWithStartupGuard(
   const unconfirmedWorkerFailures = new Map<string, Set<number>>();
   const unassignedWorkerFailures = new Map<string, number[]>();
   const workerFailureIds = new WeakMap<WorkerFailureRecord, number>();
+  // Capture original identity before send; the shared event may mutate later.
+  const dispatchedFailureIds = new WeakMap<SessionEvent, number>();
   const uncertainRecoveryWorkers = new Set<string>();
   const resumeNoticeDetails = new Set<string>();
   const reportResumeNotice = (message: string): void => {
@@ -1292,42 +1297,42 @@ async function runConductorSessionWithStartupGuard(
         });
         return deny(request);
       }
-      const outcome = permissionPipeline.evaluate(requestId, workerId, request);
-      if (outcome.status === 'resolved') {
-        return outcome.decision;
-      }
-      const pending = permissionPipeline.pending.get(requestId);
-      if (pending) {
-        const workerLabel =
-          workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
-        const operatorSummary = formatPermissionSummaryForOperator(pending, {
-          workerLabel,
-        });
-        const toolCallId = getPermissionToolCallId(pending.request);
-        const toolCallSnapshot =
-          toolCallId && pending.request.sessionId
-            ? toolCallSnapshots.get(toolCallId, {
-                workerId,
-                sessionId: pending.request.sessionId,
-              })
-            : undefined;
-        sessionLogger.emit({
-          type: 'permission.pending',
-          permission: pending,
-          workerLabel,
-        });
-        eventQueue.enqueue({
-          type: 'permission.pending',
-          permission: pending,
-          worker: workerLabel,
-          brief: buildPermissionBrief(
-            pending.request,
-            toolCallSnapshot,
-          ),
-          operatorSummary,
-        });
-      }
-      return null;
+      return admitConductorPermission({
+        pipeline: permissionPipeline,
+        requestId,
+        workerId,
+        request,
+        onDeferred: (pending) => {
+          const workerLabel =
+            workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
+          const operatorSummary = formatPermissionSummaryForOperator(pending, {
+            workerLabel,
+          });
+          const toolCallId = getPermissionToolCallId(pending.request);
+          const toolCallSnapshot =
+            toolCallId && pending.request.sessionId
+              ? toolCallSnapshots.get(toolCallId, {
+                  workerId,
+                  sessionId: pending.request.sessionId,
+                })
+              : undefined;
+          sessionLogger.emit({
+            type: 'permission.pending',
+            permission: pending,
+            workerLabel,
+          });
+          eventQueue.enqueue({
+            type: 'permission.pending',
+            permission: pending,
+            worker: workerLabel,
+            brief: buildPermissionBrief(
+              pending.request,
+              toolCallSnapshot,
+            ),
+            operatorSummary,
+          });
+        },
+      });
     },
     onPermissionCleanup: ({ workerId, entries }) => {
       sessionLogger.emit({
@@ -2586,7 +2591,7 @@ async function runConductorSessionWithStartupGuard(
   dispatchHoldReminderMonitor = createDispatchHoldReminderMonitor({
     getSnapshot: () => ({
       hold: dispatchHoldState.dispatchHold,
-      heldEventCount: dispatchHoldState.heldEvents.length,
+      heldEventCount: visibleHeldEvents(dispatchHoldState).length,
     }),
     onReminder: ({ heldEventCount }) => {
       sessionLogger.emit({
@@ -3223,8 +3228,7 @@ async function runConductorSessionWithStartupGuard(
       },
       onWorkerFailuresDelivered: (events) => {
         for (const event of events) {
-          if (event.type !== 'worker.failed') continue;
-          const id = workerFailureIds.get(event.failure);
+          const id = dispatchedFailureIds.get(event);
           if (id !== undefined) {
             pendingWorkerFailures.delete(id);
             for (const [attempt, failures] of unconfirmedWorkerFailures) {
@@ -3237,14 +3241,17 @@ async function runConductorSessionWithStartupGuard(
       onWorkerFailuresUnconfirmed: (attempt, events) => {
         const failures = new Set<number>();
         for (const event of events) {
-          if (event.type !== 'worker.failed') continue;
-          const id = workerFailureIds.get(event.failure);
+          const id = dispatchedFailureIds.get(event);
           if (id !== undefined) failures.add(id);
         }
         if (failures.size > 0) unconfirmedWorkerFailures.set(attempt, failures);
       },
       onOperatorDispatched: (events) => {
         for (const event of events) {
+          if (event.type === 'worker.failed') {
+            const id = workerFailureIds.get(event.failure);
+            if (id !== undefined) dispatchedFailureIds.set(event, id);
+          }
           if (event.type === 'operator.message') {
             sessionLogger.emit({ type: 'operator.dispatched', text: event.text });
           }
@@ -3274,6 +3281,11 @@ async function runConductorSessionWithStartupGuard(
         });
       },
       onSendComplete: recordSendComplete,
+      // An abandoned lease stays unknown even if the provider later reports a
+      // result. Publish it without mutating usage, models, receipts or summary.
+      onLateSendComplete: (info) => sessionLogger.emitLateConductorSend({
+        type: 'conductor.send', ...info,
+      }),
       onRecoveryAttention: ({
         attemptId,
         sourceKey,
@@ -3325,9 +3337,26 @@ async function runConductorSessionWithStartupGuard(
             : 'recovery inbox の容量が上限に達しました。入力を保持したまま dispatch を待っています。この実行環境では本文を確認できません。',
         });
       },
+      // Isolation-only: identify receipts by reference without reading rejected values.
+      onUnsentDispatchBatch: ({ events, error }) => {
+        try {
+          sessionLogger.emit({ type: 'harness.warning', message: error.message });
+        } finally {
+          for (const event of events) {
+            const receipt = openQuestionDispatchReceipts.get(event);
+            if (!receipt) continue;
+            openQuestionDispatchReceipts.delete(event);
+            pendingOpenQuestionDispatchReceipts.delete(receipt);
+            receipt.reject(new OpenQuestionControlOperationError(
+              -32005,
+              'The answer was recorded, but conductor notification was not sent. Inspect the unsent attention record before continuing.',
+              RECORDED_ANSWER_UNKNOWN_DISPATCH,
+            ));
+          }
+        }
+      },
       onDispatchBatchSettled: ({ events, result, error }) => {
         for (const event of events) {
-          if (event.type !== 'operator.message') continue;
           const receipt = openQuestionDispatchReceipts.get(event);
           if (!receipt) continue;
           openQuestionDispatchReceipts.delete(event);
@@ -3903,6 +3932,7 @@ function attachLegacySessionCallbacks(
     switch (event.type) {
       case 'conductor.send':
         options.onSendComplete?.({
+          ...(event.late ? { late: true as const } : {}),
           sendCount: event.sendCount,
           runId: event.runId,
           status: event.status as ConductorSendResult['status'],

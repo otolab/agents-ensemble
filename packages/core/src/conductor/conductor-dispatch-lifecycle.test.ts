@@ -4,6 +4,7 @@ import {
   settleConductorDispatch,
 } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
+import { assertBoundaryValue } from './transition-core/index.js';
 
 describe('ConductorDispatchLifecycle', () => {
   it('owns one send until it is settled', () => {
@@ -22,6 +23,104 @@ describe('ConductorDispatchLifecycle', () => {
     expect(lifecycle.beginSend({ events: ['second'] })?.payload.events).toEqual([
       'second',
     ]);
+  });
+
+  it('retains the payload while terminal control is independent of its mutation', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number; optional?: undefined }>();
+    const payload = { value: -0, optional: undefined };
+    const lease = lifecycle.beginSend(payload)!;
+    expect(lease.payload).toBe(payload);
+    expect(Object.is(lease.payload.value, -0)).toBe(true);
+
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    payload.value = Number.POSITIVE_INFINITY;
+    expect(() => assertBoundaryValue(lease.payload)).toThrow('Invalid transition boundary value');
+    expect(lifecycle.state).toBe('in_flight');
+    expect(lifecycle.canDispatch).toBe(false);
+    expect(lifecycle.confirmRecovery()).toBe(false);
+    lifecycle.settleSend(lease, { completed: true });
+    expect(listener).toHaveBeenCalledOnce();
+    expect(lifecycle.state).toBe('ready');
+    expect(lease.payload).toBe(payload);
+  });
+
+  it('does not retry a recovery commit when its post-commit listener throws', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const inbox = new ConductorRecoveryInbox();
+    const reservation = inbox.reserve(['input']);
+    if (!reservation.ok || !reservation.reservation) throw new Error('missing reservation');
+    const lease = lifecycle.beginSend({ value: 1 })!;
+    const commit = vi.spyOn(inbox, 'commit');
+    const release = vi.spyOn(inbox, 'release');
+    const unsubscribe = inbox.subscribe(() => { throw new Error('listener after commit'); });
+    try {
+      lease.payload.value = Infinity;
+      const outcome = settleConductorDispatch({
+        lifecycle, lease, inbox, reservation: reservation.reservation,
+        workflow: 'issue', backend: 'pi', sendCount: 1, sourceKey: 'operator',
+        eventTypes: ['operator.message'], operatorInputTexts: ['input'],
+        result: { runId: 'known', status: 'error' }, toolCallStarted: false,
+      });
+      expect(commit).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ completed: false, settlementIssue: 'recovery-commit-failed', snapshot: { recoveryId: `conductor-recovery-${lease.attemptId}` } });
+      expect(inbox.list()).toHaveLength(1);
+      expect(lifecycle.state).toBe('attention');
+    } finally { unsubscribe(); inbox.dispose(); }
+  });
+
+  it('blocks reentrant attempts until terminal notification has finished', () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('first')!;
+    let reentrantSend: unknown;
+    let reentrantReconnect: unknown;
+    const unsubscribe = lifecycle.subscribe(() => {
+      reentrantSend = lifecycle.beginSend('next');
+      reentrantReconnect = lifecycle.beginReconnect();
+      throw new Error('notification failed after terminal');
+    });
+    const outcome = settleConductorDispatch({ lifecycle, lease, workflow: 'issue', backend: 'pi',
+      sendCount: 1, sourceKey: 'operator', eventTypes: [], operatorInputTexts: [],
+      result: { runId: 'known', status: 'finished' }, toolCallStarted: false });
+    unsubscribe();
+    expect(outcome).toMatchObject({ completed: true, settlementIssue: 'lifecycle-notification-failed' });
+    expect(reentrantSend).toBeUndefined();
+    expect(reentrantReconnect).toBeUndefined();
+    expect(lifecycle.state).toBe('ready');
+    expect(lifecycle.beginSend('later')).toBeDefined();
+  });
+
+  it('rejects a stale settlement before touching another attempt reservation', () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const first = lifecycle.beginSend('first')!;
+    lifecycle.settleSend(first, { completed: true });
+    const next = lifecycle.beginSend('next')!;
+    const inbox = new ConductorRecoveryInbox();
+    const admission = inbox.reserve(['next']);
+    if (!admission.ok || !admission.reservation) throw new Error('missing reservation');
+    const release = vi.spyOn(inbox, 'release');
+    try {
+      expect(() => settleConductorDispatch({
+        lifecycle, lease: first, inbox, reservation: admission.reservation,
+        workflow: 'issue', backend: 'pi', sendCount: 1, sourceKey: 'operator',
+        eventTypes: [], operatorInputTexts: ['next'], result: { runId: 'old', status: 'finished' }, toolCallStarted: false,
+      })).toThrow('inactive conductor send lease');
+      expect(release).not.toHaveBeenCalled();
+      expect(lifecycle.state).toBe('in_flight');
+      lifecycle.settleSend(next, { completed: true });
+    } finally { inbox.dispose(); }
+  });
+
+  it('rejects an invalid payload before changing state or notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    expect(() => lifecycle.beginSend({ value: Number.NaN })).toThrow(
+      'Invalid transition boundary value',
+    );
+    expect(lifecycle.state).toBe('ready');
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it('requires explicit confirmation after an incomplete send', () => {
@@ -48,7 +147,7 @@ describe('ConductorDispatchLifecycle', () => {
   });
 
   it('keeps availability and confirmation as independent state', () => {
-    const lifecycle = new ConductorDispatchLifecycle<void>();
+    const lifecycle = new ConductorDispatchLifecycle<undefined>();
     const failedSend = lifecycle.beginSend(undefined)!;
     lifecycle.settleSend(failedSend, {
       completed: false,
@@ -142,7 +241,7 @@ describe('ConductorDispatchLifecycle', () => {
   });
 
   it('notifies subscribers when an operator confirms recovery', () => {
-    const lifecycle = new ConductorDispatchLifecycle<void>();
+    const lifecycle = new ConductorDispatchLifecycle<undefined>();
     const lease = lifecycle.beginSend(undefined)!;
     lifecycle.settleSend(lease, { completed: false });
     const listener = vi.fn();

@@ -1,4 +1,5 @@
 import type { SessionEvent } from './session-event.js';
+import { assertConductorSessionEvent, assertConductorSessionEvents } from './conductor-session-event.js';
 import {
   countWorkerOutcomesInBatchCore,
   createConductorCoreState,
@@ -21,6 +22,7 @@ export type DispatchBatchState = ConductorCoreDispatchBatchState;
 
 /** セッションイベントの dispatch ソース key を返す。 */
 export function eventSourceKey(event: SessionEvent): DispatchSourceKey {
+  assertConductorSessionEvent(event);
   return eventSourceKeyCore(event);
 }
 
@@ -64,6 +66,7 @@ export function selectConductorDispatchBatch(
     heldEvents,
     ...scheduleOptions
   } = input;
+  assertConductorSessionEvents(heldEvents);
   const transition = stepConductorCore(
     createConductorCoreState({
       queue,
@@ -120,5 +123,6 @@ export function countWorkerOutcomesInBatch(events: SessionEvent[]): {
   workerDispatches: number;
   workerFailures: number;
 } {
+  assertConductorSessionEvents(events);
   return countWorkerOutcomesInBatchCore(events);
 }

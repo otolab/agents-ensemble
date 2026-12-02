@@ -108,7 +108,7 @@ TypeScript と Lean は `import` のグラフでつながりません。実装�
 | `Contract.lean` | 外部契約。export に対応する型・状態・同期遷移と、境界の外に残した未モデル化範囲（docstring に明示） | 慎重にレビューする |
 | `ContractChecks.lean` | モジュール局所の検証（`#guard`、小さな定理） | 試行錯誤しながら積む |
 
-- 2 本のあいだはサブディレクトリを切りません。3 本目以降が要るようになった時点で、そのモジュールの直下に `formal/` を設けます。
+- 2 本のあいだはサブディレクトリを切りません。3 本目以降が要る場合は、必要に応じてそのモジュールの直下に `formal/` を設けられます。
 - ファイル名は PascalCase の単一識別子にします。Lean 4 / Lake はファイル名中のドットを名前空間の区切りと解釈するため、`index.contract.lean` のような TypeScript 流の名前は使えません。
 - 下部の検証ファイルに `Spec` の語は使いません。上部の `Flow/Spec.lean`（仕様の本体）と意味が衝突するためです。
 
@@ -319,7 +319,7 @@ retry の期限が、別々の時計で 2 回付けられる経路がありま�
 | Lean の置き場 | `formal/lean/` に集約 | 上部は `formal/lean/` に残す。下部は `index.ts` と同居させ、こちらを正本にする |
 | 集約モデル（`Ensemble/AsIs/`） | 中心の成果物 | 移行期の資産。全面移行の完了は条件にしない |
 | 合成の試作（`Composition` など） | 上下をつなぐ本線 | 中間への早い試作。中間の正本とはみなさない |
-| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean`。`formal/` は 3 本目以降 |
+| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` は `index.ts` と同居。3 本目以降は必要に応じて `formal/` を設けられる |
 | 設計カタログ | モジュール設計書を先に揃える（#942） | 採らない（トップダウンになるため） |
 | 中間へ寄せる圧力 | 3 点（対応表、ズレの記録、型の共有） | 4 点（実行事実の射影を追加） |
 

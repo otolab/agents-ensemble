@@ -122,7 +122,13 @@ export class ConductorRecoveryInbox {
 
     const token = Symbol('conductor-recovery-reservation');
     this.reservations.set(token, { token, contentBytes });
-    this.notify();
+    try {
+      this.notify();
+    } catch (error) {
+      // The caller never received the token and cannot release it.
+      this.reservations.delete(token);
+      throw error;
+    }
     return { ok: true, reservation: { token, contentBytes } };
   }
 

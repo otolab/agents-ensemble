@@ -12,18 +12,37 @@
 - restart recovery は **単一 batch、hold なし、budget が3未満、他の stop gate なし、available / attention なし / shutdown なし**の fixture に限り、batch ID・notice と start action の attempt・notice を比較する。restored pending item、membership、status、budget、lease、reason、実送信は比較しない。`stepInbox.restoreDeliveryUnknown` は TS restore 全体を表さない。action 配列は射影後も元の順序を保つ。射影外に action が出た場合は比較不能とする。
 
 ```sh
-# repository root。worktree ごとに必要
-pnpm install --frozen-lockfile
-lake build --wfail
-# 明示的なローカル suite。通常の src unit suite / CI に組み込まない
-CONDUCTOR_TRACE_REPORT=/tmp/conductor-trace-report.json \
-  pnpm --filter @agents-ensemble/core exec vitest run \
-  --config test/conductor-trace/vitest.config.ts
+# 通常の src unit suite / CI には組み込まない、歴史的固定点の明示 suite。
+# baseline lock と一致するインストール済み依存、および Lean 4.36.0 が必要。
+CONDUCTOR_TRACE_REPORT=./conductor-trace-report.json \
+  node packages/core/scripts/run-conductor-trace-baseline.mjs
 ```
+
+### #956 統合後の固定点再生
+
+#956 では core の境界検証と Lean / Lake 設定が基準点から変わるため、統合 tree で旧 Vitest コマンドを直接実行すると `source drift: lakefile.toml` で停止する。これは guard の正常な失敗であり、成功ではない。guard を飛ばしたり hash の更新だけで回避したりしない。
+
+正規 script は #899 統合時の commit `1cbbd89745f1051a1f947d5f209773c87f7d4396` の **tree 全体**を専用 temp に展開し、元の manifest・guard・adapter・fixture と依存するプロジェクトソースで元 suite を実行する。manifest の基準 core commit は従来どおり `64ebef70fae16a14015a035ffa3ad4c8ba16495c`。固定点成功は現行 core や #956 wire の検証ではなく、wire tests は別途実行する。
+
+package script から実行する場合は `pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core test:conductor-trace` を使う。option は script 実行前の pnpm 自動 install を禁止する。runner 自体は fetch / install しない。既定 root は workspace で、現行 lock が baseline と異なる場合は、別途準備済みの歴史的 dependency root を `CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT` に指定する。
+
+root の `pnpm-lock.yaml` と `node_modules/.pnpm/lock.yaml` は baseline lock とバイト単位で一致しなければならない。さらに `packages/core/package.json` も baseline と一致し、root の `node_modules`、`.pnpm`、`packages/core/node_modules` と scoped importer directory の実体は root 内に必要。core importer の必須 direct dependency / devDependency は実解決先の package 名と固定 version を baseline manifest と照合し、optional dependency は存在する場合に照合する。npm alias も実 package 名と version で照合する。個別 package の通常の pnpm shared store link は使えるが、importer や package link が現 workspace を経由する構成は拒否する。lock 2枚だけ用意して現 workspace の `packages/core/node_modules` を丸ごと指す構成は install と見なさない。
+
+historical trace の source は固定 commit の tree だけで、runtime import は relative TS source と Node builtin、外部 direct import は Vitest。Vitest は core importer の lock にある version と実際の Vite / peer context（`@types/node`、`jiti`、`tsx`、`yaml`）も解決先で照合する。これは対象 suite のための限定検査であり、全 transitive dependency の lock 対応、package 内容の暗号学的完全性、汎用 install verifier を保証しない。source を現 workspace に差し替えず、manifest / adapter / fixture / guard も更新しない。
+
+commit がない浅い clone、lock / importer 不一致、依存不足、Lean 不在、build 失敗、guard 違反、suite の skip は理由付き失敗。必要な履歴・依存の取得は別途行う。Lean 4.36.0 のインストール済み実バイナリを使い、elan proxy の自動取得は使わない。既定の `~/.elan/toolchains/leanprover--lean4---v4.36.0/bin` 以外なら `CONDUCTOR_TRACE_LEAN_BIN` にその bin directory を指定する。scratch 外の cache を使わないよう HOME / XDG / temp を分離する。report の相対パスは起動元の cwd 基準で、成功後に保存する。実行時は [開発時の安全手順](../../docs/development.md) の書き込み・ネットワーク隔離にも従う。wrapper 自体の成功・失敗経路は、同じ dependency root を指定したうえで `pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core test:conductor-trace-wrapper` で検証する。
+
+直接実行の drift は次のコマンドで引き続き確認できる（成功扱いにしない）。
+
+```sh
+pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core exec vitest run --config test/conductor-trace/vitest.config.ts --configLoader=runner
+```
+
+2026-12-02 の固定点 suite は 4 tests 成功、統合 tree の直接実行は 2 tests が drift で失敗した。
 
 プロトコルの対応 domain は、conductor の `send.requested`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。未対応より前は、対応 event に `calculated`、それ以外に `unsupported` を要求し、未対応以後は event に関わらず `unmapped` を要求する。不正な status は出力破損であり、意味上の未接続ではない。出力 action の型は conductor では `startSend`、inbox では `persistInboxItem` / `startInboxBatchSend` に限り、ID・field も検査する。一方、特定遷移がどの action や状態値を返すべきかはプロトコルとして再実装せず、型が合う値の違いは `different` として扱う。この domain は既存 Lean adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
-`lake` が PATH にない場合だけ Lean 比較を理由付き skip し、TS replay と固定点検査は実施する。コマンドが存在するが toolchain・build・起動に失敗する場合は失敗にする。JSON 破損、source drift、fixture の ID 対応不備、Lean の出力形式違反もインフラ失敗。意味上の不一致・未接続は非失敗で全行を標準出力し、上記環境変数を使えば同じ JSON を保存する。`tsExpected` は TS と固定 snapshot、`comparison` は TS 射影と Lean 計算の**別々の比較**。`equal` / `different` は比較実行済み、`unsupported` は対象契約に対応遷移がない、`unmapped` は対応関係または連続性がない。Lean 不在時は `lean-unavailable` であり、一致とはしない。
+元の Vitest suite は `lake` が PATH にない場合だけ Lean 比較を理由付き skip するが、正規 script は Lean の欠落・skip を失敗とする。toolchain・build・起動の失敗も失敗にする。JSON 破損、source drift、fixture の ID 対応不備、Lean の出力形式違反もインフラ失敗。意味上の不一致・未接続は非失敗で全行を標準出力し、上記環境変数を使えば同じ JSON を保存する。`tsExpected` は TS と固定 snapshot、`comparison` は TS 射影と Lean 計算の**別々の比較**。`equal` / `different` は比較実行済み、`unsupported` は対象契約に対応遷移がない、`unmapped` は対応関係または連続性がない。Lean 不在時は `lean-unavailable` であり、一致とはしない。
 
 `different`・`unsupported`・`unmapped` を広義の再現不一致として報告し、原因分類は別軸とする。新しい行は分類保留、理由と確認先を付ける。出力を保存し、下表と Issue に fixture ID・段、期待と出典、TS / Lean 値、前提、原因候補と確認先を記録する。新規 A/B は人の裁定前に修正しない。C / D も根拠が揃わなければ断定しない。固定点を更新する場合は対象ソースと fixture / adapter をレビューし、各内容 hash と baseline commit を意図的に更新する。hash の更新だけを挙動の承認としない。
 

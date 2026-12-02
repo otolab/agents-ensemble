@@ -22,6 +22,7 @@
 | worker 実行数・worker outcome | `WorkerSession.runtime` と worker inbox / event producer。Driver は runtime の running count を停止判定に使い、outcome event は queue を通す | event の受理と worker の実行状態は別の状態。queue 受理だけでは worker outcome の dispatch を意味しない |
 | Open Question | `OpenQuestionRegistry` とその永続化経路 | Driver は未回答数を停止判定に使う。回答を operator message として queue に入れる処理は別の handoff |
 | recovery snapshot と send 前 reservation | `ConductorRecoveryInbox` | operator が確認できる対話 TTY 実行では process-local。本文、上限、寿命、shutdown 時の扱いは [ADR 0072](adr/0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) と [conductor-auth-reconnect.md](conductor-auth-reconnect.md) を参照 |
+| 未送信 attention の隔離参照 | `unsent-attention` の process-local registry。driver / operator conversation が拒否時に選択参照を渡す | 同一参照を process 終了まで強く保持し、normal core / queue に戻さない。永続化・restart 復元・自動再送はしない。通常の runtime API ではなく隔離専用の entry point |
 | turn / send counters | `runConductorSessionDriver` の値。resume 時の初期値は `resumeStore` から受け取る | `sendCount`、`autonomousTurns` など一部は resume state に写す。in-flight lease、queue、held buffer は復元しない |
 | Cursor bootstrap gate | session / resume state の `cursorBootstrapState` と Driver 内の pending 判定 | `unknown` / `saving` は operator の判断を待ち、`incomplete` は次に選ばれた新しい dispatch へ compiled prompt を添える。送信成功で完了を記録する。詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md) を参照 |
 | session shutdown | session が所有する `AbortSignal` と operator close / exit の mode。Driver は signal を受け取り、自律 loop の停止とは別に扱う | `shouldStopIssueLoop` の成立は process close を意味しない。shutdown / post-loop の区別は [ADR 0013](adr/0013-process-lifecycle-vs-autonomous-loop.md) を参照 |
@@ -62,12 +63,14 @@
 
 この差は「候補が選ばれた」「send を開始する状態を commit した」「外部 agent.send が呼ばれた」「send が完了した」を区別する。`SessionEventQueue` から除いたことだけで provider の受理や完了を推論しない。
 
+選択後、provider 呼出し前に共有値が不正・変更されて安全に準備できない場合は **未送信**として選択済みの同一参照を通常 queue / held から隔離し、予約を解放、lease を終端して attention で停止する。隔離先は上記 registry のみで、通知が失敗しても参照と gate は維持する。`/recovery list` に安全な ID・理由・所在を示し、対話 TTY の `/recovery held-show <id>` で選択時に確保した operator input を確認できる。不正参照そのものを JSON 化・ログ出力せず、表示される本文は変更後の値ではない。worker event は元の通知元を、operator の report は表示された frozen batch を手動照合する。user input には frozen batch がない。確認後の `/recovery continue <attemptId>` は後続 dispatch を解放するが、隔離入力の requeue / 再送はしない。保持は process 終了までで、Issue driver は restart 復元しない。非 TTY では対話確認できず、停止と所在を通知して終了する。lease 取得前の不正は payload を core に渡さず lifecycle の confirmation gate を立てる実行層の処理であり、Lean transition の同値性は主張しない。
+
 ### 停止・割り込み時の項目の所在
 
 | 停止する位置 | 項目・状態の所在 | そこからは言えないこと |
 |---|---|---|
 | 選択前、または batch wait 中 | queue / held buffer に残る。shutdown signal は wait を解除する | process が終了すれば、これらの process-local event が resume 後に復元されるとは限らない |
-| 選択・reservation 後、`beginSend` 前 | event は queue / held buffer に残る。shutdown を検知した Driver は reservation を release する | 選択されたことは lease 取得や send 開始を意味しない |
+| 選択・reservation 後、`beginSend` 前 | 通常の shutdown では event は queue / held buffer に残り reservation は release される。不正に変化した選択値は未送信 attention registry に隔離する | 選択されたことは lease 取得や send 開始を意味しない |
 | `beginSend` と queue / held buffer からの除去後 | lease payload と in-flight send 処理が保持する。send 中に到着した別 event は queue に残る | shutdown / cancel が provider の処理を確実に止めたこと、結果や副作用が確定したこと、除去済み event が再送されることは言えない |
 | send result settle 後 | 完了 event は workflow の完了処理へ進む。shutdown 中でなく、保存可能な TTY 実行なら未完了 operator input を recovery inbox に保存する。通常は confirmation gate で後続 dispatch を止めるが、明示 interrupt message がある cancelled result はその入力を次に処理する。watch report retry は別契約 | shutdown 中の failure capture は抑止される。failed batch 自体が通常 queue に戻ること、process teardown 後に inbox が残ることはない |
 

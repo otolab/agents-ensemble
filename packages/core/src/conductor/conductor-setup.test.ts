@@ -15,9 +15,26 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
-import { writeConductorSetupFiles } from './conductor-setup.js';
+import {
+  writeConductorSetupFiles as writeConductorSetupFilesImpl,
+  type WriteConductorSetupOptions,
+} from './conductor-setup.js';
 import { resolvePiModelConfig } from './pi-conductor-agent.js';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
+
+/** Never let setup fixtures fall back to the test runner's real Pi root. */
+function writeConductorSetupFiles(
+  options: Omit<WriteConductorSetupOptions, 'env' | 'userEnsembleRoot'> & {
+    userEnsembleRoot: string;
+  },
+): ReturnType<typeof writeConductorSetupFilesImpl> {
+  const home = options.home ?? options.userEnsembleRoot;
+  return writeConductorSetupFilesImpl({
+    ...options,
+    home,
+    env: { HOME: home, PI_CODING_AGENT_DIR: join(home, '.ensemble', 'pi') },
+  });
+}
 
 const PROJECT_FILE_SYMLINK_CASES = [
   ['project .ensemble/config.yaml', ['.ensemble', 'config.yaml']],
@@ -68,6 +85,50 @@ describe('writeConductorSetupFiles', () => {
       provider: 'openai',
       modelId: 'gpt-6.1-sol',
     });
+  });
+
+  it('does not use an inherited Pi directory when setup fixtures supply an isolated environment', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-setup-env-isolation-'));
+    const repoRoot = join(root, 'project');
+    const userRoot = join(root, 'user');
+    const home = join(root, 'home');
+    const inheritedPiDir = join(root, 'inherited-pi');
+    const inheritedSettings = join(inheritedPiDir, 'settings.json');
+    const originalSettings = '{"defaultModel":"do-not-change"}\n';
+    await Promise.all([
+      mkdir(repoRoot, { recursive: true }),
+      mkdir(userRoot, { recursive: true }),
+      mkdir(home, { recursive: true }),
+      mkdir(inheritedPiDir, { recursive: true }),
+    ]);
+    await writeFile(inheritedSettings, originalSettings);
+
+    // The inherited path is also temporary: even a regression cannot write to
+    // the operator's real Pi directory while testing this isolation.
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = inheritedPiDir;
+    try {
+      const result = await writeConductorSetupFiles({
+        repoRoot,
+        userEnsembleRoot: userRoot,
+        home,
+        backend: 'pi',
+        pi: { provider: 'openai', modelId: 'fixture-model' },
+      });
+      const agentDir = join(home, '.ensemble', 'pi');
+      expect(result.pi).toMatchObject({
+        agentDir,
+        settingsPath: join(agentDir, 'settings.json'),
+      });
+      expect(JSON.parse(await readFile(join(agentDir, 'settings.json'), 'utf8'))).toMatchObject({
+        defaultProvider: 'openai',
+        defaultModel: 'fixture-model',
+      });
+      expect(await readFile(inheritedSettings, 'utf8')).toBe(originalSettings);
+    } finally {
+      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previous;
+    }
   });
 
   it('reads and merges Pi settings only after acquiring the user-root lock', async () => {

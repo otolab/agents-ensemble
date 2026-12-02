@@ -79,6 +79,8 @@ import * as openQuestionControlModule from '../session/open-question-control.js'
 import { SessionLogger, type SessionLogEvent } from './session/session-logger.js';
 import { formatSessionEventForConductor } from './session/format-session-event.js';
 import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
+import { SessionEventQueue } from './session/session-event-queue.js';
+import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
 import type { OperatorInputBindingApi } from './operator-input-binding.js';
 import * as worktreeModule from '../worktree/worktree.js';
@@ -258,6 +260,7 @@ describe('runConductorSession resume / shutdown', () => {
   let userEnsembleRoot = '';
 
   beforeEach(async () => {
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-'));
     userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-user-'));
     vi.stubEnv('HOME', userEnsembleRoot);
@@ -1719,6 +1722,41 @@ describe('runConductorSession resume / shutdown', () => {
       thirdFailingRound.resolve({ stopReason: 'end_turn' });
       roundA.resolve({ stopReason: 'end_turn' }); roundB.resolve({ stopReason: 'end_turn' });
       pool?.close(); api?.submit('/exit');
+      await settleWithin(session, 10_000);
+    }
+  }, 30_000);
+
+  it('keeps a rejected Issue input inspectable in the live process without sending it', async () => {
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', result: 'ready' });
+    let api: OperatorInputBindingApi | undefined;
+    let rejected: object | undefined;
+    const begin = SessionEventQueue.prototype.beginProvisionalRemoval;
+    vi.spyOn(SessionEventQueue.prototype, 'beginProvisionalRemoval').mockImplementation(function (events) {
+      const transaction = begin.call(this, events);
+      const event = events.find(item => item.type === 'operator.message' && item.text === 'unsent vertical input');
+      if (event) { rejected = event; Object.assign(event, { invalid: Infinity }); }
+      return transaction;
+    });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
+      disableGitHubMonitor: true, waitForOperatorExit: true, operatorCanInspectRecovery: true,
+      bindOperatorInput: binding => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalled());
+      const calls = mockSend.mock.calls.length;
+      expect(api!.submit('unsent vertical input')).toBe(true);
+      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).toBeDefined());
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained).toMatchObject({ workflow: 'issue', outcome: 'not-sent', reason: 'invalid-boundary-before-send' });
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(rejected);
+      expect(mockSend).toHaveBeenCalledTimes(calls);
+      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(retained.id);
+      expect(executeRecoveryInboxCommand(api, `/recovery held-show ${retained.id}`, { canDisplaySensitiveContent: true }).inspection?.text).toContain('unsent vertical input');
+    } finally {
+      api?.submit('/exit');
       await settleWithin(session, 10_000);
     }
   }, 30_000);
@@ -3568,7 +3606,7 @@ process.stdin.on('data', chunk => {
     expect(history?.runs).toHaveLength(1);
     expect(history?.runs[0]?.models.conductor.lastUsedModelId).toBe('early-model');
     expect(history?.runs[0]?.groups).toEqual([expect.objectContaining({ agentKind: 'conductor', modelId: 'early-model', tokens: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } })]);
-    expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'after-signal')).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'after-signal', late: true }));
   });
 
   it('keeps the fixed usage and model snapshot when a send completes during teardown', async () => {
@@ -3592,6 +3630,7 @@ process.stdin.on('data', chunk => {
     const run = (await loadSessionUsageHistory(path))?.runs[0];
     expect(run?.groups).toEqual([]);
     expect(run?.models.conductor.lastUsedModelId).toBeUndefined();
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'late', late: true }));
   });
 
   it('does not wait for or include a conductor send completed after the usage snapshot', async () => {
@@ -3600,16 +3639,23 @@ process.stdin.on('data', chunk => {
     const events: SessionLogEvent[] = [];
     const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
     logger.subscribe((event) => events.push(event));
+    const onSendComplete = vi.fn();
     let api!: OperatorInputBindingApi;
-    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, bindOperatorInput: (binding) => { api = binding; } });
+    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, onSendComplete, bindOperatorInput: (binding) => { api = binding; } });
     await vi.waitFor(() => expect(mockSend).toHaveBeenCalledOnce());
     api.submit('/close');
     const result = await session;
     expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
     const path = sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' });
     expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
+    const snapshot = () => logger.snapshot({ agentId: 'agent-test', escalations: [], openQuestions: [], sessionModels: result.sessionModels });
+    const before = snapshot();
     pending.resolve({ runId: 'late', status: 'finished', result: 'done', modelId: 'late-model', usage: { inputTokens: 99, outputTokens: 9, totalTokens: 108 } });
     await vi.waitFor(() => expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'late')).toBe(true));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'conductor.send', runId: 'late', late: true }));
+    expect(onSendComplete).toHaveBeenCalledWith(expect.objectContaining({ runId: 'late', late: true }));
+    expect(snapshot()).toMatchObject({ sendCount: before.sendCount, lastRunStatus: before.lastRunStatus, lastResult: before.lastResult });
+    expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
     expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
   });
 

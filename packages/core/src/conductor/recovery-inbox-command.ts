@@ -9,6 +9,7 @@ import type {
   ConductorRecoverySnapshotSummary,
 } from './conductor-recovery-inbox.js';
 import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
+import { getUnsentAttentionInputTexts, listUnsentAttention } from './unsent-attention.js';
 import type {
   CursorBootstrapAssumption,
   CursorBootstrapStatus,
@@ -78,13 +79,26 @@ export function executeRecoveryInboxCommand(
       handled: true,
       inspection: {
         title: 'Conductor recovery inbox',
-        text: formatRecoverySnapshotList(
+        text: [formatRecoverySnapshotList(
           api?.listRecoverySnapshots?.(),
           attemptId,
           Boolean(api?.continueAfterRecoveryForAttempt),
-        ),
+        ), ...listUnsentAttention().map(entry =>
+          `${entry.id} · attempt ${entry.attemptId} · ${entry.workflow} · 未送信 · 理由 ${entry.reason} · この process のメモリ (${entry.eventCount} 件)${entry.frozenBatchId ? ` · frozen batch ${entry.frozenBatchId}` : ''}。/recovery held-show ${entry.id} で入力を手動照合してください。参照は process 終了まで保持し、再送しません。restart では復元しません。`,
+        )].join('\n'),
       },
     };
+  }
+
+  if (command === 'held-show' && recoveryId !== undefined && extraArgs.length === 0 && /^unsent-[0-9a-f-]{36}$/u.test(recoveryId)) {
+    if (!options.canDisplaySensitiveContent) {
+      return { handled: true, inspection: { title: 'Unsent attention', text: '内容を表示できるのはローカルの対話端末のみです。' } };
+    }
+    const inputs = getUnsentAttentionInputTexts(recoveryId);
+    return { handled: true, inspection: { title: `Sensitive unsent input · ${recoveryId}`, sensitive: true,
+      text: inputs === undefined ? 'この process に保持されていません。' : inputs.length === 0
+        ? 'operator input はありません。通知された元の入力元または frozen batch を照合してください。'
+        : inputs.map(text => escapeTerminalControlCharacters(text, { preserveNewlines: true })).join('\n\n---\n\n') } };
   }
 
   if (command === 'continue' && extraArgs.length === 0 && (recoveryId === undefined || /^\d+$/u.test(recoveryId))) {
@@ -259,6 +273,7 @@ export function executeRecoveryInboxCommand(
         '使い方:',
         '  /recovery list',
         '  /recovery show <recoveryId>',
+        '  /recovery held-show <unsentId>',
         '  /recovery clear <recoveryId>',
         '  /recovery continue [attemptId]',
         '  /recovery hide',
