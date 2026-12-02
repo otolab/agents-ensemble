@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { OpenQuestion } from '@agents-ensemble/core';
 import {
+  advanceOpenQuestionEntrySelection,
   advanceOpenQuestionSelection,
   advanceOpenQuestionsScrollOffset,
   buildOpenQuestionListItems,
   clampOpenQuestionSelectionIndex,
   computeMaxOpenQuestionsDisplayLines,
+  formatOpenQuestionsPaneTitle,
   resolveOpenQuestionsPaneViewport,
   resolveOpenQuestionsPaneLayout,
 } from './open-questions-pane.js';
@@ -215,6 +217,88 @@ describe('buildOpenQuestionListItems', () => {
       ]),
     );
   });
+
+  it('appends a compact general entry after the questions when requested', () => {
+    const items = buildOpenQuestionListItems(
+      [
+        createQuestion({ id: 'inq-1', question: 'First' }),
+        createQuestion({ id: 'inq-2', question: 'Second' }),
+      ],
+      0,
+      80,
+      { includeGeneral: true },
+    );
+
+    expect(items).toHaveLength(3);
+    const general = items[2]!;
+    expect(general.general).toBe(true);
+    expect(general.isSelected).toBe(false);
+    expect(general.compact).toBe(true);
+    expect(general.lines.flat().map((segment) => segment.text).join('')).toContain(
+      '自由入力（回答しない）',
+    );
+  });
+
+  it('expands the general entry when it is explicitly selected', () => {
+    const items = buildOpenQuestionListItems(
+      [createQuestion({ id: 'inq-1', question: 'First' })],
+      0,
+      80,
+      { includeGeneral: true, generalSelected: true },
+    );
+
+    expect(items[0]?.isSelected).toBe(false);
+    const general = items[1]!;
+    expect(general.general).toBe(true);
+    expect(general.isSelected).toBe(true);
+    expect(general.lines.flat().map((segment) => segment.text).join('')).toContain(
+      '通常メッセージ',
+    );
+  });
+});
+
+describe('advanceOpenQuestionEntrySelection', () => {
+  it('moves through questions and the trailing general entry with wrap-around', () => {
+    // Question axis: 0 -> 1 -> general -> 0.
+    expect(
+      advanceOpenQuestionEntrySelection({ kind: 'question', index: 0 }, 'down', 2),
+    ).toEqual({ kind: 'question', index: 1 });
+    expect(
+      advanceOpenQuestionEntrySelection({ kind: 'question', index: 1 }, 'down', 2),
+    ).toEqual({ kind: 'general' });
+    expect(
+      advanceOpenQuestionEntrySelection({ kind: 'general' }, 'down', 2),
+    ).toEqual({ kind: 'question', index: 0 });
+    // Up from the first question wraps to general.
+    expect(
+      advanceOpenQuestionEntrySelection({ kind: 'question', index: 0 }, 'up', 2),
+    ).toEqual({ kind: 'general' });
+  });
+
+  it('returns the same selection when there are no questions', () => {
+    expect(
+      advanceOpenQuestionEntrySelection({ kind: 'general' }, 'down', 0),
+    ).toEqual({ kind: 'general' });
+  });
+});
+
+describe('formatOpenQuestionsPaneTitle', () => {
+  it('shows the selected question index and selection hint', () => {
+    const title = formatOpenQuestionsPaneTitle(0, 2);
+    expect(title.titleText).toContain('1/2');
+    expect(title.titleText).toContain('Shift+↑↓で選択');
+  });
+
+  it('shows only the unanswered count while the free-input entry is selected', () => {
+    const title = formatOpenQuestionsPaneTitle(0, 2, true);
+    expect(title.titleText).toContain('未回答 2 件');
+    expect(title.titleText).not.toContain('/2');
+  });
+
+  it('keeps the bare title when there are no open questions', () => {
+    const title = formatOpenQuestionsPaneTitle(0, 0, true);
+    expect(title.titleText).toBe('Open questions');
+  });
 });
 
 describe('advanceOpenQuestionSelection', () => {
@@ -273,6 +357,63 @@ describe('Open questions pane viewport', () => {
     expect(advanceOpenQuestionsScrollOffset(0, 'up', 6)).toBe(0);
     expect(advanceOpenQuestionsScrollOffset(0, 'down', 6)).toBe(1);
     expect(advanceOpenQuestionsScrollOffset(100, 'down', 6)).toBe(6);
+  });
+
+  it('keeps the selected general entry visible even when it exceeds the budget', () => {
+    const items = buildOpenQuestionListItems(
+      [
+        createQuestion({
+          id: 'inq-long',
+          question: 'Question?',
+          context: Array.from({ length: 8 }, (_, index) => `context-row-${index}`).join('\n'),
+        }),
+      ],
+      0,
+      80,
+      { includeGeneral: true, generalSelected: true },
+    );
+
+    const viewport = resolveOpenQuestionsPaneViewport({
+      items,
+      selectedIndex: items.length - 1,
+      visibleLineCount: 2,
+      linesFromTop: 0,
+    });
+
+    const general = viewport.visibleItems.find((item) => item.general);
+    expect(general?.isSelected).toBe(true);
+    expect(general?.lines.length).toBeGreaterThan(0);
+  });
+
+  it('drops the unselected general entry when the selected question needs the rows', () => {
+    const items = buildOpenQuestionListItems(
+      [
+        createQuestion({
+          id: 'inq-long',
+          question: 'Question?',
+          context: Array.from({ length: 8 }, (_, index) => `context-row-${index}`).join('\n'),
+        }),
+      ],
+      0,
+      80,
+      { includeGeneral: true },
+    );
+
+    const tight = resolveOpenQuestionsPaneViewport({
+      items,
+      selectedIndex: 0,
+      visibleLineCount: 3,
+      linesFromTop: 0,
+    });
+    expect(tight.visibleItems.some((item) => item.general)).toBe(false);
+
+    const roomy = resolveOpenQuestionsPaneViewport({
+      items,
+      selectedIndex: 0,
+      visibleLineCount: 12,
+      linesFromTop: 0,
+    });
+    expect(roomy.visibleItems.some((item) => item.general)).toBe(true);
   });
 });
 
@@ -335,17 +476,19 @@ describe('resolveOpenQuestionsPaneLayout', () => {
       terminalRows: 23,
     });
 
-    expect(layout.items).toHaveLength(2);
+    expect(layout.items).toHaveLength(3);
     expect(layout.items[0]?.isSelected).toBe(true);
     expect(layout.items[1]?.compact).toBe(true);
+    expect(layout.items[2]?.general).toBe(true);
     expect(layout.titleText).toContain('1/2');
     expect(layout.contentLineCount).toBe(13);
     expect(layout.contentLineCount).toBeLessThan(
       layout.items.reduce((sum, item) => sum + item.lines.length, 0),
     );
-    expect(layout.items[0]?.lines.length).toBeGreaterThan(12);
+    const questionItems = layout.items.filter((item) => !item.general);
+    expect(questionItems[0]?.lines.length).toBeGreaterThan(12);
     expect(
-      layout.items[0]?.lines.at(-1)?.map((segment) => segment.text).join(''),
+      questionItems[0]?.lines.at(-1)?.map((segment) => segment.text).join(''),
     ).toContain('context');
   });
 
@@ -365,8 +508,10 @@ describe('resolveOpenQuestionsPaneLayout', () => {
       terminalRows: 23,
     });
 
-    expect(layout.items).toHaveLength(3);
-    expect(layout.items.slice(1).every((item) => item.compact)).toBe(true);
+    expect(layout.items).toHaveLength(4);
+    expect(layout.items[0]?.isSelected).toBe(true);
+    expect(layout.items.slice(1, 3).every((item) => item.compact)).toBe(true);
+    expect(layout.items[3]?.general).toBe(true);
     expect(layout.items[2]?.lines).toHaveLength(2);
     const viewport = resolveOpenQuestionsPaneViewport({
       items: layout.items,
@@ -375,7 +520,7 @@ describe('resolveOpenQuestionsPaneLayout', () => {
       linesFromTop: 0,
     });
     expect(viewport.contentLineCount).toBe(layout.contentLineCount);
-    expect(viewport.visibleItems.slice(1).every((item) => item.compact)).toBe(true);
+    expect(viewport.visibleItems.slice(1, 3).every((item) => item.compact)).toBe(true);
   });
 
   it('does not append the discretionary input hint to the title', () => {
@@ -387,5 +532,21 @@ describe('resolveOpenQuestionsPaneLayout', () => {
     });
 
     expect(layout.titleSuffix).toBeUndefined();
+  });
+
+  it('marks only the general entry selected and drops the n/N title when general is selected', () => {
+    const layout = resolveOpenQuestionsPaneLayout({
+      openQuestions: [SAMPLE_QUESTION, createQuestion({ id: 'inq-2', question: 'Second' })],
+      selectedIndex: 0,
+      contentWidth: 80,
+      terminalRows: 24,
+      generalSelected: true,
+    });
+
+    expect(layout.items.filter((item) => item.isSelected)).toHaveLength(1);
+    expect(layout.items.at(-1)?.general).toBe(true);
+    expect(layout.items.at(-1)?.isSelected).toBe(true);
+    expect(layout.titleText).toContain('未回答 2 件');
+    expect(layout.titleText).not.toContain('/2');
   });
 });

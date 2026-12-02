@@ -101,7 +101,7 @@ function createBindTuiOperatorInput(
     onSubmitRef.current = (text: string, options?: OperatorInputSubmitOptions) => {
       const trimmed = trimBlankLinesOnly(text);
       if (trimmed) {
-        if (options?.targetOpenQuestionId === undefined) {
+        if (!options || !('targetOpenQuestionId' in options)) {
           const recoveryCommand = executeRecoveryInboxCommand(api, trimmed, {
             canDisplaySensitiveContent:
               process.stdin.isTTY === true &&

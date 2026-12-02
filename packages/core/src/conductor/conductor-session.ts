@@ -2772,7 +2772,7 @@ async function runConductorSessionWithStartupGuard(
     };
     const bindingDispose = options.bindOperatorInput({
       submit: (message, submitOptions) => {
-        if (submitOptions?.targetOpenQuestionId !== undefined) {
+        if (submitOptions && 'targetOpenQuestionId' in submitOptions) {
           return submitOperatorMessage({
             message,
             delivery: 'next',
@@ -2792,13 +2792,19 @@ async function runConductorSessionWithStartupGuard(
           return true;
         }
         const parsed =
-          submitOptions?.delivery === undefined
-            ? parseOperatorMessageDelivery(message)
-            : { message, delivery: submitOptions.delivery };
+          submitOptions && 'delivery' in submitOptions && submitOptions.delivery !== undefined
+            ? { message, delivery: submitOptions.delivery }
+            : parseOperatorMessageDelivery(message);
+        if (submitOptions && 'general' in submitOptions && submitOptions.general === true) {
+          // 明示された通常メッセージ。未回答が1件でも回答として適用しない。
+          return sendOperatorMessage({
+            message: parsed.message,
+            delivery: parsed.delivery,
+          });
+        }
         return submitOperatorMessage({
           message: parsed.message,
           delivery: parsed.delivery,
-          targetOpenQuestionId: submitOptions?.targetOpenQuestionId,
         });
       },
       getContext: () => ({

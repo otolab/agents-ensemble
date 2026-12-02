@@ -68,7 +68,8 @@ type OperatorInputBinding = (
 - `/exit` は専用の終了 signal として扱い、イベントキューへは enqueue しない（`false`）
 - TTY の通常入力は配信モード prefix を付けられる。`/idle ...`、`/next ...`、`/interrupt ...` を本文先頭に置き、prefix 自体は conductor へ送らない。prefix なしは `next`
 - TTY（Ink TUI）では選択中の open question への回答として `submit` する（`targetOpenQuestionId` オプション）
-- 非 TTY では未回答 1 件のときはプレーンテキストをその open question への回答として解釈する
+- TTY（Ink TUI）では未回答 question があっても、一覧末尾の「自由入力（回答しない）」を選んで送るときは、回答先を指定せず通常の `operator.message` として `submit` する（`general: true` オプション）。`general` は `targetOpenQuestionId` と排他的で、併記はできない。未回答が 1 件でも回答として自動適用せず、質問は未回答のまま残る
+- 非 TTY では未回答 1 件のときはプレーンテキストをその open question への回答として解釈する（この挙動は維持し、`general` は TTY の明示操作からのみ指定する）
 - `choice` の選択肢は回答を簡潔にするための候補で、オペレータは自由記述でも回答できる。選択肢 ID / 一意な label / 候補順の 1 始まり番号に一意に解決できる入力には `selectedChoice` を記録し、それ以外は回答全文を保存して `selectedChoice` を付けない。重複する label は自由記述として記録し、候補を推測しない。TTY では選択肢を Operator input の候補として表示し、Open questions ペインには表示しない
 - `yes_no` の回答は原文と `assent: yes | no | unclear` を記録する。判定できない回答は否定にせず `unclear` とし、`approved` は permission に関連付けた質問に限って明確な assent から導出する
 
@@ -88,7 +89,7 @@ type OperatorInputBinding = (
 | `idle` | キューには積むが、conductor の send 中、worker が動作中、または送信可能な自律イベントが残っている間は選ばない。dispatch hold 自体は待機理由にならず、hold 中は held buffer のイベントがあっても送信できる。hold 解放後に送信可能な held event が残っている場合は、その flush / dispatch を先に行う |
 | `interrupt` | 進行中の conductor run の cancel を試してから送る。cancel が使えない・失敗した場合は警告を記録し、`next` と同じ次回 dispatch にフォールバックする（[#86](https://github.com/otolab/agents-ensemble/issues/86) の最小経路） |
 
-`idle` はセッション終了まで保留する指定ではありません。TTY の post-loop 待機中は Driver が動作を続けており、worker や送信可能なイベントがなければ dispatch されます。max-turns 到達後も operator 入力は dispatch 可能です。実行中 worker があればその終了を待ち、worker event が max-turns で送れない状態まで来たら operator message を先に届けて上限をリセットします。dispatch hold 中も operator message は held buffer に入らず、hold の有効中であること自体は `idle` を止めません。そのため、worker と通常 queue の送信可能イベントがなければ、held buffer に自律イベントが残っていても `idle` message は hold を貫通して送られます。hold 解放後は送信可能な held event を先に flush / dispatch し、残った `idle` message はその処理後に送ります。UDS の Open Question 回答と、binding の `targetOpenQuestionId` を指定した回答は `next` 固定です。binding では、対象 ID と併記された `delivery` の値も無視します。一方、対象 ID のない通常入力が単独の未回答質問に自動適用された場合は、通常入力で解決された delivery を使います。
+`idle` はセッション終了まで保留する指定ではありません。TTY の post-loop 待機中は Driver が動作を続けており、worker や送信可能なイベントがなければ dispatch されます。max-turns 到達後も operator 入力は dispatch 可能です。実行中 worker があればその終了を待ち、worker event が max-turns で送れない状態まで来たら operator message を先に届けて上限をリセットします。dispatch hold 中も operator message は held buffer に入らず、hold の有効中であること自体は `idle` を止めません。そのため、worker と通常 queue の送信可能イベントがなければ、held buffer に自律イベントが残っていても `idle` message は hold を貫通して送られます。hold 解放後は送信可能な held event を先に flush / dispatch し、残った `idle` message はその処理後に送ります。UDS の Open Question 回答と、binding の `targetOpenQuestionId` を指定した回答は `next` 固定です。binding では、対象 ID と併記された `delivery` の値も無視します。一方、対象 ID のない通常入力が単独の未回答質問に自動適用された場合は、通常入力で解決された delivery を使います。明示的な通常メッセージ（binding の `general: true`）は単独質問に自動適用されず、指定した `delivery`（本文先頭の mode prefix を含む。省略時は `next`）をそのまま使います。
 
 operator-agent は `send_operator_message` tool から稼働中 session の UDS control API へ `text` と任意の `delivery` を渡せます。省略時は `next` です。wire schema とエラー応答は [稼働中 harness control API reference](live-open-question-control-api.md) を参照してください。
 
@@ -207,7 +208,7 @@ Workers ペインの高さは内容駆動です。conductor と登録 worker の
 
 活動ログは投稿本文の明示的な改行と段落間の空行を表示行として保ち、端末幅に合わせて各行を折り返します。複数行の投稿ではラベルを独立行に置き、本文を次の行から表示します。これは pane と stream の両方に適用されます。pane は可視行数を超えた過去ログをスクロールで確認でき、stream は端末 scrollback に追記します。
 
-Open questions は内容駆動で高さを決めます。選択中 question の `question` / `context` は、それぞれ明示的な改行・段落・リスト構造を保って折り返し、全表示行を保持します。非選択 question は question、context の順に最大 2 行まで表示し、続きがある場合は 2 行目の末尾に `…` を付けます。pane / stream とも、まず compact 行を確保し、残りを選択中の detail に割り当てます。通常の 80×24 程度では質問本文と compact 行を読める範囲を確保します。選択中の detail が表示領域を超える場合は、本文を表示行単位で windowing します。Ctrl と Meta を付けない `Shift+PgUp/PgDn` または Ctrl を付けない `Alt+PgUp/PgDn` で選択中 question の本文を 1 表示行ずつ上下にスクロールし、タイトルに操作キーと上下の続きがある方向を示します（Ink の `key.meta` には Alt も正規化されます）。このキーは通常、活動ログ操作や入力候補の操作より優先します。recovery inspection を表示中の扱いは画面によって異なります。stream では Open questions を隠し、ページキーを recovery のスクロールに使います。pane では通常サイズなら Open questions を併せて表示し、Shift/Alt+PgUp/PgDn は質問本文に、plain PgUp/PgDn（入力欄が空のとき）または Ctrl+PgUp/PgDn は recovery に使います。pane が極小サイズ（端末の高さが 6 行以下）では recovery だけを表示し、修飾キーの有無にかかわらずページキーを recovery に使います。recovery を表示していない pane では plain `PgUp/PgDn`（入力欄が空のとき）と `Ctrl+PgUp/PgDn`（入力欄の内容を問わず）が活動ログ用に残ります。stream では `PgUp`（入力欄が空のとき）または `Ctrl+PgUp` で scrollback を離れ、`End`（入力欄が空のとき）、`Ctrl+End` または `Ctrl+L` で最新へ戻ります。質問を `Shift+↑/↓` で切り替えると本文 offset は先頭へ戻ります。iTerm2 の tmux 連携（`tmux -CC`）で Shift の修飾が落ちる場合は、実測で修飾が届いた Alt+PgUp/PgDn を使えます。iTerm2 の Key Bindings で Shift+PgUp/PgDn に Send Escape Sequence の `[5;2~` / `[6;2~` を割り当てる方法は、この tmux 連携経路では未検証です。
+Open questions は内容駆動で高さを決めます。選択中 question の `question` / `context` は、それぞれ明示的な改行・段落・リスト構造を保って折り返し、全表示行を保持します。非選択 question は question、context の順に最大 2 行まで表示し、続きがある場合は 2 行目の末尾に `…` を付けます。pane / stream とも、まず compact 行を確保し、残りを選択中の detail に割り当てます。通常の 80×24 程度では質問本文と compact 行を読める範囲を確保します。選択中の detail が表示領域を超える場合は、本文を表示行単位で windowing します。Ctrl と Meta を付けない `Shift+PgUp/PgDn` または Ctrl を付けない `Alt+PgUp/PgDn` で選択中 question の本文を 1 表示行ずつ上下にスクロールし、タイトルに操作キーと上下の続きがある方向を示します（Ink の `key.meta` には Alt も正規化されます）。このキーは通常、活動ログ操作や入力候補の操作より優先します。recovery inspection を表示中の扱いは画面によって異なります。stream では Open questions を隠し、ページキーを recovery のスクロールに使います。pane では通常サイズなら Open questions を併せて表示し、Shift/Alt+PgUp/PgDn は質問本文に、plain PgUp/PgDn（入力欄が空のとき）または Ctrl+PgUp/PgDn は recovery に使います。pane が極小サイズ（端末の高さが 6 行以下）では recovery だけを表示し、修飾キーの有無にかかわらずページキーを recovery に使います。recovery を表示していない pane では plain `PgUp/PgDn`（入力欄が空のとき）と `Ctrl+PgUp/PgDn`（入力欄の内容を問わず）が活動ログ用に残ります。stream では `PgUp`（入力欄が空のとき）または `Ctrl+PgUp` で scrollback を離れ、`End`（入力欄が空のとき）、`Ctrl+End` または `Ctrl+L` で最新へ戻ります。質問を `Shift+↑/↓` で切り替えると本文 offset は先頭へ戻ります。質問が 1 件以上あるときの `Shift+↑/↓` の選択対象には、一覧末尾の「自由入力（回答しない）」も含みます。端点での循環は質問選択と同じ規則です。自由入力には回答候補を出さず、入力欄の案内も回答先ではなく「通常メッセージ」であることを示します。自由入力を選んで送った内容は回答先 ID を付けず、質問は未回答のまま残ります。未回答 question があるときは、一覧の末尾に「自由入力（回答しない）」の操作項目を加えます。この項目は未回答件数に含めず、タイトルの `(n/N)` は question だけを数えます。自由入力を選んでいるときは、質問を選んでいるように読めないよう `(n/N)` ではなく未回答件数だけを表示します。質問の増減・全件消失・その後の再到着があっても、明示的に選んだ自由入力の選択は保持します。一方、明示選択のないまま新規 question が到着したときの自動選択は従来どおりです。iTerm2 の tmux 連携（`tmux -CC`）で Shift の修飾が落ちる場合は、実測で修飾が届いた Alt+PgUp/PgDn を使えます。iTerm2 の Key Bindings で Shift+PgUp/PgDn に Send Escape Sequence の `[5;2~` / `[6;2~` を割り当てる方法は、この tmux 連携経路では未検証です。
 
 `stream` では、入力欄が空のときの `PgUp`、または入力中の `Ctrl+PgUp` で keyboard detached を宣言します。detached 中の新着 activity log は `<Static>` へ渡さず pending として保持し、Operator input の枠に `新着N ^L`（Ctrl+L）を表示します。余裕があれば本文にも新着件数と案内を表示します。入力欄が空のときの `End`、または下書きの有無にかかわらず `Ctrl+L` / `Ctrl+End` で pending を到着順に一度だけ追記して follow に戻ります。通常の detached 経路では既に Static へ渡した prefix の再送・remount・replay は行いません。settled columns shrink の scrollback recovery だけは [ADR 0026](adr/0026-tui-stream-shrink-recovery.md) に従って terminal reset 後に保持済み activity を再出力します。
 
@@ -219,9 +220,9 @@ TTY の Ink pane / stream にある Operator input 欄の行頭には `> ` を�
 
 候補がない入力、通常の入力、複数行入力では、上下矢印を含む既存の textarea 操作を使います。候補は、候補名の prefix として一致しない slash 付き本文や複数行入力には表示しません。IME 物理カーソルは従来どおり入力欄の caret に追従します。
 
-モード A では、選択中の Open Question が `choice`（選択肢が 1 件以上）または `yes_no` のとき、入力欄が単一行であれば回答候補も表示します。入力が空なら全候補を表示し、入力があれば大文字小文字を区別せず prefix で絞り込みます。`choice` は ID・label・候補順の 1 始まり番号で絞り込み、Enter で補完すると ID が入力欄に入ります。`yes_no` は `yes — はい` / `no — いいえ` を表示し、英語または日本語の prefix で絞り込みます。補完値は `yes` / `no` です。`text` の質問と非 TTY 入力には回答候補を表示しません。
+モード A では、選択中の Open Question が `choice`（選択肢が 1 件以上）または `yes_no` のとき、入力欄が単一行であれば回答候補も表示します。この候補は質問を選択しているときだけで、一覧末尾の「自由入力（回答しない）」を選んでいるときは表示しません。入力が空なら全候補を表示し、入力があれば大文字小文字を区別せず prefix で絞り込みます。`choice` は ID・label・候補順の 1 始まり番号で絞り込み、Enter で補完すると ID が入力欄に入ります。`yes_no` は `yes — はい` / `no — いいえ` を表示し、英語または日本語の prefix で絞り込みます。補完値は `yes` / `no` です。`text` の質問と非 TTY 入力には回答候補を表示しません。
 
-回答候補の plain `↑/↓` は候補選択に使い、`Shift+↑/↓` は従来どおり質問選択に使います。`Shift/Alt+PgUp/PgDn` は候補より優先して選択中本文をスクロールします。slash 入力では slash 候補を優先し、回答候補と同時には表示しません。回答候補が表示中の Enter は選択候補を入力欄へ補完するだけで送信しません。候補を補完した後の Enter は、従来どおり選択中の質問 ID を付けて送信します。Tab も回答候補の補完に使えます。補完後は候補表示を閉じ、追記で入力が変わると prefix に応じて再表示します。
+回答候補の plain `↑/↓` は候補選択に使い、`Shift+↑/↓` は従来どおり質問選択に使います。`Shift+↑/↓` の選択軸は一覧末尾の「自由入力（回答しない）」を含みます。`Shift/Alt+PgUp/PgDn` は候補より優先して選択中本文をスクロールします。slash 入力では slash 候補を優先し、回答候補と同時には表示しません。回答候補が表示中の Enter は選択候補を入力欄へ補完するだけで送信しません。候補を補完した後の Enter は、従来どおり選択中の質問 ID を付けて送信します。自由入力を選んでいるときの Enter は回答先を付けずに送信します。Tab も回答候補の補完に使えます。補完後は候補表示を閉じ、追記で入力が変わると prefix に応じて再表示します。
 
 回答の意味付けは既存 core の規則に従います。choice の `selectedChoice` は回答全文が ID・一意な label・候補順の番号に解決できる場合だけ記録され、理由などを追記した回答は従来どおり自由記述として扱われます。yes/no も回答全文から assent を判定し、判定できない追記付き回答は `unclear` になります。
 
@@ -231,7 +232,7 @@ TTY の pane / stream では、Enter で送信した入力をセッション中�
 
 履歴から呼び出した入力を編集して Enter で送信すると、その内容を新しい履歴として先頭に追加します。元の履歴行は変更されず、送信後に `↓` を押せば呼び出し前のドラフトへ戻れます。履歴はその TTY セッション内だけで有効です。
 
-候補表示中の `↑` / `↓` は slash コマンドまたは回答候補の選択を優先し、未回答 open question があるときの `Shift+↑/↓` は質問選択を優先します。複数行入力では、先頭・末尾 visual row に達するまでは `↑` / `↓` でカーソルを移動します。`Ctrl+p/n` は従来どおり visual row の上下移動で、履歴には使いません。キーごとの優先順位は [CLI / TUI の標準ショートカット](cli-text-input-keybindings.md) を参照してください。
+候補表示中の `↑` / `↓` は slash コマンドまたは回答候補の選択を優先し、未回答 open question があるときの `Shift+↑/↓` は質問選択（末尾の自由入力を含む）を優先します。複数行入力では、先頭・末尾 visual row に達するまでは `↑` / `↓` でカーソルを移動します。`Ctrl+p/n` は従来どおり visual row の上下移動で、履歴には使いません。キーごとの優先順位は [CLI / TUI の標準ショートカット](cli-text-input-keybindings.md) を参照してください。
 
 ### 表示出力の inline Markdown subset
 

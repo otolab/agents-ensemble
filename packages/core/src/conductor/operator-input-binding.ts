@@ -29,12 +29,37 @@ export interface OperatorInputContext {
   }>;
 }
 
-export interface OperatorInputSubmitOptions {
-  /** TUI で選択中の open question への回答先。未指定時は従来どおり件数で解釈。 */
-  targetOpenQuestionId?: string;
+/** TUI で回答先の open question を明示指定する回答送信。 */
+export interface TargetedOpenQuestionSubmitOptions {
+  targetOpenQuestionId: string;
+  /**
+   * 配信モード。質問回答は常に `next` 固定のため、指定しても無視される。
+   * 後方互換のため型上は受理する。
+   */
+  delivery?: OperatorMessageDelivery;
+}
+
+/**
+ * 回答先を指定しない通常メッセージ送信。
+ *
+ * `general: true` を明示すると、未回答が1件でも回答として自動適用せず、
+ * 通常の `operator.message` として送る。`targetOpenQuestionId` とは排他的。
+ */
+export interface GeneralOperatorMessageSubmitOptions {
+  general: true;
   /** 配信モード。未指定時は本文先頭の mode prefix、なければ `next`。 */
   delivery?: OperatorMessageDelivery;
 }
+
+/**
+ * オペレータ入力の送信オプション。
+ *
+ * 回答先の指定（`targetOpenQuestionId`）と通常メッセージ指定（`general`）は
+ * 排他的で、併記は型で拒否する。未指定は件数による既存の解釈に従う。
+ */
+export type OperatorInputSubmitOptions =
+  | TargetedOpenQuestionSubmitOptions
+  | GeneralOperatorMessageSubmitOptions;
 
 export interface OperatorInputBindingApi {
   submit: (message: string, options?: OperatorInputSubmitOptions) => boolean;

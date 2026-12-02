@@ -56,6 +56,27 @@ export const OPEN_QUESTIONS_PANE_MAX_DISPLAY_LINES = 14;
 /** Open questions ペインタイトルに付与する選択操作ヒント。 */
 export const OPEN_QUESTIONS_SELECTION_HINT = ' — Shift+↑↓で選択';
 
+/**
+ * Open questions 一覧末尾に出す「自由入力」項目の表示ラベル。
+ * 質問への回答ではなく通常の operator.message を送る選択肢。
+ */
+export const OPEN_QUESTIONS_GENERAL_ENTRY_ID = '__general__';
+
+/** 自由入力項目の 1 行目。 */
+export const OPEN_QUESTIONS_GENERAL_ENTRY_LABEL = '自由入力（回答しない）';
+
+/** 選択中の自由入力項目に添える説明。回答にならず通常メッセージとして届く。 */
+export const OPEN_QUESTIONS_GENERAL_ENTRY_DETAIL =
+  'この内容は open question を解決せず、通常メッセージとして conductor に届きます';
+
+/** 自由入力選択中に Operator input へ表示する案内。 */
+export const OPERATOR_INPUT_GENERAL_HINT =
+  '通常メッセージを送信 — open question は解決しません · Shift+↑↓で質問選択へ';
+
+/** 自由入力選択中に Operator input へ表示する案内（選択解除できない場合の短縮形）。 */
+export const OPERATOR_INPUT_GENERAL_HINT_COMPACT =
+  '通常メッセージを送信 — open question は解決しません';
+
 /** 終了処理中に Operator input へ表示する prompt。 */
 export const OPERATOR_INPUT_SHUTTING_DOWN_HINT = '終了しています…';
 

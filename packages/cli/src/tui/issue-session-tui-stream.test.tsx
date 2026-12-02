@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import React from 'react';
 import { render as renderInk } from 'ink';
 import { cleanup, render } from 'ink-testing-library';
-import type { OpenQuestion } from '@agents-ensemble/core';
+import type { OpenQuestion, OperatorInputSubmitOptions } from '@agents-ensemble/core';
 import { IssueSessionTuiStream } from './issue-session-tui-stream.js';
 import { createTuiViewModel } from './tui-view-model.js';
 import { createTuiTelemetrySink } from './create-tui-telemetry-sink.js';
@@ -842,6 +842,79 @@ describe('IssueSessionTuiStream', () => {
     expect(onSubmit).toHaveBeenCalledWith('secure', {
       targetOpenQuestionId: question.id,
     });
+  });
+
+  it('selects the trailing free-input entry and submits a general message in stream mode', async () => {
+    const viewModel = createTuiViewModel();
+    const question = createOpenQuestion({
+      id: 'inq-choice',
+      question: 'Choose a mode',
+      responseType: 'choice',
+      choices: [
+        { id: 'safe', label: 'Safe mode' },
+        { id: 'secure', label: 'Secure mode' },
+      ],
+    });
+    viewModel.setDisplayState({
+      workers: {},
+      conductorOutput: null,
+      openQuestions: [question],
+      dispatchHold: { hold: false, heldEventCount: 0 },
+    });
+    const onSubmit = vi.fn();
+    const { stdin, lastFrame } = render(
+      <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+    );
+
+    // Shift+Up from the only question wraps to the trailing free-input entry.
+    stdin.write(INK_TEST_KEYS.shiftUpArrow);
+    await flushInkStdin();
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('自由入力（回答しない）');
+    expect(frame).not.toContain('safe: Safe mode');
+    expect(frame).not.toContain('への回答');
+    expect(frame).toContain('通常メッセージ');
+    // The title shows only the unanswered count while the free-input entry is selected.
+    expect(frame).toContain('未回答 1 件');
+    expect(frame).not.toContain('/1');
+
+    stdin.write('free follow-up');
+    await flushInkStdin();
+    stdin.write('\r');
+    await flushInkStdin();
+
+    expect(onSubmit).toHaveBeenCalledWith('free follow-up', { general: true });
+    expect(viewModel.getSnapshot().displayState.openQuestions).toHaveLength(1);
+  });
+
+  it('keeps the explicit free-input selection across question removal and re-arrival in stream mode', async () => {
+    const viewModel = createTuiViewModel();
+    const setQuestions = (openQuestions: OpenQuestion[]) => {
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions,
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+    };
+    setQuestions([createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+
+    const { stdin, lastFrame } = render(
+      <IssueSessionTuiStream viewModel={viewModel} onSubmit={() => {}} />,
+    );
+
+    stdin.write(INK_TEST_KEYS.shiftUpArrow);
+    await flushInkStdin();
+    expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+
+    setQuestions([]);
+    await flushInkStdin();
+    setQuestions([createOpenQuestion({ id: 'inq-2', question: 'Late question' })]);
+    await flushInkStdin();
+
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('▸ 自由入力');
+    expect(frame).not.toContain('▸ inq-2');
   });
 
   it('prioritizes slash suggestions over answer suggestions in stream mode', async () => {
@@ -1914,7 +1987,7 @@ describe('IssueSessionTuiStream', () => {
     };
     setOperatorQuestions(restoredQuestions);
     const selectedIndex = restoredQuestions.length > 1 ? 1 : 0;
-    let submittedOptions: { targetOpenQuestionId?: string } | undefined;
+    let submittedOptions: OperatorInputSubmitOptions | undefined;
 
     const { stdin, lastFrame } = render(
       <IssueSessionTuiStream
