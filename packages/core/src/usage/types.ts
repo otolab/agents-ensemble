@@ -1,4 +1,5 @@
 import type { ConductorUsageCost } from '../conductor/conductor-agent.js';
+import type { PiAcpUsageMetadata } from '../acp/types.js';
 
 /** Token counts for one LLM round or an aggregate. */
 export interface LlmTokenCounts {
@@ -14,6 +15,8 @@ export type LlmUsageSource = 'sdk' | 'acp' | 'estimated';
 
 export interface LlmUsageRecord extends LlmTokenCounts {
   source: LlmUsageSource;
+  /** Pi ACP partial-message report, if supplied; absence is not completeness. */
+  piAcp?: PiAcpUsageMetadata;
 }
 
 export type SessionUsageAgentKind = 'conductor' | 'worker';

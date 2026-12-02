@@ -140,7 +140,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0066](0066-builtin-pi-acp-runtime.md) | Pi ACP adapter の内蔵と BYO / builtin runtime | superseded → [0067](0067-pi-acp-upstream-package-wrapper.md) |
 | [0067](0067-pi-acp-upstream-package-wrapper.md) | Pi ACP upstream npm dependency と core wrapper | superseded in part → [0069](0069-pi-acp-version-split-for-byo-compatibility.md)（dependency version assignment only） / [0070](0070-issue-scoped-builtin-pi-storage.md)（builtin storage scope and permissions） |
 | [0068](0068-builtin-pi-home-and-resume-safety.md) | Builtin Pi の shell home と resume 失敗時の安全性 | accepted |
-| [0069](0069-pi-acp-version-split-for-byo-compatibility.md) | BYO / builtin の Pi ACP dependency version を分ける | accepted |
+| [0069](0069-pi-acp-version-split-for-byo-compatibility.md) | BYO / builtin の Pi ACP dependency version を分ける | superseded → [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) |
 | [0070](0070-issue-scoped-builtin-pi-storage.md) | Issue ごとの builtin Pi worker 保存先と権限 | superseded in part → [0071](0071-builtin-pi-storage-windows-acl.md)（Windows の owner-only ACL のみ） |
 | [0071](0071-builtin-pi-storage-windows-acl.md) | Windows builtin Pi worker 保存先の owner-only ACL | accepted |
 | [0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) | conductor dispatch lifecycle と recovery 境界 | superseded in part → [0088](0088-conductor-durable-inbox-recovery-contract.md)（Issue workflow の durable inbox・restart recovery・batch delivery 境界のみ） |
@@ -164,6 +164,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
 | [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
 | [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする） |
+| [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（実装は Issue #966 の判断・検証待ち） |
 
 ## 追加するとき
 

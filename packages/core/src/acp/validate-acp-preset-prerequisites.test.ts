@@ -122,13 +122,13 @@ describe('validate-acp-preset-prerequisites', () => {
     expect(resolveFromPath).not.toHaveBeenCalled();
   });
 
-  it('requires the upstream dependency inside core for the builtin wrapper', () => {
+  it('requires the fork dependency inside core for the builtin wrapper', () => {
     vi.spyOn(
       piRuntimeModule,
       'resolveBuiltinPiAcpEntrypointPath',
     ).mockImplementation(() => {
       throw new Error(
-        '[acp] builtin Pi runtime could not resolve upstream pi-acp@0.0.35',
+        '[acp] builtin Pi runtime could not resolve @otolab/pi-acp@0.0.35-otolab.1',
       );
     });
     vi.spyOn(
@@ -146,7 +146,7 @@ describe('validate-acp-preset-prerequisites', () => {
         args: [],
         piRuntime: 'builtin',
       }),
-    ).toThrow(/could not resolve upstream pi-acp@0\.0\.35/u);
+    ).toThrow(/could not resolve @otolab\/pi-acp@0\.0\.35-otolab\.1/u);
   });
 
   it('runs the core wrapper for the builtin runtime', () => {

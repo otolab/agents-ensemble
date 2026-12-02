@@ -94,11 +94,18 @@ jobs:
       - name: Claude and Pi worker ACP adapter integration tests
         run: |
           pnpm --filter @agents-ensemble/core exec node --input-type=module -e '
-            for (const adapter of [
-              "@agentclientprotocol/claude-agent-acp/dist/index.js",
-              "pi-acp",
-            ]) {
-              await import.meta.resolve(adapter);
+            import { createRequire } from "node:module";
+            import { accessSync, constants, readFileSync } from "node:fs";
+            import { dirname, resolve } from "node:path";
+            const require = createRequire(import.meta.url);
+            import.meta.resolve("@agentclientprotocol/claude-agent-acp/dist/index.js");
+            for (const alias of ["pi-acp", "pi-acp-builtin"]) {
+              const manifestPath = require.resolve(`${alias}/package.json`);
+              const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.1" || typeof manifest.bin?.["pi-acp"] !== "string") {
+                throw new Error(`Unexpected ${alias} package or pi-acp bin`);
+              }
+              accessSync(resolve(dirname(manifestPath), manifest.bin["pi-acp"]), constants.X_OK);
             }
           '
           pnpm --filter @agents-ensemble/core exec vitest run \

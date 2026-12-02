@@ -428,7 +428,19 @@ tui:
 
 `claude` / `codex` / `pi` preset は core 同梱の adapter を使います。欠落時はエラーになり、PATH 上の同名コマンドには切り替わりません。別の adapter を使うには `--default-acp-command codex-acp` のように明示します。これは custom preset となり、built-in 固有のモデル注入や認証設定は適用されません。詳細は [ACP preset の解決](settings.md#パターン-c--acp-preset-解決)を参照してください。
 
-Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は従来の動作で、upstream `pi-acp@0.0.33`（core 同梱の adapter）と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
+Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は core 同梱の `@otolab/pi-acp@0.0.35-otolab.1` と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
+
+> **BYO CLI 更新:** この adapter は旧 Pi CLI 0.80.6 にない RPC を要求します。BYO 利用者は Pi CLI を更新してください。Pi CLI 1.6.1 は実 adapter で検証した推奨版です。0.81.0 は RPC の存在のみ確認しており、最低対応版とは断定していません（[ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md)）。usage の既知制約は [token usage semantics](token-usage-semantics.md) を参照してください。
+
+npm の global install で Pi を管理している場合は次のように更新し、PATH 上で実際に選ばれる版を確認します。別の package manager や Node version manager で管理している場合は、その環境の手順で更新してください。
+
+```sh
+npm install --global @earendil-works/pi-coding-agent@1.6.1
+command -v pi  # Windows PowerShell: where.exe pi
+pi --version
+```
+
+複数の `pi` がある場合は、ensemble を起動する環境の PATH で更新済みの実行ファイルが先に解決されることを確認してください。provider 認証は別途必要です。
 
 ```yaml
 acp:
@@ -437,7 +449,7 @@ acp:
     runtime: builtin
 ```
 
-`builtin` は core に別名 dependency として同梱する upstream `pi-acp@0.0.35` を core 内の wrapper から起動し、core dependency に含まれる Pi CLI を adapter へ渡します。BYO adapter は引き続き `0.0.33` です。`0.0.35` も `0.0.34` と同じく `get_available_thinking_levels` RPC を `session/new` / `session/load` 時に要求しますが、既存の Pi CLI `0.80.6` はこの RPC を提供しません。BYO と builtin の版を分ける理由は [ADR 0069](adr/0069-pi-acp-version-split-for-byo-compatibility.md) に記録しています。Pi CLI の global install、PATH 設定、`~/.pi` の事前準備は不要です。この runtime は Node.js **22.19.0 以上**を要求します。builtin を選んだときだけ起動前に upstream adapter、Pi CLI、Node.js の版を検証します。
+`builtin` は core に別名 dependency として同梱する同じ `@otolab/pi-acp@0.0.35-otolab.1` を core 内の wrapper から起動し、core dependency に含まれる Pi CLI を adapter へ渡します。Pi CLI の global install、PATH 設定、`~/.pi` の事前準備は不要です。この runtime は Node.js **22.19.0 以上**を要求します。builtin を選んだときだけ起動前に fork adapter、Pi CLI、Node.js の版を検証します。旧版分割の経緯は [ADR 0069](adr/0069-pi-acp-version-split-for-byo-compatibility.md)、新方針は [ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md) を参照してください。
 
 POSIX 用 launcher は、core の `publishConfig.executableFiles` により公開 tarball で実行権を保ちます。bin に登録しないため、この launcher 用の `.bin` link や PATH 上のコマンドは作られず、インストール時の bin 補正もありません。runtime は core 内の launcher を直接解決します。実行権がない場合は起動前にパスを含むエラーを出します。インストール状態と filesystem の実行権を確認してください。Windows は従来どおり `.cmd` を使います。
 
@@ -449,7 +461,7 @@ builtin Pi ACP adapter の `HOME` / `USERPROFILE` は、実効 Pi user root の�
 
 POSIX では wrapper が `<agentDir>/worker` と起動した repository の worker storage tree にある既存 directory を `0700`、map・transcript file を `0600` に直します。新規 file は wrapper の `umask 077` を継承します。保存 tree 内に symlink または通常 file / directory 以外がある場合は、誤った場所を chmod しないよう builtin の起動を失敗させます。Windows では Node.js の mode 指定を ACL の代わりにせず、`icacls.exe` で専用 parent と repository storage tree の owner を現在の account SID に揃え、DACL をその account だけに制限します。Windows PowerShell の .NET ACL API で owner と ACE を読み戻して検証し、PowerShell / `icacls.exe` / ACL の設定・検証に失敗した場合は builtin adapter を起動しません。map / transcript が指定先内に通常の方法で作られる限り、既存と新規の directory / file にこの ACL が適用されます。対象は worker の map / transcript 保存先だけで、共有 Pi settings / auth root、BYO、同じ OS account の別 process、管理者 / SYSTEM / backup privilege、ACL を無視する storage、upstream が指定先外へ書く・ACL を明示的に広げる場合は対象外です。固定 upstream の更新時に保存先と permission の振る舞いを再確認してください（[ADR 0070](adr/0070-issue-scoped-builtin-pi-storage.md)、[ADR 0071](adr/0071-builtin-pi-storage-windows-acl.md)）。
 
-upstream `pi-acp` の `session/list` は `PI_CODING_AGENT_SESSION_DIR` を参照せず、Pi user root の `settings.json.sessionDir`（未指定なら `agentDir/sessions`）を探索します（BYO `0.0.33` / builtin `0.0.35`）。そのため worker map が失われると、transcript が残っていても upstream の discovery fallback からは見つかりません。builtin の保存 session を `session/load` できない場合、resume は worker failure として終了し、新しい session の作成や resume prompt の送信は行いません。ResumeStore の旧 session ID は保持されます。reader も map なしでは transcript を推測せず `unavailable` を返します。map がない場合の自動復旧は行わない、という制約は [ADR 0068](adr/0068-builtin-pi-home-and-resume-safety.md) に記録しています。
+同梱 fork の `session/list` は `PI_CODING_AGENT_SESSION_DIR` を参照せず、Pi user root の `settings.json.sessionDir`（未指定なら `agentDir/sessions`）を探索します（BYO / builtin 共通）。そのため worker map が失われると、transcript が残っていても upstream の discovery fallback からは見つかりません。builtin の保存 session を `session/load` できない場合、resume は worker failure として終了し、新しい session の作成や resume prompt の送信は行いません。ResumeStore の旧 session ID は保持されます。reader も map なしでは transcript を推測せず `unavailable` を返します。map がない場合の自動復旧は行わない、という制約は [ADR 0068](adr/0068-builtin-pi-home-and-resume-safety.md) に記録しています。
 
 ### ACP model tag と model catalog
 
@@ -515,7 +527,7 @@ Cursor の公式 CLI reference は `--model <model>` を使用モデルの指定
 
 [forum #174835](https://forum.cursor.com/t/cursor-cli-acp-reports-grok-4-6-fast-despite-explicitly-selecting-the-listed-non-fast-model/174835) では、picker capability がない ACP session で non-Fast ID が Fast に置き換わり、実 request も Fast variant になった例を Cursor 担当者が説明しています。picker と setter 後の ACP `currentValue` は session option の報告であり、runtime model の attestation ではありません。[別の報告](https://forum.cursor.com/t/document-and-stabilize-non-fast-model-selection-for-acp-stdio-sessions/165622) にも ACP 応答と内部 session slug の食い違いがあります。これらの報告を踏まえ、現在は別 field の `reasoning` / `cursorFast` を明示した場合は spawn 前に失敗させ、`cursorFast` 省略時は capability / setter を送らず CLI default に委ねます。実際の default variant は未確認です（[ADR 0054](adr/0054-cursor-acp-runtime-verification.md)、[ADR 0055](adr/0055-cursor-model-only-cli-contract.md)）。
 
-`claude` と `pi` の model ID は各 ACP session config option が広告する値を指定します。Pi ACP の upstream adapter は `provider/model-id` を広告し、model と thinking level を session 単位で設定します（[ADR 0067](adr/0067-pi-acp-upstream-package-wrapper.md)）。この `model` / `thought_level` は worker の Pi ACP session 用で、Pi conductor の `conductor.backend: pi` が読む `settings.json` / `models.json` や `ModelRuntime` の設定とは別経路です。Pi conductor の設定・認証は [専用ガイド](pi-conductor-setup.md)を参照してください。ACP の thinking level は model が対応する範囲に限られます。Pi 0.85.1 の issue #9768 では、`set_thinking_level` が成功を返しても `get_state` が古い値を返し続ける事例が報告されています。投稿では非同期の設定更新を待たずに RPC 応答する実装が原因候補に挙がり、maintainer は model が level を clamp する可能性にも触れています。この issue は completed で閉じられていますが、harness は成功応答だけを信用せず、設定後の値が一致しない場合は最初の prompt より前に attach を失敗させます（[Pi issue #9768](https://github.com/earendil-works/pi/issues/9768)）。Claude は model metadata だけでは SDK 側の設定で値が戻る可能性があるため、session 作成・load 後にも `model` と必要な `effort` を設定します（[`claude-agent-acp` 0.70.0](https://github.com/agentclientprotocol/claude-agent-acp/blob/v0.70.0/src/acp-agent.ts)）。
+`claude` と `pi` の model ID は各 ACP session config option が広告する値を指定します。Pi ACP の同梱 fork adapter は `provider/model-id` を広告し、model と thinking level を session 単位で設定します（[ADR 0067](adr/0067-pi-acp-upstream-package-wrapper.md)）。この `model` / `thought_level` は worker の Pi ACP session 用で、Pi conductor の `conductor.backend: pi` が読む `settings.json` / `models.json` や `ModelRuntime` の設定とは別経路です。Pi conductor の設定・認証は [専用ガイド](pi-conductor-setup.md)を参照してください。ACP の thinking level は model が対応する範囲に限られます。Pi 0.85.1 の issue #9768 では、`set_thinking_level` が成功を返しても `get_state` が古い値を返し続ける事例が報告されています。投稿では非同期の設定更新を待たずに RPC 応答する実装が原因候補に挙がり、maintainer は model が level を clamp する可能性にも触れています。この issue は completed で閉じられていますが、harness は成功応答だけを信用せず、設定後の値が一致しない場合は最初の prompt より前に attach を失敗させます（[Pi issue #9768](https://github.com/earendil-works/pi/issues/9768)）。Claude は model metadata だけでは SDK 側の設定で値が戻る可能性があるため、session 作成・load 後にも `model` と必要な `effort` を設定します（[`claude-agent-acp` 0.70.0](https://github.com/agentclientprotocol/claude-agent-acp/blob/v0.70.0/src/acp-agent.ts)）。
 
 ACP v1 の session config option は Agent が session setup 時に現在値と候補を返し、`session/set_config_option` の response で設定後の option を返します（[ACP v1 仕様](https://agentclientprotocol.com/protocol/v1/session-config-options)）。`claude` / `pi` では harness が候補に指定値があることと、設定後に Agent が報告した `currentValue` が要求値と一致することを確かめてから最初の prompt を許可します。これは ACP adapter が報告する session configuration の確認であり、backend が実際に使う model / effort の attestation ではありません。Cursor の model-only 経路はこの setter を使わず、公式 CLI `--model` option に値を渡す契約です。option 不在、候補不一致、setter error、報告値不一致は対応する ACP config-option 経路の attach error とします。resume 時、builtin Pi の `session/load` 失敗は新しい session に fallback せず attach を失敗させ、保存済み ID を保ちます（[ADR 0068](adr/0068-builtin-pi-home-and-resume-safety.md)）。builtin Pi 以外で通常の `session/load` が失敗した場合は新しい session に切り替えます。一方、ACP config-option の検証・適用エラーは attach を失敗させ、新しい session への切り替えでは隠しません。
 
@@ -675,11 +687,11 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 - `themes/`: Pi 標準 JSON として読み込み、project 同名を優先します。conductor は headless `AgentSession` のため TUI renderer がなく、theme の色・表示設定はモデル入出力には適用しません。
 - MCP の `mcp.log`、OAuth credential の `mcp-auth.json`、OAuth refresh lock は user resource root（`conductor.pi.agentDir`）の配下に置きます。Pi SDK の標準 `getAgentDir()` が参照する `PI_CODING_AGENT_DIR` / `~/.pi/agent/` の既定先には依存しません。Ensemble が設定・認証情報の read-modify-write を直列化する lock は `${agentDir}.lock` として sibling に置きます。これは Pi/MCP の保存データではなく、旧版・新版 Ensemble 間でも同じ lock を使い続けるための意図的な例外です。
 
-Pi builtin worker では、`pi-acp@0.0.35` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.1` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
 Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` は **Pi CLI がその project を trust した場合に限り**読み込まれます。trust は `project_trust` handler や Pi の trust store による判断を優先し、それがなければ `defaultProjectTrust`（`always` / `never` / `ask`）で決まります。builtin worker の Pi CLI child は RPC mode で対話 UI を持たないため、既定値 `ask` は未 trust として扱われます。未 trust の project extension は実行されず、project skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
 
-`pi-acp@0.0.35` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
+同梱 `@otolab/pi-acp@0.0.35-otolab.1` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
 
 HOME 由来の resource も別経路です。Pi CLI child の HOME は通常の host HOME が既定で、`acp.env.HOME`（Windows では `acp.env.USERPROFILE` も）を指定すると Pi CLI child と shell command の HOME が変わります。Pi SDK は child HOME の `.agents/skills/` を user skill として読み、trust 済み worker cwd の祖先にある `.agents/skills/` も project skill として探索します。どちらも `agentDir` の外です。
 

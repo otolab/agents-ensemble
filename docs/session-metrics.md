@@ -243,7 +243,7 @@ sum(cacheReadTokens) / sum(inputTokens + cacheReadTokens)
 | `usage` | `LlmUsageRecord \| null` | 下表 | `get_usage` | `null` |
 | `recordedAt` | `number` | `Date.now()` | `get_usage` | — |
 
-`LlmUsageRecord` = `LlmTokenCounts` + `source`:
+`LlmUsageRecord` = `LlmTokenCounts` + `source` + optional `piAcp`。Pi fork の部分 message 報告時は `piAcp: { usageComplete: false, measuredMessages, unmeasuredMessages }` が入る。metadata の不在は完全報告を意味しない。round は実行中のメモリにあり、終了 summary には最新 round のみ含まれる。合計や TTY は metadata を集約・表示しない。詳細と制約は [token-usage-semantics.md](token-usage-semantics.md) を参照。
 
 | `source` | 意味 | いつ |
 |----------|------|------|
