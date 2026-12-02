@@ -37,6 +37,9 @@ jobs:
       - name: Verify session ownership acquisition, conflict and release
         run: pnpm --filter @agents-ensemble/core exec vitest run src/session/session-ownership.test.ts -t "rejects late writes|drains an accepted delayed file write|releases the lock when the owning process is killed"
 
+      - name: Verify session usage history safety on Windows
+        run: pnpm --filter @agents-ensemble/core exec vitest run src/session/session-usage-history.test.ts
+
   windows-operator-workspace:
     runs-on: windows-latest
     steps:

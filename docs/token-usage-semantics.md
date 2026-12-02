@@ -38,7 +38,7 @@ Codex preset が使う codex-acp 2.12.0 は、wire の `cachedReadTokens` を内
 
 ## 3. harness 集計の読み方
 
-`SessionUsageTracker` は usage を記録できた conductor / worker ラウンドごとに各カウンターを加算します。セッションサマリの `tokenScope: 'recorded-usage-only'` は、セッション中の全消費を保証しないという意味です。
+`SessionUsageTracker` は usage を記録できた conductor / worker ラウンドごとに各カウンターを加算します。セッションサマリの `tokenScope: 'recorded-usage-only'` は、セッション中の全消費を保証しないという意味です。再開をまたぐ保存済み run の概算は [session-metrics.md](session-metrics.md#35-再開をまたぐ-usage-履歴) を参照してください。推定値の混在と、そもそも記録されなかった消費があることは別々の制約です。
 
 ### 3.1 集計単位と範囲
 

@@ -1,4 +1,5 @@
 import { conductorFailureLogPath } from './conductor-failure-log.js';
+import { sessionUsageHistoryPath } from './session-usage-history.js';
 import {
   copyFile,
   mkdir,
@@ -258,7 +259,7 @@ describe('exportSessionBundle', () => {
     });
 
     expect(result.status).toBe('complete');
-    expect(result.fileCount).toBe(9);
+    expect(result.fileCount).toBe(10);
     expect(result.warnings).toEqual([]);
     expect(result.manifest).toMatchObject({
       schemaVersion: 1,
@@ -654,6 +655,25 @@ describe('exportSessionBundle', () => {
       }),
     ).rejects.toThrow(`No saved session found for ${SESSION_ID}`);
     await expect(readFile(join(outputDirectory, 'manifest.json'))).rejects.toThrow();
+  });
+
+  it('does not export a symlinked usage history', async (context) => {
+    const usagePath = sessionUsageHistoryPath({ repoRoot, issueUrl: ISSUE_URL, conductorAgentId: SESSION_ID });
+    const target = join(tempRoot, 'usage-target.json');
+    await mkdir(dirname(usagePath), { recursive: true });
+    await writeFile(target, JSON.stringify({ version: 1, runs: [{ runId: 'PRIVATE_USAGE_TARGET', startedAt: 1, snapshotAt: 2, models: { conductor: {}, workers: [] }, groups: [] }] }));
+    try {
+      await symlink(target, usagePath, 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && isWindowsSymlinkPrivilegeError(error)) {
+        context.skip('Windows symlink creation needs Developer Mode or symlink privilege.');
+      }
+      throw error;
+    }
+    const outputDirectory = join(tempRoot, 'usage-symlink-bundle');
+    const result = await exportSessionBundle({ repoRoot, conductorAgentId: SESSION_ID, issueUrl: ISSUE_URL, outputDirectory, ensembleVersion: 'test', cliVersion: 'test' });
+    expect(result.manifest.sources.find((source) => source.id === 'session.usage')).toMatchObject({ status: 'unavailable' });
+    expect(await readFile(join(outputDirectory, 'session/usage.json'), 'utf8')).not.toContain('PRIVATE_USAGE_TARGET');
   });
 
   it('does not follow symlink sources for optional inputs', async (context) => {
