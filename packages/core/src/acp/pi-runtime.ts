@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import {
@@ -197,6 +197,17 @@ export function resolveBuiltinPiCliEnvWrapperPath(
     throw new Error(
       `[acp] builtin Pi runtime could not find its Pi CLI environment wrapper: ${wrapperPath}`,
     );
+  }
+  // Windows launchers (.cmd) are executed through the shell and have no
+  // POSIX executable bit, so only POSIX wrappers are checked here.
+  if (process.platform !== 'win32') {
+    try {
+      accessSync(wrapperPath, constants.X_OK);
+    } catch {
+      throw new Error(
+        `[acp] builtin Pi runtime Pi CLI environment wrapper is not executable: ${wrapperPath}. Reinstall @agents-ensemble/core so the wrapper keeps its executable bit.`,
+      );
+    }
   }
   return wrapperPath;
 }

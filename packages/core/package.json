@@ -59,6 +59,7 @@
     "dist"
   ],
   "publishConfig": {
+    "executableFiles": ["./assets/pi/pi-cli-env-wrapper.sh"],
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
