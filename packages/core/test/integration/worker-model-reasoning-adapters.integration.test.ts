@@ -1137,6 +1137,8 @@ describe.skipIf(process.platform === 'win32')(
             spawnOptions.env?.ENSEMBLE_PI_CLI_USERPROFILE,
           ENSEMBLE_PI_CLI_NODE: spawnOptions.env?.ENSEMBLE_PI_CLI_NODE,
           ENSEMBLE_PI_CLI_EXECUTABLE: fakePiPath,
+          ENSEMBLE_PI_PERMISSION_EXTENSION:
+            spawnOptions.env?.ENSEMBLE_PI_PERMISSION_EXTENSION,
           HOME: spawnOptions.env?.HOME,
           USERPROFILE: spawnOptions.env?.USERPROFILE,
           PATH: searchPath,
@@ -1497,6 +1499,10 @@ describe.skipIf(process.platform === 'win32')(
           .filter((event) => event.type === 'get_state');
         expect(piProcessEvents.length).toBeGreaterThan(0);
         for (const event of piProcessEvents) {
+          expect((event.argv as string[]).slice(0, 2)).toEqual([
+            '-e',
+            resolved.env!.ENSEMBLE_PI_PERMISSION_EXTENSION,
+          ]);
           expect(event.home).toBe(userHome);
           expect(event.userprofile).toBe(userHome);
           expect(event.piAgentDir).toBe(customAgentDir);
