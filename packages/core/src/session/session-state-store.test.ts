@@ -11,6 +11,18 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { SessionOwnership } from './session-ownership.js';
+const renameControl = vi.hoisted(() => ({ failingPath: '' }));
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (args[1] === renameControl.failingPath) throw new Error('injected rename failure');
+      return actual.rename(...args);
+    },
+  };
+});
+
 import {
   loadSessionStateStore,
   legacySessionStateStorePath,
@@ -21,10 +33,10 @@ import {
   SESSION_STATE_STORE_VERSION,
 } from './session-state-store.js';
 
-async function saveSessionStatusLine(path: string, status: string, reportedAt?: number) {
+async function saveSessionStatusLine(path: string, status: string, reportedAt?: number, workUnitStart = false) {
   const owner = await SessionOwnership.acquireProvider(`${dirname(path)}.json`);
   try {
-    await owner.runWrite((lease) => saveWithLease(path, status, reportedAt, owner, lease));
+    await owner.runWrite((lease) => saveWithLease(path, status, reportedAt, owner, lease, workUnitStart));
   } finally {
     await owner.closeWritesAndDrain();
     owner.release();
@@ -37,6 +49,7 @@ describe('session state store', () => {
   let repoRoot = '';
 
   afterEach(async () => {
+    renameControl.failingPath = '';
     if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
     vi.unstubAllEnvs();
     repoRoot = '';
@@ -88,6 +101,17 @@ describe('session state store', () => {
         'utf8',
       ),
     ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('preserves the previous state and removes the temporary file when rename fails', async () => {
+    repoRoot = await createHome('ensemble-session-state-rename-');
+    const path = sessionStateStorePath({ repoRoot, conductorAgentId: 'agent-rename', issueUrl: ISSUE_URL });
+    await saveSessionStatusLine(path, 'previous', 1, true);
+    const previous = await readFile(path, 'utf8');
+    renameControl.failingPath = path;
+    await expect(saveSessionStatusLine(path, 'failed update', 2)).rejects.toThrow('injected rename failure');
+    expect(await readFile(path, 'utf8')).toBe(previous);
+    expect(await readdir(dirname(path))).toEqual(['session-state.yaml']);
   });
 
   it('keeps status state isolated by conductorAgentId', async () => {
@@ -160,6 +184,42 @@ describe('session state store', () => {
       current: { statusLine: 'new report', reportedAt: 20 },
       history: [{ statusLine: 'legacy report', reportedAt: 10 }],
     });
+  });
+
+  it('retains true starts in history without adding false to legacy reports', async () => {
+    repoRoot = await createHome('ensemble-session-state-start-');
+    const path = sessionStateStorePath({ repoRoot, conductorAgentId: 'agent-start', issueUrl: ISSUE_URL });
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, 'version: 2\ncurrent:\n  statusLine: old\n  reportedAt: 1\nhistory: []\n');
+    expect(await loadSessionStateStore(path)).toEqual({
+      current: { statusLine: 'old', reportedAt: 1 }, history: [],
+    });
+    await saveSessionStatusLine(path, 'start', 2, true);
+    await saveSessionStatusLine(path, 'update', 3, false);
+    expect(await loadSessionStateStore(path)).toEqual({
+      current: { statusLine: 'update', reportedAt: 3 },
+      history: [
+        { statusLine: 'old', reportedAt: 1 },
+        { statusLine: 'start', reportedAt: 2, workUnitStart: true },
+      ],
+    });
+    const raw = await readFile(path, 'utf8');
+    expect(raw).toContain('workUnitStart: true');
+    expect(raw).not.toContain('workUnitStart: false');
+    expect(await readdir(dirname(path))).toEqual(['session-state.yaml']);
+  });
+
+  it('accepts explicit false in YAML but rejects invalid workUnitStart values', async () => {
+    repoRoot = await createHome('ensemble-session-state-invalid-start-');
+    const path = sessionStateStorePath({ repoRoot, conductorAgentId: 'agent-start', issueUrl: ISSUE_URL });
+    await mkdir(dirname(path), { recursive: true });
+    const yaml = (value: string) => `version: 2\ncurrent:\n  statusLine: test\n  reportedAt: 1\n  workUnitStart: ${value}\nhistory: []\n`;
+    await writeFile(path, yaml('false'));
+    expect(await loadSessionStateStore(path)).toEqual({ current: { statusLine: 'test', reportedAt: 1 }, history: [] });
+    for (const value of ['null', '1', '"true"']) {
+      await writeFile(path, yaml(value));
+      await expect(loadSessionStateStore(path)).rejects.toThrow('workUnitStart');
+    }
   });
 
   it('does not carry project-local status into a new Issue-scoped report', async () => {
@@ -241,7 +301,7 @@ describe('session state store', () => {
     });
 
     for (let index = 0; index < 65; index += 1) {
-      await saveSessionStatusLine(path, `report-${index}`, index);
+      await saveSessionStatusLine(path, `report-${index}`, index, index % 2 === 0);
     }
     let state = await loadSessionStateStore(path);
     expect(state?.history).toHaveLength(SESSION_STATUS_HISTORY_MAX_ENTRIES);
@@ -250,7 +310,7 @@ describe('session state store', () => {
 
     for (let index = 0; index < 100; index += 1) {
       const statusLine = `${String(index).padStart(2, '0')}${'🧪'.repeat(78)}`;
-      await saveSessionStatusLine(path, statusLine, 100 + index);
+      await saveSessionStatusLine(path, statusLine, 100 + index, true);
     }
     state = await loadSessionStateStore(path);
     expect(state?.history.length).toBeLessThanOrEqual(

@@ -1,4 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadSessionStateStore } from '@agents-ensemble/core/operator-runtime';
 import type { SessionObservationSnapshot, SessionResumeStore } from '@agents-ensemble/core/operator-runtime';
 import { collectReports, cursorFor } from './operator-watch-reports.js';
 
@@ -31,6 +35,34 @@ describe('watch reports and cursors', () => {
     });
     expect(collectReports(store, observation, next, 'uds')).toEqual([]);
     expect(cursorFor(observation, undefined, undefined, next).questionCountObservation).toEqual(next.questionCountObservation);
+  });
+
+  it('does not re-report legacy status after loading it, and displays a new start normally', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'watch-legacy-status-'));
+    try {
+      const path = join(dir, 'session-state.yaml');
+      const previousObservation: SessionObservationSnapshot = {
+        sequence: 1, openQuestions: [],
+        sessionState: { current: { statusLine: '旧状態', reportedAt: 10 }, history: [] },
+      };
+      const cursor = cursorFor(previousObservation);
+      await writeFile(path, 'version: 2\ncurrent:\n  statusLine: 旧状態\n  reportedAt: 10\nhistory: []\n');
+      const loaded = await loadSessionStateStore(path);
+      expect(collectReports(store, { ...previousObservation, sessionState: loaded }, cursor, 'uds')).toEqual([]);
+      const next: SessionObservationSnapshot = {
+        ...previousObservation,
+        sessionState: {
+          current: { statusLine: 'レビュー開始', reportedAt: 20, workUnitStart: true },
+          history: [loaded!.current],
+        },
+      };
+      const reports = collectReports(store, next, cursor, 'uds');
+      expect(reports).toHaveLength(1);
+      expect(reports[0]?.text).toContain('レビュー開始');
+      expect(reports[0]?.text).not.toContain('workUnitStart');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('reports a disappeared legacy question without inventing its prior status', () => {

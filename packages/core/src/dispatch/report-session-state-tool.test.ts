@@ -15,6 +15,7 @@ describe('createReportSessionStateTool', () => {
           type: 'string',
           maxLength: REPORT_SESSION_STATE_MAX_LENGTH,
         },
+        workUnitStart: { type: 'boolean', default: false },
       },
     });
 
@@ -54,6 +55,29 @@ describe('createReportSessionStateTool', () => {
     expect(result.structuredContent).toEqual({
       statusLine: '調査中：再現条件を確認',
     });
+  });
+
+  it('defaults workUnitStart to false, accepts booleans, and rejects other values', async () => {
+    const reports: Array<[string, boolean]> = [];
+    const persistentTool = createReportSessionStateTool({
+      onReport: async (statusLine, workUnitStart) => {
+        reports.push([statusLine, workUnitStart]);
+      },
+    }).report_session_state!;
+
+    for (const args of [
+      { statusLine: 'start', workUnitStart: true },
+      { statusLine: 'update', workUnitStart: false },
+      { statusLine: 'default' },
+    ]) {
+      expect((await persistentTool.execute(args)).structuredContent).toEqual({ statusLine: args.statusLine });
+    }
+    expect(reports).toEqual([['start', true], ['update', false], ['default', false]]);
+    for (const workUnitStart of ['true', 1, null]) {
+      await expect(persistentTool.execute({ statusLine: 'invalid', workUnitStart }))
+        .rejects.toThrow('workUnitStart must be a boolean');
+    }
+    expect(reports).toHaveLength(3);
   });
 
   it('rejects an empty, missing, multiline, or overlong statusLine', async () => {

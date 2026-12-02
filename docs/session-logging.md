@@ -411,7 +411,7 @@ checkout inventory の `operatorAssertedComplete` は、operator が root 一覧
 
 同じ checksum の destination は no-op とし、異なる destination は上書きしません。source の削除・rename は行いません。旧 operator conversation record とそれに一意に結び付く provider transcript は inventory と migration の対象外です。
 
-`session-state.yaml` は `report_session_state` が登録した最新の statusLine と過去の報告をセッションインスタンスごとに保存します。statusLine（80 文字以内）を報告するたびに YAML を同じディレクトリ内の一時ファイルから atomic rename で更新します。`current` が最新値、`history` は過去の値を古い順に並べた一覧です。履歴は最大 50 件、ファイル全体は最大 16 KiB で、上限を超える場合は古い履歴から削除します。
+`session-state.yaml` は `report_session_state` が登録した最新の statusLine と過去の報告をセッションインスタンスごとに保存します。statusLine（80 文字以内）を報告するたびに YAML を同じディレクトリ内の一時ファイルから atomic rename で更新します。`current` が最新値、`history` は過去の値を古い順に並べた一覧です。履歴は最大 50 件、current を含むファイル全体は最大 16 KiB で、上限を超える場合は古い履歴から削除します。作業単位の開始を示す `workUnitStart` は任意 boolean で、既定は false です。true の場合だけ報告に保存します。旧データには開始点の情報がなく、欠落を過去の起点ではなかった証拠にはできません。フラグ付き報告も保持上限の対象です。
 
 ```yaml
 version: 2
@@ -421,9 +421,10 @@ current:
 history:
   - statusLine: "調査中：失敗を再現"
     reportedAt: 1735689500000
+    workUnitStart: true
 ```
 
-一覧ツールは `statusLine` / `reportedAt` に加え、`statusLineHistory` として保存済みの履歴も返します。旧 version 1 ファイルは読み取り時に `current` として扱い、次の報告時に version 2 へ移行します。異なる `conductorAgentId` は同じ Issue を扱っていても別々のファイルです。
+一覧ツールは `statusLine` / `reportedAt` に加え、`statusLineHistory` として保存済みの履歴も返します。`session.observe` はフラグを含む保存値を返しますが、statusLine の表示は変わりません。旧 version 1 ファイルは読み取り時に `current` として扱い、次の報告時に version 2 へ移行します。旧版が新しい version 2 ファイルを再保存すると、未知フィールドの `workUnitStart` は失われます。異なる `conductorAgentId` は同じ Issue を扱っていても別々のファイルです。
 
 `open-questions.yaml` は OpenQuestionRegistry 全体のスナップショットです。質問の登録・回答後と終了時に atomic rename で保存します。YAML の形は次のとおりです。
 
