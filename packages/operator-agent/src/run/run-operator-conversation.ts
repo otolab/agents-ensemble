@@ -473,7 +473,13 @@ export async function runTtyConversation(options: {
       }
       recoveryCapacityNoticeSent = false;
       const reservation = reservationResult.reservation;
-      const lease = options.dispatchLifecycle.beginSend({ batch });
+      let lease: ReturnType<typeof options.dispatchLifecycle.beginSend>;
+      try {
+        lease = options.dispatchLifecycle.beginSend({ batch });
+      } catch (error) {
+        if (reservation) options.recoveryInbox.release(reservation);
+        throw error;
+      }
       if (!lease) {
         if (reservation) options.recoveryInbox.release(reservation);
         continue;

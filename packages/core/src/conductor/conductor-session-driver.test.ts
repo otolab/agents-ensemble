@@ -208,6 +208,41 @@ describe('runConductorSessionDriver', () => {
     }
   });
 
+  it('releases the reservation and retains the selected event when beginSend rejects a mutated payload', async () => {
+    const eventQueue = new SessionEventQueue();
+    const operatorMessage = { type: 'operator.message' as const, text: 'keep on validation failure' };
+    eventQueue.enqueue(operatorMessage);
+    const recoveryInbox = new ConductorRecoveryInbox();
+    const reserve = recoveryInbox.reserve.bind(recoveryInbox);
+    const reserveSpy = vi.spyOn(recoveryInbox, 'reserve').mockImplementation((texts) => {
+      const result = reserve(texts);
+      Object.assign(operatorMessage, { invalid: () => undefined });
+      return result;
+    });
+    const releaseSpy = vi.spyOn(recoveryInbox, 'release');
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+
+    try {
+      await expect(runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }),
+        skipInitialSend: true,
+        operatorCanInspectRecovery: true,
+        recoveryInbox,
+      })).rejects.toThrow('Invalid transition boundary value');
+      const result = reserveSpy.mock.results[0]?.value;
+      if (!result?.ok || !result.reservation) throw new Error('expected reservation');
+      expect(releaseSpy).toHaveBeenCalledExactlyOnceWith(result.reservation);
+      expect(releaseSpy.mock.results[0]?.value).toBe(true);
+      Reflect.deleteProperty(operatorMessage, 'invalid');
+      expect(eventQueue.snapshot()).toEqual([operatorMessage]);
+      expect(eventQueue.snapshot()[0]).toBe(operatorMessage);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      recoveryInbox.dispose();
+    }
+  });
+
   it('continues the leased send through synchronous shutdown reentry after queue removal', async () => {
     const shutdown = new AbortController();
     const eventQueue = new SessionEventQueue();

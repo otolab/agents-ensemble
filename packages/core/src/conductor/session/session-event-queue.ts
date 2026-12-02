@@ -1,16 +1,21 @@
 import type { SessionEvent } from './session-event.js';
 import {
+  assertConductorSessionEvent,
+  assertConductorSessionEvents,
+  type ConductorSessionEvent,
+} from './conductor-session-event.js';
+import {
   createConductorCoreState,
   stepConductorCore,
 } from '../transition-core/index.js';
 
 /** ConductorSession の単一イベント列（旧 inbox + conductor Queue の統合）。 */
 export class SessionEventQueue {
-  private readonly queue: SessionEvent[] = [];
+  private readonly queue: ConductorSessionEvent[] = [];
   private readonly changeListeners = new Set<() => void>();
   private readonly waiters: Array<{
     accept: (event: SessionEvent) => boolean;
-    resolve: (event: SessionEvent) => void;
+    resolve: (event: ConductorSessionEvent) => void;
     reject: (error: DOMException) => void;
   }> = [];
 
@@ -23,11 +28,13 @@ export class SessionEventQueue {
   }
 
   enqueue(event: SessionEvent): void {
+    const state = createConductorCoreState({ queue: this.queue });
+    assertConductorSessionEvent(event);
     const waiterIndex = this.waiters.findIndex((waiter) =>
       waiter.accept(event),
     );
     const transition = stepConductorCore(
-      createConductorCoreState({ queue: this.queue }),
+      state,
       {
         type: 'queue.arrival',
         event,
@@ -44,7 +51,8 @@ export class SessionEventQueue {
     this.notifyChanged();
   }
 
-  dequeue(): SessionEvent | undefined {
+  dequeue(): ConductorSessionEvent | undefined {
+    assertConductorSessionEvents(this.queue);
     const event = this.queue.shift();
     if (event) this.notifyChanged();
     return event;
@@ -56,12 +64,14 @@ export class SessionEventQueue {
   }
 
   /** キュー内容のスナップショット（到着順）。 */
-  snapshot(): SessionEvent[] {
+  snapshot(): ConductorSessionEvent[] {
+    assertConductorSessionEvents(this.queue);
     return [...this.queue];
   }
 
   /** キュー全体を置き換える（dispatch 束の除去後など）。 */
   replaceQueue(next: SessionEvent[]): void {
+    assertConductorSessionEvents(next);
     this.queue.length = 0;
     this.queue.push(...next);
     this.notifyChanged();
@@ -69,6 +79,7 @@ export class SessionEventQueue {
 
   /** Remove only the selected event objects, preserving events enqueued meanwhile. */
   removeEvents(events: readonly SessionEvent[]): number {
+    assertConductorSessionEvents(events);
     if (events.length === 0) return 0;
     const transition = stepConductorCore(
       createConductorCoreState({ queue: this.queue }),
@@ -88,6 +99,7 @@ export class SessionEventQueue {
    * 新しい waiter は起こさない。
    */
   prependSilent(event: SessionEvent): void {
+    assertConductorSessionEvent(event);
     this.queue.unshift(event);
     this.notifyChanged();
   }
@@ -95,7 +107,8 @@ export class SessionEventQueue {
   /** 述語に合う最初の send イベントを取り出す（キュー順は維持）。 */
   findSendEvent(
     accept: (event: SessionEvent) => boolean,
-  ): SessionEvent | undefined {
+  ): ConductorSessionEvent | undefined {
+    assertConductorSessionEvents(this.queue);
     const index = this.queue.findIndex((event) => accept(event));
     if (index < 0) {
       return undefined;
@@ -106,9 +119,10 @@ export class SessionEventQueue {
   }
 
   /** 条件に合う send event をすべて取り出し、残りの順序を保つ。 */
-  findSendEvents(accept: (event: SessionEvent) => boolean): SessionEvent[] {
-    const matched: SessionEvent[] = [];
-    const retained: SessionEvent[] = [];
+  findSendEvents(accept: (event: SessionEvent) => boolean): ConductorSessionEvent[] {
+    assertConductorSessionEvents(this.queue);
+    const matched: ConductorSessionEvent[] = [];
+    const retained: ConductorSessionEvent[] = [];
     for (const event of this.queue) {
       (accept(event) ? matched : retained).push(event);
     }
@@ -125,7 +139,7 @@ export class SessionEventQueue {
   async waitForSendEvent(input: {
     accept: (event: SessionEvent) => boolean;
     signal?: AbortSignal;
-  }): Promise<SessionEvent> {
+  }): Promise<ConductorSessionEvent> {
     for (;;) {
       const found = this.findSendEvent(input.accept);
       if (found) {
@@ -145,7 +159,7 @@ export class SessionEventQueue {
   async waitForEvent(
     signal?: AbortSignal,
     options?: { onlyNew?: boolean },
-  ): Promise<SessionEvent> {
+  ): Promise<ConductorSessionEvent> {
     if (!options?.onlyNew) {
       const pending = this.dequeue();
       if (pending) {
@@ -166,7 +180,8 @@ export class SessionEventQueue {
   async waitForMatchingEvent(
     accept: (event: SessionEvent) => boolean,
     signal?: AbortSignal,
-  ): Promise<SessionEvent> {
+  ): Promise<ConductorSessionEvent> {
+    assertConductorSessionEvents(this.queue);
     const index = this.queue.findIndex(accept);
     if (index >= 0) {
       const event = this.queue.splice(index, 1)[0]!;
@@ -179,7 +194,7 @@ export class SessionEventQueue {
   private waitForIncomingEvent(
     accept: (event: SessionEvent) => boolean,
     signal?: AbortSignal,
-  ): Promise<SessionEvent> {
+  ): Promise<ConductorSessionEvent> {
     if (signal?.aborted) {
       return Promise.reject(
         new DOMException('Session event wait aborted', 'AbortError'),

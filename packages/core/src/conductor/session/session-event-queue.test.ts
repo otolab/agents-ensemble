@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canDispatchConductorSend } from '../session-policy.js';
 import { SessionEventQueue } from './session-event-queue.js';
 
@@ -11,6 +11,24 @@ describe('SessionEventQueue', () => {
     expect(queue.dequeue()?.type).toBe('operator.message');
     expect(queue.dequeue()?.type).toBe('operator.message');
     expect(queue.isEmpty()).toBe(true);
+  });
+
+  it('rejects invalid permission raw before invoking a waiter or changing the queue', async () => {
+    const queue = new SessionEventQueue();
+    const accept = vi.fn(() => true);
+    const waiting = queue.waitForMatchingEvent(accept);
+    expect(() => queue.enqueue({
+      type: 'permission.pending',
+      permission: {
+        id: 'invalid', workerId: 'worker', createdAt: 1,
+        request: { toolName: 'Shell', raw: () => 'invalid' },
+      },
+    })).toThrow('Invalid transition boundary value');
+    expect(accept).not.toHaveBeenCalled();
+    expect(queue.size).toBe(0);
+    const valid = { type: 'operator.message' as const, text: 'valid' };
+    queue.enqueue(valid);
+    await expect(waiting).resolves.toBe(valid);
   });
 
   it('resolves waitForEvent when enqueue happens later', async () => {

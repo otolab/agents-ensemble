@@ -1,4 +1,4 @@
-import type { SessionEvent } from './session-event.js';
+import type { ConductorSessionEvent } from './conductor-session-event.js';
 import type { SessionEventQueue } from './session-event-queue.js';
 import {
   createConductorCoreState,
@@ -9,7 +9,7 @@ import {
 export interface DispatchHoldState {
   dispatchHold: boolean;
   /** 保留中の trigger と、それに同梱する接続復旧 inform（operator 入力を除く）。到着順を維持する。 */
-  heldEvents: SessionEvent[];
+  heldEvents: ConductorSessionEvent[];
 }
 
 export type DispatchHoldChangeStatus = 'enabled' | 'updated' | 'released';

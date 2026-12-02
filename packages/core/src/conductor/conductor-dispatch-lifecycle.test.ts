@@ -24,6 +24,36 @@ describe('ConductorDispatchLifecycle', () => {
     ]);
   });
 
+  it('retains the actual payload and revalidates it after mutation', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number; optional?: undefined }>();
+    const payload = { value: -0, optional: undefined };
+    const lease = lifecycle.beginSend(payload)!;
+    expect(lease.payload).toBe(payload);
+    expect(Object.is(lease.payload.value, -0)).toBe(true);
+
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    payload.value = Number.POSITIVE_INFINITY;
+    expect(() => lifecycle.settleSend(lease, { completed: true })).toThrow(
+      'Invalid transition boundary value',
+    );
+    expect(listener).not.toHaveBeenCalled();
+    payload.value = -0;
+    lifecycle.settleSend(lease, { completed: true });
+    expect(lifecycle.state).toBe('ready');
+  });
+
+  it('rejects an invalid payload before changing state or notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    expect(() => lifecycle.beginSend({ value: Number.NaN })).toThrow(
+      'Invalid transition boundary value',
+    );
+    expect(lifecycle.state).toBe('ready');
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it('requires explicit confirmation after an incomplete send', () => {
     const lifecycle = new ConductorDispatchLifecycle<string>();
     const lease = lifecycle.beginSend('operator input')!;
@@ -48,7 +78,7 @@ describe('ConductorDispatchLifecycle', () => {
   });
 
   it('keeps availability and confirmation as independent state', () => {
-    const lifecycle = new ConductorDispatchLifecycle<void>();
+    const lifecycle = new ConductorDispatchLifecycle<undefined>();
     const failedSend = lifecycle.beginSend(undefined)!;
     lifecycle.settleSend(failedSend, {
       completed: false,
@@ -142,7 +172,7 @@ describe('ConductorDispatchLifecycle', () => {
   });
 
   it('notifies subscribers when an operator confirms recovery', () => {
-    const lifecycle = new ConductorDispatchLifecycle<void>();
+    const lifecycle = new ConductorDispatchLifecycle<undefined>();
     const lease = lifecycle.beginSend(undefined)!;
     lifecycle.settleSend(lease, { completed: false });
     const listener = vi.fn();

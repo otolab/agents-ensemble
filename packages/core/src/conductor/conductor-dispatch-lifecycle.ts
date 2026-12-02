@@ -1,5 +1,11 @@
 import type { ConductorSendResult } from './conductor-agent.js';
 import {
+  assertBoundaryValue,
+  type BoundaryCompatible,
+  type BoundaryPayload,
+  type BoundaryRoot,
+} from './transition-core/boundary-value.js';
+import {
   classifyConductorRecoveryFailure,
   type ConductorRecoveryAttemptMetadata,
   type ConductorRecoveryBackend,
@@ -26,7 +32,7 @@ export type ConductorDispatchState =
   | 'unavailable'
   | 'attention';
 
-export interface ConductorDispatchLease<T> {
+export interface ConductorDispatchLease<T extends BoundaryRoot & BoundaryCompatible<T>> {
   readonly id: number;
   readonly attemptId: string;
   readonly kind: 'send';
@@ -41,7 +47,7 @@ export interface ConductorReconnectLease {
   readonly token: symbol;
 }
 
-export interface SettleConductorDispatchInput<T> {
+export interface SettleConductorDispatchInput<T extends BoundaryRoot & BoundaryCompatible<T>> {
   lifecycle: ConductorDispatchLifecycle<T>;
   lease: ConductorDispatchLease<T>;
   inbox?: ConductorRecoveryInbox;
@@ -74,7 +80,7 @@ export interface SettleConductorDispatchResult {
  * Applies one final send result to the shared lifecycle and optional inbox.
  * Workflow queues retain their own event-specific acknowledgement behavior.
  */
-export function settleConductorDispatch<T>(
+export function settleConductorDispatch<T extends BoundaryRoot & BoundaryCompatible<T>>(
   input: SettleConductorDispatchInput<T>,
 ): SettleConductorDispatchResult {
   const completed = isConductorDispatchCompletedCore(
@@ -153,7 +159,7 @@ export function settleConductorDispatch<T>(
  * Owns the single in-flight conductor operation and its post-failure gate.
  * Workflow queues keep their selectors and settle their own event types.
  */
-export class ConductorDispatchLifecycle<T> {
+export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompatible<T>> {
   private sequence = 0;
   private coreState: ConductorCoreState = createConductorCoreState();
   private activeToken: symbol | undefined;
@@ -188,7 +194,8 @@ export class ConductorDispatchLifecycle<T> {
     return () => this.listeners.delete(listener);
   }
 
-  beginSend(payload: T): ConductorDispatchLease<T> | undefined {
+  beginSend(payload: T & BoundaryPayload<T>): ConductorDispatchLease<T> | undefined {
+    assertBoundaryValue(payload);
     if (!this.canDispatch) return undefined;
     const id = this.sequence + 1;
     const attemptId = String(id);

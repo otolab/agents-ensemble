@@ -111,6 +111,7 @@ import type {
 } from './cursor-bootstrap-state.js';
 import { SessionLogger } from './session/session-logger.js';
 import { SessionEventQueue } from './session/session-event-queue.js';
+import { admitConductorPermission } from './session/admit-permission.js';
 import type {
   OperatorMessageDelivery,
   OperatorMessageEvent,
@@ -1288,42 +1289,42 @@ async function runConductorSessionWithStartupGuard(
         });
         return deny(request);
       }
-      const outcome = permissionPipeline.evaluate(requestId, workerId, request);
-      if (outcome.status === 'resolved') {
-        return outcome.decision;
-      }
-      const pending = permissionPipeline.pending.get(requestId);
-      if (pending) {
-        const workerLabel =
-          workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
-        const operatorSummary = formatPermissionSummaryForOperator(pending, {
-          workerLabel,
-        });
-        const toolCallId = getPermissionToolCallId(pending.request);
-        const toolCallSnapshot =
-          toolCallId && pending.request.sessionId
-            ? toolCallSnapshots.get(toolCallId, {
-                workerId,
-                sessionId: pending.request.sessionId,
-              })
-            : undefined;
-        sessionLogger.emit({
-          type: 'permission.pending',
-          permission: pending,
-          workerLabel,
-        });
-        eventQueue.enqueue({
-          type: 'permission.pending',
-          permission: pending,
-          worker: workerLabel,
-          brief: buildPermissionBrief(
-            pending.request,
-            toolCallSnapshot,
-          ),
-          operatorSummary,
-        });
-      }
-      return null;
+      return admitConductorPermission({
+        pipeline: permissionPipeline,
+        requestId,
+        workerId,
+        request,
+        onDeferred: (pending) => {
+          const workerLabel =
+            workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
+          const operatorSummary = formatPermissionSummaryForOperator(pending, {
+            workerLabel,
+          });
+          const toolCallId = getPermissionToolCallId(pending.request);
+          const toolCallSnapshot =
+            toolCallId && pending.request.sessionId
+              ? toolCallSnapshots.get(toolCallId, {
+                  workerId,
+                  sessionId: pending.request.sessionId,
+                })
+              : undefined;
+          sessionLogger.emit({
+            type: 'permission.pending',
+            permission: pending,
+            workerLabel,
+          });
+          eventQueue.enqueue({
+            type: 'permission.pending',
+            permission: pending,
+            worker: workerLabel,
+            brief: buildPermissionBrief(
+              pending.request,
+              toolCallSnapshot,
+            ),
+            operatorSummary,
+          });
+        },
+      });
     },
     onPermissionCleanup: ({ workerId, entries }) => {
       sessionLogger.emit({

@@ -42,6 +42,7 @@ import { SessionEventQueue } from './session/session-event-queue.js';
 import type {
   SessionEvent,
 } from './session/session-event.js';
+import type { ConductorSessionEvent } from './session/conductor-session-event.js';
 import {
   bufferDispatchHoldEvents,
   createDispatchHoldState,
@@ -194,7 +195,7 @@ export interface ConductorSessionDriverOptions {
 }
 
 export interface ConductorDispatchPayload {
-  events: SessionEvent[];
+  events: ConductorSessionEvent[];
   sourceKey: string;
   operatorInputTexts: string[];
 }
@@ -714,7 +715,13 @@ export async function runConductorSessionDriver(
       sourceKey: dispatchResult.sourceKey,
       operatorInputTexts: dispatchResult.operatorInputTexts,
     };
-    const lease = lifecycle.beginSend(payload);
+    let lease: ReturnType<typeof lifecycle.beginSend>;
+    try {
+      lease = lifecycle.beginSend(payload);
+    } catch (error) {
+      if (reservation) recoveryInbox.release(reservation);
+      throw error;
+    }
     if (!lease) {
       if (reservation) recoveryInbox.release(reservation);
       continue;
@@ -961,7 +968,7 @@ function isIssueDispatchCompleted(result: ConductorSendResult): boolean {
 }
 
 interface DispatchBatchResult {
-  events: SessionEvent[];
+  events: ConductorSessionEvent[];
   sourceKey: string;
   operatorInputTexts: string[];
   selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
@@ -1038,7 +1045,7 @@ async function waitForDispatchBatch(input: {
     });
 
     const prepareDispatch = (dispatch: {
-      events: SessionEvent[];
+      events: ConductorSessionEvent[];
       sourceKey: string;
       selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
       fromHeldEvents?: boolean;

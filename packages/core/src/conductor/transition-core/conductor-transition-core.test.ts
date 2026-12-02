@@ -34,6 +34,13 @@ function permission(id: string): SessionEvent {
 }
 
 describe('stepConductorCore', () => {
+  it('rejects a non-finite computed reminder without mutating its finite input', () => {
+    const state = createConductorCoreState({ dispatchHold: true, currentTime: 0, dispatchHoldReminderIntervalMs: Number.MAX_VALUE });
+    expect(() => stepConductorCore(state, { type: 'tick', time: Number.MAX_VALUE })).toThrow(/non-finite/);
+    expect(state.currentTime).toBe(0);
+    expect(state.nextDispatchHoldReminderAt).toBeUndefined();
+  });
+
   it('keeps selection, send lease acquisition, and actual send start distinct', () => {
     const operatorMessage: SessionEvent = {
       type: 'operator.message',
@@ -188,22 +195,30 @@ describe('stepConductorCore', () => {
     expect(heldRequestAfterShutdown.state.heldEvents).toEqual([heldEvent]);
   });
 
-  it('passes an opaque function payload without checking JSON serializability', () => {
+  it('rejects a function payload before producing a lease', () => {
+    const state = createConductorCoreState();
     const opaquePayload = () => 'not representable in JSON';
-    expect(JSON.stringify(opaquePayload)).toBeUndefined();
-
-    const result = stepConductorCore(createConductorCoreState(), {
+    expect(() => stepConductorCore(state, {
       type: 'send.requested',
       attemptId: 'opaque-payload',
       id: 3,
+      // @ts-expect-error Functions are outside the public boundary type.
       payload: opaquePayload,
+    })).toThrow('Invalid transition boundary value');
+    expect(state.lease).toBeUndefined();
+  });
+
+  it('passes a valid payload through by reference', () => {
+    const payload = { missingValue: undefined, negativeZero: -0 };
+    const result = stepConductorCore(createConductorCoreState(), {
+      type: 'send.requested', attemptId: 'valid-payload', id: 3, payload,
     });
     const startSend = actionEffects(result.effects).find(
       (effect) => effect.type === 'startSend',
     );
-
-    expect(startSend?.payload).toBe(opaquePayload);
-    expect(result.state.lease?.payload).toBe(opaquePayload);
+    expect(startSend?.payload).toBe(payload);
+    expect(result.state.lease?.payload).toBe(payload);
+    expect(Object.is(payload.negativeZero, -0)).toBe(true);
   });
 
   it('arbitrates a released hold in the existing immediate/held/queue order', () => {
