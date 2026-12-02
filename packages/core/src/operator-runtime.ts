@@ -74,6 +74,8 @@ export {
   ConductorDispatchLifecycle,
   settleConductorDispatch,
 } from './conductor/conductor-dispatch-lifecycle.js';
+/** @internal Validate the actual dispatch value without transforming it. */
+export { assertBoundaryValue as assertConductorDispatchValue } from './conductor/transition-core/boundary-value.js';
 export { ConductorRecoveryInbox } from './conductor/conductor-recovery-inbox.js';
 export {
   CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT,

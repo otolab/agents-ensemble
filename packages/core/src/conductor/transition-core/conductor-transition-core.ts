@@ -1195,8 +1195,14 @@ export function stepConductorCore(
   }
 }
 
-function applySendResultLifecycle(
-  state: ConductorCoreState,
+interface SendResultLifecycleFields {
+  readonly agentAvailable: boolean;
+  readonly attentionAttemptId?: string;
+  readonly lastFailureClass?: ConductorRecoveryFailureClass;
+}
+
+export function applySendResultLifecycle<T extends SendResultLifecycleFields>(
+  state: T,
   result: {
     readonly attemptId: string;
     readonly completed: boolean;
@@ -1204,7 +1210,7 @@ function applySendResultLifecycle(
     readonly agentAvailable?: boolean;
     readonly requiresConfirmation?: boolean;
   },
-): ConductorCoreState {
+): Omit<T, keyof SendResultLifecycleFields> & SendResultLifecycleFields {
   return {
     ...state,
     ...(result.agentAvailable !== undefined

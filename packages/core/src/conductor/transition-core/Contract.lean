@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».Wire
+import «core».src.conductor.«transition-core».formal.Wire
 
 /-!
 # conductor transition core の下部契約

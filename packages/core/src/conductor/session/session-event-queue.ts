@@ -12,6 +12,32 @@ import {
 /** ConductorSession の単一イベント列（旧 inbox + conductor Queue の統合）。 */
 export class SessionEventQueue {
   private readonly queue: ConductorSessionEvent[] = [];
+  private provisional: Set<ConductorSessionEvent> | undefined;
+  private visible(): ConductorSessionEvent[] {
+    return this.provisional ? this.queue.filter(event => !this.provisional!.has(event)) : this.queue;
+  }
+  private replaceVisible(next: readonly ConductorSessionEvent[]): void {
+    if (!this.provisional) {
+      this.queue.splice(0, this.queue.length, ...next);
+      return;
+    }
+    if (next.some(event => this.provisional!.has(event))) throw new Error('Cannot reinsert a provisionally selected event.');
+    const buckets = Array.from({ length: next.length + 1 }, () => [] as ConductorSessionEvent[]);
+    for (let i = 0; i < this.queue.length; i++) {
+      const event = this.queue[i]!;
+      if (!this.provisional.has(event)) continue;
+      const right = this.queue.slice(i + 1).find(candidate => !this.provisional!.has(candidate) && next.includes(candidate));
+      const left = this.queue.slice(0, i).reverse().find(candidate => !this.provisional!.has(candidate) && next.includes(candidate));
+      const position = right ? next.indexOf(right) : left ? next.indexOf(left) + 1 : 0;
+      buckets[position]!.push(event);
+    }
+    const merged: ConductorSessionEvent[] = [];
+    for (let i = 0; i <= next.length; i++) {
+      merged.push(...buckets[i]!);
+      if (i < next.length) merged.push(next[i]!);
+    }
+    this.queue.splice(0, this.queue.length, ...merged);
+  }
   private readonly changeListeners = new Set<() => void>();
   private readonly waiters: Array<{
     accept: (event: SessionEvent) => boolean;
@@ -20,11 +46,11 @@ export class SessionEventQueue {
   }> = [];
 
   get size(): number {
-    return this.queue.length;
+    return this.visible().length;
   }
 
   isEmpty(): boolean {
-    return this.queue.length === 0;
+    return this.visible().length === 0;
   }
 
   enqueue(event: SessionEvent): void {
@@ -53,7 +79,8 @@ export class SessionEventQueue {
 
   dequeue(): ConductorSessionEvent | undefined {
     assertConductorSessionEvents(this.queue);
-    const event = this.queue.shift();
+    const index = this.queue.findIndex(event => !this.provisional?.has(event));
+    const event = index < 0 ? undefined : this.queue.splice(index, 1)[0];
     if (event) this.notifyChanged();
     return event;
   }
@@ -66,14 +93,41 @@ export class SessionEventQueue {
   /** キュー内容のスナップショット（到着順）。 */
   snapshot(): ConductorSessionEvent[] {
     assertConductorSessionEvents(this.queue);
-    return [...this.queue];
+    return [...this.visible()];
+  }
+
+  /** Hide selected references without removing them until the provider call starts. */
+  beginProvisionalRemoval(events: readonly ConductorSessionEvent[]): { finish(): void; rollback(): void } {
+    assertConductorSessionEvents(this.queue);
+    assertConductorSessionEvents(events);
+    if (this.provisional) throw new Error('A provisional queue removal is already active.');
+    const selected = new Set(events);
+    if (events.some(event => !this.queue.includes(event))) throw new Error('Selected event is no longer queued.');
+    this.provisional = selected;
+    try { this.notifyChanged(); }
+    catch (error) { this.provisional = undefined; throw error; }
+    return {
+      finish: () => {
+        if (this.provisional !== selected) throw new Error('Stale provisional queue removal.');
+        assertConductorSessionEvents(this.queue);
+        assertConductorSessionEvents(events);
+        const remaining = this.queue.filter(event => !selected.has(event));
+        this.queue.splice(0, this.queue.length, ...remaining);
+        this.provisional = undefined;
+      },
+      rollback: () => {
+        if (this.provisional !== selected) return;
+        this.provisional = undefined;
+        this.notifyChanged();
+      },
+    };
   }
 
   /** キュー全体を置き換える（dispatch 束の除去後など）。 */
   replaceQueue(next: SessionEvent[]): void {
     assertConductorSessionEvents(next);
-    this.queue.length = 0;
-    this.queue.push(...next);
+    if (this.provisional) assertConductorSessionEvents(this.queue);
+    this.replaceVisible(next);
     this.notifyChanged();
   }
 
@@ -81,14 +135,15 @@ export class SessionEventQueue {
   removeEvents(events: readonly SessionEvent[]): number {
     assertConductorSessionEvents(events);
     if (events.length === 0) return 0;
+    assertConductorSessionEvents(this.queue);
+    const visible = this.visible();
     const transition = stepConductorCore(
-      createConductorCoreState({ queue: this.queue }),
+      createConductorCoreState({ queue: visible }),
       { type: 'queue.remove', events },
     );
-    const removed = this.queue.length - transition.state.queue.length;
+    const removed = visible.length - transition.state.queue.length;
     if (removed > 0) {
-      this.queue.length = 0;
-      this.queue.push(...transition.state.queue);
+      this.replaceVisible(transition.state.queue);
       this.notifyChanged();
     }
     return removed;
@@ -100,6 +155,7 @@ export class SessionEventQueue {
    */
   prependSilent(event: SessionEvent): void {
     assertConductorSessionEvent(event);
+    if (this.provisional?.has(event)) throw new Error('Cannot reinsert a provisionally selected event.');
     this.queue.unshift(event);
     this.notifyChanged();
   }
@@ -109,7 +165,7 @@ export class SessionEventQueue {
     accept: (event: SessionEvent) => boolean,
   ): ConductorSessionEvent | undefined {
     assertConductorSessionEvents(this.queue);
-    const index = this.queue.findIndex((event) => accept(event));
+    const index = this.queue.findIndex((event) => !this.provisional?.has(event) && accept(event));
     if (index < 0) {
       return undefined;
     }
@@ -123,7 +179,7 @@ export class SessionEventQueue {
     assertConductorSessionEvents(this.queue);
     const matched: ConductorSessionEvent[] = [];
     const retained: ConductorSessionEvent[] = [];
-    for (const event of this.queue) {
+    for (const event of this.visible()) {
       (accept(event) ? matched : retained).push(event);
     }
     if (matched.length > 0) this.replaceQueue(retained);
@@ -147,7 +203,7 @@ export class SessionEventQueue {
       }
 
       const incoming = await this.waitForEvent(input.signal, {
-        onlyNew: this.queue.length > 0,
+        onlyNew: this.visible().length > 0,
       });
       if (input.accept(incoming)) {
         return incoming;
@@ -182,7 +238,7 @@ export class SessionEventQueue {
     signal?: AbortSignal,
   ): Promise<ConductorSessionEvent> {
     assertConductorSessionEvents(this.queue);
-    const index = this.queue.findIndex(accept);
+    const index = this.queue.findIndex(event => !this.provisional?.has(event) && accept(event));
     if (index >= 0) {
       const event = this.queue.splice(index, 1)[0]!;
       this.notifyChanged();

@@ -121,6 +121,7 @@ import {
   bufferDispatchHoldEvents,
   createDispatchHoldState,
   pruneStalePermissionEvents,
+  visibleHeldEvents,
   type DispatchHoldChange,
 } from './session/dispatch-hold.js';
 import {
@@ -618,6 +619,8 @@ async function runConductorSessionWithStartupGuard(
   const unconfirmedWorkerFailures = new Map<string, Set<number>>();
   const unassignedWorkerFailures = new Map<string, number[]>();
   const workerFailureIds = new WeakMap<WorkerFailureRecord, number>();
+  // Capture original identity before send; the shared event may mutate later.
+  const dispatchedFailureIds = new WeakMap<SessionEvent, number>();
   const uncertainRecoveryWorkers = new Set<string>();
   const resumeNoticeDetails = new Set<string>();
   const reportResumeNotice = (message: string): void => {
@@ -2583,7 +2586,7 @@ async function runConductorSessionWithStartupGuard(
   dispatchHoldReminderMonitor = createDispatchHoldReminderMonitor({
     getSnapshot: () => ({
       hold: dispatchHoldState.dispatchHold,
-      heldEventCount: dispatchHoldState.heldEvents.length,
+      heldEventCount: visibleHeldEvents(dispatchHoldState).length,
     }),
     onReminder: ({ heldEventCount }) => {
       sessionLogger.emit({
@@ -3173,8 +3176,7 @@ async function runConductorSessionWithStartupGuard(
       },
       onWorkerFailuresDelivered: (events) => {
         for (const event of events) {
-          if (event.type !== 'worker.failed') continue;
-          const id = workerFailureIds.get(event.failure);
+          const id = dispatchedFailureIds.get(event);
           if (id !== undefined) {
             pendingWorkerFailures.delete(id);
             for (const [attempt, failures] of unconfirmedWorkerFailures) {
@@ -3187,14 +3189,17 @@ async function runConductorSessionWithStartupGuard(
       onWorkerFailuresUnconfirmed: (attempt, events) => {
         const failures = new Set<number>();
         for (const event of events) {
-          if (event.type !== 'worker.failed') continue;
-          const id = workerFailureIds.get(event.failure);
+          const id = dispatchedFailureIds.get(event);
           if (id !== undefined) failures.add(id);
         }
         if (failures.size > 0) unconfirmedWorkerFailures.set(attempt, failures);
       },
       onOperatorDispatched: (events) => {
         for (const event of events) {
+          if (event.type === 'worker.failed') {
+            const id = workerFailureIds.get(event.failure);
+            if (id !== undefined) dispatchedFailureIds.set(event, id);
+          }
           if (event.type === 'operator.message') {
             sessionLogger.emit({ type: 'operator.dispatched', text: event.text });
           }
@@ -3277,7 +3282,6 @@ async function runConductorSessionWithStartupGuard(
       },
       onDispatchBatchSettled: ({ events, result, error }) => {
         for (const event of events) {
-          if (event.type !== 'operator.message') continue;
           const receipt = openQuestionDispatchReceipts.get(event);
           if (!receipt) continue;
           openQuestionDispatchReceipts.delete(event);

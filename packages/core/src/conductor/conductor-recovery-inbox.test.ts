@@ -34,6 +34,14 @@ function metadata(index: number): ConductorRecoveryAttemptMetadata {
 }
 
 describe('ConductorRecoveryInbox', () => {
+  it('does not leak an unreturned reservation when admission notification throws', () => {
+    const inbox = new ConductorRecoveryInbox();
+    const unsubscribe = inbox.subscribe(() => { throw new Error('notification failed'); });
+    expect(() => inbox.reserve(['unreturned'])).toThrow('notification failed');
+    unsubscribe();
+    for (let i = 0; i < 4; i++) expect(inbox.reserve([`input-${i}`]).ok).toBe(true);
+    inbox.dispose();
+  });
   afterEach(() => {
     for (const inbox of createdInboxes.splice(0)) inbox.dispose();
     vi.useRealTimers();

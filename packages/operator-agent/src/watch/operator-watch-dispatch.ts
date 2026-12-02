@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { OperatorDispatchEvent } from '../dispatch/operator-dispatch.js';
+import { assertConductorDispatchValue } from '@agents-ensemble/core/operator-runtime';
+import type { OperatorDispatchBatch, OperatorDispatchEvent } from '../dispatch/operator-dispatch.js';
 import { mergeWatchStates, partitionWatchState, type OperatorWatchState } from './operator-watch-state.js';
 import { saveWatchStateSync } from './watch-state-store.js';
 import { requireNonEmptyString } from './operator-watch-validation.js';
@@ -15,20 +16,75 @@ export interface WatchDispatchContext extends WatchPollContext {
   ) => void;
 }
 
+const acknowledgeCommittedIds = Symbol('acknowledgeCommittedIds');
+const capturedAckIds = new WeakMap<readonly OperatorDispatchEvent[], readonly string[]>();
+const committedBatches = new WeakMap<OperatorDispatchBatch, {
+  sourceKey: string; batchId: string | undefined; payload: string | undefined;
+  events: readonly OperatorDispatchEvent[]; types: readonly string[]; reportIds: readonly (string | undefined)[];
+}>();
+
+function captureCommittedBatch(batch: OperatorDispatchBatch): void {
+  assertConductorDispatchValue(batch);
+  committedBatches.set(batch, {
+    sourceKey: batch.sourceKey, batchId: batch.batchId, payload: batch.payload,
+    events: [...batch.events], types: batch.events.map(event => event.type),
+    reportIds: batch.events.map(event => event.type === 'report' ? event.reportId : undefined),
+  });
+}
+
+/** Location captured at commit, not read from a possibly mutated event. */
+export function committedReportBatchLocation(batch: OperatorDispatchBatch): string | undefined {
+  const id = committedBatches.get(batch)?.batchId;
+  return id && /^[a-zA-Z0-9-]{1,128}$/.test(id) ? id : undefined;
+}
+
+/** Ensure IDs and references still match the actual durable commit, not a later mutation. */
+export function assertCommittedReportBatch(pool: OperatorWatchPool, batch: OperatorDispatchBatch): void {
+  if (!(pool as OperatorWatchPool & Partial<CommittedIdAcknowledger>)[acknowledgeCommittedIds]) return;
+  const committed = committedBatches.get(batch);
+  if (!committed) throw new Error('Committed watch batch identity is unavailable; inspect its frozen state.');
+  if (batch.sourceKey !== committed.sourceKey || batch.batchId !== committed.batchId || batch.payload !== committed.payload ||
+      batch.events.length !== committed.events.length || batch.events.some((event, i) =>
+        event !== committed.events[i] || event.type !== committed.types[i] ||
+        (event.type === 'report' ? event.reportId : undefined) !== committed.reportIds[i])) {
+    throw new Error('Committed watch batch identity changed; inspect its frozen state before resuming.');
+  }
+}
+
+type CommittedIdAcknowledger = { [acknowledgeCommittedIds]: true };
+
+/** Internal, payload-independent ack for IDs captured immediately before send. */
+export async function acknowledgeCommittedReports(
+  pool: OperatorWatchPool,
+  ids: readonly string[],
+  originalEvents: readonly OperatorDispatchEvent[],
+): Promise<void> {
+  const internal = pool as OperatorWatchPool & Partial<CommittedIdAcknowledger>;
+  if (internal[acknowledgeCommittedIds]) {
+    capturedAckIds.set(originalEvents, ids);
+    try { await pool.acknowledge(originalEvents); }
+    finally { capturedAckIds.delete(originalEvents); }
+    return;
+  }
+  // Test/custom pools do not have the private operation. Do not guess if their
+  // original identities or values have changed since send.
+  assertConductorDispatchValue(originalEvents);
+  const current = originalEvents.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []);
+  if (current.length !== ids.length || current.some((id, i) => id !== ids[i])) {
+    throw new Error('Committed report identities changed; acknowledgement requires manual reconciliation.');
+  }
+  await pool.acknowledge(originalEvents);
+}
+
 export function createWatchDispatchOperations(
   context: WatchDispatchContext,
-): Pick<OperatorWatchPool, 'acknowledge' | 'enqueueIdleCandidate' | 'commitBatch' | 'recordRetry'> {
+): Pick<OperatorWatchPool, 'acknowledge' | 'enqueueIdleCandidate' | 'commitBatch' | 'recordRetry'> & CommittedIdAcknowledger {
   const {
     options, eventWriter, withStateLock, persist, retainReadyBatch, recordQueued,
     issueUrlById, pathById, statePaths, unassignedStateByPath,
   } = context;
-  return {
-    async acknowledge(events) {
-      const acknowledged = new Set(
-        events.flatMap((event) =>
-          event.type === 'report' && event.reportId ? [event.reportId] : [],
-        ),
-      );
+  const acknowledgeIds = async (ids: readonly string[]) => {
+      const acknowledged = new Set(ids);
       if (acknowledged.size === 0) return;
       await withStateLock(async () => {
         const removed = context.state.pendingReports.filter(
@@ -49,6 +105,11 @@ export function createWatchDispatchOperations(
         }
       });
       options.dispatchQueue.discardQueuedReports?.([...acknowledged]);
+  };
+  return {
+    [acknowledgeCommittedIds]: true,
+    async acknowledge(events) {
+      await acknowledgeIds(capturedAckIds.get(events) ?? events.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []));
     },
     async enqueueIdleCandidate(input) {
       const conductorAgentId = requireNonEmptyString(
@@ -121,7 +182,7 @@ export function createWatchDispatchOperations(
           !options.dispatchQueue.isBatchCurrent(batch, dispatchState)) {
           return false;
         }
-        return options.dispatchQueue.commitBatch(batch);
+        return options.dispatchQueue.commitBatch(batch, batch.sourceKey === 'user' ? undefined : () => captureCommittedBatch(batch));
       }
       let committed = false;
       let durable = false;
@@ -142,7 +203,7 @@ export function createWatchDispatchOperations(
               (event): event is Extract<OperatorDispatchEvent, { type: 'report' }> =>
                 event.type === 'report' && event.reportId !== undefined,
             );
-            if (reports.length === 0) return;
+            if (reports.length === 0) { captureCommittedBatch(batch); return; }
             if (!batch.batchId || !batch.payload) {
               throw new Error('A committed report batch must have a frozen id and payload.');
             }
@@ -175,6 +236,7 @@ export function createWatchDispatchOperations(
             // freeze one event-loop operation: no report can arrive in between.
             saveWatchStateSync(path, retained ? mergeWatchStates(partition, retained) : partition);
             durable = true;
+            captureCommittedBatch(batch);
             statePaths.add(path);
             eventWriter.record({
               type: 'batch.committed', ts: Date.now(), batchId: batch.batchId,

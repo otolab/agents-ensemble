@@ -33,7 +33,7 @@ import {
   OPERATOR_WATCH_ACK_RETRY_DELAY_MS,
   retryOperatorWatchAcknowledgement,
 } from '../watch/operator-watch-ack.js';
-import { createOperatorDispatchQueue } from '../dispatch/operator-dispatch.js';
+import { createOperatorDispatchQueue, type OperatorDispatchBatch } from '../dispatch/operator-dispatch.js';
 import { withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
 import {
   createOperatorWatchPool,
@@ -52,6 +52,8 @@ const watchPollHarness = vi.hoisted(() => ({
   pending: new Set<Promise<unknown>>(),
   onCompleted: undefined as ((id: string, count: number) => void) | undefined,
   onAcknowledged: undefined as (() => void) | undefined,
+  onCommitted: undefined as ((batch: OperatorDispatchBatch) => void) | undefined,
+  onBatchSent: undefined as (() => void) | undefined,
 }));
 
 vi.mock('../watch/operator-watch-pool.js', async (importOriginal) => {
@@ -81,6 +83,17 @@ vi.mock('../watch/operator-watch-pool.js', async (importOriginal) => {
           polling.delete(id);
         }
       })());
+      const recordSchedulingEvent = pool.recordSchedulingEvent?.bind(pool);
+      if (recordSchedulingEvent) pool.recordSchedulingEvent = (event) => {
+        recordSchedulingEvent(event);
+        if (event.type === 'batch.sent') watchPollHarness.onBatchSent?.();
+      };
+      const commitBatch = pool.commitBatch.bind(pool);
+      pool.commitBatch = async (...args) => {
+        const committed = await commitBatch(...args);
+        if (committed) watchPollHarness.onCommitted?.(args[0]);
+        return committed;
+      };
       const acknowledge = pool.acknowledge.bind(pool);
       pool.acknowledge = async (...args) => {
         const result = await acknowledge(...args);
@@ -1450,6 +1463,106 @@ describe('runOperatorAgent', () => {
       await run.catch(() => {});
     }
   }, 40_000);
+
+  it.each(['finished', 'error'] as const)('preserves durable report identity after its shared event mutates during a %s send', async (status) => {
+    let liveSnapshot: SessionObservationSnapshot = { sequence: 1, openQuestions: [] };
+    const liveServer = await startOpenQuestionControlServer({
+      listOpenQuestions: () => [], observeSession: async () => liveSnapshot,
+      answerOpenQuestion: async () => { throw new Error('unused'); },
+    });
+    fixture.closeServers.push(() => liveServer.close());
+    const resumePath = canonicalBaseResumeStorePath(fixture.repoRoot);
+    const resume = JSON.parse(await readFile(resumePath, 'utf8')) as Record<string, unknown>;
+    await writeFile(resumePath, JSON.stringify({ ...resume, harnessSocketPath: liveServer.socketPath }));
+    const setupPool = await createOperatorWatchPool({ repoRoot: fixture.repoRoot,
+      userEnsembleRoot: join(fixture.repoRoot, '.ensemble'), profile: 'smoke', dispatchQueue: createOperatorDispatchQueue() });
+    try {
+      await setupPool.register('conductor-one', { pollIntervalMs: 60_000, debounceMs: 0 });
+      expect(await setupPool.pollOnce('conductor-one')).toBe(0);
+      liveSnapshot = { sequence: 2, openQuestions: [{ id: 'inq-mutation', question: 'Retain this report?',
+        responseType: 'yes_no', source: 'conductor', status: 'open', askedAt: 10 }] };
+      expect(await setupPool.pollOnce('conductor-one')).toBe(1);
+    } finally { setupPool.close(); }
+    const statePath = baseWatchStatePath(fixture.repoRoot);
+    const before = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string }> };
+    expect(before.pendingReports).toHaveLength(1);
+    let batch: OperatorDispatchBatch | undefined;
+    watchPollHarness.onCommitted = value => { batch = value; };
+    watchPollHarness.onBatchSent = () => { throw new Error('post-result notification'); };
+    const result = { runId: 'known-result', status, result: 'handled' };
+    const send = vi.fn(async () => {
+      const report = batch!.events[0]!;
+      if (report.type !== 'report') throw new Error('expected report');
+      report.reportId = 'mutated-id';
+      Object.assign(report, { invalid: Infinity });
+      return result;
+    });
+    const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
+      stdin: input, stdout: output,
+      agentFactory: { create: async () => createFakeAgent({ send }), resume: async () => { throw new Error('unused'); } },
+    });
+    try {
+      await run.catch(() => {});
+      const after = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string; frozenBatchId?: string }> };
+      expect(send).toHaveBeenCalledOnce();
+      if (status === 'finished') expect(after.pendingReports).toEqual([]);
+      else expect(after.pendingReports).toEqual([expect.objectContaining({ reportId: before.pendingReports[0]!.reportId, frozenBatchId: expect.any(String) })]);
+    } finally {
+      watchPollHarness.onCommitted = undefined;
+      watchPollHarness.onBatchSent = undefined;
+      input.end();
+      await run.catch(() => {});
+    }
+  }, 20_000);
+
+  it('stops before send when a committed report id changes, preserving the frozen original', async () => {
+    let liveSnapshot: SessionObservationSnapshot = { sequence: 1, openQuestions: [] };
+    const liveServer = await startOpenQuestionControlServer({
+      listOpenQuestions: () => [], observeSession: async () => liveSnapshot,
+      answerOpenQuestion: async () => { throw new Error('unused'); },
+    });
+    fixture.closeServers.push(() => liveServer.close());
+    const resumePath = canonicalBaseResumeStorePath(fixture.repoRoot);
+    const resume = JSON.parse(await readFile(resumePath, 'utf8')) as Record<string, unknown>;
+    await writeFile(resumePath, JSON.stringify({ ...resume, harnessSocketPath: liveServer.socketPath }));
+    const setupPool = await createOperatorWatchPool({ repoRoot: fixture.repoRoot,
+      userEnsembleRoot: join(fixture.repoRoot, '.ensemble'), profile: 'smoke', dispatchQueue: createOperatorDispatchQueue() });
+    try {
+      await setupPool.register('conductor-one', { pollIntervalMs: 60_000, debounceMs: 0 });
+      expect(await setupPool.pollOnce('conductor-one')).toBe(0);
+      liveSnapshot = { sequence: 2, openQuestions: [{ id: 'inq-presend', question: 'Keep the frozen report?',
+        responseType: 'yes_no', source: 'conductor', status: 'open', askedAt: 10 }] };
+      expect(await setupPool.pollOnce('conductor-one')).toBe(1);
+    } finally { setupPool.close(); }
+    const statePath = baseWatchStatePath(fixture.repoRoot);
+    const before = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string }> };
+    watchPollHarness.onCommitted = batch => {
+      const report = batch.events[0]!;
+      if (report.type !== 'report') throw new Error('expected report');
+      report.reportId = 'different-valid-id';
+    };
+    const send = vi.fn();
+    const input = createInteractiveInput(); input.isTTY = true;
+    const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
+      stdin: input, stdout: createOutput(),
+      agentFactory: { create: async () => createFakeAgent({ send }), resume: async () => { throw new Error('unused'); } },
+    });
+    try {
+      const error = await run.catch(caught => caught as Error);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('rejected before send');
+      expect(send).not.toHaveBeenCalled();
+      const after = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string; frozenBatchId?: string }> };
+      expect(after.pendingReports).toEqual([expect.objectContaining({ reportId: before.pendingReports[0]!.reportId, frozenBatchId: expect.any(String) })]);
+      expect((error as Error).message).toContain(`frozen batch ${after.pendingReports[0]!.frozenBatchId}`);
+    } finally {
+      watchPollHarness.onCommitted = undefined;
+      input.end();
+      await run.catch(() => {});
+    }
+  }, 20_000);
 
   it('retries a completed report acknowledgement in the same runner without resending the turn', async () => {
     let liveSnapshot: SessionObservationSnapshot = {

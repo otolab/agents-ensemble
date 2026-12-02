@@ -3,6 +3,26 @@ import { canDispatchConductorSend } from '../session-policy.js';
 import { SessionEventQueue } from './session-event-queue.js';
 
 describe('SessionEventQueue', () => {
+  it('keeps provisionally selected references in place while shared arrivals and removals proceed', () => {
+    const queue = new SessionEventQueue();
+    const first = { type: 'operator.message' as const, text: 'first' };
+    const selected = { type: 'operator.message' as const, text: 'selected' };
+    const last = { type: 'operator.message' as const, text: 'last' };
+    const later = { type: 'operator.message' as const, text: 'later' };
+    queue.enqueue(first); queue.enqueue(selected); queue.enqueue(last);
+    const transaction = queue.beginProvisionalRemoval([selected]);
+    expect(queue.snapshot()).toEqual([first, last]);
+    queue.enqueue(later);
+    queue.removeEvents([first]);
+    Object.assign(selected, { invalid: Infinity });
+    expect(() => queue.snapshot()).toThrow('Invalid transition boundary value');
+    transaction.rollback();
+    expect(() => queue.snapshot()).toThrow('Invalid transition boundary value');
+    Reflect.deleteProperty(selected, 'invalid');
+    expect(queue.snapshot()).toEqual([selected, last, later]);
+    expect(queue.snapshot()[0]).toBe(selected);
+  });
+
   it('dequeues enqueued events in order', () => {
     const queue = new SessionEventQueue();
     queue.enqueue({ type: 'operator.message', text: 'hello' });

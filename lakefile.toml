@@ -1,6 +1,6 @@
 name = "Ensemble"
 version = "0.1.0"
-defaultTargets = ["Ensemble", "Packages"]
+defaultTargets = ["Ensemble", "Packages", "conductorTrace"]
 
 [[lean_lib]]
 name = "Ensemble"
@@ -10,7 +10,12 @@ srcDir = "formal/lean"
 name = "Packages"
 srcDir = "packages"
 roots = [
-  "«core».src.conductor.«transition-core».Wire",
+  "«core».src.conductor.«transition-core».formal.Wire",
   "«core».src.conductor.«transition-core».Contract",
   "«core».src.conductor.«transition-core».ContractChecks",
 ]
+
+[[lean_exe]]
+name = "conductorTrace"
+root = "Ensemble.Oracle.ConductorTrace"
+srcDir = "formal/lean"

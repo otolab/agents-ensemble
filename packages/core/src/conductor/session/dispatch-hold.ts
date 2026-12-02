@@ -1,4 +1,4 @@
-import type { ConductorSessionEvent } from './conductor-session-event.js';
+import { assertConductorSessionEvents, type ConductorSessionEvent } from './conductor-session-event.js';
 import type { SessionEventQueue } from './session-event-queue.js';
 import {
   createConductorCoreState,
@@ -10,6 +10,58 @@ export interface DispatchHoldState {
   dispatchHold: boolean;
   /** 保留中の trigger と、それに同梱する接続復旧 inform（operator 入力を除く）。到着順を維持する。 */
   heldEvents: ConductorSessionEvent[];
+}
+
+const provisionalHeld = new WeakMap<DispatchHoldState, Set<ConductorSessionEvent>>();
+
+/** Validate the full backing buffer, including selected references, before projecting visibility. */
+export function visibleHeldEvents(state: DispatchHoldState): ConductorSessionEvent[] {
+  assertConductorSessionEvents(state.heldEvents);
+  const selected = provisionalHeld.get(state);
+  return selected ? state.heldEvents.filter(event => !selected.has(event)) : state.heldEvents;
+}
+
+function replaceVisibleHeld(state: DispatchHoldState, next: ConductorSessionEvent[]): void {
+  assertConductorSessionEvents(state.heldEvents);
+  assertConductorSessionEvents(next);
+  const selected = provisionalHeld.get(state);
+  if (!selected) { state.heldEvents = next; return; }
+  if (next.some(event => selected.has(event))) throw new Error('Cannot reinsert a provisionally selected held event.');
+  const buckets = Array.from({ length: next.length + 1 }, () => [] as ConductorSessionEvent[]);
+  for (let i = 0; i < state.heldEvents.length; i++) {
+    const event = state.heldEvents[i]!;
+    if (!selected.has(event)) continue;
+    const right = state.heldEvents.slice(i + 1).find(candidate => !selected.has(candidate) && next.includes(candidate));
+    const left = state.heldEvents.slice(0, i).reverse().find(candidate => !selected.has(candidate) && next.includes(candidate));
+    const position = right ? next.indexOf(right) : left ? next.indexOf(left) + 1 : 0;
+    buckets[position]!.push(event);
+  }
+  const merged: ConductorSessionEvent[] = [];
+  for (let i = 0; i <= next.length; i++) {
+    merged.push(...buckets[i]!);
+    if (i < next.length) merged.push(next[i]!);
+  }
+  state.heldEvents = merged;
+}
+
+export function beginProvisionalHeldRemoval(state: DispatchHoldState, events: readonly ConductorSessionEvent[]): { finish(): void; rollback(): void } {
+  assertConductorSessionEvents(state.heldEvents);
+  assertConductorSessionEvents(events);
+  if (provisionalHeld.has(state) || events.some(event => !state.heldEvents.includes(event))) {
+    throw new Error('Held selection is stale or already provisionally removed.');
+  }
+  const selected = new Set(events);
+  provisionalHeld.set(state, selected);
+  return {
+    finish() {
+      if (provisionalHeld.get(state) !== selected) throw new Error('Stale provisional held removal.');
+      assertConductorSessionEvents(state.heldEvents);
+      assertConductorSessionEvents(events);
+      state.heldEvents = state.heldEvents.filter(event => !selected.has(event));
+      provisionalHeld.delete(state);
+    },
+    rollback() { if (provisionalHeld.get(state) === selected) provisionalHeld.delete(state); },
+  };
 }
 
 export type DispatchHoldChangeStatus = 'enabled' | 'updated' | 'released';
@@ -51,20 +103,20 @@ export function bufferDispatchHoldEvents(
   options: BufferDispatchHoldEventsOptions,
 ): number {
   const queue = options.eventQueue.snapshot();
+  const held = visibleHeldEvents(options.state);
   const transition = stepConductorCore(
     createConductorCoreState({
       dispatchHold: options.state.dispatchHold,
-      heldEvents: options.state.heldEvents,
+      heldEvents: held,
       queue,
     }),
     { type: 'dispatchHold.buffer', queue },
   );
-  const heldEventCount =
-    transition.state.heldEvents.length - options.state.heldEvents.length;
+  const heldEventCount = transition.state.heldEvents.length - held.length;
   if (heldEventCount === 0) return 0;
 
   options.state.heldEvents.push(
-    ...transition.state.heldEvents.slice(options.state.heldEvents.length),
+    ...transition.state.heldEvents.slice(held.length),
   );
   options.eventQueue.replaceQueue([...transition.state.queue]);
   const changed = transition.effects.find(
@@ -98,7 +150,8 @@ export function pruneStalePermissionEvents(
   options: PruneStalePermissionEventsOptions,
 ): number {
   const queue = options.eventQueue.snapshot();
-  const candidateEvents = [...queue, ...options.state.heldEvents];
+  const held = visibleHeldEvents(options.state);
+  const candidateEvents = [...queue, ...held];
   const pendingPermissionIds = [
     ...new Set(
       candidateEvents.flatMap((event) =>
@@ -112,19 +165,19 @@ export function pruneStalePermissionEvents(
   const transition = stepConductorCore(
     createConductorCoreState({
       dispatchHold: options.state.dispatchHold,
-      heldEvents: options.state.heldEvents,
+      heldEvents: held,
       queue,
     }),
     { type: 'permissions.prune', queue, pendingPermissionIds },
   );
   const removedFromQueue = queue.length - transition.state.queue.length;
   const removedFromHeld =
-    options.state.heldEvents.length - transition.state.heldEvents.length;
+    held.length - transition.state.heldEvents.length;
   if (removedFromQueue > 0) {
     options.eventQueue.replaceQueue([...transition.state.queue]);
   }
   if (removedFromHeld > 0) {
-    options.state.heldEvents = [...transition.state.heldEvents];
+    replaceVisibleHeld(options.state, [...transition.state.heldEvents]);
   }
   if (removedFromHeld > 0) {
     const changed = transition.effects.find(

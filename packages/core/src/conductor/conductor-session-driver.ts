@@ -11,6 +11,7 @@ import {
   settleConductorDispatch,
 } from './conductor-dispatch-lifecycle.js';
 import {
+  assertBoundaryValue,
   createConductorCoreState,
   isConductorDispatchCompletedCore,
   stepConductorCore,
@@ -44,8 +45,10 @@ import type {
 } from './session/session-event.js';
 import type { ConductorSessionEvent } from './session/conductor-session-event.js';
 import {
+  beginProvisionalHeldRemoval,
   bufferDispatchHoldEvents,
   createDispatchHoldState,
+  visibleHeldEvents,
   pruneStalePermissionEvents,
   type DispatchHoldChange,
   type DispatchHoldState,
@@ -239,6 +242,7 @@ export async function runConductorSessionDriver(
     },
   });
   let inFlightSend: Promise<ConductorSendResult> | undefined;
+  let inFlightOnShutdown: (() => void) | undefined;
   let postLoopWaiting = false;
   const lifecycle =
     options.dispatchLifecycle ??
@@ -284,14 +288,16 @@ export async function runConductorSessionDriver(
   );
   const settleAttempt = (input: {
     lease: IssueDispatchLease;
-    events: SessionEvent[];
+    eventTypes: string[];
+    operatorInputTexts: string[];
+    onNotificationError: (error: unknown) => void;
     sourceKey: string;
     sendCount: number;
     result: ConductorSendResult;
     reservation?: ConductorRecoveryReservation;
     toolCallStarted: boolean;
     requiresConfirmation?: boolean;
-  }): void => {
+  }) => {
     const outcome = settleConductorDispatch({
       lifecycle,
       lease: input.lease,
@@ -301,8 +307,8 @@ export async function runConductorSessionDriver(
       backend: options.recoveryBackend ?? 'pi',
       sendCount: input.sendCount,
       sourceKey: input.sourceKey,
-      eventTypes: input.events.map((event) => event.type),
-      operatorInputTexts: input.lease.payload.operatorInputTexts,
+      eventTypes: input.eventTypes,
+      operatorInputTexts: input.operatorInputTexts,
       result: input.result,
       ...(automaticReconnect
         ? { automaticReconnect: { ...automaticReconnect } }
@@ -324,7 +330,7 @@ export async function runConductorSessionDriver(
       !options.shutdownSignal.aborted &&
       outcome.failureClass
     ) {
-      options.onRecoveryAttention?.({
+      try { options.onRecoveryAttention?.({
         attemptId: input.lease.attemptId,
         sourceKey: input.sourceKey,
         status: input.result.status,
@@ -335,8 +341,9 @@ export async function runConductorSessionDriver(
           .filter((event) => event.type === 'operator.message').length,
         ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
         agentAvailable: lifecycle.available,
-      });
+      }); } catch (error) { input.onNotificationError(error); }
     }
+    return outcome;
   };
 
   const shouldBreakAfterLoopState = async (
@@ -354,7 +361,7 @@ export async function runConductorSessionDriver(
         ...(runningWorkers === undefined ? {} : { runningWorkers }),
         queue: options.eventQueue.snapshot(),
         dispatchHold: dispatchHoldState.dispatchHold,
-        heldEvents: dispatchHoldState.heldEvents,
+        heldEvents: visibleHeldEvents(dispatchHoldState),
         dispatchBatchState,
         recoveryConfirmationRequired: lifecycle.confirmationRequired,
         operatorCanInspectRecovery:
@@ -447,11 +454,17 @@ export async function runConductorSessionDriver(
     }
     automaticReconnect = undefined;
     let initialToolCallStarted = false;
+    let initialNotificationError: unknown;
+    let initialTerminal = false;
+    let initialAbandoned = false;
+    const noteInitialError = (error: unknown) => { initialNotificationError ??= error; };
+    let initialSend: Promise<ConductorSendResult>;
+    try {
     options.onConductorInbound?.({
       triggers: 1,
       sources: ['initial'],
     });
-    const initialSend = runEventConductorSend({
+    initialSend = runEventConductorSend({
       // The initial result is consumed before the event loop begins, but the
       // wait still follows the same shutdown interruption contract as sends.
       message: initialPrompt,
@@ -464,6 +477,9 @@ export async function runConductorSessionDriver(
       autonomousTurns: 1,
       dispatchSource: 'initial',
       githubUpdateIds: [],
+      beforeSend: () => assertBoundaryValue(initialLease.payload),
+      isActive: () => !initialAbandoned,
+      onNotificationError: noteInitialError,
       resetOutboundDispatchesThisSend: options.resetOutboundDispatchesThisSend,
       getOutboundDispatchesThisSend: options.getOutboundDispatchesThisSend,
       onSendStarted: options.onSendStarted,
@@ -479,34 +495,47 @@ export async function runConductorSessionDriver(
         options.onSendComplete(info);
       },
     }).then((result) => {
-      cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
-        type: 'cursorBootstrap.dispatchResult',
-        status: result.status,
-        bootstrapIncluded: options.recoveryBackend === 'cursor',
-      }).state;
-      const explicitInterruptQueued =
-        result.status === 'cancelled' &&
-        options.eventQueue.snapshot().some(
-          (event) =>
-            event.type === 'operator.message' &&
-            event.delivery === 'interrupt',
+      if (initialAbandoned) return result;
+      let explicitInterruptQueued = false;
+      try {
+        cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
+          type: 'cursorBootstrap.dispatchResult', status: result.status,
+          bootstrapIncluded: options.recoveryBackend === 'cursor',
+        }).state;
+        explicitInterruptQueued = result.status === 'cancelled' && options.eventQueue.snapshot().some(
+          event => event.type === 'operator.message' && event.delivery === 'interrupt',
         );
-      settleAttempt({
+      } catch (error) { noteInitialError(error); }
+      const settled = settleAttempt({
         lease: initialLease,
-        events: [],
+        eventTypes: [],
+        operatorInputTexts: [],
+        onNotificationError: noteInitialError,
         sourceKey: 'initial',
         sendCount,
         result,
         toolCallStarted: initialToolCallStarted,
         ...(explicitInterruptQueued ? { requiresConfirmation: false } : {}),
       });
+      initialTerminal = true;
+      if (initialNotificationError || settled.settlementIssue) {
+        throw postSendNotificationFailure(result, initialNotificationError ?? settled.settlementIssue);
+      }
       return result;
     });
+    } catch (error) {
+      lifecycle.abortUnsent(initialLease);
+      throw error;
+    }
     const awaitedInitialSend = await awaitWithAbort(
       initialSend,
       options.shutdownSignal,
     );
     if (awaitedInitialSend.aborted || options.shutdownSignal.aborted) {
+      if (!initialTerminal) {
+        initialAbandoned = true;
+        lifecycle.settleSend(initialLease, { completed: false, requiresConfirmation: true });
+      }
       stopReason = 'interrupted';
       return {
         stopReason,
@@ -521,6 +550,7 @@ export async function runConductorSessionDriver(
 
   while (true) {
     if (options.shutdownSignal.aborted) {
+      inFlightOnShutdown?.();
       stopReason = 'interrupted';
       break;
     }
@@ -584,15 +614,18 @@ export async function runConductorSessionDriver(
     if (inFlightSend) {
       const awaited = await awaitWithAbort(inFlightSend, options.shutdownSignal);
       if (awaited.aborted) {
+        inFlightOnShutdown?.();
         stopReason = 'interrupted';
         break;
       }
       if (options.shutdownSignal.aborted) {
+        inFlightOnShutdown?.();
         stopReason = 'interrupted';
         break;
       }
       lastSendResult = awaited.value!;
       inFlightSend = undefined;
+      inFlightOnShutdown = undefined;
 
       if (
         lastSendResult.status === 'cancelled' &&
@@ -716,32 +749,42 @@ export async function runConductorSessionDriver(
       operatorInputTexts: dispatchResult.operatorInputTexts,
     };
     let lease: ReturnType<typeof lifecycle.beginSend>;
+    const selectedEvents = dispatchResult.selectedEvents ?? [];
+    const selectedEventTypes = dispatchResult.selectedEventTypes ?? [];
     try {
+      assertBoundaryValue(payload);
       lease = lifecycle.beginSend(payload);
     } catch (error) {
-      if (reservation) recoveryInbox.release(reservation);
+      try { if (reservation) recoveryInbox.release(reservation); }
+      finally {
+        if (selectedEventTypes.includes('operator.message')) {
+          try { options.onDispatchBatchSettled?.({ events: selectedEvents, error }); } catch { /* preserve admission failure */ }
+        }
+      }
       throw error;
     }
     if (!lease) {
       if (reservation) recoveryInbox.release(reservation);
       continue;
     }
+    let sendNotificationError: unknown;
+    let sendTerminal = false;
+    let sendAbandoned = false;
+    const noteSendError = (error: unknown) => { sendNotificationError ??= error; };
+    let dispatchSend: Promise<ConductorSendResult>;
+    const hadSelectedOperatorMessage = selectedEventTypes.includes('operator.message');
+    let provisionalRemoval: ReturnType<SessionEventQueue['beginProvisionalRemoval']> | undefined;
+    let provisionalHeldRemoval: ReturnType<typeof beginProvisionalHeldRemoval> | undefined;
+    try {
+    assertBoundaryValue(lease.payload);
     if (dispatchResult.fromHeldEvents) {
-      const selectedEvents = new Set(batch);
-      dispatchHoldState.heldEvents = dispatchHoldState.heldEvents.filter(
-        (event) => !selectedEvents.has(event),
-      );
-      notifyHeldDispatchProgress({
-        dispatchHoldState,
-        onDispatchHoldChanged: options.onDispatchHoldChanged,
-      });
+      provisionalHeldRemoval = beginProvisionalHeldRemoval(dispatchHoldState, batch);
+      notifyHeldDispatchProgress({ dispatchHoldState, onDispatchHoldChanged: options.onDispatchHoldChanged });
     } else {
-      options.eventQueue.removeEvents(batch);
+      provisionalRemoval = options.eventQueue.beginProvisionalRemoval(batch);
     }
-    if (selected) {
-      dispatchBatchState = markContinuationConsumed(dispatchBatchState, selected);
-    }
-
+    if (selected) dispatchBatchState = markContinuationConsumed(dispatchBatchState, selected);
+    assertBoundaryValue(lease.payload);
     const autonomousTurnsAfter = autonomousTurnsAfterConductorBatch(
       batch,
       autonomousTurns,
@@ -758,7 +801,25 @@ export async function runConductorSessionDriver(
       ? `${options.initialPrompt}\n\n## 今回のセッションイベント\n\n${eventMessage}`
       : eventMessage;
     let dispatchHadToolCalls = false;
-    const dispatchSend = runEventConductorSend({
+    const sentEvents = selectedEvents; // capture identities, not copies of event payloads
+    const eventTypes = selectedEventTypes;
+    const sentOperatorTexts = [...dispatchResult.operatorInputTexts];
+    const githubUpdateIds = batch.flatMap(event => event.type === 'github.update' ? event.items.map(item => item.id) : []);
+    const hadOperatorMessage = eventTypes.includes('operator.message');
+    inFlightOnShutdown = () => {
+      if (sendTerminal || sendAbandoned) return;
+      sendAbandoned = true;
+      let shutdownError: unknown;
+      try { if (reservation) recoveryInbox.release(reservation); } catch (error) { shutdownError = error; }
+      try { lifecycle.settleSend(lease, { completed: false, requiresConfirmation: true }); } catch (error) { shutdownError ??= error; }
+      try { options.onWorkerFailuresUnconfirmed?.(lease.attemptId, sentEvents); } catch (error) { shutdownError ??= error; }
+      if (hadOperatorMessage) {
+        try { options.onDispatchBatchSettled?.({ events: sentEvents, error: new Error('Send outcome is unknown after shutdown.') }); }
+        catch (error) { shutdownError ??= error; }
+      }
+      if (shutdownError !== undefined) throw new Error('Send outcome is unknown after shutdown; cleanup or notification failed.', { cause: shutdownError });
+    };
+    dispatchSend = runEventConductorSend({
       message,
       ...(restoreCursorBootstrap ? { historyInbound: eventMessage } : {}),
       conductorHandle: options.conductorHandle,
@@ -769,13 +830,26 @@ export async function runConductorSessionDriver(
       sendCount,
       autonomousTurns: autonomousTurnsAfter,
       dispatchSource: dispatchResult.sourceKey,
+      onNotificationError: noteSendError,
+      isActive: () => !sendAbandoned,
+      beforeSend: () => {
+        assertBoundaryValue(lease.payload);
+        if (batch.length !== selectedEvents.length || batch.some((event, i) => event !== selectedEvents[i] || event.type !== selectedEventTypes[i])) {
+          throw new Error('Selected event identities changed before send.');
+        }
+        const currentInputs = batch.flatMap(event => event.type === 'operator.message' ? [event.operatorInput ?? event.text] : []);
+        const currentIds = batch.flatMap(event => event.type === 'github.update' ? event.items.map(item => item.id) : []);
+        if (currentInputs.length !== sentOperatorTexts.length || currentInputs.some((value, i) => value !== sentOperatorTexts[i]) ||
+            currentIds.length !== githubUpdateIds.length || currentIds.some((value, i) => value !== githubUpdateIds[i]) ||
+            formatSessionEventsForConductor(batch) !== eventMessage) {
+          throw new Error('Selected event content changed after preparation.');
+        }
+        provisionalRemoval?.finish();
+        provisionalHeldRemoval?.finish();
+      },
       workerOutcomeDispatches: workerDispatches,
       workerOutcomeFailures: workerFailures,
-      githubUpdateIds: batch.flatMap((event) =>
-        event.type === 'github.update'
-          ? event.items.map((item) => item.id)
-          : [],
-      ),
+      githubUpdateIds,
       resetOutboundDispatchesThisSend: options.resetOutboundDispatchesThisSend,
       getOutboundDispatchesThisSend: options.getOutboundDispatchesThisSend,
       onSendStarted: options.onSendStarted,
@@ -791,44 +865,63 @@ export async function runConductorSessionDriver(
         options.onSendComplete(info);
       },
     }).then((result) => {
-      cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
-        type: 'cursorBootstrap.dispatchResult',
-        status: result.status,
-        bootstrapIncluded: restoreCursorBootstrap,
-      }).state;
-      const explicitInterruptQueued =
-        result.status === 'cancelled' &&
-        options.eventQueue.snapshot().some(
-          (event) =>
-            event.type === 'operator.message' &&
-            event.delivery === 'interrupt',
+      if (sendAbandoned) return result;
+      let explicitInterruptQueued = false;
+      let payloadInvalid = false;
+      try { assertBoundaryValue(lease.payload); } catch { payloadInvalid = true; }
+      try {
+        cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
+          type: 'cursorBootstrap.dispatchResult', status: result.status,
+          bootstrapIncluded: restoreCursorBootstrap,
+        }).state;
+        explicitInterruptQueued = result.status === 'cancelled' && options.eventQueue.snapshot().some(
+          event => event.type === 'operator.message' && event.delivery === 'interrupt',
         );
-      if (!isIssueDispatchCompleted(result)) {
-        options.onWorkerFailuresUnconfirmed?.(lease.attemptId, batch);
-      }
-      settleAttempt({
+      } catch (error) { noteSendError(error); }
+      const settled = settleAttempt({
         lease,
-        events: batch,
+        eventTypes,
+        operatorInputTexts: sentOperatorTexts,
+        onNotificationError: noteSendError,
         sourceKey: dispatchResult.sourceKey,
         sendCount,
         result,
         ...(reservation ? { reservation } : {}),
         toolCallStarted: dispatchHadToolCalls,
-        ...(explicitInterruptQueued
-          ? { requiresConfirmation: false }
-          : {}),
+        ...(payloadInvalid && !isIssueDispatchCompleted(result) ? { requiresConfirmation: true } :
+          explicitInterruptQueued ? { requiresConfirmation: false } : {}),
       });
-      if (isIssueDispatchCompleted(result)) {
-        options.onWorkerFailuresDelivered?.(batch);
+      sendTerminal = true;
+      try {
+        if (isIssueDispatchCompleted(result)) options.onWorkerFailuresDelivered?.(sentEvents);
+        else options.onWorkerFailuresUnconfirmed?.(lease.attemptId, sentEvents);
+      } catch (error) { noteSendError(error); }
+      if (options.onDispatchBatchSettled && hadOperatorMessage) {
+        try { options.onDispatchBatchSettled({ events: sentEvents, result }); }
+        catch (error) { noteSendError(error); }
       }
-      if (
-        options.onDispatchBatchSettled &&
-        batch.some((event) => event.type === 'operator.message')
-      ) {
-        options.onDispatchBatchSettled({ events: batch, result });
+      if (payloadInvalid || sendNotificationError || settled.settlementIssue) {
+        throw postSendNotificationFailure(result, sendNotificationError ?? settled.settlementIssue ?? 'payload invalid after send');
       }
       return result;
     });
+    } catch (error) {
+      inFlightOnShutdown = undefined;
+      const rejection = new Error('Conductor batch rejected before send; inspect the selected events before resuming.', { cause: error });
+      let cleanupError: unknown;
+      try { provisionalRemoval?.rollback(); provisionalHeldRemoval?.rollback(); }
+      catch (failure) { cleanupError = failure; }
+      try { if (reservation) recoveryInbox.release(reservation); }
+      catch (failure) { cleanupError ??= failure; }
+      try { lifecycle.abortUnsent(lease); }
+      catch (failure) { cleanupError ??= failure; }
+      if (hadSelectedOperatorMessage) {
+        try { options.onDispatchBatchSettled?.({ events: selectedEvents, error: rejection }); }
+        catch (failure) { cleanupError ??= failure; }
+      }
+      if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
+      throw rejection;
+    }
     inFlightSend = dispatchSend;
     dispatchBatchState = dispatchBatchStateAfterSend(dispatchResult.sourceKey);
   }
@@ -895,6 +988,9 @@ function runEventConductorSend(input: {
   onSendProgress?: (info: ConductorSendProgressInfo) => void;
   onOutputPhase?: (phase: 'thinking' | 'writing') => void;
   onSendComplete: (info: ConductorSendCompleteInfo) => void;
+  beforeSend: () => void;
+  isActive: () => boolean;
+  onNotificationError: (error: unknown) => void;
 }): Promise<ConductorSendResult> {
   const workersBefore = input.workerDispatches.length;
   const failuresBefore = input.workerFailures.length;
@@ -907,6 +1003,7 @@ function runEventConductorSend(input: {
     dispatchSource: input.dispatchSource,
   });
 
+  input.beforeSend();
   return sendConductorWithReconnect(
     input.conductorHandle,
     input.message,
@@ -919,6 +1016,7 @@ function runEventConductorSend(input: {
       },
       onOutputPhase: input.onOutputPhase,
       onToolCallStarted: (info) => {
+        if (!input.isActive()) return;
         input.onSendProgress?.({
           sendCount: nextSendCount,
           runId: info.runId,
@@ -934,6 +1032,8 @@ function runEventConductorSend(input: {
       return { runId: '', status: 'send_rejected' } as ConductorSendResult;
     })
     .then((sendResult) => {
+    if (!input.isActive()) return sendResult;
+    try {
     const completedDuringSend = input.workerDispatches.length - workersBefore;
     const outboundDispatches = input.getOutboundDispatchesThisSend?.() ?? 0;
     const conductorDispatches = Math.max(completedDuringSend, outboundDispatches);
@@ -958,9 +1058,17 @@ function runEventConductorSend(input: {
       autonomousTurns: input.autonomousTurns,
       githubUpdateIds: input.githubUpdateIds,
     });
+    } catch (error) { input.onNotificationError(error); }
 
     return sendResult;
   });
+}
+
+function postSendNotificationFailure(result: ConductorSendResult, cause: unknown): Error {
+  const error = new Error(`Conductor send result was ${result.status}, but payload validation, recovery, or notification failed; stop and inspect before resuming.`, { cause });
+  // Preserve the actual result for local reconciliation without logging its payload.
+  Object.defineProperty(error, 'sendResult', { value: result });
+  return error;
 }
 
 function isIssueDispatchCompleted(result: ConductorSendResult): boolean {
@@ -971,6 +1079,8 @@ interface DispatchBatchResult {
   events: ConductorSessionEvent[];
   sourceKey: string;
   operatorInputTexts: string[];
+  selectedEvents?: ConductorSessionEvent[];
+  selectedEventTypes?: ConductorSessionEvent['type'][];
   selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
   reservation?: ConductorRecoveryReservation;
   fromHeldEvents?: boolean;
@@ -1041,7 +1151,7 @@ async function waitForDispatchBatch(input: {
       maxTurns: input.maxTurns,
       allowIdleOperatorMessages: input.canDispatchIdleOperatorMessage(),
       dispatchHold: input.dispatchHoldState.dispatchHold,
-      heldEvents: input.dispatchHoldState.heldEvents,
+      heldEvents: visibleHeldEvents(input.dispatchHoldState),
     });
 
     const prepareDispatch = (dispatch: {
@@ -1050,6 +1160,9 @@ async function waitForDispatchBatch(input: {
       selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
       fromHeldEvents?: boolean;
     }): DispatchBatchResult | undefined => {
+      assertBoundaryValue(dispatch.events);
+      const selectedEvents = [...dispatch.events];
+      const selectedEventTypes = selectedEvents.map(event => event.type);
       const operatorInputTexts = dispatch.events.flatMap((event) =>
         event.type === 'operator.message'
           ? [event.operatorInput ?? event.text]
@@ -1074,6 +1187,8 @@ async function waitForDispatchBatch(input: {
         events: dispatch.events,
         sourceKey: dispatch.sourceKey,
         operatorInputTexts,
+        selectedEvents,
+        selectedEventTypes,
         ...(dispatch.selected ? { selected: dispatch.selected } : {}),
         ...(reserved.reservation ? { reservation: reserved.reservation } : {}),
         ...(dispatch.fromHeldEvents ? { fromHeldEvents: true } : {}),
@@ -1224,7 +1339,7 @@ function canDispatchIdleOperatorMessage(input: {
   return allowIdleOperatorMessages({
     queue: input.eventQueue.snapshot(),
     dispatchHold: input.dispatchHoldState.dispatchHold,
-    heldEvents: input.dispatchHoldState.heldEvents,
+    heldEvents: visibleHeldEvents(input.dispatchHoldState),
     dispatchBatchState: input.dispatchBatchState,
     autonomousTurns: input.autonomousTurns,
     maxTurns: input.maxTurns,
@@ -1263,7 +1378,7 @@ function notifyHeldDispatchProgress(input: {
   input.onDispatchHoldChanged?.({
     status: 'updated',
     hold: input.dispatchHoldState.dispatchHold,
-    heldEventCount: input.dispatchHoldState.heldEvents.length,
+    heldEventCount: visibleHeldEvents(input.dispatchHoldState).length,
   });
 }
 

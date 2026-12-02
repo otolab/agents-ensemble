@@ -25,20 +25,20 @@ export type BoundaryRoot = undefined | null | boolean | string | number | object
 type BoundaryMember<T> =
   0 extends 1 & T ? never
   : [BoundaryValue] extends [T] ? [T] extends [BoundaryValue] ? T : never
-  : T extends undefined | null | boolean | string | number ? T
-  : T extends (...args: never[]) => unknown ? never
-  : T extends object ? BoundaryCompatible<T>
-  : never;
+  : T extends unknown
+    ? T extends undefined | null | boolean | string | number ? T
+      : T extends (...args: never[]) => unknown ? never
+      : keyof T extends never ? never
+      : T extends object ? BoundaryCompatible<T>
+      : never
+    : never;
 
 export type BoundaryCompatible<T> = {
   [K in keyof T]: K extends symbol ? never : BoundaryMember<T[K]>;
 };
 
-/** A payload must not be an unbounded object, any, or a callable. */
-export type BoundaryPayload<T> =
-  0 extends 1 & T ? never
-  : object extends T ? never
-  : BoundaryMember<T>;
+/** A payload must not contain an unbounded object, any, or a callable. */
+export type BoundaryPayload<T> = BoundaryMember<T>;
 
 /**
  * Wire sequences are arrays with null prototypes when encoded. They have no

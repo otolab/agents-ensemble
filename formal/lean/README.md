@@ -8,9 +8,9 @@ dispatch フローの形式モデルを置く。Lean の Lake project はリポ�
 - `Ensemble/Flow/Spec.lean`: As-Is と To-Be に共通する抽象仕様と性質の文面。人がレビューする中心。
 - `Ensemble/AsIs/`: 現行 TypeScript の状態と遷移を忠実に写すモデル。ADR 0092 の方針では移行期の資産であり、下部の正本は `packages/*/src/` に置く契約（`Contract.lean` / `ContractChecks.lean`）に移していく。仕様に反する場合もモデルを直さず、具体的なイベント列と日本語の説明を `Counterexamples.lean` に記録する。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Ensemble/AsIs/Composition.md) に整理する。
 - `Ensemble/ToBe/`: 再設計案と性質の証明。ADR 0092 の方針では移行期の資産であり、得られた定義・trace・論点は下部の契約と中間の対応表の材料として使う。`ConductorCore.lean` は #896 と ADR 0088 / 0091 の境界に沿う reducer 草案を置き、selection と `sendStarted` を別 event として扱う。batch ID・ordered membership・source attempt を ledger に保持し、通常送信、process-restart recovery、operator resend、結果記録を Flow の batch transition に局所対応させる。ADR 0091 の budget は logical batch ごとに分け、batch 間で計数を混ぜない。operator input と worker の混在 batch について、初回送信から結果不明、同一 batch の recovery 開始までの有限 trace も示す。明示 reconnect、batch 開始時の観測・状態対応、開始前 prefix の item 保持、中間 event をまたぐ active send lease の有限保持も扱う。`ConductorGateTrace.lean` は lifecycle confirmation attention と inbox 全体に作用する batch-owned stop gate を分け、閾値到達・閾値未満・operator resend・ack・別 gate の有限 trace と gate 専用 state/effect projection を証明する。`ConductorRestore.lean` は選択後・開始前の停止 snapshot を `selectedUnknown` と分類した場合に限る抽象 `RestoreRel` と、復元後の条件付き有限 recovery path を置く。durable store の実装・marker 保存、旧 provider の停止、外部 send や副作用、世代をまたぐ全 trace refinement は主張しない。
-- `Ensemble/Oracle/`: 差分テスト用の JSON-lines オラクルを置く場所。
+- `Ensemble/Oracle/`: 差分テスト用の executable。`ConductorTrace.lean` は共有 JSON fixture を読み、既存の下部契約を有限 trace で再生する。手順・比較範囲とズレは [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
 
-`AsIs.lean` と `ToBe.lean` は各ディレクトリの入口として使う。オラクルの実装は必要になった段階で追加する。
+`AsIs.lean` と `ToBe.lean` は各ディレクトリの入口として使う。
 
 ## #897: conductor core と Flow 性質の対応
 
@@ -115,7 +115,7 @@ batch と singleton Flow `.schedule id` の関係では、全 concrete prefix �
 
 Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages` library の `srcDir` は `packages` で、`roots` は初期状態では空である。下部に Lean file を追加したら、拡張子を除いた `packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
 
-下部のファイルは、モジュールの `index.ts` と同じディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
+下部のファイルは、モジュールの `index.ts` と同じディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降は必要に応じてモジュール直下に `formal/` を設けられる。たとえば conductor transition core の wire は `transition-core/formal/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
 
 ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
 
