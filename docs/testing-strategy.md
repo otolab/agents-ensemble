@@ -30,7 +30,8 @@
 | `@agents-ensemble/cli` | e2e | `pnpm --filter @agents-ensemble/cli test:e2e` | 一部のみ。PTY suites を個別に実行 | 先に `pnpm build` が必要。PTY suites は POSIX と Python 3 の標準 `pty` モジュールが必要。Pi TTY suites は localhost bind と Git も使う。Issue workflow suite は `test-acp.yaml`、Issue URL、repo、conductor 認証、利用可能な ACP 実行環境が必要 |
 | `@agents-ensemble/operator-agent` | unit | `pnpm --filter @agents-ensemble/operator-agent test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22.19 以上、事前の core と operator-agent の build、書き込み可能な repository `.tmp/`、ローカル UDS。watch-state の stale owner / pending handoff は別 Node process fixture で検証し、外部 agent / service は不要 |
 | Builtin Pi storage ACL (Windows) | unit / filesystem smoke | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-session-map.test.ts` | はい。`windows-latest` の専用 job | `icacls.exe` による現在の account の ACL 更新と .NET での読み戻し、temp directory。実 Pi CLI / provider は起動しない |
-| `.github/scripts` | Node test | `pnpm test:release-workflow` | はい | Node.js 22 と Git。テスト用の一時 Git repository を使い、GitHub には接続しない |
+| Builtin Pi runtime (Windows) | unit | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-runtime.test.ts` | はい。`windows-latest` の専用 job | `.cmd` 解決など Windows 経路を確認。POSIX 実行ビットは検査しない |
+| `.github/scripts` | Node test | `pnpm test:release-workflow` | はい | Node.js 22 と Git。一時 Git repository を使い、GitHub には接続しない。POSIX では pnpm pack・tar と一時領域を使い、core tarball の launcher の mode と HOME / 引数の受け渡しを検証する |
 | `scripts/remote-ensemble-issue.test.mjs` | 補助 Node test | `node --test scripts/remote-ensemble-issue.test.mjs` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Bash 3.2+、POSIX shell、fake SSH / gcloud / tmux fixture。Python 3 の標準 `pty` module があれば TTY 経路も実行する。実 SSH / gcloud 接続・認証は行わない |
 | `scripts/pi` | Node test | `node --test scripts/pi/cached-auth.test.mjs` | いいえ | Node.js。Linux 固有の PID namespace / procfs を検証する2ケースは非Linuxで skip。CI 対応は Issue #475 の範囲 |
 
@@ -119,6 +120,7 @@ PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-au
 | `resolve-bundled-acp-bin.test.ts` の Claude / Codex optional preset ごとの `describe.skipIf` | 対応する ACP optional dependency がインストールされていない場合、その package 内の実行ファイル解決だけは確認できない。Pi adapter は通常 dependency のため常時検証する | optional dependency を含めて `pnpm install` し、対象 workspace の unit suite を再実行 |
 | CLI TTY e2e の Windows `skipIf` | Python 標準 `pty` と POSIX process group に依存し、Windows では同じ PTY 条件を提供できない | Python 3 `pty` を備えた POSIX 環境で実行。CI は Ubuntu |
 | `export-session-bundle.test.ts` の symlink source test | Windows では file symlink 作成に Developer Mode または symlink privilege が必要な環境がある。権限がない場合は `EPERM` / `EACCES` で fixture を作れず、その場合だけ test が理由付きで skip する | POSIX では `pnpm --filter @agents-ensemble/core exec vitest run src/session/export-session-bundle.test.ts -t "does not follow symlink sources"`。Windows では Developer Mode を有効にするか symlink privilege のある account で同じコマンドを実行 |
+| `.github/scripts/pack-executable-wrapper.test.mjs` の POSIX 条件 skip | POSIX の実行ビットと `.sh` launcher の検証は Windows に適用できず、Windows runtime は `.cmd` を使う | POSIX 環境で `pnpm test:release-workflow` を実行。CI は Ubuntu |
 | `scripts/pi/cached-auth.test.mjs` の Linux 条件 skip | PID namespace / procfs の Linux 挙動を直接検証する2ケース | Linux 上で `node --test scripts/pi/cached-auth.test.mjs` を実行。CI 導入・対応は Issue #475 |
 
 棚卸し時点で、前提と再実行方法が上記のように定まった skip は意図的なものだった。不要な skip は見つからなかった。新しい環境 skip を加える場合、理由のない恒久 skip にせず、前提・理由・解除方法と必要なら追跡 Issue を同じ変更で記録する。

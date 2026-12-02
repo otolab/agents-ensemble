@@ -5,6 +5,9 @@
   "description": "Core types and orchestration logic for agents-ensemble",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "agents-ensemble-pi-cli-env-wrapper": "./assets/pi/pi-cli-env-wrapper.sh"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

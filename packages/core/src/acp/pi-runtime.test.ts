@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -139,9 +139,55 @@ describe('builtin Pi runtime helpers', () => {
     await mkdir(dirname(wrapperPath), { recursive: true });
     await writeFile(runtimePath, '');
     await writeFile(wrapperPath, '');
+    if (process.platform !== 'win32') {
+      await chmod(wrapperPath, 0o755);
+    }
 
     expect(resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath))).toBe(
       wrapperPath,
+    );
+  });
+
+  it('rejects a non-executable POSIX Pi CLI environment wrapper with its path', async () => {
+    if (process.platform === 'win32') return;
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-wrapper-mode-'));
+    const runtimePath = join(tempRoot, 'package', 'dist', 'acp', 'pi-runtime.js');
+    const wrapperPath = join(
+      tempRoot,
+      'package',
+      'assets',
+      'pi',
+      'pi-cli-env-wrapper.sh',
+    );
+    await mkdir(dirname(runtimePath), { recursive: true });
+    await mkdir(dirname(wrapperPath), { recursive: true });
+    await writeFile(runtimePath, '');
+    await writeFile(wrapperPath, '#!/bin/sh\n', { mode: 0o644 });
+    await chmod(wrapperPath, 0o644);
+
+    expect(() =>
+      resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath)),
+    ).toThrow(
+      `[acp] builtin Pi runtime Pi CLI environment wrapper is not executable: ${wrapperPath}`,
+    );
+  });
+
+  it('reports the missing wrapper path', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-wrapper-missing-'));
+    const runtimePath = join(tempRoot, 'package', 'dist', 'acp', 'pi-runtime.js');
+    const wrapperPath = join(
+      tempRoot,
+      'package',
+      'assets',
+      'pi',
+      process.platform === 'win32'
+        ? 'pi-cli-env-wrapper.cmd'
+        : 'pi-cli-env-wrapper.sh',
+    );
+    expect(() =>
+      resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath)),
+    ).toThrow(
+      `[acp] builtin Pi runtime could not find its Pi CLI environment wrapper: ${wrapperPath}`,
     );
   });
 });
