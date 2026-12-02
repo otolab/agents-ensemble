@@ -1,5 +1,8 @@
 import { acquireSessionMigrationLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { conductorFailureLogPath } from '../session/conductor-failure-log.js';
+import { loadSessionUsageHistory, sessionUsageHistoryPath } from '../session/session-usage-history.js';
+import * as usageHistoryModule from '../session/session-usage-history.js';
+import { exportSessionBundle } from '../session/export-session-bundle.js';
 import { access, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -2901,6 +2904,9 @@ describe('runConductorSession resume / shutdown', () => {
         ],
       });
       expect(connectAcp).toHaveBeenCalledTimes(lazyWorkers ? 0 : 2);
+      const history = await loadSessionUsageHistory(sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: result.agentId }));
+      expect(history?.runs[0]?.models.workers[0]).toMatchObject({ name: 'worker-1', requestedModel: 'worker-model' });
+      expect(history?.runs[0]?.models.workers[0]).not.toHaveProperty('model');
     },
   );
 
@@ -3476,6 +3482,91 @@ process.stdin.on('data', chunk => {
       conductor: { backend: 'cursor', configuredModelId: 'configured-conductor' },
       workers: [],
     });
+  });
+
+  it('exports saved usage after a stop and a resumed run', async () => {
+    mockSend.mockResolvedValueOnce({ runId: 'first', status: 'finished', result: 'done', modelId: 'model-a', usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17 } });
+    const options = { issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false };
+    await runConductorSession({ ...options, waitForOperatorExit: false });
+    mockSend.mockResolvedValueOnce({ runId: 'second', status: 'finished', result: 'done', modelId: 'model-b', usage: { inputTokens: 3, outputTokens: 7, totalTokens: 10 } });
+    let api!: OperatorInputBindingApi;
+    const postLoop = vi.fn();
+    const resumed = runConductorSession({ ...options, resumeAgentId: 'agent-test', waitForOperatorExit: true, onPostLoopWait: postLoop, bindOperatorInput: (binding) => { api = binding; } });
+    await vi.waitFor(() => expect(api).toBeDefined());
+    api.submit('continue');
+    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(postLoop).toHaveBeenCalled());
+    api.submit('/close');
+    await resumed;
+    const out = join(repoRoot, 'usage-export');
+    await exportSessionBundle({ repoRoot, conductorAgentId: 'agent-test', issueUrl: TEST_ISSUE.url, outputDirectory: out, ensembleVersion: 'test', cliVersion: 'test' });
+    const usage = JSON.parse(await readFile(join(out, 'session/usage.json'), 'utf8'));
+    expect(usage).toMatchObject({ status: 'recorded', recordedRunCount: 2, totals: { inputTokens: 15, outputTokens: 12 }, cost: { status: 'unsupported' } });
+    expect(usage.runs.map((run: { groups: Array<{ modelId: string }> }) => run.groups[0]?.modelId)).toEqual(['model-a', 'model-b']);
+    expect(usage.runs[0].runId).not.toBe(usage.runs[1].runId);
+  });
+
+  it('saves the fixed usage snapshot even when worker teardown fails', async () => {
+    mockCreate.mockResolvedValueOnce({ agentId: 'agent-usage-stop-failure', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() });
+    mockSend.mockResolvedValue({ runId: 'first', status: 'finished', result: 'done', usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } });
+    vi.spyOn(WorkerSession.prototype, 'stop').mockRejectedValueOnce(new Error('worker stop failed'));
+    await expect(runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false })).rejects.toThrow('ownership is retained');
+    const history = await loadSessionUsageHistory(sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-usage-stop-failure' }));
+    expect(history?.runs[0]?.groups[0]).toMatchObject({ source: 'sdk', tokens: { inputTokens: 4, outputTokens: 2 } });
+  });
+
+  it('reports a usage write failure without preventing teardown or resume', async () => {
+    mockSend.mockResolvedValue({ runId: 'first', status: 'finished', result: 'done', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+    const events: SessionLogEvent[] = [];
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    logger.subscribe((event) => events.push(event));
+    const options = { issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false };
+    vi.spyOn(usageHistoryModule, 'saveSessionUsageRun').mockRejectedValueOnce(new Error('disk full'));
+    await expect(runConductorSession({ ...options, sessionLogger: logger, waitForOperatorExit: false })).resolves.toMatchObject({ agentId: 'agent-test' });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'harness.warning', message: expect.stringContaining('usage 履歴を保存できません') }));
+    await expect(runConductorSession({ ...options, resumeAgentId: 'agent-test', waitForOperatorExit: false, bindOperatorInput: (api) => { api.submit('/exit'); } })).resolves.toMatchObject({ agentId: 'agent-test' });
+  });
+
+  it('keeps the fixed usage and model snapshot when a send completes during teardown', async () => {
+    const pending = createDeferred<{ runId: string; status: string; result: string; modelId: string; usage: { inputTokens: number; outputTokens: number; totalTokens: number } }>();
+    mockSend.mockReturnValueOnce(pending.promise);
+    const events: SessionLogEvent[] = [];
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    logger.subscribe((event) => events.push(event));
+    mockClose.mockImplementationOnce(async () => {
+      pending.resolve({ runId: 'late', status: 'finished', result: 'done', modelId: 'late-model', usage: { inputTokens: 99, outputTokens: 9, totalTokens: 108 } });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'late')).toBe(true));
+    });
+    let api!: OperatorInputBindingApi;
+    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, bindOperatorInput: (binding) => { api = binding; } });
+    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledOnce());
+    api.submit('/close');
+    const result = await session;
+    expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
+    expect(result.sessionUsage).toBeUndefined();
+    const path = sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' });
+    const run = (await loadSessionUsageHistory(path))?.runs[0];
+    expect(run?.groups).toEqual([]);
+    expect(run?.models.conductor.lastUsedModelId).toBeUndefined();
+  });
+
+  it('does not wait for or include a conductor send completed after the usage snapshot', async () => {
+    const pending = createDeferred<{ runId: string; status: string; result: string; modelId: string; usage: { inputTokens: number; outputTokens: number; totalTokens: number } }>();
+    mockSend.mockReturnValueOnce(pending.promise);
+    const events: SessionLogEvent[] = [];
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    logger.subscribe((event) => events.push(event));
+    let api!: OperatorInputBindingApi;
+    const session = runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger, bindOperatorInput: (binding) => { api = binding; } });
+    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledOnce());
+    api.submit('/close');
+    const result = await session;
+    expect(result.sessionModels.conductor.lastUsedModelId).toBeUndefined();
+    const path = sessionUsageHistoryPath({ repoRoot, issueUrl: TEST_ISSUE.url, conductorAgentId: 'agent-test' });
+    expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
+    pending.resolve({ runId: 'late', status: 'finished', result: 'done', modelId: 'late-model', usage: { inputTokens: 99, outputTokens: 9, totalTokens: 108 } });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'conductor.send' && event.runId === 'late')).toBe(true));
+    expect((await loadSessionUsageHistory(path))?.runs[0]?.groups).toEqual([]);
   });
 
   it('does not expose a compaction counter for the Cursor SDK backend', async () => {

@@ -55,6 +55,25 @@ describe('SessionUsageTracker', () => {
     });
   });
 
+  it('freezes grouped source and reported model alongside the token summary', () => {
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({ runId: 'one', status: 'finished', modelId: 'a', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } });
+    tracker.recordConductorRound({ runId: 'two', status: 'finished', usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } });
+    tracker.recordWorkerRound({ name: 'worker', kind: 'reviewer', prompt: 'hello', promptResult: { stopReason: 'end_turn', responseText: 'ok' } });
+    tracker.recordWorkerRound({ name: 'worker', kind: 'reviewer', prompt: 'ignored', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } });
+    const summary = tracker.getSessionSummary();
+    const groups = tracker.getRecordedUsageGroups();
+    const before = structuredClone(groups);
+    tracker.recordConductorRound({ runId: 'late', status: 'finished', modelId: 'b', usage: { inputTokens: 100, outputTokens: 100, totalTokens: 200 } });
+    tracker.recordWorkerRound({ name: 'worker', kind: 'reviewer', prompt: 'late', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 } } });
+    expect(groups).toEqual(before);
+    expect(groups.filter((group) => group.agentKind === 'conductor')).toMatchObject([{ modelId: 'a', tokens: { inputTokens: 2 } }, { tokens: { inputTokens: 4 } }]);
+    expect(groups[1]).not.toHaveProperty('modelId');
+    expect(groups.filter((group) => group.agentKind === 'worker').map((group) => group.source)).toEqual(['estimated', 'acp']);
+    expect(summary.byAgent.workers.worker?.estimated).toBe(true);
+    expect(summary.byAgent.conductor.tokens?.inputTokens).toBe(6);
+  });
+
   it('prefers ACP usage when worker prompt reports it', () => {
     const tracker = new SessionUsageTracker();
 

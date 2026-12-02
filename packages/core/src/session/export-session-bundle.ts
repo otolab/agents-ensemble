@@ -1,4 +1,6 @@
 import { conductorFailureLogPath } from './conductor-failure-log.js';
+import { loadSessionUsageHistory, sessionUsageHistoryPath, summarizeRecordedUsage } from './session-usage-history.js';
+import { resolveSessionPersistenceScope } from './session-persistence-scope.js';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -339,6 +341,36 @@ async function writeSessionBundle(input: {
   } else {
     sources.push({ id: 'harness.conductorFailures', status: 'unavailable', sourcePaths: [failureLogPath], bundlePaths: [], reason: '失敗ログはまだありません。' });
   }
+  // Read once: the exported history and its derived totals must be from the
+  // same atomic file generation, even while another process is stopping.
+  const usagePath = sessionUsageHistoryPath({ repoRoot, issueUrl: resumeStore.issueUrl, conductorAgentId });
+  const isIssueSession = resolveSessionPersistenceScope(resumeStore.issueUrl).kind === 'issue';
+  let usageValue: unknown;
+  let usageStatus: SessionBundleSourceStatus;
+  let usageReason: string | undefined;
+  try {
+    if (!isIssueSession) {
+      usageStatus = 'unsupported';
+      usageReason = 'workspace session の usage 履歴には対応していません。';
+      usageValue = { schemaVersion: 1, status: 'unsupported', reason: usageReason };
+    } else {
+      const history = await loadSessionUsageHistory(usagePath);
+      usageValue = summarizeRecordedUsage(history);
+      usageStatus = history ? 'available' : 'unavailable';
+      if (!history) usageReason = 'usage 履歴は未記録です。';
+    }
+  } catch {
+    usageStatus = 'unavailable';
+    usageReason = 'usage 履歴を安全に読み取れませんでした。';
+    usageValue = { schemaVersion: 1, status: 'unavailable', reason: usageReason };
+    warnings.push(usageReason);
+  }
+  const usageBundlePath = 'session/usage.json';
+  const usageFile = await writeJsonPayload({ outputDirectory, path: usageBundlePath, value: usageValue });
+  usageFile.sourcePaths = usageStatus === 'available' ? [usagePath] : [];
+  files.push(usageFile);
+  sources.push({ id: 'session.usage', status: usageStatus, sourcePaths: usageStatus === 'available' ? [usagePath] : [], bundlePaths: [usageBundlePath], ...(usageReason ? { reason: usageReason } : {}) });
+
   await exportToolCallHistory({
     repoRoot,
     conductorAgentId,

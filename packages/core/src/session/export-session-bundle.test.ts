@@ -258,7 +258,7 @@ describe('exportSessionBundle', () => {
     });
 
     expect(result.status).toBe('complete');
-    expect(result.fileCount).toBe(9);
+    expect(result.fileCount).toBe(10);
     expect(result.warnings).toEqual([]);
     expect(result.manifest).toMatchObject({
       schemaVersion: 1,

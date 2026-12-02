@@ -36,6 +36,18 @@ export interface SessionUsageAgentTotals {
   rounds: number;
   roundsWithUsage: number;
   tokens: LlmTokenCounts | null;
+  /** Whether any included usage was estimated. */
+  estimated?: boolean;
+}
+
+/** A group of recorded token counts with the source and reported conductor model preserved. */
+export interface RecordedUsageGroup {
+  agentKind: SessionUsageAgentKind;
+  agentName?: string;
+  workerKind?: string;
+  modelId?: string;
+  source: LlmUsageSource;
+  tokens: LlmTokenCounts;
 }
 
 export interface SessionUsageCacheStats {
