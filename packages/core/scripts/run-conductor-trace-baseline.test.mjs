@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,19 +103,62 @@ test('rejects copied baseline locks that point the whole core importer into the 
   installLocks(fake);
   installCoreManifest(fake);
   symlinkSync(join(repo, 'packages/core/node_modules'), join(fake, 'packages/core/node_modules'), 'junction');
-  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake } }), /core node_modules resolves outside the historical dependency root/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake } }), /core node_modules resolves through the current workspace/);
 });
 
 test('rejects workspace node_modules and virtual store escapes', () => {
   const modules = cloneRepo();
   writeFileSync(join(modules, 'pnpm-lock.yaml'), lock);
   symlinkSync(join(repo, 'node_modules'), join(modules, 'node_modules'), 'junction');
-  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: modules } }), /workspace node_modules resolves outside/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: modules } }), /workspace node_modules resolves through the current workspace/);
   const virtual = cloneRepo();
   mkdirSync(join(virtual, 'node_modules'), { recursive: true });
   writeFileSync(join(virtual, 'pnpm-lock.yaml'), lock);
   symlinkSync(join(repo, 'node_modules/.pnpm'), join(virtual, 'node_modules/.pnpm'), 'junction');
-  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: virtual } }), /pnpm virtual store resolves outside/);
+  assert.throws(() => quietRun({ repo, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: virtual } }), /pnpm virtual store resolves through the current workspace/);
+});
+
+test('rejects importer directory hops through the workspace even when they return to the historical root', () => {
+  const workspace = cloneRepo();
+  const paths = [
+    ['node_modules', 'workspace node_modules'],
+    ['node_modules/.pnpm', 'pnpm virtual store'],
+    ['packages/core/node_modules', 'core node_modules'],
+    ['packages/core/node_modules/@cursor', '@cursor/sdk importer directory'],
+  ];
+  for (const [i, [path, label]] of paths.entries()) {
+    const fake = cloneRepo();
+    installLocks(fake);
+    linkCorePackages(fake);
+    const original = join(fake, path);
+    const actual = `${original}-actual`;
+    renameSync(original, actual);
+    const hop = join(workspace, `hop-${i}`);
+    symlinkSync(actual, hop, 'junction');
+    symlinkSync(hop, original, 'junction');
+    assert.throws(
+      () => quietRun({ repo: workspace, env: { ...plainEnv, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake } }),
+      error => error instanceof Error && error.message.startsWith(`${label} resolves through the current workspace:`),
+    );
+  }
+});
+
+test('accepts importer directory links that remain within the historical root', () => {
+  const workspace = cloneRepo();
+  const fake = cloneRepo();
+  installLocks(fake);
+  linkCorePackages(fake);
+  for (const path of ['node_modules/.pnpm', 'packages/core/node_modules', 'packages/core/node_modules/@cursor']) {
+    const original = join(fake, path);
+    const actual = `${original}-actual`;
+    renameSync(original, actual);
+    symlinkSync(actual, original, 'junction');
+  }
+  assert.throws(
+    () => quietRun({ repo: workspace, env: { ...env, CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT: fake },
+      beforeSuite: () => { throw new Error('preflight accepted local directory links'); } }),
+    /preflight accepted local directory links/,
+  );
 });
 
 test('rejects wrong importer manifest, missing direct dependency, wrong alias and workspace package hop', () => {

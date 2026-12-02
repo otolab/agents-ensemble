@@ -28,9 +28,17 @@ function within(root, path) {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
 }
 
-function requireLocalDirectory(root, path, label) {
+function requireLocalDirectory(root, path, label, repo, dependencyRoot) {
   let actual;
-  try { actual = realpathSync(path); } catch { throw new Error(`${label} dependencies are missing: ${path}`); }
+  try {
+    rejectWorkspaceHops(path, repo, dependencyRoot);
+    actual = realpathSync(path);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'workspace link') {
+      throw new Error(`${label} resolves through the current workspace: ${path}`);
+    }
+    throw new Error(`${label} dependencies are missing or invalid: ${path}`);
+  }
   if (!within(root, actual)) throw new Error(`${label} resolves outside the historical dependency root: ${actual}`);
   return actual;
 }
@@ -69,7 +77,7 @@ function checkCoreImporter(snapshot, repo, dependencyRoot, coreModules, baseline
     const path = join(coreModules, alias);
     if (!(alias in required) && !existsSync(path)) continue;
     // Scoped parent directories are part of the importer, not package links.
-    requireLocalDirectory(coreModules, dirname(path), `${alias} importer directory`);
+    requireLocalDirectory(coreModules, dirname(path), `${alias} importer directory`, repo, dependencyRoot);
     let actual, metadata;
     try {
       rejectWorkspaceHops(path, repo, dependencyRoot);
@@ -143,10 +151,10 @@ export function runBaseline({ repo = defaultRepo, env = process.env, cwd = env.I
     }
     const baselineLock = readFileSync(join(snapshot, 'pnpm-lock.yaml'));
     sameFile(baselineLock, join(dependencyRoot, 'pnpm-lock.yaml'), 'workspace lockfile');
-    const modules = requireLocalDirectory(dependencyRoot, join(dependencyRoot, 'node_modules'), 'workspace node_modules');
-    requireLocalDirectory(dependencyRoot, join(modules, '.pnpm'), 'pnpm virtual store');
+    const modules = requireLocalDirectory(dependencyRoot, join(dependencyRoot, 'node_modules'), 'workspace node_modules', repo, dependencyRoot);
+    requireLocalDirectory(dependencyRoot, join(modules, '.pnpm'), 'pnpm virtual store', repo, dependencyRoot);
     sameFile(baselineLock, join(modules, '.pnpm/lock.yaml'), 'installed pnpm lockfile');
-    const coreModules = requireLocalDirectory(dependencyRoot, join(dependencyRoot, 'packages/core/node_modules'), 'core node_modules');
+    const coreModules = requireLocalDirectory(dependencyRoot, join(dependencyRoot, 'packages/core/node_modules'), 'core node_modules', repo, dependencyRoot);
     checkCoreImporter(snapshot, repo, dependencyRoot, coreModules, baselineLock);
     const vitest = join(coreModules, 'vitest/vitest.mjs');
     if (!existsSync(vitest)) throw new Error('Installed baseline dependencies are missing, including core Vitest; prepare them separately.');
