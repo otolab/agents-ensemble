@@ -239,7 +239,8 @@ describe('configurePiWorkerRuntime', () => {
       USERPROFILE: workerHome,
       ENSEMBLE_PI_LEGACY_WORKER_HOME:
         resolveEnsemblePaths({ repoRoot }).legacyPiWorkerDir('implementer'),
-      ENSEMBLE_PI_CLI_HOME: hostHome,
+      ENSEMBLE_PI_CLI_HOME:
+        process.platform === 'win32' ? hostUserProfile : hostHome,
       ENSEMBLE_PI_CLI_USERPROFILE: hostUserProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       PI_CODING_AGENT_SESSION_DIR:
