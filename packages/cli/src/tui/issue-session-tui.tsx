@@ -30,7 +30,8 @@ import type { OperatorInputSubmitOptions } from '@agents-ensemble/core';
 import {
   advanceOpenQuestionEntrySelection,
   advanceOpenQuestionsScrollOffset,
-  clampOpenQuestionSelectionIndex,
+  adjustOpenQuestionSelectionOnListChange,
+  areOpenQuestionIdListsEqual,
   resolveOpenQuestionsPaneViewport,
   resolveOpenQuestionsPaneLayout,
   type OpenQuestionEntrySelection,
@@ -509,6 +510,11 @@ export function IssueSessionTui({
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
   const [selectedAnswerSuggestionIndex, setSelectedAnswerSuggestionIndex] = useState(0);
   const [selection, setSelection] = useState<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
+  const [seenOpenQuestionIds, setSeenOpenQuestionIds] = useState<string[]>([]);
+  // 送信ハンドラは直近 commit の closure を掴むため、新着到着と同じ render で
+  // Enter が届くと古い選択を読みうる。render 中に確定した実効選択を ref にも
+  // 置き、送信時の target 解決をこの ref から行う。
+  const effectiveSelectionRef = useRef<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
   const selectedQuestionIndex = selection.kind === 'question' ? selection.index : 0;
   const generalSelected = selection.kind === 'general';
   const [openQuestionLinesFromTop, setOpenQuestionLinesFromTop] = useState(0);
@@ -536,6 +542,23 @@ export function IssueSessionTui({
   const operatorPrompt = OPERATOR_INPUT_PROMPT;
   const maxInputDisplayLines = computeMaxInputDisplayLines(liveFrameRows);
   const openQuestions = getTuiOpenQuestions(snapshot);
+  const openQuestionIds = openQuestions.map((question) => question.id);
+  // 質問集合の変化に合わせて選択を調整する。effect の commit 後更新だと
+  // 新着描画直後の Enter が古い選択を読む窓がありうるため、render 中に同じ
+  // commit で確定させる（React の state 調整パターン）。下書き有無はこの時点の
+  // `inputValue` を使う。確定値は送信ハンドラ用に ref へも同期する。
+  let effectiveSelection = selection;
+  if (!areOpenQuestionIdListsEqual(seenOpenQuestionIds, openQuestionIds)) {
+    effectiveSelection = adjustOpenQuestionSelectionOnListChange({
+      current: selection,
+      previousIds: seenOpenQuestionIds,
+      nextIds: openQuestionIds,
+      hasDraft: inputValue.length > 0,
+    });
+    setSeenOpenQuestionIds(openQuestionIds);
+    setSelection(effectiveSelection);
+  }
+  effectiveSelectionRef.current = effectiveSelection;
   const openQuestionsLayout = useMemo(
     () =>
       resolveOpenQuestionsPaneLayout({
@@ -692,17 +715,6 @@ export function IssueSessionTui({
       );
     });
   }, [displayLineCount, maxLinesFromBottom, snapshot.activityLog]);
-
-  useEffect(() => {
-    setSelection((current) =>
-      current.kind === 'general'
-        ? current
-        : {
-            kind: 'question',
-            index: clampOpenQuestionSelectionIndex(current.index, openQuestions.length),
-          },
-    );
-  }, [openQuestions]);
 
   useEffect(() => {
     setOpenQuestionLinesFromTop(0);
@@ -973,12 +985,17 @@ export function IssueSessionTui({
       return;
     }
 
+    const submitSelection = effectiveSelectionRef.current;
+    const targetQuestionId =
+      submitSelection.kind === 'question'
+        ? openQuestions[submitSelection.index]?.id
+        : undefined;
     onSubmit(
       trimmed,
-      generalSelected
+      submitSelection.kind === 'general'
         ? { general: true }
-        : selectedQuestion && openQuestions.length > 0
-          ? { targetOpenQuestionId: selectedQuestion.id }
+        : targetQuestionId !== undefined
+          ? { targetOpenQuestionId: targetQuestionId }
           : undefined,
     );
     inputHistoryRef.current.submit(trimmed);

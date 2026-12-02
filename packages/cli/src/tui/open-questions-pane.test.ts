@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { OpenQuestion } from '@agents-ensemble/core';
 import {
+  adjustOpenQuestionSelectionOnListChange,
   advanceOpenQuestionEntrySelection,
   advanceOpenQuestionSelection,
   advanceOpenQuestionsScrollOffset,
+  areOpenQuestionIdListsEqual,
   buildOpenQuestionListItems,
   clampOpenQuestionSelectionIndex,
   computeMaxOpenQuestionsDisplayLines,
@@ -580,5 +582,130 @@ describe('resolveOpenQuestionsPaneLayout', () => {
     expect(layout.items.at(-1)?.isSelected).toBe(true);
     expect(layout.titleText).toContain('未回答 2 件');
     expect(layout.titleText).not.toContain('/2');
+  });
+});
+
+describe('areOpenQuestionIdListsEqual', () => {
+  it('compares by content including order', () => {
+    expect(areOpenQuestionIdListsEqual([], [])).toBe(true);
+    expect(areOpenQuestionIdListsEqual(['a', 'b'], ['a', 'b'])).toBe(true);
+    expect(areOpenQuestionIdListsEqual(['a', 'b'], ['b', 'a'])).toBe(false);
+    expect(areOpenQuestionIdListsEqual(['a'], ['a', 'b'])).toBe(false);
+    expect(areOpenQuestionIdListsEqual(['a', 'b'], ['a'])).toBe(false);
+  });
+});
+
+describe('adjustOpenQuestionSelectionOnListChange', () => {
+  it('commits general when the first question arrives while a draft exists', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: [],
+        nextIds: ['inq-1'],
+        hasDraft: true,
+      }),
+    ).toEqual({ kind: 'general' });
+  });
+
+  it('keeps the automatic question selection when the first question arrives with no draft', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: [],
+        nextIds: ['inq-1'],
+        hasDraft: false,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
+  });
+
+  it('keeps an existing answer target when another question is appended', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: ['inq-1'],
+        nextIds: ['inq-1', 'inq-2'],
+        hasDraft: true,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
+  });
+
+  it('holds general across question additions and removals', () => {
+    const base = {
+      current: { kind: 'general' } as const,
+      hasDraft: false,
+    };
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        ...base,
+        previousIds: ['inq-1'],
+        nextIds: ['inq-1', 'inq-2'],
+      }),
+    ).toEqual({ kind: 'general' });
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        ...base,
+        previousIds: ['inq-1', 'inq-2'],
+        nextIds: [],
+      }),
+    ).toEqual({ kind: 'general' });
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        ...base,
+        previousIds: [],
+        nextIds: ['inq-3'],
+      }),
+    ).toEqual({ kind: 'general' });
+  });
+
+  it('keeps the same question id when an earlier question is removed', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 2 },
+        previousIds: ['inq-1', 'inq-2', 'inq-3'],
+        nextIds: ['inq-1', 'inq-3'],
+        hasDraft: true,
+      }),
+    ).toEqual({ kind: 'question', index: 1 });
+  });
+
+  it('falls back to general when the selected question disappears with a draft', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 1 },
+        previousIds: ['inq-1', 'inq-2', 'inq-3'],
+        nextIds: ['inq-1', 'inq-3'],
+        hasDraft: true,
+      }),
+    ).toEqual({ kind: 'general' });
+  });
+
+  it('clamps to the first question when the selected question disappears without a draft', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 1 },
+        previousIds: ['inq-1', 'inq-2', 'inq-3'],
+        nextIds: ['inq-1', 'inq-3'],
+        hasDraft: false,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
+  });
+
+  it('holds the current question selection across a full disappearance and re-arrival', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: ['inq-1'],
+        nextIds: [],
+        hasDraft: false,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: [],
+        nextIds: ['inq-2'],
+        hasDraft: false,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
   });
 });

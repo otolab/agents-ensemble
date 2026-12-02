@@ -3024,4 +3024,232 @@ describe('IssueSessionTui', () => {
       expect(ctrlPageUpFrame).not.toContain('[harness] line-29');
     });
   });
+  describe('free input retention on new question arrival (#962)', () => {
+    const setQuestions = (
+      viewModel: ReturnType<typeof createTuiViewModel>,
+      openQuestions: OpenQuestion[],
+    ) => {
+      viewModel.setDisplayState({
+        workers: {},
+        conductorOutput: null,
+        openQuestions,
+        dispatchHold: { hold: false, heldEventCount: 0 },
+      });
+    };
+
+    it('keeps a draft when the first question arrives while typing and submits it as a general message', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('unrelated instruction');
+      await flushInkStdin();
+
+      // The first open question arrives while the draft is in the input.
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      await flushInkStdin();
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('inq-1');
+      expect(frame).toContain('自由入力（回答しない）');
+      expect(frame).toContain('▸ 自由入力');
+      expect(frame).toContain('未回答 1 件');
+      expect(frame).not.toContain('› yes');
+      expect(frame).not.toContain('への回答');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('unrelated instruction', { general: true });
+    });
+
+    it('does not target the new question when Enter follows the arrival frame', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      // The question arrives and is rendered; the operator presses Enter right
+      // after seeing the new question pane with free input selected.
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('▸ 自由入力');
+
+      stdin.write('\r');
+      await flushInkStdin();
+
+      expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
+    });
+
+    it('treats whitespace and newline-only multi-line drafts as content', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('   ');
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftEnter);
+      await flushInkStdin();
+      stdin.write('   ');
+      await flushInkStdin();
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+
+      // Non-empty (whitespace) draft must not become an answer; it is submitted
+      // as a general message unless the buffer is entirely blank at submit.
+      expect(onSubmit.mock.calls.at(-1)?.[1]).toEqual({ general: true });
+    });
+
+    it('keeps the existing automatic selection when the first question arrives with an empty input', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Proceed?' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('inq-1 (1/1)');
+      expect(lastFrame() ?? '').not.toContain('▸ 自由入力');
+
+      stdin.write('answer');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('answer', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('keeps an existing answer target when another question is appended', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('answer');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+      ]);
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+
+      expect(onSubmit).toHaveBeenCalledWith('answer', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('holds the committed general selection across answer input, clear and submit', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('▸ 自由入力');
+
+      // Clearing the draft must not reinterpret the intent back to an answer.
+      for (let index = 0; index < 5; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      expect(lastFrame() ?? '').toContain('▸ 自由入力');
+
+      stdin.write('second message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('second message', { general: true });
+
+      // After submit the general selection is retained for the next draft.
+      stdin.write('third message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('third message', { general: true });
+    });
+
+    it('keeps the same answer target when an earlier question is removed', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+        createOpenQuestion({ id: 'inq-3', question: 'Third' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      // Select the third question explicitly.
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('3/3');
+
+      stdin.write('third answer');
+      await flushInkStdin();
+      // Remove the first question; inq-3 must stay selected by id.
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+        createOpenQuestion({ id: 'inq-3', question: 'Third' }),
+      ]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('2/2');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('third answer', { targetOpenQuestionId: 'inq-3' });
+    });
+
+    it('falls back to general when the selected question disappears with a draft', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'First' }),
+        createOpenQuestion({ id: 'inq-2', question: 'Second' }),
+      ]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTui viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write(INK_TEST_KEYS.shiftDownArrow);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('2/2');
+      stdin.write('draft');
+      await flushInkStdin();
+
+      // The selected question disappears; the draft must not target a different one.
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('▸ 自由入力');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
+    });
+  });
+
 });
