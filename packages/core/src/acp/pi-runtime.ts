@@ -16,6 +16,8 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
 const PI_CODING_AGENT_PACKAGE = '@earendil-works/pi-coding-agent';
+const PI_PERMISSION_PACKAGE = '@gotgenes/pi-permission-system';
+const PI_PERMISSION_VERSION = '46.1.0';
 const BUILTIN_PI_ACP_PACKAGE = 'pi-acp-builtin';
 const BUILTIN_PI_ACP_NAME = '@otolab/pi-acp';
 const BUILTIN_PI_ACP_VERSION = '0.0.35-otolab.2';
@@ -106,6 +108,52 @@ export function resolveBundledPiCliPath(
     );
   }
   return binPath;
+}
+
+export function resolveBundledPiPermissionExtensionPath(
+  fromModuleUrl: string | URL = import.meta.url,
+): string {
+  const require = createRequire(fromModuleUrl);
+  const manifestPath = require.resolve
+    .paths(PI_PERMISSION_PACKAGE)
+    ?.map((path) => join(path, '@gotgenes', 'pi-permission-system', 'package.json'))
+    .find(existsSync);
+  if (!manifestPath) {
+    throw new Error(
+      `[acp] builtin Pi runtime could not resolve ${PI_PERMISSION_PACKAGE}. Reinstall @agents-ensemble/core with its dependencies.`,
+    );
+  }
+  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    name?: unknown;
+    version?: unknown;
+    pi?: { extensions?: unknown };
+  };
+  const extensions = pkg.pi?.extensions;
+  if (
+    pkg.name !== PI_PERMISSION_PACKAGE ||
+    pkg.version !== PI_PERMISSION_VERSION ||
+    !Array.isArray(extensions) ||
+    extensions.length !== 1 ||
+    typeof extensions[0] !== 'string'
+  ) {
+    throw new Error(
+      `[acp] builtin Pi runtime resolved an invalid ${PI_PERMISSION_PACKAGE}@${PI_PERMISSION_VERSION} manifest.`,
+    );
+  }
+  const packageDirectory = dirname(manifestPath);
+  const entrypoint = resolve(packageDirectory, extensions[0]);
+  const entryRelative = relative(packageDirectory, entrypoint);
+  if (
+    !entryRelative ||
+    entryRelative === '..' ||
+    entryRelative.startsWith(`..${sep}`) ||
+    !existsSync(entrypoint)
+  ) {
+    throw new Error(
+      `[acp] ${PI_PERMISSION_PACKAGE} declares a missing or invalid extension entrypoint.`,
+    );
+  }
+  return entrypoint;
 }
 
 /** Resolve the builtin-only alias to the pinned Pi ACP fork. */
@@ -296,6 +344,7 @@ export function configurePiWorkerRuntime(
       ENSEMBLE_PI_CLI_USERPROFILE: piCliHome.userProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
+      ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
       HOME: workerHome,
       USERPROFILE: workerHome,
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: workerHomeStorageRoot({

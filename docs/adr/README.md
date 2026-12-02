@@ -165,6 +165,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
 | [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする） |
 | [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（合意済み、Issue #966 の PR で実装） |
+| [0094](0094-builtin-pi-worker-permission-extension.md) | builtin Pi worker の tool permission | accepted |
 
 ## 追加するとき
 

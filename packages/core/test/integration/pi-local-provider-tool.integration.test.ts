@@ -15,6 +15,8 @@ import {
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { createPiConductorAgentFactory } from '../../src/conductor/pi-conductor-agent.js';
 import { SessionUsageTracker } from '../../src/usage/session-usage-tracker.js';
+import { allowOnce } from '../../src/permission/permission-broker.js';
+import { parsePermissionRequest } from '../../src/permission/permission-request.js';
 import type { ConductorAgent } from '../../src/conductor/conductor-agent.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 
@@ -367,9 +369,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     workerClient = await spawnAcpProcess({
       ...spawnOptions,
       cwd: repoRoot,
-      permissionHandler: () => ({
-        outcome: { outcome: 'selected', optionId: 'allow-once' },
-      }),
+      permissionHandler: (params) => allowOnce(parsePermissionRequest(params)),
     });
     await workerClient.connect();
     const sessionId = await workerClient.newSession(repoRoot);
