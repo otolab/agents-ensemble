@@ -198,6 +198,7 @@ import { formatPermissionSummaryForOperator } from '../permission/format-permiss
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
+import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
@@ -2772,11 +2773,24 @@ async function runConductorSessionWithStartupGuard(
     };
     const bindingDispose = options.bindOperatorInput({
       submit: (message, submitOptions) => {
-        if (submitOptions && 'targetOpenQuestionId' in submitOptions) {
+        if (hasConflictingOperatorInputSubmitOptions(submitOptions)) {
+          // 型の外から渡された曖昧な併記は、副作用の前に拒否する。
+          sessionLogger.emit({
+            type: 'harness.warning',
+            message:
+              'operator input の送信オプションに targetOpenQuestionId と general が併記されています。曖昧なため無視しました。',
+          });
+          return false;
+        }
+        const targetedQuestionId =
+          submitOptions && typeof submitOptions.targetOpenQuestionId === 'string'
+            ? submitOptions.targetOpenQuestionId
+            : undefined;
+        if (targetedQuestionId !== undefined) {
           return submitOperatorMessage({
             message,
             delivery: 'next',
-            targetOpenQuestionId: submitOptions.targetOpenQuestionId,
+            targetOpenQuestionId: targetedQuestionId,
           });
         }
         if (isOperatorExitCommand(message)) {
@@ -2792,10 +2806,10 @@ async function runConductorSessionWithStartupGuard(
           return true;
         }
         const parsed =
-          submitOptions && 'delivery' in submitOptions && submitOptions.delivery !== undefined
+          submitOptions && submitOptions.delivery !== undefined
             ? { message, delivery: submitOptions.delivery }
             : parseOperatorMessageDelivery(message);
-        if (submitOptions && 'general' in submitOptions && submitOptions.general === true) {
+        if (submitOptions && submitOptions.general === true) {
           // 明示された通常メッセージ。未回答が1件でも回答として適用しない。
           return sendOperatorMessage({
             message: parsed.message,

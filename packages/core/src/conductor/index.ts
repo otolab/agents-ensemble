@@ -117,11 +117,17 @@ export type {
   ConductorSessionResult,
   RunConductorSessionOptions,
 } from './conductor-session.js';
+export {
+  hasConflictingOperatorInputSubmitOptions,
+} from './operator-input-binding.js';
 export type {
+  AutoOperatorMessageSubmitOptions,
+  GeneralOperatorMessageSubmitOptions,
   OperatorInputBinding,
   OperatorInputBindingApi,
   OperatorInputContext,
   OperatorInputSubmitOptions,
+  TargetedOpenQuestionSubmitOptions,
 } from './operator-input-binding.js';
 export type {
   CursorBootstrapAssumption,

@@ -212,6 +212,9 @@ export function countOpenQuestionsDisplayLines(items: OpenQuestionListItemRender
  * Window the selected entry's full wrapped lines while keeping other
  * entries in their compact form. Selection is the item flagged
  * `isSelected` (question or the trailing general entry).
+ *
+ * 合計行数は `visibleLineCount` を超えない。選択項目は必ず 1 行以上残し、
+ * 収まらない compact 項目は選択位置から遠いものから省く。
  */
 export function resolveOpenQuestionsPaneViewport(params: {
   items: OpenQuestionListItemRender[];
@@ -220,29 +223,38 @@ export function resolveOpenQuestionsPaneViewport(params: {
   linesFromTop: number;
 }): OpenQuestionsPaneViewport {
   const { items } = params;
-  const selectedIndex = clampOpenQuestionSelectionIndex(
+  const visibleLineCount = Math.max(1, Math.floor(params.visibleLineCount));
+  const clampedIndex = clampOpenQuestionSelectionIndex(
     params.selectedIndex,
     items.length,
   );
   const flaggedIndex = items.findIndex((item) => item.isSelected);
-  const activeIndex = flaggedIndex >= 0 ? flaggedIndex : selectedIndex;
-  // 末尾の「自由入力」は選択されていない間は質問詳細より優先度が低い。
-  // 行の予算を奪わず、収まらないときは表示しない。
-  const droppableGeneralIndex =
-    activeIndex >= 0 && items[activeIndex]?.general !== true
-      ? items.findIndex((item) => item.general === true)
-      : -1;
-  const compactLineCount = items.reduce(
-    (sum, item, index) =>
-      sum +
-      (index === activeIndex || index === droppableGeneralIndex
-        ? 0
-        : item.lines.length),
-    0,
-  );
+  const activeIndex = flaggedIndex >= 0 ? flaggedIndex : clampedIndex;
   const selectedItem = items[activeIndex];
-  const visibleLineCount = Math.max(1, Math.floor(params.visibleLineCount));
-  const selectedLineBudget = Math.max(1, visibleLineCount - compactLineCount);
+
+  // 選択項目を除く compact 項目を、選択位置から近い順に予算へ詰める。
+  // 全体が予算に収まるときは従来どおりすべて残し、選択 detail に残りを割り当てる。
+  const compactIndexes: number[] = [];
+  for (let distance = 1; distance < items.length; distance += 1) {
+    for (const candidateIndex of [activeIndex - distance, activeIndex + distance]) {
+      if (candidateIndex < 0 || candidateIndex >= items.length) continue;
+      if (candidateIndex === activeIndex) continue;
+      compactIndexes.push(candidateIndex);
+    }
+  }
+  const keptCompactIndexes = new Set<number>();
+  let compactLineTotal = 0;
+  for (const index of compactIndexes) {
+    const lineCount = items[index]!.lines.length;
+    // 選択項目のために最低 1 行を残す。
+    if (compactLineTotal + lineCount > visibleLineCount - 1) {
+      continue;
+    }
+    keptCompactIndexes.add(index);
+    compactLineTotal += lineCount;
+  }
+
+  const selectedLineBudget = Math.max(1, visibleLineCount - compactLineTotal);
   const maxLinesFromTop = Math.max(
     0,
     (selectedItem?.lines.length ?? 0) - selectedLineBudget,
@@ -251,24 +263,17 @@ export function resolveOpenQuestionsPaneViewport(params: {
     0,
     Math.min(Math.floor(params.linesFromTop), maxLinesFromTop),
   );
-  let visibleItems = items.map((item, index) =>
-    index === activeIndex
-      ? {
-          ...item,
-          lines: item.lines.slice(
-            linesFromTop,
-            linesFromTop + selectedLineBudget,
-          ),
-        }
-      : item,
-  );
-  if (droppableGeneralIndex >= 0) {
-    // 自由入力の compact 行を加えると表示行数を超える場合は、その行を省いて
-    // 選択中 question の detail を優先する。
-    if (countOpenQuestionsDisplayLines(visibleItems) > visibleLineCount) {
-      visibleItems = visibleItems.filter((_item, index) => index !== droppableGeneralIndex);
-    }
-  }
+  const slicedActiveLines = selectedItem
+    ? selectedItem.lines.slice(linesFromTop, linesFromTop + selectedLineBudget)
+    : [];
+
+  const visibleItems = items
+    .map((item, index) =>
+      index === activeIndex
+        ? { ...item, lines: slicedActiveLines }
+        : item,
+    )
+    .filter((_item, index) => index === activeIndex || keptCompactIndexes.has(index));
 
   return {
     visibleItems,

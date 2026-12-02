@@ -385,7 +385,7 @@ describe('Open questions pane viewport', () => {
     expect(general?.lines.length).toBeGreaterThan(0);
   });
 
-  it('drops the unselected general entry when the selected question needs the rows', () => {
+  it('keeps the total displayed lines within the visible budget', () => {
     const items = buildOpenQuestionListItems(
       [
         createQuestion({
@@ -399,21 +399,53 @@ describe('Open questions pane viewport', () => {
       { includeGeneral: true },
     );
 
-    const tight = resolveOpenQuestionsPaneViewport({
-      items,
-      selectedIndex: 0,
-      visibleLineCount: 3,
-      linesFromTop: 0,
-    });
-    expect(tight.visibleItems.some((item) => item.general)).toBe(false);
+    for (const visibleLineCount of [1, 2, 3, 5, 12]) {
+      const viewport = resolveOpenQuestionsPaneViewport({
+        items,
+        selectedIndex: 0,
+        visibleLineCount,
+        linesFromTop: 0,
+      });
+      expect(viewport.contentLineCount).toBeLessThanOrEqual(visibleLineCount);
+      expect(viewport.visibleItems.some((item) => item.isSelected)).toBe(true);
+    }
+  });
 
-    const roomy = resolveOpenQuestionsPaneViewport({
-      items,
-      selectedIndex: 0,
-      visibleLineCount: 12,
+  it('keeps the selected entry visible with many compact questions and five rows', () => {
+    // Reviewer reproduction: 8 one-line questions plus the general entry, general
+    // selected, five-row budget. The selected general must stay on screen.
+    const manyQuestions = Array.from({ length: 8 }, (_, index) =>
+      createQuestion({ id: `inq-${index}`, question: `Question ${index}` }),
+    );
+
+    const generalItems = buildOpenQuestionListItems(manyQuestions, 0, 80, {
+      includeGeneral: true,
+      generalSelected: true,
+    });
+    const generalViewport = resolveOpenQuestionsPaneViewport({
+      items: generalItems,
+      selectedIndex: generalItems.length - 1,
+      visibleLineCount: 5,
       linesFromTop: 0,
     });
-    expect(roomy.visibleItems.some((item) => item.general)).toBe(true);
+    expect(generalViewport.contentLineCount).toBeLessThanOrEqual(5);
+    const generalSelectedMinutes = generalViewport.visibleItems.find(
+      (item) => item.general,
+    );
+    expect(generalSelectedMinutes?.isSelected).toBe(true);
+
+    // A selected middle question also stays visible and within budget.
+    const questionItems = buildOpenQuestionListItems(manyQuestions, 3, 80, {
+      includeGeneral: true,
+    });
+    const questionViewport = resolveOpenQuestionsPaneViewport({
+      items: questionItems,
+      selectedIndex: 3,
+      visibleLineCount: 5,
+      linesFromTop: 0,
+    });
+    expect(questionViewport.contentLineCount).toBeLessThanOrEqual(5);
+    expect(questionViewport.visibleItems.find((item) => item.isSelected)?.id).toBe('inq-3');
   });
 });
 
