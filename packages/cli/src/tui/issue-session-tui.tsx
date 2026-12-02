@@ -510,10 +510,12 @@ export function IssueSessionTui({
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
   const [selectedAnswerSuggestionIndex, setSelectedAnswerSuggestionIndex] = useState(0);
   const [selection, setSelection] = useState<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
-  const [seenOpenQuestionIds, setSeenOpenQuestionIds] = useState<string[]>([]);
-  // 送信ハンドラは直近 commit の closure を掴むため、新着到着と同じ render で
-  // Enter が届くと古い選択を読みうる。render 中に確定した実効選択を ref にも
-  // 置き、送信時の target 解決をこの ref から行う。
+  // 質問 ID 列の前回値は ref で保持する。render 中の state 調整と、送信時の
+  // 再計算の両方から同じ「前回値」を参照するため。
+  const seenIdsRef = useRef<string[]>([]);
+  // 送信ハンドラは直近 commit の closure を掴むため、新着到着など同じ render で
+  // Enter が届くと古い選択を読みうる。render 中に確定した実効選択を ref に置き、
+  // 送信時は最新 snapshot の ID 列と突き合わせて再計算する。
   const effectiveSelectionRef = useRef<OpenQuestionEntrySelection>({ kind: 'question', index: 0 });
   const selectedQuestionIndex = selection.kind === 'question' ? selection.index : 0;
   const generalSelected = selection.kind === 'general';
@@ -546,16 +548,16 @@ export function IssueSessionTui({
   // 質問集合の変化に合わせて選択を調整する。effect の commit 後更新だと
   // 新着描画直後の Enter が古い選択を読む窓がありうるため、render 中に同じ
   // commit で確定させる（React の state 調整パターン）。下書き有無はこの時点の
-  // `inputValue` を使う。確定値は送信ハンドラ用に ref へも同期する。
+  // `inputValue` を使う。
   let effectiveSelection = selection;
-  if (!areOpenQuestionIdListsEqual(seenOpenQuestionIds, openQuestionIds)) {
+  if (!areOpenQuestionIdListsEqual(seenIdsRef.current, openQuestionIds)) {
     effectiveSelection = adjustOpenQuestionSelectionOnListChange({
       current: selection,
-      previousIds: seenOpenQuestionIds,
+      previousIds: seenIdsRef.current,
       nextIds: openQuestionIds,
       hasDraft: inputValue.length > 0,
     });
-    setSeenOpenQuestionIds(openQuestionIds);
+    seenIdsRef.current = openQuestionIds;
     setSelection(effectiveSelection);
   }
   effectiveSelectionRef.current = effectiveSelection;
@@ -985,10 +987,21 @@ export function IssueSessionTui({
       return;
     }
 
-    const submitSelection = effectiveSelectionRef.current;
+    const currentOpenQuestions = getTuiOpenQuestions(viewModel.getSnapshot());
+    const currentIds = currentOpenQuestions.map((question) => question.id);
+    // 直前 render 以降に質問集合が変わっていれば、送信時点の値で再計算する
+    // （新着と Enter が近接した場合の closure ずれを閉じる）。
+    const submitSelection = areOpenQuestionIdListsEqual(seenIdsRef.current, currentIds)
+      ? effectiveSelectionRef.current
+      : adjustOpenQuestionSelectionOnListChange({
+          current: effectiveSelectionRef.current,
+          previousIds: seenIdsRef.current,
+          nextIds: currentIds,
+          hasDraft: trimmed.length > 0,
+        });
     const targetQuestionId =
       submitSelection.kind === 'question'
-        ? openQuestions[submitSelection.index]?.id
+        ? currentOpenQuestions[submitSelection.index]?.id
         : undefined;
     onSubmit(
       trimmed,

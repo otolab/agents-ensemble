@@ -679,6 +679,29 @@ describe('adjustOpenQuestionSelectionOnListChange', () => {
     ).toEqual({ kind: 'general' });
   });
 
+  it('falls back to general when the last question disappears with a draft', () => {
+    // A draft typed for a now-removed question must not be retargeted when the list empties.
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: ['inq-1'],
+        nextIds: [],
+        hasDraft: true,
+      }),
+    ).toEqual({ kind: 'general' });
+  });
+
+  it('clamps to the first question when the last question disappears without a draft', () => {
+    expect(
+      adjustOpenQuestionSelectionOnListChange({
+        current: { kind: 'question', index: 0 },
+        previousIds: ['inq-1'],
+        nextIds: [],
+        hasDraft: false,
+      }),
+    ).toEqual({ kind: 'question', index: 0 });
+  });
+
   it('clamps to the first question when the selected question disappears without a draft', () => {
     expect(
       adjustOpenQuestionSelectionOnListChange({

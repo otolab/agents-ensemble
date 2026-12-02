@@ -2358,6 +2358,111 @@ describe('IssueSessionTuiStream', () => {
       await flushInkStdin();
       expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
     });
+
+    it('retains general when all questions disappear, the draft is cleared, then a new question arrives', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('answer draft');
+      await flushInkStdin();
+      setQuestions(viewModel, []);
+      await flushInkStdin();
+      for (let index = 0; index < 'answer draft'.length; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('a later message');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('a later message', { general: true });
+    });
+
+    it('treats whitespace and newline-only multi-line drafts as content', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('   ');
+      await flushInkStdin();
+      stdin.write(INK_TEST_KEYS.shiftEnter);
+      await flushInkStdin();
+      stdin.write('   ');
+      await flushInkStdin();
+
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'Q' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit.mock.calls.at(-1)?.[1]).toEqual({ general: true });
+    });
+
+    it('keeps the explicit question target when switching away from general', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [
+        createOpenQuestion({ id: 'inq-1', question: 'Proceed?', responseType: 'yes_no' }),
+      ]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      for (let index = 0; index < 'draft'.length; index += 1) {
+        stdin.write('\x7f');
+        await flushInkStdin();
+      }
+      stdin.write(INK_TEST_KEYS.shiftUpArrow);
+      await flushInkStdin();
+      stdin.write('yes');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenLastCalledWith('yes', { targetOpenQuestionId: 'inq-1' });
+    });
+
+    it('holds general through arrival and re-arrival under StrictMode', async () => {
+      const viewModel = createTuiViewModel();
+      setQuestions(viewModel, []);
+      const onSubmit = vi.fn();
+      const { stdin, lastFrame } = render(
+        <React.StrictMode>
+          <IssueSessionTuiStream viewModel={viewModel} onSubmit={onSubmit} />
+        </React.StrictMode>,
+      );
+
+      stdin.write('draft');
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-1', question: 'First' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      setQuestions(viewModel, []);
+      await flushInkStdin();
+      setQuestions(viewModel, [createOpenQuestion({ id: 'inq-2', question: 'Second' })]);
+      await flushInkStdin();
+      expect(lastFrame() ?? '').toContain('自由入力（回答しない）');
+      stdin.write('\r');
+      await flushInkStdin();
+      expect(onSubmit).toHaveBeenCalledWith('draft', { general: true });
+    });
   });
 
 });

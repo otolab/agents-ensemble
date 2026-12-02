@@ -406,20 +406,23 @@ export function adjustOpenQuestionSelectionOnListChange(
     return { kind: 'general' };
   }
 
-  if (nextIds.length === 0) {
-    return current;
-  }
-
   const previousSelectedId = previousIds[current.index];
-  if (previousSelectedId !== undefined) {
-    const remappedIndex = nextIds.indexOf(previousSelectedId);
-    if (remappedIndex >= 0) {
-      return { kind: 'question', index: remappedIndex };
-    }
+
+  // 選択中 question の消失（全消失を含む）。下書きは別質問へ転用せず general へ退避する。
+  if (previousSelectedId !== undefined && !nextIds.includes(previousSelectedId)) {
     if (hasDraft) {
       return { kind: 'general' };
     }
     return { kind: 'question', index: 0 };
+  }
+
+  if (nextIds.length === 0) {
+    return current;
+  }
+
+  if (previousSelectedId !== undefined) {
+    const remappedIndex = nextIds.indexOf(previousSelectedId);
+    return { kind: 'question', index: remappedIndex };
   }
 
   return {
