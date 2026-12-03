@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prer
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
+import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 
 const provider = 'permission-fixture';
 const model = 'permission-model';
@@ -21,12 +22,11 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
   let server: Server | undefined;
   let client: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
   afterEach(async () => {
-    await client?.close();
+    const resources = { client, server, root };
     client = undefined;
-    if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
     server = undefined;
-    if (root) await rm(root, { recursive: true, force: true });
     root = '';
+    await cleanupPiPermissionResources(resources);
   });
 
   it.each([
