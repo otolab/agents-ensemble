@@ -11,25 +11,24 @@
 | 層 | 何を制限するか | 判定する者 | 設定の場所 |
 |---|---|---|---|
 | pi-permission-system | tool 呼び出しを実行してよいか（実行前の判定） | 拡張のポリシー。`ask` は conductor | `<agentDir>/extensions/pi-permission-system/config.json` |
-| harness のポリシー | ACP の permission 要求を自動で許可・拒否するか | harness | 設定項目なし（既定の判定だけ） |
-| conductor | harness が自動で判定しなかった permission 要求 | conductor | conductor のプロンプト |
+| conductor | pi-permission-system が `ask` にした tool 呼び出し | conductor | conductor のプロンプト |
 | オペレータ | conductor が上げた permission 要求 | オペレータ | なし |
 
 ### pi-permission-system
 
 builtin Pi worker は `@gotgenes/pi-permission-system` の固定版を必ず読み込む。既定ではすべての tool が `ask` で、`ask` になった呼び出しは拡張の確認（`select`）を経て conductor に届く。ポリシーの編集方法、project ポリシーの扱い、利用者側に同じ拡張がある場合の注意は [config.md](config.md) を参照する。
 
-### harness のポリシー
+### harness のポリシーとの関係
 
-harness は、ACP の permission 要求を tool 名で自動判定する。既定では、読み取り系の tool（`read`、`grep`、`glob`、`semanticsearch`、`listmcpresources`、`fetchmcpresource`）を自動で許可し、それ以外は conductor に渡す。この判定を変える設定項目はない。
+harness は、ACP の worker 全般に対して、permission 要求を tool 名で自動判定するポリシーを持つ（読み取り系の tool を自動で許可する）。builtin Pi worker の確認は拡張の `select` から来て tool 名を持たないので、このポリシーでは許可されず、すべて conductor に届く。builtin Pi worker の承認の段には含めない。
 
 ## 承認の流れ
 
-承認は、worker の中の拡張・harness のポリシー・conductor・オペレータの順に、一段ずつ上がる（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。各段は `allow` / `deny` / `ask` のどれかを返し、`ask` は一つ上の段に渡す。
+承認は、worker の中の拡張・conductor・オペレータの順に、一段ずつ上がる（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。各段は `allow` / `deny` / `ask` のどれかを返し、`ask` は一つ上の段に渡す。
 
 1. **worker の中の拡張**：pi-permission-system がポリシーで判定する。`allow` / `deny` はその場で確定し、`ask` は確認（`select`）を出す。
 2. **pi-acp**：拡張の確認を ACP の permission 要求に変換して harness に送る。選択肢はすべて `allow_once` kind になり、各選択肢の意味は名前（`Yes`、`Yes, for this session`、`No` など）でしか区別できない。
-3. **harness のポリシー**：自動で判定できるものは許可して返す。それ以外は `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。
+3. **harness**：permission 要求を `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。
 4. **conductor**：`resolve_permission` で `allow` か `deny` を返す。判断できないときは、`ask_human` の Open Question（`yes_no`、`relatedPermissionId` に pending の ID）でオペレータに上げる。
 5. **オペレータ**：Open Question に答える。`yes_no` の回答は permission の `approved` として記録され、conductor に返る。permission を実際に解決するのは、回答を受けた conductor の `resolve_permission` である。
 
