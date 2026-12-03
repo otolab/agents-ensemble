@@ -321,6 +321,33 @@ describe('SessionResumeStore', () => {
     ]);
   });
 
+  it('round-trips optional process diagnostics and rejects oversized tails', () => {
+    const diagnostic = {
+      attemptId: 'dfbe6951-3f1a-4eed-90cb-251c3d537034',
+      observedAt: 9,
+      identity: 'external' as const,
+      outcome: 'exit' as const,
+      exitCode: 12,
+      signal: null,
+      stderr: { state: 'complete' as const, truncated: false, tail: 'masked diagnostic' },
+    };
+    const makeStore = (tail: string) => baseResumeStore({
+      conductorAgentId: 'process-diagnostic-test',
+      workerFailures: { implementer: [{ scope: 'worker', stage: 'attach', error: 'process exited', failedAt: 10, processAttemptId: diagnostic.attemptId }] },
+      workerProcessDiagnostics: { implementer: [{ ...diagnostic, stderr: { ...diagnostic.stderr, tail } }] },
+    });
+    const parsed = parseSessionResumeStore(makeStore(diagnostic.stderr.tail));
+    expect(parsed.workerProcessDiagnostics?.implementer?.[0]).toEqual(diagnostic);
+    expect(parsed.workerFailures?.implementer?.[0]?.processAttemptId).toBe(diagnostic.attemptId);
+    const windowsStatus = makeStore(diagnostic.stderr.tail);
+    windowsStatus.workerProcessDiagnostics!.implementer![0]!.exitCode = 3221225477;
+    expect(parseSessionResumeStore(windowsStatus).workerProcessDiagnostics?.implementer?.[0]?.exitCode).toBe(3221225477);
+    const missing = makeStore(diagnostic.stderr.tail);
+    delete missing.workerProcessDiagnostics;
+    expect(parseSessionResumeStore(missing).workerFailures?.implementer?.[0]?.processAttemptId).toBe(diagnostic.attemptId);
+    expect(() => parseSessionResumeStore(makeStore('x'.repeat(16 * 1024 + 1)))).toThrow('Invalid worker process diagnostic');
+  });
+
   it('rejects non-absolute builtin Pi worker home paths', async () => {
     tempDir = await createHome('ensemble-session-resume-store-');
     const path = join(tempDir, 'session.json');

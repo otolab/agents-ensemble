@@ -63,6 +63,7 @@ export function startInboxProcessor(
           ? { restartSessionId: message.restartSessionId }
           : {}),
         ...(message.failedAt !== undefined ? { failedAt: message.failedAt } : {}),
+        ...(message.processAttemptId ? { processAttemptId: message.processAttemptId } : {}),
       });
     }
   });

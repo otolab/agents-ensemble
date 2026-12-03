@@ -19,6 +19,19 @@ function toolText(result: { content: Array<{ text?: string }> }): string {
 }
 
 describe('createWorkerStatusTools', () => {
+  it('does not expose a captured debug tail in status', async () => {
+    const runtime = new WorkerRuntime({ inbox: new ConductorInbox() });
+    runtime.start({ name: 'implementer', kind: 'implementer', issueUrl: TEST_WORKTREE.issue.url, worktree: TEST_WORKTREE,
+      sessionState: { workers: [{ name: 'implementer', kind: 'implementer' }], kinds: ['implementer'] } }, { lazy: true });
+    const tools = createWorkerStatusTools({ runtime, workerNames: ['implementer'], getWorkerFailures: () => [],
+      getProcessDiagnostic: () => ({ attemptId: 'dfbe6951-3f1a-4eed-90cb-251c3d537034', observedAt: 10, identity: 'external', outcome: 'exit', exitCode: 12, signal: null,
+        stderr: { state: 'complete', truncated: true, tail: 'private-debug-tail' } }),
+    });
+    const result = await tools.get_worker_status.execute({ worker: 'implementer' });
+    expect(result.structuredContent).toMatchObject({ state: 'sleeping', processDiagnostic: { exitCode: 12, stderr: { truncated: true } } });
+    expect(JSON.stringify(result)).not.toContain('private-debug-tail');
+    await runtime.shutdown();
+  });
   it('exposes registered lazy workers as sleeping without attaching them', async () => {
     const inbox = new ConductorInbox();
     const connectAcp = vi.fn(async () => {

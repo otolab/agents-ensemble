@@ -33,6 +33,22 @@ describe('workspace rename journal', () => {
     expect((await readWorkspaceAnchor(f.cwd))?.slug).toBe('new');
   });
 
+  it('retains failure references and process diagnostics through rename', async () => {
+    const f = await fixture();
+    const file = join(f.source, 'a.json');
+    const store = JSON.parse(await readFile(file, 'utf8'));
+    const attemptId = 'dfbe6951-3f1a-4eed-90cb-251c3d537034';
+    store.workerFailures = { w: [{ scope: 'worker', stage: 'attach', error: 'process exited', failedAt: 2, processAttemptId: attemptId }] };
+    store.workerProcessDiagnostics = { w: [{ attemptId, observedAt: 1, identity: 'external', outcome: 'exit', exitCode: 1, signal: null, stderr: { state: 'disabled', truncated: false } }] };
+    await writeFile(file, JSON.stringify(store));
+    const journal = await prepareRenameJournal(f.input);
+    await publishRenameJournal(f.userRoot, journal);
+    await applyRenameJournal(f.userRoot, journal);
+    const migrated = await loadSessionResumeStore(join(f.target, 'a.json'));
+    expect(migrated?.workerFailures).toEqual(store.workerFailures);
+    expect(migrated?.workerProcessDiagnostics).toEqual(store.workerProcessDiagnostics);
+  });
+
   it.each(['published', 'first store', 'all stores', 'directory', 'anchor'])('recovers after interruption at %s', async (stage) => {
     const f = await fixture(); const journal = await prepareRenameJournal(f.input);
     await publishRenameJournal(f.userRoot, journal);
