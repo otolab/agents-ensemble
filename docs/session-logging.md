@@ -261,6 +261,40 @@ resume 時に legacy 情報を除去する `requireSessionResumeStoreForResume` 
 
 `ensemble session messages` は operator-agent の `list_conductor_messages` と同じ `listConductorProviderHistory` を使い、provider が保存した user inbound / final response の本文をそのまま返すローカルデバッグ表示です。Pi conductor transcript は Issue の canonical repository slug または workspace の保存先を読みます。`Pi SessionManager` に渡す cwd は保存済み `conductorCwd` です。旧 path-hash / project-local transcript を移行していない場合、履歴は見つからず利用できません。テキストと JSON の両方で redaction は行いません。会話本文に秘密値や repository 内の非公開情報があれば、そのまま stdout に出ます。pipe / redirect 先も生データとして扱い、集計・蓄積・共有する前に利用側でサニタイズしてください。構造化された SessionResumeStore の秘密値保護は、この会話本文には適用されません。core API から後段へ渡す前に sanitizer を適用する契約は [provider history list API](live-open-question-control-api.md#operator-agent-の-provider-history-list)を参照してください。
 
+### Pi conductor の作業単位と記録区間を core API で読む
+
+`@agents-ensemble/core` の `openPiTranscriptHistorySnapshot` は、Issue または workspace の Pi conductor transcript を一度読み、active branch の不変 snapshot を返します。既存の履歴・export と同じ検証を使うため、追記中の変更や不完全な entry を検出した場合は失敗します。再試行してください。これは観測できた時点の prefix であり、最新の追記まで含む保証はありません。Cursor conductor や worker transcript は対象外です。
+
+```typescript
+import { openPiTranscriptHistorySnapshot } from '@agents-ensemble/core';
+
+const snapshot = await openPiTranscriptHistorySnapshot({
+  conductorAgentId, cwd, repoRoot, issueUrl,
+});
+const units = snapshot.listWorkUnits();
+if (units[0]) {
+  let page = snapshot.readRange({
+    selection: { kind: 'workUnit', startEntryId: units[0].startEntryId },
+    limit: 100,
+  });
+  // messages と records を利用する。branchIndex で記録順に並べられる。
+  while (page.cursor) {
+    page = snapshot.readRange({ cursor: page.cursor, limit: 100 });
+    // 続きの messages と records を利用する。
+  }
+}
+```
+
+作業単位は `report_session_state` の call が `workUnitStart: true` を持ち、対応する toolResult が成功した場合に、その result entry から始まります。時刻は result entry、statusLine は call の引数から取得します。失敗・未着・成功か不明な result や、不正な statusLine は開始点ではありません。同じ assistant message 内の複数の宣言も、それぞれの成功 result で区別します。各単位の `startEntryId` / `endEntryId` は開始 result から次の開始 result の直前までの論理区間です。`messageCount` はその区間内の `message` と `custom_message` entry の数で、`context_edit` などは含めません。境界がない旧データでは一覧は空です。最初の境界より前も entry ID で取得できます。
+
+`readRange` の selection は作業単位の開始 ID または `{ kind: 'entries', startEntryId, endEntryId }` です。entry ID 範囲は両端を含み、非 message entry も指定できます。未知 ID、active branch 外の ID、逆順の範囲はエラーです。snapshot 中に存在する toolCall と result を分断しないよう、実際に返す `actualRange` は `logicalRange` の外へ広がることがあります。複数の組の範囲が交差する場合は連鎖して広がります。隣接する作業単位の取得結果が重複することもあります。`pageRange` は今回のページで返した実範囲です。正の `limit` は message 件数の soft 上限で、不可分の組が大きければ超過します。メタ記録だけでページングが停止することはありません。result が snapshot にない call は `toolCalls` に `absentInSnapshot` と表示し、結果を待たずに返します。
+
+同じ toolCall ID が逐次再利用された場合は、未解決の call が一つのときに result を対応づけます。同じ ID の未解決 call が複数あるときに result が届いた場合、対応先を推測しません。その snapshot の `listWorkUnits` と作業単位指定の取得は、関係する ID を持つ `PiTranscriptAmbiguousToolCallError` になります。entry ID 指定の取得は引き続き可能です。曖昧な ID の全 call / result を含む範囲と、その範囲に交差する他の組を一括で返すため、soft 上限を超えることがあります。`toolCalls` は `present` / `absentInSnapshot` / `ambiguous`、`toolResult` は `matched` / `ambiguous` / `orphanResult` / `duplicateResult` を区別します。`diagnostics` には孤立 result・重複 result・曖昧な result の entry ID と toolCall ID が含まれ、各ページで snapshot 全体の診断を返します。
+
+`messages` は通常の `message` と `custom_message` の生 entry です。`records` は `context_edit` を含むその他の entry で、両配列の `branchIndex` から記録順を復元できます。内容は画像などの非テキストも含め、記録された JSON のまま返します。これは履歴閲覧であり、`context_edit` による過去の本文の置換・除外や、compaction を適用したモデル入力の再構成ではありません。cursor は発行元の snapshot と範囲にだけ有効で、最後のページにはありません。追記を見るには新しい snapshot を開き直してください。古い cursor は使えません。
+
+本文、tool 引数・結果、画像、メタ記録などに対する自動 redaction はありません。返却値を共有・保存する前に利用者側でサニタイズしてください。
+
 `ensemble session export <conductorAgentId> --output <dir>` は、保存 session をオフライン調査向けの bundle にまとめます。出力先は新規 directory に限り、既存 directory や file を上書きしません。`manifest.json` には session の識別情報と ensemble / CLI version、入力 source の状態、bundle 内相対 path、byte size、SHA-256 を記録します。manifest 自身は hash の一覧から除外します。SessionResumeStore は元 JSON を raw copy し、登録 worker ごとに上限なし reader 結果 JSON と元 transcript path を出力します。Issue session の `session/usage.json` には記録済み run 履歴とその概算累計を出力します（[usage の読み方](session-metrics.md#35-再開をまたぐ-usage-履歴)）。旧 session は `not-recorded` で、ゼロ消費とは区別します。workspace session はこの履歴に未対応です。`session-state.yaml` / `open-questions.yaml`、必要なら `--include-tool-calls` の `.tool-calls` も収録します。指定した `--summary` / `--harness-log` はそのままコピーします。
 
 Pi conductor history は Issue の canonical slug または workspace の保存先を読み、resume・history list・export で同じ確定済み transcript を参照します。legacy hash / project transcript は runtime で探索・コピーせず、migration tool が特定できたものだけを明示的に copy します。
