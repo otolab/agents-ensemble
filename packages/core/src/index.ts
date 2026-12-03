@@ -11,6 +11,7 @@ export * from './workspace-run/index.js';
 export * from './notes/index.js';
 export * from './profile/index.js';
 export * from './prompt/index.js';
+export * from './pi/model-judge/index.js';
 export * from './dispatch/index.js';
 export * from './github/index.js';
 export * from './conductor/index.js';
