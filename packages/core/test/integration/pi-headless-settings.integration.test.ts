@@ -486,6 +486,43 @@ setInterval(() => {}, 60_000);
     expect(entry?.type === 'compaction' && entry.summary).toBe('merged checkpoint');
   });
 
+  it('delegates split-turn compaction to Pi when chunked compaction is disabled', async () => {
+    await setupFixture();
+    await writeJson(join(ensembleProjectDir, 'settings.json'), {
+      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const agent = await PiConductorAgent.create({
+      ...createOptions(),
+      piChunkedCompaction: { enabled: false },
+    });
+    agents.push(agent);
+    const session = getSession(agent);
+    const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple')
+      .mockImplementationOnce(() => createSummaryStream('history checkpoint'))
+      .mockImplementationOnce(() => createSummaryStream('native prefix'));
+    session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'earlier task' }], timestamp: Date.now() });
+    session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'current request' }], timestamp: Date.now() });
+    session.sessionManager.appendMessage({
+      role: 'assistant', content: [{ type: 'text', text: 'retained suffix' }], api: 'openai-completions',
+      provider: 'fixture', model: 'fixture-model',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: Date.now(),
+    });
+
+    await session.compact('manual focus');
+    expect(streamSimple).toHaveBeenCalledTimes(2);
+    const entry = session.sessionManager.getEntries().find(item => item.type === 'compaction');
+    expect(entry?.type === 'compaction' && entry.summary).toBe(
+      'history checkpoint\n\n---\n\n**Turn Context (split turn):**\n\nnative prefix',
+    );
+    const prefixContext = streamSimple.mock.calls[1][1];
+    const prefixMessage = prefixContext.messages.find(message => message.role === 'user');
+    expect(JSON.stringify(prefixMessage)).toContain('Additional focus: manual focus');
+    expect(JSON.stringify(prefixMessage)).toContain('## Original Request');
+    expect(JSON.stringify(prefixMessage)).not.toContain('Distill the essentials');
+  });
+
   it('does not persist a checkpoint when the Pi session aborts compaction', async () => {
     await setupFixture();
     await writeJson(join(ensembleProjectDir, 'settings.json'), {

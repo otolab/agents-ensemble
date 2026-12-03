@@ -68,7 +68,7 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。有効時は、入力が小さい場合も ensemble のプロンプトで要約します。split turn の prefix は別の要約を連結せず、それまでの要約にマージします。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。有効時は、入力が小さい場合も ensemble のプロンプトで要約します。split turn の prefix は別の要約を連結せず、それまでの要約にマージします。`enabled: false` は従来どおり Pi 標準の compaction に委譲します。この場合、ensemble のプロンプトと prefix のマージは適用されません。
 
 ```yaml
 version: 1

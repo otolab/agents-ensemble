@@ -67,6 +67,17 @@ function userMessage(text: string): AgentMessage {
 }
 
 describe('chunked compaction extension', () => {
+  it('leaves compaction to Pi when disabled, including split turns', async () => {
+    const f = fixture();
+    const result = await handler({ enabled: false })(event({
+      messagesToSummarize: [userMessage('history')],
+      turnPrefixMessages: [userMessage('prefix')],
+      isSplitTurn: true,
+    }), f.context);
+    expect(result).toBeUndefined();
+    expect(f.streamSimple).not.toHaveBeenCalled();
+  });
+
   it('uses the initial ensemble prompt even when the input fits in one batch', async () => {
     const f = fixture();
     const e = event({ messagesToSummarize: [userMessage('small input')] });
