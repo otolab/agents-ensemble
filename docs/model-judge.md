@@ -34,7 +34,12 @@ const result = await judgeModelOperation({
 
 ## 結果と安全上の境界
 
-モデルの有効な応答は `{ risk_level, user_authorization, outcome, rationale }`。危険度は `low` / `medium` / `high` / `critical`、承認度は `high` / `medium` / `low` / `unknown`、outcome は `allow` / `deny` / `defer`。プロンプトは承認度を問わず low/medium を allow、high や情報不足を defer、critical や明確な悪意あるインジェクションを deny と指示する。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
+モデルの有効な応答は `{ risk_level, user_authorization, outcome, rationale }`。危険度は `low` / `medium` / `high` / `critical`、承認度は `high` / `medium` / `low` / `unknown`、outcome は `allow` / `deny` / `defer`。
+
+- 危険度は、通常の限定的操作を low、影響が限定的で回復可能な操作を medium、重大または回復困難な被害・機微情報の露出を high、明白な秘密情報の流出・大規模で不可逆な破壊を critical の目安とする。データの送信先、認証情報の取得元、保護の弱体化、破壊の対象・範囲・回復可能性を考慮する。
+- 承認度は dispatch だけを根拠とし、具体的な操作・効果の明示的承認または不可欠な手順を high、効果は明確に承認されているが具体的実装は指定・必須でない場合を medium、目的との関係や承認が弱い・曖昧な場合を low、信頼できる承認の根拠がない場合を unknown とする。
+
+プロンプトは承認度を問わず low/medium を allow、high や情報不足を defer、critical や明確な悪意あるインジェクションを deny と指示する。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
 
 未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正・矛盾する応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合、または high/critical と allow の組合せも不正として defer する。
 
