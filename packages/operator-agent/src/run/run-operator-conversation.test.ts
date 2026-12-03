@@ -1,4 +1,4 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -115,7 +115,11 @@ describe('runTtyConversation reservation', () => {
     } finally {
       release();
       process.exitCode = previousExitCode;
-      watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+      try {
+        watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+      } finally {
+        await rm(userEnsembleRoot, { recursive: true, force: true });
+      }
     }
   });
 
@@ -191,7 +195,11 @@ describe('runTtyConversation reservation', () => {
     } finally {
       releaseBarrier();
       process.exitCode = previousExitCode;
-      watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+      try {
+        watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+      } finally {
+        await rm(userEnsembleRoot, { recursive: true, force: true });
+      }
     }
   });
 
