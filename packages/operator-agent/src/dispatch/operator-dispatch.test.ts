@@ -252,6 +252,134 @@ describe('operator dispatch batching', () => {
       now.mockRestore();
     }
   });
+  it('preserves branch-specific sorting for NaN and every selected batch reference', () => {
+    const a = { ...report('a', 'open_question', 'a', 0), arrivalOrder: 2 };
+    const b = { ...report('b', 'session_state', 'b', 1), arrivalOrder: NaN };
+    const c1 = { ...report('c', 'open_question', 'c1', 2), arrivalOrder: 1 };
+    const c2 = { ...report('c', 'session_state', 'c2', 3), arrivalOrder: 1 };
+    const selected = selectOperatorDispatchBatch([a, b, c1, c2], { continuationConsumed: false }, 0)!;
+    expect(selected.batch.sourceKey).toBe('session:c');
+    expect(selected.batch.selectionReason).toBe('oq');
+    expect(selected.batch.events).toHaveLength(2);
+    expect(selected.batch.events[0]).toBe(c1);
+    expect(selected.batch.events[1]).toBe(c2);
+    expect(selected.remaining).toHaveLength(2);
+    expect(selected.remaining[0]).toBe(a);
+    expect(selected.remaining[1]).toBe(b);
+  });
+
+  it('keeps infinite and tied orders in the existing branch and arrival order', () => {
+    const plusFirst = { ...report('plus-first', 'open_question', 'first', 0), arrivalOrder: Infinity };
+    const plusSecond = { ...report('plus-second', 'open_question', 'second', 1), arrivalOrder: Infinity };
+    const minus = { ...report('minus', 'session_state', 'minus', 2), arrivalOrder: -Infinity };
+    const plusSelected = selectOperatorDispatchBatch([plusFirst, plusSecond, minus], { continuationConsumed: false }, 0)!;
+    expect(plusSelected.batch.sourceKey).toBe('session:plus-first');
+    expect(plusSelected.batch.events[0]).toBe(plusFirst);
+    const minusQuestion = { ...minus, reportType: 'open_question' as const };
+    const minusSelected = selectOperatorDispatchBatch([plusFirst, plusSecond, minusQuestion], { continuationConsumed: false }, 0)!;
+    expect(minusSelected.batch.sourceKey).toBe('session:minus');
+    expect(minusSelected.batch.events[0]).toBe(minusQuestion);
+
+    const later = { ...report('later', 'open_question', 'later', 8), arrivalOrder: 7 };
+    const earlier = { ...report('earlier', 'open_question', 'earlier', 1), arrivalOrder: 7 };
+    const tied = selectOperatorDispatchBatch([later, earlier], { continuationConsumed: false }, 0)!;
+    expect(tied.batch.sourceKey).toBe('session:earlier');
+    expect(tied.batch.events[0]).toBe(earlier);
+  });
+
+  it('uses focus before question and continuation without equating priority and report type', () => {
+    const question = { ...report('question', 'open_question', 'question', 0), priority: 'normal' as const };
+    const focus = { ...report('focus', 'session_state', 'focus', 1), priority: 'open_question' as const };
+    const state = { focusSessionId: 'focus', lastDispatchedSourceKey: 'session:question', continuationConsumed: false };
+    const focused = selectOperatorDispatchBatch([question, focus], state, 0)!;
+    expect(focused.batch).toMatchObject({ sourceKey: 'session:focus', selectionReason: 'focus', usedContinuation: false });
+    expect(focused.batch.events[0]).toBe(focus);
+    const withoutFocus = selectOperatorDispatchBatch([question, focus], { ...state, focusSessionId: undefined }, 0)!;
+    expect(withoutFocus.batch).toMatchObject({ sourceKey: 'session:question', selectionReason: 'oq', usedContinuation: false });
+    expect(withoutFocus.batch.events[0]).toBe(question);
+    const priorityOnly = selectOperatorDispatchBatch([focus], { continuationConsumed: false }, 0)!;
+    expect(priorityOnly.batch).toMatchObject({ sourceKey: 'session:focus', selectionReason: 'idle_fifo' });
+  });
+
+  it('latches ready report metadata even when user wins or exceeds the byte limit', () => {
+    const watched = report('one', 'session_state', 'report', 0);
+    const user: OperatorDispatchEvent = { type: 'user', text: 'large', arrival: 1, readyAt: 0 };
+    const ready = new WeakSet<OperatorDispatchEvent>();
+    const reasons = new WeakMap<OperatorDispatchEvent, NonNullable<import('./operator-dispatch.js').OperatorDispatchBatch['deadlineReason']>>();
+    const selected = selectOperatorDispatchBatch([watched, user], { continuationConsumed: false }, 0, 100,
+      DEFAULT_OPERATOR_DISPATCH_SCHEDULING, undefined, ready, reasons)!;
+    expect(selected.batch.sourceKey).toBe('user');
+    expect(ready.has(watched)).toBe(true);
+    expect(reasons.get(watched)).toBe('quiet');
+    const readyAgain = new WeakSet<OperatorDispatchEvent>();
+    const reasonsAgain = new WeakMap<OperatorDispatchEvent, NonNullable<import('./operator-dispatch.js').OperatorDispatchBatch['deadlineReason']>>();
+    expect(selectOperatorDispatchBatch([watched, user], { continuationConsumed: false }, 0, 2,
+      DEFAULT_OPERATOR_DISPATCH_SCHEDULING, undefined, readyAgain, reasonsAgain)).toBeUndefined();
+    expect(readyAgain.has(watched)).toBe(true);
+    expect(reasonsAgain.get(watched)).toBe('quiet');
+  });
+
+  it('keeps frozen batch members separate from new reports with each identity intact', () => {
+    const first = { ...report('one', 'session_state', 'first', 0), frozenBatchId: 'frozen', frozenPayload: 'payload', retryReadyAt: 0 };
+    const second = { ...report('one', 'session_state', 'second', 1), frozenBatchId: 'frozen', frozenPayload: 'payload', retryReadyAt: 0 };
+    const fresh = report('one', 'session_state', 'fresh', 2);
+    const selected = selectOperatorDispatchBatch([first, second, fresh], { continuationConsumed: false }, 0)!;
+    expect(selected.batch.batchId).toBe('frozen');
+    expect(selected.batch.payload).toBe('payload');
+    expect(selected.batch.events).toHaveLength(2);
+    expect(selected.batch.events[0]).toBe(first);
+    expect(selected.batch.events[1]).toBe(second);
+    expect(selected.remaining).toHaveLength(1);
+    expect(selected.remaining[0]).toBe(fresh);
+  });
+
+  it('revalidates the selected head by reference after same-source and competing arrivals', () => {
+    const clock = { now: () => 100, setTimeout, clearTimeout };
+    const queue = createOperatorDispatchQueue(DEFAULT_OPERATOR_DISPATCH_SCHEDULING, clock);
+    const event = { type: 'report' as const, reportType: 'session_state' as const,
+      conductorAgentId: 'one', issueUrl: 'https://example.com/1', text: 'first' };
+    queue.enqueueReport(event, 0);
+    queue.enqueueReport({ ...event, text: 'second' }, 0);
+    const state = { continuationConsumed: false };
+    const batch = queue.selectBatch(state, 100)!;
+    expect(batch.events).toHaveLength(2);
+    const first = batch.events[0];
+    const second = batch.events[1];
+    expect(queue.isBatchCurrent(batch, state)).toBe(true);
+    queue.enqueueReport({ ...event, text: 'third' }, 0);
+    expect(queue.isBatchCurrent(batch, state)).toBe(true);
+    const refreshed = queue.selectBatch(state, 100)!;
+    expect(refreshed.events).toHaveLength(3);
+    expect(refreshed.events[0]).toBe(first);
+    expect(refreshed.events[1]).toBe(second);
+    queue.enqueueReport({ ...event, reportType: 'open_question', conductorAgentId: 'two', text: 'question' }, 0);
+    expect(queue.isBatchCurrent(batch, state)).toBe(false);
+    expect(batch.events[0]).toBe(first);
+    expect(batch.events[1]).toBe(second);
+  });
+
+  it('does not leak focus counterfactual deadline latches into the real path', () => {
+    const clock = { now: () => 0, setTimeout, clearTimeout };
+    const events: Record<string, unknown>[] = [];
+    const queue = createOperatorDispatchQueue({ ...DEFAULT_OPERATOR_DISPATCH_SCHEDULING,
+      batchMaxWaitMs: 50, pushThreshold: 1,
+      reportWeights: { session_state: 1, open_question: 1, conductor_message: 1, idle_candidate: 1 },
+    }, clock, (event) => events.push(event));
+    const other = { type: 'report' as const, reportType: 'session_state' as const, reportId: 'other',
+      conductorAgentId: 'other', issueUrl: 'https://example.com/other', text: 'other' };
+    queue.enqueueReport(other, 0);
+    queue.enqueueReport({ ...other, reportId: 'focus', conductorAgentId: 'focus', text: 'focus' }, 0);
+    expect(queue.requestReports('focus')).toBe(true);
+    queue.setFocus('focus', 0);
+    expect(queue.selectBatch({ continuationConsumed: false }, 0)?.sourceKey).toBe('session:focus');
+    expect(events.filter((event) => event.type === 'report.deferred_by_focus')).toMatchObject([{ reportId: 'other' }]);
+    queue.reconcileReports!([{ event: { ...other, priority: 'normal', arrivalOrder: 0, firstQueuedAt: 0 }, readyAt: 100 }]);
+    queue.setFocus(undefined, 0);
+    const selected = queue.selectBatch({ continuationConsumed: false }, 50)!;
+    expect(selected.sourceKey).toBe('session:other');
+    expect(selected.deadlineReason).toBe('cap');
+  });
+
   it('selects user input first, then open questions, then one-shot session continuation', () => {
     const queue = [
       report('one', 'session_state'),

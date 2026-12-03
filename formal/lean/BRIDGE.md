@@ -92,3 +92,18 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 | selection・送信・ack・保存 | `unmapped`。gate 操作から配信の成功・停止後の回復を導かない。#855 の命題も変更しない。 |
 
 `ContractChecks.lean` の4行の表は4 state × 2 setter × 2 boolean 値の16単一遷移を固定値で計算する。`index.test.ts` は同じ表を TS で検査する。Boolean の組合せには網羅的だが、任意 trace・queue・TS/Lean の機械的同値性の証明ではない。型付き TS 呼出しの値と tag を前提とし、不正な JavaScript 値の実行時拒否は追加していない。queue と縦経路のテストは有限の runtime 観測であり、実 provider・process 間の保証ではない。
+
+## operator selector の局所契約
+
+`packages/operator-agent/src/dispatch/selection-transition-core/index.ts` の `selectPriority` と同居する `OperatorSelectionContract.selectPriority` は、呼出側が用意する分岐別の位置列から user / focus / OQ / continuation / normal・aged / fallback の優先順位を選ぶ。結果は `none` / `user` / 候補位置・理由・continuation 使用であり、送信を意味しない。内部 module の export であり、npm の新しい export はない。
+
+| 関心 | 対応と限界 |
+|---|---|
+| 候補の順序 | 外側の `selectOperatorDispatchBatch` は現行どおり分岐ごとに filter / stable sort し、元候補の位置を射影する。同一候補が複数の列に現れてよく、dedup しない。focus / continuation の一致は元候補順。`reportType === 'open_question'` と `priority === 'open_question'` は別条件。 |
+| 候補構築・実参照 | queue / selector が session grouping、時刻、ready latch と deadline metadata、frozen retry、実参照、UTF-8 byte 制限、選択後の current 判定を持つ。ready user があっても候補構築の latch は従来どおり行い、byte 超過時に report へ fallback しない。counterfactual の latch は別の WeakSet を使う。 |
+| `ScheduledDispatches` 等の上部性質 | 局所 core は選択後の commit・send 開始・結果・観測・公平性を扱わず `unmapped`。#855 の全体性質、主体間 event contract、保存や停止の保証は導かない。 |
+| frozen / retry | session ごとの候補と ready 期限は外部で準備する。上部 `frozen` / 単一 `retry` と operator の session ごとの意味・期限は粒度が異なり、全体の観測対応は未接続。既存 [`Composition.md`](Ensemble/AsIs/Composition.md) も参照。 |
+
+`ContractChecks.lean` の12個の `#guard` と `index.test.ts` の対応表は、分岐優先と重複位置等の固定有限例であり、全入力・全 trace の TS/Lean 同値性ではない。TypeScript の位置は `number`、Lean は `Nat` で、不正な外部生成値を拒否する validator はない。実行層が同じ候補配列から生成した有効な位置の射影を前提とする。候補順の正本は外側であり、Lean は時計や sort の数値意味をモデル化しない。
+
+公開 `selectOperatorDispatchBatch` の `number` には `NaN` や ±`Infinity` も入る。有限値に限定・正規化せず、元の分岐別 comparator を保つ。`operator-dispatch.test.ts` は NaN で共通 sort と分岐別 sort が異なる具体例、±Infinity と tie、複数件 batch の実参照を runtime で確認する。通常 runner での非有限値への到達性や外部 consumer の存在は未確認で、これらを defect と断定しない。
