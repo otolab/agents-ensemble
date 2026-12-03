@@ -25,7 +25,7 @@ harness は、ACP の permission 要求を tool 名で自動判定する。既�
 
 ## 承認の流れ
 
-承認は、worker の中の拡張・harness のポリシー・conductor・オペレータの順に、一段ずつ上がる（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。各段は `allow` / `deny` / `ask` のどれかを返し、`ask` は一つ上の段に渡す。判断によって `deny` を返すのは明らかなミスか攻撃に類する操作に限り、それ以外は拒否が妥当と考えた場合でも `ask` で上に渡す。ポリシーファイルに明示した `deny` は設定による確定で、この限りではない。
+承認は、worker の中の拡張・harness のポリシー・conductor・オペレータの順に、一段ずつ上がる（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。各段は `allow` / `deny` / `ask` のどれかを返し、`ask` は一つ上の段に渡す。
 
 1. **worker の中の拡張**：pi-permission-system がポリシーで判定する。`allow` / `deny` はその場で確定し、`ask` は確認（`select`）を出す。
 2. **pi-acp**：拡張の確認を ACP の permission 要求に変換して harness に送る。選択肢はすべて `allow_once` kind になり、各選択肢の意味は名前（`Yes`、`Yes, for this session`、`No` など）でしか区別できない。
