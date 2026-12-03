@@ -20,6 +20,7 @@
 | conductor dispatch lifecycle | [conductor-dispatch-lifecycle.md](conductor-dispatch-lifecycle.md) | 状態の正本、現行遷移、関数対応、利用者保証、transition core / 実行層、conductor–operator event contract |
 | conductor send の再接続・失敗後の recovery 設計 | [conductor-auth-reconnect.md](conductor-auth-reconnect.md) | 認証設定そのものの正本ではない |
 | 現行の技術構成 | [architecture.md](architecture.md) | 判断の履歴は ADR |
+| builtin Pi worker の動作制限・承認の流れ | [builtin-pi-worker-restrictions.md](builtin-pi-worker-restrictions.md) | 制限の層、harness・conductor・オペレータへのエスカレーション、保証しない範囲。設定ファイルの書き方は [config.md](config.md) |
 | 形式モデル | [作業規約](../formal/lean/README.md)、[抽象仕様](../formal/lean/Ensemble/Flow/Spec.lean) | Lean による dispatch フローのモデル |
 | 形式化の方法論（契約ベースの三層） | [contract-layers.md](contract-layers.md) | 上部・下部・中間の定義、循環、導入手順。導入の判断は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
 | テスト分類・実行方針 | [testing-strategy.md](testing-strategy.md) | unittest / integration / e2e |
@@ -61,6 +62,7 @@
 | [elements.md](elements.md) | skill、worker、profile、Issue、PR などの構成要素 |
 | [orchestrator.md](orchestrator.md) | conductor / orchestrator の責務の整理 |
 | [harness-events.md](harness-events.md) | harness の SessionLogEvent / SessionEvent と出力語彙 |
+| [builtin-pi-worker-restrictions.md](builtin-pi-worker-restrictions.md) | builtin Pi worker の制限の層、承認の流れ、保証しない範囲 |
 | [adr/](adr/README.md) | 設計判断の履歴（ADR）と不変性ルール |
 
 ## 開発者向け
