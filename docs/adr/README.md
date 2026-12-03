@@ -166,6 +166,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする） |
 | [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（合意済み、Issue #966 の PR で実装） |
 | [0094](0094-builtin-pi-worker-permission-extension.md) | builtin Pi worker の tool permission | accepted |
+| [0095](0095-builtin-pi-worker-restriction-layers-and-escalation.md) | builtin Pi worker の制限の層と承認エスカレーション | proposed（Issue #997。#978・#994 の実装時に accepted） |
 
 ## 追加するとき
 

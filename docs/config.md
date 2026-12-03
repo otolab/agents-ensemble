@@ -457,7 +457,7 @@ builtin の user settings と認証には、Pi conductor と同じ user resource
 
 builtin Pi worker は `@gotgenes/pi-permission-system` の固定版を CLI の `-e` で必ず読み込みます。利用者の `settings.json` に登録する必要はなく、他の拡張の探索も無効にはしません。既定ではすべての tool が `ask` です。起動時に `<agentDir>/extensions/pi-permission-system/config.json`（既定 `~/.ensemble/pi/extensions/pi-permission-system/config.json`）がなければ同梱の `{"permission":{"*":"ask"}}` を配置し、既存ファイルは上書きしません。このファイルを編集してポリシーを変更できます。
 
-`ask` は ACP の permission 要求として conductor に渡され、ensemble の permission フローで判断されます。自動判断される場合もあり、毎回オペレータに確認するわけではありません。project の拡張ポリシーは project が trust されている場合に読み込まれます。agentDir や project に任意の拡張を追加できるため、これは他の拡張を隔離する sandbox ではありません。必須拡張を読み込まずに使いたい場合は BYO Pi runtime を選んでください。conductor と BYO にはこの組み込みを適用しません。
+`ask` は ACP の permission 要求として conductor に渡され、ensemble の permission フローで判断されます。自動判断される場合もあり、毎回オペレータに確認するわけではありません。project の拡張ポリシーは project が trust されている場合に読み込まれます。agentDir や project に任意の拡張を追加できるため、これは他の拡張を隔離する sandbox ではありません。必須拡張を読み込まずに使いたい場合は BYO Pi runtime を選んでください。conductor と BYO にはこの組み込みを適用しません。制限の層全体、承認の流れ、保証しない範囲は [builtin Pi worker の動作制限](builtin-pi-worker-restrictions.md) を参照してください。
 
 利用者側にも同じ拡張を別パスで install している場合、自動 dedup はせず両方を読み込みます。同一版 46.1.0 の2コピーでは、両方を承認する場合に確認が2回発生し、command 名も `permission-system:1` / `permission-system:2`（auto-approve も同様）に変わることを確認しています。確認重複を避けるには worker を停止し、`<agentDir>/settings.json` や project の `.pi/settings.json` の `packages` / `extensions`、または利用者が追加した拡張の配置先を確認して、**利用者側の重複登録・コピーだけ**を自分で外してください。Pi CLI を利用する場合は `PI_CODING_AGENT_DIR` を同じ agentDir に合わせ、対応する source を指定した `pi remove <source>`（project 登録は `--local`）でも package 登録を外せます。policy の `config.json` や他の拡張は削除しないでください。ensemble は利用者のファイルを自動削除せず、必須同梱版も省略せず、`-ne` は付けません。任意の異版の二重読み込みについて互換性は保証しません。
 
