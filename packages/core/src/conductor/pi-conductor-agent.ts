@@ -1178,6 +1178,8 @@ async function createPiConductorSessionLocked(
             createToolSearchExtension(),
           ]
         : []),
+      // Compatibility decision: disabled delegates to Pi, without ensemble's
+      // prompts or split-turn merge. See https://github.com/otolab/agents-ensemble/issues/1004#issuecomment-7368296096
       ...(options.piChunkedCompaction?.enabled === false
         ? []
         : [

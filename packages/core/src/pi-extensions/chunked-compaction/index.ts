@@ -66,6 +66,7 @@ export function createChunkedCompactionExtension(
         ? preparation.turnPrefixMessages
         : [];
       if (
+        // Disabled delegates to Pi for compatibility; see issue #1004.
         options.enabled === false ||
         (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0)
       ) {
