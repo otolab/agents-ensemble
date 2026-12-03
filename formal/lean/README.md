@@ -11,6 +11,7 @@ dispatch フローの形式モデルを置く。Lean の Lake project はリポ�
 - `Ensemble/Oracle/`: 差分テスト用の executable。`ConductorTrace.lean` は共有 JSON fixture を読み、既存の下部契約を有限 trace で再生する。手順・比較範囲とズレは [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
 - `packages/operator-agent/src/watch/ack-transition-core/`: 1 回の watch ack 処理に限る同期コアと下部契約。有限 guard、対応する TS テスト、上部との未接続・保証外は [BRIDGE.md](BRIDGE.md#operator-watch-ack-の局所契約) を参照。
 - `packages/operator-agent/src/dispatch/hold-transition-core/`: 会話 / 手動 report の二つの hold gate と OR edge に限る同期コアと下部契約。実際の queue 移動と通知は外側に残す。対応と保証外は [BRIDGE.md](BRIDGE.md#operator-hold-の局所契約) を参照。
+- `packages/operator-agent/src/dispatch/selection-transition-core/`: 分岐別に順序づけた既存候補からの優先選択に限る同期コアと下部契約。候補構築・順序・clock・参照の責務と上部への未接続は [BRIDGE.md](BRIDGE.md#operator-selector-の局所契約) を参照。
 
 `AsIs.lean` と `ToBe.lean` は各ディレクトリの入口として使う。
 

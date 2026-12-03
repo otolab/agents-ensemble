@@ -17,6 +17,8 @@ roots = [
   "«operator-agent».src.watch.«ack-transition-core».ContractChecks",
   "«operator-agent».src.dispatch.«hold-transition-core».Contract",
   "«operator-agent».src.dispatch.«hold-transition-core».ContractChecks",
+  "«operator-agent».src.dispatch.«selection-transition-core».Contract",
+  "«operator-agent».src.dispatch.«selection-transition-core».ContractChecks",
 ]
 
 [[lean_exe]]
