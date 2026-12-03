@@ -15,6 +15,10 @@ export function renderCompiledPrompt(compiled: CompiledPrompt): string {
     }
   }
 
+  if (compiled.metadata?.outputSchema) {
+    blocks.push(`## Output Schema\n\n${JSON.stringify(compiled.metadata.outputSchema)}`);
+  }
+
   return blocks.join('\n\n').trim();
 }
 
@@ -45,8 +49,28 @@ function renderElement(element: Element): string {
     return element.content;
   }
 
-  if (element.type === 'message' && element.role !== 'tool') {
-    return typeof element.content === 'string' ? element.content : '';
+  if (element.type === 'message') {
+    if (element.role === 'tool') {
+      return JSON.stringify({
+        role: element.role,
+        name: element.name,
+        toolCallId: element.toolCallId,
+        kind: element.kind,
+        value: element.value,
+      });
+    }
+    return JSON.stringify({
+      role: element.role,
+      ...(element.name ? { name: element.name } : {}),
+      content: element.content,
+      ...(element.toolCalls ? { toolCalls: element.toolCalls } : {}),
+    });
+  }
+
+  if (element.type === 'json') {
+    return typeof element.content === 'string'
+      ? element.content
+      : JSON.stringify(element.content);
   }
 
   return '';
