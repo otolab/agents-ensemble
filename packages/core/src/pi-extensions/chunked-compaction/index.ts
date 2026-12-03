@@ -9,6 +9,7 @@ import {
   type Usage,
 } from '@earendil-works/pi-ai';
 import {
+  buildSessionProjection,
   convertToLlm,
   estimateTokens,
   serializeConversation,
@@ -118,7 +119,10 @@ export function createChunkedCompactionExtension(
           common,
         });
         const usage = combineUsage(history.usage, prefix.usage);
-        const { readFiles, modifiedFiles } = getFileLists(preparation.fileOps);
+        const { readFiles, modifiedFiles } = getFileLists(
+          preparation.fileOps,
+          previousExtensionFileLists(event),
+        );
         const summary =
           (prefix.summary ?? '') + formatFileOperationDetails(readFiles, modifiedFiles);
 
@@ -508,12 +512,49 @@ function estimateSerializedTokens(value: string): number {
   return Math.ceil(asciiCharacters / 4 + nonAsciiCodePoints);
 }
 
+interface FileLists {
+  readFiles: string[];
+  modifiedFiles: string[];
+}
+
+function previousExtensionFileLists(
+  event: SessionBeforeCompactEvent,
+): FileLists | undefined {
+  const previous = buildSessionProjection(event.branchEntries).entries.find(
+    (entry) => entry.sourceEntry.type === 'compaction' && entry.messages.length > 0,
+  )?.sourceEntry;
+  // Pi already includes native details, but skips extension details (#1004).
+  if (
+    previous?.type !== 'compaction' ||
+    !previous.fromHook ||
+    previous.summary !== event.preparation.previousSummary
+  ) return undefined;
+  const details = previous.details;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const record = details as Record<string, unknown>;
+  const keys = Object.keys(record);
+  // Legacy entries have no extension identity. Accept only our exact file-list shape.
+  if (
+    keys.length !== 2 ||
+    !keys.includes('readFiles') ||
+    !keys.includes('modifiedFiles') ||
+    !Array.isArray(record.readFiles) ||
+    !record.readFiles.every((path) => typeof path === 'string') ||
+    !Array.isArray(record.modifiedFiles) ||
+    !record.modifiedFiles.every((path) => typeof path === 'string')
+  ) return undefined;
+  return { readFiles: record.readFiles, modifiedFiles: record.modifiedFiles };
+}
+
 function getFileLists(
   fileOps: SessionBeforeCompactEvent['preparation']['fileOps'],
-): { readFiles: string[]; modifiedFiles: string[] } {
-  const modified = new Set([...fileOps.edited, ...fileOps.written]);
+  previous?: FileLists,
+): FileLists {
+  const modified = new Set([
+    ...fileOps.edited, ...fileOps.written, ...(previous?.modifiedFiles ?? []),
+  ]);
   return {
-    readFiles: [...fileOps.read]
+    readFiles: [...new Set([...fileOps.read, ...(previous?.readFiles ?? [])])]
       .filter((path) => !modified.has(path))
       .sort(),
     modifiedFiles: [...modified].sort(),

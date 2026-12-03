@@ -1,5 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -66,7 +67,67 @@ function userMessage(text: string): AgentMessage {
   return { role: 'user', content: [{ type: 'text', text }], timestamp: 0 };
 }
 
+function eventWithPreviousFiles(details: unknown, fromHook = true): SessionBeforeCompactEvent {
+  const manager = SessionManager.inMemory('/tmp');
+  const kept = manager.appendMessage(userMessage('kept'));
+  manager.appendCompaction('previous summary', kept, 100, details, fromHook);
+  manager.appendMessage(userMessage('new history'));
+  const e = event({ messagesToSummarize: [userMessage('new history')], previousSummary: 'previous summary' });
+  e.branchEntries = manager.getBranch();
+  return e;
+}
+
 describe('chunked compaction extension', () => {
+  it('merges compatible extension file lists with current operations, without mutating preparation', async () => {
+    const e = eventWithPreviousFiles({ readFiles: ['z.ts', 'old.ts', 'old.ts'], modifiedFiles: ['b.ts', 'changed.ts'] });
+    e.preparation.fileOps = { read: new Set(['a.ts', 'b.ts']), written: new Set(['z.ts']), edited: new Set(['changed.ts']) };
+    const result = await handler({})(e, fixture().context);
+    expect(result?.compaction?.details).toEqual({ readFiles: ['a.ts', 'old.ts'], modifiedFiles: ['b.ts', 'changed.ts', 'z.ts'] });
+    expect(result?.compaction?.summary).toBe('summary\n\n<read-files>\na.ts\nold.ts\n</read-files>\n\n<modified-files>\nb.ts\nchanged.ts\nz.ts\n</modified-files>');
+    expect([...e.preparation.fileOps.read]).toEqual(['a.ts', 'b.ts']);
+    expect([...e.preparation.fileOps.written]).toEqual(['z.ts']);
+  });
+
+  it.each([
+    undefined, null, [], { readFiles: ['x.ts'] },
+    { readFiles: ['x.ts'], modifiedFiles: [5] },
+    { readFiles: 'x.ts', modifiedFiles: [] },
+    { readFiles: ['x.ts'], modifiedFiles: [], foreign: true },
+  ])('ignores incompatible extension details %#', async details => {
+    const e = eventWithPreviousFiles(details);
+    const result = await handler({})(e, fixture().context);
+    expect(result?.compaction?.details).toEqual({ readFiles: [], modifiedFiles: [] });
+  });
+
+  it('does not reinterpret native compaction details already handled by Pi', async () => {
+    const e = eventWithPreviousFiles({ readFiles: ['native.ts'], modifiedFiles: [] }, false);
+    const result = await handler({})(e, fixture().context);
+    expect(result?.compaction?.details).toEqual({ readFiles: [], modifiedFiles: [] });
+  });
+
+  it('does not use an entry that does not match the prepared previous summary', async () => {
+    const e = eventWithPreviousFiles({ readFiles: ['not-selected.ts'], modifiedFiles: [] });
+    e.preparation.previousSummary = 'different summary';
+    const result = await handler({})(e, fixture().context);
+    expect(result?.compaction?.details).toEqual({ readFiles: [], modifiedFiles: [] });
+  });
+
+  it('uses the active projection rather than an older or unrelated branch', async () => {
+    const manager = SessionManager.inMemory('/tmp');
+    const kept = manager.appendMessage(userMessage('kept'));
+    manager.appendCompaction('old', kept, 100, { readFiles: ['old.ts'], modifiedFiles: [] }, true);
+    const fork = manager.getLeafId()!;
+    manager.appendMessage(userMessage('left'));
+    manager.appendCompaction('left summary', kept, 100, { readFiles: ['left.ts'], modifiedFiles: [] }, true);
+    manager.branch(fork);
+    manager.appendMessage(userMessage('right'));
+    manager.appendCompaction('right summary', kept, 100, { readFiles: ['right.ts'], modifiedFiles: [] }, true);
+    manager.appendMessage(userMessage('new history'));
+    const e = event({ messagesToSummarize: [userMessage('new history')], previousSummary: 'right summary' });
+    e.branchEntries = manager.getBranch();
+    const result = await handler({})(e, fixture().context);
+    expect(result?.compaction?.details).toEqual({ readFiles: ['right.ts'], modifiedFiles: [] });
+  });
   it('leaves compaction to Pi when disabled, including split turns', async () => {
     const f = fixture();
     const result = await handler({ enabled: false })(event({

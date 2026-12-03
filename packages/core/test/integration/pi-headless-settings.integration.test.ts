@@ -523,6 +523,58 @@ setInterval(() => {}, 60_000);
     expect(JSON.stringify(prefixMessage)).not.toContain('Distill the essentials');
   });
 
+  it.each([true, false])('carries file lists across repeated compaction and resume (enabled after resume: %s)', async enabled => {
+    await setupFixture();
+    await writeJson(join(ensembleProjectDir, 'settings.json'), {
+      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const agent = await PiConductorAgent.create(createOptions());
+    agents.push(agent);
+    const session = getSession(agent);
+    vi.spyOn(ModelRuntime.prototype, 'streamSimple')
+      .mockImplementationOnce(() => createSummaryStream('first checkpoint'))
+      .mockImplementationOnce(() => createSummaryStream('second checkpoint'))
+      .mockImplementationOnce(() => createSummaryStream('third checkpoint'));
+    const appendUser = (target: AgentSession, text: string) => target.sessionManager.appendMessage({
+      role: 'user', content: [{ type: 'text', text }], timestamp: Date.now(),
+    });
+    appendUser(session, 'original task');
+    session.sessionManager.appendMessage({
+      role: 'assistant', content: [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'src/a.ts' } }],
+      api: 'openai-completions', provider: 'fixture', model: 'fixture-model',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse', timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage({
+      role: 'toolResult', toolCallId: 'read-1', toolName: 'read',
+      content: [{ type: 'text', text: 'file contents' }], isError: false, timestamp: Date.now(),
+    });
+    appendUser(session, 'first retained');
+    const first = await session.compact();
+    expect(first).toMatchObject({ summary: 'first checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+    appendUser(session, 'second history');
+    appendUser(session, 'second retained');
+    const second = await session.compact();
+    expect(second).toMatchObject({ summary: 'second checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+    await agent.close();
+
+    const resumed = await PiConductorAgent.resume(agent.agentId, {
+      ...createOptions(), piChunkedCompaction: { enabled },
+    });
+    agents.push(resumed);
+    const resumedSession = getSession(resumed);
+    appendUser(resumedSession, 'third history');
+    appendUser(resumedSession, 'third retained');
+    const third = await resumedSession.compact();
+    if (enabled) {
+      expect(third).toMatchObject({ summary: 'third checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+    } else {
+      // Pi standard intentionally ignores previous extension details (#1004).
+      expect(third).toMatchObject({ summary: 'third checkpoint', details: { readFiles: [], modifiedFiles: [] } });
+    }
+  });
+
   it('does not persist a checkpoint when the Pi session aborts compaction', async () => {
     await setupFixture();
     await writeJson(join(ensembleProjectDir, 'settings.json'), {
