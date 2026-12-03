@@ -25,6 +25,8 @@ import {
   isConductorDispatchCompletedCore,
   stepConductorCore,
   type ConductorCoreState,
+  type OperatorStartData,
+  type OperatorStartEffect,
 } from './transition-core/index.js';
 
 export type ConductorDispatchState =
@@ -297,6 +299,23 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
   markSendStarted(lease: ConductorDispatchLease<T>, sourceKey: string, events: readonly ConductorSessionEvent[]): void {
     this.assertActiveLease(lease, 'send');
     this.applyCoreEvent({ type: 'send.started', attemptId: lease.attemptId, sourceKey, events });
+  }
+
+  /** Return the local operator marker; no notification or external receipt is emitted. */
+  markOperatorSendStarted(lease: ConductorDispatchLease<T>, input: OperatorStartData): OperatorStartEffect {
+    this.assertActiveLease(lease, 'send');
+    assertBoundaryValue(input as unknown);
+    const transition = stepConductorCore(this.coreState, {
+      ...input, type: 'operator.send.started', attemptId: lease.attemptId,
+    });
+    const effect = transition.effects[0];
+    if (transition.effects.length !== 1 || effect?.kind !== 'observation' ||
+        effect.observation.type !== 'operator.send.startMarker') {
+      throw new Error('Operator send start did not produce its marker.');
+    }
+    const result: OperatorStartEffect = { kind: 'observation', observation: effect.observation };
+    this.coreState = transition.state;
+    return result;
   }
 
   /** Only for a matching attempt whose actual send was not started. */

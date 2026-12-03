@@ -65,6 +65,22 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。
 
+## operator の send 開始 marker
+
+`runTtyConversation` は commit 後の実 batch を検証し、全 user / report occurrence を順序付き DTO に射影する。`sendOperatorWithReconnect` は既存の callbacks と method / receiver を準備してから `ConductorDispatchLifecycle.markOperatorSendStarted` を呼び、捕捉した `agent.send` を呼ぶ。`stepConductorCore` の `operator.send.started` は matching non-inbox lease の `sendStartedAttemptId` と `operator.send.startMarker` observation を返す。lifecycle は effect を返し runner が局所保持・結果処理の source として消費する。外部 event stream、相手への receipt、永続 ledger は作らない。既存 conductor の `send.started` / `dispatched`、最終検証前のログ `conductor.send.started`、結果後の report `batch.sent` は別である。
+
+DTO の position はその attempt 内の occurrence、attempt ID は lifecycle instance 内、任意 reportId と conductorAgentId は現存値であり、いずれも Flow `EventId` と無条件に同一視しない。reportId の空文字と不在を保持する。commit 時の参照・frozen ID / payload は watch owner が持ち、user / report 内容を DTO に複製しない。`Contract.lean` の `stepOperatorMarker` は lease guard と marker list の局所射影だけ。`ContractChecks.lean` と TS test の有限例は一致の根拠であって、TS / Lean 全入力同値ではない。Lean の `Nat` と TS の `number` / string ID の変換・同一性は未定義。
+
+| 関心 | 対応 / 未接続 |
+|---|---|
+| selector → 開始 | selection core の位置を queue が実参照へ戻し、commit / 再検証後に runner が DTO を作る。DTO 全 occurrence の有限 runtime 例を検査するが、Flow 全 member coverage の証明ではない。 |
+| hold → 開始 | hold core は queue gate を決め、runner は既存 queue を選択する。gate から send / 外部配送は導けない。 |
+| send 結果 → ack | 既存結果処理が report ID を ack core / watch 保存に渡す。ack は相手 conductor の回答 receipt ではない。未完了 report retry は新 attempt、reconnect / ack retry は開始ではない。 |
+| `Flow.Observation.dispatched` | **unmapped**。marker 後に call の throw / callable proxy / process crash が起き、本体未到達でも marker が残り得る。#855 / ADR の実開始の意味を論理 marker に読み替えず、marker の存在から実開始、provider 受理・完了、各 SDK 試行を証明しない。 |
+| 主体間 handoff | UDS の queue 受理、watch の poll / persist / operator queue、operator 自身の model send は別端点。ID の cross-process correlation、全 trace refinement・公平性・exactly-once は未証明。 |
+
+marker 失敗は checked transition の state 代入前で、runner は agent を呼ばず、finish 済み user を rollback せず未送信参照を隔離し reservation release / lease settle / confirmation を各1回試みる。report の durable freeze は巻き戻さない。`holdUnsent` は best effort であり、cleanup failure や process crash を含む無条件の保持・解放保証ではない。重複 marker の effect 再生成と `abortUnsent` の guard は既存挙動を変更していない。
+
 ## operator watch ack の局所契約
 
 `packages/operator-agent/src/watch/ack-transition-core/index.ts` の `createAckState` / `stepAck` と、同じディレクトリの `OperatorAckContract.initialState` / `step` は、1 回の ack 処理の状態・試行数・次操作を対応させる。`operator-watch-ack.ts` の `retryOperatorWatchAcknowledgement` が effect を実行する。これは内部モジュールの export であり npm package の公開 API は追加しない。

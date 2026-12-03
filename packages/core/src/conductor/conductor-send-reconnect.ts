@@ -6,6 +6,9 @@ import {
   type ConductorSendResult,
 } from './conductor-agent.js';
 import { isConductorSendAuthError } from './conductor-auth.js';
+import type { ConductorDispatchLease, ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
+import type { BoundaryCompatible, BoundaryRoot } from './transition-core/boundary-value.js';
+import type { OperatorStartData, OperatorStartEffect } from './transition-core/conductor-transition-core.js';
 
 /** セッション中に `ConductorAgent` インスタンスを差し替え可能にする holder。 */
 export interface ConductorAgentHandle {
@@ -246,6 +249,77 @@ export async function sendConductorWithReconnect(
   }
 
   return result;
+}
+
+/** Synchronous preparation status; the promise retains the normal helper's rejection semantics. */
+export type OperatorSendInvocation =
+  | { kind: 'started'; effect: OperatorStartEffect; result: Promise<ConductorSendResult> }
+  | { kind: 'preparationRejected'; result: Promise<ConductorSendResult> }
+  | { kind: 'markerRejected'; error: unknown };
+
+/**
+ * Operator-only near-call marker. Keep the await/reconnect body aligned with
+ * sendConductorWithReconnect: an extra async wrapper changes race ordering.
+ * A marker is not proof that a callable proxy or process reached send's body.
+ */
+export function sendOperatorWithReconnect<T extends BoundaryRoot & BoundaryCompatible<T>>(
+  handle: ConductorAgentHandle,
+  message: string,
+  options: ConductorSendReconnectOptions & ConductorSendCallbacks,
+  lifecycle: ConductorDispatchLifecycle<T>,
+  lease: ConductorDispatchLease<T>,
+  start: OperatorStartData,
+): OperatorSendInvocation {
+  const status: { effect?: OperatorStartEffect; failure?: { error: unknown } } = Object.create(null);
+  const result = (async (): Promise<ConductorSendResult> => {
+    const sendCallbacks: ConductorSendCallbacks = {
+      onToolCallStarted: options.onToolCallStarted,
+      onToolCallCompleted: options.onToolCallCompleted,
+      onOutputPhase: options.onOutputPhase,
+      history: options.history,
+    };
+    const conductor = handle.conductor;
+    const send = conductor.send;
+    const apply = Reflect.apply;
+    const args = [message, sendCallbacks] as const;
+    try {
+      status.effect = lifecycle.markOperatorSendStarted(lease, start);
+    } catch (error) {
+      status.failure = { error };
+      throw error;
+    }
+    const sendResult = await apply(send, conductor, args);
+    const reconnectReason = isConductorSendAuthError(sendResult)
+      ? 'auth'
+      : isConductorSendTransportError(sendResult)
+        ? 'transport'
+        : undefined;
+    const reconnectSignal =
+      options.signal && options.retrySuppressionSignal
+        ? AbortSignal.any([options.signal, options.retrySuppressionSignal])
+        : options.signal ?? options.retrySuppressionSignal;
+    if (!reconnectReason || reconnectSignal?.aborted) return sendResult;
+    try {
+      await reconnectConductorAgent(handle, {
+        conductorAgentFactory: options.conductorAgentFactory,
+        conductorOptions: options.conductorOptions,
+        source: 'automatic',
+        signal: reconnectSignal,
+        onReconnectAttempt: resolveReconnectAttempt(options, reconnectReason),
+        onReconnectComplete: resolveReconnectComplete(options, reconnectReason),
+      });
+    } catch {
+      return sendResult;
+    }
+    return sendResult;
+  })();
+  if (status.failure) {
+    // The caller handles this synchronously as unsent; prevent an unhandled rejection.
+    void result.catch(() => {});
+    return { kind: 'markerRejected', error: status.failure.error };
+  }
+  if (!status.effect) return { kind: 'preparationRejected', result };
+  return { kind: 'started', effect: status.effect, result };
 }
 
 function throwIfReconnectAborted(signal?: AbortSignal): void {

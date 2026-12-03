@@ -119,6 +119,14 @@ C-1 の責務表として、現行の読み書きと外部境界を対応づけ�
 
 `runConductorSessionDriver` 全体は pure reducer ではない。`Promise`、`AbortSignal`、listener、外部 agent、reconnect、event logging、recovery inbox I/O と session shutdown を含む。選択や reservation を実際の send・結果・外部副作用と同一視しない。
 
+## operator-agent の開始 marker
+
+`runTtyConversation` は選択・reservation・send lease の後、watch commit と最終検証を行い、committed batch の user / report 全 occurrence を位置付き DTO にする。user の provisional finish 後、`sendOperatorWithReconnect` は callbacks と `agent.send` の method / receiver を準備し、`markOperatorSendStarted` を呼んでから捕捉した method を一回呼ぶ。marker の observation は runner の local return であり、外部通知や delivery receipt ではない。attempt は lifecycle instance 内、position は batch 内の名前であり、reportId は存在する場合の実値を保持する。
+
+marker と agent 本体到達の間には call の throw、callable proxy、process crash 等の隙間がある。marker は provider の受理・処理・完了、SDK 内部の各試行、UDS 受理を意味せず、#855 / ADR の実 send 開始との厳密な対応も未証明。最終検証前の `conductor.send.started` ログや結果後の `batch.sent` と同一視しない。型と対応の限界は [BRIDGE](../formal/lean/BRIDGE.md#operator-の-send-開始-marker) を参照する。
+
+marker 自体が失敗した場合は agent を呼ばず、finish 済み user を rollback せず参照を未送信 attention に隔離し、予約 release・lease settle / confirmation を既存 `holdUnsent` で各一回試みる。report の durable freeze は巻き戻さない。cleanup は best effort であり、process crash や cleanup failure 時の無条件の保持・解放は保証しない。helper 準備の getter 失敗と send の同期 throw / reject は従来の `send_rejected` unknown として扱う。
+
 ## 入力 EOF と session 停止の現行実装
 
 以下は現行 CLI のコード経路を記したもので、EOF 時の終了を利用者に約束する契約ではない。
@@ -181,7 +189,7 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 
 選択 / schedule と実 send 開始は別段階として扱い、選択だけで provider send の成功や完了を意味させない。一方、#855 の `ScheduledDispatches` は `.schedule id` の遷移内に、実 send 開始を指す `Observation.dispatched` を要求する。具体遷移列を一つの抽象 `.schedule` に対応づける案はあるが、中断・停止・無限待機を含む全 trace と公平性を検証していないため、現時点で同値性や整合を証明したとは言えない。#855 の性質や `dispatched` の意味を変えず、この抽象化候補と未証明条件を明示する。operator 合意の記録差も未解決であり、どちらの記録も書き換えない。
 
-形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send 要求の payload pass-through と inbox の局所射影を扱い、payload-free control 移行、send 開始・結果・未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
+形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send 要求の payload pass-through、inbox、operator 開始 marker の局所射影を扱う。payload-free control 移行、実 send 開始と marker の厳密対応、結果・未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
 
 ## Conductor と operator のイベント契約（初版）
 

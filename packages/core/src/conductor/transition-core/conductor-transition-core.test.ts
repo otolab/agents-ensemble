@@ -34,6 +34,28 @@ function permission(id: string): SessionEvent {
 }
 
 describe('stepConductorCore', () => {
+  it('records operator occurrences only for the matching normal send lease', () => {
+    const initial = createConductorCoreState();
+    const leased = stepConductorCore(initial, { type: 'send.requested', attemptId: 'a', id: 1, payload: null }).state;
+    const event = { type: 'operator.send.started' as const, domain: 'operator-agent' as const,
+      attemptId: 'a', sourceKey: 'session:x', members: [
+        { kind: 'user' as const, position: 0 },
+        { kind: 'report' as const, position: 1, conductorAgentId: 'x', reportId: '' },
+        { kind: 'report' as const, position: 2, conductorAgentId: 'x' },
+      ] };
+    expect(stepConductorCore(initial, event).effects).toEqual([]);
+    expect(stepConductorCore(leased, { ...event, attemptId: 'other' }).state).toBe(leased);
+    const started = stepConductorCore(leased, event);
+    expect(started.state.sendStartedAttemptId).toBe('a');
+    expect(started.effects).toEqual([{ kind: 'observation', observation: {
+      ...event, type: 'operator.send.startMarker',
+    } }]);
+    expect(stepConductorCore(started.state, event).effects).toEqual(started.effects);
+    const inboxLease = { ...leased, lease: { kind: 'send' as const, purpose: 'durableInbox' as const,
+      attemptId: 'a', payload: null } };
+    expect(stepConductorCore(inboxLease, event).effects).toEqual([]);
+  });
+
   it('rejects a non-finite computed reminder without mutating its finite input', () => {
     const state = createConductorCoreState({ dispatchHold: true, currentTime: 0, dispatchHoldReminderIntervalMs: Number.MAX_VALUE });
     expect(() => stepConductorCore(state, { type: 'tick', time: Number.MAX_VALUE })).toThrow(/non-finite/);

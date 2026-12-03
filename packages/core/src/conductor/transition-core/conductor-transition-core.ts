@@ -101,7 +101,26 @@ export interface CursorBootstrapProjection {
   readonly completedThisDriver: boolean;
 }
 
+/** Operator batch occurrences, not globally stable or durable event IDs. */
+export type OperatorStartMember =
+  | { readonly kind: 'user'; readonly position: number }
+  | { readonly kind: 'report'; readonly position: number; readonly conductorAgentId: string; readonly reportId?: string };
+
+export interface OperatorStartData {
+  readonly domain: 'operator-agent';
+  readonly sourceKey: string;
+  readonly members: readonly OperatorStartMember[];
+}
+
+/** Local pre-invocation marker; it is not an external delivery receipt. */
+export type OperatorStartObservation = OperatorStartData & {
+  readonly type: 'operator.send.startMarker';
+  readonly attemptId: string;
+};
+export type OperatorStartEffect = { readonly kind: 'observation'; readonly observation: OperatorStartObservation };
+
 export type ConductorCoreObservation =
+  | OperatorStartObservation
   | ConductorInboxCoreObservation
   | { type: 'accepted'; event: SessionEvent; stored: boolean }
   | {
@@ -246,6 +265,7 @@ export type ConductorCoreEvent =
       sourceKey: string;
       events: readonly SessionEvent[];
     }
+  | (OperatorStartData & { type: 'operator.send.started'; attemptId: string })
   | {
       type: 'send.result';
       attemptId: string;
@@ -519,6 +539,25 @@ export function stepConductorCore(
             events: event.events,
           }),
         ],
+      };
+    }
+    case 'operator.send.started': {
+      if (
+        state.lease?.kind !== 'send' ||
+        state.lease.purpose === 'durableInbox' ||
+        state.lease.attemptId !== event.attemptId
+      ) {
+        return { state, effects: EMPTY_EFFECTS };
+      }
+      return {
+        state: { ...state, sendStartedAttemptId: event.attemptId },
+        effects: [observation({
+          type: 'operator.send.startMarker',
+          domain: event.domain,
+          attemptId: event.attemptId,
+          sourceKey: event.sourceKey,
+          members: event.members,
+        })],
       };
     }
     case 'send.result': {

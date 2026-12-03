@@ -210,4 +210,45 @@ def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
             { state := state, actions := [] }
       | none => { state := state, actions := [] }
 
+/-- Operator batch occurrence の局所射影。位置は attempt 内のみで永続 ID ではない。 -/
+inductive OperatorStartMember where
+  | user (position : Nat)
+  | report (position : Nat) (conductorId : Nat) (reportId : Option Nat)
+  deriving DecidableEq, Repr
+
+/-- normal / durable-inbox lease の区別を含む開始 marker 射影。 -/
+structure OperatorMarkerState where
+  /-- attempt と、durable inbox の lease かどうか。 -/
+  lease : Option (AttemptId × Bool)
+  /-- local marker の attempt。 -/
+  started : Option AttemptId
+  deriving DecidableEq, Repr
+
+/-- owner と source は局所 fixture の `Nat`。TS string ID との変換は未定義。 -/
+structure OperatorMarker where
+  attempt : AttemptId
+  source : Nat
+  members : List OperatorStartMember
+  deriving DecidableEq, Repr
+
+/-- 開始 marker の state と、順序を保った一つの observation。 -/
+structure OperatorMarkerTransition where
+  state : OperatorMarkerState
+  observations : List OperatorMarker
+  deriving DecidableEq, Repr
+
+/--
+matching non-inbox lease だけを更新し、DTO をそのまま返す局所遷移。
+同じ marker の再入力は observation を再生成する。実 `agent.send` の呼出し、
+外部受理、例外、停止、永続化、Flow の `dispatched` との対応は扱わない。
+-/
+def stepOperatorMarker (state : OperatorMarkerState) (marker : OperatorMarker) :
+    OperatorMarkerTransition :=
+  match state.lease with
+  | some (attempt, false) =>
+      if attempt == marker.attempt then
+        { state := { state with started := some marker.attempt }, observations := [marker] }
+      else { state := state, observations := [] }
+  | _ => { state := state, observations := [] }
+
 end ConductorTransitionContract
