@@ -172,6 +172,19 @@ describe('chunked compaction extension', () => {
     expect(f.streamSimple).not.toHaveBeenCalled();
   });
 
+  it('cancels if the history checkpoint leaves no room for the prefix', async () => {
+    const failureState: { errorMessage?: string } = {};
+    const f = fixture([response('s'.repeat(400_000))]);
+    const result = await handler({ failureState })(event({
+      messagesToSummarize: [userMessage('history')],
+      turnPrefixMessages: [userMessage('prefix')],
+      isSplitTurn: true,
+    }), f.context);
+    expect(result).toEqual({ cancel: true });
+    expect(f.streamSimple).toHaveBeenCalledTimes(1);
+    expect(failureState.errorMessage).toContain('Previous compaction summary exceeds');
+  });
+
   it('cancels without persisting a partial summary on prefix failure', async () => {
     const failureState: { errorMessage?: string } = {};
     const failed = { ...response(''), stopReason: 'error' as const, errorMessage: 'provider failure' };
