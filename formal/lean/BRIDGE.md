@@ -1,12 +1,15 @@
-# 下部契約パイロットの対応表
+# 下部契約の対応表
 
-Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) の conductor
-transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
-本表は #955 の対応と #956 の境界整備を記録し、上下の同値や実行 trace の refinement を主張しない。
+上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
+本表は上下の同値や実行 trace の refinement を主張しない。
+
+## conductor transition core
+
+Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロットと #956 の境界整備を扱う。
 `packages/core/src/conductor/transition-core/index.ts` は今回の内部 import 入口として追加し、
 既存の本番 call site をこの barrel 経由に切り替えた。npm package exports や外部利用者向け API は追加していないが、既存の `@agents-ensemble/core/operator-runtime` が公開する `ConductorDispatchLifecycle` は payload の型制約と実行時拒否が変わる。
 
-## 対応
+### 対応
 
 | 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
@@ -15,7 +18,7 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 | `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
 | 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
-## 公開境界の棚卸し（#956）
+### 公開境界の棚卸し（#956）
 
 `transition-core/index.ts` の定数以外の conductor / inbox 公開関数は共通 wrapper で**全引数と正常戻り値**を検証する。`create*State` の初期値、各 `step` の state / event / state・effect、選択・判定・射影 helper の引数と戻り値も対象。出力検証には、有限値の加算が overflow する場合も含む。値を変更せず再投入時に再検証する。内部 reducer を直接 import するコードは公開境界外であり、この wrapper の保証は及ばない。
 
@@ -29,21 +32,21 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 
 `CursorBootstrapProjection.status` の `'unknown'` は文字列リテラルであり、未検証 `unknown` 型ではない。
 
-### 値域と wire
+#### 値域と wire
 
 値域は `undefined`、`null`、boolean、string、有限 number、穴のない通常配列、通常または null prototype の plain object。共有は許可し、循環、Proxy、accessor、symbol / 非列挙 key、配列の追加 property、非有限数と特殊 prototype は拒否する。optional property の不在と存在する `undefined`、`null`、`-0`、object prototype を区別する。property の writable / configurable 等と参照同一性は wire の保証外（通常経路の参照は維持）。
 
 wire は `version`、`root` と平坦な node table からなる tagged JSON。文字列と object key は UTF-16 code unit の整数列で、Lean JSON parser が孤立 surrogate を U+FFFD に置換する問題を避ける。Lean の `Wire.fromJson` / `toJson` は node / graph の検証と表現を持ち、`WireValid` はその Lean 側往復を条件とする。`ContractChecks.lean` は wire fixture の実行確認と、有効な wire payload の保持定理を置き、TS ↔ Lean の fixture は `boundary-wire-lean.test.ts` を使う。これは有限個のテストであり、TS validator と Lean parser が任意の malformed JSON や任意の値で一致するという証明ではない。特に Lean の JSON 数値表現は JavaScript の `-0` や丸めをそのままモデル化しないため、生成された正規 wire を用いる。既存の ACP、送信本文、watch state の serialization は変更しない。
 
-## ズレの分類
+### ズレの分類
 
-### C — 境界の型
+#### C — 境界の型
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
 ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
 
-### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
+#### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
 TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discardedItemIds`、`batches[].itemIds` の四箇所を照合する。commit 済み discard の ID は tombstone に残り、同じ ID の再取り込みを拒否する。`conductor-inbox-transition-core.test.ts` の discard test（1136–1144 行）はこの拒否を確認している。
 
@@ -55,9 +58,24 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 上記の比較条件と未検証範囲を保ち、A/B の裁定は完了済みとして扱う。string ID と `Nat` の対応未定義は別の C として残す。
 
-## 下部 Lean が扱わないもの
+### 下部 Lean が扱わないもの
 
 - `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。
+
+## operator watch ack の局所契約
+
+`packages/operator-agent/src/watch/ack-transition-core/index.ts` の `createAckState` / `stepAck` と、同じディレクトリの `OperatorAckContract.initialState` / `step` は、1 回の ack 処理の状態・試行数・次操作を対応させる。`operator-watch-ack.ts` の `retryOperatorWatchAcknowledgement` が effect を実行する。これは内部モジュールの export であり npm package の公開 API は追加しない。
+
+| 上部・実行層の関心 | 対応と限界 |
+|---|---|
+| `NoAutomaticInputReplay` | `unmapped`。ack core は user input や送信を扱わず、上部の非再送性を証明しない。実行層は ack のみ再試行するが、この局所契約だけでは runner 全体の挙動を導けない。 |
+| `ResumeWatchPreservesReportHold` / operator の `ReleaseIndependent` | `unmapped`。hold・解除操作をこの core は持たない。 |
+| `NoEventLoss` など合成性質 | `unmapped`。保存、配信、プロセス間 handoff を含む上部性質は局所 ack の結果から導けない。 |
+| ack の成功 / 失敗・待機結果 | `stepAck` / `OperatorAckContract.step` の局所対応。実 Error、callback の例外、時間、EOF / signal、保存と lock は async adapter と呼出側に残る。effect 実行や永続化の成功を Lean は保証しない。 |
+
+`ContractChecks.lean` の `#guard` は初期 state と具体的な列（初回成功、失敗後の待機と停止、2 回失敗後の成功、4 回失敗と terminal 再開始）に限る。探索ではなく、列の長さは最大 9 event、試行数 0〜4、retry 数 0〜3、待機は 5,000 ms の例である。`index.test.ts` に同じ列を並記する。`initialStart` は開始の 1 遷移だけの定理で、`#print axioms` は `propext` のみ。これは全 trace の性質や TS との同値性ではない。`operator-watch-ack.test.ts` は実 adapter と既存 waiter の個別ケースを検査し、runtime 全体の網羅を主張しない。
+
+**境界型の C**: Lean の計数は `Nat`、TS の `AckState` は `number` であり、不正な値を実行時に拒否しない。対応を主張するのは初期状態から adapter が effect に応じて結果を返す列であり、任意の外部生成 state についての同値性は未検証。未接続とズレは失敗条件にしない。
