@@ -8,16 +8,18 @@ import type { CursorBootstrapState } from './cursor-bootstrap-state.js';
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
 import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
-import { runConductorSessionDriver } from './conductor-session-driver.js';
+import { runConductorSessionDriver, type ConductorDispatchPayload } from './conductor-session-driver.js';
 import type { SessionEvent } from './session/session-event.js';
 import { createSetDispatchHoldTool } from '../dispatch/set-dispatch-hold-tool.js';
 import {
   bufferDispatchHoldEvents,
   createDispatchHoldState,
   pruneStalePermissionEvents,
+  visibleHeldEvents,
   type DispatchHoldChange,
 } from './session/dispatch-hold.js';
 import { SessionEventQueue } from './session/session-event-queue.js';
+import { createDispatchHoldReminderMonitor } from './session/dispatch-hold-reminder-monitor.js';
 
 const TEST_ISSUE = {
   owner: 'org',
@@ -33,6 +35,13 @@ const { mockResume, mockCreate } = vi.hoisted(() => ({
   mockResume: vi.fn(),
   mockCreate: vi.fn(),
 }));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail; });
+  return { promise, resolve, reject };
+}
 
 function createWorkerSessionStub(runningCount = 0) {
   return {
@@ -464,39 +473,73 @@ describe('runConductorSessionDriver', () => {
       text: 'send already leased',
     };
     eventQueue.enqueue(operatorMessage);
+    const later: SessionEvent = { type: 'operator.message', text: 'arrived after lease' };
     const trace: string[] = [];
+    let resolveSend!: (result: { runId: string; status: 'finished'; result: string }) => void;
+    const sendGate = new Promise<{ runId: string; status: 'finished'; result: string }>(resolve => { resolveSend = resolve; });
+    let resolveLate!: () => void;
+    const lateObserved = new Promise<void>(resolve => { resolveLate = resolve; });
     const send = vi.fn().mockImplementation(() => {
       trace.push('agent.send');
-      return Promise.resolve({
-        runId: 'run-operator',
-        status: 'finished',
-        result: 'sent',
-      });
+      return sendGate;
     });
     const conductor = {
       agentId: 'agent-1',
       send,
       close: vi.fn(),
     } as unknown as ConductorAgent;
-
-    const result = await runConductorSessionDriver({
-      ...createDriverOptions({ eventQueue, conductor }),
-      skipInitialSend: true,
-      shutdownSignal: shutdown.signal,
-      onOperatorDispatched: (events) => {
-        expect(events).toEqual([operatorMessage]);
-        expect(eventQueue.snapshot()).toEqual([]);
-        trace.push('queue.removed');
-        shutdown.abort();
-      },
-      onSendStarted: () => {
-        trace.push('send.started');
-      },
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const markStarted = lifecycle.markSendStarted.bind(lifecycle);
+    const markSpy = vi.spyOn(lifecycle, 'markSendStarted').mockImplementation((...args) => {
+      trace.push('core.send.started');
+      return markStarted(...args);
     });
+    const release = vi.spyOn(inbox, 'release');
+    const settled = vi.fn();
+    const completed = vi.fn();
+    const late = vi.fn(() => resolveLate());
+    try {
+      const result = await runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor }),
+        skipInitialSend: true,
+        shutdownSignal: shutdown.signal,
+        operatorCanInspectRecovery: true,
+        recoveryInbox: inbox,
+        dispatchLifecycle: lifecycle,
+        onDispatchBatchSettled: settled,
+        onSendComplete: completed,
+        onLateSendComplete: late,
+        onOperatorDispatched: (events) => {
+          expect(events).toEqual([operatorMessage]);
+          expect(eventQueue.snapshot()).toEqual([]);
+          trace.push('queue.removed');
+          eventQueue.enqueue(later);
+          shutdown.abort();
+        },
+        onSendStarted: () => { trace.push('send.started'); },
+      });
 
-    expect(trace).toEqual(['queue.removed', 'send.started', 'agent.send']);
-    expect(send).toHaveBeenCalledOnce();
-    expect(result.stopReason).toBe('interrupted');
+      expect(trace).toEqual(['queue.removed', 'send.started', 'core.send.started', 'agent.send']);
+      expect(markSpy).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(result.stopReason).toBe('interrupted');
+      expect(eventQueue.snapshot()).toEqual([later]);
+      expect(release).toHaveBeenCalledOnce();
+      expect(inbox.list()).toEqual([]);
+      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(settled.mock.calls[0]![0]).toMatchObject({ events: [operatorMessage], error: expect.any(Error) });
+      expect(completed).not.toHaveBeenCalled();
+
+      resolveSend({ runId: 'run-operator', status: 'finished', result: 'sent' });
+      await lateObserved;
+      expect(late).toHaveBeenCalledOnce();
+      expect(completed).not.toHaveBeenCalled();
+      expect(settled).toHaveBeenCalledOnce();
+      expect(eventQueue.snapshot()).toEqual([later]);
+      expect(lifecycle.confirmationRequired).toBe(true);
+    } finally { inbox.dispose(); }
   });
 
   it('summarizes the sources of a regular conductor inbound batch', async () => {
@@ -2303,6 +2346,102 @@ describe('runConductorSessionDriver', () => {
     }
   });
 
+  it('uses independent reconnect and confirmation gates with controlled resume barriers', async () => {
+    const queue = new SessionEventQueue();
+    const failed: SessionEvent = { type: 'operator.message', text: 'failed original' };
+    const later: SessionEvent = { type: 'operator.message', text: 'arrived during automatic resume' };
+    const latest: SessionEvent = { type: 'operator.message', text: 'arrived during manual resume' };
+    queue.enqueue(failed);
+    const shutdown = new AbortController();
+    const inbox = new ConductorRecoveryInbox();
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const autoEntered = deferred<void>();
+    const autoResume = deferred<ConductorAgent>();
+    const failedManualEntered = deferred<void>();
+    const failedManual = deferred<ConductorAgent>();
+    const successManualEntered = deferred<void>();
+    const successManual = deferred<ConductorAgent>();
+    const attention = deferred<void>();
+    const laterSendEntered = deferred<void>();
+    const laterSend = deferred<{ runId: string; status: 'finished' }>();
+    const delivered = deferred<void>();
+    mockResume
+      .mockImplementationOnce(() => { autoEntered.resolve(); return autoResume.promise; })
+      .mockImplementationOnce(() => { failedManualEntered.resolve(); return failedManual.promise; })
+      .mockImplementationOnce(() => { successManualEntered.resolve(); return successManual.promise; });
+    const originalSend = vi.fn(async () => ({
+      runId: 'failed', status: 'error' as const,
+      error: { code: 'transport', message: 'transport error' },
+    }));
+    const resumedSend = vi.fn((message: string) => {
+      expect(message).toContain(later.text);
+      expect(message).toContain(latest.text);
+      expect(message).not.toContain(failed.text);
+      laterSendEntered.resolve();
+      return laterSend.promise;
+    });
+    const conductor = { agentId: 'agent-1', send: originalSend, close: vi.fn() } as unknown as ConductorAgent;
+    const resumed = { agentId: 'agent-1', send: resumedSend, close: vi.fn() } as unknown as ConductorAgent;
+    const waitForState = (state: string) => new Promise<void>(resolve => {
+      const unsubscribe = lifecycle.subscribe(() => {
+        if (lifecycle.state === state) { unsubscribe(); resolve(); }
+      });
+    });
+    const driver = runConductorSessionDriver({
+      ...createDriverOptions({ eventQueue: queue, conductor }),
+      skipInitialSend: true,
+      shutdownSignal: shutdown.signal,
+      continueOnConductorError: true,
+      continueAfterIssueLoopStop: true,
+      operatorCanInspectRecovery: true,
+      recoveryInbox: inbox,
+      dispatchLifecycle: lifecycle,
+      onRecoveryAttention: () => attention.resolve(),
+      onDispatchBatchSettled: ({ result }) => { if (result?.status === 'finished') delivered.resolve(); },
+    });
+    try {
+      await autoEntered.promise;
+      queue.enqueue(later);
+      autoResume.reject(new Error('automatic resume failed'));
+      await attention.promise;
+      expect(lifecycle.available).toBe(false);
+      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(inbox.list()).toHaveLength(1);
+      expect(queue.snapshot()).toEqual([later]);
+      expect(originalSend).toHaveBeenCalledOnce();
+
+      queue.enqueue({ type: 'operator.reconnect' });
+      await failedManualEntered.promise;
+      queue.enqueue(latest);
+      const manualFailed = waitForState('unavailable');
+      failedManual.reject(new Error('manual resume failed'));
+      await manualFailed;
+      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(queue.snapshot()).toEqual([later, latest]);
+      expect(resumedSend).not.toHaveBeenCalled();
+
+      queue.enqueue({ type: 'operator.reconnect' });
+      await successManualEntered.promise;
+      const manualSucceeded = waitForState('attention');
+      successManual.resolve(resumed);
+      await manualSucceeded;
+      expect(lifecycle.available).toBe(true);
+      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(resumedSend).not.toHaveBeenCalled();
+      expect(queue.snapshot()).toEqual([later, latest]);
+
+      expect(lifecycle.confirmRecovery()).toBe(true);
+      await laterSendEntered.promise;
+      laterSend.resolve({ runId: 'later', status: 'finished' });
+      await delivered.promise;
+      shutdown.abort();
+      expect((await driver).stopReason).toBe('interrupted');
+      expect(originalSend).toHaveBeenCalledOnce();
+      expect(resumedSend).toHaveBeenCalledOnce();
+      expect(queue.snapshot()).toEqual([]);
+    } finally { shutdown.abort(); inbox.dispose(); }
+  });
+
   it('keeps queued input through failed reconnects and requires confirmation after manual recovery', async () => {
     const authError = {
       runId: 'run-auth-error',
@@ -3190,6 +3329,90 @@ describe('runConductorSessionDriver', () => {
     ]);
     expect(holdState).toEqual({ dispatchHold: false, heldEvents: [] });
     expect(result.sendCount).toBe(3);
+  });
+
+  it('connects hold snapshots, reminder timing, bypass and release through the driver', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const holdState = createDispatchHoldState();
+    const eventQueue = new SessionEventQueue();
+    const shutdown = new AbortController();
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const permissionPipeline = new PermissionPipeline({});
+    const pending = createPendingPermissionEvent(permissionPipeline, 'hold-permission');
+    const worker: SessionEvent = { type: 'worker.completed', result: {
+      name: 'implementer', acpSessionId: 'worker', status: 'finished', result: 'held worker',
+    } };
+    const stall: SessionEvent = {
+      type: 'permission.stall', message: 'bypass hold', pendingPermissionIds: [pending.permission.id],
+      pendingPermissionCount: 1, oldestPermissionCreatedAt: pending.permission.createdAt,
+      stallAgeMs: 300_000, stallThresholdMs: 300_000,
+    };
+    const changes: DispatchHoldChange[] = [];
+    const reminders: number[] = [];
+    const monitor = createDispatchHoldReminderMonitor({
+      getSnapshot: () => ({ hold: holdState.dispatchHold, heldEventCount: visibleHeldEvents(holdState).length }),
+      onReminder: ({ heldEventCount }) => reminders.push(heldEventCount),
+      reminderIntervalMs: 5, pollIntervalMs: 1,
+      shutdownSignal: shutdown.signal,
+    });
+    const changed = (change: DispatchHoldChange) => { changes.push(change); monitor.onHoldChanged(change.hold); };
+    const holdTool = createSetDispatchHoldTool({
+      state: holdState, onChanged: changed,
+      onBeforeRelease: () => bufferDispatchHoldEvents({ state: holdState, eventQueue, onChanged: changed }),
+    });
+    const firstEntered = deferred<void>();
+    const secondEntered = deferred<void>();
+    const firstSend = deferred<{ runId: string; status: 'running' }>();
+    const secondSend = deferred<{ runId: string; status: 'running' }>();
+    const send = vi.fn((message: string) => {
+      if (send.mock.calls.length === 1) {
+        expect(message).toContain('permission.stall');
+        expect(message).not.toContain('permission.pending');
+        firstEntered.resolve();
+        return firstSend.promise;
+      }
+      expect(message).toContain('permission.pending');
+      expect(message).not.toContain('worker.completed');
+      secondEntered.resolve();
+      return secondSend.promise;
+    });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    try {
+      monitor.start();
+      await holdTool.set_dispatch_hold!.execute({ hold: true });
+      eventQueue.enqueue(worker); eventQueue.enqueue(pending); eventQueue.enqueue(stall);
+      const driver = runConductorSessionDriver({
+        ...createDriverOptions({ eventQueue, conductor, permissionPipeline,
+          isPermissionPending: id => permissionPipeline.pending.get(id) !== undefined, maxTurns: 1, runningCount: 1 }),
+        dispatchHoldState: holdState, onDispatchHoldChanged: changed,
+        dispatchLifecycle: lifecycle, skipInitialSend: true, shutdownSignal: shutdown.signal,
+        resumeStore: { sendCount: 1, autonomousTurns: 1, lastSendResult: { runId: 'prior', status: 'running' }, lastDispatchesThisTurn: 0 },
+      });
+      await firstEntered.promise;
+      expect(visibleHeldEvents(holdState)).toEqual([worker, pending]);
+      vi.advanceTimersByTime(5);
+      expect(reminders).toEqual([2]);
+      await holdTool.set_dispatch_hold!.execute({ hold: false });
+      expect(changes).toContainEqual({ status: 'released', hold: false, heldEventCount: 2, flushedEventCount: 2 });
+      firstSend.resolve({ runId: 'stall', status: 'running' });
+      await secondEntered.promise;
+      expect(visibleHeldEvents(holdState)).toEqual([worker]);
+      const settled = new Promise<void>(resolve => {
+        const unsubscribe = lifecycle.subscribe(() => {
+          if (lifecycle.state === 'ready') { unsubscribe(); resolve(); }
+        });
+      });
+      secondSend.resolve({ runId: 'pending', status: 'running' });
+      await settled;
+      vi.advanceTimersByTime(20);
+      expect(reminders).toEqual([2]);
+      shutdown.abort();
+      expect((await driver).stopReason).toBe('interrupted');
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(visibleHeldEvents(holdState)).toEqual([worker]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { shutdown.abort(); monitor.stop(); vi.useRealTimers(); }
   });
 
   it('dispatches permission.stall during hold at max turns and releases pending ahead of held work', async () => {

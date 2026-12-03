@@ -8,6 +8,7 @@ import {
   createConductorCoreState,
   stepConductorCore,
 } from '../transition-core/index.js';
+import { stepConductorCore as stepRemovalCore } from '../transition-core/conductor-transition-core.js';
 
 /** ConductorSession の単一イベント列（旧 inbox + conductor Queue の統合）。 */
 export class SessionEventQueue {
@@ -111,8 +112,14 @@ export class SessionEventQueue {
         if (this.provisional !== selected) throw new Error('Stale provisional queue removal.');
         assertConductorSessionEvents(this.queue);
         assertConductorSessionEvents(events);
-        const remaining = this.queue.filter(event => !selected.has(event));
-        this.queue.splice(0, this.queue.length, ...remaining);
+        // The original backing queue and caller array were validated above.
+        // Preserve the start-time identity set without revalidating detached
+        // selected payloads that are no longer in either validated array.
+        const transition = stepRemovalCore(
+          createConductorCoreState({ queue: this.queue }),
+          { type: 'queue.remove', events: [...selected] },
+        );
+        this.queue.splice(0, this.queue.length, ...transition.state.queue);
         this.provisional = undefined;
       },
       rollback: () => {
