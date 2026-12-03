@@ -138,6 +138,38 @@ describe('ConductorDispatchLifecycle', () => {
     expect(listener).toHaveBeenCalledOnce();
   });
 
+  it('returns the operator occurrence marker atomically without notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('payload')!;
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    const members = [
+      { kind: 'user' as const, position: 0 },
+      { kind: 'report' as const, position: 1, conductorAgentId: 'issue', reportId: '' },
+      { kind: 'report' as const, position: 2, conductorAgentId: 'issue' },
+    ];
+    const input = { domain: 'operator-agent' as const, sourceKey: 'user', members };
+    const before = (lifecycle as unknown as { coreState: unknown }).coreState;
+    expect(() => lifecycle.markOperatorSendStarted(lease, {
+      ...input, members: [{ kind: 'user', position: NaN }],
+    })).toThrow('Invalid transition boundary value');
+    expect((lifecycle as unknown as { coreState: unknown }).coreState).toBe(before);
+    const getter = vi.fn(() => members);
+    const accessorInput = { ...input };
+    Object.defineProperty(accessorInput, 'members', { enumerable: true, get: getter });
+    expect(() => lifecycle.markOperatorSendStarted(lease, accessorInput)).toThrow('accessor property');
+    expect(getter).not.toHaveBeenCalled();
+    expect((lifecycle as unknown as { coreState: unknown }).coreState).toBe(before);
+    const marker = lifecycle.markOperatorSendStarted(lease, input);
+    expect(marker).toEqual({ kind: 'observation', observation: {
+      type: 'operator.send.startMarker', attemptId: lease.attemptId, ...input,
+    } });
+    expect(marker.observation.members).toBe(members);
+    expect(listener).not.toHaveBeenCalled();
+    lifecycle.settleSend(lease, { completed: true });
+    expect(() => lifecycle.markOperatorSendStarted(lease, input)).toThrow('inactive conductor send lease');
+  });
+
   it('rejects an invalid payload before changing state or notifying', () => {
     const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
     const listener = vi.fn();

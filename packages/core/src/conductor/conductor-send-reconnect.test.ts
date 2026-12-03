@@ -19,8 +19,11 @@ import {
   isConductorSendTransportError,
   reconnectConductorAgent,
   sendConductorWithReconnect,
+  sendOperatorWithReconnect,
   type ConductorAgentHandle,
 } from './conductor-send-reconnect.js';
+
+import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 
 const PI_API_KEY_RESOLUTION_ERROR =
   'API key auth failed for provider: failed to resolve API key for Pi provider from the configured command.';
@@ -542,6 +545,87 @@ describe('reconnectConductorAgent', () => {
     await expect(reconnect).rejects.toThrow('resume unavailable');
     await finalizerClose;
     expect(oldClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('operator near-call send', () => {
+  const start = { domain: 'operator-agent' as const, sourceKey: 'user', members: [{ kind: 'user' as const, position: 0 }] };
+  const options = () => ({ conductorAgentFactory: createFactory(), conductorOptions: createConductorOptions() });
+
+  it('reads callbacks and method before the marker and invokes with the original receiver', async () => {
+    const order: string[] = [];
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('payload')!;
+    const mark = lifecycle.markOperatorSendStarted.bind(lifecycle);
+    vi.spyOn(lifecycle, 'markOperatorSendStarted').mockImplementation((...args) => {
+      order.push('marker');
+      return mark(...args);
+    });
+    const conductor = { agentId: 'agent-1', close: vi.fn(), get send() {
+      order.push('get.send');
+      return function (this: unknown) {
+        order.push('send.body');
+        expect(this).toBe(conductor);
+        return Promise.resolve({ runId: 'r', status: 'finished' });
+      };
+    } };
+    const handle = { get conductor() { order.push('get.conductor'); return conductor; } };
+    const opts = { ...options(), get onToolCallStarted() { order.push('get.callback'); return undefined; } };
+    const invocation = sendOperatorWithReconnect(handle as never, 'hello', opts, lifecycle, lease, start);
+    expect(invocation.kind).toBe('started');
+    if (invocation.kind !== 'started') throw new Error('missing marker');
+    expect(order).toEqual(['get.callback', 'get.conductor', 'get.send', 'marker', 'send.body']);
+    expect(invocation.effect.observation.members).toEqual(start.members);
+    await expect(invocation.result).resolves.toMatchObject({ status: 'finished' });
+  });
+
+  it('keeps getter rejection unknown and separates marker failure from send', async () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('payload')!;
+    const mark = vi.spyOn(lifecycle, 'markOperatorSendStarted');
+    const getterError = new Error('getter');
+    const handle = { get conductor(): never { throw getterError; } };
+    const rejected = sendOperatorWithReconnect(handle, 'hello', options(), lifecycle, lease, start);
+    expect(rejected.kind).toBe('preparationRejected');
+    if (rejected.kind !== 'preparationRejected') throw new Error('unexpected marker');
+    await expect(rejected.result).rejects.toBe(getterError);
+    expect(mark).not.toHaveBeenCalled();
+    mark.mockImplementation(() => { throw new Error('marker'); });
+    const send = vi.fn();
+    const markerFailure = sendOperatorWithReconnect(createHandle(send), 'hello', options(), lifecycle, lease, start);
+    expect(markerFailure.kind).toBe('markerRejected');
+    expect(send).not.toHaveBeenCalled();
+    expect(lifecycle.state).toBe('in_flight');
+  });
+
+  it('records a marker even when a callable proxy throws before its body', async () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('payload')!;
+    const body = vi.fn();
+    const proxy = new Proxy(body, { apply() { throw new Error('proxy'); } });
+    const invocation = sendOperatorWithReconnect(createHandle(proxy), 'hello', options(), lifecycle, lease, start);
+    expect(invocation.kind).toBe('started');
+    if (invocation.kind !== 'started') throw new Error('missing marker');
+    await expect(invocation.result).rejects.toThrow('proxy');
+    expect(body).not.toHaveBeenCalled();
+  });
+
+  it.each(['sync throw', 'reject', 'resolve'] as const)('preserves the stop race for %s', async (outcome) => {
+    async function race(operator: boolean) {
+      const send = vi.fn(() => {
+        if (outcome === 'sync throw') throw new Error('send');
+        return outcome === 'reject' ? Promise.reject(new Error('send')) : Promise.resolve({ runId: 'r', status: 'finished' });
+      });
+      const handle = createHandle(send);
+      const lifecycle = new ConductorDispatchLifecycle<string>();
+      const lease = lifecycle.beginSend('payload')!;
+      const invoked = operator ? sendOperatorWithReconnect(handle, 'hello', options(), lifecycle, lease, start) : undefined;
+      if (invoked && invoked.kind !== 'started') throw new Error('missing marker');
+      const result = invoked ? invoked.result : sendConductorWithReconnect(handle, 'hello', options());
+      const winner = await Promise.race([result.then(() => 'result', () => 'rejected'), Promise.resolve().then(() => 'stop')]);
+      return { winner, calls: send.mock.calls.length };
+    }
+    expect(await race(true)).toEqual(await race(false));
   });
 });
 

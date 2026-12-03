@@ -631,12 +631,23 @@ describe('runOperatorAgent', () => {
     const output = createOutput();
     let agentOptions: ConductorAgentCreateOptions | undefined;
     const sentPrompts: string[] = [];
+    let committedReports: OperatorDispatchBatch | undefined;
+    watchPollHarness.onCommitted = batch => { if (batch.sourceKey !== 'user') committedReports = batch; };
+    const marker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
     let signalReportSent!: () => void;
     const reportSent = new Promise<void>((resolve) => { signalReportSent = resolve; });
     const fakeAgent = createFakeAgent({
       send: async (prompt) => {
         sentPrompts.push(prompt);
-        if (sentPrompts.length === 2) signalReportSent();
+        if (sentPrompts.length === 2) {
+          expect(marker).toHaveBeenCalledTimes(2);
+          expect(marker.mock.results[1]!.value.observation.members).toEqual(committedReports!.events.map((event, position) => {
+            if (event.type !== 'report') throw new Error('expected report');
+            return { kind: 'report', position, conductorAgentId: event.conductorAgentId,
+              ...(Object.hasOwn(event, 'reportId') ? { reportId: event.reportId } : {}) };
+          }));
+          signalReportSent();
+        }
         if (sentPrompts.length === 1) {
           await agentOptions!.customTools!.register_session_watch!.execute({
             conductorAgentId: 'conductor-one',
@@ -712,6 +723,8 @@ describe('runOperatorAgent', () => {
       input.write('/exit\n');
       await run;
     } finally {
+      marker.mockRestore();
+      watchPollHarness.onCommitted = undefined;
       input.end();
     }
 
@@ -874,6 +887,47 @@ describe('runOperatorAgent', () => {
     expect(stats.latency['idle_candidate/unknown_deferred']).toMatchObject({ count: 1 });
   }, 20_000);
 
+  it('uses a fresh marker attempt for a report retry in the same runner', async () => {
+    const setupPool = await createOperatorWatchPool({
+      repoRoot: fixture.repoRoot, userEnsembleRoot: join(fixture.repoRoot, '.ensemble'),
+      profile: 'smoke', dispatchQueue: createOperatorDispatchQueue(),
+    });
+    await setupPool.enqueueIdleCandidate!({ conductorAgentId: 'conductor-one', text: 'same-run retry',
+      kind: 'idle_phase', fingerprint: 'same-run-retry', eligibleAt: Date.now() });
+    setupPool.close();
+    const marker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
+    const input = createInteractiveInput(); const output = createOutput();
+    let agentOptions: ConductorAgentCreateOptions | undefined;
+    const send = vi.fn(async () => {
+      if (send.mock.calls.length === 1) {
+        await agentOptions!.customTools!.request_session_reports!.execute({ conductorAgentId: 'conductor-one' });
+        return { runId: 'request', status: 'finished', result: 'requested' };
+      }
+      return send.mock.calls.length === 2
+        ? { runId: 'first-report', status: 'cancelled', result: 'cancelled' }
+        : { runId: 'retry-report', status: 'finished', result: 'done' };
+    });
+    const acknowledged = new Promise<void>(resolve => { watchPollHarness.onAcknowledged = resolve; });
+    const agent = createFakeAgent({ send });
+    const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
+      stdin: input, stdout: output,
+      agentFactory: { create: async value => { agentOptions = value; return agent; }, resume: async () => agent },
+    });
+    try {
+      await vi.waitFor(() => expect(output.capturedText()).toContain('user>'));
+      input.write('request report\n');
+      await waitForNotification(acknowledged, 'same-run retry acknowledgement', 15_000);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(marker).toHaveBeenCalledTimes(3);
+      expect(marker.mock.contexts[1]).toBe(marker.mock.contexts[2]);
+      expect(marker.mock.calls[1]![0].attemptId).not.toBe(marker.mock.calls[2]![0].attemptId);
+      expect(marker.mock.results[1]!.value.observation.members).toEqual(marker.mock.results[2]!.value.observation.members);
+    } finally {
+      marker.mockRestore(); watchPollHarness.onAcknowledged = undefined;
+      input.end(); await run;
+    }
+  }, 20_000);
+
   it('records an initial report attempt and its frozen replay after runner restart', async () => {
     const setupPool = await createOperatorWatchPool({
       repoRoot: fixture.repoRoot,
@@ -888,6 +942,8 @@ describe('runOperatorAgent', () => {
     setupPool.close();
     const firstInput = createInteractiveInput();
     const firstOutput = createOutput();
+    const firstMarker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
+    let initialReportId: string | undefined;
     let agentOptions: ConductorAgentCreateOptions | undefined;
     let sends = 0;
     const firstAgent = createFakeAgent({
@@ -908,10 +964,16 @@ describe('runOperatorAgent', () => {
       await vi.waitFor(() => expect(firstOutput.capturedText()).toContain('user>'));
       firstInput.write('request report\n');
       await vi.waitFor(() => expect(firstOutput.capturedText()).toContain('send not completed (status=cancelled)'), { timeout: 8_000 });
+      expect(firstMarker).toHaveBeenCalledTimes(2);
+      const member = firstMarker.mock.results[1]!.value.observation.members[0]!;
+      if (member.kind !== 'report') throw new Error('expected report marker');
+      initialReportId = member.reportId;
     } finally {
+      firstMarker.mockRestore();
       firstInput.end();
       await firstRun;
     }
+    const retryMarker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
     const retryInput = createInteractiveInput();
     const retryOutput = createOutput();
     const acknowledged = new Promise<void>((resolve) => { watchPollHarness.onAcknowledged = resolve; });
@@ -922,7 +984,12 @@ describe('runOperatorAgent', () => {
     });
     try {
       await waitForNotification(acknowledged, 'replay acknowledgement', 10_000);
+      expect(retryMarker).toHaveBeenCalledOnce();
+      expect(retryMarker.mock.results[0]!.value.observation.members).toEqual([
+        expect.objectContaining({ kind: 'report', reportId: initialReportId }),
+      ]);
     } finally {
+      retryMarker.mockRestore();
       watchPollHarness.onAcknowledged = undefined;
       retryInput.end();
       await retryRun;
@@ -1661,7 +1728,7 @@ describe('runOperatorAgent', () => {
     }
   }, 20_000);
 
-  it('stops before send when a committed report id changes, preserving the frozen original', async () => {
+  it.each(['report id changes', 'marker fails'] as const)('stops before send when %s, preserving the frozen original', async (scenario) => {
     let liveSnapshot: SessionObservationSnapshot = { sequence: 1, openQuestions: [] };
     const liveServer = await startOpenQuestionControlServer({
       listOpenQuestions: () => [], observeSession: async () => liveSnapshot,
@@ -1687,8 +1754,10 @@ describe('runOperatorAgent', () => {
       const report = batch.events[0]!;
       if (report.type !== 'report') throw new Error('expected report');
       originalReport = report;
-      report.reportId = 'different-valid-id';
+      if (scenario === 'report id changes') report.reportId = 'different-valid-id';
     };
+    const marker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
+    if (scenario === 'marker fails') marker.mockImplementation(() => { throw new Error('marker failed'); });
     const send = vi.fn();
     const input = createInteractiveInput(); input.isTTY = true;
     const output = createOutput();
@@ -1703,14 +1772,16 @@ describe('runOperatorAgent', () => {
       expect(retained).toMatchObject({ workflow: 'operator', outcome: 'not-sent', location: 'process-memory' });
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(originalReport);
       expect(send).not.toHaveBeenCalled();
-      const after = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string; frozenBatchId?: string }> };
-      expect(after.pendingReports).toEqual([expect.objectContaining({ reportId: before.pendingReports[0]!.reportId, frozenBatchId: expect.any(String) })]);
+      expect(marker).toHaveBeenCalledTimes(scenario === 'marker fails' ? 1 : 0);
+      const after = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: Array<{ reportId: string; frozenBatchId?: string; frozenPayload?: string }> };
+      expect(after.pendingReports).toEqual([expect.objectContaining({ reportId: before.pendingReports[0]!.reportId, frozenBatchId: expect.any(String), frozenPayload: expect.any(String) })]);
       expect(retained.frozenBatchId).toBe(after.pendingReports[0]!.frozenBatchId);
       input.write('/recovery list\n');
       await vi.waitFor(() => expect(output.capturedText()).toContain(retained.id));
       input.write('\u0003');
       await run;
     } finally {
+      marker.mockRestore();
       watchPollHarness.onCommitted = undefined;
       input.end();
       await run.catch(() => {});
@@ -1788,6 +1859,7 @@ describe('runOperatorAgent', () => {
       'watch-state-lock.sqlite',
     );
     let stateLock: DatabaseSync | undefined;
+    const marker = vi.spyOn(ConductorDispatchLifecycle.prototype, 'markOperatorSendStarted');
     const send = vi.fn(async (prompt: string) => {
       expect(prompt).toContain('Retry only the acknowledgement?');
       stateLock = new DatabaseSync(lockPath);
@@ -1856,11 +1928,13 @@ describe('runOperatorAgent', () => {
         OPERATOR_WATCH_ACK_RETRY_DELAY_MS - 100,
       );
       expect(send).toHaveBeenCalledOnce();
+      expect(marker).toHaveBeenCalledOnce();
       expect(runSettled).toBe(false);
 
       input.write('/exit\n');
       await run;
     } finally {
+      marker.mockRestore();
       if (stateLock) {
         stateLock.exec('ROLLBACK');
         stateLock.close();

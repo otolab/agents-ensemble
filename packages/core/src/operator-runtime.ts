@@ -69,7 +69,10 @@ export {
   closeConductorAgentOnce,
   reconnectConductorAgent,
   sendConductorWithReconnect,
+  sendOperatorWithReconnect,
 } from './conductor/conductor-send-reconnect.js';
+export type { OperatorSendInvocation } from './conductor/conductor-send-reconnect.js';
+export type { OperatorStartData, OperatorStartEffect, OperatorStartMember, OperatorStartObservation } from './conductor/transition-core/index.js';
 export {
   ConductorDispatchLifecycle,
   settleConductorDispatch,
