@@ -21,6 +21,7 @@ import { resolveEnsemblePaths } from '@agents-ensemble/core/operator-runtime';
 import type {
   WorkerSessionFailure,
   WorkerSessionGeneration,
+  SessionResumeStore,
 } from '@agents-ensemble/core/operator-runtime';
 import {
   copyCursorAcpStoreFixture,
@@ -1174,6 +1175,27 @@ describe('ensemble session commands', () => {
     expect(JSON.parse(shown.stdout).workerSessions[0].failures).toEqual(
       failures,
     );
+  });
+
+  it('shows process diagnostics while keeping the debug tail out of list summaries', async () => {
+    await writeResumeStore({
+      acpSessionId: null,
+      diagnostics: [{
+        attemptId: 'dfbe6951-3f1a-4eed-90cb-251c3d537034', observedAt: 10, identity: 'external', outcome: 'exit', exitCode: 12, signal: null,
+        stderr: { state: 'complete', truncated: false, tail: 'masked-debug-tail' },
+      }],
+    });
+    const args = ['--repo-root', repoRoot, '--issue-url', ISSUE_URL];
+    const list = runCli(['session', 'list', ...args, '--json']);
+    expect(list.status).toBe(0);
+    expect(list.stdout).not.toContain('masked-debug-tail');
+    const text = runCli(['session', 'show', conductorAgentId, ...args]);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain('external exit code=12');
+    expect(text.stdout).toContain('masked-debug-tail');
+    const json = runCli(['session', 'show', conductorAgentId, ...args, '--json']);
+    expect(json.status).toBe(0);
+    expect(JSON.parse(json.stdout).workerSessions[0].processDiagnostics[0].stderr.tail).toBe('masked-debug-tail');
   });
 
   it('keeps a trace-only candidate separate from the restartable current ID', async () => {
@@ -2439,6 +2461,7 @@ describe('ensemble session commands', () => {
       conductorBackend?: 'pi' | 'cursor';
       generations?: WorkerSessionGeneration[];
       failures?: WorkerSessionFailure[];
+      diagnostics?: NonNullable<SessionResumeStore['workerProcessDiagnostics']>[string];
     } = {},
   ): Promise<void> {
     const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
@@ -2504,6 +2527,9 @@ describe('ensemble session commands', () => {
                 },
           ...(options.failures
             ? { workerFailures: { implementer: options.failures } }
+            : {}),
+          ...(options.diagnostics
+            ? { workerProcessDiagnostics: { implementer: options.diagnostics } }
             : {}),
           ...(preset === 'codex'
             ? {

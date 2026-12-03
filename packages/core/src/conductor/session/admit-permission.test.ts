@@ -73,7 +73,8 @@ describe('conductor permission admission', () => {
     const inbox = new ConductorInbox();
     const pipeline = new PermissionPipeline({ policy: { allowTools: [], allowReadOnlyTools: false } });
     const queue = new SessionEventQueue();
-    const raw = { toolName: 'Shell', nested: { value: -0, missing: undefined } };
+    const raw = { toolName: 'Shell', nested: { value: -0, missing: undefined },
+      options: [{ optionId: 'backend-reject', kind: 'reject_once' }] };
     const processor = startInboxProcessor({
       inbox,
       decidePermission: (request, workerId, requestId) => admitConductorPermission({
@@ -88,7 +89,7 @@ describe('conductor permission admission', () => {
     expect(event.permission.request.raw).toBe(raw);
     expect(event.permission).toBe(pipeline.pending.get(event.permission.id));
     pipeline.resolveAndFulfill(inbox, event.permission.id, false);
-    await expect(decision).resolves.toMatchObject({ outcome: { outcome: 'selected' } });
+    await expect(decision).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'backend-reject' } });
     expect(inbox.pendingPermissionCount).toBe(0);
     await processor.stop();
   });

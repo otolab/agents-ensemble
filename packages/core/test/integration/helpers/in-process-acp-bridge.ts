@@ -14,6 +14,15 @@ export const IN_PROCESS_DEFAULT_ACP = {
 export const PING_SYSTEM_PROMPT =
   'これは接続テストです。調査・編集はせず、応答に pong とだけ含めて終了してください。';
 
+/** 明示的に選択するテストだけで使用する標準 ACP 候補。 */
+export const STANDARD_PERMISSION_PARAMS = {
+  toolName: 'test-tool',
+  options: [
+    { optionId: 'fixture-allow', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'fixture-reject', name: 'Reject once', kind: 'reject_once' },
+  ],
+};
+
 export interface InProcessAcpBridgeOptions {
   /** Fake ACP が session/prompt 前に session/request_permission を送る */
   requestPermissionOnPrompt?: boolean;
@@ -23,6 +32,8 @@ export interface InProcessAcpBridgeOptions {
   permissionParams?: Record<string, unknown>;
   /** permission request の直前に送る tool-call update fixture。 */
   toolCallUpdatesBeforePermission?: Array<Record<string, unknown>>;
+  /** Fake ACP が受け取った permission 応答を観測する。 */
+  onPermissionResponse?: (decision: unknown) => void;
 }
 
 export async function createInProcessAcpBridge(
@@ -42,6 +53,7 @@ export async function createInProcessAcpBridge(
       options?.permissionRequestDoesNotBlockPrompt,
     permissionParams: options?.permissionParams,
     toolCallUpdatesBeforePermission: options?.toolCallUpdatesBeforePermission,
+    onPermissionResponse: options?.onPermissionResponse,
     onPrompt: onPrompt ?? (async ({ notify, sessionId }) => {
       notify('session/update', {
         sessionId,

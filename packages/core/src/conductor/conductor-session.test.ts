@@ -801,6 +801,172 @@ describe('runConductorSession resume / shutdown', () => {
     }
   });
 
+  it('persists an idle ACP exit without dispatching a worker failure', async () => {
+    const previousDebug = process.env.ENSEMBLE_WORKER_FAILURE_STDERR_DEBUG;
+    const previousSecret = process.env.ISSUE_984_SECRET;
+    process.env.ENSEMBLE_WORKER_FAILURE_STDERR_DEBUG = '1';
+    process.env.ISSUE_984_SECRET = 'diagnostic-private-token';
+    stubUnusedControlServer();
+    let tools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const config = { ...DEFAULT_ENSEMBLE_CONFIG, session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true } };
+    const script = [
+      'const readline = require("node:readline");',
+      'readline.createInterface({input: process.stdin}).on("line", line => {',
+      '  const m = JSON.parse(line);',
+      '  if (!m.id) return;',
+      '  const result = m.method === "session/new" ? {sessionId:"test-session"} : m.method === "session/prompt" ? {stopReason:"end_turn"} : {};',
+      '  process.stdout.write(JSON.stringify({jsonrpc:"2.0", id:m.id, result}) + "\\n");',
+      '  if (m.method === "session/prompt") setTimeout(() => { process.stderr.write("reason diagnostic-private-token\\n"); process.exit(19); }, 500);',
+      '});',
+    ].join('\n');
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config,
+      defaultAcp: { defaultAcpCommand: process.execPath, defaultAcpArgs: ['-e', script], config, env: {} },
+      workerWorktree: { path: repoRoot, branch: 'ensemble/issue-1', issue: TEST_ISSUE, inRepo: true },
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      maxTurns: 5, registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      onPostLoopWait, bindOperatorInput: (binding) => { api = binding; }, sessionLogger: logger,
+    });
+    const storePath = sessionResumeStorePath({ repoRoot, conductorAgentId: 'agent-test' });
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      await tools!.prompt_worker!.execute({ worker: 'implementer', instruction: 'start' });
+      await vi.waitFor(async () => {
+        const diagnostics = (await loadSessionResumeStore(storePath))?.workerProcessDiagnostics?.implementer;
+        expect(diagnostics?.some((diagnostic) => diagnostic.exitCode === 19)).toBe(true);
+      }, { timeout: 8_000 });
+      const saved = await loadSessionResumeStore(storePath);
+      expect(saved?.workerFailures?.implementer).toBeUndefined();
+      expect(saved?.workerProcessDiagnostics?.implementer).toHaveLength(1);
+      expect(saved?.workerProcessDiagnostics?.implementer?.[0]).toMatchObject({ identity: 'external', exitCode: 19, stderr: { state: 'complete' } });
+      expect(saved?.workerProcessDiagnostics?.implementer?.[0]?.stderr.tail).toContain('[REDACTED]');
+      expect(JSON.stringify(saved?.workerProcessDiagnostics)).not.toContain('diagnostic-private-token');
+      expect(logger.workerFailures).toHaveLength(0);
+      const status = await tools!.get_worker_status!.execute({ worker: 'implementer' });
+      expect(JSON.stringify(status)).toContain('processDiagnostic');
+      expect(JSON.stringify(status)).toContain('idle');
+      expect(JSON.stringify(status)).not.toContain('diagnostic-private-token');
+      expect(JSON.stringify(status)).not.toContain('[REDACTED]');
+      const sent = await tools!.prompt_worker!.execute({ worker: 'implementer', instruction: 'after exit' });
+      expect(sent.structuredContent).toMatchObject({ status: 'sent' });
+      await vi.waitFor(async () => {
+        const current = await loadSessionResumeStore(storePath);
+        expect(current?.workerFailures?.implementer).toHaveLength(1);
+        expect(current?.workerFailures?.implementer?.[0]?.processAttemptId).toBe(saved?.workerProcessDiagnostics?.implementer?.[0]?.attemptId);
+        expect(current?.workerProcessDiagnostics?.implementer).toHaveLength(1);
+      });
+    } finally {
+      api?.submit('/exit');
+      try { await session; } finally {
+        if (previousDebug === undefined) delete process.env.ENSEMBLE_WORKER_FAILURE_STDERR_DEBUG;
+        else process.env.ENSEMBLE_WORKER_FAILURE_STDERR_DEBUG = previousDebug;
+        if (previousSecret === undefined) delete process.env.ISSUE_984_SECRET;
+        else process.env.ISSUE_984_SECRET = previousSecret;
+      }
+    }
+  }, 15_000);
+
+  it('links an early process exit to the attach failure without duplicating the diagnostic', async () => {
+    stubUnusedControlServer();
+    let tools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const config = { ...DEFAULT_ENSEMBLE_CONFIG, session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true } };
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config,
+      defaultAcp: { defaultAcpCommand: process.execPath, defaultAcpArgs: ['-e', 'process.stderr.write("private\\n"); process.exit(41)'], config, env: {} },
+      workerWorktree: { path: repoRoot, branch: 'ensemble/issue-1', issue: TEST_ISSUE, inRepo: true },
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      maxTurns: 5, registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      onPostLoopWait, bindOperatorInput: (binding) => { api = binding; },
+    });
+    const storePath = sessionResumeStorePath({ repoRoot, conductorAgentId: 'agent-test' });
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      await tools!.prompt_worker!.execute({ worker: 'implementer', instruction: 'start' });
+      await vi.waitFor(async () => {
+        const failures = (await loadSessionResumeStore(storePath))?.workerFailures?.implementer;
+        expect(failures?.[0]?.stage).toBe('attach');
+      }, { timeout: 8_000 });
+      const saved = await loadSessionResumeStore(storePath);
+      const failures = saved?.workerFailures?.implementer;
+      const diagnostics = saved?.workerProcessDiagnostics?.implementer;
+      expect(failures).toHaveLength(1);
+      expect(diagnostics).toHaveLength(1);
+      expect(failures?.[0]).toMatchObject({ error: expect.stringContaining('code=41'), processAttemptId: diagnostics?.[0]?.attemptId });
+      expect(diagnostics?.[0]?.exitCode).toBe(41);
+      expect(JSON.stringify({ failures, diagnostics })).not.toContain('private');
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  }, 15_000);
+
+  it('warns when an idle process diagnostic cannot be saved', async () => {
+    stubUnusedControlServer();
+    const bridge = {
+      newSession: vi.fn().mockResolvedValue('test-session'),
+      loadSession: vi.fn().mockResolvedValue(undefined),
+      promptSession: vi.fn().mockResolvedValue({ stopReason: 'end_turn', responseText: 'ready' }),
+      close: vi.fn().mockResolvedValue(undefined), cancelSession: vi.fn(),
+    } as unknown as AcpBridge;
+    let callback: NonNullable<import('../acp/acp-process.js').SpawnAcpProcessOptions['onProcessDiagnostic']> | undefined;
+    const connectAcp: import('../dispatch/worker-acp-session.js').ConnectWorkerAcpFn = async (options) => {
+      callback = options.spawn?.onProcessDiagnostic;
+      return bridge;
+    };
+    mockCreate.mockImplementationOnce(async () => ({ agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() }));
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const config = DEFAULT_ENSEMBLE_CONFIG;
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    const warnings: string[] = [];
+    logger.subscribe((event) => { if (event.type === 'harness.warning') warnings.push(event.message); });
+    const onPostLoopWait = vi.fn();
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config, defaultAcp: { defaultAcpCommand: process.execPath, config, env: {} }, connectAcp,
+      workerWorktree: { path: repoRoot, branch: 'ensemble/issue-1', issue: TEST_ISSUE, inRepo: true },
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true, maxTurns: 5,
+      registerProcessSignalHandlers: false, waitForOperatorExit: true, onPostLoopWait,
+      bindOperatorInput: (binding) => { api = binding; }, sessionLogger: logger,
+    });
+    try {
+      await vi.waitFor(() => expect(onPostLoopWait).toHaveBeenCalledOnce());
+      expect(callback).toBeDefined();
+      const persist = sessionResumeStoreModule.saveSessionResumeStore;
+      vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore').mockImplementation(async (path, store, owner, lease) => {
+        if (store.workerProcessDiagnostics?.implementer?.length) throw new Error('injected process diagnostic save failure');
+        return persist(path, store, owner, lease);
+      });
+      callback!({ attemptId: 'dfbe6951-3f1a-4eed-90cb-251c3d537034', observedAt: Date.now(), identity: 'external', outcome: 'exit', exitCode: 4, signal: null, stderr: { state: 'disabled', truncated: false } }, 'implementer');
+      await vi.waitFor(() => expect(warnings.some((warning) => warning.includes('injected process diagnostic save failure'))).toBe(true));
+      const saved = await loadSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: 'agent-test' }));
+      expect(saved?.workerProcessDiagnostics).toBeUndefined();
+      expect(logger.workerFailures).toHaveLength(0);
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  }, 15_000);
+
   it('keeps a failed first-attach candidate as trace-only, not a restart target', async () => {
     stubUnusedControlServer();
     const failedBridge = {
@@ -1636,7 +1802,13 @@ describe('runConductorSession resume / shutdown', () => {
       await tools!.prompt_worker!.execute({ worker: 'b', instruction: 'round-b' });
       await vi.waitFor(() => expect(permissions.has('a')).toBe(true));
       await vi.waitFor(async () => expect(await getStatus('working')).toMatchObject([{ workStatus: { status: 'working', source: 'uds', observedAt: expect.any(Number) } }]));
-      const decision = permissions.get('a')!({ sessionId: 'session-a', toolName: 'Shell', command: 'tmux kill-session -t x' });
+      const decision = permissions.get('a')!({
+        sessionId: 'session-a', toolName: 'Shell', command: 'tmux kill-session -t x',
+        options: [
+          { optionId: 'fixture-allow', kind: 'allow_once' },
+          { optionId: 'fixture-reject', kind: 'reject_once' },
+        ],
+      });
       await vi.waitFor(() => expect(pipeline.pending.size).toBe(1));
       expect(await getStatus('working')).toHaveLength(1);
       roundB.resolve({ stopReason: 'end_turn' });
@@ -1658,7 +1830,7 @@ describe('runConductorSession resume / shutdown', () => {
       expect(candidate?.text).toContain('停止・失敗・停滞とは断定せず');
       const pending = pipeline.pending.list()[0]!;
       await tools!.resolve_permission!.execute({ requestId: pending.id, decision: 'allow' });
-      await decision;
+      await expect(decision).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'fixture-allow' } });
       await vi.waitFor(async () => expect(await getStatus('working')).toHaveLength(1));
       roundA.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(async () => expect(await getStatus('waiting')).toHaveLength(1));
@@ -9138,10 +9310,16 @@ process.stdin.on('data', chunk => {
       sessionId: 'worker-session',
       toolName: 'Shell',
       command: 'tmux kill-session -t issue1',
+      options: [{ optionId: 'backend-reject', kind: 'reject_once' }],
     });
     await expect(lateDecision).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'deny' },
+      outcome: { outcome: 'selected', optionId: 'backend-reject' },
     });
+    const lateUnknown = workerPermissionHandler!({
+      toolCall: { rawInput: { method: 'select', title: 'Unknown' } },
+      options: [{ optionId: 'only', name: 'Unknown', kind: 'allow_once' }],
+    });
+    await expect(lateUnknown).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
 
     releaseMonitorStop();
     const result = await sessionPromise;
@@ -9209,6 +9387,10 @@ process.stdin.on('data', chunk => {
         sessionId: 'worker-session',
         toolName: 'Shell',
         command: 'tmux kill-session -t issue320-static',
+        options: [
+          { optionId: 'fixture-allow', kind: 'allow_once' },
+          { optionId: 'fixture-reject', kind: 'reject_once' },
+        ],
       });
       permissionDecisions.push(Promise.resolve(decision));
     };
@@ -9287,10 +9469,10 @@ process.stdin.on('data', chunk => {
     expect(permissionIds).toHaveLength(2);
     expect(permissionDecisions).toHaveLength(2);
     await expect(permissionDecisions[0]).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'allow-once' },
+      outcome: { outcome: 'selected', optionId: 'fixture-allow' },
     });
     await expect(permissionDecisions[1]).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'deny' },
+      outcome: { outcome: 'selected', optionId: 'fixture-reject' },
     });
     const postLoopWaitIndex = emitted.findIndex(
       (event) => event.type === 'session.post_loop_wait',

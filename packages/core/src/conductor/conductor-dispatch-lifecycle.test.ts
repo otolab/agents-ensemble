@@ -112,6 +112,32 @@ describe('ConductorDispatchLifecycle', () => {
     } finally { inbox.dispose(); }
   });
 
+  it('aborts an unsent control after payload mutation without affecting a later lease', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const first = lifecycle.beginSend({ value: 1 })!;
+    first.payload.value = Infinity;
+    lifecycle.abortUnsent(first);
+    expect(lifecycle.state).toBe('ready');
+    const second = lifecycle.beginSend({ value: 2 })!;
+    expect(() => lifecycle.abortUnsent(first)).toThrow('inactive conductor send lease');
+    expect(lifecycle.state).toBe('in_flight');
+    lifecycle.settleSend(second, { completed: true });
+  });
+
+  it('records actual start without retaining events or notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const lease = lifecycle.beginSend({ value: 1 })!;
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    lifecycle.markSendStarted(lease, 'operator', [{ type: 'operator.message', text: 'sent' }]);
+    expect(listener).not.toHaveBeenCalled();
+    expect(lifecycle.state).toBe('in_flight');
+    lease.payload.value = NaN;
+    lifecycle.settleSend(lease, { completed: true });
+    expect(lifecycle.state).toBe('ready');
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
   it('rejects an invalid payload before changing state or notifying', () => {
     const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
     const listener = vi.fn();

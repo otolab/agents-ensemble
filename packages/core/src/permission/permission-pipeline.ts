@@ -1,8 +1,10 @@
 import type { PermissionDecision } from '../acp/types.js';
+import { classifyExtensionSelect, visiblePermissionOptions } from './extension-permission.js';
 import type { ConductorInbox } from '../runtime/conductor-inbox.js';
 import {
-  allowOnce,
+  cancelled,
   deny,
+  selectPermissionDecision,
 } from './permission-broker.js';
 import {
   evaluatePermissionPolicy,
@@ -17,6 +19,22 @@ import {
 export type PermissionPipelineOutcome =
   | { status: 'resolved'; decision: PermissionDecision }
   | { status: 'deferred' };
+
+export type PermissionResolution = boolean | 'cancelled' | { optionId: string };
+
+function resolveDecision(request: PermissionRequest, resolution: PermissionResolution): PermissionDecision {
+  if (resolution === 'cancelled') return cancelled();
+  if (typeof resolution === 'boolean') {
+    const decision = selectPermissionDecision(request, resolution ? 'allow' : 'deny');
+    if (!decision) throw new Error('Ambiguous permission decision; select an optionId or cancel');
+    return decision;
+  }
+  const matches = visiblePermissionOptions(request).filter((option) => option.optionId === resolution.optionId);
+  if (matches.length !== 1 || request.options?.filter((option) => option.optionId === resolution.optionId).length !== 1) {
+    throw new Error('Unknown or ambiguous permission optionId');
+  }
+  return { outcome: { outcome: 'selected', optionId: matches[0]!.optionId } };
+}
 
 export interface PermissionPipelineOptions {
   policy?: PermissionPolicyRules;
@@ -39,13 +57,15 @@ export class PermissionPipeline {
     workerId: string,
     request: PermissionRequest,
   ): PermissionPipelineOutcome {
+    const scope = classifyExtensionSelect(request);
+    if (scope?.source === 'pi-permission-system-scope') {
+      return { status: 'resolved', decision: { outcome: { outcome: 'selected', optionId: scope.optionId } } };
+    }
     const verdict = evaluatePermissionPolicy(request, this.options.policy);
 
-    if (verdict === 'allow') {
-      return { status: 'resolved', decision: allowOnce(request) };
-    }
-    if (verdict === 'deny') {
-      return { status: 'resolved', decision: deny(request) };
+    if (verdict !== 'ask') {
+      const decision = selectPermissionDecision(request, verdict);
+      if (decision) return { status: 'resolved', decision };
     }
 
     this.pending.add({
@@ -61,18 +81,17 @@ export class PermissionPipeline {
   resolveAndFulfill(
     inbox: ConductorInbox,
     requestId: string,
-    approved: boolean,
+    resolution: PermissionResolution,
   ): PendingPermission {
-    const entry = this.pending.take(requestId);
+    const entry = this.pending.get(requestId);
     if (!entry) {
       throw new Error(
         `Unknown pending permission (already resolved or worker failed): ${requestId}`,
       );
     }
-    inbox.fulfillPermission(
-      requestId,
-      approved ? allowOnce(entry.request) : deny(entry.request),
-    );
+    const decision = resolveDecision(entry.request, resolution);
+    this.pending.take(requestId);
+    inbox.fulfillPermission(requestId, decision);
     return entry;
   }
 

@@ -145,7 +145,8 @@ jobs:
             pnpm --filter @agents-ensemble/core exec vitest run \
             --config vitest.config.integration.ts \
             test/integration/pi-permission-worker.integration.test.ts \
-            test/integration/pi-permission-loader.integration.test.ts
+            test/integration/pi-permission-loader.integration.test.ts \
+            test/integration/pi-permission-cleanup.integration.test.ts
 
       - name: CLI TTY close process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/tty-close-process.e2e.test.ts

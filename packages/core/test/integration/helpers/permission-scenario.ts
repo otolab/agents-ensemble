@@ -1,5 +1,4 @@
 import { vi } from 'vitest';
-import type { PermissionDecision } from '../../../src/acp/types.js';
 import type { WorkerDispatchResult } from '../../../src/dispatch/worker-dispatch.js';
 import { PermissionPipeline } from '../../../src/permission/permission-pipeline.js';
 import { WorkerSession } from '../../../src/runtime/worker-session.js';
@@ -15,7 +14,7 @@ import type { PermissionPolicyRules } from '../../../src/permission/permission-p
 export interface PermissionScenarioResult {
   completed: WorkerDispatchResult[];
   failures: WorkerFailureRecord[];
-  permissionDecisions: PermissionDecision[];
+  permissionDecisions: unknown[];
   pipeline: PermissionPipeline;
   session: WorkerSession;
 }
@@ -51,12 +50,20 @@ async function waitForPending(
 export async function runPermissionWorkerSession(
   options: PermissionScenarioOptions = {},
 ): Promise<PermissionScenarioResult> {
-  const permissionDecisions: PermissionDecision[] = [];
+  const permissionDecisions: unknown[] = [];
   const completed: WorkerDispatchResult[] = [];
   const failures: WorkerFailureRecord[] = [];
   const pipeline = new PermissionPipeline({ policy: options.policy });
   const bridge = await createInProcessAcpBridge(undefined, {
     requestPermissionOnPrompt: options.requestPermissionOnPrompt ?? true,
+    permissionParams: {
+      toolName: 'test-tool',
+      options: [
+        { optionId: 'scenario-allow', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'scenario-reject', name: 'Reject once', kind: 'reject_once' },
+      ],
+    },
+    onPermissionResponse: (decision) => permissionDecisions.push(decision),
   });
 
   const session = new WorkerSession({
@@ -79,7 +86,6 @@ export async function runPermissionWorkerSession(
     decidePermission: async (request, workerId, requestId) => {
       const outcome = pipeline.evaluate(requestId, workerId, request);
       if (outcome.status === 'resolved') {
-        permissionDecisions.push(outcome.decision);
         return outcome.decision;
       }
       return null;

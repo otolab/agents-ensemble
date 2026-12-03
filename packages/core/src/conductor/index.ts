@@ -1,3 +1,16 @@
+export {
+  openPiTranscriptHistorySnapshot,
+  PiTranscriptAmbiguousToolCallError,
+  type OpenPiTranscriptHistoryInput,
+  type PiTranscriptDiagnostic,
+  type PiTranscriptHistorySnapshot,
+  type PiTranscriptItem,
+  type PiTranscriptPage,
+  type PiTranscriptRange,
+  type PiTranscriptSelection,
+  type PiTranscriptWorkUnit,
+} from './pi-transcript-history.js';
+
 export type {
   ConductorAgent,
   ConductorAgentCreateOptions,

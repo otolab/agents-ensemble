@@ -261,6 +261,40 @@ resume 時に legacy 情報を除去する `requireSessionResumeStoreForResume` 
 
 `ensemble session messages` は operator-agent の `list_conductor_messages` と同じ `listConductorProviderHistory` を使い、provider が保存した user inbound / final response の本文をそのまま返すローカルデバッグ表示です。Pi conductor transcript は Issue の canonical repository slug または workspace の保存先を読みます。`Pi SessionManager` に渡す cwd は保存済み `conductorCwd` です。旧 path-hash / project-local transcript を移行していない場合、履歴は見つからず利用できません。テキストと JSON の両方で redaction は行いません。会話本文に秘密値や repository 内の非公開情報があれば、そのまま stdout に出ます。pipe / redirect 先も生データとして扱い、集計・蓄積・共有する前に利用側でサニタイズしてください。構造化された SessionResumeStore の秘密値保護は、この会話本文には適用されません。core API から後段へ渡す前に sanitizer を適用する契約は [provider history list API](live-open-question-control-api.md#operator-agent-の-provider-history-list)を参照してください。
 
+### Pi conductor の作業単位と記録区間を core API で読む
+
+`@agents-ensemble/core` の `openPiTranscriptHistorySnapshot` は、Issue または workspace の Pi conductor transcript を一度読み、active branch の不変 snapshot を返します。既存の履歴・export と同じ検証を使うため、追記中の変更や不完全な entry を検出した場合は失敗します。再試行してください。これは観測できた時点の prefix であり、最新の追記まで含む保証はありません。Cursor conductor や worker transcript は対象外です。
+
+```typescript
+import { openPiTranscriptHistorySnapshot } from '@agents-ensemble/core';
+
+const snapshot = await openPiTranscriptHistorySnapshot({
+  conductorAgentId, cwd, repoRoot, issueUrl,
+});
+const units = snapshot.listWorkUnits();
+if (units[0]) {
+  let page = snapshot.readRange({
+    selection: { kind: 'workUnit', startEntryId: units[0].startEntryId },
+    limit: 100,
+  });
+  // messages と records を利用する。branchIndex で記録順に並べられる。
+  while (page.cursor) {
+    page = snapshot.readRange({ cursor: page.cursor, limit: 100 });
+    // 続きの messages と records を利用する。
+  }
+}
+```
+
+作業単位は `report_session_state` の call が `workUnitStart: true` を持ち、対応する toolResult が成功した場合に、その result entry から始まります。時刻は result entry、statusLine は call の引数から取得します。失敗・未着・成功か不明な result や、不正な statusLine は開始点ではありません。同じ assistant message 内の複数の宣言も、それぞれの成功 result で区別します。各単位の `startEntryId` / `endEntryId` は開始 result から次の開始 result の直前までの論理区間です。`messageCount` はその区間内の `message` と `custom_message` entry の数で、`context_edit` などは含めません。境界がない旧データでは一覧は空です。最初の境界より前も entry ID で取得できます。
+
+`readRange` の selection は作業単位の開始 ID または `{ kind: 'entries', startEntryId, endEntryId }` です。entry ID 範囲は両端を含み、非 message entry も指定できます。未知 ID、active branch 外の ID、逆順の範囲はエラーです。snapshot 中に存在する toolCall と result を分断しないよう、実際に返す `actualRange` は `logicalRange` の外へ広がることがあります。複数の組の範囲が交差する場合は連鎖して広がります。隣接する作業単位の取得結果が重複することもあります。`pageRange` は今回のページで返した実範囲です。正の `limit` は message 件数の soft 上限で、不可分の組が大きければ超過します。メタ記録だけでページングが停止することはありません。result が snapshot にない call は `toolCalls` に `absentInSnapshot` と表示し、結果を待たずに返します。
+
+同じ toolCall ID が逐次再利用された場合は、未解決の call が一つのときに result を対応づけます。同じ ID の未解決 call が複数あるときに result が届いた場合、対応先を推測しません。その snapshot の `listWorkUnits` と作業単位指定の取得は、関係する ID を持つ `PiTranscriptAmbiguousToolCallError` になります。entry ID 指定の取得は引き続き可能です。曖昧な ID の全 call / result を含む範囲と、その範囲に交差する他の組を一括で返すため、soft 上限を超えることがあります。`toolCalls` は `present` / `absentInSnapshot` / `ambiguous`、`toolResult` は `matched` / `ambiguous` / `orphanResult` / `duplicateResult` を区別します。`diagnostics` には孤立 result・重複 result・曖昧な result の entry ID と toolCall ID が含まれ、各ページで snapshot 全体の診断を返します。
+
+`messages` は通常の `message` と `custom_message` の生 entry です。`records` は `context_edit` を含むその他の entry で、両配列の `branchIndex` から記録順を復元できます。内容は画像などの非テキストも含め、記録された JSON のまま返します。これは履歴閲覧であり、`context_edit` による過去の本文の置換・除外や、compaction を適用したモデル入力の再構成ではありません。cursor は発行元の snapshot と範囲にだけ有効で、最後のページにはありません。追記を見るには新しい snapshot を開き直してください。古い cursor は使えません。
+
+本文、tool 引数・結果、画像、メタ記録などに対する自動 redaction はありません。返却値を共有・保存する前に利用者側でサニタイズしてください。
+
 `ensemble session export <conductorAgentId> --output <dir>` は、保存 session をオフライン調査向けの bundle にまとめます。出力先は新規 directory に限り、既存 directory や file を上書きしません。`manifest.json` には session の識別情報と ensemble / CLI version、入力 source の状態、bundle 内相対 path、byte size、SHA-256 を記録します。manifest 自身は hash の一覧から除外します。SessionResumeStore は元 JSON を raw copy し、登録 worker ごとに上限なし reader 結果 JSON と元 transcript path を出力します。Issue session の `session/usage.json` には記録済み run 履歴とその概算累計を出力します（[usage の読み方](session-metrics.md#35-再開をまたぐ-usage-履歴)）。旧 session は `not-recorded` で、ゼロ消費とは区別します。workspace session はこの履歴に未対応です。`session-state.yaml` / `open-questions.yaml`、必要なら `--include-tool-calls` の `.tool-calls` も収録します。指定した `--summary` / `--harness-log` はそのままコピーします。
 
 Pi conductor history は Issue の canonical slug または workspace の保存先を読み、resume・history list・export で同じ確定済み transcript を参照します。legacy hash / project transcript は runtime で探索・コピーせず、migration tool が特定できたものだけを明示的に copy します。
@@ -276,6 +310,14 @@ export は `messages` / `workers messages` と同水準の raw data です。API
 `ensemble session workers generations <conductorAgentId> --worker <name> --issue-url <url>` は確認済み世代を古い順に表示します。`workers messages` に `--generation <番号>` を渡すと当時の cwd / preset / runtime と repository / workspace identity を使って旧 transcript を参照します。番号を省略すると現在の session を読みます。世代履歴に本文を複製せず、保存件数の上限は設けていません。旧形式に履歴がない場合、それ以前の世代は推測しません。provider のデータが消えている場合や reader が非対応の場合は理由を表示します。
 
 各 worker の `workers[name].acpSessionId` は現在の strict restart 対象です。conductor はこの Store current ID を runtime に渡し、runtime-held ID は一致確認に使います。不一致ならどちらも選ばず、current がない場合も失敗候補や過去世代を `session/load` に暗黙に使いません。`generations` は成功した session 切替の履歴で、`reason` は切替理由を示します。トップレベルの `workerFailures[name]` は失敗した attach / 初期化 / restart / 再作成と通常 prompt round の履歴です。各記録には関与した ACP ID、確認できた場合の失敗時点の restart 対象、失敗理由を残します。同じ ID が両方に現れても、generation は成功した切替、failure record は失敗した試行を表します。current がまだない初回 attach failure も、current session entry を作らず trace-only で保存できます。通常 prompt round は `scope: round` として残りますが、worker の lifecycle state や `workerFailureCount` を failed にはしません。失敗履歴は複数回分を残します。`session/new` 後に config option の適用が失敗した場合も返された ID を記録しますが、current へは昇格させません。fake provider で `session/load` に渡せることは確認済みでも、実 provider がその session を保持するかは保証しません。
+
+ACP worker の起動失敗や子プロセスの自然終了は、同じ SessionResumeStore の `workerProcessDiagnostics` に保存します。`ensemble session show <conductorAgentId> --issue-url <Issue URL>` または同コマンドの JSON 出力で確認できます。実際の attach / round failure は従来どおり `workerFailures` に残し、対応する process 診断があれば `processAttemptId` で参照します。idle 中の終了は診断だけを保存し、架空の failure stage は作りません。参照先が未保存の場合も、残った記録から失われた情報を推測しません。
+
+process 診断には終了コード・signal・固定分類の起動識別情報と stderr の取得状態を記録し、コマンド本文・argv・環境変数値は追加しません。保存は failure history と同じく best effort です。既定では stderr 本文を保存しません。新しい Store は旧版でも通常の show / resume 読み取りを拒否されませんが、旧版は追加された診断と参照を表示せず、旧版で再保存するとそれらは失われます。旧版の workspace rename は未知の root key を拒否します。新版では `workerFailures` と `workerProcessDiagnostics` を含む Store も rename できます。
+
+一時的な調査には、起動時に `ENSEMBLE_WORKER_FAILURE_STDERR_DEBUG=1` を明示すると、stderr の末尾を最大 16 KiB まで保存します。環境変数に含まれる既知の値や一般的な credential パターンをマスキングしますが、任意の秘密情報を完全に除去することはできません。途中で切り詰めた場合や drain が終わらなかった場合は診断に状態を記録します。保存された本文と `session show` / export の出力は機密情報を含み得るため、共有前に確認してください。既存の `worker.process.stderr` sink は別経路であり、この設定やマスキングを適用しません。
+
+`get_worker_status` の process 診断は本文を含まず、lifecycle 状態とは別に表示します。idle 中の自然終了は履歴へ記録しますが、従来どおり lifecycle の変更や conductor への failure 通知は行いません。そのため `idle` は子プロセスの生存を保証しません。子孫が pipe を保持した場合も待機を制限し、終了済みの子の pipe が harness の終了を妨げないよう参照を解除します。子孫プロセス自体は停止しません。
 
 成功した再作成は、新 current ID・旧 ID からの generation・既存 failure history を含む一つの SessionResumeStore snapshot を保存してから切り替わります。失敗した試行の record は current / generation を変えずに追記します。初回 attach の `onWorkerSessionAttached` 保存と再作成 snapshot の保存が失敗したときは、best-effort failure event / log に候補 ID を残しますが、保存結果が不明なので `restartSessionId` は省きます。再作成では旧 ID も restart 根拠としては示しません。failure history の後続 Store flush も既存の不確定状態 guard に拒否され、記録済みとは扱いません。同じ process の restart / recreate は拒否します。Store の更新は一時ファイルからの rename で行うため、保存結果が不明なときは旧 snapshot または新 snapshot のどちらかを次回読み込むことになります。どちらが残ったかを処理中に断定せず、後続 Store 上書きを停止します。新しい process が再開する場合は読み込んだ snapshot の current だけを restart 根拠にします。`ensemble session show` は保存済み snapshot を読むため、SessionLogger にだけ出たイベントを保存済み failure history としては表示しません。また current ID には、実際に読み込んだ snapshot の値を表示します。保存エラーと警告は log sink へ best effort で出します。SessionLogEvent は sink が保存しない限り永続化されないため、保存記録として扱わないでください。
 

@@ -20,6 +20,7 @@ import { PermissionPipeline } from '../../src/permission/permission-pipeline.js'
 import type { Profile } from '../../src/profile/types.js';
 import {
   createInProcessAcpBridge,
+  STANDARD_PERMISSION_PARAMS,
   IN_PROCESS_DEFAULT_ACP,
 } from './helpers/in-process-acp-bridge.js';
 
@@ -137,7 +138,7 @@ describe('permission stall session integration', () => {
         });
         return { stopReason: 'end_turn' };
       },
-      { requestPermissionOnPrompt: true },
+      { requestPermissionOnPrompt: true, permissionParams: STANDARD_PERMISSION_PARAMS },
     );
 
     const sessionLogger = new SessionLogger({
@@ -358,6 +359,7 @@ describe('permission stall session integration', () => {
       {
         requestPermissionOnPrompt: true,
         permissionRequestDoesNotBlockPrompt: true,
+        permissionParams: STANDARD_PERMISSION_PARAMS,
       },
     );
 

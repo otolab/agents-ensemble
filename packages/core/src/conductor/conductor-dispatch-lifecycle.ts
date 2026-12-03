@@ -1,5 +1,6 @@
 import type { ConductorSendResult } from './conductor-agent.js';
-import { settleSendAttemptControl, type SendAttemptControl, type SendAttemptOutcome } from './conductor-dispatch-control.js';
+import { assertSendAttemptOutcome, type SendAttemptOutcome } from './conductor-dispatch-control.js';
+import type { ConductorSessionEvent } from './session/conductor-session-event.js';
 import {
   assertBoundaryValue,
   type BoundaryCompatible,
@@ -161,13 +162,11 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
   private sequence = 0;
   // Payload remains on the caller's lease; only attempt identity is retained here.
   private coreState: ConductorCoreState = createConductorCoreState();
-  private activeSend: SendAttemptControl['lease'] | undefined;
   private activeToken: symbol | undefined;
   private settlingSend = false;
   private readonly listeners = new Set<() => void>();
 
   get state(): ConductorDispatchState {
-    if (this.activeSend) return 'in_flight';
     return dispatchStateFromCore(this.coreState);
   }
 
@@ -188,7 +187,7 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
   }
 
   get canDispatch(): boolean {
-    return !this.settlingSend && !this.activeSend && canDispatchConductorCore(this.coreState);
+    return !this.settlingSend && canDispatchConductorCore(this.coreState);
   }
 
   subscribe(listener: () => void): () => void {
@@ -220,14 +219,16 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     }
     const previousState = this.coreState;
     this.sequence = id;
-    this.coreState = { ...transition.state, lease: undefined };
-    this.activeSend = { id, attemptId, kind: 'send' };
+    // No callback or await between acceptance and transfer: the payload stays
+    // on the caller lease while the core owns only the attempt control.
+    this.coreState = stepConductorCore(transition.state, {
+      type: 'send.transferControl', attemptId,
+    }).state;
     this.activeToken = token;
     try {
       this.notify();
     } catch (error) {
       this.coreState = previousState;
-      this.activeSend = undefined;
       this.activeToken = undefined;
       throw error;
     }
@@ -241,7 +242,7 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
   }
 
   beginReconnect(): ConductorReconnectLease | undefined {
-    if (this.settlingSend || this.activeSend || this.coreState.lease !== undefined) return undefined;
+    if (this.settlingSend || this.coreState.lease !== undefined) return undefined;
     const id = this.sequence + 1;
     const attemptId = String(id);
     const token = Symbol(`conductor-reconnect-${id}`);
@@ -292,11 +293,17 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     this.notify();
   }
 
+  /** Record provider invocation after the caller's final pre-send checks. */
+  markSendStarted(lease: ConductorDispatchLease<T>, sourceKey: string, events: readonly ConductorSessionEvent[]): void {
+    this.assertActiveLease(lease, 'send');
+    this.applyCoreEvent({ type: 'send.started', attemptId: lease.attemptId, sourceKey, events });
+  }
+
   /** Only for a matching attempt whose actual send was not started. */
   abortUnsent(lease: ConductorDispatchLease<T>): void {
     this[claimSendAttempt](lease);
     try {
-      this.activeSend = undefined;
+      this.applyCoreEvent({ type: 'send.abortUnsent', attemptId: lease.attemptId });
       this.activeToken = undefined;
       this.notify();
     } finally { this.settlingSend = false; }
@@ -316,16 +323,8 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
 
   private finishSend(lease: ConductorDispatchLease<T>, outcome: SendAttemptOutcome): void {
     this.assertActiveLease(lease, 'send');
-    const control = settleSendAttemptControl({
-      lease: this.activeSend!,
-      agentAvailable: this.coreState.agentAvailable,
-      attentionAttemptId: this.coreState.attentionAttemptId,
-      lastFailureClass: this.coreState.lastFailureClass,
-    }, outcome);
-    const nextState = { ...this.coreState, ...control };
-    assertBoundaryValue(nextState);
-    this.coreState = nextState;
-    this.activeSend = undefined;
+    assertSendAttemptOutcome(outcome);
+    this.applyCoreEvent({ type: 'send.result', attemptId: lease.attemptId, ...outcome });
     this.activeToken = undefined;
     this.notify();
   }
@@ -353,7 +352,7 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
 
   /** Explicit operator confirmation releases the later-dispatch gate. */
   confirmRecovery(expectedAttemptId?: string): boolean {
-    if (this.settlingSend || this.activeSend) return false;
+    if (this.settlingSend || this.coreState.lease?.kind === 'send') return false;
     const previousState = this.coreState;
     this.applyCoreEvent({
       type: 'recovery.confirm',
@@ -377,7 +376,7 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     },
     kind: 'send' | 'reconnect',
   ): void {
-    const activeLease = this.activeSend ?? this.coreState.lease;
+    const activeLease = this.coreState.lease;
     if (
       this.activeToken !== lease.token ||
       activeLease === undefined ||

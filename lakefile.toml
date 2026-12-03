@@ -13,6 +13,10 @@ roots = [
   "«core».src.conductor.«transition-core».formal.Wire",
   "«core».src.conductor.«transition-core».Contract",
   "«core».src.conductor.«transition-core».ContractChecks",
+  "«operator-agent».src.watch.«ack-transition-core».Contract",
+  "«operator-agent».src.watch.«ack-transition-core».ContractChecks",
+  "«operator-agent».src.dispatch.«hold-transition-core».Contract",
+  "«operator-agent».src.dispatch.«hold-transition-core».ContractChecks",
 ]
 
 [[lean_exe]]

@@ -9,6 +9,6 @@ builtin Pi worker は、通常の bash などを既定で OS sandbox 内で実�
 - MCP server、利用者が追加した extension、Pi の `!command`、conductor、BYO Pi や他 backend は、この sandbox の対象として保証されません。
 - Linux、macOS、Windows では runner と強制範囲が異なります。Windows は部分的な制限です。使用する OS での実測がない限り動作を保証できません。
 
-**確認状況:** 限定単体テストでは必須 extension の例外時に Pi RPC CLI が起動失敗すること、および runner unavailable を注入した tool 呼出しが spawn しないことを確認しました。macOS の直接 tool 試験では seatbelt の適用が `EPERM` で失敗し、通常 bash や許可外 write の隔離は確認できませんでした。stage した pack の assets・依存宣言・wrapper 読込先は検査しましたが、通常の公開 build や consumer install ではありません。
+**確認状況:** 限定単体テストでは必須 extension の例外時に Pi RPC CLI が起動失敗すること、および runner unavailable を注入した tool 呼出しが spawn しないことを確認しました。macOS の直接 tool 試験では、試験親の明示的な外側 wrapper 下で seatbelt 適用が `EPERM` で失敗しました。その wrapper のみを外した再試験では製品の seatbelt を維持し、workspace 内 write 成功・許可外 write 拒否、および runner 不可を注入した場合の非 spawn の2ケースが成功しました（2 passed / exit 0）。これは実 ACP worker 経路ではありません。stage した pack の assets・依存宣言・wrapper 読込先は検査しましたが、通常の公開 build や consumer install ではありません。
 
-**未検証:** 通常 bash と許可外 write の実機隔離、実 ACP worker 経路での extension ロード失敗・runner 不可、Linux / Windows の動作、既存設定・他 extension との共存。Pi RPC CLI の直接試験だけから、全 ACP 経路で標準 tool へ退避しないとは断定できません。
+**未検証:** 実 ACP worker 経路での sandbox 実行・extension ロード失敗・runner 不可、Linux / Windows の動作、既存設定・他 extension との共存。Pi RPC CLI や tool の直接試験だけから、全 ACP 経路で標準 tool へ退避しないとは断定できません。

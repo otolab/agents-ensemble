@@ -37,6 +37,11 @@ describe('conductor auth CLI wiring', () => {
 
   it('shows Pi status without leaking the credential and removes only the user credential', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-'));
+    const userRoot = join(repoRoot, 'ensemble-user');
+    await mkdir(userRoot, { recursive: true });
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    // Keep an inherited default profile from overriding this test's Pi config.
+    vi.stubEnv('ENSEMBLE_DEFAULT_PROFILE', '');
     const agentDir = join(repoRoot, 'user-pi');
     const projectDir = join(repoRoot, 'project-pi');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });

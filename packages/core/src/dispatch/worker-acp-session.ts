@@ -1,4 +1,4 @@
-import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
+import { AcpProcessFailureError, AcpSessionConfigOptionError } from '../acp/acp-client.js';
 import type { SessionUpdateHandler } from '../acp/acp-client.js';
 import { AcpBridge } from '../acp/acp-bridge.js';
 import type { SpawnAcpProcessOptions } from '../acp/acp-process.js';
@@ -91,7 +91,9 @@ function isBuiltinPiResume(
 
 export class WorkerAcpCleanupError extends AggregateError {
   constructor(initializationError: unknown, cleanupError: unknown) {
-    super([initializationError, cleanupError], 'Worker ACP initialization and cleanup failed; restart the owning process before resuming.');
+    super([initializationError, cleanupError], initializationError instanceof AcpProcessFailureError
+      ? `${initializationError.message}; ACP process cleanup could not be confirmed. Restart the owning process before resuming.`
+      : 'Worker ACP initialization and cleanup failed; restart the owning process before resuming.');
   }
 }
 
@@ -150,7 +152,7 @@ export async function openWorkerAcpSession(
         );
         resumed = true;
       } catch (error) {
-        if (error instanceof AcpSessionConfigOptionError) throw error;
+        if (error instanceof AcpSessionConfigOptionError || error instanceof AcpProcessFailureError) throw error;
         if (options.requireResume) {
           const label = options.workerName
             ? `Worker "${options.workerName}"`

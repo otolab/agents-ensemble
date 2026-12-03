@@ -68,7 +68,7 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。入力が high watermark 以内で hard limit にも収まる場合、`session_before_compact` は結果を返さず Pi 標準の要約を使います。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。有効時は、入力が小さい場合も ensemble のプロンプトで要約します。split turn の prefix は別の要約を連結せず、それまでの要約にマージします。`enabled: false` は従来どおり Pi 標準の compaction に委譲します。この場合、ensemble のプロンプトと prefix のマージは適用されません。これは既存の設定との互換性を保つため、[Issue #1004](https://github.com/otolab/agents-ensemble/issues/1004) で明示的に選んだ扱いです。有効時の拡張による compaction 後に `enabled: false` に切り替えた場合、Pi 標準は前回の拡張由来ファイル一覧を次の compaction に引き継ぎません。これはオペレータが承認した既知の制約です。
 
 ```yaml
 version: 1
@@ -457,7 +457,7 @@ builtin の user settings と認証には、Pi conductor と同じ user resource
 
 builtin Pi worker は同梱 sandbox と `@gotgenes/pi-permission-system` の固定版を CLI の `-e` で必ず読み込みます。sandbox の対象・限界と、通常 tool の拒否を避けるための agentDir 配置条件は [builtin Pi worker の sandbox の限界](builtin-pi-worker-security-limits.md) を参照してください。利用者の `settings.json` に登録する必要はなく、他の拡張の探索も無効にはしません。既定ではすべての tool が `ask` です。起動時に `<agentDir>/extensions/pi-permission-system/config.json`（既定 `~/.ensemble/pi/extensions/pi-permission-system/config.json`）がなければ同梱の `{"permission":{"*":"ask"}}` を配置し、既存ファイルは上書きしません。このファイルを編集してポリシーを変更できます。
 
-`ask` は ACP の permission 要求として conductor に渡され、ensemble の permission フローで判断されます。自動判断される場合もあり、毎回オペレータに確認するわけではありません。project の拡張ポリシーは project が trust されている場合に読み込まれます。agentDir や project に任意の拡張を追加できるため、これは他の拡張を隔離する sandbox ではありません。必須拡張を読み込まずに使いたい場合は BYO Pi runtime を選んでください。conductor と BYO にはこの組み込みを適用しません。
+`ask` は ACP の permission 要求として conductor に渡され、ensemble の permission フローで判断されます。自動判断される場合もあり、毎回オペレータに確認するわけではありません。project の拡張ポリシーは project が trust されている場合に読み込まれます。agentDir や project に任意の拡張を追加できるため、これは他の拡張を隔離する sandbox ではありません。必須拡張を読み込まずに使いたい場合は BYO Pi runtime を選んでください。conductor と BYO にはこの組み込みを適用しません。制限の層全体、承認の流れ、保証しない範囲は [builtin Pi worker の動作制限](builtin-pi-worker-restrictions.md) を参照してください。
 
 利用者側にも同じ拡張を別パスで install している場合、自動 dedup はせず両方を読み込みます。同一版 46.1.0 の2コピーでは、両方を承認する場合に確認が2回発生し、command 名も `permission-system:1` / `permission-system:2`（auto-approve も同様）に変わることを確認しています。確認重複を避けるには worker を停止し、`<agentDir>/settings.json` や project の `.pi/settings.json` の `packages` / `extensions`、または利用者が追加した拡張の配置先を確認して、**利用者側の重複登録・コピーだけ**を自分で外してください。Pi CLI を利用する場合は `PI_CODING_AGENT_DIR` を同じ agentDir に合わせ、対応する source を指定した `pi remove <source>`（project 登録は `--local`）でも package 登録を外せます。policy の `config.json` や他の拡張は削除しないでください。ensemble は利用者のファイルを自動削除せず、必須同梱版も省略せず、`-ne` は付けません。任意の異版の二重読み込みについて互換性は保証しません。
 
