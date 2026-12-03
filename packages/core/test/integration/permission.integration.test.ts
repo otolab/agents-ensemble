@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { allowOnce, deny } from '../../src/permission/permission-broker.js';
 import { runPermissionWorkerSession } from './helpers/permission-scenario.js';
 
 /** Fake ACP が送る permission リクエストの toolName */
@@ -15,7 +14,9 @@ describe('permission integration', () => {
       policy: { allowTools: [FAKE_TOOL], allowReadOnlyTools: false },
     });
 
-    expect(result.permissionDecisions).toEqual([allowOnce()]);
+    expect(result.permissionDecisions).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'scenario-allow' } },
+    ]);
     expect(result.pipeline.pending.size).toBe(0);
     expect(result.completed).toHaveLength(1);
     expect(result.failures).toHaveLength(0);
@@ -26,7 +27,9 @@ describe('permission integration', () => {
       policy: { denyTools: [FAKE_TOOL] },
     });
 
-    expect(result.permissionDecisions).toEqual([deny()]);
+    expect(result.permissionDecisions).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'scenario-reject' } },
+    ]);
     expect(result.pipeline.pending.size).toBe(0);
     expect(result.completed).toHaveLength(1);
     expect(result.failures).toHaveLength(0);
@@ -40,6 +43,9 @@ describe('permission integration', () => {
       },
     });
 
+    expect(result.permissionDecisions).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'scenario-allow' } },
+    ]);
     expect(result.pipeline.pending.size).toBe(0);
     expect(result.completed).toHaveLength(1);
     expect(result.failures).toHaveLength(0);
@@ -54,6 +60,9 @@ describe('permission integration', () => {
       },
     });
 
+    expect(result.permissionDecisions).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'scenario-reject' } },
+    ]);
     expect(result.pipeline.pending.size).toBe(0);
     expect(result.completed).toHaveLength(1);
     expect(result.failures).toHaveLength(0);
@@ -68,6 +77,9 @@ describe('permission integration', () => {
       },
     });
 
+    expect(result.permissionDecisions).toEqual([
+      { outcome: { outcome: 'selected', optionId: 'scenario-reject' } },
+    ]);
     expect(result.pipeline.pending.list()).toHaveLength(0);
     expect(result.completed).toHaveLength(1);
   });

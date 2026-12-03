@@ -1,6 +1,7 @@
 import yaml from 'js-yaml';
 import { formatPermissionSummaryForOperator } from '../../permission/format-permission-summary-for-operator.js';
 import { buildPermissionBrief } from '../../permission/permission-brief.js';
+import { classifyExtensionSelect, visiblePermissionOptions, visiblePermissionRaw } from '../../permission/extension-permission.js';
 import type { SessionEvent } from './session-event.js';
 
 /** セッションイベントを conductor 向け user メッセージ文字列に変換する。 */
@@ -100,6 +101,7 @@ function formatEventBodyForConductor(event: SessionEvent): string {
     case 'permission.pending': {
       const request = event.permission.request;
       const { id, workerId, createdAt } = event.permission;
+      const extension = classifyExtensionSelect(request);
       return fencedYaml('permission.pending', {
         id,
         workerId,
@@ -108,8 +110,10 @@ function formatEventBodyForConductor(event: SessionEvent): string {
         request: {
           toolName: request.toolName,
           ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-          ...(request.options ? { options: request.options } : {}),
-          raw: request.raw,
+          ...(extension ? { source: extension.source, sourceIsInferred: true } : {}),
+          ...(request.options ? { options: visiblePermissionOptions(request) } : {}),
+          ...(extension?.source === 'pi-permission-system' ? { rawIsFiltered: true } : {}),
+          raw: visiblePermissionRaw(request),
         },
         brief: event.brief ?? buildPermissionBrief(request),
         operatorSummary:

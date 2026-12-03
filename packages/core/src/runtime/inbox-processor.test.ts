@@ -20,13 +20,14 @@ describe('startInboxProcessor', () => {
     });
     const handler = inbox.createPermissionHandler('worker-1');
 
-    const decisionPromise = handler({ toolName: 'shell', sessionId: 'sess-1' });
+    const decisionPromise = handler({ toolName: 'shell', sessionId: 'sess-1',
+      options: [{ optionId: 'backend-allow', kind: 'allow_once' }] });
     const decision = await decisionPromise;
     await processor.stop();
 
     expect(decision.outcome).toEqual({
       outcome: 'selected',
-      optionId: 'allow-once',
+      optionId: 'backend-allow',
     });
   });
 
@@ -45,14 +46,15 @@ describe('startInboxProcessor', () => {
     });
     const handler = inbox.createPermissionHandler('worker-1');
 
-    const decisionPromise = handler({ toolName: 'Shell', sessionId: 'sess-1' });
+    const decisionPromise = handler({ toolName: 'Shell', sessionId: 'sess-1',
+      options: [{ optionId: 'backend-allow', kind: 'allow_once' }] });
     await inbox.drain();
 
     expect(pipeline.pending.list()).toHaveLength(1);
     const pendingId = pipeline.pending.list()[0]!.id;
 
     pipeline.resolveAndFulfill(inbox, pendingId, true);
-    await expect(decisionPromise).resolves.toEqual(allowOnce());
+    await expect(decisionPromise).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'backend-allow' } });
     await processor.stop();
   });
 

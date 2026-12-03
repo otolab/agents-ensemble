@@ -1,5 +1,5 @@
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
-import { DEFAULT_PERMISSION_DECISION } from '../acp/types.js';
+import { classifyExtensionSelect, knownExtensionOption } from './extension-permission.js';
 import {
   evaluatePermissionPolicy,
   type PermissionPolicyRules,
@@ -61,6 +61,10 @@ export class PermissionBroker {
     sessionLabel?: string,
   ): Promise<PermissionDecision> {
     const request = parsePermissionRequest(params);
+    const scope = classifyExtensionSelect(request);
+    if (scope?.source === 'pi-permission-system-scope') {
+      return { outcome: { outcome: 'selected', optionId: scope.optionId } };
+    }
     const verdict = evaluatePermissionPolicy(request, this.options.policy);
     const decision = await this.verdictToDecision(verdict, request, sessionLabel);
     return decision;
@@ -72,10 +76,12 @@ export class PermissionBroker {
     sessionLabel?: string,
   ): Promise<PermissionDecision> {
     if (verdict === 'allow') {
-      return allowOnce(request);
+      const decision = selectPermissionDecision(request, 'allow');
+      if (decision) return decision;
     }
     if (verdict === 'deny') {
-      return deny(request);
+      const decision = selectPermissionDecision(request, 'deny');
+      if (decision) return decision;
     }
 
     const onAsk = this.options.onAsk ?? defaultAllowOnceAskHandler;
@@ -86,51 +92,57 @@ export class PermissionBroker {
   }
 }
 
-export function allowOnce(
-  request?: Pick<PermissionRequest, 'options'>,
-): PermissionDecision {
-  const optionId = selectPermissionOptionId(request, 'allow');
-  if (!optionId) {
-    return DEFAULT_PERMISSION_DECISION;
-  }
+type PermissionChoices = Pick<PermissionRequest, 'options'> & Partial<Pick<PermissionRequest, 'raw'>>;
 
-  return {
-    outcome: { outcome: 'selected', optionId },
-  };
+export function cancelled(): PermissionDecision {
+  return { outcome: { outcome: 'cancelled' } };
+}
+
+export function allowOnce(
+  request?: PermissionChoices,
+): PermissionDecision {
+  return selectPermissionDecision(request, 'allow') ?? cancelled();
 }
 
 export function deny(
-  request?: Pick<PermissionRequest, 'options'>,
+  request?: PermissionChoices,
 ): PermissionDecision {
-  const optionId = selectPermissionOptionId(request, 'deny');
-  if (optionId) {
-    return {
-      outcome: { outcome: 'selected', optionId },
-    };
-  }
-
-  return {
-    outcome: { outcome: 'selected', optionId: 'deny' },
-  };
+  return selectPermissionDecision(request, 'deny') ?? cancelled();
 }
 
-function selectPermissionOptionId(
-  request: Pick<PermissionRequest, 'options'> | undefined,
+export function selectPermissionDecision(
+  request: PermissionChoices | undefined,
   intent: 'allow' | 'deny',
-): string | undefined {
+): PermissionDecision | undefined {
+  const parsed: PermissionRequest = { toolName: 'unknown', raw: request?.raw, options: request?.options };
+  const known = knownExtensionOption(parsed, intent);
+  if (known) return { outcome: { outcome: 'selected', optionId: known.optionId } };
+  if (isExtensionSelect(request?.raw)) return undefined;
   const preferredKinds =
     intent === 'allow'
       ? ['allow_once', 'allow_always']
       : ['reject_once', 'reject_always'];
 
   for (const kind of preferredKinds) {
-    const option = request?.options?.find((candidate) => candidate.kind === kind);
-    if (option) {
-      return option.optionId;
+    const matches = request?.options?.filter((candidate) => candidate.kind === kind) ?? [];
+    if (matches.length > 1) return undefined;
+    if (matches.length === 1) {
+      const optionId = matches[0]!.optionId;
+      if (request?.options?.filter((option) => option.optionId === optionId).length !== 1) return undefined;
+      return { outcome: { outcome: 'selected', optionId } };
     }
   }
 
   return undefined;
+}
+
+function isExtensionSelect(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const toolCall = (raw as Record<string, unknown>).toolCall;
+  if (!toolCall || typeof toolCall !== 'object') return false;
+  const input = (toolCall as Record<string, unknown>).rawInput;
+  return !!input && typeof input === 'object' &&
+    (input as Record<string, unknown>).method === 'select';
 }
 
 function defaultAllowOnceAskHandler(request: PermissionRequest): PermissionDecision {

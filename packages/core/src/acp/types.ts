@@ -45,10 +45,9 @@ export interface PromptResult {
 }
 
 export interface PermissionDecision {
-  outcome: {
-    outcome: 'selected';
-    optionId: string;
-  };
+  outcome:
+    | { outcome: 'selected'; optionId: string }
+    | { outcome: 'cancelled' };
 }
 
 export type PermissionHandler = (
@@ -56,5 +55,5 @@ export type PermissionHandler = (
 ) => PermissionDecision | Promise<PermissionDecision>;
 
 export const DEFAULT_PERMISSION_DECISION: PermissionDecision = {
-  outcome: { outcome: 'selected', optionId: 'allow-once' },
+  outcome: { outcome: 'cancelled' },
 };

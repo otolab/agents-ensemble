@@ -39,6 +39,7 @@ import {
 import * as worktreeModule from '../../src/worktree/worktree.js';
 import {
   createInProcessAcpBridge,
+  STANDARD_PERMISSION_PARAMS,
   IN_PROCESS_DEFAULT_ACP,
   PING_SYSTEM_PROMPT,
   TEST_ISSUE,
@@ -882,6 +883,7 @@ describe('session resume integration', () => {
   it('dispatches permission.pending from a resumed worker without an initial send', async () => {
     const bridge = await createInProcessAcpBridge(undefined, {
       requestPermissionOnPrompt: true,
+      permissionParams: STANDARD_PERMISSION_PARAMS,
     });
     const worktree = {
       ...TEST_WORKTREE,

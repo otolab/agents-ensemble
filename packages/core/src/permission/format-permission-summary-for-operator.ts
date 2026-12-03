@@ -1,5 +1,6 @@
 import type { PendingPermission } from './pending-permission.js';
 import type { PermissionRequest } from './permission-request.js';
+import { visiblePermissionRaw } from './extension-permission.js';
 
 const MAX_SUMMARY_VALUE_LENGTH = 120;
 
@@ -21,12 +22,13 @@ export function formatPermissionSummaryForOperator(
     `tool=${formatLogValue(tool)}`,
   ];
 
-  const operation = extractPermissionOperationSummary(pending.request);
+  const request = { ...pending.request, raw: visiblePermissionRaw(pending.request) };
+  const operation = extractPermissionOperationSummary(request);
   if (operation) {
     parts.push(`${operation.field}=${formatLogValue(operation.value)}`);
   }
 
-  const description = extractPermissionDescription(pending.request);
+  const description = extractPermissionDescription(request);
   if (description) {
     parts.push(`description=${formatLogValue(description)}`);
   }

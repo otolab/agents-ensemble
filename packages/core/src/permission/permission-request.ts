@@ -73,13 +73,14 @@ function parsePermissionOptions(value: unknown): PermissionOption[] | undefined 
     }
 
     const option = candidate as Record<string, unknown>;
-    const optionId = readNonEmptyString(option.optionId);
+    const optionId = typeof option.optionId === 'string' && option.optionId.trim()
+      ? option.optionId : undefined;
     const kind = readNonEmptyString(option.kind);
     if (!optionId || !kind) {
       return [];
     }
 
-    const name = readNonEmptyString(option.name);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name : undefined;
     return [{ optionId, kind, ...(name ? { name } : {}) }];
   });
 

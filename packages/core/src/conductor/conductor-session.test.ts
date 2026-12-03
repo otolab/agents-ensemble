@@ -1802,7 +1802,13 @@ describe('runConductorSession resume / shutdown', () => {
       await tools!.prompt_worker!.execute({ worker: 'b', instruction: 'round-b' });
       await vi.waitFor(() => expect(permissions.has('a')).toBe(true));
       await vi.waitFor(async () => expect(await getStatus('working')).toMatchObject([{ workStatus: { status: 'working', source: 'uds', observedAt: expect.any(Number) } }]));
-      const decision = permissions.get('a')!({ sessionId: 'session-a', toolName: 'Shell', command: 'tmux kill-session -t x' });
+      const decision = permissions.get('a')!({
+        sessionId: 'session-a', toolName: 'Shell', command: 'tmux kill-session -t x',
+        options: [
+          { optionId: 'fixture-allow', kind: 'allow_once' },
+          { optionId: 'fixture-reject', kind: 'reject_once' },
+        ],
+      });
       await vi.waitFor(() => expect(pipeline.pending.size).toBe(1));
       expect(await getStatus('working')).toHaveLength(1);
       roundB.resolve({ stopReason: 'end_turn' });
@@ -1824,7 +1830,7 @@ describe('runConductorSession resume / shutdown', () => {
       expect(candidate?.text).toContain('停止・失敗・停滞とは断定せず');
       const pending = pipeline.pending.list()[0]!;
       await tools!.resolve_permission!.execute({ requestId: pending.id, decision: 'allow' });
-      await decision;
+      await expect(decision).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'fixture-allow' } });
       await vi.waitFor(async () => expect(await getStatus('working')).toHaveLength(1));
       roundA.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(async () => expect(await getStatus('waiting')).toHaveLength(1));
@@ -9304,10 +9310,16 @@ process.stdin.on('data', chunk => {
       sessionId: 'worker-session',
       toolName: 'Shell',
       command: 'tmux kill-session -t issue1',
+      options: [{ optionId: 'backend-reject', kind: 'reject_once' }],
     });
     await expect(lateDecision).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'deny' },
+      outcome: { outcome: 'selected', optionId: 'backend-reject' },
     });
+    const lateUnknown = workerPermissionHandler!({
+      toolCall: { rawInput: { method: 'select', title: 'Unknown' } },
+      options: [{ optionId: 'only', name: 'Unknown', kind: 'allow_once' }],
+    });
+    await expect(lateUnknown).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
 
     releaseMonitorStop();
     const result = await sessionPromise;
@@ -9375,6 +9387,10 @@ process.stdin.on('data', chunk => {
         sessionId: 'worker-session',
         toolName: 'Shell',
         command: 'tmux kill-session -t issue320-static',
+        options: [
+          { optionId: 'fixture-allow', kind: 'allow_once' },
+          { optionId: 'fixture-reject', kind: 'reject_once' },
+        ],
       });
       permissionDecisions.push(Promise.resolve(decision));
     };
@@ -9453,10 +9469,10 @@ process.stdin.on('data', chunk => {
     expect(permissionIds).toHaveLength(2);
     expect(permissionDecisions).toHaveLength(2);
     await expect(permissionDecisions[0]).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'allow-once' },
+      outcome: { outcome: 'selected', optionId: 'fixture-allow' },
     });
     await expect(permissionDecisions[1]).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'deny' },
+      outcome: { outcome: 'selected', optionId: 'fixture-reject' },
     });
     const postLoopWaitIndex = emitted.findIndex(
       (event) => event.type === 'session.post_loop_wait',

@@ -30,21 +30,22 @@ harness は、ACP の permission 要求を tool 名で自動判定する。既�
 1. **worker の中の拡張**：pi-permission-system がポリシーで判定する。`allow` / `deny` はその場で確定し、`ask` は確認（`select`）を出す。
 2. **pi-acp**：拡張の確認を ACP の permission 要求に変換して harness に送る。選択肢はすべて `allow_once` kind になり、各選択肢の意味は名前（`Yes`、`Yes, for this session`、`No` など）でしか区別できない。
 3. **harness のポリシー**：自動で判定できるものは許可して返す。それ以外は `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。
-4. **conductor**：`resolve_permission` で `allow` か `deny` を返す。判断できないときは、`ask_human` の Open Question（`yes_no`、`relatedPermissionId` に pending の ID）でオペレータに上げる。
+4. **conductor**：`resolve_permission` で判断を返す。自分の判断による拒否（拒否に相当する直接選択を含む）は明らかなミスか攻撃に類する操作に限る。それ以外は拒否が妥当と思っても拒否せず、`ask_human` の Open Question（`yes_no`、`relatedPermissionId` に pending の ID）でオペレータに判断を委ねる。
 5. **オペレータ**：Open Question に答える。`yes_no` の回答は permission の `approved` として記録され、conductor に返る。permission を実際に解決するのは、回答を受けた conductor の `resolve_permission` である。
 
 ### 拡張の確認に対する答え方
 
-harness は選択肢を kind で選ぶ。拡張の確認では選択肢がすべて `allow_once` kind なので、次のようになる。
+harness は固定版の確認文と選択肢の組から既知の select を判別し、名前で `allow` / `deny` を対応させる。pi-permission-system は `Yes` / `No`、pi-sandbox は `Allow once` / `Deny` に対応する。選択肢の順序には依存しない。
 
-- **許可**：先頭の選択肢を選ぶ。pi-permission-system では先頭が `Yes` なので、1 回だけの許可になる。`Yes, for this session` などは選べない。
-- **拒否**：reject 系の kind がないため、存在しない optionId を返す。pi-acp はこれをキャンセルとして拡張に返し、拡張はキャンセルを拒否として扱う。
+- conductor は提示された `optionId` で直接選択できる。セッション許可も選択可能で、既知の subagent 範囲確認は狭い subagent 側を自動選択する。
+- pi-permission-system の `No, provide reason` は後続の理由入力を pi-acp が扱えないため非提示・選択不可。原本は内部に保持し、conductor 向けの `request.raw` は加工済みと明示する。sandbox の `Deny` は後続入力が未対応でも明示的な拒否として選べる。
+- 未知の select は名前から意味を推測せず、提示候補から直接選択する。未知 ID や曖昧な allow/deny はエラーで pending を保持する。キャンセルは別の結果であり、架空 ID は返さない。sandbox の directory grant の `Allow once` は現在のリクエスト終了まで有効。
 
 ### 保留と停滞
 
 - conductor が dispatch hold 中は、`permission.pending` も保留される。
 - pending のまま 300 秒たつと、conductor に `permission.stall` が届く。
-- worker が失敗・終了すると、その worker の pending はすべて拒否で解消される。
+- worker が失敗・終了すると、その worker の pending は拒否または、明示的な拒否候補を特定できない場合は cancelled で解消される。
 
 ## 保証しない範囲
 
