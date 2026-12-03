@@ -649,7 +649,7 @@ describe('open question / operator flow integration', () => {
     const result = await runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: REPO_ROOT,
-      profile: PING_PROFILE,
+      profile: { ...PING_PROFILE, conductor: { backend: 'cursor' } },
       maxTurns: 10,
       permissionPipeline: new PermissionPipeline({
         policy: { allowTools: [], allowReadOnlyTools: false },
