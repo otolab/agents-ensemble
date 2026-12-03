@@ -2,11 +2,11 @@
 
 > **正本:** Issue workflow の conductor dispatch における状態の所在、遷移、利用者に説明できる契約。send failure と recovery inbox の詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md)、入力操作は [operator-input.md](operator-input.md)、観測イベントの型と出力先は [harness-events.md](harness-events.md) を参照する。
 
-この文書は現行実装の静的な対応を記録し、To-Be の transition core と実行層を分ける境界を定める。現行 TypeScript と Lean As-Is の遷移同値性や、外部 provider まで届く性質の証明を主張しない。現行 As-Is の分析は [Composition.md](../formal/lean/Ensemble/AsIs/Composition.md)、共通の抽象的な性質は [Flow/Spec.lean](../formal/lean/Ensemble/Flow/Spec.lean) を参照する。
+この文書は現行 TypeScript の transition core と実行層の責務・接続を記録する。Lean の下部契約は [Contract.lean](../packages/core/src/conductor/transition-core/Contract.lean) の局所射影であり、TypeScript との機械的同値性、追加遷移の検証、上部への trace refinement や外部 provider まで届く性質の証明は主張しない。現行 As-Is の分析は [Composition.md](../formal/lean/Ensemble/AsIs/Composition.md)、共通の抽象的な性質は [Flow/Spec.lean](../formal/lean/Ensemble/Flow/Spec.lean) を参照する。
 
 ## 将来契約の参照
 
-[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する将来契約を記録する。[ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md) はそのうち、自動 send の retry budget の計上単位と、3単位相当の閾値で停止・operator 案内を行う意味だけを部分 supersede する。3単位は実 invocation 数の上限ではない。ADR 0088 のその他の batch / inbox / recovery 判断は維持する。いずれも現行 runtime には未実装である。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
+[ADR 0088](adr/0088-conductor-durable-inbox-recovery-contract.md) は、Issue workflow の永続 inbox と process 再開後の recovery に関する将来契約を記録する。[ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md) はそのうち、自動 send の retry budget の計上単位と、3単位相当の閾値で停止・operator 案内を行う意味だけを部分 supersede する。3単位は実 invocation 数の上限ではない。ADR 0088 のその他の batch / inbox / recovery 判断は維持する。いずれも現行 runtime には未実装である。ADR 0091 の durable retry key、marker の保存・commit protocol と restore caller は確定しておらず、現行の process-local recovery を restart recovery とみなさない。本文書の以下の状態・遷移・保証は現行挙動の記述であり、ADR 0072 のうち Issue workflow の durable inbox・restart recovery・batch delivery 境界は ADR 0088 により部分的に supersede された。ADR 0072 の本文は当時の判断記録として維持し、operator-agent の watch report 契約など対象外の範囲も維持する。
 
 ## 状態の正本
 
@@ -14,7 +14,7 @@
 
 | 状態 | 正本と更新主体 | 範囲・永続性 |
 |---|---|---|
-| conductor send / reconnect lease、agent availability、failure後の attention | `ConductorDispatchLifecycle` の `activeLease`、`agentAvailable`、`attentionAttemptId`、`lastFailureClass`。Driver が `begin*` / `settle*` を呼び、reconnect callback が availability を更新する | 一つの driver 実行中に限る。`state` getter は `in_flight` / `reconnecting` / `unavailable` / `attention` / `ready` の優先順で導出する。`ready` は queue が空、または send 可能であることを意味しない。availability は harness が受け取った結果であり、provider が次の send を受け付ける保証ではない |
+| conductor send / reconnect lease、agent availability、failure後の attention | `ConductorDispatchLifecycle` が持つ transition core state の `lease`、`agentAvailable`、`attentionAttemptId`、`lastFailureClass`。send 受理後の core lease は payload-free の attempt 制御で、payload と symbol token は caller の lease が持つ。Driver が `begin*` / `settle*` を呼び、reconnect callback が availability を更新する | 一つの driver 実行中に限る。`state` getter は `in_flight` / `reconnecting` / `unavailable` / `attention` / `ready` の優先順で導出する。`ready` は queue が空、または send 可能であることを意味しない。availability は harness が受け取った結果であり、provider が次の send を受け付ける保証ではない |
 | 受理済み SessionEvent | `SessionEventQueue`。producer が enqueue し、Driver が選択済み batch を send lease 取得後に除去する | process 内の queue。一般的な resume / restart 後の再配送は契約しない。legacy waiter API は matching event を直接返すが、本番 Driver は batch selection を使う |
 | dispatch hold と `heldEvents` | `DispatchHoldState`。`set_dispatch_hold` の tool 経路が hold を切り替え、Driver が queue から hold 対象を buffer し、解除後に再選択する | Driver 内のメモリだけにある。SessionResumeStore には保存しない。hold 中も operator message、operator reconnect、permission stall は held buffer を通らない |
 | batch の直前 source と continuation 消費状態 | `runConductorSessionDriver` の `dispatchBatchState`。selector の結果後に Driver が更新する | Driver 実行中だけの選択状態。queue や lifecycle の正本ではない |
@@ -34,7 +34,7 @@
 | lifecycle `ready` / `canDispatch` | active lease がなく、agent が available で、attention gate がない | queue の項目が eligible、dispatch hold が解除済み、turn 上限内、send が開始可能、とは限らない |
 | Driver の batch wait | queue / lifecycle / recovery inbox の変化または shutdown を待ち、再選択する | 恒久的な `idle` 状態ではない。wake 後の選択、send、完了も保証しない |
 | Issue loop stop | `shouldStopIssueLoop` 等が自律処理の停止を判定した | post-loop 待機を含む session や process の終了とは限らない |
-| `conductor.send.started` | `agent.send` 呼び出し直前の観測イベント | provider が入力を受理したこと、処理が成功したことを示さない |
+| `conductor.send.started` | `agent.send` の準備中、最終 pre-send 検証前の観測イベント | 実際に `agent.send` が呼ばれたこと、provider が入力を受理したこと、処理が成功したことを示さない |
 
 ## 現行 lifecycle の遷移
 
@@ -45,7 +45,7 @@
 | 受理 | operator / worker / permission / GitHub 等の producer が `SessionEventQueue.enqueue` を呼ぶ。`operator.message.send` の UDS 成功応答は queue に受理されたことを示す | queue が受理後の process-local 項目を持つ。`queued: true` は conductor dispatch receipt ではない |
 | 待機・保留 | lifecycle が send 不可なら Driver は待ち、明示 reconnect は別経路で扱う。dispatch hold 中は hold 対象 trigger を `heldEvents` に移す。dispatch 前に stale permission を除く | hold / queue / lifecycle が独立している。held buffer と queue は一般に process restart へ引き継がれない |
 | eligible 判定・選択 | `selectDispatchBatch` が dispatch mode、turn policy、idle message gate、source priority、continuation に基づいて純粋に候補 batch を返す | selector 自身は queue / lifecycle を更新せず、選択結果だけを返す。recovery inbox が operator input を保持する場合、Driver は send 前 reservation を試みる。容量不足なら event を queue に残して再選択を待つ |
-| send 開始 | `beginSend` が lease を取得する。取得後に Driver が選択 event を queue または held buffer から除き、`conductor.send.started` を出して `agent.send` 呼び出しへ進む | `ConductorDispatchLifecycle` が active attempt を所有し、取り出した batch は lease payload / Driver の send 処理にある。selection は send 開始と同義ではない |
+| send 開始 | `beginSend` が lease を取得し、Driver は選択 event を provisional に不可視化する。`conductor.send.started` callback の後で最終検証と除去確定を行い、core に `send.started` を伝えて `agent.send` へ進む | `ConductorDispatchLifecycle` が active attempt を所有し、取り出した batch は lease payload / Driver の send 処理にある。selection は send 開始と同義ではない |
 | send 結果 | `settleConductorDispatch` が result と workflow policy を解釈し、reservation を release または recovery snapshot に commit してから lease を settle する。Issue workflow は `finished` / `completed` / `running` を完了扱いにする | 成否・failure class・availability・attention は lifecycle と recovery inbox が持つ。未完了時は通常 attention を立てるが、`cancelled` と明示的 interrupt message が揃う場合はその message を次に処理する。結果を得ず shutdown で Driver が戻る場合、外部 send の完了や副作用の有無は確定しない |
 | reconnect | 明示 `/reconnect` は `beginReconnect` 後に外部 adapter を実行し、結果を `settleReconnect` に渡す。自動 reconnect callback も availability の変化を知らせる | `settleReconnect` は成功時に availability を戻し、失敗時は unavailable のままにする。attention は解除しない。reconnect は失敗 prompt を送らない |
 | 利用者確認 | `/recovery continue` が `confirmRecovery` を呼び、active lease がなければ attention を解除する。attempt ID を渡す呼び出しでは一致も検査する | confirmation は agent availability を変更せず、失敗 input を replay しない。`/reconnect` と別の操作 |
@@ -58,8 +58,8 @@
 1. `selectDispatchBatch` が queue snapshot から候補を返す。
 2. `waitForDispatchBatch` が inbox reservation を確保し、候補を Driver に返す。容量不足なら queue を変更しない。
 3. `runConductorSessionDriver` が `beginSend` で lease を取り、reservation を確保できなかった場合や lease を取れなかった場合は queue を消費しない。
-4. lease 取得後に選択 event を queue / held buffer から除き、`runEventConductorSend` が `conductor.send.started` を出してから外部 `agent.send` に進む。
-5. send result を受けて settle / inbox commit / worker outcome acknowledgement を行う。
+4. lease 取得後に選択 event を provisional に不可視化し、同期 callback と `conductor.send.started` 通知を行う。最終検証に成功したら queue / held から選択参照だけを確定除去し、core の `send.started` を経て外部 `agent.send` に進む。通知だけでは最終検証や provider 呼び出しを証明しない。
+5. send result を受けて settle / inbox commit / worker outcome acknowledgement を行う。core は caller の共有 payload を再検証せず、保持している attempt 制御に結果を反映する。
 
 この差は「候補が選ばれた」「send を開始する状態を commit した」「外部 agent.send が呼ばれた」「send が完了した」を区別する。`SessionEventQueue` から除いたことだけで provider の受理や完了を推論しない。
 
@@ -76,17 +76,21 @@
 
 `delivery: 'interrupt'` は operator message が進行中 run の cancel を試す指示で、session shutdown signal ではない。cancel 成否は send result として扱い、queued operator message はその後の選択へ回る。`/close`、`/exit`、SIGINT / SIGTERM は session lifecycle の操作であり、operator message の優先度や `set_dispatch_hold` を変更する操作とは別である。
 
+provisional queue removal は開始時に queue listener を通知し、finish では追加通知しない。held removal は開始直後に Driver が可視件数を通知する。finish の core `dispatchHold.remove` が返す `dispatchHoldChanged` effect は発行せず、既存の通知順序と再入点を維持する。開始と finish の間に別項目が到着すれば、両時点の件数は異なりうる。
+
 ### 待機・hold・上限の解除
 
 `selectDispatchBatch` の優先順は、eligible な `operator.message`、`permission.pending`、直前 worker source の一度限りの continuation、その後に静的優先度である（[ADR 0014](adr/0014-conductor-dispatch-batch-coalescing.md)）。`idle` operator message は active worker やほかに送信可能な event がある間は候補にしない。`next` は次の選択で operator message を最優先にし、`interrupt` は進行中 run の cancel を試すが、cancel 成功や即時送信を保証しない。
 
 dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent availability、attention、worker / permission / open question の状態は別々に判定する。
 
+[#650](https://github.com/otolab/agents-ensemble/issues/650) の reconnect 後に待機が解けない症状について、fake agent と barrier により、resume 失敗・成功、confirmation が残る待機、確認後の後続 queue 再開を検査している。再接続成功だけでは送信を再開できない場合は正当な待機であり、失敗 prompt の自動再送も行わない。これは特定の runtime 経路の非退行確認で、実 provider の全障害、無期限の公平性や再開期限の証明ではない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。
+
 ## TypeScript の関数対応
 
-クラスやファイル配置をそのまま将来の仕様上の責務とみなさず、現行の読み書きと外部境界で対応づける。
+C-1 の責務表として、現行の読み書きと外部境界を対応づける。core の snapshot は各 owner の値の射影であり、queue・inbox・外部 service の第二の正本ではない。
 
-| 現行関数 / 型 | 現行の責務 | 将来の境界 |
+| 現行関数 / 型 | 現行の責務 | core / 実行層の境界 |
 |---|---|---|
 | [`packages/core/src/conductor/conductor-dispatch-lifecycle.ts`](../packages/core/src/conductor/conductor-dispatch-lifecycle.ts) — `ConductorDispatchLifecycle.beginSend` | guard を満たす場合に単一 send lease を作り listener を起こす | reducer が扱う lease 状態の更新 |
 | 同ファイル — `ConductorDispatchLifecycle.beginReconnect` | 他の lease がない場合に reconnect lease を作る。send の dispatch gate は使わない | reducer の reconnect 開始 |
@@ -103,15 +107,17 @@ dispatch hold は自動解除しない。`permission.pending` と通常 trigger 
 | [`packages/core/src/conductor/session/select-dispatch-batch.ts`](../packages/core/src/conductor/session/select-dispatch-batch.ts) — `selectDispatchBatch` | policy を満たす event の source と batch を純関数で選ぶ | selector / scheduling decision。送信を実行しない |
 | 同ファイル — `dispatchBatchStateAfterSend` | 直前 source と次の continuation を記録 | scheduler state transition |
 | 同ファイル — `markContinuationConsumed` | worker continuation の一回分を消費済みにする | scheduler state transition |
-| [`packages/core/src/conductor/conductor-session-driver.ts`](../packages/core/src/conductor/conductor-session-driver.ts) — `runConductorSessionDriver` | turn / stop 判断、選択、reservation、lease、queue 除去、非同期 send、result settle、wait を束ねる | judgement / reducer logic と async execution を分割する対象 |
+| [`packages/core/src/conductor/conductor-session-driver.ts`](../packages/core/src/conductor/conductor-session-driver.ts) — `runConductorSessionDriver` | turn / stop 判断、選択、reservation、lease、queue 除去、非同期 send、result settle、wait を束ねる | policy・attempt・実行層 shutdown 観測は core step に渡し、Promise / wait / I/O と既存 callback は実行層に残す |
 | 同ファイル — `waitForDispatchBatch` | lifecycle / hold / permission を見て選択し、inbox reservation を確保または wait する | selection と reservation effect。timer / subscription wait は実行層 |
-| 同ファイル — `runEventConductorSend` | `conductor.send.started` を通知し、`sendConductorWithReconnect` を呼ぶ。reject を `send_rejected` として settle callback に返す | send effect executor と result event adapter |
+| 同ファイル — `runEventConductorSend` | `conductor.send.started` 通知、最終検証、provider 呼び出し、reject の `send_rejected` への変換 | callback と I/O は実行層。検証後の `send.started` と最終 `send.result` は lifecycle を介して core に戻す |
+| [`packages/core/src/conductor/conductor-send-reconnect.ts`](../packages/core/src/conductor/conductor-send-reconnect.ts) — `sendConductorWithReconnect` / `reconnectConductorAgent` | agent send、close / resume と callback、失敗 prompt の非再送 | 実行層。手動 reconnect の開始・結果と自動 reconnect の availability は lifecycle の core step に渡す。transport 内部は core に持たない |
+| [`packages/core/src/conductor/session/dispatch-hold-reminder-monitor.ts`](../packages/core/src/conductor/session/dispatch-hold-reminder-monitor.ts) — `createDispatchHoldReminderMonitor` | snapshot・時計の採取、poll timer、通知と shutdown cleanup | hold / deadline / tick の判断は core。timer と callback は実行層 |
 | [`packages/core/src/conductor/session/dispatch-mode.ts`](../packages/core/src/conductor/session/dispatch-mode.ts) — `DispatchMode` / `sessionEventDispatchMode` / `canTriggerConductorDispatch` / `isTriggerSessionEvent` | telemetry / inform / trigger の分類。inform は単独 batch を起こさない | event normalization / eligibility input |
 | [`packages/core/src/conductor/session-policy.ts`](../packages/core/src/conductor/session-policy.ts) — `shouldStopIssueLoop` | SDK result、worker / permission / open question 等から Issue 自律 loop の停止を判定 | pure policy。process shutdown とは別 |
 | 同ファイル — `canDispatchConductorSend` | turn 上限到達後も送れる event type の例外を判定 | pure eligibility rule |
 | 同ファイル — `autonomousTurnsAfterConductorBatch` | operator message を含む batch で reset、reconnect / recovery report のみの batch では維持、それ以外で increment する turn counter を計算 | pure counter transition |
 
-`runConductorSessionDriver` 全体は pure reducer ではない。`Promise`、`AbortSignal`、listener、外部 agent、reconnect、event logging、recovery inbox I/O と session shutdown を含む。関数を一対一で Lean に写すのではなく、transition core に入れる state / event / pure rule と、実行層に残す I/O を抽出する。
+`runConductorSessionDriver` 全体は pure reducer ではない。`Promise`、`AbortSignal`、listener、外部 agent、reconnect、event logging、recovery inbox I/O と session shutdown を含む。選択や reservation を実際の send・結果・外部副作用と同一視しない。
 
 ## 入力 EOF と session 停止の現行実装
 
@@ -153,13 +159,15 @@ Transition core は純粋な一段遷移として、概念上 `step(state, event
 | `Effect.actions` | `startSend(attempt, payload)`、`startReconnect(attempt)`、operator notification、hold reminder 通知 | reducer が実行層に依頼する作用。外部 I/O が実行・成功したこととは区別する |
 | `Effect.observations` | `accepted`、`scheduled`、`dispatched`、`discarded`、recovery 等の状態変化を trace で照合する観測 | action の実行とは別の出力。#855 の `Observation.dispatched` は実 send 開始を指す意味のまま保つ |
 
-`schedule(selection)` は選択の記録であり、実 send 開始を表す `sendStarted(attempt)` と同じ event にはしない。実行層は `startSend` effect を受けて agent API を呼び、その開始を `sendStarted`、返却 / reject を `sendResult` として戻す。`reconnect` も core は開始要求と成功 / 失敗結果だけを扱い、close / resume や transport の内部過程を表現しない。
+上表は意味上の形であり、具体的な union 名とは一致しない。選択の観測と `send.started` は別である。現行 Driver は `startSend` を確認し、最終 pre-send 検証・provisional removal 確定後、`agent.send` 呼び出し直前に `send.started` を core へ渡す。実行層の `conductor.send.started` callback はそれより前である。返却 / reject は `send.result` として戻す。`reconnect` も core は開始要求と成功 / 失敗結果だけを扱い、close / resume や transport の内部過程を表現しない。
 
-現行の dispatch hold reminder は、hold が始まった時刻から interval 後に通知し、通知後はその時点から次の interval を数える。core では hold 開始時の直近 `tick(time)` を基準に期限を記録し、後続の `tick(time)` が期限以上なら現在の held 件数を含む reminder effect を一度返す。hold の再設定では期限を延ばさず、解除で期限を消し、再 hold では新しい期限を置く。monitor の時計取得・poll timer・shutdown listener と effect の実行は実行層に残る。この reducer event / effect の runtime 配線は本 PR では行わず、#900 の範囲とする。
+現行の dispatch hold reminder は、hold が始まった時刻から interval 後に通知し、通知後はその時点から次の interval を数える。monitor は poll ごとに実際の `visibleHeldEvents` の件数を採取し、core の `tick(time, heldEventCount)` に渡す。件数は非負の安全整数として検証し、架空 event や別の件数 state は作らない。clock / poll timer / shutdown listener と callback は実行層に残る。hold の再設定では期限を延ばさず、解除で期限を消す。callback 成功後に期限を更新し、callback の例外・再入と timer cleanup は従来順序を維持する。
 
-TypeScript core は `session.shutdown` event に shutdown mode（`close` / `exit` / `signal`）を記録する。選択後でも `send.requested` による lease 取得より前に shutdown が届けば、後続の lease 要求は拒否され、項目は queue または held buffer に残る。operator input 用の inbox reservation があれば、現行 Driver はこの境界で解放する。reservation は inbox が所有する実行層の状態で、reducer state には含めない。
+通常の有限値は検証付き core wrapper を使う。公開 monitor が従来受け付けた非有限 clock / interval / deadline、および有限加算の overflow では、同じ主 reducer を wrapper なしで呼ぶ互換経路を使う。非有限 state が残る間は互換経路を続け、有限に戻れば通常 wrapper に戻る。件数検証は両経路で行う。これは非有限値を wire boundary の一般的な有効値にするものではない。
 
-lease を取得した後は別の境界になる。core は `startSend` effect と payload を持つ lease を返し、shutdown event でどちらも取り消さない。現行 Driver は lease 取得後に項目を queue または held buffer から除き、同期 callback を呼んでから `conductor.send.started` を記録し、`agent.send` を呼ぶ。この callback が再入して shutdown を要求しても、Driver はその間に shutdown を再確認せず send 呼び出しへ進む。したがって core は、対応する `send.started` と `send.result` が後から届く trace を受け付ける。これは発行済み effect の実行や provider 側の受理・完了を保証するものではない。AbortSignal の伝達、listener の解除、I/O の中断や effect 実行順序の保証は execution layer の責務であり、#900 の配線対象とする。
+TypeScript core の `session.shutdown` は原因を知る入力として mode（`close` / `exit` / `signal`）を記録するが、現行 session からこの event への接続はない。Driver が受けるのは drain 後の合成 shutdown signal であり、原因を推測せず `session.executionShutdownObserved` の cause-independent `stopExecution` action を既存の安全点で扱う。session 側の shutdown intent、Open Question drain、Driver の停止観測は別である。選択・reservation 後、lease 取得前に signal を観測した場合は reservation を解放し、項目を queue / held に残す。reservation は inbox が所有し reducer state には含めない。
+
+lease を取得した後は別の境界になる。core の `startSend` は元 payload を参照のまま渡し、その直後、callback / await を挟まず core lease を payload-free control に移す。caller の lease が payload と token を保持し、結果 / 未送信 abort は共有 payload の後からの mutation に依存せず attempt を処理する。Driver は選択項目を provisional に不可視化し、同期 callback・通知・最終検証・除去確定の後に `send.started` を core に伝え `agent.send` を呼ぶ。同期 callback が再入して shutdown を要求しても、Driver はその間に shutdown を再確認せず send 呼び出しへ進む。shutdown で待機を打ち切った結果は unknown として終端し、遅延結果は observation のみとする。provider 側の受理・完了は保証しない。
 
 architect との相談を踏まえ、具体実装の複数遷移（選択、reservation、lease 取得、実 send 開始）を抽象 `.schedule` に写す案を候補として残す。この案では `Observation.dispatched` を実 send 開始として保ち、選択時の観測へ読み替えない。ただし、この抽象化が成り立つことや Lean / TS の整合は現時点で証明されていない。中断・停止・無限待機を含む全 trace の対応と、必要となる公平性条件の検証が別途必要である。今回、公平性条件も #855 の性質も追加・変更しない。次の Lean / TS モデルでこの対応を前提にする前に、差分と未証明条件を conductor / operator が確認する。ここに挙げた型は契約の初版であり、具体的なコード union や wire format の確定ではない。
 
@@ -173,7 +181,7 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 
 選択 / schedule と実 send 開始は別段階として扱い、選択だけで provider send の成功や完了を意味させない。一方、#855 の `ScheduledDispatches` は `.schedule id` の遷移内に、実 send 開始を指す `Observation.dispatched` を要求する。具体遷移列を一つの抽象 `.schedule` に対応づける案はあるが、中断・停止・無限待機を含む全 trace と公平性を検証していないため、現時点で同値性や整合を証明したとは言えない。#855 の性質や `dispatched` の意味を変えず、この抽象化候補と未証明条件を明示する。operator 合意の記録差も未解決であり、どちらの記録も書き換えない。
 
-As-Is Lean は参照用に凍結し、新規 Lean 定義は `Ensemble.ToBe` に置く。To-Be は有限探索の結果で代用せず、性質を theorem として全域に証明する。証明が過度に複雑なら transition design を見直す。trace 照合は対応する個々の trace を比較する手段であり、全 trace の対応や公平性、Lean / TS の全域一致を証明しない。trace に含まれない I/O の成功、配送期限、provider effect の exactly-once も主張しない。
+形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send 要求の payload pass-through と inbox の局所射影を扱い、payload-free control 移行、send 開始・結果・未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
 
 ## Conductor と operator のイベント契約（初版）
 

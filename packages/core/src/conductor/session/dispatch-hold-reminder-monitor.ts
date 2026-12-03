@@ -1,4 +1,10 @@
-import { DEFAULT_DISPATCH_HOLD_REMINDER_MS } from '../transition-core/index.js';
+import {
+  DEFAULT_DISPATCH_HOLD_REMINDER_MS,
+  createConductorCoreState,
+  stepConductorCore,
+} from '../transition-core/index.js';
+import { stepConductorCore as stepConductorCoreUnchecked } from '../transition-core/conductor-transition-core.js';
+import type { ConductorCoreEvent, ConductorCoreState } from '../transition-core/index.js';
 
 /** dispatch hold の operator 向けリマインド間隔（ms）。 */
 export { DEFAULT_DISPATCH_HOLD_REMINDER_MS };
@@ -42,31 +48,62 @@ export function createDispatchHoldReminderMonitor(
   let started = false;
   let stopped = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
-  let holdActive = false;
-  let nextReminderAt: number | undefined;
+  // The checked boundary normally admits finite numbers only. The monitor's
+  // historical public API also accepted non-finite clocks/intervals, including
+  // deadlines produced by finite arithmetic overflow. Keep those values solely
+  // in this reminder projection and use the same reducer without the checked
+  // wrapper until the projection is finite again. Count remains validated by
+  // the reducer in both paths; no event or count is synthesized.
+  let coreState: ConductorCoreState = {
+    ...createConductorCoreState(),
+    dispatchHoldReminderIntervalMs: reminderIntervalMs,
+  };
+  const stepReminder = (event: Extract<ConductorCoreEvent, { type: 'tick' | 'dispatchHold.set' }>) => {
+    const nonFinite = (value: number | undefined) => value !== undefined && !Number.isFinite(value);
+    const time = event.type === 'tick' ? event.time : coreState.currentTime;
+    const compatibility =
+      nonFinite(coreState.dispatchHoldReminderIntervalMs) ||
+      nonFinite(coreState.currentTime) ||
+      nonFinite(coreState.nextDispatchHoldReminderAt) ||
+      nonFinite(time) ||
+      (time !== undefined && !Number.isFinite(time + coreState.dispatchHoldReminderIntervalMs));
+    return (compatibility ? stepConductorCoreUnchecked : stepConductorCore)(coreState, event);
+  };
 
   const observeHold = (hold: boolean): void => {
-    if (!hold) {
-      holdActive = false;
-      nextReminderAt = undefined;
-      return;
+    if (hold && coreState.dispatchHold) return;
+    if (hold) {
+      // Sample the start of a new hold episode, as the previous monitor did.
+      coreState = stepReminder({ type: 'tick', time: now() }).state;
     }
-    if (!holdActive) {
-      holdActive = true;
-      nextReminderAt = now() + reminderIntervalMs;
-    }
+    coreState = stepReminder({ type: 'dispatchHold.set', enabled: hold }).state;
   };
 
   const check = (): void => {
+    // Count is the live visible-held snapshot at this poll, not a second buffer.
     const snapshot = options.getSnapshot();
     observeHold(snapshot.hold);
-    if (!snapshot.hold || nextReminderAt === undefined) return;
+    if (!snapshot.hold || coreState.nextDispatchHoldReminderAt === undefined) return;
 
-    const currentTime = now();
-    if (currentTime < nextReminderAt) return;
+    const transition = stepReminder({
+      type: 'tick', time: now(), heldEventCount: snapshot.heldEventCount,
+    });
+    const reminder = transition.effects.find(effect =>
+      effect.kind === 'action' && effect.action.type === 'dispatchHoldReminder',
+    );
+    if (!reminder) {
+      coreState = transition.state;
+      return;
+    }
 
+    // The old monitor updates its deadline only after a successful callback.
+    // Apply just that update to the current state so callback reentry is kept.
     options.onReminder(snapshot);
-    nextReminderAt = currentTime + reminderIntervalMs;
+    coreState = {
+      ...coreState,
+      currentTime: transition.state.currentTime,
+      nextDispatchHoldReminderAt: transition.state.nextDispatchHoldReminderAt,
+    };
   };
 
   const schedulePoll = (): void => {

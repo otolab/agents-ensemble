@@ -62,6 +62,139 @@ describe('runTtyConversation reservation', () => {
     } finally { unsubscribe(); watchPool.close(); recoveryInbox.dispose(); input.destroy(); output.end(); }
   });
 
+  it.each(['eof', 'interrupt'] as const)('retains selected and later user input when %s arrives during commit', async (kind) => {
+    const queue = createOperatorDispatchQueue();
+    expect(queue.enqueueUser('selected before stop')).toBe(true);
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const inbox = new ConductorRecoveryInbox();
+    const send = vi.fn();
+    const input = createInteractiveInput();
+    const output = createOutput();
+    const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-stop-commit-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
+    const commit = watchPool.commitBatch.bind(watchPool);
+    let entered!: () => void;
+    let release!: () => void;
+    const commitEntered = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(watchPool, 'commitBatch').mockImplementation(async (batch, state) => {
+      entered();
+      await gate;
+      return commit(batch, state);
+    });
+    const previousExitCode = process.exitCode;
+    try {
+      const conversation = runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      await commitEntered;
+      expect(lifecycle.state).toBe('in_flight');
+      if (kind === 'eof') {
+        const ended = new Promise<void>(resolve => input.once('end', resolve));
+        input.endWhenReady();
+        await ended;
+      } else {
+        await new Promise<void>(resolve => input.write('\u0003', () => resolve()));
+        expect(process.exitCode).toBe(130);
+      }
+      // A separate producer can still add work; EOF is not a synthetic input.
+      expect(queue.enqueueUser('arrived during commit')).toBe(true);
+      release();
+      expect(await conversation).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      expect(lifecycle.state).toBe('ready');
+      expect(inbox.list()).toEqual([]);
+      expect(queue.pendingUserCount).toBe(2);
+      expect(queue.selectBatch({ continuationConsumed: false })?.events.map(event => event.text)).toEqual([
+        'selected before stop', 'arrived during commit',
+      ]);
+    } finally {
+      release();
+      process.exitCode = previousExitCode;
+      watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+    }
+  });
+
+  it.each([
+    ['success', 'eof'], ['success', 'interrupt'],
+    ['failure', 'eof'], ['failure', 'interrupt'],
+  ] as const)('retains selected and later input when commit %s precedes %s before send', async (commitOutcome, stopKind) => {
+    const queue = createOperatorDispatchQueue();
+    expect(queue.enqueueUser('selected before commit')).toBe(true);
+    const selected = queue.selectBatch({ continuationConsumed: false })!.events[0]!;
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const inbox = new ConductorRecoveryInbox();
+    const reserve = vi.spyOn(inbox, 'reserve');
+    const releaseReservation = vi.spyOn(inbox, 'release');
+    const commitReservation = vi.spyOn(inbox, 'commit');
+    const send = vi.fn();
+    const input = createInteractiveInput();
+    const output = createOutput();
+    const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-commit-result-stop-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
+    if (commitOutcome === 'failure') vi.spyOn(queue, 'commitBatch').mockReturnValueOnce(false);
+    const actualCommit = watchPool.commitBatch.bind(watchPool);
+    let observedCommit!: (result: boolean) => void;
+    let releaseBarrier!: () => void;
+    const commitResult = new Promise<boolean>(resolve => { observedCommit = resolve; });
+    const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
+    vi.spyOn(watchPool, 'commitBatch').mockImplementation(async (batch, state) => {
+      const result = await actualCommit(batch, state);
+      observedCommit(result);
+      // Test-only barrier after the real watchPool promise has produced its result.
+      await barrier;
+      return result;
+    });
+    const previousExitCode = process.exitCode;
+    try {
+      const conversation = runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      expect(await commitResult).toBe(commitOutcome === 'success');
+      expect(lifecycle.state).toBe('in_flight');
+      expect(send).not.toHaveBeenCalled();
+      expect(queue.pendingUserCount).toBe(commitOutcome === 'success' ? 0 : 1);
+      expect(queue.enqueueUser('arrived after commit result')).toBe(true);
+      const later = queue.selectBatch({ continuationConsumed: false })!.events.find(event => event.text === 'arrived after commit result')!;
+      if (stopKind === 'eof') {
+        const ended = new Promise<void>(resolve => input.once('end', resolve));
+        input.endWhenReady();
+        await ended;
+      } else {
+        await new Promise<void>(resolve => input.write('\u0003', () => resolve()));
+        expect(process.exitCode).toBe(130);
+      }
+      releaseBarrier();
+      expect(await conversation).toBe(false);
+      const admission = reserve.mock.results[0]?.value;
+      expect(admission).toMatchObject({ ok: true, reservation: expect.anything() });
+      expect(releaseReservation).toHaveBeenCalledExactlyOnceWith(admission.reservation);
+      expect(releaseReservation.mock.results[0]?.value).toBe(true);
+      expect(commitReservation).not.toHaveBeenCalled();
+      expect(inbox.list()).toEqual([]);
+      expect(lifecycle.state).toBe('ready');
+      expect(lifecycle.confirmationRequired).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      expect(queue.pendingUserCount).toBe(2);
+      const remaining = queue.selectBatch({ continuationConsumed: false })!.events;
+      expect(remaining.map(event => event.text)).toEqual(['selected before commit', 'arrived after commit result']);
+      expect(remaining[0]).toBe(selected);
+      expect(remaining[1]).toBe(later);
+    } finally {
+      releaseBarrier();
+      process.exitCode = previousExitCode;
+      watchPool.close(); inbox.dispose(); input.destroy(); output.end();
+    }
+  });
+
   it('retains a selected user input mutated after commit but before send', async () => {
     const queue = createOperatorDispatchQueue();
     expect(queue.enqueueUser('must remain recoverable')).toBe(true);
