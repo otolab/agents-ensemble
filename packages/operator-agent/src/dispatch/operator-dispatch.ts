@@ -1,6 +1,7 @@
 import { assertConductorDispatchValue, CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '@agents-ensemble/core/operator-runtime';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_OPERATOR_AGENT_SCHEDULING } from '../config/operator-agent-config.js';
+import { stepHold, type HoldEdge, type HoldEvent } from './hold-transition-core/index.js';
 
 function validateDispatch(value: unknown): void {
   assertConductorDispatchValue(value);
@@ -697,14 +698,13 @@ export function createOperatorDispatchQueue(
     }
   };
   const updateHold = (
-    previousHold: boolean,
+    edge: HoldEdge,
   ): { heldEventCount: number; releasedEventCount: number } => {
-    const hold = isHeld();
-    if (previousHold === hold) {
+    if (edge === 'unchanged') {
       notify();
       return { heldEventCount: held.length, releasedEventCount: 0 };
     }
-    if (hold) {
+    if (edge === 'entered') {
       const reports = pending.filter(
         (event): event is Extract<OperatorDispatchEvent, { type: 'report' }> =>
           event.type === 'report',
@@ -723,6 +723,12 @@ export function createOperatorDispatchQueue(
   const listeners = new Set<() => void>();
   const notify = () => {
     for (const listener of [...listeners]) listener();
+  };
+  const applyHold = (event: HoldEvent) => {
+    const transition = stepHold({ conversationHold, reportHold }, event);
+    conversationHold = transition.state.conversationHold;
+    reportHold = transition.state.reportHold;
+    return updateHold(transition.edge);
   };
 
   const queue: OperatorDispatchQueue = {
@@ -990,14 +996,10 @@ export function createOperatorDispatchQueue(
       notify();
     },
     setConversationHold(nextHold) {
-      const previousHold = isHeld();
-      conversationHold = nextHold;
-      return updateHold(previousHold);
+      return applyHold({ type: 'set-conversation-hold', hold: nextHold });
     },
     setHold(nextHold) {
-      const previousHold = isHeld();
-      reportHold = nextHold;
-      return updateHold(previousHold);
+      return applyHold({ type: 'set-report-hold', hold: nextHold });
     },
     setFocus(conductorAgentId, now = clock.now()) {
       const previous = focusSessionId;

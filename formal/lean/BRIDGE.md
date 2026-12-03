@@ -79,3 +79,16 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 `ContractChecks.lean` の `#guard` は初期 state と具体的な列（初回成功、失敗後の待機と停止、2 回失敗後の成功、4 回失敗と terminal 再開始）に限る。探索ではなく、列の長さは最大 9 event、試行数 0〜4、retry 数 0〜3、待機は 5,000 ms の例である。`index.test.ts` に同じ列を並記する。`initialStart` は開始の 1 遷移だけの定理で、`#print axioms` は `propext` のみ。これは全 trace の性質や TS との同値性ではない。`operator-watch-ack.test.ts` は実 adapter と既存 waiter の個別ケースを検査し、runtime 全体の網羅を主張しない。
 
 **境界型の C**: Lean の計数は `Nat`、TS の `AckState` は `number` であり、不正な値を実行時に拒否しない。対応を主張するのは初期状態から adapter が effect に応じて結果を返す列であり、任意の外部生成 state についての同値性は未検証。未接続とズレは失敗条件にしない。
+
+## operator hold の局所契約
+
+`packages/operator-agent/src/dispatch/hold-transition-core/index.ts` の `stepHold` と同居する `OperatorHoldContract.step` は conversation / report の2 gate と setter に対して次 state と OR の edge を返す。`createOperatorDispatchQueue` が二つの値の唯一の process-local owner であり、`setConversationHold` / `setHold` は core の結果を適用して `updateHold` で report の実移動と通知を行う。同期 listener の再入・例外、held / pending の実参照・順序・件数、clock、送信・保存・lock は core の外。edge が `unchanged` でも通知する。npm の公開 export は追加していない。
+
+| 関心 | 対応と未接続 |
+|---|---|
+| `ResumeWatchPreservesReportHold` | `/resume-watch` は実行層から `setConversationHold(false)` を呼ぶ。下部の gate 更新は手動 gate を保持するが、上部の操作全体・観測・trace への接続は `unmapped`。 |
+| operator の `ReleaseIndependent` | 二つの gate は局所的に独立だが、retry、frozen、他主体の lease 等は下部に含まれず、上部の性質全体は `unmapped`。 |
+| `held` の粒度 | operator は最後の gate 解除で物理 held report を pending に戻す。Flow の抽象 `held` と物理 queue を直接同一視しない。既存の [`Composition.md`](Ensemble/AsIs/Composition.md) は operator 物理 held を隠す候補観測を記録しているが、全操作の観測忠実性は未証明。 |
+| selection・送信・ack・保存 | `unmapped`。gate 操作から配信の成功・停止後の回復を導かない。#855 の命題も変更しない。 |
+
+`ContractChecks.lean` の4行の表は4 state × 2 setter × 2 boolean 値の16単一遷移を固定値で計算する。`index.test.ts` は同じ表を TS で検査する。Boolean の組合せには網羅的だが、任意 trace・queue・TS/Lean の機械的同値性の証明ではない。型付き TS 呼出しの値と tag を前提とし、不正な JavaScript 値の実行時拒否は追加していない。queue と縦経路のテストは有限の runtime 観測であり、実 provider・process 間の保証ではない。
