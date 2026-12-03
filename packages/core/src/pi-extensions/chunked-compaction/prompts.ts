@@ -35,7 +35,7 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. When there is no previous summary, express each distinct point in one paragraph. Preserve exact file paths, function names, and error messages.`;
+Keep each section concise. When there is no previous summary, use one paragraph per distinct point as a guide. Preserve exact file paths, function names, and error messages.`;
 
 export const UPDATE_SUMMARY_PROMPT = `The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 

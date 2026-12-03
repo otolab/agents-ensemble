@@ -150,7 +150,7 @@ describe('chunked compaction extension', () => {
     expect(prompt).toContain('small input');
     expect(prompt).toContain('## Goal');
     expect(prompt).toContain('## Critical Context');
-    expect(prompt).toContain('express each distinct point in one paragraph');
+    expect(prompt).toContain('use one paragraph per distinct point as a guide');
     expect(prompt).toContain('Preserve exact file paths, function names, and error messages');
     expect(prompt).toContain('Additional focus: focus on constraints');
     expect(f.requests[0].options).toMatchObject({ cacheRetention: 'none', signal: e.signal });
@@ -222,7 +222,7 @@ describe('chunked compaction extension', () => {
     const result = await handler({})(event({ isSplitTurn: true, turnPrefixMessages: [userMessage('original request')] }), f.context);
     expect(result?.compaction?.summary).toBe('summary');
     expect(f.requests[0].prompt).toContain('original request');
-    expect(f.requests[0].prompt).toContain('express each distinct point in one paragraph');
+    expect(f.requests[0].prompt).toContain('use one paragraph per distinct point as a guide');
     expect(f.requests[0].prompt).toContain('record it in Goal as the latest request, keeping its wording');
     expect(f.requests[0].prompt).toContain('Record its explicit constraints in Constraints & Preferences');
     expect(f.requests[0].prompt).toContain('Do not merge it into older goals');
