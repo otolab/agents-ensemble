@@ -10,6 +10,7 @@ import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import { createResolvePermissionTool } from '../../src/permission/resolve-permission-tool.js';
 import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
@@ -35,6 +36,7 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     { name: 'ask allow', tool: 'bash', policy: { '*': 'ask' }, response: 'allow', expectedRequests: 1, ran: true },
     { name: 'ask deny', tool: 'bash', policy: { '*': 'ask' }, response: 'deny', expectedRequests: 1, ran: false },
     { name: 'explicit No', tool: 'bash', policy: { '*': 'ask' }, response: 'no', expectedRequests: 1, ran: false },
+    { name: 'session approval', tool: 'bash', policy: { '*': 'ask' }, response: 'session', expectedRequests: 1, ran: true },
     { name: 'cancelled', tool: 'bash', policy: { '*': 'ask' }, response: 'cancelled', expectedRequests: 1, ran: false },
     { name: 'unknown option', tool: 'bash', policy: { '*': 'ask' }, response: 'unknown', expectedRequests: 1, ran: false },
     { name: 'tool deny', tool: 'write', policy: { '*': 'allow', write: 'deny' }, response: 'deny', expectedRequests: 0, ran: false },
@@ -79,24 +81,23 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     const inbox = new ConductorInbox();
     const fulfill = vi.spyOn(inbox, 'fulfillPermission');
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    const tools = createResolvePermissionTool({ pipeline, inbox });
     const requests: Array<{ raw: unknown }> = [];
-    inbox.subscribe((message) => {
+    inbox.subscribe(async (message) => {
       if (message.type !== 'permission.request') return;
       const outcome = pipeline.evaluate(message.id, message.workerId, message.request);
       expect(outcome.status).toBe('deferred');
       requests.push({ raw: message.request.raw });
-      if (response === 'allow' || response === 'deny') {
-        pipeline.resolveAndFulfill(inbox, message.id, response === 'allow');
-      } else if (response === 'cancelled') {
+      if (response === 'unknown') {
         pipeline.pending.take(message.id);
-        inbox.fulfillPermission(message.id, { outcome: { outcome: 'cancelled' } });
+        inbox.fulfillPermission(message.id, { outcome: { outcome: 'selected', optionId: 'unknown-fixture-id' } });
+      } else if (response === 'no' || response === 'session') {
+        const option = message.request.options?.find((item) => response === 'no'
+          ? item.name === 'No' : item.name?.startsWith('Yes, allow bash '));
+        if (!option) throw new Error('Expected option missing');
+        await tools.resolve_permission.execute({ requestId: message.id, decision: 'select', optionId: option.optionId });
       } else {
-        pipeline.pending.take(message.id);
-        const optionId = response === 'no'
-          ? message.request.options?.find((option) => option.name === 'No')?.optionId
-          : 'unknown-fixture-id';
-        if (!optionId) throw new Error('No option missing');
-        inbox.fulfillPermission(message.id, { outcome: { outcome: 'selected', optionId } });
+        await tools.resolve_permission.execute({ requestId: message.id, decision: response });
       }
     });
     client = await spawnAcpProcess({ ...options, permissionHandler: inbox.createPermissionHandler('fixture') });
@@ -113,7 +114,7 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
       const no = raw.options.find((option) => option.name === 'No');
       expect(no).toMatchObject({ kind: 'allow_once' });
       const outcome = response === 'cancelled' ? { outcome: 'cancelled' } : {
-        outcome: 'selected', optionId: response === 'allow' ? 'choice-0' : response === 'deny' ? 'deny' : response === 'no' ? no?.optionId : 'unknown-fixture-id',
+        outcome: 'selected', optionId: response === 'allow' ? 'choice-0' : response === 'deny' || response === 'no' ? no?.optionId : response === 'session' ? raw.options.find((option) => option.name.startsWith('Yes, allow bash '))?.optionId : 'unknown-fixture-id',
       };
       expect(fulfill).toHaveBeenCalledWith(expect.any(String), { outcome });
     }

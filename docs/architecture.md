@@ -415,10 +415,12 @@ worker (ACP)                    conductor (Cursor SDK / Pi)  オペレータ
      │ <─────────────────────────────│                          │
 ```
 
-- **worker → ユーザー直結はしない**。人間への出口は conductor 経由のみ（[ADR 0007](adr/0007-permission-pipeline.md)、pending 通知は [ADR 0010](adr/0010-permission-pending-event-delivery.md)）。ACP request に options がある場合、応答は承認／拒否の `kind` に対応する backend の `optionId` を選ぶ。options が無い／不明な場合は legacy fallback を使う
+- **worker → ユーザー直結はしない**。人間への出口は conductor 経由のみ（[ADR 0007](adr/0007-permission-pipeline.md)、pending 通知は [ADR 0010](adr/0010-permission-pending-event-delivery.md)）。ACP request には提示済み `optionId` または明示的な cancelled を返す。未知・曖昧な候補から架空の ID は作らない。
 - **段1 自明許可** — `PermissionPipeline` + policy（read-only allowlist 等）
-- **段2 conductor** — 非自明は pending。`resolve_permission` で allow/deny。**init prompt ラウンド中でも同様**（完了を待ってから処理しない — [ADR 0016](adr/0016-bootstrap-permission-conductor-wait.md)）
+- **段2 conductor** — 非自明は pending。`resolve_permission` で選択肢の `optionId` を直接指定するか、意味が一意な場合は allow/deny、または cancelled を指定する。未知 ID・曖昧な判断はエラーになり、pending は再回答できる。**init prompt ラウンド中も同様**（[ADR 0016](adr/0016-bootstrap-permission-conductor-wait.md)）
 - **段3 human** — conductor が `ask_human` で **質問を登録**（非ブロッキング）。オペレータ回答は **別ターンのチャット入力**（[ADR 0008](adr/0008-human-dialogue-open-questions.md)）
+- builtin Pi 拡張の既知 select は固定版の確認文と選択肢の組で判別し、`Yes` / `No` または `Allow once` / `Deny` を allow/deny に対応させる。未知の確認は名前を推測せず conductor が選ぶ。識別された pi-permission-system の `No, provide reason` は選べない。原本は内部に保持し、conductor 向け raw は選択肢を除外した表示と明示する。sandbox の `Deny` は選択可能だが、後続の理由入力は pi-acp 未対応である。
+- セッション許可の後、固定版の subagent 範囲確認と判別できた場合は狭い subagent 側を選ぶ。sandbox の `Allow once` による directory grant は現在のリクエストが終わるまで有効。これらは broker の回答仕様であり、層間の承認権限や優先順位を定めるものではない。
 - 並列 worker 時は request id / workerId で correlation
 - conductor は harness 状態を **ポーリング待機してはならない**（外部 `Await` 等）。変化は `SessionEventQueue` のみが通知する（[ADR 0016](adr/0016-bootstrap-permission-conductor-wait.md)）。worker prompt ライフサイクルは [harness-events.md](harness-events.md) §2.2（#133: bootstrap 廃止・`source` 統一）
 

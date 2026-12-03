@@ -3927,7 +3927,11 @@ function rejectAllPendingPermissions(
   const rejected: PendingPermission[] = [];
   for (const pending of [...pipeline.pending.list()]) {
     try {
-      rejected.push(pipeline.resolveAndFulfill(inbox, pending.id, false));
+      const entry = pipeline.pending.take(pending.id);
+      if (entry) {
+        rejected.push(entry);
+        inbox.fulfillPermission(entry.id, deny(entry.request));
+      }
     } catch {
       // already resolved
     }
