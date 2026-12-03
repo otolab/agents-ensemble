@@ -20,6 +20,7 @@ import type { Profile } from '../../src/profile/types.js';
 import * as worktreeModule from '../../src/worktree/worktree.js';
 import {
   createInProcessAcpBridge,
+  STANDARD_PERMISSION_PARAMS,
   PING_SYSTEM_PROMPT,
   TEST_ISSUE,
   TEST_WORKTREE,
@@ -621,6 +622,7 @@ describe('open question / operator flow integration', () => {
   it('sends permission.pending event then resolves via resolve_permission', async () => {
     const bridge = await createInProcessAcpBridge(undefined, {
       requestPermissionOnPrompt: true,
+      permissionParams: STANDARD_PERMISSION_PARAMS,
     });
 
     let sendCount = 0;
