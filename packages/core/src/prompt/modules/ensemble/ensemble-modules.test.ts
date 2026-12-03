@@ -53,9 +53,10 @@ describe('ensemble prompt modules', () => {
     expect(prompt).toContain('resolve_permission');
     expect(prompt).toContain('set_dispatch_hold');
     expect(prompt).toContain('report_session_state');
-    expect(prompt).toContain(
-      'report_session_state({ statusLine: "レビュー中：CIテスト待ち" })',
-    );
+    expect(prompt).toContain('report_session_state({ statusLine: "レビューと修正を開始", workUnitStart: true })');
+    expect(prompt).toContain('他のツールと同じ応答で呼び');
+    expect(prompt).toContain('review → fix は一単位');
+    expect(prompt).toContain('再提出要求など予定外の進行では statusLine を更新するが、フラグは立てない');
     expect(prompt).toContain('operator.message');
     expect(prompt).toContain('permission.stall');
     expect(prompt).toContain('hold 中も届く');

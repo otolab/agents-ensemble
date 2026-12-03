@@ -3878,9 +3878,10 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
-  it('registers report_session_state and returns its concise snapshot', async () => {
+  it('persists and observes a work-unit start without changing the status display', async () => {
     let conductorTools: ConductorAgentCreateOptions['customTools'];
     let statusResult: ConductorToolResult | undefined;
+    let observedState: unknown;
     mockCreate.mockImplementationOnce(async (agentOptions) => {
       conductorTools = agentOptions.customTools;
       return {
@@ -3891,9 +3892,18 @@ process.stdin.on('data', chunk => {
       };
     });
     mockSend.mockImplementationOnce(async () => {
-      statusResult = await conductorTools!.report_session_state!.execute({
-        statusLine: 'レビュー中：CIテスト待ち',
+      await conductorTools!.report_session_state!.execute({
+        statusLine: 'レビューと修正を開始', workUnitStart: true,
       });
+      statusResult = await conductorTools!.report_session_state!.execute({
+        statusLine: 'レビュー中：CIテスト待ち', workUnitStart: false,
+      });
+      const paths = resolveEnsemblePaths({ repoRoot });
+      const store = await loadSessionResumeStore(paths.canonicalSessionResumeStorePath(TEST_ISSUE.url, 'agent-test'));
+      const observation = await sendOpenQuestionControlRequest<{ sessionState: unknown }>(
+        store!.harnessSocketPath!, { method: OPEN_QUESTION_CONTROL_METHODS.observe },
+      );
+      observedState = observation.sessionState;
       return {
         runId: 'run-session-status',
         status: 'finished',
@@ -3924,8 +3934,17 @@ process.stdin.on('data', chunk => {
         statusLine: 'レビュー中：CIテスト待ち',
         reportedAt: expect.any(Number),
       },
-      history: [],
+      history: [{
+        statusLine: 'レビューと修正を開始',
+        reportedAt: expect.any(Number),
+        workUnitStart: true,
+      }],
     });
+    expect(observedState).toMatchObject({
+      current: { statusLine: 'レビュー中：CIテスト待ち', reportedAt: expect.any(Number) },
+      history: [{ statusLine: 'レビューと修正を開始', workUnitStart: true }],
+    });
+    expect((observedState as { current: object }).current).not.toHaveProperty('workUnitStart');
     await expect(access(paths.legacyHashSessionStatePath('agent-test'))).rejects.toMatchObject({
       code: 'ENOENT',
     });

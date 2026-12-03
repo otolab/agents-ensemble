@@ -108,8 +108,10 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 - 詳細: \`get_worker_status\`（1 worker のキュー要約、preempt/cancel 中か）
 ### オペレータ向けセッション状態
 
-- \`report_session_state\` で、オペレータ向けの短い状態を 80 文字以内の一文で登録する
-- 例: \`report_session_state({ statusLine: "レビュー中：CIテスト待ち" })\`
+- \`report_session_state\` で、オペレータ向けの短い状態を 80 文字以内の一文で登録する。可能なら他のツールと同じ応答で呼び、単独の呼び出しによる往復を増やさない
+- 複数の worker にまたがる一連の作業手順は一つの単位とし、その開始時だけ \`workUnitStart: true\` を付ける（既定は false）。例えば review → fix は一単位で、worker を呼ぶたびに区切らない
+- 計画依頼から提出・再提出・承認までも一単位。再提出要求など予定外の進行では statusLine を更新するが、フラグは立てない。承認後に次の作業を始めるときに true を付ける
+- 例: \`report_session_state({ statusLine: "レビューと修正を開始", workUnitStart: true })\`、途中の更新は \`report_session_state({ statusLine: "計画の再提出を依頼中" })\`
 - worker の一覧、長いメトリクス、permission の詳細は含めない
 ### permission
 

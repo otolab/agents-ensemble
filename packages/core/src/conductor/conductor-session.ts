@@ -1784,7 +1784,7 @@ async function runConductorSessionWithStartupGuard(
 
   let sessionStateWriteQueue: Promise<void> = Promise.resolve();
   const reportSessionStateTool = createReportSessionStateTool({
-    onReport: (statusLine) => {
+    onReport: (statusLine, workUnitStart) => {
       if (teardownStarted) {
         throw new Error('report_session_state is unavailable during teardown');
       }
@@ -1802,6 +1802,7 @@ async function runConductorSessionWithStartupGuard(
           undefined,
           owner,
           lease,
+          workUnitStart,
         ),
       ));
       sessionStateWriteQueue = write.catch(() => {});

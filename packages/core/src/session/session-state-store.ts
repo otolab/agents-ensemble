@@ -25,6 +25,8 @@ export interface SessionStatePathOptions {
 export interface SessionStatusLine {
   statusLine: string;
   reportedAt: number;
+  /** Present only when this report starts a work unit. */
+  workUnitStart?: true;
 }
 
 export interface SessionStateStore {
@@ -78,11 +80,12 @@ export async function saveSessionStatusLine(
   reportedAt: number | undefined,
   owner: SessionOwnership,
   lease: SessionWriteLease,
+  workUnitStart = false,
 ): Promise<void> {
   return owner.writeWithLease(lease, async () => {
     await owner.assertResourcePath(path, 'state');
     reportedAt ??= Date.now();
-    const current = parseSessionStatusLine({ statusLine, reportedAt });
+    const current = parseSessionStatusLine({ statusLine, reportedAt, workUnitStart });
     const existing = await loadSessionStateStore(path);
     const next = {
       current,
@@ -178,9 +181,14 @@ function parseSessionStatusLine(value: unknown): SessionStatusLine {
     throw new Error('Invalid session state YAML: reportedAt');
   }
 
+  if (record.workUnitStart !== undefined && typeof record.workUnitStart !== 'boolean') {
+    throw new Error('Invalid session state YAML: workUnitStart');
+  }
+
   return {
     statusLine,
     reportedAt: record.reportedAt,
+    ...(record.workUnitStart === true ? { workUnitStart: true as const } : {}),
   };
 }
 
