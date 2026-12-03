@@ -439,6 +439,79 @@ setInterval(() => {}, 60_000);
     expectSettings(resumedSession, 1_001, 2_001, 3_001);
   });
 
+  it('merges a split turn into one checkpoint through the real Pi session', async () => {
+    await setupFixture();
+    await writeJson(join(ensembleProjectDir, 'settings.json'), {
+      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const agent = await PiConductorAgent.create(createOptions());
+    agents.push(agent);
+    const session = getSession(agent);
+    const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple')
+      .mockImplementationOnce(() => createSummaryStream('history checkpoint'))
+      .mockImplementationOnce(() => createSummaryStream('merged checkpoint'));
+    const appendUser = (text: string) => session.sessionManager.appendMessage({
+      role: 'user', content: [{ type: 'text', text }], timestamp: Date.now(),
+    });
+    const appendAssistant = (text: string) => session.sessionManager.appendMessage({
+      role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions',
+      provider: 'fixture', model: 'fixture-model',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: Date.now(),
+    });
+    appendUser('earlier task');
+    appendAssistant('earlier progress');
+    appendUser('current request');
+    appendAssistant('prefix progress');
+    appendAssistant('retained suffix');
+
+    await session.compact('keep the important constraint');
+    expect(streamSimple).toHaveBeenCalledTimes(2);
+    const prompts = streamSimple.mock.calls.map(([, transcript]) => {
+      const user = transcript.messages.find(message => message.role === 'user');
+      if (!user || typeof user.content === 'string') throw new Error('Missing summary prompt');
+      const block = user.content.find(item => item.type === 'text');
+      if (!block || block.type !== 'text') throw new Error('Missing summary text');
+      return block.text;
+    });
+    expect(prompts[0]).toContain('earlier task');
+    expect(prompts[1]).toContain('current request');
+    expect(prompts[1]).toContain('prefix progress');
+    expect(prompts[1]).not.toContain('retained suffix');
+    expect(prompts[1]).toContain('<previous-summary>\nhistory checkpoint\n</previous-summary>');
+    expect(prompts[1]).toContain('not everything can fit');
+    expect(prompts.every(prompt => prompt.includes('Additional focus: keep the important constraint'))).toBe(true);
+    const entry = session.sessionManager.getEntries().find(item => item.type === 'compaction');
+    expect(entry?.type === 'compaction' && entry.summary).toBe('merged checkpoint');
+  });
+
+  it('does not persist a checkpoint when the Pi session aborts compaction', async () => {
+    await setupFixture();
+    await writeJson(join(ensembleProjectDir, 'settings.json'), {
+      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const agent = await PiConductorAgent.create(createOptions());
+    agents.push(agent);
+    const session = getSession(agent);
+    session.sessionManager.appendMessage({
+      role: 'user', content: [{ type: 'text', text: 'request to summarize' }], timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage({
+      role: 'assistant', content: [{ type: 'text', text: 'retained response' }], api: 'openai-completions',
+      provider: 'fixture', model: 'fixture-model',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: Date.now(),
+    });
+    vi.spyOn(ModelRuntime.prototype, 'streamSimple').mockImplementation(() => {
+      session.abortCompaction();
+      return createSummaryStream('must not be persisted');
+    });
+    await expect(session.compact()).rejects.toThrow('Compaction cancelled');
+    expect(session.sessionManager.getEntries().some(entry => entry.type === 'compaction')).toBe(false);
+  });
+
   it('uses the allowlisted settings in real compaction and branch-summary paths', async () => {
     await setupFixture();
     await writeJson(join(ensembleProjectDir, 'settings.json'), {

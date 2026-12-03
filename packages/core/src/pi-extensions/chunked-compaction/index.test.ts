@@ -1,596 +1,243 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
   ExtensionContext,
   SessionBeforeCompactEvent,
   SessionBeforeCompactResult,
 } from '@earendil-works/pi-coding-agent';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const { mockCompact, mockGenerateSummaryWithUsage } = vi.hoisted(() => ({
-  mockCompact: vi.fn(),
-  mockGenerateSummaryWithUsage: vi.fn(),
-}));
-
-vi.mock('@earendil-works/pi-coding-agent', async () => {
-  const actual =
-    await vi.importActual<typeof import('@earendil-works/pi-coding-agent')>(
-      '@earendil-works/pi-coding-agent',
-    );
-  return {
-    ...actual,
-    compact: mockCompact,
-    generateSummaryWithUsage: mockGenerateSummaryWithUsage,
-  };
-});
-
+import { describe, expect, it, vi } from 'vitest';
 import {
   createChunkedCompactionExtension,
   estimateMessagesTokens,
   splitMessagesIntoChunks,
 } from './index.js';
 
-describe('chunked compaction extension', () => {
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('leaves inputs within budget to Pi and accounts for Japanese text', async () => {
-    const message = userMessage('日本語の要約対象。'.repeat(12));
-    expect(estimateMessagesTokens([message])).toBeGreaterThan(
-      estimateMessagesTokens([userMessage('a'.repeat(120))]),
-    );
-
-    const handler = createHandler({ chunkTokens: 100_000 });
-    await expect(
-      handler(event({ messagesToSummarize: [message] }), context()),
-    ).resolves.toBeUndefined();
-    expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
-  });
-
-  it('gathers message batches to low and stops before crossing high', () => {
-    const messages = [
-      userMessage('a'.repeat(160)),
-      userMessage('b'.repeat(160)),
-      userMessage('c'.repeat(160)),
-    ];
-    const oneMessageTokens = estimateMessagesTokens([messages[0]]);
-    const chunks = splitMessagesIntoChunks(
-      messages,
-      oneMessageTokens * 3,
-      oneMessageTokens * 2,
-    );
-
-    expect(chunks).toEqual([
-      [messages[0], messages[1]],
-      [messages[2]],
-    ]);
-    expect(chunks.flat()).toEqual(messages);
-  });
-
-  it('summarizes chunks in order, carries previous summaries, and returns Pi-compatible file details and usage', async () => {
-    const messages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([messages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'updated history 1', usage: usage(2) })
-      .mockResolvedValueOnce({ text: 'updated history 2', usage: usage(3) });
-
-    const handler = createHandler({ chunkTokens: budget });
-    const piContext = context();
-    const result = await handler(
-      event({
-        messagesToSummarize: messages,
-        previousSummary: 'earlier compaction',
-        fileOps: {
-          read: new Set(['src/z.ts', 'src/a.ts', 'src/changed.ts']),
-          written: new Set(['src/changed.ts']),
-          edited: new Set(),
-        },
-      }),
-      piContext,
-    );
-
-    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(2);
-    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[7]).toBe(
-      'earlier compaction',
-    );
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[7]).toBe(
-      'updated history 1',
-    );
-    const streamFn = mockGenerateSummaryWithUsage.mock.calls[0]?.[9];
-    expect(streamFn).toBeTypeOf('function');
-    streamFn?.(
-      mockGenerateSummaryWithUsage.mock.calls[0]?.[1],
-      {} as Parameters<typeof piContext.modelRegistry.streamSimple>[1],
-    );
-    expect(piContext.modelRegistry.getApiKeyAndHeaders).not.toHaveBeenCalled();
-    expect(piContext.modelRegistry.streamSimple).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({
-      compaction: {
-        summary:
-          'updated history 2\n\n<read-files>\nsrc/a.ts\nsrc/z.ts\n</read-files>\n\n' +
-          '<modified-files>\nsrc/changed.ts\n</modified-files>',
-        firstKeptEntryId: 'kept-entry',
-        tokensBefore: 123_456,
-        usage: combinedUsage(usage(2), usage(3)),
-        details: {
-          readFiles: ['src/a.ts', 'src/z.ts'],
-          modifiedFiles: ['src/changed.ts'],
-        },
-      },
-    });
-  });
-
-  it('includes previousSummary in the hard budget and recalculates after each update', async () => {
-    const messages = [
-      userMessage('a'.repeat(12_000)),
-      userMessage('b'.repeat(12_000)),
-      userMessage('c'.repeat(12_000)),
-    ];
-    const previousSummary = 's'.repeat(300_000);
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'updated summary', usage: usage(2) })
-      .mockResolvedValueOnce({ text: 'final summary', usage: usage(3) });
-
-    const handler = createHandler({ chunkTokens: 100_000 });
-    const result = await handler(
-      event({
-        messagesToSummarize: messages,
-        previousSummary,
-      }),
-      context(),
-    );
-
-    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(2);
-    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[0]).toEqual([
-      messages[0],
-    ]);
-    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[7]).toBe(
-      previousSummary,
-    );
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[0]).toEqual([
-      messages[1],
-      messages[2],
-    ]);
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[7]).toBe(
-      'updated summary',
-    );
-    expect(result?.compaction?.summary).toContain('final summary');
-  });
-
-  it('fails without calling Pi when previousSummary alone exceeds the hard limit', async () => {
-    const failureState: { errorMessage?: string } = {};
-    const handler = createHandler({
-      chunkTokens: 100,
-      failureState,
-    });
-    const result = await handler(
-      event({
-        messagesToSummarize: [userMessage('new message')],
-        previousSummary: 's'.repeat(400_000),
-      }),
-      context(),
-    );
-
-    expect(result).toEqual({ cancel: true });
-    expect(failureState.errorMessage).toContain(
-      'Previous compaction summary exceeds',
-    );
-    expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
-  });
-
-  it('fails without splitting an indivisible message over the hard limit', async () => {
-    const failureState: { errorMessage?: string } = {};
-    const handler = createHandler({
-      chunkTokens: 1_000,
-      failureState,
-    });
-    const result = await handler(
-      event({
-        messagesToSummarize: [userMessage('x'.repeat(400_000))],
-      }),
-      context(),
-    );
-
-    expect(result).toEqual({ cancel: true });
-    expect(failureState.errorMessage).toContain(
-      'indivisible compaction message group',
-    );
-    expect(mockGenerateSummaryWithUsage).not.toHaveBeenCalled();
-  });
-
-  it('keeps Pi’s native split-turn prefix summary when the prefix fits the chunk budget', async () => {
-    const historyMessages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([historyMessages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'history 1', usage: usage(2) })
-      .mockResolvedValueOnce({ text: 'history 2', usage: usage(3) });
-    mockCompact.mockResolvedValue({
-      summary: 'history 2\n\n---\n\n**Turn Context (split turn):**\n\nnative prefix',
-      firstKeptEntryId: 'kept-entry',
-      tokensBefore: 123_456,
-      usage: usage(4),
-      details: { readFiles: [], modifiedFiles: [] },
-    });
-
-    const handler = createHandler({ chunkTokens: budget });
-    const result = await handler(
-      event({
-        isSplitTurn: true,
-        messagesToSummarize: historyMessages,
-        turnPrefixMessages: [userMessage('prefix')],
-      }),
-      context(),
-    );
-
-    expect(mockCompact).toHaveBeenCalledTimes(1);
-    const nativePreparation = mockCompact.mock.calls[0]?.[0];
-    expect(nativePreparation).toMatchObject({
-      messagesToSummarize: [],
-      previousSummary: 'history 2',
-      firstKeptEntryId: 'kept-entry',
-      tokensBefore: 123_456,
-    });
-    expect(result).toMatchObject({
-      compaction: {
-        summary: 'history 2\n\n---\n\n**Turn Context (split turn):**\n\nnative prefix',
-        usage: combinedUsage(combinedUsage(usage(2), usage(3)), usage(4)),
-        details: { readFiles: [], modifiedFiles: [] },
-      },
-    });
-    expect(result?.compaction?.summary.match(/<read-files>/gu)).toBeNull();
-  });
-
-  it('chunks an oversized split-turn prefix through the public summary API', async () => {
-    const historyMessages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const prefixMessages = [
-      userMessage('c'.repeat(200)),
-      userMessage('d'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([historyMessages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'history 1', usage: usage(2) })
-      .mockResolvedValueOnce({ text: 'history 2', usage: usage(3) })
-      .mockResolvedValueOnce({ text: 'prefix 1', usage: usage(4) })
-      .mockResolvedValueOnce({ text: 'prefix 2', usage: usage(5) });
-
-    const handler = createHandler({ chunkTokens: budget });
-    const result = await handler(
-      event({
-        isSplitTurn: true,
-        messagesToSummarize: historyMessages,
-        turnPrefixMessages: prefixMessages,
-      }),
-      context(),
-    );
-
-    expect(mockCompact).not.toHaveBeenCalled();
-    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(4);
-    const calls = mockGenerateSummaryWithUsage.mock.calls;
-    expect(calls.map((call) => call[0])).toEqual([
-      [historyMessages[0]],
-      [historyMessages[1]],
-      [prefixMessages[0]],
-      [prefixMessages[1]],
-    ]);
-    expect(calls[2]?.[6]).toContain('Summarize only this earlier prefix');
-    expect(calls[3]?.[6]).toContain('Summarize only this earlier prefix');
-    expect(calls[2]?.[7]).toBeUndefined();
-    expect(calls[3]?.[7]).toBe('prefix 1');
-    expect(result?.compaction?.summary).toBe(
-      'history 2\n\n---\n\n**Turn Context (split turn):**\n\nprefix 2',
-    );
-    expect(
-      result?.compaction?.summary.match(/\*\*Turn Context \(split turn\):\*\*/gu),
-    ).toHaveLength(1);
-    expect(result?.compaction?.usage).toEqual(
-      combinedUsage(
-        combinedUsage(
-          combinedUsage(usage(2), usage(3)),
-          usage(4),
-        ),
-        usage(5),
-      ),
-    );
-  });
-
-  it('chunks large split-turn history when the prefix is empty', async () => {
-    const historyMessages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([historyMessages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'history 1', usage: usage(2) })
-      .mockResolvedValueOnce({ text: 'history 2', usage: usage(3) });
-
-    const handler = createHandler({ chunkTokens: budget });
-    const result = await handler(
-      event({
-        isSplitTurn: true,
-        messagesToSummarize: historyMessages,
-        turnPrefixMessages: [],
-      }),
-      context(),
-    );
-
-    expect(mockCompact).not.toHaveBeenCalled();
-    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(2);
-    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[0]).toEqual([
-      historyMessages[0],
-    ]);
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[0]).toEqual([
-      historyMessages[1],
-    ]);
-    expect(result?.compaction?.summary).toBe('history 2');
-    expect(result?.compaction?.summary).not.toContain(
-      'Turn Context (split turn)',
-    );
-    expect(result?.compaction?.usage).toEqual(
-      combinedUsage(usage(2), usage(3)),
-    );
-  });
-
-  it('cancels on an intermediate failure without returning a partial summary', async () => {
-    const failureState: { errorMessage?: string } = {};
-    const messages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([messages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'partial summary', usage: usage(2) })
-      .mockRejectedValueOnce(new Error('second chunk failed'));
-
-    const handler = createHandler({ chunkTokens: budget, failureState });
-    const result = await handler(
-      event({ messagesToSummarize: messages }),
-      context(),
-    );
-
-    expect(result).toEqual({ cancel: true });
-    expect(failureState.errorMessage).toBe('second chunk failed');
-  });
-
-  it('cancels a split-turn prefix failure without returning a partial summary', async () => {
-    const failureState: { errorMessage?: string } = {};
-    const prefixMessages = [
-      userMessage('a'.repeat(200)),
-      userMessage('b'.repeat(200)),
-    ];
-    const budget = estimateMessagesTokens([prefixMessages[0]]) + 1;
-    mockGenerateSummaryWithUsage
-      .mockResolvedValueOnce({ text: 'partial prefix', usage: usage(2) })
-      .mockRejectedValueOnce(new Error('second prefix chunk failed'));
-
-    const handler = createHandler({ chunkTokens: budget, failureState });
-    const result = await handler(
-      event({
-        isSplitTurn: true,
-        messagesToSummarize: [],
-        turnPrefixMessages: prefixMessages,
-      }),
-      context(),
-    );
-
-    expect(mockGenerateSummaryWithUsage).toHaveBeenCalledTimes(2);
-    expect(mockGenerateSummaryWithUsage.mock.calls[0]?.[0]).toEqual([
-      prefixMessages[0],
-    ]);
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[0]).toEqual([
-      prefixMessages[1],
-    ]);
-    expect(mockGenerateSummaryWithUsage.mock.calls[1]?.[7]).toBe(
-      'partial prefix',
-    );
-    expect(result).toEqual({ cancel: true });
-    expect(result).not.toHaveProperty('compaction');
-    expect(failureState.errorMessage).toBe('second prefix chunk failed');
-  });
-
-  it('keeps tool calls and their results in one chunk', () => {
-    const toolCall = {
-      role: 'assistant',
-      content: [
-        {
-          type: 'toolCall',
-          id: 'call-1',
-          name: 'read',
-          arguments: { path: 'file.ts' },
-        },
-      ],
-      api: 'openai-completions',
-      provider: 'test',
-      model: 'model',
-      responseModel: 'model',
-      usage: usage(1),
-      stopReason: 'toolUse',
-      timestamp: 1,
-    } as AgentMessage;
-    const toolResult = {
-      role: 'toolResult',
-      toolCallId: 'call-1',
-      toolName: 'read',
-      content: [{ type: 'text', text: 'result' }],
-      isError: false,
-      timestamp: 2,
-    } as AgentMessage;
-    const chunks = splitMessagesIntoChunks([toolCall, toolResult], 1);
-
-    expect(chunks).toEqual([[toolCall, toolResult]]);
-  });
-
-  it('keeps tool call/result groups intact while batching in message order', () => {
-    const toolCall = {
-      role: 'assistant',
-      content: [
-        {
-          type: 'toolCall',
-          id: 'call-2',
-          name: 'read',
-          arguments: { path: 'file.ts' },
-        },
-      ],
-      api: 'openai-completions',
-      provider: 'test',
-      model: 'model',
-      responseModel: 'model',
-      usage: usage(1),
-      stopReason: 'toolUse',
-      timestamp: 1,
-    } as AgentMessage;
-    const toolResult = {
-      role: 'toolResult',
-      toolCallId: 'call-2',
-      toolName: 'read',
-      content: [{ type: 'text', text: 'result' }],
-      isError: false,
-      timestamp: 2,
-    } as AgentMessage;
-    const messages = [
-      userMessage('before'),
-      toolCall,
-      toolResult,
-      userMessage('after'),
-    ];
-    const pairTokens = estimateMessagesTokens([toolCall, toolResult]);
-    const chunks = splitMessagesIntoChunks(
-      messages,
-      pairTokens + estimateMessagesTokens([messages[0], messages[3]]),
-      pairTokens,
-    );
-
-    expect(chunks.flat()).toEqual(messages);
-    for (const chunk of chunks) {
-      expect(chunk.includes(toolCall)).toBe(chunk.includes(toolResult));
-    }
-  });
-});
-
-function createHandler(options: Parameters<
-  typeof createChunkedCompactionExtension
->[0]): (
-  event: SessionBeforeCompactEvent,
-  context: ExtensionContext,
-) => Promise<SessionBeforeCompactResult | undefined> {
-  let handler:
-    | ((
-        event: SessionBeforeCompactEvent,
-        context: ExtensionContext,
-      ) => Promise<SessionBeforeCompactResult | undefined>)
-    | undefined;
-  const extension = createChunkedCompactionExtension(options ?? {});
-  extension({
-    on: (_event, callback) => {
-      handler = callback as typeof handler;
-      return () => {};
-    },
-  } as unknown as ExtensionAPI);
-  if (!handler) throw new Error('Compaction handler was not registered.');
-  return handler;
-}
-
-function event(
-  overrides: Partial<SessionBeforeCompactEvent['preparation']> = {},
-): SessionBeforeCompactEvent {
+function usage(value: number) {
   return {
-    type: 'session_before_compact',
-    preparation: {
-      firstKeptEntryId: 'kept-entry',
-      messagesToSummarize: [],
-      turnPrefixMessages: [],
-      isSplitTurn: false,
-      tokensBefore: 123_456,
-      previousSummary: undefined,
-      fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-      settings: {
-        enabled: true,
-        reserveTokens: 16_384,
-        keepRecentTokens: 20_000,
-      },
-      ...overrides,
-    },
-    branchEntries: [],
-    reason: 'threshold',
-    willRetry: false,
-    signal: new AbortController().signal,
+    input: value, output: value + 1, cacheRead: value + 2, cacheWrite: value + 3,
+    totalTokens: value * 4 + 6,
+    cost: { input: value, output: value + 1, cacheRead: value + 2, cacheWrite: value + 3, total: value * 4 + 6, totalFromProvider: true },
   };
 }
 
-function context(options: {
-  contextWindow?: number;
-  maxTokens?: number;
-} = {}): ExtensionContext {
+function response(text: string, value = 1): AssistantMessage {
   return {
-    model: {
-      id: 'model',
-      name: 'Test',
-      provider: 'test',
-      api: 'openai-completions',
-      contextWindow: options.contextWindow ?? 100_000,
-      maxTokens: options.maxTokens ?? 16_000,
-    } as ExtensionContext['model'],
-    modelRegistry: {
-      getApiKeyAndHeaders: vi.fn(async () => ({
-        ok: true,
-        apiKey: 'test-key',
-        headers: { 'x-delete-me': null },
-        env: {},
-      })),
-      streamSimple: vi.fn(),
-    } as unknown as ExtensionContext['modelRegistry'],
+    role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions',
+    provider: 'test', model: 'model', usage: usage(value), stopReason: 'stop', timestamp: 0,
+  };
+}
+
+function fixture(responses: AssistantMessage[] = [response('summary')], opts: { contextWindow?: number; maxTokens?: number } = {}) {
+  const requests: { prompt: string; options: Record<string, unknown> }[] = [];
+  const streamSimple = vi.fn(async (_model, transcript, options) => {
+    const message = transcript.messages.find((m: { role: string }) => m.role === 'user');
+    requests.push({ prompt: message.content[0].text, options });
+    const result = responses.shift();
+    if (!result) throw new Error('Unexpected summary request');
+    return { result: async () => result };
+  });
+  const context = {
+    model: { id: 'model', name: 'Test', provider: 'test', api: 'openai-completions', contextWindow: opts.contextWindow ?? 100_000, maxTokens: opts.maxTokens ?? 16_000 },
+    modelRegistry: { streamSimple },
   } as unknown as ExtensionContext;
+  return { context, requests, streamSimple };
+}
+
+function handler(options: Parameters<typeof createChunkedCompactionExtension>[0]) {
+  let callback: ((event: SessionBeforeCompactEvent, context: ExtensionContext) => Promise<SessionBeforeCompactResult | undefined>) | undefined;
+  createChunkedCompactionExtension(options)({ on: (_event, fn) => { callback = fn as typeof callback; return () => {}; } } as unknown as ExtensionAPI);
+  if (!callback) throw new Error('Missing handler');
+  return callback;
+}
+
+function event(overrides: Partial<SessionBeforeCompactEvent['preparation']> = {}): SessionBeforeCompactEvent {
+  return {
+    type: 'session_before_compact', preparation: {
+      firstKeptEntryId: 'kept-entry', messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false,
+      tokensBefore: 123_456, previousSummary: undefined,
+      fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+      settings: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 }, ...overrides,
+    }, branchEntries: [], reason: 'threshold', willRetry: false, signal: new AbortController().signal,
+  };
 }
 
 function userMessage(text: string): AgentMessage {
-  return {
-    role: 'user',
-    content: [{ type: 'text', text }],
-    timestamp: 0,
-  };
+  return { role: 'user', content: [{ type: 'text', text }], timestamp: 0 };
 }
 
-function usage(value: number) {
-  return {
-    input: value,
-    output: value + 1,
-    cacheRead: value + 2,
-    cacheWrite: value + 3,
-    totalTokens: value * 4 + 6,
-    cost: {
-      input: value,
-      output: value + 1,
-      cacheRead: value + 2,
-      cacheWrite: value + 3,
-      total: value * 4 + 6,
-      totalFromProvider: true,
-    },
-  };
-}
+describe('chunked compaction extension', () => {
+  it('uses the initial ensemble prompt even when the input fits in one batch', async () => {
+    const f = fixture();
+    const e = event({ messagesToSummarize: [userMessage('small input')] });
+    e.customInstructions = 'focus on constraints';
+    const result = await handler({ chunkTokens: 100_000 })(e, f.context);
+    expect(result?.compaction?.summary).toBe('summary');
+    expect(f.requests).toHaveLength(1);
+    const prompt = f.requests[0].prompt;
+    expect(prompt).toContain('small input');
+    expect(prompt).toContain('## Goal');
+    expect(prompt).toContain('## Critical Context');
+    expect(prompt).toContain('Preserve exact file paths, function names, and error messages');
+    expect(prompt).toContain('Additional focus: focus on constraints');
+    expect(f.requests[0].options).toMatchObject({ cacheRetention: 'none', signal: e.signal });
+  });
 
-function combinedUsage(first: ReturnType<typeof usage>, second: ReturnType<typeof usage>) {
-  return {
-    input: first.input + second.input,
-    output: first.output + second.output,
-    cacheRead: first.cacheRead + second.cacheRead,
-    cacheWrite: first.cacheWrite + second.cacheWrite,
-    totalTokens: first.totalTokens + second.totalTokens,
-    cost: {
-      input: first.cost.input + second.cost.input,
-      output: first.cost.output + second.cost.output,
-      cacheRead: first.cost.cacheRead + second.cost.cacheRead,
-      cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
-      total: first.cost.total + second.cost.total,
-      totalFromProvider: true,
-    },
-  };
-}
+  it('keeps a multi-message input within the high watermark in one request', async () => {
+    const messages = [userMessage('a'.repeat(200)), userMessage('b'.repeat(200))];
+    const total = estimateMessagesTokens(messages);
+    const f = fixture();
+    const result = await handler({ chunkTokens: total + 1 })(event({ messagesToSummarize: messages }), f.context);
+    expect(result?.compaction?.summary).toBe('summary');
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0].prompt).toContain('a'.repeat(200));
+    expect(f.requests[0].prompt).toContain('b'.repeat(200));
+  });
+
+  it('updates the previous summary with a distillation instruction', async () => {
+    const f = fixture();
+    await handler({})(event({ messagesToSummarize: [userMessage('new input')], previousSummary: 'old summary' }), f.context);
+    const prompt = f.requests[0].prompt;
+    expect(prompt).toContain('<previous-summary>\nold summary\n</previous-summary>');
+    expect(prompt).toContain('not everything can fit');
+    expect(prompt).toContain('Distill the essentials');
+    expect(prompt).toContain('precise detail');
+    expect(prompt).toContain('broader understanding');
+    expect(prompt).toContain('Preserve exact file paths, function names, and error messages');
+    expect(prompt).not.toMatch(/PRESERVE all existing information|Include previously done items AND newly completed items|preserve all previous/i);
+  });
+
+  it.each([1, 2])('merges history and %i prefix batches, preserving metadata and file lists', async (prefixCount) => {
+    const history = [userMessage('history A '.repeat(30)), userMessage('history B '.repeat(30))];
+    const prefixes = Array.from({ length: prefixCount }, (_, i) => userMessage(`prefix ${i} `.repeat(30)));
+    const budget = Math.max(...[...history, ...prefixes].map(m => estimateMessagesTokens([m]))) + 1;
+    const f = fixture(Array.from({ length: 2 + prefixCount }, (_, i) => response(`summary ${i}`, i + 1)));
+    const e = event({
+      messagesToSummarize: history, turnPrefixMessages: prefixes, isSplitTurn: true, previousSummary: 'old summary',
+      fileOps: { read: new Set(['z.ts', 'changed.ts', 'a.ts']), written: new Set(['changed.ts']), edited: new Set() },
+    });
+    e.customInstructions = 'focus';
+    const result = await handler({ chunkTokens: budget })(e, f.context);
+    expect(f.requests).toHaveLength(2 + prefixCount);
+    f.requests.forEach((request, i) => {
+      expect(request.prompt).toContain(i === 0 ? 'old summary' : `summary ${i - 1}`);
+      expect(request.prompt).toContain('Additional focus: focus');
+      if (i >= 2) expect(request.prompt).toContain('Do not infer or recreate later messages');
+    });
+    expect(result?.compaction).toMatchObject({
+      summary: `summary ${1 + prefixCount}\n\n<read-files>\na.ts\nz.ts\n</read-files>\n\n<modified-files>\nchanged.ts\n</modified-files>`,
+      firstKeptEntryId: 'kept-entry', tokensBefore: 123_456,
+      details: { readFiles: ['a.ts', 'z.ts'], modifiedFiles: ['changed.ts'] },
+      usage: { input: Array.from({ length: 2 + prefixCount }, (_, i) => i + 1).reduce((a, b) => a + b, 0) },
+    });
+    expect(result?.compaction?.summary).not.toContain('Turn Context (split turn)');
+    const count = 2 + prefixCount;
+    const sum = count * (count + 1) / 2;
+    expect(result?.compaction?.usage).toEqual({
+      input: sum, output: sum + count, cacheRead: sum + 2 * count, cacheWrite: sum + 3 * count,
+      totalTokens: 4 * sum + 6 * count,
+      cost: { input: sum, output: sum + count, cacheRead: sum + 2 * count, cacheWrite: sum + 3 * count, total: 4 * sum + 6 * count, totalFromProvider: true },
+    });
+  });
+
+  it('uses the prefix prompt from the first request when there is no history', async () => {
+    const f = fixture();
+    const result = await handler({})(event({ isSplitTurn: true, turnPrefixMessages: [userMessage('original request')] }), f.context);
+    expect(result?.compaction?.summary).toBe('summary');
+    expect(f.requests[0].prompt).toContain('original request');
+    expect(f.requests[0].prompt).toContain('Do not infer or recreate later messages');
+    expect(f.requests[0].prompt).not.toContain('<previous-summary>');
+  });
+
+  it('recalculates the hard budget after each update', async () => {
+    const messages = ['a', 'b', 'c'].map(c => userMessage(c.repeat(12_000)));
+    const f = fixture([response('short summary'), response('final summary')]);
+    const result = await handler({ chunkTokens: 100_000 })(event({ messagesToSummarize: messages, previousSummary: 's'.repeat(300_000) }), f.context);
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[0].prompt).toContain('a'.repeat(12_000));
+    expect(f.requests[0].prompt).not.toContain('b'.repeat(12_000));
+    expect(f.requests[1].prompt).toContain('b'.repeat(12_000));
+    expect(f.requests[1].prompt).toContain('c'.repeat(12_000));
+    expect(result?.compaction?.summary).toBe('final summary');
+  });
+
+  it.each([
+    ['previous summary', { messagesToSummarize: [userMessage('new')], previousSummary: 's'.repeat(400_000) }, 'Previous compaction summary exceeds'],
+    ['indivisible group', { messagesToSummarize: [userMessage('x'.repeat(400_000))] }, 'indivisible compaction message group'],
+  ])('cancels on an oversized %s without a provider call', async (_label, prep, error) => {
+    const failureState: { errorMessage?: string } = {};
+    const f = fixture();
+    expect(await handler({ chunkTokens: 100, failureState })(event(prep), f.context)).toEqual({ cancel: true });
+    expect(failureState.errorMessage).toContain(error);
+    expect(f.streamSimple).not.toHaveBeenCalled();
+  });
+
+  it('cancels without persisting a partial summary on prefix failure', async () => {
+    const failureState: { errorMessage?: string } = {};
+    const failed = { ...response(''), stopReason: 'error' as const, errorMessage: 'provider failure' };
+    const f = fixture([response('history'), failed]);
+    const result = await handler({ failureState })(event({ messagesToSummarize: [userMessage('history')], turnPrefixMessages: [userMessage('prefix')], isSplitTurn: true }), f.context);
+    expect(result).toEqual({ cancel: true });
+    expect(failureState.errorMessage).toBe('Summarization failed: provider failure');
+  });
+
+  it.each(['length', 'toolUse'] as const)('rejects an incomplete or tool-calling response (%s)', async stopReason => {
+    const failed = { ...response('partial'), stopReason, ...(stopReason === 'toolUse' ? { content: [{ type: 'toolCall' as const, id: 'x', name: 'read', arguments: {} }] } : {}) };
+    const f = fixture([failed]);
+    expect(await handler({})(event({ messagesToSummarize: [userMessage('history')] }), f.context)).toEqual({ cancel: true });
+  });
+
+  it('forwards reasoning and signal through the model registry', async () => {
+    const f = fixture();
+    f.context.model!.reasoning = true;
+    f.context.thinkingLevel = 'high';
+    const e = event({ messagesToSummarize: [userMessage('history')] });
+    await handler({})(e, f.context);
+    expect(f.streamSimple).toHaveBeenCalledWith(f.context.model, expect.anything(), expect.objectContaining({
+      signal: e.signal, reasoning: 'high', cacheRetention: 'none', sessionId: expect.any(String),
+    }));
+  });
+
+  it('retains retry policy and callbacks', async () => {
+    const failed = { ...response(''), stopReason: 'error' as const, errorMessage: 'socket hang up' };
+    const f = fixture([failed, response('recovered')]);
+    const onRetryEvent = vi.fn();
+    const result = await handler({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 }, onRetryEvent })(event({ messagesToSummarize: [userMessage('history')] }), f.context);
+    expect(result?.compaction?.summary).toBe('recovered');
+    expect(f.streamSimple).toHaveBeenCalledTimes(2);
+    expect(onRetryEvent).toHaveBeenCalled();
+  });
+
+  it('gathers batches to the low watermark without crossing the high watermark', () => {
+    const messages = ['a', 'b', 'c'].map(c => userMessage(c.repeat(160)));
+    const one = estimateMessagesTokens([messages[0]]);
+    expect(splitMessagesIntoChunks(messages, one * 3, one * 2)).toEqual([
+      [messages[0], messages[1]], [messages[2]],
+    ]);
+  });
+
+  it('passes an existing summary directly into a prefix-only update', async () => {
+    const f = fixture();
+    await handler({})(event({ previousSummary: 'earlier checkpoint', isSplitTurn: true, turnPrefixMessages: [userMessage('prefix')] }), f.context);
+    expect(f.requests[0].prompt).toContain('<previous-summary>\nearlier checkpoint\n</previous-summary>');
+    expect(f.requests[0].prompt).toContain('not everything can fit');
+    expect(f.requests[0].prompt).toContain('Original Request');
+  });
+
+  it('clears the existing failure state after a successful compaction', async () => {
+    const failureState: { errorMessage?: string } = { errorMessage: 'old failure' };
+    const f = fixture();
+    await handler({ failureState })(event({ messagesToSummarize: [userMessage('history')] }), f.context);
+    expect(failureState.errorMessage).toBeUndefined();
+  });
+
+  it('estimates Japanese text and groups tool calls with their results', () => {
+    expect(estimateMessagesTokens([userMessage('日本語の要約対象。'.repeat(12))])).toBeGreaterThan(estimateMessagesTokens([userMessage('a'.repeat(120))]));
+    const toolCall = { ...response(''), content: [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: { path: 'file.ts' } }], stopReason: 'toolUse' } as AgentMessage;
+    const toolResult = { role: 'toolResult', toolCallId: 'call-1', toolName: 'read', content: [{ type: 'text', text: 'result' }], isError: false, timestamp: 2 } as AgentMessage;
+    const messages = [userMessage('before'), toolCall, toolResult, userMessage('after')];
+    const chunks = splitMessagesIntoChunks(messages, 1);
+    expect(chunks.flat()).toEqual(messages);
+    expect(chunks.find(chunk => chunk.includes(toolCall))).toEqual([toolCall, toolResult]);
+  });
+});
