@@ -909,6 +909,114 @@ describe('operator dispatch batching', () => {
     });
   });
 
+  it('notifies for unchanged setters and preserves the other hold', () => {
+    const queue = createOperatorDispatchQueue();
+    const observed: Array<[boolean, boolean, boolean]> = [];
+    queue.subscribe(() => observed.push([queue.conversationHold, queue.reportHold, queue.hold]));
+
+    queue.setConversationHold(false);
+    queue.setHold(false);
+    queue.setConversationHold(true);
+    queue.setConversationHold(true);
+    queue.setHold(true);
+    queue.setConversationHold(false);
+    queue.setHold(false);
+    queue.setHold(false);
+
+    expect(observed).toEqual([
+      [false, false, false], [false, false, false], [true, false, true],
+      [true, false, true], [true, true, true], [false, true, true],
+      [false, false, false], [false, false, false],
+    ]);
+  });
+
+  it('moves existing and later reports without changing their references or order', () => {
+    const clock = { now: () => 100, setTimeout, clearTimeout };
+    const queue = createOperatorDispatchQueue(DEFAULT_OPERATOR_DISPATCH_SCHEDULING, clock);
+    const first = { type: 'report' as const, reportType: 'session_state' as const,
+      conductorAgentId: 'one', issueUrl: 'https://example.com/1', text: 'before' };
+    queue.enqueueReport(first, 0);
+    const original = queue.selectBatch({ continuationConsumed: false }, 100)!.events[0];
+    queue.setConversationHold(true);
+    queue.enqueueReport({ ...first, text: 'during' }, 0);
+    queue.enqueueUser('user');
+    expect(queue.heldEventCount).toBe(2);
+    expect(queue.takeBatch({ continuationConsumed: false }, 100)!.events[0]!.text).toBe('user');
+    expect(queue.setConversationHold(false)).toEqual({ heldEventCount: 0, releasedEventCount: 2 });
+    queue.enqueueReport({ ...first, text: 'after' }, 0);
+    const selected = queue.selectBatch({ continuationConsumed: false }, 100)!;
+    expect(selected.events.map(event => event.text)).toEqual(['before', 'during', 'after']);
+    expect(selected.events[0]).toBe(original);
+  });
+
+  it('keeps gate and queue mutations when a synchronous hold listener throws', () => {
+    const queue = createOperatorDispatchQueue();
+    queue.enqueueReport({ type: 'report', reportType: 'session_state', conductorAgentId: 'one',
+      issueUrl: 'https://example.com/1', text: 'report' }, 0);
+    const error = new Error('listener failed');
+    const later = vi.fn();
+    const unsubscribe = queue.subscribe(() => { throw error; });
+    queue.subscribe(later);
+    expect(() => queue.setHold(true)).toThrow(error);
+    expect(queue).toMatchObject({ reportHold: true, conversationHold: false, heldEventCount: 1, pendingEventCount: 0 });
+    expect(later).not.toHaveBeenCalled();
+    unsubscribe();
+    expect(queue.setHold(false)).toEqual({ heldEventCount: 0, releasedEventCount: 1 });
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps released reports pending when a synchronous listener throws', () => {
+    const queue = createOperatorDispatchQueue();
+    queue.setHold(true);
+    queue.enqueueReport({ type: 'report', reportType: 'session_state', conductorAgentId: 'one',
+      issueUrl: 'https://example.com/1', text: 'report' }, 0);
+    const error = new Error('listener failed on release');
+    const later = vi.fn();
+    queue.subscribe(() => { throw error; });
+    queue.subscribe(later);
+    expect(() => queue.setHold(false)).toThrow(error);
+    expect(queue).toMatchObject({ reportHold: false, heldEventCount: 0, pendingEventCount: 1 });
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it('preserves synchronous listener reentry and the outer setter result', () => {
+    const queue = createOperatorDispatchQueue();
+    queue.enqueueReport({ type: 'report', reportType: 'session_state', conductorAgentId: 'one',
+      issueUrl: 'https://example.com/1', text: 'report' }, 0);
+    const observed: string[] = [];
+    let inner: ReturnType<typeof queue.setHold> | undefined;
+    let reentered = false;
+    queue.subscribe(() => {
+      observed.push(`first:${queue.hold}:${queue.heldEventCount}`);
+      if (!reentered) {
+        reentered = true;
+        inner = queue.setHold(false);
+      }
+    });
+    queue.subscribe(() => observed.push(`second:${queue.hold}:${queue.heldEventCount}`));
+    const outer = queue.setHold(true);
+    expect(inner).toEqual({ heldEventCount: 0, releasedEventCount: 1 });
+    expect(outer).toEqual({ heldEventCount: 0, releasedEventCount: 0 });
+    expect(observed).toEqual(['first:true:1', 'first:false:0', 'second:false:0', 'second:false:0']);
+    expect(queue).toMatchObject({ reportHold: false, heldEventCount: 0, pendingEventCount: 1 });
+  });
+
+  it('keeps the captured release count even when a listener reenters and holds again', () => {
+    const queue = createOperatorDispatchQueue();
+    queue.setHold(true);
+    queue.enqueueReport({ type: 'report', reportType: 'session_state', conductorAgentId: 'one',
+      issueUrl: 'https://example.com/1', text: 'report' }, 0);
+    let reentered = false;
+    queue.subscribe(() => {
+      if (!reentered) {
+        reentered = true;
+        queue.setHold(true);
+      }
+    });
+    expect(queue.setHold(false)).toEqual({ heldEventCount: 0, releasedEventCount: 1 });
+    expect(queue).toMatchObject({ reportHold: true, heldEventCount: 1, pendingEventCount: 0 });
+  });
+
   it('holds automatic reports, lets user speech through, and releases held reports together', () => {
     const queue = createOperatorDispatchQueue();
     queue.enqueueReport(
