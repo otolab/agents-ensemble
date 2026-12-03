@@ -156,6 +156,15 @@ export function resolveBundledPiPermissionExtensionPath(
   return entrypoint;
 }
 
+/** Mandatory, locally patched sandbox extension shipped with core. */
+export function resolveBundledPiSandboxExtensionPath(): string {
+  const entrypoint = fileURLToPath(new URL('../../assets/pi-sandbox/index.ts', import.meta.url));
+  if (!existsSync(entrypoint)) {
+    throw new Error('[acp] builtin Pi sandbox extension is missing. Reinstall @agents-ensemble/core.');
+  }
+  return entrypoint;
+}
+
 /** Resolve the builtin-only alias to the pinned Pi ACP fork. */
 export function resolveBuiltinPiAcpEntrypointPath(
   fromModuleUrl: string | URL = import.meta.url,
@@ -345,6 +354,7 @@ export function configurePiWorkerRuntime(
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
       ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+      ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
       HOME: workerHome,
       USERPROFILE: workerHome,
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: workerHomeStorageRoot({

@@ -1,0 +1,11 @@
+{
+  "mode": "workspace-write",
+  "includeGitRoot": true,
+  "extraWritableRoots": [],
+  "approvalMode": "auto-review",
+  "autoReview": {
+    "model": "CURRENT",
+    "thinkingLevel": "CURRENT"
+  },
+  "autoReviewTimeoutMs": 90000
+}

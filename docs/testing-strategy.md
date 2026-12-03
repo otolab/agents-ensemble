@@ -24,7 +24,7 @@
 | workspace / 領域 | 種別 | 実行コマンド | PR / main CI 常時実行 | 追加条件 |
 |------------------|------|--------------|----------------------|----------|
 | `@agents-ensemble/core` | unit | `pnpm --filter @agents-ensemble/core test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Git、一時ディレクトリ、ローカル UDS。子プロセスは制御された Node fixture のみ |
-| `@agents-ensemble/core` | integration | `pnpm --filter @agents-ensemble/core test:integration` | 一部のみ。下記「CI 常時実行範囲」を参照 | Fake / in-process suite は追加設定不要。Codex の設定検証は optional の codex-acp と Codex 本体を使い、実認証は不要。実 `agent acp` suite は `test-acp.yaml` と、設定された `agentCommand`（省略時は PATH 上の `agent`）が必要。Cursor SDK suite は認証、ネットワーク、書き込み可能な隔離 HOME が必要 |
+| `@agents-ensemble/core` | integration | `pnpm --filter @agents-ensemble/core test:integration` | 一部のみ。下記「CI 常時実行範囲」を参照 | Fake / in-process suite は原則追加設定不要。builtin Pi sandbox / worker fixture は下記の隔離 root と利用可能な OS runner が必要。Codex の設定検証は optional の codex-acp と Codex 本体を使い、実認証は不要。実 `agent acp` suite は `test-acp.yaml` と、設定された `agentCommand`（省略時は PATH 上の `agent`）が必要。Cursor SDK suite は認証、ネットワーク、書き込み可能な隔離 HOME が必要 |
 | `@agents-ensemble/core` | e2e | なし | なし | 現在 core に e2e suite はない。Vitest e2e config と package script は設けない |
 | `@agents-ensemble/cli` | unit | `pnpm --filter @agents-ensemble/cli test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22.19 以上、Git、一時ディレクトリ、ローカル UDS。ビルド済み CLI を起動するテストがあるため、単独実行前に `pnpm build` が必要 |
 | `@agents-ensemble/cli` | e2e | `pnpm --filter @agents-ensemble/cli test:e2e` | 一部のみ。PTY suites を個別に実行 | 先に `pnpm build` が必要。PTY suites は POSIX と Python 3 の標準 `pty` モジュールが必要。Pi TTY suites は localhost bind と Git も使う。Issue workflow suite は `test-acp.yaml`、Issue URL、repo、conductor 認証、利用可能な ACP 実行環境が必要 |
@@ -142,6 +142,8 @@ PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-au
 | `export-session-bundle.test.ts` の symlink source test | Windows では file symlink 作成に Developer Mode または symlink privilege が必要な環境がある。権限がない場合は `EPERM` / `EACCES` で fixture を作れず、その場合だけ test が理由付きで skip する | POSIX では `pnpm --filter @agents-ensemble/core exec vitest run src/session/export-session-bundle.test.ts -t "does not follow symlink sources"`。Windows では Developer Mode を有効にするか symlink privilege のある account で同じコマンドを実行 |
 | `.github/scripts/pack-executable-wrapper.test.mjs` の POSIX 条件 skip | POSIX の実行ビットと `.sh` launcher の検証は Windows に適用できず、Windows runtime は `.cmd` を使う | POSIX 環境で `pnpm test:release-workflow` を実行。CI は Ubuntu |
 | `scripts/pi/cached-auth.test.mjs` の Linux 条件 skip | PID namespace / procfs の Linux 挙動を直接検証する2ケース | Linux 上で `node --test scripts/pi/cached-auth.test.mjs` を実行。CI 導入・対応は Issue #475 |
+
+builtin Pi worker の permission / local-provider integration は、空の専用 directory を workspace・共有 temporary directory の外に用意し、`ENSEMBLE_TEST_PI_AGENT_ROOT` にその絶対 path を指定する。実ユーザーの agentDir は使わない。`pi-sandbox.integration.test.ts` はさらに、既存の隔離 runner の writable scope 内に `tmp` と `external` を持つ専用 fixture を用意し、その親を `ENSEMBLE_TEST_FIXTURE_ROOT`、`external` を `ENSEMBLE_TEST_PI_AGENT_ROOT`、`tmp` を `TMPDIR` に指定する。外側 profile が外部書込みを拒否すると製品 sandbox の拒否と区別できないため、この test は同一対象への外側書込み正例も検査する。実 OS runner の可用性と nested sandbox の制約は実行環境による。CI の builtin permission / local-provider step は ephemeral な agent root を個別に作成するが、CI の実動作は PR で確認する。
 
 棚卸し時点で、前提と再実行方法が上記のように定まった skip は意図的なものだった。不要な skip は見つからなかった。新しい環境 skip を加える場合、理由のない恒久 skip にせず、前提・理由・解除方法と必要なら追跡 Issue を同じ変更で記録する。
 

@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -188,19 +188,38 @@ describe('builtin Pi runtime helpers', () => {
     );
   });
 
-  it('passes the required extension and original arguments through the platform wrapper', async () => {
+  it('fails RPC startup when the required sandbox extension throws while loading', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-load-failure-'));
+    const agentDir = join(tempRoot, 'agent');
+    const extension = join(tempRoot, 'broken-sandbox.ts');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(extension, 'throw new Error("sandbox-load-fixture");');
+    const result = spawnSync(process.execPath, [resolveBundledPiCliPath(), '-e', extension, '--mode', 'rpc', '--no-session'], {
+      cwd: tempRoot,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: tempRoot, USERPROFILE: tempRoot,
+        PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' },
+      encoding: 'utf8', timeout: 15_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('sandbox-load-fixture');
+    expect(result.stderr).toContain('Failed to load extension');
+  });
+
+  it('passes both required extensions in required load order through the platform wrapper', async () => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi launcher '));
     const fakeCli = join(tempRoot, 'fake cli.cjs');
     const extension = join(tempRoot, 'permission extension.ts');
+    const sandboxExtension = join(tempRoot, 'sandbox extension.ts');
     const home = join(tempRoot, 'pi home');
-    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION}));');
+    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION,sandboxEnv:process.env.ENSEMBLE_PI_SANDBOX_EXTENSION}));');
     let wrapper = resolveBuiltinPiCliEnvWrapperPath();
     if (process.platform === 'win32') {
       const spacedWrapper = join(tempRoot, 'pi wrapper.cmd');
       await copyFile(wrapper, spacedWrapper);
       wrapper = spacedWrapper;
     }
-    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension };
+    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension };
     // cmd.exe /s /c needs its outer quotes passed verbatim; Node's usual
     // Windows argument escaping would add another layer before cmd parses it.
     const result = process.platform === 'win32'
@@ -208,8 +227,35 @@ describe('builtin Pi runtime helpers', () => {
       : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
   });
+
+  it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION'])(
+    'refuses to launch if %s is missing',
+    async (missing) => {
+      tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi missing extension '));
+      const fakeCli = join(tempRoot, 'fake cli.cjs');
+      const marker = join(tempRoot, 'executed');
+      await writeFile(fakeCli, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`);
+      const wrapper = resolveBuiltinPiCliEnvWrapperPath();
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ENSEMBLE_PI_CLI_NODE: process.execPath,
+        ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli,
+        ENSEMBLE_PI_CLI_HOME: tempRoot,
+        ENSEMBLE_PI_CLI_USERPROFILE: tempRoot,
+        ENSEMBLE_PI_PERMISSION_EXTENSION: 'permission.ts',
+        ENSEMBLE_PI_SANDBOX_EXTENSION: 'sandbox.ts',
+      };
+      delete env[missing];
+      const result = process.platform === 'win32'
+        ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc"`], { env, encoding: 'utf8', windowsVerbatimArguments: true })
+        : spawnSync(wrapper, ['--mode', 'rpc'], { env, encoding: 'utf8' });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 
   it('rejects a non-executable POSIX Pi CLI environment wrapper with its path', async () => {
     if (process.platform === 'win32') return;
@@ -307,6 +353,7 @@ describe('configurePiWorkerRuntime', () => {
       ENSEMBLE_PI_CLI_USERPROFILE: hostUserProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+      ENSEMBLE_PI_SANDBOX_EXTENSION: expect.any(String),
       PI_CODING_AGENT_SESSION_DIR:
         resolveEnsemblePaths({ repoRoot }).piWorkerSessionsDir(
           'implementer',
