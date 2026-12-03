@@ -131,22 +131,15 @@ jobs:
           test/integration/pi-conductor-agent-registry.integration.test.ts
 
       - name: Pi local provider tool integration
-        run: |
-          agent_root=$(mktemp -d "$HOME/ensemble-pi-test-agent.XXXXXX")
-          trap 'rm -rf "$agent_root"' EXIT
-          ENSEMBLE_TEST_PI_AGENT_ROOT="$agent_root" \
-            pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-local-provider-tool.integration.test.ts
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-local-provider-tool.integration.test.ts
 
       - name: Builtin Pi permission integration
-        run: |
-          agent_root=$(mktemp -d "$HOME/ensemble-pi-test-agent.XXXXXX")
-          trap 'rm -rf "$agent_root"' EXIT
-          ENSEMBLE_TEST_PI_AGENT_ROOT="$agent_root" \
-            pnpm --filter @agents-ensemble/core exec vitest run \
-            --config vitest.config.integration.ts \
-            test/integration/pi-permission-worker.integration.test.ts \
-            test/integration/pi-permission-loader.integration.test.ts \
-            test/integration/pi-permission-cleanup.integration.test.ts
+        run: >-
+          pnpm --filter @agents-ensemble/core exec vitest run
+          --config vitest.config.integration.ts
+          test/integration/pi-permission-worker.integration.test.ts
+          test/integration/pi-permission-loader.integration.test.ts
+          test/integration/pi-permission-cleanup.integration.test.ts
 
       - name: CLI TTY close process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/tty-close-process.e2e.test.ts

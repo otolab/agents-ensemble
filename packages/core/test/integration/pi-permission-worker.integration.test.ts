@@ -20,27 +20,14 @@ const model = 'permission-model';
 
 describe.skipIf(process.platform === 'win32')('builtin Pi permission via real ACP and loopback model', () => {
   let root = '';
-  let agentRoot = '';
   let server: Server | undefined;
   let client: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
   afterEach(async () => {
     const resources = { client, server, root };
-    const agentResources = { root: agentRoot };
     client = undefined;
     server = undefined;
     root = '';
-    agentRoot = '';
-    const errors: unknown[] = [];
-    for (const resource of [resources, agentResources]) {
-      try {
-        await cleanupPiPermissionResources(resource);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) {
-      throw new AggregateError(errors, `Pi permission cleanup failed:\n${errors.map(String).join('\n')}`);
-    }
+    await cleanupPiPermissionResources(resources);
   });
 
   it.each([
@@ -54,27 +41,19 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     { name: 'unknown option', tool: 'bash', policy: { '*': 'ask' }, response: 'unknown', expectedRequests: 1, ran: false },
     { name: 'tool deny', tool: 'write', policy: { '*': 'allow', write: 'deny' }, response: 'deny', expectedRequests: 0, ran: false },
     { name: 'bash deny', tool: 'bash', policy: { '*': 'allow', bash: { '*': 'deny' } }, response: 'deny', expectedRequests: 0, ran: false },
-    { name: 'OS sandbox denies outside write', tool: 'bash', policy: { '*': 'allow', external_directory: 'allow' }, response: 'deny', expectedRequests: 0, ran: false, outside: true },
-  ])('$name preserves the permission decision and file side effect', async ({ tool, policy, response, expectedRequests, ran, outside }) => {
-    // The runner must provision this isolated directory outside every writable
-    // sandbox root (including os.tmpdir()). Never borrow a real agentDir.
-    const fixtureAgentParent = process.env.ENSEMBLE_TEST_PI_AGENT_ROOT;
-    if (!fixtureAgentParent) throw new Error('safe runner must provide ENSEMBLE_TEST_PI_AGENT_ROOT outside writable roots');
+  ])('$name preserves the permission decision and file side effect', async ({ tool, policy, response, expectedRequests, ran }) => {
     root = await mkdtemp(join(tmpdir(), 'ensemble-pi-permission-integration-'));
-    agentRoot = await mkdtemp(join(fixtureAgentParent, 'ensemble-pi-permission-agent-'));
     const cwd = join(root, 'work');
-    const agentDir = join(agentRoot, 'agent');
+    const agentDir = join(root, 'agent');
     const home = join(root, 'home');
-    const marker = outside ? join(agentRoot, 'outside-marker.txt') : join(cwd, 'marker.txt');
+    const marker = join(cwd, 'marker.txt');
     await Promise.all([mkdir(cwd, { recursive: true }), mkdir(home, { recursive: true }), mkdir(join(agentDir, 'extensions/pi-permission-system'), { recursive: true })]);
     const policyPath = join(agentDir, 'extensions/pi-permission-system/config.json');
     if (policy !== null) {
       await writeFile(policyPath, typeof policy === 'string' ? policy : JSON.stringify({ permission: policy }));
     }
     let requestCount = 0;
-    const command = outside
-      ? `printf fixture-marker > '${marker.replaceAll("'", "'\\''")}'`
-      : 'printf fixture-marker > marker.txt';
+    const command = 'printf fixture-marker > marker.txt';
     const input = tool === 'bash' ? { command } : { path: marker, content: 'fixture-marker' };
     server = createServer((request, response) => {
       void (async () => {

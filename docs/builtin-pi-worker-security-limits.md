@@ -1,14 +1,12 @@
 # builtin Pi worker の sandbox の限界
 
-builtin Pi worker は、通常の bash などを既定で OS sandbox 内で実行することを目的とします。これは秘密の完全な保護やネットワーク隔離を保証する仕組みではありません。必要に応じて外側の実行環境でも制限してください。
+builtin Pi worker は未改変の `@yuru7/pi-sandbox` 0.5.0 を必須 extension として読み込む。原版の設定がない場合の既定は `workspace-write` で、制限モードでは runner が利用できなければ shell を無隔離で自動実行せず拒否する。これは常時 sandbox から出られないことや、秘密・ネットワークの隔離を保証するものではない。
 
-- 既定の `workspace-write` は workspace、Git metadata、共有 temporary directory などの書き込みを許します。既存の設定ファイルは書き換えません。**この builtin 最小版では、operator による明示設定でも `danger-full-access` と custom runner は採用しません。** 設定時には警告し、`/permission` でも `danger-full-access` を拒否します。これは、明示 override を受け入れるとした以前の方針からの変更です。operator が設定する writable root や `read-only` は既定とは別に適用されます。
-- builtin worker の Pi `agentDir` は、workspace、書込みを許可する Git root / metadata、共有 temporary directory（POSIX の `/tmp` と `os.tmpdir()` 等）、追加 writable roots の外に配置してください。symlink 解決後の実パスで agentDir が writable root と一致するかその配下にある場合、または実パスを解決できず安全性を判定できない場合、通常の bash・write・edit・PowerShell も拒否します。エラー時は agentDir と各 writable root の配置・存在を確認し、重ならないよう見直してください。既存ファイルの自動移動・書換えはしません。
-- 子プロセス環境から既知の credential 名を除外しますが、未知の変数、読み取れるファイル、credential store や helper を通じた秘密の取得は防げません。one-time secret helper 用の制御変数は例外です。
-- 今回の builtin sandbox は隔離外 retry や directory grant を登録せず、旧 `sandbox_permissions` 引数を拒否します。permission-system の既存ポリシーは別に適用されます。
-- MCP server、利用者が追加した extension、Pi の `!command`、conductor、BYO Pi や他 backend は、この sandbox の対象として保証されません。
-- Linux、macOS、Windows では runner と強制範囲が異なります。Windows は部分的な制限です。使用する OS での実測がない限り動作を保証できません。
+- 原版は `<agentDir>/sandbox.json`、`<agentDir>/pi-sandbox.json`、`<project>/.pi/sandbox.json`、`<project>/.pi/pi-sandbox.json` の順に設定を読み、後の設定を優先する。ensemble は sandbox 設定を新規作成・上書きしない。設定で `danger-full-access` や custom runner を指定でき、`/permission` でもモードを変更できる。project の mode と runner は project trust によって制限されない。
+- 既定の書込み可能範囲は workspace、共有 temporary directory、検出された Git root / metadata など。agentDir がそこに重なっても原版は拒否しないため、その内部の設定・認証情報も変更可能になる。追加 writable root の設定もある。
+- shell の環境変数は親から継承され、credential 名の絞込みは行わない。読み取り可能なファイルは読め、ネットワーク通信も制限されない。
+- 原版は sandbox に拒否された同一操作を `sandbox_permissions` と理由を付けて昇格再試行できる。既定の `auto-review` は独立モデルが判定し、許可時は人間への確認なしに `danger-full-access` で再実行され得る。`human`、`allow-all` も選択でき、承認された `sandbox_grant_write` は依頼中の書込み範囲を広げる。原版の審査・昇格を conductor に転送する保証はない。自動審査にコマンド・出力・直近の会話等が送られることにも注意する。
+- 対象の shell は OS runner で制限され、`write` / `edit` はインプロセスのパス検査を使う。Linux は bwrap / Landlock、macOS は Seatbelt、Windows は部分適用の Windows ACL（制限 shell は PowerShell のみ）。古い Landlock ABI も部分適用の場合がある。Windows は workspace と共有一時領域の ACL 等を持続的に変更する。
+- MCP server、利用者が追加した extension、Pi の `!command` や RPC `bash`、conductor、BYO Pi や他 backend は、この sandbox の対象として保証されない。
 
-**確認状況:** 限定単体テストでは必須 extension の例外時に Pi RPC CLI が起動失敗すること、および runner unavailable を注入した tool 呼出しが spawn しないことを確認しました。macOS の直接 tool 試験では、試験親の明示的な外側 wrapper 下で seatbelt 適用が `EPERM` で失敗しました。その wrapper のみを外した再試験では製品の seatbelt を維持し、workspace 内 write 成功・許可外 write 拒否、および runner 不可を注入した場合の非 spawn の2ケースが成功しました（2 passed / exit 0）。これは実 ACP worker 経路ではありません。stage した pack の assets・依存宣言・wrapper 読込先は検査しましたが、通常の公開 build や consumer install ではありません。
-
-**未検証:** 実 ACP worker 経路での sandbox 実行・extension ロード失敗・runner 不可、Linux / Windows の動作、既存設定・他 extension との共存。Pi RPC CLI や tool の直接試験だけから、全 ACP 経路で標準 tool へ退避しないとは断定できません。
+**確認状況:** Pi 1.6.1 RPC CLI で原版 extension のロードを確認した。macOS の原版直接 tool 試験では、試験親の外側 wrapper を付けずに製品 Seatbelt を適用し、workspace 内 write 成功と許可外 write 拒否、runner 不可の注入時の非 spawn を確認した。この試験は `includeGitRoot: false` を設定しており、通常 worker の完全な既定許可範囲や実 ACP 経路を検証したものではない。原版構成の staged pack では runtime dependency 宣言・wrapper と、既存 node_modules をリンクした展開物の path 解決を確認した。通常 release build や consumer install ではない。以前の改変版による試験・staged pack は原版の証拠ではない。実 ACP 経路、Linux / Windows、他 extension・既存設定との共存は未検証。詳細は PR の検証記録を参照する。

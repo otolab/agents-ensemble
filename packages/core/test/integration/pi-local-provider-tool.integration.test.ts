@@ -27,7 +27,6 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
   let agent: ConductorAgent | undefined;
   let workerClient: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
   let root = '';
-  let agentRoot = '';
   let server: ReturnType<typeof createServer> | undefined;
 
   afterEach(async () => {
@@ -42,10 +41,6 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
       });
     }
     server = undefined;
-    if (agentRoot) {
-      await rm(agentRoot, { recursive: true, force: true });
-      agentRoot = '';
-    }
     if (root) {
       await rm(root, { recursive: true, force: true });
       root = '';
@@ -202,12 +197,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
   it.skipIf(process.platform === 'win32').each(['builtin', 'byo'] as const)('runs the %s Pi preset through real adapter, CLI and loopback usage', async (runtime) => {
     root = await mkdtemp(join(tmpdir(), 'pi-worker-local-provider-'));
     const repoRoot = join(root, 'repo');
-    if (runtime === 'builtin') {
-      const parent = process.env.ENSEMBLE_TEST_PI_AGENT_ROOT;
-      if (!parent) throw new Error('safe runner must provide ENSEMBLE_TEST_PI_AGENT_ROOT outside writable roots');
-      agentRoot = await mkdtemp(join(parent, 'ensemble-pi-provider-agent-'));
-    }
-    const agentDir = join(agentRoot || root, 'pi-user');
+    const agentDir = join(root, 'pi-user');
     const markerPath = join(root, 'worker-tool-marker');
     const byoHome = join(root, 'byo-home');
     const binDir = join(root, 'bin');

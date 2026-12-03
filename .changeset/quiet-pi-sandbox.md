@@ -2,4 +2,4 @@
 "@agents-ensemble/core": patch
 ---
 
-Constrain builtin Pi worker tools with the bundled OS sandbox by default and reject legacy per-call sandbox bypass arguments. Existing Pi configuration files are preserved; builtin workers do not accept unconfined mode or custom runners.
+Load the unmodified @yuru7/pi-sandbox 0.5.0 extension for builtin Pi workers by default. Its settings and approval modes can permit unconfined execution; sandbox settings are not created or overwritten.

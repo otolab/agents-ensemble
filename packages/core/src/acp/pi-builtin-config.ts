@@ -41,10 +41,6 @@ export function ensureBuiltinPiConfig(
   const files: Array<[string, string]> = [
     [options.defaultsPath ?? bundledDefaultsPath(), join(agentDir, 'settings.json')],
     [
-      fileURLToPath(new URL('../../assets/pi/sandbox-config.json', import.meta.url)),
-      join(agentDir, 'pi-sandbox.json'),
-    ],
-    [
       fileURLToPath(new URL('../../assets/pi/permission-config.json', import.meta.url)),
       join(permissionDir, 'config.json'),
     ],

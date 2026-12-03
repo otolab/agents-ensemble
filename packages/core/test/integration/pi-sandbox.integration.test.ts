@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { DEFAULT_SANDBOX_CONFIG } from '../../assets/pi-sandbox/src/config';
-import { createPermissionState } from '../../assets/pi-sandbox/src/permission';
-import { createSandboxTools } from '../../assets/pi-sandbox/src/tools';
+import { DEFAULT_SANDBOX_CONFIG, loadSandboxConfig } from '@yuru7/pi-sandbox/src/config';
+import { createPermissionState } from '@yuru7/pi-sandbox/src/permission';
+import { createSandboxTools } from '@yuru7/pi-sandbox/src/tools';
 
 let external = '';
 let work = '';
@@ -27,12 +27,10 @@ function within(root: string, target: string): boolean {
 
 async function fixture() {
   previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const parent = process.env.ENSEMBLE_TEST_PI_AGENT_ROOT;
-  if (!parent) throw new Error('safe runner must provide ENSEMBLE_TEST_PI_AGENT_ROOT outside workspace and tmp');
-  const canonical = await realpath(parent);
   const fixtureRoot = process.env.ENSEMBLE_TEST_FIXTURE_ROOT;
-  if (!fixtureRoot || canonical !== await realpath(join(fixtureRoot, 'external')) ||
-      await realpath(tmpdir()) !== await realpath(join(fixtureRoot, 'tmp')) ||
+  if (!fixtureRoot) throw new Error('safe runner must provide ENSEMBLE_TEST_FIXTURE_ROOT');
+  const canonical = await realpath(join(fixtureRoot, 'external'));
+  if (await realpath(tmpdir()) !== await realpath(join(fixtureRoot, 'tmp')) ||
       within(await realpath(tmpdir()), canonical) || within(await realpath('/tmp'), canonical)) {
     throw new Error('fixture external root must be the isolated sibling of the temporary root, outside /tmp');
   }
@@ -40,6 +38,7 @@ async function fixture() {
   work = await mkdtemp(join(tmpdir(), 'sandbox-work-'));
   const agent = join(external, 'agent');
   await mkdir(agent);
+  expect(loadSandboxConfig(work, agent).mode).toBe('workspace-write');
   process.env.PI_CODING_AGENT_DIR = agent;
   const ctx = { cwd: work, hasUI: false, isProjectTrusted: () => false,
     sessionManager: { getSessionId: () => 'fixture', getSessionFile: () => undefined } } as unknown as ExtensionContext;
@@ -48,7 +47,7 @@ async function fixture() {
   return { ctx, options };
 }
 
-describe.skipIf(process.platform === 'win32')('builtin sandbox bash', () => {
+describe.skipIf(process.platform === 'win32' || !process.env.ENSEMBLE_TEST_FIXTURE_ROOT)('builtin sandbox bash', () => {
   it('allows workspace writes but rejects writes outside writable roots', async () => {
     const { ctx, options } = await fixture();
     const calls: Array<{ program: string; args: readonly string[] }> = [];

@@ -26,6 +26,7 @@ describe('ensureBuiltinPiConfig', () => {
     });
     await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
       .resolves.toEqual({ permission: { '*': 'ask' } });
+    await expect(readFile(join(agentDir, 'pi-sandbox.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('preserves an existing permission policy even when settings are absent', async () => {
@@ -49,10 +50,13 @@ describe('ensureBuiltinPiConfig', () => {
     await writeFile(defaultsPath, '{"defaultThinkingLevel":"medium"}\n');
     await mkdir(agentDir, { recursive: true });
     await writeFile(settingsPath, userSettings);
+    const sandboxConfig = '{"mode":"danger-full-access"}\n';
+    await writeFile(join(agentDir, 'pi-sandbox.json'), sandboxConfig);
 
     ensureBuiltinPiConfig({ agentDir, defaultsPath });
 
     await expect(readFile(settingsPath, 'utf8')).resolves.toBe(userSettings);
+    await expect(readFile(join(agentDir, 'pi-sandbox.json'), 'utf8')).resolves.toBe(sandboxConfig);
     await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
       .resolves.toEqual({ permission: { '*': 'ask' } });
   });
