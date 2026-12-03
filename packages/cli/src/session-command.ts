@@ -64,6 +64,7 @@ export interface SessionShowResult {
     currentSessionId: string | null;
     generations: WorkerSessionGeneration[];
     failures: WorkerSessionFailure[];
+    processDiagnostics?: NonNullable<SessionResumeStore['workerProcessDiagnostics']>[string];
   }>;
   paths: {
     sessionResumeStore: string;
@@ -164,6 +165,7 @@ export async function showSavedSession(input: {
     ...new Set([
       ...Object.keys(located.resumeStore.workers),
       ...Object.keys(located.resumeStore.workerFailures ?? {}),
+      ...Object.keys(located.resumeStore.workerProcessDiagnostics ?? {}),
     ]),
   ].sort((left, right) => left.localeCompare(right));
   const workerSessions = workerNames.map((worker) => {
@@ -173,6 +175,9 @@ export async function showSavedSession(input: {
       currentSessionId: workerResumeStore?.acpSessionId ?? null,
       generations: workerResumeStore?.generations ?? [],
       failures: located.resumeStore.workerFailures?.[worker] ?? [],
+      ...(located.resumeStore.workerProcessDiagnostics?.[worker]
+        ? { processDiagnostics: located.resumeStore.workerProcessDiagnostics[worker] }
+        : {}),
     };
   });
 
@@ -442,6 +447,7 @@ function summarizeSession(
   const workerNames = [
     ...new Set([
       ...Object.keys(resumeStore.workers),
+      ...Object.keys(resumeStore.workerProcessDiagnostics ?? {}),
       ...Object.entries(resumeStore.workerFailures ?? {})
         .filter(([, failures]) => failures.length > 0)
         .map(([worker]) => worker),
@@ -518,10 +524,17 @@ function formatWorkerSessionTracking(
       const restartId = failure.restartSessionId
         ? ` restart 対象=${escapeTerminalControlCharacters(failure.restartSessionId)}`
         : '';
+      const attempt = failure.processAttemptId ? ` process 試行=${escapeTerminalControlCharacters(failure.processAttemptId)}` : '';
       lines.push(
-        `    失敗 ${formatTimestamp(failure.failedAt)} scope=${failure.scope} stage=${failure.stage}${sessionId}${restartId} error=${escapeTerminalControlCharacters(failure.error)}`,
+        `    失敗 ${formatTimestamp(failure.failedAt)} scope=${failure.scope} stage=${failure.stage}${sessionId}${restartId}${attempt} error=${escapeTerminalControlCharacters(failure.error)}`,
       );
     });
+    for (const diagnostic of worker.processDiagnostics ?? []) {
+      lines.push(`    process ${formatTimestamp(diagnostic.observedAt)} 試行=${diagnostic.attemptId}: ${diagnostic.identity} ${diagnostic.outcome} code=${diagnostic.exitCode ?? '不明'} signal=${diagnostic.signal ?? 'なし'} stderr=${diagnostic.stderr.state} truncated=${diagnostic.stderr.truncated}`);
+      if (diagnostic.stderr.tail !== undefined) {
+        lines.push(`      stderr 末尾: ${escapeTerminalControlCharacters(diagnostic.stderr.tail)}`);
+      }
+    }
   }
   return lines.join('\n');
 }

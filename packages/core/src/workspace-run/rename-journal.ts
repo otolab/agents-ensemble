@@ -42,7 +42,7 @@ async function atomicWrite(path: string, data: string): Promise<void> {
   } finally { await rm(tmp, { force: true }); }
 }
 
-const rootKeys = new Set(['version', 'conductorAgentId', 'conductorBackend', 'createdHarnessCliVersion', 'conductorCwd', 'cursorBootstrapRunId', 'cursorBootstrapComplete', 'lazyWorkers', 'harnessSocketPath', 'issueUrl', 'repoRoot', 'profile', 'profilePath', 'openQuestions', 'sequence', 'workers', 'githubMonitor', 'mcpConfigDigest', 'ensembleConfigDigestScheme', 'ensembleConfigDigest', 'acpModelConfigDigest', 'lifecycle', 'harnessPhase', 'modifiedAt', 'updatedAt']);
+const rootKeys = new Set(['version', 'conductorAgentId', 'conductorBackend', 'createdHarnessCliVersion', 'conductorCwd', 'cursorBootstrapRunId', 'cursorBootstrapComplete', 'lazyWorkers', 'harnessSocketPath', 'issueUrl', 'repoRoot', 'profile', 'profilePath', 'openQuestions', 'sequence', 'workers', 'workerFailures', 'workerProcessDiagnostics', 'githubMonitor', 'mcpConfigDigest', 'ensembleConfigDigestScheme', 'ensembleConfigDigest', 'acpModelConfigDigest', 'lifecycle', 'harnessPhase', 'modifiedAt', 'updatedAt']);
 const workerKeys = new Set(['acpSessionId', 'acpCwd', 'acpSpawn', 'originAcpCwd', 'originAcpSpawn', 'repoRoot', 'issueUrl', 'handoffPending', 'recreateRequired', 'generations']);
 const generationKeys = new Set(['acpSessionId', 'acpCwd', 'acpSpawn', 'repoRoot', 'issueUrl', 'replacedAt', 'reason', 'nextSessionId']);
 const spawnKeys = new Set(['preset', 'command', 'args', 'piRuntime', 'envDigest', 'modelTag', 'model', 'reasoning', 'cursorFast', 'modelProviderDigest']);

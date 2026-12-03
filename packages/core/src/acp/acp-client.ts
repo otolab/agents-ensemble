@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
-import { JsonRpcPeer } from './json-rpc-peer.js';
+import type { AcpProcessDiagnostic, AcpProcessObserver } from './acp-process-diagnostics.js';
+import { JsonRpcPeer, JsonRpcTransportError } from './json-rpc-peer.js';
 import type { JsonRpcNotification, JsonRpcRequest } from './json-rpc.js';
 import type { AcpAuthenticateStrategy } from './resolve-acp-auth.js';
 import {
@@ -43,6 +44,16 @@ export interface AcpClientOptions {
   childProcess?: ChildProcess;
   /** 子プロセス stderr capture の drain（close 時に呼ぶ）。 */
   drainChildStderr?: () => Promise<void>;
+  processObserver?: AcpProcessObserver;
+}
+
+export class AcpProcessFailureError extends Error {
+  constructor(readonly diagnostic: AcpProcessDiagnostic, cause?: unknown) {
+    super(diagnostic.outcome === 'spawn-error'
+      ? 'ACP worker process failed to spawn'
+      : `ACP worker process exited (code=${diagnostic.exitCode ?? 'unknown'}, signal=${diagnostic.signal ?? 'none'})`, { cause });
+    this.name = 'AcpProcessFailureError';
+  }
 }
 
 export interface AcpSessionConfigOptionOverride {
@@ -268,13 +279,35 @@ export class AcpClient {
     }
   }
 
+  async processFailure(error: unknown): Promise<unknown> {
+    const observer = this.options.processObserver;
+    if (!observer || !(error instanceof JsonRpcTransportError)) return error;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observed = await Promise.race([
+      observer.observed,
+      new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 250); }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+    if (!observed) return error;
+    const diagnostic = await observer.result;
+    return diagnostic ? new AcpProcessFailureError(diagnostic, error) : error;
+  }
+
   async close(): Promise<void> {
+    this.options.processObserver?.beginStop();
     this.peer.close();
     if (this.options.childProcess) {
       await terminateChildProcess(this.options.childProcess);
     }
     if (this.options.drainChildStderr) {
       await this.options.drainChildStderr();
+    }
+    const child = this.options.childProcess;
+    if (child && (child.exitCode !== null || child.signalCode !== null || child.pid === undefined)) {
+      // A descendant can inherit the ACP pipes after the owned child exits.
+      // Do not keep the harness alive solely for those pipes or kill the descendant.
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        if (stream && 'unref' in stream && typeof stream.unref === 'function') stream.unref();
+      }
     }
   }
 
@@ -433,7 +466,7 @@ export async function terminateChildProcess(
   child: ChildProcess,
   options: ChildProcessTerminationOptions = {},
 ): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
 
   child.stdin?.end();
 

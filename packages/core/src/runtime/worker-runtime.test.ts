@@ -90,6 +90,100 @@ function createDeferred<T>(): {
 }
 
 describe('WorkerRuntime', () => {
+  it('keeps a restarted worker unaffected by an old attempt diagnostic', async () => {
+    const inbox = new ConductorInbox();
+    const failures: string[] = [];
+    inbox.subscribe((message) => { if (message.type === 'worker.failed') failures.push(message.error); });
+    const callbacks: Array<NonNullable<import('../acp/acp-process.js').SpawnAcpProcessOptions['onProcessDiagnostic']>> = [];
+    const diagnostics: string[] = [];
+    const first = createMockBridge(vi.fn().mockResolvedValue(undefined));
+    const second = createMockBridge(vi.fn().mockResolvedValue(undefined));
+    const runtime = new WorkerRuntime({ inbox,
+      spawn: { onProcessDiagnostic: (diagnostic) => diagnostics.push(diagnostic.attemptId) },
+      connectAcp: async ({ spawn }) => {
+        callbacks.push(spawn!.onProcessDiagnostic!);
+        return callbacks.length === 1 ? first : second;
+      },
+    });
+    runtime.start({ name: 'ping-1', kind: 'ping', issueUrl: TEST_WORKTREE.issue.url,
+      worktree: TEST_WORKTREE, sessionState: { workers: [{ name: 'ping-1', kind: 'ping' }], kinds: ['ping'] } });
+    await runtime.waitForIdle();
+    await runtime.restartWorker('ping-1', 'sess-1');
+    callbacks[0]!({ attemptId: 'dfbe6951-3f1a-4eed-90cb-251c3d537034', observedAt: 10, identity: 'external', outcome: 'exit', exitCode: 8, signal: null, stderr: { state: 'disabled', truncated: false } }, 'ping-1');
+    expect(diagnostics).toHaveLength(1);
+    expect(runtime.getWorkerStatus('ping-1')?.state).toBe('idle');
+    expect(runtime.sendWorkerMessage('ping-1', 'work').status).toBe('sent');
+    await runtime.waitForIdle();
+    await inbox.drain();
+    expect(failures).toEqual([]);
+    expect(second.promptSession).toHaveBeenCalled();
+    await runtime.shutdown();
+  });
+
+  it('assigns a fresh real process attempt when restarting a saved session', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'restart-worker-process-'));
+    const diagnostics: import('../acp/acp-process-diagnostics.js').AcpProcessDiagnostic[] = [];
+    const script = [
+      'require("node:readline").createInterface({input:process.stdin}).on("line", line => {',
+      ' const m=JSON.parse(line); if(!m.id) return;',
+      ' const result=m.method==="session/new" ? {sessionId:"sess-1"} : m.method==="session/prompt" ? {stopReason:"end_turn"} : {};',
+      ' process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\\n");',
+      ' if(m.method==="session/new" || m.method==="session/prompt") setTimeout(() => process.exit(12), 150);',
+      '});',
+    ].join('\n');
+    const runtime = new WorkerRuntime({ inbox: new ConductorInbox(), spawn: {
+      command: process.execPath, args: ['-e', script], authenticate: { kind: 'skip' },
+      onProcessDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    } });
+    runtime.start({ name: 'ping-1', kind: 'ping', issueUrl: TEST_WORKTREE.issue.url,
+      worktree: { ...TEST_WORKTREE, path: directory }, sessionState: { workers: [{ name: 'ping-1', kind: 'ping' }], kinds: ['ping'] } });
+    try {
+      await vi.waitFor(() => expect(diagnostics).toHaveLength(1), { timeout: 5_000 });
+      await runtime.restartWorker('ping-1', 'sess-1');
+      expect(runtime.sendWorkerMessage('ping-1', 'work').status).toBe('sent');
+      await runtime.waitForIdle();
+      await vi.waitFor(() => expect(diagnostics).toHaveLength(2), { timeout: 5_000 });
+      expect(diagnostics[0]!.attemptId).not.toBe(diagnostics[1]!.attemptId);
+      expect(diagnostics.map((diagnostic) => diagnostic.exitCode)).toEqual([12, 12]);
+    } finally {
+      await runtime.shutdown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 12_000);
+
+  it('finishes an in-flight round once when the ACP child exits with inherited pipes open', async () => {
+    const inbox = new ConductorInbox();
+    const failures: string[] = [];
+    const diagnostics: number[] = [];
+    inbox.subscribe((message) => {
+      if (message.type === 'worker.failed') failures.push(message.error);
+    });
+    const script = [
+      'const rl = require("node:readline").createInterface({input: process.stdin});',
+      'rl.on("line", line => {',
+      '  const m = JSON.parse(line); if (!m.id) return;',
+      '  if (m.method === "session/prompt") {',
+      '    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{}, 8000)"], {stdio:"inherit"}).unref();',
+      '    process.exit(17);',
+      '  }',
+      '  process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:m.method === "session/new" ? {sessionId:"fixture"} : {}}) + "\\n");',
+      '});',
+    ].join('\n');
+    const runtime = new WorkerRuntime({ inbox });
+    runtime.start({
+      name: 'ping-1', kind: 'ping', issueUrl: TEST_WORKTREE.issue.url,
+      worktree: { ...TEST_WORKTREE, path: process.cwd() },
+      sessionState: { workers: [{ name: 'ping-1', kind: 'ping' }], kinds: ['ping'] },
+      spawn: { command: process.execPath, args: ['-e', script], authenticate: { kind: 'skip' }, onProcessDiagnostic: (diagnostic) => { if (diagnostic.exitCode !== null) diagnostics.push(diagnostic.exitCode); } },
+    });
+    await runtime.waitForIdle();
+    await inbox.drain();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain('code=17');
+    expect(diagnostics).toEqual([17]);
+    expect(runtime.getWorkerStatus('ping-1')?.state).toBe('idle');
+    await runtime.shutdown();
+  }, 8_000);
   it('retries migration from the old session if shutdown interrupts bootstrap', async () => {
     const report = createDeferred<{ stopReason: string; responseText: string }>();
     const firstBridge = createMockBridge(vi.fn().mockResolvedValue(undefined));

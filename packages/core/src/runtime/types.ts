@@ -45,6 +45,8 @@ export interface WorkerFailureRecord {
   /** Current ID strict restart would load; never inferred from generation history. */
   restartSessionId?: string;
   failedAt?: number;
+  /** Internal correlation between a transport failure and its process observation. */
+  processAttemptId?: string;
 }
 
 export interface WorkerSessionRecoveredNotification {
@@ -92,6 +94,7 @@ export type InboxMessage =
       acpSessionId?: string;
       restartSessionId?: string;
       failedAt?: number;
+      processAttemptId?: string;
     };
 
 export type InboxListener = (message: InboxMessage) => void | Promise<void>;

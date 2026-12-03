@@ -8,6 +8,7 @@ import {
   normalize,
   resolve,
 } from 'node:path';
+import { MAX_ACP_DIAGNOSTIC_TAIL_BYTES, type AcpProcessDiagnostic } from '../acp/acp-process-diagnostics.js';
 import type { OpenQuestion } from '../escalation/open-question.js';
 import type { GitHubMonitorCursor } from '../github/github-monitor-cursor.js';
 import {
@@ -137,6 +138,42 @@ export interface WorkerSessionFailure {
   stage: 'attach' | 'init' | 'restart' | 'round' | 'recreate';
   error: string;
   failedAt: number;
+  /** Reference only; the diagnostic body is stored in workerProcessDiagnostics. */
+  processAttemptId?: string;
+}
+
+function parseProcessDiagnostic(value: unknown, name: string): AcpProcessDiagnostic | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid worker process diagnostic: ${name}`);
+  const item = value as Record<string, unknown>;
+  const stderr = item.stderr;
+  if (!stderr || typeof stderr !== 'object' || Array.isArray(stderr)) throw new Error(`Invalid worker process diagnostic: ${name}`);
+  const capture = stderr as Record<string, unknown>;
+  if (typeof item.attemptId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.attemptId) ||
+      typeof item.observedAt !== 'number' || !Number.isFinite(item.observedAt) ||
+      !['builtin-pi-wrapper', 'external', 'unknown'].includes(String(item.identity)) ||
+      !['exit', 'spawn-error'].includes(String(item.outcome)) ||
+      !(item.exitCode === null || (typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode))) ||
+      !(item.signal === null || (typeof item.signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test(item.signal))) ||
+      !['disabled', 'complete', 'incomplete'].includes(String(capture.state)) ||
+      typeof capture.truncated !== 'boolean' ||
+      (capture.tail !== undefined && (typeof capture.tail !== 'string' || Buffer.byteLength(capture.tail) > MAX_ACP_DIAGNOSTIC_TAIL_BYTES)) ||
+      (capture.state === 'disabled' && capture.tail !== undefined)) {
+    throw new Error(`Invalid worker process diagnostic: ${name}`);
+  }
+  return {
+    attemptId: item.attemptId,
+    observedAt: item.observedAt as number,
+    identity: item.identity as AcpProcessDiagnostic['identity'],
+    outcome: item.outcome as AcpProcessDiagnostic['outcome'],
+    exitCode: item.exitCode as number | null,
+    signal: item.signal as NodeJS.Signals | null,
+    stderr: {
+      state: capture.state as AcpProcessDiagnostic['stderr']['state'],
+      truncated: capture.truncated,
+      ...(typeof capture.tail === 'string' ? { tail: capture.tail } : {}),
+    },
+  };
 }
 
 function parseWorkerSessionGenerations(value: unknown, name: string): WorkerSessionGeneration[] {
@@ -182,6 +219,7 @@ function parseWorkerSessionFailures(value: unknown, name: string): WorkerSession
       (failure.acpSessionId !== undefined && typeof failure.acpSessionId !== 'string') ||
       (failure.restartSessionId !== undefined && typeof failure.restartSessionId !== 'string') ||
       !['attach', 'init', 'restart', 'round', 'recreate'].includes(String(failure.stage)) ||
+      (failure.processAttemptId !== undefined && (typeof failure.processAttemptId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(failure.processAttemptId))) ||
       typeof failure.error !== 'string' ||
       typeof failure.failedAt !== 'number' ||
       !Number.isFinite(failure.failedAt)
@@ -193,6 +231,7 @@ function parseWorkerSessionFailures(value: unknown, name: string): WorkerSession
       stage: failure.stage as WorkerSessionFailure['stage'],
       error: failure.error,
       failedAt: failure.failedAt,
+      ...(typeof failure.processAttemptId === 'string' ? { processAttemptId: failure.processAttemptId } : {}),
     };
   });
 }
@@ -223,6 +262,8 @@ export interface SessionResumeStore {
   workers: Record<string, WorkerSessionResumeStore>;
   /** Failure history is independent of current sessions so first-attach failures are representable. */
   workerFailures?: Record<string, WorkerSessionFailure[]>;
+  /** Process diagnostics are independent of failure events, including idle exits. */
+  workerProcessDiagnostics?: Record<string, AcpProcessDiagnostic[]>;
   /** GitHub 監視カーソルと未配送更新（#39）。 */
   githubMonitor?: GitHubMonitorCursor;
   /** Harness-resolved MCP map digest retained as diagnostic metadata. */
@@ -1473,6 +1514,23 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     );
   }
 
+  let workerProcessDiagnostics: Record<string, AcpProcessDiagnostic[]> | undefined;
+  if (record.workerProcessDiagnostics !== undefined) {
+    if (!record.workerProcessDiagnostics || typeof record.workerProcessDiagnostics !== 'object' || Array.isArray(record.workerProcessDiagnostics)) {
+      throw new Error('Invalid session resume store workerProcessDiagnostics');
+    }
+    workerProcessDiagnostics = Object.fromEntries(Object.entries(record.workerProcessDiagnostics).map(([name, value]) => {
+      if (!Array.isArray(value)) throw new Error(`Invalid worker process diagnostics: ${name}`);
+      const diagnostics = value.map((item) => {
+        const diagnostic = parseProcessDiagnostic(item, name);
+        if (!diagnostic) throw new Error(`Invalid worker process diagnostic: ${name}`);
+        return diagnostic;
+      });
+      if (new Set(diagnostics.map((item) => item.attemptId)).size !== diagnostics.length) throw new Error(`Duplicate worker process diagnostic: ${name}`);
+      return [name, diagnostics];
+    }));
+  }
+
   return {
     version: record.version as SessionResumeStore['version'],
     conductorAgentId: record.conductorAgentId,
@@ -1505,6 +1563,7 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     sequence: record.sequence,
     workers,
     ...(workerFailures ? { workerFailures } : {}),
+    ...(workerProcessDiagnostics ? { workerProcessDiagnostics } : {}),
     ...(githubMonitor ? { githubMonitor } : {}),
     ...(typeof record.mcpConfigDigest === 'string'
       ? { mcpConfigDigest: record.mcpConfigDigest }

@@ -16,7 +16,9 @@ export interface AttachChildProcessStreamCaptureOptions {
 
 export interface ChildProcessStderrCapture {
   /** 子プロセス終了後も pipe に残った stderr を読み切る。 */
-  drainStderr: () => Promise<void>;
+  drainStderr: (timeoutMs?: number) => Promise<boolean>;
+  /** Stop emitting lines while continuing to consume an inherited pipe. */
+  stopCapture: () => void;
 }
 
 /** 子プロセスの stderr を行単位で読み、ハンドラへ渡す。 */
@@ -37,13 +39,16 @@ export function attachChildProcessStderrCapture(
     }
   };
 
-  stderr.on('data', (chunk: Buffer | string) => {
+  const onData = (chunk: Buffer | string) => {
     emitLines(buffer.push(String(chunk)));
-  });
-
-  stderr.on('end', () => {
+  };
+  const onEnd = () => {
     emitLines(buffer.flush());
-  });
+  };
+  stderr.on('data', onData);
+  stderr.on('end', onEnd);
+  // Pipe failures leave the diagnostic incomplete; they must not crash the harness.
+  stderr.on('error', () => {});
 
   // 速く終了する子プロセスは listener 登録前に stderr を書き終えることがある。
   stderr.resume();
@@ -52,26 +57,44 @@ export function attachChildProcessStderrCapture(
     emitLines(buffer.push(String(pending)));
   }
 
-  const drainStderr = (): Promise<void> => {
+  const drainStderr = (timeoutMs?: number): Promise<boolean> => {
     let chunk: Buffer | string | null;
     while ((chunk = stderr.read()) !== null) {
       emitLines(buffer.push(String(chunk)));
     }
 
-    if (stderr.readableEnded) {
+    if (stderr.readableEnded || stderr.destroyed) {
       emitLines(buffer.flush());
-      return Promise.resolve();
+      return Promise.resolve(stderr.readableEnded);
     }
 
     return new Promise((resolve) => {
-      const finish = () => {
+      const finish = (complete: boolean) => {
+        if (timer) clearTimeout(timer);
+        stderr.off('end', onDrainEnd);
+        stderr.off('close', onDrainClose);
         emitLines(buffer.flush());
-        resolve();
+        resolve(complete);
       };
-      stderr.once('end', finish);
-      stderr.once('close', finish);
+      const onDrainEnd = () => finish(true);
+      const onDrainClose = () => finish(stderr.readableEnded);
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => finish(false), timeoutMs);
+      stderr.once('end', onDrainEnd);
+      stderr.once('close', onDrainClose);
     });
   };
 
-  return { drainStderr };
+  let captureStopped = false;
+  const stopCapture = (): void => {
+    if (captureStopped) return;
+    captureStopped = true;
+    stderr.off('data', onData);
+    stderr.off('end', onEnd);
+    buffer.flush();
+    // Do not close the pipe: a descendant may still have its write end open.
+    stderr.on('data', () => {});
+    stderr.resume();
+  };
+
+  return { drainStderr, stopCapture };
 }

@@ -1,5 +1,6 @@
 import {
   AcpClient,
+  AcpProcessFailureError,
   AcpSessionConfigOptionError,
   type AcpClientOptions,
   type SessionUpdateHandler,
@@ -8,6 +9,14 @@ import { spawnAcpProcess, type SpawnAcpProcessOptions } from './acp-process.js';
 import type { PermissionHandler, PromptResult } from './types.js';
 
 export interface AcpBridgeConnectOptions extends SpawnAcpProcessOptions {}
+
+export class AcpBridgeCleanupError extends AggregateError {
+  constructor(failure: unknown, cleanup: unknown) {
+    super([failure, cleanup], failure instanceof AcpProcessFailureError
+      ? `${failure.message}; ACP process cleanup could not be confirmed`
+      : 'ACP connection and cleanup failed; process shutdown is unconfirmed');
+  }
+}
 
 export interface AcpBridgeRunSessionOptions {
   cwd: string;
@@ -38,8 +47,18 @@ export class AcpBridge {
     options: AcpBridgeConnectOptions = {},
   ): Promise<AcpBridge> {
     const client = await spawnAcpProcess(options);
-    await client.connect();
-    return new AcpBridge(client);
+    try {
+      await client.connect();
+      return new AcpBridge(client);
+    } catch (error) {
+      const failure = await client.processFailure(error);
+      try {
+        await client.close();
+      } catch (cleanupError) {
+        throw new AcpBridgeCleanupError(failure, cleanupError);
+      }
+      throw failure;
+    }
   }
 
   /** 接続済みクライアントから生成（integration / in-process Fake 用）。 */
@@ -48,7 +67,11 @@ export class AcpBridge {
   }
 
   async newSession(cwd: string): Promise<string> {
-    return this.client.newSession(cwd);
+    try {
+      return await this.client.newSession(cwd);
+    } catch (error) {
+      throw await this.client.processFailure(error);
+    }
   }
 
   async loadSession(
@@ -56,12 +79,16 @@ export class AcpBridge {
     cwd: string,
     permissionHandler?: PermissionHandler,
   ): Promise<void> {
-    if (permissionHandler) {
-      return this.client.withPermissionHandler(permissionHandler, () =>
-        this.client.loadSession(sessionId, cwd),
-      );
+    try {
+      if (permissionHandler) {
+        return await this.client.withPermissionHandler(permissionHandler, () =>
+          this.client.loadSession(sessionId, cwd),
+        );
+      }
+      return await this.client.loadSession(sessionId, cwd);
+    } catch (error) {
+      throw await this.client.processFailure(error);
     }
-    return this.client.loadSession(sessionId, cwd);
   }
 
   async prompt(
@@ -81,10 +108,14 @@ export class AcpBridge {
     },
   ): Promise<PromptResult> {
     const run = () => this.client.prompt(sessionId, prompt, options?.onUpdate);
-    if (options?.permissionHandler) {
-      return this.client.withPermissionHandler(options.permissionHandler, run);
+    try {
+      if (options?.permissionHandler) {
+        return await this.client.withPermissionHandler(options.permissionHandler, run);
+      }
+      return await run();
+    } catch (error) {
+      throw await this.client.processFailure(error);
     }
-    return run();
   }
 
   /** 進行中の prompt ターンを中止する。 */

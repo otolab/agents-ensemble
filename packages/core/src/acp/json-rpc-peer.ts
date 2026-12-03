@@ -5,6 +5,15 @@ import type { JsonRpcMessage, JsonRpcNotification, JsonRpcRequest } from './json
 export type NotificationHandler = (notification: JsonRpcNotification) => void;
 export type RequestHandler = (request: JsonRpcRequest) => void | Promise<void>;
 
+/** A stream failure, distinct from an error returned by the ACP agent. */
+export class JsonRpcTransportError extends Error {
+  constructor(error: unknown) {
+    const cause = toError(error);
+    super(cause.message, { cause });
+    this.name = 'JsonRpcTransportError';
+  }
+}
+
 interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
@@ -48,7 +57,7 @@ export class JsonRpcPeer {
   request(method: string, params?: unknown): Promise<unknown> {
     if (this.closed) {
       return observeRejection(
-        Promise.reject(new Error('JSON-RPC peer is closed')),
+        Promise.reject(new JsonRpcTransportError('JSON-RPC peer is closed')),
       );
     }
     if (this.readableError) {
@@ -80,12 +89,13 @@ export class JsonRpcPeer {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    const error = new Error('JSON-RPC peer closed');
+    const error = new JsonRpcTransportError('JSON-RPC peer closed');
     this.rejectAll(error);
     this.rejectWrites(error);
   }
 
   private handleChunk(chunk: string): void {
+    if (this.closed) return;
     for (const line of this.lineBuffer.push(chunk)) {
       this.handleLine(line);
     }
@@ -130,7 +140,7 @@ export class JsonRpcPeer {
 
   private write(message: JsonRpcMessage): Promise<void> {
     if (this.closed) {
-      return Promise.reject(new Error('JSON-RPC peer is closed'));
+      return Promise.reject(new JsonRpcTransportError('JSON-RPC peer is closed'));
     }
 
     let serialized: string;
@@ -176,8 +186,13 @@ export class JsonRpcPeer {
     });
   }
 
+  /** Fail pending communication when the owned ACP process has exited. */
+  failProcess(error: Error): void {
+    this.fail(error);
+  }
+
   private fail(error: unknown): void {
-    const normalized = toError(error);
+    const normalized = error instanceof JsonRpcTransportError ? error : new JsonRpcTransportError(error);
     if (!this.closed) {
       this.closed = true;
       this.rejectAll(normalized);
@@ -190,7 +205,7 @@ export class JsonRpcPeer {
     // ACP requests are read from this stream, but responses are written to a
     // separate stream. Keep the writable side available for an in-flight
     // agent request (notably permission cleanup) after readable failure.
-    this.readableError = toError(error);
+    this.readableError = error instanceof JsonRpcTransportError ? error : new JsonRpcTransportError(error);
     this.rejectAll(this.readableError);
   }
 

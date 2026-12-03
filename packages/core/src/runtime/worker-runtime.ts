@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as scheduleTimeout, clearTimeout as cancelTimeout } from 'node:timers';
 import { extractAcpToolName } from '../acp/extract-acp-tool-name.js';
 import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
+import { AcpBridgeCleanupError } from '../acp/acp-bridge.js';
 import type { SpawnAcpProcessOptions } from '../acp/acp-process.js';
 import {
   attachWorker,
@@ -973,6 +974,9 @@ export class WorkerRuntime {
       spawn: {
         ...this.options.spawn,
         ...started.spawn,
+        processIdentity: started.acpFingerprint?.preset === 'pi' && started.acpFingerprint.piRuntime === 'builtin'
+          ? 'builtin-pi-wrapper'
+          : started.acpFingerprint ? 'external' : 'unknown',
       },
       ownsBridge: this.options.ownsWorkerAcpConnections,
       permissionHandler: this.options.inbox.createPermissionHandler(
@@ -994,7 +998,7 @@ export class WorkerRuntime {
         strictResumeSessionId,
       ));
     } catch (error) {
-      if (error instanceof WorkerAcpCleanupError) this.acpCleanupUnconfirmed = true;
+      if (error instanceof WorkerAcpCleanupError || error instanceof AcpBridgeCleanupError) this.acpCleanupUnconfirmed = true;
       throw error;
     } finally {
       this.acpTransitionsInFlight--;
@@ -1422,7 +1426,7 @@ export class WorkerRuntime {
         const failureMessage =
           `Worker "${resident.started.name}" lazy init prompt ${reason}; ` +
           `discarded ${queuedLabel}`;
-        const failure = new Error(failureMessage);
+        const failure = new Error(failureMessage, { cause: error });
         lazyInitFailed = true;
         resident.queue.length = 0;
         resident.preemptInstruction = undefined;

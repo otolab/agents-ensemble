@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { AcpProcessFailureError } from '../acp/acp-client.js';
+import { AcpBridgeCleanupError } from '../acp/acp-bridge.js';
+import { WorkerAcpCleanupError } from '../dispatch/worker-acp-session.js';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
 import { parsePermissionRequest } from '../permission/permission-request.js';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
@@ -12,6 +15,20 @@ import type {
 interface PermissionWaiter {
   resolve: (decision: PermissionDecision) => void;
   reject: (error: unknown) => void;
+}
+
+function findProcessFailure(error: unknown): AcpProcessFailureError | undefined {
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (pending.length) {
+    const current = pending.pop();
+    if (!current || seen.has(current)) continue;
+    seen.add(current);
+    if (current instanceof AcpProcessFailureError) return current;
+    if (current instanceof AggregateError) pending.push(...current.errors);
+    if (current instanceof Error && current.cause !== undefined) pending.push(current.cause);
+  }
+  return undefined;
 }
 
 export class ConductorInbox {
@@ -87,7 +104,10 @@ export class ConductorInbox {
       'scope' | 'failureStage' | 'acpSessionId' | 'restartSessionId' | 'failedAt'
     > = {},
   ): void {
-    const message = error instanceof Error ? error.message : String(error);
+    const processFailure = findProcessFailure(error);
+    const message = processFailure
+      ? `${processFailure.message}${error instanceof AcpBridgeCleanupError || error instanceof WorkerAcpCleanupError ? '; ACP cleanup could not be confirmed' : ''}`
+      : error instanceof Error ? error.message : String(error);
     this.enqueueNotify({
       type: 'worker.failed',
       workerId: started.workerId,
@@ -96,6 +116,7 @@ export class ConductorInbox {
       issueUrl: started.issueUrl,
       kind: started.kind,
       ...details,
+      ...(processFailure ? { processAttemptId: processFailure.diagnostic.attemptId } : {}),
       failedAt: details.failedAt ?? Date.now(),
     });
   }

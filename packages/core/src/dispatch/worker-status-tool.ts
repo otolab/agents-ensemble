@@ -1,4 +1,5 @@
 import type { ConductorToolSet } from '../conductor/conductor-tool.js';
+import type { AcpProcessDiagnostic } from '../acp/acp-process-diagnostics.js';
 import type { WorkerRuntime } from '../runtime/worker-runtime.js';
 import type { WorkerFailureRecord } from '../runtime/types.js';
 import type {
@@ -11,6 +12,7 @@ export interface WorkerStatusToolOptions {
   runtime: WorkerRuntime;
   workerNames: string[];
   getWorkerFailures: () => WorkerFailureRecord[];
+  getProcessDiagnostic?: (worker: string) => AcpProcessDiagnostic | undefined;
 }
 
 export function createWorkerStatusTools(
@@ -60,7 +62,9 @@ export function createWorkerStatusTools(
         }
 
         const failure = latestWorkerFailure(options.getWorkerFailures(), worker);
+        const diagnostic = options.getProcessDiagnostic?.(worker);
         const payload: WorkerStatusDetail & {
+          processDiagnostic?: Omit<AcpProcessDiagnostic, 'stderr'> & { stderr: Omit<AcpProcessDiagnostic['stderr'], 'tail'> };
           lastFailure?: {
             scope?: 'worker' | 'recreate';
             failureStage?: string;
@@ -70,6 +74,15 @@ export function createWorkerStatusTools(
           };
         } = {
           ...detail,
+          ...(diagnostic ? { processDiagnostic: {
+            attemptId: diagnostic.attemptId,
+            observedAt: diagnostic.observedAt,
+            identity: diagnostic.identity,
+            outcome: diagnostic.outcome,
+            exitCode: diagnostic.exitCode,
+            signal: diagnostic.signal,
+            stderr: { state: diagnostic.stderr.state, truncated: diagnostic.stderr.truncated },
+          } } : {}),
           ...(failure
             ? {
                 lastFailure: {

@@ -58,6 +58,7 @@ import {
   validateWorkerAcpPrerequisites,
 } from '../acp/validate-acp-preset-prerequisites.js';
 import type { SpawnAcpProcessOptions } from '../acp/acp-process.js';
+import type { AcpProcessDiagnostic } from '../acp/acp-process-diagnostics.js';
 import {
   profileWorkersToSessionSpecs,
   sessionStateFromProfile,
@@ -664,6 +665,7 @@ async function runConductorSessionWithStartupGuard(
     WorkerSessionResumeStore
   >();
   const workerSessionFailures = new Map<string, WorkerSessionFailure[]>();
+  const workerProcessDiagnostics = new Map<string, AcpProcessDiagnostic[]>();
   let workerFailureHistoryWriteQueue: Promise<void> = Promise.resolve();
   const workerSessionOrigins = new Map<string, { repoRoot: string; issueUrl: string }>();
   let githubMonitorCursor: GitHubMonitorCursor | undefined;
@@ -943,6 +945,9 @@ async function runConductorSessionWithStartupGuard(
     )) {
       workerSessionFailures.set(name, failures);
     }
+    for (const [name, diagnostics] of Object.entries(resumeStore.workerProcessDiagnostics ?? {})) {
+      workerProcessDiagnostics.set(name, diagnostics);
+    }
   }
 
   const conductorAgentFactory =
@@ -1091,7 +1096,29 @@ async function runConductorSessionWithStartupGuard(
   const issue = workspaceSession
     ? resolveWorkspaceIssueRef(workspaceSession.slugKey)
     : parseIssueUrl(options.issueUrl);
+  const queueWorkerFailureHistoryWrite = (name: string): void => {
+    workerFailureHistoryWriteQueue = workerFailureHistoryWriteQueue.then(async () => {
+      try {
+        await flushSessionResumeStore();
+      } catch (error) {
+        recoverySaveUncertain = true;
+        const detail = error instanceof Error ? error.message : String(error);
+        sessionLogger.emit({
+          type: 'harness.warning',
+          message: `worker ${name} の failure history を SessionResumeStore に保存できませんでした。保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。failure log は best effort です。 error=${detail}`,
+        });
+      }
+    });
+  };
+
   const spawnBase: SpawnAcpProcessOptions = {
+    onProcessDiagnostic: (diagnostic, workerName) => {
+      if (!workerName) return;
+      const diagnostics = workerProcessDiagnostics.get(workerName) ?? [];
+      if (diagnostics.some((item) => item.attemptId === diagnostic.attemptId)) return;
+      workerProcessDiagnostics.set(workerName, [...diagnostics, diagnostic]);
+      queueWorkerFailureHistoryWrite(workerName);
+    },
     onProcessStdioLine: ({ stream, line, workerName }) => {
       if (stream !== 'stderr') return;
       sessionLogger.emit({
@@ -1452,27 +1479,13 @@ async function runConductorSessionWithStartupGuard(
         stage,
         error: failureForRecord.error,
         failedAt: failureForRecord.failedAt ?? Date.now(),
+        ...(failureForRecord.processAttemptId ? { processAttemptId: failureForRecord.processAttemptId } : {}),
       };
       workerSessionFailures.set(failure.name, [
-        ...(workerSessionFailures.get(failure.name) ?? []),
-        recordedFailure,
+        ...(workerSessionFailures.get(failure.name) ?? []), recordedFailure,
       ]);
-      // Do not await here: the worker runtime can drain this same inbox while
-      // finishing the failed round. Restart/recreate wait for this write queue.
-      workerFailureHistoryWriteQueue = workerFailureHistoryWriteQueue.then(
-        async () => {
-          try {
-            await flushSessionResumeStore();
-          } catch (error) {
-            recoverySaveUncertain = true;
-            const detail = error instanceof Error ? error.message : String(error);
-            sessionLogger.emit({
-              type: 'harness.warning',
-              message: `worker ${failureForRecord.name} の failure history を SessionResumeStore に保存できませんでした。保存結果が不明な場合は既存の保護を維持し、以後の上書きは行いません。failure log は best effort です。 error=${detail}`,
-            });
-          }
-        },
-      );
+      // Never wait on the write queue from an inbox callback.
+      queueWorkerFailureHistoryWrite(failure.name);
     },
     onPromptTelemetry: (event) => {
       switch (event.phase) {
@@ -1638,6 +1651,8 @@ async function runConductorSessionWithStartupGuard(
     runtime: workerSession.runtime,
     workerNames: activeProfile.workers.map((worker) => worker.name),
     getWorkerFailures: () => sessionLogger.workerFailures,
+    getProcessDiagnostic: (worker) => (workerProcessDiagnostics.get(worker) ?? [])
+      .reduce<AcpProcessDiagnostic | undefined>((latest, item) => !latest || item.observedAt >= latest.observedAt ? item : latest, undefined),
   });
   const recreateWorkerTools: import('./conductor-tool.js').ConductorToolSet = {
     restart_worker: {
@@ -2173,6 +2188,9 @@ async function runConductorSessionWithStartupGuard(
       workers,
       ...(workerSessionFailures.size > 0
         ? { workerFailures: Object.fromEntries(workerSessionFailures) }
+        : {}),
+      ...(workerProcessDiagnostics.size > 0
+        ? { workerProcessDiagnostics: Object.fromEntries(workerProcessDiagnostics) }
         : {}),
       mcpConfigDigest,
       ...(ensembleConfigDigestScheme !== undefined
