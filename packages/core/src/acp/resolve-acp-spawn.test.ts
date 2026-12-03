@@ -21,6 +21,7 @@ import {
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
   resolveBundledPiPermissionExtensionPath,
+  resolveBundledPiSandboxExtensionPath,
 } from './pi-runtime.js';
 
 describe('resolveDefaultAcpSpawn', () => {
@@ -917,6 +918,9 @@ describe('profileWorkersToSessionSpecs', () => {
       resolveBundledPiCliPath(),
     );
     expect(implementer?.PI_ACP_PI_COMMAND).not.toBe('/custom/pi.js');
+    expect(implementer?.ENSEMBLE_PI_SANDBOX_EXTENSION).toBe(
+      resolveBundledPiSandboxExtensionPath(),
+    );
     expect(implementer).not.toHaveProperty('PI_ACP_SESSION_MAP_PATH');
     expect(reviewer?.HOME).toBe(paths.piWorkerDir('reviewer', 1));
     expect(reviewer?.HOME).not.toBe(implementer?.HOME);
@@ -934,6 +938,7 @@ describe('profileWorkersToSessionSpecs', () => {
         ENSEMBLE_PI_CLI_NODE: process.execPath,
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
         ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+        ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
@@ -986,6 +991,9 @@ describe('profileWorkersToSessionSpecs', () => {
     expect(implementer).not.toHaveProperty(
       'ENSEMBLE_PI_LEGACY_WORKER_HOME',
     );
+    expect(implementer?.ENSEMBLE_PI_SANDBOX_EXTENSION).toBe(
+      resolveBundledPiSandboxExtensionPath(),
+    );
     expect(reviewer?.PI_CODING_AGENT_DIR).toBe(agentDir);
     expect(reviewer?.PI_CODING_AGENT_SESSION_DIR).toBe(
       paths.piWorkerSessionsDir('reviewer', 1),
@@ -1002,6 +1010,7 @@ describe('profileWorkersToSessionSpecs', () => {
         ENSEMBLE_PI_CLI_NODE: process.execPath,
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
         ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+        ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
