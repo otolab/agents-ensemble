@@ -35,12 +35,13 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
+Keep each section concise. When there is no previous summary, express each distinct point in one paragraph. Preserve exact file paths, function names, and error messages.`;
 
 export const UPDATE_SUMMARY_PROMPT = `The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
-- Ideally everything would be retained, but not everything can fit. Distill the essentials into a smaller checkpoint. Distinguish what requires precise detail from what is best conveyed as a broader understanding or description.
+- Ideally everything would be retained, but not everything can fit. Distill the essentials into a concise checkpoint. As a guide, keep it about as long as the previous summary, without sacrificing essential information.
+- Keep precise details for the user's requests and constraints, decisions and their rationale, file paths, identifiers, and error messages. Investigation history, failed attempts, and tool output can be summarized more broadly when appropriate.
 - Add new progress, decisions, and context from the new messages
 - Update the Progress section: move items from "In Progress" to "Done" when completed
 - Update "Next Steps" based on what was accomplished
@@ -54,6 +55,7 @@ Use this EXACT format:
 
 ## Constraints & Preferences
 - [Relevant constraints and preferences]
+- [Or "(none)" if none apply]
 
 ## Progress
 ### Done
@@ -73,6 +75,7 @@ Use this EXACT format:
 
 ## Critical Context
 - [Important context needed to continue]
+- [Or "(none)" if not applicable]
 
 Keep each section concise. Preserve exact file paths, function names, and error messages.`;
 
@@ -80,9 +83,11 @@ Keep each section concise. Preserve exact file paths, function names, and error 
 // format as history so each prefix batch can update the preceding summary.
 export const TURN_PREFIX_INSTRUCTIONS = `The new messages are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
 
-Consider these aspects when updating the checkpoint:
+Consider these aspects when writing the checkpoint:
 - Original Request: what the user asked for
 - Progress So Far: key decisions and work completed in these messages
 - Context Needed to Continue: information needed to understand the later work
+
+When the new messages begin with a user request, record it in Goal as the latest request, keeping its wording. Record its explicit constraints in Constraints & Preferences, keeping their wording. Do not merge it into older goals.
 
 Only summarize information explicitly present in the previous summary and these messages. Do not infer or recreate later messages.`;

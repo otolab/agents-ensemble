@@ -150,6 +150,7 @@ describe('chunked compaction extension', () => {
     expect(prompt).toContain('small input');
     expect(prompt).toContain('## Goal');
     expect(prompt).toContain('## Critical Context');
+    expect(prompt).toContain('express each distinct point in one paragraph');
     expect(prompt).toContain('Preserve exact file paths, function names, and error messages');
     expect(prompt).toContain('Additional focus: focus on constraints');
     expect(f.requests[0].options).toMatchObject({ cacheRetention: 'none', signal: e.signal });
@@ -173,8 +174,12 @@ describe('chunked compaction extension', () => {
     expect(prompt).toContain('<previous-summary>\nold summary\n</previous-summary>');
     expect(prompt).toContain('not everything can fit');
     expect(prompt).toContain('Distill the essentials');
-    expect(prompt).toContain('precise detail');
-    expect(prompt).toContain('broader understanding');
+    expect(prompt).toContain('As a guide, keep it about as long as the previous summary');
+    expect(prompt).toContain("the user's requests and constraints, decisions and their rationale");
+    expect(prompt).toContain('file paths, identifiers, and error messages');
+    expect(prompt).toContain('Investigation history, failed attempts, and tool output');
+    expect(prompt).toContain('can be summarized more broadly when appropriate');
+    expect(prompt).toContain('Or "(none)" if none apply');
     expect(prompt).toContain('Preserve exact file paths, function names, and error messages');
     expect(prompt).not.toMatch(/PRESERVE all existing information|Include previously done items AND newly completed items|preserve all previous/i);
   });
@@ -217,6 +222,10 @@ describe('chunked compaction extension', () => {
     const result = await handler({})(event({ isSplitTurn: true, turnPrefixMessages: [userMessage('original request')] }), f.context);
     expect(result?.compaction?.summary).toBe('summary');
     expect(f.requests[0].prompt).toContain('original request');
+    expect(f.requests[0].prompt).toContain('express each distinct point in one paragraph');
+    expect(f.requests[0].prompt).toContain('record it in Goal as the latest request, keeping its wording');
+    expect(f.requests[0].prompt).toContain('Record its explicit constraints in Constraints & Preferences');
+    expect(f.requests[0].prompt).toContain('Do not merge it into older goals');
     expect(f.requests[0].prompt).toContain('Do not infer or recreate later messages');
     expect(f.requests[0].prompt).not.toContain('<previous-summary>');
   });
@@ -307,6 +316,9 @@ describe('chunked compaction extension', () => {
     expect(f.requests[0].prompt).toContain('<previous-summary>\nearlier checkpoint\n</previous-summary>');
     expect(f.requests[0].prompt).toContain('not everything can fit');
     expect(f.requests[0].prompt).toContain('Original Request');
+    expect(f.requests[0].prompt).toContain('As a guide, keep it about as long as the previous summary');
+    expect(f.requests[0].prompt).toContain('record it in Goal as the latest request, keeping its wording');
+    expect(f.requests[0].prompt).toContain('Do not merge it into older goals');
   });
 
   it('clears the existing failure state after a successful compaction', async () => {
