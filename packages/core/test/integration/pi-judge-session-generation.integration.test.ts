@@ -141,6 +141,10 @@ export default function(pi) {
     send({ id: 'old', type: 'prompt', message: 'old dispatch' });
     await waitFor(() => !!heldJudge, 'old judge request');
     await waitFor(async () => (await rows()).some((row) => row.event === 'tool' && row.id === 'reused-id' && row.active === true), 'old active observation');
+    send({ id: 'state-live', type: 'get_state' });
+    await waitFor(() => !!response('state-live'), 'in-flight old session state');
+    expect(response('state-live')).toMatchObject({ success: true, data: { sessionId: oldSession, isStreaming: true } });
+    expect(heldJudge?.destroyed).toBe(false);
     send({ id: 'new-session', type: 'new_session' });
     await waitFor(() => !!response('new-session'), 'new session');
     expect(response('new-session')).toMatchObject({ success: true, data: { cancelled: false } });
