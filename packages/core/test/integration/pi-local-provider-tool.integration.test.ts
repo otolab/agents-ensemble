@@ -27,6 +27,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
   let agent: ConductorAgent | undefined;
   let workerClient: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
   let root = '';
+  let workerPidFile: string | undefined;
   let server: ReturnType<typeof createServer> | undefined;
 
   afterEach(async () => {
@@ -35,6 +36,25 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     agent = undefined;
     await workerClient?.close();
     workerClient = undefined;
+    // ACP close can return while its Pi CLI child is still flushing the agent
+    // directory. Wait for the fixture-owned children, not an arbitrary delay
+    // or a retry that could hide a live writer during recursive cleanup.
+    if (workerPidFile && existsSync(workerPidFile)) {
+      const pids = (await readFile(workerPidFile, 'utf8')).trim().split('\n').map(Number);
+      expect(pids.every((pid) => Number.isSafeInteger(pid) && pid > 0)).toBe(true);
+      const aliveAtClose = pids.filter((pid) => {
+        try { process.kill(pid, 0); return true; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error; }
+      });
+      console.log('Pi local provider fixture children after ACP close:', JSON.stringify({ pids, aliveAtClose }));
+      await vi.waitFor(() => {
+        for (const pid of pids) {
+          try { process.kill(pid, 0); throw new Error(`Fixture Pi process ${pid} remains alive`); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+        }
+      }, { timeout: 5000 });
+    }
+    workerPidFile = undefined;
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => {
         server!.close((error) => (error ? reject(error) : resolve()));
@@ -334,9 +354,12 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
         },
       }),
     );
+    workerPidFile = join(root, 'pi-worker-pids');
+    const lifecycleExtension = join(root, 'pi-worker-lifecycle.mjs');
+    await writeFile(lifecycleExtension, `import { appendFileSync } from 'node:fs';\nexport default function() { appendFileSync(${JSON.stringify(workerPidFile)}, String(process.pid) + '\\n'); }\n`);
     await writeFile(
       join(agentDir, 'settings.json'),
-      JSON.stringify({ apiKeys: { [PROVIDER]: 'not-a-provider-credential' } }),
+      JSON.stringify({ apiKeys: { [PROVIDER]: 'not-a-provider-credential' }, extensions: [lifecycleExtension] }),
     );
 
     const config = {
@@ -476,5 +499,8 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     workerClient = await spawnAcpProcess({ ...spawnOptions, cwd: repoRoot });
     await workerClient.connect();
     await expect(workerClient.loadSession(sessionId, repoRoot)).resolves.toBeUndefined();
+    const pids = (await readFile(workerPidFile, 'utf8')).trim().split('\n').map(Number);
+    expect(pids).toHaveLength(2);
+    expect(new Set(pids).size).toBe(2);
   }, 30_000);
 });
