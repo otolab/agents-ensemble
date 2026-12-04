@@ -1,5 +1,22 @@
 # @agents-ensemble/operator-agent
 
+## 0.8.8
+
+### Patch Changes
+
+- 3a326d4: Record an operator-specific local send-start marker immediately before invoking the agent, while retaining the existing unknown-outcome and recovery boundaries.
+- Updated dependencies [c2654b1]
+- Updated dependencies [4fe4539]
+- Updated dependencies [4d244e1]
+- Updated dependencies [3a326d4]
+- Updated dependencies [00c5689]
+- Updated dependencies [6ff8a53]
+- Updated dependencies [e16cbfc]
+- Updated dependencies [abc7710]
+- Updated dependencies [4fc39b8]
+- Updated dependencies [a5229ea]
+  - @agents-ensemble/core@0.28.0
+
 ## 0.8.7
 
 ### Patch Changes

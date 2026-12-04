@@ -1,5 +1,23 @@
 # @agents-ensemble/core
 
+## 0.28.0
+
+### Minor Changes
+
+- 6ff8a53: Record the start of a work unit in session state and guide conductors to combine status reports with other tool calls when possible.
+- abc7710: Add a snapshot-based Pi conductor transcript API for listing work units and reading call/result-safe ranges.
+- 4fc39b8: Preserve extension select choices in conductor permission decisions, including explicit selections and cancellation.
+
+### Patch Changes
+
+- c2654b1: Connect conductor send lifecycle, shutdown observation, provisional removal, and hold reminder decisions to the transition core while preserving existing execution-layer ordering and recovery boundaries.
+- 4fe4539: When chunked compaction is enabled, improve Pi checkpoints by distilling earlier summaries and merging split-turn context into a single summary. When disabled, continue to use Pi's standard compaction.
+- 4d244e1: conductor のプロンプトで、Issue の目的と探索的な Issue の扱いを明確にする
+- 3a326d4: Record an operator-specific local send-start marker immediately before invoking the agent, while retaining the existing unknown-outcome and recovery boundaries.
+- 00c5689: Load the unmodified @yuru7/pi-sandbox 0.5.0 extension for builtin Pi workers and install an initial human-approval setting when pi-sandbox.json is absent. Existing settings are preserved; configuration and approval modes can permit unconfined execution.
+- e16cbfc: Record bounded ACP worker process diagnostics for startup failures and unexpected exits. Stderr tails are saved only when explicitly enabled for debugging.
+- a5229ea: Add a standalone model-judge API with Pi registry integration, conservative failure handling, and reusable mock evaluation cases. The API is not connected to builtin Pi workers or permission-system authorizer chains.
+
 ## 0.27.0
 
 ### Minor Changes
