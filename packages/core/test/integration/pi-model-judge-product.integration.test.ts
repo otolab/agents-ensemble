@@ -64,7 +64,7 @@ export default function(pi) {
   pi.on('session_start', () => log('session-start'));
   pi.on('before_agent_start', async (_event, ctx) => {
     const model = ctx.modelRegistry.find('probe', 'judge');
-    const key = model ? await ctx.modelRegistry.getApiKey(model) : undefined;
+    const key = model ? await ctx.modelRegistry.getApiKeyForProvider('probe') : undefined;
     log('before-agent-start registry-model=' + !!model + ' registry-key=' + !!key);
   });
   pi.on('tool_call', (event) => log('tool-call ' + event.toolName));
@@ -74,7 +74,10 @@ export default function(pi) {
     const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 1003, workerName: 'product', agentDir });
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home, NODE_DISABLE_COMPILE_CACHE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' } });
     const permissions: unknown[] = [];
-    const env: NodeJS.ProcessEnv = { ...options.env, ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : {}) };
+    const isolatedEnv: NodeJS.ProcessEnv = { ...options.env, ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : {}) };
+    // The product inherits the host environment; keep HOME, agentDir and the
+    // fixture model isolated, but do not remove Windows runtime prerequisites.
+    const env: NodeJS.ProcessEnv = process.platform === 'win32' ? { ...process.env, ...isolatedEnv } : isolatedEnv;
     const stderr: string[] = [];
     const startupProbe = join(root, 'startup-probe.mjs');
     const startupLog = join(root, 'startup.txt');
@@ -91,15 +94,20 @@ childProcess.execFileSync = (...args) => { log('exec-start ' + args[0]); try { r
 syncBuiltinESMExports();
 `);
       env.NODE_OPTIONS = `--import=${pathToFileURL(startupProbe).href}`;
-      // Compare the same real storage initializer under the isolated fixture
-      // environment and the normal inherited host environment, in fresh paths.
-      for (const variant of ['isolated', 'host'] as const) {
+      isolatedEnv.NODE_OPTIONS = env.NODE_OPTIONS;
+      const platformEnv: NodeJS.ProcessEnv = { ...isolatedEnv };
+      for (const name of ['WINDIR', 'SystemDrive', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERDOMAIN', 'USERNAME', 'COMPUTERNAME', 'PSModulePath', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'CommonProgramFiles', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS']) {
+        if (process.env[name] !== undefined) platformEnv[name] = process.env[name];
+      }
+      // Compare the real initializer with the old isolated environment and a
+      // minimal platform-variable candidate; the product case uses host env.
+      for (const variant of ['isolated', 'platform'] as const) {
         const storage = join(root, `control-${variant}`);
         const script = `import { preparePiAcpSessionStorage, resolvePiAcpSessionMapPaths } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/acp/pi-session-map.js')).href)};
 const parent = ${JSON.stringify(storage)}; const base = parent + '/repository'; const home = base + '/issue-1003/worker';
 const release = await preparePiAcpSessionStorage({ workerStorageParent: parent, workerStorageRoot: base, workerHome: home, sessionsDir: home + '/sessions', mapPaths: resolvePiAcpSessionMapPaths(home) }); await release();`;
         const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-          env: variant === 'host' ? { ...process.env, ...env } : env,
+          env: variant === 'platform' ? platformEnv : isolatedEnv,
           encoding: 'utf8', timeout: 6000, windowsHide: true,
         });
         console.log('Windows storage control:', JSON.stringify({ variant, status: result.status, signal: result.signal, error: result.error?.message, stderr: result.stderr }));
@@ -123,6 +131,11 @@ const release = await preparePiAcpSessionStorage({ workerStorageParent: parent, 
       console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, startup, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
       throw error;
     }
+    const lifecycle = await readFile(probeLog, 'utf8');
+    expect(lifecycle).toContain('extension-loaded');
+    expect(lifecycle).toContain('session-start');
+    expect(lifecycle).toContain('before-agent-start registry-model=true registry-key=true');
+    expect(lifecycle).toContain('tool-call write');
     expect(await readFile(marker, 'utf8')).toBe('product-marker');
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
