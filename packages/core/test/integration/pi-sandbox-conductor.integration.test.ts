@@ -49,6 +49,10 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
       unsubscribe?.();
       unsubscribe = undefined;
       vi.restoreAllMocks();
+      if (root) {
+        const branchDiagnostic = await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8').catch(() => '');
+        if (branchDiagnostic) console.log('judge branch diagnostic:', branchDiagnostic);
+      }
       const resources = { server, root };
       server = undefined;
       root = '';
@@ -105,6 +109,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         const serverErrors: unknown[] = [];
         let calls = 0;
         let judgeCalls = 0;
+        const judgePhases: number[] = [];
         server = createServer((request, response) => {
           void (async () => {
             let body = '';
@@ -112,6 +117,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
             requests.push(body);
             if ((JSON.parse(body) as { model?: string }).model === 'sandbox-judge') {
               judgeCalls++;
+              judgePhases.push(calls);
               const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }, finish_reason: 'stop' }] };
               response.writeHead(200, { 'content-type': 'text/event-stream' });
               response.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -178,9 +184,31 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('loopback bind failed');
         await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [model, 'sandbox-judge'].map((id) => ({ id, name: id, contextWindow: 16000, maxTokens: 1000, reasoning: false })) } } }));
-        await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
-        const workerConfig = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
         const stage = process.env.ENSEMBLE_TEST_CORE_STAGE!;
+        const branchProbe = join(root, 'branch-probe.mjs');
+        if (judgeEnabled) {
+          await writeFile(branchProbe, `import { appendFileSync } from 'node:fs';
+import { projectJudgeContext } from ${JSON.stringify(pathToFileURL(join(stage, 'dist/pi/model-judge/session-context.js')).href)};
+import { serializeLosslessJson } from ${JSON.stringify(pathToFileURL(join(stage, 'dist/pi/model-judge/json-projection.js')).href)};
+export default function(pi) {
+  pi.on('tool_call', (event, ctx) => {
+    const branch = ctx.sessionManager.getBranch();
+    const shape = branch.map((entry) => {
+      if (entry.type !== 'message') return { type: entry.type };
+      const message = entry.message;
+      const describe = (key) => {
+        const d = Object.getOwnPropertyDescriptor(message, key);
+        return !d ? 'absent' : !('value' in d) ? 'accessor' : serializeLosslessJson(d.value, 49152) === undefined ? 'unrepresentable:' + typeof d.value : 'json';
+      };
+      return { type: entry.type, role: message.role, stopReason: message.stopReason, content: describe('content'), details: describe('details'), nestedCalls: describe('nestedCalls') };
+    });
+    const complete = !!projectJudgeContext(branch, ctx.cwd, event.toolCallId, event.toolName, event.input);
+    appendFileSync(${JSON.stringify(join(root, 'branch-diagnostic.jsonl'))}, JSON.stringify({ id: event.toolCallId, tool: event.toolName, complete, shape }) + '\\n');
+  });
+}`);
+        }
+        await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' }, ...(judgeEnabled ? { extensions: [branchProbe] } : {}) }));
+        const workerConfig = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
         const runtime = await import(pathToFileURL(join(stage, 'dist/acp/pi-runtime.js')).href) as typeof import('../../src/acp/pi-runtime.js');
         const prerequisites = await import(pathToFileURL(join(stage, 'dist/acp/validate-acp-preset-prerequisites.js')).href) as typeof import('../../src/acp/validate-acp-preset-prerequisites.js');
         const resolved = runtime.configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config: workerConfig } }), { repoRoot: cwd, issueNumber: 978, workerName: 'fixture', agentDir });
@@ -335,6 +363,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
           expect(existsSync(marker)).toBe(false);
         }
         expect(calls).toBe(scenario.startsWith('grant-') ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
+        console.log('judge request phases:', JSON.stringify(judgePhases));
         if (judgeEnabled) {
           expect(judgeCalls).toBeGreaterThan(0);
           expect(selected.some((entry) => entry.title.startsWith('Permission Required'))).toBe(false);

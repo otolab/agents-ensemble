@@ -54,15 +54,44 @@ describe('builtin Pi model judge product wrapper', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('loopback bind failed');
     await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { probe: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'fixture-not-a-credential', models: ['worker', 'judge'].map((id) => ({ id, name: id, contextWindow: 16000, maxTokens: 1000, reasoning: false })) } } }));
+    const probe = join(root, 'lifecycle-probe.mjs');
+    const probeLog = join(root, 'lifecycle.txt');
+    await writeFile(probe, `import { appendFileSync } from 'node:fs';
+export default function(pi) {
+  const log = (message) => appendFileSync(${JSON.stringify(probeLog)}, message + '\\n');
+  log('extension-loaded');
+  pi.on('session_start', () => log('session-start'));
+  pi.on('before_agent_start', async (_event, ctx) => {
+    const model = ctx.modelRegistry.find('probe', 'judge');
+    const key = model ? await ctx.modelRegistry.getApiKey(model) : undefined;
+    log('before-agent-start registry-model=' + !!model + ' registry-key=' + !!key);
+  });
+  pi.on('tool_call', (event) => log('tool-call ' + event.toolName));
+}`);
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ extensions: [probe] }));
     const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: 'probe/worker' } }, tags: { default: 'default' } } } as EnsembleConfig;
     const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 1003, workerName: 'product', agentDir });
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home, NODE_DISABLE_COMPILE_CACHE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' } });
     const permissions: unknown[] = [];
     const env = process.platform === 'win32' ? { ...options.env, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : options.env;
-    client = await spawnAcpProcess({ ...options, env, permissionHandler: async (request) => { permissions.push(request); return { outcome: { outcome: 'cancelled' } }; } });
-    await client.connect();
-    const session = await client.newSession(cwd);
-    expect((await client.prompt(session, 'Write the fixture marker.')).stopReason).toBe('end_turn');
+    const stderr: string[] = [];
+    let stage = 'spawn';
+    const bounded = async <T>(name: string, operation: Promise<T>): Promise<T> => {
+      stage = name;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { return await Promise.race([operation, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`ACP ${name} timed out`)), 12_000); })]); }
+      finally { if (timer) clearTimeout(timer); }
+    };
+    try {
+      client = await spawnAcpProcess({ ...options, env, onProcessStdioLine: ({ line }) => stderr.push(line), permissionHandler: async (request) => { permissions.push(request); return { outcome: { outcome: 'cancelled' } }; } });
+      await bounded('connect', client.connect());
+      const session = await bounded('newSession', client.newSession(cwd));
+      expect((await bounded('prompt', client.prompt(session, 'Write the fixture marker.'))).stopReason).toBe('end_turn');
+    } catch (error) {
+      const lifecycle = await readFile(probeLog, 'utf8').catch(() => '(extension did not log)');
+      console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
+      throw error;
+    }
     expect(await readFile(marker, 'utf8')).toBe('product-marker');
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
