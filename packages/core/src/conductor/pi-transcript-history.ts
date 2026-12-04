@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { SessionManager, type FileEntry, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { readPiTranscriptSnapshot } from './pi-transcript-snapshot.js';
+import { createPiTranscriptSession } from './pi-transcript-session.js';
 import { REPORT_SESSION_STATE_MAX_LENGTH } from '../dispatch/report-session-state-tool.js';
 
 /** Coordinates refer to entries on the active branch, inclusive at both ends. */
@@ -73,9 +74,7 @@ export interface OpenPiTranscriptHistoryInput {
 export async function openPiTranscriptHistorySnapshot(input: OpenPiTranscriptHistoryInput): Promise<PiTranscriptHistorySnapshot> {
   const location = await readPiTranscriptSnapshot(input);
   if (!location) throw new Error('The Pi conductor transcript is missing or unreadable.');
-  const entries = location.contents.toString('utf8').split('\n')
-    .filter((line) => line.trim()).map((line) => JSON.parse(line)) as FileEntry[];
-  const branch = SessionManager.inMemory(input.cwd, undefined, entries).getBranch();
+  const branch = createPiTranscriptSession(location.contents, input.cwd).getBranch();
   return new TranscriptSnapshot(branch);
 }
 
