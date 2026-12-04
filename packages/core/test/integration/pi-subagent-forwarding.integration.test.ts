@@ -20,7 +20,7 @@ const provider = 'forwarding-fixture';
 const model = 'forwarding-model';
 
 type OwnedClient = { client: AcpClient; sessionStarted: boolean; piPid?: number };
-type ForwardingLog = { event?: string; requestId?: string; requesterSessionId?: string; targetSessionId?: string };
+type ForwardingLog = { event?: string; requestId?: string; requesterSessionId?: string; targetSessionId?: string; links?: string[] };
 
 async function deadline<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -263,6 +263,11 @@ describe.skipIf(process.platform === 'win32')('real subagent permission forwardi
       const prompt = f.child!.client.prompt(f.childSession, 'Run the fixture write.').then((result) => ({ result }), (error: unknown) => ({ error }));
       const request = await f.forwardedRequest();
       expect(f.judgeRequests).toBe(0);
+      const logs = await f.logs();
+      const created = logs.find((entry) => entry.event === 'forwarded_permission.request_created' && entry.requesterSessionId === f.childSession && entry.targetSessionId === f.parentSession);
+      expect(created?.requestId).toBeTruthy();
+      expect(logs.some((entry) => entry.event === 'authorizer_chain_delegated' && entry.requestId === created?.requestId && entry.links?.includes('ensemble-model-judge'))).toBe(true);
+      expect(logs.some((entry) => entry.event === 'authorizer_chain_resolved' && entry.requestId === created?.requestId && entry.links?.includes('ensemble-model-judge'))).toBe(true);
       const yes = request.request.options?.find((option) => option.name === 'Yes');
       if (!yes) throw new Error('Yes option missing');
       await f.tools.resolve_permission.execute({ requestId: request.id, decision: 'select', optionId: yes.optionId });

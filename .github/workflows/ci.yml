@@ -182,13 +182,14 @@ jobs:
             test/integration/pi-model-judge-product.integration.test.ts \
             test/integration/pi-judge-escalation-conductor.integration.test.ts \
             test/integration/pi-judge-escalation-cancellation.integration.test.ts \
+            test/integration/pi-judge-foreign-forwarding.integration.test.ts \
             test/integration/pi-judge-reload.integration.test.ts \
             test/integration/pi-judge-session-generation.integration.test.ts \
             test/integration/pi-model-judge-conductor.integration.test.ts
           node -e '
             const r = require(process.argv[1]);
             const a = r.testResults.flatMap(f => f.assertionResults);
-            for (const [name, expected] of [["product judge registration escalation through ConductorSession", 2], ["builtin judge registration failure cancellation through ConductorSession", 2], ["model judge registration across Pi RPC reload", 1], ["model judge across Pi RPC session generations", 1], ["builtin model judge cancellation through ConductorSession", 3]]) {
+            for (const [name, expected] of [["product judge registration escalation through ConductorSession", 2], ["builtin judge registration failure cancellation through ConductorSession", 2], ["parent registration collision and forwarded child through ConductorSession", 2], ["model judge registration across Pi RPC reload", 1], ["model judge across Pi RPC session generations", 1], ["builtin model judge cancellation through ConductorSession", 3]]) {
               const tests = a.filter(t => t.fullName.includes(name));
               if (tests.length !== expected || tests.some(t => t.status !== "passed")) throw new Error(`${name}: ${tests.map(t => t.status).join(", ")}`);
             }
