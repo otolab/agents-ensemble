@@ -3,6 +3,21 @@
 上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## Issue session の停止と再開 (#1031)
+
+上部の文面は [`Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean)、証明と有限例は [`ToBe/SessionResumeProof.lean`](Ensemble/ToBe/SessionResumeProof.lean)。一件に注目する view と例示 relation は、方式や実際の保存を表すものではない。
+
+| 対応先 | 対応と未接続 |
+|---|---|
+| ADR 0088 §§2–3 | `CommittedOutcomeRetained` は outbox commit 後から inbox commit まで同じ結果を保持する**必要条件**、`HandoffPreservesOrigin` は受理時の同一性と拒否時の outbox 保持。`OutcomeRecoveryPossible` は環境の受理を含む経路の存在。実 outbox の durable commit、再提示元へのアクセス、handoff ack、inbox commit の protocol・実装対応は **unmapped**。最終配送、電源断、outbox commit 前の損失は保証しない。 |
+| ADR 0091 / `ToBe/ConductorRestore.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
+| `Flow/Spec.lean` / `Flow/BatchRecovery.lean` | 一件 view は batch・全 member・pending・ack / discard を表さず、restore を跨ぐ trace relation と `BatchRecoveryStep` の接続は **unmapped**。`OutcomeRecoveryPossible` と例示有限経路は #855 の全 reachable pending `RecoveryPossible` を代替しない。 |
+| 現行 runtime | `WorkerSession` / `openWorkerAcpSession` の保存 ID と `session/load`、`WorkerRuntime` → `ConductorInbox` → `SessionEventQueue`、conductor factory の resume は静的な関連箇所。現行の completed stale filter、保存結果不明、旧 producer からの再提示と相関、permissions / authority の判断に関する上部 trace refinement は **unmapped**。現行 runtime に commit 後回収を実装済みとは主張しない。 |
+
+`exampleSafety` は例示 `Step` が上部条件を満たすことを示す。`retainedUntilInbox` は任意 relation が保持条件を満たすという前提の下で有限実行を扱う。`unknownAcrossRun` は例示 relation の根拠なし有限実行に限る。`exampleOutcomeRecoveryPossible` は受理 event を選べる例示 relation の可能性であり、環境の進行保証ではない。有限 witness は commit 前後の停止、観測欠落、旧 send 応答、再停止、handoff 拒否後の受理、別途与えた権限を示すが、特定の ID の生成・保存、provider の生死、live authority の妥当性を証明しない。
+
+`outbox` は inbox commit 前の回収責務を表す一件の意味上の view であり、物理 outbox の削除・ack は意味しない。`inbox` も commit の view である。これらの実状態からの射影は未定義。`logicalSession` / `AttemptKey` / `Outcome.origin` は対象を区別する抽象名で、実 ID の一意性や開始時から全 child を識別できる前提ではない。論理 Issue session の名前を復元時に得て照合できること自体は **unmapped**。旧 worker outcome と旧 conductor send result は別で、例示 relation の旧 send 観測 stutter は committed outcome の破棄を許すものではない。inbox commit 後の ack / 明示 discard、観測した send success の未 ack crash、複数 outcome の同時進行、provider 停止 / 継続自体はこの view では扱わない。保存順序や不明時の全体停止も選んでいない。counter の不一致は[既報](https://github.com/otolab/agents-ensemble/issues/1031#issuecomment-7407640364)の別問題として残す。
+
 ## conductor transition core
 
 Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロットと #956 の境界整備を扱う。
