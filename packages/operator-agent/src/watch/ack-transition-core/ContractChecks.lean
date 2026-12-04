@@ -56,3 +56,5 @@ theorem initialStart :
 #print axioms initialStart
 
 end OperatorAckContractChecks
+
+#guard false
