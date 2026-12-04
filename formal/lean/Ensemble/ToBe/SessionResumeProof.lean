@@ -31,7 +31,7 @@ inductive Step : Transition where
 
 /-- 例示 relation の全一段について、上部の安全条件が成立する。 -/
 theorem exampleSafety : ResumeSafety Step := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e t outcome h old notYet
     cases h <;> simp_all
   · constructor
@@ -72,6 +72,59 @@ theorem exampleSafety : ResumeSafety Step := by
         | start s hr ha => exact ⟨hr, ha⟩
   · intro s e t h
     cases h <;> rfl
+  · intro s e t h unauthorized granted
+    cases h <;> simp_all
+
+/--
+上部条件を満たす任意 relation では、未許可状態から `.authorize` を含まない有限実行を経ても
+権限を得ない。観測欠落、遅延旧応答、再停止を任意回含んでも成立する。
+-/
+theorem unauthorizedAcrossRun {step : Transition} (safety : ResumeSafety step)
+    {s t : View} {events : List Event} (run : Run step s events t)
+    (unauthorized : s.authorized = false) (noDecision : Event.authorize ∉ events) :
+    t.authorized = false := by
+  induction run with
+  | nil => exact unauthorized
+  | @cons s u t e es one rest ih =>
+    have noHead : e ≠ .authorize := by
+      intro same
+      apply noDecision
+      simp [same]
+    have noTail : Event.authorize ∉ es := by
+      intro member
+      apply noDecision
+      simp [member]
+    have next : u.authorized = false := by
+      cases h : u.authorized with
+      | false => rfl
+      | true => exact False.elim (noHead (safety.2.2.2.2.2.2 s e u one unauthorized h))
+    exact ih next noTail
+
+/-- 未許可から判断なしの有限実行の後には、上部の start 条件も満たせない。 -/
+theorem noStartWithoutDecision {step : Transition} (safety : ResumeSafety step)
+    {s t u : View} {events : List Event} (run : Run step s events t)
+    (unauthorized : s.authorized = false) (noDecision : Event.authorize ∉ events)
+    (start : step t .start u) : False := by
+  have notGranted := unauthorizedAcrossRun safety run unauthorized noDecision
+  have granted := (safety.2.2.2.2.1).2.2 t u start |>.2
+  rw [notGranted] at granted
+  cases granted
+
+/-- 指摘された観測欠落による権限獲得を含む relation は、上部条件に適合しない。 -/
+theorem observationGrantViolatesSafety {step : Transition} {s t : View}
+    (missing : step s .observationMissing t) (before : s.authorized = false)
+    (after : t.authorized = true) : ¬ ResumeSafety step := by
+  intro safety
+  have invalid := safety.2.2.2.2.2.2 s .observationMissing t missing before after
+  cases invalid
+
+/-- 同様に、遅延旧 send 応答だけによる権限獲得は上部条件に適合しない。 -/
+theorem lateGrantViolatesSafety {step : Transition} {s t : View} {key : AttemptKey}
+    (late : step s (.lateSendResult key) t) (before : s.authorized = false)
+    (after : t.authorized = true) : ¬ ResumeSafety step := by
+  intro safety
+  have invalid := safety.2.2.2.2.2.2 s (.lateSendResult key) t late before after
+  cases invalid
 
 /-- 有限履歴の途中に同じ outcome の inbox commit が現れる。 -/
 def InboxVisited (step : Transition) (s : View) (events : List Event) (outcome : Outcome) : Prop :=
@@ -147,6 +200,14 @@ def delivered : View := { restoredAgain with outbox := none, inbox := some outco
 def permitted : View := { delivered with authorized := true }
 /-- 権限を使って開始した状態。 -/
 def resumed : View := { permitted with authorized := false }
+
+/-- 観測欠落と旧応答の後、別の判断を経た正常開始は例示 relation で可能である。 -/
+theorem decisionEnablesResumeWitness :
+    Run Step restored [.observationMissing, .lateSendResult oldKey, .authorize, .start] restored := by
+  exact Run.cons (Step.missing restored)
+    (Run.cons (Step.late restored oldKey)
+      (Run.cons (Step.authorize restored rfl)
+        (Run.cons (Step.start { restored with authorized := true } rfl rfl) (Run.nil restored))))
 
 /--
 停止中に旧 worker が outbox commit できる場合の一例。観測欠落、遅延旧 send、再停止、

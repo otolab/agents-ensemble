@@ -119,11 +119,19 @@ def RestoreDoesNotAuthorize (step : Transition) : Prop :=
 def SameLogicalSession (step : Transition) : Prop :=
   ∀ s e t, step s e t → t.logicalSession = s.logicalSession
 
+/--
+**実行権限の獲得**: 権限のない状態から権限を得る遷移には、独立の `authorize` 判断が必要。
+観測欠落や遅延した旧応答などは、それだけで権限を生み出さない。判断の主体・実施条件・保存方式は
+定めず、この判断の発生や妥当性を保証するものでもない。
+-/
+def AuthorityRequiresDecision (step : Transition) : Prop :=
+  ∀ s e t, step s e t → s.authorized = false → t.authorized = true → e = .authorize
+
 /-- 性質をまとめたもの。これを満たす relation の存在と、実装との対応は別問題。 -/
 def ResumeSafety (step : Transition) : Prop :=
   CommittedOutcomeRetained step ∧ HandoffPreservesOrigin step ∧
   UnknownNeedsEvidence step ∧ NoLateSendMisattribution step ∧ RestoreDoesNotAuthorize step ∧
-  SameLogicalSession step
+  SameLogicalSession step ∧ AuthorityRequiresDecision step
 
 /-- 同じ履歴を保持する有限実行。 -/
 inductive Run (step : Transition) : View → List Event → View → Prop where
