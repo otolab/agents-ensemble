@@ -319,6 +319,15 @@ ensemble session timeline <conductorAgentId> --github-repo OWNER/REPOSITORY \
 # Pi / Cursor の conductor 会話履歴を見る
 ensemble session messages <conductorAgentId> --github-repo OWNER/REPOSITORY
 
+# Pi conductor の作業単位を一覧し、開始 entry ID を使って区間を読む
+ensemble session work-units <conductorAgentId> --github-repo OWNER/REPOSITORY --json
+ensemble session transcript <conductorAgentId> --github-repo OWNER/REPOSITORY \
+  --work-unit <start-entry-id> --limit 20 --json
+
+# entry ID の両端を指定し、同じ snapshot の全ページを JSONL で出力する
+ensemble session transcript <conductorAgentId> --github-repo OWNER/REPOSITORY \
+  --start <start-entry-id> --end <end-entry-id> --all-pages --page-size 20 --json
+
 # worker の既知の session 世代を古い順に確認する
 ensemble session workers generations <conductorAgentId> \
   --github-repo OWNER/REPOSITORY --worker implementer
@@ -342,9 +351,9 @@ ensemble session timeline <conductorAgentId> \
   --harness-log harness.log
 ```
 
-`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `workers generations` / `workers messages` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる repository slug を指す場合はエラーになります。
+`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `work-units` / `transcript` / `workers generations` / `workers messages` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる repository slug を指す場合はエラーになります。
 
-`--repo-root <path>` は各 subcommand で指定できます（既定値は現在のディレクトリ）。session data の保存・通常読み取りは canonical slug を使い、`--repo-root` は clone 固有の実行 context / Pi の transcript 内 CWD 判定に使います。path-hash や project-local legacy data は通常読み取りません。各 subcommand の `--json` は JSON を出力します。テキスト表示は `NO_COLOR` が空でない値に設定されていると色を使いません。
+`--repo-root <path>` は各 subcommand で指定できます（既定値は現在のディレクトリ）。session data の保存・通常読み取りは canonical slug を使い、`--repo-root` は clone 固有の実行 context / Pi の transcript 内 CWD 判定に使います。path-hash や project-local legacy data は通常読み取りません。各 subcommand の `--json` は JSON を出力します。例外として `transcript --all-pages --json` はページごとの JSONL です。テキスト表示は `NO_COLOR` が空でない値に設定されていると色を使いません。
 
 `list` は user root の canonical GitHub slug に保存された SessionResumeStore の要約を更新時刻の新しい順に返します。slug 配下では保存時の `repoRoot` が現在 clone と一致するかを条件にしません。path-hash / project-local Store は通常の列挙対象ではありません。保存済み failure history がある worker については、worker 名、current / restart 対象 ID、履歴件数、最新の失敗時刻・段階・ACP session ID・restart 対象 ID・理由を表示します。JSON の `workerSummaries` はこの要約を返し、`latestFailure.error` は全文です。text の理由は160文字まで表示し、長い場合は末尾に `…` を付けます。`latestFailure.acpSessionId` だけでは restart 対象と判断できません。restart の根拠は SessionResumeStore にある current ID のみです。`restartSessionId` があれば失敗時に確認されていた restart 対象を示しますが、再起動の選択規則は変わりません。list は SessionResumeStore の `workerFailures` だけを読み、保存結果が不明な event / log は失敗履歴として扱いません。`show` は全 failure history、worker ごとの restart 対象 current ID（未確定なら「なし」）、成功した切替の generation、関連 YAML のパスと件数・時刻を表示し、理由全文も確認できます。保存された ACP worker の process 診断（終了コード・signal・起動分類など）も表示し、idle 終了も確認できます。debug opt-in 時は保存された stderr 本文も表示されます。設定・保存形式・mask の限界は [session logging](../session-logging.md#4-sessionresumestore-と-open-question-yaml) を参照してください。失敗履歴には ACP error message が含まれます。worker ごとに保存 preset と transcript reader の対応状況も表示します。ここで示すのは preset に対する reader の有無で、transcript file が現在読み取れるかまでは確認しません。
 
@@ -363,6 +372,18 @@ export は raw のままコピーし、API key・token・password、会話中の
 raw copy では symlink と通常 file 以外の source を追いません。任意 source、補助 YAML、Pi / Cursor / worker transcript が見つからない・読めない場合も bundle は作成し、manifest に status と warning を残します。ResumeStore が見つからない場合は export error です。harness phase が `running` / `idle` の session は process が稼働中の best-effort snapshot として warning を記録し、export 結果の status は `partial` になります。ファイル間の同時点性や Pi JSONL の書き込み競合がないことは保証しません。
 
 `messages` は保存 session の `conductorAgentId` と明示した repository scope を使い、operator-agent の `list_conductor_messages` と同じ core provider-history API を使う quick peek 用コマンドです。Pi transcript は Issue の `~/.ensemble/sessions/github.com/<owner>/<repo>/pi/`、または workspace の `~/.ensemble/workspaces/<slug>/pi/` から読みます（user root を変更している場合はその配下）。再開・履歴・export は同じ確定済み transcript を参照します。Pi `SessionManager` の cwd には保存済み `conductorCwd` を使います。未移行の path-hash / project-local transcript は履歴に現れません。必要なデータは [legacy data の一括 inventory / copy 手順](../session-logging.md#legacy-data-の一括-inventory-copy)で移行してください。既定では新しい履歴から20件、最大100件を表示します。`--limit <n>`、`--order asc|desc`、`--cursor <providerId>` でページを指定できます。返すのは user inbound と conductor の最終応答で、tool output や thinking は含みません。本文は保存値のまま出力し、テキスト表示も `--json` もサニタイズしません。API key・token・password などを会話に入力していた場合、その値も出力されます。`messages` は raw debug 経路を保ち、sanitizer の CLI option は設けていません。アプリから core API を使う場合は、返却前に `inbound` / `text` へ利用側の sanitizer を渡せます。適用境界、エラー時の動作、秘密値保護の限界は [provider history list の API 契約](../live-open-question-control-api.md#operator-agent-の-provider-history-list)を参照してください。
+
+### Pi conductor の作業単位と区間
+
+`work-units` は Pi conductor transcript の active branch にある作業単位を一覧します。開始 ID・終端 ID・開始時刻・statusLine・message 件数を返し、`--json` では `conductorAgentId` と `workUnits` を持つ JSON object です。`report_session_state` の成功 result が開始点です。旧データに開始点がなければ空の一覧になります。Cursor conductor と worker transcript は対象外です。
+
+`transcript` は `--work-unit <開始ID>` または `--start <ID> --end <ID>` のいずれかで指定します。entry ID は両端を含み、最初の作業単位より前の範囲も取得できます。通常は1ページを返し、`--limit` の既定は100です。`--all-pages` を指定すると開始時に開いた同一 snapshot の全ページを順に出力し、ページごとの上限は `--page-size`（既定100）で指定します。`--limit` と `--all-pages`、`--page-size` 単独は使えません。上限は message 件数の soft 上限で、call/result を分断しないため超過することがあります。
+
+各ページには `logicalRange`、組を保つために拡張された `actualRange`、そのページの `pageRange`、生の `messages` と `records`、snapshot 全体の `diagnostics`、`hasMore` と `complete` が含まれます。記録順は `branchIndex` で復元できます。`--json` の通常出力は JSON object、`--all-pages --json` は1行1ページの JSONL です。`hasMore: true` は同じ snapshot に続きがあることを示し、別の CLI 実行で再開できることは意味しません。通常の1ページ取得で残りを読みたい場合は `--all-pages` で最初から取得し直します。最後のページだけが `complete: true` です。途中で出力が失敗・中断した場合は完全な結果ではないため、終了コードと最後の `complete` を確認してください。
+
+一覧と区間取得はそれぞれ別の snapshot を開きます。間に追記や branch の変更があれば一覧時と結果が異なる、または ID を取得できないことがあります。`--all-pages` は live 追従や別プロセスからの再開ではありません。隣接単位を別々に取得すると、call/result 保全のため実取得範囲が重なる場合があります。snapshot は初期読込時に transcript 全体をメモリに読みます。ページサイズはそのメモリ使用量を制限しません。
+
+text・JSON とも本文、thinking、tool 引数・結果、画像や metadata を含む生の記録を出力し、自動 redaction は行いません。秘密値や非公開情報が含まれ得るため、pipe / 保存先も含めて適切に保護し、共有前にサニタイズしてください。境界の詳細、曖昧な toolCall ID のエラー、context_edit と診断の扱いは [session logging](../session-logging.md#pi-conductor-の作業単位と記録区間を-core-api-で読む)を参照してください。
 
 `workers generations` は保存済みの世代を古い順に JSON で表示します。番号は 1 から始まり、最後が現在の session です。`workers messages --generation <番号>` で表示された世代を指定でき、省略時は現在の session を読みます。旧形式の store に記録がない過去世代は推測できません。選択した世代の provider データが欠落している場合や reader が非対応の場合は理由を表示します。世代と参照先の詳細は [session logging](../session-logging.md) を参照してください。
 

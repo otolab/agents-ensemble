@@ -1,13 +1,10 @@
 import { Agent, type Run } from '@cursor/sdk';
-import {
-  SessionManager,
-  type FileEntry,
-  type SessionMessageEntry,
-} from '@earendil-works/pi-coding-agent';
+import { type SessionMessageEntry } from '@earendil-works/pi-coding-agent';
 import type { ConductorBackend } from '../config/types.js';
 import { PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE } from './pi-conductor-agent.js';
 import { PiTranscriptValidationError } from './pi-conductor-session-file.js';
 import { readPiTranscriptSnapshot } from './pi-transcript-snapshot.js';
+import { createPiTranscriptSession } from './pi-transcript-session.js';
 
 export const CONDUCTOR_PROVIDER_HISTORY_LIMIT = 100;
 
@@ -155,13 +152,9 @@ async function readPiConductorHistory(input: {
     throw new Error('The Pi provider session is missing or unreadable.');
   }
 
-  let session: SessionManager;
+  let session: ReturnType<typeof createPiTranscriptSession>;
   try {
-    const entries = location.contents.toString('utf8')
-      .split('\n')
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line)) as FileEntry[];
-    session = SessionManager.inMemory(cwd, undefined, entries);
+    session = createPiTranscriptSession(location.contents, cwd);
   } catch {
     throw new Error('The Pi provider session could not be read.');
   }

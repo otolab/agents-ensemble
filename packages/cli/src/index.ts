@@ -50,6 +50,13 @@ import {
   readSavedSessionTimeline,
 } from './session-timeline.js';
 import {
+  formatWorkUnitsText,
+  openSavedTranscript,
+  readSavedTranscriptPages,
+  type SavedTranscriptSelector,
+  type TranscriptOptions,
+} from './session-transcript.js';
+import {
   runConductorAuthStatus,
   runConductorClearCommand,
   runConductorLogin,
@@ -356,6 +363,58 @@ session
       }
     },
   );
+
+session
+  .command('work-units')
+  .description('List saved Pi conductor work units (may contain secrets)')
+  .argument('<conductorAgentId>', 'Conductor session id')
+  .option('--repo-root <path>', 'Current clone for local fallback paths', process.cwd())
+  .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
+  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--json', 'Output JSON')
+  .action(async (conductorAgentId: string, options: Omit<SavedTranscriptSelector, 'conductorAgentId'> & { json?: boolean }) => {
+    try {
+      const snapshot = await openSavedTranscript({ ...options, conductorAgentId });
+      const workUnits = snapshot.listWorkUnits();
+      console.log(options.json
+        ? JSON.stringify({ conductorAgentId, workUnits }, null, 2)
+        : formatWorkUnitsText(conductorAgentId, workUnits));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  });
+
+session
+  .command('transcript')
+  .description('Read a raw Pi conductor transcript range (may contain secrets)')
+  .argument('<conductorAgentId>', 'Conductor session id')
+  .option('--repo-root <path>', 'Current clone for local fallback paths', process.cwd())
+  .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
+  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--work-unit <entryId>', 'Work unit start entry ID')
+  .option('--start <entryId>', 'Inclusive start entry ID (requires --end)')
+  .option('--end <entryId>', 'Inclusive end entry ID (requires --start)')
+  .option('--limit <n>', 'One-page soft message limit (default: 100)')
+  .option('--all-pages', 'Read all pages from one snapshot; not live follow or resumable')
+  .option('--page-size <n>', 'Soft message limit per page; requires --all-pages (default: 100)')
+  .option('--json', 'Output JSON; with --all-pages output one JSON object per line (JSONL)')
+  .action(async (conductorAgentId: string, options: Omit<SavedTranscriptSelector, 'conductorAgentId'> & TranscriptOptions & { json?: boolean }) => {
+    try {
+      for await (const page of readSavedTranscriptPages({ ...options, conductorAgentId }, options)) {
+        const output = options.json
+          ? JSON.stringify(page, null, options.allPages ? undefined : 2)
+          : `Page ${page.page} (hasMore=${page.hasMore}, complete=${page.complete}):\n${JSON.stringify(page, null, 2)}`;
+        // Await each write so large multi-page output respects stream backpressure.
+        await new Promise<void>((resolveWrite, rejectWrite) => {
+          process.stdout.write(`${output}\n`, (error) => error ? rejectWrite(error) : resolveWrite());
+        });
+      }
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  });
 
 session
   .command('messages')

@@ -133,6 +133,129 @@ describe('ensemble session commands', () => {
     expect(help).toContain('may contain secrets');
   });
 
+  it('reads Pi work units and a multi-page range without leaking unusable cursors', async () => {
+    await writeWorkUnitHistory();
+    const list = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(list.status).toBe(0);
+    const units = JSON.parse(list.stdout).workUnits;
+    expect(units.map((unit: { startEntryId: string; statusLine: string }) => [unit.startEntryId, unit.statusLine])).toEqual([
+      ['r1', 'first'], ['r2', 'second'],
+    ]);
+
+    const one = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--work-unit', 'r2', '--limit', '1', '--json']);
+    expect(one.status).toBe(0);
+    const first = JSON.parse(one.stdout);
+    expect(first.logicalRange).toEqual({ startEntryId: 'r2', endEntryId: 'last' });
+    expect(first.actualRange).toEqual({ startEntryId: 'a2', endEntryId: 'last' });
+    expect(first.messages.map((item: { entryId: string }) => item.entryId)).toEqual(['a2', 'r2']);
+    expect(first.messages.length).toBeGreaterThan(1); // call/result soft limit
+    expect(first.hasMore).toBe(true);
+    expect(first.complete).toBe(false);
+    expect(first).not.toHaveProperty('cursor');
+
+    const all = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--work-unit', 'r2', '--all-pages', '--page-size', '1', '--json']);
+    expect(all.status).toBe(0);
+    const pages = all.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.map((page: { page: number }) => page.page)).toEqual(pages.map((_: unknown, index: number) => index + 1));
+    expect(pages.slice(0, -1).every((page: { hasMore: boolean; complete: boolean }) => page.hasMore && !page.complete)).toBe(true);
+    expect(pages.at(-1)).toMatchObject({ hasMore: false, complete: true });
+    expect(pages.every((page: object) => !('cursor' in page))).toBe(true);
+    const items = pages.flatMap((page: { messages: Array<{ entryId: string; branchIndex: number }>; records: Array<{ entryId: string; branchIndex: number }> }) => [...page.messages, ...page.records].sort((a, b) => a.branchIndex - b.branchIndex));
+    expect(items.map((item: { entryId: string }) => item.entryId)).toEqual(['a2', 'r2', 'edit', 'last']);
+    expect(new Set(items.map((item: { branchIndex: number }) => item.branchIndex)).size).toBe(items.length);
+    expect(pages[0].messages[0].toolCalls).toEqual([{ id: 'two', result: 'present' }]);
+    expect(JSON.stringify(pages)).toContain('context_edit');
+    expect(JSON.stringify(pages)).toContain('fixture-secret');
+
+    const entries = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--start', 'u', '--end', 'last', '--all-pages', '--page-size', '2', '--json']);
+    expect(entries.status).toBe(0);
+    const rangePages = entries.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(rangePages[0].logicalRange).toEqual({ startEntryId: 'u', endEntryId: 'last' });
+    expect(rangePages.at(-1).complete).toBe(true);
+    const firstUnit = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--work-unit', 'r1', '--all-pages', '--json']);
+    const firstUnitPages = firstUnit.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(firstUnitPages[0].actualRange).toEqual({ startEntryId: 'a1', endEntryId: 'r2' });
+    expect(firstUnitPages.flatMap((page: { messages: Array<{ entryId: string }> }) => page.messages.map((item) => item.entryId))).toContain('a2');
+  }, 30_000);
+
+  it('validates transcript options and explicit session scope', async () => {
+    await writeWorkUnitHistory();
+    const base = ['session', 'transcript', conductorAgentId, '--repo-root', repoRoot];
+    for (const args of [
+      [], ['--start', 'u'], ['--work-unit', 'r1', '--end', 'last'],
+      ['--work-unit', 'r1', '--limit', '0'], ['--work-unit', 'r1', '--limit', '1e2'],
+      ['--work-unit', 'r1', '--all-pages', '--limit', '1'],
+      ['--work-unit', 'r1', '--page-size', '1'],
+      ['--work-unit', 'r1', '--all-pages', '--page-size', '0'],
+      ['--start', 'last', '--end', 'u'], ['--start', 'missing', '--end', 'last'],
+      ['--work-unit', 'missing'],
+    ]) {
+      const result = runCli([...base, ...args]);
+      expect(result.status, args.join(' ')).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).not.toBe('');
+    }
+    const noScope = runCliExact([...base, '--work-unit', 'r1']);
+    expect(noScope.status).toBe(1);
+    expect(noScope.stderr).toContain('pass --github-repo or --issue-url');
+    const wrongScope = runCliExact([...base, '--work-unit', 'r1', '--github-repo', 'other/repo', '--issue-url', ISSUE_URL]);
+    expect(wrongScope.status).toBe(1);
+    expect(wrongScope.stderr).toContain('refer to different GitHub repositories');
+    const help = runCli(['session', 'transcript', '--help']);
+    expect(help.stdout).toContain('JSONL');
+    expect(help.stdout).toContain('may contain secrets');
+    expect(help.stdout.replace(/\s+/gu, ' ')).toContain('not live follow or resumable');
+  }, 30_000);
+
+  it('handles legacy history, ambiguous calls and unsupported or missing Pi transcripts', async () => {
+    const empty = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(empty.status).toBe(0);
+    expect(JSON.parse(empty.stdout).workUnits).toEqual([]);
+    await writeWorkUnitHistory({ ambiguous: true });
+    const list = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(list.status).toBe(1);
+    expect(list.stderr).toContain('Ambiguous');
+    const byUnit = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--work-unit', 'r1', '--json']);
+    expect(byUnit.status).toBe(1);
+    const byEntry = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--start', 'u', '--end', 'last', '--all-pages', '--json']);
+    expect(byEntry.status).toBe(0);
+    expect(JSON.stringify(JSON.parse(byEntry.stdout.trim().split('\n')[0]!))).toContain('ambiguous');
+    await writeWorkUnitHistory({ noBoundaries: true });
+    const noUnits = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(JSON.parse(noUnits.stdout).workUnits).toEqual([]);
+    const oldRange = runCli(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--start', 'u', '--end', 'last', '--json']);
+    expect(oldRange.status).toBe(0);
+    expect(JSON.parse(oldRange.stdout).complete).toBe(true);
+    await writeResumeStore({ conductorBackend: 'cursor' });
+    const unsupported = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot]);
+    expect(unsupported.status).toBe(1);
+    expect(unsupported.stderr).toContain('backend cursor');
+    await writeResumeStore();
+    const dir = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot }).canonicalPiSessionsDir(ISSUE_URL);
+    await rm(dir, { recursive: true, force: true });
+    const missing = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot]);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('missing or unreadable');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, `${conductorAgentId}.jsonl`), '{invalid\n');
+    const corrupt = runCli(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot]);
+    expect(corrupt.status).toBe(1);
+    expect(corrupt.stdout).toBe('');
+  }, 30_000);
+
+  it('reads work units for an explicitly scoped workspace session', async () => {
+    const workspace = 'workspace://history';
+    await writeResumeStore({ issueUrl: workspace });
+    await writeWorkUnitHistory({ issueUrl: workspace });
+    const result = runCliExact(['session', 'work-units', conductorAgentId, '--repo-root', repoRoot, '--issue-url', workspace, '--json']);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).workUnits.map((unit: { startEntryId: string }) => unit.startEntryId)).toEqual(['r1', 'r2']);
+    const range = runCliExact(['session', 'transcript', conductorAgentId, '--repo-root', repoRoot, '--issue-url', workspace, '--work-unit', 'r2', '--json']);
+    expect(range.status).toBe(0);
+    expect(JSON.parse(range.stdout).complete).toBe(true);
+  });
+
   it('exports a worktree Pi transcript and Codex worker history with one command', async () => {
     conductorAgentId = 'session-export-cli-worktree-fixture';
     conductorCwd = join(
@@ -2466,10 +2589,9 @@ describe('ensemble session commands', () => {
   ): Promise<void> {
     const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
     const issueUrl = options.issueUrl ?? ISSUE_URL;
-    const path = paths.canonicalSessionResumeStorePath(
-      issueUrl,
-      conductorAgentId,
-    );
+    const path = issueUrl.startsWith('workspace://')
+      ? paths.workspaceSessionResumeStorePath(issueUrl.slice('workspace://'.length), conductorAgentId)
+      : paths.canonicalSessionResumeStorePath(issueUrl, conductorAgentId);
     const preset = options.preset ?? 'custom';
     await mkdir(dirname(path), { recursive: true });
     await writeFile(
@@ -2679,6 +2801,33 @@ describe('ensemble session commands', () => {
     );
   }
 
+  async function writeWorkUnitHistory(options: { ambiguous?: boolean; noBoundaries?: boolean; issueUrl?: string } = {}): Promise<void> {
+    const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
+    const url = options.issueUrl ?? ISSUE_URL;
+    const dir = url.startsWith('workspace://')
+      ? join(paths.workspaceSlugDir(url.slice('workspace://'.length)), 'pi')
+      : paths.canonicalPiSessionsDir(url);
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+    const timestamp = '2027-01-01T00:00:00.000Z';
+    const entry = (id: string, parentId: string | null, message: object) => ({ type: 'message', id, parentId, timestamp, message });
+    const call = (id: string, statusLine: string) => ({ type: 'toolCall', id, name: 'report_session_state', arguments: { workUnitStart: !options.noBoundaries, statusLine } });
+    const assistant = (calls: object[]) => ({ role: 'assistant', content: calls, api: 'anthropic-messages', provider: 'anthropic', model: 'fixture', usage: {}, stopReason: 'toolUse', timestamp: 1 });
+    const result = (id: string) => ({ role: 'toolResult', toolCallId: id, toolName: 'report_session_state', content: [{ type: 'text', text: 'result' }], isError: false, timestamp: 1 });
+    const entries = [
+      { type: 'session', version: 3, id: conductorAgentId, cwd: conductorCwd, timestamp },
+      entry('u', null, { role: 'user', content: [{ type: 'text', text: 'fixture-secret' }], timestamp: 1 }),
+      entry('a1', 'u', assistant(options.ambiguous ? [call('one', 'first'), call('one', 'extra')] : [call('one', 'first')])),
+      entry('r1', 'a1', result('one')),
+      entry('middle', 'r1', { role: 'user', content: [{ type: 'text', text: 'middle' }], timestamp: 1 }),
+      entry('a2', 'middle', assistant([call('two', 'second')])),
+      entry('r2', 'a2', result('two')),
+      { type: 'context_edit', id: 'edit', parentId: 'r2', timestamp, targetId: 'middle', replacement: null },
+      entry('last', 'edit', { role: 'user', content: [{ type: 'text', text: 'last fixture-secret' }], timestamp: 1 }),
+    ];
+    await writeFile(join(dir, `${conductorAgentId}.jsonl`), entries.map((item) => JSON.stringify(item)).join('\n') + '\n');
+  }
+
   async function writePiHistory(
     entries?: Array<{
       sendCount: number;
@@ -2795,7 +2944,7 @@ describe('ensemble session commands', () => {
   ) {
     const idRead =
       args[0] === 'session' &&
-      (['export', 'show', 'messages', 'timeline'].includes(args[1] ?? '') ||
+      (['export', 'show', 'messages', 'timeline', 'work-units', 'transcript'].includes(args[1] ?? '') ||
         (args[1] === 'workers' && ['messages', 'generations'].includes(args[2] ?? '')));
     const hasScope =
       args.includes('--github-repo') || args.includes('--issue-url');

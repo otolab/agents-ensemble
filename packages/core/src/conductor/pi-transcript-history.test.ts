@@ -88,6 +88,10 @@ describe('Pi transcript history snapshot', () => {
     const last = snapshot.readRange({ cursor: rest.cursor!, limit: 1 });
     expect(last.messages[0]?.toolCalls).toEqual([{ id: 'pending-id', result: 'absentInSnapshot' }]);
     expect(last.cursor).toBeUndefined();
+    const orderedPages = [second, next, rest, last];
+    const positions = orderedPages.flatMap((page) => [...page.messages, ...page.records].map((item) => item.branchIndex).sort((a, b) => a - b));
+    expect(positions).toEqual(Array.from({ length: positions.length }, (_, index) => positions[0]! + index));
+    expect(snapshot.readRange({ cursor: second.cursor!, limit: 1 }).pageRange).toEqual(next.pageRange);
     const editOnly = snapshot.readRange({ selection: { kind: 'entries', startEntryId: 'edit', endEntryId: 'edit' }, limit: 1 });
     expect(editOnly.records[0]?.entryId).toBe('edit');
     expect(editOnly.messages).toEqual([]);
