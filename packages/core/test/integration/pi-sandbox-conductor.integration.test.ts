@@ -1,0 +1,309 @@
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AcpBridge } from '../../src/acp/acp-bridge.js';
+import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
+import type { ConductorAgent, ConductorAgentCreateOptions, ConductorAgentFactory } from '../../src/conductor/conductor-agent.js';
+import { runConductorSession } from '../../src/conductor/conductor-session.js';
+import { SessionLogger, type SessionLogEvent } from '../../src/conductor/session/session-logger.js';
+import { DEFAULT_ENSEMBLE_CONFIG } from '../../src/config/defaults.js';
+import type { EnsembleConfig } from '../../src/config/types.js';
+import * as issueContext from '../../src/github/issue-context.js';
+import * as githubAuth from '../../src/github/resolve-github-auth-token.js';
+import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import type { Profile } from '../../src/profile/types.js';
+import { extractYamlScalar } from './helpers/conductor-session-assertions.js';
+import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
+
+const issue = { owner: 'org', repo: 'repo', number: 978, url: 'https://github.com/org/repo/issues/978' } as const;
+const profile: Profile = {
+  conductor: { backend: 'cursor' },
+  agents: { fixture: { prompt: { instructions: ['Run the fixture tools.'] } } },
+  workers: [{ name: 'fixture', kind: 'fixture' }],
+};
+const provider = 'sandbox-fixture';
+const model = 'sandbox-model';
+const command = `printf 'TARGET=%s/fixture-target/marker\\n' "$PI_CODING_AGENT_DIR"; printf no > "$PI_CODING_AGENT_DIR/fixture-target/marker"`;
+const runnerCommand = 'printf no > "$PI_CODING_AGENT_DIR/fixture-target/marker"';
+const justification = 'Write the isolated fixture marker.';
+const normalize = (value: string) => value.replace(/\s+/gu, ' ');
+type Case = 'retry-allow' | 'retry-deny' | 'grant-allow' | 'runner-unavailable';
+type PendingEvent = Extract<SessionLogEvent, { type: 'permission.pending' }>;
+
+describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXTURE_ROOT || !process.env.ENSEMBLE_TEST_CORE_STAGE)(
+  'real builtin Pi sandbox through ConductorSession', () => {
+    let root = '';
+    let server: Server | undefined;
+    let shutdown: AbortController | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let sessionTeardownConfirmed = false;
+    afterEach(async () => {
+      shutdown?.abort();
+      shutdown = undefined;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      vi.restoreAllMocks();
+      const resources = { server, root };
+      server = undefined;
+      root = '';
+      console.log('session worker teardown:', sessionTeardownConfirmed ? 'confirmed by existing session teardown event' : 'unconfirmed');
+      sessionTeardownConfirmed = false;
+      try {
+        await cleanupPiPermissionResources(resources);
+        console.log('fixture server/root cleanup: completed');
+      } catch (error) {
+        console.error('fixture server/root cleanup: unconfirmed', error);
+        throw error;
+      }
+    });
+
+    it.each<Case>(['retry-allow', 'retry-deny', 'grant-allow', 'runner-unavailable'])(
+      '%s', async (scenario) => {
+        const fixtureRoot = await realpath(process.env.ENSEMBLE_TEST_FIXTURE_ROOT!);
+        const tempRoot = await realpath(tmpdir());
+        const inside = (parent: string, child: string) => {
+          const part = relative(parent, child);
+          return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('../'));
+        };
+        if (inside(tempRoot, fixtureRoot) || inside(await realpath('/tmp'), fixtureRoot)) {
+          throw new Error('fixture root must be outside shared temporary roots');
+        }
+        root = await mkdtemp(join(fixtureRoot, 'conductor-case-'));
+        const repo = join(root, 'repo');
+        const cwd = join(root, 'linked');
+        const agentDir = join(root, 'agent');
+        const home = join(root, 'home');
+        const template = join(root, 'git-template');
+        await Promise.all([mkdir(repo), mkdir(agentDir), mkdir(home), mkdir(template)]);
+        const target = join(agentDir, 'fixture-target');
+        await mkdir(target);
+        const marker = join(target, 'marker');
+        const gitEnv = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+        const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { env: gitEnv, encoding: 'utf8' });
+        git('init', `--template=${template}`, repo);
+        git('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'initial');
+        git('-C', repo, 'worktree', 'add', '-b', 'fixture', cwd);
+
+        const requests: string[] = [];
+        const serverErrors: unknown[] = [];
+        let calls = 0;
+        server = createServer((request, response) => {
+          void (async () => {
+            let body = '';
+            for await (const chunk of request) body += String(chunk);
+            requests.push(body);
+            const index = calls++ - 1;
+            let tool: { name: string; arguments: Record<string, string> } | undefined;
+            if (index === -1) {
+              console.log('fixture init: fixed response without tools');
+            } else if (scenario === 'runner-unavailable') {
+              if (index === 0) tool = { name: 'bash', arguments: { command: runnerCommand } };
+              if (index === 1) {
+                console.log('runner tool result:', body);
+                expect(body).toMatch(/sandbox-exec.*(?:ENOENT|not found|no such file)/i);
+                expect(existsSync(marker)).toBe(false);
+              }
+            } else if (index === 0) {
+              expect(body).toContain('Execute the isolated fixture task.');
+              tool = { name: 'bash', arguments: { command } };
+            } else if (index === 1) {
+              console.log('denial tool result:', body);
+              expect(body).toContain(`TARGET=${marker}`);
+              expect(body).toMatch(/operation not permitted|permission denied/i);
+              expect(existsSync(marker)).toBe(false);
+              tool = scenario === 'grant-allow'
+                ? { name: 'sandbox_grant_write', arguments: { path: target, justification } }
+                : { name: 'bash', arguments: { command, sandbox_permissions: 'danger-full-access', justification } };
+            } else if (scenario === 'grant-allow' && index === 2) {
+              console.log('grant tool result:', body);
+              expect(body).toContain('Granted write access');
+              expect(body).toContain(target);
+              expect(existsSync(marker)).toBe(false);
+              tool = { name: 'bash', arguments: { command } };
+            } else {
+              console.log('final tool result:', body);
+              if (scenario === 'retry-deny') {
+                expect(body).toContain('the user rejected escalating');
+                expect(existsSync(marker)).toBe(false);
+              } else {
+                if (scenario === 'retry-allow') expect(body).toContain('one-shot escalation');
+                expect(existsSync(marker)).toBe(true);
+              }
+            }
+            const delta = tool
+              ? { tool_calls: [{ index: 0, id: `fixture-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] }
+              : { content: index === -1 ? 'fixture initialized' : `fixture completed ${scenario}` };
+            const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason: tool ? null : 'stop' }] };
+            response.writeHead(200, { 'content-type': 'text/event-stream' });
+            response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+            if (tool) response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            response.end('data: [DONE]\n\n');
+          })().catch((error) => {
+            serverErrors.push(error);
+            console.error('fixture model error:', error);
+            shutdown?.abort();
+            response.destroy();
+          });
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('loopback bind failed');
+        await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
+        await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
+        const workerConfig = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
+        const stage = process.env.ENSEMBLE_TEST_CORE_STAGE!;
+        const runtime = await import(pathToFileURL(join(stage, 'dist/acp/pi-runtime.js')).href) as typeof import('../../src/acp/pi-runtime.js');
+        const prerequisites = await import(pathToFileURL(join(stage, 'dist/acp/validate-acp-preset-prerequisites.js')).href) as typeof import('../../src/acp/validate-acp-preset-prerequisites.js');
+        const resolved = runtime.configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config: workerConfig } }), { repoRoot: cwd, issueNumber: 978, workerName: 'fixture', agentDir });
+        const options = resolvedAcpSpawnToOptions(prerequisites.finalizeResolvedAcpSpawn(resolved), {
+          cwd,
+          env: { ...gitEnv, PATH: scenario === 'runner-unavailable' ? dirname(process.execPath) : process.env.PATH, USERPROFILE: home, TMPDIR: tempRoot, PI_CODING_AGENT_DIR: agentDir, NODE_DISABLE_COMPILE_CACHE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' },
+        });
+
+        vi.spyOn(issueContext, 'fetchIssueContext').mockResolvedValue({ issue, title: 'Fixture', body: 'fixture', state: 'OPEN', labels: [], comments: [] });
+        vi.spyOn(githubAuth, 'resolveGitHubAuthToken').mockResolvedValue({});
+        const logger = new SessionLogger({ issueUrl: issue.url, repoRoot: root });
+        const pending: PendingEvent[] = [];
+        const rounds: Extract<SessionLogEvent, { type: 'worker.round' }>[] = [];
+        let bridgeConnected = false;
+        unsubscribe = logger.subscribe((event) => {
+          if (event.type === 'permission.pending') {
+            console.log('conductor permission.pending:', JSON.stringify(event));
+            pending.push(event);
+          }
+          if (event.type === 'worker.round') rounds.push(event);
+          if (event.type === 'harness.teardown') {
+            sessionTeardownConfirmed = bridgeConnected && !event.force && typeof event.phases.workers === 'number';
+            console.log('session teardown event:', JSON.stringify(event));
+          }
+        });
+        let tools: ConductorAgentCreateOptions['customTools'];
+        let sendCount = 0;
+        let sessionId: string | undefined;
+        let workerId: string | undefined;
+        const selectedIds = new Set<string>();
+        const selected: Array<{ id: string; title: string; option: string }> = [];
+        const fake: ConductorAgent = {
+          agentId: 'fixture-conductor',
+          async send(message) {
+            sendCount++;
+            try {
+            if (sendCount === 1) {
+              const dispatch = await tools!.prompt_worker!.execute({ worker: 'fixture', instruction: 'Execute the isolated fixture task.' });
+              expect(dispatch.structuredContent?.worker).toBe('fixture');
+              expect(['sent', 'queued']).toContain(dispatch.structuredContent?.status);
+              console.log('conductor task dispatch:', JSON.stringify(dispatch));
+              return { runId: `fixture-${sendCount}`, status: 'finished', result: 'fixture task dispatched' };
+            }
+            if (message.includes('```yaml\n# permission.pending\n')) {
+              const id = extractYamlScalar(message, 'id');
+              const event = pending.find((entry) => entry.permission.id === id);
+              if (!id || !event || selectedIds.has(id)) throw new Error(`unknown queued permission: ${message}`);
+              const request = event.permission.request;
+              const raw = request.raw as { sessionId?: string; toolCall?: { rawInput?: { title?: string } } };
+              const title = raw.toolCall?.rawInput?.title ?? '';
+              const options = request.options ?? [];
+              if (!request.sessionId || raw.sessionId !== request.sessionId) throw new Error('missing or inconsistent session id');
+              sessionId ??= request.sessionId;
+              workerId ??= event.permission.workerId;
+              if (sessionId !== request.sessionId || workerId !== event.permission.workerId) throw new Error('worker/session changed');
+              if (existsSync(marker)) throw new Error('marker exists while approval is pending');
+              let name: string | undefined;
+              if (title.startsWith('Sandbox escalation:')) {
+                if (scenario !== 'retry-allow' && scenario !== 'retry-deny') throw new Error(`unexpected escalation: ${title}`);
+                if (!normalize(title).includes(normalize(command))) throw new Error(`escalation command missing: ${title}`);
+                name = scenario === 'retry-deny' ? 'Deny' : 'Allow once';
+              } else if (title.startsWith('Sandbox directory grant:')) {
+                if (scenario !== 'grant-allow' || !title.includes(target)) throw new Error(`unexpected grant: ${title}`);
+                name = 'Allow once';
+              } else if (title.startsWith('Permission Required')) {
+                const expectedCommand = scenario === 'runner-unavailable' ? runnerCommand : command;
+                const knownBash = normalize(title).includes(normalize(expectedCommand));
+                const knownGrant = scenario === 'grant-allow' && title.includes('sandbox_grant_write') && title.replace(/\r?\n/gu, '').includes(target);
+                if (!knownBash && !knownGrant) throw new Error(`unexpected permission-system operation: ${title}`);
+                name = 'Yes';
+              } else {
+                throw new Error(`unexpected permission title: ${title}`);
+              }
+              const option = options.find((item) => item.name === name);
+              if (!option) throw new Error(`missing ${name} option: ${JSON.stringify(options)}`);
+              selectedIds.add(id);
+              selected.push({ id, title, option: name });
+              const result = await tools!.resolve_permission!.execute({ requestId: id, decision: 'select', optionId: option.optionId });
+              expect(result.structuredContent).toMatchObject({ requestId: id, workerId, optionId: option.optionId, name });
+              console.log('conductor permission selection:', JSON.stringify({ id, workerId, sessionId, option, result }));
+            }
+            return { runId: `fixture-${sendCount}`, status: 'finished', result: 'fixture conductor response' };
+            } catch (error) {
+              console.error('fixture conductor error:', error);
+              shutdown?.abort();
+              throw error;
+            }
+          },
+          async reload() {}, async getUsage() { return {}; }, async setSystemPrompt() {}, async close() {},
+        };
+        const factory: ConductorAgentFactory = {
+          async create(options) { tools = options.customTools; return fake; },
+          async resume(_id, options) { tools = options.customTools; return fake; },
+        };
+        shutdown = new AbortController();
+        const timer = setTimeout(() => shutdown?.abort(), 40_000);
+        let result;
+        try {
+          result = await runConductorSession({
+            issueUrl: issue.url, repoRoot: root, ensembleConfig: DEFAULT_ENSEMBLE_CONFIG, profile,
+            defaultAcp: { defaultAcpCommand: process.execPath },
+            workerWorktree: { path: cwd, branch: 'fixture', issue, inRepo: true },
+            conductorAgentFactory: factory, permissionPipeline: new PermissionPipeline({ policy: { allowReadOnlyTools: false } }),
+            connectAcp: async ({ cwd: workerCwd, permissionHandler }) => {
+              if (!permissionHandler || workerCwd !== cwd) throw new Error('worker bridge handler or cwd missing');
+              const bridge = await AcpBridge.connect({ ...options, cwd: workerCwd, permissionHandler });
+              bridgeConnected = true;
+              return bridge;
+            },
+            ownsWorkerAcpConnections: true, sessionLogger: logger, shutdownSignal: shutdown.signal,
+            disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true, registerProcessSignalHandlers: false, maxTurns: 12,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        expect(serverErrors).toEqual([]);
+        expect(result.workerFailures).toEqual([]);
+        expect(pending.length).toBeGreaterThan(0);
+        expect(selectedIds.size).toBe(pending.length);
+        expect(rounds.map((round) => round.dispatch.source)).toEqual(['harness', 'conductor']);
+        expect(rounds[0]!.dispatch.acpSessionId).toBe(sessionId);
+        expect(rounds[0]!.dispatch.promptResult.stopReason).toBe('end_turn');
+        expect(rounds[0]!.dispatch.promptResult.responseText).toContain('fixture initialized');
+        expect(rounds[1]!.dispatch.acpSessionId).toBe(sessionId);
+        expect(rounds[1]!.dispatch.promptResult.stopReason).toBe('end_turn');
+        const responseText = rounds[1]!.dispatch.promptResult.responseText ?? '';
+        console.log('worker response:', responseText);
+        expect(responseText).toContain(`fixture completed ${scenario}`);
+        expect(JSON.parse(await readFile(join(agentDir, 'pi-sandbox.json'), 'utf8'))).toEqual({ approvalMode: 'human' });
+        if (scenario === 'retry-deny') {
+          expect(responseText).toContain('Pi input UI request is not supported in ACP yet; cancelling it.');
+          expect(selected.filter((entry) => entry.title.startsWith('Sandbox escalation:')).map((entry) => entry.option)).toEqual(['Deny']);
+          expect(existsSync(marker)).toBe(false);
+        } else if (scenario === 'retry-allow') {
+          expect(selected.filter((entry) => entry.title.startsWith('Sandbox escalation:')).map((entry) => entry.option)).toEqual(['Allow once']);
+          expect(await readFile(marker, 'utf8')).toBe('no');
+        } else if (scenario === 'grant-allow') {
+          expect(selected.filter((entry) => entry.title.startsWith('Sandbox directory grant:')).map((entry) => entry.option)).toEqual(['Allow once']);
+          expect(await readFile(marker, 'utf8')).toBe('no');
+        } else {
+          expect(existsSync(marker)).toBe(false);
+        }
+        expect(calls).toBe(scenario === 'grant-allow' ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
+        console.log('fixture summary:', JSON.stringify({ scenario, workerId, sessionId, selected, calls, marker: existsSync(marker) }));
+      }, 45_000,
+    );
+  },
+);

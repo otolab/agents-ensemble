@@ -18,6 +18,8 @@ import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 const PI_CODING_AGENT_PACKAGE = '@earendil-works/pi-coding-agent';
 const PI_PERMISSION_PACKAGE = '@gotgenes/pi-permission-system';
 const PI_PERMISSION_VERSION = '46.1.0';
+const PI_SANDBOX_PACKAGE = '@yuru7/pi-sandbox';
+const PI_SANDBOX_VERSION = '0.5.0';
 const BUILTIN_PI_ACP_PACKAGE = 'pi-acp-builtin';
 const BUILTIN_PI_ACP_NAME = '@otolab/pi-acp';
 const BUILTIN_PI_ACP_VERSION = '0.0.35-otolab.2';
@@ -152,6 +154,49 @@ export function resolveBundledPiPermissionExtensionPath(
     throw new Error(
       `[acp] ${PI_PERMISSION_PACKAGE} declares a missing or invalid extension entrypoint.`,
     );
+  }
+  return entrypoint;
+}
+
+/** Resolve the mandatory, unmodified sandbox extension from the pinned dependency. */
+export function resolveBundledPiSandboxExtensionPath(
+  fromModuleUrl: string | URL = import.meta.url,
+): string {
+  const require = createRequire(fromModuleUrl);
+  let manifestPath: string;
+  try {
+    manifestPath = require.resolve(`${PI_SANDBOX_PACKAGE}/package.json`);
+  } catch (error) {
+    throw new Error(
+      `[acp] builtin Pi runtime could not resolve ${PI_SANDBOX_PACKAGE}. Reinstall @agents-ensemble/core with its dependencies.`,
+      { cause: error },
+    );
+  }
+  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    name?: unknown;
+    version?: unknown;
+    pi?: { extensions?: unknown };
+  };
+  const extensions = pkg.pi?.extensions;
+  if (
+    pkg.name !== PI_SANDBOX_PACKAGE ||
+    pkg.version !== PI_SANDBOX_VERSION ||
+    !Array.isArray(extensions) ||
+    extensions.length !== 1 ||
+    typeof extensions[0] !== 'string'
+  ) {
+    throw new Error(`[acp] builtin Pi runtime resolved an invalid ${PI_SANDBOX_PACKAGE}@${PI_SANDBOX_VERSION} manifest.`);
+  }
+  const packageDirectory = dirname(manifestPath);
+  const entrypoint = resolve(packageDirectory, extensions[0]);
+  const entryRelative = relative(packageDirectory, entrypoint);
+  if (
+    !entryRelative ||
+    entryRelative === '..' ||
+    entryRelative.startsWith(`..${sep}`) ||
+    !existsSync(entrypoint)
+  ) {
+    throw new Error(`[acp] ${PI_SANDBOX_PACKAGE} declares a missing or invalid extension entrypoint.`);
   }
   return entrypoint;
 }
@@ -345,6 +390,7 @@ export function configurePiWorkerRuntime(
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
       ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+      ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
       HOME: workerHome,
       USERPROFILE: workerHome,
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: workerHomeStorageRoot({

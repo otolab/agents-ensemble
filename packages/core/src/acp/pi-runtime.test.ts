@@ -1,5 +1,5 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -16,8 +16,14 @@ import {
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
   resolveBundledPiPermissionExtensionPath,
+  resolveBundledPiSandboxExtensionPath,
 } from './pi-runtime.js';
 import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
+
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return { ...actual, createRequire: vi.fn(actual.createRequire) };
+});
 
 describe('builtin Pi runtime helpers', () => {
   let tempRoot = '';
@@ -94,6 +100,32 @@ describe('builtin Pi runtime helpers', () => {
     expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
     await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['./src/missing.ts'] } }));
     expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
+  });
+
+  it('resolves the pinned sandbox extension and refuses missing or invalid packages', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-sandbox-'));
+    const callerPath = join(tempRoot, 'app', 'entry.mjs');
+    await mkdir(dirname(callerPath), { recursive: true });
+    await writeFile(callerPath, '');
+    // pnpm's NODE_PATH can expose the installed package even from an empty fixture.
+    // Inject only the resolution error; other cases use the real Node resolver.
+    const missing = vi.fn(() => { throw new Error('injected MODULE_NOT_FOUND'); });
+    vi.mocked(createRequire).mockReturnValueOnce({ resolve: missing } as unknown as NodeRequire);
+    expect(() => resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toThrow(/could not resolve @yuru7\/pi-sandbox/);
+    expect(missing).toHaveBeenCalledWith('@yuru7/pi-sandbox/package.json');
+    const packageRoot = join(tempRoot, 'node_modules', '@yuru7', 'pi-sandbox');
+    await mkdir(packageRoot, { recursive: true });
+    const manifestPath = join(packageRoot, 'package.json');
+    const manifest = { name: '@yuru7/pi-sandbox', version: '0.5.0', pi: { extensions: ['./index.ts'] } };
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    await writeFile(join(packageRoot, 'index.ts'), '');
+    expect(resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toBe(join(realpathSync(packageRoot), 'index.ts'));
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '0.6.0' }));
+    expect(() => resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['../../outside.ts'] } }));
+    expect(() => resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['./missing.ts'] } }));
+    expect(() => resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toThrow(/missing or invalid/);
   });
 
   it('resolves the builtin-only alias to the pinned fork adapter bin', async () => {
@@ -188,19 +220,78 @@ describe('builtin Pi runtime helpers', () => {
     );
   });
 
-  it('passes the required extension and original arguments through the platform wrapper', async () => {
+  it('resolves the installed original sandbox extension', () => {
+    const manifestPath = createRequire(import.meta.url).resolve('@yuru7/pi-sandbox/package.json');
+    expect(realpathSync(resolveBundledPiSandboxExtensionPath())).toBe(
+      realpathSync(join(dirname(manifestPath), 'index.ts')),
+    );
+  });
+
+  it('loads the original sandbox extension in the Pi RPC CLI', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-sandbox-load-'));
+    const agentDir = join(tempRoot, 'agent');
+    await mkdir(agentDir, { recursive: true });
+    const child = spawn(process.execPath, [resolveBundledPiCliPath(), '-e', resolveBundledPiSandboxExtensionPath(), '--mode', 'rpc', '--no-session'], {
+      cwd: tempRoot,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: tempRoot, USERPROFILE: tempRoot,
+        PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 15_000);
+      child.stdout.on('data', (data: Buffer) => {
+        stdout += data.toString();
+        if (stdout.includes('"command":"get_commands"')) child.stdin.end();
+      });
+      child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+      child.stdin.on('error', () => { /* process failure is reported on close */ });
+      child.once('error', (error) => { clearTimeout(timer); reject(error); });
+      child.once('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }); });
+      child.stdin.write('{"id":"fixture","type":"get_commands"}\n');
+    });
+    expect(result.timedOut, result.stderr).toBe(false);
+    expect(result.code, result.stderr).toBe(0);
+    const response = result.stdout.trim().split('\n').map((line) => JSON.parse(line))
+      .find((message) => message.id === 'fixture');
+    expect(response).toMatchObject({ success: true, command: 'get_commands' });
+    expect(response.data.commands.map((command: { name: string }) => command.name)).toContain('pi-sandbox');
+  }, 20_000);
+
+  it('fails RPC startup when the required sandbox extension throws while loading', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-load-failure-'));
+    const agentDir = join(tempRoot, 'agent');
+    const extension = join(tempRoot, 'broken-sandbox.ts');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(extension, 'throw new Error("sandbox-load-fixture");');
+    const result = spawnSync(process.execPath, [resolveBundledPiCliPath(), '-e', extension, '--mode', 'rpc', '--no-session'], {
+      cwd: tempRoot,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: tempRoot, USERPROFILE: tempRoot,
+        PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' },
+      encoding: 'utf8', timeout: 15_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('sandbox-load-fixture');
+    expect(result.stderr).toContain('Failed to load extension');
+  });
+
+  it('passes both required extensions in required load order through the platform wrapper', async () => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi launcher '));
     const fakeCli = join(tempRoot, 'fake cli.cjs');
     const extension = join(tempRoot, 'permission extension.ts');
+    const sandboxExtension = join(tempRoot, 'sandbox extension.ts');
     const home = join(tempRoot, 'pi home');
-    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION}));');
+    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION,sandboxEnv:process.env.ENSEMBLE_PI_SANDBOX_EXTENSION}));');
     let wrapper = resolveBuiltinPiCliEnvWrapperPath();
     if (process.platform === 'win32') {
       const spacedWrapper = join(tempRoot, 'pi wrapper.cmd');
       await copyFile(wrapper, spacedWrapper);
       wrapper = spacedWrapper;
     }
-    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension };
+    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension };
     // cmd.exe /s /c needs its outer quotes passed verbatim; Node's usual
     // Windows argument escaping would add another layer before cmd parses it.
     const result = process.platform === 'win32'
@@ -208,8 +299,35 @@ describe('builtin Pi runtime helpers', () => {
       : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
   });
+
+  it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION'])(
+    'refuses to launch if %s is missing',
+    async (missing) => {
+      tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi missing extension '));
+      const fakeCli = join(tempRoot, 'fake cli.cjs');
+      const marker = join(tempRoot, 'executed');
+      await writeFile(fakeCli, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`);
+      const wrapper = resolveBuiltinPiCliEnvWrapperPath();
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ENSEMBLE_PI_CLI_NODE: process.execPath,
+        ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli,
+        ENSEMBLE_PI_CLI_HOME: tempRoot,
+        ENSEMBLE_PI_CLI_USERPROFILE: tempRoot,
+        ENSEMBLE_PI_PERMISSION_EXTENSION: 'permission.ts',
+        ENSEMBLE_PI_SANDBOX_EXTENSION: 'sandbox.ts',
+      };
+      delete env[missing];
+      const result = process.platform === 'win32'
+        ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc"`], { env, encoding: 'utf8', windowsVerbatimArguments: true })
+        : spawnSync(wrapper, ['--mode', 'rpc'], { env, encoding: 'utf8' });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 
   it('rejects a non-executable POSIX Pi CLI environment wrapper with its path', async () => {
     if (process.platform === 'win32') return;
@@ -307,6 +425,7 @@ describe('configurePiWorkerRuntime', () => {
       ENSEMBLE_PI_CLI_USERPROFILE: hostUserProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
+      ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
       PI_CODING_AGENT_SESSION_DIR:
         resolveEnsemblePaths({ repoRoot }).piWorkerSessionsDir(
           'implementer',
