@@ -1,15 +1,29 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { RetryCallbacks, RetryPolicy, Usage } from '@earendil-works/pi-ai';
 import {
-  compact,
+  contentText,
+  normalizeContext,
+  retryAssistantCall,
+  uuidv7,
+  type RetryCallbacks,
+  type RetryPolicy,
+  type Usage,
+} from '@earendil-works/pi-ai';
+import {
+  buildSessionProjection,
   convertToLlm,
   estimateTokens,
-  generateSummaryWithUsage,
   serializeConversation,
   type ExtensionFactory,
   type SessionBeforeCompactEvent,
+  type generateSummaryWithUsage,
 } from '@earendil-works/pi-coding-agent';
 import type { ConductorRetryEvent } from '../../conductor/conductor-agent.js';
+import {
+  INITIAL_SUMMARY_PROMPT,
+  SUMMARY_SYSTEM_PROMPT,
+  TURN_PREFIX_INSTRUCTIONS,
+  UPDATE_SUMMARY_PROMPT,
+} from './prompts.js';
 
 export const DEFAULT_CHUNKED_COMPACTION_TOKENS = 32_000;
 
@@ -38,7 +52,7 @@ interface SummaryResult {
 }
 
 /**
- * Extend Pi compaction only when the input is too large for one summary request.
+ * Use ensemble's compaction prompts and split large inputs into summary batches.
  * The preparation itself is owned by Pi so its cut point, retained entry, token
  * count, and file-operation history remain canonical.
  */
@@ -53,6 +67,7 @@ export function createChunkedCompactionExtension(
         ? preparation.turnPrefixMessages
         : [];
       if (
+        // Disabled delegates to Pi for compatibility; see issue #1004.
         options.enabled === false ||
         (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0)
       ) {
@@ -64,25 +79,6 @@ export function createChunkedCompactionExtension(
 
       const highTokens =
         options.chunkTokens ?? DEFAULT_CHUNKED_COMPACTION_TOKENS;
-      const historyNeedsChunking = needsChunkedCompaction({
-        messages: messagesToSummarize,
-        previousSummary: preparation.previousSummary,
-        customInstructions: event.customInstructions,
-        highTokens,
-        contextWindow: currentModel.contextWindow,
-        outputReserveTokens: currentModel.maxTokens,
-      });
-      const prefixNeedsChunking =
-        turnPrefixMessages.length > 0 &&
-        needsChunkedCompaction({
-          messages: turnPrefixMessages,
-          customInstructions: event.customInstructions,
-          highTokens,
-          contextWindow: currentModel.contextWindow,
-          outputReserveTokens: currentModel.maxTokens,
-        });
-      if (!historyNeedsChunking && !prefixNeedsChunking) return undefined;
-
       // streamSimple resolves credentials and virtual-model routing at request
       // time, as Pi's model runtime does for summaries.
       const streamFn = (
@@ -113,74 +109,22 @@ export function createChunkedCompactionExtension(
           outputReserveTokens: currentModel.maxTokens,
           common,
         });
-        const historyText = history.summary ?? 'No prior history.';
-
-        let summary: string;
-        let usage = history.usage;
-        let fileOperationsAlreadyAppended = false;
-
-        if (turnPrefixMessages.length > 0) {
-          const prefixFitsOneRequest = requestFitsHardLimit({
-            messages: turnPrefixMessages,
-            customInstructions: event.customInstructions,
-            contextWindow: currentModel.contextWindow,
-            outputReserveTokens: currentModel.maxTokens,
-          });
-          const prefixFitsOneBatch =
-            estimateMessagesTokens(turnPrefixMessages) <= highTokens;
-          if (prefixFitsOneRequest && prefixFitsOneBatch) {
-            // Pi's public compact() keeps its native split-turn prompt and output
-            // format. Only the already summarized history is supplied as context.
-            const nativePrefix = await compact(
-              {
-                ...preparation,
-                messagesToSummarize: [],
-                previousSummary: historyText,
-              },
-              currentModel,
-              undefined,
-              undefined,
-              event.customInstructions,
-              event.signal,
-              context.thinkingLevel,
-              streamFn,
-              undefined,
-              options.retry,
-              retryCallbacks,
-            );
-            summary = nativePrefix.summary;
-            usage = combineUsage(usage, nativePrefix.usage);
-            fileOperationsAlreadyAppended = true;
-          } else {
-            const prefix = await summarizeMessages({
-              messages: turnPrefixMessages,
-              customInstructions: [
-                event.customInstructions,
-                'Summarize only this earlier prefix of the current user-message span. Preserve the original request, progress made before the retained suffix, and context needed to continue. Do not infer anything from the later messages that remain in the session.',
-              ]
-                .filter(Boolean)
-                .join('\n\n'),
-              highTokens,
-              contextWindow: currentModel.contextWindow,
-              outputReserveTokens: currentModel.maxTokens,
-              common: {
-                ...common,
-                customInstructions: undefined,
-              },
-            });
-            summary =
-              `${historyText}\n\n---\n\n` +
-              `**Turn Context (split turn):**\n\n${prefix.summary}`;
-            usage = combineUsage(usage, prefix.usage);
-          }
-        } else {
-          summary = history.summary ?? '';
-        }
-
-        const { readFiles, modifiedFiles } = getFileLists(preparation.fileOps);
-        if (!fileOperationsAlreadyAppended) {
-          summary += formatFileOperationDetails(readFiles, modifiedFiles);
-        }
+        const prefix = await summarizeMessages({
+          messages: turnPrefixMessages,
+          initialSummary: history.summary,
+          isTurnPrefix: true,
+          highTokens,
+          contextWindow: currentModel.contextWindow,
+          outputReserveTokens: currentModel.maxTokens,
+          common,
+        });
+        const usage = combineUsage(history.usage, prefix.usage);
+        const { readFiles, modifiedFiles } = getFileLists(
+          preparation.fileOps,
+          previousExtensionFileLists(event),
+        );
+        const summary =
+          (prefix.summary ?? '') + formatFileOperationDetails(readFiles, modifiedFiles);
 
         if (options.failureState) delete options.failureState.errorMessage;
         return {
@@ -333,21 +277,6 @@ function requestFitsHardLimit(input: {
   );
 }
 
-function needsChunkedCompaction(input: {
-  messages: readonly AgentMessage[];
-  previousSummary?: string;
-  customInstructions?: string;
-  highTokens: number;
-  contextWindow: number;
-  outputReserveTokens: number;
-}): boolean {
-  if (input.messages.length === 0) return false;
-  return (
-    estimateMessagesTokens(input.messages) > input.highTokens ||
-    !requestFitsHardLimit(input)
-  );
-}
-
 function validateWatermarks(highTokens: number, lowTokens: number): void {
   if (
     !Number.isSafeInteger(highTokens) ||
@@ -414,10 +343,67 @@ function selectNextMessageBatch(
   return current;
 }
 
+async function generateSummary(input: {
+  messages: readonly AgentMessage[];
+  previousSummary?: string;
+  isTurnPrefix?: boolean;
+  model: Parameters<typeof generateSummaryWithUsage>[1];
+  signal: AbortSignal;
+  customInstructions?: string;
+  thinkingLevel?: Parameters<typeof generateSummaryWithUsage>[8];
+  streamFn: NonNullable<Parameters<typeof generateSummaryWithUsage>[9]>;
+  retry?: RetryPolicy;
+  callbacks?: RetryCallbacks;
+}): Promise<{ text: string; usage: Usage }> {
+  const conversation = serializeConversation(convertToLlm([...input.messages]));
+  let prompt = `<conversation>\n${conversation}\n</conversation>\n\n`;
+  if (input.previousSummary) {
+    prompt += `<previous-summary>\n${input.previousSummary}\n</previous-summary>\n\n`;
+  }
+  prompt += input.previousSummary ? UPDATE_SUMMARY_PROMPT : INITIAL_SUMMARY_PROMPT;
+  if (input.isTurnPrefix) prompt += `\n\n${TURN_PREFIX_INSTRUCTIONS}`;
+  if (input.customInstructions) {
+    prompt += `\n\nAdditional focus: ${input.customInstructions}`;
+  }
+
+  const context = normalizeContext({
+    systemPrompt: SUMMARY_SYSTEM_PROMPT,
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: prompt }], timestamp: Date.now() },
+    ],
+  });
+  const options = {
+    signal: input.signal,
+    cacheRetention: 'none' as const,
+    sessionId: uuidv7(),
+    ...(input.model.reasoning && input.thinkingLevel && input.thinkingLevel !== 'off'
+      ? { reasoning: input.thinkingLevel }
+      : {}),
+  };
+  const response = await retryAssistantCall(
+    async () => (await input.streamFn(input.model, context, options)).result(),
+    input.retry,
+    input.signal,
+    input.callbacks,
+  );
+  if (response.stopReason === 'error') {
+    throw new Error(`Summarization failed: ${response.errorMessage || 'Unknown error'}`);
+  }
+  if (response.stopReason === 'length') {
+    throw new Error(
+      'Summarization failed: generation hit the token cap and the summary is incomplete',
+    );
+  }
+  if (response.content.some((block) => block.type === 'toolCall')) {
+    throw new Error('Summarization attempted to call a tool');
+  }
+  return { text: contentText(response.content), usage: response.usage };
+}
+
 async function summarizeMessages(input: {
   messages: readonly AgentMessage[];
   initialSummary?: string;
-  customInstructions?: string;
+  isTurnPrefix?: boolean;
   highTokens: number;
   contextWindow: number;
   outputReserveTokens: number;
@@ -426,7 +412,7 @@ async function summarizeMessages(input: {
     signal: AbortSignal;
     customInstructions?: string;
     thinkingLevel?: Parameters<typeof generateSummaryWithUsage>[8];
-    streamFn: Parameters<typeof generateSummaryWithUsage>[9];
+    streamFn: NonNullable<Parameters<typeof generateSummaryWithUsage>[9]>;
     retry?: RetryPolicy;
     callbacks?: RetryCallbacks;
   };
@@ -434,10 +420,20 @@ async function summarizeMessages(input: {
   const remaining = [...input.messages];
   let summary = input.initialSummary;
   let usage: Usage | undefined;
+  // Small inputs previously went to Pi as one request. Keep that behavior
+  // while applying our prompts instead of splitting at the low watermark.
+  const singleBatch =
+    estimateMessagesTokens(remaining) <= input.highTokens &&
+    requestFitsHardLimit({
+      messages: remaining,
+      previousSummary: summary,
+      customInstructions: input.common.customInstructions,
+      contextWindow: input.contextWindow,
+      outputReserveTokens: input.outputReserveTokens,
+    });
 
   while (remaining.length > 0) {
-    const customInstructions =
-      input.customInstructions ?? input.common.customInstructions;
+    const customInstructions = input.common.customInstructions;
     const emptyRequestFits = requestFitsHardLimit({
       messages: [],
       previousSummary: summary,
@@ -471,35 +467,28 @@ async function summarizeMessages(input: {
         effectiveHigh * DEFAULT_CHUNKED_COMPACTION_LOW_RATIO,
       ),
     );
-    const chunk = selectNextMessageBatch(
-      remaining,
-      effectiveHigh,
-      effectiveLow,
-      (candidate) =>
-        requestFitsHardLimit({
-          messages: candidate,
-          previousSummary: summary,
-          customInstructions,
-          contextWindow: input.contextWindow,
-          outputReserveTokens: input.outputReserveTokens,
-        }),
-    );
+    const chunk = singleBatch
+      ? remaining
+      : selectNextMessageBatch(
+          remaining,
+          effectiveHigh,
+          effectiveLow,
+          (candidate) =>
+            requestFitsHardLimit({
+              messages: candidate,
+              previousSummary: summary,
+              customInstructions,
+              contextWindow: input.contextWindow,
+              outputReserveTokens: input.outputReserveTokens,
+            }),
+        );
 
-    const result = await generateSummaryWithUsage(
-      chunk,
-      input.common.model,
-      undefined,
-      undefined,
-      undefined,
-      input.common.signal,
-      input.customInstructions ?? input.common.customInstructions,
-      summary,
-      input.common.thinkingLevel,
-      input.common.streamFn,
-      undefined,
-      input.common.retry,
-      input.common.callbacks,
-    );
+    const result = await generateSummary({
+      messages: chunk,
+      previousSummary: summary,
+      isTurnPrefix: input.isTurnPrefix,
+      ...input.common,
+    });
     summary = result.text;
     usage = combineUsage(usage, result.usage);
     remaining.splice(0, chunk.length);
@@ -523,12 +512,49 @@ function estimateSerializedTokens(value: string): number {
   return Math.ceil(asciiCharacters / 4 + nonAsciiCodePoints);
 }
 
+interface FileLists {
+  readFiles: string[];
+  modifiedFiles: string[];
+}
+
+function previousExtensionFileLists(
+  event: SessionBeforeCompactEvent,
+): FileLists | undefined {
+  const previous = buildSessionProjection(event.branchEntries).entries.find(
+    (entry) => entry.sourceEntry.type === 'compaction' && entry.messages.length > 0,
+  )?.sourceEntry;
+  // Pi already includes native details, but skips extension details (#1004).
+  if (
+    previous?.type !== 'compaction' ||
+    !previous.fromHook ||
+    previous.summary !== event.preparation.previousSummary
+  ) return undefined;
+  const details = previous.details;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const record = details as Record<string, unknown>;
+  const keys = Object.keys(record);
+  // Legacy entries have no extension identity. Accept only our exact file-list shape.
+  if (
+    keys.length !== 2 ||
+    !keys.includes('readFiles') ||
+    !keys.includes('modifiedFiles') ||
+    !Array.isArray(record.readFiles) ||
+    !record.readFiles.every((path) => typeof path === 'string') ||
+    !Array.isArray(record.modifiedFiles) ||
+    !record.modifiedFiles.every((path) => typeof path === 'string')
+  ) return undefined;
+  return { readFiles: record.readFiles, modifiedFiles: record.modifiedFiles };
+}
+
 function getFileLists(
   fileOps: SessionBeforeCompactEvent['preparation']['fileOps'],
-): { readFiles: string[]; modifiedFiles: string[] } {
-  const modified = new Set([...fileOps.edited, ...fileOps.written]);
+  previous?: FileLists,
+): FileLists {
+  const modified = new Set([
+    ...fileOps.edited, ...fileOps.written, ...(previous?.modifiedFiles ?? []),
+  ]);
   return {
-    readFiles: [...fileOps.read]
+    readFiles: [...new Set([...fileOps.read, ...(previous?.readFiles ?? [])])]
       .filter((path) => !modified.has(path))
       .sort(),
     modifiedFiles: [...modified].sort(),

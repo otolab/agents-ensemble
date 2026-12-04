@@ -112,6 +112,64 @@ describe('ConductorDispatchLifecycle', () => {
     } finally { inbox.dispose(); }
   });
 
+  it('aborts an unsent control after payload mutation without affecting a later lease', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const first = lifecycle.beginSend({ value: 1 })!;
+    first.payload.value = Infinity;
+    lifecycle.abortUnsent(first);
+    expect(lifecycle.state).toBe('ready');
+    const second = lifecycle.beginSend({ value: 2 })!;
+    expect(() => lifecycle.abortUnsent(first)).toThrow('inactive conductor send lease');
+    expect(lifecycle.state).toBe('in_flight');
+    lifecycle.settleSend(second, { completed: true });
+  });
+
+  it('records actual start without retaining events or notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
+    const lease = lifecycle.beginSend({ value: 1 })!;
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    lifecycle.markSendStarted(lease, 'operator', [{ type: 'operator.message', text: 'sent' }]);
+    expect(listener).not.toHaveBeenCalled();
+    expect(lifecycle.state).toBe('in_flight');
+    lease.payload.value = NaN;
+    lifecycle.settleSend(lease, { completed: true });
+    expect(lifecycle.state).toBe('ready');
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('returns the operator occurrence marker atomically without notifying', () => {
+    const lifecycle = new ConductorDispatchLifecycle<string>();
+    const lease = lifecycle.beginSend('payload')!;
+    const listener = vi.fn();
+    lifecycle.subscribe(listener);
+    const members = [
+      { kind: 'user' as const, position: 0 },
+      { kind: 'report' as const, position: 1, conductorAgentId: 'issue', reportId: '' },
+      { kind: 'report' as const, position: 2, conductorAgentId: 'issue' },
+    ];
+    const input = { domain: 'operator-agent' as const, sourceKey: 'user', members };
+    const before = (lifecycle as unknown as { coreState: unknown }).coreState;
+    expect(() => lifecycle.markOperatorSendStarted(lease, {
+      ...input, members: [{ kind: 'user', position: NaN }],
+    })).toThrow('Invalid transition boundary value');
+    expect((lifecycle as unknown as { coreState: unknown }).coreState).toBe(before);
+    const getter = vi.fn(() => members);
+    const accessorInput = { ...input };
+    Object.defineProperty(accessorInput, 'members', { enumerable: true, get: getter });
+    expect(() => lifecycle.markOperatorSendStarted(lease, accessorInput)).toThrow('accessor property');
+    expect(getter).not.toHaveBeenCalled();
+    expect((lifecycle as unknown as { coreState: unknown }).coreState).toBe(before);
+    const marker = lifecycle.markOperatorSendStarted(lease, input);
+    expect(marker).toEqual({ kind: 'observation', observation: {
+      type: 'operator.send.startMarker', attemptId: lease.attemptId, ...input,
+    } });
+    expect(marker.observation.members).toBe(members);
+    expect(listener).not.toHaveBeenCalled();
+    lifecycle.settleSend(lease, { completed: true });
+    expect(() => lifecycle.markOperatorSendStarted(lease, input)).toThrow('inactive conductor send lease');
+  });
+
   it('rejects an invalid payload before changing state or notifying', () => {
     const lifecycle = new ConductorDispatchLifecycle<{ value: number }>();
     const listener = vi.fn();

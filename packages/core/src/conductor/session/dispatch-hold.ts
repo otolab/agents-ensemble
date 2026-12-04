@@ -4,6 +4,7 @@ import {
   createConductorCoreState,
   stepConductorCore,
 } from '../transition-core/index.js';
+import { stepConductorCore as stepRemovalCore } from '../transition-core/conductor-transition-core.js';
 
 /** Driver 内だけで生存する dispatch 保留状態。SessionResumeStore には保存しない。 */
 export interface DispatchHoldState {
@@ -57,7 +58,15 @@ export function beginProvisionalHeldRemoval(state: DispatchHoldState, events: re
       if (provisionalHeld.get(state) !== selected) throw new Error('Stale provisional held removal.');
       assertConductorSessionEvents(state.heldEvents);
       assertConductorSessionEvents(events);
-      state.heldEvents = state.heldEvents.filter(event => !selected.has(event));
+      // The backing buffer and caller array were validated above. Do not
+      // revalidate detached selected payloads that are no longer in either.
+      const transition = stepRemovalCore(
+        createConductorCoreState({ dispatchHold: state.dispatchHold, heldEvents: state.heldEvents }),
+        { type: 'dispatchHold.remove', events: [...selected] },
+      );
+      // The driver already notified the provisional visibility change. Do not
+      // emit a second notification when that same removal is finalized.
+      state.heldEvents = [...transition.state.heldEvents];
       provisionalHeld.delete(state);
     },
     rollback() { if (provisionalHeld.get(state) === selected) provisionalHeld.delete(state); },

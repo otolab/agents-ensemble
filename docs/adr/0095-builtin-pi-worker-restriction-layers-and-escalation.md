@@ -2,32 +2,27 @@
 
 - Status: proposed
 - Date: 2026-12-03
-- Related: [Issue #997](https://github.com/otolab/agents-ensemble/issues/997)、[Issue #978](https://github.com/otolab/agents-ensemble/issues/978)、[Issue #994](https://github.com/otolab/agents-ensemble/issues/994)、[Issue #1000](https://github.com/otolab/agents-ensemble/issues/1000)、[ADR 0094](0094-builtin-pi-worker-permission-extension.md)
+- Related: [Issue #997](https://github.com/otolab/agents-ensemble/issues/997)、[Issue #978](https://github.com/otolab/agents-ensemble/issues/978)、[Issue #994](https://github.com/otolab/agents-ensemble/issues/994)、[Issue #1000](https://github.com/otolab/agents-ensemble/issues/1000)、[Issue #1003](https://github.com/otolab/agents-ensemble/issues/1003)、[ADR 0094](0094-builtin-pi-worker-permission-extension.md)
 
 ## Context
 
 builtin Pi worker の動作を制限する仕組みが、複数の層に分かれて増えている。
 
-- [ADR 0094](0094-builtin-pi-worker-permission-extension.md) で、`@gotgenes/pi-permission-system` を同梱した。この拡張は、tool 呼び出しを実行してよいかを実行前に判定する。
-- #978 では、次の 2 つを予定している。
-  - 実行中の書き込み範囲を OS で制限する `@yuru7/pi-sandbox` の同梱。
-  - 子プロセスに渡す env の絞り込み。
-- pi-sandbox は、範囲の強制に加えて、承認の仕組みも持つ。
-  - sandbox に拒否された操作のやり直しや、書き込み範囲の拡大を承認する。
-  - 承認の判定は、worker の中の別のモデル（auto-review）か、確認（`select`）で行う。
-- pi-permission-system にも、`ask` になった操作をモデルなどの判定者に回す仕組み（authorizer chain）がある。
-- #994 では、拡張の `select` による確認を、選択肢の意味に沿って答えられるようにする。
+- [ADR 0094](0094-builtin-pi-worker-permission-extension.md) で、`@gotgenes/pi-permission-system` を同梱した。この拡張は、tool 呼び出しを実行してよいかを実行前に判定する。`ask` になった操作をモデルなどの判定者に回す仕組み（authorizer chain）も持つ。
+- #978 で、実行中の書き込み範囲を OS で制限する `@yuru7/pi-sandbox` 0.5.0 を、未改変の npm 依存として読み込んだ。目的は意図しない逸脱の防止で、攻撃への防御や子プロセスの env の絞り込みは目的としない。
+  - pi-sandbox は、範囲の強制に加えて承認の仕組みも持つ。sandbox に拒否された操作の隔離外での再試行（`bash` などの `sandbox_permissions` 引数）と、書き込み範囲の拡大（`sandbox_grant_write`）を承認する。
+  - 承認方式は `human`（確認の `select`）、`auto-review`（worker の中の別のモデル）などから選ぶ。原版の既定は `auto-review`。
+- #994 で、拡張の `select` による確認を、選択肢の意味に沿って答えられるようにした。
 - ensemble の harness も、tool 名で ACP の permission 要求を自動判定するポリシーを持つ。ただしこれは ACP の worker 全般に向けたものである。builtin Pi worker の確認は拡張の `select` から来て、tool 名を持たないので、このポリシーでは判定されない。
 
 その結果、判定を行う場所が複数ある。
 
-- 実行前の判定を行う pi-permission-system。
-- 再試行の承認とモデルによる判定を行う pi-sandbox。
-- harness。
+- 実行前の判定を行う pi-permission-system（ポリシーと判定者）。
+- 隔離外での再試行と書き込み範囲の拡大を承認する pi-sandbox。
 - conductor。
 - オペレータ。
 
-このままでは、どの判定が最終か、どの判定を上の段に上げるかが決まっていない。同じ操作に二重の確認が出るおそれもある。
+このままでは、どの判定が最終か、どの判定を上の段に上げるかが決まっていない。
 
 検討した選択肢：
 
@@ -39,25 +34,22 @@ builtin Pi worker の動作を制限する仕組みが、複数の層に分か�
 
 ## Decision
 
-### 判定は pi-permission-system に集める
+### worker の中の判定の分担
 
-worker の中での判定は、pi-permission-system だけが行う。
-
-- **pi-sandbox は範囲の強制だけを担う。** 承認の判定はしない。
-  - 承認モードは `allow-all` とする。
-  - 範囲の外への操作の再試行と書き込み範囲の拡大は、pi-sandbox の tool の呼び出しとして表す。
-  - その呼び出しが実行前に pi-permission-system の判定を受けることで、承認を代える。
-- **モデルによる判定は、pi-permission-system の authorizer chain に置く。**
-  - ensemble が判定者（link）を同梱し、`authorizerChain` で有効にする。
-  - 判定に使うモデルは選べるようにする。
-  - pi-sandbox の auto-review は使わない。
+- **pi-permission-system は、tool 呼び出しを実行してよいかを判定する。**
+  - ポリシーで `allow` / `deny` / `ask` を決める。
+  - モデルによる判定は、pi-permission-system の authorizer chain だけに置く。ensemble が判定者（link）を用意する（#1003）。
+- **pi-sandbox は、範囲の強制と、隔離の外に出ることの確認を担う。**
+  - 原版にパッチを当てない。
+  - ensemble は初回に承認方式 `human` だけを配置する。隔離外での再試行と書き込み範囲の拡大の確認は、`select` と ACP を経て conductor に届く。
+  - pi-sandbox の `auto-review` は使わない。隔離の外に出るかどうかは、モデルではなく conductor 以上で決める。
 - **harness のポリシーは builtin Pi worker の承認の段に含めない。** builtin Pi worker の判定を設定できるようにする場合も、harness のポリシーとは別の設定とする。
 
 ### 段の順序
 
 承認は次の 3 段で扱い、下から順に一段ずつ上げる。段を飛ばさない。
 
-1. **pi-permission-system**：ポリシーで判定し、`ask` になったものは authorizer chain の判定者に回す。
+1. **worker の中の拡張**：pi-permission-system のポリシーと判定者。pi-sandbox の `human` 確認は、この段で判定せずに上へ渡す（`ask` にあたる）。
 2. **conductor**：`permission.pending` を受けて判断する。
 3. **オペレータ**：conductor が Open Question で上げたものを判断する。
 
@@ -84,8 +76,7 @@ conductor が単独で許可してはいけない操作を、仕組みとして�
 | 層 | 役割 |
 |---|---|
 | pi-permission-system | その tool 呼び出しを実行してよいかの判定（ポリシーと判定者） |
-| pi-sandbox | 実行中にどこまで書き込めるかの強制（OS による） |
-| env の絞り込み | 子プロセスに何を渡すか |
+| pi-sandbox | 実行中にどこまで書き込めるかの強制（OS による）と、隔離の外に出ることの確認 |
 | ensemble の broker | 拡張の確認を conductor・オペレータに届け、答えを拡張に返す |
 
 ### 設定の正本
@@ -98,26 +89,22 @@ conductor が単独で許可してはいけない操作を、仕組みとして�
 
 ## Consequences
 
-- 判定が 1 か所に集まるので、同じ操作に二重の確認が出ない。判定の記録も pi-permission-system の review log に集まる。
-- pi-sandbox は `allow-all` で動くので、範囲の外への操作は pi-permission-system の判定だけで決まる。そのため次の 2 つが前提になる。#978 で pi-sandbox にパッチを当てる必要がある。
-  - **範囲の外への再試行が、判定で区別できること。** 上流の pi-sandbox では、bash の再試行を `bash` の引数（`sandbox_permissions`）で指定する。pi-permission-system の bash の判定はコマンド文字列しか見ないので、この引数を区別できない。再試行を別の tool で要求させ、ポリシーで `ask` にできるようにする。
-  - **書き込み範囲の拡大（`sandbox_grant_write`）を、ポリシーで `ask` にすること。**
-- モデルによる判定の判定者を、自前で用意する必要がある。
+- 隔離の外に出る操作は、モデルの判定を経ず、必ず conductor に届く。conductor の判断は増えるが、自動審査で隔離が外れることはない。
+- 隔離外での再試行は、2 つの拡張の確認を順に受けうる。
+  - pi-permission-system の `bash` の判定はコマンド文字列だけを見て、`sandbox_permissions` 引数を区別しない。
+  - そのため `bash` のポリシーが `ask` なら、再試行では pi-permission-system の確認と pi-sandbox の確認が続けて conductor に届く。`bash` が `allow`（または判定者の `allow`）なら、pi-sandbox の確認だけが届く。
+  - 前者は二重の確認だが、問う内容（コマンドを実行してよいか、隔離の外で実行してよいか）が異なるので受け入れる。実際の回数は #1000 で確かめる。
+- `sandbox_grant_write` も tool の呼び出しなので、pi-permission-system の判定を受けた後に pi-sandbox の確認が出る。既定のポリシーでの扱いは #1000 で確かめる。
+- 既存設定や信頼された project 設定で pi-sandbox の承認方式を変えた場合は、隔離の外に出る操作が conductor を通る保証はない。pi-sandbox の受け入れる限界は [sandbox の限界](../builtin-pi-worker-security-limits.md) に示す。
+- モデルによる判定の判定者を、自前で用意する必要がある（#1003）。
   - 公式の `@gotgenes/pi-permission-model-judge` は、タイプミスしたパスを拒否するものである。汎用の判定には使えない。
   - pi-permission-system は、判定者の `allow` を、作業ディレクトリ外やパスに関わる操作では `defer` に下げる。ポリシーの外への許可は、モデルでは決まらず、conductor に届く。
 - 判断による `deny` を、明らかなミスと攻撃に類するものに絞る。
   - 誤った拒否で worker の作業が止まることは減る。
   - その代わり、拒否寄りの判断も上の段に届き、conductor とオペレータが扱う件数は増える。
 - 「明らかなミスか攻撃に類する」かどうかの判断は、判定者のモデルと conductor に任される。その目安は、判定者と conductor のプロンプトで与える。
-- `ask` で上げるとき、下の段の判定材料も一緒に渡す必要がある。#994 で、conductor が選択肢を指定して答えられるようにする。
-  - どの拡張の確認か。
-  - 選択肢。
-  - 判定者の判断と理由。
+- `ask` で上げるとき、下の段の判定材料（どの拡張の確認か、選択肢、判定者の判断と理由）も一緒に渡す必要がある。
 - オペレータへの Open Question（`yes_no` と `relatedPermissionId`）は、許可か拒否の二択である。拡張の選択肢（セッション単位の許可など）は選べない。オペレータまで選択肢を届けるには、Open Question の拡張が要る。
 - オペレータに必ず上げる操作を定めないので、危険な操作の扱いは conductor の判断とプロンプトに依存する。
 - 設定が拡張ごとのファイルに分かれたままなので、利用者が片方だけを変えると、層どうしの整合が崩れうる。正本の文書で、整合する組み合わせを示す。
-- 次のものは、実装したときに正本の文書へ反映し、この ADR を accepted にする。
-  - 未実装の層（pi-sandbox、env の絞り込み）。
-  - 判定者。
-  - #994。
-  - 併存の検証（#1000）。
+- 判定者の組み込み（#1003）と併存の検証（#1000）を終えたら、正本の文書へ反映し、この ADR を accepted にする。

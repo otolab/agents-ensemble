@@ -126,4 +126,17 @@ theorem concreteSendRetains (payload : WirePayload) :
       fun lease => lease.2.value) = some payload.value := by
   rfl
 
+/-- TS の marker test に対応する、順序付き occurrence の有限例。 -/
+def markerFixture : OperatorMarker :=
+  { attempt := 1, source := 2,
+    members := [.user 0, .report 1 3 (some 4), .report 2 3 none] }
+def markerLease : OperatorMarkerState := { lease := some (1, false), started := none }
+def marked := stepOperatorMarker markerLease markerFixture
+#guard marked.state.started == some 1
+#guard marked.observations == [markerFixture]
+#guard (stepOperatorMarker marked.state markerFixture).observations == [markerFixture]
+#guard (stepOperatorMarker { lease := some (2, false), started := none } markerFixture).observations == []
+#guard (stepOperatorMarker { lease := some (1, true), started := none } markerFixture).observations == []
+#guard (stepOperatorMarker { lease := none, started := none } markerFixture).observations == []
+
 end ConductorTransitionContractChecks

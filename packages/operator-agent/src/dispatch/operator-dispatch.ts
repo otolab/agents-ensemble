@@ -1,6 +1,8 @@
 import { assertConductorDispatchValue, CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT } from '@agents-ensemble/core/operator-runtime';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_OPERATOR_AGENT_SCHEDULING } from '../config/operator-agent-config.js';
+import { stepHold, type HoldEdge, type HoldEvent } from './hold-transition-core/index.js';
+import { selectPriority, type RankedCandidate } from './selection-transition-core/index.js';
 
 function validateDispatch(value: unknown): void {
   assertConductorDispatchValue(value);
@@ -262,52 +264,49 @@ export function selectOperatorDispatchBatch(
 
   if (readyUsers.length === 0 && candidates.length === 0) return undefined;
   const user = readyUsers[0];
-  let sourceKey: string;
-  let usedContinuation = false;
-  let selectionReason: OperatorDispatchBatch['selectionReason'];
-  let selectedCandidate:
-    | (typeof candidates)[number]
-    | undefined;
-  if (user) {
-    sourceKey = 'user';
-  } else {
-    const focus = state.focusSessionId
-      ? candidates.find(
-          (candidate) =>
-            candidate.sourceKey === `session:${state.focusSessionId}`,
-        )
+  // Keep each branch's original filter/sort: one common sort is not equivalent
+  // for every number accepted by the public selector (for example NaN).
+  const indexed = candidates.map((candidate, position) => ({ candidate, position }));
+  const byOrder = (left: typeof indexed[number], right: typeof indexed[number]) =>
+    left.candidate.order - right.candidate.order;
+  const ranked = ({ candidate, position }: typeof indexed[number]): RankedCandidate => ({
+    position, aged: candidate.aged, normal: candidate.priority === 'normal',
+  });
+  let focus: (typeof candidates)[number] | undefined;
+  let continuation: (typeof candidates)[number] | undefined;
+  let continuationConsumed = true;
+  let questions: number[] = [];
+  let normal: RankedCandidate[] = [];
+  let fallback: RankedCandidate[] = [];
+  if (!user) {
+    focus = state.focusSessionId
+      ? candidates.find((candidate) => candidate.sourceKey === `session:${state.focusSessionId}`)
       : undefined;
-    const question = candidates
-      .filter((candidate) => candidate.hasQuestion)
-      .sort((left, right) => left.order - right.order)[0];
-    selectedCandidate = focus ?? question;
-    if (focus) selectionReason = 'focus';
-    else if (question) selectionReason = 'oq';
-    if (
-      !selectedCandidate &&
-      !state.continuationConsumed &&
-      state.lastDispatchedSourceKey?.startsWith('session:')
-    ) {
-      selectedCandidate = candidates.find(
-        (candidate) =>
-          candidate.sourceKey === state.lastDispatchedSourceKey,
-      );
-      usedContinuation = selectedCandidate !== undefined;
-      if (selectedCandidate) selectionReason = 'continuation';
+    questions = indexed.filter(({ candidate }) => candidate.hasQuestion).sort(byOrder).map(({ position }) => position);
+    // Preserve the original conditional reads of continuation state.
+    if (!focus && questions.length === 0) {
+      continuationConsumed = state.continuationConsumed;
+      if (!continuationConsumed && state.lastDispatchedSourceKey?.startsWith('session:')) {
+        continuation = candidates.find((candidate) => candidate.sourceKey === state.lastDispatchedSourceKey);
+      }
     }
-    if (!selectedCandidate) {
-      const normalFifo = candidates
-        .filter((candidate) => candidate.priority === 'normal' || candidate.aged)
-        .sort((left, right) => left.order - right.order);
-      selectedCandidate =
-        normalFifo[0] ??
-        candidates.sort((left, right) => left.order - right.order)[0];
-      selectionReason = selectedCandidate?.aged ? 'aged_idle'
-        : selectedCandidate?.priority === 'normal' ? 'normal_fifo' : 'idle_fifo';
-    }
-    if (!selectedCandidate) return undefined;
-    sourceKey = selectedCandidate.sourceKey;
+    normal = indexed.filter(({ candidate }) => candidate.priority === 'normal' || candidate.aged).sort(byOrder).map(ranked);
+    fallback = [...indexed].sort(byOrder).map(ranked);
   }
+  const decision = selectPriority({
+    readyUser: user !== undefined,
+    focus: focus ? [candidates.indexOf(focus)] : [],
+    questions,
+    continuation: continuation ? [candidates.indexOf(continuation)] : [],
+    continuationConsumed,
+    normal,
+    fallback,
+  });
+  if (decision.type === 'none') return undefined;
+  const selectedCandidate = decision.type === 'candidate' ? candidates[decision.position]! : undefined;
+  const sourceKey = decision.type === 'user' ? 'user' : selectedCandidate!.sourceKey;
+  const usedContinuation = decision.type === 'candidate' && decision.usedContinuation;
+  const selectionReason = decision.type === 'candidate' ? decision.selectionReason : undefined;
 
   let events: OperatorDispatchEvent[] = user
     ? readyUsers
@@ -697,14 +696,13 @@ export function createOperatorDispatchQueue(
     }
   };
   const updateHold = (
-    previousHold: boolean,
+    edge: HoldEdge,
   ): { heldEventCount: number; releasedEventCount: number } => {
-    const hold = isHeld();
-    if (previousHold === hold) {
+    if (edge === 'unchanged') {
       notify();
       return { heldEventCount: held.length, releasedEventCount: 0 };
     }
-    if (hold) {
+    if (edge === 'entered') {
       const reports = pending.filter(
         (event): event is Extract<OperatorDispatchEvent, { type: 'report' }> =>
           event.type === 'report',
@@ -723,6 +721,12 @@ export function createOperatorDispatchQueue(
   const listeners = new Set<() => void>();
   const notify = () => {
     for (const listener of [...listeners]) listener();
+  };
+  const applyHold = (event: HoldEvent) => {
+    const transition = stepHold({ conversationHold, reportHold }, event);
+    conversationHold = transition.state.conversationHold;
+    reportHold = transition.state.reportHold;
+    return updateHold(transition.edge);
   };
 
   const queue: OperatorDispatchQueue = {
@@ -990,14 +994,10 @@ export function createOperatorDispatchQueue(
       notify();
     },
     setConversationHold(nextHold) {
-      const previousHold = isHeld();
-      conversationHold = nextHold;
-      return updateHold(previousHold);
+      return applyHold({ type: 'set-conversation-hold', hold: nextHold });
     },
     setHold(nextHold) {
-      const previousHold = isHeld();
-      reportHold = nextHold;
-      return updateHold(previousHold);
+      return applyHold({ type: 'set-report-hold', hold: nextHold });
     },
     setFocus(conductorAgentId, now = clock.now()) {
       const previous = focusSessionId;

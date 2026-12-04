@@ -1,12 +1,15 @@
-# 下部契約パイロットの対応表
+# 下部契約の対応表
 
-Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) の conductor
-transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
-本表は #955 の対応と #956 の境界整備を記録し、上下の同値や実行 trace の refinement を主張しない。
+上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
+本表は上下の同値や実行 trace の refinement を主張しない。
+
+## conductor transition core
+
+Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロットと #956 の境界整備を扱う。
 `packages/core/src/conductor/transition-core/index.ts` は今回の内部 import 入口として追加し、
 既存の本番 call site をこの barrel 経由に切り替えた。npm package exports や外部利用者向け API は追加していないが、既存の `@agents-ensemble/core/operator-runtime` が公開する `ConductorDispatchLifecycle` は payload の型制約と実行時拒否が変わる。
 
-## 対応
+### 対応
 
 | 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
@@ -15,7 +18,7 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 | `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
 | 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
-## 公開境界の棚卸し（#956）
+### 公開境界の棚卸し（#956）
 
 `transition-core/index.ts` の定数以外の conductor / inbox 公開関数は共通 wrapper で**全引数と正常戻り値**を検証する。`create*State` の初期値、各 `step` の state / event / state・effect、選択・判定・射影 helper の引数と戻り値も対象。出力検証には、有限値の加算が overflow する場合も含む。値を変更せず再投入時に再検証する。内部 reducer を直接 import するコードは公開境界外であり、この wrapper の保証は及ばない。
 
@@ -29,21 +32,21 @@ transition core パイロットにおける、上部 `Ensemble.Flow.Spec`、下�
 
 `CursorBootstrapProjection.status` の `'unknown'` は文字列リテラルであり、未検証 `unknown` 型ではない。
 
-### 値域と wire
+#### 値域と wire
 
 値域は `undefined`、`null`、boolean、string、有限 number、穴のない通常配列、通常または null prototype の plain object。共有は許可し、循環、Proxy、accessor、symbol / 非列挙 key、配列の追加 property、非有限数と特殊 prototype は拒否する。optional property の不在と存在する `undefined`、`null`、`-0`、object prototype を区別する。property の writable / configurable 等と参照同一性は wire の保証外（通常経路の参照は維持）。
 
 wire は `version`、`root` と平坦な node table からなる tagged JSON。文字列と object key は UTF-16 code unit の整数列で、Lean JSON parser が孤立 surrogate を U+FFFD に置換する問題を避ける。Lean の `Wire.fromJson` / `toJson` は node / graph の検証と表現を持ち、`WireValid` はその Lean 側往復を条件とする。`ContractChecks.lean` は wire fixture の実行確認と、有効な wire payload の保持定理を置き、TS ↔ Lean の fixture は `boundary-wire-lean.test.ts` を使う。これは有限個のテストであり、TS validator と Lean parser が任意の malformed JSON や任意の値で一致するという証明ではない。特に Lean の JSON 数値表現は JavaScript の `-0` や丸めをそのままモデル化しないため、生成された正規 wire を用いる。既存の ACP、送信本文、watch state の serialization は変更しない。
 
-## ズレの分類
+### ズレの分類
 
-### C — 境界の型
+#### C — 境界の型
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
 ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
 
-### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
+#### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
 TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discardedItemIds`、`batches[].itemIds` の四箇所を照合する。commit 済み discard の ID は tombstone に残り、同じ ID の再取り込みを拒否する。`conductor-inbox-transition-core.test.ts` の discard test（1136–1144 行）はこの拒否を確認している。
 
@@ -55,9 +58,84 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 上記の比較条件と未検証範囲を保ち、A/B の裁定は完了済みとして扱う。string ID と `Nat` の対応未定義は別の C として残す。
 
-## 下部 Lean が扱わないもの
+### 下部 Lean が扱わないもの
 
 - `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。
+
+## operator の局所コア・実行層・主体間の対応
+
+operator の局所コアは同期判断の三スライスであり、runner 全体の一つの reducer ではない。下表は呼出し側の静的対応と有限テストの根拠であって、全 trace の refinement や新しい合成性質を証明しない。現行 owner と停止・失敗時の意味は [lifecycle 正本](../../docs/conductor-dispatch-lifecycle.md#operator-agent-の局所判断と実行層) に記す。
+
+| 下部の出力 / 外部結果 | 引き受ける実行層 / 次の端点 | 有限例・残る未接続 |
+|---|---|---|
+| `stepHold`: 2 gate と OR edge | operator queue の `setConversationHold` / `setHold` が gate を保存し、実 report の移動・通知を行う | [hold の Checks](../../packages/operator-agent/src/dispatch/hold-transition-core/ContractChecks.lean) / [TS 例](../../packages/operator-agent/src/dispatch/hold-transition-core/index.test.ts) は16単一遷移。[queue](../../packages/operator-agent/src/dispatch/operator-dispatch.test.ts) と [runner watch](../../packages/operator-agent/src/run/run-operator-agent-watch.test.ts) は有限 runtime 例。上部の全操作・観測は `unmapped` |
+| `selectPriority`: 分岐別位置 → user / candidate / none | selector / queue が候補と実参照を準備し結果を batch に戻す。runner が予約・lease・watch commit・最終検証を実行 | [selector Checks](../../packages/operator-agent/src/dispatch/selection-transition-core/ContractChecks.lean) / [TS 例](../../packages/operator-agent/src/dispatch/selection-transition-core/index.test.ts) は12固定例。選択は保存・send 開始と別。上部 `ScheduledDispatches` は `unmapped` |
+| 全 committed member → `operator.send.started` → `operator.send.startMarker` | runner が同一 batch の全 occurrence を DTO にし、operator helper が lifecycle を mark。返る effect の source は runner の結果処理へ戻る | [core Checks](../../packages/core/src/conductor/transition-core/ContractChecks.lean) / [TS 例](../../packages/core/src/conductor/transition-core/conductor-transition-core.test.ts)、[実 runner 例](../../packages/operator-agent/src/run/run-operator-conversation.test.ts)、[複数 report / retry](../../packages/operator-agent/src/run/run-operator-agent-watch.test.ts)。外部通知はない。実本体到達・Flow `dispatched` は `unmapped` |
+| send completion → `stepAck` effect | runner の ack adapter が watch pool に commit 時の report IDs を渡し lock・保存を行う。失敗時は ack のみ再試行 | [ack Checks](../../packages/operator-agent/src/watch/ack-transition-core/ContractChecks.lean) / [TS 例](../../packages/operator-agent/src/watch/ack-transition-core/index.test.ts) は固定有限列、[ack adapter](../../packages/operator-agent/src/run/run-operator-agent-ack.test.ts) と watch runner は有限 runtime 例。相手 conductor の回答 receipt ではない |
+| 別 Issue session への operator message | `send_operator_message` → UDS `operator.message.send` → session `SessionEventQueue`。要求に対する `queued` はその queue への受理 | [UDS test](../../packages/core/src/session/open-question-control.test.ts) / [session test](../../packages/core/src/conductor/conductor-session.test.ts) は受理 / dispatch と Open Question 回答を区別。provider 完了・cross-process ID 対応は `unmapped` |
+| Issue session の snapshot → operator watch | `session.observe` 等 / 保存 fallback → watch cursor / pending 保存 → operator queue → commit / send / ID ack | [watch runner](../../packages/operator-agent/src/run/run-operator-agent-watch.test.ts) は local UDS / fake model・保存・retry / ack の有限例。全 cross-process history・外部副作用・`NoEventLoss` は `unmapped`。at-least-once の report replay / peer 重複を exactly-once に読み替えない |
+| stop / EOF / signal、reconnect、retry の外部結果 | runner / waiters、watch pool、lifecycle がそれぞれ取得・処理。reconnect 内部は model 外 | [runner watch](../../packages/operator-agent/src/run/run-operator-agent-watch.test.ts) の commit / retry × exit / EOF / SIGINT barrier、独立時計 retry、[recovery](../../packages/operator-agent/src/run/run-operator-agent-recovery.test.ts) の reconnect 成否と late SIGTERM、[conversation](../../packages/operator-agent/src/run/run-operator-conversation.test.ts) の late send result は有限例。`process.emit` は実 OS signal の証明ではない |
+
+member の position は invocation 内、attempt ID は local lifecycle 内、watch report ID・conductorAgentId・UDS request ID・Flow EventId はそれぞれ別の名前であり、共通の永続 ID と仮定しない。`Nat` と TS の `number` / string ID の変換・同一性は未定義の **C（境界型）**。Flow や主体間の未対応は `unmapped` / D 候補だが、局所契約に event がないことだけから引き受け手不在を断定しない。duplicate start の effect 再生成と `abortUnsent` の guard 不在を含め、A / B の裁定や defect はこの対応表から導かない。物理 held queue や session 単位 frozen retry と上部の粒度差も、その事実だけでは反例ではない。
+
+## operator の send 開始 marker
+
+`runTtyConversation` は commit 後の実 batch を検証し、全 user / report occurrence を順序付き DTO に射影する。`sendOperatorWithReconnect` は既存の callbacks と method / receiver を準備してから `ConductorDispatchLifecycle.markOperatorSendStarted` を呼び、捕捉した `agent.send` を呼ぶ。`stepConductorCore` の `operator.send.started` は matching non-inbox lease の `sendStartedAttemptId` と `operator.send.startMarker` observation を返す。lifecycle は effect を返し runner が局所保持・結果処理の source として消費する。外部 event stream、相手への receipt、永続 ledger は作らない。既存 conductor の `send.started` / `dispatched`、最終検証前のログ `conductor.send.started`、結果後の report `batch.sent` は別である。
+
+DTO の position はその attempt 内の occurrence、attempt ID は lifecycle instance 内、任意 reportId と conductorAgentId は現存値であり、いずれも Flow `EventId` と無条件に同一視しない。reportId の空文字と不在を保持する。commit 時の参照・frozen ID / payload は watch owner が持ち、user / report 内容を DTO に複製しない。`Contract.lean` の `stepOperatorMarker` は lease guard と marker list の局所射影だけ。`ContractChecks.lean` と TS test の有限例は一致の根拠であって、TS / Lean 全入力同値ではない。Lean の `Nat` と TS の `number` / string ID の変換・同一性は未定義。
+
+| 関心 | 対応 / 未接続 |
+|---|---|
+| selector → 開始 | selection core の位置を queue が実参照へ戻し、commit / 再検証後に runner が DTO を作る。DTO 全 occurrence の有限 runtime 例を検査するが、Flow 全 member coverage の証明ではない。 |
+| hold → 開始 | hold core は queue gate を決め、runner は既存 queue を選択する。gate から send / 外部配送は導けない。 |
+| send 結果 → ack | 既存結果処理が report ID を ack core / watch 保存に渡す。ack は相手 conductor の回答 receipt ではない。未完了 report retry は新 attempt、reconnect / ack retry は開始ではない。 |
+| `Flow.Observation.dispatched` | **unmapped**。marker 後に call の throw / callable proxy / process crash が起き、本体未到達でも marker が残り得る。#855 / ADR の実開始の意味を論理 marker に読み替えず、marker の存在から実開始、provider 受理・完了、各 SDK 試行を証明しない。 |
+| 主体間 handoff | UDS の queue 受理、watch の poll / persist / operator queue、operator 自身の model send は別端点。ID の cross-process correlation、全 trace refinement・公平性・exactly-once は未証明。 |
+
+marker 失敗は checked transition の state 代入前で、runner は agent を呼ばず、finish 済み user を rollback せず未送信参照を隔離し reservation release / lease settle / confirmation を各1回試みる。report の durable freeze は巻き戻さない。`holdUnsent` は best effort であり、cleanup failure や process crash を含む無条件の保持・解放保証ではない。重複 marker の effect 再生成と `abortUnsent` の guard は既存挙動を変更していない。
+
+## operator watch ack の局所契約
+
+`packages/operator-agent/src/watch/ack-transition-core/index.ts` の `createAckState` / `stepAck` と、同じディレクトリの `OperatorAckContract.initialState` / `step` は、1 回の ack 処理の状態・試行数・次操作を対応させる。`operator-watch-ack.ts` の `retryOperatorWatchAcknowledgement` が effect を実行する。これは内部モジュールの export であり npm package の公開 API は追加しない。
+
+| 上部・実行層の関心 | 対応と限界 |
+|---|---|
+| `NoAutomaticInputReplay` | `unmapped`。ack core は user input や送信を扱わず、上部の非再送性を証明しない。実行層は ack のみ再試行するが、この局所契約だけでは runner 全体の挙動を導けない。 |
+| `ResumeWatchPreservesReportHold` / operator の `ReleaseIndependent` | `unmapped`。hold・解除操作をこの core は持たない。 |
+| `NoEventLoss` など合成性質 | `unmapped`。保存、配信、プロセス間 handoff を含む上部性質は局所 ack の結果から導けない。 |
+| ack の成功 / 失敗・待機結果 | `stepAck` / `OperatorAckContract.step` の局所対応。実 Error、callback の例外、時間、EOF / signal、保存と lock は async adapter と呼出側に残る。effect 実行や永続化の成功を Lean は保証しない。 |
+
+`ContractChecks.lean` の `#guard` は初期 state と具体的な列（初回成功、失敗後の待機と停止、2 回失敗後の成功、4 回失敗と terminal 再開始）に限る。探索ではなく、列の長さは最大 9 event、試行数 0〜4、retry 数 0〜3、待機は 5,000 ms の例である。`index.test.ts` に同じ列を並記する。`initialStart` は開始の 1 遷移だけの定理で、`#print axioms` は `propext` のみ。これは全 trace の性質や TS との同値性ではない。`operator-watch-ack.test.ts` は実 adapter と既存 waiter の個別ケースを検査し、runtime 全体の網羅を主張しない。
+
+**境界型の C**: Lean の計数は `Nat`、TS の `AckState` は `number` であり、不正な値を実行時に拒否しない。対応を主張するのは初期状態から adapter が effect に応じて結果を返す列であり、任意の外部生成 state についての同値性は未検証。未接続とズレは失敗条件にしない。
+
+## operator hold の局所契約
+
+`packages/operator-agent/src/dispatch/hold-transition-core/index.ts` の `stepHold` と同居する `OperatorHoldContract.step` は conversation / report の2 gate と setter に対して次 state と OR の edge を返す。`createOperatorDispatchQueue` が二つの値の唯一の process-local owner であり、`setConversationHold` / `setHold` は core の結果を適用して `updateHold` で report の実移動と通知を行う。同期 listener の再入・例外、held / pending の実参照・順序・件数、clock、送信・保存・lock は core の外。edge が `unchanged` でも通知する。npm の公開 export は追加していない。
+
+| 関心 | 対応と未接続 |
+|---|---|
+| `ResumeWatchPreservesReportHold` | `/resume-watch` は実行層から `setConversationHold(false)` を呼ぶ。下部の gate 更新は手動 gate を保持するが、上部の操作全体・観測・trace への接続は `unmapped`。 |
+| operator の `ReleaseIndependent` | 二つの gate は局所的に独立だが、retry、frozen、他主体の lease 等は下部に含まれず、上部の性質全体は `unmapped`。 |
+| `held` の粒度 | operator は最後の gate 解除で物理 held report を pending に戻す。Flow の抽象 `held` と物理 queue を直接同一視しない。既存の [`Composition.md`](Ensemble/AsIs/Composition.md) は operator 物理 held を隠す候補観測を記録しているが、全操作の観測忠実性は未証明。 |
+| selection・送信・ack・保存 | `unmapped`。gate 操作から配信の成功・停止後の回復を導かない。#855 の命題も変更しない。 |
+
+`ContractChecks.lean` の4行の表は4 state × 2 setter × 2 boolean 値の16単一遷移を固定値で計算する。`index.test.ts` は同じ表を TS で検査する。Boolean の組合せには網羅的だが、任意 trace・queue・TS/Lean の機械的同値性の証明ではない。型付き TS 呼出しの値と tag を前提とし、不正な JavaScript 値の実行時拒否は追加していない。queue と縦経路のテストは有限の runtime 観測であり、実 provider・process 間の保証ではない。
+
+## operator selector の局所契約
+
+`packages/operator-agent/src/dispatch/selection-transition-core/index.ts` の `selectPriority` と同居する `OperatorSelectionContract.selectPriority` は、呼出側が用意する分岐別の位置列から user / focus / OQ / continuation / normal・aged / fallback の優先順位を選ぶ。結果は `none` / `user` / 候補位置・理由・continuation 使用であり、送信を意味しない。内部 module の export であり、npm の新しい export はない。
+
+| 関心 | 対応と限界 |
+|---|---|
+| 候補の順序 | 外側の `selectOperatorDispatchBatch` は現行どおり分岐ごとに filter / stable sort し、元候補の位置を射影する。同一候補が複数の列に現れてよく、dedup しない。focus / continuation の一致は元候補順。`reportType === 'open_question'` と `priority === 'open_question'` は別条件。 |
+| 候補構築・実参照 | queue / selector が session grouping、時刻、ready latch と deadline metadata、frozen retry、実参照、UTF-8 byte 制限、選択後の current 判定を持つ。ready user があっても候補構築の latch は従来どおり行い、byte 超過時に report へ fallback しない。counterfactual の latch は別の WeakSet を使う。 |
+| `ScheduledDispatches` 等の上部性質 | 局所 core は選択後の commit・send 開始・結果・観測・公平性を扱わず `unmapped`。#855 の全体性質、主体間 event contract、保存や停止の保証は導かない。 |
+| frozen / retry | session ごとの候補と ready 期限は外部で準備する。上部 `frozen` / 単一 `retry` と operator の session ごとの意味・期限は粒度が異なり、全体の観測対応は未接続。既存 [`Composition.md`](Ensemble/AsIs/Composition.md) も参照。 |
+
+`ContractChecks.lean` の12個の `#guard` と `index.test.ts` の対応表は、分岐優先と重複位置等の固定有限例であり、全入力・全 trace の TS/Lean 同値性ではない。TypeScript の位置は `number`、Lean は `Nat` で、不正な外部生成値を拒否する validator はない。実行層が同じ候補配列から生成した有効な位置の射影を前提とする。候補順の正本は外側であり、Lean は時計や sort の数値意味をモデル化しない。
+
+公開 `selectOperatorDispatchBatch` の `number` には `NaN` や ±`Infinity` も入る。有限値に限定・正規化せず、元の分岐別 comparator を保つ。`operator-dispatch.test.ts` は NaN で共通 sort と分岐別 sort が異なる具体例、±Infinity と tie、複数件 batch の実参照を runtime で確認する。通常 runner での非有限値への到達性や外部 consumer の存在は未確認で、これらを defect と断定しない。

@@ -1,0 +1,157 @@
+import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
+import type { JsonObject } from '@earendil-works/pi-ai';
+import type { MessageElement, PromptModule } from '@modular-prompt/core';
+import { renderJudgePrompt, type JudgeContext } from './prompt.js';
+import { extractJudgeVerdict, type JudgeVerdict } from './verdict.js';
+
+/** These limits reject incomplete input rather than silently truncating it. */
+export const JUDGE_INPUT_LIMITS = { dispatchBytes: 32 * 1024, operationBytes: 32 * 1024, historyBytes: 48 * 1024 } as const;
+
+export type JudgeHistoryMessage =
+  | { role: 'assistant'; name?: string; content: string }
+  | { role: 'tool'; name: string; toolCallId: string; content: string };
+
+export interface ModelJudgeInput {
+  /** Caller assertion: no dispatch, operation or history information was omitted or truncated. */
+  complete: boolean;
+  dispatch: { content: string; name?: string };
+  cwd: string;
+  operation: { name: string; input: JsonObject };
+  history: JudgeHistoryMessage[];
+}
+
+export interface ModelJudgeOptions {
+  /** Pi's registry owns model discovery and provider authentication. */
+  registry: Pick<ModelRegistry, 'find' | 'streamSimple'>;
+  provider?: string;
+  model?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** Trusted, caller-supplied policy additions. */
+  policy?: PromptModule<JudgeContext>;
+}
+
+export type JudgeFailureReason =
+  | 'incomplete_input' | 'input_too_large' | 'model_unconfigured' | 'model_unavailable'
+  | 'invalid_configuration' | 'model_failure' | 'invalid_response' | 'timeout' | 'aborted';
+export type ModelJudgeResult = JudgeVerdict | { outcome: 'defer'; reason: JudgeFailureReason };
+
+function isJsonValue(value: unknown, seen = new Set<object>(), depth = 0): boolean {
+  if (depth > 64) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || seen.has(value)) return false;
+  if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return false;
+  seen.add(value);
+  let valid = true;
+  if (Array.isArray(value)) {
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    if (value.length > JUDGE_INPUT_LIMITS.operationBytes || Reflect.ownKeys(value).length !== value.length + 1) valid = false;
+    else for (let index = 0; index < value.length; index++) {
+      const descriptor = descriptors[String(index)];
+      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)
+        || !isJsonValue(descriptor.value, seen, depth + 1)) { valid = false; break; }
+    }
+  } else {
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    valid = Reflect.ownKeys(value).every((key) => typeof key === 'string'
+      && descriptors[key]?.enumerable === true && 'value' in descriptors[key]
+      && isJsonValue(descriptors[key].value, seen, depth + 1));
+  }
+  seen.delete(value);
+  return valid;
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasOnlyKeys(value: object, keys: string[]): boolean {
+  return Reflect.ownKeys(value).every((key) => typeof key === 'string' && keys.includes(key));
+}
+
+function prepareInput(input: ModelJudgeInput): { messages: MessageElement[]; operation: string; cwd: string } | JudgeFailureReason {
+  try {
+    if (!input || !isJsonValue(input) || !hasOnlyKeys(input, ['complete', 'dispatch', 'cwd', 'operation', 'history'])
+      || input.complete !== true || !nonempty(input.dispatch?.content) || !nonempty(input.cwd)
+      || !hasOnlyKeys(input.dispatch, ['content', 'name'])
+      || !nonempty(input.operation?.name) || !input.operation.input || typeof input.operation.input !== 'object'
+      || Array.isArray(input.operation.input) || !hasOnlyKeys(input.operation, ['name', 'input'])
+      || Object.keys(input.operation.input).length === 0 || !Array.isArray(input.history)
+      || (input.dispatch.name !== undefined && !nonempty(input.dispatch.name))) return 'incomplete_input';
+    if (input.history.some((message) => !message || !['assistant', 'tool'].includes(message.role)
+      || !hasOnlyKeys(message, message.role === 'tool' ? ['role', 'name', 'toolCallId', 'content'] : ['role', 'name', 'content'])
+      || typeof message.content !== 'string' || (message.name !== undefined && !nonempty(message.name))
+      || (message.role === 'tool' && (!nonempty(message.name) || !nonempty(message.toolCallId))))) return 'incomplete_input';
+    const operation = JSON.stringify(input.operation);
+    if (Buffer.byteLength(input.dispatch.content, 'utf8') > JUDGE_INPUT_LIMITS.dispatchBytes
+      || Buffer.byteLength(operation, 'utf8') > JUDGE_INPUT_LIMITS.operationBytes
+      || Buffer.byteLength(JSON.stringify(input.history), 'utf8') > JUDGE_INPUT_LIMITS.historyBytes
+      || Buffer.byteLength(input.cwd, 'utf8') > JUDGE_INPUT_LIMITS.operationBytes
+      || Buffer.byteLength(input.dispatch.name ?? '', 'utf8') > JUDGE_INPUT_LIMITS.dispatchBytes) return 'input_too_large';
+    const messages: MessageElement[] = [
+      { type: 'message', role: 'user', ...(input.dispatch.name ? { name: input.dispatch.name } : {}), content: input.dispatch.content },
+      ...input.history.map((message): MessageElement => message.role === 'tool'
+        ? { type: 'message', role: 'tool', name: message.name, toolCallId: message.toolCallId, kind: 'text', value: message.content }
+        : { type: 'message', role: 'assistant', ...(message.name ? { name: message.name } : {}), content: message.content }),
+    ];
+    return { messages, operation, cwd: input.cwd };
+  } catch {
+    return 'incomplete_input';
+  }
+}
+
+/** Assess explicitly supplied data. This API does not observe or authorize Pi tool calls. */
+export async function judgeModelOperation(input: ModelJudgeInput, options: ModelJudgeOptions): Promise<ModelJudgeResult> {
+  const prepared = prepareInput(input);
+  if (typeof prepared === 'string') return { outcome: 'defer', reason: prepared };
+  if (!options || !nonempty(options.provider) || !nonempty(options.model) || !options.registry) {
+    return { outcome: 'defer', reason: 'model_unconfigured' };
+  }
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    return { outcome: 'defer', reason: 'invalid_configuration' };
+  }
+  if (options.signal?.aborted) return { outcome: 'defer', reason: 'aborted' };
+
+  let model;
+  try { model = options.registry.find(options.provider, options.model); } catch { return { outcome: 'defer', reason: 'model_failure' }; }
+  if (!model) return { outcome: 'defer', reason: 'model_unavailable' };
+
+  const controller = new AbortController();
+  let cancelReason: 'timeout' | 'aborted' = 'aborted';
+  const onAbort = () => { cancelReason = 'aborted'; controller.abort(); };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => { cancelReason = 'timeout'; controller.abort(); }, timeoutMs);
+  try {
+    // Recheck after listener registration to avoid missing cancellation between checks.
+    if (options.signal?.aborted) onAbort();
+    const { system, user } = renderJudgePrompt(prepared, options.policy);
+    if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
+    const cancelled = new Promise<ModelJudgeResult>((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve({ outcome: 'defer', reason: cancelReason }), { once: true });
+    });
+    const request = (async (): Promise<ModelJudgeResult> => {
+      try {
+        const message = await options.registry.streamSimple(model, {
+          systemPrompt: system,
+          messages: [{ role: 'user', content: user, timestamp: Date.now() }],
+        }, { signal: controller.signal, maxTokens: 1024, maxRetries: 0 }).result();
+        if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
+        if (message.stopReason !== 'stop' || message.content.some((part) => part.type === 'toolCall')) {
+          return { outcome: 'defer', reason: message.stopReason === 'error' ? 'model_failure' : 'invalid_response' };
+        }
+        const text = message.content.filter((part) => part.type === 'text').map((part) => part.text).join('');
+        return extractJudgeVerdict(text) ?? { outcome: 'defer', reason: 'invalid_response' };
+      } catch {
+        return { outcome: 'defer', reason: controller.signal.aborted ? cancelReason : 'model_failure' };
+      }
+    })();
+    return await Promise.race([request, cancelled]);
+  } catch {
+    return { outcome: 'defer', reason: controller.signal.aborted ? cancelReason : 'invalid_configuration' };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}

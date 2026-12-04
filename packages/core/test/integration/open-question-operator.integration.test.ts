@@ -20,6 +20,7 @@ import type { Profile } from '../../src/profile/types.js';
 import * as worktreeModule from '../../src/worktree/worktree.js';
 import {
   createInProcessAcpBridge,
+  STANDARD_PERMISSION_PARAMS,
   PING_SYSTEM_PROMPT,
   TEST_ISSUE,
   TEST_WORKTREE,
@@ -48,6 +49,7 @@ import { permissionRequestFixtures } from '../fixtures/permission-request-fixtur
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 const PING_PROFILE: Profile = {
+  conductor: { backend: 'cursor' },
   agents: {
     ping: { prompt: { instructions: [PING_SYSTEM_PROMPT] } },
   },
@@ -55,6 +57,7 @@ const PING_PROFILE: Profile = {
 };
 
 const IMPLEMENTER_PROFILE: Profile = {
+  conductor: { backend: 'cursor' },
   agents: {
     implementer: { prompt: { instructions: [PING_SYSTEM_PROMPT] } },
   },
@@ -101,8 +104,10 @@ vi.mock('../../src/conductor/cursor-sdk-conductor-agent.js', () => ({
 
 describe('open question / operator flow integration', () => {
   let isolatedRepoRoot = '';
+  let observedPhase: string | undefined;
 
   beforeEach(() => {
+    observedPhase = undefined;
     vi.spyOn(issueContextModule, 'fetchIssueContext').mockResolvedValue({
       issue: TEST_ISSUE,
       title: 'Integration open question',
@@ -135,6 +140,9 @@ describe('open question / operator flow integration', () => {
   });
 
   afterEach(async () => {
+    if (observedPhase !== undefined) {
+      console.info(`open-question phase=${observedPhase} cursorFactory=${mockCreateCursorSdkConductorAgentFactory.mock.calls.length > 0} create=${mockCreate.mock.calls.length > 0} send=${mockSend.mock.calls.length > 0}`);
+    }
     vi.restoreAllMocks();
     if (isolatedRepoRoot) {
       await rm(isolatedRepoRoot, { recursive: true, force: true });
@@ -194,7 +202,7 @@ describe('open question / operator flow integration', () => {
     const sessionPromise = runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: isolatedRepoRoot,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       continueOnConductorError: true,
@@ -206,8 +214,12 @@ describe('open question / operator flow integration', () => {
     });
 
     try {
+      observedPhase = 'uds:first-send-start';
       await firstSendStarted.promise;
+      expect(mockCreateCursorSdkConductorAgentFactory).toHaveBeenCalledOnce();
+      expect(mockCreate).toHaveBeenCalledOnce();
       let socketPath: string | undefined;
+      observedPhase = 'uds:resume-store';
       await vi.waitFor(async () => {
         const resumeStore = await loadSessionResumeStore(
           sessionResumeStorePath({
@@ -237,8 +249,10 @@ describe('open question / operator flow integration', () => {
           params: { text, delivery: 'idle' },
         });
 
+      observedPhase = 'uds:read-initial';
       await expect(getLastMessage()).resolves.toEqual({ message: null });
       finishFirstSend.resolve();
+      observedPhase = 'uds:first-response';
       await vi.waitFor(async () => {
         await expect(getLastMessage()).resolves.toMatchObject({
           message: {
@@ -248,11 +262,14 @@ describe('open question / operator flow integration', () => {
         });
       });
 
+      observedPhase = 'uds:enqueue-second';
       await expect(sendOperatorMessage('Please elaborate.')).resolves.toEqual({
         queued: true,
         delivery: 'idle',
       });
+      observedPhase = 'uds:second-send-start';
       await secondSendStarted.promise;
+      observedPhase = 'uds:read-during-second';
       const beforeSecondCompletion = await getLastMessage();
       expect(beforeSecondCompletion.message).toMatchObject({
         text: 'first conductor response',
@@ -261,6 +278,7 @@ describe('open question / operator flow integration', () => {
       expect(beforeSecondCompletion.message?.at).toEqual(expect.any(Number));
 
       finishSecondSend.resolve();
+      observedPhase = 'uds:second-response';
       await vi.waitFor(async () => {
         await expect(getLastMessage()).resolves.toMatchObject({
           message: {
@@ -270,11 +288,14 @@ describe('open question / operator flow integration', () => {
         });
       });
 
+      observedPhase = 'uds:enqueue-failure';
       await expect(sendOperatorMessage('Please try once more.')).resolves.toEqual({
         queued: true,
         delivery: 'idle',
       });
+      observedPhase = 'uds:failure-recorded';
       await failedSendRecorded.promise;
+      observedPhase = 'uds:read-after-failure';
       await expect(getLastMessage()).resolves.toMatchObject({
         message: {
           text: 'second conductor response',
@@ -283,9 +304,11 @@ describe('open question / operator flow integration', () => {
       });
     } finally {
       shutdown.abort();
+      observedPhase = 'uds:shutdown';
       await sessionPromise.catch(() => {});
       unsubscribe();
     }
+    observedPhase = undefined;
   });
 
   it('delivers operator answer via event queue after ask_human (not follow-up prompt)', async () => {
@@ -320,7 +343,7 @@ describe('open question / operator flow integration', () => {
     const result = await runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       bindOperatorInput: operator.bindOperatorInput,
@@ -393,7 +416,7 @@ describe('open question / operator flow integration', () => {
     const result = await runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: REPO_ROOT,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       bindOperatorInput: operator.bindOperatorInput,
@@ -447,7 +470,7 @@ describe('open question / operator flow integration', () => {
     const result = await runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: REPO_ROOT,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 1,
       permissionPipeline: new PermissionPipeline({}),
       bindOperatorInput: operator.bindOperatorInput,
@@ -507,7 +530,7 @@ describe('open question / operator flow integration', () => {
     const sessionPromise = runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: isolatedRepoRoot,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       sessionLogger,
@@ -519,16 +542,21 @@ describe('open question / operator flow integration', () => {
     });
 
     try {
+      observedPhase = 'idle:first-send-start';
       await initialSendStarted;
+      expect(mockCreateCursorSdkConductorAgentFactory).toHaveBeenCalledOnce();
+      expect(mockCreate).toHaveBeenCalledOnce();
       expect(operatorApi).toBeDefined();
       expect(operatorApi!.submit('wait until the current turn ends', {
         delivery: 'idle',
       })).toBe(true);
 
+      observedPhase = 'idle:hold';
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(mockSend).toHaveBeenCalledTimes(1);
 
       releaseInitialSend();
+      observedPhase = 'idle:second-send';
       await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2));
       expect(String(mockSend.mock.calls[1]![0])).toContain(
         'wait until the current turn ends',
@@ -542,12 +570,15 @@ describe('open question / operator flow integration', () => {
       ).toMatchObject({ delivery: 'idle' });
 
       operatorApi!.submit('/exit');
+      observedPhase = 'idle:session-end';
       await sessionPromise;
     } finally {
       releaseInitialSend();
       operatorApi?.submit('/exit');
+      observedPhase = 'idle:cleanup';
       await sessionPromise.catch(() => {});
     }
+    observedPhase = undefined;
   });
 
   it('cancels an active conductor run for interrupt delivery and then sends the message', async () => {
@@ -585,7 +616,7 @@ describe('open question / operator flow integration', () => {
     const sessionPromise = runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: isolatedRepoRoot,
-      profile: { workers: [] },
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       registerProcessSignalHandlers: false,
@@ -621,6 +652,7 @@ describe('open question / operator flow integration', () => {
   it('sends permission.pending event then resolves via resolve_permission', async () => {
     const bridge = await createInProcessAcpBridge(undefined, {
       requestPermissionOnPrompt: true,
+      permissionParams: STANDARD_PERMISSION_PARAMS,
     });
 
     let sendCount = 0;
@@ -647,7 +679,7 @@ describe('open question / operator flow integration', () => {
     const result = await runConductorSession({
       issueUrl: TEST_ISSUE.url,
       repoRoot: REPO_ROOT,
-      profile: PING_PROFILE,
+      profile: { ...PING_PROFILE, conductor: { backend: 'cursor' } },
       maxTurns: 10,
       permissionPipeline: new PermissionPipeline({
         policy: { allowTools: [], allowReadOnlyTools: false },
@@ -934,7 +966,10 @@ describe('open question / operator flow integration', () => {
           result: 'permission interrupted',
         };
       }
-      if (message.includes('## worker 失敗')) {
+      if (
+        message.includes('## worker 失敗') ||
+        message.includes('## worker ラウンド失敗')
+      ) {
         workerFailureMessage = message;
         return {
           runId: 'run-failure',
@@ -962,7 +997,7 @@ describe('open question / operator flow integration', () => {
       disablePermissionDeadlockMonitor: true,
     });
 
-    expect(workerFailureMessage).toContain('## worker 失敗');
+    expect(workerFailureMessage).toContain('## worker ラウンド失敗');
     expect(workerFailureMessage).toContain('ACP quota exceeded');
     expect(result.workerFailures).toEqual([
       expect.objectContaining({
@@ -982,6 +1017,9 @@ describe('open question / operator flow integration', () => {
         )
         .map((event) => event.type),
     ).toEqual(['permission.pending', 'permission.cleanup', 'worker.failed']);
+    expect(events.find((event) => event.type === 'worker.failed')).toMatchObject({
+      failure: { scope: 'round', failureStage: 'round' },
+    });
     const cleanup = events.find((event) => event.type === 'permission.cleanup');
     expect(cleanup).toMatchObject({
       reason: 'worker.failed',

@@ -2,11 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AcpClient } from '../acp/acp-client.js';
 import { createInProcessStreamPair } from '../acp/testing/stream-pair.js';
 import { startFakeAcpServer } from '../acp/testing/fake-acp-server.js';
-import {
-  PermissionBroker,
-  allowOnce,
-  deny,
-} from './permission-broker.js';
+import { PermissionBroker } from './permission-broker.js';
 
 describe('PermissionBroker', () => {
   it('bridges backend option ids through an ACP permission request', async () => {
@@ -73,7 +69,7 @@ describe('PermissionBroker', () => {
     });
   });
 
-  it('keeps legacy fallback ids when backend options are absent or unknown', async () => {
+  it('cancels instead of fabricating IDs when backend options are absent or unknown', async () => {
     const broker = new PermissionBroker({
       policy: { allowTools: ['shell'] },
     });
@@ -82,29 +78,34 @@ describe('PermissionBroker', () => {
     });
     const handler = broker.createHandler();
 
-    await expect(handler({ toolName: 'Shell' })).resolves.toEqual(allowOnce());
+    await expect(handler({ toolName: 'Shell' })).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
     await expect(
       handler({
         toolName: 'Shell',
         options: [{ optionId: 'backend-other', kind: 'unknown' }],
       }),
-    ).resolves.toEqual(allowOnce());
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
     await expect(
       denyBroker.decide({
         toolName: 'Shell',
         options: [{ optionId: 'backend-other', kind: 'unknown' }],
       }),
-    ).resolves.toEqual(deny());
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
   });
 
   it('auto-allows read-only tools via policy', async () => {
+    const onAsk = vi.fn().mockResolvedValue({ outcome: { outcome: 'cancelled' } });
     const broker = new PermissionBroker({
       policy: { allowReadOnlyTools: true },
+      onAsk,
     });
     const handler = broker.createHandler('worker-1');
+    const options = [{ optionId: 'backend-allow', kind: 'allow_once' }];
 
-    await expect(handler({ toolName: 'Read' })).resolves.toEqual(allowOnce());
-    await expect(handler({ toolName: 'Shell' })).resolves.toEqual(allowOnce());
+    await expect(handler({ toolName: 'Read', options })).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'backend-allow' } });
+    expect(onAsk).not.toHaveBeenCalled();
+    await expect(handler({ toolName: 'Shell', options })).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(onAsk).toHaveBeenCalledOnce();
   });
 
   it('denies denylisted tools', async () => {
@@ -124,6 +125,7 @@ describe('PermissionBroker', () => {
       readable: streams.serverReadable,
       writable: streams.serverWritable,
       requestPermissionOnPrompt: true,
+      permissionOptions: [{ optionId: 'backend-reject', kind: 'reject_once' }],
       onPrompt: () => ({ stopReason: 'end_turn' }),
     });
 
@@ -140,7 +142,7 @@ describe('PermissionBroker', () => {
     await client.prompt(sessionId, 'run');
 
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]).toEqual(deny());
+    expect(decisions[0]).toEqual({ outcome: { outcome: 'selected', optionId: 'backend-reject' } });
 
     await client.close();
   });
@@ -150,7 +152,7 @@ describe('PermissionBroker', () => {
       policy: { allowReadOnlyTools: false },
       onAsk: async () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
-        return allowOnce();
+        return { outcome: { outcome: 'cancelled' } };
       },
     });
 
@@ -159,7 +161,7 @@ describe('PermissionBroker', () => {
     const second = handler({ toolName: 'Write' });
 
     await Promise.all([first, second]);
-    expect(await first).toEqual(allowOnce());
-    expect(await second).toEqual(allowOnce());
+    expect(await first).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(await second).toEqual({ outcome: { outcome: 'cancelled' } });
   });
 });

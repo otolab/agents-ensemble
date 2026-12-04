@@ -28,7 +28,9 @@ import {
   resolvePiConductorProvider,
   resolveUserEnsembleRoot,
   settleConductorDispatch,
-  sendConductorWithReconnect,
+  sendOperatorWithReconnect,
+  type OperatorStartEffect,
+  type OperatorStartMember,
   type ConductorAgent,
   type ConductorAgentCreateOptions,
   type ConductorAgentHandle,
@@ -606,7 +608,7 @@ export async function runTtyConversation(options: {
       }
 
       // The watch pool resolves only after the frozen manifest is durable.
-      // Keep this path synchronous until sendConductorWithReconnect is invoked.
+      // Keep this path synchronous until the prepared agent send is invoked.
       const prepared = (() => {
         try {
           assertConductorDispatchValue(lease.payload);
@@ -630,8 +632,17 @@ export async function runTtyConversation(options: {
             throw new Error('Reserved operator input changed before send.');
           }
           const events = [...batch.events]; // references only; payload is never cloned
+          const members: OperatorStartMember[] = events.map((event, position) =>
+            event.type === 'user'
+              ? { kind: 'user', position }
+              : { kind: 'report', position, conductorAgentId: event.conductorAgentId,
+                  ...(Object.hasOwn(event, 'reportId') ? { reportId: event.reportId } : {}) },
+          );
+          const start = { domain: 'operator-agent' as const, sourceKey: batch.sourceKey, members };
+          assertConductorDispatchValue(start);
           const value = {
             prompt, events, sourceKey: batch.sourceKey, batchId: batch.batchId,
+            start,
             usedContinuation: batch.usedContinuation,
             reportIds: events.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []),
             eventTypes: events.map(event => event.type === 'user' ? 'operator.message' : `watch.${event.reportType}`),
@@ -675,9 +686,10 @@ export async function runTtyConversation(options: {
           focusState = !focused ? 'off' : batch.sourceKey === `session:${focused}` ? 'focused_session' : 'other_session';
         }
       } catch { /* missing diagnostic state must not block delivery */ }
+      let startEffect: OperatorStartEffect | undefined;
+      let markerRejected = false;
       try {
-        result = await Promise.race([
-          sendConductorWithReconnect(
+        const invocation = sendOperatorWithReconnect(
             options.agentHandle,
             prompt,
             {
@@ -750,19 +762,31 @@ export async function runTtyConversation(options: {
                 );
               },
             },
-          ).catch(() => {
-            // Keep the shared helper's rejected-promise API. This workflow owns
-            // the unknown-outcome transition and omits the raw error.
+            options.dispatchLifecycle, lease, prepared.start,
+          );
+        if (invocation.kind === 'markerRejected') {
+          markerRejected = true;
+          agentSendInFlight = false;
+          const rejection = holdUnsent(lease.attemptId, lease);
+          if (!options.operatorCanInspectRecovery) throw rejection;
+          continue;
+        }
+        if (invocation.kind === 'started') startEffect = invocation.effect;
+        result = await Promise.race([
+          invocation.result.catch(() => {
+            // Preparation and send rejections retain the existing unknown-outcome path.
             return { runId: '', status: 'send_rejected' } as ConductorSendResult;
           }),
           stopping.then(() => undefined),
         ]);
       } finally {
-        acceptingActivity = false;
-        noteNotificationError(() => status.clearActivity());
-        noteNotificationError(() => setStatus('待機中'));
-        agentSendInFlight = false;
-        noteNotificationError(() => idleCandidateMonitor.notifyActivityChanged());
+        if (!markerRejected) {
+          acceptingActivity = false;
+          noteNotificationError(() => status.clearActivity());
+          noteNotificationError(() => setStatus('待機中'));
+          agentSendInFlight = false;
+          noteNotificationError(() => idleCandidateMonitor.notifyActivityChanged());
+        }
       }
       if (prepared.batchId) {
         const completedAt = Date.now();
@@ -783,7 +807,8 @@ export async function runTtyConversation(options: {
       try { assertConductorDispatchValue(lease.payload); } catch { payloadInvalid = true; }
       try { if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch); } catch { identityInvalid = true; }
       sendCount = nextSendCount;
-      dispatchState.lastDispatchedSourceKey = prepared.sourceKey;
+      const settledSourceKey = startEffect?.observation.sourceKey ?? prepared.sourceKey;
+      dispatchState.lastDispatchedSourceKey = settledSourceKey;
       dispatchState.continuationConsumed = prepared.usedContinuation;
       const sendCompleted =
         result.status === 'finished' || result.status === 'completed';
@@ -797,7 +822,7 @@ export async function runTtyConversation(options: {
         workflow: 'operator-agent',
         backend: options.backend,
         sendCount,
-        sourceKey: prepared.sourceKey,
+        sourceKey: settledSourceKey,
         eventTypes: prepared.eventTypes,
         operatorInputTexts,
         result,

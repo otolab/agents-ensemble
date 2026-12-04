@@ -34,6 +34,28 @@ function permission(id: string): SessionEvent {
 }
 
 describe('stepConductorCore', () => {
+  it('records operator occurrences only for the matching normal send lease', () => {
+    const initial = createConductorCoreState();
+    const leased = stepConductorCore(initial, { type: 'send.requested', attemptId: 'a', id: 1, payload: null }).state;
+    const event = { type: 'operator.send.started' as const, domain: 'operator-agent' as const,
+      attemptId: 'a', sourceKey: 'session:x', members: [
+        { kind: 'user' as const, position: 0 },
+        { kind: 'report' as const, position: 1, conductorAgentId: 'x', reportId: '' },
+        { kind: 'report' as const, position: 2, conductorAgentId: 'x' },
+      ] };
+    expect(stepConductorCore(initial, event).effects).toEqual([]);
+    expect(stepConductorCore(leased, { ...event, attemptId: 'other' }).state).toBe(leased);
+    const started = stepConductorCore(leased, event);
+    expect(started.state.sendStartedAttemptId).toBe('a');
+    expect(started.effects).toEqual([{ kind: 'observation', observation: {
+      ...event, type: 'operator.send.startMarker',
+    } }]);
+    expect(stepConductorCore(started.state, event).effects).toEqual(started.effects);
+    const inboxLease = { ...leased, lease: { kind: 'send' as const, purpose: 'durableInbox' as const,
+      attemptId: 'a', payload: null } };
+    expect(stepConductorCore(inboxLease, event).effects).toEqual([]);
+  });
+
   it('rejects a non-finite computed reminder without mutating its finite input', () => {
     const state = createConductorCoreState({ dispatchHold: true, currentTime: 0, dispatchHoldReminderIntervalMs: Number.MAX_VALUE });
     expect(() => stepConductorCore(state, { type: 'tick', time: Number.MAX_VALUE })).toThrow(/non-finite/);
@@ -193,6 +215,56 @@ describe('stepConductorCore', () => {
     expect(actionEffects(heldRequestAfterShutdown.effects)).toEqual([]);
     expect(heldRequestAfterShutdown.state.lease).toBeUndefined();
     expect(heldRequestAfterShutdown.state.heldEvents).toEqual([heldEvent]);
+  });
+
+  it('observes execution shutdown without inventing a mode or revoking an issued lease', () => {
+    const payload = { text: 'accepted' };
+    const requested = stepConductorCore(createConductorCoreState(), {
+      type: 'send.requested', attemptId: '1', id: 1, payload,
+    });
+    const transferred = stepConductorCore(requested.state, { type: 'send.transferControl', attemptId: '1' });
+    const observed = stepConductorCore(transferred.state, { type: 'session.executionShutdownObserved' });
+    expect(observed.state.shutdownMode).toBeUndefined();
+    expect(observed.state.lease).toEqual({ kind: 'send', id: 1, attemptId: '1', controlOnly: true });
+    expect(actionEffects(observed.effects)).toEqual([{ type: 'stopExecution' }]);
+    const started = stepConductorCore(observed.state, {
+      type: 'send.started', attemptId: '1', sourceKey: 'initial', events: [],
+    });
+    expect(observations(started.effects)).toMatchObject([{ type: 'dispatched', attemptId: '1' }]);
+    const completed = stepConductorCore(started.state, { type: 'send.result', attemptId: '1', completed: true });
+    expect(completed.state.lease).toBeUndefined();
+    const next = stepConductorCore(completed.state, { type: 'send.requested', attemptId: '2', id: 2, payload });
+    expect(actionEffects(next.effects)).toEqual([]);
+    expect(next.state.shutdownMode).toBeUndefined();
+  });
+
+  it('transfers and aborts only the matching send control', () => {
+    const payload = { value: 1 };
+    const requested = stepConductorCore(createConductorCoreState(), {
+      type: 'send.requested', attemptId: '1', id: 1, payload,
+    });
+    const wrongTransfer = stepConductorCore(requested.state, { type: 'send.transferControl', attemptId: 'other' });
+    expect(wrongTransfer.state).toBe(requested.state);
+    const transferred = stepConductorCore(requested.state, { type: 'send.transferControl', attemptId: '1' });
+    payload.value = Infinity;
+    const wrongAbort = stepConductorCore(transferred.state, { type: 'send.abortUnsent', attemptId: 'other' });
+    expect(wrongAbort.state).toBe(transferred.state);
+    const aborted = stepConductorCore(transferred.state, { type: 'send.abortUnsent', attemptId: '1' });
+    expect(aborted.state.lease).toBeUndefined();
+    expect(aborted.state.attentionAttemptId).toBeUndefined();
+  });
+
+  it('uses the supplied snapshot count for reminders without storing it', () => {
+    const state = createConductorCoreState({
+      dispatchHold: true, currentTime: 0, nextDispatchHoldReminderAt: 5,
+      dispatchHoldReminderIntervalMs: 5,
+    });
+    const tick = stepConductorCore(state, { type: 'tick', time: 5, heldEventCount: 7 });
+    expect(actionEffects(tick.effects)).toEqual([
+      { type: 'dispatchHoldReminder', heldEventCount: 7, reminderIntervalMs: 5 },
+    ]);
+    expect(tick.state.heldEvents).toEqual([]);
+    expect(() => stepConductorCore(state, { type: 'tick', time: 5, heldEventCount: -1 })).toThrow('Invalid dispatch hold reminder count');
   });
 
   it('rejects a function payload before producing a lease', () => {

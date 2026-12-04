@@ -236,6 +236,18 @@ export async function runConductorSessionDriver(
   let autonomousTurns = options.resumeStore?.autonomousTurns ?? 0;
   let dispatchBatchState: DispatchBatchState = {};
   let stopReason: IssueLoopStopReason = 'completed';
+  // Only the post-drain signal is visible here. Never infer close/exit/signal.
+  // Consume the reducer's cause-independent action at existing safe points;
+  // in particular, it does not revoke a lease issued before synchronous reentry.
+  const executionShutdownObserved = (): boolean => {
+    if (!options.shutdownSignal.aborted) return false;
+    const transition = stepConductorCore(createConductorCoreState(), {
+      type: 'session.executionShutdownObserved',
+    });
+    return transition.effects.some(effect =>
+      effect.kind === 'action' && effect.action.type === 'stopExecution',
+    );
+  };
   let lastSendResult: ConductorSendResult = options.resumeStore?.lastSendResult ?? {
     runId: '',
     status: 'finished',
@@ -409,7 +421,7 @@ export async function runConductorSessionDriver(
     return decision.decision === 'stop';
   };
 
-  if (options.shutdownSignal.aborted) {
+  if (executionShutdownObserved()) {
     stopReason = 'interrupted';
     return {
       stopReason,
@@ -431,6 +443,7 @@ export async function runConductorSessionDriver(
       });
     } catch (error) {
       if (!isAbortError(error)) throw error;
+      executionShutdownObserved();
       stopReason = 'interrupted';
       return {
         stopReason,
@@ -444,7 +457,7 @@ export async function runConductorSessionDriver(
 
   if (!options.skipInitialSend) {
     const initialPrompt = await Promise.resolve(options.initialPrompt);
-    if (options.shutdownSignal.aborted) {
+    if (executionShutdownObserved()) {
       stopReason = 'interrupted';
       return {
         stopReason,
@@ -488,7 +501,10 @@ export async function runConductorSessionDriver(
       autonomousTurns: 1,
       dispatchSource: 'initial',
       githubUpdateIds: [],
-      beforeSend: () => assertBoundaryValue(initialLease.payload),
+      beforeSend: () => {
+        assertBoundaryValue(initialLease.payload);
+        lifecycle.markSendStarted(initialLease, 'initial', []);
+      },
       isActive: () => !initialAbandoned,
       onNotificationError: noteInitialError,
       onLateSendComplete: options.onLateSendComplete,
@@ -544,7 +560,7 @@ export async function runConductorSessionDriver(
       initialSend,
       options.shutdownSignal,
     );
-    if (awaitedInitialSend.aborted || options.shutdownSignal.aborted) {
+    if (executionShutdownObserved() || awaitedInitialSend.aborted) {
       if (!initialTerminal) {
         initialAbandoned = true;
         freezeInitialLateCounts();
@@ -563,7 +579,7 @@ export async function runConductorSessionDriver(
   }
 
   while (true) {
-    if (options.shutdownSignal.aborted) {
+    if (executionShutdownObserved()) {
       inFlightOnShutdown?.();
       stopReason = 'interrupted';
       break;
@@ -580,10 +596,11 @@ export async function runConductorSessionDriver(
         });
       } catch (error) {
         if (!isAbortError(error)) throw error;
+        executionShutdownObserved();
         stopReason = 'interrupted';
         break;
       }
-      if (options.shutdownSignal.aborted) {
+      if (executionShutdownObserved()) {
         stopReason = 'interrupted';
         break;
       }
@@ -627,12 +644,7 @@ export async function runConductorSessionDriver(
 
     if (inFlightSend) {
       const awaited = await awaitWithAbort(inFlightSend, options.shutdownSignal);
-      if (awaited.aborted) {
-        inFlightOnShutdown?.();
-        stopReason = 'interrupted';
-        break;
-      }
-      if (options.shutdownSignal.aborted) {
+      if (executionShutdownObserved() || awaited.aborted) {
         inFlightOnShutdown?.();
         stopReason = 'interrupted';
         break;
@@ -727,6 +739,7 @@ export async function runConductorSessionDriver(
       });
     } catch (error) {
       if (isAbortError(error)) {
+        executionShutdownObserved();
         stopReason = 'interrupted';
         break;
       }
@@ -736,7 +749,7 @@ export async function runConductorSessionDriver(
     if (!dispatchResult) {
       continue;
     }
-    if (options.shutdownSignal.aborted) {
+    if (executionShutdownObserved()) {
       if (dispatchResult.reservation) {
         recoveryInbox.release(dispatchResult.reservation);
       }
@@ -901,6 +914,7 @@ export async function runConductorSessionDriver(
         }
         provisionalRemoval?.finish();
         provisionalHeldRemoval?.finish();
+        lifecycle.markSendStarted(lease, dispatchResult.sourceKey, batch);
       },
       workerOutcomeDispatches: workerDispatches,
       workerOutcomeFailures: workerFailures,

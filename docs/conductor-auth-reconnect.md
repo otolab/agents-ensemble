@@ -29,7 +29,7 @@ workflow 固有 queue / selector / priority / hold
   → dispatch 可能な状態なら次の selector へ
 ```
 
-send / reconnect の await 中に届いた入力は既存 queue が保持し、復帰後に workflow 固有 selector が優先順位と到着順を適用します。失敗した user input は通常 queue に戻しません。resume に失敗した closed handle へ後続入力を送ることもありません。
+send / reconnect の await 中に届いた入力は既存 queue が保持し、復帰後に workflow 固有 selector が優先順位と到着順を適用します。失敗した user input は通常 queue に戻しません。resume に失敗した closed handle へ後続入力を送ることもありません。再接続・confirmation の両方が済んでも hold や他の gate により待つことがあり、有限時間内の dispatch や provider 成功は保証しません。
 
 ## failure ごとの挙動
 
@@ -50,7 +50,7 @@ send / reconnect の await 中に届いた入力は既存 queue が保持し、�
 | operator-agent の user batch — `send()` reject | しない。`send_rejected` として agent を unavailable にする | しない | TTY では user input だけを保存する。手動 `/reconnect` が成功し、operator が状態を確認して `/recovery continue` するまで後続 dispatch を止める。Cursor の bootstrap が未完了なら、続行後の次の dispatch に compiled operator prompt を添える |
 | operator-agent の watch report のみ — 未完了 result | auth / transport に該当すれば1回 | しない | report は既存の report ID を保って5秒後に retry queue へ戻す。user input は同じ batch に入れず、inbox にも保存しない。Cursor の bootstrap が未完了なら、この既存 retry の dispatch に compiled operator prompt を添える。pending report は永続化により restart 後も再配送され得る |
 | いずれかの workflow — 手動 `/reconnect` | 明示操作で同じ agent ID の `resume` を1回。close が reject 済みなら再 close せず resume を試す | しない | 成否を `source=manual` と `status` で通知する。close failure を経た場合は cleanup 未確認も知らせる。成功しても失敗 prompt は送らず、先に立った confirmation gate は `/recovery continue` まで維持する。失敗時は後続 queue を保持して再 reconnect を待つ |
-| いずれかの workflow — shutdown 中 / shutdown intent 後 | shutdown 前に始まった resume は中断できない場合がある。shutdown 後に完了した agent は install せず close する | しない | 初回 `initialPrompt` と通常 dispatch のどちらも、driver は shutdown signal で send の待機を打ち切る。SDK の send 自体は後から settle する場合があるが、再接続・後続 dispatch・failure snapshot は開始しない。shutdown 後は queued event を dispatch せず、queue / inbox は process teardown で破棄する |
+| いずれかの workflow — shutdown 中 / shutdown intent 後 | shutdown 前に始まった resume は中断できない場合がある。shutdown 後に完了した agent は install せず close する | しない | 初回 `initialPrompt` と通常 dispatch のどちらも、driver は shutdown signal で send の待機を打ち切る。SDK の send 自体は後から settle する場合があるが、再接続・後続 dispatch・failure snapshot は開始しない。Issue Driver は lease 後の同期 callback からの shutdown 再入を send 前に再確認しないため、既に lease 済みの項目は送信開始へ進みうる。残る queue / inbox は process teardown で破棄する |
 
 Issue workflow は send の `finished` / `completed` に加えて `running` を dispatch 完了として扱います。operator-agent は `finished` / `completed` だけを完了とし、watch report のその他の status は既存の retry 契約に従います。report retry は at-least-once であり、内容 dedupe や conductor / tool 側の副作用 idempotency は提供しません。
 

@@ -40,6 +40,15 @@ export type ConductorCoreLease =
       readonly payload: BoundaryValue;
     }
   | {
+      /** The caller owns the payload after the synchronous transfer. */
+      readonly kind: 'send';
+      readonly attemptId: string;
+      readonly id: number;
+      readonly controlOnly: true;
+      readonly purpose?: never;
+      readonly payload?: never;
+    }
+  | {
       readonly kind: 'reconnect';
       readonly attemptId: string;
       readonly id: number;
@@ -58,6 +67,8 @@ export interface ConductorCoreState {
   readonly issueLoop?: IssueLoopStopInput;
   readonly queue: readonly SessionEvent[];
   readonly shutdownMode?: 'close' | 'exit' | 'signal';
+  /** Execution layer observed the post-drain shutdown signal, cause unknown. */
+  readonly executionShutdownObserved?: boolean;
   readonly sendStartedAttemptId?: string;
   readonly dispatchHold: boolean;
   /** Latest clock sample supplied through `tick`; the reducer never reads a clock. */
@@ -90,7 +101,26 @@ export interface CursorBootstrapProjection {
   readonly completedThisDriver: boolean;
 }
 
+/** Operator batch occurrences, not globally stable or durable event IDs. */
+export type OperatorStartMember =
+  | { readonly kind: 'user'; readonly position: number }
+  | { readonly kind: 'report'; readonly position: number; readonly conductorAgentId: string; readonly reportId?: string };
+
+export interface OperatorStartData {
+  readonly domain: 'operator-agent';
+  readonly sourceKey: string;
+  readonly members: readonly OperatorStartMember[];
+}
+
+/** Local pre-invocation marker; it is not an external delivery receipt. */
+export type OperatorStartObservation = OperatorStartData & {
+  readonly type: 'operator.send.startMarker';
+  readonly attemptId: string;
+};
+export type OperatorStartEffect = { readonly kind: 'observation'; readonly observation: OperatorStartObservation };
+
 export type ConductorCoreObservation =
+  | OperatorStartObservation
   | ConductorInboxCoreObservation
   | { type: 'accepted'; event: SessionEvent; stored: boolean }
   | {
@@ -117,6 +147,8 @@ export type ConductorCoreAction =
   /** The reducer forwards this payload unchanged. */
   | { type: 'startSend'; attemptId: string; payload: BoundaryValue }
   | { type: 'startReconnect'; attemptId: string }
+  /** Stop at an execution-layer safe point; this does not revoke a lease. */
+  | { type: 'stopExecution' }
   | { type: 'dispatchSelection'; result?: SelectDispatchBatchResult }
   | { type: 'dispatchGate'; allowed: boolean }
   | {
@@ -214,8 +246,9 @@ export type IssueLoopStopReason =
 export type ConductorCoreEvent =
   | { type: 'queue.arrival'; event: SessionEvent; waiterMatched: boolean }
   | { type: 'queue.remove'; events: readonly SessionEvent[] }
-  | { type: 'tick'; time: number }
+  | { type: 'tick'; time: number; heldEventCount?: number }
   | { type: 'session.shutdown'; mode: 'close' | 'exit' | 'signal' }
+  | { type: 'session.executionShutdownObserved' }
   | { type: 'dispatch.schedule'; input: DispatchScheduleOptions }
   | {
       type: 'send.requested';
@@ -224,12 +257,15 @@ export type ConductorCoreEvent =
       /** Input copied unchanged into the send lease and `startSend` action. */
       payload: BoundaryValue;
     }
+  | { type: 'send.transferControl'; attemptId: string }
+  | { type: 'send.abortUnsent'; attemptId: string }
   | {
       type: 'send.started';
       attemptId: string;
       sourceKey: string;
       events: readonly SessionEvent[];
     }
+  | (OperatorStartData & { type: 'operator.send.started'; attemptId: string })
   | {
       type: 'send.result';
       attemptId: string;
@@ -330,6 +366,10 @@ export function stepConductorCore(
 ): ConductorCoreTransition {
   switch (event.type) {
     case 'tick': {
+      if (event.heldEventCount !== undefined &&
+          (!Number.isSafeInteger(event.heldEventCount) || event.heldEventCount < 0)) {
+        throw new TypeError('Invalid dispatch hold reminder count.');
+      }
       const currentTime = event.time;
       if (!state.dispatchHold) {
         return {
@@ -371,7 +411,7 @@ export function stepConductorCore(
         effects: [
           action({
             type: 'dispatchHoldReminder',
-            heldEventCount: state.heldEvents.length,
+            heldEventCount: event.heldEventCount ?? state.heldEvents.length,
             reminderIntervalMs: state.dispatchHoldReminderIntervalMs,
           }),
         ],
@@ -409,9 +449,14 @@ export function stepConductorCore(
         effects: EMPTY_EFFECTS,
       };
     }
+    case 'session.executionShutdownObserved':
+      return {
+        state: { ...state, executionShutdownObserved: true },
+        effects: [action({ type: 'stopExecution' })],
+      };
     case 'dispatch.schedule': {
       if (
-        state.shutdownMode !== undefined ||
+        isConductorShutdown(state) ||
         state.durableInbox.stopGates.length > 0
       ) {
         return {
@@ -457,6 +502,25 @@ export function stepConductorCore(
         ],
       };
     }
+    case 'send.transferControl': {
+      const lease = state.lease;
+      if (lease?.kind !== 'send' || lease.purpose === 'durableInbox' ||
+          lease.attemptId !== event.attemptId || lease.id === undefined ||
+          'controlOnly' in lease) {
+        return { state, effects: EMPTY_EFFECTS };
+      }
+      return {
+        state: { ...state, lease: { kind: 'send', id: lease.id, attemptId: lease.attemptId, controlOnly: true } },
+        effects: EMPTY_EFFECTS,
+      };
+    }
+    case 'send.abortUnsent': {
+      if (state.lease?.kind !== 'send' || state.lease.purpose === 'durableInbox' ||
+          state.lease.attemptId !== event.attemptId) {
+        return { state, effects: EMPTY_EFFECTS };
+      }
+      return { state: { ...state, lease: undefined, sendStartedAttemptId: undefined }, effects: EMPTY_EFFECTS };
+    }
     case 'send.started': {
       if (
         state.lease?.kind !== 'send' ||
@@ -475,6 +539,25 @@ export function stepConductorCore(
             events: event.events,
           }),
         ],
+      };
+    }
+    case 'operator.send.started': {
+      if (
+        state.lease?.kind !== 'send' ||
+        state.lease.purpose === 'durableInbox' ||
+        state.lease.attemptId !== event.attemptId
+      ) {
+        return { state, effects: EMPTY_EFFECTS };
+      }
+      return {
+        state: { ...state, sendStartedAttemptId: event.attemptId },
+        effects: [observation({
+          type: 'operator.send.startMarker',
+          domain: event.domain,
+          attemptId: event.attemptId,
+          sourceKey: event.sourceKey,
+          members: event.members,
+        })],
       };
     }
     case 'send.result': {
@@ -506,7 +589,7 @@ export function stepConductorCore(
       };
     }
     case 'reconnect.requested': {
-      if (state.shutdownMode !== undefined || state.lease !== undefined) {
+      if (isConductorShutdown(state) || state.lease !== undefined) {
         return { state, effects: EMPTY_EFFECTS };
       }
       return {
@@ -721,7 +804,7 @@ export function stepConductorCore(
           action({
             type: 'idleOperatorMessageGate',
             allowed:
-              state.shutdownMode === undefined &&
+              !isConductorShutdown(state) &&
               canDispatchIdleOperatorMessageCore(state),
           }),
         ],
@@ -829,7 +912,7 @@ export function stepConductorCore(
 
       let stopReason = resolveIssueLoopStopReasonCore(input);
       const shouldStop = shouldStopIssueLoopCore(input);
-      if (state.shutdownMode !== undefined) {
+      if (isConductorShutdown(state)) {
         return {
           state,
           effects: [
@@ -1043,7 +1126,7 @@ export function stepConductorCore(
     case 'inbox.batch.start': {
       const canStart =
         event.reason === 'operatorResend'
-          ? state.shutdownMode === undefined &&
+          ? !isConductorShutdown(state) &&
             state.lease === undefined &&
             state.agentAvailable &&
             state.attentionAttemptId === undefined
@@ -1225,9 +1308,13 @@ export function applySendResultLifecycle<T extends SendResultLifecycleFields>(
   };
 }
 
+function isConductorShutdown(state: ConductorCoreState): boolean {
+  return state.shutdownMode !== undefined || state.executionShutdownObserved === true;
+}
+
 export function canDispatchConductorCore(state: ConductorCoreState): boolean {
   return (
-    state.shutdownMode === undefined &&
+    !isConductorShutdown(state) &&
     state.durableInbox.stopGates.length === 0 &&
     state.lease === undefined &&
     state.agentAvailable &&

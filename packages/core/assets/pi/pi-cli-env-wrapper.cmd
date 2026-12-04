@@ -13,6 +13,10 @@ if not defined ENSEMBLE_PI_PERMISSION_EXTENSION (
   echo [acp] builtin Pi permission extension was not configured 1>&2
   exit /b 1
 )
+if not defined ENSEMBLE_PI_SANDBOX_EXTENSION (
+  echo [acp] builtin Pi sandbox extension was not configured 1>&2
+  exit /b 1
+)
 if not defined ENSEMBLE_PI_CLI_HOME (
   echo [acp] builtin Pi CLI HOME was not configured 1>&2
   exit /b 1
@@ -21,14 +25,16 @@ if not defined ENSEMBLE_PI_CLI_HOME (
 set "piNode=%ENSEMBLE_PI_CLI_NODE%"
 set "piCli=%ENSEMBLE_PI_CLI_EXECUTABLE%"
 set "piPermissionExt=%ENSEMBLE_PI_PERMISSION_EXTENSION%"
+set "piSandboxExt=%ENSEMBLE_PI_SANDBOX_EXTENSION%"
 set "HOME=%ENSEMBLE_PI_CLI_HOME%"
 set "USERPROFILE=%ENSEMBLE_PI_CLI_USERPROFILE%"
 set "ENSEMBLE_PI_CLI_NODE="
 set "ENSEMBLE_PI_CLI_EXECUTABLE="
 set "ENSEMBLE_PI_PERMISSION_EXTENSION="
+set "ENSEMBLE_PI_SANDBOX_EXTENSION="
 set "ENSEMBLE_PI_CLI_HOME="
 set "ENSEMBLE_PI_CLI_USERPROFILE="
 set "PI_ACP_PI_COMMAND="
 
-"%piNode%" "%piCli%" -e "%piPermissionExt%" %*
+"%piNode%" "%piCli%" -e "%piSandboxExt%" -e "%piPermissionExt%" %*
 exit /b %ERRORLEVEL%

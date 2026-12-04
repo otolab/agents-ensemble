@@ -637,6 +637,26 @@ describe('AcpClient', () => {
     await client.close();
   });
 
+  it('cancels permission requests when no handler is configured', async () => {
+    const streams = createInProcessStreamPair();
+    let response: unknown;
+    startFakeAcpServer({
+      readable: streams.serverReadable,
+      writable: streams.serverWritable,
+      requestPermissionOnPrompt: true,
+      onPermissionResponse: (decision) => { response = decision; },
+    });
+    const client = AcpClient.create({ readable: streams.clientReadable, writable: streams.clientWritable });
+    try {
+      await client.connect();
+      const sessionId = await client.newSession('/tmp');
+      await client.prompt(sessionId, 'run tool');
+      expect(response).toEqual({ outcome: { outcome: 'cancelled' } });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('propagates permission response write failures to the caller', async () => {
     const streams = createInProcessStreamPair();
     const client = AcpClient.create(

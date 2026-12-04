@@ -44,6 +44,10 @@ export function ensureBuiltinPiConfig(
       fileURLToPath(new URL('../../assets/pi/permission-config.json', import.meta.url)),
       join(permissionDir, 'config.json'),
     ],
+    [
+      fileURLToPath(new URL('../../assets/pi/sandbox-config.json', import.meta.url)),
+      join(agentDir, 'pi-sandbox.json'),
+    ],
   ];
   for (const [source, destination] of files) {
     try {
