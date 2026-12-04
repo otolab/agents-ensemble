@@ -75,6 +75,7 @@ import { createWorkerStatusTools } from '../dispatch/worker-status-tool.js';
 import { createGetToolCallTool } from '../dispatch/get-tool-call-tool.js';
 import { createSessionUsageTools } from '../dispatch/session-usage-tool.js';
 import { createReportSessionStateTool } from '../dispatch/report-session-state-tool.js';
+import { createSessionHistoryTools } from '../dispatch/session-history-tools.js';
 import { createSetDispatchHoldTool } from '../dispatch/set-dispatch-hold-tool.js';
 import type { ConnectWorkerAcpFn } from '../dispatch/worker-acp-session.js';
 import { parseIssueUrl, type IssueRef } from '../issue/issue-ref.js';
@@ -1844,7 +1845,27 @@ async function runConductorSessionWithStartupGuard(
     },
   });
 
+  const sessionHistory = conductorBackend === 'pi'
+    ? createSessionHistoryTools({
+        openSnapshot: async () => {
+          const { openPiTranscriptHistorySnapshot } = await import('./pi-transcript-history.js');
+          return openPiTranscriptHistorySnapshot({
+            conductorAgentId: conductorAgent.agentId,
+            cwd: conductorCwd,
+            repoRoot: options.repoRoot,
+            issueUrl: options.issueUrl,
+            ...(activeLocatedResumeStore
+              ? { resumeCwds: [activeLocatedResumeStore.resumeStore.conductorCwd, activeLocatedResumeStore.resumeStore.repoRoot]
+                  .filter((cwd): cwd is string => Boolean(cwd)) }
+              : {}),
+          });
+        },
+      })
+    : undefined;
+  if (sessionHistory) startupCleanup.add(() => sessionHistory.dispose());
+
   const conductorToolRegistry = new ConductorToolRegistry();
+  if (sessionHistory) conductorToolRegistry.registerAll(sessionHistory.tools);
   conductorToolRegistry
     .registerAll(askHumanTools)
     .registerAll(answerOpenQuestionTools)
@@ -3572,6 +3593,7 @@ async function runConductorSessionWithStartupGuard(
     }
     throw error;
   } finally {
+    sessionHistory?.dispose();
     disposeOperatorInput?.();
     disposeOperatorInput = undefined;
     recoveryInbox.dispose();

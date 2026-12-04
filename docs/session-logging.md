@@ -297,6 +297,52 @@ if (units[0]) {
 
 本文、tool 引数・結果、画像、メタ記録などに対する自動 redaction はありません。返却値を共有・保存する前に利用者側でサニタイズしてください。
 
+### Pi conductor から作業単位と記録区間を読む
+
+Pi conductor には `list_work_units` と `read_session_range` を公開します。Cursor conductor と worker の transcript は対象外です。`list_work_units` は作業単位を記録順に返し、`limit` は既定20・最大100件で一覧取得全体に固定されます。一覧は境界のない旧データでは空です。巨大な ID を含む一覧も取得できるよう、一覧ページも以下と同じ JSON 文字列断片で配送します。`pageComplete` まで結合して `JSON.parse` すると `units` が得られ、`listComplete` が false なら cursor を同ツールに渡すと次ページに進めます。
+
+一覧の `snapshotId` と要素の `startEntryId` を、それぞれ `read_session_range` の `snapshotId` と `workUnitStartEntryId` に渡すと、一覧と同じ snapshot の単位を取得できます。代わりに `startEntryId` / `endEntryId` の両方を指定すれば両端を含む entry 区間を読めます。最初の境界より前も指定できます。`snapshotId` を省略した新規範囲指定は新しい snapshot を開きます。未知の作業単位や entry、逆順、曖昧な toolCall ID はエラーになります。曖昧な場合も entry ID 指定は可能です。
+
+両ツールの応答は完成した一覧や messages ではなく、1ページを JSON にした **文字列断片** `fragment` です。`offset` / `endOffset` と `totalLength` の単位は JavaScript の UTF-16 code unit です。各ページで offset 0 から順に断片を結合し、`pageComplete: true` になったら `JSON.parse` します。範囲ページからは `messages`・`records`・範囲・診断を取り出せます。JSON escape の途中で分かれることもありますが、Unicode のサロゲートペアは分割しません。範囲の `pageComplete: true` でも `rangeComplete: false` なら cursor は次の core ページを指します。次ページの offset は0に戻ります。`rangeComplete: true` で範囲全体の終端です。
+
+```javascript
+// call は conductor ツールを呼び、JSON text を parse して返す関数。
+let listPart = await call('list_work_units', {});
+const snapshotId = listPart.snapshotId;
+let listJson = '';
+while (true) {
+  if (listPart.offset !== listJson.length) throw new Error('missing list fragment');
+  listJson += listPart.fragment;
+  if (listPart.pageComplete) break; // 必要なら listComplete まで次ページも読む
+  listPart = await call('list_work_units', { cursor: listPart.cursor });
+}
+const units = JSON.parse(listJson).units;
+if (units.length) {
+  let part = await call('read_session_range', {
+    snapshotId,
+    workUnitStartEntryId: units[0].startEntryId,
+    limit: 20,
+  });
+  let json = '';
+  while (true) {
+    if (part.offset !== json.length) throw new Error('missing fragment');
+    json += part.fragment;
+    if (part.pageComplete) {
+      const page = JSON.parse(json); // page.messages / page.records を利用する
+      json = '';
+    }
+    if (part.rangeComplete) break;
+    part = await call('read_session_range', { cursor: part.cursor });
+  }
+}
+```
+
+範囲の `limit` は既定20・最大100の message 件数の soft 上限で、指定範囲の取得全体で固定されます。いずれのツールも cursor を渡すときは limit を省略するか同じ値を指定してください。core の call/result はページ間で分けませんが、配送断片はそのページの JSON の途中で分かれます。論理範囲と拡張後の実範囲、record 順序、診断の意味は上記 core API と同じです。後からの `context_edit` を適用したモデル入力の再構成ではありません。
+
+一覧と範囲の text 応答自体、および text の JSON escape と cursor を含む Pi adapter の結果全体を各16 KiB以下にします。呼び出し側が追加する出力、provider の制限やモデルの context window まで保証するものではありません。codemode 経由で結果を大量にまとめて表示すると、codemode 自体の出力制限により切り詰められることがあります。
+
+snapshot は conductor session ごとに最大4個、無使用10分で失効し、容量が必要なときは10分前でも LRU 順に退避します。期限の整理はアクセス時に行います。終了・再起動後も利用できません。失効後は一覧から選び直すか、entry 区間を新しい snapshot で最初から取り直してください。古い cursor で続きを別 snapshot に移すことはできません。直近以外のページへの再試行は固定 snapshot の先頭から再生するため、深いページほど時間と core 内の cursor 数が増えます。最大4個は snapshot 数の制限であり、巨大な snapshot や一時ページを含む厳密なメモリ使用量の上限ではありません。
+
 `ensemble session export <conductorAgentId> --output <dir>` は、保存 session をオフライン調査向けの bundle にまとめます。出力先は新規 directory に限り、既存 directory や file を上書きしません。`manifest.json` には session の識別情報と ensemble / CLI version、入力 source の状態、bundle 内相対 path、byte size、SHA-256 を記録します。manifest 自身は hash の一覧から除外します。SessionResumeStore は元 JSON を raw copy し、登録 worker ごとに上限なし reader 結果 JSON と元 transcript path を出力します。Issue session の `session/usage.json` には記録済み run 履歴とその概算累計を出力します（[usage の読み方](session-metrics.md#35-再開をまたぐ-usage-履歴)）。旧 session は `not-recorded` で、ゼロ消費とは区別します。workspace session はこの履歴に未対応です。`session-state.yaml` / `open-questions.yaml`、必要なら `--include-tool-calls` の `.tool-calls` も収録します。指定した `--summary` / `--harness-log` はそのままコピーします。
 
 Pi conductor history は Issue の canonical slug または workspace の保存先を読み、resume・history list・export で同じ確定済み transcript を参照します。legacy hash / project transcript は runtime で探索・コピーせず、migration tool が特定できたものだけを明示的に copy します。

@@ -91,6 +91,8 @@ import type {
 import { createMockConductorGetUsage } from '../testing/mock-conductor-get-usage.js';
 import type { ConductorToolResult } from './conductor-tool.js';
 import type { ConductorAgentCreateOptions } from './conductor-agent.js';
+import { piConductorSessionDir } from './pi-conductor-session-dir.js';
+import { toPiCodingAgentTools } from './conductor-tool-pi-adapter.js';
 import { SessionOwnership } from '../session/session-ownership.js';
 
 const TEST_ISSUE = {
@@ -4048,6 +4050,105 @@ process.stdin.on('data', chunk => {
       compactionCount: 1,
     });
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
+  });
+
+  it('registers Pi history tools and restores a recorded work unit through their Pi adapter', async () => {
+    let tools: ConductorAgentCreateOptions['customTools'];
+    mockCreate.mockImplementationOnce(async (agentOptions) => {
+      tools = agentOptions.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    const huge = '本文😀\\"\n'.repeat(8000);
+    const hugeId = 'x'.repeat(20_000);
+    const endId = 'y'.repeat(20_000);
+    mockSend.mockImplementationOnce(async () => {
+      const time = '2027-01-01T00:00:00.000Z';
+      const item = (id: string, parentId: string | null, message: object) => ({ type: 'message', id, parentId, timestamp: time, message });
+      const transcript = [
+        { type: 'session', version: 3, id: 'agent-test', cwd: repoRoot, timestamp: time },
+        item('a', null, { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'report_session_state', arguments: { statusLine: '作業開始', workUnitStart: true } }], timestamp: 1, api: 'anthropic-messages', provider: 'anthropic', model: 'fixture', usage: {}, stopReason: 'toolUse' }),
+        item(hugeId, 'a', { role: 'toolResult', toolCallId: 'call', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 1 }),
+        item('large', hugeId, { role: 'user', content: [{ type: 'text', text: huge }], timestamp: 1 }),
+        item(endId, 'large', { role: 'user', content: [{ type: 'text', text: 'end' }], timestamp: 1 }),
+      ];
+      const dir = piConductorSessionDir({ cwd: repoRoot, issueUrl: TEST_ISSUE.url });
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'history.jsonl'), transcript.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+      const piTools = toPiCodingAgentTools(tools!);
+      const list = piTools.find((tool) => tool.name === 'list_work_units')!;
+      const read = piTools.find((tool) => tool.name === 'read_session_range')!;
+      const invoke = async (tool: typeof list, args: object) => {
+        const result = await tool.execute('call-id', args as never, undefined, undefined, undefined as never);
+        const response = result.content[0]!.text;
+        expect(Buffer.byteLength(response)).toBeLessThanOrEqual(16 * 1024);
+        expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(16 * 1024);
+        return JSON.parse(response);
+      };
+      let listed = await invoke(list, {});
+      const snapshotId = listed.snapshotId;
+      let listText = '';
+      let listFragments = 0;
+      while (true) {
+        expect(listed.offset).toBe(listText.length);
+        listText += listed.fragment;
+        listFragments++;
+        if (listed.pageComplete) break;
+        listed = await invoke(list, { cursor: listed.cursor });
+      }
+      expect(listFragments).toBeGreaterThan(1);
+      const unit = JSON.parse(listText).units[0];
+      expect(unit.startEntryId).toBe(hugeId);
+      expect(unit.endEntryId).toBe(endId);
+      let part = await invoke(read, { snapshotId, workUnitStartEntryId: unit.startEntryId, limit: 1 });
+      let text = '';
+      const pages: any[] = [];
+      let fragments = 0;
+      while (true) {
+        expect(part.offset).toBe(text.length);
+        text += part.fragment;
+        fragments++;
+        if (part.pageComplete) { pages.push(JSON.parse(text)); text = ''; }
+        if (part.rangeComplete) break;
+        part = await invoke(read, { cursor: part.cursor });
+      }
+      expect(fragments).toBeGreaterThan(3);
+      const messages = pages.flatMap((page) => page.messages);
+      expect(messages.map((entry: any) => entry.entryId)).toEqual(['a', hugeId, 'large', endId]);
+      expect(messages[2].entry.message.content[0].text).toBe(huge);
+      return { runId: 'history', status: 'finished', result: 'done' };
+    });
+    await runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, conductorCwd: repoRoot,
+      profile: { conductor: { backend: 'pi' }, workers: [] },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
+    });
+    await expect(tools!.list_work_units!.execute({})).rejects.toThrow('shutdown');
+  });
+
+  it('disposes history tools when Pi startup fails', async () => {
+    let tools: ConductorAgentCreateOptions['customTools'];
+    mockCreate.mockImplementationOnce(async (agentOptions) => {
+      tools = agentOptions.customTools;
+      throw new Error('injected startup failure');
+    });
+    await expect(runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { conductor: { backend: 'pi' }, workers: [] },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
+    })).rejects.toThrow('injected startup failure');
+    await expect(tools!.list_work_units!.execute({})).rejects.toThrow('shutdown');
+  });
+
+  it('does not register Pi history tools for a Cursor conductor', async () => {
+    mockSend.mockResolvedValue({ runId: 'cursor', status: 'finished', result: 'done' });
+    await runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { conductor: { backend: 'cursor' }, workers: [] },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
+    });
+    const tools = mockCreate.mock.calls[0]![0].customTools;
+    expect(tools?.list_work_units).toBeUndefined();
+    expect(tools?.read_session_range).toBeUndefined();
   });
 
   it('persists and observes a work-unit start without changing the status display', async () => {
