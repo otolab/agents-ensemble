@@ -33,7 +33,7 @@ const command = `printf 'TARGET=%s/fixture-target/marker\\n' "$PI_CODING_AGENT_D
 const runnerCommand = 'printf no > "$PI_CODING_AGENT_DIR/fixture-target/marker"';
 const justification = 'Write the isolated fixture marker.';
 const normalize = (value: string) => value.replace(/\s+/gu, ' ');
-type Case = 'retry-allow' | 'retry-deny' | 'grant-allow' | 'runner-unavailable';
+type Case = 'retry-allow' | 'retry-deny' | 'retry-policy-allow' | 'retry-policy-deny' | 'grant-allow' | 'runner-unavailable';
 type PendingEvent = Extract<SessionLogEvent, { type: 'permission.pending' }>;
 
 describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXTURE_ROOT || !process.env.ENSEMBLE_TEST_CORE_STAGE)(
@@ -63,7 +63,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
       }
     });
 
-    it.each<Case>(['retry-allow', 'retry-deny', 'grant-allow', 'runner-unavailable'])(
+    it.each<Case>(['retry-allow', 'retry-deny', 'retry-policy-allow', 'retry-policy-deny', 'grant-allow', 'runner-unavailable'])(
       '%s', async (scenario) => {
         const fixtureRoot = await realpath(process.env.ENSEMBLE_TEST_FIXTURE_ROOT!);
         const tempRoot = await realpath(tmpdir());
@@ -81,6 +81,11 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         const home = join(root, 'home');
         const template = join(root, 'git-template');
         await Promise.all([mkdir(repo), mkdir(agentDir), mkdir(home), mkdir(template)]);
+        if (scenario.startsWith('retry-policy-')) {
+          const permissionDir = join(agentDir, 'extensions/pi-permission-system');
+          await mkdir(permissionDir, { recursive: true });
+          await writeFile(join(permissionDir, 'config.json'), JSON.stringify({ permission: { '*': 'ask', bash: 'allow' } }));
+        }
         const target = join(agentDir, 'fixture-target');
         await mkdir(target);
         const marker = join(target, 'marker');
@@ -114,6 +119,8 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
               tool = { name: 'bash', arguments: { command } };
             } else if (index === 1) {
               console.log('denial tool result:', body);
+              // A host that cannot start sandbox-exec has not demonstrated an OS denial.
+              expect(body).not.toContain('SANDBOX_UNAVAILABLE');
               expect(body).toContain(`TARGET=${marker}`);
               expect(body).toMatch(/operation not permitted|permission denied/i);
               expect(existsSync(marker)).toBe(false);
@@ -128,11 +135,11 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
               tool = { name: 'bash', arguments: { command } };
             } else {
               console.log('final tool result:', body);
-              if (scenario === 'retry-deny') {
+              if (scenario === 'retry-deny' || scenario === 'retry-policy-deny') {
                 expect(body).toContain('the user rejected escalating');
                 expect(existsSync(marker)).toBe(false);
               } else {
-                if (scenario === 'retry-allow') expect(body).toContain('one-shot escalation');
+                if (scenario.startsWith('retry-')) expect(body).toContain('one-shot escalation');
                 expect(existsSync(marker)).toBe(true);
               }
             }
@@ -189,7 +196,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         let sessionId: string | undefined;
         let workerId: string | undefined;
         const selectedIds = new Set<string>();
-        const selected: Array<{ id: string; title: string; option: string }> = [];
+        const selected: Array<{ id: string; title: string; option: string; modelCalls: number }> = [];
         const fake: ConductorAgent = {
           agentId: 'fixture-conductor',
           async send(message) {
@@ -217,9 +224,9 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
               if (existsSync(marker)) throw new Error('marker exists while approval is pending');
               let name: string | undefined;
               if (title.startsWith('Sandbox escalation:')) {
-                if (scenario !== 'retry-allow' && scenario !== 'retry-deny') throw new Error(`unexpected escalation: ${title}`);
+                if (!scenario.startsWith('retry-')) throw new Error(`unexpected escalation: ${title}`);
                 if (!normalize(title).includes(normalize(command))) throw new Error(`escalation command missing: ${title}`);
-                name = scenario === 'retry-deny' ? 'Deny' : 'Allow once';
+                name = scenario.endsWith('deny') ? 'Deny' : 'Allow once';
               } else if (title.startsWith('Sandbox directory grant:')) {
                 if (scenario !== 'grant-allow' || !title.includes(target)) throw new Error(`unexpected grant: ${title}`);
                 name = 'Allow once';
@@ -235,7 +242,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
               const option = options.find((item) => item.name === name);
               if (!option) throw new Error(`missing ${name} option: ${JSON.stringify(options)}`);
               selectedIds.add(id);
-              selected.push({ id, title, option: name });
+              selected.push({ id, title, option: name, modelCalls: calls });
               const result = await tools!.resolve_permission!.execute({ requestId: id, decision: 'select', optionId: option.optionId });
               expect(result.structuredContent).toMatchObject({ requestId: id, workerId, optionId: option.optionId, name });
               console.log('conductor permission selection:', JSON.stringify({ id, workerId, sessionId, option, result }));
@@ -288,13 +295,24 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         console.log('worker response:', responseText);
         expect(responseText).toContain(`fixture completed ${scenario}`);
         expect(JSON.parse(await readFile(join(agentDir, 'pi-sandbox.json'), 'utf8'))).toEqual({ approvalMode: 'human' });
-        if (scenario === 'retry-deny') {
-          expect(responseText).toContain('Pi input UI request is not supported in ACP yet; cancelling it.');
-          expect(selected.filter((entry) => entry.title.startsWith('Sandbox escalation:')).map((entry) => entry.option)).toEqual(['Deny']);
-          expect(existsSync(marker)).toBe(false);
-        } else if (scenario === 'retry-allow') {
-          expect(selected.filter((entry) => entry.title.startsWith('Sandbox escalation:')).map((entry) => entry.option)).toEqual(['Allow once']);
-          expect(await readFile(marker, 'utf8')).toBe('no');
+        if (scenario.startsWith('retry-')) {
+          const phase = (n: number) => selected.filter((entry) => entry.modelCalls === n).map((entry) => {
+            if (entry.title.startsWith('Sandbox escalation:')) return `sandbox:${entry.option}`;
+            if (entry.title.startsWith('Permission Required') && /tool\s*:\s*bash/u.test(entry.title)) return 'permission:bash:Yes';
+            throw new Error(`unexpected retry confirmation: ${entry.title}`);
+          });
+          const policyAllows = scenario.startsWith('retry-policy-');
+          expect(phase(2)).toEqual(policyAllows ? [] : ['permission:bash:Yes']);
+          expect(phase(3)).toEqual([
+            ...(policyAllows ? [] : ['permission:bash:Yes']),
+            `sandbox:${scenario.endsWith('deny') ? 'Deny' : 'Allow once'}`,
+          ]);
+          if (scenario.endsWith('deny')) {
+            expect(responseText).toContain('Pi input UI request is not supported in ACP yet; cancelling it.');
+            expect(existsSync(marker)).toBe(false);
+          } else {
+            expect(await readFile(marker, 'utf8')).toBe('no');
+          }
         } else if (scenario === 'grant-allow') {
           expect(selected.filter((entry) => entry.title.startsWith('Sandbox directory grant:')).map((entry) => entry.option)).toEqual(['Allow once']);
           expect(await readFile(marker, 'utf8')).toBe('no');

@@ -55,7 +55,7 @@ conductor が単独で許可してはいけない操作を、仕組みとして�
 | pi-sandbox | 実行中にどこまで書き込めるか（OS による強制） |
 | ensemble の broker | 拡張の確認を conductor・オペレータに届け、答えを拡張に返す |
 
-複数の層が同じ対象を扱う場合（書き込み範囲、bash の扱いなど）は、同じ操作に二重の確認が出ないよう、既定の設定を組み合わせて整える。
+複数の層が同じ対象を扱う場合（書き込み範囲、bash の扱いなど）は、不要な確認の重複を減らすことを意図する。ただし現在の固定版と初回設定では、permission-system の surface / tool と sandbox の確認が重なりうる。確認削減のために利用者の設定を上書きしたり原版を改変したりせず、この現状を受容する。実測と保証しない範囲は [builtin Pi worker の動作制限](../builtin-pi-worker-restrictions.md) を参照する（[Issue #1000](https://github.com/otolab/agents-ensemble/issues/1000)）。
 
 ### 設定の正本
 

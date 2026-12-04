@@ -42,6 +42,19 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 - pi-permission-system の `No, provide reason` は後続の理由入力を pi-acp が扱えないため非提示・選択不可。原本は内部に保持し、conductor 向けの `request.raw` は加工済みと明示する。sandbox の `Deny` は後続入力が未対応でも明示的な拒否として選べる。
 - 未知の select は名前から意味を推測せず、提示候補から直接選択する。未知 ID や曖昧な allow/deny はエラーで pending を保持する。キャンセルは別の結果であり、架空 ID は返さない。pi-sandbox の directory grant の `Allow once` は現在のリクエスト終了まで有効。
 
+### 同梱拡張の組合せと確認の実測
+
+固定版 Pi・未改変 pi-sandbox 0.5.0 と初回の permission-system `ask` / sandbox `human` を組み合わせる。確認の重複を取り除くために利用者の既存設定を上書きしたり、拡張を改変したりはしない。[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) の確認削減は設計上の意図であり、現在の組合せで確認が常に一度だけになる保証ではない。
+
+結合テストで確認した範囲（すべての操作の回数を意味しない）：
+
+- cwd 内の `write` と `edit` はそれぞれ permission-system の確認が1回。許可時は変更され、拒否時は変更されない。cwd 内の `bash` は permission-system による拒否までを確認している。
+- `includeGitRoot: false` の `workspace-write` で cwd 外に `write` → `sandbox_grant_write` → `write` を行う fixture は、順に permission-system の write `external_directory_write`、write tool、grant `external_directory`、grant tool、sandbox grant（`Allow once` / `Deny`）、write `external_directory_write`、write tool の計7確認。sandbox の grant を拒否した場合は対象を作らない。permission-system の surface と tool による確認は別々であり、他の操作の確認回数はこれから推定できない。
+- 上記 grant は broker の直接選択と `allow` / `deny` の両方を確認。human 承認中、sandbox のレビュー入口 `ModelRegistry.complete` は呼ばれなかった。これは grant fixture の観測で、他の承認方式や全操作の証明ではない。
+- 親子を模した2つの実 Pi ACP session で、親・子とも sandbox の `bash` / `write` / `edit` が登録され、子の permission-system 確認が親 inbox と broker に転送されることを確認した。子のセッション許可は別の子や親に波及しない。この試験は実 subagent tool による子の生成や conductor 全体の動作を証明しない。
+
+昇格 retry の実 OS での確認回数・順序や結果は、対象環境でのテスト結果を参照する。sandbox runner 自体を起動できない環境では、対象操作が OS に拒否されたとは扱わない。CI の対応と実行条件は [testing-strategy.md](testing-strategy.md) を参照する。permission-system の authorizer chain と sandbox のモデル審査を組み合わせた場合は対象外（[Issue #1003](https://github.com/otolab/agents-ensemble/issues/1003)）。
+
 ### 保留と停滞
 
 - conductor が dispatch hold 中は、`permission.pending` も保留される。
@@ -53,6 +66,6 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 - **OS sandbox は完全な隔離を保証しない。** builtin worker の通常 bash などは既定で OS sandbox を使うが、対象外の経路や書込みを許可する root がある。pi-permission-system は実行前の判定で、実行中の振る舞いは制限しない。対象・実測・限界は [sandbox の限界](builtin-pi-worker-security-limits.md) を参照する。
 - **env は子プロセスに継承される。** 原版 sandbox は credential 名による絞込みを行わず、読み取れるファイル等からの取得も防げない。詳細は [sandbox の限界](builtin-pi-worker-security-limits.md) を参照する。
 - **ネットワークは制限しない。**
-- **他の拡張は隔離しない。** agentDir や project に追加した拡張は、利用者の権限で動く。
+- **他の拡張は隔離しない。** agentDir や project に追加した拡張は、利用者の権限で動く。通常構成では `bash` / `write` / `edit` の所有者が sandbox と一致し、明示的に同名 tool を登録する競合は `session/new` が失敗することを固定版で確認している。しかし、任意の欠落・遅延登録・所有者不一致を検出して必ず起動を拒否する汎用ガードはない（[Issue #1022](https://github.com/otolab/agents-ensemble/issues/1022)）。
 - **`!command` は permission 処理を通らない。** Pi の設定に書いた `!command` は、conductor のプロセスの shell で実行される（[settings.md](settings.md)）。
 - **MCP server が行う操作は制限しない。** MCP server は server 側の権限で動く（[config.md](config.md)）。

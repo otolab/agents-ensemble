@@ -120,6 +120,22 @@ integration / e2e は副作用のあるプロセスや共有状態を避ける�
 
 PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-auth-login.e2e.test.ts` は実 CLI を起動し、Pi の `ModelRuntime.login` と Cursor の `Cursor.auth.login` だけを preload fixture で置き換える。Pi 経路では表示された OAuth URL を確認してから PTY に authorization code を入力し、fake runtime が受け取った値と CLI の完了表示を検証する。Cursor 経路は非TTYで CLI の既存 SDK login dispatch を通し、credential-free な戻り値を確認する。どちらもネットワークを使わない。Pi TTY ケースには Python 3 の `pty` と POSIX process group が必要。既存の Pi TTY suites はモデル応答と GitHub API に localhost の fixture server を使い、Git で一時 repository を用意する。`tty-close-process.e2e.test.ts` は fake GitHub / ACP 応答と一時 Git repository を使う。`issue-pi-tty-exit.e2e.test.ts` は `/exit` 後の自然終了と stdio MCP child 回収、`issue-pi-tty-close.e2e.test.ts` は `/close`・child 回収・保存済み Pi session の `--continue`、稼働中の別 CLI による同時再開拒否と SIGKILL 後の保存済み session からの再開、`tty-close-process.e2e.test.ts` は CLI session teardown・worker child 終了・worktree 保持を確認する。
 
+## builtin Pi の両拡張：検証対応
+
+以下は [Issue #1000](https://github.com/otolab/agents-ensemble/issues/1000) の対象と fixture の対応。OS 不要ケースは macOS ローカルで実行済み。Ubuntu / macOS の CI 実行結果は各 run を参照する。macOS ローカルの実 OS 試験は `sandbox-exec: sandbox_apply: Operation not permitted` で runner 起動前に失敗しており、OS 拒否・retry の実測には含めない。
+
+| 項目 | 実行済みの OS 不要確認 | 実 OS / 未検証の範囲 |
+|------|-------------------------|------------------------|
+| 1 確認回数 | cwd 内の write / edit は各1回、bash は permission 拒否まで1回。cwd 外 write → grant → write の7確認は [動作制限](builtin-pi-worker-restrictions.md#同梱拡張の組合せと確認の実測) に操作と surface を分けて記載 | 任意の操作・設定での回数は保証しない |
+| 2 拒否から retry | — | `pi-sandbox-conductor` の macOS job で OS 拒否後の ask / bash allow 各々の retry 許可・拒否を検証する。ローカルでは未実測 |
+| 3 grant / retry 引数 | grant は初回 ask の permission-system 2確認と sandbox human 確認を通し、許可・拒否の副作用を確認 | bash `sandbox_permissions` の OS 拒否後 retry は macOS job。ローカルでは未実測 |
+| 4 所有者 / 競合 | 通常構成で3 tool の sandbox 所有者を確認。明示的な同名 tool 競合3種は `session/new` を失敗させる | 任意の不一致に対する汎用ガードは [#1022](https://github.com/otolab/agents-ensemble/issues/1022) |
+| 5 子セッション | 2つの実 ACP process を親子として接続し、両者の所有者、親 inbox / broker への転送、セッション許可の分離を確認 | 実 subagent tool 自体の生成と conductor 全体の縦切りはこの fixture の対象外 |
+| 6 broker | permission-system の Yes / No と sandbox grant の Allow once / Deny を直接選択・allow/deny で検証 | sandbox retry の選択肢と conductor 縦切りは macOS job、ローカル未実測 |
+| 7 モデル審査 | human grant fixture では sandbox の `ModelRegistry.complete` の呼出しが0回で、worker の scripted model 呼出しは4回 | human の他の全経路や authorizer との接続後の組合せは未検証（[#1003](https://github.com/otolab/agents-ensemble/issues/1003)） |
+
+CI の結果 JSON は指定ケース数と各 status を確認する。前提未設定で全 skip しても成功にはしない。実 OS fixture は `SANDBOX_UNAVAILABLE` を対象操作の拒否と区別し、runner 起動不能を失敗として診断に残す。
+
 ## 明示的な skip の記録
 
 環境条件による `skip` / `skipIf` は、テストまたはこの表に次の3点を残す。
@@ -139,11 +155,11 @@ PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-au
 | `resolve-bundled-acp-bin.test.ts` の Claude / Codex optional preset ごとの `describe.skipIf` | 対応する ACP optional dependency がインストールされていない場合、その package 内の実行ファイル解決だけは確認できない。Pi adapter は通常 dependency のため常時検証する | optional dependency を含めて `pnpm install` し、対象 workspace の unit suite を再実行 |
 | CLI TTY e2e の Windows `skipIf` | Python 標準 `pty` と POSIX process group に依存し、Windows では同じ PTY 条件を提供できない | Python 3 `pty` を備えた POSIX 環境で実行。CI は Ubuntu |
 | `pi-permission-worker.integration.test.ts` の Windows `skipIf` | 固定 fixture は POSIX shell の `printf` とリダイレクトを使って marker 副作用を検証するため、Windows では同じ前提を提供できない | POSIX 環境で `pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-permission-worker.integration.test.ts` を実行。CI は Ubuntu。loader suite は Windows skip しない |
-| `pi-sandbox-permission.integration.test.ts` / `pi-subagent-forwarding.integration.test.ts` の Windows `skipIf` | 実拡張・子 process の fixture は POSIX 環境で検証する。subagent suite は heartbeat の PID 生存確認を行う | POSIX 環境で下記の手動 integration を実行。現状この2 suite は CI の個別実行対象ではない |
+| `pi-sandbox-permission.integration.test.ts` / `pi-subagent-forwarding.integration.test.ts` / `pi-sandbox-owner-probe.integration.test.ts` の Windows `skipIf` | 実拡張・子 process の fixture は POSIX 環境で検証する。subagent suite は heartbeat の PID 生存確認を行う | POSIX 環境で対象 suite を実行。CI は Ubuntu で11ケースの実行・成功を必須とする |
 | `export-session-bundle.test.ts` の symlink source test | Windows では file symlink 作成に Developer Mode または symlink privilege が必要な環境がある。権限がない場合は `EPERM` / `EACCES` で fixture を作れず、その場合だけ test が理由付きで skip する | POSIX では `pnpm --filter @agents-ensemble/core exec vitest run src/session/export-session-bundle.test.ts -t "does not follow symlink sources"`。Windows では Developer Mode を有効にするか symlink privilege のある account で同じコマンドを実行 |
 | `pi-sandbox.integration.test.ts` の Windows / fixture 未指定 skip | 原版 bash の直接 OS 試験は POSIX と、共有 tmp の外に書込み拒否対象を持つ専用 fixture が必要 | `ENSEMBLE_TEST_FIXTURE_ROOT` に専用親 directory、`TMPDIR` にその `tmp` を設定し、兄弟の `external` を用意して実行。実 OS runner が必要 |
 | `pi-permission-worker.integration.test.ts` の sandbox / linked worktree case の fixture・stage 未指定 skip | ACP 実 worker 試験は共有 tmp の外に専用 Git repo・agentDir と、未変更 asset を含む実行可能な core stage が必要 | `ENSEMBLE_TEST_FIXTURE_ROOT`、`ENSEMBLE_TEST_CORE_STAGE`、専用 `TMPDIR` を設定して POSIX で実行。実 OS runner が必要 |
-| `pi-sandbox-conductor.integration.test.ts` の macOS / fixture・stage 未指定 skip | 実 builtin worker と ConductorSession の retry・grant・runner 不可には、共有 tmp の外の専用 repo・agentDir と実行可能な core stage が必要 | macOS で `ENSEMBLE_TEST_FIXTURE_ROOT`、`ENSEMBLE_TEST_CORE_STAGE`、専用 `TMPDIR` を設定して実行。loopback model と実 OS runner を使う |
+| `pi-sandbox-conductor.integration.test.ts` の macOS / fixture・stage 未指定 skip | 実 builtin worker と ConductorSession の retry・grant・runner 不可には、共有 tmp の外の専用 repo・agentDir と実行可能な core stage が必要 | macOS で `ENSEMBLE_TEST_FIXTURE_ROOT`、`ENSEMBLE_TEST_CORE_STAGE` を設定して実行。worker の `TMPDIR` は process の共有 tmp を使い、拒否対象はその外に置く。CI は macOS で6ケースの実行・成功を必須とし、runner が利用できなければ失敗する |
 | `.github/scripts/pack-executable-wrapper.test.mjs` の POSIX 条件 skip | POSIX の実行ビットと `.sh` launcher の検証は Windows に適用できず、Windows runtime は `.cmd` を使う | POSIX 環境で `pnpm test:release-workflow` を実行。CI は Ubuntu |
 | `scripts/pi/cached-auth.test.mjs` の Linux 条件 skip | PID namespace / procfs の Linux 挙動を直接検証する2ケース | Linux 上で `node --test scripts/pi/cached-auth.test.mjs` を実行。CI 導入・対応は Issue #475 |
 
@@ -166,9 +182,10 @@ PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-au
 | Pi conductor integration | `pi-conductor.integration.test.ts`、`pi-headless-settings.integration.test.ts`、`pi-conductor-agent-registry.integration.test.ts` |
 | Pi local provider tool integration | `test/integration/pi-local-provider-tool.integration.test.ts` — 127.0.0.1 限定の固定応答 fixture で conductor と builtin / BYO Pi ACP worker の tool round trip、usage・partial metadata・取消・失敗・session load を確認。usage の値は fixture の既知値であり、実 provider の実測ではない。外部 provider・認証情報は使わない。worker 縦切りは実行可能な `pi` の symlink を使うため Windows で skip（POSIX CI で実行） |
 | Builtin Pi permission integration | `test/integration/pi-permission-worker.integration.test.ts`、`test/integration/pi-permission-loader.integration.test.ts`、`test/integration/pi-permission-cleanup.integration.test.ts` — 実 builtin adapter / Pi CLI / ensemble permission と loopback model を用いた ask・deny・副作用、直接指定 extension の loader 失敗、cleanup の retry・診断と失敗報告を検証。認証や実 provider は不要。worker suite は Windows で skip、loader と cleanup suite は skip しない。CI は Ubuntu で3 suite を実行 |
+| Builtin Pi sandbox coexistence | Ubuntu: `pi-sandbox-owner-probe` / `pi-sandbox-permission` / `pi-subagent-forwarding` の11ケースと worker の OS 不要5ケース。macOS: `pi-sandbox-conductor` の実 OS 6ケース。各 job は対象ケースの全 skip を含む未実行を失敗とする。loopback model を使い、外部認証は不要 |
 | CLI TTY e2e | `tty-close-process.e2e.test.ts`、`issue-pi-tty-exit.e2e.test.ts`、`issue-pi-tty-close.e2e.test.ts` |
 
-固定版の実 select と forwarding を追加検証するときは、`pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-sandbox-permission.integration.test.ts test/integration/pi-subagent-forwarding.integration.test.ts` を POSIX 環境で実行する。前者は directory grant の select と後続の write を、後者は idle 親への実転送、待機中の終了、subagent 単位の session grant を検証する。どちらも loopback model を使い、外部 provider 認証や OS sandbox の実効性は検証しない。この2 suite は現状 CI の個別実行対象に含まれない。
+固定版の実 select と forwarding を個別検証するときは、`pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-sandbox-permission.integration.test.ts test/integration/pi-subagent-forwarding.integration.test.ts` を POSIX 環境で実行する。前者は directory grant の select と後続の write を、後者は idle 親への実転送、待機中の終了、subagent 単位の session grant を検証する。どちらも loopback model を使い、外部 provider 認証や OS sandbox の実効性は検証しない。CI の Ubuntu job でも実行する。
 
 常時実行の integration / e2e は Fake、ローカル fixture、または隔離された Codex を使い、Cursor / GitHub 認証や `test-acp.yaml` を要求しない。PTY suite には Ubuntu runner 上の Python 3 `pty`、POSIX process group、Git が必要であり、Pi TTY suites は localhost bind も使う。Issue workflow 全体、外部サービスへ接続する実 ACP、実 Cursor SDK の suite は通常 CI の対象外。`.github/scripts` の Node tests は対象だが、`scripts/pi/cached-auth.test.mjs` は対象外である。
 

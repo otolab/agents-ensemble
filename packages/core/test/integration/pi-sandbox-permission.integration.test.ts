@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,8 @@ describe.skipIf(process.platform === 'win32')(
       const home = join(root, 'home');
       const tmp = join(root, 'tmp');
       const permissionDir = join(agentDir, 'extensions', 'pi-permission-system');
+      const reviewProbe = join(root, 'review-probe.mjs');
+      const reviewCalls = join(root, 'review-calls.txt');
       await Promise.all([
         mkdir(cwd, { recursive: true }),
         mkdir(outside, { recursive: true }),
@@ -62,10 +64,6 @@ describe.skipIf(process.platform === 'win32')(
         mkdir(tmp, { recursive: true }),
         mkdir(permissionDir, { recursive: true }),
       ]);
-      await writeFile(
-        join(permissionDir, 'config.json'),
-        JSON.stringify({ permission: { '*': 'allow' } }),
-      );
       await writeFile(
         join(agentDir, 'pi-sandbox.json'),
         JSON.stringify({
@@ -144,9 +142,24 @@ describe.skipIf(process.platform === 'win32')(
           },
         },
       }));
+      // ModelRegistry.complete is the sandbox review entry point; ordinary worker model
+      // streaming uses a separate path. Record calls without suppressing or altering them.
+      await writeFile(reviewProbe, `import { writeFileSync } from 'node:fs';
+export default function(pi) {
+  pi.on('session_start', (_event, ctx) => {
+    let calls = 0;
+    const registry = ctx.modelRegistry;
+    const original = registry.complete.bind(registry);
+    writeFileSync(process.env.I1000_REVIEW_CALLS, '0');
+    registry.complete = (...args) => {
+      writeFileSync(process.env.I1000_REVIEW_CALLS, String(++calls));
+      return original(...args);
+    };
+  });
+}`);
       await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
         apiKeys: { [provider]: 'fixture-not-a-credential' },
-        extensions: [sandboxEntry],
+        extensions: [sandboxEntry, reviewProbe],
       }));
 
       const config = {
@@ -174,6 +187,7 @@ describe.skipIf(process.platform === 'win32')(
             USERPROFILE: home,
             TMPDIR: tmp,
             NODE_DISABLE_COMPILE_CACHE: '1',
+            I1000_REVIEW_CALLS: reviewCalls,
           },
         },
       );
@@ -191,13 +205,27 @@ describe.skipIf(process.platform === 'win32')(
           inbox.fulfillPermission(message.id, outcome.decision);
           return;
         }
-        const option = message.request.options?.find((item) => item.name === choice);
-        if (!option) throw new Error(`Missing sandbox option: ${choice}`);
-        observed.push(option.name!);
+        const sandbox = message.request.options?.some((item) => item.name === 'Allow once');
+        const desired = sandbox ? choice : 'Yes';
+        const option = message.request.options?.find((item) => item.name === desired);
+        if (!option) throw new Error(`Missing expected option: ${desired}`);
+        const raw = message.request.raw as { toolCall?: { rawInput?: { title?: string } } };
+        const title = raw.toolCall?.rawInput?.title ?? '';
+        if (sandbox) {
+          expect(title).toContain('Sandbox directory grant:');
+          expect(existsSync(marker)).toBe(false);
+          observed.push(`sandbox:grant:${desired}`);
+        } else {
+          expect(title).toContain('Permission Required');
+          const tool = /tool\s*:\s*(\w+)/u.exec(title)?.[1];
+          const surface = /surface\s*:\s*(\w+)/u.exec(title)?.[1] ?? 'tool';
+          if (!tool) throw new Error(`Permission tool missing: ${title}`);
+          observed.push(`permission:${tool}:${surface}`);
+        }
         await tools.resolve_permission.execute({
           requestId: message.id,
-          decision,
-          ...(decision === 'select' ? { optionId: option.optionId } : {}),
+          decision: sandbox ? decision : 'select',
+          ...(!sandbox || decision === 'select' ? { optionId: option.optionId } : {}),
         });
       });
 
@@ -215,9 +243,20 @@ describe.skipIf(process.platform === 'win32')(
       const session = await client.newSession(cwd);
       const result = await client.prompt(session, 'Run the fixture tools.');
       expect(result.stopReason).toBe('end_turn');
-      expect(observed).toEqual([choice]);
+      expect(observed).toEqual([
+        'permission:write:external_directory_write', 'permission:write:tool',
+        'permission:sandbox_grant_write:external_directory', 'permission:sandbox_grant_write:tool',
+        `sandbox:grant:${choice}`,
+        'permission:write:external_directory_write', 'permission:write:tool',
+      ]);
       expect(pipeline.pending.size).toBe(0);
       expect(requestCount).toBe(4);
+      expect(await readFile(reviewCalls, 'utf8')).toBe('0');
+      // Each model response is the scripted worker loop, not an extra review-model call.
+      expect(modelRequests[0]).toContain('Run the fixture tools.');
+      for (let i = 1; i < modelRequests.length; i++) expect(modelRequests[i]).toContain(`fixture-${i}`);
+      expect(modelRequests[1]).toContain('[sandbox: file access denied under workspace-write mode]');
+      expect(JSON.parse(await readFile(join(permissionDir, 'config.json'), 'utf8'))).toEqual({ permission: { '*': 'ask' } });
       expect(modelRequests.join('\n')).toContain(
         granted ? 'Granted write access' : 'the user rejected the directory grant',
       );
