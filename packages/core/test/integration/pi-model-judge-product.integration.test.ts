@@ -27,9 +27,15 @@ describe('builtin Pi model judge product wrapper', () => {
       const pid = Number(/extension-loaded pid=(\d+)/u.exec(lifecycle)?.[1]);
       if (!pid) return;
       const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      // ACP close observes the adapter, not its Pi RPC descendant. Wait for
+      // the fixture-owned PID to exit before removing its Windows cwd; fail
+      // explicitly if shutdown is not confirmed rather than suppressing EBUSY.
       const states = [alive()];
       for (let i = 0; i < 3 && states.at(-1); i++) { await new Promise((resolve) => setTimeout(resolve, 500)); states.push(alive()); }
-      console.log('Windows Pi shutdown diagnostic:', JSON.stringify({ pid, states, shutdownHook: lifecycle.includes('session-shutdown') }));
+      const finalLifecycle = await readFile(join(currentRoot, 'lifecycle.txt'), 'utf8');
+      const shutdownHook = finalLifecycle.includes('session-shutdown');
+      console.log('Windows Pi shutdown diagnostic:', JSON.stringify({ pid, states, shutdownHook }));
+      if (states.at(-1) || !shutdownHook) throw new Error('Pi process shutdown was not confirmed after ACP close');
     } } : currentClient };
     root = ''; server = undefined; client = undefined;
     await cleanupPiPermissionResources(resources);
