@@ -70,7 +70,7 @@ exec "$ENSEMBLE_PI_CLI_NODE" "$ENSEMBLE_PI_CLI_EXECUTABLE" -e "$ENSEMBLE_PI_SAND
         const id = extractYamlScalar(message, 'id'); const event = pending.find((entry) => entry.permission.id === id); if (!event) throw new Error(`missing pending: ${message}`);
         delivered = message; const raw = event.permission.request.raw as { sessionId: string; toolCall: { rawInput: { title: string } } };
         const piSession = await readFile(registered, 'utf8');
-        expect(raw.sessionId).toBe(event.permission.request.sessionId); expect(raw.sessionId).toBeTruthy(); expect(raw.toolCall.rawInput.title).toContain(piSession); expect(raw.toolCall.rawInput.title).toContain('Model judge connection failed'); expect(raw.toolCall.rawInput.title).toContain('does not establish the judge connection or authorize any operation');
+        expect(raw.sessionId).toBe(event.permission.request.sessionId); expect(raw.sessionId).toBeTruthy(); expect(raw.toolCall.rawInput.title).toContain(piSession); expect(raw.toolCall.rawInput.title).toContain('Model judge connection failed'); expect(raw.toolCall.rawInput.title).toContain('authorizer ensemble-model-judge registration failed'); expect(raw.toolCall.rawInput.title).toContain('does not establish the judge connection or authorize any operation');
         expect(event.permission.workerId).toBeTruthy(); expect(beforeAck).toBe(0);
         const option = event.permission.request.options?.find((item) => item.name === 'Acknowledge receipt'); if (!option) throw new Error('missing acknowledgement option');
         if (scenario === 'shutdown') shutdown?.abort();

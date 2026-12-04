@@ -7,7 +7,7 @@ import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
 const NAME = 'ensemble-model-judge';
-const CONNECTION_FAILURE = 'Model judge connection failed: authorizer registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
+const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-model-judge registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
 const ACKNOWLEDGE = 'Acknowledge receipt';
 
 type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
