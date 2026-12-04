@@ -20,6 +20,7 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import {
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
+  resolveBundledPiJudgeExtensionPath,
   resolveBundledPiPermissionExtensionPath,
   resolveBundledPiSandboxExtensionPath,
 } from './pi-runtime.js';
@@ -939,6 +940,7 @@ describe('profileWorkersToSessionSpecs', () => {
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
         ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
         ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
+        ENSEMBLE_PI_JUDGE_EXTENSION: resolveBundledPiJudgeExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
@@ -1011,6 +1013,7 @@ describe('profileWorkersToSessionSpecs', () => {
         ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
         ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
         ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
+        ENSEMBLE_PI_JUDGE_EXTENSION: resolveBundledPiJudgeExtensionPath(),
         HOME: paths.piWorkerDir('implementer', 1),
         USERPROFILE: paths.piWorkerDir('implementer', 1),
         ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,

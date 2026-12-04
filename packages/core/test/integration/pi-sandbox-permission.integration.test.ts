@@ -256,7 +256,7 @@ export default function(pi) {
       expect(modelRequests[0]).toContain('Run the fixture tools.');
       for (let i = 1; i < modelRequests.length; i++) expect(modelRequests[i]).toContain(`fixture-${i}`);
       expect(modelRequests[1]).toContain('[sandbox: file access denied under workspace-write mode]');
-      expect(JSON.parse(await readFile(join(permissionDir, 'config.json'), 'utf8'))).toEqual({ permission: { '*': 'ask' } });
+      expect(JSON.parse(await readFile(join(permissionDir, 'config.json'), 'utf8'))).toEqual({ permission: { '*': 'ask' }, authorizerChain: ['ensemble-model-judge'] });
       expect(modelRequests.join('\n')).toContain(
         granted ? 'Granted write access' : 'the user rejected the directory grant',
       );

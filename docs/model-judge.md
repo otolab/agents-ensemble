@@ -1,8 +1,32 @@
-# 独立したモデル判定 API
+# モデル判定と builtin Pi worker
 
-> **正本:** `@agents-ensemble/core` の `judgeModelOperation` の入出力とテスト方法。
+> **正本:** `judgeModelOperation` の入出力と builtin Pi worker のモデル判定接続。
 
-この API は、呼出し側が渡したモックまたは任意の操作・文脈について、Pi の model registry を通じてモデルに評価を求める。**builtin Pi worker、permission-system、authorizer chain には接続されていない。** この API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。
+`judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は別途この API を permission-system の authorizer として使用する。
+
+## builtin Pi worker の設定と制限
+
+builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。新しい agentDir には、全 tool を `ask` とし `authorizerChain` に `ensemble-model-judge` を含む permission 設定が配置される。**既存の permission 設定は上書きしない**。既存環境で使う場合は、既存ポリシーを維持したまま `<agentDir>/extensions/pi-permission-system/config.json` の chain に名前を追加する。permission-system の `ask` が chain に到達し、モデルが defer すると後続の確認経路に進む。明示的な policy allow/deny はこの chain を経ない。
+
+モデルの設定ファイルは自動作成されない。Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi`）の `extensions/ensemble-model-judge/config.json` に、たとえば次を置く。
+
+```json
+{
+  "provider": "my-provider",
+  "model": "my-model",
+  "timeoutMs": 15000
+}
+```
+
+`provider` と `model` は同じ agentDir の Pi model registry に登録され、Pi の認証で利用できる必要がある。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。設定なし・不正・モデルや認証の不足・provider エラー・timeout・abort は defer する。dispatch、操作、履歴はモデル provider に送信され得るため、データ、送信先、料金を確認する。
+
+直近の user dispatch、対応する toolCallId と完全な操作、以後の branch 履歴を照合する。relay された要求、親 tool に属する呼出し、履歴・情報が不足する場合や表現不能な JSON は、内容を省略して判定せず defer する。tool result は承認の根拠としないが、判断に必要な履歴が欠落すれば defer する。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
+
+短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。
+
+同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は接続失敗として保持し、tool 呼出しを実行前に block する。失敗は error 通知と tool のエラー理由に表示する。競合する extension と permission 設定を修正し、worker を再起動する。これはモデルの deny や他の authorizer の判定変更ではなく、接続成立条件のガードである。chain で judge を使わない既存設定でも登録衝突時は block する。後続の同名登録失敗は既存の正規 judge を置換しない。
+
+judge の allow は permission-system の委譲制限を通るものであり、sandbox の OS 制限や `human` による retry／directory grant を解除しない。モデルの分類品質・安全性や悪意ある拡張からの完全な隔離は保証しない。sandbox の制限と確認経路は [builtin Pi worker の制約](builtin-pi-worker-restrictions.md) を参照する。
 
 ## 呼出し
 

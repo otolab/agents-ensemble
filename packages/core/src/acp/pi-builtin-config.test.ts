@@ -25,7 +25,7 @@ describe('ensureBuiltinPiConfig', () => {
       enableSkillCommands: true,
     });
     await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
-      .resolves.toEqual({ permission: { '*': 'ask' } });
+      .resolves.toEqual({ permission: { '*': 'ask' }, authorizerChain: ['ensemble-model-judge'] });
     const sandboxPath = join(agentDir, 'pi-sandbox.json');
     await expect(readFile(sandboxPath, 'utf8').then(JSON.parse))
       .resolves.toEqual({ approvalMode: 'human' });
@@ -77,6 +77,6 @@ describe('ensureBuiltinPiConfig', () => {
     await expect(readFile(settingsPath, 'utf8')).resolves.toBe(userSettings);
     await expect(readFile(join(agentDir, 'pi-sandbox.json'), 'utf8')).resolves.toBe(sandboxConfig);
     await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
-      .resolves.toEqual({ permission: { '*': 'ask' } });
+      .resolves.toEqual({ permission: { '*': 'ask' }, authorizerChain: ['ensemble-model-judge'] });
   });
 });

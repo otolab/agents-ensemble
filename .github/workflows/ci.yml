@@ -28,8 +28,17 @@ jobs:
       - name: Verify builtin Pi storage ACLs
         run: pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-session-map.test.ts
 
-      - name: Verify builtin Pi runtime on Windows
-        run: pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-runtime.test.ts
+      - name: Verify builtin Pi runtime and judge on Windows
+        run: pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-runtime.test.ts src/acp/pi-builtin-config.test.ts src/pi/model-judge
+
+      - name: Build core for Windows builtin worker
+        run: pnpm --filter @agents-ensemble/core build
+
+      - name: Verify Windows product wrapper judge write
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-model-judge-product.integration.test.ts -t "runs a write after a configured fixed-response judge allows it"
+
+      - name: Verify Pi RPC judge registration after reload on Windows
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-reload.integration.test.ts
 
       - name: Verify Pi conductor transcript cwd and resume on Windows
         run: pnpm --filter @agents-ensemble/core exec vitest run src/conductor/pi-conductor-session-file.test.ts src/conductor/pi-conductor-agent.test.ts -t "accepts a Windows cwd|keeps migrated v1 history stable"
@@ -152,7 +161,7 @@ jobs:
           node -e '
             const r = require(process.argv[1]);
             const a = r.testResults.flatMap(f => f.assertionResults);
-            if (a.length !== 11 || a.some(t => t.status !== "passed")) throw new Error(`Expected 11 executed cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
+            if (a.length !== 12 || a.some(t => t.status !== "passed")) throw new Error(`Expected 12 executed cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
           ' "$RUNNER_TEMP/pi-coexistence.json"
           pnpm --filter @agents-ensemble/core exec vitest run \
             --config vitest.config.integration.ts \
@@ -164,6 +173,27 @@ jobs:
             const a = r.testResults.flatMap(f => f.assertionResults).filter(t => /default policy asks|write ask|edit ask/.test(t.fullName));
             if (a.length !== 5 || a.some(t => t.status !== "passed")) throw new Error(`Expected 5 executed worker cases: ${a.map(t => t.status).join(", ")}`);
           ' "$RUNNER_TEMP/pi-worker-ask.json"
+
+      - name: Builtin model judge integration (OS-independent)
+        run: |
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge.json" \
+            test/integration/pi-model-judge-product.integration.test.ts \
+            test/integration/pi-judge-registration-probe.integration.test.ts \
+            test/integration/pi-judge-reload.integration.test.ts \
+            test/integration/pi-model-judge-conductor.integration.test.ts
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults);
+            for (const [name, expected] of [["builtin judge registration failure guard", 3], ["model judge registration across Pi RPC reload", 1], ["builtin model judge cancellation through ConductorSession", 3]]) {
+              const tests = a.filter(t => t.fullName.includes(name));
+              if (tests.length !== expected || tests.some(t => t.status !== "passed")) throw new Error(`${name}: ${tests.map(t => t.status).join(", ")}`);
+            }
+            const product = a.filter(t => t.fullName.includes("builtin Pi model judge product wrapper"));
+            const skipped = product.filter(t => t.status !== "passed");
+            if (product.length !== 12 || skipped.length !== 2 || skipped.some(t => t.status !== "skipped" || !/bash allow|reload re-registers/.test(t.fullName))) throw new Error(`Unexpected product results: ${product.map(t => `${t.fullName}: ${t.status}`).join("; ")}`);
+          ' "$RUNNER_TEMP/pi-judge.json"
 
       - name: CLI TTY close process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/tty-close-process.e2e.test.ts
@@ -196,6 +226,7 @@ jobs:
           ENSEMBLE_TEST_FIXTURE_ROOT: ${{ github.workspace }}/.tmp/pi-sandbox-ci
           ENSEMBLE_TEST_CORE_STAGE: ${{ github.workspace }}/packages/core
           NODE_DISABLE_COMPILE_CACHE: '1'
+          ENSEMBLE_TEST_REAL_OS: '1'
         run: |
           mkdir -p "$ENSEMBLE_TEST_FIXTURE_ROOT"
           pnpm --filter @agents-ensemble/core exec vitest run \
@@ -205,8 +236,17 @@ jobs:
           node -e '
             const r = require(process.argv[1]);
             const a = r.testResults.flatMap(f => f.assertionResults);
-            if (a.length !== 6 || a.some(t => t.status !== "passed")) throw new Error(`Expected 6 executed macOS cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
+            if (a.length !== 8 || a.some(t => t.status !== "passed")) throw new Error(`Expected 8 executed macOS cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
           ' "$RUNNER_TEMP/pi-sandbox-os.json"
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge-os.json" \
+            test/integration/pi-model-judge-product.integration.test.ts -t 'bash allow'
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults).filter(t => t.fullName.includes("bash allow"));
+            if (a.length !== 1 || a[0].status !== "passed") throw new Error(`Expected executed judge bash case: ${a.map(t => t.status).join(", ")}`);
+          ' "$RUNNER_TEMP/pi-judge-os.json"
 
   changeset-check:
     if: >-
