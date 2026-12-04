@@ -123,7 +123,7 @@ C-1 の責務表として、現行の読み書きと外部境界を対応づけ�
 
 `runTtyConversation` は選択・reservation・send lease の後、watch commit と最終検証を行い、committed batch の user / report 全 occurrence を位置付き DTO にする。user の provisional finish 後、`sendOperatorWithReconnect` は callbacks と `agent.send` の method / receiver を準備し、`markOperatorSendStarted` を呼んでから捕捉した method を一回呼ぶ。marker の observation は runner の local return であり、外部通知や delivery receipt ではない。attempt は lifecycle instance 内、position は batch 内の名前であり、reportId は存在する場合の実値を保持する。
 
-marker と agent 本体到達の間には call の throw、callable proxy、process crash 等の隙間がある。marker は provider の受理・処理・完了、SDK 内部の各試行、UDS 受理を意味せず、#855 / ADR の実 send 開始との厳密な対応も未証明。最終検証前の `conductor.send.started` ログや結果後の `batch.sent` と同一視しない。型と対応の限界は [BRIDGE](../formal/lean/BRIDGE.md#operator-の-send-開始-marker) を参照する。
+marker と agent 本体到達の間には call の throw、callable proxy、process crash 等の隙間がある。marker は provider の受理・処理・完了、SDK 内部の各試行、UDS 受理を意味せず、#855 / ADR の実 send 開始との厳密な対応も未証明。最終検証前の `conductor.send.started` ログや結果後の `batch.sent` と同一視しない。同一 attempt の重複 start は effect を再生成し、既存 `abortUnsent` は開始 field を guard しない。runner の一回の呼出し構造は API 全体の exactly-once / pre-start-only 保証ではない。型と対応の限界は [BRIDGE](../formal/lean/BRIDGE.md#operator-の-send-開始-marker) を参照する。
 
 marker 自体が失敗した場合は agent を呼ばず、finish 済み user を rollback せず参照を未送信 attention に隔離し、予約 release・lease settle / confirmation を既存 `holdUnsent` で各一回試みる。report の durable freeze は巻き戻さない。cleanup は best effort であり、process crash や cleanup failure 時の無条件の保持・解放は保証しない。helper 準備の getter 失敗と send の同期 throw / reject は従来の `send_rejected` unknown として扱う。
 
@@ -191,9 +191,9 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 
 形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send 要求の payload pass-through、inbox、operator 開始 marker の局所射影を扱う。payload-free control 移行、実 send 開始と marker の厳密対応、結果・未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
 
-## Conductor と operator のイベント契約（初版）
+## Conductor と operator のイベント契約
 
-この契約は二つの core を結ぶ意味上の境界であり、wire schema や operator core の詳細設計ではない。共有 mutable state は作らず、conductor core が conductor dispatch state の正本を持つ。operator 側は受け取った event の表示・制御を担い、conductor state の正本にはならない。
+この契約は主体間の意味上の境界であり、新たな wire schema や共有 mutable state ではない。Issue session の conductor core はその dispatch state の正本であり、operator 側が代わりに所有しない。以下の表は Issue session の operator binding・ログを含む。operator-agent 自身の model send と、別 Issue session との実 handoff は後の表で区別する。
 
 | 向き・事象 | 生成者 | 受け渡す意味 | 状態の正本 / acknowledgment の限界 |
 |---|---|---|---|
@@ -208,7 +208,33 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 | conductor → operator: reconnect lifecycle | reconnect adapter callback が `conductor.auth.reconnect` / `conductor.transport.reconnect` の attempt / succeeded / failed を発行 | `source` と reconnect 結果を伝える | availability の正本は lifecycle。成功 event は失敗 prompt の再送や attention の解除を意味しない |
 | conductor → operator: recovery attention | send settle 後に `harness.warning` を発行 | attempt / failure class と必要な確認操作を伝える。本文・raw error は通常 warning に含めない | snapshot 本文の正本は TTY の recovery inbox。warning は ack や復旧成功 receipt ではない |
 
-Core 間の abstract event identity は trace 上で受理項目を結び付けるために使えるが、現行 SessionEvent / UDS の安定 ID・再起動を跨ぐ ID として公開しない。operator と conductor の各 core は自分の state だけを更新し、相手側の状態を結果 event として受け取る。
+Core 間の abstract event identity は trace 上で受理項目を結び付けるために使えるが、現行 SessionEvent / UDS の安定 ID・再起動を跨ぐ ID として公開しない。各主体は自分の state を所有し、相手側の全 state を共有しない。以下の実行層による受け渡しを、両主体の core が直接一つの event stream を交換する実装とは見なさない。
+
+### operator-agent の局所判断と実行層
+
+operator-agent 自身の model handle に付く `ConductorDispatchLifecycle` は、別 Issue session の conductor lifecycle / queue とは別 instance である。同期コアは [ack](../packages/operator-agent/src/watch/ack-transition-core/index.ts)、[hold](../packages/operator-agent/src/dispatch/hold-transition-core/index.ts)、[selection](../packages/operator-agent/src/dispatch/selection-transition-core/index.ts) の三つの局所境界で、selection は stateless 関数である。一つの包括 reducer や新しい event bus ではない。
+
+| 局所判断・結果 | 実際の consumer と state の正本 | 次の境界と限界 |
+|---|---|---|
+| `stepHold` の2 gate と OR edge | `createOperatorDispatchQueue` が conversation / report hold と pending / held queue の唯一の process-local owner。queue が実 report の移動と同期通知を行う | `/resume-watch` は conversation gate だけを解除。手動 report gate は残る。release は配信完了ではない |
+| `selectPriority` の user / candidate 位置・理由 | `selectOperatorDispatchBatch` / queue が既存の候補構築、分岐別 filter / sort、実参照、ready latch、session FIFO、frozen retry と時計を持つ | runner は選択を受け reservation と `beginSend` を試す。選択は commit / 開始ではない。位置はその選択の配列内だけ |
+| lease と commit | lifecycle が lease / availability / attention、recovery inbox が reservation、watch pool が lock と durable pending / frozen batch / report ID・payload を所有。runner が順序と実行を担う | `retryWatchLock(commitBatch)` の成功を runner が受けた後、実参照・ID・payload を再検証し全 occurrence DTO を用意してから user provisional finish、marker / call へ進む。停止時は provisional rollback / release / `abortUnsent` を試みる。操作後にも `stopped` を返し得て、保存の成否と caller の観測は別 |
+| local marker と send 結果 | `markOperatorSendStarted` は matching non-inbox lease に start field と局所 observation を作り、runner が返却 effect の source を結果処理に使う。実行層が agent / Promise / stop race を所有 | marker は [開始 marker の節](#operator-agent-の開始-marker) のとおり実本体到達と原子的でない。結果が先なら settle、停止が先なら reservation release と confirmation を伴う `settleSend` を試み、遅れた結果で同 lease を再 settle / ack しない。外部効果は unknown |
+| send 完了 → ack | `retryOperatorWatchAcknowledgement` が `stepAck` の effect を解釈。watch pool が commit 時に捕捉した report ID で pending を lock 下で削除・保存し、queue の該当 report を discard | 初回を含め最大4回、失敗後5秒待って ack のみ retry。成功済み turn を再 send しない。ack は watch pending の保存処理であり Issue conductor の回答 receipt ではない |
+| report 未完了 → retry | runner が `Date.now() + 5_000` を watch の `recordRetry` に渡して保存し、queue `requeue` は別途 `clock.now() + 5_000` を使う | 同一 deadline や片方の正本化は決めていない。refresh による再照合も選択条件に影響しうる。report の frozen ID / membership / payload を保持し、user は通常 queue に自動再送しない。保存中の stop の観測は実際の保存成功・未実行を確定しない |
+
+committed batch の DTO は filter / dedup せず、user と report の全 occurrence を 0 始まり position で表す。report は実 `conductorAgentId` と、あれば `reportId`（空文字も保持）を持ち、本文や実参照を DTO に複製しない。attempt はその lifecycle instance 内、position はその invocation 内の値であり、durable batch ID や Flow `EventId` ではない。実 ack は捕捉した有効な report ID を使用するため、DTO に optional / 空値を保持することとは別である。
+
+`requestStop` は signal / interrupt 等で send 抑止と `stopping` を発火する。stdin EOF と `/exit` の入力終了は `inputEnded` / wake の経路であり、stop signal と同一ではない。`/exit` は attention 中には追加で `requestStop` も行う。manual reconnect は `beginReconnect` / `settleReconnect`、automatic auth / transport reconnect は availability callback であり、成功だけでは attention の解除や失敗 prompt の再送にならない。reconnect の内部 close / resume と provider の処理は局所 core の対象外である。
+
+### operator-agent と Issue session の実 handoff
+
+| 方向 / producer → consumer | 識別と受理 | 未保証・別の境界 |
+|---|---|---|
+| operator-agent → Issue conductor | `send_operator_message(conductorAgentId, text, delivery)` → 対象の live UDS `operator.message.send` → `sendOperatorMessage` → `SessionEventQueue`。JSON-RPC request ID はその要求 / 応答の相関 | `{queued:true, delivery}` は queue 受理で、選択・send 開始・読了・完了や返信ではない。operator 自身の model send がこの UDS 呼出しを自動生成するわけではない。接続断の結果は unknown、live control は停止時に保存値へ fallback しない |
+| Issue session → operator-agent | `session.observe` 等の live snapshot / 対応する保存 snapshot → watch pool の cursor / pending report 保存 → operator queue → commit / model send → captured report ID の ack | `conductorAgentId` は対象 session、`reportId` は watch report の識別。Open Question ID、JSON-RPC request ID、local attempt、Flow `EventId` と無条件に同一ではない。再起動後の未 ack replay や複数 process の同時 send は重複しうる既存 at-least-once 契約であり、cross-process correlation / exactly-once を保証しない。発言 listen は通常 snapshot fallback と別 |
+
+[UDS / watch の利用者向け正本](live-open-question-control-api.md) と [operator 入力](operator-input.md) は具体的な fallback・hold・retry の範囲を記す。[BRIDGE](../formal/lean/BRIDGE.md) は各局所コアから実行層・上部性質への対応と未接続、有限 test の根拠を分ける。
 
 ## 関連 ADR
 
@@ -218,3 +244,4 @@ Core 間の abstract event identity は trace 上で受理項目を結び付け�
 - [ADR 0091](adr/0091-conductor-uncertain-send-retry-budget.md): invocation 不明分を保守的に数える retry budget と、3単位相当の閾値での停止・operator 案内。実 invocation 数の上限ではない将来契約。marker の保存方式・commit 不明時の動作は未決。
 - [ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md): Lean を中間言語とする Phase 0 / Phase 1 の位置づけ。
 - [ADR 0087](adr/0087-conductor-dispatch-transition-core.md): transition core と execution layer の分離、trace 接続（[ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が引き継いで置き換え）。
+- [ADR 0096](adr/0096-operator-local-cores-and-send-boundary.md): operator の局所コア、near-call marker と主体間 handoff の境界。
