@@ -1011,6 +1011,7 @@ describe.skipIf(process.platform === 'win32')(
             '      piAgentDir: process.env.PI_CODING_AGENT_DIR ?? null,',
             '      permissionExtensionEnv: process.env.ENSEMBLE_PI_PERMISSION_EXTENSION ?? null,',
             '      sandboxExtensionEnv: process.env.ENSEMBLE_PI_SANDBOX_EXTENSION ?? null,',
+            '      judgeExtensionEnv: process.env.ENSEMBLE_PI_JUDGE_EXTENSION ?? null,',
             '      piAuthExists: process.env.PI_CODING_AGENT_DIR ? existsSync(join(process.env.PI_CODING_AGENT_DIR, "auth.json")) : false,',
             '    });',
             '    switch (request.type) {',
@@ -1143,6 +1144,8 @@ describe.skipIf(process.platform === 'win32')(
             spawnOptions.env?.ENSEMBLE_PI_PERMISSION_EXTENSION,
           ENSEMBLE_PI_SANDBOX_EXTENSION:
             spawnOptions.env?.ENSEMBLE_PI_SANDBOX_EXTENSION,
+          ENSEMBLE_PI_JUDGE_EXTENSION:
+            spawnOptions.env?.ENSEMBLE_PI_JUDGE_EXTENSION,
           HOME: spawnOptions.env?.HOME,
           USERPROFILE: spawnOptions.env?.USERPROFILE,
           PATH: searchPath,
@@ -1503,13 +1506,16 @@ describe.skipIf(process.platform === 'win32')(
           .filter((event) => event.type === 'get_state');
         expect(piProcessEvents.length).toBeGreaterThan(0);
         for (const event of piProcessEvents) {
-          expect((event.argv as string[]).slice(0, 4)).toEqual([
+          expect((event.argv as string[]).slice(0, 6)).toEqual([
             '-e',
             resolved.env!.ENSEMBLE_PI_SANDBOX_EXTENSION,
+            '-e',
+            resolved.env!.ENSEMBLE_PI_JUDGE_EXTENSION,
             '-e',
             resolved.env!.ENSEMBLE_PI_PERMISSION_EXTENSION,
           ]);
           expect(event.sandboxExtensionEnv).toBeNull();
+          expect(event.judgeExtensionEnv).toBeNull();
           expect(event.permissionExtensionEnv).toBeNull();
           expect(event.home).toBe(userHome);
           expect(event.userprofile).toBe(userHome);
