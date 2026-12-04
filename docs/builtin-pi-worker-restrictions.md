@@ -10,27 +10,30 @@
 
 | 層 | 何を制限するか | 判定する者 | 設定の場所 |
 |---|---|---|---|
-| builtin sandbox | bash などの実行時の OS 制限 | OS runner と sandbox policy | [sandbox の限界](builtin-pi-worker-security-limits.md) |
+| builtin sandbox | bash などの実行時の OS 制限 | OS runner と sandbox policy。隔離の外に出る確認は conductor | [sandbox の限界](builtin-pi-worker-security-limits.md) |
 | pi-permission-system | tool 呼び出しを実行してよいか（実行前の判定） | 拡張のポリシー。`ask` は authorizer chain、未解決なら conductor | `<agentDir>/extensions/pi-permission-system/config.json` |
-| harness のポリシー | ACP の permission 要求を自動で許可・拒否するか | harness | 設定項目なし（既定の判定だけ） |
-| conductor | harness が自動で判定しなかった permission 要求 | conductor | conductor のプロンプト |
+| conductor | pi-permission-system の未解決の `ask` と sandbox の `human` 確認 | conductor | conductor のプロンプト |
 | オペレータ | conductor が上げた permission 要求 | オペレータ | なし |
 
 ### pi-permission-system
 
 builtin Pi worker は `@gotgenes/pi-permission-system` の固定版を必ず読み込む。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、その他のポリシーや project の扱いは [config.md](config.md) を参照する。
 
-### harness のポリシー
+### harness のポリシーとの関係
 
-harness は、ACP の permission 要求を tool 名で自動判定する。既定では、読み取り系の tool（`read`、`grep`、`glob`、`semanticsearch`、`listmcpresources`、`fetchmcpresource`）を自動で許可し、それ以外は conductor に渡す。この判定を変える設定項目はない。
+harness は、ACP の worker 全般に対して、permission 要求を tool 名で自動判定するポリシーを持つ（読み取り系の tool を自動で許可する）。builtin Pi worker の確認は拡張の `select` から来て tool 名を持たないので、このポリシーでは許可されず、すべて conductor に届く。builtin Pi worker の承認の段には含めない。
 
 ## 承認の流れ
 
-pi-permission-system の未解決の `ask` と、pi-sandbox の昇格再試行・directory grant の `human` 承認は、拡張の確認から pi-acp と harness を経て conductor で扱う（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。ensemble は sandbox の `human` を初回配置するが、既存設定や信頼された project 設定が優先される場合もある。利用者が `auto-review` 等を選んだ場合は conductor を通る保証はない（[sandbox の限界](builtin-pi-worker-security-limits.md)）。
+承認は、worker の中の拡張・conductor・オペレータの順に、一段ずつ上がる（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。pi-permission-system の `ask` は先に authorizer chain を通り、未解決なら上の段に渡される。
+
+pi-permission-system の未解決の `ask` と、pi-sandbox の隔離外での再試行・書き込み範囲の拡大（directory grant）の `human` 確認は、拡張の確認から pi-acp と harness を経て conductor に届く。pi-sandbox の `human` 確認はモデルで判定せず、conductor が扱う。ensemble は sandbox の `human` を初回に配置するが、既存設定や信頼された project 設定が優先される場合もある。利用者が `auto-review` などを選んだ場合は、conductor を通る保証はない（[sandbox の限界](builtin-pi-worker-security-limits.md)）。
+
+`bash` のポリシーが `ask` のとき、隔離外での再試行では pi-permission-system の未解決の確認と pi-sandbox の確認が続けて届くことがある。pi-permission-system は再試行の指定（`sandbox_permissions` 引数）を区別しないためである。
 
 1. **worker の中の拡張**：pi-permission-system の `ask` は設定された authorizer chain を通り、未解決なら確認（`select`）を出す。pi-sandbox の `human` 承認も別の確認を出す。pi-permission-system の `allow` / `deny` はその場で確定する。
 2. **pi-acp**：拡張の確認を ACP の permission 要求に変換して harness に送る。選択肢はすべて `allow_once` kind になり、各選択肢の意味は名前（`Yes`、`Yes, for this session`、`No` など）でしか区別できない。
-3. **harness のポリシー**：自動で判定できるものは許可して返す。それ以外は `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。
+3. **harness**：permission 要求を `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。harness のポリシーは、tool 名を持たない builtin Pi worker の確認を許可しない。
 4. **conductor**：`resolve_permission` で判断を返す。自分の判断による拒否（拒否に相当する直接選択を含む）は明らかなミスか攻撃に類する操作に限る。それ以外は拒否が妥当と思っても拒否せず、`ask_human` の Open Question（`yes_no`、`relatedPermissionId` に pending の ID）でオペレータに判断を委ねる。
 5. **オペレータ**：Open Question に答える。`yes_no` の回答は permission の `approved` として記録され、conductor に返る。permission を実際に解決するのは、回答を受けた conductor の `resolve_permission` である。
 
@@ -44,7 +47,7 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 ### 同梱拡張の組合せと確認の実測
 
-固定版 Pi・未改変 pi-sandbox 0.5.0 と初回の permission-system `ask` / sandbox `human` を組み合わせる。確認の重複を取り除くために利用者の既存設定を上書きしたり、拡張を改変したりはしない。[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) の確認削減は設計上の意図であり、現在の組合せで確認が常に一度だけになる保証ではない。
+固定版 Pi・未改変 pi-sandbox 0.5.0 と初回の permission-system `ask` / sandbox `human` を組み合わせる。確認の重複を取り除くために利用者の既存設定を上書きしたり、拡張を改変したりはしない。確認は一度だけになるとは限らない。異なる層の確認が重なることは受け入れている（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。
 
 モデル judge を設定しない結合テストで確認した範囲（すべての操作の回数を意味しない）：
 
@@ -52,8 +55,9 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 - `includeGitRoot: false` の `workspace-write` で cwd 外に `write` → `sandbox_grant_write` → `write` を行う fixture は、順に permission-system の write `external_directory_write`、write tool、grant `external_directory`、grant tool、sandbox grant（`Allow once` / `Deny`）、write `external_directory_write`、write tool の計7確認。sandbox の grant を拒否した場合は対象を作らない。permission-system の surface と tool による確認は別々であり、他の操作の確認回数はこれから推定できない。
 - 上記 grant は broker の直接選択と `allow` / `deny` の両方を確認。human 承認中、sandbox のレビュー入口 `ModelRegistry.complete` は呼ばれなかった。これは grant fixture の観測で、他の承認方式や全操作の証明ではない。
 - 承認転送の補助試験では、2つの実 Pi ACP session を手動で親子として接続し、両者の sandbox `bash` / `write` / `edit` 所有者、子の permission-system 確認の親 inbox / broker への転送、子のセッション許可の分離を確認した。この試験は実 subagent tool による子の生成・拡張の適用や実 `ConductorSession` までの転送を証明しない。
+- macOS の実 OS では、sandbox に拒否された `bash` を `sandbox_permissions` で再試行すると、`bash` のポリシーが `ask` なら permission-system の確認と sandbox の確認（`Allow once` / `Deny`）が順に届く。`bash` が `allow` なら sandbox の確認だけが届く。`Deny` の後に続く理由の入力はキャンセルされるが、拒否として確定し、コマンドは実行されない。
 
-昇格 retry の実 OS での確認回数・順序や結果は、対象環境でのテスト結果を参照する。sandbox runner 自体を起動できない環境では、対象操作が OS に拒否されたとは扱わない。CI の対応と実行条件は [testing-strategy.md](testing-strategy.md) を参照する。permission-system の authorizer chain と sandbox のモデル審査を組み合わせた場合は対象外（[Issue #1003](https://github.com/otolab/agents-ensemble/issues/1003)）。
+他の OS での昇格 retry の確認回数・順序や結果は、対象環境でのテスト結果を参照する。sandbox runner 自体を起動できない環境では、対象操作が OS に拒否されたとは扱わない。CI の対応と実行条件は [testing-strategy.md](testing-strategy.md) を参照する。permission-system の authorizer chain と sandbox のモデル審査を組み合わせた場合は対象外（[Issue #1003](https://github.com/otolab/agents-ensemble/issues/1003)）。
 
 ### 保留と停滞
 
