@@ -40,6 +40,8 @@ pnpm install --frozen-lockfile
 
 テストレベルの定義と使い分けは [testing-strategy.md](testing-strategy.md) を参照する。
 
+Lean の CI 検査をローカルで再現するには、elan と `lean-toolchain` の版を用意し、リポジトリルートで `lake build --wfail` を実行する。TS / Lean wire の有限例を実行するコマンドと保証範囲は [Lean 形式モデルの作業規約](../formal/lean/README.md#記述と検証) を参照する。通常の TS テストには Lean は必須ではない。
+
 テスト用の `home` や `userEnsembleRoot` の指定だけでは、継承した `PI_CODING_AGENT_DIR` 等による実ユーザー設定へのアクセスを防げない。Pi setup / resource test は `env` も明示し、一時 HOME と一時 Pi / Ensemble root を使う。session test で ownership lock を扱う場合は test ごとに user root を分ける。実ユーザー設定を fixture として使わない。広範な suite を不明な環境で実行する場合は、環境を最小化した上で書き込み先を worktree と専用 temporary directory に制限し、必要な通信も個別に確認する。環境変数の隔離だけで子 process のファイル書き込みは防げない。Unix socket を使う test と localhost TCP / 実認証を使う integration・e2e は、必要な権限と検証範囲を分ける。
 
 ```bash
