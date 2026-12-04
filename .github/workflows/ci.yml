@@ -37,8 +37,8 @@ jobs:
       - name: Verify Windows product wrapper judge write
         run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-model-judge-product.integration.test.ts -t "runs a write after a configured fixed-response judge allows it"
 
-      - name: Verify Pi RPC judge registration after reload on Windows
-        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-reload.integration.test.ts
+      - name: Verify Pi RPC judge registration and session generations on Windows
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-reload.integration.test.ts test/integration/pi-judge-session-generation.integration.test.ts
 
       - name: Verify Pi conductor transcript cwd and resume on Windows
         run: pnpm --filter @agents-ensemble/core exec vitest run src/conductor/pi-conductor-session-file.test.ts src/conductor/pi-conductor-agent.test.ts -t "accepts a Windows cwd|keeps migrated v1 history stable"
@@ -182,11 +182,12 @@ jobs:
             test/integration/pi-model-judge-product.integration.test.ts \
             test/integration/pi-judge-registration-probe.integration.test.ts \
             test/integration/pi-judge-reload.integration.test.ts \
+            test/integration/pi-judge-session-generation.integration.test.ts \
             test/integration/pi-model-judge-conductor.integration.test.ts
           node -e '
             const r = require(process.argv[1]);
             const a = r.testResults.flatMap(f => f.assertionResults);
-            for (const [name, expected] of [["builtin judge registration failure guard", 3], ["model judge registration across Pi RPC reload", 1], ["builtin model judge cancellation through ConductorSession", 3]]) {
+            for (const [name, expected] of [["builtin judge registration failure guard", 3], ["model judge registration across Pi RPC reload", 1], ["model judge across Pi RPC session generations", 1], ["builtin model judge cancellation through ConductorSession", 3]]) {
               const tests = a.filter(t => t.fullName.includes(name));
               if (tests.length !== expected || tests.some(t => t.status !== "passed")) throw new Error(`${name}: ${tests.map(t => t.status).join(", ")}`);
             }
