@@ -52,6 +52,7 @@ describe('ensemble prompt modules', () => {
     expect(prompt).toContain('prompt_worker');
     expect(prompt).toContain('resolve_permission');
     expect(prompt).toContain('set_dispatch_hold');
+    expect(prompt).toContain('compaction は通常の会話とは独立した処理です。compaction の際は、その処理に対する最新の指示を優先してください。元の文章はセッションログで参照できるため、要約に細部をすべて書き残す必要はありません。');
     expect(prompt).toContain('report_session_state');
     expect(prompt).toContain('report_session_state({ statusLine: "レビューと修正を開始", workUnitStart: true })');
     expect(prompt).toContain('他のツールと同じ応答で呼び');
@@ -82,6 +83,7 @@ describe('ensemble prompt modules', () => {
     expect(prompt).toContain('**reviewer**: `reviewer`');
     expect(prompt).toContain('作業の実行は worker');
     expect(prompt).toContain('permission を要求する');
+    expect(prompt).not.toContain('compaction は通常の会話とは独立した処理です');
     expect(prompt).toContain('手順の細部は Skill（指示があれば）と Issue / PR を source of truth とする');
     expect(prompt).toContain('気づき・違和感・未解決は解決できなくても Issue に残す');
     expect(prompt).toContain('1 Issue に対応する作業ディレクトリ');
