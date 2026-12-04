@@ -167,6 +167,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（合意済み、Issue #966 の PR で実装） |
 | [0094](0094-builtin-pi-worker-permission-extension.md) | builtin Pi worker の tool permission | accepted |
 | [0095](0095-builtin-pi-worker-restriction-layers-and-escalation.md) | builtin Pi worker の制限の層と承認エスカレーション | proposed（Issue #997。#978・#994 の実装時に accepted） |
+| [0096](0096-operator-local-cores-and-send-boundary.md) | operator の局所コアと send 開始境界 | accepted |
 
 ## 追加するとき
 
