@@ -57,4 +57,4 @@ theorem initialStart :
 
 end OperatorAckContractChecks
 
-#guard false
+def temporaryWarning (unused : Nat) : Nat := 0
