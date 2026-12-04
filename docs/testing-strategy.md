@@ -130,8 +130,8 @@ PTY e2e は外部認証や `test-acp.yaml` を必要としない。`conductor-au
 | 2 拒否から retry | — | `pi-sandbox-conductor` の macOS job で OS 拒否後の ask / bash allow 各々の retry 許可・拒否を検証する。ローカルでは未実測 |
 | 3 grant / retry 引数 | grant は初回 ask の permission-system 2確認と sandbox human 確認を通し、許可・拒否の副作用を確認 | bash `sandbox_permissions` の OS 拒否後 retry は macOS job。ローカルでは未実測 |
 | 4 所有者 / 競合 | 通常構成で3 tool の sandbox 所有者を確認。明示的な同名 tool 競合3種は `session/new` を失敗させる | 任意の不一致に対する汎用ガードは [#1022](https://github.com/otolab/agents-ensemble/issues/1022) |
-| 5 子セッション | 2つの実 ACP process を親子として接続し、両者の所有者、親 inbox / broker への転送、セッション許可の分離を確認 | 実 subagent tool 自体の生成と conductor 全体の縦切りはこの fixture の対象外 |
-| 6 broker | permission-system の Yes / No と sandbox grant の Allow once / Deny を直接選択・allow/deny で検証 | sandbox retry の選択肢と conductor 縦切りは macOS job、ローカル未実測 |
+| 5 子セッション | **非該当**：現製品には worker 内の子セッションを生成する同梱・公式案内の経路がない。手動接続した2つの実 ACP process による転送・所有者・セッション許可分離の試験は補助検証 | 任意拡張による実子生成、子への拡張適用と実 conductor への承認到達は保証対象外。手動 fixture はそれらを証明しない |
+| 6 broker | 通常 worker の permission-system Yes / No と sandbox grant Allow once / Deny を実 ACP・inbox / pipeline / resolve tool で検証 | macOS job は実 `ConductorSession` で permission Yes、実 OS 拒否後の sandbox retry 許可・拒否と grant 許可を検証。permission No と grant 拒否は実 `ConductorSession` では検証していない。ローカルの実 OS retry は未実測 |
 | 7 モデル審査 | human grant fixture では sandbox の `ModelRegistry.complete` の呼出しが0回で、worker の scripted model 呼出しは4回 | human の他の全経路や authorizer との接続後の組合せは未検証（[#1003](https://github.com/otolab/agents-ensemble/issues/1003)） |
 
 CI の結果 JSON は指定ケース数と各 status を確認する。前提未設定で全 skip しても成功にはしない。実 OS fixture は `SANDBOX_UNAVAILABLE` を対象操作の拒否と区別し、runner 起動不能を失敗として診断に残す。
