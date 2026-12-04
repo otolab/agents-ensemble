@@ -26,7 +26,26 @@ describe('ensureBuiltinPiConfig', () => {
     });
     await expect(readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8').then(JSON.parse))
       .resolves.toEqual({ permission: { '*': 'ask' } });
-    await expect(readFile(join(agentDir, 'pi-sandbox.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const sandboxPath = join(agentDir, 'pi-sandbox.json');
+    await expect(readFile(sandboxPath, 'utf8').then(JSON.parse))
+      .resolves.toEqual({ approvalMode: 'human' });
+    await writeFile(sandboxPath, '{"approvalMode":"auto-review"}\n');
+    ensureBuiltinPiConfig({ agentDir });
+    await expect(readFile(sandboxPath, 'utf8')).resolves.toBe('{"approvalMode":"auto-review"}\n');
+  });
+
+  it('installs the human default even when a legacy sandbox.json exists', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-legacy-sandbox-'));
+    const agentDir = join(tempRoot, 'agent');
+    await mkdir(agentDir, { recursive: true });
+    const legacy = '{"approvalMode":"auto-review","mode":"workspace-write"}\n';
+    await writeFile(join(agentDir, 'sandbox.json'), legacy);
+
+    ensureBuiltinPiConfig({ agentDir });
+
+    await expect(readFile(join(agentDir, 'sandbox.json'), 'utf8')).resolves.toBe(legacy);
+    await expect(readFile(join(agentDir, 'pi-sandbox.json'), 'utf8').then(JSON.parse))
+      .resolves.toEqual({ approvalMode: 'human' });
   });
 
   it('preserves an existing permission policy even when settings are absent', async () => {

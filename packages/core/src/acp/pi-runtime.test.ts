@@ -20,6 +20,11 @@ import {
 } from './pi-runtime.js';
 import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return { ...actual, createRequire: vi.fn(actual.createRequire) };
+});
+
 describe('builtin Pi runtime helpers', () => {
   let tempRoot = '';
 
@@ -102,7 +107,12 @@ describe('builtin Pi runtime helpers', () => {
     const callerPath = join(tempRoot, 'app', 'entry.mjs');
     await mkdir(dirname(callerPath), { recursive: true });
     await writeFile(callerPath, '');
+    // pnpm's NODE_PATH can expose the installed package even from an empty fixture.
+    // Inject only the resolution error; other cases use the real Node resolver.
+    const missing = vi.fn(() => { throw new Error('injected MODULE_NOT_FOUND'); });
+    vi.mocked(createRequire).mockReturnValueOnce({ resolve: missing } as unknown as NodeRequire);
     expect(() => resolveBundledPiSandboxExtensionPath(pathToFileURL(callerPath))).toThrow(/could not resolve @yuru7\/pi-sandbox/);
+    expect(missing).toHaveBeenCalledWith('@yuru7/pi-sandbox/package.json');
     const packageRoot = join(tempRoot, 'node_modules', '@yuru7', 'pi-sandbox');
     await mkdir(packageRoot, { recursive: true });
     const manifestPath = join(packageRoot, 'package.json');
@@ -207,6 +217,13 @@ describe('builtin Pi runtime helpers', () => {
 
     expect(resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath))).toBe(
       wrapperPath,
+    );
+  });
+
+  it('resolves the installed original sandbox extension', () => {
+    const manifestPath = createRequire(import.meta.url).resolve('@yuru7/pi-sandbox/package.json');
+    expect(realpathSync(resolveBundledPiSandboxExtensionPath())).toBe(
+      realpathSync(join(dirname(manifestPath), 'index.ts')),
     );
   });
 

@@ -26,9 +26,9 @@ harness は、ACP の permission 要求を tool 名で自動判定する。既�
 
 ## 承認の流れ
 
-pi-permission-system の `ask` は、worker の中の拡張・harness のポリシー・conductor・オペレータの順に扱う（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。原版 pi-sandbox の既定 `auto-review` は別の承認方式であり、conductor への転送を保証しない（[sandbox の限界](builtin-pi-worker-security-limits.md)）。
+pi-permission-system の `ask` と、pi-sandbox の昇格再試行・directory grant の `human` 承認は、拡張の確認から pi-acp と harness を経て conductor で扱う（[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md)）。ensemble は sandbox の `human` を初回配置するが、既存設定や信頼された project 設定が優先される場合もある。利用者が `auto-review` 等を選んだ場合は conductor を通る保証はない（[sandbox の限界](builtin-pi-worker-security-limits.md)）。
 
-1. **worker の中の拡張**：pi-permission-system がポリシーで判定する。`allow` / `deny` はその場で確定し、`ask` は確認（`select`）を出す。
+1. **worker の中の拡張**：pi-permission-system の `ask` や pi-sandbox の `human` 承認は確認（`select`）を出す。pi-permission-system の `allow` / `deny` はその場で確定する。
 2. **pi-acp**：拡張の確認を ACP の permission 要求に変換して harness に送る。選択肢はすべて `allow_once` kind になり、各選択肢の意味は名前（`Yes`、`Yes, for this session`、`No` など）でしか区別できない。
 3. **harness のポリシー**：自動で判定できるものは許可して返す。それ以外は `permission.pending` として conductor に届ける（[harness-events.md](harness-events.md)）。
 4. **conductor**：`resolve_permission` で判断を返す。自分の判断による拒否（拒否に相当する直接選択を含む）は明らかなミスか攻撃に類する操作に限る。それ以外は拒否が妥当と思っても拒否せず、`ask_human` の Open Question（`yes_no`、`relatedPermissionId` に pending の ID）でオペレータに判断を委ねる。
