@@ -24,7 +24,9 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 
 短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。
 
-同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は接続失敗として保持し、tool 呼出しを実行前に block する。失敗は error 通知と tool のエラー理由に表示する。競合する extension と permission 設定を修正し、worker を再起動する。これはモデルの deny や他の authorizer の判定変更ではなく、接続成立条件のガードである。chain で judge を使わない既存設定でも登録衝突時は block する。後続の同名登録失敗は既存の正規 judge を置換しない。
+同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は、接続失敗を保持し、既存の permission request として conductor に通知する。通知は chain の設定にかかわらず登録失敗そのものを伝え、Pi session ID と原因・対処を含む。`Acknowledge receipt` は受領確認にすぎず、judge の接続成功や操作の許可ではない。正規 judge の代わりに別 authorizer の結果を正規 judge の判定として扱わず、競合する extension と permission 設定を修正して worker を再起動する。後続の同名登録失敗は既存の正規 judge を置換しない。
+
+通知が pending の間、conductor は対象 request を `resolve_permission` で `select`（`Acknowledge receipt` の optionId）または `cancelled` と明示解消する。取消しや shutdown だけで pending が自動解消すると仮定しない。通知受領後も接続失敗状態は維持し、同一 service からの重複 ready や後続 turn で再通知しない。受領せず cancelled になった場合は次の turn で再通知する。通知の受領後に操作が実行される場合も、既存 sandbox・permission-system の判断が適用される。
 
 judge の allow は permission-system の委譲制限を通るものであり、sandbox の OS 制限や `human` による retry／directory grant を解除しない。モデルの分類品質・安全性や悪意ある拡張からの完全な隔離は保証しない。sandbox の制限と確認経路は [builtin Pi worker の制約](builtin-pi-worker-restrictions.md) を参照する。
 

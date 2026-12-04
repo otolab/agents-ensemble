@@ -7,7 +7,10 @@ import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
 const NAME = 'ensemble-model-judge';
-const CONNECTION_FAILURE = 'Model judge connection failed: authorizer registration failed. Check conflicting extensions and permission configuration, then restart the worker.';
+const CONNECTION_FAILURE = 'Model judge connection failed: authorizer registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
+const ACKNOWLEDGE = 'Acknowledge receipt';
+
+type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
 function configuration(): { provider: string; model: string; timeoutMs: number } | undefined {
   try {
     const path = join(getAgentDir(), 'extensions', NAME, 'config.json');
@@ -25,23 +28,32 @@ function configuration(): { provider: string; model: string; timeoutMs: number }
 export default function modelJudgeExtension(pi: ExtensionAPI): void {
   const tracker = createObservationTracker();
   const registrations = new Map<object, () => void>();
-  const failedSessions = new Set<string>();
-  const failedServices = new Set<object>();
+  const failedSessions = new Map<string, RegistrationFailure>();
+  const failedServices = new Map<object, RegistrationFailure>();
   const promptUIs = new Map<string, ExtensionContext['ui']>();
-  const notifiedSessions = new Set<string>();
-  const notifyFailure = (sessionId: string) => {
+  const requestAcknowledgement = (sessionId: string, failure: RegistrationFailure): Promise<void> | undefined => {
     const ui = promptUIs.get(sessionId);
-    if (!ui || notifiedSessions.has(sessionId)) return;
-    try { ui.notify(CONNECTION_FAILURE, 'error'); notifiedSessions.add(sessionId); } catch { /* tool-call block still reports the failure */ }
+    if (!ui || failure.acknowledged) return;
+    if (failure.pending) return failure.pending;
+    // An unknown extension select is routed through the existing ACP permission
+    // pipeline. The conductor must explicitly resolve its pending request.
+    const pending = Promise.resolve().then(async () => {
+      const answer = await ui.select(`${CONNECTION_FAILURE} Pi session: ${sessionId}`, [ACKNOWLEDGE]);
+      if (answer === ACKNOWLEDGE) failure.acknowledged = true;
+    }).catch(() => { /* A failed/cancelled request is retried on a later turn. */ }).finally(() => {
+      if (failure.pending === pending) failure.pending = undefined;
+    });
+    failure.pending = pending;
+    return pending;
   };
   pi.events.on('permissions:ready', (event: unknown) => {
     const sessionId = event && typeof event === 'object' && 'sessionId' in event ? event.sessionId : undefined;
     if (typeof sessionId !== 'string' || !sessionId) return;
     const service = getPermissionsService(sessionId);
     if (!service) return;
-    if (failedSessions.has(sessionId) || failedServices.has(service)) {
-      failedSessions.add(sessionId);
-      notifyFailure(sessionId);
+    const failed = failedSessions.get(sessionId) ?? failedServices.get(service);
+    if (failed) {
+      failedSessions.set(sessionId, failed);
       return;
     }
     if (registrations.has(service)) return;
@@ -61,23 +73,30 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     } catch {
       // A foreign link cannot be queried or removed through the public API.
       // Latch this generation as unconnected; a repeated ready is not recovery.
-      failedSessions.add(sessionId);
-      failedServices.add(service);
-      notifyFailure(sessionId);
+      const failure: RegistrationFailure = { acknowledged: false };
+      failedSessions.set(sessionId, failure);
+      failedServices.set(service, failure);
+      // A ready announcement can arrive after this turn's before_agent_start.
+      void requestAcknowledgement(sessionId, failure);
     }
   });
-  pi.on('before_agent_start', (_event, ctx) => {
+  pi.on('before_agent_start', async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
     promptUIs.set(sessionId, ctx.ui);
-    if (failedSessions.has(sessionId)) notifyFailure(sessionId);
+    const failure = failedSessions.get(sessionId);
+    if (failure) await requestAcknowledgement(sessionId, failure);
   });
   const observationRegistry = new WeakMap<object, Parameters<typeof judgeModelOperation>[1]['registry']>();
-  pi.on('tool_call', (event, ctx) => {
+  pi.on('tool_call', async (event, ctx) => {
+    // If registration failed after before_agent_start, wait for its already
+    // issued request without interpreting acknowledgement as tool permission.
     let sessionId: string | undefined;
-    try { sessionId = ctx.sessionManager.getSessionId(); } catch { /* unknown identity fails closed if any generation failed */ }
-    if ((sessionId && failedSessions.has(sessionId)) || (!sessionId && failedSessions.size > 0)) {
-      return { block: true, reason: CONNECTION_FAILURE };
+    try { sessionId = ctx.sessionManager.getSessionId(); } catch { /* observation below still defers on missing context */ }
+    const pending = sessionId ? failedSessions.get(sessionId)?.pending : undefined;
+    if (pending) {
+      await pending;
+      if (ctx.signal?.aborted) return { block: true, reason: 'Operation cancelled while waiting for model judge connection notice.' };
     }
     let input: ReturnType<typeof projectJudgeContext>;
     try {
@@ -97,6 +116,5 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     failedSessions.clear();
     failedServices.clear();
     promptUIs.clear();
-    notifiedSessions.clear();
   });
 }

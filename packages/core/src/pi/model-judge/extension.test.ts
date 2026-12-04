@@ -90,7 +90,7 @@ describe('model judge extension input admission', () => {
     expect(disposeNew).toHaveBeenCalledTimes(1);
   });
 
-  it('latches a failed registration, notifies and blocks until shutdown without touching foreign links', () => {
+  it('latches failure per service and deduplicates concurrent and acknowledged selects without touching foreign links', async () => {
     const f = fixture();
     const other = vi.fn();
     const occupied = { registerAuthorizer: vi.fn(() => { throw new Error('duplicate'); }), foreignDispose: other };
@@ -106,18 +106,21 @@ describe('model judge extension input admission', () => {
     expect(replacement.registerAuthorizer).toHaveBeenCalledTimes(1);
     mocks.getService.mockReturnValue(occupied);
     f.events.get('permissions:ready')!({ sessionId: 'same-service-other-session' });
-    const notify = vi.fn();
-    const ctx = { sessionManager: { getSessionId: () => 'occupied' }, ui: { notify } };
-    f.handlers.get('before_agent_start')!({}, ctx);
-    f.handlers.get('before_agent_start')!({}, ctx);
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith(expect.stringMatching(/connection failed.*restart the worker/i), 'error');
-    for (const toolName of ['bash', 'edit', 'write']) {
-      expect(f.handlers.get('tool_call')!({ toolName }, ctx)).toMatchObject({ block: true, reason: expect.stringMatching(/connection failed.*restart the worker/i) });
-    }
-    expect(f.handlers.get('tool_call')!({ toolName: 'write' }, { sessionManager: { getSessionId: () => 'same-service-other-session' } })).toMatchObject({ block: true });
-    expect(f.handlers.get('tool_call')!({ toolName: 'write' }, { sessionManager: { getSessionId: () => { throw new Error('unknown'); } } })).toMatchObject({ block: true });
-    expect(f.handlers.get('tool_call')!({ toolCallId: 'normal', toolName: 'write', input: {} }, {
+    let resolve!: (answer: string | undefined) => void;
+    const select = vi.fn(() => new Promise<string | undefined>((done) => { resolve = done; }));
+    const ctx = { sessionManager: { getSessionId: () => 'occupied' }, ui: { select } };
+    const first = f.handlers.get('before_agent_start')!({}, ctx) as Promise<void>;
+    const second = f.handlers.get('before_agent_start')!({}, ctx) as Promise<void>;
+    await Promise.resolve();
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith(expect.stringMatching(/connection failed.*receipt.*does not.*authorize/i), ['Acknowledge receipt']);
+    f.events.get('permissions:ready')!({ sessionId: 'occupied' });
+    resolve('Acknowledge receipt');
+    await Promise.all([first, second]);
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    await f.handlers.get('before_agent_start')!({}, { sessionManager: { getSessionId: () => 'same-service-other-session' }, ui: { select } });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(await f.handlers.get('tool_call')!({ toolCallId: 'normal', toolName: 'write', input: {} }, {
       sessionManager: { getSessionId: () => 'other-generation', getBranch: () => [] }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
     })).toBeUndefined();
     f.handlers.get('session_shutdown')!();
@@ -125,13 +128,32 @@ describe('model judge extension input admission', () => {
     expect(other).not.toHaveBeenCalled();
   });
 
-  it('notifies when the first failed ready arrives after before_agent_start', () => {
-    const f = fixture(); const notify = vi.fn();
-    f.handlers.get('before_agent_start')!({}, { sessionManager: { getSessionId: () => 'late' }, ui: { notify } });
+  it('does not execute a cancelled tool waiting for a late failure notice', async () => {
+    const f = fixture(); let resolve!: (answer: string) => void;
+    const select = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+    const controller = new AbortController();
+    const ctx = { sessionManager: { getSessionId: () => 'late', getBranch: () => [] }, ui: { select }, signal: controller.signal, cwd: '/work', modelRegistry: {} };
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    mocks.getService.mockReturnValue({ registerAuthorizer: () => { throw new Error('duplicate'); } });
+    f.events.get('permissions:ready')!({ sessionId: 'late' });
+    const call = f.handlers.get('tool_call')!({ toolCallId: 'late-call', toolName: 'write', input: {} }, ctx) as Promise<unknown>;
+    await Promise.resolve(); controller.abort(); resolve('Acknowledge receipt');
+    expect(await call).toMatchObject({ block: true, reason: expect.stringMatching(/cancelled/i) });
+  });
+
+  it('requests a late failure once and retries an unacknowledged cancellation on the next turn', async () => {
+    const f = fixture(); const select = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce('Acknowledge receipt');
+    const ctx = { sessionManager: { getSessionId: () => 'late' }, ui: { select } };
+    await f.handlers.get('before_agent_start')!({}, ctx);
     const occupied = { registerAuthorizer: vi.fn(() => { throw new Error('duplicate'); }) };
     mocks.getService.mockReturnValue(occupied);
     f.events.get('permissions:ready')!({ sessionId: 'late' });
-    expect(notify).toHaveBeenCalledOnce();
-    expect(f.handlers.get('tool_call')!({}, { sessionManager: { getSessionId: () => 'late' } })).toMatchObject({ block: true });
+    f.events.get('permissions:ready')!({ sessionId: 'late' });
+    await vi.waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    expect(select).toHaveBeenCalledTimes(2);
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(occupied.registerAuthorizer).toHaveBeenCalledOnce();
   });
 });
