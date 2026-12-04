@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
@@ -20,7 +19,18 @@ describe('builtin Pi model judge product wrapper', () => {
   let server: Server | undefined;
   let client: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
   afterEach(async () => {
-    const resources = { root, server, client };
+    const currentClient = client;
+    const currentRoot = root;
+    const resources = { root, server, client: process.platform === 'win32' && currentClient ? { async close() {
+      await currentClient.close();
+      const lifecycle = await readFile(join(currentRoot, 'lifecycle.txt'), 'utf8').catch(() => '');
+      const pid = Number(/extension-loaded pid=(\d+)/u.exec(lifecycle)?.[1]);
+      if (!pid) return;
+      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const states = [alive()];
+      for (let i = 0; i < 3 && states.at(-1); i++) { await new Promise((resolve) => setTimeout(resolve, 500)); states.push(alive()); }
+      console.log('Windows Pi shutdown diagnostic:', JSON.stringify({ pid, states, shutdownHook: lifecycle.includes('session-shutdown') }));
+    } } : currentClient };
     root = ''; server = undefined; client = undefined;
     await cleanupPiPermissionResources(resources);
   });
@@ -60,8 +70,9 @@ describe('builtin Pi model judge product wrapper', () => {
     await writeFile(probe, `import { appendFileSync } from 'node:fs';
 export default function(pi) {
   const log = (message) => appendFileSync(${JSON.stringify(probeLog)}, message + '\\n');
-  log('extension-loaded');
+  log('extension-loaded pid=' + process.pid);
   pi.on('session_start', () => log('session-start'));
+  pi.on('session_shutdown', () => log('session-shutdown'));
   pi.on('before_agent_start', async (_event, ctx) => {
     const model = ctx.modelRegistry.find('probe', 'judge');
     const key = model ? await ctx.modelRegistry.getApiKeyForProvider('probe') : undefined;
@@ -74,45 +85,15 @@ export default function(pi) {
     const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 1003, workerName: 'product', agentDir });
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home, NODE_DISABLE_COMPILE_CACHE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' } });
     const permissions: unknown[] = [];
-    const isolatedEnv: NodeJS.ProcessEnv = { ...options.env, ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : {}) };
-    // The product inherits the host environment; keep HOME, agentDir and the
-    // fixture model isolated, but do not remove Windows runtime prerequisites.
-    const env: NodeJS.ProcessEnv = process.platform === 'win32' ? { ...process.env, ...isolatedEnv } : isolatedEnv;
-    const stderr: string[] = [];
-    const startupProbe = join(root, 'startup-probe.mjs');
-    const startupLog = join(root, 'startup.txt');
+    const env: NodeJS.ProcessEnv = { ...options.env };
     if (process.platform === 'win32') {
-      // Observe wrapper startup and its synchronous ACL helper without changing
-      // arguments, output, or the built-in Windows security checks.
-      await writeFile(startupProbe, `import { appendFileSync } from 'node:fs';
-import childProcess from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-const log = (message) => appendFileSync(${JSON.stringify(startupLog)}, message + '\\n');
-log('node-start ' + (process.argv[1] ?? 'unknown'));
-const original = childProcess.execFileSync;
-childProcess.execFileSync = (...args) => { log('exec-start ' + args[0]); try { return original(...args); } finally { log('exec-end ' + args[0]); } };
-syncBuiltinESMExports();
-`);
-      env.NODE_OPTIONS = `--import=${pathToFileURL(startupProbe).href}`;
-      isolatedEnv.NODE_OPTIONS = env.NODE_OPTIONS;
-      const platformEnv: NodeJS.ProcessEnv = { ...isolatedEnv };
-      for (const name of ['WINDIR', 'SystemDrive', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERDOMAIN', 'USERNAME', 'COMPUTERNAME', 'PSModulePath', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'CommonProgramFiles', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS']) {
-        if (process.env[name] !== undefined) platformEnv[name] = process.env[name];
-      }
-      // Compare the real initializer with the old isolated environment and a
-      // minimal platform-variable candidate; the product case uses host env.
-      for (const variant of ['isolated', 'platform'] as const) {
-        const storage = join(root, `control-${variant}`);
-        const script = `import { preparePiAcpSessionStorage, resolvePiAcpSessionMapPaths } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/acp/pi-session-map.js')).href)};
-const parent = ${JSON.stringify(storage)}; const base = parent + '/repository'; const home = base + '/issue-1003/worker';
-const release = await preparePiAcpSessionStorage({ workerStorageParent: parent, workerStorageRoot: base, workerHome: home, sessionsDir: home + '/sessions', mapPaths: resolvePiAcpSessionMapPaths(home) }); await release();`;
-        const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-          env: variant === 'platform' ? platformEnv : isolatedEnv,
-          encoding: 'utf8', timeout: 6000, windowsHide: true,
-        });
-        console.log('Windows storage control:', JSON.stringify({ variant, status: result.status, signal: result.signal, error: result.error?.message, stderr: result.stderr }));
+      // Windows storage security runs PowerShell. Keep its platform environment
+      // without inheriting provider credentials into the isolated fixture.
+      for (const name of ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'WINDIR', 'SystemDrive', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERDOMAIN', 'USERNAME', 'COMPUTERNAME', 'PSModulePath', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'CommonProgramFiles', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS']) {
+        if (process.env[name] !== undefined) env[name] = process.env[name];
       }
     }
+    const stderr: string[] = [];
     let stage = 'spawn';
     const bounded = async <T>(name: string, operation: Promise<T>): Promise<T> => {
       stage = name;
@@ -127,8 +108,7 @@ const release = await preparePiAcpSessionStorage({ workerStorageParent: parent, 
       expect((await bounded('prompt', client.prompt(session, 'Write the fixture marker.'))).stopReason).toBe('end_turn');
     } catch (error) {
       const lifecycle = await readFile(probeLog, 'utf8').catch(() => '(extension did not log)');
-      const startup = await readFile(startupLog, 'utf8').catch(() => '(startup probe did not log)');
-      console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, startup, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
+      console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
       throw error;
     }
     const lifecycle = await readFile(probeLog, 'utf8');
