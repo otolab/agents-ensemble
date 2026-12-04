@@ -116,7 +116,7 @@ batch と singleton Flow `.schedule id` の関係では、全 concrete prefix �
 
 ## 下部モジュール
 
-Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages` library の `srcDir` は `packages` で、`roots` は初期状態では空である。下部に Lean file を追加したら、拡張子を除いた `packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
+Lake 設定はリポジトリルートの `lakefile.toml` にある。`Packages` library の `srcDir` は `packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
 
 下部のファイルは、モジュールの `index.ts` と同じディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降は必要に応じてモジュール直下に `formal/` を設けられる。たとえば conductor transition core の wire は `transition-core/formal/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
 
@@ -136,7 +136,9 @@ lake build
 lake build --wfail
 ```
 
-transition core の JSON wire を TypeScript と Lean の間で往復する任意の fixture test は、上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
+PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。過去の固定点を用いる trace suite は通常 CI の対象外である。
+
+transition core の JSON wire を TypeScript と Lean の間で往復する fixture test は、CI の Lean job でも実行する。ローカルでは上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。これは有限例の照合であり、全域証明ではない。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
 
 ```sh
 ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \

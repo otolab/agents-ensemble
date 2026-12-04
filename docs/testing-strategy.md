@@ -23,7 +23,8 @@
 
 | workspace / 領域 | 種別 | 実行コマンド | PR / main CI 常時実行 | 追加条件 |
 |------------------|------|--------------|----------------------|----------|
-| `@agents-ensemble/core` | unit | `pnpm --filter @agents-ensemble/core test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Git、一時ディレクトリ、ローカル UDS。子プロセスは制御された Node fixture のみ |
+| `@agents-ensemble/core` | unit | `pnpm --filter @agents-ensemble/core test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Git、一時ディレクトリ、ローカル UDS。子プロセスは制御された Node fixture のみ。Lean wire test は環境変数がなければ skip |
+| Lean / TS wire | 形式モデル build / 有限例照合 | [Lean の検証手順](../formal/lean/README.md#記述と検証) | はい。Ubuntu の独立 job | elan と `lean-toolchain` の版、Node.js / pnpm。通常の unit suite と別に wire test を opt-in し、未実行を失敗とする |
 | `@agents-ensemble/core` | integration | `pnpm --filter @agents-ensemble/core test:integration` | 一部のみ。下記「CI 常時実行範囲」を参照 | Fake / in-process suite は追加設定不要。Codex の設定検証は optional の codex-acp と Codex 本体を使い、実認証は不要。実 `agent acp` suite は `test-acp.yaml` と、設定された `agentCommand`（省略時は PATH 上の `agent`）が必要。Cursor SDK suite は認証、ネットワーク、書き込み可能な隔離 HOME が必要 |
 | `@agents-ensemble/core` | e2e | なし | なし | 現在 core に e2e suite はない。Vitest e2e config と package script は設けない |
 | `@agents-ensemble/cli` | unit | `pnpm --filter @agents-ensemble/cli test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22.19 以上、Git、一時ディレクトリ、ローカル UDS。ビルド済み CLI を起動するテストがあるため、単独実行前に `pnpm build` が必要 |
@@ -146,6 +147,7 @@ CI の結果 JSON は指定ケース数と各 status を確認する。前提未
 
 | skip / guard | 必要条件・理由 | 解除方法 / 追跡 |
 |--------------|----------------|------------------|
+| `boundary-wire-lean.test.ts` の `describe.skipIf` | `ENSEMBLE_LEAN_WIRE_LAKE` が未設定なら Lean を起動できないため skip。通常の TS テストに Lean を必須にしない | [Lean の検証手順](../formal/lean/README.md#記述と検証)に従い build 後、`lake` のパスを設定して実行。CI の Lean job では実行を必須とする |
 | Cursor SDK integration の `describe.skipIf` | Cursor 認証、ネットワーク、書き込み可能な隔離 HOME がないと実接続できない。`ENSEMBLE_CURSOR_SDK_INTEGRATION_SKIP` は理由付きで明示的に skip する override | 認証を設定し一時 HOME を作成できる環境で実行し、override を設定している場合は unset。カスタム HOME を使う場合は `ENSEMBLE_INTEGRATION_HOME` に認証済みの隔離 HOME を指定 |
 | `codex-model-reasoning.integration.test.ts` の `describe.skipIf` | codex-acp または Codex の optional dependency がなければ、実 adapter と app-server への設定適用を確認できない | optional dependency を含めて `pnpm install` し、対象 suite を再実行 |
 | `acp-bridge.integration.test.ts` の `describe.skipIf` | `test-acp.yaml` がない場合、または設定された `agentCommand`（省略時は PATH 上の `agent`）を見つけられない・実行できない場合、実 ACP backend を起動できない。skip 時は不足条件を suite 名に表示する | example からローカル設定を作り、`agentCommand` を PATH 上に用意するか実行可能なパスに設定して、該当 suite を実行 |
@@ -171,6 +173,7 @@ CI の結果 JSON は指定ケース数と各 status を確認する。前提未
 
 | CI step | 実行対象 |
 |---------|----------|
+| Lean | `lake build --wfail` で既定 target の `Ensemble`・`Packages`・`conductorTrace` を build し、`boundary-wire-lean.test.ts` の有限例を実行。Lean 側の整合と wire の有限例を検査し、TS と Lean の全域一致は保証しない。未接続・上下のズレや過去の固定点 trace suite は失敗条件にしない |
 | Build | `pnpm build` |
 | Unit tests | `pnpm test:run` — core / cli / operator-agent の全 unit suite |
 | Release workflow tests | `pnpm test:release-workflow` — `.github/scripts` の Node test |
