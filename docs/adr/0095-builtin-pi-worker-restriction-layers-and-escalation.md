@@ -93,8 +93,12 @@ conductor が単独で許可してはいけない操作を、仕組みとして�
 - 隔離外での再試行は、2 つの拡張の確認を順に受けうる。
   - pi-permission-system の `bash` の判定はコマンド文字列だけを見て、`sandbox_permissions` 引数を区別しない。
   - そのため `bash` のポリシーが `ask` なら、再試行では pi-permission-system の確認と pi-sandbox の確認が続けて conductor に届く。`bash` が `allow`（または判定者の `allow`）なら、pi-sandbox の確認だけが届く。
-  - 前者は二重の確認だが、問う内容（コマンドを実行してよいか、隔離の外で実行してよいか）が異なるので受け入れる。実際の回数は #1000 で確かめる。
-- `sandbox_grant_write` も tool の呼び出しなので、pi-permission-system の判定を受けた後に pi-sandbox の確認が出る。既定のポリシーでの扱いは #1000 で確かめる。
+  - 前者は二重の確認だが、問う内容（コマンドを実行してよいか、隔離の外で実行してよいか）が異なるので受け入れる。#1000 の結合テストで、この順序と回数を確かめた。
+- `sandbox_grant_write` も tool の呼び出しなので、pi-permission-system の判定を受けた後に pi-sandbox の確認が出る。
+  - 既定のポリシー（すべて `ask`）では、pi-permission-system が作業ディレクトリ外への操作を、外部ディレクトリの確認と tool の確認の 2 回に分けて問う。そのため grant 1 回で確認が 3 回届く。
+  - 作業ディレクトリ外への書き込みも、pi-permission-system の確認を 2 回受けた後で sandbox に拒否されうる。#1000 の fixture（外への write → grant → write）では、確認が計 7 回届いた。
+  - 確認を減らすために利用者の設定を上書きしたり、原版を改変したりはしない。判定者（#1003）を接続しても、作業ディレクトリ外の操作は判定者の `allow` が `defer` に下がるので、これらの確認は減らない。
+  - 実測の範囲と保証しない範囲は、[builtin Pi worker の動作制限](../builtin-pi-worker-restrictions.md) に示す。
 - 既存設定や信頼された project 設定で pi-sandbox の承認方式を変えた場合は、隔離の外に出る操作が conductor を通る保証はない。pi-sandbox の受け入れる限界は [sandbox の限界](../builtin-pi-worker-security-limits.md) に示す。
 - モデルによる判定の判定者を、自前で用意する必要がある（#1003）。
   - 公式の `@gotgenes/pi-permission-model-judge` は、タイプミスしたパスを拒否するものである。汎用の判定には使えない。
@@ -107,4 +111,4 @@ conductor が単独で許可してはいけない操作を、仕組みとして�
 - オペレータへの Open Question（`yes_no` と `relatedPermissionId`）は、許可か拒否の二択である。拡張の選択肢（セッション単位の許可など）は選べない。オペレータまで選択肢を届けるには、Open Question の拡張が要る。
 - オペレータに必ず上げる操作を定めないので、危険な操作の扱いは conductor の判断とプロンプトに依存する。
 - 設定が拡張ごとのファイルに分かれたままなので、利用者が片方だけを変えると、層どうしの整合が崩れうる。正本の文書で、整合する組み合わせを示す。
-- 判定者の組み込み（#1003）と併存の検証（#1000）を終えたら、正本の文書へ反映し、この ADR を accepted にする。
+- 併存の検証（#1000）は終えた。判定者の組み込み（#1003）を終えたら、正本の文書へ反映し、この ADR を accepted にする。

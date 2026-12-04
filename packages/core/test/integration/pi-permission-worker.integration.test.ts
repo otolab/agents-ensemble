@@ -137,6 +137,10 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     { name: 'session approval', tool: 'bash', policy: { '*': 'ask' }, response: 'session', expectedRequests: 1, ran: true },
     { name: 'cancelled', tool: 'bash', policy: { '*': 'ask' }, response: 'cancelled', expectedRequests: 1, ran: false },
     { name: 'unknown option', tool: 'bash', policy: { '*': 'ask' }, response: 'unknown', expectedRequests: 1, ran: false },
+    { name: 'write ask allow', tool: 'write', policy: null, response: 'allow', expectedRequests: 1, ran: true },
+    { name: 'write ask deny', tool: 'write', policy: null, response: 'deny', expectedRequests: 1, ran: false },
+    { name: 'edit ask allow', tool: 'edit', policy: null, response: 'allow', expectedRequests: 1, ran: true },
+    { name: 'edit ask deny', tool: 'edit', policy: null, response: 'deny', expectedRequests: 1, ran: false },
     { name: 'tool deny', tool: 'write', policy: { '*': 'allow', write: 'deny' }, response: 'deny', expectedRequests: 0, ran: false },
     { name: 'bash deny', tool: 'bash', policy: { '*': 'allow', bash: { '*': 'deny' } }, response: 'deny', expectedRequests: 0, ran: false },
   ])('$name preserves the permission decision and file side effect', async ({ tool, policy, response, expectedRequests, ran }) => {
@@ -152,7 +156,10 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     }
     let requestCount = 0;
     const command = 'printf fixture-marker > marker.txt';
-    const input = tool === 'bash' ? { command } : { path: marker, content: 'fixture-marker' };
+    if (tool === 'edit') await writeFile(marker, 'before');
+    const input = tool === 'bash' ? { command } : tool === 'edit'
+      ? { path: marker, edits: [{ oldText: 'before', newText: 'fixture-marker' }] }
+      : { path: marker, content: 'fixture-marker' };
     server = createServer((request, response) => {
       void (async () => {
         for await (const _chunk of request) { /* consume request */ }
@@ -207,7 +214,8 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     expect(requests).toHaveLength(expectedRequests);
     if (expectedRequests) {
       const raw = requests[0]!.raw as { toolCall: { rawInput: { title: string } }; options: Array<{ name: string; optionId: string; kind: string }> };
-      expect(raw.toolCall.rawInput.title).toContain(command);
+      expect(raw.toolCall.rawInput.title).toMatch(new RegExp(`tool\\s*:\\s*${tool}\\b`, 'u'));
+      expect(raw.toolCall.rawInput.title.replace(/\s+/gu, '')).toContain((tool === 'bash' ? command : marker).replace(/\s+/gu, ''));
       expect(raw.options[0]).toEqual({ name: 'Yes', optionId: 'choice-0', kind: 'allow_once' });
       const no = raw.options.find((option) => option.name === 'No');
       expect(no).toMatchObject({ kind: 'allow_once' });
@@ -216,8 +224,8 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
       };
       expect(fulfill).toHaveBeenCalledWith(expect.any(String), { outcome });
     }
-    expect(existsSync(marker)).toBe(ran);
-    if (ran) expect(await readFile(marker, 'utf8')).toBe('fixture-marker');
+    expect(existsSync(marker)).toBe(ran || tool === 'edit');
+    if (ran || tool === 'edit') expect(await readFile(marker, 'utf8')).toBe(ran ? 'fixture-marker' : 'before');
     if (policy === null) expect(JSON.parse(await readFile(policyPath, 'utf8'))).toEqual({ permission: { '*': 'ask' } });
     if (typeof policy === 'string') expect(await readFile(policyPath, 'utf8')).toBe(policy);
   }, 30000);

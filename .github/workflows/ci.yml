@@ -141,6 +141,30 @@ jobs:
           test/integration/pi-permission-loader.integration.test.ts
           test/integration/pi-permission-cleanup.integration.test.ts
 
+      - name: Builtin Pi sandbox coexistence (OS-independent)
+        run: |
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-coexistence.json" \
+            test/integration/pi-sandbox-owner-probe.integration.test.ts \
+            test/integration/pi-sandbox-permission.integration.test.ts \
+            test/integration/pi-subagent-forwarding.integration.test.ts
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults);
+            if (a.length !== 11 || a.some(t => t.status !== "passed")) throw new Error(`Expected 11 executed cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
+          ' "$RUNNER_TEMP/pi-coexistence.json"
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-worker-ask.json" \
+            test/integration/pi-permission-worker.integration.test.ts \
+            -t 'default policy asks|write ask|edit ask'
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults).filter(t => /default policy asks|write ask|edit ask/.test(t.fullName));
+            if (a.length !== 5 || a.some(t => t.status !== "passed")) throw new Error(`Expected 5 executed worker cases: ${a.map(t => t.status).join(", ")}`);
+          ' "$RUNNER_TEMP/pi-worker-ask.json"
+
       - name: CLI TTY close process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/tty-close-process.e2e.test.ts
 
@@ -155,6 +179,34 @@ jobs:
 
       - name: Pi TTY close and resume process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/issue-pi-tty-close.e2e.test.ts
+
+  macos-pi-sandbox:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @agents-ensemble/core build
+      - name: Real macOS sandbox and ACP retry
+        env:
+          ENSEMBLE_TEST_FIXTURE_ROOT: ${{ github.workspace }}/.tmp/pi-sandbox-ci
+          ENSEMBLE_TEST_CORE_STAGE: ${{ github.workspace }}/packages/core
+          NODE_DISABLE_COMPILE_CACHE: '1'
+        run: |
+          mkdir -p "$ENSEMBLE_TEST_FIXTURE_ROOT"
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-sandbox-os.json" \
+            test/integration/pi-sandbox-conductor.integration.test.ts
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults);
+            if (a.length !== 6 || a.some(t => t.status !== "passed")) throw new Error(`Expected 6 executed macOS cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
+          ' "$RUNNER_TEMP/pi-sandbox-os.json"
 
   changeset-check:
     if: >-

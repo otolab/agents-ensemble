@@ -1,12 +1,12 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { spawnAcpProcess } from '../../src/acp/acp-process.js';
 import type { AcpClient } from '../../src/acp/acp-client.js';
 import type { PermissionDecision, SessionUpdateNotification } from '../../src/acp/types.js';
-import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBundledPiSandboxExtensionPath } from '../../src/acp/pi-runtime.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -105,7 +105,13 @@ class ForwardingFixture {
     const address = this.server.address();
     if (!address || typeof address === 'string') throw new Error('loopback bind failed');
     await writeFile(join(this.agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
-    await writeFile(join(this.agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
+    const observer = join(this.root, 'observe-owners.mjs');
+    await writeFile(observer, `import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export default function(pi) {
+  pi.on('session_start', () => writeFileSync(join(process.env.I1000_OWNER_ROOT, String(process.pid)), JSON.stringify(pi.getAllTools().filter(t => ['bash', 'write', 'edit'].includes(t.name)))));
+}`);
+    await writeFile(join(this.agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' }, extensions: [observer] }));
     this.inbox.subscribe((message) => {
       if (message.type !== 'permission.request') return;
       const outcome = this.pipeline.evaluate(message.id, message.workerId, message.request);
@@ -123,6 +129,7 @@ class ForwardingFixture {
     const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: this.cwd, storageRepoRoot: join(this.root, `${role}-storage`), issueNumber: 994, workerName: role, agentDir: this.agentDir });
     const baseEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: join(this.root, 'tmp'), XDG_CACHE_HOME: join(this.root, 'cache'), XDG_CONFIG_HOME: join(this.root, 'config'), XDG_DATA_HOME: join(this.root, 'data'), XDG_STATE_HOME: join(this.root, 'state'), NODE_DISABLE_COMPILE_CACHE: '1' };
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd: this.cwd, env: baseEnv });
+    options.env = { ...options.env, I1000_OWNER_ROOT: this.root };
     if (role === 'parent') {
       this.sessionDir = options.env?.PI_CODING_AGENT_SESSION_DIR ?? '';
       if (!this.sessionDir) throw new Error('parent session directory missing');
@@ -152,6 +159,10 @@ class ForwardingFixture {
     }, `heartbeat for ${session}`);
     owned.piPid = heartbeat.pid;
     if (!pidIsAlive(owned.piPid!)) throw new Error('heartbeat Pi process is not alive');
+    const owners = JSON.parse(await readFile(join(this.root, String(owned.piPid)), 'utf8')) as Array<{ name: string; sourceInfo: { path: string } }>;
+    expect(owners.map((tool) => tool.name).sort()).toEqual(['bash', 'edit', 'write']);
+    const sandbox = await realpath(resolveBundledPiSandboxExtensionPath());
+    for (const owner of owners) expect(await realpath(owner.sourceInfo.path)).toBe(sandbox);
     return session;
   }
 
