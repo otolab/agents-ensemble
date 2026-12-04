@@ -6,6 +6,7 @@ dispatch フローの形式モデルを置く。Lean の Lake project はリポ�
 
 - `Ensemble.lean`: 各モジュールを読み込む入口。
 - `Ensemble/Flow/Spec.lean`: As-Is と To-Be に共通する抽象仕様と性質の文面。人がレビューする中心。
+- [`Ensemble/Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean): #1031 の harness 停止・再起動から Issue session 復元までの性質文面。**オペレータによる文面レビューの入口**。一件に注目した抽象 view であり、全 child の開始時追跡や保存形式を定めない。対応する例示 relation と証明は `Ensemble/ToBe/SessionResumeProof.lean`、既存モデル・実装との未接続は [BRIDGE.md](BRIDGE.md#issue-session-の停止と再開-1031) に記す。
 - `Ensemble/AsIs/`: 現行 TypeScript の状態と遷移を忠実に写すモデル。ADR 0092 の方針では移行期の資産であり、下部の正本は `packages/*/src/` に置く契約（`Contract.lean` / `ContractChecks.lean`）に移していく。仕様に反する場合もモデルを直さず、具体的なイベント列と日本語の説明を `Counterexamples.lean` に記録する。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Ensemble/AsIs/Composition.md) に整理する。
 - `Ensemble/ToBe/`: 再設計案と性質の証明。ADR 0092 の方針では移行期の資産であり、得られた定義・trace・論点は下部の契約と中間の対応表の材料として使う。`ConductorCore.lean` は #896 と ADR 0088 / 0091 の境界に沿う reducer 草案を置き、selection と `sendStarted` を別 event として扱う。batch ID・ordered membership・source attempt を ledger に保持し、通常送信、process-restart recovery、operator resend、結果記録を Flow の batch transition に局所対応させる。ADR 0091 の budget は logical batch ごとに分け、batch 間で計数を混ぜない。operator input と worker の混在 batch について、初回送信から結果不明、同一 batch の recovery 開始までの有限 trace も示す。明示 reconnect、batch 開始時の観測・状態対応、開始前 prefix の item 保持、中間 event をまたぐ active send lease の有限保持も扱う。`ConductorGateTrace.lean` は lifecycle confirmation attention と inbox 全体に作用する batch-owned stop gate を分け、閾値到達・閾値未満・operator resend・ack・別 gate の有限 trace と gate 専用 state/effect projection を証明する。`ConductorRestore.lean` は選択後・開始前の停止 snapshot を `selectedUnknown` と分類した場合に限る抽象 `RestoreRel` と、復元後の条件付き有限 recovery path を置く。durable store の実装・marker 保存、旧 provider の停止、外部 send や副作用、世代をまたぐ全 trace refinement は主張しない。
 - `Ensemble/Oracle/`: 差分テスト用の executable。`ConductorTrace.lean` は共有 JSON fixture を読み、既存の下部契約を有限 trace で再生する。手順・比較範囲とズレは [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
@@ -14,6 +15,14 @@ dispatch フローの形式モデルを置く。Lean の Lake project はリポ�
 - `packages/operator-agent/src/dispatch/selection-transition-core/`: 分岐別に順序づけた既存候補からの優先選択に限る同期コアと下部契約。候補構築・順序・clock・参照の責務と上部への未接続は [BRIDGE.md](BRIDGE.md#operator-selector-の局所契約) を参照。
 
 `AsIs.lean` と `ToBe.lean` は各ディレクトリの入口として使う。
+
+## #1031: 停止から再開までの読み方
+
+`SessionResume.lean` は論理 Issue session の同一性、worker outbox commit 後の保持と同一性、send unknown の保全、遅延旧 send result の誤帰属防止、復元と実行権限の分離を、それぞれ別の上部条件として記す。`AuthorityRequiresDecision` は権限なしからの獲得を独立の `authorize` 判断に限定し、判断主体や保存方式は選ばない。`OutcomeRecoveryPossible` は到達状態ごとに環境が受理する経路を選べるという可能性で、最終配送・時間内成功を約束しない。process crash と電源断、通常 teardown と crash を区別する。
+
+`SessionResumeProof.lean` の `exampleSafety` は追加した権限条件を含め例示 relation の全一段を対象とする。`unauthorizedAcrossRun` / `noStartWithoutDecision` は上部条件を満たす任意 relation で、判断なしの有限実行とその後の開始を扱う。観測欠落・旧応答による権限獲得はそれぞれ上部条件に反すると示し、`decisionEnablesResumeWitness` は別の判断後に開始できる例を示す。`retainedUntilInbox` は上部保持条件を仮定した任意の有限実行、`unknownAcrossRun` は例示 relation の根拠なし有限実行を対象とする。`exampleOutcomeRecoveryPossible` は例示 relation でのみ、環境が handoff を受理する経路を示す。`conditionalResumeWitness` と `committedBeforeCrashWitness` は同じ履歴をつないだ有限例である。例示 relation が稼働中に handoff 受理や authorize を選べることは、現実の実行条件の証明ではない。
+
+これらは #855 の `RecoveryPossible`（指定 relation の**全 reachable pending**に対する経路）の代用ではない。Flow の batch / pending・`ConductorRestore`・runtime への trace 接続、保存成功、outbox と inbox の protocol、旧 outcome の相関は未証明。send の結果確定と delivery ack の間に crash した場合などもこの一件 view だけではモデル化しない。実行中 counter の文書・call site の差異は [既報](https://github.com/otolab/agents-ensemble/issues/1031#issuecomment-7407640364)の別問題であり、この条件の前提にしない。
 
 ## #897: conductor core と Flow 性質の対応
 
