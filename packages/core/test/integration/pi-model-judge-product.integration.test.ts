@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
@@ -90,6 +91,19 @@ childProcess.execFileSync = (...args) => { log('exec-start ' + args[0]); try { r
 syncBuiltinESMExports();
 `);
       env.NODE_OPTIONS = `--import=${pathToFileURL(startupProbe).href}`;
+      // Compare the same real storage initializer under the isolated fixture
+      // environment and the normal inherited host environment, in fresh paths.
+      for (const variant of ['isolated', 'host'] as const) {
+        const storage = join(root, `control-${variant}`);
+        const script = `import { preparePiAcpSessionStorage, resolvePiAcpSessionMapPaths } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/acp/pi-session-map.js')).href)};
+const parent = ${JSON.stringify(storage)}; const base = parent + '/repository'; const home = base + '/issue-1003/worker';
+const release = await preparePiAcpSessionStorage({ workerStorageParent: parent, workerStorageRoot: base, workerHome: home, sessionsDir: home + '/sessions', mapPaths: resolvePiAcpSessionMapPaths(home) }); await release();`;
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+          env: variant === 'host' ? { ...process.env, ...env } : env,
+          encoding: 'utf8', timeout: 6000, windowsHide: true,
+        });
+        console.log('Windows storage control:', JSON.stringify({ variant, status: result.status, signal: result.signal, error: result.error?.message, stderr: result.stderr }));
+      }
     }
     let stage = 'spawn';
     const bounded = async <T>(name: string, operation: Promise<T>): Promise<T> => {
