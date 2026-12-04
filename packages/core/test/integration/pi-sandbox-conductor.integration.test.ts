@@ -344,8 +344,10 @@ export default function(pi) {
             if (entry.title.startsWith('Permission Required') && /tool\s*:\s*bash/u.test(entry.title)) return 'permission:bash:Yes';
             throw new Error(`unexpected retry confirmation: ${entry.title}`);
           });
-          const policyAllows = scenario.startsWith('retry-policy-') || judgeEnabled;
-          expect(phase(2)).toEqual(policyAllows ? [] : ['permission:bash:Yes']);
+          const policyAllows = scenario.startsWith('retry-policy-');
+          // The first judge request is complete; the OS denial's own undefined
+          // details make the later branch unrepresentable, so the judge defers.
+          expect(phase(2)).toEqual(policyAllows || judgeEnabled ? [] : ['permission:bash:Yes']);
           expect(phase(3)).toEqual([
             ...(policyAllows ? [] : ['permission:bash:Yes']),
             `sandbox:${scenario.endsWith('deny') ? 'Deny' : 'Allow once'}`,
@@ -358,6 +360,19 @@ export default function(pi) {
           }
         } else if (scenario.startsWith('grant-')) {
           expect(selected.filter((entry) => entry.title.startsWith('Sandbox directory grant:')).map((entry) => entry.option)).toEqual(['Allow once']);
+          if (judgeEnabled) {
+            expect(selected.map((entry) => ({ phase: entry.modelCalls, title: entry.title, option: entry.option })).map((entry) => ({
+              phase: entry.phase,
+              kind: entry.title.startsWith('Sandbox directory grant:') ? 'sandbox:grant' :
+                /tool\s*:\s*sandbox_grant_write/u.test(entry.title) ? 'permission:grant' : 'permission:bash',
+              option: entry.option,
+            }))).toEqual([
+              { phase: 3, kind: 'permission:grant', option: 'Yes' },
+              { phase: 3, kind: 'permission:grant', option: 'Yes' },
+              { phase: 3, kind: 'sandbox:grant', option: 'Allow once' },
+              { phase: 4, kind: 'permission:bash', option: 'Yes' },
+            ]);
+          }
           expect(await readFile(marker, 'utf8')).toBe('no');
         } else {
           expect(existsSync(marker)).toBe(false);
@@ -365,8 +380,22 @@ export default function(pi) {
         expect(calls).toBe(scenario.startsWith('grant-') ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
         console.log('judge request phases:', JSON.stringify(judgePhases));
         if (judgeEnabled) {
-          expect(judgeCalls).toBeGreaterThan(0);
-          expect(selected.some((entry) => entry.title.startsWith('Permission Required'))).toBe(false);
+          expect(judgeCalls).toBe(1);
+          expect(judgePhases).toEqual([2]);
+          const events = (await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
+            id: string; tool: string; complete: boolean; shape: Array<{ role?: string; details?: string }>;
+          });
+          expect(events.map(({ id, tool, complete }) => ({ id, tool, complete }))).toEqual(scenario.startsWith('grant-') ? [
+            { id: 'fixture-0', tool: 'bash', complete: true },
+            { id: 'fixture-1', tool: 'sandbox_grant_write', complete: false },
+            { id: 'fixture-2', tool: 'bash', complete: false },
+          ] : [
+            { id: 'fixture-0', tool: 'bash', complete: true },
+            { id: 'fixture-1', tool: 'bash', complete: false },
+          ]);
+          for (const event of events.slice(1)) {
+            expect(event.shape.some((entry) => entry.role === 'toolResult' && entry.details === 'unrepresentable:undefined')).toBe(true);
+          }
         } else expect(judgeCalls).toBe(0);
         console.log('fixture summary:', JSON.stringify({ scenario, workerId, sessionId, selected, calls, marker: existsSync(marker) }));
       }, 45_000,

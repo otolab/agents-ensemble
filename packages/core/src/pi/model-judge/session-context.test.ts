@@ -30,6 +30,9 @@ describe('judge branch projection', () => {
     expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'image', data: 'abc' }] })])).toBeUndefined();
     expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'text', text: 'ok' }], nestedCalls: [] })])).toBeUndefined();
     expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'text', text: 'ok' }], details: { omitted: undefined } })])).toBeUndefined();
+    // A present undefined field is not the same evidence as an absent field.
+    // Real macOS sandbox denials can produce this shape before a retry/grant.
+    expect(project([user, entry({ role: 'toolResult', toolName: 'bash', toolCallId: 'previous', content: [{ type: 'text', text: 'denied' }], details: undefined }), call])).toBeUndefined();
   });
 
   it('rejects missing user, invalid assistant parts, errored calls and oversize history', () => {

@@ -73,8 +73,24 @@ export default function(pi) {
     const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 1003, workerName: 'product', agentDir });
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home, NODE_DISABLE_COMPILE_CACHE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' } });
     const permissions: unknown[] = [];
-    const env = process.platform === 'win32' ? { ...options.env, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : options.env;
+    const env: NodeJS.ProcessEnv = { ...options.env, ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP } : {}) };
     const stderr: string[] = [];
+    const startupProbe = join(root, 'startup-probe.mjs');
+    const startupLog = join(root, 'startup.txt');
+    if (process.platform === 'win32') {
+      // Observe wrapper startup and its synchronous ACL helper without changing
+      // arguments, output, or the built-in Windows security checks.
+      await writeFile(startupProbe, `import { appendFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const log = (message) => appendFileSync(${JSON.stringify(startupLog)}, message + '\\n');
+log('node-start ' + (process.argv[1] ?? 'unknown'));
+const original = childProcess.execFileSync;
+childProcess.execFileSync = (...args) => { log('exec-start ' + args[0]); try { return original(...args); } finally { log('exec-end ' + args[0]); } };
+syncBuiltinESMExports();
+`);
+      env.NODE_OPTIONS = `--import=${pathToFileURL(startupProbe).href}`;
+    }
     let stage = 'spawn';
     const bounded = async <T>(name: string, operation: Promise<T>): Promise<T> => {
       stage = name;
@@ -89,7 +105,8 @@ export default function(pi) {
       expect((await bounded('prompt', client.prompt(session, 'Write the fixture marker.'))).stopReason).toBe('end_turn');
     } catch (error) {
       const lifecycle = await readFile(probeLog, 'utf8').catch(() => '(extension did not log)');
-      console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
+      const startup = await readFile(startupLog, 'utf8').catch(() => '(startup probe did not log)');
+      console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, startup, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
       throw error;
     }
     expect(await readFile(marker, 'utf8')).toBe('product-marker');
