@@ -59,6 +59,14 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 他の OS での昇格 retry の確認回数・順序や結果は、対象環境でのテスト結果を参照する。sandbox runner 自体を起動できない環境では、対象操作が OS に拒否されたとは扱わない。CI の対応と実行条件は [testing-strategy.md](testing-strategy.md) を参照する。permission-system の authorizer chain と sandbox のモデル審査を組み合わせた場合は対象外（[Issue #1003](https://github.com/otolab/agents-ensemble/issues/1003)）。
 
+### 取消し後の通常 permission
+
+正常に登録された model judge の実行中に worker prompt を取消しても、judge の abort / defer 後に、その操作の通常の `Permission Required` が pending として届く場合がある。これは judge の登録失敗を知らせる `Acknowledge receipt` とは別の確認である。取消しだけで pending が自動消去されると仮定しない。当該確認を待つ場合、未解消の間は元の prompt が終了できず、同じ worker session の後続 prompt も待機する。
+
+conductor は `permission.pending` の worker・session・requestId と操作内容を照合し、取消した操作の **対象 request だけ** `resolve_permission({requestId, decision: 'cancelled'})` で明示解消する。既存の拒否方針に従える場合は `deny` / `No` も選べる。この操作の解消で他の pending を巻き込まない。元の prompt が終了した後に次の dispatch が進む。`Yes` は通常の操作許可であり、取消しや登録失敗通知の受領とは異なる。
+
+実 conductor の取消し試験では、対象の write を judge 中に中断し、後から届いた確認を cancelled / No / Yes のいずれで解消した場合に元の write が実行されず、対象解消時に別 pending が保持され、元 prompt の終了後に同 session の次 dispatch が進むことを確認した。これはその試験条件での結果であり、任意の取消しや `Yes` 後に操作が実行されない一般保証ではない。
+
 ### 保留と停滞
 
 - conductor が dispatch hold 中は、`permission.pending` も保留される。

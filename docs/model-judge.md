@@ -20,13 +20,17 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 
 `provider` と `model` は同じ agentDir の Pi model registry に登録され、Pi の認証で利用できる必要がある。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。設定なし・不正・モデルや認証の不足・provider エラー・timeout・abort は defer する。dispatch、操作、履歴はモデル provider に送信され得るため、データ、送信先、料金を確認する。
 
-直近の user dispatch、対応する toolCallId と完全な操作、以後の branch 履歴を照合する。**正規 judge が受け取る** relay された要求、親 tool に属する呼出し、履歴・情報が不足する場合や表現不能な JSON は、内容を省略して判定せず defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。tool result は承認の根拠としないが、判断に必要な履歴が欠落すれば defer する。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
+通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。judge の `tool_call` hook 時点の入力を、最新 user 以降の branch 履歴で同じ toolCallId・tool 名・arguments に一意に照合して短寿命の観測に保存し、後の permission-system の ask を toolCallId で対応づける。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+
+**正規 judge が受け取る** relay された要求、親 tool に属する呼出し、履歴・情報が不足する場合や表現不能な JSON は、内容を省略して判定せず defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。tool result は承認の根拠としないが、判断に必要な履歴が欠落すれば defer する。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
 
 短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 
 同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は、接続失敗を保持し、既存の permission request として conductor に通知する。通知は chain の設定にかかわらず登録失敗そのものを伝え、Pi session ID と原因・対処を含む。`Acknowledge receipt` は受領確認にすぎず、judge の接続成功や操作の許可ではない。正規 judge の代わりに別 authorizer の結果を正規 judge の判定として扱わず、競合する extension と permission 設定を修正して worker を再起動する。後続の同名登録失敗は既存の正規 judge を置換しない。
 
 通知が pending の間、conductor は対象 request を `resolve_permission` で `select`（`Acknowledge receipt` の optionId）または `cancelled` と明示解消する。取消しや shutdown だけで pending が自動解消すると仮定しない。通知受領後も接続失敗状態は維持し、同一 service からの重複 ready や後続 turn で再通知しない。受領せず cancelled になった場合は次の turn で再通知する。通知の受領後に操作が実行される場合も、既存 sandbox・permission-system の判断が適用される。親の登録名を他者が先に占有した場合、serving 側の chain はその別 authorizer を呼び得るため、転送された子操作が必ず defer または確認される保証はない。通知は別 authorizer の挙動を制限しない。
+
+正常に登録された judge の実行中に取消した場合も、登録失敗通知とは別の通常の操作 permission が後から pending になり得る。その場合の対象 request の特定・明示解消と後続 prompt の待機については、[取消し後の通常 permission](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照する。
 
 judge の allow は permission-system の委譲制限を通るものであり、sandbox の OS 制限や `human` による retry／directory grant を解除しない。モデルの分類品質・安全性や悪意ある拡張からの完全な隔離は保証しない。sandbox の制限と確認経路は [builtin Pi worker の制約](builtin-pi-worker-restrictions.md) を参照する。
 
