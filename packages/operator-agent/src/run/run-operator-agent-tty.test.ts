@@ -292,51 +292,71 @@ describe('runOperatorAgent', () => {
     }
   });
 
-  it('runs a Pi-backed TTY conversation with profile prompt and saved session summaries', async () => {
+  it.each([0, 5_250])('runs a Pi-backed TTY conversation with profile prompt and saved session summaries (fixture delay %i ms)', async (fixtureDelayMs) => {
     const input = createInteractiveInput();
     const output = createOutput();
     let agentOptions: ConductorAgentCreateOptions | undefined;
     let listedSessions = '';
     let workspaceFileResult = '';
     const sentPrompts: string[] = [];
+    let sendStage = 'not started';
+    let sendFailed = false;
+    let sendFailure: unknown;
+    let finishSend!: () => void;
+    const sendFinished = new Promise<void>((resolve) => { finishSend = resolve; });
     const fakeAgent = createFakeAgent({
       send: async (prompt) => {
         sentPrompts.push(prompt);
-        const tool = agentOptions?.customTools?.list_operator_sessions;
-        expect(tool).toBeDefined();
-        const toolResult = await tool!.execute({ limit: 1 });
-        listedSessions = toolResult.content[0]?.text ?? '';
-        const writeWorkspaceFile =
-          agentOptions?.customTools?.write_operator_workspace_file;
-        const readWorkspaceFile =
-          agentOptions?.customTools?.read_operator_workspace_file;
-        expect(writeWorkspaceFile).toBeDefined();
-        expect(readWorkspaceFile).toBeDefined();
-        await writeWorkspaceFile!.execute({
-          path: 'notes/session.md',
-          content: 'Session notes.',
-        });
-        const readResult = await readWorkspaceFile!.execute({
-          path: 'notes/session.md',
-        });
-        workspaceFileResult = readResult.content[0]?.text ?? '';
-        const list = agentOptions?.customTools?.list_operator_workspace_files;
-        const move = agentOptions?.customTools?.move_operator_workspace_file;
-        const del = agentOptions?.customTools?.delete_operator_workspace_file;
-        expect(list && move && del).toBeTruthy();
-        await move!.execute({ source: 'notes/session.md', destination: 'archive/session.md' });
-        expect((await list!.execute({ path: 'archive' })).structuredContent?.entries)
-          .toEqual([expect.objectContaining({ path: 'archive/session.md', type: 'file' })]);
-        await del!.execute({ path: 'archive/session.md' });
-        await expect(readWorkspaceFile!.execute({ path: 'archive/session.md' })).rejects.toThrow(/does not exist/u);
-        await writeWorkspaceFile!.execute({ path: 'notes/session.md', content: 'Session notes.' });
+        try {
+          // Exercise a fixture delay longer than the former shared 5s budget.
+          sendStage = 'fixture delay';
+          if (fixtureDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fixtureDelayMs));
+          sendStage = 'list sessions';
+          const tool = agentOptions?.customTools?.list_operator_sessions;
+          expect(tool).toBeDefined();
+          const toolResult = await tool!.execute({ limit: 1 });
+          listedSessions = toolResult.content[0]?.text ?? '';
+          sendStage = 'write and read workspace file';
+          const writeWorkspaceFile =
+            agentOptions?.customTools?.write_operator_workspace_file;
+          const readWorkspaceFile =
+            agentOptions?.customTools?.read_operator_workspace_file;
+          expect(writeWorkspaceFile).toBeDefined();
+          expect(readWorkspaceFile).toBeDefined();
+          await writeWorkspaceFile!.execute({
+            path: 'notes/session.md',
+            content: 'Session notes.',
+          });
+          const readResult = await readWorkspaceFile!.execute({
+            path: 'notes/session.md',
+          });
+          workspaceFileResult = readResult.content[0]?.text ?? '';
+          sendStage = 'move, list, delete and restore workspace file';
+          const list = agentOptions?.customTools?.list_operator_workspace_files;
+          const move = agentOptions?.customTools?.move_operator_workspace_file;
+          const del = agentOptions?.customTools?.delete_operator_workspace_file;
+          expect(list && move && del).toBeTruthy();
+          await move!.execute({ source: 'notes/session.md', destination: 'archive/session.md' });
+          expect((await list!.execute({ path: 'archive' })).structuredContent?.entries)
+            .toEqual([expect.objectContaining({ path: 'archive/session.md', type: 'file' })]);
+          await del!.execute({ path: 'archive/session.md' });
+          await expect(readWorkspaceFile!.execute({ path: 'archive/session.md' })).rejects.toThrow(/does not exist/u);
+          await writeWorkspaceFile!.execute({ path: 'notes/session.md', content: 'Session notes.' });
 
-        return {
-          runId: 'run-1',
-          status: 'completed',
-          result:
-            '保存済み SessionResumeStore から implementer のセッション情報を確認できます。\n\n\n\nライブ open question も確認できます。',
-        };
+          sendStage = 'completed';
+          return {
+            runId: 'run-1',
+            status: 'completed',
+            result:
+              '保存済み SessionResumeStore から implementer のセッション情報を確認できます。\n\n\n\nライブ open question も確認できます。',
+          };
+        } catch (error) {
+          sendFailed = true;
+          sendFailure = error;
+          throw error;
+        } finally {
+          finishSend();
+        }
       },
     });
     const agentFactory: ConductorAgentFactory = {
@@ -376,14 +396,16 @@ describe('runOperatorAgent', () => {
     );
     input.write('\r');
     await vi.waitFor(() => expect(sentPrompts).toEqual(['状況を教えて']));
-    // The fake send reads and writes workspace files before rendering its reply.
-    // Allow CI's shared runner enough time while still requiring the reply.
-    await vi.waitFor(() =>
-      expect(normalizeTtyText(output.capturedText())).toContain(
-        'ライブ open question も確認できます。',
-      ),
-      { timeout: 5_000 },
-    );
+    // The fake send performs several filesystem operations. Wait for that work
+    // separately from rendering, so a slow CI runner does not consume the
+    // entire render budget and a failure identifies the unfinished stage.
+    try {
+      await waitForNotification(sendFinished, 'fake agent send', 20_000);
+    } catch (error) {
+      throw new Error(`fake agent send stalled at: ${sendStage}`, { cause: error });
+    }
+    if (sendFailed) throw new Error(`fake agent send failed at: ${sendStage}`, { cause: sendFailure });
+    await waitForOutput(output, 'ライブ open question も確認できます。', AbortSignal.timeout(10_000));
     input.write('/exit\n');
     await run;
 
@@ -501,7 +523,7 @@ describe('runOperatorAgent', () => {
     await expect(
       listOperatorAgentStates(join(fixture.repoRoot, '.ensemble')),
     ).resolves.toEqual([]);
-  });
+  }, 40_000);
 
   it('renders interleaved Pi session events through the real adapter', async () => {
     const input = createInteractiveInput();

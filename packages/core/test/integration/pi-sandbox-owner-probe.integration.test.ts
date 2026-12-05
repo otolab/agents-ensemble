@@ -107,7 +107,7 @@ export default function(pi) {
       const expected = await realpath(resolveBundledPiSandboxExtensionPath());
       for (const tool of tools) expect(await realpath(tool.sourceInfo.path)).toBe(expected);
       expect(JSON.parse(await readFile(join(agentDir, 'pi-sandbox.json'), 'utf8'))).toEqual({ approvalMode: 'human' });
-      expect(JSON.parse(await readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8'))).toEqual({ permission: { '*': 'ask' } });
+      expect(JSON.parse(await readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8'))).toEqual({ permission: { '*': 'ask' }, authorizerChain: ['ensemble-model-judge'] });
       expect((await withTimeout(client.prompt(result.session, 'Execute the fixture write.'), 'prompt')).stopReason).toBe('end_turn');
       expect(await readFile(marker, 'utf8')).toBe('safe');
       expect(permissions).toBe(1);

@@ -306,6 +306,11 @@ export function resolveBuiltinPiCliEnvWrapperPath(
   return wrapperPath;
 }
 
+/** Resolve the packaged judge extension from either the source or dist layout. */
+export function resolveBundledPiJudgeExtensionPath(fromModuleUrl: string | URL = import.meta.url): string {
+  return fileURLToPath(new URL('../../dist/pi/model-judge/extension.js', fromModuleUrl));
+}
+
 function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
   return values.find((value) => value !== undefined && value.trim() !== '');
 }
@@ -391,6 +396,7 @@ export function configurePiWorkerRuntime(
       ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
       ENSEMBLE_PI_PERMISSION_EXTENSION: resolveBundledPiPermissionExtensionPath(),
       ENSEMBLE_PI_SANDBOX_EXTENSION: resolveBundledPiSandboxExtensionPath(),
+      ENSEMBLE_PI_JUDGE_EXTENSION: resolveBundledPiJudgeExtensionPath(),
       HOME: workerHome,
       USERPROFILE: workerHome,
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: workerHomeStorageRoot({

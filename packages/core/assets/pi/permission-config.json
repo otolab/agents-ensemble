@@ -1,3 +1,4 @@
 {
-  "permission": { "*": "ask" }
+  "permission": { "*": "ask" },
+  "authorizerChain": ["ensemble-model-judge"]
 }
