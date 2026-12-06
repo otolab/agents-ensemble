@@ -36,8 +36,10 @@ export function ensureBuiltinPiConfig(
       join(homedir(), '.pi', 'agent'),
   );
   const permissionDir = join(agentDir, 'extensions', 'pi-permission-system');
+  const judgeDir = join(agentDir, 'extensions', 'ensemble-model-judge');
   mkdirSync(agentDir, { recursive: true });
   mkdirSync(permissionDir, { recursive: true });
+  mkdirSync(judgeDir, { recursive: true });
   const files: Array<[string, string]> = [
     [options.defaultsPath ?? bundledDefaultsPath(), join(agentDir, 'settings.json')],
     [
@@ -47,6 +49,10 @@ export function ensureBuiltinPiConfig(
     [
       fileURLToPath(new URL('../../assets/pi/sandbox-config.json', import.meta.url)),
       join(agentDir, 'pi-sandbox.json'),
+    ],
+    [
+      fileURLToPath(new URL('../../assets/pi/model-judge-config.json', import.meta.url)),
+      join(judgeDir, 'config.json'),
     ],
   ];
   for (const [source, destination] of files) {
