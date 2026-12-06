@@ -4,21 +4,34 @@
 
 `judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は別途この API を permission-system の authorizer として使用する。
 
-## builtin Pi worker の設定と制限
+## builtin Pi worker の有効化
 
-builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。新しい agentDir には、全 tool を `ask` とし `authorizerChain` に `ensemble-model-judge` を含む permission 設定が配置される。**既存の permission 設定は上書きしない**。既存環境で使う場合は、既存ポリシーを維持したまま `<agentDir>/extensions/pi-permission-system/config.json` の chain に名前を追加する。permission-system の `ask` が chain に到達し、モデルが defer すると後続の確認経路に進む。明示的な policy allow/deny はこの chain を経ない。
+1. Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi`）と、送信先・料金を確認する。dispatch、操作、履歴は judge の model provider に送信され得る。
+2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
+3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。
 
-モデルの設定ファイルは自動作成されない。Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi`）の `extensions/ensemble-model-judge/config.json` に、たとえば次を置く。
+   ```json
+   {
+     "provider": "my-provider",
+     "model": "my-model",
+     "timeoutMs": 15000
+   }
+   ```
 
-```json
-{
-  "provider": "my-provider",
-  "model": "my-model",
-  "timeoutMs": 15000
-}
-```
+4. permission 設定を確認する。**新規 agentDir** には全 tool を `ask` とし、`authorizerChain` に `ensemble-model-judge` を含む設定が配置される。**既存 agentDir** では既存設定を上書きしないため、`<agentDir>/extensions/pi-permission-system/config.json` の `authorizerChain` に `ensemble-model-judge` がなければ、既存の chain とポリシーを維持して手で追加する。ほかの設定層に優先される場合もあるため、実効設定を確認する。
 
-`provider` と `model` は同じ agentDir の Pi model registry に登録され、Pi の認証で利用できる必要がある。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。設定なし・不正・モデルや認証の不足・provider エラー・timeout・abort は defer する。dispatch、操作、履歴はモデル provider に送信され得るため、データ、送信先、料金を確認する。
+### 動作確認と defer の調査
+
+- 設定後、確認用の安全な操作を worker に依頼する。permission-system の policy がその操作を `ask` とし、chain が judge に到達することが必要。明示的な policy allow/deny は chain を通らない。
+- review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
+- 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`observation_invalidated`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
+- review log は既定で有効だが、実効設定の `permissionReviewLog: false` では judge の理由も記録されない。書き込み失敗でも判定は変わらず、ログは保証されない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
+
+judge が追加する行には固定の理由種別と共通メタデータだけを記録し、dispatch、操作、モデルの所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
+
+## builtin Pi worker の制限
+
+builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
 
 通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。judge の `tool_call` hook 時点の入力を、最新 user 以降の branch 履歴で同じ toolCallId・tool 名・arguments に一意に照合して短寿命の観測に保存し、後の permission-system の ask を toolCallId で対応づける。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 

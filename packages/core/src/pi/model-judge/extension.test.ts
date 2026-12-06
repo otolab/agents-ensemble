@@ -12,15 +12,27 @@ import modelJudgeExtension from './extension.js';
 function fixture() {
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const events = new Map<string, (...args: any[]) => unknown>();
-  let authorize: ((details: unknown) => Promise<unknown>) | undefined;
+  let authorize: ((details: unknown, query: unknown, log: { review: (event: string) => void }) => Promise<unknown>) | undefined;
   const dispose = vi.fn();
+  const review = vi.fn();
   const service = { registerAuthorizer: vi.fn((_name, handler) => { authorize = handler; return dispose; }) };
   mocks.getService.mockReturnValue(service);
   const pi = { on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler),
     events: { on: (name: string, handler: (...args: any[]) => unknown) => events.set(name, handler) } } as unknown as ExtensionAPI;
   modelJudgeExtension(pi);
   events.get('permissions:ready')!({ sessionId: 'session' });
-  return { handlers, events, service, dispose, authorize: (details: unknown) => authorize!(details) };
+  return { handlers, events, service, dispose, review, authorize: (details: unknown) => authorize!(details, {}, { review }) };
+}
+
+function observe(f: ReturnType<typeof fixture>, id = 'observed') {
+  const input = { path: 'operation-secret' };
+  const branch = [
+    { type: 'message', message: { role: 'user', content: 'dispatch-secret' } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'write', arguments: input }] } },
+  ];
+  f.handlers.get('tool_call')!({ toolCallId: id, toolName: 'write', input }, {
+    sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
+  });
 }
 
 describe('model judge extension input admission', () => {
@@ -74,6 +86,59 @@ describe('model judge extension input admission', () => {
     expect(f.service.registerAuthorizer).toHaveBeenCalledTimes(1);
     expect(await f.authorize({ toolCallId: 'call', forwarding: { requesterSessionId: 'child' } })).toEqual({ kind: 'defer' });
     expect(mocks.judge).not.toHaveBeenCalled();
+  });
+
+  it('logs fixed reasons for forwarding, missing observation, and unavailable configuration', async () => {
+    const f = fixture();
+    expect(await f.authorize({ forwarding: { requesterSessionId: 'secret' } })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'missing' })).toEqual({ kind: 'defer' });
+    await writeFile(join(root, 'extensions/ensemble-model-judge/config.json'), '{invalid');
+    observe(f);
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.forwarded'],
+      ['ensemble_model_judge.defer.observation_unavailable'],
+      ['ensemble_model_judge.defer.configuration_unavailable'],
+    ]);
+    expect(mocks.judge).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
+    'invalid_configuration', 'model_failure', 'invalid_response', 'timeout', 'aborted',
+  ])('logs the API defer reason %s without request data', async (reason) => {
+    const f = fixture(); observe(f);
+    mocks.judge.mockResolvedValue({ outcome: 'defer', reason });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([[`ensemble_model_judge.defer.${reason}`]]);
+  });
+
+  it('logs model defer without its rationale and replaces unknown API reasons', async () => {
+    const f = fixture(); observe(f);
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', rationale: 'rationale-secret', risk_level: 'high', user_authorization: 'low' })
+      .mockResolvedValueOnce({ outcome: 'defer', reason: 'untrusted-secret' });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.model_deferred'], ['ensemble_model_judge.defer.unknown'],
+    ]);
+  });
+
+  it('logs invalidated observation rather than using a late verdict', async () => {
+    const f = fixture(); observe(f);
+    let finish!: (value: unknown) => void;
+    mocks.judge.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const pending = f.authorize({ toolCallId: 'observed' });
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'observed' });
+    finish({ outcome: 'allow' });
+    expect(await pending).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated']]);
+  });
+
+  it('keeps defer unchanged if review logging throws', async () => {
+    const f = fixture(); f.review.mockImplementation(() => { throw new Error('log-secret'); });
+    expect(await f.authorize({ toolCallId: 'missing' })).toEqual({ kind: 'defer' });
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.observation_unavailable');
   });
 
   it('registers each distinct service once and disposes only successful owned registrations', () => {
