@@ -1,7 +1,7 @@
 import type { AssistantMessage, Model } from '@earendil-works/pi-ai';
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it, vi } from 'vitest';
-import { judgeModelOperation, JUDGE_INPUT_LIMITS, type ModelJudgeInput } from './judge.js';
+import { judgeBuiltinOperation, judgeModelOperation, JUDGE_INPUT_LIMITS, type ModelJudgeInput } from './judge.js';
 
 const input: ModelJudgeInput = {
   complete: true,
@@ -24,6 +24,27 @@ function registryFor(result: () => Promise<AssistantMessage>) {
   return { registry: { find, streamSimple: stream } as unknown as ModelRegistry, find, stream };
 }
 const options = (registry: ModelRegistry) => ({ registry, provider: 'fixture', model: 'fixture' });
+
+describe('builtin one-operation judge', () => {
+  it.each([
+    { name: 'read', input: { path: 'README.md' } },
+    { name: 'bash', input: { command: 'git status --short' } },
+    { name: 'write', input: { path: 'notes.txt', content: 'complete content' } },
+  ])('sends the complete $name operation and declares the omitted context', async (operation) => {
+    const { registry, stream } = registryFor(async () => message(JSON.stringify(valid)));
+    expect(await judgeBuiltinOperation({ dispatch: { content: 'Inspect project' }, cwd: '/work', operation, nested: true }, options(registry))).toEqual(valid);
+    const context = stream.mock.calls[0][1] as unknown as { systemPrompt: string; messages: Array<{ content: string }> };
+    expect(context.systemPrompt).toContain('Prior conversation and tool results are not supplied');
+    expect(context.systemPrompt).toContain('parent code is not supplied');
+    expect(context.messages[0].content).toContain(JSON.stringify(operation));
+    expect(context.messages[0].content).toContain('Inspect project');
+  });
+  it('never sends an oversized current input', async () => {
+    const { registry, stream } = registryFor(async () => message(JSON.stringify(valid)));
+    expect((await judgeBuiltinOperation({ dispatch: { content: 'write' }, cwd: '/work', operation: { name: 'write', input: { path: 'p', content: 'x'.repeat(33_000) } } }, options(registry))).outcome).toBe('defer');
+    expect(stream).not.toHaveBeenCalled();
+  });
+});
 
 describe('judgeModelOperation', () => {
   it.each(['low', 'medium', 'high', 'critical'] as const)('validates all authorization levels for %s risk', async (risk) => {

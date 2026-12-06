@@ -129,7 +129,7 @@ export default function(pi) {
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
     expect(JSON.stringify(judges[0])).toContain('Write the fixture marker.');
-    expect(JSON.stringify(judges[0])).toContain('fixture-write');
+    expect(JSON.stringify(judges[0])).toContain(marker);
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     expect(review).toContainEqual(expect.objectContaining({
@@ -259,7 +259,6 @@ export default function(pi) {
       expect(JSON.parse(await readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8'))).toMatchObject({ authorizerChain: ['ensemble-model-judge'] });
     }
     if (mode === 'collision-observe') {
-      expect(JSON.stringify(judges[0])).toContain('fixture-write');
       expect(JSON.stringify(judges[0])).toContain(marker);
     }
     expect(judges).toHaveLength(expectedJudge);
@@ -277,8 +276,8 @@ export default function(pi) {
       for (const secret of [prompt, marker, 'private-model-rationale', 'fixture-write']) expect(line).not.toContain(secret);
     }
     if (mode === 'reload' || mode === 'resume') {
-      expect(JSON.stringify(judges[0])).toContain('fixture-write-1');
-      expect(JSON.stringify(judges[1])).toContain('fixture-write-3');
+      expect(JSON.stringify(judges[0])).toContain(marker);
+      expect(JSON.stringify(judges[1])).toContain(marker);
       expect(JSON.stringify(judges[1])).toContain(`Run the fixture operation after ${mode}.`);
     }
     expect(permissions).toHaveLength(expectedPermissions);

@@ -3,6 +3,8 @@ import type { JsonObject } from '@earendil-works/pi-ai';
 import type { MessageElement, PromptModule } from '@modular-prompt/core';
 import { renderJudgePrompt, type JudgeContext } from './prompt.js';
 import { extractJudgeVerdict, type JudgeVerdict } from './verdict.js';
+import type { BuiltinJudgeInput } from './session-context.js';
+import { serializeLosslessJson } from './json-projection.js';
 
 /** These limits reject incomplete input rather than silently truncating it. */
 export const JUDGE_INPUT_LIMITS = { dispatchBytes: 32 * 1024, operationBytes: 32 * 1024, historyBytes: 48 * 1024 } as const;
@@ -105,6 +107,25 @@ function prepareInput(input: ModelJudgeInput): { messages: MessageElement[]; ope
 export async function judgeModelOperation(input: ModelJudgeInput, options: ModelJudgeOptions): Promise<ModelJudgeResult> {
   const prepared = prepareInput(input);
   if (typeof prepared === 'string') return { outcome: 'defer', reason: prepared };
+  return runPreparedJudge(prepared, options);
+}
+
+/** Builtin-only, bounded one-operation context; not the public complete/history contract. */
+export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions): Promise<ModelJudgeResult> {
+  try {
+    if (!input || !nonempty(input.dispatch.content) || !nonempty(input.cwd) || !nonempty(input.operation.name)) return { outcome: 'defer', reason: 'incomplete_input' };
+    const operation = serializeLosslessJson(input.operation, JUDGE_INPUT_LIMITS.operationBytes);
+    if (!operation || !Object.keys(input.operation.input).length) return { outcome: 'defer', reason: 'incomplete_input' };
+    if (Buffer.byteLength(input.dispatch.content) > JUDGE_INPUT_LIMITS.dispatchBytes || Buffer.byteLength(input.cwd) > JUDGE_INPUT_LIMITS.operationBytes) return { outcome: 'defer', reason: 'input_too_large' };
+    return runPreparedJudge({ messages: [{ type: 'message', role: 'user', content: input.dispatch.content }], operation, cwd: input.cwd }, options, {
+      instructions: ['Only the dispatch, working directory and current operation are supplied. Prior conversation and tool results are not supplied. Do not assume missing information is safe; if it is needed, defer.', input.nested
+        ? 'The current operation is a nested tool call; its parent code is not supplied.'
+        : 'The current operation is a model-issued tool call.'],
+    });
+  } catch { return { outcome: 'defer', reason: 'incomplete_input' }; }
+}
+
+async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptions, policy?: PromptModule<JudgeContext>): Promise<ModelJudgeResult> {
   if (!options || !nonempty(options.provider) || !nonempty(options.model) || !options.registry) {
     return { outcome: 'defer', reason: 'model_unconfigured' };
   }
@@ -126,7 +147,7 @@ export async function judgeModelOperation(input: ModelJudgeInput, options: Model
   try {
     // Recheck after listener registration to avoid missing cancellation between checks.
     if (options.signal?.aborted) onAbort();
-    const { system, user } = renderJudgePrompt(prepared, options.policy);
+    const { system, user } = renderJudgePrompt(prepared, policy ?? options.policy);
     if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
     const cancelled = new Promise<ModelJudgeResult>((resolve) => {
       controller.signal.addEventListener('abort', () => resolve({ outcome: 'defer', reason: cancelReason }), { once: true });

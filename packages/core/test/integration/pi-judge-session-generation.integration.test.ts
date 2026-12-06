@@ -183,9 +183,9 @@ export default function(pi) {
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(2);
     expect(JSON.stringify(judges[0])).toContain('old dispatch');
-    expect(JSON.stringify(judges[0])).toContain('reused-id');
+    expect(JSON.stringify(judges[0])).toContain(oldMarker);
     expect(JSON.stringify(judges[1])).toContain('fresh dispatch');
-    expect(JSON.stringify(judges[1])).toContain('fresh-id');
+    expect(JSON.stringify(judges[1])).toContain(freshMarker);
     expect(JSON.stringify(judges[1])).not.toContain('old dispatch');
     expect(await readFile(freshMarker, 'utf8')).toBe('fixture');
     expect(existsSync(oldMarker)).toBe(false);

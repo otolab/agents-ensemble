@@ -2,7 +2,7 @@
 
 > **正本:** 一操作のモデル判定方針、`judgeModelOperation` の入出力と builtin Pi worker のモデル判定接続。
 
-`judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は別途この API を permission-system の authorizer として使用する。
+`judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は permission-system の authorizer として内部の一操作用入力を使い、判定処理をこの API と共有する。
 
 ## 判定方式と方針
 
@@ -35,9 +35,9 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 一操作の判定に必要な文脈は、すべて含めても **2〜3 KB 程度**という前提である。これは判定の粒度についてのオペレータの前提であり、hard byte 上限や操作入力のサイズ保証ではない。
 
-### 現行入力仕様との差
+### 公開 API と builtin 接続の入力
 
-現行 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。必要な文脈を重視する上記の方針と、この入力契約の関係は未解決である。
+公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、最新 dispatch、cwd、現在操作の全文だけを渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
 
 ## 比較と出典
 
@@ -81,9 +81,11 @@ judge が追加する行には固定の理由種別と共通メタデータだ�
 
 builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
 
-通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。judge の `tool_call` hook 時点の入力を、最新 user 以降の branch 履歴で同じ toolCallId・tool 名・arguments に一意に照合して短寿命の観測に保存し、後の permission-system の ask を toolCallId で対応づける。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。直接呼出しと親 `codemode` は `tool_call` hook 時点の入力を最新 user 以降の assistant call の ID・tool 名・引数と一意に照合する。`codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 
-**正規 judge が受け取る** relay された要求、親 tool に属する呼出し、履歴・情報が不足する場合や表現不能な JSON は、内容を省略して判定せず defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。tool result は承認の根拠としないが、判断に必要な履歴が欠落すれば defer する。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
+builtin 接続の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
+
+**正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
 
 短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 

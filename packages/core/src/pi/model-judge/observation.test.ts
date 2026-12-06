@@ -61,6 +61,31 @@ describe('model judge observation lifetime', () => {
     expect(tracker.get('id-0')).toBeUndefined();
   });
 
+  it('tracks parallel children independently even when the parent input is too large', () => {
+    const tracker = createObservationTracker(); const signal = new AbortController().signal;
+    tracker.start('parent', undefined, signal, 'codemode');
+    tracker.start('parent/1', input, signal, 'write', 'parent');
+    tracker.start('parent/2', input, signal, 'write', 'parent');
+    expect(tracker.get('parent')).toBeUndefined();
+    const first = tracker.get('parent/1')!; const second = tracker.get('parent/2')!;
+    expect(first).toBeDefined(); expect(second).toBeDefined(); expect(first).not.toBe(second);
+    tracker.end('parent/2');
+    expect(tracker.get('parent/1')).toBe(first);
+    tracker.end('parent');
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(tracker.get('parent/1')).toBeUndefined();
+  });
+
+  it('rejects unmatched parents, invalid child IDs and deeper nesting', () => {
+    const tracker = createObservationTracker(); const signal = new AbortController().signal;
+    tracker.start('parent', undefined, signal, 'codemode');
+    tracker.start('parent/1', input, signal, 'write', 'parent');
+    tracker.start('other/1', input, signal, 'write', 'parent');
+    tracker.start('parent/0', input, signal, 'write', 'parent');
+    tracker.start('parent/1/1', input, signal, 'write', 'parent/1');
+    for (const id of ['other/1', 'parent/0', 'parent/1/1']) expect(tracker.get(id)).toBeUndefined();
+  });
+
   it('does not store oversized IDs or missing/aborted evidence', () => {
     const tracker = createObservationTracker(); const controller = new AbortController();
     tracker.start('é'.repeat(257), input, controller.signal);
