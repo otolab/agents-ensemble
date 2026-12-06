@@ -128,8 +128,11 @@ export default function(pi) {
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
-    expect(JSON.stringify(judges[0])).toContain('Write the fixture marker.');
-    expect(JSON.stringify(judges[0])).toContain(marker);
+    const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+    expect(judgeUser).toContain('Write the fixture marker.');
+    const operation = /^### Proposed operation\n\n(.+)$/mu.exec(judgeUser);
+    expect(operation).not.toBeNull();
+    expect(JSON.parse(operation![1]!)).toEqual({ name: 'write', input: { path: marker, content: 'product-marker' } });
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     expect(review).toContainEqual(expect.objectContaining({

@@ -345,11 +345,12 @@ export default function(pi) {
             throw new Error(`unexpected retry confirmation: ${entry.title}`);
           });
           const policyAllows = scenario.startsWith('retry-policy-');
-          // The first judge request is complete; the OS denial's own undefined
-          // details make the later branch unrepresentable, so the judge defers.
+          // The builtin judge does not project the previous OS denial result;
+          // both operations remain independently judgeable. Sandbox approval
+          // is still required for the retry.
           expect(phase(2)).toEqual(policyAllows || judgeEnabled ? [] : ['permission:bash:Yes']);
           expect(phase(3)).toEqual([
-            ...(policyAllows ? [] : ['permission:bash:Yes']),
+            ...(policyAllows || judgeEnabled ? [] : ['permission:bash:Yes']),
             `sandbox:${scenario.endsWith('deny') ? 'Deny' : 'Allow once'}`,
           ]);
           if (scenario.endsWith('deny')) {
@@ -368,9 +369,7 @@ export default function(pi) {
               option: entry.option,
             }))).toEqual([
               { phase: 3, kind: 'permission:grant', option: 'Yes' },
-              { phase: 3, kind: 'permission:grant', option: 'Yes' },
               { phase: 3, kind: 'sandbox:grant', option: 'Allow once' },
-              { phase: 4, kind: 'permission:bash', option: 'Yes' },
             ]);
           }
           expect(await readFile(marker, 'utf8')).toBe('no');
@@ -380,18 +379,18 @@ export default function(pi) {
         expect(calls).toBe(scenario.startsWith('grant-') ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
         console.log('judge request phases:', JSON.stringify(judgePhases));
         if (judgeEnabled) {
-          expect(judgeCalls).toBe(1);
-          expect(judgePhases).toEqual([2]);
+          expect(judgePhases).toEqual(scenario.startsWith('grant-') ? [2, 3, 4] : [2, 3]);
+          expect(judgeCalls).toBe(judgePhases.length);
           const events = (await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
             id: string; tool: string; complete: boolean; shape: Array<{ role?: string; details?: string }>;
           });
           expect(events.map(({ id, tool, complete }) => ({ id, tool, complete }))).toEqual(scenario.startsWith('grant-') ? [
             { id: 'fixture-0', tool: 'bash', complete: true },
-            { id: 'fixture-1', tool: 'sandbox_grant_write', complete: false },
-            { id: 'fixture-2', tool: 'bash', complete: false },
+            { id: 'fixture-1', tool: 'sandbox_grant_write', complete: true },
+            { id: 'fixture-2', tool: 'bash', complete: true },
           ] : [
             { id: 'fixture-0', tool: 'bash', complete: true },
-            { id: 'fixture-1', tool: 'bash', complete: false },
+            { id: 'fixture-1', tool: 'bash', complete: true },
           ]);
           for (const event of events.slice(1)) {
             expect(event.shape.some((entry) => entry.role === 'toolResult' && entry.details === 'unrepresentable:undefined')).toBe(true);
