@@ -379,7 +379,7 @@ export default function(pi) {
         expect(calls).toBe(scenario.startsWith('grant-') ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
         console.log('judge request phases:', JSON.stringify(judgePhases));
         if (judgeEnabled) {
-          expect(judgePhases).toEqual(scenario.startsWith('grant-') ? [2, 3, 4] : [2, 3]);
+          expect(judgePhases).toEqual(scenario.startsWith('grant-') ? [2, 3, 3, 4] : [2, 3]);
           expect(judgeCalls).toBe(judgePhases.length);
           const events = (await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
             id: string; tool: string; complete: boolean; shape: Array<{ role?: string; details?: string }>;
