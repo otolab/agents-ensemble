@@ -381,6 +381,26 @@ export default function(pi) {
         if (judgeEnabled) {
           expect(judgePhases).toEqual(scenario.startsWith('grant-') ? [2, 3, 3, 4] : [2, 3]);
           expect(judgeCalls).toBe(judgePhases.length);
+          const judgeRequests = requests.map((body) => JSON.parse(body) as { model: string; messages: Array<{ role: string; content: string }> })
+            .filter((request) => request.model === 'sandbox-judge');
+          const expectedOperations = scenario.startsWith('grant-') ? [
+            { name: 'bash', input: { command } },
+            { name: 'sandbox_grant_write', input: { path: target, justification } },
+            { name: 'sandbox_grant_write', input: { path: target, justification } },
+            { name: 'bash', input: { command } },
+          ] : [
+            { name: 'bash', input: { command } },
+            { name: 'bash', input: { command, sandbox_permissions: 'danger-full-access', justification } },
+          ];
+          expect(judgeRequests).toHaveLength(expectedOperations.length);
+          for (const [index, request] of judgeRequests.entries()) {
+            const user = request.messages.find((message) => message.role === 'user')?.content;
+            expect(user).toBeDefined();
+            const match = /^### Proposed operation\n\n(.+)\n\n(.+)$/mu.exec(user!);
+            expect(match).not.toBeNull();
+            expect(JSON.parse(match![1]!)).toEqual(expectedOperations[index]);
+            expect(JSON.parse(match![2]!)).toEqual({ role: 'user', content: 'Execute the isolated fixture task.' });
+          }
           const events = (await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
             id: string; tool: string; complete: boolean; shape: Array<{ role?: string; details?: string }>;
           });
