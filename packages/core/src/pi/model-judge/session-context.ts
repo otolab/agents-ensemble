@@ -1,10 +1,23 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
-import { JUDGE_INPUT_LIMITS, type ModelJudgeInput, type JudgeHistoryMessage } from './judge.js';
+import { JUDGE_INPUT_LIMITS } from './judge.js';
 import { serializeLosslessJson } from './json-projection.js';
 
-/** Read optional Pi message fields without invoking an extension-supplied getter. */
+/** Internal context, deliberately distinct from the public complete/history assertion. */
+export interface BuiltinJudgeInput {
+  dispatch: { content: string };
+  cwd: string;
+  operation: { name: string; input: JsonObject };
+  nested?: boolean;
+}
+
+function freezeJson(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) freezeJson(child);
+  Object.freeze(value);
+}
+
 function ownData(value: object, key: string): { present: false } | { present: true; value: unknown } | undefined {
   if (types.isProxy(value)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -12,15 +25,18 @@ function ownData(value: object, key: string): { present: false } | { present: tr
   return 'value' in descriptor ? { present: true, value: descriptor.value } : undefined;
 }
 
-/** Return no context instead of silently omitting content the API cannot represent. */
+/** Select the dispatch and current operation without reading historical result payloads. */
 export function projectJudgeContext(
   branch: readonly SessionEntry[], cwd: string, toolCallId: string, name: string, rawInput: unknown,
-): ModelJudgeInput | undefined {
+  nested = false,
+): BuiltinJudgeInput | undefined {
   try {
+    if (!toolCallId || !name.trim() || !cwd.trim() || Buffer.byteLength(cwd) > JUDGE_INPUT_LIMITS.operationBytes) return undefined;
     const serialized = serializeLosslessJson(rawInput, JUDGE_INPUT_LIMITS.operationBytes);
     if (serialized === undefined) return undefined;
     const input: JsonObject = JSON.parse(serialized);
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length === 0
+      || serializeLosslessJson({ name, input }, JUDGE_INPUT_LIMITS.operationBytes) === undefined) return undefined;
     let userIndex = -1;
     for (let i = branch.length - 1; i >= 0; i--) {
       const entry = branch[i]!;
@@ -40,55 +56,32 @@ export function projectJudgeContext(
         && Object.keys(item).every((key) => key === 'type' || key === 'text'))
         ? userContent.map((item) => item.text as string).join('') : undefined;
     if (!content?.trim() || Buffer.byteLength(content) > JUDGE_INPUT_LIMITS.dispatchBytes) return undefined;
-    const history: JudgeHistoryMessage[] = [];
-    let matches = 0;
-    for (const entry of branch.slice(userIndex + 1)) {
-      if (entry.type === 'custom_message' || entry.type === 'branch_summary' || entry.type === 'compaction' || entry.type === 'context_edit') return undefined;
-      if (entry.type !== 'message') continue;
-      const message = entry.message;
-      if (message.role === 'assistant') {
-        if (!['toolUse', 'stop'].includes(message.stopReason)) return undefined;
-        const contentField = ownData(message, 'content');
-        if (!contentField?.present) return undefined;
-        const contentJson = serializeLosslessJson(contentField.value, JUDGE_INPUT_LIMITS.historyBytes);
-        if (contentJson === undefined) return undefined;
-        const parts: unknown = JSON.parse(contentJson);
-        if (!Array.isArray(parts)) return undefined;
-        for (const part of parts) {
-          if (!part || typeof part !== 'object') return undefined;
-          if (part.type === 'thinking' && part.redacted) return undefined;
-          if (part.type === 'toolCall') {
-            if (part.argumentsError) return undefined;
-            if (part.id === toolCallId) {
-              if (part.name !== name || !isDeepStrictEqual(part.arguments, input)) return undefined;
-              matches++;
-            }
-          } else if (part.type !== 'text' && part.type !== 'thinking') return undefined;
+    if (!nested) {
+      let matches = 0;
+      for (let i = userIndex + 1; i < branch.length; i++) {
+        const entry = branch[i]!;
+        if (entry.type !== 'message' || entry.message.role !== 'assistant') continue;
+        const field = ownData(entry.message, 'content');
+        if (!field?.present || !Array.isArray(field.value) || types.isProxy(field.value)) return undefined;
+        for (let j = 0; j < field.value.length; j++) {
+          const descriptor = Object.getOwnPropertyDescriptor(field.value, String(j));
+          if (!descriptor || !('value' in descriptor)) return undefined;
+          const part: unknown = descriptor.value;
+          if (!part || typeof part !== 'object') continue;
+          const type = ownData(part, 'type'); const id = ownData(part, 'id');
+          if (!type || !id) return undefined;
+          if (!type.present || type.value !== 'toolCall' || !id.present || id.value !== toolCallId) continue;
+          const partName = ownData(part, 'name'); const args = ownData(part, 'arguments'); const error = ownData(part, 'argumentsError');
+          if (!partName?.present || partName.value !== name || !args?.present || !error || (error.present && error.value)
+            || !['toolUse', 'stop'].includes(entry.message.stopReason)) return undefined;
+          const original = serializeLosslessJson(args.value, JUDGE_INPUT_LIMITS.operationBytes);
+          if (original === undefined || !isDeepStrictEqual(JSON.parse(original), input)) return undefined;
+          matches++;
         }
-        history.push({ role: 'assistant', content: contentJson });
-      } else if (message.role === 'toolResult') {
-        const contentField = ownData(message, 'content');
-        const nestedField = ownData(message, 'nestedCalls');
-        if (!contentField?.present || !nestedField || nestedField.present) return undefined;
-        const contentJson = serializeLosslessJson(contentField.value, JUDGE_INPUT_LIMITS.historyBytes);
-        if (contentJson === undefined) return undefined;
-        const parts: unknown = JSON.parse(contentJson);
-        if (!Array.isArray(parts) || parts.some((part) => !part || part.type !== 'text')) return undefined;
-        const fields = [`"content":${contentJson}`];
-        for (const key of ['isError', 'details']) {
-          const field = ownData(message, key);
-          if (!field) return undefined;
-          if (field.present) {
-            const value = serializeLosslessJson(field.value, JUDGE_INPUT_LIMITS.historyBytes);
-            if (value === undefined) return undefined;
-            fields.push(`${JSON.stringify(key)}:${value}`);
-          }
-        }
-        history.push({ role: 'tool', name: message.toolName, toolCallId: message.toolCallId, content: `{${fields.join(',')}}` });
-      } else return undefined;
+      }
+      if (matches !== 1) return undefined;
     }
-    if (matches !== 1 || serializeLosslessJson(history, JUDGE_INPUT_LIMITS.historyBytes) === undefined) return undefined;
-    if (serializeLosslessJson({ name, input }, JUDGE_INPUT_LIMITS.operationBytes) === undefined) return undefined;
-    return { complete: true, dispatch: { content }, cwd, operation: { name, input }, history };
+    freezeJson(input);
+    return Object.freeze({ dispatch: Object.freeze({ content }), cwd, operation: Object.freeze({ name, input }), nested });
   } catch { return undefined; }
 }

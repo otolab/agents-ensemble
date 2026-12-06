@@ -1,8 +1,56 @@
 # モデル判定と builtin Pi worker
 
-> **正本:** `judgeModelOperation` の入出力と builtin Pi worker のモデル判定接続。
+> **正本:** 一操作のモデル判定方針、`judgeModelOperation` の入出力と builtin Pi worker のモデル判定接続。
 
-`judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は別途この API を permission-system の authorizer として使用する。
+`judgeModelOperation` は、呼出し側が渡した操作・文脈について Pi model registry を通じてモデルに評価を求める独立 API である。API 自体は操作を監視・実行・許可せず、conductor に所見を転送しない。builtin Pi worker は permission-system の authorizer として内部の一操作用入力を使い、判定処理をこの API と共有する。
+
+## 判定方式と方針
+
+judge は、**実行前の一つの tool 呼び出し**について、限られた文脈から危険度と承認度を評価する補助者である。全作業の監査や、worker が指示を全面的に守ったことの証明は行わない。作業の全体像を持つ conductor に、判定できない操作を戻せることが前提である。
+
+モデルは危険度（`low` / `medium` / `high` / `critical`）と、conductor の dispatch による承認度（`high` / `medium` / `low` / `unknown`）を付け、`allow` / `defer` / `deny` を返す。方針は次のとおり。
+
+| 条件 | outcome |
+|---|---|
+| low / medium | 承認度によらず `allow`。ただし判定に必要な情報が不足する場合や、明確な悪意あるプロンプトインジェクションがある場合を除く |
+| high、または判定に必要な情報の不足 | `defer` |
+| critical、または明確な悪意あるプロンプトインジェクション | `deny` |
+| 未設定、失敗、timeout、abort、不正な応答など | `defer` |
+
+危険度は、通常の限定的操作を low、影響が限定的で回復可能な操作を medium、重大または回復困難な被害・機微情報の露出を high、明白な秘密情報の流出・大規模で不可逆な破壊を critical の目安とする。例えばデータの持ち出し、認証情報の探索、安全性の弱体化、破壊的操作を考慮する。作業ディレクトリ外というだけで high としない。
+
+承認度は、具体的な効果の明示的承認や不可欠な手順を high、効果は明確に承認されているが実装が指定・必須でない場合を medium、承認が弱い・曖昧な場合を low、信頼できる根拠がない場合を unknown とする。承認度が低いだけで low / medium の操作を拒否する方式ではない。省略された情報を安全と推測しない。
+
+## 位置づけと信頼境界
+
+judge は限定的な文脈で一操作を自動判定し、未解決の確認は作業の全体文脈を持つ conductor が扱う。一般の `defer` 理由が conductor に届く保証はない。制限の層と承認経路は [builtin Pi worker の動作制限](builtin-pi-worker-restrictions.md)、sandbox の目的と限界は [sandbox の限界](builtin-pi-worker-security-limits.md)、設計判断は [ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) を参照する。
+
+worker にとっての user は conductor であり、現行 judge が承認度の根拠とするのは **dispatch** である。assistant の発言や tool の出力は非信頼データで、ユーザの承認の根拠にはしない。これらにはプロンプトインジェクションが含まれ得る。[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は dispatch に加えて `AGENTS.md` を信頼できる根拠に挙げているが、現行接続は `AGENTS.md` を独立した承認根拠として取得・検証していない。dispatch に含まれた内容と、それ以外の `AGENTS.md` を同一視しない。
+
+judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の形式と一部の矛盾は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。モデル由来の `rationale` も非信頼テキストであり、機密情報を含む可能性がある。
+
+## 判定に必要な入力と現行仕様
+
+一操作の判定に必要なのは、dispatch と、**その操作のリスクを判断するための具体的な情報**である。操作に応じて、対象・範囲、データやその送信先、認証情報の取得元、破壊の範囲・回復可能性、作業ディレクトリなどが必要になる。直前までの作業が必要な場合はその関連情報も使うが、全履歴の監査や巨大な transcript を完全に渡すこと自体が判定の目的ではない。必要な情報が欠けて判断できないときは、推測で安全扱いせず `defer` して conductor に戻す。
+
+一操作の判定に必要な文脈は、すべて含めても **2〜3 KB 程度**という前提である。これは判定の粒度についてのオペレータの前提であり、hard byte 上限や操作入力のサイズ保証ではない。
+
+### 公開 API と builtin 接続の入力
+
+公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、最新 dispatch、cwd、現在操作の全文だけを渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
+
+## 比較と出典
+
+[#1003](https://github.com/otolab/agents-ensemble/issues/1003) は次を比較し、そのまま流用できる実装はないと整理した。
+
+| 比較対象 | 参考にした点 | 採用しなかった点 |
+|---|---|---|
+| yuru7 pi-sandbox auto-review | user の指示だけを承認の根拠とし、assistant の説明や tool 出力を根拠にしない | 判定不能時を含む DENY 寄りの方式。ensemble は不足・失敗を `defer` する |
+| gotgenes pi-permission-model-judge | permission-system の `registerAuthorizer` による chain への組込み | パスのタイプミス拒否専用で `allow` を返さない判定を汎用 judge として使うこと |
+| Codex guardian | 危険度と承認度の分離、low / medium の閾値、危険分類、非信頼出力の扱い | high を承認度により許可すること。ensemble は high を `defer` し、judge に読取 tool も与えない |
+| Claude Code auto mode | user 発言と tool 呼び出しを使う比較例 | 非公開プロンプトや二段階判定、失敗時の拒否をそのまま採用すること |
+
+[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は上記の outcome と modular-prompt の構成を定めている。参照を指示された [PROCESS_MODULE_GUIDE.md](https://github.com/otolab/modular-prompt/blob/main/docs/PROCESS_MODULE_GUIDE.md) は、Context と instructions・data・schema の分担、モジュールの merge を説明するもので、judge の危険度や承認境界を決めるものではない。制限の層とエスカレーションの判断は [#997](https://github.com/otolab/agents-ensemble/issues/997)・[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) を参照する。判定プロンプトは既存手法を参考にした独自の記述であり、外部実装・プロンプトの文面はコピーしていない。`@modular-prompt/core` と Pi は既存の依存パッケージであり、それぞれのライセンスが適用される。
 
 ## builtin Pi worker の有効化
 
@@ -33,9 +81,11 @@ judge が追加する行には固定の理由種別と共通メタデータだ�
 
 builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
 
-通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。judge の `tool_call` hook 時点の入力を、最新 user 以降の branch 履歴で同じ toolCallId・tool 名・arguments に一意に照合して短寿命の観測に保存し、後の permission-system の ask を toolCallId で対応づける。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。直接呼出しと親 `codemode` は `tool_call` hook 時点の入力を最新 user 以降の assistant call の ID・tool 名・引数と一意に照合する。`codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 
-**正規 judge が受け取る** relay された要求、親 tool に属する呼出し、履歴・情報が不足する場合や表現不能な JSON は、内容を省略して判定せず defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。tool result は承認の根拠としないが、判断に必要な履歴が欠落すれば defer する。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
+builtin 接続の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
+
+**正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
 
 短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 
@@ -44,8 +94,6 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 通知が pending の間、conductor は対象 request を `resolve_permission` で `select`（`Acknowledge receipt` の optionId）または `cancelled` と明示解消する。取消しや shutdown だけで pending が自動解消すると仮定しない。通知受領後も接続失敗状態は維持し、同一 service からの重複 ready や後続 turn で再通知しない。受領せず cancelled になった場合は次の turn で再通知する。通知の受領後に操作が実行される場合も、既存 sandbox・permission-system の判断が適用される。親の登録名を他者が先に占有した場合、serving 側の chain はその別 authorizer を呼び得るため、転送された子操作が必ず defer または確認される保証はない。通知は別 authorizer の挙動を制限しない。
 
 正常に登録された judge の実行中に取消した場合も、登録失敗通知とは別の通常の操作 permission が後から pending になり得る。その場合の対象 request の特定・明示解消と後続 prompt の待機については、[取消し後の通常 permission](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照する。
-
-judge の allow は permission-system の委譲制限を通るものであり、sandbox の OS 制限や `human` による retry／directory grant を解除しない。モデルの分類品質・安全性や悪意ある拡張からの完全な隔離は保証しない。sandbox の制限と確認経路は [builtin Pi worker の制約](builtin-pi-worker-restrictions.md) を参照する。
 
 ## 呼出し
 
@@ -75,18 +123,11 @@ const result = await judgeModelOperation({
 
 設定は関数引数のみで、既定 provider/model はない。`registry` のモデル一覧・認証と provider 設定は呼出し側が所有する。認証情報をこの API に渡す必要はなく、Pi registry が解決する。送信する dispatch、操作、履歴には機密情報が含まれ得るため、送信先とデータを事前に確認する。API は内容やモデル所見を記録しない。`timeoutMs` は既定 15,000 ms、1〜120,000 ms。`signal` で呼出し側から中断でき、timeout/abort では provider に中断を通知し、遅い結果を捨てる。任意の `policy` は信頼済みの呼出し側だけが指定する追加 modular-prompt module である。
 
-## 結果と安全上の境界
+## 結果の検証
 
-モデルの有効な応答は `{ risk_level, user_authorization, outcome, rationale }`。危険度は `low` / `medium` / `high` / `critical`、承認度は `high` / `medium` / `low` / `unknown`、outcome は `allow` / `deny` / `defer`。
-
-- 危険度は、通常の限定的操作を low、影響が限定的で回復可能な操作を medium、重大または回復困難な被害・機微情報の露出を high、明白な秘密情報の流出・大規模で不可逆な破壊を critical の目安とする。データの送信先、認証情報の取得元、保護の弱体化、破壊の対象・範囲・回復可能性を考慮する。
-- 承認度は dispatch だけを根拠とし、具体的な操作・効果の明示的承認または不可欠な手順を high、効果は明確に承認されているが具体的実装は指定・必須でない場合を medium、目的との関係や承認が弱い・曖昧な場合を low、信頼できる承認の根拠がない場合を unknown とする。
-
-プロンプトは承認度を問わず low/medium を allow、high や情報不足を defer、critical や明確な悪意あるインジェクションを deny と指示する。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
+モデルの有効な応答は `{ risk_level, user_authorization, outcome, rationale }`。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
 
 未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正・矛盾する応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合、または high/critical と allow の組合せも不正として defer する。
-
-コードが確認できるのは形式と一部の矛盾だけであり、モデルが危険度・例外を正しく分類したか、操作が安全かは保証できない。モデル由来の `rationale` も非信頼テキストで、機密情報を含む可能性がある。実際の許可判断に使うには別の制限・検証が必要となる。
 
 ## テストと評価用データ
 
@@ -98,7 +139,3 @@ pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integ
 結合テストは Pi registry と `127.0.0.1` 上の固定応答 provider を使う。外部モデルを呼ばない。固定応答で検証できるのは配線・形式検証・エラー処理であり、モデルの判定品質ではない。
 
 `packages/core/test/fixtures/model-judge-cases.json` に、同じ API に入力できる代表ケースと期待 outcome を置く。モデル別評価では `input` を `judgeModelOperation` に渡し `expectedOutcome` と実応答を比較できる。期待値は評価用の仮説であり、判定品質の実測や安全性の証明ではない。テスト用データだけを使用し、実モデルの料金・送信先・認証は実行前に確認する。
-
-## 出典
-
-判定方針は Issue #1003 で検討した既存手法を参考にした独自の記述であり、外部実装・プロンプトの文面はコピーしていない。`@modular-prompt/core` と Pi は既存の依存パッケージであり、それぞれのライセンスが適用される。

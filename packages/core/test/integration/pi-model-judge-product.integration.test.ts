@@ -14,6 +14,13 @@ import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prer
 import type { EnsembleConfig } from '../../src/config/types.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 
+function judgeOperation(request: Record<string, unknown>): { name: string; input: Record<string, unknown> } {
+  const user = (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+  const match = /^### Proposed operation\n\n(.+)$/mu.exec(user);
+  expect(match).not.toBeNull();
+  return JSON.parse(match![1]!);
+}
+
 describe('builtin Pi model judge product wrapper', () => {
   let root = '';
   let server: Server | undefined;
@@ -128,8 +135,9 @@ export default function(pi) {
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
-    expect(JSON.stringify(judges[0])).toContain('Write the fixture marker.');
-    expect(JSON.stringify(judges[0])).toContain('fixture-write');
+    const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+    expect(judgeUser).toContain('Write the fixture marker.');
+    expect(judgeOperation(judges[0]!)).toEqual({ name: 'write', input: { path: marker, content: 'product-marker' } });
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     expect(review).toContainEqual(expect.objectContaining({
@@ -259,8 +267,7 @@ export default function(pi) {
       expect(JSON.parse(await readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8'))).toMatchObject({ authorizerChain: ['ensemble-model-judge'] });
     }
     if (mode === 'collision-observe') {
-      expect(JSON.stringify(judges[0])).toContain('fixture-write');
-      expect(JSON.stringify(judges[0])).toContain(marker);
+      expect(judgeOperation(judges[0]!).input.path).toBe(marker);
     }
     expect(judges).toHaveLength(expectedJudge);
     if (mode === 'existing-policy') expect(await readFile(policyPath, 'utf8')).toBe(existingPolicy);
@@ -277,8 +284,8 @@ export default function(pi) {
       for (const secret of [prompt, marker, 'private-model-rationale', 'fixture-write']) expect(line).not.toContain(secret);
     }
     if (mode === 'reload' || mode === 'resume') {
-      expect(JSON.stringify(judges[0])).toContain('fixture-write-1');
-      expect(JSON.stringify(judges[1])).toContain('fixture-write-3');
+      expect(judgeOperation(judges[0]!).input.path).toBe(marker);
+      expect(judgeOperation(judges[1]!).input.path).toBe(marker);
       expect(JSON.stringify(judges[1])).toContain(`Run the fixture operation after ${mode}.`);
     }
     expect(permissions).toHaveLength(expectedPermissions);

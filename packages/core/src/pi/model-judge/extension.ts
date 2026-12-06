@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { judgeModelOperation } from './judge.js';
+import { judgeBuiltinOperation } from './judge.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
@@ -76,9 +76,9 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
         if (details.forwarding) return defer(log, 'forwarded');
         const observation = tracker.get(details.toolCallId);
         const config = configuration();
-        if (!observation) return defer(log, 'observation_unavailable');
+        if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable');
         if (!config) return defer(log, 'configuration_unavailable');
-        const result = await judgeModelOperation(observation.input, {
+        const result = await judgeBuiltinOperation(observation.input, {
           ...config, registry: observationRegistry.get(observation)!, signal: observation.controller.signal,
         });
         if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated');
@@ -103,7 +103,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     const failure = failedSessions.get(sessionId);
     if (failure) await requestAcknowledgement(sessionId, failure);
   });
-  const observationRegistry = new WeakMap<object, Parameters<typeof judgeModelOperation>[1]['registry']>();
+  const observationRegistry = new WeakMap<object, Parameters<typeof judgeBuiltinOperation>[1]['registry']>();
   pi.on('tool_call', async (event, ctx) => {
     // If registration failed after before_agent_start, wait for its already
     // issued request without interpreting acknowledgement as tool permission.
@@ -116,11 +116,11 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     }
     let input: ReturnType<typeof projectJudgeContext>;
     try {
-      input = event.parentToolCallId ? undefined : projectJudgeContext(
-        ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, event.input,
+      input = projectJudgeContext(
+        ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, event.input, !!event.parentToolCallId,
       );
     } catch { input = undefined; }
-    tracker.start(event.toolCallId, input, ctx.signal);
+    tracker.start(event.toolCallId, input, ctx.signal, event.toolName, event.parentToolCallId);
     const observation = tracker.get(event.toolCallId);
     if (observation) observationRegistry.set(observation, ctx.modelRegistry);
   });

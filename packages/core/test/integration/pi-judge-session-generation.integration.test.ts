@@ -182,11 +182,20 @@ export default function(pi) {
     expect(dialogs).toHaveLength(outgoingDialogs + 1);
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(2);
-    expect(JSON.stringify(judges[0])).toContain('old dispatch');
-    expect(JSON.stringify(judges[0])).toContain('reused-id');
-    expect(JSON.stringify(judges[1])).toContain('fresh dispatch');
-    expect(JSON.stringify(judges[1])).toContain('fresh-id');
-    expect(JSON.stringify(judges[1])).not.toContain('old dispatch');
+    const judgeUser = (request: Record<string, unknown>) =>
+      (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+    const operation = (content: string) => {
+      const match = /^### Proposed operation\n\n(.+)$/mu.exec(content);
+      expect(match).not.toBeNull();
+      return JSON.parse(match![1]!);
+    };
+    const oldUser = judgeUser(judges[0]!);
+    const freshUser = judgeUser(judges[1]!);
+    expect(oldUser).toContain('old dispatch');
+    expect(operation(oldUser)).toEqual({ name: 'write', input: { path: oldMarker, content: 'fixture' } });
+    expect(freshUser).toContain('fresh dispatch');
+    expect(operation(freshUser)).toEqual({ name: 'write', input: { path: freshMarker, content: 'fixture' } });
+    expect(freshUser).not.toContain('old dispatch');
     expect(await readFile(freshMarker, 'utf8')).toBe('fixture');
     expect(existsSync(oldMarker)).toBe(false);
     expect(existsSync(reusedMarker)).toBe(false);
