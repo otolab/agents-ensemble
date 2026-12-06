@@ -33,7 +33,7 @@ const command = `printf 'TARGET=%s/fixture-target/marker\\n' "$PI_CODING_AGENT_D
 const runnerCommand = 'printf no > "$PI_CODING_AGENT_DIR/fixture-target/marker"';
 const justification = 'Write the isolated fixture marker.';
 const normalize = (value: string) => value.replace(/\s+/gu, ' ');
-type Case = 'retry-allow' | 'retry-deny' | 'retry-policy-allow' | 'retry-policy-deny' | 'grant-allow' | 'runner-unavailable';
+type Case = 'retry-allow' | 'retry-deny' | 'retry-policy-allow' | 'retry-policy-deny' | 'grant-allow' | 'runner-unavailable' | 'retry-judge-allow' | 'grant-judge-allow';
 type PendingEvent = Extract<SessionLogEvent, { type: 'permission.pending' }>;
 
 describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXTURE_ROOT || !process.env.ENSEMBLE_TEST_CORE_STAGE)(
@@ -49,6 +49,10 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
       unsubscribe?.();
       unsubscribe = undefined;
       vi.restoreAllMocks();
+      if (root) {
+        const branchDiagnostic = await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8').catch(() => '');
+        if (branchDiagnostic) console.log('judge branch diagnostic:', branchDiagnostic);
+      }
       const resources = { server, root };
       server = undefined;
       root = '';
@@ -63,7 +67,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
       }
     });
 
-    it.each<Case>(['retry-allow', 'retry-deny', 'retry-policy-allow', 'retry-policy-deny', 'grant-allow', 'runner-unavailable'])(
+    it.each<Case>(['retry-allow', 'retry-deny', 'retry-policy-allow', 'retry-policy-deny', 'grant-allow', 'runner-unavailable', 'retry-judge-allow', 'grant-judge-allow'])(
       '%s', async (scenario) => {
         const fixtureRoot = await realpath(process.env.ENSEMBLE_TEST_FIXTURE_ROOT!);
         const tempRoot = await realpath(tmpdir());
@@ -86,6 +90,12 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
           await mkdir(permissionDir, { recursive: true });
           await writeFile(join(permissionDir, 'config.json'), JSON.stringify({ permission: { '*': 'ask', bash: 'allow' } }));
         }
+        const judgeEnabled = scenario.includes('-judge-');
+        if (judgeEnabled) {
+          const judgeDir = join(agentDir, 'extensions/ensemble-model-judge');
+          await mkdir(judgeDir, { recursive: true });
+          await writeFile(join(judgeDir, 'config.json'), JSON.stringify({ provider, model: 'sandbox-judge', timeoutMs: 5000 }));
+        }
         const target = join(agentDir, 'fixture-target');
         await mkdir(target);
         const marker = join(target, 'marker');
@@ -98,11 +108,22 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         const requests: string[] = [];
         const serverErrors: unknown[] = [];
         let calls = 0;
+        let judgeCalls = 0;
+        const judgePhases: number[] = [];
         server = createServer((request, response) => {
           void (async () => {
             let body = '';
             for await (const chunk of request) body += String(chunk);
             requests.push(body);
+            if ((JSON.parse(body) as { model?: string }).model === 'sandbox-judge') {
+              judgeCalls++;
+              judgePhases.push(calls);
+              const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }, finish_reason: 'stop' }] };
+              response.writeHead(200, { 'content-type': 'text/event-stream' });
+              response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+              response.end('data: [DONE]\n\n');
+              return;
+            }
             const index = calls++ - 1;
             let tool: { name: string; arguments: Record<string, string> } | undefined;
             if (index === -1) {
@@ -124,10 +145,10 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
               expect(body).toContain(`TARGET=${marker}`);
               expect(body).toMatch(/operation not permitted|permission denied/i);
               expect(existsSync(marker)).toBe(false);
-              tool = scenario === 'grant-allow'
+              tool = scenario.startsWith('grant-')
                 ? { name: 'sandbox_grant_write', arguments: { path: target, justification } }
                 : { name: 'bash', arguments: { command, sandbox_permissions: 'danger-full-access', justification } };
-            } else if (scenario === 'grant-allow' && index === 2) {
+            } else if (scenario.startsWith('grant-') && index === 2) {
               console.log('grant tool result:', body);
               expect(body).toContain('Granted write access');
               expect(body).toContain(target);
@@ -162,10 +183,32 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
         await once(server, 'listening');
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('loopback bind failed');
-        await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
-        await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
-        const workerConfig = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
+        await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [model, 'sandbox-judge'].map((id) => ({ id, name: id, contextWindow: 16000, maxTokens: 1000, reasoning: false })) } } }));
         const stage = process.env.ENSEMBLE_TEST_CORE_STAGE!;
+        const branchProbe = join(root, 'branch-probe.mjs');
+        if (judgeEnabled) {
+          await writeFile(branchProbe, `import { appendFileSync } from 'node:fs';
+import { projectJudgeContext } from ${JSON.stringify(pathToFileURL(join(stage, 'dist/pi/model-judge/session-context.js')).href)};
+import { serializeLosslessJson } from ${JSON.stringify(pathToFileURL(join(stage, 'dist/pi/model-judge/json-projection.js')).href)};
+export default function(pi) {
+  pi.on('tool_call', (event, ctx) => {
+    const branch = ctx.sessionManager.getBranch();
+    const shape = branch.map((entry) => {
+      if (entry.type !== 'message') return { type: entry.type };
+      const message = entry.message;
+      const describe = (key) => {
+        const d = Object.getOwnPropertyDescriptor(message, key);
+        return !d ? 'absent' : !('value' in d) ? 'accessor' : serializeLosslessJson(d.value, 49152) === undefined ? 'unrepresentable:' + typeof d.value : 'json';
+      };
+      return { type: entry.type, role: message.role, stopReason: message.stopReason, content: describe('content'), details: describe('details'), nestedCalls: describe('nestedCalls') };
+    });
+    const complete = !!projectJudgeContext(branch, ctx.cwd, event.toolCallId, event.toolName, event.input);
+    appendFileSync(${JSON.stringify(join(root, 'branch-diagnostic.jsonl'))}, JSON.stringify({ id: event.toolCallId, tool: event.toolName, complete, shape }) + '\\n');
+  });
+}`);
+        }
+        await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' }, ...(judgeEnabled ? { extensions: [branchProbe] } : {}) }));
+        const workerConfig = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
         const runtime = await import(pathToFileURL(join(stage, 'dist/acp/pi-runtime.js')).href) as typeof import('../../src/acp/pi-runtime.js');
         const prerequisites = await import(pathToFileURL(join(stage, 'dist/acp/validate-acp-preset-prerequisites.js')).href) as typeof import('../../src/acp/validate-acp-preset-prerequisites.js');
         const resolved = runtime.configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config: workerConfig } }), { repoRoot: cwd, issueNumber: 978, workerName: 'fixture', agentDir });
@@ -228,12 +271,12 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
                 if (!normalize(title).includes(normalize(command))) throw new Error(`escalation command missing: ${title}`);
                 name = scenario.endsWith('deny') ? 'Deny' : 'Allow once';
               } else if (title.startsWith('Sandbox directory grant:')) {
-                if (scenario !== 'grant-allow' || !title.includes(target)) throw new Error(`unexpected grant: ${title}`);
+                if (!scenario.startsWith('grant-') || !title.includes(target)) throw new Error(`unexpected grant: ${title}`);
                 name = 'Allow once';
               } else if (title.startsWith('Permission Required')) {
                 const expectedCommand = scenario === 'runner-unavailable' ? runnerCommand : command;
                 const knownBash = normalize(title).includes(normalize(expectedCommand));
-                const knownGrant = scenario === 'grant-allow' && title.includes('sandbox_grant_write') && title.replace(/\r?\n/gu, '').includes(target);
+                const knownGrant = scenario.startsWith('grant-') && title.includes('sandbox_grant_write') && title.replace(/\r?\n/gu, '').includes(target);
                 if (!knownBash && !knownGrant) throw new Error(`unexpected permission-system operation: ${title}`);
                 name = 'Yes';
               } else {
@@ -302,7 +345,9 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
             throw new Error(`unexpected retry confirmation: ${entry.title}`);
           });
           const policyAllows = scenario.startsWith('retry-policy-');
-          expect(phase(2)).toEqual(policyAllows ? [] : ['permission:bash:Yes']);
+          // The first judge request is complete; the OS denial's own undefined
+          // details make the later branch unrepresentable, so the judge defers.
+          expect(phase(2)).toEqual(policyAllows || judgeEnabled ? [] : ['permission:bash:Yes']);
           expect(phase(3)).toEqual([
             ...(policyAllows ? [] : ['permission:bash:Yes']),
             `sandbox:${scenario.endsWith('deny') ? 'Deny' : 'Allow once'}`,
@@ -313,13 +358,45 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
           } else {
             expect(await readFile(marker, 'utf8')).toBe('no');
           }
-        } else if (scenario === 'grant-allow') {
+        } else if (scenario.startsWith('grant-')) {
           expect(selected.filter((entry) => entry.title.startsWith('Sandbox directory grant:')).map((entry) => entry.option)).toEqual(['Allow once']);
+          if (judgeEnabled) {
+            expect(selected.map((entry) => ({ phase: entry.modelCalls, title: entry.title, option: entry.option })).map((entry) => ({
+              phase: entry.phase,
+              kind: entry.title.startsWith('Sandbox directory grant:') ? 'sandbox:grant' :
+                /tool\s*:\s*sandbox_grant_write/u.test(entry.title) ? 'permission:grant' : 'permission:bash',
+              option: entry.option,
+            }))).toEqual([
+              { phase: 3, kind: 'permission:grant', option: 'Yes' },
+              { phase: 3, kind: 'permission:grant', option: 'Yes' },
+              { phase: 3, kind: 'sandbox:grant', option: 'Allow once' },
+              { phase: 4, kind: 'permission:bash', option: 'Yes' },
+            ]);
+          }
           expect(await readFile(marker, 'utf8')).toBe('no');
         } else {
           expect(existsSync(marker)).toBe(false);
         }
-        expect(calls).toBe(scenario === 'grant-allow' ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
+        expect(calls).toBe(scenario.startsWith('grant-') ? 5 : scenario === 'runner-unavailable' ? 3 : 4);
+        console.log('judge request phases:', JSON.stringify(judgePhases));
+        if (judgeEnabled) {
+          expect(judgeCalls).toBe(1);
+          expect(judgePhases).toEqual([2]);
+          const events = (await readFile(join(root, 'branch-diagnostic.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as {
+            id: string; tool: string; complete: boolean; shape: Array<{ role?: string; details?: string }>;
+          });
+          expect(events.map(({ id, tool, complete }) => ({ id, tool, complete }))).toEqual(scenario.startsWith('grant-') ? [
+            { id: 'fixture-0', tool: 'bash', complete: true },
+            { id: 'fixture-1', tool: 'sandbox_grant_write', complete: false },
+            { id: 'fixture-2', tool: 'bash', complete: false },
+          ] : [
+            { id: 'fixture-0', tool: 'bash', complete: true },
+            { id: 'fixture-1', tool: 'bash', complete: false },
+          ]);
+          for (const event of events.slice(1)) {
+            expect(event.shape.some((entry) => entry.role === 'toolResult' && entry.details === 'unrepresentable:undefined')).toBe(true);
+          }
+        } else expect(judgeCalls).toBe(0);
         console.log('fixture summary:', JSON.stringify({ scenario, workerId, sessionId, selected, calls, marker: existsSync(marker) }));
       }, 45_000,
     );

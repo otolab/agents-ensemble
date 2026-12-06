@@ -15,6 +15,7 @@ import {
   resolveBuiltinPiAcpWrapperPath,
   resolveBuiltinPiCliEnvWrapperPath,
   resolveBundledPiCliPath,
+  resolveBundledPiJudgeExtensionPath,
   resolveBundledPiPermissionExtensionPath,
   resolveBundledPiSandboxExtensionPath,
 } from './pi-runtime.js';
@@ -218,6 +219,9 @@ describe('builtin Pi runtime helpers', () => {
     expect(resolveBuiltinPiCliEnvWrapperPath(pathToFileURL(runtimePath))).toBe(
       wrapperPath,
     );
+    expect(resolveBundledPiJudgeExtensionPath(pathToFileURL(runtimePath))).toBe(
+      join(publishedPackage, 'dist', 'pi', 'model-judge', 'extension.js'),
+    );
   });
 
   it('resolves the installed original sandbox extension', () => {
@@ -278,20 +282,21 @@ describe('builtin Pi runtime helpers', () => {
     expect(result.stderr).toContain('Failed to load extension');
   });
 
-  it('passes both required extensions in required load order through the platform wrapper', async () => {
+  it('passes all required extensions in required load order through the platform wrapper', async () => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi launcher '));
     const fakeCli = join(tempRoot, 'fake cli.cjs');
     const extension = join(tempRoot, 'permission extension.ts');
     const sandboxExtension = join(tempRoot, 'sandbox extension.ts');
+    const judgeExtension = join(tempRoot, 'judge extension.ts');
     const home = join(tempRoot, 'pi home');
-    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION,sandboxEnv:process.env.ENSEMBLE_PI_SANDBOX_EXTENSION}));');
+    await writeFile(fakeCli, 'process.stdout.write(JSON.stringify({args:process.argv.slice(2),home:process.env.HOME,extensionEnv:process.env.ENSEMBLE_PI_PERMISSION_EXTENSION,sandboxEnv:process.env.ENSEMBLE_PI_SANDBOX_EXTENSION,judgeEnv:process.env.ENSEMBLE_PI_JUDGE_EXTENSION}));');
     let wrapper = resolveBuiltinPiCliEnvWrapperPath();
     if (process.platform === 'win32') {
       const spacedWrapper = join(tempRoot, 'pi wrapper.cmd');
       await copyFile(wrapper, spacedWrapper);
       wrapper = spacedWrapper;
     }
-    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension };
+    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension, ENSEMBLE_PI_JUDGE_EXTENSION: judgeExtension };
     // cmd.exe /s /c needs its outer quotes passed verbatim; Node's usual
     // Windows argument escaping would add another layer before cmd parses it.
     const result = process.platform === 'win32'
@@ -299,10 +304,10 @@ describe('builtin Pi runtime helpers', () => {
       : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', judgeExtension, '-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
   });
 
-  it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION'])(
+  it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION', 'ENSEMBLE_PI_JUDGE_EXTENSION'])(
     'refuses to launch if %s is missing',
     async (missing) => {
       tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi missing extension '));
@@ -318,6 +323,7 @@ describe('builtin Pi runtime helpers', () => {
         ENSEMBLE_PI_CLI_USERPROFILE: tempRoot,
         ENSEMBLE_PI_PERMISSION_EXTENSION: 'permission.ts',
         ENSEMBLE_PI_SANDBOX_EXTENSION: 'sandbox.ts',
+        ENSEMBLE_PI_JUDGE_EXTENSION: 'judge.ts',
       };
       delete env[missing];
       const result = process.platform === 'win32'

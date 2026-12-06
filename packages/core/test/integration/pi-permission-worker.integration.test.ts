@@ -226,7 +226,7 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     }
     expect(existsSync(marker)).toBe(ran || tool === 'edit');
     if (ran || tool === 'edit') expect(await readFile(marker, 'utf8')).toBe(ran ? 'fixture-marker' : 'before');
-    if (policy === null) expect(JSON.parse(await readFile(policyPath, 'utf8'))).toEqual({ permission: { '*': 'ask' } });
+    if (policy === null) expect(JSON.parse(await readFile(policyPath, 'utf8'))).toEqual({ permission: { '*': 'ask' }, authorizerChain: ['ensemble-model-judge'] });
     if (typeof policy === 'string') expect(await readFile(policyPath, 'utf8')).toBe(policy);
   }, 30000);
 });

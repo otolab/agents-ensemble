@@ -20,7 +20,7 @@ const provider = 'forwarding-fixture';
 const model = 'forwarding-model';
 
 type OwnedClient = { client: AcpClient; sessionStarted: boolean; piPid?: number };
-type ForwardingLog = { event?: string; requestId?: string; requesterSessionId?: string; targetSessionId?: string };
+type ForwardingLog = { event?: string; requestId?: string; requesterSessionId?: string; targetSessionId?: string; links?: string[] };
 
 async function deadline<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,8 +72,9 @@ class ForwardingFixture {
   childSession = '';
   childLocalRequests = 0;
   modelRequests = 0;
+  judgeRequests = 0;
 
-  async setup(): Promise<void> {
+  async setup(options: { judge?: boolean } = {}): Promise<void> {
     // process.cwd() is packages/core: every fixture write stays in this worktree.
     this.root = await mkdtemp(join(process.cwd(), '.i994-forward-'));
     this.cwd = join(this.root, 'work');
@@ -82,10 +83,21 @@ class ForwardingFixture {
     const home = join(this.root, 'home');
     await Promise.all(['work', 'home', 'parent-storage', 'child-storage', 'child-b-storage', 'tmp', 'cache', 'config', 'data', 'state'].map((name) => mkdir(join(this.root, name), { recursive: true })));
     await mkdir(join(this.agentDir, 'extensions/pi-permission-system'), { recursive: true });
-    await writeFile(join(this.agentDir, 'extensions/pi-permission-system/config.json'), JSON.stringify({ permission: { '*': 'ask' }, permissionReviewLog: true }));
+    await writeFile(join(this.agentDir, 'extensions/pi-permission-system/config.json'), JSON.stringify({ permission: { '*': 'ask' }, permissionReviewLog: true, ...(options.judge ? { authorizerChain: ['ensemble-model-judge'] } : {}) }));
+    if (options.judge) {
+      await mkdir(join(this.agentDir, 'extensions/ensemble-model-judge'), { recursive: true });
+      await writeFile(join(this.agentDir, 'extensions/ensemble-model-judge/config.json'), JSON.stringify({ provider, model: 'judge' }));
+    }
     this.server = createServer((request, response) => {
       void (async () => {
-        for await (const _chunk of request) { /* consume input */ }
+        let body = ''; for await (const chunk of request) body += String(chunk);
+        if ((JSON.parse(body) as { model?: string }).model === 'judge') {
+          this.judgeRequests += 1;
+          const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }, finish_reason: 'stop' }] };
+          response.writeHead(200, { 'content-type': 'text/event-stream' });
+          response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+          return;
+        }
         this.modelRequests += 1;
         const first = this.modelRequests % 2 === 1;
         const operation = Math.ceil(this.modelRequests / 2);
@@ -104,7 +116,7 @@ class ForwardingFixture {
     await deadline(once(this.server, 'listening'), 'model server');
     const address = this.server.address();
     if (!address || typeof address === 'string') throw new Error('loopback bind failed');
-    await writeFile(join(this.agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
+    await writeFile(join(this.agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [model, 'judge'].map((id) => ({ id, name: id, contextWindow: 16000, maxTokens: 1000, reasoning: false })) } } }));
     const observer = join(this.root, 'observe-owners.mjs');
     await writeFile(observer, `import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -241,6 +253,30 @@ describe.skipIf(process.platform === 'win32')('real subagent permission forwardi
       const created = logs.find((entry) => entry.event === 'forwarded_permission.request_created' && entry.requesterSessionId === f.childSession && entry.targetSessionId === f.parentSession);
       expect(logs.some((entry) => entry.event === 'forwarded_permission.approved' && entry.requestId === created?.requestId)).toBe(true);
       expect(logs.some((entry) => entry.event === 'forwarded_permission.response_received' && entry.requestId === created?.requestId)).toBe(true);
+    } finally { await f.cleanup(); }
+  }, 60_000);
+
+  it('defers a forwarded ask without invoking the configured judge', async () => {
+    const f = new ForwardingFixture();
+    try {
+      await f.setup({ judge: true });
+      const prompt = f.child!.client.prompt(f.childSession, 'Run the fixture write.').then((result) => ({ result }), (error: unknown) => ({ error }));
+      const request = await f.forwardedRequest();
+      expect(f.judgeRequests).toBe(0);
+      const logs = await f.logs();
+      const created = logs.find((entry) => entry.event === 'forwarded_permission.request_created' && entry.requesterSessionId === f.childSession && entry.targetSessionId === f.parentSession);
+      expect(created?.requestId).toBeTruthy();
+      expect(logs.some((entry) => entry.event === 'authorizer_chain_delegated' && entry.requestId === created?.requestId && entry.links?.includes('ensemble-model-judge'))).toBe(true);
+      expect(logs.some((entry) => entry.event === 'authorizer_chain_resolved' && entry.requestId === created?.requestId && entry.links?.includes('ensemble-model-judge'))).toBe(true);
+      const yes = request.request.options?.find((option) => option.name === 'Yes');
+      if (!yes) throw new Error('Yes option missing');
+      await f.tools.resolve_permission.execute({ requestId: request.id, decision: 'select', optionId: yes.optionId });
+      const outcome = await deadline(prompt, 'child prompt');
+      if ('error' in outcome) throw outcome.error;
+      expect(outcome.result.stopReason).toBe('end_turn');
+      expect(await readFile(f.marker, 'utf8')).toBe('forwarded-marker');
+      expect(f.judgeRequests).toBe(0);
+      expect(f.childLocalRequests).toBe(0);
     } finally { await f.cleanup(); }
   }, 60_000);
 
