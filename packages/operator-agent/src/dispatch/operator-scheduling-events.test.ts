@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createOperatorDispatchQueue, DEFAULT_OPERATOR_DISPATCH_SCHEDULING } from './operator-dispatch.js';
 import { createOperatorWatchPool } from '../watch/operator-watch-pool.js';
 import { resolveEnsemblePaths } from '@agents-ensemble/core';
@@ -12,7 +12,85 @@ import { withWatchStateLock } from '../watch/watch-state-store.js';
 import { createSchedulingEventWriter } from './operator-scheduling-events.js';
 import { DatabaseSync } from 'node:sqlite';
 
+type LifecycleDiagnostic = {
+  waiting: string;
+  lastCompleted: string;
+  testEventLockHeld: boolean;
+  lastSchedulingEventWarning?: string;
+};
+
+function recordSchedulingWarning(diagnostic: LifecycleDiagnostic, message: string) {
+  if (message.startsWith('scheduling event ')) {
+    diagnostic.lastSchedulingEventWarning = message.slice(0, 200).replace(/[\x00-\x1f\x7f]/g, ' ');
+  }
+}
+
+function createLifecycleWatchdog(diagnostic: LifecycleDiagnostic) {
+  let timer!: ReturnType<typeof setTimeout>;
+  const started = performance.now();
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const elapsed = Math.round(performance.now() - started);
+      // No notification received does not establish that the writer is alive or healthy.
+      reject(new Error(`state lifecycle did not complete before 400ms watchdog; diagnostic: elapsed=${elapsed}ms, waiting=${diagnostic.waiting}, lastCompleted=${diagnostic.lastCompleted}, testEventLock=${diagnostic.testEventLockHeld ? 'held' : 'not held'}, lastSchedulingEventWarning=${diagnostic.lastSchedulingEventWarning ?? 'none received'}`));
+    }, 400);
+  });
+  return { timeout, clear: () => clearTimeout(timer) };
+}
+
 describe('scheduling event persistence', () => {
+  it('captures watchdog diagnostics at timeout and clears its timer', async () => {
+    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: true };
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimer = vi.spyOn(globalThis, 'clearTimeout');
+    const log = vi.spyOn(console, 'log');
+    const errorLog = vi.spyOn(console, 'error');
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const race = async (lifecycle: Promise<void>) => {
+      const watchdog = createLifecycleWatchdog(diagnostic);
+      try { await Promise.race([lifecycle, watchdog.timeout]); }
+      finally { watchdog.clear(); }
+    };
+    try {
+      const success = race(Promise.resolve());
+      const successTimer = setTimer.mock.results.at(-1)?.value;
+      await success;
+      expect(clearTimer).toHaveBeenCalledWith(successTimer);
+      expect(log).not.toHaveBeenCalled();
+      expect(errorLog).not.toHaveBeenCalled();
+
+      const timeout = race(pending);
+      const timeoutTimer = setTimer.mock.results.at(-1)?.value;
+      diagnostic.waiting = 'commit';
+      diagnostic.lastCompleted = 'select';
+      const failure = await timeout.catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toMatch(/elapsed=\d+ms, waiting=commit, lastCompleted=select, testEventLock=held/);
+      expect(message).toContain('lastSchedulingEventWarning=none received');
+      expect(clearTimer).toHaveBeenCalledWith(timeoutTimer);
+      diagnostic.waiting = 'none';
+      diagnostic.testEventLockHeld = false;
+      recordSchedulingWarning(diagnostic, 'scheduling event writer failed: old');
+      recordSchedulingWarning(diagnostic, `scheduling event writer failed: new\n${'x'.repeat(300)}`);
+      expect((failure as Error).message).toBe(message);
+
+      const warningTimeout = race(pending);
+      const warningTimer = setTimer.mock.results.at(-1)?.value;
+      const warningFailure = await warningTimeout.catch((error: unknown) => error);
+      expect(warningFailure).toBeInstanceOf(Error);
+      expect((warningFailure as Error).message).toContain('lastSchedulingEventWarning=scheduling event writer failed: new ');
+      expect((warningFailure as Error).message).not.toContain('old');
+      expect((warningFailure as Error).message).not.toContain('\n');
+      expect(diagnostic.lastSchedulingEventWarning).toHaveLength(200);
+      expect(clearTimer).toHaveBeenCalledWith(warningTimer);
+    } finally {
+      finish();
+      await pending;
+      setTimer.mockRestore(); clearTimer.mockRestore(); log.mockRestore(); errorLog.mockRestore();
+    }
+  });
   it('writes the same profile to separate config event and lock files', async () => {
     const root = await mkdtemp(join(tmpdir(), 'scheduling-config-scope-'));
     const configScope = 'b'.repeat(64);
@@ -113,6 +191,7 @@ describe('scheduling event persistence', () => {
     const root = await mkdtemp(join(tmpdir(), 'scheduling-event-stall-'));
     let pool: Awaited<ReturnType<typeof createOperatorWatchPool>> | undefined;
     let database: DatabaseSync | undefined;
+    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: false };
     try {
       const issueUrl = 'https://github.com/example/repo/issues/1';
       const path = resolveEnsemblePaths({ repoRoot: root, userEnsembleRoot: root }).canonicalSessionResumeStorePath(issueUrl, 'one');
@@ -122,22 +201,27 @@ describe('scheduling event persistence', () => {
       await mkdir(directory, { recursive: true });
       database = new DatabaseSync(join(directory, 'scheduling-events-lock.sqlite'));
       database.exec('BEGIN IMMEDIATE');
+      diagnostic.testEventLockHeld = true;
       const queue = createOperatorDispatchQueue();
-      pool = await createOperatorWatchPool({ userEnsembleRoot: root, profile: 'default', autoDiscoverSessions: false, dispatchQueue: queue });
+      pool = await createOperatorWatchPool({ userEnsembleRoot: root, profile: 'default', autoDiscoverSessions: false, dispatchQueue: queue, onError: (message) => recordSchedulingWarning(diagnostic, message) });
       const lifecycle = (async () => {
         await pool!.enqueueIdleCandidate!({ conductorAgentId: 'one', text: 'candidate', kind: 'idle_phase', fingerprint: 'fp', eligibleAt: Date.now() });
+        diagnostic.lastCompleted = 'enqueue'; diagnostic.waiting = 'select';
         const batch = queue.selectBatch({ continuationConsumed: false })!;
+        diagnostic.lastCompleted = 'select'; diagnostic.waiting = 'commit';
         expect(await pool!.commitBatch(batch, { continuationConsumed: false })).toBe(true);
+        diagnostic.lastCompleted = 'commit'; diagnostic.waiting = 'ack';
         await pool!.acknowledge(batch.events);
+        diagnostic.lastCompleted = 'ack'; diagnostic.waiting = 'none';
       })();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try { await Promise.race([lifecycle, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('state lifecycle blocked by event writer')), 400); })]); }
-      finally { if (timer) clearTimeout(timer); }
+      const watchdog = createLifecycleWatchdog(diagnostic);
+      try { await Promise.race([lifecycle, watchdog.timeout]); }
+      finally { watchdog.clear(); }
       pool.close();
       const start = Date.now();
       await pool.flushSchedulingEvents?.();
       expect(Date.now() - start).toBeLessThan(1200);
-    } finally { database?.exec('ROLLBACK'); database?.close(); pool?.close(); await pool?.flushSchedulingEvents?.(); await rm(root, { recursive: true, force: true }); }
+    } finally { database?.exec('ROLLBACK'); diagnostic.testEventLockHeld = false; database?.close(); pool?.close(); await pool?.flushSchedulingEvents?.(); await rm(root, { recursive: true, force: true }); }
   });
 
   it('uses one fresh scheduling instance ID per pool for focus and send events', async () => {
