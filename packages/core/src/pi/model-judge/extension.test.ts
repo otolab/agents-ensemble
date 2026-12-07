@@ -6,21 +6,33 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 const mocks = vi.hoisted(() => ({ getService: vi.fn(), judge: vi.fn() }));
 vi.mock('@gotgenes/pi-permission-system', () => ({ getPermissionsService: mocks.getService }));
-vi.mock('./judge.js', async (original) => ({ ...(await original<typeof import('./judge.js')>()), judgeModelOperation: mocks.judge }));
+vi.mock('./judge.js', async (original) => ({ ...(await original<typeof import('./judge.js')>()), judgeBuiltinOperation: mocks.judge }));
 import modelJudgeExtension from './extension.js';
 
 function fixture() {
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const events = new Map<string, (...args: any[]) => unknown>();
-  let authorize: ((details: unknown) => Promise<unknown>) | undefined;
+  let authorize: ((details: unknown, query: unknown, log: { review: (event: string) => void }) => Promise<unknown>) | undefined;
   const dispose = vi.fn();
+  const review = vi.fn();
   const service = { registerAuthorizer: vi.fn((_name, handler) => { authorize = handler; return dispose; }) };
   mocks.getService.mockReturnValue(service);
   const pi = { on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler),
     events: { on: (name: string, handler: (...args: any[]) => unknown) => events.set(name, handler) } } as unknown as ExtensionAPI;
   modelJudgeExtension(pi);
   events.get('permissions:ready')!({ sessionId: 'session' });
-  return { handlers, events, service, dispose, authorize: (details: unknown) => authorize!(details) };
+  return { handlers, events, service, dispose, review, authorize: (details: unknown) => authorize!({ toolName: 'write', ...(details as object) }, {}, { review }) };
+}
+
+function observe(f: ReturnType<typeof fixture>, id = 'observed') {
+  const input = { path: 'operation-secret' };
+  const branch = [
+    { type: 'message', message: { role: 'user', content: 'dispatch-secret' } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'write', arguments: input }] } },
+  ];
+  f.handlers.get('tool_call')!({ toolCallId: id, toolName: 'write', input }, {
+    sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
+  });
 }
 
 describe('model judge extension input admission', () => {
@@ -37,7 +49,7 @@ describe('model judge extension input admission', () => {
   });
   afterEach(async () => { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
-  it('defers without calling a model when branch tool-result data cannot be represented', async () => {
+  it('does not inspect unrelated tool-result data', async () => {
     const f = fixture();
     const toJSON = vi.fn(() => ({ safe: true }));
     const branch = [
@@ -48,15 +60,39 @@ describe('model judge extension input admission', () => {
     f.handlers.get('tool_call')!({ toolCallId: 'call', toolName: 'write', input: { path: 'marker' } }, {
       sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
     });
-    expect(await f.authorize({ toolCallId: 'call' })).toEqual({ kind: 'defer' });
-    expect(mocks.judge).not.toHaveBeenCalled();
+    expect(await f.authorize({ toolCallId: 'call' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge).toHaveBeenCalledTimes(1);
     expect(toJSON).not.toHaveBeenCalled();
     const ordinary = [branch[0], { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'normal', name: 'write', arguments: { path: 'marker' } }] } }];
     f.handlers.get('tool_call')!({ toolCallId: 'normal', toolName: 'write', input: { path: 'marker' } }, {
       sessionManager: { getBranch: () => ordinary }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
     });
     expect(await f.authorize({ toolCallId: 'normal' })).toEqual({ kind: 'allow' });
-    expect(mocks.judge).toHaveBeenCalledTimes(1);
+    expect(mocks.judge).toHaveBeenCalledTimes(2);
+  });
+
+  it('matches parallel children to immutable inputs and rejects mismatched asks', async () => {
+    const f = fixture(); const signal = new AbortController().signal;
+    const branch = [{ type: 'message', message: { role: 'user', content: 'dispatch' } }];
+    const ctx = { sessionManager: { getBranch: () => branch }, cwd: '/work', signal, modelRegistry: {} };
+    await f.handlers.get('tool_call')!({ toolCallId: 'parent', toolName: 'codemode', input: { code: 'x'.repeat(33000) } }, ctx);
+    const first = { path: 'first', content: 'one' }; const second = { path: 'second', content: 'two' };
+    await f.handlers.get('tool_call')!({ toolCallId: 'parent/1', parentToolCallId: 'parent', toolName: 'write', input: first }, ctx);
+    await f.handlers.get('tool_call')!({ toolCallId: 'parent/2', parentToolCallId: 'parent', toolName: 'write', input: second }, ctx);
+    first.content = 'mutated';
+    expect(await f.authorize({ toolCallId: 'parent/1', toolName: 'bash' })).toEqual({ kind: 'defer' });
+    let resolveFirst!: (result: unknown) => void; let resolveSecond!: (result: unknown) => void;
+    mocks.judge.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    const a = f.authorize({ toolCallId: 'parent/1' }); const b = f.authorize({ toolCallId: 'parent/2' });
+    resolveSecond({ outcome: 'deny' }); resolveFirst({ outcome: 'allow' });
+    expect(await a).toEqual({ kind: 'allow' }); expect(await b).toEqual({ kind: 'deny' });
+    expect(mocks.judge.mock.calls[0]![0].operation.input).toEqual({ path: 'first', content: 'one' });
+    expect(mocks.judge.mock.calls[1]![0].operation.input).toEqual({ path: 'second', content: 'two' });
+    mocks.judge.mockResolvedValue({ outcome: 'allow' });
+    expect(await f.authorize({ toolCallId: 'parent/1' })).toEqual({ kind: 'allow' }); // another gate
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'parent' });
+    expect(await f.authorize({ toolCallId: 'parent/1' })).toEqual({ kind: 'defer' });
   });
 
   it('defers without a model request when the live branch cannot be read', async () => {
@@ -74,6 +110,59 @@ describe('model judge extension input admission', () => {
     expect(f.service.registerAuthorizer).toHaveBeenCalledTimes(1);
     expect(await f.authorize({ toolCallId: 'call', forwarding: { requesterSessionId: 'child' } })).toEqual({ kind: 'defer' });
     expect(mocks.judge).not.toHaveBeenCalled();
+  });
+
+  it('logs fixed reasons for forwarding, missing observation, and unavailable configuration', async () => {
+    const f = fixture();
+    expect(await f.authorize({ forwarding: { requesterSessionId: 'secret' } })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'missing' })).toEqual({ kind: 'defer' });
+    await writeFile(join(root, 'extensions/ensemble-model-judge/config.json'), '{invalid');
+    observe(f);
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.forwarded'],
+      ['ensemble_model_judge.defer.observation_unavailable'],
+      ['ensemble_model_judge.defer.configuration_unavailable'],
+    ]);
+    expect(mocks.judge).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
+    'invalid_configuration', 'model_failure', 'invalid_response', 'timeout', 'aborted',
+  ])('logs the API defer reason %s without request data', async (reason) => {
+    const f = fixture(); observe(f);
+    mocks.judge.mockResolvedValue({ outcome: 'defer', reason });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([[`ensemble_model_judge.defer.${reason}`]]);
+  });
+
+  it('logs model defer without its rationale and replaces unknown API reasons', async () => {
+    const f = fixture(); observe(f);
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', rationale: 'rationale-secret', risk_level: 'high', user_authorization: 'low' })
+      .mockResolvedValueOnce({ outcome: 'defer', reason: 'untrusted-secret' });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.model_deferred'], ['ensemble_model_judge.defer.unknown'],
+    ]);
+  });
+
+  it('logs invalidated observation rather than using a late verdict', async () => {
+    const f = fixture(); observe(f);
+    let finish!: (value: unknown) => void;
+    mocks.judge.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const pending = f.authorize({ toolCallId: 'observed' });
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'observed' });
+    finish({ outcome: 'allow' });
+    expect(await pending).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated']]);
+  });
+
+  it('keeps defer unchanged if review logging throws', async () => {
+    const f = fixture(); f.review.mockImplementation(() => { throw new Error('log-secret'); });
+    expect(await f.authorize({ toolCallId: 'missing' })).toEqual({ kind: 'defer' });
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.observation_unavailable');
   });
 
   it('registers each distinct service once and disposes only successful owned registrations', () => {

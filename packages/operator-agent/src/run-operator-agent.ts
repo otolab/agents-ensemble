@@ -43,6 +43,7 @@ import { operatorBaseModule } from './run/operator-base-module.js';
 import { OperatorLockTimeoutError, withOperatorWorkspaceLock } from './workspace/operator-workspace-lock.js';
 import {
   createOperatorDispatchQueue,
+  realOperatorClock,
   formatOperatorDispatchBatch,
   type OperatorDispatchBatch,
   type OperatorDispatchState,
@@ -224,7 +225,7 @@ export async function runOperatorAgent(
       conductor_message: runtime.scheduling.conductorMessageWeight,
       idle_candidate: runtime.scheduling.idleCandidateWeight,
     },
-  }, undefined, (event) => watchPoolForEvents?.recordSchedulingEvent?.(event));
+  }, realOperatorClock, (event) => watchPoolForEvents?.recordSchedulingEvent?.(event));
   const reportResumeStoreDuplicate = (
     diagnostic: SessionResumeStoreDuplicateDiagnostic,
   ) => {
@@ -485,6 +486,7 @@ export async function runOperatorAgent(
       ttyLogRouter,
       piActivity,
       dispatchQueue,
+      clock: realOperatorClock,
       watchPool,
       recoveryInbox,
       dispatchLifecycle,

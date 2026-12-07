@@ -2,13 +2,27 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { judgeModelOperation } from './judge.js';
+import { judgeBuiltinOperation } from './judge.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
 const NAME = 'ensemble-model-judge';
 const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-model-judge registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
 const ACKNOWLEDGE = 'Acknowledge receipt';
+
+// Only these fixed strings can reach the review log; model output and request
+// details are never passed to the logger. The reason is in the event name so
+// permission-system's configurable detail-width cap cannot truncate it.
+const DEFER_REASONS = new Set([
+  'forwarded', 'observation_unavailable', 'configuration_unavailable', 'observation_invalidated',
+  'model_deferred', 'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
+  'invalid_configuration', 'model_failure', 'invalid_response', 'timeout', 'aborted',
+]);
+function defer(log: { review(event: string): void }, reason: string): { kind: 'defer' } {
+  const safeReason = DEFER_REASONS.has(reason) ? reason : 'unknown';
+  try { log.review(`ensemble_model_judge.defer.${safeReason}`); } catch { /* Logging must not change the permission decision. */ }
+  return { kind: 'defer' };
+}
 
 type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
 function configuration(): { provider: string; model: string; timeoutMs: number } | undefined {
@@ -58,15 +72,17 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     }
     if (registrations.has(service)) return;
     try {
-      const dispose = service.registerAuthorizer(NAME, async (details) => {
-        if (details.forwarding) return { kind: 'defer' };
+      const dispose = service.registerAuthorizer(NAME, async (details, _query, log) => {
+        if (details.forwarding) return defer(log, 'forwarded');
         const observation = tracker.get(details.toolCallId);
         const config = configuration();
-        if (!observation || !config) return { kind: 'defer' };
-        const result = await judgeModelOperation(observation.input, {
+        if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable');
+        if (!config) return defer(log, 'configuration_unavailable');
+        const result = await judgeBuiltinOperation(observation.input, {
           ...config, registry: observationRegistry.get(observation)!, signal: observation.controller.signal,
         });
-        if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return { kind: 'defer' };
+        if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated');
+        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred');
         return { kind: result.outcome };
       });
       registrations.set(service, dispose);
@@ -87,7 +103,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     const failure = failedSessions.get(sessionId);
     if (failure) await requestAcknowledgement(sessionId, failure);
   });
-  const observationRegistry = new WeakMap<object, Parameters<typeof judgeModelOperation>[1]['registry']>();
+  const observationRegistry = new WeakMap<object, Parameters<typeof judgeBuiltinOperation>[1]['registry']>();
   pi.on('tool_call', async (event, ctx) => {
     // If registration failed after before_agent_start, wait for its already
     // issued request without interpreting acknowledgement as tool permission.
@@ -100,11 +116,11 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     }
     let input: ReturnType<typeof projectJudgeContext>;
     try {
-      input = event.parentToolCallId ? undefined : projectJudgeContext(
-        ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, event.input,
+      input = projectJudgeContext(
+        ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, event.input, !!event.parentToolCallId,
       );
     } catch { input = undefined; }
-    tracker.start(event.toolCallId, input, ctx.signal);
+    tracker.start(event.toolCallId, input, ctx.signal, event.toolName, event.parentToolCallId);
     const observation = tracker.get(event.toolCallId);
     if (observation) observationRegistry.set(observation, ctx.modelRegistry);
   });

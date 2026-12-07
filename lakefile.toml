@@ -11,6 +11,8 @@ name = "Packages"
 srcDir = "packages"
 roots = [
   "«core».src.conductor.«transition-core».formal.Wire",
+  "«core».src.conductor.«transition-core».formal.Base",
+  "«core».src.conductor.«transition-core».formal.Send",
   "«core».src.conductor.«transition-core».Contract",
   "«core».src.conductor.«transition-core».ContractChecks",
   "«operator-agent».src.watch.«ack-transition-core».Contract",

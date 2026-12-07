@@ -42,6 +42,8 @@ pnpm install --frozen-lockfile
 
 Lean の CI 検査をローカルで再現するには、elan と `lean-toolchain` の版を用意し、リポジトリルートで `lake build --wfail` を実行する。TS / Lean wire の有限例を実行するコマンドと保証範囲は [Lean 形式モデルの作業規約](../formal/lean/README.md#記述と検証) を参照する。通常の TS テストには Lean は必須ではない。
 
+conductor transition-core の TS は commit `266ff40a30b9e667baf3a7c6e3e961ff0050d66f` から凍結している。対象は `packages/core/src/conductor/transition-core/` の reducer 2 本、`boundary-value.ts`、`index.ts` で、呼び出し側の実行層は対象外。#1030 の契約引き上げを一巡した後にオペレータが解凍を判断し、一巡で自動的に解凍はしない。A / B の裁定は人が行い、凍結中に A と裁定された差は修正せず #1030 に蓄積する。利用者に実害がある場合だけ、オペレータに例外を諮る。現在 tree での有限 trace 照合と drift guard は [TRACE-COMPARISON.md](../formal/lean/TRACE-COMPARISON.md) を参照する。
+
 テスト用の `home` や `userEnsembleRoot` の指定だけでは、継承した `PI_CODING_AGENT_DIR` 等による実ユーザー設定へのアクセスを防げない。Pi setup / resource test は `env` も明示し、一時 HOME と一時 Pi / Ensemble root を使う。session test で ownership lock を扱う場合は test ごとに user root を分ける。実ユーザー設定を fixture として使わない。広範な suite を不明な環境で実行する場合は、環境を最小化した上で書き込み先を worktree と専用 temporary directory に制限し、必要な通信も個別に確認する。環境変数の隔離だけで子 process のファイル書き込みは防げない。Unix socket を使う test と localhost TCP / 実認証を使う integration・e2e は、必要な権限と検証範囲を分ける。
 
 ```bash

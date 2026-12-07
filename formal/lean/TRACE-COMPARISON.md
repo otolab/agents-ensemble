@@ -2,70 +2,85 @@
 
 [Issue #899 の方針](https://github.com/otolab/agents-ensemble/issues/899#issuecomment-7332034767)に従い、期待する境界と TS の観測を、既存 `Packages` 下部契約が実際に計算できる射影と分けて記録する。対象契約に記述がないことは、Lean 言語で記述できないことを意味しない。この文書と fixture は契約の変更や新しい裁定ではない。
 
-## 固定点と実行
+## 凍結と実行
 
-- 基準 commit は `64ebef70fae16a14015a035ffa3ad4c8ba16495c`。`fixtures/conductor/manifest.json` は fixture v1、adapter v2 と source / adapter / fixture の SHA-256 を固定する。TS reducer 2本、その runtime import、Lean 下部契約、runner、Lake 設定を検査する。過去の #898 snapshot や `Ensemble.ToBe` を fallback にしない。
-- `fixtures/conductor/traces.json` は初期状態、イベント、各段の **TS の完全な state と順序付き effects の固定 snapshot** を持つ。snapshot は baseline の実行から作成した観測値であり、単独で期待契約の根拠ではない。下表の正本・既存テストと照合して読む。
-- Lean executable `Ensemble/Oracle/ConductorTrace.lean` は JSON を読んで `ConductorTransitionContract.stepConductor` / `stepInbox` を呼ぶ。各 fixture の初期状態から独立して開始する。途中の TS 状態を Lean に注入したり、未対応 event を no-op にしたりしない。未対応後は同一 trace の後続を `unmapped` とする。
-- `ids` は **各 fixture 内**の string → Nat の一対一表で、adapter は値の重複・非整数を拒否する。これは一般の ID の一意性・変換規則を証明しない。payload は JSON 値として手渡すが、Lean の `True` は `unknown` の JSON 互換性の証明ではない。#956 と [BRIDGE.md](BRIDGE.md) の C を参照。
-- send は lease の attempt / payload、availability・attention・shutdown・inbox blocked と `startSend` action を比較する。inbox accept は pending acceptance / item の ID・payload と `persistInboxItem` action を比較する。tombstone / batch membership がある accept は比較対象にしない。
-- restart recovery は **単一 batch、hold なし、budget が3未満、他の stop gate なし、available / attention なし / shutdown なし**の fixture に限り、batch ID・notice と start action の attempt・notice を比較する。restored pending item、membership、status、budget、lease、reason、実送信は比較しない。`stepInbox.restoreDeliveryUnknown` は TS restore 全体を表さない。action 配列は射影後も元の順序を保つ。射影外に action が出た場合は比較不能とする。
+- 凍結開始 commit は `266ff40a30b9e667baf3a7c6e3e961ff0050d66f`。対象は `packages/core/src/conductor/transition-core/` の reducer 2 本、`boundary-value.ts`、`index.ts` の4ファイル。実行層、照合基盤テスト、Lean 契約と adapter は凍結しない。意図を読み取る既存 reducer テストは凍結中に書き換えず、解凍後に扱う。guard はこの4ファイルだけを SHA-256 で照合する。
+- #1030 の契約引き上げを一巡した後にオペレータが解凍を判断する。一巡で自動的に解凍されない。A / B の裁定は人が行い、凍結中に A と裁定された差は直さず #1030 に蓄積する。利用者への実害があるものだけ、オペレータに例外を諮る。
+- `fixtures/conductor/traces.json` は初期状態・イベントと、凍結 commit の TS を実行して取り直した各段の完全な state と順序付き effects を持つ。snapshot は #956 の `encodeBoundaryValue` による tagged wire（undefined / 不在、-0、prototype、UTF-16 を保持）で保存する。これは実行時観測であり、単独では期待契約の根拠にならない。wire 復元後の参照同一性は保証しない。
+- Lean oracle が読む初期状態・イベントと比較射影は従来の通常 JSON であり、TS snapshot の wire を Lean に渡すものではない。Lean 側では指定 fixture の JSON payload を opaque として扱う。wire 全域の往復や TS / Lean の全域同値をこの trace で検証したとはしない。#956 と [BRIDGE.md](BRIDGE.md) の C を参照。
+- `Ensemble/Oracle/ConductorTrace.lean` は `stepConductor` / `stepInbox` を fixture ごとに初期状態から再生する。途中の TS 状態を注入せず、未対応 event を no-op にしない。未対応後の段は `unmapped`。inbox の item / batch ID は型引数だが、この oracle は `Nat` を選ぶ。`ids` は各 fixture に現れる比較対象の string ID → Nat の一対一表で、四つの ID 集合を含め同じ表を使う。これは当該 fixture の等値・非等値を保つための前提であり、実際の ID の一意性や一般的な TS / Lean 間の対応を証明しない。
+- send は lease の attempt / payload、availability・attention attempt・started・shutdown・inbox blocked と、`startSend` / `dispatched` / `send.result` の局所射影を比較する。dispatched の source / events、result attempt・完了 / 非完了・不透明な failureClass も比較する。oracle wrapper は lastFailureClass を観測情報として別に保持・比較し、保証の根拠にしない。通常 JSON 射影では不在と undefined は null に縮約する。failed / unknown の分類は TS から確定できず、未接続のまま候補を表示する。
+- inbox accept は pending acceptance / item の ID・payload、discarded ID、各 batch の member ID、および `persistInboxItem` action を比較する。非空 inbox 初期状態を明示する fixture は accept のみを再生し、初期状態の実到達・生成・保存は仮定しない。restore は従来どおり通知だけの射影であり、restore 後の tombstone / membership を同期しない。このため、同一 trace の restore 後の accept は `unmapped` とし、古い Lean state との比較結果を不一致と誤報しない。
+- restart recovery は **単一 batch、hold なし、budget が3未満、他の stop gate なし、available / attention なし / shutdown なし**の fixture に限り、batch ID・notice と start action の attempt・notice を比較する。restored pending item、membership、status、budget、lease、reason、実送信は比較しない。射影外に action が出た場合は比較不能とする。
+
+`packages/core` の Vitest と Lean 4.36.0 の実バイナリを用意し、リポジトリルートから実行する。通常の unit suite / CI には組み込まない。
 
 ```sh
-# 通常の src unit suite / CI には組み込まない、歴史的固定点の明示 suite。
-# baseline lock と一致するインストール済み依存、および Lean 4.36.0 が必要。
 CONDUCTOR_TRACE_REPORT=./conductor-trace-report.json \
   node packages/core/scripts/run-conductor-trace-baseline.mjs
 ```
 
-### #956 統合後の固定点再生
+現在 tree の TS・adapter・Lean を使う。runner は過去 tree の展開や歴史的 lock の照合、install / fetch を行わない。Lean の実バイナリが既定の `~/.elan/toolchains/leanprover--lean4---v4.36.0/bin` 以外にある場合は `CONDUCTOR_TRACE_LEAN_BIN` で bin directory を指定する。HOME / XDG / temp は作業 tree 内の一時領域に分離する。report の相対 path は起動元基準で、成功後に保存する。実行時は [開発時の安全手順](../../docs/development.md) に従う。
 
-#956 では core の境界検証と Lean / Lake 設定が基準点から変わるため、統合 tree で旧 Vitest コマンドを直接実行すると `source drift: lakefile.toml` で停止する。これは guard の正常な失敗であり、成功ではない。guard を飛ばしたり hash の更新だけで回避したりしない。
+#899 の旧固定点は `64ebef70…` と統合 tree `1cbbd897…` に基づく。旧 tree を展開する runner と歴史的依存の照合は廃止したため、現在のコマンドでは旧固定点を再現しない。旧記録は #899 と当時の commit を参照する。
 
-正規 script は #899 統合時の commit `1cbbd89745f1051a1f947d5f209773c87f7d4396` の **tree 全体**を専用 temp に展開し、元の manifest・guard・adapter・fixture と依存するプロジェクトソースで元 suite を実行する。manifest の基準 core commit は従来どおり `64ebef70fae16a14015a035ffa3ad4c8ba16495c`。固定点成功は現行 core や #956 wire の検証ではなく、wire tests は別途実行する。
+プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / ID 指定の `recovery.confirm`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` action と `dispatched` / `send.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
-package script から実行する場合は `pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core test:conductor-trace` を使う。option は script 実行前の pnpm 自動 install を禁止する。runner 自体は fetch / install しない。既定 root は workspace で、現行 lock が baseline と異なる場合は、別途準備済みの歴史的 dependency root を `CONDUCTOR_TRACE_BASELINE_DEPENDENCY_ROOT` に指定する。
+【仮定・指定範囲の有限検査】非完了の TS result は failed / unknown のどちらとも確定せず、Lean oracle は受理時に両方の次状態を保持し、後続 event をそれぞれ適用する。未受理 result は分岐しない。各候補の ID・前段の親 ID・lastResult attempt / outcome・state / effect を出力し、親を辿って履歴を確認する。ID の位置や大小を意味上の対応に使わず、attempt は fixture の ID 表で対応させる。adapter は TS の result observation から最後に観測した attempt と完了 / 非完了を候補と比べ、分類そのものは推測しない。前段にあった候補に後継がない場合は意味差として報告し、存在しない親への参照は形式エラーにする。`candidateContinuity` は親に後継があるかだけを示し、候補分類の完全性や親子の結果保持の証明ではない。
 
-root の `pnpm-lock.yaml` と `node_modules/.pnpm/lock.yaml` は baseline lock とバイト単位で一致しなければならない。さらに `packages/core/package.json` も baseline と一致し、root の `node_modules`、`.pnpm`、`packages/core/node_modules` と scoped importer directory の実体は root 内に必要。core importer の必須 direct dependency / devDependency は実解決先の package 名と固定 version を baseline manifest と照合し、optional dependency は存在する場合に照合する。npm alias も実 package 名と version で照合する。個別 package の通常の pnpm shared store link は使えるが、importer や package link が現 workspace を経由する構成は拒否する。lock 2枚だけ用意して現 workspace の `packages/core/node_modules` を丸ごと指す構成は install と見なさない。
-
-historical trace の source は固定 commit の tree だけで、runtime import は relative TS source と Node builtin、外部 direct import は Vitest。Vitest は core importer の lock にある version と実際の Vite / peer context（`@types/node`、`jiti`、`tsx`、`yaml`）も解決先で照合する。これは対象 suite のための限定検査であり、全 transitive dependency の lock 対応、package 内容の暗号学的完全性、汎用 install verifier を保証しない。source を現 workspace に差し替えず、manifest / adapter / fixture / guard も更新しない。
-
-commit がない浅い clone、lock / importer 不一致、依存不足、Lean 不在、build 失敗、guard 違反、suite の skip は理由付き失敗。必要な履歴・依存の取得は別途行う。Lean 4.36.0 のインストール済み実バイナリを使い、elan proxy の自動取得は使わない。既定の `~/.elan/toolchains/leanprover--lean4---v4.36.0/bin` 以外なら `CONDUCTOR_TRACE_LEAN_BIN` にその bin directory を指定する。scratch 外の cache を使わないよう HOME / XDG / temp を分離する。report の相対パスは起動元の cwd 基準で、成功後に保存する。実行時は [開発時の安全手順](../../docs/development.md) の書き込み・ネットワーク隔離にも従う。wrapper 自体の成功・失敗経路は、同じ dependency root を指定したうえで `pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core test:conductor-trace-wrapper` で検証する。
-
-直接実行の drift は次のコマンドで引き続き確認できる（成功扱いにしない）。
-
-```sh
-pnpm --config.verify-deps-before-run=false --filter @agents-ensemble/core exec vitest run --config test/conductor-trace/vitest.config.ts --configLoader=runner
-```
-
-2026-12-02 の固定点 suite は 4 tests 成功、統合 tree の直接実行は 2 tests が drift で失敗した。
-
-プロトコルの対応 domain は、conductor の `send.requested`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。未対応より前は、対応 event に `calculated`、それ以外に `unsupported` を要求し、未対応以後は event に関わらず `unmapped` を要求する。不正な status は出力破損であり、意味上の未接続ではない。出力 action の型は conductor では `startSend`、inbox では `persistInboxItem` / `startInboxBatchSend` に限り、ID・field も検査する。一方、特定遷移がどの action や状態値を返すべきかはプロトコルとして再実装せず、型が合う値の違いは `different` として扱う。この domain は既存 Lean adapter の範囲であり、下部契約一般の全域的な性質ではない。
+候補の射影が共通で TS と一致し、直近結果が非完了の場合、機械出力の `comparisonScope` は「共通観測一致／結果分類未接続」、`resultClassification` は `unmapped`。候補と分類は各段に表示する。共通射影がない場合は該当段の射影を `unmapped` とし、後続も候補を進める。候補の完全性と親ごとの継続は fixture の独立試験で検査するが、任意 trace の健全性の証明ではない。
 
 元の Vitest suite は `lake` が PATH にない場合だけ Lean 比較を理由付き skip するが、正規 script は Lean の欠落・skip を失敗とする。toolchain・build・起動の失敗も失敗にする。JSON 破損、source drift、fixture の ID 対応不備、Lean の出力形式違反もインフラ失敗。意味上の不一致・未接続は非失敗で全行を標準出力し、上記環境変数を使えば同じ JSON を保存する。`tsExpected` は TS と固定 snapshot、`comparison` は TS 射影と Lean 計算の**別々の比較**。`equal` / `different` は比較実行済み、`unsupported` は対象契約に対応遷移がない、`unmapped` は対応関係または連続性がない。Lean 不在時は `lean-unavailable` であり、一致とはしない。
 
-`different`・`unsupported`・`unmapped` を広義の再現不一致として報告し、原因分類は別軸とする。新しい行は分類保留、理由と確認先を付ける。出力を保存し、下表と Issue に fixture ID・段、期待と出典、TS / Lean 値、前提、原因候補と確認先を記録する。新規 A/B は人の裁定前に修正しない。C / D も根拠が揃わなければ断定しない。固定点を更新する場合は対象ソースと fixture / adapter をレビューし、各内容 hash と baseline commit を意図的に更新する。hash の更新だけを挙動の承認としない。
+`different`・`unsupported`・`unmapped` を広義の再現不一致として報告し、原因分類は別軸とする。新しい行は分類保留、理由と確認先を付ける。出力を保存し、下表と Issue に fixture ID・段、期待と出典、TS / Lean 値、前提、原因候補と確認先を記録する。新規 A/B は人の裁定前に修正しない。C / D も根拠が揃わなければ断定しない。凍結中は hash の更新だけで drift を消さない。解凍や例外には上記の判断が必要である。
 
-## 今回の観測と後続確認
+## 固定点の観測と後続確認
 
 TS の出典は `packages/core/src/conductor/transition-core/` の reducer と既存同名 test。利用者に説明できる現行 lifecycle は [`docs/conductor-dispatch-lifecycle.md`](../../docs/conductor-dispatch-lifecycle.md) の「現行 lifecycle の遷移」「停止・割り込み時の項目の所在」「待機・hold・上限の解除」「Transition core と実行層」。inbox の将来境界は [ADR 0088](../../docs/adr/0088-conductor-durable-inbox-recovery-contract.md) / [ADR 0091](../../docs/adr/0091-conductor-uncertain-send-retry-budget.md) と TS inbox core の局所設計であり、durable runtime の実装済み保証ではない。下部側の範囲と既知の分類は [BRIDGE.md](BRIDGE.md)。
 
-2026-12-02、上記固定点・fixture v1 の実行では、TS snapshot は全29段が一致。Lean 側は比較済み equal 9、different 0、unsupported 6、unmapped 14。値は有限ケースの観測であり、全域等価性・runtime 接続・環境進行性を意味しない。
+【指定範囲の有限検査】#1045 固定点では TS snapshot 全29段が一致、Lean 射影は equal 9 / different 0 / unsupported 6 / unmapped 14。#1046 は非空初期 inbox に対する tombstone と batch membership の拒否・fresh 受理を各2段追加し、33/33 一致、Lean 側は 13 / 0 / 6 / 14 となった。equal の増加4は新規 fixture によるもので、旧29段の unmapped が解消されたわけではない。下表は既存29段について #1045 変更前の記録と、#1046 で追加した4段を併記する。値は有限ケースの観測であり、全域等価性・runtime 接続・環境進行性を意味しない。
 
 | fixture / 段 | 期待する境界と出典 | 今回の TS 観測 | Lean 定義・再生状態、仮定、次の確認先 |
 |---|---|---|---|
 | `send-lease-and-rejected-second-send` 1–2 | single lease、lease 後の送信要求拒否。現行 lifecycle「send 開始」と core test | 最初は lease と `startSend`、次は追加 effect なし | `stepConductor` / `canDispatch`: equal。payload・ID の限定前提の下でのみ比較。後続は #900 の配線検証 |
 | `send-blocked-by-initial-shutdown` 1 | shutdown 中に新規 lease を取得しない。現行 lifecycle「停止・割り込み時」 | 初期 shutdown で要求を拒否 | `stepConductor`: equal。ただし shutdown **遷移**ではなく初期 gate の確認 |
-| `shutdown-after-lease-before-start` 1–4 | 発行済み lease / effect は shutdown で取り消さず、その後の matching start / result を受け付ける。現行 lifecycle「Transition core と実行層」 | 1 で lease、2 の signal 後も保持、3 で dispatched、4 で result / lease 解放 | 1 equal、2 unsupported、3–4 unmapped。対象契約は shutdown / start / result の入力を持たない。#900 で実行層・外部 send を別途検証。原因は保留 |
+| `shutdown-after-lease-before-start` 1–4 | 発行済み lease / effect は shutdown で取り消さず、その後の matching start / result を受け付ける。現行 lifecycle「Transition core と実行層」 | 1 で lease、2 の signal 後も保持、3 で dispatched、4 で result / lease 解放 | 1 equal、2 unsupported、3–4 unmapped。変更前の契約は shutdown / start / result の入力を持たなかった。今回 start / result は追加したが、shutdown 段が未対応のため後続は連続比較できない。原因は保留 |
 | `selection-shutdown-before-send` 1–3 | selection は開始ではない。shutdown が lease 前なら queue に残り後続要求を拒否。現行 lifecycle「選択から send 開始まで」 | scheduled 観測後、close 後も queue は残り、send 要求は effect なし | 1 unsupported、2–3 unmapped。`stepConductor` は selection / shutdown を持たず、後続の send を独立初期化して比較したとは扱わない。#900 の実行層と reservation 解放を確認。原因は保留 |
 | `reconnect-success-and-failure` 1–4 | 明示 reconnect の結果で availability を変え、attention を解除しない。現行 lifecycle「reconnect」 | reconnect lease、成功で true、その後失敗で false。全段で既存 attention を維持 | 1 unsupported、2–4 unmapped。対象下部契約に reconnect 遷移なし。#900 で確認。原因は保留 |
 | `dispatch-hold-set-release` 1–2 | hold は独立して明示操作で解除する。現行 lifecycle「待機・hold・上限の解除」 | hold true→false と `dispatchHoldChanged` | 1 unsupported、2 unmapped。対象契約に hold 遷移なし。#900 で確認。原因は保留 |
 | `held-item-release-and-reselection` 1–4 | hold 中の対象を buffer し、解除後に再選択する。現行 lifecycle「待機・hold・上限の解除」 | worker event を buffer、解除後に `dispatch-hold` として selection。開始・配信は未観測 | 1 unsupported、2–4 unmapped。下部契約に hold / selection 遷移なし。#900 の実行層で確認。原因は保留 |
 | `failure-and-stale-confirmation` 1–5 | send failure は attention を立て、ID 不一致 confirmation は解除せず一致時だけ解除。現行 lifecycle「send 結果」「利用者確認」 | 1 lease、2 dispatched、3 attention、4 維持、5 解除 | 1 equal、2 unsupported、3–5 unmapped。対象契約に started / result / confirmation 遷移なし。replay・外部送信の有無は証明しない。#900 で確認。原因は保留 |
-| `inbox-accept-and-duplicate` 1–2 | 新規 item の保存要求後、同一 pending ID は重複拒否。inbox core test / ADR 0088 | 保存 action、次は effect なし | `stepInbox.accept`: equal。tombstone と batch membership が空という前提。#956 の ID / JSON 境界、後続の inbox 契約検討を参照 |
+| `inbox-accept-and-duplicate` 1–2 | 新規 item の保存要求後、同一 pending ID は重複拒否。inbox core test / ADR 0088 | 保存 action、次は effect なし | `stepInbox.accept`: equal。tombstone と batch membership は空。#956 の ID / JSON 境界、後続の inbox 契約検討を参照 |
+| `inbox-tombstone-reject-and-fresh-accept` 1–2 | tombstone の ID を拒否し、別の fresh ID を受理する。#955 の B 裁定と inbox core test | 対象 ID で effect なし、fresh ID で保存 action | 非空初期 state を与えた `stepInbox.accept`: 2段とも equal。discard / 保存 / 復元の実行は含まない |
+| `inbox-batch-member-reject-and-fresh-accept` 1–2 | pending / tombstone が空でも batch 内 ID を拒否し、別の fresh ID を受理する。TS `hasItemId` | member ID で effect なし、fresh ID で保存 action | 非空初期 state を与えた `stepInbox.accept`: 2段とも equal。この初期 state 自体の runtime 到達性は未確認 |
 | `restore-and-restart-recovery` 1–2 | delivery-unknown batch に再開通知を保持し、restart recovery action に渡す。ADR 0088、inbox core test | restore 後に batch 保持、start action に notice | `stepInbox.restoreDeliveryUnknown` / `startRestartRecovery`: notice 射影のみ equal。上記の gate 前提、他フィールド・durable store は比較外。実行層の呼出・保存は #900 と durable inbox の後続で確認 |
 
-上表の unsupported / unmapped は分類保留。下部契約への追加や修正の要否・担当は #899 の記録をもとに人が判断し、#900 に契約拡張が承認済みだとは読み替えない。局所契約に event がない事実だけでは D（引き受け手不在）を導けない。`inbox.accept` の discard tombstone による重複拒否は別途 [#955 の operator 裁定](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)で B と確定済みだが、現契約に tombstone はなく、今回の fixture はその差を比較したものではない。batch membership 単独の到達可能差は未確認。C の ID と `unknown` に関する未接続は #956 で追う。
+上表の unsupported / unmapped は分類保留。局所契約への拡張をもって #900 に実行層の検証が完了したとは読み替えない。局所契約に event がない事実だけでは D（引き受け手不在）を導けない。`inbox.accept` の discard tombstone による重複拒否は [#955 の operator 裁定](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)で B と確定し、指定初期 state の有限 trace に反映した。batch membership 単独の拒否は別途 TS reducer を直接呼ぶ restore → accept の有限例でも観測したが、永続 snapshot や本番 producer からの到達性は未確認。詳細と C 候補は [BRIDGE.md](BRIDGE.md#inbox-の重複-id-判定--blean-契約側の見落とし) と [#1030](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7471959047) を参照。C の ID と `unknown` に関する未接続は #956 で追う。
+
+## #1047 の照合結果と未対応
+
+【指定範囲の有限検査・main 統合前の #1047】正規コマンド全体は成功し、29段の TS snapshot はすべて一致。Lean の限定射影は equal 13 / different 0 / unsupported 5 / unmapped 11。`failure-and-stale-confirmation` は5段とも共通射影 equal だが、3〜5段は「共通観測一致／結果分類未接続」で、attempt 1 の failed / unknown 両候補を stale / matching confirmation 後も親に沿って保持する。failureClass と lastFailureClass は観測として比較する。これらは結果分類の正しさ、unknown の回復、実行層、全域同値の検査ではない。
+
+【指定範囲の有限検査・#1046 統合後】正規コマンドは6テスト成功、TS snapshot 33/33 一致、Lean の限定射影は equal 17 / different 0 / unsupported 5 / unmapped 11。#1047 の29段からの増加は #1046 の新規4段で、`inbox-tombstone-reject-and-fresh-accept` の1段目（tombstone 拒否）・2段目（fresh 受理）と `inbox-batch-member-reject-and-fresh-accept` の1段目（member 拒否）・2段目（fresh 受理）がそれぞれ equal。既存29段の比較 status は変化しない。#1046 の33段 13 / 0 / 6 / 14 との比較では、`failure-and-stale-confirmation` の2段目が unsupported → equal、3〜5段が unmapped → 共通観測 equal に変わるが、3〜5段の結果分類は未接続。これらは共通射影の範囲に限る。
+
+是正前の途中計測も同じ数だったが、旧出力は failureClass と候補の attempt / 分類を比較・報告から落とし、プロトコル試験も失敗していたため、同じ範囲の成功とは言えない。旧 adapter は2段目で unsupported になり、新 adapter はそれ以降を新たに比較するため、旧 adapter が見ていた情報を一律に失ったとはしない。経緯は [途中報告](https://github.com/otolab/agents-ensemble/issues/1047#issuecomment-7472032754) と [conductor の訂正](https://github.com/otolab/agents-ensemble/issues/1047#issuecomment-7472209130)。
+
+以下は今回の unsupported で、対象契約に対応する遷移を**まだ書いていない**段である。後続の unmapped は trace の連続性を失った段であり、別の仕分けとする。
+
+| fixture | 段 | event |
+|---|---:|---|
+| `shutdown-after-lease-before-start` | 2 | `session.shutdown` |
+| `selection-shutdown-before-send` | 1 | `dispatch.schedule` |
+| `reconnect-success-and-failure` | 1 | `reconnect.requested` |
+| `dispatch-hold-set-release` | 1 | `dispatchHold.set` |
+| `held-item-release-and-reselection` | 1 | `dispatchHold.set` |
+
+### 対象外と決めた段
+
+対象外にする場合は人の承認が必要。
+
+| fixture | 段 | event |
+|---|---:|---|
 
 ## 未カバー
 

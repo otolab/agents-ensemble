@@ -4,18 +4,14 @@ import { projectJudgeContext } from './session-context.js';
 
 const entry = (message: unknown) => ({ type: 'message', message });
 const user = entry({ role: 'user', content: 'Write marker.' });
-const call = entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: { path: 'marker', content: 'ok' } }] });
 const args = { path: 'marker', content: 'ok' };
-const project = (branch: unknown[], input: unknown = args) => projectJudgeContext(branch as SessionEntry[], '/work', 'id-1', 'write', input);
+const call = entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: args }] });
+const project = (branch: unknown[], input: unknown = args, nested = false) => projectJudgeContext(branch as SessionEntry[], '/work', 'id-1', 'write', input, nested);
 
-describe('judge branch projection', () => {
-  it('projects the actual user and matching assistant call without truncation', () => {
-    const result = project([user, call]);
-    expect(result).toMatchObject({ complete: true, dispatch: { content: 'Write marker.' }, cwd: '/work', operation: { name: 'write', input: args } });
-    expect(result?.history).toHaveLength(1);
-    expect(result?.history[0]?.content).toContain('id-1');
+describe('builtin judge context', () => {
+  it('selects dispatch and the current call without a complete/history assertion', () => {
+    expect(project([user, call])).toEqual({ dispatch: { content: 'Write marker.' }, cwd: '/work', operation: { name: 'write', input: args }, nested: false });
   });
-
   it('rejects missing, mismatched, duplicate, or non-JSON operation evidence', () => {
     expect(project([user])).toBeUndefined();
     expect(project([user, call], { path: 'different' })).toBeUndefined();
@@ -23,23 +19,26 @@ describe('judge branch projection', () => {
     expect(project([user, call], { ...args, omitted: undefined })).toBeUndefined();
     expect(project([user, call], { ...args, large: 'x'.repeat(40_000) })).toBeUndefined();
   });
-
-  it('rejects images, summaries, context edits and nested tool results instead of omitting them', () => {
+  it('ignores historical results and nested records without reading payloads', () => {
+    const result = { type: 'message', message: { role: 'toolResult', get content() { throw new Error('must not read'); }, nestedCalls: { complete: false } } };
+    expect(project([user, result, call])).toBeDefined();
+    expect(project([user, entry({ role: 'toolResult', content: [{ type: 'text', text: 'x'.repeat(200_000) }], nestedCalls: {} }), call])).toBeDefined();
+  });
+  it('rejects ambiguous dispatch and a bad current call', () => {
     expect(project([entry({ role: 'user', content: [{ type: 'text', text: 'fixture' }, { type: 'image', data: 'abc' }] }), call])).toBeUndefined();
     for (const type of ['custom_message', 'branch_summary', 'compaction', 'context_edit']) expect(project([user, { type }, call])).toBeUndefined();
-    expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'image', data: 'abc' }] })])).toBeUndefined();
-    expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'text', text: 'ok' }], nestedCalls: [] })])).toBeUndefined();
-    expect(project([user, call, entry({ role: 'toolResult', toolName: 'read', toolCallId: 'read-1', content: [{ type: 'text', text: 'ok' }], details: { omitted: undefined } })])).toBeUndefined();
-    // A present undefined field is not the same evidence as an absent field.
-    // Real macOS sandbox denials can produce this shape before a retry/grant.
-    expect(project([user, entry({ role: 'toolResult', toolName: 'bash', toolCallId: 'previous', content: [{ type: 'text', text: 'denied' }], details: undefined }), call])).toBeUndefined();
-  });
-
-  it('rejects missing user, invalid assistant parts, errored calls and oversize history', () => {
     expect(project([call])).toBeUndefined();
-    expect(project([user, entry({ role: 'assistant', stopReason: 'error', content: [] }), call])).toBeUndefined();
-    expect(project([user, entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'thinking', redacted: true }] }), call])).toBeUndefined();
+    expect(project([user, entry({ role: 'assistant', stopReason: 'error', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: args }] })])).toBeUndefined();
     expect(project([user, entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: args, argumentsError: 'bad' }] })])).toBeUndefined();
-    expect(project([user, entry({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x'.repeat(50_000) }] }), call])).toBeUndefined();
+  });
+  it('uses the live child input without inventing a transcript call and copies it', () => {
+    const input = { path: 'a', content: 'before', metadata: { value: 'original' } };
+    const result = project([user], input, true);
+    input.content = 'after'; input.metadata.value = 'changed';
+    expect(result?.operation.input).toEqual({ path: 'a', content: 'before', metadata: { value: 'original' } });
+    expect(Object.isFrozen(result?.operation.input)).toBe(true);
+    expect(Object.isFrozen(result?.operation.input.metadata)).toBe(true);
+    expect(result?.nested).toBe(true);
+    expect(project([user], { path: undefined }, true)).toBeUndefined();
   });
 });
