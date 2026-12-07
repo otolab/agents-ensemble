@@ -338,7 +338,7 @@ setupWatchPoolSuite((context) => {
         expect.stringContaining('updated'),
       ]);
 
-      for (const event of failedAttempt.events) peerQueue.requeue(event, 5_000);
+      for (const event of failedAttempt.events) peerQueue.requeue(event, Date.now() + 5_000);
       await peerPool.refreshPendingReports?.();
       expect(peerQueue.pendingEventCount).toBe(3);
       expect(

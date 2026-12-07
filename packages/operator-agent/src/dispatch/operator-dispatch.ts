@@ -107,7 +107,8 @@ export interface OperatorDispatchQueue {
   ): void;
   deferWatchReports?(conductorAgentId: string, debounceMs: number): void;
   discardQueuedReports?(reportIds: readonly string[]): void;
-  requeue(event: OperatorDispatchEvent, delayMs: number): void;
+  /** Reports use an absolute retry deadline; user events remain immediately ready. */
+  requeue(event: OperatorDispatchEvent, retryReadyAt: number): void;
   setConversationHold(hold: boolean): {
     heldEventCount: number;
     releasedEventCount: number;
@@ -226,8 +227,7 @@ export function selectOperatorDispatchBatch(
       originallySelected === first;
     if (
       readyAt > now &&
-      !remainsSelectedHead &&
-      (frozenBatchId !== undefined || !readyHeads?.has(first))
+      (frozenBatchId !== undefined || (!remainsSelectedHead && !readyHeads?.has(first)))
     ) continue;
     if (!frozenBatchId && readyAt <= now) {
       if (deadlineReasons && !deadlineReasons.has(first)) {
@@ -514,7 +514,7 @@ export interface OperatorClock {
   clearTimeout(timer: NodeJS.Timeout): void;
 }
 
-const realOperatorClock: OperatorClock = {
+export const realOperatorClock: OperatorClock = {
   now: () => Date.now(),
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
   clearTimeout: (timer) => clearTimeout(timer),
@@ -554,6 +554,8 @@ export function createOperatorDispatchQueue(
   const readyHeads = new WeakSet<OperatorDispatchEvent>();
   const deadlineReasons = new WeakMap<OperatorDispatchEvent, NonNullable<OperatorDispatchBatch['deadlineReason']>>();
   const inFlightReportIds = new Set<string>();
+  // Protect an inherited or locally requeued frozen deadline against an older
+  // reconciliation until commit or removal. Disk owns membership and ack.
   const retryReadyAtById = new Map<string, number>();
   const requestedReports = new Map<string, Set<string>>();
   const requestKey = (event: Extract<OperatorDispatchEvent, { type: 'report' }>) =>
@@ -863,16 +865,23 @@ export function createOperatorDispatchQueue(
       let changed = pending.length !== pendingBefore || held.length !== heldBefore;
 
       for (const [reportId, persisted] of desired) {
-        const readyAt = Math.max(
-          persisted.readyAt,
-          persisted.event.retryReadyAt ?? 0,
-          retryReadyAtById.get(reportId) ?? 0,
-        );
+        const localRetryAt = retryReadyAtById.get(reportId);
+        const retryReadyAt = localRetryAt === undefined
+          ? persisted.event.retryReadyAt
+          : Math.max(persisted.event.retryReadyAt ?? 0, localRetryAt);
+        const readyAt = Math.max(persisted.readyAt, retryReadyAt ?? 0);
         const queued = [...pending, ...held].find(
           (event): event is Extract<OperatorDispatchEvent, { type: 'report' }> =>
             event.type === 'report' && event.reportId === reportId,
         );
         if (queued) {
+          // An older pre-freeze snapshot may omit the frozen identity entirely.
+          const reconciled = localRetryAt !== undefined && queued.frozenBatchId && !persisted.event.frozenBatchId
+            ? { ...persisted.event, frozenBatchId: queued.frozenBatchId, frozenPayload: queued.frozenPayload }
+            : persisted.event;
+          if (retryReadyAt !== undefined && (queued.frozenBatchId || reconciled.frozenBatchId)) {
+            retryReadyAtById.set(reportId, retryReadyAt);
+          }
           if (
             queued.readyAt !== readyAt ||
             queued.arrivalOrder !== persisted.event.arrivalOrder ||
@@ -880,19 +889,23 @@ export function createOperatorDispatchQueue(
             queued.eligibleAt !== persisted.event.eligibleAt ||
             queued.batchReadyAt !== persisted.event.batchReadyAt ||
             queued.priority !== persisted.event.priority ||
-            queued.frozenBatchId !== persisted.event.frozenBatchId ||
-            queued.frozenPayload !== persisted.event.frozenPayload ||
-            queued.retryReadyAt !== persisted.event.retryReadyAt
+            queued.frozenBatchId !== reconciled.frozenBatchId ||
+            queued.frozenPayload !== reconciled.frozenPayload ||
+            queued.retryReadyAt !== retryReadyAt
           ) {
-            Object.assign(queued, persisted.event, { readyAt });
+            Object.assign(queued, reconciled, { readyAt, retryReadyAt });
             changed = true;
           }
           continue;
         }
         if (inFlightReportIds.has(reportId)) continue;
+        if (retryReadyAt !== undefined && persisted.event.frozenBatchId) {
+          retryReadyAtById.set(reportId, retryReadyAt);
+        }
 
         const next = {
           ...persisted.event,
+          retryReadyAt,
           arrival: persisted.event.arrivalOrder ?? arrival,
           readyAt,
         };
@@ -960,11 +973,11 @@ export function createOperatorDispatchQueue(
       }
       if (changed) notify();
     },
-    requeue(event, delayMs) {
+    requeue(event, retryReadyAt) {
       if (event.type === 'user') {
         pending.push({ ...event, arrival: arrival++, readyAt: clock.now() });
       } else {
-        const readyAt = clock.now() + Math.max(0, delayMs);
+        const readyAt = retryReadyAt;
         const reportId = event.reportId;
         if (reportId) {
           inFlightReportIds.delete(reportId);
@@ -1274,12 +1287,7 @@ export function createOperatorDispatchQueue(
             !requestedReports.has(first.conductorAgentId)) continue;
         const readyAt = frozenBatchId
           ? Math.max(
-              ...batch.map((event) =>
-                Math.max(
-                  event.retryReadyAt ?? 0,
-                  retryReadyAtById.get(event.reportId ?? '') ?? 0,
-                ),
-              ),
+              ...batch.map((event) => event.retryReadyAt ?? 0),
             )
           : Math.min(
               ...batch.map((event) => event.batchReadyAt ?? Infinity),

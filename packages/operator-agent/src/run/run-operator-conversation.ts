@@ -44,11 +44,13 @@ import { operatorBaseModule } from './operator-base-module.js';
 import { OperatorLockTimeoutError, withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
 import {
   createOperatorDispatchQueue,
+  realOperatorClock,
   beginProvisionalUserCommit,
   detachRejectedOperatorSelection,
   formatOperatorDispatchBatch,
   type OperatorDispatchBatch,
   type OperatorDispatchState,
+  type OperatorClock,
 } from '../dispatch/operator-dispatch.js';
 import { acknowledgeCommittedReports, assertCommittedReportBatch, committedReportBatchLocation, committedReportReferences, recordCommittedReportRetry } from '../watch/operator-watch-dispatch.js';
 import {
@@ -130,6 +132,7 @@ export async function runTtyConversation(options: {
   ttyLogRouter: OperatorTtyLogRouter;
   piActivity: OperatorPiActivity;
   dispatchQueue: ReturnType<typeof createOperatorDispatchQueue>;
+  clock?: OperatorClock;
   watchPool: OperatorWatchPool;
   recoveryInbox: ConductorRecoveryInbox;
   dispatchLifecycle: ConductorDispatchLifecycle<OperatorAgentDispatchPayload>;
@@ -137,6 +140,7 @@ export async function runTtyConversation(options: {
   scheduling: Required<OperatorAgentSchedulingConfig>;
   colorEnabled: boolean;
 }): Promise<boolean> {
+  const clock = options.clock ?? realOperatorClock;
   let cursorBootstrapComplete = options.backend !== 'cursor';
   let stop: () => void = () => {};
   let exitContinuity = false;
@@ -444,14 +448,14 @@ export async function runTtyConversation(options: {
       }
       // Use the same clock reading for selection and the next deadline. A
       // deadline crossing between those operations must still wake this loop.
-      const selectionTime = Date.now();
+      const selectionTime = clock.now();
       const batch = options.dispatchQueue.selectBatch(dispatchState, selectionTime);
       if (!batch) {
         const readyAt = options.dispatchQueue.nextReadyAt(selectionTime);
         const waitMs =
           readyAt === undefined
             ? undefined
-            : Math.max(0, readyAt - Date.now());
+            : Math.max(0, readyAt - clock.now());
         const didStop = await Promise.race([
           options.dispatchQueue.waitForChange(waitMs).then(() => false),
           stopping.then(() => true),
@@ -676,6 +680,7 @@ export async function runTtyConversation(options: {
       };
       automaticReconnectResult.current = undefined;
       let result: ConductorSendResult | undefined;
+      let retryReadyAt: number | undefined;
       const sendStartedAt = Date.now();
       // Snapshot without expiring focus or recording events in the synchronous
       // commit-to-send section; the snapshot belongs to this send attempt.
@@ -779,6 +784,9 @@ export async function runTtyConversation(options: {
           }),
           stopping.then(() => undefined),
         ]);
+        if (result && result.status !== 'finished' && result.status !== 'completed') {
+          retryReadyAt = clock.now() + 5_000;
+        }
       } finally {
         if (!markerRejected) {
           acceptingActivity = false;
@@ -879,10 +887,11 @@ export async function runTtyConversation(options: {
           throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.${frozenDetail}`, notificationError);
         }
         try {
-        const retryReadyAt = Date.now() + 5_000;
+        // The incomplete result was observed before cleanup or lock waits.
+        const deadline = retryReadyAt!;
         const retryRecord = await retryWatchLock(
-          async () => selectedWasUser ? options.watchPool.recordRetry?.(batch.events, retryReadyAt)
-            : recordCommittedReportRetry(options.watchPool, batch, retryReadyAt),
+          async () => selectedWasUser ? options.watchPool.recordRetry?.(batch.events, deadline)
+            : recordCommittedReportRetry(options.watchPool, batch, deadline),
           '再送時刻の保存',
           true,
         );
@@ -891,7 +900,7 @@ export async function runTtyConversation(options: {
         if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
         for (const event of prepared.events) {
           if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
-          if (event.type === 'report') options.dispatchQueue.requeue(event, 5_000);
+          if (event.type === 'report') options.dispatchQueue.requeue(event, deadline);
           if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
         }
         if (preparingReportRetry && operatorInputTexts.length === 0) {

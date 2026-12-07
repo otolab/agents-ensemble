@@ -440,21 +440,16 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 
 ### 周期 refresh と retry 期限: 引き受け手のいない契約
 
-retry の期限が、別々の時計で 2 回付けられる経路があります。
-
-- `run-operator-conversation.ts` が、保存の前に `Date.now() + 5_000` を記録します。
-- 保存のあと、queue の `requeue` が別の `clock.now() + 5_000` を設定します。
-- これに watch-pool の周期 refresh、queue の reconciliation、selector が読む期限が絡みます。
+当時の runtime では retry 期限が別々の時計で2回付けられ、watch-pool の周期 refresh、queue の reconciliation、selector が読む期限に差が生じました。
 
 制御した probe では、永続期限を 5100、queue の deadline を 5900 に指定したところ、refresh のあとに event の期限が 5100 へ戻りました。時刻 5200 に別 session の poll が入ると、queue の selector は retry A を選択しました。対応する Lean の履歴も、refresh 後の選択として更新されています。
 
 | 項目 | 状態 |
 |---|---|
-| queue / watch-pool 層での挙動 | 確認済み（runtime probe） |
-| runner 全体での到達性 | 未検証 |
-| 期限契約の判断 | [#1029 の決定](https://github.com/otolab/agents-ensemble/issues/1029#issuecomment-7469590597)と [ADR 0097](adr/0097-operator-report-retry-deadline.md) で、失敗観測時に一度だけ決めた期限を保存と queue に渡す方針が決定済み。現行実装には未反映 |
+| 当時の queue / watch-pool 層での挙動 | 制御した runtime probe で確認。runner 全体での到達性は確認していない |
+| 現行の期限契約 | [#1029 の決定](https://github.com/otolab/agents-ensemble/issues/1029#issuecomment-7469590597)と [ADR 0097](adr/0097-operator-report-retry-deadline.md) に沿い、runner が失敗観測時に一度決めた期限を保存と queue に渡す。runner・保存・再照合・選択をつなぐ制御時計テストもある。保証範囲と限界は [lifecycle](conductor-dispatch-lifecycle.md) を参照 |
 
-三層との関係: 「期限をどの時計で決めるか」は、個々のモジュールの契約からは出てきません。パターン D（引き受け手が下部にいない）の候補として判断者に返した例です。決定後も、runner 全体での到達性や、選択・起床・refresh の接続は別途検証が必要です。
+三層との関係: 「期限をどの時計で決めるか」は、個々のモジュールの契約からは出てきません。パターン D（引き受け手が下部にいない）の候補として判断者に返した例です。過去の probe や今回のテストは、全 trace を形式的に証明したものではありません。
 
 ---
 

@@ -683,7 +683,7 @@ describe('synthetic idle-candidate dispatch comparisons', () => {
         const retryReadyAt = startAt + 5_000;
         for (const event of firstAttempt!.events) {
           if (event.type === 'report') {
-            harness.queue.requeue(event, retryReadyAt - startAt);
+            harness.queue.requeue(event, retryReadyAt);
           }
         }
         harness.restartWithFrozenReports(
