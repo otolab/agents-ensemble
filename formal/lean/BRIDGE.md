@@ -28,9 +28,9 @@ Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロ�
 
 | 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
-| `ObservationConsistent` の受理・dispatch 観測 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 下部 Lean は send lease と `startSend` action の局所射影のみ。Flow の item 状態、観測との双方向整合、全 event の trace は対応していない。 |
+| `ObservationConsistent` の dispatch 観測・結果 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。Flow の item・`lastAttempt`・completion と観測の双方向整合、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
 | `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。重複判定も pending acceptance / pending item の二集合に限り、discard tombstone と `batches[].itemIds` は `unmapped`。batch ledger、全 member coverage、retry budget、永続化、実行層との接続も未対応。 |
-| `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 個別 reducer の局所遷移を越える条件・到達性は `unmapped`。このパイロットでは上部の定義・性質を変更しない。 |
+| `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 【静的対応】下部は失敗確定と結果不明を分け、confirmation は再送 action を返さず attention のみを解除する。ただし履歴・再送制御を持たず非再送の全 trace は `unmapped`。確認と matching result の lease 解放は回復の局所材料だが、全 reachable pending の有限回復経路、他 gate・外部結果は `unmapped`。環境成功・配信を約束しない。上部の定義・性質は変更しない。 |
 | 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
 ### 公開境界の棚卸し（#956）
@@ -59,7 +59,7 @@ wire は `version`、`root` と平坦な node table からなる tagged JSON。�
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
-ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string` だが、Lean の `AttemptId`、`InboxItem.id`、`InboxBatch.id` は `Nat` である。両者を結ぶ変換・同一性保存・一意性の条件は定義していない。Lean の guard が確かめるのは `Nat` 上の等値に限られ、境界の string ID に対する同一性や一意性を示さない。該当定義の docstring にもこの適用範囲を記した。
+ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string`。send 契約の ID は型引数、inbox と operator marker の `AttemptId` 等は `Nat` であり、実装との変換・同一性保存・一意性は未定義。send の `stepConductor` は `DecidableEq Id` と Lean の等値を使い、同じ型内では厳密に一致する ID を照合する。ただしそれだけでは境界を跨ぐ ID 対応や一意性を示さない。guard と fixture は `Nat` に限る。一般の ID 対応は #1032 を参照。
 
 #### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
@@ -73,9 +73,37 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 上記の比較条件と未検証範囲を保ち、A/B の裁定は完了済みとして扱う。string ID と `Nat` の対応未定義は別の C として残す。
 
+### send 開始・結果・確認（#1047）
+
+照らす規則は、【上部仕様】選択と開始は別で、dispatch 観測は開始に対応すること、失敗確定後の通常 input 自動再送を禁じ unknown には承認済みの例外を区別すること、到達可能な pending ごとに回復可能な有限経路が存在すること、状態と観測を整合させること。下部は send 要求と開始の別、matching result・確認と lease の局所状態を表すが、選択遷移は扱わず、上部命題の合成証明でもない。再送、終了後の再選択、provider、永続化や停止からの復元はこの局所状態の外にある。
+
+【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。ToBe の `step` と `sendResultBeforeMatchingStartIsStutter` は開始済みを要求する別の草案であり、その差を上部仕様や runtime 到達性の判定に読み替えない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
+
+【上部仕様と静的対応】`NoAutomaticInputReplay` が必要とする同一 item・attempt と結果履歴、通常送信／operator resend／restart recovery の origin は局所契約にない。確認は再送ではないが、それだけで自動再送禁止は示せない。`ObservationConsistent` の item 状態と dispatch 観測の対応も未接続。`RecoveryPossible` の lease・availability・attention は局所状態で別々に表すが、pending item、他 gate と環境を含む有限回復経路は未接続。これらは上部性質の証明ではない。
+
+【照合用観測】oracle wrapper の `lastFailureClass` は受理された result observation からのみ更新し、TS の同名状態と比較する補助情報である。failureClass の解釈、結果分類の正当性、上部保証の根拠にはしない。result observation 自体の failureClass も別に比較する。通常 JSON 射影では不在と `undefined` を null にまとめるが、固定 TS snapshot は両者を wire で区別する。
+
+#### 有限 guard と既存 TS reducer test の対応
+
+【指定範囲の有限検査】下部の `ContractChecks.lean` は `Nat` の attempt 7 / 8、固定 payload、個別の一段または request → start → result → confirmation の有限例を使う。既存 `conductor-transition-core.test.ts` との対応は下表の静的な対応であり、同じ trace や同値を証明しない。
+
+| guard / 対象 | 対応する既存 TS test | 限界 |
+|---|---|---|
+| `sendRequestResult` の lease / action / payload | `keeps selection, send lease acquisition, and actual send start distinct` | TS は参照保持も確認。Lean の payload は不透明値 |
+| `sendStarted` の started / observation 数 | 同上 | TS は observation の内容も確認。Lean guard は個数のみ |
+| `success` の lease 解放・attention・completed | `observes execution shutdown without inventing a mode or revoking an issued lease` | TS は shutdown を挟む別経路。結果分類の保持は TS に対応欄なし |
+| `failed` の lease 解放・attention・failed | `applies send results only to the active attempt and preserves confirmation rules` | TS test は開始前 result。TS の transport class から failed 確定とは言えない |
+| `unknown` の lease 解放・attention・unknown | 同 test の非完了 result と部分対応 | reducer の入力だけでは unknown を識別できず、三値の直接対応ケースなし |
+| `earlyResult` の開始前解放・started なし・result observation のみ | 同 test の matching result | 固定 attempt 7 の unknown result を直接検査し、架空の dispatched を許さない。実 provider の開始や全入力への主張ではない |
+| `staleResult` の lease 維持・observation なし | 同 test の stale result | TS 例は開始前、Lean 例は開始後 |
+| `staleConfirm` / `matchingConfirm` | 同 test の不一致 / 一致 confirmation | TS の省略 ID 解除は下部の入力にない |
+| `activeConfirm` の lease 中の確認抑止 | 同ファイル内に直接対応する確認ケースは未確認 | Lean は attention と active lease を手で組み合わせた初期 state。到達性は未検証 |
+
+【未検証】未送信時の隔離・予約解放・lease 終端・attention は実行層と組み合わせる別の経路。`send.abortUnsent` / `send.transferControl` は契約に「まだ」書いておらず、対象外として決めたものではない。matching result による lease 解放から、全 lease 解放や crash 下の無条件解放を導かない。
+
 ### 下部 Lean が扱わないもの
 
-- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、lease と action の payload 受け渡しを射影する。queue selection、send result、reconnect、全状態・全 event はモデル化しない。
+- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認の局所射影を扱う。queue selection、未送信 abort / transfer、reconnect、全状態・全 event はモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

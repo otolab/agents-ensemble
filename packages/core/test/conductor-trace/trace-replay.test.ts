@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createConductorCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore } from '../../src/conductor/transition-core/index.js';
-import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, readFixture, report, ROOT } from './trace-replay.js';
+import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, project, readFixture, report, ROOT } from './trace-replay.js';
 
 const lake = spawnSync('lake', ['--version'], { cwd: ROOT, encoding: 'utf8' });
 const lakeMissing = lake.error && 'code' in lake.error && lake.error.code === 'ENOENT';
@@ -81,8 +81,8 @@ describe('shared finite trace fixture', () => {
     const fake = {
       version: 1,
       cases: [{ id: c.id, steps: [
-        { status: 'calculated', state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attention: false, shutdown: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] },
-        { status: 'calculated', state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attention: false, shutdown: false, inboxBlocked: false }, effects: [] },
+        { status: 'calculated', candidates: [{ id: 1, parent: 0, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] }] },
+        { status: 'calculated', candidates: [{ id: 2, parent: 1, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, inboxBlocked: false }, effects: [] }] },
       ] }],
     };
     const parsed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
@@ -93,9 +93,9 @@ describe('shared finite trace fixture', () => {
       expect(() => parseLean(JSON.stringify(damaged), { version: 1, cases: [c] })).toThrow('expected calculated');
     }
     const wrongEffect = JSON.parse(JSON.stringify(fake));
-    wrongEffect.cases[0].steps[0].effects = [{ type: 'persistInboxItem', item: { id: 1, payload: null } }];
+    wrongEffect.cases[0].steps[0].candidates[0].effects = [{ type: 'persistInboxItem', item: { id: 1, payload: null } }];
     expect(() => parseLean(JSON.stringify(wrongEffect), { version: 1, cases: [c] })).toThrow('Lean conductor effect: invalid type');
-    fake.cases[0]!.steps[0]!.state!.agentAvailable = false;
+    fake.cases[0]!.steps[0]!.candidates[0]!.state.agentAvailable = false;
     const changed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
     expect(observe({ version: 1, cases: [c] }, changed)[0]?.comparison).toBe('different');
     const altered = structuredClone(c);
@@ -122,8 +122,157 @@ describe('shared finite trace fixture', () => {
     const wrong = JSON.parse(readFileSync(FIXTURE, 'utf8'));
     expect(() => parseLean(JSON.stringify(wrong), fixture)).toThrow();
     const malformedProjection = structuredClone(fake);
-    delete (malformedProjection.cases[0]!.steps[0]!.state as { shutdown?: boolean }).shutdown;
+    delete (malformedProjection.cases[0]!.steps[0]!.candidates[0]!.state as { shutdown?: boolean }).shutdown;
     expect(() => parseLean(JSON.stringify(malformedProjection), { version: 1, cases: [c] })).toThrow();
+  });
+
+  it.skipIf(Boolean(lakeMissing))('independently checks candidate lineage and observation mutations', () => {
+    run('lake', ['build', '--wfail', 'conductorTrace']);
+    const fixture = readFixture();
+    const output = run(resolveBinary(), [FIXTURE]);
+    const real = JSON.parse(output);
+    const index = fixture.cases.findIndex(c => c.id === 'failure-and-stale-confirmation');
+    expect(index).toBeGreaterThanOrEqual(0);
+    const trace = fixture.cases[index]!;
+    const attempt = trace.ids['send-a']!;
+
+    // This finite fixture has one accepted non-completed result. Assert both
+    // classifications and their parent-linked continuation, independently of observe.
+    const checkHistory = (parsed: ReturnType<typeof parseLean>) => {
+      const steps = parsed.cases[index]!.steps;
+      const before = steps[1]!.candidates!;
+      let previous = new Map(before.map(candidate => [candidate.id, candidate]));
+      for (const si of [2, 3, 4]) {
+        const candidates = steps[si]!.candidates!;
+        expect(candidates).toHaveLength(2);
+        expect(candidates.map(candidate => candidate.lastResult?.outcome).sort()).toEqual(['failed', 'unknown']);
+        for (const candidate of candidates) {
+          expect(candidate.lastResult?.attempt).toBe(attempt);
+          const parent = previous.get(candidate.parent);
+          expect(parent).toBeDefined();
+          if (si > 2) expect(candidate.lastResult).toEqual(parent!.lastResult);
+        }
+        previous = new Map(candidates.map(candidate => [candidate.id, candidate]));
+      }
+    };
+    const parsed = parseLean(output, fixture);
+    checkHistory(parsed);
+    // Build artificial equal projections for the protocol tests. Do not make
+    // the live TS / Lean semantic comparison an assertion or a merge gate.
+    const artificial = structuredClone(real);
+    let tsState = createConductorCoreState(trace.initial);
+    for (let si = 0; si < trace.steps.length; si++) {
+      const event = trace.steps[si]!.event;
+      const transition = stepConductorCore(tsState, event);
+      tsState = transition.state;
+      const projection = project(trace, event, transition);
+      if (!projection) throw new Error('synthetic projection unavailable');
+      for (const candidate of artificial.cases[index].steps[si].candidates) {
+        candidate.state = structuredClone(projection.state);
+        candidate.effects = structuredClone(projection.effects);
+      }
+    }
+    const rows = observe(fixture, parseLean(JSON.stringify(artificial), fixture));
+    const sendRows = rows.filter(row => row.trace === trace.id);
+    expect(sendRows.slice(2).every(row => row.resultClassification === 'unmapped' &&
+      row.comparisonScope === '共通観測一致／結果分類未接続' && row.candidateContinuity === 'preserved')).toBe(true);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const reportPath = process.env.CONDUCTOR_TRACE_REPORT;
+    delete process.env.CONDUCTOR_TRACE_REPORT;
+    try {
+      report(rows);
+      const machine = JSON.parse(String(log.mock.calls[0]![0]));
+      expect(machine.rows.find((row: { trace: string; step: number }) => row.trace === trace.id && row.step === 3).comparisonScope)
+        .toBe('共通観測一致／結果分類未接続');
+    } finally {
+      if (reportPath !== undefined) process.env.CONDUCTOR_TRACE_REPORT = reportPath;
+      log.mockRestore();
+    }
+
+    const mutate = (change: (copy: any) => void) => {
+      const copy = structuredClone(artificial);
+      change(copy.cases[index].steps);
+      return parseLean(JSON.stringify(copy), fixture);
+    };
+    const comparisonAt = (result: ReturnType<typeof parseLean>, step: number) =>
+      observe(fixture, result).find(row => row.trace === trace.id && row.step === step)?.comparison;
+    // Values remain well-typed; they are differences, not parser errors.
+    for (const [si, change] of [
+      [1, (candidate: any) => { candidate.state.started = trace.ids.stale; }],
+      [1, (candidate: any) => { candidate.effects[0].data.sourceKey = 'other'; }],
+      [2, (candidate: any) => { candidate.state.attentionAttempt = trace.ids.stale; }],
+      [2, (candidate: any) => { candidate.state.lastFailureClass = 'auth'; }],
+      [2, (candidate: any) => { candidate.effects[0].failureClass = 'auth'; }],
+      [2, (candidate: any) => { candidate.lastResult.attempt = trace.ids.stale; }],
+      [2, (candidate: any) => { candidate.lastResult.outcome = 'completed'; }],
+      [2, (candidate: any) => { candidate.effects.push({ type: 'dispatched', attempt, data: { sourceKey: 'operator', events: [] } }); }],
+    ] as Array<[number, (candidate: any) => void]>) {
+      const modified = mutate(steps => steps[si].candidates.forEach(change));
+      expect(comparisonAt(modified, si + 1)).toBe('different');
+    }
+    const divergent = mutate(steps => { steps[2].candidates[0].state.lastFailureClass = 'auth'; });
+    expect(comparisonAt(divergent, 3)).toBe('unmapped');
+    expect(comparisonAt(divergent, 4)).toBe('equal'); // the candidate states, not a reason string, determine each projection
+    const lost = mutate(steps => {
+      const removed = steps[3].candidates.pop();
+      steps[4].candidates = steps[4].candidates.filter((candidate: any) => candidate.parent !== removed.id);
+    });
+    expect(comparisonAt(lost, 4)).toBe('different');
+    expect(() => checkHistory(lost)).toThrow();
+    const switchedAttempt = mutate(steps => { steps[3].candidates[0].lastResult.attempt = trace.ids.stale; });
+    expect(comparisonAt(switchedAttempt, 4)).toBe('different');
+    expect(() => checkHistory(switchedAttempt)).toThrow();
+    const switchedParent = mutate(steps => {
+      const [a, b] = steps[3].candidates;
+      [a.parent, b.parent] = [b.parent, a.parent];
+    });
+    expect(() => checkHistory(switchedParent)).toThrow();
+    const missingClassification = mutate(steps => { steps[2].candidates[0].lastResult.outcome = 'unknown'; });
+    expect(() => checkHistory(missingClassification)).toThrow();
+    const badDispatch = structuredClone(real);
+    badDispatch.cases[index].steps[1].candidates[0].effects[0].data.events = 'not an array';
+    expect(() => parseLean(JSON.stringify(badDispatch), fixture)).toThrow('Lean dispatched events: expected array');
+    const badParent = structuredClone(real);
+    badParent.cases[index].steps[3].candidates[0].parent = 999;
+    expect(() => parseLean(JSON.stringify(badParent), fixture)).toThrow('Lean candidate parent missing');
+    const badMetadata = structuredClone(real);
+    delete badMetadata.cases[index].steps[2].candidates[0].lastResult;
+    expect(() => parseLean(JSON.stringify(badMetadata), fixture)).toThrow('Lean candidate: invalid fields');
+    const fakeReason = structuredClone(real);
+    fakeReason.cases[index].steps[2] = { status: 'unmapped', reason: '候補の比較射影が一致しない' };
+    expect(() => parseLean(JSON.stringify(fakeReason), fixture)).toThrow('expected calculated');
+
+    // The contract permits result before started, but must not invent a dispatch.
+    const early = structuredClone(trace);
+    early.steps = [early.steps[0]!, early.steps[2]!];
+    const variant = { version: 1 as const, cases: [early] };
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-trace-early-'));
+    try {
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify(variant));
+      const earlyOutput = JSON.parse(run(resolveBinary(), [path]));
+      const earlyParsed = parseLean(JSON.stringify(earlyOutput), variant);
+      for (const candidate of earlyParsed.cases[0]!.steps[1]!.candidates!) {
+        expect((candidate.effects as Array<{ type: string }>).map(effect => effect.type)).toEqual(['send.result']);
+      }
+      // Isolate the comparison tool from any live semantic difference.
+      let earlyState = createConductorCoreState(early.initial);
+      for (let si = 0; si < early.steps.length; si++) {
+        const event = early.steps[si]!.event;
+        const transition = stepConductorCore(earlyState, event);
+        earlyState = transition.state;
+        const projection = project(early, event, transition);
+        if (!projection) throw new Error('synthetic early projection unavailable');
+        for (const candidate of earlyOutput.cases[0].steps[si].candidates) {
+          candidate.state = structuredClone(projection.state);
+          candidate.effects = structuredClone(projection.effects);
+        }
+      }
+      for (const candidate of earlyOutput.cases[0].steps[1].candidates) {
+        candidate.effects.push({ type: 'dispatched', attempt, data: { sourceKey: 'operator', events: [] } });
+      }
+      expect(observe(variant, parseLean(JSON.stringify(earlyOutput), variant))[1]?.comparison).toBe('different');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it.skipIf(Boolean(lakeMissing))('builds Lean and compares the actual lower-core output', () => {
@@ -165,7 +314,7 @@ describe('shared finite trace fixture', () => {
     expect(observe(fixture, parseLean(JSON.stringify(validButDifferent), fixture))
       .find(row => row.trace === 'inbox-accept-and-duplicate' && row.step === 1)?.comparison).toBe('different');
     const semanticDifference = structuredClone(real);
-    semanticDifference.cases[0].steps[0].state.agentAvailable = false;
+    semanticDifference.cases[0].steps[0].candidates[0].state.agentAvailable = false;
     expect(observe(fixture, parseLean(JSON.stringify(semanticDifference), fixture))[0]?.comparison).toBe('different');
     // The same event type with a non-recovery reason is genuinely unsupported.
     const recovery = structuredClone(fixture.cases.find(c => c.id === 'restore-and-restart-recovery')!);

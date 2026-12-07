@@ -1,10 +1,9 @@
-import «core».src.conductor.«transition-core».formal.Wire
+import «core».src.conductor.«transition-core».formal.Send
 
 /-!
 # conductor transition core の下部契約
 
-この契約は二つの reducer のうち、dispatch lease と inbox payload の受け渡しに
-関わる局所射影を記述する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
+この入口は send の局所契約と、inbox payload の受け渡しに関わる局所射影を公開する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
 trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。
@@ -16,85 +15,6 @@ trace refinement は示さない。
 -/
 
 namespace ConductorTransitionContract
-
-/-- 呼び出し側が述語の証拠を渡す、不透明な境界値。 -/
-structure BoundaryPayload (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- reducer が内容を解釈しない値。 -/
-  value : Payload
-  /-- 呼び出し側が選んだ述語の証拠。 -/
-  serializabilityAssumption : isJsonSerializable value
-
-/-- Lean の JSON decoder で往復できる wire table を有効とする。 -/
-def WireValid (table : Wire.Table) : Prop :=
-  match Wire.fromJson (Wire.toJson table) with
-  | .ok decoded => decoded = table
-  | .error _ => False
-
-instance (table : Wire.Table) : Decidable (WireValid table) := by
-  unfold WireValid
-  split <;> infer_instance
-
-/-- 具体的な JSON wire table に特化した payload。 -/
-abbrev WirePayload := BoundaryPayload Wire.Table WireValid
-
-/--
-dispatch を開始する send lease の attempt ID。
-TypeScript 側は `string` だが、この射影では `Nat` を使う。両表現の変換、
-同一性を保つ対応、または一意性の条件は定義していない。`#guard` が比べるのは
-`Nat` 上の値だけであり、TypeScript の ID と同じ意味だとは示さない（C）。
--/
-abbrev AttemptId := Nat
-
-/-- reducer が参照する dispatch gate と、opaque payload を持つ lease の射影。 -/
-structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- 進行中 send lease。 -/
-  lease : Option (AttemptId × BoundaryPayload Payload isJsonSerializable)
-  /-- agent が send を受け付けられる状態か。 -/
-  agentAvailable : Bool
-  /-- 利用者確認待ちの gate。 -/
-  attention : Bool
-  /-- shutdown 後の新規 dispatch 禁止。 -/
-  shutdown : Bool
-  /-- durable inbox が dispatch を止めているか。 -/
-  inboxBlocked : Bool
-
-/-- Conductor reducer に関係する send 要求の入力射影。 -/
-inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- send payload は内容を調べず lease と action へ引き継ぐ。 -/
-  | sendRequested (attempt : AttemptId)
-      (payload : BoundaryPayload Payload isJsonSerializable)
-
-/-- Conductor reducer が実行層へ返す send action の射影。 -/
-inductive ConductorAction (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- 外部 send の開始要求。実際の呼び出し・結果は実行層の責務。 -/
-  | startSend (attempt : AttemptId)
-      (payload : BoundaryPayload Payload isJsonSerializable)
-
-/-- Conductor reducer の次状態と action 列。 -/
-structure ConductorTransition (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- 次の reducer state。 -/
-  state : ConductorState Payload isJsonSerializable
-  /-- 実行層への要求。 -/
-  actions : List (ConductorAction Payload isJsonSerializable)
-
-/-- send 要求を受け付けられるかを、この契約で扱う gate に限って判定する。 -/
-def canDispatch {Payload : Type} {isJsonSerializable : Payload → Prop}
-    (state : ConductorState Payload isJsonSerializable) : Bool :=
-  state.lease.isNone && state.agentAvailable && !state.attention &&
-    !state.shutdown && !state.inboxBlocked
-
-/-- send 要求を lease と action に反映する同期遷移。 -/
-def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop}
-    (state : ConductorState Payload isJsonSerializable)
-    (event : ConductorEvent Payload isJsonSerializable) :
-    ConductorTransition Payload isJsonSerializable :=
-  match event with
-  | .sendRequested attempt payload =>
-      if canDispatch state then
-        { state := { state with lease := some (attempt, payload) }
-          actions := [.startSend attempt payload] }
-      else
-        { state := state, actions := [] }
 
 /--
 Durable inbox が永続化前に保持する item の識別子と opaque payload。

@@ -29,21 +29,52 @@ def optionalJson {α : Type} (f : α → Json) : Option α → Json
   | none => Json.null
   | some v => f v
 
-/-- Conductor 状態の比較範囲だけを JSON にする。 -/
-def conductorStateJson (s : ConductorState Json jsonAssumption) : Json :=
+/-- 比較用 wrapper。failure class は意味論の state ではなく、観測だけを追う。 -/
+structure Candidate where
+  id : Nat
+  state : ConductorState Json jsonAssumption
+  lastFailureClass : Option Json
+
+/-- 分類を除く conductor 状態の射影。 -/
+def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json) : Json :=
   Json.mkObj [
     ("lease", optionalJson (fun (a, p) => Json.mkObj [
       ("attempt", toJson a), ("payload", p.value)]) s.lease),
     ("agentAvailable", toJson s.agentAvailable),
-    ("attention", toJson s.attention),
+    ("attentionAttempt", optionalJson toJson s.attentionAttempt),
+    ("started", optionalJson toJson s.started),
+    ("lastFailureClass", optionalJson id failureClass),
     ("shutdown", toJson s.shutdown),
     ("inboxBlocked", toJson s.inboxBlocked)]
 
-/-- action の順序を保って JSON にする。 -/
-def conductorActionsJson (actions : List (ConductorAction Json jsonAssumption)) : Json :=
-  toJson (actions.map fun
+/-- 三値を完了 / 非完了へ射影し、failure class は不透明に保持する。 -/
+def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
+  toJson ((t.actions.map fun
     | .startSend attempt p => Json.mkObj [
-      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)])
+      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]) ++
+    (t.observations.map fun
+    | .dispatched attempt data => Json.mkObj [
+      ("type", toJson "dispatched"), ("attempt", toJson attempt), ("data", data.value)]
+    | .result attempt outcome failureClass => Json.mkObj [
+      ("type", toJson "send.result"), ("attempt", toJson attempt),
+      ("completed", toJson (outcome == .completed)),
+      ("failureClass", optionalJson (·.value) failureClass)]))
+
+/-- 直近結果の attempt と三値を候補ごとに公開する。 -/
+def lastResultJson (s : ConductorState Json jsonAssumption) : Json :=
+  optionalJson (fun (attempt, outcome) => Json.mkObj [
+    ("attempt", toJson attempt),
+    ("outcome", toJson (match outcome with
+      | .completed => "completed" | .failed => "failed" | .unknown => "unknown"))]) s.lastResult
+
+/-- 受理された result observation からだけ比較用の情報を更新する。 -/
+def nextFailureClass (previous : Option Json)
+    (t : ConductorTransition Json jsonAssumption) : Option Json :=
+  t.observations.foldl (fun current observation =>
+    match observation with
+    | .result _ .completed _ => none
+    | .result _ _ failureClass => failureClass.map (·.value)
+    | .dispatched _ _ => current) previous
 
 /-- inbox item の識別子と payload の射影。 -/
 def inboxItemJson (item : InboxItem Json jsonAssumption) : Json :=
@@ -87,11 +118,15 @@ def present (j : Json) (name : String) : Bool :=
   | .error _ => false
 
 /-- fixture の部分初期状態を conductor 契約の初期射影に変換する。 -/
-def initialConductor (initial : Json) : Except String (ConductorState Json jsonAssumption) := do
+def initialConductor (ids initial : Json) : Except String (ConductorState Json jsonAssumption) := do
   let available ← match initial.getObjVal? "agentAvailable" with
     | .ok v => fromJson? v
     | .error _ => pure true
   if present initial "lease" then throw "initial lease is not supported"
+  let attention ← match initial.getObjVal? "attentionAttemptId" with
+    | .ok (.str id) => some <$> identifier ids id
+    | .ok .null | .error _ => pure none
+    | .ok _ => throw "invalid initial attention"
   let inboxBlocked ← match initial.getObjVal? "durableInbox" with
     | .error _ => pure false
     | .ok inbox => match inbox.getObjVal? "stopGates" with
@@ -99,23 +134,92 @@ def initialConductor (initial : Json) : Except String (ConductorState Json jsonA
       | .ok gates => do
         let values ← gates.getArr?
         pure (!values.isEmpty)
-  return { lease := none
-           agentAvailable := available
-           attention := present initial "attentionAttemptId"
-           shutdown := present initial "shutdownMode"
-           inboxBlocked := inboxBlocked }
+  return { lease := none, agentAvailable := available, attentionAttempt := attention,
+           shutdown := present initial "shutdownMode", inboxBlocked := inboxBlocked }
 
-/-- sendRequested に対応する段を実際に計算する。 -/
+/-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
 def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption) :
-    Except String (Option (ConductorState Json jsonAssumption × Json)) := do
+    Except String (Option (List (ConductorTransition Json jsonAssumption))) := do
   let kind ← event.getObjValAs? String "type"
-  if kind != "send.requested" then return none
-  let id ← event.getObjValAs? String "attemptId"
-  let attempt ← identifier ids id
-  let value ← field event "payload"
-  let result := stepConductor state (.sendRequested attempt (payload value))
-  return some (result.state, calculated (conductorStateJson result.state)
-    (conductorActionsJson result.actions))
+  if kind == "send.requested" then
+    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let value ← field event "payload"
+    return some [stepConductor state (.sendRequested attempt (payload value))]
+  else if kind == "send.started" then
+    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let data := Json.mkObj [("sourceKey", ← field event "sourceKey"), ("events", ← field event "events")]
+    return some [stepConductor state (.sendStarted attempt (payload data))]
+  else if kind == "send.result" then
+    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let completed ← event.getObjValAs? Bool "completed"
+    let confirm ← match event.getObjVal? "requiresConfirmation" with
+      | .ok value => fromJson? value
+      | .error _ => pure true
+    let available ← match event.getObjVal? "agentAvailable" with
+      | .ok value => some <$> fromJson? value
+      | .error _ => pure none
+    let failureClass := match event.getObjVal? "failureClass" with
+      | .ok .null | .error _ => none
+      | .ok value => some (payload value)
+    if completed then
+      return some [stepConductor state (.sendResult attempt .completed confirm available failureClass)]
+    let failed := stepConductor state (.sendResult attempt .failed confirm available failureClass)
+    if failed.observations.isEmpty then return some [failed]
+    let unknown := stepConductor state (.sendResult attempt .unknown confirm available failureClass)
+    return some [failed, unknown]
+  else if kind == "recovery.confirm" then
+    match event.getObjVal? "expectedAttemptId" with
+    | .ok (.str id) =>
+        let attempt ← identifier ids id
+        return some [stepConductor state (.recoveryConfirm attempt)]
+    | _ => return none
+  else return none
+
+/--
+候補の各段に一意の ID と前段の親を付け、候補別射影と結果を出力する。
+比較の可否は adapter が候補から決める。未対応後は連続性を仮定しない。
+-/
+def replayConductor (ids : Json) (events : List Json)
+    (initial : ConductorState Json jsonAssumption) (initialFailureClass : Option Json) :
+    Except String (List Json) := do
+  let mut candidates : List Candidate := [{ id := 0, state := initial, lastFailureClass := initialFailureClass }]
+  let mut nextId := 1
+  let mut connected := true
+  let mut output := []
+  for event in events do
+    if !connected then
+      output := output ++ [unavailable "unmapped" "先行段の未対応により連続性を失った"]
+    else
+      let mut next : List Candidate := []
+      let mut projections : List Json := []
+      let mut supported := true
+      for candidate in candidates do
+        match ← conductorStep ids event candidate.state with
+        | none => supported := false
+        | some transitions =>
+          for transition in transitions do
+            let failureClass := nextFailureClass candidate.lastFailureClass transition
+            let child : Candidate := {
+              id := nextId
+              state := transition.state
+              lastFailureClass := failureClass }
+            projections := projections ++ [Json.mkObj [
+              ("id", toJson child.id), ("parent", toJson candidate.id),
+              ("lastResult", lastResultJson child.state),
+              ("state", conductorStateJson child.state child.lastFailureClass),
+              ("effects", conductorEffectsJson transition)]]
+            next := next ++ [child]
+            nextId := nextId + 1
+      if !supported then
+        connected := false
+        output := output ++ [unavailable "unsupported" "対象の下部契約に遷移がない"]
+      else if next.isEmpty then
+        throw "conductor candidate set is empty"
+      else
+        candidates := next
+        output := output ++ [Json.mkObj [("status", toJson "calculated"),
+          ("candidates", toJson projections)]]
+  return output
 
 /-- fixture の制約内で accept、単一 batch 復元、再開通知を計算する。 -/
 def inboxStep (ids event : Json) (state : InboxState Json jsonAssumption) :
@@ -176,7 +280,10 @@ def runCase (c : Json) : Except String Json := do
   let steps ← (← field c "steps").getArr?
   let events ← steps.toList.mapM (fun s => field s "event")
   let results ← if mode == "conductor" then do
-      replay (conductorStep ids) events (← initialConductor initial)
+      let failureClass := match initial.getObjVal? "lastFailureClass" with
+        | .ok .null | .error _ => none
+        | .ok value => some value
+      replayConductor ids events (← initialConductor ids initial) failureClass
     else if mode == "inbox" then do
       if present initial "durableInbox" then
         throw "nonempty inbox initial state is not supported"
