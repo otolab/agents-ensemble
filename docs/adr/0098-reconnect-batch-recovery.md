@@ -64,11 +64,15 @@ inq-6 では `/recovery` コマンド群を廃止し、interrupt の停止フロ
 
 Issue workflow の初回 `initialPrompt` は通常の選択済み event batch ではない。通常の初回 send が失敗し再送対象 batch がない場合、明示 `/reconnect` が成功したら、その初回失敗に由来する確認待ちを解消する。明示 interrupt 由来の保留・hold はこの例外で解除しない。operator には「再接続成功・再送対象 batch なし」と示し、send が行われたとは表示しない。reconnect が失敗した場合は確認待ちを保ち、失敗を通知する。
 
-Cursor bootstrap が `incomplete` なら、次に選択される eligible event の request に compiled prompt を添える。event がなければ待機し、送信したとは扱わない。初回 CLI / environment の operator message は初回 prompt とは別の queue 項目として扱い、通常の選択・eligibility に従う。初回 prompt や部分実行の結果を batch として推測・再構成しない。
+Cursor bootstrap が確認済みの `incomplete` なら、次に選択される eligible event の request に compiled prompt を添える。旧 Store の `unknown` を `incomplete` と推測してこの経路へ進めない。event がなければ待機し、送信したとは扱わない。初回 CLI / environment の operator message は初回 prompt とは別の queue 項目として扱い、通常の選択・eligibility に従う。初回 prompt や部分実行の結果を batch として推測・再構成しない。
 
-この経路には対象 batch がないため、batch budget の reset や消費は行わない。その後に実際に選択される batch と send は既存の budget・gate に従う。無関係な hold / gate は解除しない。旧 Store の bootstrap `unknown` は ADR 0073 のまま、明示判断が保存されるまで dispatch を止める。判断できる対話 TTY binding がない旧 session の `--continue` は backend resume 前に停止する。
+この経路には対象 batch がないため、batch budget の reset や消費は行わない。その後に実際に選択される batch と send は既存の budget・gate に従う。無関係な hold / gate は解除しない。
 
-通常 batch を復旧するときも、Cursor bootstrap が `incomplete` なら、その復旧 request に当該 workflow の compiled prompt を添える。`complete` なら追加せず、旧 Store の `unknown` は operator の明示判断を待つ。bootstrap を添えた send が完了するまで `incomplete` を保つ。どちらの経路でも、先行 send で prompt が部分的に処理されていた場合、bootstrap の重複が起こりうる。provider 内の状態を推測せず、重複しないことや副作用の一回性は保証しない。
+旧 Store の bootstrap `unknown` は処理系の通常復旧とは別の停止境界である。ADR 0073 の安全条件を維持し、reconnect 成功や旧 `cursorBootstrapRunId` だけから `incomplete` / `complete` を推測せず、判断が保存されるまで dispatch を止める。既に保存済みの判断は尊重し、保存に失敗した判断は適用しない。対象状態を保持し、本文なしで理由を通知する。判断経路が未導入のままなら停止が続き得る。保持の範囲は導入済みの保存基盤に依存する。
+
+0073 の旧 `/recovery bootstrap assume-complete` / `/recovery bootstrap assume-incomplete` もコマンド群の廃止に含み、例外として維持しない。旧 `unknown` の処置・判断経路は新設せず、移行を別設計の依存として残す。判断できる対話 TTY binding がない旧 session の `--continue` は引き続き backend resume 前に停止するが、この条件を満たす新たな判断手段を本 ADR で定めるものではない。
+
+通常 batch を復旧するときも、Cursor bootstrap が確認済みの `incomplete` なら、その復旧 request に当該 workflow の compiled prompt を添える。`complete` なら追加せず、旧 Store の `unknown` では上記の安全条件を満たすまで復旧 send を止める。bootstrap を添えた send が完了するまで `incomplete` を保つ。どちらの経路でも、先行 send で prompt が部分的に処理されていた場合、bootstrap の重複が起こりうる。provider 内の状態を推測せず、重複しないことや副作用の一回性は保証しない。
 
 ### budget と対象の相関
 
@@ -86,7 +90,7 @@ Cursor bootstrap が `incomplete` なら、次に選択される eligible event 
 
 ### コマンド廃止と対象外の停止
 
-- `/recovery` は `continue`、`list`、`show`、`held-show`、`clear`、`hide`、`discard` を含むコマンド群ごと廃止する。operator に batch や確認用の控えの直接管理を要求せず、代替の CLI / 管理 UI は設けない。以前の `continue` を残す案と `discard` を新設する案は撤回する。
+- `/recovery` は `continue`、`list`、`show`、`held-show`、`clear`、`hide`、`discard` と `bootstrap assume-complete` / `bootstrap assume-incomplete` を含むコマンド群ごと廃止する。operator に batch や確認用の控えの直接管理を要求せず、代替の CLI / 管理 UI は設けない。以前の `continue` を残す案と `discard` を新設する案は撤回する。
 - 専用の本文確認 CLI を廃止しても、recovery の本文を新しい通知・ログ・summary・UDS・UI に露出させない。既存の通常入力・session log 等の別経路は変更せず、0088 の将来の保存対象を現行の新たな表示許可と混同しない。本文を含む同一 batch の conductor への復旧 send は、上記の対象・条件に限る。
 - size preflight 超過や送信前の不正参照はデータ側の不具合として通常の処理系復旧から分ける。対象の batch / item や隔離入力を保持し、本文なしで理由を通知して停止する。不正な参照を無検証で再送・通常 queue に戻さない。保持の範囲は導入済みの保存基盤に依存し、process-local の隔離入力は終了時に失われ得る。受理前の size rejection は未受理であり、producer handoff / ack の完了ではない。0088 の将来契約では GitHub pending と commit 済み worker outbox の source を未 ack で保持し、outbox commit 前の欠落窓は残る。size stop は send 前で budget に算入せず、reconnect ではデータを修復せず停止を解除しない。
 - これらのデータの処置・解除は別議論とし、通常 message の gate bypass、自動 discard、内部 discard の許可・主体・実現は決めない。停止が永続する可能性を解決済みとはしない。処理系の budget 上限停止もデータ不具合とは区別し、自動 send を停止する。
@@ -121,7 +125,7 @@ Cursor bootstrap が `incomplete` なら、次に選択される eligible event 
 |---|---|---|
 | ADR 0072 Decision の send failure・recovery inbox / コマンド・operator-agent user input | 対象 batch の no-replay、reconnect / confirmation の二段操作と `/recovery` による確認・直接管理。snapshot 予約等の移行は後続設計 | single lease、workflow 固有の queue / hold、watch report の retry、本文の新たな露出を避ける境界。データ不具合と interrupt の処置・移行は別議論 |
 | ADR 0074 Decision の最終項と Consequences の no-replay | 手動 resume 成功後も confirmation を残し失敗 input を再送しない部分 | close 一回、手動 resume、旧 resource の cleanup 未確認の警告 |
-| ADR 0073 Decision の `assume-incomplete` と失敗 input を再投入しない範囲 | 明示判断後に対象 batch を復旧する場合、次の新規 event だけでなく復旧 request にも compiled prompt を添える | 旧 Store の `unknown` を推測せず、明示判断の保存まで停止すること。`assume-complete` は prompt を追加しないこと |
+| ADR 0073 Decision の bootstrap 判断導線・`assume-incomplete` と失敗 input を再投入しない範囲 | 旧 `/recovery bootstrap assume-*` の公開判断コマンドを廃止し、判断経路の移行は別設計。確認済み `incomplete` の対象 batch 復旧では、新規 event に限らず復旧 request にも compiled prompt を添える | 旧 Store の `unknown` を推測せず、判断の保存まで停止する安全条件、保存済み判断の尊重、`complete` では prompt を追加しないこと |
 | ADR 0088 §3 の size crash 境界、§4 の復旧・サイズ・状態要約、§5 の停止・容量、§6 の replay 例外、および TTY 管理導線 | 同一 process 内の reconnect 後復旧を追加し、自動再送禁止と上限停止後の TTY 明示 resend / discard、size stop 後の TTY discard 導線を部分置換。データの処置・解除は別議論 | 同一 batch / item、restart recovery、application commit、受理・producer handoff、delivery ack / ack-only retry、停止と他 gate / hold、discard 時の再取込防止。discard の許可・主体は未決 |
 | ADR 0091「retry budget と3回の意味」・形式モデル対応 | 明示 reconnect 成功時に対象 batch の budget を一度 reset し復旧する例外。上限後の TTY operator による明示 resend / discard の選択導線を部分置換 | 保守的計上、3単位相当の自動停止目安、marker の未決境界。旧明示 resend の非 reset は歴史上の規則であり、残存操作を仮定しない |
 | ADR 0096 Decision 第3段落 | reconnect と失敗 prompt 再送を局所モデルで扱わない旨との関係を後続の形式化で確認する | 現時点では局所モデルの対象外という記述と、marker・未送信隔離・watch ack の境界を変更しない。この記述を runtime の再送禁止と同一視しない |
