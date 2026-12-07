@@ -144,7 +144,7 @@ marker 自体が失敗した場合は agent を呼ばず、finish 済み user �
 | 契約 | 利用者に言えること | 言えないこと・根拠 |
 |---|---|---|
 | operator message の受理 | UDS の `queued: true` は event queue への受理を示す。通常入力は選択されるまで queue に残る | dispatch / conductor の読了 / 完了 receipt ではない。queue と held buffer の一般的な restart durability はない |
-| failure 後の再送 | ADR 0072 により、失敗した operator input を通常 queue に戻して自動再送しない。watch report の ID-based at-least-once retry は別契約 | 内容 dedupe、provider 側副作用の重複防止、結果不明時に副作用がなかったことは保証しない |
+| failure 後の再送 | 失敗した operator input は通常 queue に戻して自動再送しない。watch report は別契約で、失敗を観測した runner と保存期限を引き継いだ再送では、観測から5秒未満は当該 frozen batch を再送しない | hold 等による遅延に上限はない。保存前の crash や期限をまだ引き継いでいない独立 peer はこの下限の対象外。at-least-once であり内容 dedupe や外部副作用の重複防止は保証しない |
 | reconnect と recovery confirmation | reconnect 成功は availability を回復する。confirmation は attention gate を解除する。この二つは独立し、どちらも失敗 prompt を replay しない | reconnect 成功だけで後続 dispatch が可能・成功とは限らない。他の hold、turn policy、attention が残りうる |
 | 失敗内容の保持 | 対話 TTY の recovery inbox は実際に dispatch した batch の operator-authored input を制限付きで保持する | 非 TTY での本文確認、process 終了後の復元、queue 全体の永続化、任意 event の保持は保証しない |
 | dispatch hold / 待機 | hold と各 gate は独立している。permission stall は hold 中も回復判断の契機になりうる | hold の自動解除、即時 dispatch、固定時間内の解除は保証しない |
@@ -221,7 +221,7 @@ operator-agent 自身の model handle に付く `ConductorDispatchLifecycle` は
 | lease と commit | lifecycle が lease / availability / attention、recovery inbox が reservation、watch pool が lock と durable pending / frozen batch / report ID・payload を所有。runner が順序と実行を担う | `retryWatchLock(commitBatch)` の成功を runner が受けた後、実参照・ID・payload を再検証し全 occurrence DTO を用意してから user provisional finish、marker / call へ進む。停止時は provisional rollback / release / `abortUnsent` を試みる。操作後にも `stopped` を返し得て、保存の成否と caller の観測は別 |
 | local marker と send 結果 | `markOperatorSendStarted` は matching non-inbox lease に start field と局所 observation を作り、runner が返却 effect の source を結果処理に使う。実行層が agent / Promise / stop race を所有 | marker は [開始 marker の節](#operator-agent-の開始-marker) のとおり実本体到達と原子的でない。結果が先なら settle、停止が先なら reservation release と confirmation を伴う `settleSend` を試み、遅れた結果で同 lease を再 settle / ack しない。外部効果は unknown |
 | send 完了 → ack | `retryOperatorWatchAcknowledgement` が `stepAck` の effect を解釈。watch pool が commit 時に捕捉した report ID で pending を lock 下で削除・保存し、queue の該当 report を discard | 初回を含め最大4回、失敗後5秒待って ack のみ retry。成功済み turn を再 send しない。ack は watch pending の保存処理であり Issue conductor の回答 receipt ではない |
-| report 未完了 → retry | runner が `Date.now() + 5_000` を watch の `recordRetry` に渡して保存し、queue `requeue` は別途 `clock.now() + 5_000` を使う | 同一 deadline や片方の正本化は決めていない。refresh による再照合も選択条件に影響しうる。report の frozen ID / membership / payload を保持し、user は通常 queue に自動再送しない。保存中の stop の観測は実際の保存成功・未実行を確定しない |
+| report 未完了 → retry | runner は未完了の観測時に共有 clock で `retryReadyAt = now + 5_000` を一度決め、同じ絶対期限を `recordRetry` の保存と queue の `requeue` に渡す。選択・起床・refresh と再起動後も期限を使う | 保存待ちは加算せず、期限後も hold や他 batch で遅れうる。期限をまだ引き継がない独立 peer や保存前 crash は対象外。frozen ID / membership / payload を保持し、user は通常 queue に自動再送しない。保存中の stop の観測は実際の保存成功・未実行を確定しない |
 
 committed batch の DTO は filter / dedup せず、user と report の全 occurrence を 0 始まり position で表す。report は実 `conductorAgentId` と、あれば `reportId`（空文字も保持）を持ち、本文や実参照を DTO に複製しない。attempt はその lifecycle instance 内、position はその invocation 内の値であり、durable batch ID や Flow `EventId` ではない。実 ack は捕捉した有効な report ID を使用するため、DTO に optional / 空値を保持することとは別である。
 

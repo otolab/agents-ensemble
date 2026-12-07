@@ -41,7 +41,7 @@ import type { OperatorWatchPool } from '../watch/types.js';
 import { resolveOperatorAgentScheduling } from '../config/operator-agent-config.js';
 import { runTtyConversation } from './run-operator-conversation.js';
 import type { OperatorAgentDispatchPayload } from './run-operator-agent-types.js';
-import { withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
+import { OperatorLockTimeoutError, withOperatorWorkspaceLock } from '../workspace/operator-workspace-lock.js';
 import {
   createOperatorWatchPool,
   operatorWatchStatePath,
@@ -891,108 +891,137 @@ describe('runOperatorAgent', () => {
     expect(stats.latency['idle_candidate/unknown_deferred']).toMatchObject({ count: 1 });
   }, 20_000);
 
-  it('observes the persisted and queue retry deadlines with independent clocks', async () => {
-    const previousExitCode = process.exitCode;
-    let base = Date.now();
-    let queueNow = base;
-    let wallNow = base;
-    const queue = createOperatorDispatchQueue(undefined, {
-      now: () => queueNow,
-      setTimeout: (callback, delay) => setTimeout(callback, delay),
-      clearTimeout: timer => clearTimeout(timer),
-    });
-    const pool = await createOperatorWatchPool({
-      repoRoot: fixture.repoRoot, userEnsembleRoot: join(fixture.repoRoot, '.ensemble'),
-      profile: 'smoke', dispatchQueue: queue, autoDiscoverSessions: false,
-    });
-    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
-    const inbox = new ConductorRecoveryInbox();
-    const input = createInteractiveInput(); input.isTTY = true;
-    const output = createOutput();
-    let releaseRetry!: () => void;
-    const retryBarrier = new Promise<void>(resolve => { releaseRetry = resolve; });
-    let retryEntered!: () => void;
-    const retryStarted = new Promise<void>(resolve => { retryEntered = resolve; });
-    let requeued!: () => void;
-    const retryQueued = new Promise<void>(resolve => { requeued = resolve; });
-    let committed: OperatorDispatchBatch | undefined;
-    const commit = pool.commitBatch.bind(pool);
-    vi.spyOn(pool, 'commitBatch').mockImplementation(async (...args) => {
-      const ok = await commit(...args);
-      if (ok) committed = args[0];
-      return ok;
-    });
-    const recordRetry = pool.recordRetry!.bind(pool);
-    const retry = vi.spyOn(pool, 'recordRetry').mockImplementation(async (...args) => {
-      retryEntered();
-      await retryBarrier;
-      await recordRetry(...args);
-    });
-    const originalRequeue = queue.requeue.bind(queue);
-    const requeue = vi.spyOn(queue, 'requeue').mockImplementation((...args) => {
-      originalRequeue(...args);
-      requeued();
-    });
-    let dateSpy: ReturnType<typeof vi.spyOn> | undefined;
-    let conversation: Promise<boolean> | undefined;
-    try {
-      const reportId = await pool.enqueueIdleCandidate!({
-        conductorAgentId: 'conductor-one', text: 'independent clocks', kind: 'idle_phase',
-        fingerprint: 'independent-clocks', eligibleAt: base,
+  it.each(['live', 'saved-overdue', 'restart-before', 'restart-after'] as const)(
+    'uses the observed deadline through persistence, polling and retry (%s)', async (scenario) => {
+      const previousExitCode = process.exitCode;
+      const base = Date.now() + 1_000;
+      const clock = controlledDispatchClock(base);
+      const deadline = base + 15_000;
+      const root = join(fixture.repoRoot, '.ensemble');
+      const resume = JSON.parse(await readFile(canonicalBaseResumeStorePath(fixture.repoRoot), 'utf8'));
+      const secondPath = resolveEnsemblePaths({ repoRoot: fixture.repoRoot }).canonicalSessionResumeStorePath(resume.issueUrl, 'conductor-two');
+      await mkdir(dirname(secondPath), { recursive: true });
+      await writeFile(secondPath, JSON.stringify({ ...resume, conductorAgentId: 'conductor-two' }));
+      let queue = createOperatorDispatchQueue(undefined, clock);
+      let pool = await createOperatorWatchPool({ repoRoot: fixture.repoRoot, userEnsembleRoot: root, profile: 'smoke', dispatchQueue: queue, autoDiscoverSessions: false });
+      let input = createInteractiveInput(); input.isTTY = true;
+      let output = createOutput();
+      let inbox = new ConductorRecoveryInbox();
+      let conversation: Promise<boolean> | undefined;
+      let releaseRetry!: () => void;
+      const retryBarrier = new Promise<void>(resolve => { releaseRetry = resolve; });
+      let retryEntered!: () => void;
+      const retryStarted = new Promise<void>(resolve => { retryEntered = resolve; });
+      let requeued!: () => void;
+      const retryQueued = new Promise<void>(resolve => { requeued = resolve; });
+      let committed: OperatorDispatchBatch | undefined;
+      const commit = pool.commitBatch.bind(pool);
+      vi.spyOn(pool, 'commitBatch').mockImplementation(async (...args) => {
+        const ok = await commit(...args);
+        if (ok) committed = args[0];
+        return ok;
       });
-      expect(reportId).toBeTruthy();
-      await pool.refreshPendingReports!();
-      base = Date.now() + 1;
-      queueNow = base;
-      wallNow = base;
-      expect(queue.requestReports('conductor-one')).toBe(true);
-      const send = vi.fn(async () => {
-        wallNow = base + 10_000;
-        queueNow = base + 20_000;
-        return { runId: 'first', status: 'cancelled' as const, result: 'cancelled' };
+      const recordRetry = pool.recordRetry!.bind(pool);
+      let retryCalls = 0;
+      const retry = vi.spyOn(pool, 'recordRetry').mockImplementation(async (...args) => {
+        if (scenario === 'live' && retryCalls++ === 0) {
+          clock.advance(base + 10_500);
+          throw new OperatorLockTimeoutError('test lock contention');
+        }
+        retryEntered();
+        await retryBarrier;
+        await recordRetry(...args);
       });
-      dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
-      conversation = runTtyConversation({
+      const originalRequeue = queue.requeue.bind(queue);
+      const requeue = vi.spyOn(queue, 'requeue').mockImplementation((...args) => {
+        originalRequeue(...args);
+        requeued();
+      });
+      const send = vi.fn(async (_prompt: string) => {
+        if (send.mock.calls.length === 1) {
+          clock.advance(base + 10_000);
+          return { runId: 'first', status: 'cancelled' as const, result: 'cancelled' };
+        }
+        return { runId: 'retry', status: 'finished' as const, result: 'done' };
+      });
+      const start = () => runTtyConversation({
         agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
         backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
         ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
-        piActivity: {}, dispatchQueue: queue, watchPool: pool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        piActivity: {}, dispatchQueue: queue, clock, watchPool: pool, recoveryInbox: inbox,
+        dispatchLifecycle: new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>(),
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
       });
-      await waitForSignal(retryStarted, 'retry persistence barrier', 5_000);
-      expect(send).toHaveBeenCalledOnce();
-      expect(retry).toHaveBeenCalledOnce();
-      expect(retry.mock.calls[0]![1]).toBe(base + 15_000);
-      expect(requeue).not.toHaveBeenCalled();
-      const batchId = committed!.batchId;
-      const payload = committed!.payload;
-      const events = [...committed!.events];
-      releaseRetry();
-      await waitForSignal(retryQueued, 'queue retry barrier', 5_000);
-      const saved = JSON.parse(await readFile(baseWatchStatePath(fixture.repoRoot), 'utf8')) as {
-        pendingReports: Array<{ reportId: string; retryReadyAt?: number; frozenBatchId?: string; frozenPayload?: string }>;
-      };
-      expect(saved.pendingReports).toEqual([expect.objectContaining({
-        reportId, retryReadyAt: base + 15_000, frozenBatchId: batchId, frozenPayload: payload,
-      })]);
-      expect(requeue).toHaveBeenCalledOnce();
-      expect(requeue.mock.calls[0]).toEqual([events[0], 5_000]);
-      input.write('\u0003');
-      await conversation;
-      pool.close();
-      expect(queue.selectBatch({ continuationConsumed: false }, base + 24_999)).toBeUndefined();
-      const selected = queue.selectBatch({ continuationConsumed: false }, base + 25_000)!;
-      expect(selected.batchId).toBe(batchId);
-      expect(selected.payload).toBe(payload);
-      expect(selected.events.map(event => event.type === 'report' ? event.reportId : undefined)).toEqual([reportId]);
-      expect(selected.events[0]).toMatchObject({ retryReadyAt: base + 25_000 });
-      expect(send).toHaveBeenCalledOnce();
-    } finally {
-      releaseRetry(); dateSpy?.mockRestore(); input.write('\u0003'); input.end();
-      await conversation?.catch(() => {}); pool.close(); inbox.dispose(); output.end();
-      process.exitCode = previousExitCode;
-    }
-  });
+      try {
+        await pool.register('conductor-two', { pollIntervalMs: 60_000, debounceMs: 0 });
+        await pool.pollOnce('conductor-two');
+        const reportIds = await Promise.all(['first', 'second'].map(text => pool.enqueueIdleCandidate!({
+          conductorAgentId: 'conductor-one', text, kind: 'idle_phase', fingerprint: text, eligibleAt: base,
+        })));
+        expect(reportIds.every(Boolean)).toBe(true);
+        await pool.refreshPendingReports!();
+        expect(queue.requestReports('conductor-one')).toBe(true);
+        conversation = start();
+        await waitForSignal(retryStarted, 'retry persistence barrier', 5_000);
+        expect(send).toHaveBeenCalledOnce();
+        expect(retry.mock.calls.map(call => call[1])).toEqual(scenario === 'live' ? [deadline, deadline] : [deadline]);
+        expect(requeue).not.toHaveBeenCalled();
+        const batchId = committed!.batchId;
+        const payload = committed!.payload;
+        const members = committed!.events.map(event => event.type === 'report' ? event.reportId : undefined);
+        expect(members).toEqual(reportIds);
+        queue.setHold(true);
+        clock.advance(scenario === 'saved-overdue' ? deadline + 1_000 : base + 11_000);
+        releaseRetry();
+        await waitForSignal(retryQueued, 'queue retry barrier', 5_000);
+        await vi.waitFor(() => expect(requeue).toHaveBeenCalledTimes(2));
+        expect(requeue.mock.calls.map(call => call[1])).toEqual([deadline, deadline]);
+        const saved = JSON.parse(await readFile(baseWatchStatePath(fixture.repoRoot), 'utf8')) as {
+          pendingReports: Array<{ reportId: string; retryReadyAt?: number; frozenBatchId?: string; frozenPayload?: string }>;
+        };
+        expect(saved.pendingReports.map(report => report.reportId)).toEqual(reportIds);
+        for (const report of saved.pendingReports) expect(report).toMatchObject({ retryReadyAt: deadline, frozenBatchId: batchId, frozenPayload: payload });
+        await pool.refreshPendingReports!();
+        expect(await pool.pollOnce('conductor-two')).toBe(0);
+        expect(send).toHaveBeenCalledOnce();
+        if (scenario.startsWith('restart')) {
+          input.write('\u0003');
+          await conversation;
+          input.end(); output.end(); inbox.dispose(); pool.close();
+          await pool.flushSchedulingEvents?.();
+          clock.advance(scenario === 'restart-before' ? deadline - 1 : deadline + 1);
+          queue = createOperatorDispatchQueue(undefined, clock);
+          queue.setHold(true);
+          pool = await createOperatorWatchPool({ repoRoot: fixture.repoRoot, userEnsembleRoot: root, profile: 'smoke', dispatchQueue: queue, autoDiscoverSessions: false });
+          input = createInteractiveInput(); input.isTTY = true;
+          output = createOutput(); inbox = new ConductorRecoveryInbox();
+          conversation = start();
+          await pool.refreshPendingReports!();
+        }
+        queue.setHold(false);
+        if (scenario === 'live' || scenario === 'restart-before') {
+          clock.advance(deadline - 1);
+          expect(queue.selectBatch({ continuationConsumed: false })).toBeUndefined();
+          expect(queue.nextReadyAt()).toBe(deadline);
+          queue.wake();
+          await vi.waitFor(() => expect(clock.deadlines()).toContain(deadline));
+          expect(send).toHaveBeenCalledOnce();
+          // Advance the injected timer rather than waking the queue manually.
+          clock.advance(deadline);
+        }
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+        expect(send.mock.calls[1]![0]).toBe(send.mock.calls[0]![0]);
+        await vi.waitFor(async () => {
+          const after = JSON.parse(await readFile(baseWatchStatePath(fixture.repoRoot), 'utf8')) as { pendingReports: unknown[] };
+          expect(after.pendingReports).toEqual([]);
+        });
+      } finally {
+        releaseRetry(); input.write('\u0003'); input.end();
+        await conversation?.catch(() => {}); pool.close(); await pool.flushSchedulingEvents?.(); inbox.dispose(); output.end(); clock.dispose();
+        process.exitCode = previousExitCode;
+      }
+    }, 20_000,
+  );
 
   it('uses a fresh marker attempt for a report retry in the same runner', async () => {
     const setupPool = await createOperatorWatchPool({
@@ -2495,6 +2524,28 @@ function createScriptedPiAgent(
   return { agent, results, emit: (event: any) => listener(event) };
 }
 
+
+function controlledDispatchClock(initial: number) {
+  let now = initial;
+  const timers = new Map<NodeJS.Timeout, { at: number; callback: () => void }>();
+  return {
+    now: () => now,
+    setTimeout(callback: () => void, delay: number): NodeJS.Timeout {
+      const timer = { unref() {} } as unknown as NodeJS.Timeout;
+      timers.set(timer, { at: now + delay, callback });
+      return timer;
+    },
+    clearTimeout(timer: NodeJS.Timeout) { timers.delete(timer); },
+    deadlines() { return [...timers.values()].map(timer => timer.at); },
+    advance(next: number) {
+      now = next;
+      for (const [timer, value] of [...timers]) {
+        if (value.at <= now && timers.delete(timer)) value.callback();
+      }
+    },
+    dispose() { timers.clear(); },
+  };
+}
 
 function canonicalBaseResumeStorePath(repoRoot: string): string {
   return resolveEnsemblePaths({ repoRoot }).canonicalSessionResumeStorePath(

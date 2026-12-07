@@ -121,7 +121,7 @@ describe('operator dispatch batching', () => {
       expect(batch.deadlineReason).toBe('cap');
       expect(batch.events.map((item) => item.type === 'report' && item.reportId)).toEqual(['first', 'second']);
       queue.commitBatch(batch);
-      for (const item of batch.events) queue.requeue(item, 5_000);
+      for (const item of batch.events) queue.requeue(item, Date.now() + 5_000);
       queue.enqueueReport(event('third'), 0);
       expect(queue.requestReports('one')).toBe(true);
       expect(queue.selectBatch({ continuationConsumed: false })).toBeUndefined();
@@ -209,7 +209,7 @@ describe('operator dispatch batching', () => {
       expect(queue.commitBatch(first)).toBe(true);
       add('later');
       expect(queue.requestReports('one')).toBe(true);
-      queue.requeue(first.events[0]!, 5_000);
+      queue.requeue(first.events[0]!, Date.now() + 5_000);
       now.mockReturnValue(6_000);
       const retry = queue.selectBatch(state)!;
       expect(retry.events.map((event) => event.type === 'report' && event.reportId)).toEqual(['first']);
@@ -242,7 +242,7 @@ describe('operator dispatch batching', () => {
       expect(queue.requestReports('one')).toBe(true);
       const first = queue.selectBatch({ continuationConsumed: false })!;
       queue.commitBatch(first);
-      queue.requeue(first.events[0]!, 5_000);
+      queue.requeue(first.events[0]!, Date.now() + 5_000);
       expect(queue.selectBatch({ continuationConsumed: false })).toBeUndefined();
       now.mockReturnValue(6_000);
       expect(queue.selectBatch({ continuationConsumed: false })?.batchId).toBe(first.batchId);
@@ -1020,7 +1020,7 @@ describe('operator dispatch batching', () => {
       Date.now(),
     )!;
     expect(firstAttempt.events[0]).toMatchObject({ reportId: 'report-1' });
-    queue.requeue(firstAttempt.events[0]!, 5_000);
+    queue.requeue(firstAttempt.events[0]!, Date.now() + 5_000);
 
     expect(queue.pendingEventCount).toBe(1);
     expect(
@@ -1318,7 +1318,7 @@ describe('operator dispatch batching', () => {
       formatted.indexOf('sendCount: 12'),
     );
 
-    for (const event of first.events) queue.requeue(event, 5_000);
+    for (const event of first.events) queue.requeue(event, Date.now() + 5_000);
     const retry = queue.takeBatch(
       { lastDispatchedSourceKey: first.sourceKey, continuationConsumed: false },
       Math.max(...first.events.map(() => Date.now() + 5_000)),
@@ -1503,7 +1503,7 @@ describe('operator dispatch batching', () => {
       expect(batch.payload).toContain('question');
       expect(queue.pendingEventCount).toBe(0);
 
-      for (const event of batch.events) queue.requeue(event, 5_000);
+      for (const event of batch.events) queue.requeue(event, Date.now() + 5_000);
       expect(
         queue.selectBatch({ continuationConsumed: false }, 6_999),
       ).toBeUndefined();
@@ -1593,7 +1593,7 @@ describe('operator dispatch batching', () => {
         },
         0,
       );
-      queue.requeue(initial.events[0]!, 5_000);
+      queue.requeue(initial.events[0]!, Date.now() + 5_000);
       expect(
         queue.selectBatch({ continuationConsumed: false }, 6_999),
       ).toBeUndefined();
@@ -2029,6 +2029,17 @@ describe('operator dispatch clock', () => {
     expect(events.map((event) => event.type)).toEqual(['focus.set', 'focus.clear']);
   });
 
+  it('still requeues user events immediately, regardless of the report deadline argument', () => {
+    let now = 1_000;
+    const queue = createOperatorDispatchQueue(undefined, { now: () => now, setTimeout, clearTimeout });
+    const state = { continuationConsumed: false };
+    queue.enqueueUser('hello');
+    const batch = queue.takeBatch(state)!;
+    now = 1_100;
+    queue.requeue(batch.events[0]!, 99_000);
+    expect(queue.selectBatch(state)?.events[0]).toMatchObject({ type: 'user', text: 'hello', readyAt: 1_100 });
+  });
+
   it('preserves held reports and frozen retry identity with an injected clock', () => {
     let now = 1_000;
     const clock = {
@@ -2048,13 +2059,58 @@ describe('operator dispatch clock', () => {
     queue.setHold(false);
     const first = queue.selectBatch(state)!;
     expect(queue.commitBatch(first)).toBe(true);
-    queue.requeue(first.events[0]!, 5_000);
+    queue.requeue(first.events[0]!, 6_100);
     now = 6_099;
     expect(queue.selectBatch(state)).toBeUndefined();
     now = 6_100;
     const retry = queue.selectBatch(state)!;
     expect(retry.batchId).toBe(first.batchId);
     expect(retry.events[0]).toMatchObject({ reportId: 'held', readyAt: 1_100, retryReadyAt: 6_100 });
+  });
+
+  it('keeps local retry deadlines through stale reconciliation and clears them at the next attempt or removal', () => {
+    let now = 1_000;
+    const queue = createOperatorDispatchQueue(undefined, { now: () => now, setTimeout, clearTimeout });
+    const state = { continuationConsumed: false };
+    const report = {
+      type: 'report' as const, reportType: 'open_question' as const, reportId: 'one',
+      conductorAgentId: 'one', issueUrl: 'https://github.com/example/repo/issues/1', text: 'one',
+      arrivalOrder: 0, firstQueuedAt: 1_000, priority: 'open_question' as const,
+    };
+    queue.reconcileReports!([{ event: report, readyAt: 1_000 }]);
+    const first = queue.selectBatch(state)!;
+    expect(queue.commitBatch(first)).toBe(true);
+    queue.requeue(first.events[0]!, 6_000);
+    const frozen = { ...report, frozenBatchId: first.batchId!, frozenPayload: first.payload! };
+    for (const retryReadyAt of [2_000, undefined]) {
+      queue.reconcileReports!([{ event: { ...frozen, retryReadyAt }, readyAt: 1_000 }]);
+      expect(queue.nextReadyAt()).toBe(6_000);
+      expect(queue.selectBatch(state, 5_999)).toBeUndefined();
+    }
+    queue.reconcileReports!([{ event: { ...report, frozenBatchId: undefined, frozenPayload: undefined }, readyAt: 1_000 }]);
+    expect(queue.selectBatch(state, 5_999)).toBeUndefined();
+    now = 6_000;
+    const selected = queue.selectBatch(state)!;
+    expect(selected.batchId).toBe(first.batchId);
+    expect(selected.payload).toBe(first.payload);
+    queue.reconcileReports!([{ event: { ...frozen, retryReadyAt: 7_000 }, readyAt: 1_000 }]);
+    expect(queue.isBatchCurrent(selected, state)).toBe(false);
+    expect(queue.nextReadyAt()).toBe(7_000);
+    now = 7_000;
+    const retry = queue.selectBatch(state)!;
+    expect(queue.commitBatch(retry)).toBe(true);
+    queue.requeue(retry.events[0]!, 11_000);
+    queue.reconcileReports!([{ event: { ...frozen, retryReadyAt: 6_000 }, readyAt: 1_000 }]);
+    expect(queue.selectBatch(state, 10_999)).toBeUndefined();
+    expect(queue.nextReadyAt()).toBe(11_000);
+    queue.reconcileReports!([]); // Ack or other durable removal takes precedence.
+    expect(queue.pendingEventCount).toBe(0);
+    queue.reconcileReports!([{ event: { ...frozen, retryReadyAt: 6_000 }, readyAt: 1_000 }]);
+    queue.reconcileReports!([{ event: { ...frozen, retryReadyAt: 2_000 }, readyAt: 1_000 }]);
+    expect(queue.selectBatch(state, 5_999)).toBeUndefined();
+    expect(queue.selectBatch(state, 6_000)?.batchId).toBe(first.batchId);
+    queue.discardQueuedReports!(['one']);
+    expect(queue.pendingEventCount).toBe(0);
   });
 
   it('uses the injected clock for deadlines and honors explicit times', () => {
