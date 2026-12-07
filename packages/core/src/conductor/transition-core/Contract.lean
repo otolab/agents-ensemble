@@ -3,7 +3,7 @@ import «core».src.conductor.«transition-core».formal.Send
 /-!
 # conductor transition core の下部契約
 
-この入口は send の局所契約と、inbox payload の受け渡しに関わる局所射影を公開する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
+この入口は send・reconnect の局所契約と、inbox payload の受け渡しに関わる局所射影を公開する。実装との機械的な同値性や、上部 `Flow/Spec.lean` との
 trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。

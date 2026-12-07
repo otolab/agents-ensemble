@@ -57,6 +57,19 @@ function createSummaryStream(text: string) {
   return stream;
 }
 
+function topicState(label: string): string {
+  return JSON.stringify({
+    topics: [{ text: label, workUnitStartEntryIds: [], unindexed: true }],
+    cutContinuation: `${label} at the cut`,
+    activeInstructions: `${label} instructions`,
+  });
+}
+
+function workStateSummary(label: string): string {
+  const topics = JSON.stringify({ topics: [{ text: label, workUnitStartEntryIds: [], unindexed: true }] });
+  return `## Topics\n${topics}\n\n## Continuation\n${label} continuation\n\n## Explicit Instructions\n${label} instructions`;
+}
+
 describe('Pi headless settings with the real SDK', () => {
   let cwd = '';
   let agentDir = '';
@@ -449,8 +462,9 @@ setInterval(() => {}, 60_000);
     agents.push(agent);
     const session = getSession(agent);
     const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple')
-      .mockImplementationOnce(() => createSummaryStream('history checkpoint'))
-      .mockImplementationOnce(() => createSummaryStream('merged checkpoint'));
+      .mockImplementationOnce(() => createSummaryStream(topicState('split checkpoint')))
+      .mockImplementationOnce(() => createSummaryStream('split checkpoint continuation'))
+      .mockImplementationOnce(() => createSummaryStream('split checkpoint instructions'));
     const appendUser = (text: string) => session.sessionManager.appendMessage({
       role: 'user', content: [{ type: 'text', text }], timestamp: Date.now(),
     });
@@ -464,26 +478,30 @@ setInterval(() => {}, 60_000);
     appendAssistant('earlier progress');
     appendUser('current request');
     appendAssistant('prefix progress');
-    appendAssistant('retained suffix');
+    const retainedId = appendAssistant('retained suffix');
 
     await session.compact('keep the important constraint');
-    expect(streamSimple).toHaveBeenCalledTimes(2);
-    const prompts = streamSimple.mock.calls.map(([, transcript]) => {
-      const user = transcript.messages.find(message => message.role === 'user');
-      if (!user || typeof user.content === 'string') throw new Error('Missing summary prompt');
-      const block = user.content.find(item => item.type === 'text');
-      if (!block || block.type !== 'text') throw new Error('Missing summary text');
-      return block.text;
-    });
-    expect(prompts[0]).toContain('earlier task');
-    expect(prompts[1]).toContain('current request');
-    expect(prompts[1]).toContain('prefix progress');
-    expect(prompts[1]).not.toContain('retained suffix');
-    expect(prompts[1]).toContain('<previous-summary>\nhistory checkpoint\n</previous-summary>');
-    expect(prompts[1]).toContain('not everything can fit');
-    expect(prompts.every(prompt => prompt.includes('Additional focus: keep the important constraint'))).toBe(true);
-    const entry = session.sessionManager.getEntries().find(item => item.type === 'compaction');
-    expect(entry?.type === 'compaction' && entry.summary).toBe('merged checkpoint');
+    expect(streamSimple).toHaveBeenCalledTimes(3);
+    const contexts = streamSimple.mock.calls.map(([, transcript]) => transcript);
+    const histories = contexts.map(context => JSON.stringify(context.messages.slice(0, -1)));
+    expect(histories[0]).toContain('earlier task');
+    expect(histories[0]).toContain('current request');
+    expect(histories[0]).toContain('prefix progress');
+    expect(histories[0]).not.toContain('retained suffix');
+    for (const history of histories.slice(1)) {
+      expect(history).toContain('retained suffix');
+      expect(history).not.toContain('earlier task');
+    }
+    const requests = contexts.map(context => JSON.stringify(context));
+    expect(requests.slice(1).every(request => request.includes('split checkpoint at the cut'))).toBe(true);
+    expect(requests.every(request => request.includes('keep the important constraint'))).toBe(true);
+    // The raw fixture branch lacks a prior system record. Pi adds a recorded
+    // system/tool snapshot in the fork, which must survive selected contexts.
+    expect(requests.every(request => request.includes('deterministic integration system prompt'))).toBe(true);
+    expect(requests.every(request => request.includes('"name":"read"'))).toBe(true);
+    const entries = session.sessionManager.getEntries().filter(item => item.type === 'compaction');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ firstKeptEntryId: retainedId, summary: workStateSummary('split checkpoint') });
   });
 
   it('delegates split-turn compaction to Pi when chunked compaction is disabled', async () => {
@@ -532,10 +550,14 @@ setInterval(() => {}, 60_000);
     const agent = await PiConductorAgent.create(createOptions());
     agents.push(agent);
     const session = getSession(agent);
-    vi.spyOn(ModelRuntime.prototype, 'streamSimple')
-      .mockImplementationOnce(() => createSummaryStream('first checkpoint'))
-      .mockImplementationOnce(() => createSummaryStream('second checkpoint'))
-      .mockImplementationOnce(() => createSummaryStream('third checkpoint'));
+    const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple');
+    for (const label of ['first checkpoint', 'second checkpoint', ...(enabled ? ['third checkpoint'] : [])]) {
+      streamSimple
+        .mockImplementationOnce(() => createSummaryStream(topicState(label)))
+        .mockImplementationOnce(() => createSummaryStream(`${label} continuation`))
+        .mockImplementationOnce(() => createSummaryStream(`${label} instructions`));
+    }
+    if (!enabled) streamSimple.mockImplementationOnce(() => createSummaryStream('third checkpoint'));
     const appendUser = (target: AgentSession, text: string) => target.sessionManager.appendMessage({
       role: 'user', content: [{ type: 'text', text }], timestamp: Date.now(),
     });
@@ -550,13 +572,24 @@ setInterval(() => {}, 60_000);
       role: 'toolResult', toolCallId: 'read-1', toolName: 'read',
       content: [{ type: 'text', text: 'file contents' }], isError: false, timestamp: Date.now(),
     });
+    session.sessionManager.appendMessage({
+      role: 'assistant', content: [{ type: 'toolCall', id: 'write-1', name: 'write', arguments: { path: 'src/b.ts', content: 'synthetic' } }],
+      api: 'openai-completions', provider: 'fixture', model: 'fixture-model',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'toolUse', timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage({
+      role: 'toolResult', toolCallId: 'write-1', toolName: 'write',
+      content: [{ type: 'text', text: 'written' }], isError: false, timestamp: Date.now(),
+    });
     appendUser(session, 'first retained');
     const first = await session.compact();
-    expect(first).toMatchObject({ summary: 'first checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+    expect(first).toMatchObject({ summary: `${workStateSummary('first checkpoint')}\n\n<read-files>\nsrc/a.ts\n</read-files>\n\n<modified-files>\nsrc/b.ts\n</modified-files>`, details: { readFiles: ['src/a.ts'], modifiedFiles: ['src/b.ts'] } });
     appendUser(session, 'second history');
     appendUser(session, 'second retained');
     const second = await session.compact();
-    expect(second).toMatchObject({ summary: 'second checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+    expect(second).toMatchObject({ summary: `${workStateSummary('second checkpoint')}\n\n<read-files>\nsrc/a.ts\n</read-files>\n\n<modified-files>\nsrc/b.ts\n</modified-files>`, details: { readFiles: ['src/a.ts'], modifiedFiles: ['src/b.ts'] } });
+    expect(JSON.stringify(streamSimple.mock.calls[3][1])).toContain('first checkpoint');
     await agent.close();
 
     const resumed = await PiConductorAgent.resume(agent.agentId, {
@@ -568,11 +601,13 @@ setInterval(() => {}, 60_000);
     appendUser(resumedSession, 'third retained');
     const third = await resumedSession.compact();
     if (enabled) {
-      expect(third).toMatchObject({ summary: 'third checkpoint\n\n<read-files>\nsrc/a.ts\n</read-files>', details: { readFiles: ['src/a.ts'], modifiedFiles: [] } });
+      expect(third).toMatchObject({ summary: `${workStateSummary('third checkpoint')}\n\n<read-files>\nsrc/a.ts\n</read-files>\n\n<modified-files>\nsrc/b.ts\n</modified-files>`, details: { readFiles: ['src/a.ts'], modifiedFiles: ['src/b.ts'] } });
+      expect(JSON.stringify(streamSimple.mock.calls[6][1])).toContain('second checkpoint');
     } else {
       // Pi standard intentionally ignores previous extension details (#1004).
       expect(third).toMatchObject({ summary: 'third checkpoint', details: { readFiles: [], modifiedFiles: [] } });
     }
+    expect(streamSimple).toHaveBeenCalledTimes(enabled ? 9 : 7);
   });
 
   it('does not persist a checkpoint when the Pi session aborts compaction', async () => {
@@ -593,11 +628,12 @@ setInterval(() => {}, 60_000);
       usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       stopReason: 'stop', timestamp: Date.now(),
     });
-    vi.spyOn(ModelRuntime.prototype, 'streamSimple').mockImplementation(() => {
+    const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple').mockImplementation(() => {
       session.abortCompaction();
       return createSummaryStream('must not be persisted');
     });
     await expect(session.compact()).rejects.toThrow('Compaction cancelled');
+    expect(streamSimple).toHaveBeenCalledOnce();
     expect(session.sessionManager.getEntries().some(entry => entry.type === 'compaction')).toBe(false);
   });
 
@@ -611,9 +647,12 @@ setInterval(() => {}, 60_000);
     const agent = await PiConductorAgent.create(createOptions());
     agents.push(agent);
     const session = getSession(agent);
-    const streamSimple = vi
-      .spyOn(ModelRuntime.prototype, 'streamSimple')
-      .mockImplementation(() => createSummaryStream('deterministic SDK summary'));
+    const streamSimple = vi.spyOn(ModelRuntime.prototype, 'streamSimple')
+      .mockImplementationOnce(() => createSummaryStream(topicState('deterministic SDK summary')))
+      .mockImplementationOnce(() => createSummaryStream('deterministic SDK summary continuation'))
+      .mockImplementationOnce(() => createSummaryStream('deterministic SDK summary instructions'))
+      .mockImplementationOnce(() => createSummaryStream('deterministic branch summary'));
+    expectSettings(session, 101, 1, 103, false, false);
 
     for (let index = 0; index < 4; index += 1) {
       session.sessionManager.appendMessage({
@@ -641,10 +680,10 @@ setInterval(() => {}, 60_000);
     }
 
     await session.compact('keep the fixture summary deterministic');
-    expect(streamSimple).toHaveBeenCalled();
-    expect(session.sessionManager.getEntries().some((entry) => entry.type === 'compaction')).toBe(
-      true,
-    );
+    expect(streamSimple).toHaveBeenCalledTimes(3);
+    const checkpoint = session.sessionManager.getEntries().find(entry => entry.type === 'compaction');
+    expect(checkpoint?.type === 'compaction' && checkpoint.summary).toBe(workStateSummary('deterministic SDK summary'));
+    expectSettings(session, 101, 1, 103, false, false);
 
     const branchAgent = await PiConductorAgent.create(createOptions());
     agents.push(branchAgent);
@@ -694,8 +733,9 @@ setInterval(() => {}, 60_000);
       timestamp: Date.now(),
     });
 
+    expectSettings(branchSession, 101, 1, 103, false, false);
     await branchSession.navigateTree(firstUserId, { summarize: true });
-    expect(streamSimple).toHaveBeenCalled();
+    expect(streamSimple).toHaveBeenCalledTimes(4);
     expect(
       branchSession.sessionManager.getEntries().some((entry) => entry.type === 'branch_summary'),
     ).toBe(true);

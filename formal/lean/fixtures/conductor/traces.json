@@ -158,7 +158,7 @@
         "agentAvailable": false,
         "attentionAttemptId": "send-failed"
       },
-      "ids": {"send-failed": 1},
+      "ids": {"send-failed": 1, "reconnect-a": 2, "reconnect-b": 3},
       "steps": [
         {
           "event": {

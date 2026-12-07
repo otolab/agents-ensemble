@@ -152,6 +152,8 @@ marker 自体が失敗した場合は agent を呼ばず、finish 済み user �
 | #855 の進行性 | `SchedulerFair` は対象が以後ずっと eligible な無限実行を前提に、scheduler がいつか選ぶ条件付き性質。`ReconnectResumes` / `HoldExemptDelivered` にも他の停止要因が介入しない条件がある | 実時間期限、無条件の公平性、有限実行での進行、send 完了や tool effect 成功は保証しない。有限実行だけでは無限実行の性質が空虚になりうる |
 | #855 の重複・保持性 | `NoAutomaticInputReplay` は失敗確定後の同一 abstract ID の再 dispatch を禁じる。結果不明後は、process 再開時の `restartRecoveryDispatch` と、自動 retry budget が3単位相当の閾値に達したときに TTY operator が選ぶ `operatorResend` を別 event として同じ ID の例外に表す。明示 resend が失敗確定した後、operator が改めて選ぶ場合も同じ tag を使う。両経路とも Issue #909 で承認された To-Be であり、現行 runtime は未実装 | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・budget 閾値への到達・TTY 操作を検証しない。形式性質は batch identity・永続化・実 invocation 数の上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない |
 
+上表の reconnect と confirmation の独立・非再送は現行の決定であり、見直しを [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で議論している。オペレータの方向は reconnect 成功時に失敗 batch を再送し、二重操作をなくすことだが、現行実装や上表の保証がすでに変わったわけではない。
+
 Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Spec.lean` の docstring にある「3回上限到達後」は、ADR 0091 に沿った3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
 
 ## Transition core と実行層
@@ -189,7 +191,7 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 
 選択 / schedule と実 send 開始は別段階として扱い、選択だけで provider send の成功や完了を意味させない。一方、#855 の `ScheduledDispatches` は `.schedule id` の遷移内に、実 send 開始を指す `Observation.dispatched` を要求する。具体遷移列を一つの抽象 `.schedule` に対応づける案はあるが、中断・停止・無限待機を含む全 trace と公平性を検証していないため、現時点で同値性や整合を証明したとは言えない。#855 の性質や `dispatched` の意味を変えず、この抽象化候補と未証明条件を明示する。operator 合意の記録差も未解決であり、どちらの記録も書き換えない。
 
-形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send 要求の payload pass-through、inbox、operator 開始 marker の局所射影を扱う。payload-free control 移行、実 send 開始と marker の厳密対応、結果・未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
+形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send の要求・開始・結果・確認、明示 reconnect と外部 availability 更新、inbox、operator 開始 marker の局所射影を扱う。reconnect 成功直後と後続の availability 維持は別であり、自動 callback の相関の引き受け手は未確認である。詳しい対応と未接続は [BRIDGE](../formal/lean/BRIDGE.md#reconnect1055) を参照する。payload-free control 移行、実 send 開始と marker の厳密対応、未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
 
 ## Conductor と operator のイベント契約
 

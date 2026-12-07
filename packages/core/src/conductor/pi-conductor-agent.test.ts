@@ -1062,14 +1062,15 @@ describe('PiConductorAgent', () => {
     expect(onContextCompaction).toHaveBeenCalledOnce();
     expect(onCompactionEvent.mock.calls.map(([event]) => event)).toEqual([
       { type: 'start', reason: 'threshold' },
-      { type: 'end', reason: 'threshold', outcome: 'failed', errorMessage: 'Auto-compaction failed' },
+      { type: 'end', reason: 'threshold', outcome: 'failed', errorMessage: 'Auto-compaction failed', elapsedMs: expect.any(Number) },
       { type: 'start', reason: 'manual' },
-      { type: 'end', reason: 'manual', outcome: 'aborted' },
+      { type: 'end', reason: 'manual', outcome: 'aborted', elapsedMs: expect.any(Number) },
       { type: 'start', reason: 'overflow' },
       {
         type: 'end',
         reason: 'overflow',
         outcome: 'success',
+        elapsedMs: expect.any(Number),
         tokensBefore: 200,
         estimatedTokensAfter: 80,
         usage: {

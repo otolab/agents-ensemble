@@ -11,7 +11,7 @@ export interface ConductorPiResourceOptions {
 export interface ConductorPiChunkedCompactionOptions {
   /** Defaults to enabled for Pi conductor sessions. */
   enabled?: boolean;
-  /** Maximum estimated conversation tokens per summary request. */
+  /** @deprecated Accepted for compatibility but ignored; remove this setting. */
   chunkTokens?: number;
 }
 
@@ -23,6 +23,8 @@ export type ConductorRetryEvent =
   | { type: 'summarization_retry_attempt_start'; source: 'branchSummary' | 'compaction'; reason?: 'manual' | 'threshold' | 'overflow' }
   | { type: 'summarization_retry_finished' };
 export type ConductorCompactionEvent =
+  | { type: 'stage'; reason: 'manual' | 'threshold' | 'overflow'; requestedMaxTokens: number; diagnostic: import('../pi-extensions/chunked-compaction/state-update.js').CompactionStageDiagnostic }
+  | { type: 'state'; reason: 'manual' | 'threshold' | 'overflow'; estimatedTokens: number; targetTokens: number; targetRatio: number }
   | { type: 'start'; reason: 'manual' | 'threshold' | 'overflow' }
   | {
       type: 'input';
@@ -38,7 +40,9 @@ export type ConductorCompactionEvent =
       outcome: 'success' | 'failed' | 'aborted';
       tokensBefore?: number;
       estimatedTokensAfter?: number;
+      elapsedMs?: number;
       usage?: ConductorTokenUsage;
+      providerUsage?: import('../pi-extensions/chunked-compaction/provider-usage.js').CompactionProviderUsage & { startedStages: number; observedStages: number; allStartedStagesReported: boolean };
       errorMessage?: string;
     };
 
@@ -63,7 +67,7 @@ export interface ConductorAgentCreateOptions {
    * extensions; omitted means enabled.
    */
   piInternalExtensions?: boolean;
-  /** Pi backend only: split oversized compaction summaries into chunks. */
+  /** Pi backend only: configure work-state compaction or delegate to Pi. */
   piChunkedCompaction?: ConductorPiChunkedCompactionOptions;
   /**
    * Operator-agent Pi only: publish MCP tools directly and omit the Codemode extension.
