@@ -144,15 +144,16 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
     return { state: { deliveryUnknownBatch: { id: id(c.ids, batch.id),
       notice: batch.processResumeNotice === undefined ? null : json(batch.processResumeNotice) } }, effects };
   }
-  // The contract omits tombstones and membership; never treat an accept projection as equal in those states.
-  if (inbox.discardedItemIds.length || inbox.batches.length) return undefined;
+  // Compare the four ID sources, not just the resulting accept actions.
   const item = (i: (typeof inbox.pendingItems)[number]): Json => ({ id: id(c.ids, i.id), payload: json(i.payload) });
   const effects: Json[] = [];
   for (const effect of result.effects) {
     if (effect.kind !== 'action' || effect.action.type !== 'persistInboxItem') return undefined;
     effects.push({ type: 'persistInboxItem', item: item(effect.action.item) });
   }
-  return { state: { pendingAcceptances: inbox.pendingAcceptances.map(item), pendingItems: inbox.pendingItems.map(item) }, effects };
+  return { state: { pendingAcceptances: inbox.pendingAcceptances.map(item), pendingItems: inbox.pendingItems.map(item),
+    discardedItemIds: inbox.discardedItemIds.map(itemId => id(c.ids, itemId)),
+    batches: inbox.batches.map(batch => batch.itemIds.map(itemId => id(c.ids, itemId))) }, effects };
 }
 
 function keys(value: Record<string, unknown>, required: string[], context: string): void {
@@ -174,9 +175,16 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
     }
     if (state.lease !== null) { object(state.lease, 'Lean lease'); keys(state.lease, ['attempt', 'payload'], 'Lean lease'); nat(state.lease.attempt, 'Lean attempt'); }
   } else if (c.steps[index]!.event.type === 'inbox.accept') {
-    keys(state, ['pendingAcceptances', 'pendingItems'], 'Lean accept state');
+    keys(state, ['pendingAcceptances', 'pendingItems', 'discardedItemIds', 'batches'], 'Lean accept state');
     array(state.pendingAcceptances, 'Lean pending acceptances'); array(state.pendingItems, 'Lean pending items');
     state.pendingAcceptances.forEach(item); state.pendingItems.forEach(item);
+    array(state.discardedItemIds, 'Lean discarded IDs');
+    state.discardedItemIds.forEach(value => nat(value, 'Lean discarded ID'));
+    array(state.batches, 'Lean batch memberships');
+    state.batches.forEach(batch => {
+      array(batch, 'Lean batch membership');
+      batch.forEach(value => nat(value, 'Lean batch member ID'));
+    });
   } else {
     keys(state, ['deliveryUnknownBatch'], 'Lean recovery state');
     if (state.deliveryUnknownBatch !== null) {
@@ -265,7 +273,11 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
       if (leanStep && projectionLost) {
         comparison = 'unmapped'; reason = '先行段の未接続により連続性を失った';
       } else if (leanStep?.status === 'calculated') {
-        const projected = project(c, step.event, transition);
+        // The restore projection models notice only, not the four accept ID sources.
+        // Do not compare a later accept against stale Lean inbox state.
+        const afterRestore = c.projection === 'inbox' && step.event.type === 'inbox.accept' &&
+          c.steps.slice(0, i).some(previous => previous.event.type === 'inbox.restore');
+        const projected = afterRestore ? undefined : project(c, step.event, transition);
         if (!projected) { comparison = 'unmapped'; reason = 'TS の状態または effect を対象契約に射影できない'; projectionLost = true; }
         else {
           leanValue = { state: leanStep.state!, effects: leanStep.effects! };
