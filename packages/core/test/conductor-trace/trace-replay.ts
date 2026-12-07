@@ -44,6 +44,7 @@ export interface Observation {
   candidates?: LeanCandidate[];
   candidateContinuity?: 'preserved' | 'lost';
   resultCorrespondence?: 'consistent' | 'different';
+  reconnectDisposition?: string;
 }
 
 function object(value: unknown, context: string): asserts value is Record<string, unknown> {
@@ -117,11 +118,15 @@ function id(ids: Record<string, number>, key: string): number {
 export function project(c: TraceCase, event: ConductorCoreEvent, result: ConductorCoreTransition): { state: Json; effects: Json } | undefined {
   const state = result.state;
   if (c.projection === 'conductor') {
-    if (state.lease && (state.lease.kind !== 'send' || !('payload' in state.lease))) return undefined;
+    if (state.lease?.kind === 'send' && !('payload' in state.lease)) return undefined;
     const effects: Json[] = [];
     for (const effect of result.effects) {
       if (effect.kind === 'action' && effect.action.type === 'startSend') {
         effects.push({ type: 'startSend', attempt: id(c.ids, effect.action.attemptId), payload: json(effect.action.payload) });
+      } else if (effect.kind === 'action' && effect.action.type === 'startReconnect') {
+        effects.push({ type: 'startReconnect', attempt: id(c.ids, effect.action.attemptId) });
+      } else if (effect.kind === 'observation' && effect.observation.type === 'reconnect.result') {
+        effects.push({ type: 'reconnect.result', attempt: id(c.ids, effect.observation.attemptId), succeeded: effect.observation.succeeded });
       } else if (effect.kind === 'observation' && effect.observation.type === 'dispatched') {
         effects.push({ type: 'dispatched', attempt: id(c.ids, effect.observation.attemptId),
           data: json({ sourceKey: effect.observation.sourceKey, events: effect.observation.events }) });
@@ -132,12 +137,14 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
     }
     return {
       state: {
-        lease: state.lease ? { attempt: id(c.ids, state.lease.attemptId), payload: json(state.lease.payload) } : null,
+        lease: !state.lease ? null : state.lease.kind === 'reconnect'
+          ? { kind: 'reconnect', attempt: id(c.ids, state.lease.attemptId) }
+          : { attempt: id(c.ids, state.lease.attemptId), payload: json(state.lease.payload) },
         agentAvailable: state.agentAvailable,
         attentionAttempt: state.attentionAttemptId === undefined ? null : id(c.ids, state.attentionAttemptId),
         started: state.sendStartedAttemptId === undefined ? null : id(c.ids, state.sendStartedAttemptId),
         lastFailureClass: state.lastFailureClass ?? null,
-        shutdown: state.shutdownMode !== undefined,
+        shutdown: state.shutdownMode !== undefined || state.executionShutdownObserved === true,
         inboxBlocked: state.durableInbox.stopGates.length > 0,
       }, effects,
     };
@@ -190,7 +197,12 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
     for (const key of ['agentAvailable', 'shutdown', 'inboxBlocked']) {
       if (typeof state[key] !== 'boolean') throw new Error(`Lean state ${key}: expected boolean`);
     }
-    if (state.lease !== null) { object(state.lease, 'Lean lease'); keys(state.lease, ['attempt', 'payload'], 'Lean lease'); nat(state.lease.attempt, 'Lean attempt'); }
+    if (state.lease !== null) {
+      object(state.lease, 'Lean lease');
+      if (state.lease.kind === 'reconnect') keys(state.lease, ['kind', 'attempt'], 'Lean reconnect lease');
+      else keys(state.lease, ['attempt', 'payload'], 'Lean send lease');
+      nat(state.lease.attempt, 'Lean attempt');
+    }
   } else if (c.steps[index]!.event.type === 'inbox.accept') {
     keys(state, ['pendingAcceptances', 'pendingItems', 'discardedItemIds', 'batches'], 'Lean accept state');
     array(state.pendingAcceptances, 'Lean pending acceptances'); array(state.pendingItems, 'Lean pending items');
@@ -212,11 +224,13 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
   for (const effect of step.effects) {
     object(effect, 'Lean effect');
     // Validate the action sum type, not which action a particular transition should emit.
-    if (c.projection === 'conductor' ? !['startSend', 'dispatched', 'send.result'].includes(String(effect.type)) :
+    if (c.projection === 'conductor' ? !['startSend', 'startReconnect', 'dispatched', 'send.result', 'reconnect.result'].includes(String(effect.type)) :
       effect.type !== 'persistInboxItem' && effect.type !== 'startInboxBatchSend') {
       throw new Error(`Lean ${c.projection} effect: invalid type`);
     }
     if (effect.type === 'startSend') { keys(effect, ['type', 'attempt', 'payload'], 'Lean startSend'); nat(effect.attempt, 'Lean attempt'); }
+    else if (effect.type === 'startReconnect') { keys(effect, ['type', 'attempt'], 'Lean startReconnect'); nat(effect.attempt, 'Lean attempt'); }
+    else if (effect.type === 'reconnect.result') { keys(effect, ['type', 'attempt', 'succeeded'], 'Lean reconnect result'); nat(effect.attempt, 'Lean attempt'); if (typeof effect.succeeded !== 'boolean') throw new Error('Lean reconnect result succeeded'); }
     else if (effect.type === 'dispatched') { keys(effect, ['type', 'attempt', 'data'], 'Lean dispatched'); nat(effect.attempt, 'Lean attempt'); object(effect.data, 'Lean dispatched data'); keys(effect.data, ['sourceKey', 'events'], 'Lean dispatched data'); if (typeof effect.data.sourceKey !== 'string') throw new Error('Lean dispatched sourceKey'); array(effect.data.events, 'Lean dispatched events'); }
     else if (effect.type === 'send.result') { keys(effect, ['type', 'attempt', 'completed', 'failureClass'], 'Lean send result'); nat(effect.attempt, 'Lean attempt'); if (typeof effect.completed !== 'boolean') throw new Error('Lean send result completed'); if (effect.failureClass !== null && typeof effect.failureClass !== 'string') throw new Error('Lean result failure class'); }
     else if (effect.type === 'persistInboxItem') { keys(effect, ['type', 'item'], 'Lean persist'); item(effect.item); }
@@ -228,7 +242,8 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
 /** Adapter v2 protocol domain only; does not predict state, effects, or reducer guards. */
 function supportedEvent(c: TraceCase, event: ConductorCoreEvent): boolean {
   if (c.projection === 'conductor') return event.type === 'send.requested' || event.type === 'send.started' ||
-    event.type === 'send.result' || (event.type === 'recovery.confirm' && event.expectedAttemptId !== undefined);
+    event.type === 'send.result' || event.type === 'reconnect.requested' || event.type === 'reconnect.result' ||
+    event.type === 'agent.availability' || (event.type === 'recovery.confirm' && event.expectedAttemptId !== undefined);
   return event.type === 'inbox.accept' || event.type === 'inbox.restore' ||
     (event.type === 'inbox.batch.start' && event.reason === 'restartRecovery');
 }
@@ -295,7 +310,8 @@ export function parseLean(text: string, fixture: Fixture): LeanResult {
 }
 
 /** Replay TS expectations and compare the separate lower-contract projection. */
-export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
+export function observe(fixture: Fixture, lean?: LeanResult,
+  transformProjection?: (value: { state: Json; effects: Json }, trace: string, step: number) => { state: Json; effects: Json }): Observation[] {
   const rows: Observation[] = [];
   for (let ci = 0; ci < fixture.cases.length; ci++) {
     const c = fixture.cases[ci]!;
@@ -305,9 +321,21 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
     let lastObservedResult: { attempt: number; completed: boolean } | null = null;
     for (let i = 0; i < c.steps.length; i++) {
       const step = c.steps[i]!;
+      const previousState = state;
       const transition = stepConductorCore(state, step.event);
       if (!transition || !transition.state || !Array.isArray(transition.effects)) throw new Error('invalid TS transition ' + c.id + ':' + i);
       state = transition.state;
+      const reconnectDisposition = step.event.type === 'reconnect.requested'
+        ? (transition.effects.some(e => e.kind === 'action' && e.action.type === 'startReconnect') ? '要求受理'
+          : previousState.shutdownMode !== undefined || previousState.executionShutdownObserved === true || previousState.lease !== undefined
+            ? '要求拒否（shutdown または lease）' : '開始 action なし（理由未確認）')
+        : step.event.type === 'reconnect.result'
+          ? (transition.effects.some(e => e.kind === 'observation' && e.observation.type === 'reconnect.result') ? 'matching 結果受理'
+            : previousState.lease?.kind !== 'reconnect' || previousState.lease.attemptId !== step.event.attemptId
+              ? '結果無視（matching reconnect lease なし）' : '結果観測なし（理由未確認）')
+          : step.event.type === 'agent.availability'
+            ? (previousState.agentAvailable === state.agentAvailable ? '外部更新（値は不変）' : '外部更新（値が変化）')
+            : undefined;
       // Use emitted observations, not a second implementation of reducer guards.
       for (const effect of transition.effects) {
         if (effect.kind === 'observation' && effect.observation.type === 'send.result' && c.projection === 'conductor') {
@@ -320,6 +348,7 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
       let comparison: Observation['comparison'] = 'lean-unavailable';
       let reason: string | undefined;
       let leanValue: Json | undefined;
+      let tsValue: { state: Json; effects: Json } | undefined;
       let comparisonScope: string | undefined;
       let resultClassification: Observation['resultClassification'];
       let candidateContinuity: Observation['candidateContinuity'];
@@ -347,7 +376,9 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
         // Do not compare a later accept against stale Lean inbox state.
         const afterRestore = c.projection === 'inbox' && step.event.type === 'inbox.accept' &&
           c.steps.slice(0, i).some(previous => previous.event.type === 'inbox.restore');
-        const projected = afterRestore ? undefined : project(c, step.event, transition);
+        const rawProjection = afterRestore ? undefined : project(c, step.event, transition);
+        const projected = rawProjection && transformProjection ? transformProjection(rawProjection, c.id, i + 1) : rawProjection;
+        tsValue = projected;
         if (!projected) { comparison = 'unmapped'; reason = 'TS の状態または effect を対象契約に射影できない'; projectionLost = true; }
         else if (c.projection === 'conductor') {
           const projections = leanStep.candidates!.map(candidate => ({ state: candidate.state, effects: candidate.effects }));
@@ -373,6 +404,7 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
       rows.push({ trace: c.id, step: i + 1, event: step.event.type, tsExpected, comparison,
         ...(reason ? { reason } : {}),
         ...(comparisonScope ? { comparisonScope } : {}),
+        ...(reconnectDisposition ? { reconnectDisposition } : {}),
         ...(resultClassification ? { resultClassification } : {}),
         ...(candidateSummary ? { candidates: candidateSummary, candidateContinuity, resultCorrespondence } : {}),
         ...(needsReview ? { causeClassification: 'pending' as const,
@@ -380,7 +412,7 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
           followUp: 'formal/lean/TRACE-COMPARISON.md の境界表と #899 を確認し、人に相談する' } : {}),
         ...(tsExpected === 'different' ? { tsExpectedValue: step.expected, tsActual: actual } : {}),
         ...(comparison === 'different' || (comparison === 'unmapped' && leanValue) ?
-          { tsProjection: json(project(c, step.event, transition)), leanProjection: leanValue } : {}),
+          { tsProjection: json(tsValue), leanProjection: leanValue } : {}),
       });
     }
   }
