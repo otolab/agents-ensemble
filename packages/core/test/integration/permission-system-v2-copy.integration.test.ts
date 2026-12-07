@@ -31,12 +31,18 @@ describe('isolated permission-system v2 sender', () => {
       expect(JSON.parse(snapshot.input.payload).command).toContain('終端');
       expect(snapshotToolCall({ ...event, parentToolCallId: undefined }, 'bash', 'root').parent).toEqual({ status: 'root' });
       expect(snapshotToolCall({ ...event, parentToolCallId: 9 }, 'bash', 'child').parent).toEqual({ status: 'unavailable' });
+      const parentGetter = Object.defineProperty({ ...event }, 'parentToolCallId', { get() { throw new Error('parent getter'); } });
+      expect(snapshotToolCall(parentGetter, 'bash', 'child').parent).toEqual({ status: 'unavailable' });
+      expect(snapshotToolCall(new Proxy(event, {}), 'bash', 'child')).toMatchObject({ parent: { status: 'unavailable' }, input: { status: 'unavailable' } });
       const hole = new Array(1);
       const cycle: Record<string, unknown> = {}; cycle.self = cycle;
+      const getter = vi.fn(() => { throw new Error('getter'); });
       for (const bad of [undefined, { x: undefined }, { x: -0 }, { x: NaN }, { x: 1n }, { x: hole },
-        { x: new Date() }, cycle, Object.defineProperty({}, 'x', { enumerable: true, get() { throw new Error('getter'); } })]) {
+        { x: new Date() }, { x: new Proxy({}, {}) }, cycle, Object.defineProperty({}, 'x', { enumerable: true, get: getter }),
+        Object.defineProperty({}, 'toJSON', { enumerable: true, get: getter })]) {
         expect(snapshotToolCall({ ...event, input: bad }, 'bash', 'child').input).toEqual({ status: 'unavailable', reason: 'input_not_lossless_json' });
       }
+      expect(getter).not.toHaveBeenCalled();
       const selects: string[] = [];
       const select = vi.fn(async (title: string) => { selects.push(title); return 'Yes'; });
       const local = new LocalUserAuthorizer({ ui: { select }, mode: 'rpc', events: { emit: vi.fn() },

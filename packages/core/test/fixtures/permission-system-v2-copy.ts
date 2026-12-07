@@ -5,6 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 // Test-only patch applied exclusively to a temporary permission-system copy.
 // It is not a distributable sender or a change to the pinned dependency.
 const snapshotSource = `
+import { types as utilTypes } from "node:util";
 export type FixtureSnapshot = {
   toolName: string; executionId: string;
   parent: { status: "root" | "unavailable" } | { status: "known"; executionId: string };
@@ -16,11 +17,16 @@ export type FixtureSnapshot = {
 function jsonValue(value: unknown, ancestors: Set<object>): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
-  if (typeof value !== "object" || ancestors.has(value)) return false;
+  if (typeof value !== "object" || utilTypes.isProxy(value) || ancestors.has(value)) return false;
   const array = Array.isArray(value);
   const proto = Object.getPrototypeOf(value);
   if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return false;
-  if (Object.getOwnPropertySymbols(value).length || typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+  if (Object.getOwnPropertySymbols(value).length) return false;
+  // A prototype toJSON can transform data or invoke an accessor during
+  // stringify; inspect descriptors without ever invoking such a getter.
+  for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) {
+    if (Object.getOwnPropertyDescriptor(p, "toJSON")) return false;
+  }
   const descriptors = Object.getOwnPropertyDescriptors(value);
   const names = Object.keys(descriptors);
   if (array) {
@@ -45,12 +51,17 @@ function jsonValue(value: unknown, ancestors: Set<object>): boolean {
 
 export function snapshotToolCall(event: unknown, toolName: string, executionId: string): FixtureSnapshot | undefined {
   if (!event || typeof event !== "object" || !toolName.trim() || !executionId.trim()) return undefined;
+  if (utilTypes.isProxy(event)) return { toolName, executionId, parent: { status: "unavailable" },
+    input: { status: "unavailable", reason: "input_not_lossless_json" } };
   const e = event as Record<string, unknown>;
-  // Pi 1.6.1's tool_call event omits parentToolCallId for a root call.
-  const parent = e.parentToolCallId === undefined ? { status: "root" as const }
-    : typeof e.parentToolCallId === "string" && e.parentToolCallId.trim()
-      ? { status: "known" as const, executionId: e.parentToolCallId }
-      : { status: "unavailable" as const };
+  let parent: FixtureSnapshot["parent"] = { status: "unavailable" };
+  try {
+    // Pi 1.6.1's tool_call event omits parentToolCallId for a root call.
+    // Never invoke a getter or let malformed metadata affect the gate.
+    const d = Object.getOwnPropertyDescriptor(e, "parentToolCallId");
+    if (!d || ("value" in d && d.value === undefined)) parent = { status: "root" };
+    else if ("value" in d && typeof d.value === "string" && d.value.trim()) parent = { status: "known", executionId: d.value };
+  } catch { /* Leave the parent unavailable. */ }
   let input: FixtureSnapshot["input"] = { status: "unavailable", reason: "input_not_lossless_json" };
   try {
     const d = Object.getOwnPropertyDescriptor(e, "input");
@@ -102,12 +113,10 @@ export async function createPermissionSystemV2Copy(root: string): Promise<{ entr
     await writeFile(path, source.replace(patch.before, patch.after));
   }
   await writeFile(join(root, 'src/handlers/gates/fixture-frame.ts'), snapshotSource);
-  const entry = join(root, 'src/index.ts');
   // Check the entry declared by the actual pinned manifest rather than guessing.
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { pi: { extensions: string[] } };
   const declared = resolve(root, pkg.pi.extensions[0]!);
   if (!declared.startsWith(`${resolve(root)}${sep}`)) throw new Error('invalid copied extension entry');
-  void entry;
   return { entry: declared, verifyOriginal: async () => {
     for (const [path, contents] of originals) {
       if (await readFile(join(original, path), 'utf8') !== contents) throw new Error(`original dependency changed: ${path}`);
