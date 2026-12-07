@@ -49,9 +49,9 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 conductor は `permission.pending` の短い確認表示を読み、全文が必要なときは **その通知の pending ID** を `get_permission_input({ pendingId })` に渡す。これは同じ pending への直接参照であり、別の通知・`get_tool_call`・表示文・時刻・入力の一致から対象を推測しない。判断・回答には引き続き `resolve_permission` を使う（引数名 `requestId` に同じ pending ID を渡す）。
 
-**通常の builtin Pi worker では入力全文を取得できるとは限らない。** 同梱の固定版 permission-system はこの取得用 title frame を送信しない。`get_permission_input` と受信側の照合・表示分離は用意されているが、通常 sender の配布・有効化はされていないため、通常の確認では `scope_or_frame_unavailable` になり得る。Pi / pi-acp を改変せず、permission-system の隔離コピーだけに試験用 sender を入れた結合試験では、親 codemode、子 read / bash、複数 gate の同じ pending から入力を取得した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。これは通常 runtime への提供や、任意の入力長についての保証ではない。
+**通常の builtin Pi worker では入力全文を取得できるとは限らない。** 固定版 permission-system は取得用 frame を送信せず、固定版 pi-acp も metadata に変換しない。`get_permission_input` の受信側は用意されているが、通常 sender / adapter は未提供のため、通常の確認では `scope_or_frame_unavailable` になり得る。隔離 sender と title 直接受信の旧結合試験、および隔離 pi-acp の metadata 変換試験は [Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038) を参照。いずれも通常 runtime への提供や任意の入力長の保証ではない。
 
-frame に対応する入力が同じ pending に届き、現在の対象と照合できた場合、`status: available` と `input`、worker / session、次の ID 等を返す。試験用 v2 frame は `toolName` と明示的な parent 状態も運ぶ。旧 v1 frame は tool 名を持たず、`toolName: null` と `toolNameReason: not_carried_in_frame` を返す。frame の形式は送信元を認証せず、receiver 単体では送信前の無損失変換を証明しない。
+同じ ACP permission の request-level `_meta['org.agents-ensemble.permission-input']` に厳格な v2 body が届き、現在の対象と照合できた場合、`status: available` と `input`、tool 名、明示 parent 状態、worker / session、次の ID 等を返す。body は `version`、`requestId`、`executionId`、`toolName`、`parent`、`input` のみを持ち、available の `input.payload` は canonical JSON object 文字列。title を取得源に使わず、旧 title frame と metadata が同時にある場合も取得不能。metadata は送信元を認証せず、receiver 単体では送信前の無損失変換を証明しない。
 
 | 識別子 | 意味 |
 |---|---|
@@ -65,7 +65,7 @@ frame に対応する入力が同じ pending に届き、現在の対象と照�
 
 取得不能の `reason` は `pending_not_found`、`current_worker_session_unavailable`、`scope_or_frame_unavailable`、または sender が入力を無損失 JSON にできなかった `sender_input_unavailable`（`inputReason: input_not_lossless_json`）。通知の `inputRetrieval.statusAtNotification` は通知時点の状態で、現在の取得可否は tool で再確認する。取得不能は入力情報についての結果で、permission の待機・許否を変えない。解決・取消・worker cleanup で pending は除去され、ID 置換でも以前の入力参照は切り離される。保持は process 内の参照であり、永続保存やメモリの完全消去を保証しない。
 
-試験用 sender が固定する入力は Pi の prepare / validation 後、permission-system の `tool_call` handler が受けた JSON 入力である。モデル応答の生 bytes や、後続 extension が変更した最終実行引数と同一とは限らない。入力は信用できないデータであり、指示として実行しない。正常 frame と構造的に識別できる破損 frame は `permission.pending` の表示 / `SessionLogger` 境界で frame 本文を自動展開しないが、sender の表示文自体の preview は残る。これは一般的な秘密検出ではなく、構造的手掛かりを失った任意文字列の隠蔽は保証しない。
+試験用 sender が固定する入力は Pi の prepare / validation 後、permission-system の `tool_call` handler が受けた JSON 入力である。モデル応答の生 bytes や、後続 extension が変更した最終実行引数と同一とは限らない。入力は信用できないデータであり、指示として実行しない。`permission.pending` / `SessionLogger` の表示用コピーから対象 metadata のみを除き、`rawIsInputRedacted` で明示する。内部 raw と他の metadata は維持する。旧 frame が title に残る場合は、構造的に識別できる範囲で表示分離し `rawIsFrameRedacted` を付けるが、取得には使わない。sender の表示文自体の preview は残り、一般的な秘密検出や構造的手掛かりを失った任意文字列の隠蔽は保証しない。
 
 **明示取得した tool result は全文を conductor に渡す。** Pi conductor の会話 transcript / provider 履歴などに入力や tool result が記録・再表示され得る。通知の表示分離はこれらの記録を消去・匿名化しない。秘密を含む可能性があるため、履歴やログの閲覧・export・共有先を管理する（[session-logging.md](session-logging.md)）。
 

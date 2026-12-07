@@ -31,8 +31,8 @@ describe('permission pending presentation', () => {
     expect(shown).not.toBe(original);
     expect(original.request.raw).toBe(originalRaw);
     expect(JSON.stringify(original.request.raw)).toBe(before);
-    expect(shownTitles(shown)).toEqual([`${gateDisplay}\n[Permission input frame hidden; use get_permission_input]`,
-      `${gateDisplay}\n[Permission input frame hidden; use get_permission_input]`]);
+    expect(shownTitles(shown)).toEqual([`${gateDisplay}\n[Permission input frame hidden; not an input source]`,
+      `${gateDisplay}\n[Permission input frame hidden; not an input source]`]);
     expect(JSON.stringify(shown)).not.toContain(payload);
     expect(shown.request.options).toEqual(original.request.options);
     expect(classifyExtensionSelect(shown.request)).toEqual(classifyExtensionSelect(original.request));
@@ -50,7 +50,7 @@ describe('permission pending presentation', () => {
       const original = pending(frame);
       const view = presentPendingPermission(original);
       expect(view.rawIsFrameRedacted).toBe(true);
-      expect(shownTitles(view.permission)[0]).toContain('[Permission input frame hidden; use get_permission_input]');
+      expect(shownTitles(view.permission)[0]).toContain('[Permission input frame hidden; not an input source]');
       expect(JSON.stringify(view.permission)).not.toContain(Buffer.from(JSON.stringify(body)).toString('base64'));
       expect(shownTitles(original)[0]).toBe(frame);
     }
@@ -69,7 +69,7 @@ describe('permission pending presentation', () => {
       const before = JSON.stringify(original.request.raw);
       const { permission: shown, rawIsFrameRedacted } = presentPendingPermission(original);
       expect(rawIsFrameRedacted).toBe(true);
-      expect(shownTitles(shown)[0]).toContain('[Permission input frame unavailable; use get_permission_input]');
+      expect(shownTitles(shown)[0]).toContain('[Permission input frame unavailable; not an input source]');
       expect(shownTitles(shown)[0]).toBe(shownTitles(shown)[1]);
       expect(JSON.stringify(shown)).not.toContain(payload);
       expect(JSON.stringify(original.request.raw)).toBe(before);

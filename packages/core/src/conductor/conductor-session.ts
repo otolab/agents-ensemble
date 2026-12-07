@@ -1341,14 +1341,15 @@ async function runConductorSessionWithStartupGuard(
           const toolCallId = getPermissionToolCallId(pending.request);
           // A snapshot could itself duplicate the frame; do not use it in a
           // redacted notification. The original registry remains untouched.
+          const redacted = presentation.rawIsFrameRedacted || presentation.rawIsInputRedacted;
           const toolCallSnapshot =
-            !presentation.rawIsFrameRedacted && toolCallId && pending.request.sessionId
+            !redacted && toolCallId && pending.request.sessionId
               ? toolCallSnapshots.get(toolCallId, {
                   workerId,
                   sessionId: pending.request.sessionId,
                 })
               : undefined;
-          const inputRetrieval = presentation.rawIsFrameRedacted ? {
+          const inputRetrieval = redacted ? {
             tool: 'get_permission_input' as const,
             pendingId: pending.id,
             statusAtNotification: permissionPipeline.pending.getInput(
@@ -1360,7 +1361,9 @@ async function runConductorSessionWithStartupGuard(
             type: 'permission.pending',
             permission: shown,
             workerLabel,
-            ...(inputRetrieval ? { rawIsFrameRedacted: true as const, inputRetrieval } : {}),
+            ...(presentation.rawIsFrameRedacted ? { rawIsFrameRedacted: true as const } : {}),
+            ...(presentation.rawIsInputRedacted ? { rawIsInputRedacted: true as const } : {}),
+            ...(inputRetrieval ? { inputRetrieval } : {}),
           });
           eventQueue.enqueue({
             type: 'permission.pending',
@@ -1368,7 +1371,9 @@ async function runConductorSessionWithStartupGuard(
             worker: workerLabel,
             brief: buildPermissionBrief(shown.request, toolCallSnapshot),
             operatorSummary,
-            ...(inputRetrieval ? { rawIsFrameRedacted: true as const, inputRetrieval } : {}),
+            ...(presentation.rawIsFrameRedacted ? { rawIsFrameRedacted: true as const } : {}),
+            ...(presentation.rawIsInputRedacted ? { rawIsInputRedacted: true as const } : {}),
+            ...(inputRetrieval ? { inputRetrieval } : {}),
           });
         },
       });

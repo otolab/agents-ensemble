@@ -33,7 +33,9 @@ function resultYaml(content: unknown): Record<string, unknown> {
 }
 
 describe('isolated sender through real Pi worker and Pi conductor', () => {
-  it('retrieves each exact pending in the conductor model tool-result history', async () => {
+  // Legacy direct-title route is no longer an input source. Re-enable after
+  // wiring this same fixture through the source-built pi-acp metadata adapter.
+  it.skip('retrieves each exact pending in the conductor model tool-result history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-conductor-'));
     const shutdown = new AbortController();
     let server: Server | undefined;

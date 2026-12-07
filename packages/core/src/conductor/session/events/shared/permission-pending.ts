@@ -12,6 +12,8 @@ export interface PermissionPendingConductorPayload {
   operatorSummary?: string;
   /** The raw title is a display copy with a possible input frame removed. */
   rawIsFrameRedacted?: true;
+  /** The request-level input metadata was removed from the display copy. */
+  rawIsInputRedacted?: true;
   /** Availability can change; use the tool with this pending id to recheck. */
   inputRetrieval?: {
     tool: 'get_permission_input';

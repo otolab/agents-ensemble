@@ -25,6 +25,15 @@ export type PermissionInputFrame =
 const unavailable: PermissionInputFrame = Object.freeze({ status: 'unavailable' });
 const dataMarker = '\n@@ENS-DATA@@\n';
 const reserved = '@@ENS-';
+export const permissionInputNamespace = 'org.agents-ensemble.permission-input';
+
+/** Structural detection for display safety and ambiguous title/metadata collisions. */
+export function hasPermissionInputFrameMarker(value: unknown): boolean {
+  return typeof value === 'string' &&
+    (/(?:^|\n)@@ENS-DATA@@[ \t\r]*(?:\n|$)/u.test(value) ||
+      /(?:^|\n)@@ENS-END(?:[ \t]|$)/u.test(value) ||
+      /(?:^|\n)@@ENS-[^\n]{0,120}\n[A-Za-z0-9+/]{32,}={0,2}(?:\n|$)/u.test(value));
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -77,7 +86,21 @@ function parsePermissionInputFrame(raw: unknown): { frame: PermissionInputFrame;
       return { display, frame: { status: 'available', gateRequestId: body.requestId, executionId: body.executionId,
         input: input as PermissionJsonObject } };
     }
-    if (Object.keys(body).sort().join(',') !== 'executionId,input,parent,requestId,toolName,version' ||
+    const frame = parseV2Body(body);
+    return frame ? { display, frame } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Validate a v2 body received from JSON; never infer missing identity fields. */
+function parseV2Body(value: unknown): PermissionInputFrame | undefined {
+  try {
+    const body = record(value);
+    if (!body || body.version !== 2 ||
+        Object.keys(body).sort().join(',') !== 'executionId,input,parent,requestId,toolName,version' ||
+        typeof body.requestId !== 'string' || !body.requestId.trim() ||
+        typeof body.executionId !== 'string' || !body.executionId.trim() ||
         typeof body.toolName !== 'string' || !body.toolName.trim()) return undefined;
     const parent = record(body.parent);
     if (!parent || !(
@@ -91,19 +114,31 @@ function parsePermissionInputFrame(raw: unknown): { frame: PermissionInputFrame;
       parent: parent as PermissionParent };
     if (Object.keys(inputState).sort().join(',') === 'reason,status' && inputState.status === 'unavailable' &&
         inputState.reason === 'input_not_lossless_json') {
-      return { display, frame: { status: 'unavailable', reason: 'sender_input_unavailable',
-        inputReason: 'input_not_lossless_json', ...common } };
+      return { status: 'unavailable', reason: 'sender_input_unavailable', inputReason: 'input_not_lossless_json', ...common };
     }
     if (Object.keys(inputState).sort().join(',') !== 'payload,status' || inputState.status !== 'available' ||
         typeof inputState.payload !== 'string') return undefined;
     const input = record(JSON.parse(inputState.payload));
     if (!input || JSON.stringify(input) !== inputState.payload) return undefined;
-    return { display, frame: { status: 'available', ...common, input: input as PermissionJsonObject } };
-  } catch {
-    return undefined;
-  }
+    return { status: 'available', ...common, input: input as PermissionJsonObject };
+  } catch { return undefined; }
 }
 
+/** Only metadata on this select is an input source. Never recover from titles. */
+export function decodePermissionInputMetadata(raw: unknown): PermissionInputFrame {
+  try {
+    const request = record(raw);
+    const toolCall = record(request?.toolCall);
+    const input = record(toolCall?.rawInput);
+    const meta = record(request?._meta);
+    if (input?.method !== 'select' || typeof toolCall?.title !== 'string' ||
+        toolCall.title !== input.title || hasPermissionInputFrameMarker(toolCall.title) ||
+        !meta || !Object.hasOwn(meta, permissionInputNamespace)) return unavailable;
+    return parseV2Body(meta[permissionInputNamespace]) ?? unavailable;
+  } catch { return unavailable; }
+}
+
+/** Legacy title decoder is for display and isolated boundary tests, not retrieval. */
 export function decodePermissionInputFrame(raw: unknown): PermissionInputFrame {
   return parsePermissionInputFrame(raw)?.frame ?? unavailable;
 }

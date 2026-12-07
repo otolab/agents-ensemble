@@ -2,4 +2,4 @@
 "@agents-ensemble/core": patch
 ---
 
-Add scoped `get_permission_input` retrieval for pending permission requests carrying a supported input frame, and keep framed input out of the automatic pending presentation. The fixed builtin Pi permission-system does not yet send these frames; normal worker input retrieval is not guaranteed.
+Add scoped `get_permission_input` retrieval for pending permission requests carrying supported request metadata, and keep that metadata out of the automatic pending presentation. The fixed builtin Pi sender and adapter do not yet provide it; normal worker input retrieval is not guaranteed.

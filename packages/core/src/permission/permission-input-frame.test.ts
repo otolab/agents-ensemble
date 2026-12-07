@@ -7,7 +7,7 @@ import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import { ConductorInbox } from '../runtime/conductor-inbox.js';
 import { formatSessionEventForConductor } from '../conductor/session/format-session-event.js';
 import { SessionLogger } from '../conductor/session/session-logger.js';
-import { encode, encodeVersion, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { encode, encodeVersion, gateDisplay, gateFrameBody, gateInput, selectOptions, gateMetadataBody, metadataNamespace } from '../../test/fixtures/permission-title-frame.js';
 
 const title = encode(gateDisplay, gateFrameBody);
 const options = selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' }));
@@ -17,6 +17,8 @@ const request = (outer: unknown = title, inner: unknown = title) => ({
 });
 const result = { status: 'available', gateRequestId: gateFrameBody.requestId,
   executionId: gateFrameBody.executionId, input: gateInput };
+const metadataRequest = () => ({ ...request('Permission Required\nshort', 'Permission Required\nshort'), _meta: { [metadataNamespace]: gateMetadataBody } });
+const metadataResult = { ...result, toolName: 'codemode', parent: { status: 'root' } };
 const unavailable = { status: 'unavailable' };
 const session = { sessionId: 'session-from-acp', bridge: {} } as WorkerAcpSession;
 const target = (workerId: string): PermissionInputTarget => ({ workerId, session });
@@ -108,28 +110,26 @@ describe('permission input frame', () => {
 describe('pending permission input lifetime', () => {
   it.each([true, false, 'cancelled'] as const)('keeps input private to the pending registry until resolution %s', (resolution) => {
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
-    const raw = request();
+    const raw = metadataRequest();
     const parsed = parsePermissionRequest(raw);
     expect(evaluateScoped(pipeline, 'pending-id', 'worker-from-connection', parsed)).toEqual({ status: 'deferred' });
     const pending = pipeline.pending.get('pending-id')!;
     expect(pending.workerId).toBe('worker-from-connection');
     expect(pending.request.sessionId).toBe('session-from-acp');
     expect(pending.request.raw).toBe(raw);
-    expect(pipeline.pending.getInput('pending-id', target('worker-from-connection'))).toEqual(result);
+    expect(pipeline.pending.getInput('pending-id', target('worker-from-connection'))).toEqual(metadataResult);
     expect(pipeline.pending.getInput('pending-id')).toEqual(unavailable);
     expect(pipeline.pending.getInput(gateFrameBody.requestId, target('worker-from-connection'))).toBeUndefined();
 
-    // The event/log object has only the old pending fields. The existing raw
-    // title remains visible; decoded contents are not added to that object.
+    // Directly emitting the internal pending is not the presentation boundary.
     expect(Object.keys(pending).sort()).toEqual(['createdAt', 'id', 'request', 'workerId']);
     const event = { type: 'permission.pending' as const, permission: pending, workerLabel: 'fixture' };
     const logger = new SessionLogger({ issueUrl: 'fixture', repoRoot: '/fixture' });
     let logged = '';
     logger.subscribe((value) => { logged = JSON.stringify(value); });
     logger.emit(event);
-    expect(logged).toContain('@@ENS-DATA@@');
-    expect(logged).not.toContain('本物末尾');
-    expect(formatSessionEventForConductor(event)).not.toContain('本物末尾');
+    expect(logged).toContain(metadataNamespace);
+    expect(formatSessionEventForConductor(event)).toContain(metadataNamespace);
 
     pipeline.resolveAndFulfill(new ConductorInbox(), pending.id, resolution);
     expect(pipeline.pending.get(pending.id)).toBeUndefined();
@@ -138,14 +138,14 @@ describe('pending permission input lifetime', () => {
 
   it('removes only the failed worker input and handles ID replacement', () => {
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
-    const parsed = parsePermissionRequest(request());
+    const parsed = parsePermissionRequest(metadataRequest());
     evaluateScoped(pipeline, 'one', 'worker-a', parsed);
     evaluateScoped(pipeline, 'two', 'worker-b', parsed);
-    expect(pipeline.pending.getInput('one', target('worker-a'))).toEqual(result);
-    expect(pipeline.pending.getInput('two', target('worker-b'))).toEqual(result);
+    expect(pipeline.pending.getInput('one', target('worker-a'))).toEqual(metadataResult);
+    expect(pipeline.pending.getInput('two', target('worker-b'))).toEqual(metadataResult);
     expect(pipeline.denyPendingForWorker(new ConductorInbox(), 'worker-a').map((p) => p.id)).toEqual(['one']);
     expect(pipeline.pending.getInput('one')).toBeUndefined();
-    expect(pipeline.pending.getInput('two', target('worker-b'))).toEqual(result);
+    expect(pipeline.pending.getInput('two', target('worker-b'))).toEqual(metadataResult);
     evaluateScoped(pipeline, 'two', 'worker-b', parsePermissionRequest(request('ordinary', 'ordinary')));
     expect(pipeline.pending.getInput('two', target('worker-b'))).toEqual(unavailable);
     pipeline.denyPendingForWorker(new ConductorInbox(), 'worker-b');

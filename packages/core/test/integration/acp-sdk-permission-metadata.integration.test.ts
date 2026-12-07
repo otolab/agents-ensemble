@@ -13,7 +13,7 @@ import type { WorkerAcpSession } from '../../src/dispatch/worker-acp-session.js'
 import { decodePermissionInputFrame } from '../../src/permission/permission-input-frame.js';
 import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
 import { startInboxProcessor } from '../../src/runtime/inbox-processor.js';
-import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../fixtures/permission-title-frame.js';
+import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions, gateMetadataBody, metadataNamespace } from '../fixtures/permission-title-frame.js';
 
 // Resolve the SDK from the same package that the builtin Pi ACP agent imports,
 // rather than relying on a different (possibly transitive) SDK version.
@@ -70,7 +70,7 @@ describe('ACP SDK permission metadata', () => {
     }
   });
 
-  it('retains the same title frame in ACP receipt and pending; mismatches are unavailable', async () => {
+  it('retains same-request metadata in ACP receipt and pending; title collisions are unavailable', async () => {
     const sdk = await import(/* @vite-ignore */ sdkUrl) as {
       AgentSideConnection: new (createAgent: () => object, stream: unknown) => {
         requestPermission: (params: object) => Promise<unknown>;
@@ -112,8 +112,9 @@ describe('ACP SDK permission metadata', () => {
       _meta: { 'ensemble.fixture': gateFrameBody } })).toEqual({ status: 'unavailable' });
     const options = selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' }));
     const cases = [
-      { outer: title, inner: title, expected: { status: 'available', gateRequestId: gateFrameBody.requestId,
-        executionId: gateFrameBody.executionId, input: gateInput } },
+      { outer: 'Permission Required\nshort', inner: 'Permission Required\nshort', expected: { status: 'available', gateRequestId: gateFrameBody.requestId,
+        executionId: gateFrameBody.executionId, toolName: 'codemode', parent: { status: 'root' }, input: gateInput } },
+      { outer: title, inner: title, expected: { status: 'unavailable' } },
       { outer: title, inner: other, expected: { status: 'unavailable' } },
       { outer: other, inner: title, expected: { status: 'unavailable' } },
       { outer: corrupt, inner: corrupt, expected: { status: 'unavailable' } },
@@ -128,8 +129,8 @@ describe('ACP SDK permission metadata', () => {
         const raw = { sessionId: 'fixture-session', toolCall: { toolCallId: 'pi-ui-fixture',
           title: item.outer, kind: 'other', status: 'pending',
           rawInput: { method: 'select', title: item.inner, options: selectOptions } }, options,
-          // An alternate candidate must never rescue a bad or mismatched title.
-          ...(item.expected.status === 'unavailable' ? { _meta: { 'ensemble.fixture': gateFrameBody } } : {}) };
+          // Even valid metadata must not rescue an ambiguous title.
+          _meta: { [metadataNamespace]: gateMetadataBody } };
         const decision = agent.requestPermission(raw);
         requests.push(decision);
         await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
@@ -169,10 +170,11 @@ describe('ACP SDK permission metadata', () => {
       };
       ndJsonStream: (output: unknown, input: unknown) => unknown;
     };
-    const title = encode(gateDisplay, gateFrameBody);
+    const title = 'Permission Required\nshort';
     const request = { sessionId: 'session', toolCall: { toolCallId: 'ui', title, kind: 'other', status: 'pending',
       rawInput: { method: 'select', title, options: selectOptions } },
-      options: selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' })) };
+      options: selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' })),
+      _meta: { [metadataNamespace]: gateMetadataBody } };
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
     const streams: ReturnType<typeof createInProcessStreamPair>[] = [];
     const agents: InstanceType<typeof sdk.AgentSideConnection>[] = [];

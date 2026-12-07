@@ -1,5 +1,5 @@
 import type { PermissionRequest } from './permission-request.js';
-import { decodePermissionInputFrame, type PermissionInputFrame } from './permission-input-frame.js';
+import { decodePermissionInputMetadata, type PermissionInputFrame } from './permission-input-frame.js';
 import { matchesPermissionInputTarget, takePermissionInputScope, type PermissionInputTarget } from './permission-input-scope.js';
 
 /** conductor 判断待ちの permission 要求。 */
@@ -24,7 +24,7 @@ export class PendingPermissionRegistry {
     if (previous) this.inputs.delete(previous);
     this.entries.set(entry.id, entry);
     if (scope && scope.workerId === entry.workerId) {
-      this.inputs.set(entry, { input: decodePermissionInputFrame(entry.request.raw), scope });
+      this.inputs.set(entry, { input: decodePermissionInputMetadata(entry.request.raw), scope });
     }
   }
 

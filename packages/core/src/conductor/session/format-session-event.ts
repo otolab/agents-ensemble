@@ -114,6 +114,7 @@ function formatEventBodyForConductor(event: SessionEvent): string {
           ...(request.options ? { options: visiblePermissionOptions(request) } : {}),
           ...(extension?.source === 'pi-permission-system' ? { rawIsFiltered: true } : {}),
           ...(event.rawIsFrameRedacted ? { rawIsFrameRedacted: true } : {}),
+          ...(event.rawIsInputRedacted ? { rawIsInputRedacted: true } : {}),
           raw: visiblePermissionRaw(request),
         },
         ...(event.inputRetrieval ? { inputRetrieval: event.inputRetrieval } : {}),

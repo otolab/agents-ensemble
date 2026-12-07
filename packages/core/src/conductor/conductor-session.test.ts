@@ -44,7 +44,7 @@ import type {
 } from '../github/github-client.js';
 import type { GitHubMonitorCursor } from '../github/github-monitor-cursor.js';
 import { PermissionPipeline } from '../permission/permission-pipeline.js';
-import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions, gateMetadataBody, metadataNamespace } from '../../test/fixtures/permission-title-frame.js';
 import {
   createPiConductorAuthContext,
   resolvePiConductorApiKey,
@@ -9605,16 +9605,18 @@ process.stdin.on('data', chunk => {
     const pipeline = new PermissionPipeline({});
     let pendingId: string | undefined;
     let workerId: string | undefined;
-    const title = encode(gateDisplay, gateFrameBody);
-    const encoded = Buffer.from(JSON.stringify(gateFrameBody), 'utf8').toString('base64');
+    const title = 'Permission Required\nshort';
+    const encoded = JSON.stringify(gateMetadataBody);
     const raw = { sessionId: 'worker-session',
       toolCall: { toolCallId: 'pi-ui', title, rawInput: { method: 'select', title, options: selectOptions } },
-      options: selectOptions.map((name, i) => ({ name, optionId: `choice-${i}`, kind: 'allow_once' })) };
+      options: selectOptions.map((name, i) => ({ name, optionId: `choice-${i}`, kind: 'allow_once' })),
+      _meta: { [metadataNamespace]: gateMetadataBody, 'other.namespace': { value: 'preserved' } } };
     logger.subscribe((event) => {
       if (event.type === 'permission.pending') {
         pendingId = event.permission.id;
         workerId = event.permission.workerId;
-        expect(event.rawIsFrameRedacted).toBe(true);
+        expect(event.rawIsInputRedacted).toBe(true);
+        expect(JSON.stringify(event)).toContain('other.namespace');
         expect(event.inputRetrieval).toEqual({ tool: 'get_permission_input', pendingId, statusAtNotification: 'available' });
         expect(JSON.stringify(event)).not.toContain(encoded);
         expect(JSON.stringify(event)).not.toContain('本物末尾');
@@ -9633,14 +9635,14 @@ process.stdin.on('data', chunk => {
         checked = true;
         expect(message).not.toContain(encoded);
         expect(message).not.toContain('本物末尾');
-        expect(message).toContain('rawIsFrameRedacted: true');
+        expect(message).toContain('rawIsInputRedacted: true');
         expect(message).toContain('rawIsFiltered: true');
         expect(message).toContain('statusAtNotification: available');
         expect(message).toContain('get_permission_input');
         const result = await conductorTools!.get_permission_input!.execute({ pendingId });
         expect(result.structuredContent).toEqual({ status: 'available', pendingId, workerId,
           sessionId: 'worker-session', gateRequestId: gateFrameBody.requestId, executionId: gateFrameBody.executionId,
-          toolName: null, toolNameReason: 'not_carried_in_frame', input: gateInput });
+          toolName: 'codemode', parent: { status: 'root' }, input: gateInput });
         await conductorTools!.resolve_permission!.execute({ requestId: pendingId, decision: 'cancelled' });
         expect((await conductorTools!.get_permission_input!.execute({ pendingId })).structuredContent?.reason).toBe('pending_not_found');
         operator!.submit('/exit');

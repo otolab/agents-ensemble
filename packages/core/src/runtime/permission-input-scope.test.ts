@@ -3,18 +3,19 @@ import type { AcpBridge } from '../acp/acp-bridge.js';
 import type { PermissionHandler } from '../acp/types.js';
 import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import { PermissionPipeline } from '../permission/permission-pipeline.js';
-import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { gateMetadataBody, metadataNamespace, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
 import { ConductorInbox } from './conductor-inbox.js';
 import { startInboxProcessor } from './inbox-processor.js';
 import { WorkerSession } from './worker-session.js';
 
-const title = encode(gateDisplay, gateFrameBody);
+const title = 'Permission Required\nshort display';
 const available = { status: 'available', gateRequestId: gateFrameBody.requestId,
-  executionId: gateFrameBody.executionId, input: gateInput };
+  executionId: gateFrameBody.executionId, toolName: 'codemode', parent: { status: 'root' }, input: gateInput };
 const unavailable = { status: 'unavailable' };
 const raw = (sessionId: unknown = 'session') => ({
   sessionId, toolCall: { toolCallId: 'ui', title, rawInput: { method: 'select', title, options: selectOptions } },
   options: selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' })),
+  _meta: { [metadataNamespace]: gateMetadataBody },
 });
 const worktree = { path: '/tmp/wt', branch: 'ensemble/issue-1', issue: {
   owner: 'org', repo: 'repo', number: 1, url: 'https://github.com/org/repo/issues/1',

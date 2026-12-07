@@ -4,14 +4,15 @@ import type { PermissionHandler } from '../acp/types.js';
 import { PermissionPipeline } from '../permission/permission-pipeline.js';
 import { parsePermissionRequest } from '../permission/permission-request.js';
 import { WorkerSession } from '../runtime/worker-session.js';
-import { encode, encodeVersion, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { gateMetadataBody, metadataNamespace, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
 import { createGetPermissionInputTool } from './get-permission-input-tool.js';
 import { toPiCodingAgentTools } from '../conductor/conductor-tool-pi-adapter.js';
 
-const title = encode(gateDisplay, gateFrameBody);
-const raw = (sessionId: unknown = 'session', frame = title) => ({
-  sessionId, toolCall: { toolCallId: 'pi-ui', title: frame, rawInput: { method: 'select', title: frame, options: selectOptions } },
+const title = 'Permission Required\nshort display';
+const raw = (sessionId: unknown = 'session', body: unknown = gateMetadataBody) => ({
+  sessionId, toolCall: { toolCallId: 'pi-ui', title, rawInput: { method: 'select', title, options: selectOptions } },
   options: selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' })),
+  _meta: { [metadataNamespace]: body },
 });
 const worktree = { path: '/tmp/wt', branch: 'ensemble/issue-1', issue: {
   owner: 'org', repo: 'repo', number: 1, url: 'https://github.com/org/repo/issues/1',
@@ -59,7 +60,7 @@ describe('get_permission_input', () => {
       const result = await f.tool.execute({ pendingId: pending.id });
       expect(result.structuredContent).toEqual({ status: 'available', pendingId: pending.id,
         workerId: pending.workerId, sessionId: 'session', gateRequestId: gateFrameBody.requestId,
-        executionId: gateFrameBody.executionId, toolName: null, toolNameReason: 'not_carried_in_frame', input: gateInput });
+        executionId: gateFrameBody.executionId, toolName: 'codemode', parent: { status: 'root' }, input: gateInput });
       expect(result.content[0]?.text).toContain('本物末尾');
       const [piTool] = toPiCodingAgentTools({ get_permission_input: f.tool });
       const piResult = await piTool!.execute('tool-call', { pendingId: pending.id });
@@ -81,13 +82,12 @@ describe('get_permission_input', () => {
     const body = { version: 2, requestId: 'gate-v2', executionId: 'child', toolName: 'read',
       parent: { status: 'known', executionId: 'parent' }, input: { status: 'available', payload: JSON.stringify(gateInput) } };
     try {
-      const frame = encodeVersion(gateDisplay, body, 2);
-      const pending = await addPending(f, raw('session', frame));
+      const pending = await addPending(f, raw('session', body));
       expect((await f.tool.execute({ pendingId: pending.id })).structuredContent).toEqual({ status: 'available',
         pendingId: pending.id, workerId: pending.workerId, sessionId: 'session', gateRequestId: 'gate-v2',
         executionId: 'child', toolName: 'read', parent: body.parent, input: gateInput });
       f.pipeline.resolveAndFulfill(f.worker.inbox, pending.id, 'cancelled');
-      const bad = encodeVersion(gateDisplay, { ...body, input: { status: 'unavailable', reason: 'input_not_lossless_json' } }, 2);
+      const bad = { ...body, input: { status: 'unavailable', reason: 'input_not_lossless_json' } };
       const unavailable = await addPending(f, raw('session', bad));
       expect((await f.tool.execute({ pendingId: unavailable.id })).structuredContent).toEqual({ status: 'unavailable',
         pendingId: unavailable.id, workerId: unavailable.workerId, sessionId: 'session', reason: 'sender_input_unavailable',
