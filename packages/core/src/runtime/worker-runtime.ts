@@ -1020,10 +1020,13 @@ export class WorkerRuntime {
         ...this.workerAttachOptions(started, resumeSavedSession, strictResumeSessionId),
         permissionHandler: (params) => fallback(params),
       });
-      // This closure was installed for this connection. Before new/load has
-      // succeeded it remains unbound; afterwards capture the returned session.
-      fallback = this.options.inbox.createPermissionHandler(started.workerId, attached.session);
-      this.clearPermissionFallbacks.set(attached.session, () => { fallback = unbound; });
+      // Only an owned connection can be assigned to this one session. A shared
+      // injected bridge may route its fallback to a different worker/session.
+      // Before new/load succeeds, the fallback is always unbound.
+      if (this.options.ownsWorkerAcpConnections !== false) {
+        fallback = this.options.inbox.createPermissionHandler(started.workerId, attached.session);
+        this.clearPermissionFallbacks.set(attached.session, () => { fallback = unbound; });
+      }
       return attached;
     } catch (error) {
       if (error instanceof WorkerAcpCleanupError || error instanceof AcpBridgeCleanupError) this.acpCleanupUnconfirmed = true;

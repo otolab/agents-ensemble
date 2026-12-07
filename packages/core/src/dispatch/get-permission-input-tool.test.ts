@@ -169,6 +169,43 @@ describe('get_permission_input', () => {
     }
   });
 
+  it('leaves the fallback unbound when the injected connection is shared', async () => {
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    let fallback!: PermissionHandler;
+    let promptHandler!: PermissionHandler;
+    let decision: Promise<unknown> | undefined;
+    const worker = new WorkerSession({ issueUrl: worktree.issue.url, worktree,
+      workers: [{ name: 'w', kind: 'implementer' }], sessionState: { workers: [{ name: 'w', kind: 'implementer' }], kinds: ['implementer'] },
+      ownsWorkerAcpConnections: false,
+      connectAcp: async (options) => {
+        fallback = options.permissionHandler!;
+        return { newSession: async () => 'session', loadSession: async () => {},
+          promptSession: async (_id: string, _prompt: string, options: { permissionHandler: PermissionHandler }) => {
+            promptHandler = options.permissionHandler;
+            return { stopReason: 'end_turn', responseText: 'ok' };
+          }, close: async () => {} } as unknown as AcpBridge;
+      }, permissionPipeline: pipeline });
+    const tool = createGetPermissionInputTool({ pending: pipeline.pending, runtime: worker.runtime }).get_permission_input!;
+    try {
+      worker.startWorkers();
+      await worker.runtime.waitForIdle();
+      decision = fallback(raw());
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const pending = pipeline.pending.list()[0]!;
+      expect((await tool.execute({ pendingId: pending.id })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+      pipeline.resolveAndFulfill(worker.inbox, pending.id, 'cancelled');
+      await decision;
+      decision = promptHandler(raw());
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const prompt = pipeline.pending.list()[0]!;
+      expect((await tool.execute({ pendingId: prompt.id })).structuredContent).toMatchObject({ status: 'available', input: gateInput });
+    } finally {
+      for (const p of pipeline.pending.list()) pipeline.resolveAndFulfill(worker.inbox, p.id, 'cancelled');
+      await decision;
+      await worker.stop();
+    }
+  });
+
   it('retrieves the actual recreate candidate init prompt and never reuses old or replaced scopes', async () => {
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
     const fallbacks: PermissionHandler[] = [];
