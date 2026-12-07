@@ -127,6 +127,184 @@ describe('get_permission_input', () => {
     }
   });
 
+  it.each(['new', 'load'] as const)('does not retroactively bind a session/%s request but binds the established connection fallback', async (operation) => {
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    let fallback!: PermissionHandler;
+    let controlDecision: Promise<unknown> | undefined;
+    let release!: () => void;
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    const worker = new WorkerSession({ issueUrl: worktree.issue.url, worktree,
+      workers: [{ name: 'w', kind: 'implementer' }], sessionState: { workers: [{ name: 'w', kind: 'implementer' }], kinds: ['implementer'] },
+      ...(operation === 'load' ? { restoredWorkerSessions: { w: { acpSessionId: 'session' } } } : {}),
+      connectAcp: async (options) => {
+        fallback = options.permissionHandler!;
+        return {
+          newSession: async () => { controlDecision = fallback(raw()); await resume; return 'session'; },
+          loadSession: async (_id: string, _cwd: string, handler: PermissionHandler) => { controlDecision = handler(raw()); await resume; },
+          promptSession: async () => ({ stopReason: 'end_turn', responseText: 'ok' }), close: async () => {},
+        } as unknown as AcpBridge;
+      }, permissionPipeline: pipeline });
+    const tool = createGetPermissionInputTool({ pending: pipeline.pending, runtime: worker.runtime }).get_permission_input!;
+    let fallbackDecision: Promise<unknown> | undefined;
+    try {
+      worker.startWorkers();
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const control = pipeline.pending.list()[0]!;
+      expect((await tool.execute({ pendingId: control.id })).structuredContent?.reason).toBe('current_worker_session_unavailable');
+      release();
+      await vi.waitFor(() => expect(worker.runtime.getAttached('w')).toBeDefined(), { timeout: 5000, interval: 10 });
+      expect(worker.runtime.getAttached('w')!.session.sessionId).toBe('session');
+      expect((await tool.execute({ pendingId: control.id })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+      fallbackDecision = fallback(raw());
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(2), { timeout: 5000, interval: 10 });
+      const current = pipeline.pending.list().find((p) => p.id !== control.id)!;
+      expect((await tool.execute({ pendingId: current.id })).structuredContent).toMatchObject({
+        status: 'available', pendingId: current.id, sessionId: 'session', input: gateInput });
+      expect(worker.inbox.pendingPermissionCount).toBe(2);
+    } finally {
+      release();
+      for (const p of pipeline.pending.list()) pipeline.resolveAndFulfill(worker.inbox, p.id, 'cancelled');
+      await Promise.all([controlDecision, fallbackDecision]);
+      await worker.stop();
+    }
+  });
+
+  it('retrieves the actual recreate candidate init prompt and never reuses old or replaced scopes', async () => {
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    const fallbacks: PermissionHandler[] = [];
+    const decisions: Promise<unknown>[] = [];
+    const initPrompts: string[] = [];
+    let aborting = false;
+    let connections = 0;
+    const worker = new WorkerSession({ issueUrl: worktree.issue.url, worktree,
+      workers: [{ name: 'w', kind: 'implementer' }], sessionState: { workers: [{ name: 'w', kind: 'implementer' }], kinds: ['implementer'] },
+      connectAcp: async (options) => {
+        const index = connections++;
+        const fallback = options.permissionHandler!;
+        fallbacks.push(fallback);
+        return {
+          newSession: async () => {
+            if (index === 1 && !aborting) await fallback(raw());
+            return 'session'; // Deliberately reuse the old session ID.
+          },
+          loadSession: async () => {},
+          promptSession: async (_id: string, prompt: string, options: { permissionHandler: PermissionHandler }) => {
+            if (index > 0 && !aborting) {
+              initPrompts.push(prompt);
+              await options.permissionHandler(raw());
+            }
+            return { stopReason: 'end_turn', responseText: 'handoff report' };
+          },
+          close: async () => {},
+        } as unknown as AcpBridge;
+      }, permissionPipeline: pipeline });
+    const tool = createGetPermissionInputTool({ pending: pipeline.pending, runtime: worker.runtime }).get_permission_input!;
+    const recreations: Promise<string>[] = [];
+    try {
+      worker.startWorkers();
+      await worker.runtime.waitForIdle();
+      const workerId = worker.startedWorkerIds[0]!;
+      const oldSession = worker.runtime.getAttached('w')!.session;
+      decisions.push(fallbacks[0]!(raw()));
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const old = pipeline.pending.list()[0]!;
+      expect((await tool.execute({ pendingId: old.id })).structuredContent?.status).toBe('available');
+
+      recreations.push(worker.runtime.recreateWorker('w', 'session'));
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(2), { timeout: 5000, interval: 10 });
+      const control = pipeline.pending.list().find((p) => p.id !== old.id)!;
+      expect(worker.runtime.getPermissionInputTarget(workerId)).toBeUndefined();
+      expect((await tool.execute({ pendingId: old.id })).structuredContent?.reason).toBe('current_worker_session_unavailable');
+      expect((await tool.execute({ pendingId: control.id })).structuredContent?.reason).toBe('current_worker_session_unavailable');
+      pipeline.resolveAndFulfill(worker.inbox, control.id, 'cancelled');
+
+      await vi.waitFor(() => expect(initPrompts).toHaveLength(1), { timeout: 5000, interval: 10 });
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(2), { timeout: 5000, interval: 10 });
+      const first = pipeline.pending.list().find((p) => p.id !== old.id)!;
+      const firstTarget = worker.runtime.getPermissionInputTarget(workerId)!;
+      expect(firstTarget.session).not.toBe(oldSession);
+      expect(firstTarget.session.sessionId).toBe(oldSession.sessionId);
+      expect((await tool.execute({ pendingId: old.id })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+      expect((await tool.execute({ pendingId: first.id })).structuredContent).toMatchObject({
+        status: 'available', pendingId: first.id, workerId, sessionId: 'session', input: gateInput });
+      pipeline.resolveAndFulfill(worker.inbox, first.id, 'cancelled');
+      await recreations[0];
+      expect(worker.runtime.getAttached('w')!.session).toBe(firstTarget.session);
+
+      // The old connection was closed and unbound. A late fallback cannot acquire
+      // the replacement scope, even though both connections use the same ID.
+      decisions.push(fallbacks[0]!(raw()));
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(2), { timeout: 5000, interval: 10 });
+      const lateOld = pipeline.pending.list().find((p) => p.id !== old.id)!;
+      expect((await tool.execute({ pendingId: lateOld.id })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+      pipeline.resolveAndFulfill(worker.inbox, lateOld.id, 'cancelled');
+      decisions.push(fallbacks[1]!(raw()));
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(2), { timeout: 5000, interval: 10 });
+      const retained = pipeline.pending.list().find((p) => p.id !== old.id)!;
+      expect((await tool.execute({ pendingId: retained.id })).structuredContent?.status).toBe('available');
+
+      recreations.push(worker.runtime.recreateWorker('w', 'session'));
+      await vi.waitFor(() => expect(initPrompts).toHaveLength(2), { timeout: 5000, interval: 10 });
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(3), { timeout: 5000, interval: 10 });
+      const second = pipeline.pending.list().find((p) => p.id !== old.id && p.id !== retained.id)!;
+      expect(worker.runtime.getPermissionInputTarget(workerId)!.session).not.toBe(firstTarget.session);
+      expect((await tool.execute({ pendingId: retained.id })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+      expect((await tool.execute({ pendingId: second.id })).structuredContent).toMatchObject({
+        status: 'available', pendingId: second.id, workerId, sessionId: 'session', input: gateInput });
+      pipeline.resolveAndFulfill(worker.inbox, second.id, 'cancelled');
+      await recreations[1];
+      expect((await tool.execute({ pendingId: first.id })).structuredContent?.reason).toBe('pending_not_found');
+      expect(worker.inbox.pendingPermissionCount).toBe(2);
+    } finally {
+      aborting = true;
+      for (const p of pipeline.pending.list()) pipeline.resolveAndFulfill(worker.inbox, p.id, 'cancelled');
+      await Promise.allSettled(recreations);
+      await Promise.all(decisions);
+      await worker.stop();
+    }
+  });
+
+  it('cleans up a failed candidate pending before returning to the old resident', async () => {
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    let candidateDecision: Promise<unknown> | undefined;
+    let candidatePendingId = '';
+    let connection = 0;
+    const worker = new WorkerSession({ issueUrl: worktree.issue.url, worktree,
+      workers: [{ name: 'w', kind: 'implementer' }], sessionState: { workers: [{ name: 'w', kind: 'implementer' }], kinds: ['implementer'] },
+      connectAcp: async () => {
+        const index = connection++;
+        return {
+          newSession: async () => 'session', loadSession: async () => {},
+          promptSession: async (_id: string, _prompt: string, options: { permissionHandler: PermissionHandler }) => {
+            if (index > 0) {
+              candidateDecision = options.permissionHandler(raw());
+              await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+              candidatePendingId = pipeline.pending.list()[0]!.id;
+              return { stopReason: 'end_turn', responseText: '' };
+            }
+            return { stopReason: 'end_turn', responseText: 'ok' };
+          }, close: async () => {},
+        } as unknown as AcpBridge;
+      }, permissionPipeline: pipeline });
+    const tool = createGetPermissionInputTool({ pending: pipeline.pending, runtime: worker.runtime }).get_permission_input!;
+    try {
+      worker.startWorkers();
+      await worker.runtime.waitForIdle();
+      const workerId = worker.startedWorkerIds[0]!;
+      const old = worker.runtime.getAttached('w')!.session;
+      await expect(worker.runtime.recreateWorker('w', 'session')).rejects.toThrow('did not produce a complete handoff report');
+      expect(worker.runtime.getPermissionInputTarget(workerId)?.session).toBe(old);
+      expect(candidatePendingId).not.toBe('');
+      expect((await tool.execute({ pendingId: candidatePendingId })).structuredContent?.reason).toBe('pending_not_found');
+      expect(worker.inbox.pendingPermissionCount).toBe(0);
+      await expect(candidateDecision).resolves.toBeDefined();
+    } finally {
+      for (const p of pipeline.pending.list()) pipeline.resolveAndFulfill(worker.inbox, p.id, 'cancelled');
+      await candidateDecision;
+      await worker.stop();
+    }
+  });
+
   it('never uses a retained old session after a same-ID runtime restart', async () => {
     const f = await fixture();
     try {

@@ -3,7 +3,10 @@ import { Readable, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpClient } from '../../src/acp/acp-client.js';
+import { AcpBridge } from '../../src/acp/acp-bridge.js';
 import { createInProcessStreamPair } from '../../src/acp/testing/stream-pair.js';
+import { createGetPermissionInputTool } from '../../src/dispatch/get-permission-input-tool.js';
+import { WorkerSession } from '../../src/runtime/worker-session.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import { admitConductorPermission } from '../../src/conductor/session/admit-permission.js';
 import type { WorkerAcpSession } from '../../src/dispatch/worker-acp-session.js';
@@ -155,6 +158,83 @@ describe('ACP SDK permission metadata', () => {
       await client.close();
       streams.serverReadable.destroy();
       streams.serverWritable.destroy();
+    }
+  }, 15_000);
+
+  it('uses the SDK connection for recreate init and the established fallback', async () => {
+    const sdk = await import(/* @vite-ignore */ sdkUrl) as {
+      AgentSideConnection: new (createAgent: () => object, stream: unknown) => {
+        requestPermission: (params: object) => Promise<unknown>;
+        sessionUpdate: (params: object) => Promise<void>;
+      };
+      ndJsonStream: (output: unknown, input: unknown) => unknown;
+    };
+    const title = encode(gateDisplay, gateFrameBody);
+    const request = { sessionId: 'session', toolCall: { toolCallId: 'ui', title, kind: 'other', status: 'pending',
+      rawInput: { method: 'select', title, options: selectOptions } },
+      options: selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' })) };
+    const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
+    const streams: ReturnType<typeof createInProcessStreamPair>[] = [];
+    const agents: InstanceType<typeof sdk.AgentSideConnection>[] = [];
+    const decisions: Promise<unknown>[] = [];
+    let aborting = false;
+    const worktree = { path: '/tmp/wt', branch: 'ensemble/issue-1', issue: {
+      owner: 'org', repo: 'repo', number: 1, url: 'https://github.com/org/repo/issues/1',
+    } };
+    const worker = new WorkerSession({ issueUrl: worktree.issue.url, worktree,
+      workers: [{ name: 'w', kind: 'implementer' }], sessionState: { workers: [{ name: 'w', kind: 'implementer' }], kinds: ['implementer'] },
+      connectAcp: async (options) => {
+        const index = streams.length;
+        const pair = createInProcessStreamPair();
+        streams.push(pair);
+        const client = AcpClient.create({ readable: pair.clientReadable, writable: pair.clientWritable },
+          { permissionHandler: options.permissionHandler, authenticate: { kind: 'skip' } });
+        let agent!: InstanceType<typeof sdk.AgentSideConnection>;
+        agent = new sdk.AgentSideConnection(() => ({
+          initialize: async () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] }),
+          newSession: async () => ({ sessionId: 'session' }),
+          prompt: async () => {
+            if (index === 1 && !aborting) await agent.requestPermission(request);
+            await agent.sessionUpdate({ sessionId: 'session', update: {
+              sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'handoff report' },
+            } });
+            return { stopReason: 'end_turn' };
+          },
+        }), sdk.ndJsonStream(Writable.toWeb(pair.serverWritable), Readable.toWeb(pair.serverReadable)));
+        agents.push(agent);
+        await client.connect();
+        return AcpBridge.fromClient(client);
+      }, permissionPipeline: pipeline });
+    const tool = createGetPermissionInputTool({ pending: pipeline.pending, runtime: worker.runtime }).get_permission_input!;
+    let recreation: Promise<string> | undefined;
+    try {
+      worker.startWorkers();
+      await worker.runtime.waitForIdle();
+      const previous = worker.runtime.getAttached('w')!.session;
+      recreation = worker.runtime.recreateWorker('w', 'session');
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const pending = pipeline.pending.list()[0]!;
+      expect(worker.runtime.getPermissionInputTarget(pending.workerId)!.session).not.toBe(previous);
+      expect((await tool.execute({ pendingId: pending.id })).structuredContent).toMatchObject({
+        status: 'available', pendingId: pending.id, sessionId: 'session', input: gateInput });
+      pipeline.resolveAndFulfill(worker.inbox, pending.id, 'cancelled');
+      await expect(recreation).resolves.toContain('handoff report');
+
+      // The prompt override has ended; the next request uses AcpClient's
+      // connection-level fallback on this very same SDK connection.
+      decisions.push(agents[1]!.requestPermission(request));
+      await vi.waitFor(() => expect(pipeline.pending.size).toBe(1), { timeout: 5000, interval: 10 });
+      const fallback = pipeline.pending.list()[0]!;
+      expect((await tool.execute({ pendingId: fallback.id })).structuredContent).toMatchObject({
+        status: 'available', pendingId: fallback.id, sessionId: 'session', input: gateInput });
+      pipeline.resolveAndFulfill(worker.inbox, fallback.id, 'cancelled');
+      await expect(decisions[0]).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    } finally {
+      aborting = true;
+      for (const pending of pipeline.pending.list()) pipeline.resolveAndFulfill(worker.inbox, pending.id, 'cancelled');
+      await Promise.allSettled([...(recreation ? [recreation] : []), ...decisions]);
+      await worker.stop();
+      for (const pair of streams) { pair.serverReadable.destroy(); pair.serverWritable.destroy(); }
     }
   }, 15_000);
 });
