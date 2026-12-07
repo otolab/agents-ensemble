@@ -1565,43 +1565,50 @@ async function createPiModelRuntime(
     refreshOnCreate: false,
   });
 
-  const env = options.env ?? process.env;
-  for (const [provider, config] of Object.entries(resources.models.providers)) {
-    const runtimeConfig = toPiRuntimeProviderConfig(config, env);
-    const modelApiKey = resolvePiModelsApiKey(config, env);
-    if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
-      // registerProvider() starts a ModelRuntime availability refresh. Keep a
-      // models.json command out of that startup refresh and register it later,
-      // when the selected provider request resolves its auth.
-      runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
-    } else {
-      runtime.registerProvider(provider, runtimeConfig);
-    }
-  }
-
-  if (roots.agentDir !== roots.projectDir) {
-    for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
-      if (isPiOAuthAuthEntry(entry)) continue;
-      const key = resolvePiAuthEntry(entry, env);
-      if (key !== undefined && !isPiCommandConfigValue(key)) {
-        await runtime.setRuntimeApiKey(provider, key);
+  try {
+    const env = options.env ?? process.env;
+    for (const [provider, config] of Object.entries(resources.models.providers)) {
+      const runtimeConfig = toPiRuntimeProviderConfig(config, env);
+      const modelApiKey = resolvePiModelsApiKey(config, env);
+      if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
+        // registerProvider() starts a ModelRuntime availability refresh. Keep a
+        // models.json command out of that startup refresh and register it later,
+        // when the selected provider request resolves its auth.
+        runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
+      } else {
+        runtime.registerProvider(provider, runtimeConfig);
       }
     }
-  }
 
-  const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
-  if (isRecord(apiKeys)) {
-    for (const [provider, value] of Object.entries(apiKeys)) {
-      if (typeof value !== 'string') continue;
-      const key = expandEnvReference(value, env);
-      if (key !== undefined && !isPiCommandConfigValue(key)) {
-        await runtime.setRuntimeApiKey(provider, key);
+    const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
+    if (isRecord(apiKeys)) {
+      for (const [provider, value] of Object.entries(apiKeys)) {
+        if (typeof value !== 'string') continue;
+        const key = expandEnvReference(value, env);
+        if (key !== undefined && !isPiCommandConfigValue(key)) {
+          await runtime.setRuntimeApiKey(provider, key);
+        }
       }
     }
-  }
 
-  await runtime.refresh({ allowNetwork: false });
-  return runtime;
+    // Runtime overrides have the same project-over-settings precedence as
+    // resolvePiConductorApiKey, including when authHeader is not enabled.
+    if (roots.agentDir !== roots.projectDir) {
+      for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
+        if (isPiOAuthAuthEntry(entry)) continue;
+        const key = resolvePiAuthEntry(entry, env);
+        if (key !== undefined && !isPiCommandConfigValue(key)) {
+          await runtime.setRuntimeApiKey(provider, key);
+        }
+      }
+    }
+
+    await runtime.refresh({ allowNetwork: false });
+    return runtime;
+  } catch (error) {
+    await runtime.settleCredentialWrites();
+    throw error;
+  }
 }
 
 function toPiRuntimeProviderConfig(
