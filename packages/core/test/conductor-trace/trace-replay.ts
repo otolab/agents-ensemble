@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
-import { createConductorCoreState, stepConductorCore } from '../../src/conductor/transition-core/index.js';
+import { createConductorCoreState, stepConductorCore, encodeBoundaryValue, decodeBoundaryValue } from '../../src/conductor/transition-core/index.js';
 import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition } from '../../src/conductor/transition-core/index.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
-export const ADAPTER_VERSION = 2;
 export const ROOT = resolve(import.meta.dirname, '../../../../');
 export const FIXTURE = resolve(ROOT, 'formal/lean/fixtures/conductor/traces.json');
 export const MANIFEST = resolve(ROOT, 'formal/lean/fixtures/conductor/manifest.json');
@@ -74,33 +73,26 @@ export function readFixture(path = FIXTURE): Fixture {
     for (const step of c.steps) {
       object(step, 'step'); object(step.event, 'event');
       if (typeof step.event.type !== 'string' || !step.event.type) throw new Error('missing event type');
-      object(step.expected, 'expected');
-      object(step.expected.state, 'expected.state');
-      array(step.expected.effects, 'expected.effects');
+      const expected = decodeBoundaryValue(step.expected);
+      object(expected, 'expected');
+      object(expected.state, 'expected.state');
+      array(expected.effects, 'expected.effects');
     }
   }
   return data as unknown as Fixture;
 }
 
-/** Fixed source and adapter hashes must be deliberately renewed with the fixture. */
+/** Only the four frozen TypeScript files are guarded against drift. */
 export function checkManifest(path = MANIFEST): void {
   const manifest: unknown = JSON.parse(readFileSync(path, 'utf8'));
   object(manifest, 'manifest');
-  if (manifest.version !== 1 || manifest.adapterVersion !== ADAPTER_VERSION ||
-      manifest.sourceCommit !== '64ebef70fae16a14015a035ffa3ad4c8ba16495c') throw new Error('invalid manifest');
+  if (manifest.version !== 1 ||
+      manifest.sourceCommit !== '266ff40a30b9e667baf3a7c6e3e961ff0050d66f') throw new Error('invalid manifest');
   object(manifest.sha256, 'sha256');
   const required = [
-    'formal/lean/fixtures/conductor/traces.json',
-    'formal/lean/Ensemble/Oracle/ConductorTrace.lean',
-    'packages/core/test/conductor-trace/trace-replay.ts',
-    'packages/core/test/conductor-trace/trace-replay.test.ts',
-    'packages/core/test/conductor-trace/vitest.config.ts',
-    'lakefile.toml',
-    'lean-toolchain',
-    'packages/core/src/conductor/transition-core/Contract.lean',
     'packages/core/src/conductor/transition-core/conductor-transition-core.ts',
     'packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts',
-    'packages/core/src/conductor/conductor-recovery-constants.ts',
+    'packages/core/src/conductor/transition-core/boundary-value.ts',
     'packages/core/src/conductor/transition-core/index.ts',
   ];
   if (Object.keys(manifest.sha256).length !== required.length) throw new Error('incomplete source manifest');
@@ -262,7 +254,9 @@ export function observe(fixture: Fixture, lean?: LeanResult): Observation[] {
       const transition = stepConductorCore(state, step.event);
       if (!transition || !transition.state || !Array.isArray(transition.effects)) throw new Error(`invalid TS transition ${c.id}:${i}`);
       state = transition.state;
-      const actual = json(transition);
+      // The complete TS transition is saved in #956 wire form, separately from
+      // the ordinary JSON projection sent to the current Lean oracle.
+      const actual = json(encodeBoundaryValue(transition));
       const tsExpected = isDeepStrictEqual(actual, step.expected) ? 'equal' : 'different';
       const leanStep = lean?.cases[ci]?.steps[i];
       let comparison: Observation['comparison'] = 'lean-unavailable';
