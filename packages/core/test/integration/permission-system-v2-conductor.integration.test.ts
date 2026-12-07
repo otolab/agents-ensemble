@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBridge } from '../../src/acp/acp-bridge.js';
-import { configurePiWorkerRuntime, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBuiltinPiAcpEntrypointPath, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -37,10 +37,7 @@ function resultYaml(content: unknown): Record<string, unknown> {
   return yaml.load(match[1]!) as Record<string, unknown>;
 }
 
-const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
-// An explicit source-built or installed adapter is required until the adopted
-// dependency provides this contract. CI reports the missing entrypoint as skipped.
-describe.skipIf(!sourceBuild)('isolated sender through explicit pi-acp entrypoint, real Pi worker and Pi conductor (requires ENSEMBLE_PI_ACP_SOURCE_BUILD)', () => {
+describe('isolated sender through the adopted pi-acp, real Pi worker and Pi conductor', () => {
   it('retrieves each exact pending in the conductor model tool-result history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-conductor-'));
     const shutdown = new AbortController();
@@ -160,8 +157,8 @@ describe.skipIf(!sourceBuild)('isolated sender through explicit pi-acp entrypoin
       resolved.env = { ...resolved.env, ENSEMBLE_PI_PERMISSION_EXTENSION: copy.entry };
       const spawn = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd,
         env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', NODE_DISABLE_COMPILE_CACHE: '1' } });
-      // Copy only the builtin wrapper, retaining its config and storage setup;
-      // redirect its imports to the unchanged dist and its adapter to the build.
+      // Copy the builtin wrapper only to record its PID and resolve its local
+      // imports; retain its normal adapter resolver, config and storage setup.
       const wrapperPath = resolveBuiltinPiAcpWrapperPath();
       let wrapper = await readFile(wrapperPath, 'utf8');
       for (const name of ['pi-builtin-config.js', 'pi-session-map.js', 'pi-runtime.js']) {
@@ -171,14 +168,14 @@ describe.skipIf(!sourceBuild)('isolated sender through explicit pi-acp entrypoin
       }
       const target = 'pathToFileURL(resolveBuiltinPiAcpEntrypointPath()).href';
       if (wrapper.split(target).length !== 2) throw new Error('wrapper adapter import changed');
-      wrapper = wrapper.replace(target, JSON.stringify(pathToFileURL(sourceBuild!).href));
       const shebang = '#!/usr/bin/env node';
       if (!wrapper.startsWith(shebang)) throw new Error('wrapper shebang changed');
       wrapper = wrapper.replace(shebang, `${shebang}\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(adapterPidFile)}, String(process.pid) + '\\n');`);
       const isolatedWrapper = join(root, 'wrapper.mjs');
       await writeFile(isolatedWrapper, wrapper);
-      const sourceBytes = await readFile(sourceBuild!);
-      console.log('injected pi-acp entrypoint:', sourceBuild, 'sha256:', createHash('sha256').update(sourceBytes).digest('hex'));
+      const entrypoint = resolveBuiltinPiAcpEntrypointPath();
+      const adapterBytes = await readFile(entrypoint);
+      console.log('adopted pi-acp entrypoint:', entrypoint, 'sha256:', createHash('sha256').update(adapterBytes).digest('hex'));
       expect(spawn.command).toBe(process.execPath);
       expect(spawn.args?.[0]).toBe(wrapperPath);
       spawn.args = [isolatedWrapper, ...(spawn.args?.slice(1) ?? [])];
@@ -276,7 +273,7 @@ describe.skipIf(!sourceBuild)('isolated sender through explicit pi-acp entrypoin
       expect(bashes.some((r) => (r.input as { command: string }).command === command)).toBe(true);
       expect(new Set(modelResults.map((r) => r.gateRequestId)).size).toBe(modelResults.length);
       expect(new Set(modelResults.map((r) => r.pendingId)).size).toBe(modelResults.length);
-      expect(await readFile(sourceBuild!)).toEqual(sourceBytes);
+      expect(await readFile(entrypoint)).toEqual(adapterBytes);
     } finally {
       if (timer) clearTimeout(timer);
       shutdown.abort(); vi.restoreAllMocks();

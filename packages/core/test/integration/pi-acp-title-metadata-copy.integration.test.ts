@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -131,10 +131,8 @@ createInterface({ input: process.stdin }).on('line', line => {
 `;
     let child: ChildProcessWithoutNullStreams | undefined;
     try {
-      // CI uses the pinned isolated-copy patch; an explicit path runs that
-      // source-built or installed entrypoint directly, without copying or patching.
-      const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
-      const original = sourceBuild ?? resolveBuiltinPiAcpEntrypointPath();
+      // Resolve and execute the adopted builtin dependency without patching it.
+      const original = resolveBuiltinPiAcpEntrypointPath();
       const require = createRequire(await realpath(original));
       const sdkUrl = pathToFileURL(require.resolve('@agentclientprotocol/sdk')).href;
       const sdk = await import(/* @vite-ignore */ sdkUrl) as {
@@ -144,21 +142,7 @@ createInterface({ input: process.stdin }).on('line', line => {
         }; ndJsonStream: (output: unknown, input: unknown) => unknown;
       };
       const bundle = await readFile(original, 'utf8');
-      const before = '        toolCall: extensionUiToolCall(id, ev),\n        options\n      });';
-      const after = '        ...convertSelectPermission(extensionUiToolCall(id, ev), ev._meta),\n        options\n      });';
-      if (!sourceBuild && bundle.split(before).length !== 2) throw new Error('pinned pi-acp patch anchor changed');
-      const entrypoint = sourceBuild ?? join(root, 'index.mjs');
-      if (!sourceBuild) {
-        await mkdir(join(root, 'node_modules', '@agentclientprotocol'), { recursive: true });
-        await symlink(dirname(require.resolve('@agentclientprotocol/sdk/package.json')), join(root, 'node_modules', '@agentclientprotocol', 'sdk'), 'dir');
-        await symlink(dirname(require.resolve('cross-spawn/package.json')), join(root, 'node_modules', 'cross-spawn'), 'dir');
-        const shebang = '#!/usr/bin/env node';
-        if (!bundle.startsWith(shebang)) throw new Error('pinned pi-acp shebang changed');
-        await writeFile(entrypoint, bundle.replace(shebang, `${shebang}\nimport { convertSelectPermission } from './pi-acp-title-metadata.ts';`).replace(before, after));
-        const converter = await readFile(new URL('../fixtures/pi-acp-title-metadata.ts', import.meta.url), 'utf8');
-        await writeFile(join(root, 'pi-acp-title-metadata.ts'), converter.replace('../../src/permission/permission-input-frame.js', './permission-input-frame.ts'));
-        await writeFile(join(root, 'permission-input-frame.ts'), await readFile(new URL('../../src/permission/permission-input-frame.ts', import.meta.url), 'utf8'));
-      }
+      const entrypoint = original;
       await writeFile(fakePi, source, { mode: 0o755 });
       const received = new Map<string, any>();
       const resolvers = new Map<string, (result: object) => void>();

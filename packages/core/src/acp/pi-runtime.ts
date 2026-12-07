@@ -22,7 +22,7 @@ const PI_SANDBOX_PACKAGE = '@yuru7/pi-sandbox';
 const PI_SANDBOX_VERSION = '0.5.0';
 const BUILTIN_PI_ACP_PACKAGE = 'pi-acp-builtin';
 const BUILTIN_PI_ACP_NAME = '@otolab/pi-acp';
-const BUILTIN_PI_ACP_VERSION = '0.0.35-otolab.2';
+const BUILTIN_PI_ACP_VERSION = '0.0.35-otolab.3';
 export const BUILTIN_PI_MIN_NODE_VERSION = '22.19.0';
 
 export function isBuiltinPiNodeVersionSupported(

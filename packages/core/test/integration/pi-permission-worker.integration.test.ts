@@ -12,6 +12,7 @@ import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import { decodePermissionInputMetadata } from '../../src/permission/permission-input-frame.js';
 import { createResolvePermissionTool } from '../../src/permission/resolve-permission-tool.js';
 import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -214,6 +215,8 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     expect(requests).toHaveLength(expectedRequests);
     if (expectedRequests) {
       const raw = requests[0]!.raw as { toolCall: { rawInput: { title: string } }; options: Array<{ name: string; optionId: string; kind: string }> };
+      // The normal 46.1.0 sender still does not provide the input frame.
+      expect(decodePermissionInputMetadata(raw)).toEqual({ status: 'unavailable' });
       expect(raw.toolCall.rawInput.title).toMatch(new RegExp(`tool\\s*:\\s*${tool}\\b`, 'u'));
       expect(raw.toolCall.rawInput.title.replace(/\s+/gu, '')).toContain((tool === 'bash' ? command : marker).replace(/\s+/gu, ''));
       expect(raw.options[0]).toEqual({ name: 'Yes', optionId: 'choice-0', kind: 'allow_once' });

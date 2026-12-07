@@ -49,9 +49,9 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 conductor は `permission.pending` の短い確認表示を読み、全文が必要なときは **その通知の pending ID** を `get_permission_input({ pendingId })` に渡す。これは同じ pending への直接参照であり、別の通知・`get_tool_call`・表示文・時刻・入力の一致から対象を推測しない。判断・回答には引き続き `resolve_permission` を使う（引数名 `requestId` に同じ pending ID を渡す）。
 
-**通常の builtin Pi worker では入力全文を取得できるとは限らない。** 固定版 permission-system は取得用 frame を送信せず、固定版 pi-acp も metadata に変換しない。`get_permission_input` の受信側は用意されているが、通常 sender / adapter は未提供のため、通常の確認では `scope_or_frame_unavailable` になり得る。隔離 sender → 未変更の実 Pi → 変更 fork の source build → ensemble receiver → 実 Pi conductor の試験では、8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答は fixture であり、これは通常 runtime への提供や任意の入力長の保証ではない。
+**通常の builtin Pi worker では入力全文を取得できるとは限らない。** 固定版 permission-system は取得用 frame を送信しない。固定版 `@otolab/pi-acp@0.0.35-otolab.3` は対応 frame を metadata に変換するが、通常 sender は未提供のため、通常の確認では `scope_or_frame_unavailable` になり得る。隔離 sender → 未変更の実 Pi → 採用済み公開 adapter → ensemble receiver → 実 Pi conductor の試験では、8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、これは通常 sender の提供や任意の入力長の保証ではない。
 
-この主結合テストは `ENSEMBLE_PI_ACP_SOURCE_BUILD` に別途作成した fork build を指定したときだけ実行され、未指定の CI では **1 test が skip** される。fork はまだ採用済み公開依存に含まれず、CI で通常の依存から実行できるようにすることは残件。
+この主結合と ACP SDK 境界は、CI で採用依存の adapter を解決して実行する。主結合の sender は引き続き隔離コピーであり、公開 sender を使った通常 runtime の全文取得は未実証。
 
 同じ ACP permission の request-level `_meta['org.agents-ensemble.permission-input']` に厳格な v2 body が届き、現在の対象と照合できた場合、`status: available` と `input`、tool 名、明示 parent 状態、worker / session、次の ID 等を返す。body は `version`、`requestId`、`executionId`、`toolName`、`parent`、`input` のみを持ち、available の `input.payload` は canonical JSON object 文字列。title を取得源に使わず、旧 title frame と metadata が同時にある場合も取得不能。metadata は送信元を認証せず、receiver 単体では送信前の無損失変換を証明しない。
 

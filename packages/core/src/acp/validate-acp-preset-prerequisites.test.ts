@@ -128,7 +128,7 @@ describe('validate-acp-preset-prerequisites', () => {
       'resolveBuiltinPiAcpEntrypointPath',
     ).mockImplementation(() => {
       throw new Error(
-        '[acp] builtin Pi runtime could not resolve @otolab/pi-acp@0.0.35-otolab.2',
+        '[acp] builtin Pi runtime could not resolve @otolab/pi-acp@0.0.35-otolab.3',
       );
     });
     vi.spyOn(
@@ -146,7 +146,7 @@ describe('validate-acp-preset-prerequisites', () => {
         args: [],
         piRuntime: 'builtin',
       }),
-    ).toThrow(/could not resolve @otolab\/pi-acp@0\.0\.35-otolab\.2/u);
+    ).toThrow(/could not resolve @otolab\/pi-acp@0\.0\.35-otolab\.3/u);
   });
 
   it('runs the core wrapper for the builtin runtime', () => {
