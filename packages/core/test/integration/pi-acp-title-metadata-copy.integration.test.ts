@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -83,7 +84,7 @@ describe('experimental pi-acp same-request title to metadata conversion', () => 
     expect(visiblePermissionOptions(after)).toEqual(visiblePermissionOptions(before));
   });
 
-  it.skipIf(process.platform === 'win32')('moves the same v2 ask through a copied fixed pi-acp and real ACP SDK', async () => {
+  it.skipIf(process.platform === 'win32')('moves the same v2 ask through pi-acp and real ACP SDK', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-pi-acp-frame-v2-'));
     const fakePi = join(root, 'fake-pi.mjs');
     const responseFile = join(root, 'responses.jsonl');
@@ -130,11 +131,11 @@ createInterface({ input: process.stdin }).on('line', line => {
 `;
     let child: ChildProcessWithoutNullStreams | undefined;
     try {
-      // CI uses the pinned isolated-copy patch; an explicit local path runs
-      // exactly the source-built fork bundle through the same wire contract.
+      // CI uses the pinned isolated-copy patch; an explicit path runs that
+      // source-built or installed entrypoint directly, without copying or patching.
       const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
       const original = sourceBuild ?? resolveBuiltinPiAcpEntrypointPath();
-      const require = createRequire(original);
+      const require = createRequire(await realpath(original));
       const sdkUrl = pathToFileURL(require.resolve('@agentclientprotocol/sdk')).href;
       const sdk = await import(/* @vite-ignore */ sdkUrl) as {
         ClientSideConnection: new (factory: () => object, stream: unknown) => {
@@ -146,16 +147,14 @@ createInterface({ input: process.stdin }).on('line', line => {
       const before = '        toolCall: extensionUiToolCall(id, ev),\n        options\n      });';
       const after = '        ...convertSelectPermission(extensionUiToolCall(id, ev), ev._meta),\n        options\n      });';
       if (!sourceBuild && bundle.split(before).length !== 2) throw new Error('pinned pi-acp patch anchor changed');
-      const copiedAcp = join(root, 'index.mjs');
-      await mkdir(join(root, 'node_modules', '@agentclientprotocol'), { recursive: true });
-      await symlink(dirname(require.resolve('@agentclientprotocol/sdk/package.json')), join(root, 'node_modules', '@agentclientprotocol', 'sdk'), 'dir');
-      await symlink(dirname(require.resolve('cross-spawn/package.json')), join(root, 'node_modules', 'cross-spawn'), 'dir');
-      if (sourceBuild) {
-        await writeFile(copiedAcp, bundle);
-      } else {
+      const entrypoint = sourceBuild ?? join(root, 'index.mjs');
+      if (!sourceBuild) {
+        await mkdir(join(root, 'node_modules', '@agentclientprotocol'), { recursive: true });
+        await symlink(dirname(require.resolve('@agentclientprotocol/sdk/package.json')), join(root, 'node_modules', '@agentclientprotocol', 'sdk'), 'dir');
+        await symlink(dirname(require.resolve('cross-spawn/package.json')), join(root, 'node_modules', 'cross-spawn'), 'dir');
         const shebang = '#!/usr/bin/env node';
         if (!bundle.startsWith(shebang)) throw new Error('pinned pi-acp shebang changed');
-        await writeFile(copiedAcp, bundle.replace(shebang, `${shebang}\nimport { convertSelectPermission } from './pi-acp-title-metadata.ts';`).replace(before, after));
+        await writeFile(entrypoint, bundle.replace(shebang, `${shebang}\nimport { convertSelectPermission } from './pi-acp-title-metadata.ts';`).replace(before, after));
         const converter = await readFile(new URL('../fixtures/pi-acp-title-metadata.ts', import.meta.url), 'utf8');
         await writeFile(join(root, 'pi-acp-title-metadata.ts'), converter.replace('../../src/permission/permission-input-frame.js', './permission-input-frame.ts'));
         await writeFile(join(root, 'permission-input-frame.ts'), await readFile(new URL('../../src/permission/permission-input-frame.ts', import.meta.url), 'utf8'));
@@ -174,7 +173,8 @@ createInterface({ input: process.stdin }).on('line', line => {
           }
         });
       });
-      child = spawn(process.execPath, [copiedAcp], { cwd: root,
+      console.log('pi-acp boundary entrypoint:', entrypoint, 'sha256:', createHash('sha256').update(await readFile(entrypoint)).digest('hex'));
+      child = spawn(process.execPath, [entrypoint], { cwd: root,
         env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root,
           PI_CODING_AGENT_DIR: join(root, 'agent'), PI_ACP_PI_COMMAND: fakePi, NODE_DISABLE_COMPILE_CACHE: '1' },
         stdio: ['pipe', 'pipe', 'pipe'] });

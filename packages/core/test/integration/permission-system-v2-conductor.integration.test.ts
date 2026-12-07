@@ -38,9 +38,9 @@ function resultYaml(content: unknown): Record<string, unknown> {
 }
 
 const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
-// A locally source-built fork is not part of the published dependency yet.
-// CI reports this case skipped until the adopted adapter is available there.
-describe.skipIf(!sourceBuild)('isolated sender through source-built pi-acp, real Pi worker and Pi conductor (requires ENSEMBLE_PI_ACP_SOURCE_BUILD)', () => {
+// An explicit source-built or installed adapter is required until the adopted
+// dependency provides this contract. CI reports the missing entrypoint as skipped.
+describe.skipIf(!sourceBuild)('isolated sender through explicit pi-acp entrypoint, real Pi worker and Pi conductor (requires ENSEMBLE_PI_ACP_SOURCE_BUILD)', () => {
   it('retrieves each exact pending in the conductor model tool-result history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-conductor-'));
     const shutdown = new AbortController();
@@ -178,7 +178,7 @@ describe.skipIf(!sourceBuild)('isolated sender through source-built pi-acp, real
       const isolatedWrapper = join(root, 'wrapper.mjs');
       await writeFile(isolatedWrapper, wrapper);
       const sourceBytes = await readFile(sourceBuild!);
-      console.log('injected pi-acp source build:', sourceBuild, 'sha256:', createHash('sha256').update(sourceBytes).digest('hex'));
+      console.log('injected pi-acp entrypoint:', sourceBuild, 'sha256:', createHash('sha256').update(sourceBytes).digest('hex'));
       expect(spawn.command).toBe(process.execPath);
       expect(spawn.args?.[0]).toBe(wrapperPath);
       spawn.args = [isolatedWrapper, ...(spawn.args?.slice(1) ?? [])];
