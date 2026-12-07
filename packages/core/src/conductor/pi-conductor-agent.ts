@@ -88,9 +88,12 @@ import {
   type McpServerConfigMap,
 } from '../mcp/load-mcp-config.js';
 import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
-import createChunkedCompactionExtension, {
+import {
+  createForkedWorkStateCompactionExtension,
   type ChunkedCompactionFailureState,
 } from '../pi-extensions/chunked-compaction/index.js';
+import { createCompactionBranchSession, disposeCompactionBranchSession } from '../pi-extensions/chunked-compaction/branch-session.js';
+import { aggregateCompactionProviderUsage } from '../pi-extensions/chunked-compaction/provider-usage.js';
 
 export const PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE =
   'agents-ensemble/conductor-message-history/v1';
@@ -327,6 +330,7 @@ export class PiConductorAgent implements ConductorAgent {
   private activeSend?: PiSendState;
   private closed = false;
   private closePromise?: Promise<void>;
+  private compactionStartedAt?: number;
 
   constructor(
     private readonly session: AgentSession,
@@ -613,12 +617,17 @@ export class PiConductorAgent implements ConductorAgent {
       // Observers must not interfere with the Pi session or its send lifecycle.
       try {
         if (event.type === 'compaction_start') {
+          this.compactionStartedAt = Date.now();
           delete this.chunkedCompactionFailureState.errorMessage;
           this.onCompactionEvent?.({ type: 'start', reason: event.reason });
         } else {
+          const elapsedMs = this.compactionStartedAt === undefined ? undefined : Math.max(0, Date.now() - this.compactionStartedAt);
+          this.compactionStartedAt = undefined;
           const chunkedFailure =
             this.chunkedCompactionFailureState.errorMessage;
+          const providerUsage = aggregateCompactionProviderUsage(this.chunkedCompactionFailureState.stages ?? []);
           delete this.chunkedCompactionFailureState.errorMessage;
+          delete this.chunkedCompactionFailureState.stages;
           this.onCompactionEvent?.({
             type: 'end', reason: event.reason,
             outcome: event.aborted
@@ -627,6 +636,8 @@ export class PiConductorAgent implements ConductorAgent {
                 ? 'failed'
                 : 'success',
             ...(event.result ? { tokensBefore: event.result.tokensBefore } : {}),
+            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+            ...(providerUsage ? { providerUsage } : {}),
             ...(event.result?.estimatedTokensAfter !== undefined
               ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
               : {}),
@@ -1149,7 +1160,27 @@ async function createPiConductorSessionLocked(
     );
     settingsManager.setProjectTrusted(true);
   }
-  const resourceLoader = new DefaultResourceLoader({
+  if (options.piChunkedCompaction?.chunkTokens !== undefined) {
+    try {
+      options.onWarning?.('chunkedCompaction.chunkTokens は非推奨で、新しい compaction では適用されません。設定から削除してください。');
+    } catch { /* Observational warnings must not prevent startup. */ }
+  }
+  // Shared construction inputs; each compaction fork gets its own loader.
+  const sessionInputs = {
+    cwd: options.cwd,
+    agentDir: authContext.agentDir,
+    modelRuntime: authContext.modelRuntime,
+    model: resolved.model,
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    settingsManager,
+    ...(options.builtinTools === false ? { noTools: 'builtin' as const } : {}),
+    customTools: uniquePiTools(
+      options.customTools ? toPiCodingAgentTools(options.customTools) : [],
+      resources.extensionTools.map(toPiCodingAgentTool),
+    ),
+  };
+  let session: AgentSession | undefined;
+  const resourceLoaderOptions = {
     cwd: options.cwd,
     agentDir: authContext.agentDir,
     settingsManager,
@@ -1183,18 +1214,54 @@ async function createPiConductorSessionLocked(
       ...(options.piChunkedCompaction?.enabled === false
         ? []
         : [
-            createChunkedCompactionExtension({
-              chunkTokens: options.piChunkedCompaction?.chunkTokens,
-              retry: settingsManager.getRetrySettings(),
-              onRetryEvent: options.onRetryEvent,
+            createForkedWorkStateCompactionExtension({
+              getSession: () => session,
+              createSession: async (branch, leafId) => {
+                const main = session;
+                if (!main || !main.model) throw new Error('Missing conductor session or model.');
+                return createCompactionBranchSession({
+                  cwd: options.cwd, branch, leafId, mainSessionId: main.sessionId,
+                  createSession: async forkManager => {
+                    // Retry and automatic compaction are mutable SettingsManager
+                    // state. Never let a fork toggle the live conductor's copy.
+                    const forkSettings = SettingsManager.inMemory(structuredClone(settingsManager.getSettings()));
+                    forkSettings.setProjectTrusted(settingsManager.isProjectTrusted());
+                    forkSettings.setCompactionEnabled(false);
+                    forkSettings.setRetryEnabled(false);
+                    const loader = new DefaultResourceLoader({ ...resourceLoaderOptions, settingsManager: forkSettings });
+                    await loader.reload();
+                    const { session: fork } = await createAgentSession({
+                      ...sessionInputs, model: main.model, thinkingLevel: main.thinkingLevel,
+                      settingsManager: forkSettings, resourceLoader: loader, sessionManager: forkManager,
+                      sessionStartEvent: { type: 'session_start', reason: 'fork', previousSessionFile: main.sessionFile },
+                    });
+                    try {
+                      const startup: PiMcpStartupState = {};
+                      await fork.bindExtensions({
+                        mode: 'rpc', uiContext: createPiHeadlessExtensionUi(startup),
+                        onError: error => { if (error.extensionPath.includes('mcp')) startup.error = `Pi MCP extension failed during ${error.event}: ${error.error}`; },
+                      });
+                      await observePiMcpStartup(fork, piInternalExtensions ? options.mcpServers : undefined, startup);
+                      if (startup.error) throw new Error(startup.error);
+                      fork.setActiveToolsByName(main.getActiveToolNames());
+                      return fork;
+                    } catch (error) {
+                      try { await disposeCompactionBranchSession(fork); }
+                      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Compaction fork setup and cleanup failed.'); }
+                      throw error;
+                    }
+                  },
+                });
+              },
+              onCompactionEvent: options.onCompactionEvent,
               failureState: chunkedCompactionFailureState,
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),
       createPiCompactionTelemetryExtension(options.onCompactionEvent),
     ],
-  });
-  let session: AgentSession | undefined;
+  };
+  const resourceLoader = new DefaultResourceLoader(resourceLoaderOptions);
   try {
     await resourceLoader.reload();
     applyPiHeadlessSettings(settingsManager, headlessSettingsOverrides);
@@ -1209,21 +1276,9 @@ async function createPiConductorSessionLocked(
     }
     const mcpStartupState: PiMcpStartupState = {};
     const result = await createAgentSession({
-      cwd: options.cwd,
-      agentDir: authContext.agentDir,
-      modelRuntime: authContext.modelRuntime,
-      model: resolved.model,
-      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      ...sessionInputs,
       sessionManager,
-      settingsManager,
       resourceLoader,
-      // Profile-controlled: when disabled, keep repository operations in
-      // worker ACP sessions and expose only harness/MCP/extension tools.
-      ...(options.builtinTools === false ? { noTools: 'builtin' as const } : {}),
-      customTools: uniquePiTools(
-        options.customTools ? toPiCodingAgentTools(options.customTools) : [],
-        resources.extensionTools.map(toPiCodingAgentTool),
-      ),
       sessionStartEvent: {
         type: 'session_start',
         reason,

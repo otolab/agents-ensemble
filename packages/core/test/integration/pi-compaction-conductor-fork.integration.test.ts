@@ -1,0 +1,555 @@
+// Offline representative conductor: inspect its existing creation inputs and use a
+// separately loaded extension runtime for the official history fork.
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { AgentSession, CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent';
+import type { Context } from '@earendil-works/pi-ai';
+import { estimateContextTokens, estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
+
+const capture = vi.hoisted(() => ({ sessionOptions: undefined as CreateAgentSessionOptions | undefined, loaderOptions: undefined as any, contexts: [] as Context[] }));
+vi.mock('@earendil-works/pi-coding-agent', async importOriginal => {
+  const sdk = await importOriginal<typeof import('@earendil-works/pi-coding-agent')>();
+  return {
+    ...sdk,
+    DefaultResourceLoader: class extends sdk.DefaultResourceLoader {
+      constructor(options: ConstructorParameters<typeof sdk.DefaultResourceLoader>[0]) {
+        super(options);
+        capture.loaderOptions = options;
+      }
+    },
+    createAgentSession: async (options?: CreateAgentSessionOptions) => {
+      capture.sessionOptions = options;
+      const result = await sdk.createAgentSession(options);
+      if (process.env.ISSUE_992_BUDGET_TRACE === '1' && options?.sessionManager && !options.sessionManager.isPersisted()) {
+        const stream = result.session.agent.streamFunction;
+        result.session.agent.streamFunction = (model, context, streamOptions) => {
+          capture.contexts.push(structuredClone(context));
+          return stream(model, context, streamOptions);
+        };
+      }
+      return result;
+    },
+  };
+});
+import { createAgentSession, DefaultResourceLoader, estimateTokens } from '@earendil-works/pi-coding-agent';
+import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { createCompactionBranchSession, disposeCompactionBranchSession } from '../../src/pi-extensions/chunked-compaction/branch-session.js';
+
+let root = '';
+let conductor: PiConductorAgent | undefined;
+let fork: AgentSession | undefined;
+afterEach(async () => {
+  fork?.dispose(); fork = undefined;
+  await conductor?.close(); conductor = undefined;
+  capture.sessionOptions = undefined; capture.loaderOptions = undefined; capture.contexts.length = 0;
+  vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks();
+  if (root) await rm(root, { recursive: true, force: true });
+  root = '';
+});
+function textSse(text: string, stopReason = 'end_turn', inputTokens = 10, outputTokens = 2) {
+  const events = [
+    ['message_start', { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet-4-6', stop_reason: null, usage: { input_tokens: inputTokens, output_tokens: 0 } } }],
+    ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }],
+    ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+    ['message_delta', { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: outputTokens } }],
+    ['message_stop', { type: 'message_stop' }],
+  ];
+  return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+}
+it('keeps the actual conductor usable and compares its request prefix with a fresh loader', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-history-fork-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  const bodies: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    if (bodies.length >= 3) throw new Error('Unexpected request');
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(textSse(['Synthetic normal.', 'Synthetic summary.', 'Synthetic continuation.'][bodies.length - 1]!), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low' });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic original task.')).status).toBe('finished');
+  const branch = structuredClone(main.sessionManager.getBranch());
+  const id = main.sessionId; const file = main.sessionFile;
+  const disposeMain = vi.spyOn(main, 'dispose');
+  const loaderOptions = capture.loaderOptions;
+  const options = capture.sessionOptions!;
+  fork = await createCompactionBranchSession({ cwd: root, branch, leafId: main.sessionManager.getLeafId()!, mainSessionId: id, createSession: async sessionManager => {
+    const loader = new DefaultResourceLoader(loaderOptions);
+    await loader.reload();
+    const { session } = await createAgentSession({ ...options, resourceLoader: loader, sessionManager, sessionStartEvent: { type: 'session_start', reason: 'fork', previousSessionFile: file } });
+    try { await session.bindExtensions({}); } catch (error) { session.dispose(); throw error; }
+    return session;
+  } });
+  await fork.prompt('Synthetic summary request.');
+  const normal = bodies[0]; const summary = bodies[1];
+  expect(summary.system).toEqual(normal.system);
+  // Anthropic moves its automatic cache breakpoint as conversation advances:
+  // the textual prefix is preserved, but the provider payload is not identical.
+  expect(normal.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' });
+  expect(summary.messages[0].content[0].cache_control).toBeUndefined();
+  const withoutCacheControl = (messages: any[]) => messages.map(message => ({
+    ...message,
+    content: message.content.map(({ cache_control: _cacheControl, ...block }: any) => block),
+  }));
+  expect(withoutCacheControl(summary.messages.slice(0, normal.messages.length))).toEqual(withoutCacheControl(normal.messages));
+  expect(summary.tools).toEqual(normal.tools);
+  expect(summary.model).toBe(normal.model);
+  expect(summary.prompt_cache_key).toBeUndefined();
+  expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
+  expect(main.sessionManager.getBranch()).toEqual(branch);
+  expect(disposeMain).not.toHaveBeenCalled();
+  await disposeCompactionBranchSession(fork); fork = undefined;
+  expect((await conductor.send('Synthetic normal continuation.')).status).toBe('finished');
+  expect(bodies).toHaveLength(3);
+  expect(JSON.stringify(bodies[2])).not.toContain('Synthetic summary request.');
+  expect(disposeMain).not.toHaveBeenCalled();
+});
+
+it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (failed stage: %s)', async failedStage => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-work-state-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  const bodies: any[] = []; const events: any[] = []; const warnings: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    if (bodies.length >= 5) throw new Error('Unexpected request');
+    const body = JSON.parse(String(init?.body)); bodies.push(body);
+    const text = bodies.length === 1 ? 'Synthetic initial answer.'
+      : bodies.length === 2 ? JSON.stringify({ topics: [{ text: 'Synthetic topic.', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'Synthetic earlier continuation.', activeInstructions: 'Synthetic earlier instructions.' })
+        : bodies.length === 3 ? 'Synthetic current continuation.' : 'Synthetic explicit instructions.';
+    return new Response(textSse(text, failedStage && bodies.length === failedStage + 1 ? 'max_tokens' : 'end_turn'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piChunkedCompaction: { chunkTokens: 1234 }, onWarning: message => warnings.push(message), onCompactionEvent: event => events.push(event) });
+  expect(warnings.some(message => message.includes('chunkTokens') && message.includes('適用されません'))).toBe(true);
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
+  const manager = main.sessionManager;
+  const timestamp = Date.now();
+  manager.appendMessage({ role: 'user', content: 'Synthetic earlier work.', timestamp });
+  manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Synthetic earlier result.' }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  manager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp });
+  main.refreshContext();
+  const before = structuredClone(manager.getBranch()); const id = main.sessionId; const file = main.sessionFile;
+  const autoCompaction = main.autoCompactionEnabled; const autoRetry = main.autoRetryEnabled;
+  const disposeMain = vi.spyOn(main, 'dispose');
+  if (failedStage) {
+    await expect(main.compact()).rejects.toThrow();
+    expect(manager.getBranch()).toEqual(before);
+    expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual([...Array(failedStage - 1).fill('success'), 'non-stop']);
+    expect(bodies).toHaveLength(failedStage + 1);
+  } else {
+    const result = await main.compact();
+    expect(result.summary).toContain('Synthetic topic.');
+    expect(result.summary).toContain('Synthetic current continuation.');
+    expect(result.summary).toContain('Synthetic explicit instructions.');
+    expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+    expect(events.some(event => event.type === 'state' && event.targetTokens === 4000)).toBe(true);
+    expect(bodies).toHaveLength(4);
+    expect(bodies[1].system).toEqual(bodies[2].system);
+    expect(bodies[1].tools).toEqual(bodies[2].tools);
+    expect(JSON.stringify(bodies[1].messages.slice(0, -1))).toContain('Synthetic earlier work.');
+    expect(JSON.stringify(bodies[1].messages.slice(0, -1))).not.toContain('Synthetic recent work.');
+    expect(JSON.stringify(bodies[2].messages.slice(0, -1))).toContain('Synthetic recent work.');
+    expect(JSON.stringify(bodies[2].messages.slice(0, -1))).not.toContain('Synthetic earlier work.');
+    expect(JSON.stringify(bodies[2].messages.at(-1))).toContain('Synthetic earlier instructions.');
+  }
+  expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
+  expect(main.autoCompactionEnabled).toBe(autoCompaction);
+  expect(main.autoRetryEnabled).toBe(autoRetry);
+  expect(disposeMain).not.toHaveBeenCalled();
+  const end = events.find(event => event.type === 'end');
+  expect(end.elapsedMs).toBeGreaterThanOrEqual(0);
+  const startedStages = failedStage || 3;
+  expect(end.providerUsage).toMatchObject({ inputSemantics: 'noncache', startedStages, observedStages: startedStages, allStartedStagesReported: true, inputTokens: startedStages * 10, outputTokens: startedStages * 2 });
+});
+
+it('aborts a pending fork request without saving an intermediate checkpoint', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-abort-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  let count = 0; let started!: () => void;
+  const requestStarted = new Promise<void>(resolve => { started = resolve; });
+  const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    count++;
+    if (count === 1) return new Response(textSse('Synthetic initial answer.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    if (count > 2) throw new Error('Unexpected request after abort');
+    started();
+    return await new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) reject(new DOMException('Aborted', 'AbortError'));
+      else signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp: Date.now() });
+  main.refreshContext();
+  const branch = structuredClone(main.sessionManager.getBranch());
+  const autoRetry = main.autoRetryEnabled; const autoCompaction = main.autoCompactionEnabled;
+  const compact = main.compact();
+  await requestStarted;
+  main.abortCompaction();
+  await expect(compact).rejects.toThrow();
+  expect(count).toBe(2);
+  expect(main.sessionManager.getBranch()).toEqual(branch);
+  expect(main.autoRetryEnabled).toBe(autoRetry); expect(main.autoCompactionEnabled).toBe(autoCompaction);
+  expect(events.some(event => event.type === 'stage' && event.diagnostic.outcome === 'aborted')).toBe(true);
+});
+
+it.each([
+  { input: 175_000, output: 12_400, succeeds: true },
+  { input: 197_000, output: 2_000, succeeds: false },
+])('handles a manual high-thinking boundary with keepRecent=1 ($input/$output)', async ({ input, output, succeeds }) => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-budget-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  const bodies: any[] = []; const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    if (bodies.length >= 4) throw new Error('Unexpected request');
+    const body = JSON.parse(String(init?.body)); bodies.push(body);
+    const text = bodies.length === 1 ? 'Synthetic initial answer.' : bodies.length === 2
+      ? JSON.stringify({ topics: [{ text: 'Synthetic topic.', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'Earlier continuation.', activeInstructions: 'Earlier instructions.' }) : 'Synthetic section.';
+    return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic task.')).status).toBe('finished');
+  const timestamp = Date.now();
+  const inputChars = succeeds ? 600_000 : 700_000;
+  main.sessionManager.appendMessage({ role: 'user', content: 'x'.repeat(inputChars), timestamp });
+  const beforeCompletionUsage = main.getContextUsage();
+  main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(output * 3) }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'stop', timestamp, usage: { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp }); main.refreshContext();
+  const before = structuredClone(main.sessionManager.getBranch());
+  const beforeUsage = main.getContextUsage();
+  const compactionSettings = main.settingsManager.getCompactionSettings(main.model);
+  if (succeeds) {
+    expect(beforeCompletionUsage!.tokens!).toBeLessThan(main.model!.contextWindow - compactionSettings.reserveTokens);
+  }
+  if (succeeds) {
+    const result = await main.compact();
+    expect(result.summary).toContain('Synthetic topic.');
+    expect(bodies).toHaveLength(4);
+    for (const body of bodies.slice(1)) expect(body.max_tokens).toBeGreaterThan(body.thinking.budget_tokens);
+  } else {
+    await expect(main.compact()).rejects.toThrow();
+    await expect(main.compact()).rejects.toThrow();
+    expect(main.sessionManager.getBranch()).toEqual(before);
+    expect(events.filter(event => event.type === 'stage' && event.diagnostic.outcome === 'request-constraint')).toHaveLength(2);
+    expect(bodies).toHaveLength(1);
+  }
+  if (process.env.ISSUE_992_BUDGET_TRACE === '1') {
+    const stages = capture.contexts.map((context, index) => {
+      const last = context.messages.at(-1)!;
+      const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
+      const metadata = prompt.split('\n').find(line => line.startsWith('{"version":1,')) ?? '';
+      const metadataValue = metadata ? JSON.parse(metadata) : {};
+      return { stage: events.filter(event => event.type === 'stage')[index]?.diagnostic, prefixEstimate: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), fullEstimate: estimateContextTokens(context), promptChars: prompt.length, promptEstimatedTokens: estimateTextTokens(prompt), metadataChars: metadata.length, metadataEstimatedTokens: estimateTextTokens(metadata), retained: metadataValue.retained, logicalPrefixMessages: metadataValue.logicalPrefixMessages };
+    });
+    console.log('Synthetic budget trace:', JSON.stringify({ input, output, succeeds, model: { contextWindow: main.model?.contextWindow, maxTokens: main.model?.maxTokens }, beforeCompletionUsage, beforeUsage, compactionSettings, stages }));
+  }
+});
+
+it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as const)('uses default retention and the latest usage (%s)', async mode => {
+  const nearLimit = mode === 'auto-limit'; const trailing = mode.startsWith('manual'); const overflow = mode === 'manual-overflow';
+  const trace = process.env.ISSUE_992_BUDGET_TRACE === '1';
+  vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1'); // Capture synthetic fork contexts, not request bodies or headers.
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-auto-budget-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
+  const events: any[] = []; const requests: { kind: string; max?: number; thinking?: number }[] = [];
+  let normalRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    const last = body.messages.at(-1);
+    const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
+    const kind = prompt.includes('Update the topic state') ? 'topics'
+      : prompt.includes('Rebuild continuation information') ? 'continuation'
+        : prompt.includes('Extract explicit user instructions') ? 'instructions' : 'main';
+    requests.push({ kind, max: body.max_tokens, thinking: body.thinking?.budget_tokens });
+    if (kind === 'topics') {
+      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
+      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
+      const topic = { text: 'Synthetic topic.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) };
+      return new Response(textSse(JSON.stringify({ topics: [topic], cutContinuation: 'Earlier continuation.', activeInstructions: 'Earlier instructions.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (kind !== 'main') return new Response(textSse('Synthetic section.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    normalRequests++;
+    const text = normalRequests === 2 ? 'y'.repeat(nearLimit ? 57_000 : trailing ? 6_000 : 37_200) : 'Synthetic normal answer.';
+    const input = normalRequests === 2 ? (nearLimit ? 180_000 : 175_000) : 10;
+    const output = normalRequests === 2 ? (nearLimit ? 19_000 : trailing ? 2_000 : 12_400) : 2;
+    return new Response(textSse(text, 'end_turn', input, output), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect(main.settingsManager.getCompactionSettings(main.model)).toMatchObject({ enabled: true, keepRecentTokens: 20_000, reserveTokens: 16_384 });
+  const id = main.sessionId; const file = main.sessionFile; const disposeMain = vi.spyOn(main, 'dispose');
+  expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
+  const firstBranch = structuredClone(main.sessionManager.getBranch());
+  expect((await conductor.send('x'.repeat(600_000))).status).toBe('finished');
+  expect(requests[1]!.max!).toBeGreaterThanOrEqual(nearLimit ? 19_000 : trailing ? 2_000 : 12_400);
+  let trailingUsage: ReturnType<AgentSession['getContextUsage']> = undefined;
+  if (trailing) {
+    expect(main.getContextUsage()?.tokens).toBe(177_000);
+    main.sessionManager.appendMessage({ role: 'user', content: 'z'.repeat(overflow ? 750_000 : 65_000), timestamp: Date.now() });
+    main.refreshContext();
+    trailingUsage = main.getContextUsage();
+    expect(trailingUsage?.tokens).toBe(overflow ? 364_500 : 193_250); // Pi uses chars/4 after the latest usage.
+    const beforeManual = structuredClone(main.sessionManager.getBranch());
+    if (overflow) {
+      await expect(main.compact()).rejects.toThrow();
+      expect(main.sessionManager.getBranch()).toEqual(beforeManual);
+      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'request-constraint']);
+      expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics']);
+    } else {
+      await main.compact();
+      expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
+      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+      expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
+    }
+  } else {
+    expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+    const compactions = main.sessionManager.getBranch().filter(entry => entry.type === 'compaction');
+    expect(compactions).toHaveLength(1);
+    const kept = main.sessionManager.getEntry(compactions[0]!.firstKeptEntryId);
+    expect(kept?.type === 'message' && kept.message.role).toBe('user');
+    const keptText = kept?.type === 'message' && kept.message.role === 'user' ? kept.message.content : '';
+    expect((typeof keptText === 'string' ? keptText : keptText.map(block => block.type === 'text' ? block.text : '').join('')).length).toBe(600_000);
+    expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
+    expect(main.sessionManager.getBranch().slice(0, firstBranch.length)).toEqual(firstBranch);
+    expect((await conductor.send('Synthetic post-compaction continuation.')).status).toBe('finished');
+  }
+  expect(capture.contexts).toHaveLength(overflow ? 2 : 3);
+  for (const [index, context] of capture.contexts.entries()) {
+    // Selected history invalidates provider usage for the original full prefix.
+    const estimate = estimateContextTokens(context);
+    expect(estimate.usageTokens).toBe(0);
+    expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimate.tokens);
+  }
+  const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
+  const continuationPrefix = JSON.stringify(capture.contexts[1]!.messages.slice(0, -1));
+  if (overflow) {
+    expect(topicPrefix).toContain('x'.repeat(1_000));
+    expect(continuationPrefix).toContain('z'.repeat(1_000));
+  } else {
+    expect(topicPrefix).not.toContain('x'.repeat(1_000));
+    expect(continuationPrefix).toContain('x'.repeat(1_000));
+  }
+  if (!overflow) expect(capture.contexts[1]!.messages.slice(0, -1)).toEqual(capture.contexts[2]!.messages.slice(0, -1));
+  expect(JSON.stringify(capture.contexts[1]!.messages.at(-1))).toContain('Earlier instructions.');
+  if (!overflow) expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('Earlier instructions.');
+  expect(events.some(event => event.type === 'start' && event.reason === (trailing ? 'manual' : 'threshold'))).toBe(true);
+  expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
+  expect(main.autoCompactionEnabled).toBe(true); expect(disposeMain).not.toHaveBeenCalled();
+  expect(main.settingsManager.getCompactionSettings(main.model)).toMatchObject({ enabled: true, keepRecentTokens: 20_000, reserveTokens: 16_384 });
+  if (trace) console.log('Synthetic auto budget trace:', JSON.stringify({ mode, trailingUsage, requests, stages: capture.contexts.map((context, index) => {
+    const last = context.messages.at(-1)!;
+    const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
+    const line = prompt.split('\n').find(value => value.startsWith('{"version":1,'));
+    return { prefix: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), full: estimateContextTokens(context), retained: line && JSON.parse(line).retained, diagnostic: events.filter(event => event.type === 'stage')[index]?.diagnostic };
+  }) }));
+});
+
+it('compacts accumulated ordinary turns while keeping the default recent suffix', async () => {
+  const trace = process.env.ISSUE_992_BUDGET_TRACE === '1';
+  vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1');
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-many-turns-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
+  let requests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    requests++;
+    const body = JSON.parse(String(init?.body));
+    const last = body.messages.at(-1);
+    const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
+    if (prompt.includes('Update the topic state')) {
+      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
+      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
+      const topics = [{ text: 'Synthetic accumulated work.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) }];
+      return new Response(textSse(JSON.stringify({ topics, cutContinuation: 'Earlier work.', activeInstructions: 'Preserve previous instructions.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return new Response(textSse('Synthetic section.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low' });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect(main.settingsManager.getCompactionSettings(main.model)).toMatchObject({ keepRecentTokens: 20_000, reserveTokens: 16_384 });
+  expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
+  const manager = main.sessionManager; const timestamp = Date.now(); const turnIds: string[] = [];
+  for (let index = 0; index < 40; index++) {
+    turnIds.push(manager.appendMessage({ role: 'user', content: `Synthetic-turn-${String(index).padStart(2, '0')}: ${'x'.repeat(4_000)}`, timestamp }));
+    manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: `Synthetic-result-${index}: ${'y'.repeat(800)}` }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  }
+  main.refreshContext();
+  const beforeBranch = structuredClone(manager.getBranch());
+  const beforeProjection = manager.buildSessionProjection();
+  const beforeEstimate = beforeProjection.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+  const result = await main.compact();
+  const cut = beforeBranch.findIndex(entry => entry.id === result.firstKeptEntryId);
+  const compressed = turnIds.filter(id => beforeBranch.findIndex(entry => entry.id === id) < cut);
+  const retained = turnIds.filter(id => beforeBranch.findIndex(entry => entry.id === id) >= cut);
+  expect(compressed.length).toBeGreaterThan(10); expect(retained.length).toBeGreaterThan(10);
+  expect(capture.contexts).toHaveLength(3);
+  const topicsPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
+  const laterPrefix = JSON.stringify(capture.contexts[1]!.messages.slice(0, -1));
+  for (const [index, id] of turnIds.entries()) {
+    const marker = `Synthetic-turn-${String(index).padStart(2, '0')}:`;
+    expect(topicsPrefix.includes(marker)).toBe(compressed.includes(id));
+    expect(laterPrefix.includes(marker)).toBe(retained.includes(id));
+  }
+  const afterProjection = manager.buildSessionProjection();
+  const afterEstimate = afterProjection.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+  expect(afterEstimate).toBeLessThan(beforeEstimate * 0.7);
+  expect(manager.getBranch().slice(0, beforeBranch.length)).toEqual(beforeBranch);
+  expect(result.summary).toContain('Synthetic accumulated work.');
+  expect(requests).toBe(4);
+  if (trace) console.log('Synthetic accumulated-turn projection:', JSON.stringify({ compressedTurns: compressed.length, retainedTurns: retained.length, beforeEstimate, afterEstimate, topicInput: estimateContextTokens(capture.contexts[0]!).tokens }));
+});
+
+it('gives Continuation the retained completion, cancellation, and policy change after Pi cut', async () => {
+  vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1');
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-continuation-cut-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
+  const kinds: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    const last = body.messages.at(-1);
+    const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
+    const kind = prompt.includes('Update the topic state') ? 'topics'
+      : prompt.includes('Rebuild continuation information') ? 'continuation'
+        : prompt.includes('Extract explicit user instructions') ? 'instructions' : 'main';
+    kinds.push(kind);
+    if (kind === 'topics') {
+      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
+      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
+      return new Response(textSse(JSON.stringify({ topics: [{ text: 'Earlier synthetic work.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) }], cutContinuation: 'A is in progress; B is active.', activeInstructions: 'Use policy A; always use --strict and --safety.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    const text = kind === 'continuation' ? 'A completed. B cancelled. Policy B is current.'
+      : kind === 'instructions' ? 'Use policy B; always use --strict and --safety.' : 'A is in progress. B is active. Use policy A.';
+    return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low' });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect(main.settingsManager.getCompactionSettings(main.model).keepRecentTokens).toBe(20_000);
+  expect((await conductor.send('Initial state: A is in progress; B is active; use policy A.')).status).toBe('finished');
+  const manager = main.sessionManager;
+  const initial = manager.getBranch().find(entry => entry.type === 'message' && entry.message.role === 'user')!;
+  manager.appendCompaction('## Topics\n{"topics":[{"text":"Prior topic.","workUnitStartEntryIds":[],"unindexed":true}]}\n\n## Continuation\nPrevious work.\n\n## Explicit Instructions\nAlways use --safety.', initial.id, 100, { readFiles: ['old-read.ts'], modifiedFiles: ['old-edit.ts'] }, true);
+  const timestamp = Date.now();
+  manager.appendMessage({ role: 'user', content: 'New explicit instruction: always use --strict.', timestamp });
+  const retainedStart = manager.appendMessage({ role: 'user', content: 'x'.repeat(90_000), timestamp });
+  const changes = manager.appendMessage({ role: 'user', content: 'A completed. Cancel B. Replace policy A with policy B.', timestamp });
+  const confirmation = manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'A completed. B cancelled. Policy B is current.' }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  main.refreshContext();
+  const before = structuredClone(manager.getBranch());
+  const result = await main.compact();
+  expect(result.firstKeptEntryId).toBe(retainedStart);
+  expect(before.findIndex(entry => entry.id === changes)).toBeGreaterThan(before.findIndex(entry => entry.id === result.firstKeptEntryId));
+  expect(before.findIndex(entry => entry.id === confirmation)).toBeGreaterThan(before.findIndex(entry => entry.id === changes));
+  expect(kinds).toEqual(['main', 'topics', 'continuation', 'instructions']);
+  expect(capture.contexts).toHaveLength(3);
+  const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
+  expect(topicPrefix).toContain('always use --strict');
+  expect(topicPrefix).toContain('--safety');
+  expect(topicPrefix).not.toContain('A completed. Cancel B.');
+  const continuation = capture.contexts[1]!;
+  expect(capture.contexts[1]!.messages.slice(0, -1)).toEqual(capture.contexts[2]!.messages.slice(0, -1));
+  expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('always use --strict');
+  expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('--safety');
+  expect(JSON.stringify(continuation.messages.slice(0, -1))).toContain('A completed. Cancel B. Replace policy A with policy B.');
+  expect(JSON.stringify(continuation.messages.slice(0, -1))).toContain('A completed. B cancelled. Policy B is current.');
+  const prompt = JSON.stringify(continuation.messages.at(-1));
+  expect(prompt).toContain('suffix for the current continuation and latest explicit instructions');
+  expect(prompt).toContain('Rebuild continuation information for the latest work only');
+  expect(prompt).toContain('always use --strict');
+  expect(result.summary).toContain('A completed. B cancelled. Policy B is current.'); // The stub, not an LLM, produced this.
+  expect(result.summary).toContain('Use policy B; always use --strict and --safety.');
+  expect(result.details).toMatchObject({ readFiles: ['old-read.ts'], modifiedFiles: ['old-edit.ts'] });
+  const projectionIds = manager.buildSessionProjection().entries.map(entry => entry.sourceEntry.id);
+  expect(projectionIds).toContain(changes); expect(projectionIds).toContain(confirmation);
+});
+
+it('delegates to Pi without work-state stages when disabled', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-compaction-disabled-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  const bodies: any[] = []; const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(textSse('Synthetic Pi summary.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piChunkedCompaction: { enabled: false }, onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic task.')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp: Date.now() }); main.refreshContext();
+  const result = await main.compact();
+  expect(result.summary).toContain('Synthetic Pi summary.');
+  expect(bodies).toHaveLength(2);
+  expect(events.some(event => event.type === 'stage' || event.type === 'state')).toBe(false);
+});
+
+it('keeps a local MCP tool declared and shuts down only the fork connections', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-mcp-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  const counts = join(root, 'mcp-counts'); const server = join(root, 'fixture.cjs');
+  await writeFile(server, `
+const fs = require('node:fs'); const readline = require('node:readline');
+const log = ${JSON.stringify(counts)}; fs.appendFileSync(log, 'start\\n');
+process.on('exit', () => fs.appendFileSync(log, 'exit\\n'));
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const req = JSON.parse(line); if (req.id === undefined) return;
+  const result = req.method === 'initialize' ? { protocolVersion: req.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+    : req.method === 'tools/list' ? { tools: [{ name: 'lookup', description: 'Synthetic MCP lookup.', inputSchema: { type: 'object', properties: {} } }] }
+    : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\\n');
+});
+`);
+  const bodies: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    if (bodies.length >= 4) throw new Error('Unexpected request');
+    bodies.push(JSON.parse(String(init?.body)));
+    const text = bodies.length === 1 ? 'Synthetic initial answer.' : bodies.length === 2
+      ? JSON.stringify({ topics: [{ text: 'Synthetic topic.', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'Earlier continuation.', activeInstructions: 'Earlier instructions.' }) : 'Synthetic section.';
+    return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', operatorPiMcpMode: 'direct', mcpServers: { fixture: { type: 'stdio', command: process.execPath, args: [server] } } });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Synthetic task.')).status).toBe('finished');
+  expect(bodies[0].tools.some((tool: any) => tool.name === 'mcp__fixture__lookup')).toBe(true);
+  main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp: Date.now() }); main.refreshContext();
+  const active = main.getActiveToolNames();
+  await main.compact();
+  expect(bodies).toHaveLength(4);
+  for (const body of bodies.slice(1)) expect(body.tools).toEqual(bodies[0].tools);
+  expect(main.getActiveToolNames()).toEqual(active);
+  await vi.waitFor(async () => {
+    const lines = (await readFile(counts, 'utf8')).trim().split('\n');
+    expect(lines.filter(line => line === 'start')).toHaveLength(2);
+    expect(lines.filter(line => line === 'exit')).toHaveLength(1);
+  });
+  await conductor.close(); conductor = undefined;
+  await vi.waitFor(async () => expect((await readFile(counts, 'utf8')).trim().split('\n').filter(line => line === 'exit')).toHaveLength(2));
+});

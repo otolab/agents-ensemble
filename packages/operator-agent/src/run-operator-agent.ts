@@ -300,6 +300,7 @@ export async function runOperatorAgent(
       : {}),
     ...(runtime.backend === 'pi'
       ? {
+          onWarning: (message: string) => ttyChannels.harness(`operator: ${escapeTerminalControlCharacters(message)}`),
           onRetryEvent: (event: Parameters<NonNullable<ConductorAgentCreateOptions['onRetryEvent']>>[0]) => {
             piActivity.listener?.({ kind: 'retry', value: event });
             switch (event.type) {
@@ -335,12 +336,47 @@ export async function runOperatorAgent(
           onCompactionEvent: (event) => {
             piActivity.listener?.({ kind: 'compaction', value: event });
             const reason = { manual: '手動', threshold: '自動', overflow: 'context 超過' }[event.reason];
+            if (event.type === 'end' && (event.elapsedMs !== undefined || event.providerUsage)) {
+              const fields: string[] = [];
+              if (event.elapsedMs !== undefined) fields.push(`elapsedMs=${event.elapsedMs}`);
+              const usage = event.providerUsage;
+              if (usage) {
+                fields.push(`providerInputSemantics=${usage.inputSemantics}`, `providerStages=${usage.observedStages}/${usage.startedStages}`);
+                if (usage.inputTokens !== undefined) fields.push(`providerInput=${usage.inputTokens}`);
+                if (usage.outputTokens !== undefined) fields.push(`providerOutput=${usage.outputTokens}`);
+                if (usage.cacheReadTokens !== undefined) fields.push(`providerCacheRead=${usage.cacheReadTokens}`);
+                if (usage.cacheWriteTokens !== undefined) fields.push(`providerCacheWrite=${usage.cacheWriteTokens}`);
+                if (usage.reasoningTokens !== undefined) fields.push(`providerReasoning=${usage.reasoningTokens}`);
+              }
+              ttyChannels.harness(`operator: compaction end ${fields.join(' ')}`);
+            }
             if (event.type === 'input') {
               ttyChannels.harness(
                 `operator: compaction 入力診断（${reason}、対象 ${event.messagesToSummarize} 件、推定 ${event.estimatedTokens} tokens、圧縮前 ${event.tokensBefore} tokens、分割ターン ${event.isSplitTurn ? 'あり' : 'なし'}）`,
               );
             } else if (event.type === 'start') {
               ttyChannels.harness(`operator: compaction 開始（${reason}）`);
+            } else if (event.type === 'stage') {
+              const d = event.diagnostic;
+              const fields = [`stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${event.requestedMaxTokens}`];
+              if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
+              if (d.request) {
+                fields.push(`requestCapField=${d.request.capField}`);
+                if (d.request.maxTokens !== undefined) fields.push(`requestMaxTokens=${d.request.maxTokens}`);
+                if (d.request.thinkingBudgetTokens !== undefined) fields.push(`requestThinkingBudget=${d.request.thinkingBudgetTokens}`);
+                if (d.request.maxTokens !== undefined && d.request.thinkingBudgetTokens !== undefined) fields.push(`requestAnswerRoomIfThinkingFull=${d.request.maxTokens - d.request.thinkingBudgetTokens}`);
+              }
+              if (d.usage) {
+                fields.push(`providerInputSemantics=${d.usage.inputSemantics}`);
+                if (d.usage.inputTokens !== undefined) fields.push(`providerInput=${d.usage.inputTokens}`);
+                if (d.usage.outputTokens !== undefined) fields.push(`providerOutput=${d.usage.outputTokens}`);
+                if (d.usage.cacheReadTokens !== undefined) fields.push(`providerCacheRead=${d.usage.cacheReadTokens}`);
+                if (d.usage.cacheWriteTokens !== undefined) fields.push(`providerCacheWrite=${d.usage.cacheWriteTokens}`);
+                if (d.usage.reasoningTokens !== undefined) fields.push(`providerReasoning=${d.usage.reasoningTokens}`);
+              }
+              ttyChannels.harness(`operator: compaction stage ${fields.join(' ')}`);
+            } else if (event.type === 'state') {
+              ttyChannels.harness(`operator: compaction state estimatedTokens=${event.estimatedTokens} targetTokens=${event.targetTokens} targetRatio=${event.targetRatio.toFixed(3)}`);
             } else if (event.outcome === 'success') {
               compactionCount += 1;
               const tokens = event.tokensBefore === undefined ? '' : `、圧縮前 ${event.tokensBefore} tokens`;

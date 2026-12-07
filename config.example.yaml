@@ -32,10 +32,10 @@ conductor:
   pi:
     agentDir: ~/.ensemble/pi
     projectDir: .ensemble/pi
-    # 大きな compaction 入力だけ逐次分割して要約する（既定: 有効）。
+    # work-state compaction（既定: 有効）。false は Pi 標準に委ねる。
+    # 旧 chunkTokens は非推奨・無効。設定から削除してください。
     # chunkedCompaction:
     #   enabled: false
-    #   chunkTokens: 32000
     # models.json の apiKey: "!..." で使うキャッシュ helper と旧
     # ~/.ensemble/pi/cached-auth.sh からの移行は docs/pi-conductor-setup.md を参照。
     # 上記の各 root に settings.json / auth.json / models.json、
