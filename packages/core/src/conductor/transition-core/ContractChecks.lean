@@ -33,7 +33,7 @@ def sentAttempts
 def readyConductor : ConductorState Nat fixtureAssumption :=
   { lease := none
     agentAvailable := true
-    attention := false
+    attentionAttempt := none
     shutdown := false
     inboxBlocked := false }
 
@@ -45,6 +45,34 @@ def sendRequestResult :=
 #guard (sendRequestResult.state.lease.map fun lease => lease.2.value) == some 41
 #guard sentAttempts sendRequestResult.actions == [7]
 #guard sentPayloads sendRequestResult.actions == [41]
+
+/-- 開始・結果・確認の固定有限例。分類は外部からの入力である。 -/
+def sendStarted := stepConductor sendRequestResult.state (.sendStarted 7 (fixturePayload 5))
+def success := stepConductor sendStarted.state (.sendResult 7 .completed true none none)
+def failed := stepConductor sendStarted.state (.sendResult 7 .failed true none none)
+def unknown := stepConductor sendStarted.state (.sendResult 7 .unknown true none none)
+def earlyResult := stepConductor sendRequestResult.state (.sendResult 7 .unknown true none none)
+def staleResult := stepConductor sendStarted.state (.sendResult 8 .failed true none none)
+def staleConfirm := stepConductor failed.state (.recoveryConfirm 8)
+def matchingConfirm := stepConductor failed.state (.recoveryConfirm 7)
+def activeConfirm := stepConductor { sendStarted.state with attentionAttempt := some 7 } (.recoveryConfirm 7)
+
+#guard sendStarted.state.started == some 7
+#guard sendStarted.observations.length == 1
+#guard success.state.lease.isNone && success.state.attentionAttempt.isNone
+#guard success.state.lastResult == some (7, .completed)
+#guard failed.state.lease.isNone && failed.state.attentionAttempt == some 7
+#guard failed.state.lastResult == some (7, .failed)
+#guard unknown.state.lease.isNone && unknown.state.attentionAttempt == some 7
+#guard unknown.state.lastResult == some (7, .unknown)
+#guard earlyResult.state.lease.isNone && earlyResult.state.started.isNone
+#guard match earlyResult.observations with
+  | [.result attempt .unknown none] => attempt == 7
+  | _ => false
+#guard staleResult.state.lease.isSome && staleResult.observations.isEmpty
+#guard staleConfirm.state.attentionAttempt == some 7
+#guard matchingConfirm.state.attentionAttempt.isNone
+#guard activeConfirm.state.attentionAttempt == some 7
 
 /-- shutdown 中は send action を返さず state を変えない。 -/
 def shutdownConductor : ConductorState Nat fixtureAssumption :=
@@ -157,7 +185,7 @@ def wireFixture : Wire.Table :=
 
 /-- 有効 wire payload を受理できる状態。 -/
 def concreteReady : ConductorState Wire.Table WireValid :=
-  { lease := none, agentAvailable := true, attention := false, shutdown := false,
+  { lease := none, agentAvailable := true, attentionAttempt := none, shutdown := false,
     inboxBlocked := false }
 
 /-- 有効な wire payload は send 後の lease に保持される。 -/

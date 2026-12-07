@@ -158,7 +158,7 @@
         "agentAvailable": false,
         "attentionAttemptId": "send-failed"
       },
-      "ids": {},
+      "ids": {"send-failed": 1},
       "steps": [
         {
           "event": {
@@ -283,7 +283,8 @@
       "projection": "conductor",
       "initial": {},
       "ids": {
-        "send-a": 1
+        "send-a": 1,
+        "stale": 2
       },
       "steps": [
         {
