@@ -1,0 +1,56 @@
+import { type AssistantMessage, type Context } from '@earendil-works/pi-ai';
+import type { AgentSession } from '@earendil-works/pi-coding-agent';
+import { describe, expect, it, vi } from 'vitest';
+import { runCompactionSessionStage } from './session-stage.js';
+
+function fixture(mode: 'recorded' | 'unrecorded' | 'changed-prefix' | 'extra-user') {
+  const source = [
+    { role: 'user' as const, content: 'earlier work', timestamp: 1 },
+    { role: 'user' as const, content: 'retained work', timestamp: 2 },
+  ];
+  const snapshot = { role: 'system' as const, content: 'fork system snapshot', timestamp: 3 };
+  const prompt = { role: 'user' as const, content: 'stage prompt', timestamp: 4 };
+  const added = mode === 'extra-user' ? { role: 'user' as const, content: 'unexpected', timestamp: 3 } : snapshot;
+  const sentSource = mode === 'changed-prefix' ? [{ ...source[0], content: 'changed' }, source[1]] : source;
+  const context: Context = { messages: [...sentSource, added, prompt] };
+  const recorded = mode === 'unrecorded' ? [...source, prompt] : [...source, added, prompt];
+  const response = { role: 'assistant', content: [{ type: 'text', text: 'result' }], stopReason: 'stop' } as AssistantMessage;
+  const stream = vi.fn(async (_model: unknown, _context: Context, _options: unknown) => ({ result: async () => response }));
+  const branch = vi.fn();
+  const refreshContext = vi.fn();
+  const agent = { streamFunction: stream, convertToLlm: vi.fn(async (messages: typeof recorded) => messages) };
+  const session = {
+    agent,
+    sessionManager: { getLeafId: () => 'leaf', branch, buildSessionProjection: () => ({ messages: recorded }) },
+    setAutoRetryEnabled: vi.fn(), refreshContext,
+    prompt: async () => { await agent.streamFunction({ id: 'fixture', provider: 'fixture', api: 'openai-completions', contextWindow: 128_000, maxTokens: 4_096 }, context, {}); },
+  } as unknown as AgentSession;
+  return { session, source, snapshot, prompt, context, stream, branch, refreshContext, response };
+}
+
+describe('compaction fork selected context', () => {
+  it.each(['before-cut', 'retained'] as const)('retains only a recorded fork system snapshot with %s history', async region => {
+    const f = fixture('recorded');
+    const result = await runCompactionSessionStage({
+      session: f.session, prompt: 'stage prompt', options: { maxTokens: 100 },
+      selection: { originalPrefix: { messages: f.source }, firstKeptMessageIndex: 1, region },
+    });
+    expect(result.response).toBe(f.response);
+    expect(f.stream).toHaveBeenCalledOnce();
+    const context = f.stream.mock.calls[0]![1] as Context;
+    expect(context.messages).toEqual([f.source[region === 'before-cut' ? 0 : 1], f.snapshot, f.prompt]);
+    expect(f.branch).toHaveBeenCalledWith('leaf');
+    expect(f.refreshContext).toHaveBeenCalledOnce();
+  });
+
+  it.each(['unrecorded', 'changed-prefix', 'extra-user'] as const)('rejects %s context without streaming or keeping the fork draft', async mode => {
+    const f = fixture(mode);
+    await expect(runCompactionSessionStage({
+      session: f.session, prompt: 'stage prompt', options: { maxTokens: 100 },
+      selection: { originalPrefix: { messages: f.source }, firstKeptMessageIndex: 1, region: 'before-cut' },
+    })).rejects.toThrow('Compaction fork');
+    expect(f.stream).not.toHaveBeenCalled();
+    expect(f.branch).toHaveBeenCalledWith('leaf');
+    expect(f.refreshContext).toHaveBeenCalledOnce();
+  });
+});

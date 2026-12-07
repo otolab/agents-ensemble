@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { AssistantMessage, Context, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { normalizeContext, type AssistantMessage, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
@@ -29,12 +29,23 @@ export async function runCompactionSessionStage(input: {
       if (input.selection) {
         const { originalPrefix, firstKeptMessageIndex, region } = input.selection;
         const actualPrefix = context.messages.slice(0, -1);
-        if (!isDeepStrictEqual(actualPrefix, originalPrefix.messages) || firstKeptMessageIndex < 0 || firstKeptMessageIndex > actualPrefix.length) {
+        const originalLength = originalPrefix.messages.length;
+        const systemUpdates = actualPrefix.slice(originalLength);
+        if (!isDeepStrictEqual(actualPrefix.slice(0, originalLength), originalPrefix.messages) || firstKeptMessageIndex < 0 || firstKeptMessageIndex > originalLength || systemUpdates.some(message => message.role !== 'system')) {
           throw new Error('Compaction fork prefix changed before selection.');
         }
+        if (systemUpdates.length) {
+          // Pi can record a new system/tool snapshot when a legacy branch has
+          // none or the fork's runtime state differs. Accept only snapshots
+          // recorded on this fork, not arbitrary context-hook additions.
+          const recorded = normalizeContext({ messages: await session.agent.convertToLlm(session.sessionManager.buildSessionProjection().messages) }).messages;
+          if (!isDeepStrictEqual(recorded.slice(originalLength), context.messages.slice(originalLength))) {
+            throw new Error('Compaction fork system updates were not recorded.');
+          }
+        }
         const selected = region === 'before-cut'
-          ? actualPrefix.slice(0, firstKeptMessageIndex)
-          : [...actualPrefix.slice(0, firstKeptMessageIndex).filter(message => message.role === 'system'), ...actualPrefix.slice(firstKeptMessageIndex)];
+          ? [...actualPrefix.slice(0, firstKeptMessageIndex), ...systemUpdates]
+          : [...actualPrefix.slice(0, firstKeptMessageIndex).filter(message => message.role === 'system'), ...actualPrefix.slice(firstKeptMessageIndex, originalLength), ...systemUpdates];
         // A Pi split turn can retain an assistant as its first conversation
         // message. Give providers a user boundary without inventing source work.
         const firstConversation = selected.findIndex(message => message.role !== 'system');

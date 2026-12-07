@@ -29,8 +29,12 @@ export async function buildCompactionForkContext(input: {
   const last = recent?.type === 'message' && recent.message.role === 'assistant'
     ? recent.message
     : [...projection.messages].reverse().find(message => message.role === 'assistant');
-  if (!last || last.role !== 'assistant') throw new Error('Cannot determine the physical model for the compaction fork.');
-  const model = modelRegistry.find(last.provider, last.model);
+  // A repeated manual compaction can have only user messages since the last
+  // checkpoint. Use the currently selected physical model in that case; a
+  // virtual model without a recent routed response is still ambiguous.
+  const model = last?.role === 'assistant'
+    ? modelRegistry.find(last.provider, last.model)
+    : session.model;
   if (!model || model.api === 'pi-virtual') throw new Error('Cannot resolve the physical model for the compaction fork.');
   const transformed = session.agent.transformContext
     ? await session.agent.transformContext(projection.messages, signal)
@@ -38,7 +42,7 @@ export async function buildCompactionForkContext(input: {
   if (signal.aborted) throw new Error('Compaction aborted while preparing the fork.');
   const prefix = normalizeContext({ messages: await session.agent.convertToLlm(transformed) });
   if (signal.aborted) throw new Error('Compaction aborted while converting the fork context.');
-  const thinking = last.thinkingLevel ?? session.agent.state.thinkingLevel;
+  const thinking = (last?.role === 'assistant' ? last.thinkingLevel : undefined) ?? session.agent.state.thinkingLevel;
   const options: SimpleStreamOptions = {
     signal,
     ...(thinking && thinking !== 'off' ? { reasoning: thinking } : {}),

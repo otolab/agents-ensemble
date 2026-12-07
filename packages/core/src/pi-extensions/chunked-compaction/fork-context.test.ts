@@ -52,6 +52,23 @@ describe('compaction fork context', () => {
     expect(f.find).toHaveBeenCalledWith('test', 'physical');
   });
 
+  it('uses the selected physical model when no assistant remains after a checkpoint', async () => {
+    const f = fixture([{ role: 'user', content: 'follow-up', timestamp: 1 }]);
+    Object.defineProperty(f.session, 'model', { value: f.model });
+    const fork = await buildCompactionForkContext({ session: f.session, modelRegistry: f.modelRegistry, signal: new AbortController().signal });
+    expect(fork.model).toBe(f.model);
+    expect(fork.options.reasoning).toBe('medium');
+    expect(f.find).not.toHaveBeenCalled();
+    expect(f.prepareRequest).not.toHaveBeenCalled();
+  });
+
+  it('rejects a virtual model when no recent physical response identifies the route', async () => {
+    const f = fixture([{ role: 'user', content: 'follow-up', timestamp: 1 }]);
+    Object.defineProperty(f.session, 'model', { value: { api: 'pi-virtual' } });
+    await expect(buildCompactionForkContext({ session: f.session, modelRegistry: f.modelRegistry, signal: new AbortController().signal })).rejects.toThrow('physical model');
+    expect(f.prepareRequest).not.toHaveBeenCalled();
+  });
+
   it('rejects missing physical models and aborts without requesting a model', async () => {
     const f = fixture([assistant('stop', 'unknown')]);
     await expect(buildCompactionForkContext({ session: f.session, modelRegistry: f.modelRegistry, signal: new AbortController().signal })).rejects.toThrow('physical model');
