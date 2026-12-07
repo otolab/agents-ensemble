@@ -145,7 +145,7 @@ lake build
 lake build --wfail
 ```
 
-PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。過去の固定点を用いる trace suite は通常 CI の対象外である。
+PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。現在の tree で TS と下部契約を照合する有限 trace suite は通常 CI の対象外である。実行方法と比較範囲は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照する。
 
 transition core の JSON wire を TypeScript と Lean の間で往復する fixture test は、CI の Lean job でも実行する。ローカルでは上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。これは有限例の照合であり、全域証明ではない。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
 
