@@ -385,6 +385,16 @@ describe('shared finite trace fixture', () => {
         });
         expect(mutated.find(r => r.trace === c.id && r.step === si)?.comparison).toBe('different');
       }
+      // The shutdown gate itself must remain visible in both artificial stopped steps.
+      for (let si = 1; si <= cases[3]!.steps.length; si++) {
+        const mutated = observe(variant, synthetic, (projection, trace, step) => {
+          if (trace !== 'execution-shutdown-initial' || step !== si) return projection;
+          const altered = structuredClone(projection);
+          (altered.state as { shutdown: boolean }).shutdown = false;
+          return altered;
+        });
+        expect(mutated.find(r => r.trace === 'execution-shutdown-initial' && r.step === si)?.comparison).toBe('different');
+      }
       for (let si = 1; si <= base.steps.length; si++) {
         const mutated = observe(variant, synthetic, (projection, trace, step) => {
           if (trace !== base.id || step !== si) return projection;
