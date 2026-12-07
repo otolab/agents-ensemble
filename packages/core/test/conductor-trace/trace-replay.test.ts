@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createConductorCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore } from '../../src/conductor/transition-core/index.js';
 import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, readFixture, report, ROOT } from './trace-replay.js';
 
 const lake = spawnSync('lake', ['--version'], { cwd: ROOT, encoding: 'utf8' });
@@ -29,11 +30,34 @@ describe('shared finite trace fixture', () => {
     }
   });
 
+  it('compares complete snapshots in boundary wire form', () => {
+    const c = structuredClone(readFixture().cases[0]!);
+    const event = c.steps[0]!.event;
+    if (event.type !== 'send.requested') throw new Error('unexpected fixture event');
+    c.steps[0]!.event = { ...event, payload: Object.assign(Object.create(null), { missing: undefined, negativeZero: -0, text: '\ud800' }) };
+    let state = createConductorCoreState(c.initial);
+    for (const step of c.steps) {
+      const transition = stepConductorCore(state, step.event);
+      state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const snapshot = decodeBoundaryValue(c.steps[0]!.expected) as { state: { lease: { payload: Record<string, unknown> } } };
+    const payload = snapshot.state.lease.payload;
+    expect(Object.getPrototypeOf(payload)).toBeNull();
+    expect(Object.hasOwn(payload, 'missing')).toBe(true);
+    expect(Object.is(payload.negativeZero, -0)).toBe(true);
+    expect(payload.text).toBe('\ud800');
+    expect(observe({ version: 1, cases: [c] }).every(row => row.tsExpected === 'equal')).toBe(true);
+    delete payload.missing;
+    c.steps[0]!.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(snapshot)));
+    expect(observe({ version: 1, cases: [c] })[0]?.tsExpected).toBe('different');
+  });
+
   it('treats source drift as an infrastructure error', () => {
     const dir = mkdtempSync(join(tmpdir(), 'conductor-trace-'));
     try {
       const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'));
-      manifest.sha256['packages/core/src/conductor/transition-core/Contract.lean'] = 'incorrect';
+      manifest.sha256['packages/core/src/conductor/transition-core/boundary-value.ts'] = 'incorrect';
       const path = join(dir, 'manifest.json');
       writeFileSync(path, JSON.stringify(manifest));
       expect(() => checkManifest(path)).toThrow('source drift');
@@ -44,10 +68,16 @@ describe('shared finite trace fixture', () => {
 
   it('actually detects equality, changed values, unsupported steps, and lost continuity', () => {
     const fixture = readFixture();
-    const c = fixture.cases[0]!;
-    const first = observe({ version: 1, cases: [c] });
-    expect(first[0]?.tsExpected).toBe('equal');
-    const expected = c.steps[0]!.expected as { state: { lease: { payload: unknown } } };
+    // Use an independent in-memory snapshot so a real snapshot difference is
+    // reported by the comparison, rather than failing this protocol test.
+    const c = structuredClone(fixture.cases[0]!);
+    let state = createConductorCoreState(c.initial);
+    for (const step of c.steps) {
+      const transition = stepConductorCore(state, step.event);
+      state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const expected = decodeBoundaryValue(c.steps[0]!.expected) as { state: { lease: { payload: unknown } } };
     const fake = {
       version: 1,
       cases: [{ id: c.id, steps: [
@@ -69,7 +99,9 @@ describe('shared finite trace fixture', () => {
     const changed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
     expect(observe({ version: 1, cases: [c] }, changed)[0]?.comparison).toBe('different');
     const altered = structuredClone(c);
-    (altered.steps[0]!.expected as { effects: unknown[] }).effects = [];
+    const alteredExpected = decodeBoundaryValue(altered.steps[0]!.expected) as { effects: unknown[] };
+    alteredExpected.effects = [];
+    altered.steps[0]!.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(alteredExpected)));
     expect(observe({ version: 1, cases: [altered] })[0]?.tsExpected).toBe('different');
     const selection = fixture.cases.find(item => item.id === 'selection-shutdown-before-send')!;
     const disconnected = { version: 1, cases: [{ id: selection.id, steps: [
