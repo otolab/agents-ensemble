@@ -343,6 +343,41 @@ if (units.length) {
 
 snapshot は conductor session ごとに最大4個、無使用10分で失効し、容量が必要なときは10分前でも LRU 順に退避します。期限の整理はアクセス時に行います。終了・再起動後も利用できません。失効後は一覧から選び直すか、entry 区間を新しい snapshot で最初から取り直してください。古い cursor で続きを別 snapshot に移すことはできません。直近以外のページへの再試行は固定 snapshot の先頭から再生するため、深いページほど時間と core 内の cursor 数が増えます。最大4個は snapshot 数の制限であり、巨大な snapshot や一時ページを含む厳密なメモリ使用量の上限ではありません。
 
+### Pi conductor の記録区間から情報を抽出する
+
+`extract_session_range` は、上記の固定 snapshot の作業単位または両端を含む entry ID 区間について、自然文の `focus` に沿う情報を独立したモデル呼び出しで抽出します。Pi conductor ツールだけに公開し、CLI、Cursor conductor、worker の履歴は対象外です。例えば上の一覧で得た `snapshotId` と `units[0].startEntryId` を使います。
+
+```javascript
+let part = await call('extract_session_range', {
+  snapshotId, // 省略すると新しい snapshot
+  workUnitStartEntryId: units[0].startEntryId,
+  focus: '決定事項とその根拠',
+  model: 'provider/model',
+});
+let json = '';
+while (true) {
+  if (part.offset !== json.length) throw new Error('missing extraction fragment');
+  json += part.fragment;
+  if (part.complete) break;
+  part = await call('extract_session_range', { cursor: part.cursor });
+}
+const { snapshotId: evidenceSnapshotId, logicalRange, actualRange, findings } = JSON.parse(json);
+// findings は { text, entryIds }[]。entryIds は snapshot 中の根拠 entry ID。
+// evidenceSnapshotId と entry ID を read_session_range に渡して読み戻せる。
+```
+
+`focus` には「安全性の懸念と対応結果」「認証方式についての決定と未解決点」のように、取り出したい内容を自然文で具体的に指定します。entry ID はモデルが参照した入力片の存在を検証したもので、記述の正確さや意味的な根拠を保証するものではありません。
+
+作業単位の代わりに `startEntryId` と `endEntryId` を両方指定できます。`actualRange` は call/result を保つため `logicalRange` より広がることがあります。巨大な entry も含め、system instruction・focus・出力予約を考慮した推定 token 予算で分割し、各 chunk の自由文 findings を順に返します。各 finding は同じ chunk から検証した entry ID を少なくとも一つ持ちます。結果の `snapshotId` は入力で指定したもの、または新規に開いた snapshot の ID です（snapshot の失効・退避条件は上記と同じです）。意味的な重複排除や全体再要約は行いません。入力予算は Pi の文字数ベース推定であり provider の厳密な tokenizer 上限を保証しません。context window / max output が不明・0・不足の場合は生成前にエラーです。`models.json` の custom model には両値を model 定義または `modelOverrides` で明示してください。
+
+`model` は直接指定する物理 `provider/model` です。組み込み catalog と user/project `models.json` の model・override を専用 context で解決し、conductor の既定モデルで上書きしません。extension を抽出のために再実行しないため、extension のみが登録する model は専用 catalog に入りません。catalog 内で virtual と確認できる model は説明付きで拒否し、catalog にない指定はモデル解決エラーです。virtual routing とその認証は [#1063](https://github.com/otolab/agents-ensemble/issues/1063) の対象です。
+
+各新規抽出は conductor と同じ user/project 設定・auth file・環境と認証解決を使いますが、実行中 conductor の可変 runtime と key を共有しません。conductor 起動時だけに渡された明示 API key は同じ provider でも引き継がれません。必要な認証は通常の Pi user/project 設定やログインで用意してください。project OAuth は既存 conductor と同様に拒否し、user OAuth は Pi が必要に応じ refresh します。Pi の `openai-codex` OAuth-only provider に project API key / command を指定した fixture では、通常 conductor と抽出の両方が request auth を解決できませんでした。これは実 provider・OAuth refresh の検証結果ではなく、他の OAuth-only provider や全設定への一般化でもありません。
+
+全 chunk の成功と根拠検査、専用 context の credential write 終結後にだけ結果を保持します。abort・session 終了・cleanup 失敗では部分結果を配送しません。同期 credential command は既存 timeout まで実行され得るため、即時中断は保証しません。session 終了は進行中の抽出に中断を伝え、その応答と cleanup を待ちます。provider が中断に応じない場合は終了が遅れることがあります。結果は session-local に最大4件、無使用10分で失効し、必要なら LRU で早期退避します。これは件数制限であり結果のメモリ量上限ではありません。`fragment` は結果全体の JSON 文字列で、UTF-16 offset 順に連結後に parse します。各応答は JSON escape と Pi adapter envelope を含めて16 KiB以下です。`cursor` は次の断片、`replayCursor` は同じ断片の再試行に使い、cursor の呼び出しには他の引数を混ぜません。再試行は runtime、credential command、LLM を再実行しません。失効・終了後は新しく抽出が必要です。
+
+**機密と費用:** 範囲の生 entry（tool 引数・結果や画像などを含む JSON）を redaction せず指定 provider に送信し、複数 request の料金が発生し得ます。抽出結果も機密情報を含み得るため、provider・保存・共有先を確認してください。
+
 `ensemble session export <conductorAgentId> --output <dir>` は、保存 session をオフライン調査向けの bundle にまとめます。出力先は新規 directory に限り、既存 directory や file を上書きしません。`manifest.json` には session の識別情報と ensemble / CLI version、入力 source の状態、bundle 内相対 path、byte size、SHA-256 を記録します。manifest 自身は hash の一覧から除外します。SessionResumeStore は元 JSON を raw copy し、登録 worker ごとに上限なし reader 結果 JSON と元 transcript path を出力します。Issue session の `session/usage.json` には記録済み run 履歴とその概算累計を出力します（[usage の読み方](session-metrics.md#35-再開をまたぐ-usage-履歴)）。旧 session は `not-recorded` で、ゼロ消費とは区別します。workspace session はこの履歴に未対応です。`session-state.yaml` / `open-questions.yaml`、必要なら `--include-tool-calls` の `.tool-calls` も収録します。指定した `--summary` / `--harness-log` はそのままコピーします。
 
 Pi conductor history は Issue の canonical slug または workspace の保存先を読み、resume・history list・export で同じ確定済み transcript を参照します。legacy hash / project transcript は runtime で探索・コピーせず、migration tool が特定できたものだけを明示的に copy します。

@@ -254,6 +254,7 @@ describe('PiConductorAgent', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it('creates and resumes a workspace Pi session in the workspace directory', async () => {
@@ -2899,6 +2900,36 @@ describe('PiConductorAgent', () => {
     });
     expect(requestAuth).toBe('project-command-key');
     await conductor.close();
+  });
+
+  it('uses project static auth over settings in an actual conductor runtime request without authHeader', async () => {
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { local: 'settings-fixture' } }));
+    await writeFile(join(projectDir, 'auth.json'), JSON.stringify({ local: { type: 'api_key', key: 'project-fixture' } }));
+    await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { local: {
+      api: 'openai-completions', baseUrl: 'https://example.invalid/v1', authHeader: false,
+      headers: { 'x-fixture': 'provider' }, models: [{ id: 'review-model', contextWindow: 4096, maxTokens: 512 }],
+    } } }));
+    mockGetModel.mockReturnValue(undefined);
+    const agent = await createPiAgent({ cwd, pi: { agentDir, projectDir }, modelId: 'local/review-model', systemPrompt: 'system' });
+    const sessionOptions = mockCreateAgentSession.mock.calls[0]![0];
+    const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response([
+      'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"review-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
+      'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"review-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await sessionOptions.modelRuntime.streamSimple(sessionOptions.model, {
+      messages: [{ role: 'user', content: 'fixture', timestamp: 0 }],
+    }).result();
+    expect(result.stopReason).toBe('stop');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const headers = new Headers(fetchMock.mock.calls[0]![1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer project-fixture');
+    expect(headers.get('x-fixture')).toBe('provider');
+    await agent.close();
+    await sessionOptions.modelRuntime.settleCredentialWrites();
   });
 
   it('resolves built-in details with modelOverrides and records their provenance', async () => {

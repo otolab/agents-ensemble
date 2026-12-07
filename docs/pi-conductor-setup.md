@@ -345,7 +345,7 @@ Pi backend の選択後も、Issue、worker、worktree、PR の主経路は Curs
 request 時の解決は、project `auth.json`、Pi `ModelRuntime`、最後の Ensemble fallback に分かれます。`settings.json.apiKeys[provider]` と scalar `settings.json.apiKey` は別経路です。
 
 1. 明示的な内部 API key override があればそれを使います。この引数は利用者向け設定項目ではありません。
-2. user / project resource root が別なら、project `auth.json` の provider entry を先に確認します。API key / command は user 層より先に使います。project OAuth entry は refresh できないため拒否し、user credential や環境変数へ fallback しません。
+2. user / project resource root が別なら、project `auth.json` の provider entry を先に確認します。API key / command は user 層より先に使います。static key は `settings.json.apiKeys[provider]` より後に runtime へ登録されるため、`authHeader: false` の custom provider でも下位 settings key に上書きされません。`authHeader` の意味は変えず、request の header は Pi provider に従います。project OAuth entry は refresh できないため拒否し、user credential や環境変数へ fallback しません。
 3. project entry がなければ Pi `ModelRuntime.getAuth()` で解決します。
    - user → project に merge した `settings.json.apiKeys[provider]` の非 command 文字列は runtime API key として登録されます。値が非空なら Pi 1.6.1 の `RuntimeCredentials.read()` が保存 credential より先に返すため、同じ provider の user `auth.json` に別の key / OAuth があっても runtime override が有効です。両 settings root に値がある場合は project 側が merge 結果に残ります。空文字も登録はされますが request 読取りでは使われず、status だけが `runtime` となり得ます（上記参照）。
    - request に使える runtime override がなければ、Pi は user `auth.json` の保存 credential（API key または OAuth）を provider 設定より先に解決します。

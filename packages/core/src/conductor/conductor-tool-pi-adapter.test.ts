@@ -32,7 +32,19 @@ describe('toPiCodingAgentTools', () => {
       content: [{ type: 'text', text: 'ok' }],
       details: { accepted: true },
     });
-    expect(execute).toHaveBeenCalledWith({});
+    expect(execute).toHaveBeenCalledWith({}, undefined);
+  });
+
+  it('forwards Pi cancellation to the conductor tool', async () => {
+    const execute = vi.fn(async (_args: unknown, _signal?: AbortSignal) => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
+    const [tool] = toPiCodingAgentTools({ ping: {
+      name: 'ping', description: 'Ping', inputSchema: { type: 'object' }, execute,
+    } });
+    const controller = new AbortController();
+    await tool!.execute('call-1', {}, controller.signal);
+    expect(execute).toHaveBeenCalledWith({}, controller.signal);
+    controller.abort();
+    expect(execute.mock.calls[0]?.[1]?.aborted).toBe(true);
   });
 
   it('uses empty details when a harness tool has no structured result', async () => {

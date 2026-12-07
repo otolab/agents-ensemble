@@ -21,10 +21,11 @@ describe('toSdkCustomTools', () => {
       demo: {
         description: 'Demo tool',
         inputSchema,
-        execute,
+        execute: expect.any(Function),
       },
     });
-    await expect(tools.demo.execute({})).resolves.toEqual({
+    // The Cursor context is not a Pi cancellation signal.
+    await expect(tools.demo.execute({}, { sessionId: 'test' } as never)).resolves.toEqual({
       content: [{ type: 'text', text: 'ok' }],
     });
     expect(execute).toHaveBeenCalledWith({});

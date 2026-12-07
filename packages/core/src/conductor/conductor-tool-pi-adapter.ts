@@ -27,9 +27,10 @@ export function toPiCodingAgentTools(
     label: tool.name,
     description: tool.description,
     parameters: tool.inputSchema as ToolDefinition['parameters'],
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const result = await tool.execute(
         args as Record<string, ConductorJsonValue>,
+        signal,
       );
       return {
         content: result.content,
