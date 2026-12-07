@@ -77,7 +77,11 @@ def activeConfirm := stepConductor { sendStarted.state with attentionAttempt := 
 #guard matchingConfirm.state.attentionAttempt.isNone
 #guard activeConfirm.state.attentionAttempt == some 7
 
-/-- 明示 reconnect と、相関を仮定しない外部 availability 更新の有限例。 -/
+/--
+明示 reconnect と、相関を仮定しない外部 availability 更新の有限例。
+attention 維持と send action を返さないことは現行の決定に対応する検査であり、
+将来の意図を固定するものではない。見直しは Issue #1057 で議論中。
+-/
 def reconnectStart := stepConductor { readyConductor with agentAvailable := false, attentionAttempt := some 7 } (.reconnectRequested 8)
 def reconnectSuccess := stepConductor reconnectStart.state (.reconnectResult 8 true)
 def reconnectFailure := stepConductor reconnectStart.state (.reconnectResult 8 false)

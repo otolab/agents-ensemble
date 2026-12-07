@@ -8,6 +8,9 @@ result の受理に開始済みを要求しない。失敗と結果不明を区�
 呼出元から与える。明示 reconnect の受理と相関情報のない availability 更新を区別する。
 後者の正当性や callback の相関、待機中の reconnect queue、実行層、永続化、再送、
 未送信 abort / control transfer は扱わない。成功直後の状態は後続の維持を意味しない。
+reconnect が attention を維持し send を要求しないことは、ADR 0072 と上部
+`ReleaseIndependent` に照らした現行の決定の記録である。将来の意図を固定しない。
+独立性の見直しは Issue #1057 で議論中。
 -/
 namespace ConductorTransitionContract
 
@@ -83,6 +86,7 @@ def canDispatch {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : T
 matching send lease の start は観測を出す。matching send result は開始前でも lease を解放し、
 開始観測を生成しない。confirmation は active lease がなく ID が一致するときだけ解除する。
 明示 reconnect は matching result で lease を解放し、成否を availability に反映する。
+現行の決定に従い、reconnect は attention を解除せず、send action を返さない。
 外部 availability 更新は lease と attention を維持し、その入力の相関は仮定しない。
 I/O の順序、三値の分類根拠、全入力に対する TS / Flow との対応は含まない。
 -/

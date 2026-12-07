@@ -104,6 +104,8 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### reconnect（#1055）
 
+【現行の決定と見直し】reconnect と attention（confirmation gate）の独立、失敗 prompt の非再送は、ADR 0072 と上部 `ReleaseIndependent` に照らした**現行の決定の記録**であり、将来の意図を固定するものではない。独立性は [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で見直しを議論中である。オペレータの方向は、`/reconnect` 成功時に失敗 batch を再送し、`/recovery continue` との二重操作をなくすこと。今回の局所契約・guard はその新しい方向を実装・決定したものではなく、見直し中の現行決定に対応する。
+
 【上部仕様】先に照らしたのは `ReconnectRestoresAvailability`（成功した結果の**直後**に available）、`ReconnectResumes`（成功後、dispatch まで継続 eligibility と scheduler 弱公平性を仮定した無限実行の進行性）、`ReleaseIndependent` の reconnect 要求による hold・attention 保持と他の解除操作による lease・pending reconnect 保持である。成功自体、成功後の availability の永続、他 gate の解除、send 完了や配送は含まない。
 
 | 入力・状況 | 下部の局所保証と上部への接続・限界 |

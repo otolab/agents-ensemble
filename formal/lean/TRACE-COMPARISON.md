@@ -84,6 +84,8 @@ TS の出典は `packages/core/src/conductor/transition-core/` の reducer と�
 
 ## #1055：reconnect の変更前後
 
+attention 維持と reconnect 自体が send action を返さない局所検査は、現行の決定との対応であり、将来の意図を固定しない。独立性の見直しは [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で議論中である。詳細は [BRIDGE.md](BRIDGE.md#reconnect1055) を参照。
+
 【指定範囲の有限検査】変更前 report `/tmp/issue-1055-before.json` と変更後 `/tmp/issue-1055-after.json` は同じ凍結4 TS・同じ33段で取得した。TS snapshot は両方 33/33。Lean の限定射影は **17 / 0 / 5 / 11 → 21 / 0 / 4 / 8**（equal / different / unsupported / unmapped）。増加した4段は既存 `reconnect-success-and-failure` のみで、他の29段の status は変わらない。
 
 | 段 | 入力 | 前 → 後 | 比較した局所観測 |
