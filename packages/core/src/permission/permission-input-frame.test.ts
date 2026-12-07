@@ -7,7 +7,7 @@ import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import { ConductorInbox } from '../runtime/conductor-inbox.js';
 import { formatSessionEventForConductor } from '../conductor/session/format-session-event.js';
 import { SessionLogger } from '../conductor/session/session-logger.js';
-import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { encode, encodeVersion, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
 
 const title = encode(gateDisplay, gateFrameBody);
 const options = selectOptions.map((name, index) => ({ name, optionId: `choice-${index}`, kind: 'allow_once' }));
@@ -38,6 +38,36 @@ describe('permission input frame', () => {
     expect(decodePermissionInputFrame(request(framed, framed))).toEqual({ ...result, input });
     const extraScope = encode(gateDisplay, { ...gateFrameBody, workerId: 'forged', sessionId: 'forged' });
     expect(decodePermissionInputFrame(request(extraScope, extraScope))).toEqual(unavailable);
+  });
+
+  it('decodes v2 identity, explicit parent and sender-reported unavailable without changing v1', () => {
+    const body = { version: 2, requestId: 'gate', executionId: 'child', toolName: 'read',
+      parent: { status: 'known', executionId: 'parent' }, input: { status: 'available', payload: JSON.stringify(gateInput) } };
+    const framed = encodeVersion(gateDisplay, body, 2);
+    expect(decodePermissionInputFrame(request(framed, framed))).toEqual({ status: 'available',
+      gateRequestId: 'gate', executionId: 'child', toolName: 'read', parent: body.parent, input: gateInput });
+    const unavailableFrame = encodeVersion(gateDisplay, { ...body,
+      input: { status: 'unavailable', reason: 'input_not_lossless_json' } }, 2);
+    expect(decodePermissionInputFrame(request(unavailableFrame, unavailableFrame))).toEqual({ status: 'unavailable',
+      reason: 'sender_input_unavailable', inputReason: 'input_not_lossless_json', gateRequestId: 'gate',
+      executionId: 'child', toolName: 'read', parent: body.parent });
+    for (const parent of [{ status: 'root' }, { status: 'unavailable' }]) {
+      const valid = encodeVersion(gateDisplay, { ...body, parent }, 2);
+      expect(decodePermissionInputFrame(request(valid, valid))).toMatchObject({ status: 'available', parent });
+    }
+    const invalid = [
+      { ...body, parent: { status: 'known', executionId: '' } },
+      { ...body, parent: { status: 'root', executionId: 'guessed' } },
+      { ...body, toolName: null }, { ...body, executionId: '' },
+      { ...body, input: { status: 'unavailable', reason: 'unrecognized' } },
+      { ...body, input: { status: 'available', payload: '{\"x\":-0}' } },
+      { ...body, extra: 'scope' },
+    ];
+    for (const value of invalid) {
+      const frame = encodeVersion(gateDisplay, value, 2);
+      expect(decodePermissionInputFrame(request(frame, frame))).toEqual(unavailable);
+    }
+    expect(decodePermissionInputFrame(request())).toEqual(result);
   });
 
   it('does not substitute an alternate title, metadata or incomplete fields', () => {

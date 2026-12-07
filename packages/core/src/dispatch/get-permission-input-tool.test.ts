@@ -4,7 +4,7 @@ import type { PermissionHandler } from '../acp/types.js';
 import { PermissionPipeline } from '../permission/permission-pipeline.js';
 import { parsePermissionRequest } from '../permission/permission-request.js';
 import { WorkerSession } from '../runtime/worker-session.js';
-import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { encode, encodeVersion, gateDisplay, gateFrameBody, gateInput, selectOptions } from '../../test/fixtures/permission-title-frame.js';
 import { createGetPermissionInputTool } from './get-permission-input-tool.js';
 import { toPiCodingAgentTools } from '../conductor/conductor-tool-pi-adapter.js';
 
@@ -73,6 +73,27 @@ describe('get_permission_input', () => {
       expect((await f.tool.execute({ pendingId: 'missing' })).structuredContent).toEqual({
         status: 'unavailable', pendingId: 'missing', reason: 'pending_not_found' });
       await expect(f.tool.execute({ pendingId: '' })).rejects.toThrow('requires pendingId');
+    } finally { await cleanup(f); }
+  });
+
+  it('returns v2 tool/parent identity or the sender input failure for the same scoped pending', async () => {
+    const f = await fixture();
+    const body = { version: 2, requestId: 'gate-v2', executionId: 'child', toolName: 'read',
+      parent: { status: 'known', executionId: 'parent' }, input: { status: 'available', payload: JSON.stringify(gateInput) } };
+    try {
+      const frame = encodeVersion(gateDisplay, body, 2);
+      const pending = await addPending(f, raw('session', frame));
+      expect((await f.tool.execute({ pendingId: pending.id })).structuredContent).toEqual({ status: 'available',
+        pendingId: pending.id, workerId: pending.workerId, sessionId: 'session', gateRequestId: 'gate-v2',
+        executionId: 'child', toolName: 'read', parent: body.parent, input: gateInput });
+      f.pipeline.resolveAndFulfill(f.worker.inbox, pending.id, 'cancelled');
+      const bad = encodeVersion(gateDisplay, { ...body, input: { status: 'unavailable', reason: 'input_not_lossless_json' } }, 2);
+      const unavailable = await addPending(f, raw('session', bad));
+      expect((await f.tool.execute({ pendingId: unavailable.id })).structuredContent).toEqual({ status: 'unavailable',
+        pendingId: unavailable.id, workerId: unavailable.workerId, sessionId: 'session', reason: 'sender_input_unavailable',
+        inputReason: 'input_not_lossless_json', gateRequestId: 'gate-v2', executionId: 'child', toolName: 'read', parent: body.parent });
+      f.pipeline.resolveAndFulfill(f.worker.inbox, unavailable.id, 'cancelled');
+      expect((await f.tool.execute({ pendingId: unavailable.id })).structuredContent?.reason).toBe('pending_not_found');
     } finally { await cleanup(f); }
   });
 

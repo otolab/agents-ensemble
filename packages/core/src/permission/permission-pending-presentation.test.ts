@@ -6,7 +6,7 @@ import { presentPendingPermission } from './permission-pending-presentation.js';
 import { classifyExtensionSelect, visiblePermissionOptions } from './extension-permission.js';
 import { formatSessionEventForConductor } from '../conductor/session/format-session-event.js';
 import { SessionLogger } from '../conductor/session/session-logger.js';
-import { encode, gateDisplay, gateFrameBody, selectOptions } from '../../test/fixtures/permission-title-frame.js';
+import { encode, encodeVersion, gateDisplay, gateFrameBody, selectOptions } from '../../test/fixtures/permission-title-frame.js';
 
 const title = encode(gateDisplay, gateFrameBody);
 const payload = Buffer.from(JSON.stringify(gateFrameBody), 'utf8').toString('base64');
@@ -40,6 +40,20 @@ describe('permission pending presentation', () => {
     // Fake markers inside the escaped original display are restored as text;
     // they are not treated as a second candidate for input.
     expect(shownTitles(shown)[0]).toContain('偽の表示\n          @@ENS-DATA@@');
+  });
+
+  it('redacts both available and unavailable v2 payloads without changing the raw request', () => {
+    for (const input of [{ status: 'available', payload: JSON.stringify({ path: '/full-secret-fixture' }) },
+      { status: 'unavailable', reason: 'input_not_lossless_json' }]) {
+      const body = { version: 2, requestId: 'gate', executionId: 'child', toolName: 'read', parent: { status: 'root' }, input };
+      const frame = encodeVersion('Permission Required\nshort display', body, 2);
+      const original = pending(frame);
+      const view = presentPendingPermission(original);
+      expect(view.rawIsFrameRedacted).toBe(true);
+      expect(shownTitles(view.permission)[0]).toContain('[Permission input frame hidden; use get_permission_input]');
+      expect(JSON.stringify(view.permission)).not.toContain(Buffer.from(JSON.stringify(body)).toString('base64'));
+      expect(shownTitles(original)[0]).toBe(frame);
+    }
   });
 
   it('replaces both titles when a structural frame is corrupt, unknown or mismatched', () => {

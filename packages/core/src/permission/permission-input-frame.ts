@@ -10,10 +10,17 @@ export interface PermissionJsonObject {
  * cannot prove that a sender serialized its original input without omissions or
  * other loss. No completeness claim is made for non-JSON source values.
  */
+export type PermissionParent =
+  | { readonly status: 'root' | 'unavailable' }
+  | { readonly status: 'known'; readonly executionId: string };
+
 export type PermissionInputFrame =
   | { readonly status: 'unavailable' }
+  | { readonly status: 'unavailable'; readonly reason: 'sender_input_unavailable';
+      readonly inputReason: 'input_not_lossless_json'; readonly gateRequestId: string;
+      readonly executionId: string; readonly toolName: string; readonly parent: PermissionParent }
   | { readonly status: 'available'; readonly gateRequestId: string; readonly executionId: string;
-      readonly input: PermissionJsonObject };
+      readonly input: PermissionJsonObject; readonly toolName?: string; readonly parent?: PermissionParent };
 
 const unavailable: PermissionInputFrame = Object.freeze({ status: 'unavailable' });
 const dataMarker = '\n@@ENS-DATA@@\n';
@@ -33,7 +40,7 @@ function escapeDisplay(value: string): string {
  * There is no fallback to other fields, metadata, snapshots, or earlier frames.
  * The framing describes a JSON representation, not the sender's identity.
  */
-function parsePermissionInputFrame(raw: unknown): { frame: Extract<PermissionInputFrame, { status: 'available' }>; display: string } | undefined {
+function parsePermissionInputFrame(raw: unknown): { frame: PermissionInputFrame; display: string } | undefined {
   try {
     const toolCall = record(record(raw)?.toolCall);
     const rawInput = record(toolCall?.rawInput);
@@ -41,9 +48,10 @@ function parsePermissionInputFrame(raw: unknown): { frame: Extract<PermissionInp
     if (rawInput?.method !== 'select' || typeof title !== 'string' || title !== rawInput.title) return undefined;
     const footerStart = title.lastIndexOf('\n');
     if (footerStart < 0) return undefined;
-    const footer = /^@@ENS-END v=1 bytes=(0|[1-9]\d*)@@$/u.exec(title.slice(footerStart + 1));
+    const footer = /^@@ENS-END v=([12]) bytes=(0|[1-9]\d*)@@$/u.exec(title.slice(footerStart + 1));
     if (!footer) return undefined;
-    const byteLength = Number(footer[1]);
+    const version = Number(footer[1]);
+    const byteLength = Number(footer[2]);
     if (!Number.isSafeInteger(byteLength) || byteLength > title.length) return undefined;
     const encodedStart = footerStart - Math.ceil(byteLength / 3) * 4;
     const markerStart = encodedStart - dataMarker.length;
@@ -59,15 +67,38 @@ function parsePermissionInputFrame(raw: unknown): { frame: Extract<PermissionInp
     if (!Buffer.from(json, 'utf8').equals(bytes)) return undefined;
     const parsed: unknown = JSON.parse(json);
     const body = record(parsed);
-    if (!body || JSON.stringify(body) !== json ||
-        Object.keys(body).sort().join(',') !== 'executionId,payload,requestId,version' ||
-        body.version !== 1 || typeof body.requestId !== 'string' || !body.requestId.trim() ||
-        typeof body.executionId !== 'string' || !body.executionId.trim() || typeof body.payload !== 'string') return undefined;
-    const parsedInput: unknown = JSON.parse(body.payload);
-    const input = record(parsedInput);
-    if (!input || JSON.stringify(input) !== body.payload) return undefined;
-    return { display, frame: { status: 'available', gateRequestId: body.requestId, executionId: body.executionId,
-      input: input as PermissionJsonObject } };
+    if (!body || JSON.stringify(body) !== json || body.version !== version ||
+        typeof body.requestId !== 'string' || !body.requestId.trim() ||
+        typeof body.executionId !== 'string' || !body.executionId.trim()) return undefined;
+    if (version === 1) {
+      if (Object.keys(body).sort().join(',') !== 'executionId,payload,requestId,version' || typeof body.payload !== 'string') return undefined;
+      const input = record(JSON.parse(body.payload));
+      if (!input || JSON.stringify(input) !== body.payload) return undefined;
+      return { display, frame: { status: 'available', gateRequestId: body.requestId, executionId: body.executionId,
+        input: input as PermissionJsonObject } };
+    }
+    if (Object.keys(body).sort().join(',') !== 'executionId,input,parent,requestId,toolName,version' ||
+        typeof body.toolName !== 'string' || !body.toolName.trim()) return undefined;
+    const parent = record(body.parent);
+    if (!parent || !(
+      (Object.keys(parent).sort().join(',') === 'status' && (parent.status === 'root' || parent.status === 'unavailable')) ||
+      (Object.keys(parent).sort().join(',') === 'executionId,status' && parent.status === 'known' &&
+        typeof parent.executionId === 'string' && !!parent.executionId.trim())
+    )) return undefined;
+    const inputState = record(body.input);
+    if (!inputState) return undefined;
+    const common = { gateRequestId: body.requestId, executionId: body.executionId, toolName: body.toolName,
+      parent: parent as PermissionParent };
+    if (Object.keys(inputState).sort().join(',') === 'reason,status' && inputState.status === 'unavailable' &&
+        inputState.reason === 'input_not_lossless_json') {
+      return { display, frame: { status: 'unavailable', reason: 'sender_input_unavailable',
+        inputReason: 'input_not_lossless_json', ...common } };
+    }
+    if (Object.keys(inputState).sort().join(',') !== 'payload,status' || inputState.status !== 'available' ||
+        typeof inputState.payload !== 'string') return undefined;
+    const input = record(JSON.parse(inputState.payload));
+    if (!input || JSON.stringify(input) !== inputState.payload) return undefined;
+    return { display, frame: { status: 'available', ...common, input: input as PermissionJsonObject } };
   } catch {
     return undefined;
   }

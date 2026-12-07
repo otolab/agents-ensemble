@@ -4,8 +4,12 @@ export const marker = '\n@@ENS-DATA@@\n';
 export const escapeDisplay = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('@@ENS-', '\\@@ENS-');
 
 export function encode(display: string, body: object): string {
+  return encodeVersion(display, body, 1);
+}
+
+export function encodeVersion(display: string, body: object, version: 1 | 2): string {
   const bytes = Buffer.from(JSON.stringify(body), 'utf8');
-  return `${escapeDisplay(display)}${marker}${bytes.toString('base64')}\n@@ENS-END v=1 bytes=${bytes.length}@@`;
+  return `${escapeDisplay(display)}${marker}${bytes.toString('base64')}\n@@ENS-END v=${version} bytes=${bytes.length}@@`;
 }
 
 export function decode(title: string): { display: string; body: Record<string, unknown> } {

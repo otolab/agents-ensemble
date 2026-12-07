@@ -1,5 +1,5 @@
 import type { ConductorToolSet } from '../conductor/conductor-tool.js';
-import type { PermissionJsonObject } from '../permission/permission-input-frame.js';
+import type { PermissionJsonObject, PermissionParent } from '../permission/permission-input-frame.js';
 import type { PendingPermissionRegistry } from '../permission/pending-permission.js';
 import type { WorkerRuntime } from '../runtime/worker-runtime.js';
 import { yamlToolResult } from './yaml-tool-result.js';
@@ -8,6 +8,12 @@ export type GetPermissionInputResult =
   | { status: 'available'; pendingId: string; workerId: string; sessionId: string;
       gateRequestId: string; executionId: string; toolName: null;
       toolNameReason: 'not_carried_in_frame'; input: PermissionJsonObject }
+  | { status: 'available'; pendingId: string; workerId: string; sessionId: string;
+      gateRequestId: string; executionId: string; toolName: string;
+      parent: PermissionParent; input: PermissionJsonObject }
+  | { status: 'unavailable'; pendingId: string; workerId: string; sessionId: string;
+      reason: 'sender_input_unavailable'; inputReason: 'input_not_lossless_json';
+      gateRequestId: string; executionId: string; toolName: string; parent: PermissionParent }
   | { status: 'unavailable'; pendingId: string; workerId?: string;
       reason: 'pending_not_found' | 'current_worker_session_unavailable' | 'scope_or_frame_unavailable' };
 
@@ -43,11 +49,18 @@ export function createGetPermissionInputTool(options: GetPermissionInputToolOpti
               reason: 'current_worker_session_unavailable' };
           } else {
             const frame = options.pending.getInput(pendingId, target);
-            result = frame?.status === 'available'
-              ? { status: 'available', pendingId, workerId: target.workerId, sessionId: target.session.sessionId,
-                  gateRequestId: frame.gateRequestId, executionId: frame.executionId,
-                  toolName: null, toolNameReason: 'not_carried_in_frame', input: frame.input }
-              : { status: 'unavailable', pendingId, workerId: pending.workerId, reason: 'scope_or_frame_unavailable' };
+            if (frame?.status === 'available') {
+              const common = { status: 'available' as const, pendingId, workerId: target.workerId,
+                sessionId: target.session.sessionId, gateRequestId: frame.gateRequestId,
+                executionId: frame.executionId, input: frame.input };
+              result = frame.toolName && frame.parent
+                ? { ...common, toolName: frame.toolName, parent: frame.parent }
+                : { ...common, toolName: null, toolNameReason: 'not_carried_in_frame' };
+            } else if (frame?.status === 'unavailable' && 'reason' in frame) {
+              result = { ...frame, pendingId, workerId: target.workerId, sessionId: target.session.sessionId };
+            } else {
+              result = { status: 'unavailable', pendingId, workerId: pending.workerId, reason: 'scope_or_frame_unavailable' };
+            }
           }
         }
         return yamlToolResult('get_permission_input', result);
