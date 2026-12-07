@@ -10,12 +10,14 @@ import { terminateChildProcess } from '../../src/acp/acp-client.js';
 import { resolveBuiltinPiAcpEntrypointPath } from '../../src/acp/pi-runtime.js';
 import { classifyExtensionSelect, visiblePermissionOptions } from '../../src/permission/extension-permission.js';
 import { parsePermissionRequest } from '../../src/permission/permission-request.js';
+import { decodePermissionInputMetadata } from '../../src/permission/permission-input-frame.js';
 import { convertSelectPermission, permissionInputNamespace as namespace } from '../fixtures/pi-acp-title-metadata.js';
 import { encode, encodeVersion, fakeFrame, gateDisplay, gateFrameBody } from '../fixtures/permission-title-frame.js';
 
 const decoy = encodeVersion('decoy', { version: 2, requestId: 'fake-gate', executionId: 'fake-execution',
   toolName: 'read', parent: { status: 'root' }, input: { status: 'available', payload: '{"decoy":true}' } }, 2);
 const display = `Permission Required\nexample \\ and escaped fake:\n${fakeFrame}\n${decoy}`;
+const visibleDisplay = display.replaceAll('@@ENS-', '\\@@ENS-');
 const input = { code: `日本語\n${fakeFrame}\n${decoy}\n${'full-original-'.repeat(160)}\nTHE-END`, nested: [{ x: true }, null] };
 const body = { version: 2, requestId: 'gate-1', executionId: 'child-1', toolName: 'bash',
   parent: { status: 'known', executionId: 'parent-1' }, input: { status: 'available', payload: JSON.stringify(input) } };
@@ -29,8 +31,10 @@ const native = { [namespace]: body };
 describe('experimental pi-acp same-request title to metadata conversion', () => {
   it('requires strict same-title v2; never falls back from corruption or conflict', () => {
     const actual = convertSelectPermission(pending(frame));
-    expect(actual).toEqual({ toolCall: { ...pending(display), rawInput: { method: 'select', title: display, options: ['No', 'Yes'] } }, _meta: native });
+    expect(actual).toEqual({ toolCall: { ...pending(visibleDisplay), rawInput: { method: 'select', title: visibleDisplay, options: ['No', 'Yes'] } }, _meta: native });
     expect(JSON.parse((actual._meta![namespace] as typeof body).input.payload)).toEqual(input);
+    expect(decodePermissionInputMetadata(actual)).toEqual({ status: 'available', gateRequestId: 'gate-1',
+      executionId: 'child-1', toolName: 'bash', parent: body.parent, input });
     expect(convertSelectPermission(pending('plain'), native)).toEqual({ toolCall: pending('plain'), _meta: native });
     const invalidNative = { [namespace]: { ...body, parent: { status: 'known', executionId: '' } } };
     expect(convertSelectPermission(pending('plain'), invalidNative)).toEqual({ toolCall: pending('plain') });
@@ -46,13 +50,13 @@ describe('experimental pi-acp same-request title to metadata conversion', () => 
       }
     }
     const v1 = encode(gateDisplay, gateFrameBody);
-    expect(convertSelectPermission(pending(v1))).toMatchObject({ toolCall: { title: gateDisplay } });
+    expect(convertSelectPermission(pending(v1))).toMatchObject({ toolCall: { title: gateDisplay.replaceAll('@@ENS-', '\\@@ENS-') } });
     expect(convertSelectPermission(pending(v1))._meta).toBeUndefined();
     // Identical native and framed claims still conflict, as do different or invalid claims.
     for (const meta of [native, { [namespace]: { ...body, requestId: 'other' } }, invalidNative]) {
       const result = convertSelectPermission(pending(frame), meta);
       expect(result._meta).toBeUndefined();
-      expect(result.toolCall.title).toBe(display);
+      expect(result.toolCall.title).toBe(visibleDisplay);
     }
     for (const pair of [[frame, 'plain'], ['plain', frame], [frame, encodeVersion(display, { ...body, requestId: 'other' }, 2)]]) {
       const visible = `${pair[1]!.startsWith('Permission Required\n') ? 'Permission Required\n' : ''}[Permission input frame unavailable]`;
@@ -126,7 +130,10 @@ createInterface({ input: process.stdin }).on('line', line => {
 `;
     let child: ChildProcessWithoutNullStreams | undefined;
     try {
-      const original = resolveBuiltinPiAcpEntrypointPath();
+      // CI uses the pinned isolated-copy patch; an explicit local path runs
+      // exactly the source-built fork bundle through the same wire contract.
+      const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
+      const original = sourceBuild ?? resolveBuiltinPiAcpEntrypointPath();
       const require = createRequire(original);
       const sdkUrl = pathToFileURL(require.resolve('@agentclientprotocol/sdk')).href;
       const sdk = await import(/* @vite-ignore */ sdkUrl) as {
@@ -138,17 +145,21 @@ createInterface({ input: process.stdin }).on('line', line => {
       const bundle = await readFile(original, 'utf8');
       const before = '        toolCall: extensionUiToolCall(id, ev),\n        options\n      });';
       const after = '        ...convertSelectPermission(extensionUiToolCall(id, ev), ev._meta),\n        options\n      });';
-      if (bundle.split(before).length !== 2) throw new Error('pinned pi-acp patch anchor changed');
+      if (!sourceBuild && bundle.split(before).length !== 2) throw new Error('pinned pi-acp patch anchor changed');
       const copiedAcp = join(root, 'index.mjs');
       await mkdir(join(root, 'node_modules', '@agentclientprotocol'), { recursive: true });
       await symlink(dirname(require.resolve('@agentclientprotocol/sdk/package.json')), join(root, 'node_modules', '@agentclientprotocol', 'sdk'), 'dir');
       await symlink(dirname(require.resolve('cross-spawn/package.json')), join(root, 'node_modules', 'cross-spawn'), 'dir');
-      const shebang = '#!/usr/bin/env node';
-      if (!bundle.startsWith(shebang)) throw new Error('pinned pi-acp shebang changed');
-      await writeFile(copiedAcp, bundle.replace(shebang, `${shebang}\nimport { convertSelectPermission } from './pi-acp-title-metadata.ts';`).replace(before, after));
-      const converter = await readFile(new URL('../fixtures/pi-acp-title-metadata.ts', import.meta.url), 'utf8');
-      await writeFile(join(root, 'pi-acp-title-metadata.ts'), converter.replace('../../src/permission/permission-input-frame.js', './permission-input-frame.ts'));
-      await writeFile(join(root, 'permission-input-frame.ts'), await readFile(new URL('../../src/permission/permission-input-frame.ts', import.meta.url), 'utf8'));
+      if (sourceBuild) {
+        await writeFile(copiedAcp, bundle);
+      } else {
+        const shebang = '#!/usr/bin/env node';
+        if (!bundle.startsWith(shebang)) throw new Error('pinned pi-acp shebang changed');
+        await writeFile(copiedAcp, bundle.replace(shebang, `${shebang}\nimport { convertSelectPermission } from './pi-acp-title-metadata.ts';`).replace(before, after));
+        const converter = await readFile(new URL('../fixtures/pi-acp-title-metadata.ts', import.meta.url), 'utf8');
+        await writeFile(join(root, 'pi-acp-title-metadata.ts'), converter.replace('../../src/permission/permission-input-frame.js', './permission-input-frame.ts'));
+        await writeFile(join(root, 'permission-input-frame.ts'), await readFile(new URL('../../src/permission/permission-input-frame.ts', import.meta.url), 'utf8'));
+      }
       await writeFile(fakePi, source, { mode: 0o755 });
       const received = new Map<string, any>();
       const resolvers = new Map<string, (result: object) => void>();
@@ -182,7 +193,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       expect(handler).toHaveBeenCalledTimes(events.length);
       for (const event of events) {
         const actual = received.get(`pi-ui-${event.id}`);
-        const visible = event.id === 'ui-frame' || event.id === 'ui-collision' ? display :
+        const visible = event.id === 'ui-frame' || event.id === 'ui-collision' ? visibleDisplay :
           event.id === 'ui-unavailable' ? 'Permission Required\nunavailable' :
           event.id === 'ui-broken' ? 'Permission Required\n[Permission input frame unavailable]' : event.title;
         expect(actual).toEqual({ sessionId: 'fixture-session',
@@ -196,6 +207,8 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       expect(received.get('pi-ui-ui-frame')._meta[namespace]).toEqual(body);
       expect(JSON.parse(received.get('pi-ui-ui-frame')._meta[namespace].input.payload)).toEqual(input);
+      expect(decodePermissionInputMetadata(received.get('pi-ui-ui-frame'))).toEqual({ status: 'available', gateRequestId: 'gate-1',
+        executionId: 'child-1', toolName: 'bash', parent: body.parent, input });
       const responses = (await readFile(responseFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
       expect(responses).toHaveLength(events.length);
       expect(responses).toEqual(expect.arrayContaining(events.map(({ id }) => id === 'ui-unavailable'

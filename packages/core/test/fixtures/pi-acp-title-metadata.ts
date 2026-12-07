@@ -43,7 +43,10 @@ export function convertSelectPermission(toolCall: RecordValue, rpcMeta?: unknown
   const prefix = typeof innerTitle === 'string' && innerTitle.startsWith('Permission Required (Subagent)\n')
     ? 'Permission Required (Subagent)\n'
     : typeof innerTitle === 'string' && innerTitle.startsWith('Permission Required\n') ? 'Permission Required\n' : '';
-  const visible = display ?? `${prefix}[Permission input frame unavailable]`;
+  // Keep embedded marker-like display text escaped so the receiver cannot
+  // mistake a restored fake frame for a second input source.
+  const visible = display !== undefined ? display.replaceAll('@@ENS-', '\\@@ENS-')
+    : `${prefix}[Permission input frame unavailable]`;
   const safeToolCall = display !== undefined || hasCandidate
     ? { ...toolCall, title: visible, rawInput: { ...raw, title: visible } }
     : toolCall;
