@@ -275,6 +275,134 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(Boolean(lakeMissing))('exposes reconnect ordering and detects mutations on every new comparison', () => {
+    run('lake', ['build', '--wfail', 'conductorTrace']);
+    const fixture = readFixture();
+    const base = fixture.cases.find(c => c.id === 'reconnect-success-and-failure')!;
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-trace-reconnect-'));
+    try {
+      const cases = [structuredClone(base)];
+      const create = (name: string, events: Parameters<typeof stepConductorCore>[1][], stopped = false) => {
+        const c = structuredClone(base);
+        c.id = name;
+        if (stopped) c.initial = { ...c.initial, executionShutdownObserved: true };
+        c.ids = { 'send-failed': 1, a: 2, b: 3, send: 4 };
+        let state = createConductorCoreState(c.initial);
+        c.steps = events.map(event => {
+          const transition = stepConductorCore(state, event);
+          state = transition.state;
+          return { event, expected: JSON.parse(JSON.stringify(encodeBoundaryValue(transition))) };
+        });
+        return c;
+      };
+      cases.push(create('manual-auto-order-and-stale', [
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'agent.availability', available: true },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: false },
+        { type: 'agent.availability', available: true },
+        { type: 'reconnect.requested', attemptId: 'b', id: 2 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: false },
+        { type: 'reconnect.result', attemptId: 'b', succeeded: true },
+        { type: 'agent.availability', available: false },
+      ]));
+      cases.push(create('auto-during-send-and-reconnect', [
+        { type: 'agent.availability', available: true },
+        { type: 'recovery.confirm', expectedAttemptId: 'send-failed' },
+        { type: 'send.requested', attemptId: 'send', id: 3, payload: { text: 'x' } },
+        { type: 'agent.availability', available: false },
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
+        { type: 'send.result', attemptId: 'send', completed: true },
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'agent.availability', available: false },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
+      ]));
+      cases.push(create('execution-shutdown-initial', [
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'agent.availability', available: true },
+      ], true));
+      const variant = { version: 1 as const, cases };
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify(variant));
+      const output = JSON.parse(run(resolveBinary(), [path]));
+      const real = parseLean(JSON.stringify(output), variant);
+      expect(real.cases.flatMap(c => c.steps).every(s => s.status === 'calculated')).toBe(true);
+      const rows = observe(variant, real);
+      const order = rows.filter(r => r.trace === 'manual-auto-order-and-stale');
+      expect(order.map(r => r.reconnectDisposition)).toEqual([
+        '要求受理', '外部更新（値が変化）', 'matching 結果受理', '外部更新（値が変化）',
+        '要求受理', '結果無視（matching reconnect lease なし）', 'matching 結果受理', '外部更新（値が変化）',
+      ]);
+      const interference = rows.filter(r => r.trace === 'auto-during-send-and-reconnect');
+      expect(interference[4]?.reconnectDisposition).toBe('要求拒否（shutdown または lease）');
+      expect(interference[5]?.reconnectDisposition).toBe('結果無視（matching reconnect lease なし）');
+      const snapshot = (ci: number, si: number) => decodeBoundaryValue(cases[ci]!.steps[si]!.expected) as {
+        state: { agentAvailable: boolean; attentionAttemptId?: string; lease?: { kind: string; attemptId: string } };
+        effects: unknown[];
+      };
+      expect(snapshot(1, 1).state.agentAvailable).toBe(true);
+      expect(snapshot(1, 2).state.agentAvailable).toBe(false);
+      expect(snapshot(1, 3).state.agentAvailable).toBe(true);
+      expect(snapshot(1, 5).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'b' });
+      expect(snapshot(1, 5).effects).toEqual([]);
+      expect(snapshot(1, 7).state.agentAvailable).toBe(false);
+      expect(snapshot(1, 7).state.attentionAttemptId).toBe('send-failed');
+      expect(snapshot(2, 3).state.lease).toMatchObject({ kind: 'send', attemptId: 'send' });
+      expect(snapshot(2, 4).state.lease).toMatchObject({ kind: 'send', attemptId: 'send' });
+      expect(snapshot(2, 4).effects).toEqual([]);
+      expect(snapshot(2, 8).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'a' });
+      const stopped = rows.filter(r => r.trace === 'execution-shutdown-initial');
+      expect(stopped[0]?.reconnectDisposition).toBe('要求拒否（shutdown または lease）');
+      expect((real.cases[3]!.steps[0]!.candidates![0]!.state as { shutdown: boolean }).shutdown).toBe(true);
+      const stoppedProjection = project(cases[3]!, cases[3]!.steps[1]!.event,
+        stepConductorCore(createConductorCoreState(cases[3]!.initial), cases[3]!.steps[1]!.event));
+      expect((stoppedProjection?.state as { shutdown: boolean }).shutdown).toBe(true);
+      // Synthetic equality isolates the comparator from any live semantic mismatch.
+      for (let ci = 0; ci < cases.length; ci++) {
+        const c = cases[ci]!;
+        let state = createConductorCoreState(c.initial);
+        for (let si = 0; si < c.steps.length; si++) {
+          const event = c.steps[si]!.event;
+          const transition = stepConductorCore(state, event);
+          state = transition.state;
+          const projection = project(c, event, transition);
+          if (!projection) throw new Error('reconnect test projection unavailable');
+          for (const candidate of output.cases[ci].steps[si].candidates) {
+            candidate.state = structuredClone(projection.state);
+            candidate.effects = structuredClone(projection.effects);
+          }
+        }
+      }
+      const synthetic = parseLean(JSON.stringify(output), variant);
+      // Mutate one TS-side projected value, independently for each original reconnect step.
+      for (const c of cases) for (let si = 1; si <= c.steps.length; si++) {
+        const mutated = observe(variant, synthetic, (projection, trace, step) => {
+          if (trace !== c.id || step !== si) return projection;
+          const altered = structuredClone(projection);
+          const state = altered.state as { agentAvailable: boolean };
+          state.agentAvailable = !state.agentAvailable;
+          return altered;
+        });
+        expect(mutated.find(r => r.trace === c.id && r.step === si)?.comparison).toBe('different');
+      }
+      for (let si = 1; si <= base.steps.length; si++) {
+        const mutated = observe(variant, synthetic, (projection, trace, step) => {
+          if (trace !== base.id || step !== si) return projection;
+          const altered = structuredClone(projection);
+          if (si === 1 || si === 3) {
+            const lease = (altered.state as { lease: { attempt: number } }).lease;
+            lease.attempt = lease.attempt === 2 ? 3 : 2;
+          } else {
+            const effect = (altered.effects as Array<{ succeeded: boolean }>)[0]!;
+            effect.succeeded = !effect.succeeded;
+          }
+          return altered;
+        });
+        expect(mutated.find(r => r.trace === base.id && r.step === si)?.comparison).toBe('different');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it.skipIf(Boolean(lakeMissing))('builds Lean and compares the actual lower-core output', () => {
     if (lake.error || lake.status !== 0) throw new Error(`lake exists but is unusable: ${lake.error?.message ?? lake.stderr}`);
     checkManifest();

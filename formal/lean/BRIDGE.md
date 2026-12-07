@@ -102,9 +102,35 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 【未検証】未送信時の隔離・予約解放・lease 終端・attention は実行層と組み合わせる別の経路。`send.abortUnsent` / `send.transferControl` は契約に「まだ」書いておらず、対象外として決めたものではない。matching result による lease 解放から、全 lease 解放や crash 下の無条件解放を導かない。
 
+### reconnect（#1055）
+
+【上部仕様】先に照らしたのは `ReconnectRestoresAvailability`（成功した結果の**直後**に available）、`ReconnectResumes`（成功後、dispatch まで継続 eligibility と scheduler 弱公平性を仮定した無限実行の進行性）、`ReleaseIndependent` の reconnect 要求による hold・attention 保持と他の解除操作による lease・pending reconnect 保持である。成功自体、成功後の availability の永続、他 gate の解除、send 完了や配送は含まない。
+
+| 入力・状況 | 下部の局所保証と上部への接続・限界 |
+|---|---|
+| 明示要求、lease なし・shutdown なし | 排他的 reconnect lease と `startReconnect` action を返し、availability・attention を維持。action は実行完了ではない。Flow の pending reconnect / queue、hold・held・retry・frozen は表さず、`ReleaseIndependent` 全体は **unmapped**。 |
+| 要求拒否（lease 中または shutdown） | 状態・effect を維持する。send と reconnect は同じ lease を使い、双方の要求は排他的。これは待機要求の保存や処理順を保証しない。 |
+| matching 明示結果 | lease を解放し、成否を availability に設定し、結果を観測する。attention を維持し send action を返さない。成功直後の一段は `ReconnectRestoresAvailability` を支えるが、Flow の全成功 event との対応や後続入力による維持は **unmapped**。 |
+| stale／別種 lease の結果 | 状態・effect を維持し、成功した Flow event に射影しない候補として記録する。lifecycle の `settleReconnect` は token・数値 ID・attempt ID・kind の不一致で例外を投げるが、この例外は reducer 契約にはない。射影は全 trace の証明ではない。 |
+| 自動経路などの外部 availability 更新 | 結果値だけを反映し lease・attention・send 開始や直近結果を維持、send action も返さない。TS は attempt 相関なしで更新する。callback の相関や正当性の**引き受け手は未確認**であり caller が保証済みとはしない。Flow の明示 reconnect event との対応は **unmapped**。後続の明示結果と外部更新の順序で最後の値は変わりうる。 |
+| confirmation | 既存契約は matching ID かつ全 lease なしで attention のみ解除。reconnect 自体は attention を解除しない。TS の ID 省略時受理は #1047 の A/B 未裁定を維持する。confirmation の成立から availability・hold・送信成功を導かない。 |
+
+【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は queue や Flow の `pendingReconnects` 自体を表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影と自動 callback の started-send / attempt 前提は材料であり、後者を現行 TS の保証としない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032)）。
+
+【進行性】下部は availability、lease と attention の一部を表すだけで、対象 item の継続 eligibility、scheduler の公平性、selection 後の実開始応答を引き受けない。有限例は `ReconnectResumes` の証明ではない。履歴・再送 origin がないため、reconnect の局所 action に send がないことも `NoAutomaticInputReplay` 全体の証明ではない。
+
+#### 有限 guard と既存 TS test の対応
+
+| 追加した `#guard` | 既存 TS test・限界 |
+|---|---|
+| `reconnectStart` / `reconnectSuccess` / `reconnectFailure` の action・結果・availability・attention | `conductor-transition-core.test.ts` の `models reconnect as a start effect and result event only`。固定 ID の局所例。 |
+| `confirmDuringReconnect`・成功後の attention 維持 | `conductor-dispatch-lifecycle.test.ts` の `requires explicit confirmation after an incomplete send`、`keeps availability and confirmation as independent state`。lifecycle と reducer は別層。 |
+| `reconnectStale` / `oldResult`、`reconnectRejected` / `blockedReconnect` / `blockedSend` | reducer 意図テストの直接対応は未確認。初期状態や入力列は有限例で、runtime 到達性は未検証。 |
+| `autoDuringSend` / `autoDuringReconnect`、`failureAfterAuto` / `autoAfterFailure` / `autoAfterSuccess` | reducer 意図テストに直接対応は未確認。driver の reconnect test は別層の材料であり、callback 相関の証明ではない。 |
+
 ### 下部 Lean が扱わないもの
 
-- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認の局所射影を扱う。queue selection、未送信 abort / transfer、reconnect、全状態・全 event はモデル化しない。
+- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect と外部 availability 更新の局所射影を扱う。queue selection、未送信 abort / transfer、待機 reconnect、全状態・全 event はモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡し、四箇所の重複判定を射影する。membership / tombstone の生成や復元、両者と通知の整合、hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

@@ -38,8 +38,9 @@ structure Candidate where
 /-- 分類を除く conductor 状態の射影。 -/
 def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json) : Json :=
   Json.mkObj [
-    ("lease", optionalJson (fun (a, p) => Json.mkObj [
-      ("attempt", toJson a), ("payload", p.value)]) s.lease),
+    ("lease", optionalJson (fun lease => match lease with
+      | .send a p => Json.mkObj [("attempt", toJson a), ("payload", p.value)]
+      | .reconnect a => Json.mkObj [("kind", toJson "reconnect"), ("attempt", toJson a)]) s.lease),
     ("agentAvailable", toJson s.agentAvailable),
     ("attentionAttempt", optionalJson toJson s.attentionAttempt),
     ("started", optionalJson toJson s.started),
@@ -51,14 +52,19 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
 def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
   toJson ((t.actions.map fun
     | .startSend attempt p => Json.mkObj [
-      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]) ++
+      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]
+    | .startReconnect attempt => Json.mkObj [
+      ("type", toJson "startReconnect"), ("attempt", toJson attempt)]) ++
     (t.observations.map fun
     | .dispatched attempt data => Json.mkObj [
       ("type", toJson "dispatched"), ("attempt", toJson attempt), ("data", data.value)]
     | .result attempt outcome failureClass => Json.mkObj [
       ("type", toJson "send.result"), ("attempt", toJson attempt),
       ("completed", toJson (outcome == .completed)),
-      ("failureClass", optionalJson (·.value) failureClass)]))
+      ("failureClass", optionalJson (·.value) failureClass)]
+    | .reconnectResult attempt success => Json.mkObj [
+      ("type", toJson "reconnect.result"), ("attempt", toJson attempt),
+      ("succeeded", toJson success)]))
 
 /-- 直近結果の attempt と三値を候補ごとに公開する。 -/
 def lastResultJson (s : ConductorState Json jsonAssumption) : Json :=
@@ -74,7 +80,7 @@ def nextFailureClass (previous : Option Json)
     match observation with
     | .result _ .completed _ => none
     | .result _ _ failureClass => failureClass.map (·.value)
-    | .dispatched _ _ => current) previous
+    | .dispatched _ _ | .reconnectResult _ _ => current) previous
 
 /-- inbox item の識別子と payload の射影。 -/
 def inboxItemJson (item : InboxItem Nat Json jsonAssumption) : Json :=
@@ -136,8 +142,11 @@ def initialConductor (ids initial : Json) : Except String (ConductorState Json j
       | .ok gates => do
         let values ← gates.getArr?
         pure (!values.isEmpty)
+  let executionStopped ← match initial.getObjVal? "executionShutdownObserved" with
+    | .ok value => fromJson? value
+    | .error _ => pure false
   return { lease := none, agentAvailable := available, attentionAttempt := attention,
-           shutdown := present initial "shutdownMode", inboxBlocked := inboxBlocked }
+           shutdown := present initial "shutdownMode" || executionStopped, inboxBlocked := inboxBlocked }
 
 /-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
 def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption) :
@@ -169,6 +178,16 @@ def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption
     if failed.observations.isEmpty then return some [failed]
     let unknown := stepConductor state (.sendResult attempt .unknown confirm available failureClass)
     return some [failed, unknown]
+  else if kind == "reconnect.requested" then
+    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    return some [stepConductor state (.reconnectRequested attempt)]
+  else if kind == "reconnect.result" then
+    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let success ← event.getObjValAs? Bool "succeeded"
+    return some [stepConductor state (.reconnectResult attempt success)]
+  else if kind == "agent.availability" then
+    let available ← event.getObjValAs? Bool "available"
+    return some [stepConductor state (.availabilityUpdated available)]
   else if kind == "recovery.confirm" then
     match event.getObjVal? "expectedAttemptId" with
     | .ok (.str id) =>
