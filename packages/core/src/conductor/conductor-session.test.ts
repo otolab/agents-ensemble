@@ -48,7 +48,7 @@ import {
   createPiConductorAuthContext,
   resolvePiConductorApiKey,
 } from './conductor-pi-auth.js';
-import { loadPiResources } from './pi-resource-loader.js';
+import { loadPiResources, resolvePiResourceRoots } from './pi-resource-loader.js';
 import { computeMcpConfigDigest } from '../mcp/load-mcp-config.js';
 import {
   loadSessionResumeStore,
@@ -135,6 +135,7 @@ const {
   mockResume,
   mockCreateCursorSdkConductorAgentFactory,
   mockCreatePiConductorAgentFactory,
+  mockCreatePiRangeExtractionContext,
 } = vi.hoisted(() => {
   const mockSend = vi.fn();
   const mockClose = vi.fn().mockResolvedValue(undefined);
@@ -142,6 +143,7 @@ const {
   const mockResume = vi.fn();
   const mockCreateCursorSdkConductorAgentFactory = vi.fn();
   const mockCreatePiConductorAgentFactory = vi.fn();
+  const mockCreatePiRangeExtractionContext = vi.fn();
   return {
     mockSend,
     mockClose,
@@ -149,6 +151,7 @@ const {
     mockResume,
     mockCreateCursorSdkConductorAgentFactory,
     mockCreatePiConductorAgentFactory,
+    mockCreatePiRangeExtractionContext,
   };
 });
 
@@ -156,8 +159,13 @@ vi.mock('./cursor-sdk-conductor-agent.js', () => ({
   createCursorSdkConductorAgentFactory: mockCreateCursorSdkConductorAgentFactory,
 }));
 
-vi.mock('./pi-conductor-agent.js', () => ({
+vi.mock('./pi-conductor-agent.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./pi-conductor-agent.js')>(),
   createPiConductorAgentFactory: mockCreatePiConductorAgentFactory,
+}));
+
+vi.mock('./pi-range-extraction-model.js', () => ({
+  createPiRangeExtractionContext: mockCreatePiRangeExtractionContext,
 }));
 
 const { mockCreateGitHubMonitor } = vi.hoisted(() => {
@@ -287,6 +295,7 @@ describe('runConductorSession resume / shutdown', () => {
     mockResume.mockReset();
     mockCreateCursorSdkConductorAgentFactory.mockReset();
     mockCreatePiConductorAgentFactory.mockReset();
+    mockCreatePiRangeExtractionContext.mockReset();
     mockCreateCursorSdkConductorAgentFactory.mockReturnValue({
       create: mockCreate,
       resume: mockResume,
@@ -348,6 +357,7 @@ describe('runConductorSession resume / shutdown', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     await rm(userEnsembleRoot, { recursive: true, force: true });
   });
 
@@ -4054,9 +4064,34 @@ process.stdin.on('data', chunk => {
 
   it('registers Pi history tools and restores a recorded work unit through their Pi adapter', async () => {
     let tools: ConductorAgentCreateOptions['customTools'];
+    mockCreatePiRangeExtractionContext.mockImplementationOnce(async (options, signal) => {
+      const { projectDir } = resolvePiResourceRoots(options);
+      await mkdir(projectDir, { recursive: true });
+      await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { fixture: {
+        api: 'openai-completions', baseUrl: 'https://example.invalid/v1', apiKey: '!printf fixture-key',
+        models: [{ id: 'model', contextWindow: 4096, maxTokens: 512 }],
+      } } }));
+      const actual = await vi.importActual<typeof import('./pi-range-extraction-model.js')>('./pi-range-extraction-model.js');
+      return actual.createPiRangeExtractionContext(options, signal);
+    });
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(init!.body as string);
+      const user = body.messages.find((message: any) => message.role === 'user');
+      const content = typeof user.content === 'string' ? user.content : user.content.map((part: any) => part.text).join('');
+      const data = JSON.parse(content);
+      const answer = JSON.stringify({ findings: [{ text: 'finding', refs: [data.fragments[0].ref] }] });
+      return new Response([
+        `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta: { content: answer }, finish_reason: null }] })}\n\n`,
+        'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
     mockCreate.mockImplementationOnce(async (agentOptions) => {
       tools = agentOptions.customTools;
-      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+      return {
+        agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage(),
+      } as any;
     });
     const huge = '本文😀\\"\n'.repeat(8000);
     const hugeId = 'x'.repeat(20_000);
@@ -4077,6 +4112,7 @@ process.stdin.on('data', chunk => {
       const piTools = toPiCodingAgentTools(tools!);
       const list = piTools.find((tool) => tool.name === 'list_work_units')!;
       const read = piTools.find((tool) => tool.name === 'read_session_range')!;
+      const extract = piTools.find((tool) => tool.name === 'extract_session_range')!;
       const invoke = async (tool: typeof list, args: object) => {
         const result = await tool.execute('call-id', args as never, undefined, undefined, undefined as never);
         const response = result.content[0]!.text;
@@ -4115,6 +4151,22 @@ process.stdin.on('data', chunk => {
       const messages = pages.flatMap((page) => page.messages);
       expect(messages.map((entry: any) => entry.entryId)).toEqual(['a', hugeId, 'large', endId]);
       expect(messages[2].entry.message.content[0].text).toBe(huge);
+      let extracted = await invoke(extract, { snapshotId, workUnitStartEntryId: unit.startEntryId, focus: 'decisions', model: 'fixture/model' });
+      let extractedText = '';
+      const replayCursor = extracted.replayCursor;
+      const requestCount = fetchMock.mock.calls.length;
+      while (true) {
+        expect(extracted.offset).toBe(extractedText.length);
+        extractedText += extracted.fragment;
+        if (extracted.complete) break;
+        extracted = await invoke(extract, { cursor: extracted.cursor });
+      }
+      const result = JSON.parse(extractedText);
+      expect(result.snapshotId).toBe(snapshotId);
+      expect(result.findings.some((finding: any) => finding.entryIds.includes(hugeId))).toBe(true);
+      await invoke(extract, { cursor: replayCursor });
+      expect(fetchMock).toHaveBeenCalledTimes(requestCount);
+      expect(mockCreatePiRangeExtractionContext).toHaveBeenCalledOnce();
       return { runId: 'history', status: 'finished', result: 'done' };
     });
     await runConductorSession({
@@ -4123,6 +4175,7 @@ process.stdin.on('data', chunk => {
       permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
     });
     await expect(tools!.list_work_units!.execute({})).rejects.toThrow('shutdown');
+    await expect(tools!.extract_session_range!.execute({})).rejects.toThrow('shutdown');
   });
 
   it('disposes history tools when Pi startup fails', async () => {

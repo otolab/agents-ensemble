@@ -249,7 +249,7 @@ export async function resolvePiModelDetails(
   };
 }
 
-async function resolvePiModelConfigFromResources(
+export async function resolvePiModelConfigFromResources(
   options: PiResourceLoaderOptions & {
     modelId?: string;
     apiKey?: string;
@@ -842,7 +842,7 @@ function sanitizePiAssistantEvent(
   return event;
 }
 
-function sanitizePiAssistantMessage(
+export function sanitizePiAssistantMessage(
   message: AssistantMessage,
 ): AssistantMessage {
   if (!message.errorMessage) return message;

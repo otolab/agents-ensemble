@@ -29,7 +29,11 @@ export interface SessionHistoryToolsOptions {
 }
 
 /** Session-local capabilities and one disposable serialized page per snapshot. */
-export function createSessionHistoryTools(options: SessionHistoryToolsOptions): { tools: ConductorToolSet; dispose: () => void } {
+export function createSessionHistoryTools(options: SessionHistoryToolsOptions): {
+  tools: ConductorToolSet;
+  acquireSnapshot: (snapshotId?: string) => Promise<{ snapshotId: string; snapshot: PiTranscriptHistorySnapshot }>;
+  dispose: () => void;
+} {
   const snapshots = new Map<string, SnapshotState>();
   const secret = randomBytes(32);
   const now = options.now ?? Date.now;
@@ -304,7 +308,14 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
       },
     },
   };
-  return { tools, dispose: () => { closed = true; snapshots.clear(); } };
+  return {
+    tools,
+    acquireSnapshot: async (id) => {
+      const [snapshotId, state] = id === undefined ? await open() : [id, get(id)] as const;
+      return { snapshotId, snapshot: state.snapshot };
+    },
+    dispose: () => { closed = true; snapshots.clear(); },
+  };
 }
 
 function fits(text: string): boolean {

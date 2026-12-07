@@ -19,7 +19,8 @@ export function toSdkCustomTools(
     tools[tool.name] = {
       description: tool.description,
       inputSchema: tool.inputSchema,
-      execute: tool.execute,
+      // Cursor passes its own context as the second argument, not an AbortSignal.
+      execute: (args) => tool.execute(args),
     };
   }
   return tools;

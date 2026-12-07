@@ -22,6 +22,7 @@ export interface ConductorToolResult {
 
 export type ConductorToolExecute = (
   args: Record<string, ConductorJsonValue>,
+  signal?: AbortSignal,
 ) => Promise<ConductorToolResult>;
 
 /** Backend-neutral representation of a harness tool exposed to the conductor. */

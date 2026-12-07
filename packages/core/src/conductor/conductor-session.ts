@@ -76,6 +76,7 @@ import { createGetToolCallTool } from '../dispatch/get-tool-call-tool.js';
 import { createSessionUsageTools } from '../dispatch/session-usage-tool.js';
 import { createReportSessionStateTool } from '../dispatch/report-session-state-tool.js';
 import { createSessionHistoryTools } from '../dispatch/session-history-tools.js';
+import { createSessionRangeExtractionTool } from '../dispatch/session-range-extraction-tool.js';
 import { createSetDispatchHoldTool } from '../dispatch/set-dispatch-hold-tool.js';
 import type { ConnectWorkerAcpFn } from '../dispatch/worker-acp-session.js';
 import { parseIssueUrl, type IssueRef } from '../issue/issue-ref.js';
@@ -1863,9 +1864,20 @@ async function runConductorSessionWithStartupGuard(
       })
     : undefined;
   if (sessionHistory) startupCleanup.add(() => sessionHistory.dispose());
+  const sessionExtraction = sessionHistory
+    ? createSessionRangeExtractionTool({
+        acquireSnapshot: sessionHistory.acquireSnapshot,
+        prepareModel: async (modelId, signal) => {
+          const { createPiRangeExtractionContext } = await import('./pi-range-extraction-model.js');
+          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, modelId }, signal);
+        },
+      })
+    : undefined;
+  if (sessionExtraction) startupCleanup.add(() => sessionExtraction.dispose());
 
   const conductorToolRegistry = new ConductorToolRegistry();
   if (sessionHistory) conductorToolRegistry.registerAll(sessionHistory.tools);
+  if (sessionExtraction) conductorToolRegistry.registerAll(sessionExtraction.tools);
   conductorToolRegistry
     .registerAll(askHumanTools)
     .registerAll(answerOpenQuestionTools)
@@ -3593,6 +3605,7 @@ async function runConductorSessionWithStartupGuard(
     }
     throw error;
   } finally {
+    await sessionExtraction?.dispose();
     sessionHistory?.dispose();
     disposeOperatorInput?.();
     disposeOperatorInput = undefined;
