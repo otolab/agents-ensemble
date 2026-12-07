@@ -10,24 +10,24 @@ conductor send が完了しなかった後、現行 runtime は接続を戻す `
 
 一方、ADR 0088 / 0091 は Issue workflow の将来契約として、結果不明の logical batch を同じ identity で process restart 後に復旧送信し、保守的な retry budget が3単位相当になれば停止する。これらは同じ process 内の reconnect 成功後に batch を再送する契約ではなく、現行 runtime にも実装されていない。
 
-Issue #1057 の operator の方向は、明示 `/reconnect` の成功後に失敗 batch の復旧送信と後続再開へ進み、再接続結果と送信結果を別々に読めるようにすることである。再送による重複の窓は受け入れ、再接続後の復旧であることを conductor に知らせる。inq-1 では、自動 reconnect 成功後も残 budget 内で追加操作なしに復旧 send を開始する `auto_replay` が選ばれた。
+Issue #1057 の operator の方向は、明示 `/reconnect` の成功後に失敗 batch の復旧送信と後続再開へ進み、再接続結果と送信結果を別々に読めるようにすることである。再送による重複の窓は受け入れ、再接続後の復旧であることを conductor に知らせる。inq-1 では、自動 reconnect 成功後も追加操作なしに復旧 send を開始し、自動経路では budget を reset しない `auto_replay` が選ばれた（[回答の反映](https://github.com/otolab/agents-ensemble/issues/1057#issuecomment-7474613678)、[選択肢の補足](https://github.com/otolab/agents-ensemble/issues/1057#issuecomment-7475220851)）。
 
-inq-2 では、Cursor 初回 send に復旧対象 batch がない場合も、再接続後に未完了 bootstrap を次の event に添える `include_bootstrap` が選ばれた。
+inq-2 では、Cursor 初回 send に復旧対象 batch がない場合も、再接続後に未完了 bootstrap を次の event に添える `include_bootstrap` が選ばれた。inq-5 では、非 TTY の Issue one-shot も終了前に残 budget 内で自動復旧を試す `bounded_recovery` が選ばれた（[回答の反映](https://github.com/otolab/agents-ensemble/issues/1057#issuecomment-7475447873)）。
 
-この ADR は通常の選択済み batch と Cursor 初回 send の復旧を整理する**提案**であり、operator の最終内容確認前である。現行 runtime や Lean の動作を変更したという記録ではない。
+この ADR は通常の選択済み batch と Cursor 初回 send の復旧を整理する**提案**であり、operator の最終内容確認前である。現行 runtime や Lean の動作を変更したという記録ではない。Issue #1057 では proposed の内容確認までを扱い、採択は別途行う。proposed のままでは旧判断を置き換え済みとしない。
 
 ## Decision
 
 ### 対象と状態
 
-- Issue workflow の選択済み batch と、operator-agent 自身の model に向けた user batch を対象に、同じ操作体験を提案する。両者の queue、selector、hold、状態の所有者は統合しない。operator-agent の watch report の retry / ack は別契約として維持し、user batch の復旧として扱わない。
+- Issue workflow の選択済み batch と、operator-agent 自身の model に向けた user batch を対象に、同じ操作体験を提案する。非 TTY Issue one-shot の自動復旧・終了は後述する。operator-agent の EOF / 終了契約は一律に変更しない。両者の queue、selector、hold、状態の所有者は統合しない。operator-agent の watch report の retry / ack は別契約として維持し、user batch の復旧として扱わない。
 - Issue workflow の保存・restart は ADR 0088 / 0091 の将来契約のままとする。operator-agent の user input にその durable inbox や restart 復元を移す判断はしない。operator-agent の batch identity と内容の保持はその process 内の復旧に必要な範囲であり、process 終了後の user batch 復元を保証しない。
-- 一つの send または reconnect を所有する single lease は維持する。失敗した選択済み batch は通常 queue に解体して戻さず、復旧対象として保持する。対象 batch は当該送信停止の原因となった batch に一意に結び付け、別 batch や古い attempt の結果と取り違えない。対象を一意に特定できなければ推測して送信・budget reset せず、停止して operator に知らせる。
+- 一つの send または reconnect を所有する single lease は維持する。通常の failed / unknown の選択済み batch は通常 queue に解体して戻さず、復旧対象として保持する。対象 batch は当該送信停止の原因となった batch に一意に結び付け、別 batch や古い attempt の結果と取り違えない。対象を一意に特定できなければ推測して送信・budget reset せず、停止して operator に知らせる。`cancelled` だけから通常の failed 再送対象と判断しない。明示 interrupt との境界は後述する。
 - send の failed は operator の操作層まで通知し、過去の attempt とその結果を履歴に残す。reconnect 成功後にいう「未定」は、**これからの復旧送信の結果がまだ定まっていない現在の状態**である。過去の failed を消したり、過去の delivery 結果を unknown に書き換えたりしない。reconnect 失敗時は先行 send の結果と停止状態を保持し、再送しない。先行結果が failed なら failed のまま、unknown なら unknown のまま扱う。
 
 ### 通常 batch の reconnect・復旧送信・後続再開
 
-1. operator の `/reconnect` は従来どおり接続回復を要求する control command である。対象 batch を一意に特定でき、接続が成功した場合、その batch の自動 send budget を一度 reset し、他の条件を満たせば同じ batch の復旧 send を開始する。`/recovery continue` や別の resend 操作は要求しない。
+1. operator の `/reconnect` は接続回復を要求する control command であり、接続が生きていて send だけが失敗した場合も、通常の対象 batch の復旧入口として案内する。対象 batch を一意に特定でき、接続が成功した場合、その batch の自動 send budget を一度 reset し、他の条件を満たせば同じ batch の復旧 send を開始する。`/recovery continue` や別の resend 操作は要求しない。通常の対象 batch でない中断・保留を、接続成功だけで復旧対象にしたり budget を reset したりしない。
 2. 自動 reconnect が成功した場合も、先行 send の結果と reconnect の成功を対象 batch / attempt に対応づけ、残 budget と他の条件を満たせば、追加の operator 操作なしに復旧 send を開始する。先行 send の結果が確定する前に成功通知だけを根拠として別 send を重ねない。自動 reconnect は budget を reset しない。
 3. reconnect の成功と復旧 send の結果をそれぞれ operator に示す。再接続成功は send 開始や成功の receipt ではない。send が待機・開始・成功・failed・結果不明のどこにあるかを区別し、たとえば「再接続成功・送信失敗」と読めるようにする。失敗や停止を成功にまとめない。
 4. 復旧 send が完了した場合、Issue workflow は ADR 0088 の delivery ack の保存確定後に、その batch による停止を解消する。ack 保存が未確定の間は再送・破棄せず ack のみを retry する。operator-agent の user batch は既存の `finished` / `completed` を完了とし、Issue workflow の durable delivery ack を新たに要求しない。後続は残る gate、hold、priority、eligibility に従う。reconnect や batch の完了は無関係な hold の解除や、後続 send の完了を意味しない。
@@ -43,9 +43,24 @@ inq-2 では、Cursor 初回 send に復旧対象 batch がない場合も、再
 | Issue workflow の send 成功・ack 保存待ち | send 成功と ack 待ちを別に示す。ack だけを retry し、確定まで batch を再送・破棄しない。 |
 | batch 完了後 | 当該停止を解消し、後続は残る gate・hold・priority に従う。実際の後続送信や完了は保証しない。 |
 
+表示の時系列例（同じ通常 batch、待機理由がある場合）:
+
+1. 「batch B の送信失敗（attempt 1）」
+2. 「再接続成功。batch B の復旧結果は未定、再送待ち（理由: 別 gate）。前回 attempt 1 は失敗」
+3. 「batch B の再送開始（attempt 2）。復旧結果は未定」
+4. 「再接続成功・batch B の再送失敗（attempt 2）。batch を保持」
+
+この例の「未定」は現在の batch の復旧結果であり、attempt 1 の failed を取り消したり unknown に変えたりしない。待機中は send 開始済みと表示せず、再接続が失敗した場合は先行結果と停止状態を保つ。具体的な表示形式は実装設計に残す。
+
+### 明示 interrupt との境界
+
+inq-4 では、明示 interrupt は再実行ではなく dispatch の優先度を入れ替える方向とされた。作業中 batch を cancel して保留し、interrupt 入力を先に処理し、その間は後続・再送 batch を dispatch hold で止める計画である。これは実現済みの契約ではない。interrupt の状態機械、順序、ack、hold の解除条件、保存・restart、後日の操作は別途設計し、本 ADR では決めない。
+
+通常の自動または明示 reconnect の成功は、明示 interrupt 由来の hold / 保留を解除したり、保留 batch を再送したりする許可ではない。通常の集中 hold に対する ADR 0088 の recovery request の bypass を、interrupt 由来の hold を迂回する許可として扱わない。`cancelled` の status だけでは operator の意図や通常の failed 再送対象であることを推定せず、cancel 要求と送信成功の競合、transport 由来などの区別も推測しない。cancel は provider の処理や外部副作用を取り消した証拠ではなく、保留に架空の delivery ack や discard を付けない。
+
 ### Cursor 初回 send に batch がない場合
 
-Issue workflow の初回 `initialPrompt` は通常の選択済み event batch ではない。初回 send が失敗し再送対象 batch がない場合、明示 `/reconnect` が成功したら、その初回失敗に由来する確認待ちを解消する。operator には「再接続成功・再送対象 batch なし」と示し、send が行われたとは表示しない。reconnect が失敗した場合は確認待ちを保ち、失敗を通知する。
+Issue workflow の初回 `initialPrompt` は通常の選択済み event batch ではない。通常の初回 send が失敗し再送対象 batch がない場合、明示 `/reconnect` が成功したら、その初回失敗に由来する確認待ちを解消する。明示 interrupt 由来の保留・hold はこの例外で解除しない。operator には「再接続成功・再送対象 batch なし」と示し、send が行われたとは表示しない。reconnect が失敗した場合は確認待ちを保ち、失敗を通知する。
 
 Cursor bootstrap が `incomplete` なら、次に選択される eligible event の request に compiled prompt を添える。event がなければ待機し、送信したとは扱わない。初回 CLI / environment の operator message は初回 prompt とは別の queue 項目として扱い、通常の選択・eligibility に従う。初回 prompt や部分実行の結果を batch として推測・再構成しない。
 
@@ -68,11 +83,32 @@ Cursor bootstrap が `incomplete` なら、次に選択される eligible event 
 
 ### operator の操作と他の停止理由
 
-- 通常の failed batch の復旧に `/recovery continue` は不要とし、`/reconnect` の alias にもしない。`continue` は送信前に不正な参照として隔離された未送信入力の確認に限って残す。対象 attempt の一致を確認し、隔離入力を再送・通常 queue に戻す操作にはしない。通常 failed batch に対しては送信や gate 解除をせず `/reconnect` を案内する。
+- 通常の failed batch の復旧に `/recovery continue` は不要とし、`/reconnect` の alias にもしない。`continue` は送信前に不正な参照として隔離された未送信入力の確認に残し、隔離入力を再送・通常 queue に戻す操作にはしない。また、明示 interrupt で中断された worker failure 通知の配信結果についての後日の確認にも残す。これは中断 batch の復旧・破棄や delivery ack とは別の確認状態である。reconnect や send の成功、batch discard をこの確認の代わりにしない。現行の未確認 worker failure は interrupt の処理を妨げず、それ自体は一般後続を止める gate でもない。対象 attempt の一致を確認し、lifecycle の確認待ちがある場合はその attempt を先に扱う。send / reconnect 中は確認しない。通常 failed batch の復旧に対しては `continue` で送信や当該 gate の解除をせず `/reconnect` を案内する。
 - `/recovery list` は確認対象の種別、識別子、状態と結果を本文なしで表示する。`show` は明示された対象の本文を対話 TTY で表示し、terminal control / bidi 制御文字を可視化する。`held-show` は既存の未送信隔離の確認に使う。これらは send や gate 解除を行わない。対象に応じた保存範囲と secret を含みうることを区別する。
 - `/recovery clear <recoveryId>` は従来の確認用 snapshot の参照を外すだけで、復旧対象 batch や item を消さない。`hide` は表示を閉じるだけである。いずれも send、batch discard、recovery gate の解除を行わない。clear で確認用領域に空きができれば、別の容量待ちが進むことはある。確認用 snapshot と復旧に必要な batch の所有・寿命を混同しない。
-- `/recovery discard <batchId>` は clear と別の、対話 TTY で対象 batch 全体を明示破棄する操作とする。対象が存在しない、停止対象と一致しない、または send / reconnect 中なら何も破棄せず理由を知らせる。Issue workflow では ADR 0088 の retry budget 閾値または size preflight による停止が対象であり、batch と全 item の破棄、および producer による再取込防止の保存確定後に、その batch を原因とする停止だけを解除する。保存失敗・結果不明の間は停止を維持する。operator-agent の user batch は process 内の復旧停止対象を破棄し、その batch の停止だけを解除する案とする。新たな restart 耐久性は約束しない。いずれも破棄は delivery ack や成功ではなく、外部副作用も取り消さない。未選択 item の個別 discard は設けない。
-- reconnect 成功だけで、無関係な dispatch / report / conversation hold、ack 待ち、size stop、未送信隔離、その他の gate を解除しない。ADR 0088 の recovery request に対する通常の集中 dispatch hold bypass は維持し、hold 自体や他 gate を解除しない。停止条件が復旧 send を妨げる場合は、再接続成功と送信待機の理由を別々に示す。shutdown 中に新たな復旧 send を開始しない。
+- `/recovery discard <batchId>` は clear と別の、対話 TTY で対象 batch 全体を明示破棄する操作とする。対象が存在しない、停止対象と一致しない、または send / reconnect 中なら何も破棄せず理由を知らせる。Issue workflow では ADR 0088 の retry budget 閾値または size preflight による停止が対象であり、batch と全 item の破棄、および producer による再取込防止の保存確定後に、その batch を原因とする停止だけを解除する。保存失敗・結果不明の間は停止を維持する。operator-agent の user batch は process 内の通常の復旧停止対象を破棄し、その batch の停止だけを解除する案とする。明示 interrupt 由来の保留 batch の後日の操作はここで決めない。新たな restart 耐久性は約束しない。いずれも破棄は delivery ack や成功ではなく、外部副作用も取り消さない。未選択 item の個別 discard は設けない。
+- reconnect 成功だけで、明示 interrupt 由来の保留・hold、無関係な dispatch / report / conversation hold、ack 待ち、size stop、未送信隔離、その他の gate を解除しない。ADR 0088 の recovery request に対する通常の集中 dispatch hold bypass は維持するが、interrupt 由来の hold に適用せず、hold 自体や他 gate を解除しない。停止条件が復旧 send を妨げる場合は、再接続成功と送信待機の理由を別々に示す。shutdown 中に新たな復旧 send を開始しない。
+
+### Issue workflow の将来保証と依存
+
+以下は ADR 0088 / 0091 と本提案が揃った場合の境界であり、現行 runtime に既に備わる保証ではない。operator-agent user batch の process 内保持とは別である。
+
+| 保証・境界 | 依存と未導入時の限界 |
+|---|---|
+| restart 越しの保持・復旧 | 0088 の durable inbox、batch / item identity と membership、producer handoff、restart recovery が必要。現行の process-local queue / snapshot は終了後の復元を保証しない。 |
+| send 成功後の後続再開 | Issue workflow は 0088 の delivery ack の保存確定を待つ。保存未確定中は再送・破棄せず ack-only retry。現行にこの durable ack はない。 |
+| 保持・明示 discard と再取込防止 | 0088 の batch / 全 item の状態、producer item の再取込を防ぐ保存確定が必要。process 内の参照削除や確認用 snapshot の clear だけでは非復活を保証しない。 |
+| restart 越し budget | 0091 の保守的な計上・停止と batch に対応した保存が必要。本提案の明示 reconnect 成功時 reset の操作との相関・二重 reset 防止も必要。現行の process-local な計数だけでは restart 越しに保証できない。 |
+
+0088 / 0091 の保証は電源断後の保持、最終配信、外部副作用の一回性を保証しない。工事の順序と process 内に限る先行 rollout の可否・範囲は後続 Issue の別判断とし、本 ADR は先行導入を約束しない。未導入の機構による保証を既に実現したと見なさない。
+
+### 非 TTY Issue one-shot の自動復旧と終了
+
+現行の Issue 非 TTY one-shot は失敗本文を確認できない旨を通知して error 終了し、process-local queue / snapshot は終了後に復元しない。0088 の将来契約は Issue の TTY / 非 TTY 入力を保存対象とし、確認・管理 UI は TTY に集約するが、現行 runtime には未実装である。
+
+本提案では、非 TTY Issue one-shot も終了前に、適用条件を満たす自動 reconnect と、その成功後の復旧 send を残 budget 内で試みる。接続結果と send の結果は別に示す。budget 上限または自動復旧不能の条件に至った場合は、本文を表示せず結果と停止理由を通知し、error 終了する。手動 `/reconnect` や本文確認を要求しない。他の gate・hold、ack 待ち、interrupt との境界は迂回せず、shutdown 開始後に新たな復旧 send を開始しない。復旧や有限時間内の終了・成功を保証しない。
+
+終了時に process-local の控えは失われ得る。durable 保持・restart 復旧は導入済みの基盤が保証する範囲に限り、未実装の 0088 / 0091 の保証を現行のものとはしない。operator-agent の EOF / 終了契約や保存範囲は Issue one-shot と同一視せず、この判断で一律に変更しない。
 
 ### 既存の判断と上部規則への影響
 
@@ -80,7 +116,7 @@ Cursor bootstrap が `incomplete` なら、次に選択される eligible event 
 
 | 対象 | 変更を提案する範囲 | 維持する範囲 |
 |---|---|---|
-| ADR 0072 Decision の send failure・`show` / `continue`・operator-agent user input | 対象 batch の no-replay と reconnect / confirmation の二段操作 | single lease、workflow 固有の queue / hold、watch report の retry。未送信隔離は別に扱う |
+| ADR 0072 Decision の send failure・`show` / `continue`・operator-agent user input | 対象 batch の no-replay と reconnect / confirmation の二段操作 | single lease、workflow 固有の queue / hold、watch report の retry。未送信隔離と中断された worker failure 通知の後日確認は別に扱う |
 | ADR 0074 Decision の最終項と Consequences の no-replay | 手動 resume 成功後も confirmation を残し失敗 input を再送しない部分 | close 一回、手動 resume、旧 resource の cleanup 未確認の警告 |
 | ADR 0073 Decision の `assume-incomplete` と失敗 input を再投入しない範囲 | 明示判断後に対象 batch を復旧する場合、次の新規 event だけでなく復旧 request にも compiled prompt を添える | 旧 Store の `unknown` を推測せず、明示判断の保存まで停止すること。`assume-complete` は prompt を追加しないこと |
 | ADR 0088 §4「Pending item と batch の復旧」、状態の要約、§5 の retry 停止、§6 の replay 例外 | 同じ process 内の reconnect 後の復旧を追加し、該当する自動再送禁止と停止解除を変更 | 同一 batch / item、restart recovery、application commit、ack-only retry、batch discard、size stop、他 gate / hold、producer handoff |
@@ -97,4 +133,4 @@ Cursor bootstrap が `incomplete` なら、次に選択される eligible event 
 - 結果不明の送信や ack 前 crash の後は、前の provider 処理と復旧 send が重なる可能性がある。通知と ID は外部副作用の exactly-once、受信側の dedupe、最終配信を保証しない。ADR 0088 の application commit は電源断後の保持も保証しない。
 - 実装には対象 batch と reconnect 操作・結果の相関、budget reset の重複防止、各 workflow の保持・表示・ack、通知とサイズ検査が必要である。保存方式、wire schema、具体的な retry 間隔や表示形式は後続設計とする。既存契約の marker 保存失敗時の未決事項を解消済みとはしない。
 - #1030 は `packages/core/src/conductor/transition-core/` の対象 TS 4ファイルを凍結中である。reducer の反映は解凍後に行う。上部は #1030 の照合基準であり、変更時期は同 Issue 側と調整する。#1055 は reconnect と attention の独立を現行決定の記録として扱い、将来意図として固定しない。
-- 採択・実装の後に、旧 ADR の Status、ADR 索引、現行挙動を説明する利用者向け文書、上部・下部 Lean と runtime をそれぞれ適切な時期に更新する。本提案の時点では旧 Status、Lean、runtime、利用者向け文書を変更しない。
+- Issue #1057 は proposed の内容確認までとし、採択は別途行う。採択時は旧 ADR の Status と ADR 索引を適切に更新し、runtime・Lean・現行挙動の正本は実装・形式化の時期に合わせて更新する。本提案の時点では旧 Status、Lean、runtime、利用者向け文書を変更しない。
