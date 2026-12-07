@@ -1,12 +1,14 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBridge } from '../../src/acp/acp-bridge.js';
-import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -18,10 +20,13 @@ import { SessionLogger } from '../../src/conductor/session/session-logger.js';
 import * as issueContext from '../../src/github/issue-context.js';
 import * as githubAuth from '../../src/github/resolve-github-auth-token.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import { permissionInputNamespace } from '../../src/permission/permission-input-frame.js';
 import { createPermissionSystemV2Copy } from '../fixtures/permission-system-v2-copy.js';
 
 const issue = { owner: 'org', repo: 'repo', number: 1038, url: 'https://github.com/org/repo/issues/1038' } as const;
 type Message = { role: string; content?: unknown; tool_call_id?: string };
+type ObservedRaw = { sessionId: string; toolCall: { title: string; rawInput: { title: string } };
+  _meta: Record<string, { version: number; requestId: string; executionId: string; toolName: string; parent: unknown; input: { status: string; payload: string } }> };
 const textOf = (content: unknown): string => typeof content === 'string' ? content : Array.isArray(content)
   ? content.map((item) => item && typeof item === 'object' && typeof item.text === 'string' ? item.text : '').join('\n')
   : JSON.stringify(content);
@@ -32,20 +37,22 @@ function resultYaml(content: unknown): Record<string, unknown> {
   return yaml.load(match[1]!) as Record<string, unknown>;
 }
 
-describe('isolated sender through real Pi worker and Pi conductor', () => {
-  // Legacy direct-title route is no longer an input source. Re-enable after
-  // wiring this same fixture through the source-built pi-acp metadata adapter.
-  it.skip('retrieves each exact pending in the conductor model tool-result history', async () => {
+const sourceBuild = process.env.ENSEMBLE_PI_ACP_SOURCE_BUILD;
+// A locally source-built fork is not part of the published dependency yet.
+// CI reports this case skipped until the adopted adapter is available there.
+describe.skipIf(!sourceBuild)('isolated sender through source-built pi-acp, real Pi worker and Pi conductor (requires ENSEMBLE_PI_ACP_SOURCE_BUILD)', () => {
+  it('retrieves each exact pending in the conductor model tool-result history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-conductor-'));
     const shutdown = new AbortController();
     let server: Server | undefined;
     let verify: (() => Promise<void>) | undefined;
     const pidFile = join(root, 'pids');
+    const adapterPidFile = join(root, 'adapter-pids');
     const errors: unknown[] = [];
     const modelResults: Array<Record<string, unknown>> = [];
     const cancelledResults: Array<Record<string, unknown>> = [];
     const loggerEvents: string[] = [];
-    const encodedByPending = new Map<string, string>();
+    const rawByPending = new Map<string, ObservedRaw>();
     const observedConductorNotifications: string[] = [];
     const workerBodies: string[] = [];
     const calls = new Map<string, { phase: 'get' | 'resolve' | 'after' | 'dispatch'; pendingId?: string; cancel?: boolean }>();
@@ -131,8 +138,10 @@ describe('isolated sender through real Pi worker and Pi conductor', () => {
             observedConductorNotifications.push(text);
             const id = /^id: '?([^'\n]+)'?$/mu.exec(text)?.[1]?.trim();
             if (!id) throw new Error(`missing pending id in notification: ${text.slice(0, 500)}`);
-            const encoded = encodedByPending.get(id);
-            if (!encoded || text.includes(encoded)) throw new Error('notification did not redact same pending frame');
+            const raw = rawByPending.get(id);
+            if (!raw || text.includes(permissionInputNamespace) || text.includes(raw._meta[permissionInputNamespace].input.payload)) {
+              throw new Error('notification leaked or lacked same pending metadata');
+            }
             send(res, conductorModel, call('get', id)); return;
           }
           if (!dispatched) { dispatched = true; send(res, conductorModel, call('dispatch')); return; }
@@ -151,6 +160,28 @@ describe('isolated sender through real Pi worker and Pi conductor', () => {
       resolved.env = { ...resolved.env, ENSEMBLE_PI_PERMISSION_EXTENSION: copy.entry };
       const spawn = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd,
         env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', NODE_DISABLE_COMPILE_CACHE: '1' } });
+      // Copy only the builtin wrapper, retaining its config and storage setup;
+      // redirect its imports to the unchanged dist and its adapter to the build.
+      const wrapperPath = resolveBuiltinPiAcpWrapperPath();
+      let wrapper = await readFile(wrapperPath, 'utf8');
+      for (const name of ['pi-builtin-config.js', 'pi-session-map.js', 'pi-runtime.js']) {
+        const before = `'./${name}'`;
+        if (wrapper.split(before).length !== 2) throw new Error(`wrapper import changed: ${name}`);
+        wrapper = wrapper.replace(before, JSON.stringify(pathToFileURL(join(dirname(wrapperPath), name)).href));
+      }
+      const target = 'pathToFileURL(resolveBuiltinPiAcpEntrypointPath()).href';
+      if (wrapper.split(target).length !== 2) throw new Error('wrapper adapter import changed');
+      wrapper = wrapper.replace(target, JSON.stringify(pathToFileURL(sourceBuild!).href));
+      const shebang = '#!/usr/bin/env node';
+      if (!wrapper.startsWith(shebang)) throw new Error('wrapper shebang changed');
+      wrapper = wrapper.replace(shebang, `${shebang}\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(adapterPidFile)}, String(process.pid) + '\\n');`);
+      const isolatedWrapper = join(root, 'wrapper.mjs');
+      await writeFile(isolatedWrapper, wrapper);
+      const sourceBytes = await readFile(sourceBuild!);
+      console.log('injected pi-acp source build:', sourceBuild, 'sha256:', createHash('sha256').update(sourceBytes).digest('hex'));
+      expect(spawn.command).toBe(process.execPath);
+      expect(spawn.args?.[0]).toBe(wrapperPath);
+      spawn.args = [isolatedWrapper, ...(spawn.args?.slice(1) ?? [])];
       vi.spyOn(issueContext, 'fetchIssueContext').mockResolvedValue({ issue, title: 'Fixture', body: 'fixture', state: 'OPEN', labels: [], comments: [] });
       vi.spyOn(githubAuth, 'resolveGitHubAuthToken').mockResolvedValue({});
       const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
@@ -158,9 +189,8 @@ describe('isolated sender through real Pi worker and Pi conductor', () => {
       logger.subscribe((event) => {
         if (event.type !== 'permission.pending') return;
         const id = event.permission.id;
-        const raw = pipeline.pending.get(id)?.request.raw as { toolCall?: { title?: string } } | undefined;
-        const encoded = /\n@@ENS-DATA@@\n([A-Za-z0-9+/=]+)\n@@ENS-END v=2/u.exec(raw?.toolCall?.title ?? '')?.[1];
-        if (encoded) encodedByPending.set(id, encoded);
+        const raw = pipeline.pending.get(id)?.request.raw as ObservedRaw | undefined;
+        if (raw?._meta?.[permissionInputNamespace]) rawByPending.set(id, raw);
         loggerEvents.push(JSON.stringify(event));
       });
       const pi = createPiConductorAgentFactory();
@@ -182,32 +212,79 @@ describe('isolated sender through real Pi worker and Pi conductor', () => {
         .filter((message) => message.role === 'tool').map((message) => textOf(message.content)).join('\n');
       console.log('worker execution result:', workerToolText.slice(-1500));
       console.log('conductor boundary summary:', JSON.stringify({ stopReason: result.stopReason, failures: result.workerFailures.length,
-        workerCount, conductorCount, pending: encodedByPending.size, received: modelResults.length, after: cancelledResults.length,
+        workerCount, conductorCount, pending: rawByPending.size, received: modelResults.length, after: cancelledResults.length,
         resultIds: modelResults.map(({ pendingId, gateRequestId, executionId, toolName, parent }) => ({ pendingId, gateRequestId, executionId, toolName, parent })),
         sandboxFailure: /sandbox-exec|sandbox_apply|SANDBOX_UNAVAILABLE/u.test(workerToolText),
         bashOutputObserved: workerToolText.includes('bash-child-marker'), errors: errors.map(String) }));
       expect(errors).toEqual([]); expect(result.workerFailures).toEqual([]);
-      expect(modelResults.length).toBe(encodedByPending.size); expect(modelResults.length).toBeGreaterThanOrEqual(4);
+      expect(modelResults).toHaveLength(8); expect(rawByPending.size).toBe(8);
       expect(cancelledResults.length).toBe(modelResults.length);
       expect(cancelledOne).toBe(true);
       expect(loggerEvents.length).toBe(modelResults.length); expect(observedConductorNotifications.length).toBe(modelResults.length);
-      for (const event of loggerEvents) for (const encoded of encodedByPending.values()) expect(event).not.toContain(encoded);
+      for (const notification of observedConductorNotifications) {
+        const match = /```yaml\n# permission.pending\n([\s\S]*?)\n```/u.exec(notification);
+        expect(match).not.toBeNull();
+        const shown = yaml.load(match![1]!) as { brief?: unknown; operatorSummary?: unknown; request?: { rawIsInputRedacted?: boolean }; inputRetrieval?: { statusAtNotification?: string } };
+        expect(shown.brief).toBeDefined();
+        expect(typeof shown.operatorSummary).toBe('string');
+        expect(shown.request?.rawIsInputRedacted).toBe(true);
+        expect(shown.inputRetrieval?.statusAtNotification).toBe('available');
+      }
+      expect(workerToolText).toContain('The user denied this \'read\' call');
+      expect(workerToolText).toMatch(/"value":"[AB]"/u);
+      if (/SANDBOX_UNAVAILABLE/u.test(workerToolText)) {
+        expect(workerToolText).toMatch(/sandbox runner failed before the command ran/u);
+        expect(workerToolText).not.toContain('bash-child-marker');
+      } else {
+        expect(workerToolText).toContain('bash-child-marker');
+      }
+      for (const [id, raw] of rawByPending) {
+        const body = raw._meta[permissionInputNamespace];
+        const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64');
+        expect(raw.toolCall.title).toBe(raw.toolCall.rawInput.title);
+        expect(raw.toolCall.title).not.toContain(encoded);
+        expect(raw.toolCall.rawInput.title).not.toContain(encoded);
+        expect(raw.toolCall.title).not.toMatch(/\n@@ENS-(?:DATA|END)/u);
+        expect(raw.toolCall.rawInput.title).not.toMatch(/\n@@ENS-(?:DATA|END)/u);
+        expect(body.version).toBe(2);
+        expect(body.input.status).toBe('available');
+        const found = modelResults.find((item) => item.pendingId === id);
+        expect(found).toMatchObject({ status: 'available', sessionId: raw.sessionId, gateRequestId: body.requestId, executionId: body.executionId,
+          toolName: body.toolName, parent: body.parent, input: JSON.parse(body.input.payload) });
+        for (const event of [...loggerEvents, ...observedConductorNotifications]) {
+          expect(event).not.toContain(encoded);
+          expect(event).not.toContain(permissionInputNamespace);
+          expect(event).not.toContain(body.input.payload);
+          expect(event).not.toContain(JSON.stringify(body.input.payload));
+        }
+      }
+      for (const event of loggerEvents) expect(JSON.parse(event)).toMatchObject({ rawIsInputRedacted: true,
+        inputRetrieval: { statusAtNotification: 'available' } });
+      expect(code.length).toBeGreaterThan(1000);
+      expect(code).toContain('parent-terminal');
+      expect(command.length).toBeGreaterThan(1000);
+      expect(command).toContain('bash-terminal');
       const parent = modelResults.find((r) => r.executionId === 'parent-call' && r.toolName === 'codemode');
       expect(parent).toMatchObject({ status: 'available', parent: { status: 'root' }, input: { code } });
       const children = modelResults.filter((r) => (r.parent as { status?: string; executionId?: string })?.executionId === 'parent-call');
       const reads = children.filter((r) => r.toolName === 'read'); const bashes = children.filter((r) => r.toolName === 'bash');
-      expect(new Set(reads.map((r) => r.executionId)).size).toBeGreaterThanOrEqual(2);
-      expect(reads.length).toBeGreaterThan(new Set(reads.map((r) => r.executionId)).size);
+      expect(reads).toHaveLength(6);
+      expect(bashes).toHaveLength(1);
+      expect(new Set(reads.map((r) => r.executionId)).size).toBe(2);
+      expect([...readGateCounts.values()].sort()).toEqual([3, 3]);
       expect(new Set(reads.map((r) => (r.input as { path: string }).path))).toEqual(new Set([readA, readB]));
       expect(bashes.some((r) => (r.input as { command: string }).command === command)).toBe(true);
       expect(new Set(modelResults.map((r) => r.gateRequestId)).size).toBe(modelResults.length);
       expect(new Set(modelResults.map((r) => r.pendingId)).size).toBe(modelResults.length);
+      expect(await readFile(sourceBuild!)).toEqual(sourceBytes);
     } finally {
       if (timer) clearTimeout(timer);
       shutdown.abort(); vi.restoreAllMocks();
       try {
         const pids = (await readFile(pidFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(Number);
-        if (workerCount && !pids.length) throw new Error('worker model ran without a recorded Pi process');
+        const adapterPids = (await readFile(adapterPidFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(Number);
+        if (workerCount && (!pids.length || !adapterPids.length)) throw new Error('worker model ran without recorded Pi and adapter processes');
+        pids.push(...adapterPids);
         await vi.waitFor(() => { for (const pid of pids) {
           try { process.kill(pid, 0); throw new Error(`Pi child ${pid} still alive`); }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
@@ -217,6 +294,7 @@ describe('isolated sender through real Pi worker and Pi conductor', () => {
           if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((e) => e ? reject(e) : resolve()));
         } finally {
           try { await verify?.(); } finally { await rm(root, { recursive: true, force: true }); }
+          console.log('cleanup: Pi/adapter pids exited; loopback closed; sender original verified; temporary test root removed');
         }
       }
     }
