@@ -113,8 +113,10 @@ function formatEventBodyForConductor(event: SessionEvent): string {
           ...(extension ? { source: extension.source, sourceIsInferred: true } : {}),
           ...(request.options ? { options: visiblePermissionOptions(request) } : {}),
           ...(extension?.source === 'pi-permission-system' ? { rawIsFiltered: true } : {}),
+          ...(event.rawIsFrameRedacted ? { rawIsFrameRedacted: true } : {}),
           raw: visiblePermissionRaw(request),
         },
+        ...(event.inputRetrieval ? { inputRetrieval: event.inputRetrieval } : {}),
         brief: event.brief ?? buildPermissionBrief(request),
         operatorSummary:
           event.operatorSummary ??

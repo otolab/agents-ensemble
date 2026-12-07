@@ -4,6 +4,8 @@ import { AcpBridgeCleanupError } from '../acp/acp-bridge.js';
 import { WorkerAcpCleanupError } from '../dispatch/worker-acp-session.js';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
 import { parsePermissionRequest } from '../permission/permission-request.js';
+import { bindPermissionInputScope, capturePermissionInputScope, clearPermissionInputScope } from '../permission/permission-input-scope.js';
+import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
 import type {
   InboxListener,
@@ -56,16 +58,23 @@ export class ConductorInbox {
     };
   }
 
-  createPermissionHandler(workerId: string): PermissionHandler {
-    return (params) => this.requestPermission(workerId, params);
+  createPermissionHandler(workerId: string, session?: WorkerAcpSession): PermissionHandler {
+    const scope = session ? capturePermissionInputScope({ workerId, session }) : undefined;
+    return (params) => this.requestPermissionWithScope(workerId, params, scope);
   }
 
-  async requestPermission(
+  requestPermission(workerId: string, params: unknown): Promise<PermissionDecision> {
+    return this.requestPermissionWithScope(workerId, params);
+  }
+
+  private async requestPermissionWithScope(
     workerId: string,
     params: unknown,
+    scope?: ReturnType<typeof capturePermissionInputScope>,
   ): Promise<PermissionDecision> {
     const id = randomUUID();
     const request = parsePermissionRequest(params);
+    bindPermissionInputScope(request, scope);
 
     return new Promise<PermissionDecision>((resolve, reject) => {
       this.permissionWaiters.set(id, { resolve, reject });
@@ -126,8 +135,12 @@ export class ConductorInbox {
   }
 
   private async notify(message: InboxMessage): Promise<void> {
-    for (const listener of this.listeners) {
-      await listener(message);
+    try {
+      for (const listener of this.listeners) {
+        await listener(message);
+      }
+    } finally {
+      if (message.type === 'permission.request') clearPermissionInputScope(message.request);
     }
   }
 

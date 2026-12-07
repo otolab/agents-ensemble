@@ -206,6 +206,19 @@ export class WorkerRuntime {
     return this.residents.get(name)?.attached;
   }
 
+  /** Current resident only; never select an attaching or replacement candidate. */
+  getPermissionInputTarget(workerId: string): { workerId: string; session: WorkerAcpSession } | undefined {
+    if (this.forceShutdownRequested) return undefined;
+    for (const [name, resident] of this.residents) {
+      if (resident.workerId !== workerId) continue;
+      const session = resident.attached.session;
+      if (this.restarting.has(name) || this.recreating.has(name) || this.failedWorkers.has(name) ||
+          this.closingSessions.has(session) || this.closedSessions.has(session)) return undefined;
+      return { workerId: resident.workerId, session };
+    }
+    return undefined;
+  }
+
   listRunning(): WorkerStartedInfo[] {
     return [...this.processing.values()];
   }
@@ -1062,9 +1075,11 @@ export class WorkerRuntime {
     prompt: string,
     onToolActivityObserved?: () => void,
   ) {
-    return runAttachedWorkerPrompt(resident.attached, prompt, {
+    const attached = resident.attached;
+    return runAttachedWorkerPrompt(attached, prompt, {
       permissionHandler: this.options.inbox.createPermissionHandler(
         resident.workerId,
+        attached.session,
       ),
       onUpdate: (update) => {
         const sessionUpdate = update.update?.sessionUpdate;

@@ -73,6 +73,8 @@ import {
 import { createPromptWorkerTool } from '../dispatch/prompt-worker-tool.js';
 import { createWorkerStatusTools } from '../dispatch/worker-status-tool.js';
 import { createGetToolCallTool } from '../dispatch/get-tool-call-tool.js';
+import { createGetPermissionInputTool } from '../dispatch/get-permission-input-tool.js';
+import { presentPendingPermission } from '../permission/permission-pending-presentation.js';
 import { createSessionUsageTools } from '../dispatch/session-usage-tool.js';
 import { createReportSessionStateTool } from '../dispatch/report-session-state-tool.js';
 import { createSessionHistoryTools } from '../dispatch/session-history-tools.js';
@@ -1333,31 +1335,40 @@ async function runConductorSessionWithStartupGuard(
         onDeferred: (pending) => {
           const workerLabel =
             workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
-          const operatorSummary = formatPermissionSummaryForOperator(pending, {
-            workerLabel,
-          });
+          const presentation = presentPendingPermission(pending);
+          const shown = presentation.permission;
+          const operatorSummary = formatPermissionSummaryForOperator(shown, { workerLabel });
           const toolCallId = getPermissionToolCallId(pending.request);
+          // A snapshot could itself duplicate the frame; do not use it in a
+          // redacted notification. The original registry remains untouched.
           const toolCallSnapshot =
-            toolCallId && pending.request.sessionId
+            !presentation.rawIsFrameRedacted && toolCallId && pending.request.sessionId
               ? toolCallSnapshots.get(toolCallId, {
                   workerId,
                   sessionId: pending.request.sessionId,
                 })
               : undefined;
+          const inputRetrieval = presentation.rawIsFrameRedacted ? {
+            tool: 'get_permission_input' as const,
+            pendingId: pending.id,
+            statusAtNotification: permissionPipeline.pending.getInput(
+              pending.id,
+              workerSession.runtime.getPermissionInputTarget(pending.workerId),
+            )?.status === 'available' ? 'available' as const : 'unavailable' as const,
+          } : undefined;
           sessionLogger.emit({
             type: 'permission.pending',
-            permission: pending,
+            permission: shown,
             workerLabel,
+            ...(inputRetrieval ? { rawIsFrameRedacted: true as const, inputRetrieval } : {}),
           });
           eventQueue.enqueue({
             type: 'permission.pending',
-            permission: pending,
+            permission: shown,
             worker: workerLabel,
-            brief: buildPermissionBrief(
-              pending.request,
-              toolCallSnapshot,
-            ),
+            brief: buildPermissionBrief(shown.request, toolCallSnapshot),
             operatorSummary,
+            ...(inputRetrieval ? { rawIsFrameRedacted: true as const, inputRetrieval } : {}),
           });
         },
       });
@@ -1631,6 +1642,10 @@ async function runConductorSessionWithStartupGuard(
   const getToolCallTools = createGetToolCallTool({
     snapshots: toolCallSnapshots,
   });
+  const getPermissionInputTools = createGetPermissionInputTool({
+    pending: permissionPipeline.pending,
+    runtime: workerSession.runtime,
+  });
 
   let outboundDispatchesThisSend = 0;
   const outboundWorkersThisSend = new Set<string>();
@@ -1871,6 +1886,7 @@ async function runConductorSessionWithStartupGuard(
     .registerAll(answerOpenQuestionTools)
     .registerAll(openQuestionListTools)
     .registerAll(resolvePermissionTools)
+    .registerAll(getPermissionInputTools)
     .registerAll(getToolCallTools)
     .registerAll(promptWorkerTools)
     .registerAll(workerStatusTools)
