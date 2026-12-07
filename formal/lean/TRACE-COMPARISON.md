@@ -99,7 +99,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 【有限例】別の短い入力列で、明示失敗前後の availability 更新、明示成功後の別更新、新しい reconnect 中の古い結果、send／reconnect lease 中の外部更新と拒否を検査する。人工初期状態 `executionShutdownObserved = true` での拒否も検査する。これら追加列の各段にも値の差し替え負例を置く。TS の state・effect と Lean guard は別々に見る。入力は人工的に与えており runtime の反例ではない。report は要求受理／拒否、結果受理／matching lease 不在、外部更新の変化／不変を表示する。reconnect の pending queue は未モデル化であり、lease から pending 全体の保持を導かない。
 
-【射影で落とす観測】固定 TS snapshot は完全な state・順序付き effect を wire で保持するが、比較射影は queue・pending reconnect・hold・retry・時計・token・数値 lease ID・通知・実行層を表さない。shutdown gate は `shutdownMode` の有無と `executionShutdownObserved` の OR であり、二つの理由・観測の違いは失う。従来は後者を初期・比較射影から落としていたため、reconnect の guard を照合する前に[不足を記録](https://github.com/otolab/agents-ensemble/issues/1055#issuecomment-7474604150)し、射影を訂正した。shutdown の遷移や runtime 接続を追加したのではない。通常 JSON は不在と undefined を null にまとめ、payload の参照同一性を表さない。ID は fixture 内の一対一表に限る。send の failureClass・lastFailureClass・候補の親／attempt／三値は引き続き保持する。今回の send 共通射影・分類未接続、inbox の限定射影は変更していない。これらの区別は一致の根拠に含めない。
+【射影で落とす観測】固定 TS snapshot は完全な state・順序付き effect を wire で保持するが、比較射影は queue・pending reconnect・hold・retry・時計・token・数値 lease ID・通知・実行層を表さない。shutdown gate は `shutdownMode` の有無と `executionShutdownObserved` の OR であり、二つの理由・観測の違いは失う。従来は後者を初期・比較射影から落としていたため、[不足を記録](https://github.com/otolab/agents-ensemble/issues/1055#issuecomment-7474604150)したうえで、reconnect 要求の拒否条件を正しく比較できるよう射影を訂正した。これは照合器の入力不足であり、契約と実装の意味差ではない。shutdown の遷移や runtime 接続を追加したのではない。通常 JSON は不在と undefined を null にまとめ、payload の参照同一性を表さない。ID は fixture 内の一対一表に限る。send の failureClass・lastFailureClass・候補の親／attempt／三値は引き続き保持する。今回の send 共通射影・分類未接続、inbox の限定射影は変更していない。これらの区別は一致の根拠に含めない。
 
 ## 未カバー
 
