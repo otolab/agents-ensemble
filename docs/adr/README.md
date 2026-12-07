@@ -169,6 +169,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0095](0095-builtin-pi-worker-restriction-layers-and-escalation.md) | builtin Pi worker の制限の層と承認エスカレーション | proposed（Issue #997。#978・#994 の実装時に accepted） |
 | [0096](0096-operator-local-cores-and-send-boundary.md) | operator の局所コアと send 開始境界 | accepted |
 | [0097](0097-operator-report-retry-deadline.md) | operator report の retry 期限を失敗の観測時に決める | accepted（決定済み、[#1043](https://github.com/otolab/agents-ensemble/issues/1043) で実装） |
+| [0098](0098-reconnect-batch-recovery.md) | reconnect 後の batch 復旧と再開 | proposed（[#1057](https://github.com/otolab/agents-ensemble/issues/1057)、operator による内容確認待ち） |
 
 ## 追加するとき
 
