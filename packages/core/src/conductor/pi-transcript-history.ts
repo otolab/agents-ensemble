@@ -75,6 +75,11 @@ export async function openPiTranscriptHistorySnapshot(input: OpenPiTranscriptHis
   const location = await readPiTranscriptSnapshot(input);
   if (!location) throw new Error('The Pi conductor transcript is missing or unreadable.');
   const branch = createPiTranscriptSession(location.contents, input.cwd).getBranch();
+  return createPiTranscriptHistorySnapshot(branch);
+}
+
+/** Capture an already-authorized active branch without opening another session. */
+export function createPiTranscriptHistorySnapshot(branch: SessionEntry[]): PiTranscriptHistorySnapshot {
   return new TranscriptSnapshot(branch);
 }
 

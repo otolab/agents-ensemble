@@ -707,6 +707,9 @@ describe('runOperatorAgent', () => {
         isSplitTurn: false,
       });
       await status('compacting');
+      options!.onCompactionEvent!({ type: 'stage', reason: 'threshold', requestedMaxTokens: 2048, diagnostic: { stage: 'topics', outcome: 'success', elapsedMs: 3 } });
+      options!.onCompactionEvent!({ type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5 });
+      await status('compacting');
       options!.onRetryEvent!({ type: 'summarization_retry_scheduled', attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: 'failed' });
       await status('retrying (1/3)');
       input.write('draft');

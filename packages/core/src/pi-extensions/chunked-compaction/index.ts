@@ -1,184 +1,105 @@
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import {
-  contentText,
-  normalizeContext,
-  retryAssistantCall,
-  uuidv7,
-  type RetryCallbacks,
-  type RetryPolicy,
-  type Usage,
-} from '@earendil-works/pi-ai';
+import { type Usage } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
-  convertToLlm,
   estimateTokens,
-  serializeConversation,
+  type AgentSession,
   type ExtensionFactory,
   type SessionBeforeCompactEvent,
-  type generateSummaryWithUsage,
 } from '@earendil-works/pi-coding-agent';
-import type { ConductorRetryEvent } from '../../conductor/conductor-agent.js';
-import {
-  INITIAL_SUMMARY_PROMPT,
-  SUMMARY_SYSTEM_PROMPT,
-  TURN_PREFIX_INSTRUCTIONS,
-  UPDATE_SUMMARY_PROMPT,
-} from './prompts.js';
-
-export const DEFAULT_CHUNKED_COMPACTION_TOKENS = 32_000;
-
-export const DEFAULT_CHUNKED_COMPACTION_LOW_RATIO = 0.5;
-
-const SUMMARIZATION_PROMPT_RESERVE_TOKENS = 4_096;
+import type { ConductorCompactionEvent } from '../../conductor/conductor-agent.js';
+import { buildCompactionForkContext } from './fork-context.js';
+import { assertCompactionBranch, buildWorkStateScope, WorkStateScopeError } from './scope.js';
+import { CompactionStageError, runCompactionStateUpdate } from './state-update.js';
+import { runCompactionSessionStage } from './session-stage.js';
+import { disposeCompactionBranchSession } from './branch-session.js';
 
 export interface ChunkedCompactionFailureState {
   errorMessage?: string;
+  stages?: import('./state-update.js').CompactionStageDiagnostic[];
 }
 
-export interface ChunkedCompactionOptions {
-  /** Omit or set true to keep Pi's automatic/manual compaction enabled. */
-  enabled?: boolean;
-  /** High watermark for estimated message tokens in each summary batch. */
-  chunkTokens?: number;
-  /** Retry policy from Pi's SettingsManager. */
-  retry?: RetryPolicy;
-  onRetryEvent?: (event: ConductorRetryEvent) => void;
+/** The NextState target is shared across sections, not an output hard limit. */
+export const DEFAULT_WORK_STATE_TARGET_TOKENS = 4_000;
+// Topics also carries the cut-time continuation and instructions to the later stages.
+const WORK_STATE_STAGE_MAX_TOKENS = { topics: 5_120, continuation: 2_048, instructions: 1_536 } as const;
+
+/** New history-fork path. It never falls back to a different summarizer. */
+export function createForkedWorkStateCompactionExtension(options: {
+  getSession: () => AgentSession | undefined;
+  createSession: (branch: SessionBeforeCompactEvent['branchEntries'], leafId: string) => Promise<AgentSession>;
+  onCompactionEvent?: (event: ConductorCompactionEvent) => void;
   failureState?: ChunkedCompactionFailureState;
-}
-
-interface SummaryResult {
-  summary?: string;
-  usage?: Usage;
-}
-
-/**
- * Use ensemble's compaction prompts and split large inputs into summary batches.
- * The preparation itself is owned by Pi so its cut point, retained entry, token
- * count, and file-operation history remain canonical.
- */
-export function createChunkedCompactionExtension(
-  options: ChunkedCompactionOptions = {},
-): ExtensionFactory {
-  return (pi) => {
+}): ExtensionFactory {
+  return pi => {
+    let pending: { summary: string } | undefined;
+    const emit = (event: ConductorCompactionEvent) => { try { options.onCompactionEvent?.(event); } catch { /* observational */ } };
     pi.on('session_before_compact', async (event, context) => {
+      pending = undefined;
+      if (options.failureState) options.failureState.stages = [];
       const { preparation } = event;
-      const messagesToSummarize = preparation.messagesToSummarize;
-      const turnPrefixMessages = preparation.isSplitTurn
-        ? preparation.turnPrefixMessages
-        : [];
-      if (
-        // Disabled delegates to Pi for compatibility; see issue #1004.
-        options.enabled === false ||
-        (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0)
-      ) {
-        return undefined;
-      }
-
-      const currentModel = context.model;
-      if (!currentModel) return undefined;
-
-      const highTokens =
-        options.chunkTokens ?? DEFAULT_CHUNKED_COMPACTION_TOKENS;
-      // streamSimple resolves credentials and virtual-model routing at request
-      // time, as Pi's model runtime does for summaries.
-      const streamFn = (
-        streamModel: typeof currentModel,
-        transcript: Parameters<typeof context.modelRegistry.streamSimple>[1],
-        streamOptions?: Parameters<typeof context.modelRegistry.streamSimple>[2],
-      ) => context.modelRegistry.streamSimple(streamModel, transcript, streamOptions);
-      const retryCallbacks = createRetryCallbacks(
-        event,
-        options.onRetryEvent,
-      );
-      const common = {
-        model: currentModel,
-        signal: event.signal,
-        customInstructions: event.customInstructions,
-        thinkingLevel: context.thinkingLevel,
-        streamFn,
-        retry: options.retry,
-        callbacks: retryCallbacks,
-      };
-
+      if (!preparation.messagesToSummarize.length && !preparation.turnPrefixMessages.length) return undefined;
       try {
-        const history = await summarizeMessages({
-          messages: messagesToSummarize,
-          initialSummary: preparation.previousSummary,
-          highTokens,
-          contextWindow: currentModel.contextWindow,
-          outputReserveTokens: currentModel.maxTokens,
-          common,
-        });
-        const prefix = await summarizeMessages({
-          messages: turnPrefixMessages,
-          initialSummary: history.summary,
-          isTurnPrefix: true,
-          highTokens,
-          contextWindow: currentModel.contextWindow,
-          outputReserveTokens: currentModel.maxTokens,
-          common,
-        });
-        const usage = combineUsage(history.usage, prefix.usage);
-        const { readFiles, modifiedFiles } = getFileLists(
-          preparation.fileOps,
-          previousExtensionFileLists(event),
-        );
-        const summary =
-          (prefix.summary ?? '') + formatFileOperationDetails(readFiles, modifiedFiles);
-
+        const session = options.getSession();
+        if (!session) throw new Error('Missing Pi session.');
+        const branch = structuredClone(event.branchEntries);
+        const leafId = branch.at(-1)?.id;
+        if (!leafId) throw new Error('Missing active branch leaf.');
+        assertCompactionBranch(session, branch);
+        // Used only to map Pi's cut to real branch entries, not as a substitute
+        // for the forked session's request pipeline.
+        const fork = await buildCompactionForkContext({ session, branch, modelRegistry: context.modelRegistry, signal: event.signal });
+        const scope = await buildWorkStateScope({ session, branch, preparation, prefix: fork.prefix });
+        assertCompactionBranch(session, branch);
+        const branchSession = await options.createSession(branch, leafId);
+        let result: Awaited<ReturnType<typeof runCompactionStateUpdate>>;
+        try {
+          result = await runCompactionStateUpdate({
+            prefix: fork.prefix, model: fork.model, stream: session.agent.streamFunction,
+            options: { signal: event.signal }, targetTokens: DEFAULT_WORK_STATE_TARGET_TOKENS,
+            scope: scope.text,
+            selectedTopicsScope: scope.topicsText,
+            ...(event.customInstructions ? { additionalInstructions: event.customInstructions } : {}),
+            topicReferences: scope.references,
+            stageOptions: {
+              topics: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.topics },
+              continuation: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.continuation },
+              instructions: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.instructions },
+            },
+            runStage: ({ stage, prompt, options: stageOptions }) => runCompactionSessionStage({
+              session: branchSession, prompt, options: stageOptions,
+              selection: { originalPrefix: fork.prefix, firstKeptMessageIndex: scope.firstKeptMessageIndex, region: stage === 'topics' ? 'before-cut' : 'retained' },
+            }),
+            onStage: diagnostic => {
+              options.failureState?.stages?.push(diagnostic);
+              emit({ type: 'stage', reason: event.reason, requestedMaxTokens: WORK_STATE_STAGE_MAX_TOKENS[diagnostic.stage], diagnostic });
+            },
+          });
+        } finally {
+          await disposeCompactionBranchSession(branchSession);
+        }
+        if (event.signal.aborted) throw new Error('Compaction aborted.');
+        assertCompactionBranch(session, branch);
+        const { readFiles, modifiedFiles } = getFileLists(preparation.fileOps, previousExtensionFileLists(event));
+        const summary = result.summary + formatFileOperationDetails(readFiles, modifiedFiles);
+        const usage = result.usages.reduce<Usage | undefined>((total, item) => combineUsage(total, item), undefined);
+        pending = { summary };
         if (options.failureState) delete options.failureState.errorMessage;
-        return {
-          compaction: {
-            summary,
-            firstKeptEntryId: preparation.firstKeptEntryId,
-            tokensBefore: preparation.tokensBefore,
-            ...(usage ? { usage } : {}),
-            details: { readFiles, modifiedFiles },
-          },
-        };
+        return { compaction: { summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, ...(usage ? { usage } : {}), details: { readFiles, modifiedFiles } } };
       } catch (error) {
         if (!event.signal.aborted && options.failureState) {
-          options.failureState.errorMessage =
-            error instanceof Error ? error.message : String(error);
+          options.failureState.errorMessage = error instanceof CompactionStageError || error instanceof WorkStateScopeError ? error.message : 'Work-state compaction preparation failed.';
         }
-        // The extension runner otherwise falls through to Pi's one-shot summary.
-        // Cancel here so failed intermediate summaries can never be persisted.
         return { cancel: true };
       }
     });
+    pi.on('session_compact', event => {
+      const candidate = pending; pending = undefined;
+      if (!candidate || !event.fromExtension || event.compactionEntry.summary !== candidate.summary) return;
+      const estimatedTokens = estimateTextTokens(event.compactionEntry.summary);
+      emit({ type: 'state', reason: event.reason, estimatedTokens, targetTokens: DEFAULT_WORK_STATE_TARGET_TOKENS, targetRatio: estimatedTokens / DEFAULT_WORK_STATE_TARGET_TOKENS });
+    });
+    pi.on('session_compact_failed', () => { pending = undefined; });
   };
-}
-
-export function estimateMessagesTokens(
-  messages: readonly AgentMessage[],
-): number {
-  return estimateTextTokens(
-    serializeConversation(convertToLlm([...messages])),
-  );
-}
-
-export function splitMessagesIntoChunks(
-  messages: readonly AgentMessage[],
-  highTokens: number,
-  lowTokens = Math.max(
-    1,
-    Math.floor(highTokens * DEFAULT_CHUNKED_COMPACTION_LOW_RATIO),
-  ),
-): AgentMessage[][] {
-  validateWatermarks(highTokens, lowTokens);
-  const chunks: AgentMessage[][] = [];
-  const remaining = [...messages];
-  while (remaining.length > 0) {
-    const batch = selectNextMessageBatch(
-      remaining,
-      highTokens,
-      lowTokens,
-      () => true,
-    );
-    chunks.push(batch);
-    remaining.splice(0, batch.length);
-  }
-  return chunks;
 }
 
 function estimateTextTokens(value: string): number {
@@ -188,316 +109,6 @@ function estimateTextTokens(value: string): number {
     timestamp: 0,
   });
   return Math.max(piEstimate, estimateSerializedTokens(value));
-}
-
-function groupMessagesIntoTurns(
-  messages: readonly AgentMessage[],
-): AgentMessage[][] {
-  const turns: AgentMessage[][] = [];
-  let current: AgentMessage[] = [];
-  for (const unit of groupToolCallResults(messages)) {
-    if (current.length > 0 && isTurnStart(unit[0])) {
-      turns.push(current);
-      current = [];
-    }
-    current.push(...unit);
-  }
-  if (current.length > 0) turns.push(current);
-  return turns;
-}
-
-function groupToolCallResults(
-  messages: readonly AgentMessage[],
-): AgentMessage[][] {
-  const units: AgentMessage[][] = [];
-  for (let index = 0; index < messages.length; index += 1) {
-    const message = messages[index];
-    const unit = [message];
-    if (message.role === 'assistant' && hasToolCall(message)) {
-      while (messages[index + 1]?.role === 'toolResult') {
-        index += 1;
-        unit.push(messages[index]);
-      }
-    }
-    units.push(unit);
-  }
-  return units;
-}
-
-function hasToolCall(
-  message: Extract<AgentMessage, { role: 'assistant' }>,
-): boolean {
-  return (
-    Array.isArray(message.content) &&
-    message.content.some((block) => block.type === 'toolCall')
-  );
-}
-
-function isTurnStart(message: AgentMessage): boolean {
-  return (
-    message.role === 'user' ||
-    message.role === 'bashExecution' ||
-    message.role === 'custom' ||
-    message.role === 'branchSummary' ||
-    message.role === 'compactionSummary'
-  );
-}
-
-function estimateSummaryInputTokens(input: {
-  messages: readonly AgentMessage[];
-  previousSummary?: string;
-  customInstructions?: string;
-}): number {
-  let tokens =
-    SUMMARIZATION_PROMPT_RESERVE_TOKENS +
-    estimateMessagesTokens(input.messages);
-  if (input.previousSummary) {
-    tokens += estimateTextTokens(
-      `<previous-summary>\n${input.previousSummary}\n</previous-summary>\n\n`,
-    );
-  }
-  if (input.customInstructions) {
-    tokens += estimateTextTokens(
-      `Additional focus: ${input.customInstructions}`,
-    );
-  }
-  return tokens;
-}
-
-function requestFitsHardLimit(input: {
-  messages: readonly AgentMessage[];
-  previousSummary?: string;
-  customInstructions?: string;
-  contextWindow: number;
-  outputReserveTokens: number;
-}): boolean {
-  return (
-    estimateSummaryInputTokens(input) + input.outputReserveTokens <=
-    input.contextWindow
-  );
-}
-
-function validateWatermarks(highTokens: number, lowTokens: number): void {
-  if (
-    !Number.isSafeInteger(highTokens) ||
-    highTokens <= 0 ||
-    !Number.isSafeInteger(lowTokens) ||
-    lowTokens <= 0 ||
-    lowTokens > highTokens
-  ) {
-    throw new Error('Compaction low/high watermarks must be positive integers with low <= high.');
-  }
-}
-
-function selectNextMessageBatch(
-  messages: readonly AgentMessage[],
-  highTokens: number,
-  lowTokens: number,
-  canFitHardLimit: (candidate: readonly AgentMessage[]) => boolean,
-): AgentMessage[] {
-  validateWatermarks(highTokens, lowTokens);
-  const turns = groupMessagesIntoTurns(messages);
-  let current: AgentMessage[] = [];
-
-  for (const turn of turns) {
-    const withTurn = [...current, ...turn];
-    if (
-      estimateMessagesTokens(withTurn) <= highTokens &&
-      canFitHardLimit(withTurn)
-    ) {
-      current = withTurn;
-      if (estimateMessagesTokens(current) >= lowTokens) return current;
-      continue;
-    }
-
-    if (current.length > 0) return current;
-
-    // A turn can cross a watermark, so split only at tool-call/result groups.
-    // Preserve an atomic group even when it is over the soft high watermark;
-    // the caller separately enforces the model's hard context limit.
-    for (const unit of groupToolCallResults(turn)) {
-      if (!canFitHardLimit(unit)) {
-        throw new Error(
-          'An indivisible compaction message group exceeds the estimated model input limit.',
-        );
-      }
-      const withUnit = [...current, ...unit];
-      if (
-        current.length > 0 &&
-        (estimateMessagesTokens(withUnit) > highTokens ||
-          !canFitHardLimit(withUnit))
-      ) {
-        return current;
-      }
-      if (current.length === 0 && estimateMessagesTokens(unit) > highTokens) {
-        return unit;
-      }
-      current = withUnit;
-      if (estimateMessagesTokens(current) >= lowTokens) return current;
-    }
-  }
-
-  if (current.length === 0) {
-    throw new Error('Could not form a compaction summary batch.');
-  }
-  return current;
-}
-
-async function generateSummary(input: {
-  messages: readonly AgentMessage[];
-  previousSummary?: string;
-  isTurnPrefix?: boolean;
-  model: Parameters<typeof generateSummaryWithUsage>[1];
-  signal: AbortSignal;
-  customInstructions?: string;
-  thinkingLevel?: Parameters<typeof generateSummaryWithUsage>[8];
-  streamFn: NonNullable<Parameters<typeof generateSummaryWithUsage>[9]>;
-  retry?: RetryPolicy;
-  callbacks?: RetryCallbacks;
-}): Promise<{ text: string; usage: Usage }> {
-  const conversation = serializeConversation(convertToLlm([...input.messages]));
-  let prompt = `<conversation>\n${conversation}\n</conversation>\n\n`;
-  if (input.previousSummary) {
-    prompt += `<previous-summary>\n${input.previousSummary}\n</previous-summary>\n\n`;
-  }
-  prompt += input.previousSummary ? UPDATE_SUMMARY_PROMPT : INITIAL_SUMMARY_PROMPT;
-  if (input.isTurnPrefix) prompt += `\n\n${TURN_PREFIX_INSTRUCTIONS}`;
-  if (input.customInstructions) {
-    prompt += `\n\nAdditional focus: ${input.customInstructions}`;
-  }
-
-  const context = normalizeContext({
-    systemPrompt: SUMMARY_SYSTEM_PROMPT,
-    messages: [
-      { role: 'user', content: [{ type: 'text', text: prompt }], timestamp: Date.now() },
-    ],
-  });
-  const options = {
-    signal: input.signal,
-    cacheRetention: 'none' as const,
-    sessionId: uuidv7(),
-    ...(input.model.reasoning && input.thinkingLevel && input.thinkingLevel !== 'off'
-      ? { reasoning: input.thinkingLevel }
-      : {}),
-  };
-  const response = await retryAssistantCall(
-    async () => (await input.streamFn(input.model, context, options)).result(),
-    input.retry,
-    input.signal,
-    input.callbacks,
-  );
-  if (response.stopReason === 'error') {
-    throw new Error(`Summarization failed: ${response.errorMessage || 'Unknown error'}`);
-  }
-  if (response.stopReason === 'length') {
-    throw new Error(
-      'Summarization failed: generation hit the token cap and the summary is incomplete',
-    );
-  }
-  if (response.content.some((block) => block.type === 'toolCall')) {
-    throw new Error('Summarization attempted to call a tool');
-  }
-  return { text: contentText(response.content), usage: response.usage };
-}
-
-async function summarizeMessages(input: {
-  messages: readonly AgentMessage[];
-  initialSummary?: string;
-  isTurnPrefix?: boolean;
-  highTokens: number;
-  contextWindow: number;
-  outputReserveTokens: number;
-  common: {
-    model: Parameters<typeof generateSummaryWithUsage>[1];
-    signal: AbortSignal;
-    customInstructions?: string;
-    thinkingLevel?: Parameters<typeof generateSummaryWithUsage>[8];
-    streamFn: NonNullable<Parameters<typeof generateSummaryWithUsage>[9]>;
-    retry?: RetryPolicy;
-    callbacks?: RetryCallbacks;
-  };
-}): Promise<SummaryResult> {
-  const remaining = [...input.messages];
-  let summary = input.initialSummary;
-  let usage: Usage | undefined;
-  // Small inputs previously went to Pi as one request. Keep that behavior
-  // while applying our prompts instead of splitting at the low watermark.
-  const singleBatch =
-    estimateMessagesTokens(remaining) <= input.highTokens &&
-    requestFitsHardLimit({
-      messages: remaining,
-      previousSummary: summary,
-      customInstructions: input.common.customInstructions,
-      contextWindow: input.contextWindow,
-      outputReserveTokens: input.outputReserveTokens,
-    });
-
-  while (remaining.length > 0) {
-    const customInstructions = input.common.customInstructions;
-    const emptyRequestFits = requestFitsHardLimit({
-      messages: [],
-      previousSummary: summary,
-      customInstructions,
-      contextWindow: input.contextWindow,
-      outputReserveTokens: input.outputReserveTokens,
-    });
-    if (!emptyRequestFits) {
-      throw new Error(
-        'Previous compaction summary exceeds the estimated model input limit.',
-      );
-    }
-    const fixedRequestTokens = estimateSummaryInputTokens({
-      messages: [],
-      previousSummary: summary,
-      customInstructions,
-    });
-    const hardMessageRoom =
-      input.contextWindow -
-      input.outputReserveTokens -
-      fixedRequestTokens;
-    if (hardMessageRoom <= 0) {
-      throw new Error(
-        'The current summary leaves no room for another compaction message group.',
-      );
-    }
-    const effectiveHigh = Math.min(input.highTokens, hardMessageRoom);
-    const effectiveLow = Math.max(
-      1,
-      Math.floor(
-        effectiveHigh * DEFAULT_CHUNKED_COMPACTION_LOW_RATIO,
-      ),
-    );
-    const chunk = singleBatch
-      ? remaining
-      : selectNextMessageBatch(
-          remaining,
-          effectiveHigh,
-          effectiveLow,
-          (candidate) =>
-            requestFitsHardLimit({
-              messages: candidate,
-              previousSummary: summary,
-              customInstructions,
-              contextWindow: input.contextWindow,
-              outputReserveTokens: input.outputReserveTokens,
-            }),
-        );
-
-    const result = await generateSummary({
-      messages: chunk,
-      previousSummary: summary,
-      isTurnPrefix: input.isTurnPrefix,
-      ...input.common,
-    });
-    summary = result.text;
-    usage = combineUsage(usage, result.usage);
-    remaining.splice(0, chunk.length);
-  }
-
-  return {
-    ...(summary !== undefined ? { summary } : {}),
-    ...(usage ? { usage } : {}),
-  };
 }
 
 function estimateSerializedTokens(value: string): number {
@@ -610,39 +221,3 @@ function combineUsage(
     },
   };
 }
-
-function createRetryCallbacks(
-  event: SessionBeforeCompactEvent,
-  onRetryEvent?: (event: ConductorRetryEvent) => void,
-): RetryCallbacks {
-  const emit = (retryEvent: ConductorRetryEvent) => {
-    try {
-      onRetryEvent?.(retryEvent);
-    } catch {
-      // Retry observers are telemetry and must not affect compaction.
-    }
-  };
-  return {
-    onRetryScheduled: (attempt, maxAttempts, delayMs, errorMessage) => {
-      emit({
-        type: 'summarization_retry_scheduled',
-        attempt,
-        maxAttempts,
-        delayMs,
-        errorMessage,
-      });
-    },
-    onRetryAttemptStart: () => {
-      emit({
-        type: 'summarization_retry_attempt_start',
-        source: 'compaction',
-        reason: event.reason,
-      });
-    },
-    onRetryFinished: () => {
-      emit({ type: 'summarization_retry_finished' });
-    },
-  };
-}
-
-export default createChunkedCompactionExtension;

@@ -27,6 +27,8 @@ describe('session-log-lines', () => {
         reason: 'overflow',
         outcome: 'failed',
         errorMessage: 'generation hit the token cap',
+        elapsedMs: 25,
+        providerUsage: { inputSemantics: 'total', startedStages: 2, observedStages: 1, allStartedStagesReported: false, inputTokens: 100, outputTokens: 3, cacheReadTokens: 0 },
       },
     });
     const success = formatHarnessLogBody({
@@ -53,6 +55,11 @@ describe('session-log-lines', () => {
     );
     expect(failed).toContain('compaction failed');
     expect(failed).toContain('generation hit the token cap');
+    expect(failed).toContain('elapsedMs=25');
+    expect(failed).toContain('providerStages=1/2');
+    expect(failed).toContain('providerInput=100');
+    expect(failed).toContain('providerCacheRead=0');
+    expect(failed).not.toContain('providerCacheWrite=');
     expect(success).toContain('compaction success');
     expect(success).toContain('estimatedTokensAfter=512');
     expect(success).toContain('usage=input:1000,output:80,total:1080');
@@ -61,6 +68,20 @@ describe('session-log-lines', () => {
     expect(success).toContain('cacheWrite=2');
     expect(formatHarnessLogBody({ type: 'conductor.retry', event: { type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' } })).toContain('retry failed');
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'start', reason: 'overflow' } })).toBeUndefined();
+  });
+
+  it('distinguishes raw stage usage, missing fields, request caps, and estimated state size', () => {
+    const stage = formatHarnessLogBody({ type: 'conductor.compaction', event: {
+      type: 'stage', reason: 'threshold', requestedMaxTokens: 2048,
+      diagnostic: { stage: 'topics', outcome: 'success', elapsedMs: 12, stopReason: 'stop', request: { capField: 'omitted' }, usage: { inputSemantics: 'total', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0 } },
+    } });
+    expect(stage).toContain('sdkRequestedMaxTokens=2048');
+    expect(stage).toContain('requestCapField=omitted');
+    expect(stage).toContain('providerInputSemantics=total');
+    expect(stage).toContain('providerOutput=0');
+    expect(stage).toContain('providerCacheRead=0');
+    expect(stage).not.toContain('providerCacheWrite=');
+    expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5 } })).toBe('conductor.compaction state reason=threshold estimatedTokens=300 targetTokens=600 targetRatio=0.500');
   });
 
   it('keeps the input diagnostic visible alongside the existing failed compaction detail', () => {

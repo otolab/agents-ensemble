@@ -68,7 +68,13 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、大きな compaction 要約の分割を切り替えられます。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定は有効、`chunkTokens` は batch の high watermark として 32,000 です。low watermark は high の半分（既定 16,000）で、次の message batch を集める目安です。実際の batch 上限は、モデルの context window から出力上限、prompt reserve、前回 summary、追加 instruction の推定量を差し引いて呼び出しごとに決め直します。有効時は、入力が小さい場合も ensemble のプロンプトで要約します。split turn の prefix は別の要約を連結せず、それまでの要約にマージします。`enabled: false` は従来どおり Pi 標準の compaction に委譲します。この場合、ensemble のプロンプトと prefix のマージは適用されません。これは既存の設定との互換性を保つため、[Issue #1004](https://github.com/otolab/agents-ensemble/issues/1004) で明示的に選んだ扱いです。有効時の拡張による compaction 後に `enabled: false` に切り替えた場合、Pi 標準は前回の拡張由来ファイル一覧を次の compaction に引き継ぎません。これはオペレータが承認した既知の制約です。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。全体の約4,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。
+
+旧 batch 分割は廃止しました。`chunkTokens` は互換性のため設定として受理しますが**非推奨・無効**で、明示設定時は警告します。設定から削除してください。全文 prefix の上限や1回の取込量としても使いません。Topics は前 checkpoint と cut 前の新しい履歴を読み、更新した Topics・cut 時点の継続情報・有効な指示を中間 state として後段へ渡します。Continuation と明示指示はその state と保持 suffix を読み、最新の完了・取消・方針変更を反映します。本体の履歴・保持は変更しません。後段の cache hit は full prefix と同等とは限らず、段ごとに観測します。
+
+各段の入力は指示・tools・中間 state を含む選択後の fork context と出力要求に対し、モデルの context window と Pi SDK の推定・余裕を使って調整します。選択前の全文 usage は編集後の入力には流用しません。推定は provider の実測や上限保証ではありません。長大な保持 suffix、不可分の入力、provider や thinking の仕様により必要な余地が不足すると失敗し得ます。失敗時は途中結果を保存せず、別の要約方式には自動 fallback しません。
+
+`enabled: false` は従来どおり Pi 標準の compaction に委譲します。この場合、ensemble のプロンプトと prefix のマージは適用されません。これは既存の設定との互換性を保つため、[Issue #1004](https://github.com/otolab/agents-ensemble/issues/1004) で明示的に選んだ扱いです。有効時の拡張による compaction 後に `enabled: false` に切り替えた場合、Pi 標準は前回の拡張由来ファイル一覧を次の compaction に引き継ぎません。これはオペレータが承認した既知の制約です。
 
 ```yaml
 version: 1
@@ -82,7 +88,6 @@ common:
     agentDir: ~/.ensemble/pi
     chunkedCompaction:
       enabled: true
-      chunkTokens: 32000
 profiles:
   personal:
     include:
@@ -335,10 +340,10 @@ conductor:
     # 任意。省略時は ~/.ensemble/pi と <repoRoot>/.ensemble/pi
     agentDir: ~/.ensemble/pi
     projectDir: .ensemble/pi
-    # 大きな compaction 入力だけ逐次分割して要約する（既定: 有効）。
-    # enabled: false で Pi 標準の一括要約に戻す。
+    # ensemble の作業状態を更新する compaction（既定: 有効）。
+    # enabled: false で Pi 標準の compaction に委譲する。
     # chunkedCompaction:
-    #   chunkTokens: 32000
+    #   enabled: true
 
 acp:
   defaultPreset: codex                # ENSEMBLE_DEFAULT_ACP_CLI 相当

@@ -29,7 +29,7 @@ export interface EnsembleAcpPiConfig {
 export interface EnsemblePiChunkedCompactionConfig {
   /** Defaults to enabled. */
   enabled?: boolean;
-  /** High watermark for estimated message tokens per summary batch. */
+  /** @deprecated Accepted for compatibility but ignored; remove this setting. */
   chunkTokens?: number;
 }
 
@@ -51,7 +51,7 @@ export interface EnsembleConductorPiConfig {
   agentDir?: string;
   /** Pi の project resource root。絶対パスまたは repoRoot 基準の相対パス。 */
   projectDir?: string;
-  /** 大きな compaction 入力を分割要約する設定。 */
+  /** work-state compaction の設定。無効時は Pi 標準に委ねる。 */
   chunkedCompaction?: EnsemblePiChunkedCompactionConfig;
 }
 

@@ -133,15 +133,52 @@ export function formatHarnessLogBody(
           `isSplitTurn=${compaction.isSplitTurn}`,
         ].join(' ');
       }
+      if (compaction.type === 'stage') {
+        const { diagnostic: d } = compaction;
+        const fields = [`reason=${compaction.reason}`, `stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${compaction.requestedMaxTokens}`];
+        if (d.stopReason !== undefined) fields.push(`stopReason=${d.stopReason}`);
+        if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
+        if (d.request) {
+          fields.push(`requestCapField=${d.request.capField}`);
+          if (d.request.maxTokens !== undefined) fields.push(`requestMaxTokens=${d.request.maxTokens}`);
+          if (d.request.thinkingBudgetTokens !== undefined) fields.push(`requestThinkingBudget=${d.request.thinkingBudgetTokens}`);
+          if (d.request.maxTokens !== undefined && d.request.thinkingBudgetTokens !== undefined) fields.push(`requestAnswerRoomIfThinkingFull=${d.request.maxTokens - d.request.thinkingBudgetTokens}`);
+        }
+        if (d.usage) {
+          fields.push(`providerInputSemantics=${d.usage.inputSemantics}`);
+          if (d.usage.inputTokens !== undefined) fields.push(`providerInput=${d.usage.inputTokens}`);
+          if (d.usage.outputTokens !== undefined) fields.push(`providerOutput=${d.usage.outputTokens}`);
+          if (d.usage.cacheReadTokens !== undefined) fields.push(`providerCacheRead=${d.usage.cacheReadTokens}`);
+          if (d.usage.cacheWriteTokens !== undefined) fields.push(`providerCacheWrite=${d.usage.cacheWriteTokens}`);
+          if (d.usage.reasoningTokens !== undefined) fields.push(`providerReasoning=${d.usage.reasoningTokens}`);
+        }
+        return `conductor.compaction stage ${fields.join(' ')}`;
+      }
+      if (compaction.type === 'state') {
+        return `conductor.compaction state reason=${compaction.reason} estimatedTokens=${compaction.estimatedTokens} targetTokens=${compaction.targetTokens} targetRatio=${compaction.targetRatio.toFixed(3)}`;
+      }
       if (compaction.type !== 'end') return undefined;
+      const observed: string[] = [];
+      if (compaction.elapsedMs !== undefined) observed.push(`elapsedMs=${compaction.elapsedMs}`);
+      if (compaction.providerUsage) {
+        const usage = compaction.providerUsage;
+        observed.push(`providerInputSemantics=${usage.inputSemantics}`, `providerStages=${usage.observedStages}/${usage.startedStages}`);
+        if (usage.inputTokens !== undefined) observed.push(`providerInput=${usage.inputTokens}`);
+        if (usage.outputTokens !== undefined) observed.push(`providerOutput=${usage.outputTokens}`);
+        if (usage.cacheReadTokens !== undefined) observed.push(`providerCacheRead=${usage.cacheReadTokens}`);
+        if (usage.cacheWriteTokens !== undefined) observed.push(`providerCacheWrite=${usage.cacheWriteTokens}`);
+        if (usage.reasoningTokens !== undefined) observed.push(`providerReasoning=${usage.reasoningTokens}`);
+      }
+      const suffix = observed.length ? ` ${observed.join(' ')}` : '';
       if (compaction.outcome === 'failed') {
-        return `conductor.compaction failed reason=${compaction.reason} error=${escapeTerminalControlCharacters(compaction.errorMessage ?? 'unknown')}`;
+        return `conductor.compaction failed reason=${compaction.reason} error=${escapeTerminalControlCharacters(compaction.errorMessage ?? 'unknown')}${suffix}`;
       }
       if (compaction.outcome === 'aborted') {
-        return `conductor.compaction aborted reason=${compaction.reason}`;
+        return `conductor.compaction aborted reason=${compaction.reason}${suffix}`;
       }
       const details = [
         `reason=${compaction.reason}`,
+        ...observed,
         ...(compaction.tokensBefore !== undefined
           ? [`tokensBefore=${compaction.tokensBefore}`]
           : []),
