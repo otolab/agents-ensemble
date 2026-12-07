@@ -18,97 +18,91 @@ namespace ConductorTransitionContract
 
 /--
 Durable inbox が永続化前に保持する item の識別子と opaque payload。
-TypeScript 側の item ID は `string`。この `Nat` との変換や同一性を保つ条件は
-定義しておらず、Lean 内の比較だけでは境界 ID の対応を示さない（C）。
+ID の具体型は呼び出し側が選ぶ。型の一般化だけでは実際の境界との同一性対応を示さない。
 -/
-structure InboxItem (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- item ID の `Nat` 射影。対応関係が未定義のため TypeScript の string ID とは照合できない。 -/
-  id : Nat
+structure InboxItem (ItemId Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 呼び出し側が指定する item ID。 -/
+  id : ItemId
   /-- reducer が内容を参照しない item payload。 -/
   payload : BoundaryPayload Payload isJsonSerializable
 
-/--
-restart recovery 用 batch のうち ID と再開通知だけを抜き出した射影。
-TypeScript 側の batch ID は `string` だが、この射影の `Nat` との変換・同一性条件は
-定義していない（C）。
--/
-structure InboxBatch (Payload : Type) (isJsonSerializable : Payload → Prop) where
-  /-- batch ID の `Nat` 射影。TypeScript の string ID との対応は未定義。 -/
-  id : Nat
+/-- restart recovery 用 batch のうち ID と再開通知だけを抜き出した射影。 -/
+structure InboxBatch (BatchId Payload : Type) (isJsonSerializable : Payload → Prop) where
+  /-- 呼び出し側が指定する batch ID。 -/
+  id : BatchId
   /-- 復元時に受け取り、restart recovery action にだけ渡す opaque 通知。 -/
   processResumeNotice : Option (BoundaryPayload Payload isJsonSerializable)
 
+/-- 重複判定に必要な batch の member ID の射影。batch の他の状態は扱わない。 -/
+structure InboxBatchMembership (ItemId : Type) where
+  /-- batch に記録された item ID。 -/
+  itemIds : List ItemId
+
 /--
-inbox reducer の受理待ち・pending item・復元 batch の状態射影。
-TypeScript の `hasItemId` が重複判定に使う `discardedItemIds`（discard tombstone）と
-`batches[].itemIds` はこの state にない。Lean の受理判定を TypeScript と照合できるのは、
-対象 ID がそれら二つの集合に含まれないという前提の範囲に限る。その前提が到達可能な
-全状態で成り立つか、batch membership が独立した判定差を生むかは確認していない。
+inbox reducer の受理待ち・pending item・重複判定履歴と復元通知の状態射影。
+tombstone や membership の生成・保存・復元はこの局所契約の外にある。
 -/
-structure InboxState (Payload : Type) (isJsonSerializable : Payload → Prop) where
+structure InboxState (ItemId BatchId Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- 永続化結果を待つ item。 -/
-  pendingAcceptances : List (InboxItem Payload isJsonSerializable)
+  pendingAcceptances : List (InboxItem ItemId Payload isJsonSerializable)
   /-- commit 済みで dispatch を待つ item。 -/
-  pendingItems : List (InboxItem Payload isJsonSerializable)
-  /-- restart recovery notice を持つ復元 batch の射影。 -/
-  deliveryUnknownBatch : Option (InboxBatch Payload isJsonSerializable)
+  pendingItems : List (InboxItem ItemId Payload isJsonSerializable)
+  /-- 破棄済みとして呼び出し側が保持する ID。 -/
+  discardedItemIds : List ItemId
+  /-- 重複判定に使う各 batch の membership。 -/
+  batches : List (InboxBatchMembership ItemId)
+  /-- restart recovery notice を持つ復元 batch の射影。membership とは別の局所射影。 -/
+  deliveryUnknownBatch : Option (InboxBatch BatchId Payload isJsonSerializable)
 
 /-- inbox reducer に対応する payload 受け渡しイベントの射影。 -/
-inductive InboxEvent (Payload : Type) (isJsonSerializable : Payload → Prop) where
+inductive InboxEvent (ItemId BatchId Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- item を永続化前の受理待ちにする。 -/
-  | accept (item : InboxItem Payload isJsonSerializable)
+  | accept (item : InboxItem ItemId Payload isJsonSerializable)
   /-- 復元した delivery-unknown batch と通知を保持する。 -/
-  | restoreDeliveryUnknown (batchId : Nat)
+  | restoreDeliveryUnknown (batchId : BatchId)
       (notice : Option (BoundaryPayload Payload isJsonSerializable))
   /-- restart recovery action の payload 受け渡しを表す。 -/
-  | startRestartRecovery (batchId : Nat) (attempt : AttemptId)
+  | startRestartRecovery (batchId : BatchId) (attempt : AttemptId)
 
 /-- inbox reducer から実行層へ返す payload 関連 action の射影。 -/
-inductive InboxAction (Payload : Type) (isJsonSerializable : Payload → Prop) where
+inductive InboxAction (ItemId BatchId Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- item を durable inbox に保存する要求。 -/
-  | persistInboxItem (item : InboxItem Payload isJsonSerializable)
+  | persistInboxItem (item : InboxItem ItemId Payload isJsonSerializable)
   /-- batch 送信要求。process resume notice は値がある場合だけ含める。 -/
-  | startInboxBatchSend (batchId : Nat) (attempt : AttemptId)
+  | startInboxBatchSend (batchId : BatchId) (attempt : AttemptId)
       (processResumeNotice : Option (BoundaryPayload Payload isJsonSerializable))
 
 /-- Inbox reducer の次状態と action 列。 -/
-structure InboxTransition (Payload : Type) (isJsonSerializable : Payload → Prop) where
+structure InboxTransition (ItemId BatchId Payload : Type) (isJsonSerializable : Payload → Prop) where
   /-- 次の reducer state。 -/
-  state : InboxState Payload isJsonSerializable
+  state : InboxState ItemId BatchId Payload isJsonSerializable
   /-- 永続化または send の要求。 -/
-  actions : List (InboxAction Payload isJsonSerializable)
+  actions : List (InboxAction ItemId BatchId Payload isJsonSerializable)
 
 /--
-item ID が受理待ちまたは pending にあるかだけを判定する。
-TypeScript の `hasItemId` はこの二集合に加え、`discardedItemIds` と
-`batches[].itemIds` も照合する。従って TypeScript と重複判定を比べるには、
-対象 ID が後者二集合にないことが事前条件になる（string / `Nat` の対応自体も未定義）。
-discard 完了後の ID は TypeScript では tombstone により再取り込みを拒否するが、
-この射影には tombstone がなく、その拒否を表現できない。オペレータはこの重複判定の差を
-契約の見落とし（B）と裁定した（[Issue #955 の判断記録](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)）。
-このパイロットでは Lean の状態・判定を拡張せず、未モデル化の事実を記録するにとどめる。
-`batches[].itemIds` も射影にないが、そこだけで独立した差になる到達可能状態は未確認である。
+item ID を受理待ち、pending、discard tombstone、各 batch の membership で照合する。
+#955 で B と裁定された tombstone の欠落を反映する。これらの状態が実際に保存・復元され、
+TS の状態に対応することは、この判定だけでは示さない。
 -/
-def inboxHasItemId {Payload : Type} {isJsonSerializable : Payload → Prop}
-    (state : InboxState Payload isJsonSerializable) (itemId : Nat) : Bool :=
-  state.pendingAcceptances.any (fun item => item.id == itemId) ||
-    state.pendingItems.any (fun item => item.id == itemId)
+def inboxHasItemId {ItemId BatchId Payload : Type} [DecidableEq ItemId]
+    {isJsonSerializable : Payload → Prop}
+    (state : InboxState ItemId BatchId Payload isJsonSerializable) (itemId : ItemId) : Bool :=
+  state.pendingAcceptances.any (fun item => decide (item.id = itemId)) ||
+    state.pendingItems.any (fun item => decide (item.id = itemId)) ||
+    state.discardedItemIds.any (fun id => decide (id = itemId)) ||
+    state.batches.any (fun batch => batch.itemIds.any (fun id => decide (id = itemId)))
 
 /--
-Inbox reducer の payload 受け渡し射影。accept では item 全体を保存 action に渡し、
-restart recovery では復元 batch の通知を内容を見ずに action へ渡す。
-accept の重複判定は pending acceptance / pending item のみを参照する。TypeScript の
-`hasItemId` が参照する discard tombstone と batch membership はモデル化していないため、
-両者を照合する場合は対象 ID がその集合にないことが前提となる。重複判定差はオペレータにより
-B（Lean 契約側の見落とし）と裁定された（[Issue #955 の判断記録](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)）。
-fresh ID の受理を示す guard は tombstone 後の再取り込み拒否を検証しない。このパイロットでは
-モデルを拡張しておらず、batch membership が独立した差になる到達可能状態も未確認である。
-retry budget、hold、batch の全状態遷移も省略している。
+Inbox reducer の payload 受け渡し射影。accept は四箇所に ID がない場合だけ保存を要求し、
+restart recovery は復元 batch の通知を内容を見ずに action へ渡す。
+復元通知と membership は別の射影であり、この遷移は membership や tombstone を生成しない。
+retry budget、hold、discard 操作、batch の全状態遷移、永続化は扱わない。
 -/
-def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
-    (state : InboxState Payload isJsonSerializable)
-    (event : InboxEvent Payload isJsonSerializable) :
-    InboxTransition Payload isJsonSerializable :=
+def stepInbox {ItemId BatchId Payload : Type} [DecidableEq ItemId] [DecidableEq BatchId]
+    {isJsonSerializable : Payload → Prop}
+    (state : InboxState ItemId BatchId Payload isJsonSerializable)
+    (event : InboxEvent ItemId BatchId Payload isJsonSerializable) :
+    InboxTransition ItemId BatchId Payload isJsonSerializable :=
   match event with
   | .accept item =>
       if inboxHasItemId state item.id then
@@ -117,13 +111,13 @@ def stepInbox {Payload : Type} {isJsonSerializable : Payload → Prop}
         { state := { state with pendingAcceptances := state.pendingAcceptances ++ [item] }
           actions := [.persistInboxItem item] }
   | .restoreDeliveryUnknown batchId notice =>
-      let batch : InboxBatch Payload isJsonSerializable :=
+      let batch : InboxBatch BatchId Payload isJsonSerializable :=
         { id := batchId, processResumeNotice := notice }
       { state := { state with deliveryUnknownBatch := some batch }, actions := [] }
   | .startRestartRecovery batchId attempt =>
       match state.deliveryUnknownBatch with
       | some batch =>
-          if batch.id == batchId then
+          if batch.id = batchId then
             { state := state
               actions := [.startInboxBatchSend batch.id attempt batch.processResumeNotice] }
           else

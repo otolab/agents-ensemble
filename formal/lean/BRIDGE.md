@@ -28,8 +28,9 @@ Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロ�
 
 | 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
-| `ObservationConsistent` の dispatch 観測・結果 | `conductor-transition-core.ts` の `stepConductorCore`、Lean `ConductorTransitionContract.stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。Flow の item・`lastAttempt`・completion と観測の双方向整合、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
-| `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | Lean は inbox item の受理要求と resume notice の受け渡しだけを射影する。重複判定も pending acceptance / pending item の二集合に限り、discard tombstone と `batches[].itemIds` は `unmapped`。batch ledger、全 member coverage、retry budget、永続化、実行層との接続も未対応。 |
+| `ObservationConsistent` の受理 | `stepInbox` | 【静的対応】四箇所の既知 ID を拒否し、既存 ID を新規受理しないための局所条件を支える。上部の受理は observation と `none → pending` の対応であり、下部の accept は永続化前の要求。commit / 観測、ID と状態の射影、全 event の trace は `unmapped`。 |
+| `ObservationConsistent` の dispatch 観測・結果 | `stepConductorCore`、Lean `stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。Flow の item・`lastAttempt`・completion と観測の双方向整合、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
+| `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepInbox` | `batches` の member ID は accept 時の重複拒否に使えるが、recovery 時の ledger・全 member の observation coverage・状態と attempt の対応を表さない。復元通知と membership は別の局所射影であり、両者の整合、retry budget、永続化、実行層との接続は **unmapped**。 |
 | `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 【静的対応】下部は失敗確定と結果不明を分け、confirmation は再送 action を返さず attention のみを解除する。ただし履歴・再送制御を持たず非再送の全 trace は `unmapped`。確認と matching result の lease 解放は回復の局所材料だが、全 reachable pending の有限回復経路、他 gate・外部結果は `unmapped`。環境成功・配信を約束しない。上部の定義・性質は変更しない。 |
 | 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
@@ -59,19 +60,19 @@ wire は `version`、`root` と平坦な node table からなる tagged JSON。�
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
-ID 表現にも C の未接続がある。TypeScript の conductor attempt ID、inbox item ID、batch ID は `string`。send 契約の ID は型引数、inbox と operator marker の `AttemptId` 等は `Nat` であり、実装との変換・同一性保存・一意性は未定義。send の `stepConductor` は `DecidableEq Id` と Lean の等値を使い、同じ型内では厳密に一致する ID を照合する。ただしそれだけでは境界を跨ぐ ID 対応や一意性を示さない。guard と fixture は `Nat` に限る。一般の ID 対応は #1032 を参照。
+ID 表現にも C の未接続がある。TS の conductor attempt・inbox item・batch ID は `string`。send attempt と inbox item / batch の ID は型引数で、send の `stepConductor` は `DecidableEq Id` と Lean の等値で同じ型内の厳密一致を判定する。inbox guard は `String` も使う。型の一般化や同型内の等値は、TS と Lean の state / event 間の ID 同一性・一意性を証明しない。trace fixture は各 fixture 内の string → Nat 一対一表を前提とし、send guard は Nat に限る。共有の `AttemptId` と operator marker は Nat のまま。一般の ID 対応は #1032 を参照。
 
 #### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
 TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discardedItemIds`、`batches[].itemIds` の四箇所を照合する。commit 済み discard の ID は tombstone に残り、同じ ID の再取り込みを拒否する。`conductor-inbox-transition-core.test.ts` の discard test（1136–1144 行）はこの拒否を確認している。
 
-一方、Lean の `InboxState` は pending acceptance と pending item しか持たず、`inboxHasItemId` もその二集合だけを見る。discard tombstone を表せないため、TS の discard test と同じ状況を表現できず、対応する state を tombstone 抜きで比べれば Lean 側は受理する。batch membership も state / 判定に含まれない。TS helper がそこを照合することは確認できたが、それが到達可能な state で独立した判定差になるかは未確認である。
+#955 の [B 裁定](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534)を受け、Lean の `InboxState` と `inboxHasItemId` に tombstone と batch membership を追加した。`ContractChecks.lean` は、各集合にある `String` ID の拒否と、同じ状態で別の fresh ID を受理する例を対で検査する。これは指定された状態と一段の有限 guard であり、TS との全域一致や discard 操作の検証ではない。実際に四つの集合が正しく作成・保存・復元されることも仮定しない。
 
-この射影の判定を TS と照合できるのは、対象 ID が `discardedItemIds` と `batches[].itemIds` のどちらにもない場合に限る。さらに string ID と `Nat` の対応自体が未定義である。`ContractChecks.lean` の `#guard` は空 state への fresh `Nat` ID 11 の受理だけを確かめ、discard 後の再取り込み拒否や batch membership による重複拒否は確認しない。TS の discard test が示す拒否を Lean が検証したかのようには扱わない。
+**実装の静的対応（到達性の候補）:** `stepConductorInboxCore` の `inbox.restore` は入力の `pendingItems` と batch の `itemIds` を別々に写し、その包含関係を検査しない。空の pending / tombstone と、`itemIds = [x]` の delivery-unknown batch を持つ restore 入力を与えると、続く `inbox.accept x` は `hasItemId` の batch 条件で拒否されるとソースから読める。旧 Lean 判定ではこの membership を表せなかった。select は全 member を pending から選び、ack / discard commit は batch と item を同時に除去するため、この restore 入力を使わない通常経路の独立差は別途確認が必要である。
 
-この差はオペレータにより **B（Lean 契約側の見落とし）** と裁定された。判断の経緯は [Issue #955 のコメント](https://github.com/otolab/agents-ensemble/issues/955#issuecomment-7306330534) に記録されている。したがって tombstone による再取り込み拒否を下部契約が扱うべき性質として記録する。ただし今回のパイロットでは Lean の state / predicate を拡張しておらず、この性質を Lean で表現・検証したとは主張しない。`batches[].itemIds` も Lean では未モデル化のままであり、そこだけで独立した判定差となる到達可能状態は未確認である。
+**reducer の有限実行:** 空 state に `inbox.restore`（`pendingItems = []`、batch `id = "batch"` / `itemIds = ["member"]` / budget 1 / notice `{message: "resume"}`、hold false）を渡し、次に `inbox.accept` で `"member"` を渡す2回の呼出しを実行した。restore 後は pending / tombstone が空、membership に `"member"` があり、accept は effect を返さず受理待ちも空だった。有効な永続 snapshot や本番 producer からこの入力に到達するか、通常経路で独立差が生じるかは未確認。restore の入力整合性について仕様判断や A/B 裁定を行っていない。詳細は [#1030](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7471959047)。
 
-上記の比較条件と未検証範囲を保ち、A/B の裁定は完了済みとして扱う。string ID と `Nat` の対応未定義は別の C として残す。
+**指定初期状態の有限照合:** tombstone の拒否・fresh 受理と、batch membership の拒否・fresh 受理をそれぞれ2段ずつ、TS snapshot と Lean の accept 射影で照合した。4段すべて equal。初期 state を直接与えた例であり、上記 restore → accept を Lean が再生した結果ではない。手順と比較範囲は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
 
 ### send 開始・結果・確認（#1047）
 
@@ -104,7 +105,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 ### 下部 Lean が扱わないもの
 
 - `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認の局所射影を扱う。queue selection、未送信 abort / transfer、reconnect、全状態・全 event はモデル化しない。
-- `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡しを射影する。重複判定は pending の二集合だけで、discard tombstone と batch membership はモデル化しない。hold、retry budget、size preflight、discard、durable persistence の意味もモデル化しない。
+- `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡し、四箇所の重複判定を射影する。membership / tombstone の生成や復元、両者と通知の整合、hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。
 

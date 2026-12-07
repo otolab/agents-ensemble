@@ -86,25 +86,25 @@ def blockedSendResult :=
 
 /--
 空の inbox state に新規 ID 11 を渡したときの受理と payload pass-through。
-これは fresh ID の受理だけを確認する。重複 ID、discard tombstone、
-batch membership は試しておらず、TypeScript の重複判定との一致を示さない。
+この例だけでは TypeScript の重複判定との一致を示さない。
 -/
-def inboxItem : InboxItem Nat fixtureAssumption :=
+def inboxItem : InboxItem Nat Nat fixtureAssumption :=
   { id := 11, payload := fixturePayload 23 }
 
 /-- item 受理の遷移結果。 -/
 def acceptedInboxItem :=
-  stepInbox
-    { pendingAcceptances := [], pendingItems := [], deliveryUnknownBatch := none }
-    (.accept inboxItem)
+  let empty : InboxState Nat Nat Nat fixtureAssumption :=
+    { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
+      deliveryUnknownBatch := none }
+  stepInbox empty (.accept inboxItem)
 
 /-- item 列から payload の値を取り出す。 -/
-def itemPayloads (items : List (InboxItem Nat fixtureAssumption)) : List Nat :=
+def itemPayloads {ItemId : Type} (items : List (InboxItem ItemId Nat fixtureAssumption)) : List Nat :=
   items.map fun item => item.payload.value
 
 /-- 永続化 action 列から item payload の値を取り出す。 -/
-def persistedPayloads
-    (actions : List (InboxAction Nat fixtureAssumption)) : List Nat :=
+def persistedPayloads {ItemId BatchId : Type}
+    (actions : List (InboxAction ItemId BatchId Nat fixtureAssumption)) : List Nat :=
   actions.filterMap fun
     | .persistInboxItem item => some item.payload.value
     | .startInboxBatchSend _ _ _ => none
@@ -112,16 +112,56 @@ def persistedPayloads
 #guard itemPayloads acceptedInboxItem.state.pendingAcceptances == [23]
 #guard persistedPayloads acceptedInboxItem.actions == [23]
 
+/-- String ID を使った、tombstone と membership のない基本状態。 -/
+def stringInbox : InboxState String String Nat fixtureAssumption :=
+  { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
+    deliveryUnknownBatch := none }
+
+/-- 同じ payload を異なる ID で受理する例。 -/
+def stringItem (id : String) : InboxItem String Nat fixtureAssumption :=
+  { id := id, payload := fixturePayload 23 }
+
+/-- tombstone にある ID の受理要求。 -/
+def tombstoneRejected :=
+  stepInbox { stringInbox with discardedItemIds := ["old"] } (.accept (stringItem "old"))
+
+/-- tombstone があっても別の fresh ID は受理する。 -/
+def tombstoneFreshAccepted :=
+  stepInbox { stringInbox with discardedItemIds := ["old"] } (.accept (stringItem "new"))
+
+#guard tombstoneRejected.state.pendingAcceptances.isEmpty
+#guard tombstoneRejected.state.discardedItemIds == ["old"]
+#guard tombstoneRejected.actions.isEmpty
+#guard (tombstoneFreshAccepted.state.pendingAcceptances.map (·.id)) == ["new"]
+#guard persistedPayloads tombstoneFreshAccepted.actions == [23]
+
+/-- 他の三箇所にないが、batch の member にある ID の受理要求。 -/
+def batchMemberRejected :=
+  stepInbox { stringInbox with batches := [{ itemIds := ["member"] }] }
+    (.accept (stringItem "member"))
+
+/-- batch があっても別の fresh ID は受理する。 -/
+def batchFreshAccepted :=
+  stepInbox { stringInbox with batches := [{ itemIds := ["member"] }] }
+    (.accept (stringItem "new"))
+
+#guard batchMemberRejected.state.pendingAcceptances.isEmpty
+#guard (batchMemberRejected.state.batches.map (·.itemIds)) == [["member"]]
+#guard batchMemberRejected.actions.isEmpty
+#guard (batchFreshAccepted.state.pendingAcceptances.map (·.id)) == ["new"]
+#guard persistedPayloads batchFreshAccepted.actions == [23]
+
 /-- restart recovery action 列から process resume notice の値を取り出す。 -/
-def resumedNotices (actions : List (InboxAction Nat fixtureAssumption)) : List Nat :=
+def resumedNotices (actions : List (InboxAction Nat Nat Nat fixtureAssumption)) : List Nat :=
   actions.filterMap fun
     | .persistInboxItem _ => none
     | .startInboxBatchSend _ _ notice => notice.map fun payload => payload.value
 
 /-- 復元時に受け取った opaque notice は restart recovery action に保たれる。 -/
 def recoveryNoticeResult :=
-  let initial : InboxState Nat fixtureAssumption :=
-    { pendingAcceptances := [], pendingItems := [], deliveryUnknownBatch := none }
+  let initial : InboxState Nat Nat Nat fixtureAssumption :=
+    { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
+      deliveryUnknownBatch := none }
   let restored := stepInbox initial (.restoreDeliveryUnknown 19 (some (fixturePayload 31)))
   stepInbox restored.state (.startRestartRecovery 19 9)
 
