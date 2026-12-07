@@ -46,24 +46,26 @@ def conductorActionsJson (actions : List (ConductorAction Json jsonAssumption)) 
       ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)])
 
 /-- inbox item の識別子と payload の射影。 -/
-def inboxItemJson (item : InboxItem Json jsonAssumption) : Json :=
+def inboxItemJson (item : InboxItem Nat Json jsonAssumption) : Json :=
   Json.mkObj [("id", toJson item.id), ("payload", item.payload.value)]
 
 /-- inbox の accept 射影を JSON にする。 -/
-def inboxStateJson (s : InboxState Json jsonAssumption) : Json :=
+def inboxStateJson (s : InboxState Nat Nat Json jsonAssumption) : Json :=
   Json.mkObj [
     ("pendingAcceptances", toJson (s.pendingAcceptances.map inboxItemJson)),
-    ("pendingItems", toJson (s.pendingItems.map inboxItemJson))]
+    ("pendingItems", toJson (s.pendingItems.map inboxItemJson)),
+    ("discardedItemIds", toJson s.discardedItemIds),
+    ("batches", toJson (s.batches.map fun batch => toJson batch.itemIds))]
 
 /-- 復元 batch の ID と通知だけを照合する。item・status・budget は射影外。 -/
-def inboxRecoveryStateJson (s : InboxState Json jsonAssumption) : Json :=
-  Json.mkObj [("deliveryUnknownBatch", optionalJson (fun (batch : InboxBatch Json jsonAssumption) =>
+def inboxRecoveryStateJson (s : InboxState Nat Nat Json jsonAssumption) : Json :=
+  Json.mkObj [("deliveryUnknownBatch", optionalJson (fun (batch : InboxBatch Nat Json jsonAssumption) =>
     Json.mkObj [("id", toJson batch.id),
       ("notice", optionalJson (fun (p : BoundaryPayload Json jsonAssumption) => p.value)
         batch.processResumeNotice)]) s.deliveryUnknownBatch)]
 
 /-- inbox action の順序を保つ。 -/
-def inboxActionsJson (actions : List (InboxAction Json jsonAssumption)) : Json :=
+def inboxActionsJson (actions : List (InboxAction Nat Nat Json jsonAssumption)) : Json :=
   toJson (actions.map fun
     | .persistInboxItem item => Json.mkObj [
       ("type", toJson "persistInboxItem"), ("item", inboxItemJson item)]
@@ -117,9 +119,41 @@ def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption
   return some (result.state, calculated (conductorStateJson result.state)
     (conductorActionsJson result.actions))
 
+/-- fixture 中の item を ID 対応表を使って inbox 契約に写す。 -/
+def initialInboxItem (ids item : Json) : Except String (InboxItem Nat Json jsonAssumption) := do
+  let id ← identifier ids (← item.getObjValAs? String "id")
+  return { id := id, payload := payload (← field item "payload") }
+
+/-- 文字列 ID の配列を fixture 固有の一対一表で変換する。 -/
+def initialItemIds (ids values : Json) : Except String (List Nat) := do
+  (← values.getArr?).toList.mapM fun value => do
+    identifier ids (← fromJson? value)
+
+/-- fixture が与えた inbox の初期射影。実際の復元経路や保存を主張しない。 -/
+def initialInbox (ids initial : Json) : Except String (InboxState Nat Nat Json jsonAssumption) := do
+  match initial.getObjVal? "durableInbox" with
+  | .error _ =>
+      return { pendingAcceptances := []
+               pendingItems := []
+               discardedItemIds := []
+               batches := []
+               deliveryUnknownBatch := none }
+  | .ok inbox =>
+      let acceptances ← (← (← field inbox "pendingAcceptances").getArr?).toList.mapM (initialInboxItem ids)
+      let pending ← (← (← field inbox "pendingItems").getArr?).toList.mapM (initialInboxItem ids)
+      let discarded ← initialItemIds ids (← field inbox "discardedItemIds")
+      let batches ← (← (← field inbox "batches").getArr?).toList.mapM fun batch => do
+        let itemIds ← initialItemIds ids (← field batch "itemIds")
+        pure ({ itemIds := itemIds } : InboxBatchMembership Nat)
+      return { pendingAcceptances := acceptances
+               pendingItems := pending
+               discardedItemIds := discarded
+               batches := batches
+               deliveryUnknownBatch := none }
+
 /-- fixture の制約内で accept、単一 batch 復元、再開通知を計算する。 -/
-def inboxStep (ids event : Json) (state : InboxState Json jsonAssumption) :
-    Except String (Option (InboxState Json jsonAssumption × Json)) := do
+def inboxStep (ids event : Json) (state : InboxState Nat Nat Json jsonAssumption) :
+    Except String (Option (InboxState Nat Nat Json jsonAssumption × Json)) := do
   let kind ← event.getObjValAs? String "type"
   if kind == "inbox.accept" then
     let item ← field event "item"
@@ -179,10 +213,10 @@ def runCase (c : Json) : Except String Json := do
       replay (conductorStep ids) events (← initialConductor initial)
     else if mode == "inbox" then do
       if present initial "durableInbox" then
-        throw "nonempty inbox initial state is not supported"
-      let empty : InboxState Json jsonAssumption :=
-        { pendingAcceptances := [], pendingItems := [], deliveryUnknownBatch := none }
-      replay (inboxStep ids) events empty
+        for event in events do
+          if (← event.getObjValAs? String "type") != "inbox.accept" then
+            throw "inbox initial projection only supports accept events"
+      replay (inboxStep ids) events (← initialInbox ids initial)
     else throw s!"unknown projection: {mode}"
   return Json.mkObj [("id", toJson id), ("steps", toJson results)]
 
