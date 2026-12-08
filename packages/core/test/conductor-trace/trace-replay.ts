@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
-import { createConductorCoreState, stepConductorCore, encodeBoundaryValue, decodeBoundaryValue } from '../../src/conductor/transition-core/index.js';
-import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition } from '../../src/conductor/transition-core/index.js';
+import { createConductorCoreState, stepConductorCore, createConductorInboxCoreState, stepConductorInboxCore, encodeBoundaryValue, decodeBoundaryValue } from '../../src/conductor/transition-core/index.js';
+import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition, ConductorInboxCoreEvent } from '../../src/conductor/transition-core/index.js';
+import { projectInboxBudget } from './trace-inbox-budget.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
 export const ROOT = resolve(import.meta.dirname, '../../../../');
@@ -15,7 +16,7 @@ type Obj = { [key: string]: Json };
 interface TraceStep { event: ConductorCoreEvent; expected: Json }
 interface TraceCase {
   id: string;
-  projection: 'conductor' | 'inbox';
+  projection: 'conductor' | 'inbox' | 'inboxBudget';
   initial: Partial<ConductorCoreState>;
   ids: Record<string, number>;
   holdRefs?: { initialQueue: number[]; initialHeld: number[]; eventQueues: Record<string, number[]> };
@@ -69,7 +70,7 @@ export function readFixture(path = FIXTURE): Fixture {
     object(c, 'case');
     if (typeof c.id !== 'string' || !c.id || names.has(c.id)) throw new Error('invalid or duplicate case id');
     names.add(c.id);
-    if (c.projection !== 'conductor' && c.projection !== 'inbox') throw new Error(`${c.id}: invalid projection`);
+    if (c.projection !== 'conductor' && c.projection !== 'inbox' && c.projection !== 'inboxBudget') throw new Error(`${c.id}: invalid projection`);
     object(c.initial, `${c.id}.initial`);
     object(c.ids, `${c.id}.ids`);
     const values = Object.values(c.ids);
@@ -277,6 +278,10 @@ function item(value: unknown): void {
 function validateProjection(c: TraceCase, index: number, step: Record<string, unknown>): void {
   object(step.state, 'Lean state'); array(step.effects, 'Lean effects');
   const state = step.state;
+  if (c.projection === 'inboxBudget') {
+    validateInboxBudgetProjection(state, step.effects);
+    return;
+  }
   if (c.projection === 'conductor') {
     keys(state, ['lease', 'agentAvailable', 'attentionAttempt', 'started', 'lastFailureClass', 'shutdown', 'shutdownMode', 'executionShutdownObserved', 'inboxBlocked',
       ...(c.holdRefs ? ['dispatchHold', 'queue', 'held', 'autonomousTurns'] : [])], 'Lean conductor state');
@@ -349,8 +354,54 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
   }
 }
 
+/** Validate the inbox budget protocol shape without testing a reducer decision. */
+function validateInboxBudgetProjection(state: Record<string, unknown>, effects: unknown[]): void {
+  keys(state, ['items', 'batches', 'gates', 'hold', 'discard'], 'Lean inbox budget state');
+  if (typeof state.hold !== 'boolean') throw new Error('Lean inbox hold');
+  array(state.items, 'Lean inbox items');
+  for (const item of state.items) {
+    object(item, 'Lean inbox item'); keys(item, ['id', 'exempt'], 'Lean inbox item');
+    nat(item.id, 'Lean inbox item ID');
+    if (typeof item.exempt !== 'boolean') throw new Error('Lean item exempt');
+  }
+  const gate = (value: unknown) => {
+    object(value, 'Lean inbox gate'); keys(value, ['batch', 'reason'], 'Lean inbox gate');
+    nat(value.batch, 'Lean gate batch');
+    if (!['retryExhausted', 'sizeBlocked', 'ackPending'].includes(String(value.reason))) throw new Error('Lean gate reason');
+  };
+  array(state.gates, 'Lean inbox gates'); state.gates.forEach(gate);
+  if (state.discard !== null) gate(state.discard);
+  array(state.batches, 'Lean inbox batches');
+  for (const batch of state.batches) {
+    object(batch, 'Lean inbox batch');
+    keys(batch, ['id', 'items', 'exempt', 'phase', 'units', 'recovery', 'attempt'], 'Lean inbox batch');
+    nat(batch.id, 'Lean batch ID'); nat(batch.units, 'Lean batch units');
+    array(batch.items, 'Lean batch items'); batch.items.forEach(value => nat(value, 'Lean member ID'));
+    if (typeof batch.exempt !== 'boolean' || typeof batch.recovery !== 'boolean' ||
+        !['selected', 'sizeChecking', 'ready', 'sending', 'deliveryUnknown', 'retryExhausted', 'sizeBlocked', 'ackPending'].includes(String(batch.phase))) throw new Error('Lean batch fields');
+    if (batch.attempt !== null) {
+      object(batch.attempt, 'Lean inbox attempt'); keys(batch.attempt, ['id', 'origin', 'invoked'], 'Lean inbox attempt');
+      nat(batch.attempt.id, 'Lean attempt ID');
+      if (!['initial', 'restartRecovery', 'operatorResend'].includes(String(batch.attempt.origin)) || typeof batch.attempt.invoked !== 'boolean') throw new Error('Lean inbox attempt fields');
+    }
+  }
+  for (const effect of effects) {
+    object(effect, 'Lean inbox effect'); keys(effect, ['kind', 'batch', 'items', 'attempt', 'reason'], 'Lean inbox effect');
+    if (!['preflight', 'scheduled', 'start', 'dispatched', 'retryPreCall', 'persistAck', 'retryAck', 'notify', 'persistDiscard', 'discarded'].includes(String(effect.kind))) throw new Error('Lean inbox effect kind');
+    nat(effect.batch, 'Lean effect batch'); array(effect.items, 'Lean effect items');
+    effect.items.forEach(value => nat(value, 'Lean effect item'));
+    if (effect.attempt !== null) nat(effect.attempt, 'Lean effect attempt');
+    if (effect.reason !== null && typeof effect.reason !== 'string') throw new Error('Lean effect reason');
+  }
+}
+
 /** Adapter v2 protocol domain only; does not predict state, effects, or reducer guards. */
 function supportedEvent(c: TraceCase, event: ConductorCoreEvent): boolean {
+  if (c.projection === 'inboxBudget') return [
+    'inbox.restore', 'inbox.batch.select', 'inbox.batch.start', 'inbox.send.invoked',
+    'inbox.send.preInvocationTransientFailure', 'inbox.send.result', 'inbox.sizePreflight.result',
+    'inbox.deliveryAck.result', 'inbox.batch.discard', 'inbox.batch.discard.result',
+  ].includes(event.type);
   if (c.projection === 'conductor') return (!!c.holdRefs && (event.type === 'dispatchHold.set' ||
     (event.type === 'dispatchHold.buffer' && event.queue.every(item => supportedHoldKinds.has(item.type))))) ||
     event.type === 'send.requested' || event.type === 'send.started' ||
@@ -423,12 +474,59 @@ export function parseLean(text: string, fixture: Fixture): LeanResult {
   return data as unknown as LeanResult;
 }
 
+/** Direct inbox replay: the fixture, not TS state, also initializes the Lean side. */
+function observeInboxBudget(c: TraceCase, lean: LeanCase | undefined,
+  transform?: (value: { state: Json; effects: Json }, trace: string, step: number) => { state: Json; effects: Json }): Observation[] {
+  let state = createConductorInboxCoreState(c.initial.durableInbox);
+  let hold = c.initial.dispatchHold ?? false;
+  let disconnected = false;
+  return c.steps.map((step, i) => {
+    const event = step.event as ConductorInboxCoreEvent;
+    const transition = stepConductorInboxCore(state, event, hold);
+    state = transition.state;
+    if (event.type === 'inbox.restore') hold = event.dispatchHold;
+    const actual = json(encodeBoundaryValue(transition));
+    const tsExpected = isDeepStrictEqual(actual, step.expected) ? 'equal' : 'different';
+    const leanStep = lean?.steps[i];
+    let comparison: Observation['comparison'] = 'lean-unavailable';
+    let reason: string | undefined;
+    let tsValue: { state: Json; effects: Json } | undefined;
+    let leanValue: Json | undefined;
+    if (leanStep && disconnected) {
+      comparison = 'unmapped'; reason = '先行段の未接続により連続性を失った';
+    } else if (leanStep?.status === 'calculated') {
+      const raw = projectInboxBudget(c.ids, state, hold, transition.effects);
+      if (!raw) { comparison = 'unmapped'; reason = 'TS effect を局所射影できない'; disconnected = true; }
+      else {
+        const projected = json(raw) as { state: Json; effects: Json };
+        tsValue = transform ? transform(projected, c.id, i + 1) : projected;
+        leanValue = { state: leanStep.state!, effects: leanStep.effects! };
+        comparison = isDeepStrictEqual(tsValue, leanValue) ? 'equal' : 'different';
+      }
+    } else if (leanStep) { comparison = leanStep.status; reason = leanStep.reason; disconnected = true; }
+    const needsReview = tsExpected === 'different' || ['different', 'unsupported', 'unmapped'].includes(comparison);
+    return { trace: c.id, step: i + 1, event: step.event.type, tsExpected, comparison,
+      comparisonScope: '内側 inbox gate / budget の局所射影（外側 lease は対象外）',
+      ...(reason ? { reason } : {}),
+      ...(needsReview ? { causeClassification: 'pending' as const,
+        classificationReason: '局所射影の比較だけでは原因・契約の責任を裁定できない',
+        followUp: 'formal/lean/TRACE-COMPARISON.md と #1030 を確認し、人に相談する' } : {}),
+      ...(tsExpected === 'different' ? { tsExpectedValue: step.expected, tsActual: actual } : {}),
+      ...(comparison === 'different' && tsValue && leanValue ? { tsProjection: tsValue, leanProjection: leanValue } : {}),
+    };
+  });
+}
+
 /** Replay TS expectations and compare the separate lower-contract projection. */
 export function observe(fixture: Fixture, lean?: LeanResult,
   transformProjection?: (value: { state: Json; effects: Json }, trace: string, step: number) => { state: Json; effects: Json }): Observation[] {
   const rows: Observation[] = [];
   for (let ci = 0; ci < fixture.cases.length; ci++) {
     const c = fixture.cases[ci]!;
+    if (c.projection === 'inboxBudget') {
+      rows.push(...observeInboxBudget(c, lean?.cases[ci], transformProjection));
+      continue;
+    }
     const refs = holdReferenceMap(c);
     let state = createConductorCoreState(c.initial);
     const initialProjectionLost = !holdInitialMappable(c);
