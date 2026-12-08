@@ -3,8 +3,9 @@
 ADR 0088 / 0091 に基づく Issue workflow の**将来契約**であり、現行 runtime の durable inbox や
 実装の適合を示さない。一つの logical batch に注目し、他の batch の停止理由も区別する抽象 view。
 保存方式・marker・crash をまたぐ保持、再検査、ADR 0098 の reconnect reset は扱わない。
-計上済み attempt を後から別の根拠で再分類する履歴も表さず、禁止する趣旨ではない。
-既存 Flow / #855、下部、runtime との接続は未検証である。
+計上済み attempt に後から未呼び出しの根拠が得られる場合は、未決の再分類関係に渡す。
+それを禁止したとも安全な回復を証明したとも扱わない。この境界を含む全履歴の保証には、
+未決の関係について別途前提が要る。既存 Flow / #855、下部、runtime との接続は未検証である。
 -/
 namespace Ensemble.Flow.RetryBudget
 
@@ -88,17 +89,19 @@ def ConservativeCharge (s : View) (e : Event) (t : View) : Bool :=
   | .invoked attempt _ | .uncertain attempt =>
       t.units == chargedUnits s attempt &&
         t.charged == (if s.charged.contains attempt then s.charged else attempt :: s.charged)
-  | _ => t.units == s.units && t.charged == s.charged
+  | _ => true
 
 /--
 **規則2：根拠ある未呼び出しの除外**（将来契約）。未呼び出しが確認された一時的失敗は自動 budget に
-含めない。すでに計上された別の判断を根拠なく取り消す操作は表さない。曖昧な signal や
-retriable 分類だけではこの事象にできない。根拠の真実性・取得、再試行の成功は保証しない。
+含めない。通常分類では新たに計上しない。既計上の attempt に後から根拠が得られる場合も除外の意図は
+同じだが、記録をどう整理するかは未決の再分類関係に委ねる。この述語は通常分類の一段を検査し、
+既計上の境界には直接適用しない。曖昧な signal や retriable 分類だけではこの事象にできない。
+根拠の真実性・取得、未決関係の成立や再試行の成功は保証しない。
 -/
 def ExcludeKnownPreCall (s : View) (e : Event) (t : View) : Bool :=
   match e with
   | .preTransient attempt =>
-      !s.charged.contains attempt && t.units == s.units && !t.charged.contains attempt
+      t.units == s.units && !t.charged.contains attempt
   | _ => true
 
 /--
@@ -189,15 +192,78 @@ def ResolutionIsolation (s : View) (e : Event) (t : View) : Bool :=
     | _ => true
   retainedGates && batchRetained && ackRetryContinues && ackProtected && eventConditions
 
-/-- 六つの条件を満たす一段。batch のすり替えを許さない。 -/
-def Allowed (limit : Nat) (s : View) (e : Event) (t : View) : Bool :=
-  s.batch == t.batch && ConservativeCharge s e t && ExcludeKnownPreCall s e t &&
-    ExhaustionStops limit s e t && IndependentStops limit s e t && ExplicitResend s e t &&
-    ResolutionIsolation s e t
+/-- 既計上の attempt に、後から根拠ある未呼び出しの事実が得られた境界。 -/
+def IsReclassification (s : View) (e : Event) : Bool :=
+  match e with
+  | .preTransient attempt => s.charged.contains attempt
+  | _ => false
 
-/-- 上部条件。正の閾値を前提とし、具体 relation の存在や実装との対応は別問題。 -/
-def Safety (limit : Nat) (step : Transition) : Prop :=
-  0 < limit ∧ ∀ s e t, step s e t → Allowed limit s e t = true
+/--
+通常分類の frame 条件。計上以外の通常事象は budget を変えない。特に `.other` は回復権限ではない。
+既計上 attempt の再分類には適用しない。その記録の整理は別の関係に委ねる。
+-/
+def AccountingFrame (s : View) (e : Event) (t : View) : Bool :=
+  match e with
+  | .invoked _ _ | .uncertain _ => true
+  | _ => t.units == s.units && t.charged == s.charged
+
+/-- 六規則のうち、未決の再分類境界ではない一段に適用する条件。 -/
+def NormalAllowed (limit : Nat) (s : View) (e : Event) (t : View) : Bool :=
+  !IsReclassification s e && s.batch == t.batch && ConservativeCharge s e t &&
+    ExcludeKnownPreCall s e t && AccountingFrame s e t && ExhaustionStops limit s e t &&
+    IndependentStops limit s e t && ExplicitResend s e t && ResolutionIsolation s e t
+
+/--
+再分類境界に共通する非干渉だけを表す。対象 budget の units・計上記録・budget gate は固定しない。
+他 batch と size / ack の gate・通知、hold、対象の保持、明示選択記録、ack retry 要求、他 gate / hold
+の通過判断は変えない。対象 budget の返還・解除の正しさや、根拠の取得をこの条件だけで保証しない。
+-/
+def BoundaryFrame (s : View) (e : Event) (t : View) : Bool :=
+  IsReclassification s e && s.batch == t.batch && s.hold == t.hold &&
+    s.retained == t.retained && s.selectionsUsed == t.selectionsUsed &&
+    s.ackRetryRequested == t.ackRetryRequested && s.resendPermitted == t.resendPermitted &&
+    s.gates.filter (· != gate s .budget) == t.gates.filter (· != gate s .budget) &&
+    s.notices.filter (· != gate s .budget) == t.notices.filter (· != gate s .budget)
+
+/--
+通常条件、または非干渉と未決の再分類関係を満たす一段。関係 `reclassification` が正しいか、
+根拠ある未呼び出しの除外を支えられるかは別途の前提であり、この定義は証明しない。
+-/
+def Allowed (limit : Nat) (reclassification : Transition) (s : View) (e : Event) (t : View) : Prop :=
+  NormalAllowed limit s e t = true ∨
+    (BoundaryFrame s e t = true ∧ reclassification s e t)
+
+/-- 再分類境界以外の全遷移が通常条件を満たすという前提。 -/
+def NormalSafety (limit : Nat) (step : Transition) : Prop :=
+  ∀ s e t, step s e t → IsReclassification s e = false → NormalAllowed limit s e t = true
+
+/-- 再分類境界の全遷移が、独立した停止理由と状態を変えないという前提。 -/
+def BoundaryIsolation (step : Transition) : Prop :=
+  ∀ s e t, step s e t → IsReclassification s e = true → BoundaryFrame s e t = true
+
+/-- 実際の再分類遷移が、未決の関係に従うという別途の前提。 -/
+def ReclassificationAssumption (reclassification step : Transition) : Prop :=
+  ∀ s e t, step s e t → IsReclassification s e = true → reclassification s e t
+
+/--
+通常条件と未決関係を含む条件付きの上部条件。関係の正しさ・実現、実装との対応や根拠ある
+未呼び出しの全履歴での除外は、関係に必要な前提が別途確立されるまでは保証しない。
+-/
+def Safety (limit : Nat) (reclassification step : Transition) : Prop :=
+  0 < limit ∧ ∀ s e t, step s e t → Allowed limit reclassification s e t
+
+/-- 通常条件・非干渉・未決関係の各前提が揃った場合に限る、条件付きの全遷移保証。 -/
+theorem safetyOfBoundary (limit : Nat) (reclassification step : Transition)
+    (positive : 0 < limit) (normal : NormalSafety limit step)
+    (isolated : BoundaryIsolation step)
+    (boundary : ReclassificationAssumption reclassification step) :
+    Safety limit reclassification step := by
+  constructor
+  · exact positive
+  · intro s e t h
+    cases hBoundary : IsReclassification s e with
+    | false => exact Or.inl (normal s e t h hBoundary)
+    | true => exact Or.inr ⟨isolated s e t h hBoundary, boundary s e t h hBoundary⟩
 
 /-- 同じ view の列をつなぐ有限履歴。 -/
 inductive Run (step : Transition) : View → List Event → View → Prop where
