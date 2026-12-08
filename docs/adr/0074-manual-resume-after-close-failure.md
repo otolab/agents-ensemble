@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-13
 - Related: [Issue #668](https://github.com/otolab/agents-ensemble/issues/668), [PR #677](https://github.com/otolab/agents-ensemble/pull/677), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md)
+- 後続判断: 手動 resume 成功後も confirmation を残して失敗 input を再送しない範囲は [ADR 0098](0098-reconnect-batch-recovery.md) が置き換える。close 一回、手動 resume と cleanup 未確認の警告は維持する。
 
 ## Context
 

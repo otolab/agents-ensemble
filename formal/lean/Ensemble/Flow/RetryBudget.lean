@@ -3,6 +3,7 @@
 ADR 0088 / 0091 に基づく Issue workflow の**将来契約**であり、現行 runtime の durable inbox や
 実装の適合を示さない。一つの logical batch に注目し、他の batch の停止理由も区別する抽象 view。
 保存方式・marker・crash をまたぐ保持、再検査、ADR 0098 の reconnect reset は扱わない。
+ADR 0098 の reset と ADR 0099 の中断は Flow/DispatchRecovery.lean に分離し、この view との接続は未証明。
 計上済み attempt に後から未呼び出しの根拠が得られる場合は、未決の再分類関係に渡す。
 それを禁止したとも安全な回復を証明したとも扱わない。この境界を含む全履歴の保証には、
 未決の関係について別途前提が要る。既存 Flow / #855、下部、runtime との接続は未検証である。

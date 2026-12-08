@@ -4,6 +4,8 @@ import Ensemble.Flow.Spec
 
 ここで定める transition は batch の論理記録と Flow observation の対応だけを表す。
 provider 呼び出し・process restart・永続 restore の実行モデルではない。
+この旧 source 条件は ADR 0098 / 0099 の reconnect・interrupt を含まない。
+新しい将来契約は Flow/DispatchRecovery.lean に分離し、両者の trace 接続は未証明。
 -/
 
 namespace Ensemble.Flow
@@ -162,6 +164,8 @@ def batchOperatorResendStartedState (s : State) (batch : BatchId)
           [{ attempt := attempt, origin := .operatorResend, result := none }] }) }
 
 /--
+【旧 relation】ADR 0098 / 0099 の reconnect / interrupt は表現しない。#1117 の新規経路に
+unknown-only source をそのまま適用しない。対象範囲と維持する性質は Flow/README.md を参照。
 抽象 batch 遷移。初回記録は batch send-start と同時であり、member の dispatch 観測を一段で出す。
 結果は batch / attempt の組に記録する。recovery は直近の unknown attempt のみを参照し、
 同じ batch・kind・ID の全 member を新しい共通 attempt で一段に dispatch する。

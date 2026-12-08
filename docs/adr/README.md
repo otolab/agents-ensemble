@@ -127,7 +127,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0053](0053-worker-acp-cursor-fast-option.md) | worker ACP の Cursor fast mode 明示設定 | superseded → [0054](0054-cursor-acp-runtime-verification.md)（Cursor の明示 option は fail fast、model-only は CLI への要求） |
 | [0054](0054-cursor-acp-runtime-verification.md) | Cursor ACP の未検証 runtime と resume metadata の扱い | superseded → [0055](0055-cursor-model-only-cli-contract.md)（Cursor model-only の受け入れ境界のみ） |
 | [0055](0055-cursor-model-only-cli-contract.md) | Cursor worker の model-only 指定を公式 CLI 契約で受け入れる | accepted |
-| [0056](0056-permission-stall-dispatch-hold.md) | dispatch hold 中の permission stall 回復通知 | accepted |
+| [0056](0056-permission-stall-dispatch-hold.md) | dispatch hold 中の permission stall 回復通知 | accepted（後続の [0099](0099-interrupt-dispatch-reordering.md) で interrupt にも hold を適用） |
 | [0057](0057-permission-stall-idle-detection.md) | idle worker 中も pending permission の停滞を検知 | accepted |
 | [0058](0058-pi-send-recovery-replay-boundary.md) | Pi send recovery の再送境界 | superseded → [0059](0059-pi-recovery-report-after-manual-reconnect.md) |
 | [0059](0059-pi-recovery-report-after-manual-reconnect.md) | Pi 手動再接続後の recovery report | superseded → [0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) |
@@ -143,9 +143,9 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0069](0069-pi-acp-version-split-for-byo-compatibility.md) | BYO / builtin の Pi ACP dependency version を分ける | superseded → [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) |
 | [0070](0070-issue-scoped-builtin-pi-storage.md) | Issue ごとの builtin Pi worker 保存先と権限 | superseded in part → [0071](0071-builtin-pi-storage-windows-acl.md)（Windows の owner-only ACL のみ） |
 | [0071](0071-builtin-pi-storage-windows-acl.md) | Windows builtin Pi worker 保存先の owner-only ACL | accepted |
-| [0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) | conductor dispatch lifecycle と recovery 境界 | superseded in part → [0088](0088-conductor-durable-inbox-recovery-contract.md)（Issue workflow の durable inbox・restart recovery・batch delivery 境界のみ） |
-| [0073](0073-legacy-cursor-bootstrap-unknown.md) | 旧 Cursor bootstrap 状態を unknown として再開する | accepted |
-| [0074](0074-manual-resume-after-close-failure.md) | close failure 後の明示 reconnect | accepted |
+| [0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) | conductor dispatch lifecycle と recovery 境界 | superseded in part → [0088](0088-conductor-durable-inbox-recovery-contract.md)。通常 batch の reconnect 復旧は [0098](0098-reconnect-batch-recovery.md)、interrupt は [0099](0099-interrupt-dispatch-reordering.md) の後続判断を参照 |
+| [0073](0073-legacy-cursor-bootstrap-unknown.md) | 旧 Cursor bootstrap 状態を unknown として再開する | accepted（対象 batch 復旧における compiled prompt の扱いは [0098](0098-reconnect-batch-recovery.md) を参照） |
+| [0074](0074-manual-resume-after-close-failure.md) | close failure 後の明示 reconnect | accepted（手動 resume 成功後の復旧は [0098](0098-reconnect-batch-recovery.md) を参照） |
 | [0075](0075-pi-conductor-default-and-model-selection.md) | Pi conductor の既定化と model 選択 | accepted |
 | [0076](0076-retire-legacy-issue-session-read-fallbacks.md) | Issue session の legacy read fallback 廃止と migration 手順 | accepted |
 | [0077](0077-operator-agent-mcp-server-selection.md) | operator-agent MCP server 選択と設定 source | accepted |
@@ -159,18 +159,18 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0085](0085-ensemble-run-workspaces-and-notes.md) | `ensemble run`、workspaces 永続化、Notes | accepted |
 | [0086](0086-lean-formal-model-for-dispatch-flow.md) | 形式モデル（Lean 4）を dispatch フローの中間言語として導入する | proposed |
 | [0087](0087-conductor-dispatch-transition-core.md) | conductor dispatch transition core と実行層の分離 | superseded → [0092](0092-contract-based-three-layer-formalization.md) |
-| [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | superseded in part → [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count と3回の意味のみ。将来契約、runtime 未実装） |
+| [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | superseded in part → [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count と3回の意味）。後続の復旧は [0098](0098-reconnect-batch-recovery.md)、interrupt は [0099](0099-interrupt-dispatch-reordering.md) を参照。将来契約、runtime 未実装 |
 | [0089](0089-builtin-pi-worker-storage-root-per-session.md) | Builtin Pi worker の保存 root を session ごとに固定する | accepted |
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
-| [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap の判断のみを部分 supersede） |
+| [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap を部分 supersede。reconnect と interrupt の後続判断は [0098](0098-reconnect-batch-recovery.md) / [0099](0099-interrupt-dispatch-reordering.md) を参照） |
 | [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする） |
 | [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（合意済み、Issue #966 の PR で実装） |
 | [0094](0094-builtin-pi-worker-permission-extension.md) | builtin Pi worker の tool permission | accepted |
 | [0095](0095-builtin-pi-worker-restriction-layers-and-escalation.md) | builtin Pi worker の制限の層と承認エスカレーション | proposed（Issue #997。#978・#994 の実装時に accepted） |
 | [0096](0096-operator-local-cores-and-send-boundary.md) | operator の局所コアと send 開始境界 | accepted |
 | [0097](0097-operator-report-retry-deadline.md) | operator report の retry 期限を失敗の観測時に決める | accepted（決定済み、[#1043](https://github.com/otolab/agents-ensemble/issues/1043) で実装） |
-| [0098](0098-reconnect-batch-recovery.md) | reconnect 後の batch 復旧と再開 | proposed（[#1057](https://github.com/otolab/agents-ensemble/issues/1057)、operator による内容確認待ち） |
-| [0099](0099-interrupt-dispatch-reordering.md) | interrupt を dispatch の順番入替として扱う | proposed（[#1066](https://github.com/otolab/agents-ensemble/issues/1066)） |
+| [0098](0098-reconnect-batch-recovery.md) | reconnect 後の batch 復旧と再開 | proposed（[#1057](https://github.com/otolab/agents-ensemble/issues/1057)。[#1117](https://github.com/otolab/agents-ensemble/issues/1117) では旧判断と衝突する範囲で本 ADR を優先） |
+| [0099](0099-interrupt-dispatch-reordering.md) | interrupt を dispatch の順番入替として扱う | proposed（[#1066](https://github.com/otolab/agents-ensemble/issues/1066)。[#1117](https://github.com/otolab/agents-ensemble/issues/1117) では旧判断と衝突する範囲で本 ADR を優先） |
 | [0100](0100-lean-lower-contracts-under-formal-lean.md) | 下部の Lean を `formal/lean/` にまとめ、Lake の root を `formal/lean/` に戻す | accepted（ADR 0092 §5 の配置と root の判断のみを部分 supersede） |
 
 ## 追加するとき

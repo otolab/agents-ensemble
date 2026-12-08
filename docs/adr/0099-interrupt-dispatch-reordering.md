@@ -10,7 +10,7 @@
 
 operator の意図は、失敗した指示を自動的に再実行することではなく、進行中の dispatch より interrupt 入力を先に扱うことである。中断した batch と後続の停止を dispatch hold に移し、順番の前後関係が分かる形で保留分を戻す。send 失敗後の reconnect を扱う ADR 0098 は proposed であり、interrupt を対象外としている。
 
-本 ADR は Issue workflow の提案であり、現行 runtime や Lean の変更を意味しない。operator は、operator-agent と run についても長期的には統一していきたいという意向を示している。
+本 ADR は Issue workflow の判断を記し、現行 runtime の変更を意味しない。Status は proposed のままであり、形式的な採択は別途扱う。[Issue #1117 の判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7533661978)により、旧 ADR と衝突する範囲では本 ADR の判断を優先し、上部 Lean の将来契約を形式化する。operator は、operator-agent と run についても長期的には統一していきたいという意向を示している。
 
 ## Decision
 
@@ -28,7 +28,7 @@ operator の意図は、失敗した指示を自動的に再実行すること�
 
 - 再 dispatch は元の batch の identity、全 item の identity・kind・membership・内容・順序を保ち、新しい send attempt として履歴に残す。reconnect は要求しない。
 - 同じ request に、interrupt による中断後の送信であること、先行 attempt の結果、後続 interrupt によって処理順が前後したことを受信側が判断できる情報を添える。これは batch の中身ではなく、その経緯を伝える情報である。中断された古い指示を経緯なしに新しい指示として送らない。
-- 中断された先行 attempt と順番入替の再 dispatch は失敗ではなく、retry budget を消費しない。既存の消費を reset せず、通常の send 失敗・結果不明からの復旧規則は変更しない。
+- 対象 attempt との対応を確認できた interrupt による中断は異常ではなく、failed / unknown と区別する。中断と順番入替を理由に retry budget を消費せず、既存の消費も reset しない。通常の send 失敗・結果不明は中断に読み替えず、通常の復旧規則に従う。この区別は、送信先の処理や副作用がなかったことを意味しない（[判断の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7534461486)）。
 - worker failure 通知を含む batch も保留し、interrupt 専用の `/recovery continue` による後日確認は不要にする。保留や送信開始だけでは通知を確認済みにしない。通知を含む send が Issue workflow の既存の完了判定に該当したときに未処理状態を整理する。この判定は `running` を含む。通常の失敗・結果不明の扱いは変更しない。
 
 cancel の結果だけで provider 内の処理や tool の副作用がなかったとは分からない。経緯を添えても副作用の重複防止や一回性、古い指示の無条件の再実行、最終配信を保証しない。
@@ -39,14 +39,14 @@ operator-agent と run はこの ADR では扱わない。初回 `initialPrompt`
 
 ### 既存の判断への影響
 
-採択前は既存判断を置き換え済みとしない。ADR 0098 も proposed である。
+以下の範囲では本 ADR の判断を優先する。旧 ADR の本文は当時の判断として残し、後続判断への参照を付ける。ADR 0098 も proposed であり、Status の形式的な扱いは別途決める。
 
 | 対象 | 変更する判断 | 維持する判断 |
 |---|---|---|
 | ADR 0072 Decision | Issue workflow の interrupt により中断した batch を通常 queue に戻さず再送しない扱いと、その通知に対する後日確認 | single lease、通常の send 失敗・結果不明の扱い |
 | ADR 0056 Decision | interrupt の順番入替にも dispatch hold を使い、中断 batch と後続を保留する | 明示解除まで hold を維持すること、`permission.stall` の hold 例外と既存の優先順位 |
 | ADR 0088 §4〜§6 | interrupt で中断した batch の再 dispatch は hold の解放まで待ち、通常の recovery request の hold bypass と区別する | batch / item の identity と membership、通常の delivery-unknown の復旧、delivery ack・ack-only retry と他の hold / gate |
-| ADR 0091「retry budget と3回の意味」 | interrupt による中断と順番入替の再 dispatch は retry budget を消費しない | 通常の結果不明に対する保守的な計上、3単位相当の停止目安、既存消費 |
+| ADR 0091「retry budget と3回の意味」 | interrupt による中断と順番入替を理由に retry budget を消費しない | 通常の結果不明に対する保守的な計上、3単位相当の停止目安、既存消費 |
 | ADR 0098「対象外」「通常 batch の reconnect・復旧送信・後続再開」 | 対象外としていた interrupt の停止フローを本 ADR で定める | 通常の send 失敗後の reconnect 復旧と、その明示 reconnect 成功時の budget reset |
 
 ### 上部の規則への影響
@@ -61,4 +61,4 @@ operator-agent と run はこの ADR では扱わない。初回 `initialPrompt`
 
 - operator は進行中の作業より interrupt 入力を先に扱わせられる。中断された入力は interrupt を理由に破棄せず、後続より先に元の順序で戻す。一方、受信側の部分実行や副作用は重複しうる。
 - #1030 で `packages/core/src/conductor/transition-core/` の TS 4 ファイルは凍結中であり、実装は解凍後に行う。上部 `Spec.lean` は同 Issue の照合基準であり、変更時期は #1030 と調整する。
-- この ADR は proposed の内容確認までを扱う。旧 ADR の本文・Status、runtime、Lean、現行挙動の正本は変更しない。
+- ADR の形式的な採択と Status の扱いは別途判断する。#1117 は本 ADR を上部 Lean の将来契約として形式化する。runtime と現行挙動の正本は実装時に更新し、形式化を実装済みとは扱わない。

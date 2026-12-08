@@ -4,6 +4,8 @@ import Ensemble.Shared.BatchLedger
 
 性質ごとの operator 合意範囲は対応する Issue に従う。ここにある全性質が合意済みとは限らない。
 NoAutomaticInputReplay の restart recovery と operator 明示再送の例外は Issue #909 で承認された。
+ADR 0098 / 0099 の reconnect・interrupt による追加経路はこの旧スライスでは表せない。
+新しい将来契約は Flow/DispatchRecovery.lean に分離し、両者の trace 接続は未証明。
 size preflight は通常の batch 編成時のサイズ計測・text 分割で回避し、選択後の超過は異常停止として
 operator に通知し batch 全体の discard を可能にする契約だが、この抽象状態・遷移ではモデル化しない。
 その停止 gate、明示 discard、再取込防止、解除条件は証明しない。
@@ -339,6 +341,9 @@ def OperatorResendDispatchRecorded
   ∃ entry, entry ∈ trace ∧ entry.1 = .operatorResend id attempt ∧
     .dispatched id attempt ∈ entry.2
 /--
+【旧契約・#1117 の照合基準ではない】この性質は ADR 0098 / 0099 の reconnect / interrupt
+再 dispatch を含まない。新旧の対象範囲は Flow/README.md の対応表を参照し、同一 trace に
+この禁止を新規則と同時に課さない。以下は旧 relation に対する定義の説明である。
 通常の send の失敗確定後は同じ ID で再 dispatch しない。結果不明なら process 再開後の
 `.restartRecoveryDispatch` event、または3回上限後に operator が選ぶ `.operatorResend`
 event で同じ ID の復旧再送を許す。明示 resend 自体が失敗確定した場合は batch を保持し、

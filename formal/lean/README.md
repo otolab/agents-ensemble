@@ -49,6 +49,7 @@
 | `Spec.lean` | 抽象仕様と性質の文面 | 前 | #854 #855 |
 | `BatchRecovery.lean` | batch recovery の契約と証明 | 前 | #918 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
+| `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件（作業中） | 後 | #1117 |
 | `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |
 | `Shutdown.lean` | shutdown と dispatch の性質 | 後 | #1073 |
 | `RetryBudget.lean` | 自動 send budget と inbox 停止の条件 | 後 | #1093 |
@@ -90,6 +91,7 @@
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |
 | `ToBe/RetryBudgetExamples.lean` | `RetryBudget` の例 | 後 | #1093 |
+| `ToBe/DispatchRecoveryExamples.lean` | reconnect / interrupt の例（作業中） | 後 | #1117 |
 
 ### 入口と設定
 

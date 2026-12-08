@@ -16,7 +16,7 @@ inq-2 では、Cursor 初回 send に復旧対象 batch がない場合も、再
 
 `/recovery` は消す方向だが、その周辺の未議論の部分は変更しない。本 ADR は処理系 send 失敗後の復旧を扱う。
 
-この ADR は通常の選択済み batch と Cursor 初回 send の復旧を整理する**提案**であり、operator の最終内容確認前である。現行 runtime や Lean の動作を変更したという記録ではない。Issue #1057 では proposed の内容確認までを扱い、採択は別途行う。proposed のままでは旧判断を置き換え済みとしない。
+この ADR は通常の選択済み batch と Cursor 初回 send の復旧を整理する。Status は proposed のままであり、形式的な採択は別途扱う。現行 runtime の動作を変更したという記録ではない。[Issue #1117 の判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7533661978)により、旧 ADR と衝突する範囲では本 ADR の判断を優先し、上部 Lean の将来契約を形式化する。
 
 ## Decision
 
@@ -56,7 +56,7 @@ inq-2 では、Cursor 初回 send に復旧対象 batch がない場合も、再
 
 ### 対象外
 
-interrupt の停止フローは dispatch hold に移す。この ADR では扱わない。
+interrupt の停止フローはこの ADR では扱わず、後続の [ADR 0099](0099-interrupt-dispatch-reordering.md) で定める。
 
 データの不具合はこの ADR では扱わない。
 
@@ -77,7 +77,7 @@ Cursor bootstrap が確認済みの `incomplete` なら、次に選択される 
 - ADR 0091 の保守的な計上と3単位相当の停止目安を維持する。自動 attempt で invocation に至った場合は、failed で終わっても1単位とする。invocation の有無が不明な場合も保守的に1単位とし、実 invocation 数や provider の受理回数を証明する上限とはしない。確実に invocation 前と確認できた一時的失敗は既存どおり計上しない。ack-only retry は send budget に含めない。
 - 明示 `/reconnect` の**成功した一操作**につき、対応する一意の batch の budget だけを一度 reset する。要求時や失敗時には reset しない。同じ成功通知の重複、遅延・stale な結果、復旧 send の失敗、自動 reconnect の成功では reset / replenish しない。新たな明示操作が改めて成功した場合は、その操作に対応する batch について新たに一度 reset できる。
 - 復旧 send は自動 send として budget を消費しうる。自動 reconnect と再送を繰り返しても枠を回復しないため、3単位相当で自動 send を停止し、batch を保持する。上限による全体停止中に明示 `/reconnect` が成功したときは、上記の対象 batch に限る reset により、他の条件を満たせばその batch の復旧 send へ進む。Issue workflow では他の送信を停止したままとし、成功後も ack 保存確定まで停止を保つ。
-- ADR 0088 / 0091 の明示 resend は、従来どおり一操作につき一送信で budget を reset / replenish しない。これは明示 `/reconnect` 成功時の reset とは別の規則である。
+- ADR 0088 / 0091 の明示 resend は、従来どおり一操作につき一送信で budget を reset / replenish しない。これは明示 `/reconnect` 成功時の reset とは別の規則である。明示 resend が failed / unknown になった場合も、対象 batch の reconnect 後復旧には本 ADR の条件を適用する。旧 ADR の自動再送禁止を理由に、先行 attempt が明示 resend である場合を一律に除外しない。
 - 実際の invocation と durable marker の原子性、marker 保存・commit 不明時の動作は ADR 0091 の未決事項のままである。reset の操作単位と batch との相関を process や保存の境界でどう確保するかは後続の実装設計であり、二重 reset を許してよいという意味ではない。
 
 ### identity と送信先への通知
@@ -100,14 +100,14 @@ ADR 0088 / 0091 の durable inbox、delivery ack、restart 越しの budget は�
 
 ### 既存の判断と上部規則への影響
 
-この ADR の採択前は以下を置き換え済みとしない。旧 ADR の本文と Status は提案中に変更しない。
+以下の範囲では本 ADR の判断を優先する。旧 ADR の本文は当時の判断として残し、後続判断への参照を付ける。Status の形式的な扱いは別途決める。
 
-| 対象 | 変更を提案する範囲 | 維持する範囲 |
+| 対象 | 変更する範囲 | 維持する範囲 |
 |---|---|---|
 | ADR 0072 Decision の send failure・operator-agent user input | 両 workflow の通常の対象 batch の no-replay と reconnect / confirmation の二段操作 | single lease、workflow 固有の queue / hold、watch report、通常 batch 復旧以外の recovery の扱い |
 | ADR 0074 Decision の最終項と Consequences の no-replay | 手動 resume 成功後も confirmation を残し失敗 input を再送しない部分 | close 一回、手動 resume、旧 resource の cleanup 未確認の警告 |
 | ADR 0073 Decision の `assume-incomplete` と失敗 input を再投入しない範囲 | 確認済み `incomplete` の対象 batch 復旧では、新規 event に限らず復旧 request にも compiled prompt を添える | 旧 Store の `unknown` に対する明示判断と既存導線を含む、それ以外の判断 |
-| ADR 0088 §4 の batch 復旧・状態要約、§5 の retry 停止、§6 の replay 例外 | 同一 process 内の reconnect 後復旧を追加し、該当する自動再送禁止と対象 batch の停止解除を変更 | 同一 batch / item、restart recovery、application commit、受理・producer handoff、delivery ack / ack-only retry、既存の明示 resend / discard、他 gate / hold |
+| ADR 0088 §4 の batch 復旧・状態要約、§5 の retry 停止、§6 の replay 例外 | 同一 process 内の reconnect 後復旧を追加し、該当する自動再送禁止と対象 batch の停止解除を変更 | 同一 batch / item、restart recovery、application commit、受理・producer handoff、delivery ack / ack-only retry、明示 resend 自体の一操作一送信・非 reset、明示 discard、他 gate / hold |
 | ADR 0091「retry budget と3回の意味」 | 明示 reconnect 成功時に対象 batch の budget を一度 reset する例外 | 保守的計上、3単位相当の自動停止目安、明示 resend の非 reset、marker の未決境界 |
 
 `formal/lean/Ensemble/Flow/Spec.lean` の `NoAutomaticInputReplay` は、通常 failed 後の同一 input ID の再 dispatch 禁止と unknown 後の例外を変更する必要がある。`ObservationConsistent`、`BatchRecoveryObservationConsistent` と `Flow/BatchRecovery.lean` の source 条件、attempt 履歴、envelope、全 member coverage も新しい reconnect recovery の event / origin に対応させる必要がある。過去 failed を unknown に書き換えて既存 event の前提に合わせない。
@@ -120,4 +120,4 @@ ADR 0088 / 0091 の durable inbox、delivery ack、restart 越しの budget は�
 - 結果不明の送信や ack 前 crash の後は、前の provider 処理と復旧 send が重なる可能性がある。通知と ID は外部副作用の exactly-once、受信側の dedupe、最終配信を保証しない。ADR 0088 の application commit は電源断後の保持も保証しない。
 - 実装には対象 batch と reconnect 操作・結果の相関、budget reset の重複防止、保持・表示・ack と通知が必要である。保存方式、wire schema、具体的な retry 間隔や表示形式は後続設計とする。既存契約の marker 保存失敗時の未決事項を解消済みとはしない。
 - #1030 は `packages/core/src/conductor/transition-core/` の対象 TS 4ファイルを凍結中である。reducer の反映は解凍後に行う。上部は #1030 の照合基準であり、変更時期は同 Issue 側と調整する。#1055 は reconnect と attention の独立を現行決定の記録として扱い、将来意図として固定しない。
-- Issue #1057 は proposed の内容確認までとし、採択は別途行う。採択時は旧 ADR の Status と ADR 索引を適切に更新し、runtime・Lean・現行挙動の正本は実装・形式化の時期に合わせて更新する。本提案の時点では旧 Status、Lean、runtime、利用者向け文書を変更しない。
+- ADR の形式的な採択と Status の扱いは別途判断する。#1117 は本 ADR を上部 Lean の将来契約として形式化する。runtime と現行挙動の正本は実装時に更新し、形式化を実装済みとは扱わない。

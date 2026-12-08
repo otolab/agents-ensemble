@@ -2,6 +2,30 @@
 
 > `Flow/` のスライスごとに、何を述べ、何を述べないかを置く。一覧は [formal/lean/README.md](../../README.md)。
 
+## DispatchRecovery（#1117、作業中）
+
+[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した観測 view と一段の性質で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
+
+[`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`reinterruptPreservesOrder` と `ackRejectsEarlyB` は再中断時の順序と ack 中の負例。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
+
+### 旧規則との入口・維持する条件
+
+**#1117 の reconnect / interrupt を照合する入口は `DispatchRecovery.lean`**。旧 `NoAutomaticInputReplay` の通常 failed 後禁止と、旧 `BatchRecoveryStep` の unknown-only source / origin 制約を、新しい reconnect / interrupt の同じ trace に同時に課さない。旧定理は旧 relation で成立した歴史的結果として残る。新規則が扱わない旧契約まで削除する意味ではない。各 view の対応・合成は未証明であり、下表は証明済み refinement ではなく規則の参照先である。
+
+| 既存の条件・判断 | #1117 での入口と範囲 |
+|---|---|
+| failed / unknown 後の同一 input replay 制限 | `NoUnjustifiedReplay` は新規送信と interrupted / reconnect / 明示 resend / restart の根拠を区別する。`ReconnectRedispatch` は最新 failed / unknown と成功した reconnect を相関する。旧 no-replay は新 reconnect を禁止する規則として使わない。 |
+| batch / item identity、result / attempt と member coverage | `SameContents`、`SameRequest`、`HistoryPreserved`、`ResultCorrelation`、`StartCorrelation`、`BatchObservationCoverage`。coverage の `List.Perm` と本文・ordered member の完全一致は別条件。旧 ledger との射影や ID 永続性は未証明。 |
+| 明示 resend 一操作一送信・budget 非 reset、batch discard | `ExplicitResendOnce`、`DiscardAfterCommit`。discard は batch 全体と再取込抑止の確定が根拠で、他 gate / hold を維持する。先行明示 resend の failed / unknown を reconnect 復旧から一律除外しない。操作認証や実呼出しは対象外。 |
+| worker failure 通知の整理 | `WorkerFailureNotification`、`NotificationCorrelation`。同じ attempt の finished / running を根拠に整理し、要求・中断・送信開始では整理しない。通知整理を durable ack と同一視しない。 |
+| completed 後の再送禁止・Issue delivery ack | `StartCorrelation`、`FinishedAndAck`、`ackBlocksAllStarts`、`ExclusiveUntilAck`。稼働中の finished と ack を区別し ack-only retry を保つ。ack 前 crash 後の unknown recovery は別境界で、この同一 process view は扱わない。operator-agent に Issue の ack を追加しない。 |
+| single lease、hold・停止要因の独立、hold 例外 | `LeaseChangesOnlyOnEvidence`、`HoldPersists`、`ReleaseHeldInOrder`、`HeldDoesNotBypass`、`HoldExemptEligibility`、`ReconnectIsolation`。結果前の自動 reconnect は send lease を保持し、別送信を重ねない。新着の単独 operator / stall batch と既保留 batch を分ける。旧 `HoldExemptDelivered` の弱公平性を伴う無限実行の性質自体は新 view に射影していない。 |
+| 保守的 budget 計上・3単位停止 | 通常 send の基準は引き続き `RetryBudget.lean`。新 view は `InterruptedHeld` の非消費、`ExplicitReconnectReset` の対象限定 reset、`ReconnectIsolation` / `ExclusiveUntilAck` の非干渉を記す。両 view の対応や全履歴の合成は未証明。 |
+| Cursor bootstrap / one-shot | `BootstrapDecisionOnly`、`BootstrapRequest`、`NoBatchReconnect`、`NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity`。条件付きの機会は時間内進行や成功を保証せず、one-shot view と batch view の接続は未証明。 |
+| 未選択 item の保持、restart の通常 unknown recovery | 旧 `NoEventLoss` / `AcceptedEventRetained` と ADR 0088 / `BatchRecovery.lean` の対象範囲に残る。新 view は選択済み batch に注目し、受理・crash 後の保存・射影を証明しない。 |
+
+先行 hold 解除と保存済み interrupt 保留の restart は未決であり、前者について `InterruptedHeld` の hold 中条件を、それ以外の振る舞いの確定と読まない。これら、現行 runtime / 下部との適合、記載した異なる上部 view の trace 接続は未証明。
+
 ## SessionResume（#1031）
 
 #1031 の harness 停止・再起動から Issue session 復元までの性質文面。**オペレータによる文面レビューの入口**。一件に注目した抽象 view であり、全 child の開始時追跡や保存形式を定めない。対応する例示 relation と証明は [`../ToBe/SessionResumeProof.lean`](../ToBe/SessionResumeProof.lean)、既存モデル・実装との未接続は [BRIDGE.md](../../BRIDGE.md#issue-session-の停止と再開-1031) に記す。

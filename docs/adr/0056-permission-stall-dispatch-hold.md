@@ -4,6 +4,7 @@
 - Date: 2026-11-06
 - Related: [ADR 0027](0027-permission-stall-notification.md), [Issue #639](https://github.com/otolab/agents-ensemble/issues/639)
 - Supersedes（部分的）: ADR 0027 の dispatch hold 中の扱いのみ
+- 後続判断: [ADR 0099](0099-interrupt-dispatch-reordering.md) は interrupt の順番入替にも hold を適用する。明示解除と permission stall の例外・優先順位は維持する。
 
 ## Context
 

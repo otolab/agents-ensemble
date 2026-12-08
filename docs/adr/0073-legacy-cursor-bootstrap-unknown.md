@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-12
 - Related: [Issue #668](https://github.com/otolab/agents-ensemble/issues/668), [PR #677](https://github.com/otolab/agents-ensemble/pull/677), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md)
+- 後続判断: [ADR 0098](0098-reconnect-batch-recovery.md) は、確認済み `incomplete` の対象 batch 復旧で compiled prompt を添える範囲と、失敗 input を再投入しない扱いを変更する。旧 Store の `unknown` に対する明示判断は維持する。
 
 ## Context
 

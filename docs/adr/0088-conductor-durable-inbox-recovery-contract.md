@@ -1,6 +1,7 @@
 # ADR 0088: Issue workflow の durable inbox と recovery 契約
 
 - Status: superseded in part by [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count を実 invocation 数で数える判断と、3回を物理的上限とする記述のみ）
+- 後続判断: [ADR 0098](0098-reconnect-batch-recovery.md) は同一 process 内の reconnect 後復旧を追加し、該当する自動再送禁止と停止解除を変更する。[ADR 0099](0099-interrupt-dispatch-reordering.md) は interrupt 中断 batch の再 dispatch と hold の関係を定める。維持する範囲は両 ADR の影響表を参照。
 - Date: 2026-11-28
 - Related: [Issue #909](https://github.com/otolab/agents-ensemble/issues/909), [Issue #855](https://github.com/otolab/agents-ensemble/issues/855), [Issue #896](https://github.com/otolab/agents-ensemble/issues/896), [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #898](https://github.com/otolab/agents-ensemble/issues/898), [Issue #899](https://github.com/otolab/agents-ensemble/issues/899), [Issue #900](https://github.com/otolab/agents-ensemble/issues/900), [Issue #668](https://github.com/otolab/agents-ensemble/issues/668), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md)
 
