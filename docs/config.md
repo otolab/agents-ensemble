@@ -70,7 +70,11 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。全体の約4,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。checkpoint 全体の約10,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。段ごとの目安は Topics 5,000、Continuation 3,000、明示指示 2,000 tokens です。
+
+`stageMaxTokens` は各段の出力要求の上限を段ごとに指定します。既定値は `topics: 15360`、`continuation: 6144`、`instructions: 4096` です。正の安全な整数を指定し、指定しない段には既定値を使います。不正な値や未知の段名は設定エラーになります。conductor の user / project 設定、operator-agent の common / profile 設定はいずれも段ごとに上書きします。Topics は保存する section に加え、後段用の一時的な Continuation と指示も出力するため、より大きな余裕を取っています。
+
+これらは SDK への要求値であり、モデルの `maxTokens`・context window・provider adapter の thinking の扱いにより、実際の要求上限や本文に使える余地は変わります。上限を上げても必要情報の保持や checkpoint の品質は保証されず、生成時間やコストが増える可能性があります。段別診断の `sdkRequestedMaxTokens`、`requestMaxTokens`、`providerOutput`、`stopReason` は利用可能な情報に応じて表示されます。`length` など正常終了でない場合は途中結果を保存しません。
 
 旧 batch 分割は廃止しました。`chunkTokens` は互換性のため設定として受理しますが**非推奨・無効**で、明示設定時は警告します。設定から削除してください。全文 prefix の上限や1回の取込量としても使いません。Topics は前 checkpoint と cut 前の新しい履歴を読み、更新した Topics・cut 時点の継続情報・有効な指示を中間 state として後段へ渡します。Continuation と明示指示はその state と保持 suffix を読み、最新の完了・取消・方針変更を反映します。本体の履歴・保持は変更しません。後段の cache hit は full prefix と同等とは限らず、段ごとに観測します。
 
@@ -90,6 +94,8 @@ common:
     agentDir: ~/.ensemble/pi
     chunkedCompaction:
       enabled: true
+      stageMaxTokens:
+        continuation: 6144
 profiles:
   personal:
     include:
@@ -104,7 +110,8 @@ profiles:
       skills: true
       # common の設定を項目ごとに上書きする
       chunkedCompaction:
-        enabled: false
+        stageMaxTokens:
+          topics: 15360
     mcp:
       servers:
         - github-read-only
@@ -346,6 +353,8 @@ conductor:
     # enabled: false で Pi 標準の compaction に委譲する。
     # chunkedCompaction:
     #   enabled: true
+    #   stageMaxTokens:
+    #     continuation: 6144
 
 acp:
   defaultPreset: codex                # ENSEMBLE_DEFAULT_ACP_CLI 相当
@@ -460,7 +469,7 @@ acp:
 
 POSIX 用 launcher は、core の `publishConfig.executableFiles` により公開 tarball で実行権を保ちます。bin に登録しないため、この launcher 用の `.bin` link や PATH 上のコマンドは作られず、インストール時の bin 補正もありません。runtime は core 内の launcher を直接解決します。実行権がない場合は起動前にパスを含むエラーを出します。インストール状態と filesystem の実行権を確認してください。Windows は従来どおり `.cmd` を使います。
 
-builtin の user settings と認証は Pi user resource root を使います。通常 CLI で `conductor.pi.agentDir` または `PI_CODING_AGENT_DIR` を明示した場合は conductor と同じ root を使いますが、未指定時には [既知の不一致](#pi-resource-root) があります。同梱する `defaultThinkingLevel: medium` と `enableSkillCommands: true` は初回のみ `settings.json` へコピーし、既存の設定を上書きしません。認証済み provider がない場合、Pi ACP は `AUTH_REQUIRED` で attach を拒否します。Pi CLI を別途用意する必要はありませんが、provider の認証は必要です。Pi backend が選択されている場合、`ensemble auth login --provider <provider-id>` は conductor 側の user root の `auth.json` に credential を保存します。worker との共有には両者の root が一致していることを確認してください。Cursor backend が選択中なら `--provider` だけでは Pi 認証へ切り替わらず、Pi credential は設定されません。provider 環境変数も利用できます。`acp.env.PI_CODING_AGENT_DIR` ではなく `conductor.pi.agentDir`（または `PI_CODING_AGENT_DIR`）で user root を設定してください。認証手順は [Pi conductor セットアップ](pi-conductor-setup.md)を参照してください。
+builtin の user settings と認証は conductor と同じ Pi user resource root を使います。同梱する `defaultThinkingLevel: medium` と `enableSkillCommands: true` は初回のみ `settings.json` へコピーし、既存の設定を上書きしません。認証済み provider がない場合、Pi ACP は `AUTH_REQUIRED` で attach を拒否します。Pi CLI を別途用意する必要はありませんが、provider の認証は必要です。Pi backend が選択されている場合、`ensemble auth login --provider <provider-id>` は実効 user root の `auth.json` に credential を保存し、worker と共有します。Cursor backend が選択中なら `--provider` だけでは Pi 認証へ切り替わらず、Pi credential は設定されません。provider 環境変数も利用できます。`acp.env.PI_CODING_AGENT_DIR` ではなく `conductor.pi.agentDir`（または `PI_CODING_AGENT_DIR`）で user root を設定してください。認証手順は [Pi conductor セットアップ](pi-conductor-setup.md)を参照してください。
 
 builtin Pi worker は未改変の `@yuru7/pi-sandbox` 0.5.0、同梱の model judge、公開 `@otolab/pi-permission-system@46.1.1-otolab.0`（依存キーは `@gotgenes/pi-permission-system` の npm alias）をこの順に CLI の `-e` で必ず読み込みます。起動時に `<agentDir>/pi-sandbox.json` がなければ `{"approvalMode":"human"}` のみを配置し、既存ファイルは上書きしません。原版の設定優先順位によって既存 `sandbox.json` の approval が変わる場合や、信頼された project の approval 設定が優先される場合があります。詳細は [builtin Pi worker の sandbox の限界](builtin-pi-worker-security-limits.md) を参照してください。利用者の `settings.json` に登録する必要はなく、他の拡張の探索も無効にはしません。permission extension の既定ではすべての tool が `ask` です。起動時に `<agentDir>/extensions/pi-permission-system/config.json`（既定 `~/.ensemble/pi/extensions/pi-permission-system/config.json`）がなければ同梱の `{"permission":{"*":"ask"},"authorizerChain":["ensemble-model-judge"]}` を配置し、既存ファイルは上書きしません。このファイルを編集してポリシーを変更できます。起動時に `<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の provider・model を持つ雛形を配置し、既存ファイルは上書きしません。利用者が provider・model を設定するまでは judge は defer します。defer の理由は、有効で書き込み可能な permission review log に種別だけを記録しますが、同じログの他の行には操作内容が含まれ得ます。新規・既存環境での有効化と動作確認、送信データ、登録衝突と dispatch・入力相関の前提は [モデル判定](model-judge.md) を参照してください。judge 実行中の取消し後に通常の操作確認が残った場合は、[対象 pending の明示解消](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照してください。
 
@@ -468,7 +477,9 @@ builtin Pi worker は未改変の `@yuru7/pi-sandbox` 0.5.0、同梱の model ju
 
 利用者側にも同じ拡張を別パスで install している場合、自動 dedup はせず両方を読み込みます。旧版 46.1.0 の2コピーを試したときは、両方を承認する場合に確認が2回発生し、command 名も `permission-system:1` / `permission-system:2`（auto-approve も同様）に変わることを確認しています。確認重複を避けるには worker を停止し、`<agentDir>/settings.json` や project の `.pi/settings.json` の `packages` / `extensions`、または利用者が追加した拡張の配置先を確認して、**利用者側の重複登録・コピーだけ**を自分で外してください。Pi CLI を利用する場合は `PI_CODING_AGENT_DIR` を同じ agentDir に合わせ、対応する source を指定した `pi remove <source>`（project 登録は `--local`）でも package 登録を外せます。policy の `config.json` や他の拡張は削除しないでください。ensemble は利用者のファイルを自動削除せず、必須同梱版も省略せず、`-ne` は付けません。任意の異版の二重読み込みについて互換性は保証しません。
 
-builtin Pi ACP adapter の `HOME` / `USERPROFILE` は、実効 Pi user root の下にある Issue・worker 別 directory に設定します。実効 root は `conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 user root の `pi/` です。したがって保存先は `<agentDir>/worker/<repoKey>/issue-<issueNumber>/<workerKey>/` になり、設定がなければ従来どおり `~/.ensemble/pi/worker/...`（`ENSEMBLE_USER_ROOT` 指定時はその配下）を使います。workspace は `<agentDir>/worker/<repoKey>/workspace/<slugKey>/<workerKey>/` です。`workerKey` は worker 名を安全に符号化した識別子です。同じ repository で別 Issue の同名 worker を同時に処理しても、upstream adapter の map 全体の read-modify-write は交差しません。Pi CLI とその shell command には wrapper が起動時の利用者 `HOME` / `USERPROFILE` を戻すので、Git identity や SSH / GitHub CLI 設定は通常の home から参照できます。`acp.env.HOME` / `acp.env.USERPROFILE` は Pi CLI と shell command に渡す home を変更します。Pi の settings / auth root は別に `conductor.pi.agentDir` で指定します。shell command からその root の設定・credential を利用できるため、worker に許可する操作と併せて管理してください。home の解決方法は子ツールごとに異なります。たとえば macOS の OpenSSH は `HOME` ではなく OS account の home を使います。
+builtin Pi ACP adapter の `HOME` / `USERPROFILE` は、実効 Pi user root の下にある Issue・worker 別 directory に設定します。実効 root は `conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > `HOME/.ensemble/pi` です。conductor が Pi 以外でも、この順で builtin worker の Pi root を解決します。新規保存先は `<agentDir>/worker/<repoKey>/issue-<issueNumber>/<workerKey>/` です。`ENSEMBLE_USER_ROOT` はこの既定 Pi root を変更しません。workspace は `<agentDir>/worker/<repoKey>/workspace/<slugKey>/<workerKey>/` です。`workerKey` は worker 名を安全に符号化した識別子です。同じ repository で別 Issue の同名 worker を同時に処理しても、upstream adapter の map 全体の read-modify-write は交差しません。Pi CLI とその shell command には wrapper が起動時の利用者 `HOME` / `USERPROFILE` を戻すので、Git identity や SSH / GitHub CLI 設定は通常の home から参照できます。`acp.env.HOME` / `acp.env.USERPROFILE` は Pi CLI と shell command に渡す home を変更します。Pi の settings / auth root は別に `conductor.pi.agentDir` で指定します。shell command からその root の設定・credential を利用できるため、worker に許可する操作と併せて管理してください。home の解決方法は子ツールごとに異なります。たとえば macOS の OpenSSH は `HOME` ではなく OS account の home を使います。
+
+以前のバージョンでは `conductor.pi.agentDir` と `PI_CODING_AGENT_DIR` が未指定で、`ENSEMBLE_USER_ROOT` が `HOME/.ensemble` と異なる場合、worker は `${ENSEMBLE_USER_ROOT}/pi` を使っていました。修正後は worker の認証・user resource と新規 HOME / map / transcript の参照先が `HOME/.ensemble/pi` に変わります。旧 root にだけ credential や設定がある場合は、現在の root を確認して再ログインするか、必要な設定を安全に移してください。旧 root を使い続けるには `conductor.pi.agentDir` または `PI_CODING_AGENT_DIR` に `${ENSEMBLE_USER_ROOT}/pi` の実 path を明示します。この場合 conductor と Pi backend の `ensemble auth` も同じ旧 root を使います。credential や設定を自動コピー・削除せず、旧 credential の存在による fallback も行いません。
 
 各 builtin Pi session の `HOME` は SessionResumeStore と worker generation に記録します。設定変更後も既存 session の resume と履歴 reader は保存済み root を使います。Pi の resource / auth root は現在の設定で別途解決します。旧 Store に root がない場合は旧 user-root 配下へ戻ります。resume 時に旧 shared map を移行するときは、保存 session ID と cwd、transcript header を照合して対象 entry だけを新しい map へ copy します。旧 map と transcript は消さず、map entry の旧 transcript path もそのまま使います。移行先 map がすでにある場合はそれを優先し、対象 session が見つからない・identity が合わないときは旧 map を混ぜず resume を失敗させます。map がない場合に限り、reader は保存済み worker HOME と既知の旧 HOME の map を参照します。選択された map に対象 session がなければ別 map へ fallback しません。Issue / workspace の各 worker HOME は lock し、同じ HOME の adapter が並行起動した場合は後続を失敗させます。保存 root の移設・改名は自動追跡せず、保存先が見つからない場合は fail-closed です。詳細は [ADR 0089](adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。BYO と builtin の間で既存 session を切り替えて resume することはできません。operator-agent の `common.pi.agentDir` は operator 自身の Pi resource root であり、worker の保存 root や履歴 reader の探索先は変更しません。
 
@@ -692,9 +703,7 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 
 `conductor.pi.agentDir` / `conductor.pi.projectDir` は resource root のパスだけを上書きします。相対パスは `<repoRoot>` 基準、`~` はユーザ home 基準です。
 
-**既知の制約（[#1097](https://github.com/otolab/agents-ensemble/issues/1097)）:** 通常の CLI 経路で、merged config に `conductor.pi.agentDir` がなく `PI_CODING_AGENT_DIR` も未設定または空、かつ非空の `ENSEMBLE_USER_ROOT` が `HOME/.ensemble` と異なる場合、conductor の user resource / auth root は `HOME/.ensemble/pi`、builtin worker は `ENSEMBLE_USER_ROOT/pi` になります。共有することが本来の保証ですが、この組合せでは現行実装が満たしません。実プロセスでの認証結果は未検証で、是正は #1097 で別途扱います。
-
-通常 CLI で同じ merged config の非空 `conductor.pi.agentDir`、または config 未指定時の非空 `PI_CODING_AGENT_DIR` を指定すれば両者の resource root は一致します。未指定でも Ensemble user root が既定 HOME 配下なら一致します。独立に設定を注入できる core API では、それぞれの引数・環境も確認してください。`ensemble auth` が書く conductor 側の credential が worker に見えると仮定せず、設定先を確認してください。conductor transcript は Ensemble user root の sessions 配下、worker map / transcript は worker 専用 HOME 配下であり、resource / auth root と区別します。resume では保存済み worker HOME を再利用します。
+builtin Pi worker は conductor と同じ実効 user resource / auth root を使います。既定 Pi root は `HOME/.ensemble/pi` であり、`ENSEMBLE_USER_ROOT` では変わりません。旧保存先からの移行は [Pi worker runtime](#pi-worker-runtime) を参照してください。conductor transcript は Ensemble user root の sessions 配下、worker map / transcript は worker 専用 HOME 配下であり、resource / auth root と区別します。resume では保存済み worker HOME を再利用し、resource / auth は現在の Pi root を使います。
 
 各 root の Pi 標準 resource を次のように解決します。
 

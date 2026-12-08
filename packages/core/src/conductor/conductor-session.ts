@@ -106,6 +106,7 @@ import {
   isConductorSendAuthError,
 } from './conductor-auth.js';
 import { resolvePiConductorProvider } from './conductor-pi-auth.js';
+import { resolvePiResourceRoots } from './pi-resource-loader.js';
 import { closeConductorAgentOnce } from './conductor-send-reconnect.js';
 import type { ConductorAgentHandle } from './conductor-send-reconnect.js';
 import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
@@ -1133,9 +1134,15 @@ async function runConductorSessionWithStartupGuard(
       });
     },
   };
-  const piAgentDir = resolveConductorPiResourcePaths({
+  const conductorPiPaths = resolveConductorPiResourcePaths({
     repoRoot: options.repoRoot,
     config: ensembleConfig,
+  });
+  // Resolve the same effective user root even when the conductor is not Pi:
+  // builtin workers still use the session's Pi configuration and auth root.
+  const piAgentDir = resolvePiResourceRoots({
+    cwd: options.repoRoot,
+    pi: conductorPiPaths,
   }).agentDir;
   const workers = profileWorkersToSessionSpecs(activeProfile, {
     defaultAcp: options.defaultAcp,
@@ -1942,10 +1949,7 @@ async function runConductorSessionWithStartupGuard(
     ...(conductorBackend === 'pi'
       ? {
           issueUrl: options.issueUrl,
-          pi: resolveConductorPiResourcePaths({
-            repoRoot: options.repoRoot,
-            config: ensembleConfig,
-          }),
+          pi: conductorPiPaths,
           ...(ensembleConfig.conductor.pi?.chunkedCompaction
             ? {
                 piChunkedCompaction:

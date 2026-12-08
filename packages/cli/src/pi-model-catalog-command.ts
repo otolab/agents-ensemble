@@ -43,7 +43,7 @@ interface PiModelCatalogFieldSync {
   remoteField: PiRemoteModelField;
   piField: Exclude<keyof PiModelDefinition, 'id'>;
   add: boolean;
-  refreshExisting: boolean;
+  refreshExisting: false | 'always' | 'missing';
   sources: Partial<
     Record<PiModelCatalogFieldSource, PiModelCatalogFieldReader>
   >;
@@ -111,10 +111,21 @@ const PI_MODEL_CATALOG_FIELD_SYNC: readonly PiModelCatalogFieldSync[] = [
     isEqual: Object.is,
   },
   {
+    remoteField: 'maxOutputTokens',
+    piField: 'maxTokens',
+    add: true,
+    refreshExisting: 'missing',
+    sources: {
+      'openai-v1-models': (row) => readPositiveSafeInteger(row.max_output_tokens),
+      'litellm-model-group-info': (row) => readPositiveSafeInteger(row.max_output_tokens),
+    },
+    isEqual: Object.is,
+  },
+  {
     remoteField: 'reasoning',
     piField: 'reasoning',
     add: true,
-    refreshExisting: true,
+    refreshExisting: 'always',
     sources: {
       'magpie-v1-models-reasoning': readMagpieReasoning,
       'litellm-model-group-info': readLiteLlmReasoning,
@@ -125,7 +136,7 @@ const PI_MODEL_CATALOG_FIELD_SYNC: readonly PiModelCatalogFieldSync[] = [
     remoteField: 'thinkingLevelMap',
     piField: 'thinkingLevelMap',
     add: true,
-    refreshExisting: true,
+    refreshExisting: 'always',
     sources: {
       'magpie-v1-models-reasoning': (row) =>
         mapProviderThinkingLevels(readMagpieReasoningLevels(row)),
@@ -141,6 +152,7 @@ const PI_MODEL_CATALOG_FIELD_SYNC: readonly PiModelCatalogFieldSync[] = [
 export interface PiRemoteModel {
   id: string;
   maxInputTokens?: number;
+  maxOutputTokens?: number;
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
 }
@@ -327,9 +339,20 @@ async function runPiModelsCatalog(
     const remoteModel = apiModels.find((model) => model.id === id)!;
     if (effectiveIds.has(id)) {
       const existingIndex = modelsForWrite.findIndex((model) => model.id === id);
+      const effectiveModel = jsonModels.find((model) => model.id === id);
+      const targetModel = targetModels.find((model) => model.id === id);
+      const targetLayerConfig = resources.modelsLayers[
+        target === 'project' ? resources.modelsLayers.length - 1 : 0
+      ]?.providers[provider];
+      const hasExplicitMaxTokens = [
+        effectiveModel?.maxTokens,
+        targetModel?.maxTokens,
+        providerConfig.modelOverrides?.[id]?.maxTokens,
+        targetLayerConfig?.modelOverrides?.[id]?.maxTokens,
+      ].some((value) => value !== undefined);
       const refreshedModel =
         options.refreshMetadata && existingIndex >= 0
-          ? refreshPiModelMetadata(modelsForWrite[existingIndex]!, remoteModel)
+          ? refreshPiModelMetadata(modelsForWrite[existingIndex]!, remoteModel, hasExplicitMaxTokens)
           : undefined;
       if (refreshedModel) {
         modelsForWrite[existingIndex] = refreshedModel;
@@ -530,6 +553,10 @@ function mergePiModelCatalogRows(
     }
     if (!existing) continue;
     const fields = readPiRemoteModelFields(value, fieldSources);
+    // /v1/models is authoritative when it supplied a valid output limit.
+    // Group metadata only fills a missing limit; other fields retain their
+    // existing supplementary-source behavior.
+    if (existing.maxOutputTokens !== undefined) delete fields.maxOutputTokens;
     if (Object.keys(fields).length > 0) {
       models.set(id, { ...existing, ...fields });
     }
@@ -552,6 +579,12 @@ function readPiRemoteModelFields(
     }
   }
   return fields as Partial<Omit<PiRemoteModel, 'id'>>;
+}
+
+function readPositiveSafeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
 }
 
 function readMagpieReasoning(row: PiModelCatalogRow): boolean | undefined {
@@ -649,14 +682,19 @@ function createPiModelDefinition(remote: PiRemoteModel): PiModelDefinition {
 function refreshPiModelMetadata(
   existing: PiModelDefinition,
   remote: PiRemoteModel,
+  hasExplicitMaxTokens: boolean,
 ): PiModelDefinition | undefined {
   let changed = false;
   const refreshed: PiModelDefinition = { ...existing };
 
   for (const sync of PI_MODEL_CATALOG_FIELD_SYNC) {
     if (!sync.refreshExisting) continue;
-    const remoteValue = remote[sync.remoteField];
     const existingValue = existing[sync.piField];
+    if (
+      sync.refreshExisting === 'missing' &&
+      (existingValue !== undefined || (sync.piField === 'maxTokens' && hasExplicitMaxTokens))
+    ) continue;
+    const remoteValue = remote[sync.remoteField];
     if (remoteValue === undefined || sync.isEqual(existingValue, remoteValue)) {
       continue;
     }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listPiConductorModels, PiConductorAgent } from '@agents-ensemble/core';
 import { describe, expect, it } from 'vitest';
+import { createPiRangeExtractionContext } from '../../core/src/conductor/pi-range-extraction-model.js';
 import {
   runPiModelsAdd,
   runPiModelsDiff,
@@ -165,6 +166,7 @@ describe('Pi model catalog sync command', () => {
       {
         id: 'gpt-6.1-terra',
         contextWindow: 196608,
+        maxTokens: 32768,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -179,10 +181,12 @@ describe('Pi model catalog sync command', () => {
       {
         id: 'gpt-6.1-plain',
         contextWindow: 65536,
+        maxTokens: 8192,
       },
       {
         id: 'gpt-6.1-no-common-effort',
         contextWindow: 32768,
+        maxTokens: 8192,
         reasoning: true,
         thinkingLevelMap: {
           off: null,
@@ -312,17 +316,19 @@ describe('Pi model catalog sync command', () => {
     ]);
 
     expect(result.refreshed).toEqual([
+      'gpt-6.1-plain',
       'gpt-6.1-false-empty-efforts',
       'gpt-6.1-efforts-unknown',
       'gpt-6.1-false-with-effort',
     ]);
-    expect(result.skipped).toEqual(['gpt-6.1-plain']);
+    expect(result.skipped).toEqual([]);
     const saved = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8'));
     expect(saved.providers.litellm.models).toEqual([
       {
         id: 'gpt-6.1-plain',
         name: 'Manual unknown model',
         contextWindow: 12345,
+        maxTokens: 8192,
         reasoning: true,
         thinkingLevelMap: { high: 'manual-high' },
       },
@@ -447,6 +453,7 @@ describe('Pi model catalog sync command', () => {
       {
         id: 'openai/limited-reasoning',
         contextWindow: 9216,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -461,6 +468,7 @@ describe('Pi model catalog sync command', () => {
       {
         id: 'openai/medium-reasoning',
         contextWindow: 8192,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: null,
@@ -545,8 +553,8 @@ describe('Pi model catalog sync command', () => {
       fetchImpl,
     }, ['gpt-6.1-terra', 'gpt-6.1-plain']);
 
-    expect(refreshResult.refreshed).toEqual(['gpt-6.1-terra']);
-    expect(refreshResult.skipped).toEqual(['gpt-6.1-plain']);
+    expect(refreshResult.refreshed).toEqual(['gpt-6.1-terra', 'gpt-6.1-plain']);
+    expect(refreshResult.skipped).toEqual([]);
     const saved = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8'));
     expect(saved.providers.litellm.models).toEqual([
       {
@@ -570,6 +578,7 @@ describe('Pi model catalog sync command', () => {
         id: 'gpt-6.1-plain',
         name: 'Manual plain model',
         contextWindow: 23456,
+        maxTokens: 8192,
         reasoning: true,
         thinkingLevelMap: { low: 'manual-low' },
       },
@@ -603,7 +612,7 @@ describe('Pi model catalog sync command', () => {
     ]);
     const saved = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8'));
     expect(saved.providers.litellm.models).toEqual([
-      { id: 'gpt-6.1-terra', contextWindow: 196608 },
+      { id: 'gpt-6.1-terra', contextWindow: 196608, maxTokens: 32768 },
     ]);
   });
 
@@ -671,6 +680,7 @@ describe('Pi model catalog sync command', () => {
         id: 'openai/limited-reasoning',
         name: 'Hand edited name',
         contextWindow: 12345,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -847,6 +857,108 @@ describe('Pi model catalog sync command', () => {
       shared: ['existing-model'],
     });
     expect(await readFile(fixture.projectModelsPath, 'utf8')).toBe(before);
+  });
+
+  it('prefers valid v1 output limits, falls back to exact LiteLLM groups, and ignores invalid limits', async () => {
+    const fixture = await createFixture({ apiKey: 'catalog-test-key' });
+    const invalid = [null, 0, -1, 1.5, '1024', Number.MAX_SAFE_INTEGER + 1];
+    const rows = [
+      { id: 'preferred', max_output_tokens: 128000.0 },
+      { id: 'fallback', max_output_tokens: 0 },
+      { id: 'group-only' },
+      { id: 'no-match' },
+      ...invalid.map((value, index) => ({ id: `invalid-${index}`, max_output_tokens: value })),
+    ];
+    const groups = [
+      { model_group: 'preferred', max_output_tokens: 200000 },
+      { model_group: 'fallback', max_output_tokens: 8192.0 },
+      { model_group: 'group-only', max_output_tokens: 4096 },
+      { model_group: 'different-id', max_output_tokens: 4096 },
+      ...invalid.map((value, index) => ({ model_group: `invalid-${index}`, max_output_tokens: value })),
+    ];
+    const requests: string[] = [];
+    const result = await runPiModelsAdd({
+      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'project',
+      fetchImpl: (async (input) => {
+        requests.push(String(input));
+        return Response.json({ data: String(input).endsWith('/model_group/info') ? groups : rows });
+      }) as typeof fetch,
+    }, rows.map((row) => row.id));
+    expect(requests).toEqual(['https://litellm.example/v1/models', 'https://litellm.example/model_group/info']);
+    expect(result.apiOnly.find((row) => row.id === 'preferred')?.maxOutputTokens).toBe(128000);
+    const saved = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8')).providers.litellm.models;
+    expect(saved).toEqual([
+      { id: 'preferred', maxTokens: 128000 },
+      { id: 'fallback', maxTokens: 8192 },
+      { id: 'group-only', maxTokens: 4096 },
+      { id: 'no-match' },
+      ...invalid.map((_value, index) => ({ id: `invalid-${index}` })),
+    ]);
+  });
+
+  it.each(['litellm-local', 'generic'])('imports v1 output limits for %s without a supplementary request', async (provider) => {
+    const fixture = await createFixture({ apiKey: 'catalog-test-key', providerId: provider });
+    const requests: string[] = [];
+    await runPiModelsAdd({
+      repoRoot: fixture.repoRoot, provider, target: 'project',
+      fetchImpl: (async (input) => {
+        requests.push(String(input));
+        return Response.json({ data: [{ id: 'model', max_input_tokens: 922000, max_output_tokens: 128000 }] });
+      }) as typeof fetch,
+    }, ['model']);
+    expect(requests).toEqual([`https://${provider}.example/v1/models`]);
+    const saved = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8'));
+    expect(saved.providers[provider].models).toEqual([{ id: 'model', contextWindow: 922000, maxTokens: 128000 }]);
+    if (provider === 'litellm-local') {
+      const context = await createPiRangeExtractionContext({
+        cwd: fixture.repoRoot,
+        pi: { agentDir: fixture.agentDir, projectDir: fixture.projectDir },
+        env: {}, modelId: `${provider}/model`,
+      });
+      expect(context.model).toMatchObject({ contextWindow: 922000, maxTokens: 128000 });
+      await context.close();
+    }
+  });
+
+  it('fills an absent output limit only on refresh and keeps contextWindow unchanged', async () => {
+    const fixture = await createFixture({ apiKey: 'catalog-test-key', projectModels: [{ id: 'model', contextWindow: 7000 }] });
+    const options = {
+      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'project' as const,
+      fetchImpl: (async (input: RequestInfo | URL) => Response.json({ data: String(input).endsWith('/model_group/info')
+        ? [] : [{ id: 'model', max_input_tokens: 9000, max_output_tokens: 1200 }] })) as typeof fetch,
+    };
+    const original = await readFile(fixture.projectModelsPath, 'utf8');
+    expect((await runPiModelsAdd(options, ['model'])).skipped).toEqual(['model']);
+    expect(await readFile(fixture.projectModelsPath, 'utf8')).toBe(original);
+    expect((await runPiModelsAdd({ ...options, refreshMetadata: true }, ['model'])).refreshed).toEqual(['model']);
+    expect(JSON.parse(await readFile(fixture.projectModelsPath, 'utf8')).providers.litellm.models)
+      .toEqual([{ id: 'model', contextWindow: 7000, maxTokens: 1200 }]);
+    expect((await runPiModelsAdd({ ...options, refreshMetadata: true }, ['model'])).skipped).toEqual(['model']);
+  });
+
+  it.each([
+    { name: 'user definition', target: 'project', user: { models: [{ id: 'model', maxTokens: 100 }] }, project: {} },
+    { name: 'effective project definition', target: 'user', user: { models: [{ id: 'model' }] }, project: { models: [{ id: 'model', maxTokens: 200 }] } },
+    { name: 'hidden target user definition', target: 'user', user: { models: [{ id: 'model', maxTokens: 300 }] }, project: { models: [{ id: 'model' }] } },
+    { name: 'user override', target: 'project', user: { models: [{ id: 'model' }], modelOverrides: { model: { maxTokens: 400 } } }, project: {} },
+    { name: 'project override', target: 'user', user: { models: [{ id: 'model' }] }, project: { modelOverrides: { model: { maxTokens: 500 } } } },
+    { name: 'hidden target user override', target: 'user', user: { models: [{ id: 'model' }], modelOverrides: { model: { maxTokens: 600 } } }, project: { modelOverrides: { model: { maxTokens: 700 } } } },
+  ] as const)('preserves $name when refreshing across layers', async ({ target, user, project }) => {
+    const fixture = await createFixture({ apiKey: 'catalog-test-key', providerId: 'generic' });
+    await mkdir(fixture.agentDir, { recursive: true });
+    const userPath = join(fixture.agentDir, 'models.json');
+    await writeFile(userPath, JSON.stringify({ providers: { generic: user } }));
+    const projectFile = JSON.parse(await readFile(fixture.projectModelsPath, 'utf8'));
+    Object.assign(projectFile.providers.generic, project);
+    await writeFile(fixture.projectModelsPath, JSON.stringify(projectFile));
+    const targetPath = target === 'project' ? fixture.projectModelsPath : userPath;
+    const before = await readFile(targetPath, 'utf8');
+    const result = await runPiModelsAdd({
+      repoRoot: fixture.repoRoot, provider: 'generic', target, refreshMetadata: true,
+      fetchImpl: (async () => Response.json({ data: [{ id: 'model', max_output_tokens: 1000 }] })) as typeof fetch,
+    }, ['model']);
+    expect(result.skipped).toEqual(['model']);
+    expect(await readFile(targetPath, 'utf8')).toBe(before);
   });
 
   it('defaults legacy sync additions to user and rejects unknown IDs', async () => {

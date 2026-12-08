@@ -120,6 +120,31 @@ describe('operator-agent config', () => {
     },
   );
 
+  it('merges stage limits individually between common and profile', () => {
+    expect(resolveOperatorAgentPiChunkedCompaction(
+      { stageMaxTokens: { topics: 11000, continuation: 5000 } },
+      { stageMaxTokens: { continuation: 7000, instructions: 3000 } },
+    )).toEqual({ enabled: true, stageMaxTokens: { topics: 11000, continuation: 7000, instructions: 3000 } });
+    expect(resolveOperatorAgentPiChunkedCompaction({}, { stageMaxTokens: {} })).toEqual({ enabled: true, stageMaxTokens: {} });
+  });
+
+  it.each(['topics', 'continuation', 'instructions'])('validates operator %s stage limit in common and profile', stage => {
+    for (const value of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100', NaN, Infinity]) {
+      for (const config of [
+        { common: { pi: { chunkedCompaction: { stageMaxTokens: { [stage]: value } } } }, profiles: {} },
+        { profiles: { work: { pi: { chunkedCompaction: { stageMaxTokens: { [stage]: value } } } } } },
+      ]) {
+        expect(() => parseOperatorAgentConfiguration({ version: 1, ...config })).toThrow(`stageMaxTokens.${stage}`);
+      }
+    }
+  });
+
+  it('rejects invalid operator stage maps and unknown names', () => {
+    for (const stageMaxTokens of [null, [], 1, 'invalid', { typo: 42 }]) {
+      expect(() => parseOperatorAgentConfiguration({ version: 1, common: { pi: { chunkedCompaction: { stageMaxTokens } } }, profiles: {} })).toThrow(/stageMaxTokens/);
+    }
+  });
+
   it('keeps the default namespace for explicit default paths and symlink aliases', async () => {
     userRoot = await mkdtemp(join(tmpdir(), 'ensemble-operator-config-identity-'));
     const defaultPath = operatorAgentConfigPath(userRoot);

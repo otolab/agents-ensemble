@@ -26,11 +26,19 @@ export interface EnsembleAcpPiConfig {
   runtime?: AcpPiRuntime;
 }
 
+export interface CompactionStageMaxTokens {
+  topics?: number;
+  continuation?: number;
+  instructions?: number;
+}
+
 export interface EnsemblePiChunkedCompactionConfig {
   /** Defaults to enabled. */
   enabled?: boolean;
   /** @deprecated Accepted for compatibility but ignored; remove this setting. */
   chunkTokens?: number;
+  /** Requested output budgets for the work-state stages. */
+  stageMaxTokens?: CompactionStageMaxTokens;
 }
 
 /** Model catalog entry after all config layers have been merged. */

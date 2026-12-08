@@ -38,4 +38,4 @@
 
 ## PR 完結性と認証統合
 
-PR は受け入れ条件だけでなく、変更が及ぶ利用者向け文書・運用導線まで完結させる。Pi backend の `ensemble auth` 統合は [Issue #356](https://github.com/otolab/agents-ensemble/issues/356) で実装済みであり、この PR は既存の backend 分岐を再利用する。builtin Pi worker の認証 root は `conductor.pi.agentDir` と揃える。現行の未指定時には独自 `ENSEMBLE_USER_ROOT` による既知の不一致があり、保証を満たすための是正は [Issue #1097](https://github.com/otolab/agents-ensemble/issues/1097) で別途扱う。条件と明示設定は [config.md](docs/config.md#pi-resource-root) を参照する。ただし受け入れ条件は Issue の目的のためにある。是正が PR の範囲やコストに見合わないときは、条件を黙って緩めず、オペレータに諮る。レビュー時の判断基準は [PR レビュー手順](docs/prompts/pr-review.md) を参照する。
+PR は受け入れ条件だけでなく、変更が及ぶ利用者向け文書・運用導線まで完結させる。Pi backend の `ensemble auth` 統合は [Issue #356](https://github.com/otolab/agents-ensemble/issues/356) で実装済みであり、この PR は既存の backend 分岐を再利用する。builtin Pi worker の認証 root は `conductor.pi.agentDir` と揃える。実効 Pi root と旧保存先からの移行は [config.md](docs/config.md#pi-worker-runtime) を参照する。ただし受け入れ条件は Issue の目的のためにある。是正が PR の範囲やコストに見合わないときは、条件を黙って緩めず、オペレータに諮る。レビュー時の判断基準は [PR レビュー手順](docs/prompts/pr-review.md) を参照する。

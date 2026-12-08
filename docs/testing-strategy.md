@@ -70,7 +70,7 @@ core integration の Vitest global setup は実行単位の一時領域を作り
 |----------------|----------------------|
 | 製品 `ENSEMBLE_USER_ROOT`（利用者） | user config・session・notes の保存先。明示 `userEnsembleRoot` > 明示 `home` > 非空 env > OS home の順。HOME 依存 fixture は env を unset し復元する。[設定の層](settings.md#設定の層) |
 | `HOME` / `USERPROFILE`（利用者・fixture） | 既定 user root と外部ツールの home に影響。integration setup / 対象 unit fixture は一時 HOME を設定し、通常のテスト終了時に復元する |
-| `PI_CODING_AGENT_DIR` / `conductor.pi.agentDir`（利用者・Pi fixture） | Pi resource / auth の保存先。関連テストは自身の明示設定・env を使う。conductor と builtin worker の既知の不一致は [config.md](config.md#pi-resource-root) / [#1097](https://github.com/otolab/agents-ensemble/issues/1097) |
+| `PI_CODING_AGENT_DIR` / `conductor.pi.agentDir`（利用者・Pi fixture） | Pi resource / auth の保存先。関連テストは自身の明示設定・env を使う。既定 Pi root は `ENSEMBLE_USER_ROOT` で変わらない。[config.md](config.md#pi-resource-root) |
 | `TMPDIR`（Windows は `TEMP` / `TMP` 等）（利用者・OS） | `tmpdir()` を使う fixture の保存先。integration setup は変更しない。operator-agent の user root / scratch probe は `<repository>/.tmp/operator-agent-vitest/` だが、他 suite 共通の保存先ではない |
 | XDG ４変数、Windows `APPDATA` / `LOCALAPPDATA`（利用者・integration setup） | 外部ツールの探索先。integration は一時 HOME 配下に設定し、通常のテスト終了時に復元する |
 | `PATH`、`CODEX_HOME`、`GH_CONFIG_DIR`（利用者・各 fixture） | agent / Git / CLI とその設定・認証に影響。各 suite の必要条件・子プロセス env を参照する |
@@ -79,6 +79,17 @@ core integration の Vitest global setup は実行単位の一時領域を作り
 | `ENSEMBLE_TEST_FIXTURE_ROOT` / `ENSEMBLE_TEST_CORE_STAGE`（利用者・CI） | 実 OS sandbox / worker 試験の opt-in と専用 fixture / stage。必要条件は skip 表を参照 |
 
 継承環境や書き込み拒否を再現する特殊な検証は使い捨て Docker と専用 fixture を使い、実ユーザーの保存先や credential を持ち込まない。通常のテストと区別する。環境変数だけで子 process の書き込みや通信を制限できるわけではない。
+
+### builtin Pi user root の process 検証（隔離環境・手動）
+
+`pi-shared-user-root.integration.test.ts` は `ENSEMBLE_PI_ROOT_PROCESS_TEST=1` のときだけ実行する。事前に core を build し、HOME・環境変数・一時領域を開発環境から隔離した container などで実行する。
+
+```bash
+pnpm --filter @agents-ensemble/core build
+ENSEMBLE_PI_ROOT_PROCESS_TEST=1 pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-shared-user-root.integration.test.ts
+```
+
+conductor factory と prompt 応答は fake だが、worker の ACP adapter・wrapper・Pi CLI は実 process で起動する。ダミー credential と user extension marker、session map と別々の保存先を確認し、model request は送らない。実 provider 認証、生成結果、resume の実 process 動作は検証しない。テスト自体は OS レベルの network sandbox ではない。
 
 ### 公開 tarball の builtin Pi CLI smoke（手動）
 
