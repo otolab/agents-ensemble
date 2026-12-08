@@ -19,21 +19,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.elan/toolchains
-          key: lean-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+          key: lean-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean/lean-toolchain') }}
 
       - name: Install elan and selected toolchain
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/elan" toolchain install "$(<lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$(<formal/lean/lean-toolchain)"
 
       - name: Cache Lake build
         uses: actions/cache@v4
         with:
-          path: .lake
-          key: lake-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lake-manifest.json') }}
+          path: formal/lean/.lake
+          key: lake-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean/lean-toolchain', 'formal/lean/lakefile.toml', 'formal/lean/lake-manifest.json') }}
 
       - name: Build Lean default targets without warnings
+        working-directory: formal/lean
         run: lake build --wfail
 
       - uses: pnpm/action-setup@v4

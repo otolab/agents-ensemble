@@ -171,6 +171,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0097](0097-operator-report-retry-deadline.md) | operator report の retry 期限を失敗の観測時に決める | accepted（決定済み、[#1043](https://github.com/otolab/agents-ensemble/issues/1043) で実装） |
 | [0098](0098-reconnect-batch-recovery.md) | reconnect 後の batch 復旧と再開 | proposed（[#1057](https://github.com/otolab/agents-ensemble/issues/1057)、operator による内容確認待ち） |
 | [0099](0099-interrupt-dispatch-reordering.md) | interrupt を dispatch の順番入替として扱う | proposed（[#1066](https://github.com/otolab/agents-ensemble/issues/1066)） |
+| [0100](0100-lean-lower-contracts-under-formal-lean.md) | 下部の Lean を `formal/lean/` にまとめ、Lake の root を `formal/lean/` に戻す | accepted（ADR 0092 §5 の配置と root の判断のみを部分 supersede） |
 
 ## 追加するとき
 
