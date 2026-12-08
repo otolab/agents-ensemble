@@ -13,6 +13,7 @@ namespace Ensemble.AsIs.ObservedHistory
 open Ensemble.AsIs.Composition
 open Ensemble.AsIs.ConductorDispatchLifecycle
 open Ensemble.Flow
+open Ensemble.Vocabulary
 
 /-- 個々の観測と、その観測を生じた具体側の主体。 -/
 inductive Actor where

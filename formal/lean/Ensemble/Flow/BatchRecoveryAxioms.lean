@@ -5,7 +5,7 @@ import Ensemble.Flow.BatchRecovery
 各定理の kernel 依存を表示する。許容するのは propext / Classical.choice / Quot.sound。
 -/
 
-open Ensemble.Flow
+open Ensemble.Flow Ensemble.Shared.BatchLedger
 
 #print axioms batch_recovery_observation_consistent
 #print axioms batch_observation_consistent
