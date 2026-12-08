@@ -118,7 +118,7 @@ it.each([
   { failedStage: 3, configured: false, partial: false },
   { failedStage: 0, configured: true, partial: false },
   { failedStage: 0, configured: true, partial: true },
-])('runs history-fork compaction atomically ($configured configured, failed stage: $failedStage, partial: $partial)', async ({ failedStage, configured, partial }) => {
+])('saves history-fork compaction ($configured configured, failed stage: $failedStage, partial: $partial)', async ({ failedStage, configured, partial }) => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-work-state-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
@@ -155,8 +155,13 @@ it.each([
   const autoCompaction = main.autoCompactionEnabled; const autoRetry = main.autoRetryEnabled;
   const disposeMain = vi.spyOn(main, 'dispose');
   if (failedStage) {
-    await expect(main.compact()).rejects.toThrow();
-    expect(manager.getBranch()).toEqual(before);
+    const result = await main.compact();
+    expect(manager.getBranch().slice(0, before.length)).toEqual(before);
+    expect(manager.getBranch().at(-1)?.type).toBe('compaction');
+    expect(result.summary).toContain('Incomplete checkpoint');
+    expect(result.summary).toContain('Synthetic topic.');
+    if (failedStage >= 2) expect(result.summary).toContain('Synthetic current continuation.');
+    if (failedStage >= 3) expect(result.summary).toContain('Synthetic explicit instructions.');
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual([...Array(failedStage - 1).fill('success'), 'non-stop']);
     expect(events.filter(event => event.type === 'stage').at(-1).diagnostic.stopReason).toBe('length');
     expect(bodies).toHaveLength(failedStage + 1);
@@ -190,6 +195,8 @@ it.each([
   expect(disposeMain).not.toHaveBeenCalled();
   const end = events.find(event => event.type === 'end');
   expect(end.elapsedMs).toBeGreaterThanOrEqual(0);
+  if (failedStage) expect(end).toMatchObject({ outcome: 'success', incomplete: { stage: ['topics', 'continuation', 'instructions'][failedStage - 1], outcome: 'non-stop', stopReason: 'length' } });
+  else expect(end.incomplete).toBeUndefined();
   const startedStages = failedStage || 3;
   expect(end.providerUsage).toMatchObject({ inputSemantics: 'noncache', startedStages, observedStages: startedStages, allStartedStagesReported: true, inputTokens: startedStages * 10, outputTokens: startedStages * 2 });
 });
@@ -290,7 +297,7 @@ it('uses the configured fork model after closing and resuming the main session',
   expect(main.model?.provider).toBe('anthropic');
 });
 
-it('does not save a checkpoint or retry on the main model when a small auxiliary model rejects the input', async () => {
+it('saves an incomplete checkpoint without retrying on the main model when an auxiliary model rejects the input', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-small-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
@@ -313,10 +320,12 @@ it('does not save a checkpoint or retry on the main model when a small auxiliary
   main.sessionManager.appendMessage({ role: 'user', content: 'large input '.repeat(3000), timestamp: Date.now() });
   main.refreshContext();
   const before = structuredClone(main.sessionManager.getBranch());
-  await expect(main.compact()).rejects.toThrow();
-  expect(main.sessionManager.getBranch()).toEqual(before);
+  const result = await main.compact();
+  expect(result.summary).toContain('Incomplete checkpoint');
+  expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+  expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
   expect(urls.slice(1).every(url => url.includes('aux.example.invalid'))).toBe(true);
-  expect(events.some(event => event.type === 'end' && event.outcome === 'failed')).toBe(true);
+  expect(events.some(event => event.type === 'end' && event.outcome === 'success' && event.incomplete?.outcome === 'error')).toBe(true);
 });
 
 it('does not fall back when an auxiliary credential command fails', async () => {
@@ -339,10 +348,12 @@ it('does not fall back when an auxiliary credential command fails', async () => 
   expect((await conductor.send('initial')).status).toBe('finished');
   main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() }); main.refreshContext();
   const before = structuredClone(main.sessionManager.getBranch());
-  await expect(main.compact()).rejects.toThrow();
-  expect(main.sessionManager.getBranch()).toEqual(before);
+  const result = await main.compact();
+  expect(result.summary).toContain('Incomplete checkpoint');
+  expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+  expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
   expect(urls).toHaveLength(1);
-  expect(events.some(event => event.type === 'end' && event.outcome === 'failed')).toBe(true);
+  expect(events.some(event => event.type === 'end' && event.outcome === 'success' && event.incomplete?.outcome === 'error')).toBe(true);
   expect(JSON.stringify(events)).not.toContain('secret');
   expect((await conductor.send('continue')).status).toBe('finished');
 });
@@ -440,10 +451,11 @@ it.each([
     expect(bodies).toHaveLength(4);
     for (const body of bodies.slice(1)) expect(body.max_tokens).toBeGreaterThan(body.thinking.budget_tokens);
   } else {
-    await expect(main.compact()).rejects.toThrow();
-    await expect(main.compact()).rejects.toThrow();
-    expect(main.sessionManager.getBranch()).toEqual(before);
-    expect(events.filter(event => event.type === 'stage' && event.diagnostic.outcome === 'request-constraint')).toHaveLength(2);
+    const result = await main.compact();
+    expect(result.summary).toContain('Incomplete checkpoint');
+    expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+    expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
+    expect(events.filter(event => event.type === 'stage' && event.diagnostic.outcome === 'request-constraint')).toHaveLength(1);
     expect(bodies).toHaveLength(1);
   }
   if (process.env.ISSUE_992_BUDGET_TRACE === '1') {
@@ -507,8 +519,10 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     expect(trailingUsage?.tokens).toBe(overflow ? 364_500 : 193_250); // Pi uses chars/4 after the latest usage.
     const beforeManual = structuredClone(main.sessionManager.getBranch());
     if (overflow) {
-      await expect(main.compact()).rejects.toThrow();
-      expect(main.sessionManager.getBranch()).toEqual(beforeManual);
+      const result = await main.compact();
+      expect(result.summary).toContain('Incomplete checkpoint');
+      expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
+      expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
       expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'request-constraint']);
       expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics']);
     } else {
