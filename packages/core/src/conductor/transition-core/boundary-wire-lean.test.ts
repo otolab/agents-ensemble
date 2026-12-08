@@ -5,12 +5,12 @@ import { decodeBoundaryValue, encodeBoundaryValue } from './boundary-value.js';
 
 // Lean is an optional development dependency. Opt in after `lake build --wfail`.
 const lake = process.env.ENSEMBLE_LEAN_WIRE_LAKE;
-const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+const leanRoot = fileURLToPath(new URL('../../../../../formal/lean/', import.meta.url));
 
 function throughLean(input: unknown) {
   if (!lake) throw new Error('ENSEMBLE_LEAN_WIRE_LAKE is required');
-  return spawnSync(lake, ['env', 'lean', '--run', 'formal/lean/BoundaryWireRoundTrip.lean'], {
-    cwd: repoRoot,
+  return spawnSync(lake, ['env', 'lean', '--run', 'BoundaryWireRoundTrip.lean'], {
+    cwd: leanRoot,
     input: `${JSON.stringify(input)}\n`,
     encoding: 'utf8',
     timeout: 30_000,

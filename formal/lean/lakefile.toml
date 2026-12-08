@@ -4,11 +4,11 @@ defaultTargets = ["Ensemble", "Packages", "conductorTrace"]
 
 [[lean_lib]]
 name = "Ensemble"
-srcDir = "formal/lean"
+srcDir = "."
 
 [[lean_lib]]
 name = "Packages"
-srcDir = "packages"
+srcDir = "Packages"
 roots = [
   "«core».src.conductor.«transition-core».formal.Wire",
   "«core».src.conductor.«transition-core».formal.Base",
@@ -29,4 +29,4 @@ roots = [
 [[lean_exe]]
 name = "conductorTrace"
 root = "Ensemble.Oracle.ConductorTrace"
-srcDir = "formal/lean"
+srcDir = "."

@@ -8,8 +8,9 @@ import { projectInboxBudget } from './trace-inbox-budget.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
 export const ROOT = resolve(import.meta.dirname, '../../../../');
-export const FIXTURE = resolve(ROOT, 'formal/lean/fixtures/conductor/traces.json');
-export const MANIFEST = resolve(ROOT, 'formal/lean/fixtures/conductor/manifest.json');
+export const LEAN_ROOT = resolve(ROOT, 'formal/lean');
+export const FIXTURE = resolve(LEAN_ROOT, 'fixtures/conductor/traces.json');
+export const MANIFEST = resolve(LEAN_ROOT, 'fixtures/conductor/manifest.json');
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Obj = { [key: string]: Json };

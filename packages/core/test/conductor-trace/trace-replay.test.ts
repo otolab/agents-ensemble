@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createConductorCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore } from '../../src/conductor/transition-core/index.js';
-import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, project, readFixture, report, ROOT } from './trace-replay.js';
+import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, project, readFixture, report, LEAN_ROOT } from './trace-replay.js';
 
-const lake = spawnSync('lake', ['--version'], { cwd: ROOT, encoding: 'utf8' });
+const lake = spawnSync('lake', ['--version'], { cwd: LEAN_ROOT, encoding: 'utf8' });
 const lakeMissing = lake.error && 'code' in lake.error && lake.error.code === 'ENOENT';
 
 function run(command: string, args: string[]): string {
-  const result = spawnSync(command, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+  const result = spawnSync(command, args, { cwd: LEAN_ROOT, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
   if (result.error || result.status !== 0) {
     throw new Error(`${command} ${args.join(' ')} failed (${result.status}): ${result.error?.message ?? result.stderr}`);
   }
@@ -840,5 +840,5 @@ describe('shared finite trace fixture', () => {
 });
 
 function resolveBinary(): string {
-  return `${ROOT}/.lake/build/bin/conductorTrace${process.platform === 'win32' ? '.exe' : ''}`;
+  return `${LEAN_ROOT}/.lake/build/bin/conductorTrace${process.platform === 'win32' ? '.exe' : ''}`;
 }

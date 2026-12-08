@@ -24,7 +24,7 @@
 | builtin Pi worker の動作制限・承認の流れ | [builtin-pi-worker-restrictions.md](builtin-pi-worker-restrictions.md) | 制限の層、harness・conductor・オペレータへのエスカレーション、保証しない範囲。設定ファイルの書き方は [config.md](config.md) |
 | モデル判定 | [model-judge.md](model-judge.md) | 独立 API、builtin Pi worker の設定・制限とテスト |
 | Pi codemode の実行・観測境界 | [pi-codemode.md](pi-codemode.md) | 固定版 Pi の tool 仲介・記録と ensemble の利用構成 |
-| 形式モデル | [作業規約](../formal/lean/README.md)、[抽象仕様](../formal/lean/Ensemble/Flow/Spec.lean) | Lean による dispatch フローのモデル |
+| 形式モデル | [索引](../formal/lean/README.md)、[作業規約](../formal/lean/CONVENTIONS.md)、[抽象仕様](../formal/lean/Ensemble/Flow/Spec.lean) | Lean による dispatch フローのモデル |
 | 形式化の方法論（契約ベースの三層） | [contract-layers.md](contract-layers.md) | 目的と考え方、上部・下部・中間の定義、循環と次の手の決め方、記録の置き場。局面ごとの手順書（導入、契約の引き上げ）は [contract-layers/](contract-layers/README.md)。導入の判断は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
 | テスト分類・実行条件 | [testing-strategy.md](testing-strategy.md) | コマンド、追加条件、fixture と環境変数、CI 範囲 |
 | 開発環境・テスト実行 | [development.md](development.md) | worktree・pnpm・ブランチ運用の注意 |
