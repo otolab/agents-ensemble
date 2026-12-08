@@ -276,6 +276,50 @@ export async function readPiSettingsFile(path: string): Promise<PiSettingsFile> 
   return ((await readOptionalJson(path)) ?? {}) as PiSettingsFile;
 }
 
+/** Malformed local Pi resource, distinguished from an I/O failure. */
+export class PiResourceFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PiResourceFormatError';
+  }
+}
+
+export interface PiModelResources {
+  roots: PiResourceRoots;
+  settings: PiSettingsFile;
+  settingsLayers: PiSettingsFile[];
+  models: PiModelsFile;
+  modelsLayers: PiModelsFile[];
+}
+
+/** Read only the files used by conductor model selection, without auth or discovery. */
+export async function loadPiModelResources(options: PiResourceLoaderOptions): Promise<PiModelResources> {
+  const roots = resolvePiResourceRoots(options);
+  // Inspect every independent file so a definite malformed resource is not
+  // masked by an unrelated unreadable file.
+  const results = await Promise.allSettled([roots.agentDir, roots.projectDir].flatMap((root) => [
+    readPiSettingsFile(join(root, 'settings.json')),
+    readPiModelsFile(join(root, 'models.json')),
+  ]));
+  const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
+  if (errors.length) throw errors.find((error) => error instanceof PiResourceFormatError) ?? errors[0];
+  const values = results.map((result) => (result as PromiseFulfilledResult<PiSettingsFile | PiModelsFile>).value);
+  const settingsLayers = [values[0] as PiSettingsFile, values[2] as PiSettingsFile];
+  const modelsLayers = [values[1] as PiModelsFile, values[3] as PiModelsFile];
+  let settings: PiSettingsFile = {};
+  for (const layer of settingsLayers) settings = mergeRecords(settings, layer) as PiSettingsFile;
+  let models: PiModelsFile;
+  try { models = mergeModels(modelsLayers); }
+  catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid merged Pi models'); }
+  return { roots, settings, settingsLayers, modelsLayers, models };
+}
+
+export async function readPiModelsFile(path: string): Promise<PiModelsFile> {
+  const value = (await readOptionalJson(path)) ?? {};
+  try { return normalizeModelsFile(value, path); }
+  catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid Pi models'); }
+}
+
 interface ResourceLayer {
   settings: PiSettingsFile;
   auth: PiAuthFile;
@@ -410,13 +454,13 @@ async function readOptionalJson(
     const source = await readFile(path, 'utf8');
     const value: unknown = JSON.parse(stripJsonComments(source));
     if (!isRecord(value)) {
-      throw new Error(`Expected a JSON object in ${path}.`);
+      throw new PiResourceFormatError(`Expected a JSON object in ${path}.`);
     }
     return value;
   } catch (error) {
     if (isFileNotFound(error)) return undefined;
     if (error instanceof SyntaxError) {
-      throw new Error(`Invalid JSON in Pi configuration file ${path}.`);
+      throw new PiResourceFormatError(`Invalid JSON in Pi configuration file ${path}.`);
     }
     throw error;
   }

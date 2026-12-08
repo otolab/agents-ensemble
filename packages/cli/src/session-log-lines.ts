@@ -201,6 +201,10 @@ export function formatHarnessLogBody(
           details.push(`cacheWrite=${usage.cacheWriteTokens}`);
         }
       }
+      if (compaction.incomplete) {
+        const failure = compaction.incomplete;
+        return `conductor.compaction completed with incomplete checkpoint stage=${failure.stage} outcome=${failure.outcome}${failure.stopReason ? ` stopReason=${failure.stopReason}` : ''} ${details.join(' ')}`;
+      }
       return `conductor.compaction success ${details.join(' ')}`;
     }
     case 'conductor.retry':

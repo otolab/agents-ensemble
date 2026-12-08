@@ -27,6 +27,7 @@ function createContext(
   backend: 'cursor' | 'pi' = 'pi',
 ): DoctorCheckContext {
   const config = structuredClone(DEFAULT_ENSEMBLE_CONFIG);
+  config.conductor.model = 'openai/gpt-4o';
   return {
     repoRoot,
     config,
@@ -134,6 +135,11 @@ describe('runDoctorCheckCommand', () => {
       'conductor.auth',
       'worker.spawn',
       'config.read',
+      'worker.models',
+      'conductor.model',
+      'conductor.extractionModel',
+      'conductor.compactionModel',
+      'worker.modelJudge',
     ]);
     expect(JSON.parse(output.text())).toEqual(report);
     expect(resolveFactory).not.toHaveBeenCalled();
@@ -414,6 +420,36 @@ describe('runDoctorCheckCommand', () => {
     expect(output.text()).toContain('Doctor check (agent)');
     expect(output.text()).toContain('安全な診断項目');
     expect(output.text()).not.toContain(secret);
+  });
+
+  it('retains a failed model reference even when worker selection is unknown', async () => {
+    const output = createOutput();
+    const context = createContext();
+    context.config.acp.tags = { default: 'missing', high: 'present' };
+    context.config.acp.models = { present: { model: 'opaque/worker-model' } };
+    const report = await runDoctorCheckCommand({
+      json: true,
+      stdout: output.stdout,
+      resolveContext: async () => context,
+      authCheck: () => true,
+      readSettings: async () => snapshot,
+      resolveWorkerSpawn: () => createFakeSpawn(),
+      validateWorkerSpawn: () => {},
+    });
+    expect(report.exitCode).toBe(1);
+    expect(report.checks.find(({ id }) => id === 'worker.models')).toMatchObject({
+      status: 'fail',
+      details: {
+        selection: 'profile_not_loaded',
+        fallback: 'default_mapping',
+        mappings: [
+          { tag: 'default', key: 'missing', model: null },
+          { tag: 'high', key: 'present', model: 'opaque/worker-model' },
+        ],
+      },
+    });
+    expect(report.nextActions).toContain('acp.tags の参照先が acp.models に存在するよう設定してください。');
+    expect(JSON.parse(output.text())).toEqual(report);
   });
 
   it('uses the non-zero report code when a local prerequisite fails', async () => {

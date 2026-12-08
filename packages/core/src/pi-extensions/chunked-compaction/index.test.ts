@@ -26,10 +26,10 @@ function usage(value: number) {
   };
 }
 
-function handler(stageMaxTokens?: { topics?: number; continuation?: number; instructions?: number }) {
+function handler(stageMaxTokens?: { topics?: number; continuation?: number; instructions?: number }, historyToolsAvailable = false) {
   let callback: ((event: SessionBeforeCompactEvent, context: ExtensionContext) => Promise<SessionBeforeCompactResult | undefined>) | undefined;
   const session = { agent: { streamFunction: vi.fn() } } as unknown as AgentSession;
-  createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session, stageMaxTokens })({
+  createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session, stageMaxTokens, historyToolsAvailable })({
     on: (event, fn) => { if (event === 'session_before_compact') callback = fn as typeof callback; return () => {}; },
   } as unknown as ExtensionAPI);
   if (!callback) throw new Error('Missing handler');
@@ -64,6 +64,30 @@ function eventWithPreviousFiles(details: unknown, fromHook = true): SessionBefor
 const context = { modelRegistry: {} } as unknown as ExtensionContext;
 
 describe('history-fork work-state compaction file and usage preservation', () => {
+  it.each([true, false])('explains incomplete checkpoints with available recovery tools=%s', async historyToolsAvailable => {
+    vi.mocked(runCompactionStateUpdate).mockResolvedValueOnce({ summary: '## Incomplete checkpoint', usages: [], failure: { stage: 'topics', outcome: 'empty' } });
+    const manager = SessionManager.inMemory('/tmp');
+    const prior = manager.appendMessage(userMessage('original request'));
+    const kept = manager.appendMessage(userMessage('retained'));
+    const e = event({ firstKeptEntryId: kept, messagesToSummarize: [userMessage('original request')] });
+    e.branchEntries = manager.getBranch();
+    const result = await handler(undefined, historyToolsAvailable)(e, context);
+    const summary = result?.compaction?.summary ?? '';
+    expect(summary).toContain('current request and instructions needed to continue may be missing');
+    expect(summary).toContain('Before resuming work');
+    expect(summary).toContain('do not guess');
+    if (historyToolsAvailable) {
+      expect(summary).toContain('list_work_units');
+      expect(summary).toContain('read_session_range');
+      expect(summary).toContain(prior);
+      expect(summary).toContain('may not be the current request');
+    } else {
+      expect(summary).toContain('Ask the operator');
+      expect(summary).not.toContain('list_work_units');
+      expect(summary).not.toContain('read_session_range');
+    }
+  });
+
   it.each([
     { config: undefined, expected: [15360, 6144, 4096] },
     { config: { continuation: 8000 }, expected: [15360, 8000, 4096] },

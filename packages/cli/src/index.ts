@@ -45,10 +45,7 @@ import {
   readSavedSessionWorkerMessages,
   showSavedSession,
 } from './session-command.js';
-import {
-  formatSessionTimelineText,
-  readSavedSessionTimeline,
-} from './session-timeline.js';
+import { runSessionTimelineCommand } from './session-timeline-command.js';
 import {
   formatCompactionsText,
   formatWorkUnitsText,
@@ -598,38 +595,7 @@ session
     'Read a captured stderr log for conductor send and reconnect rows',
   )
   .option('--json', 'Output JSON')
-  .action(
-    async (
-      conductorAgentId: string,
-      options: {
-        repoRoot: string;
-        githubRepo?: string;
-        issueUrl?: string;
-        summary?: string;
-        harnessLog?: string;
-        json?: boolean;
-      },
-    ) => {
-      try {
-        const result = await readSavedSessionTimeline({
-          repoRoot: options.repoRoot,
-          conductorAgentId,
-          githubRepo: options.githubRepo,
-          issueUrl: options.issueUrl,
-          summaryPath: options.summary,
-          harnessLogPath: options.harnessLog,
-        });
-        console.log(
-          options.json
-            ? JSON.stringify(result, null, 2)
-            : formatSessionTimelineText(result),
-        );
-      } catch (error) {
-        console.error(error instanceof Error ? error.message : error);
-        process.exit(1);
-      }
-    },
-  );
+  .action(runSessionTimelineCommand);
 
 program
   .command('issue')
@@ -1009,12 +975,19 @@ const doctorCheck = doctor
     async (
       request: string[],
       options: { json?: boolean; repoRoot: string },
+      command: Command,
     ) => {
       try {
+        // Commander assigns this shared option to the parent even after
+        // `check`. Prefer that explicit value over the child's cwd default.
+        const parent = command.parent;
+        const repoRoot = parent?.getOptionValueSource('repoRoot') === 'cli'
+          ? parent.opts<{ repoRoot: string }>().repoRoot
+          : options.repoRoot;
         const report = await runDoctorCheckCommand({
           request,
           json: options.json,
-          repoRoot: resolve(options.repoRoot),
+          repoRoot: resolve(repoRoot),
         });
         process.exitCode = report.exitCode;
       } catch {

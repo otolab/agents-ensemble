@@ -8,7 +8,7 @@
 - #1030 の契約引き上げを一巡した後にオペレータが解凍を判断する。一巡で自動的に解凍されない。A / B の裁定は人が行い、凍結中に A と裁定された差は直さず #1030 に蓄積する。利用者への実害があるものだけ、オペレータに例外を諮る。
 - `fixtures/conductor/traces.json` は初期状態・イベントと、凍結 commit の TS を実行して取り直した各段の完全な state と順序付き effects を持つ。snapshot は #956 の `encodeBoundaryValue` による tagged wire（undefined / 不在、-0、prototype、UTF-16 を保持）で保存する。これは実行時観測であり、単独では期待契約の根拠にならない。wire 復元後の参照同一性は保証しない。
 - Lean oracle が読む初期状態・イベントと比較射影は従来の通常 JSON であり、TS snapshot の wire を Lean に渡すものではない。Lean 側では指定 fixture の JSON payload を opaque として扱う。wire 全域の往復や TS / Lean の全域同値をこの trace で検証したとはしない。#956 と [BRIDGE.md](BRIDGE.md) の C を参照。
-- `Ensemble/Oracle/ConductorTrace.lean` は `stepConductor` / `stepInbox` を fixture ごとに初期状態から再生する。途中の TS 状態を注入せず、未対応 event を no-op にしない。未対応後の段は `unmapped`。inbox の item / batch ID は型引数だが、この oracle は `Nat` を選ぶ。`ids` は各 fixture に現れる比較対象の string ID → Nat の一対一表で、四つの ID 集合を含め同じ表を使う。これは当該 fixture の等値・非等値を保つための前提であり、実際の ID の一意性や一般的な TS / Lean 間の対応を証明しない。
+- `Ensemble/Oracle/ConductorTrace.lean` は `stepConductor` / `stepInbox` / #1105 の `InboxBudget.step` を fixture ごとに初期状態から再生する。途中の TS 状態を注入せず、未対応 event を no-op にしない。未対応後の段は `unmapped`。inbox の item / batch ID は型引数だが、この oracle は `Nat` を選ぶ。`ids` は各 fixture に現れる比較対象の string ID → Nat の一対一表で、四つの ID 集合を含め同じ表を使う。これは当該 fixture の等値・非等値を保つための前提であり、実際の ID の一意性や一般的な TS / Lean 間の対応を証明しない。
 - conductor は send lease の attempt / payload、reconnect lease の種類 / attempt、availability・attention attempt・started・shutdown mode・実行停止観測・共通 shutdown gate・inbox blocked と、`startSend` / `startReconnect` / `stopExecution` / `dispatched` / `send.result` / `reconnect.result` の局所射影を比較する。dispatched の source / events、result attempt・完了 / 非完了・不透明な failureClass も比較する。oracle wrapper は lastFailureClass を観測情報として別に保持・比較し、保証の根拠にしない。通常 JSON 射影では不在と undefined は null に縮約する。failed / unknown の分類は TS から確定できず、未接続のまま候補を表示する。
 - inbox accept は pending acceptance / item の ID・payload、discarded ID、各 batch の member ID、および `persistInboxItem` action を比較する。非空 inbox 初期状態を明示する fixture は accept のみを再生し、初期状態の実到達・生成・保存は仮定しない。restore は従来どおり通知だけの射影であり、restore 後の tombstone / membership を同期しない。このため、同一 trace の restore 後の accept は `unmapped` とし、古い Lean state との比較結果を不一致と誤報しない。
 - restart recovery は **単一 batch、hold なし、budget が3未満、他の stop gate なし、available / attention なし / shutdown なし**の fixture に限り、batch ID・notice と start action の attempt・notice を比較する。restored pending item、membership、status、budget、lease、reason、実送信は比較しない。射影外に action が出た場合は比較不能とする。
@@ -24,7 +24,7 @@ CONDUCTOR_TRACE_REPORT=./conductor-trace-report.json \
 
 #899 の旧固定点は `64ebef70…` と統合 tree `1cbbd897…` に基づく。旧 tree を展開する runner と歴史的依存の照合は廃止したため、現在のコマンドでは旧固定点を再現しない。旧記録は #899 と当時の commit を参照する。
 
-プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / `session.shutdown` / `session.executionShutdownObserved` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、対応表付き fixture の `dispatchHold.set` / `dispatchHold.buffer` と後述の狭い `dispatch.schedule`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
+プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / `session.shutdown` / `session.executionShutdownObserved` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、対応表付き fixture の `dispatchHold.set` / `dispatchHold.buffer` と後述の狭い `dispatch.schedule`、従来の inbox 射影の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）と、#1105 の別 mode の10 inbox 入力に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
 【仮定・指定範囲の有限検査】非完了の TS result は failed / unknown のどちらとも確定せず、Lean oracle は受理時に両方の次状態を保持し、後続 event をそれぞれ適用する。未受理 result は分岐しない。各候補の ID・前段の親 ID・lastResult attempt / outcome・state / effect を出力し、親を辿って履歴を確認する。ID の位置や大小を意味上の対応に使わず、attempt は fixture の ID 表で対応させる。adapter は TS の result observation から最後に観測した attempt と完了 / 非完了を候補と比べ、分類そのものは推測しない。前段にあった候補に後継がない場合は意味差として報告し、存在しない親への参照は形式エラーにする。`candidateContinuity` は親に後継があるかだけを示し、候補分類の完全性や親子の結果保持の証明ではない。
 
@@ -216,6 +216,8 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 ### inbox 入力（12種、上記44種の内数）
 
+以下の仕分けは #1094 時点の記録である。#1105 で追加した10入力の局所担当と残りは [最新の対応表](BRIDGE.md#retry-budget-と-inbox-gate1105) を参照し、この時点の「まだ」を現状と読み替えない。
+
 各行は `stepConductorCore` と `stepConductorInboxCore` の両方を対象とする。外側は `inbox.restore` で hold を更新し、select / start に共通 gate を置く。invoked / preInvocation failure / result は durable-inbox の matching lease を確認し、開始・解除や lifecycle も更新する。他の6入力は内側の結果を受け渡す。内側を直接呼ぶ場合に外側 guard があるとは扱わない。
 
 | 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
@@ -276,6 +278,29 @@ assert all(v == 1 for v in table.values())
 PY
 ```
 
+## #1105：inbox gate / budget の独立再生
+
+【指定範囲の有限検査】変更前 `/tmp/issue-1105-before.json`、変更後 `/tmp/issue-1105-after.json` を同じ凍結4 TS で取得した。元33段は TS snapshot **33/33 → 33/33**、Lean equal / different / unsupported / unmapped **33 / 0 / 0 / 0 → 33 / 0 / 0 / 0**。既存33段の各 case・入力・初期値・snapshot は構造的に不変。別集計 `hold-permission-stall` は前後とも TS 3/3、Lean 3 / 0 / 0 / 0。今回の新規70段は **TS 70/70、Lean 70 / 0 / 0 / 0**。元33段の射影や比較項目を削除して得た数字ではない。新規 mode は従来の recovery notice 射影とは独立で、互いを上書きしない。数は有限局所比較であり上部規則の充足数ではない。
+
+新 mode `inboxBudget` は fixture の同じ初期値と入力を凍結 `stepConductorInboxCore` と Lean `InboxBudget.step` が**別々に**読み、判定 helper を共有しない。TS の途中 state、選択済み結果、gate / 通知 / 保持の補完を Lean に渡さない。各段は TS 全 state / ordered effects の固定 wire snapshot との一致と、両者の局所射影との比較を別々に出す。初期 hold と restore 後の hold は fixture 入力に基づく内側呼出し条件で、外側 conductor の実行可能性とは別である。domain は非負安全整数の ID / count と既知の holdClass・型付き event を写せる fixture に限る。型・写像の破損は infrastructure error、未対応 event は `unsupported`、後続は `unmapped`。数値の全域同値や一対一表の実 runtime 対応は主張しない。
+
+| 新規 fixture | 段数 | 入力・比較対象・限界 |
+|---|---:|---|
+| `budget-threshold-prefix-and-resend` | 13 | unknown batch 1 / item 1 / count 2 の restore → recovery → invoked → 同一 invoked → pre-call → unknown → 明示 resend → discard。invoked の count 3・gate なし、result 後 gate / 通知、重複を別段にする。実 invocation と restore ledger は未接続。 |
+| `budget-pre-call-and-unknown` | 8 | count 1 の復旧、未 invoked の pre-call / 重複と、別 attempt の未確認 unknown の加算。根拠の真実性は未接続。 |
+| `budget-hold-select-and-size` | 14 | hold true、普通 / exempt item、重複・不存在・許可 selection、size 超過、gate 下の selection 拒否、誤対象 / 失敗 / 成功 / 重複 discard。局所 hold は外側実行停止の証明ではない。 |
+| `budget-multiple-gates-pending-discard` | 8 | 人工初期 state: 3 batch、同一 A に budget / size、B に budget と active attempt、C に ack、hold true。A discard pending 中に B invoked・誤結果・C ack を挟み、A 確定時の他 gate・B units / attempt / items を比較。初期 state の runtime 到達性は未確認。 |
+| `budget-ack-clear-reasons` | 5 | 人工初期 state: A に ack / budget / size、B に budget と active attempt。ack 失敗 / 誤対象 / commit / 重複で A の ack・budget のみ除き、A size と B gate / state を観測。 |
+| `budget-discard-correlation` | 6 | restore budget 3 → discard → 失敗 → 同組の再要求 → committed → 重複。新旧結果の因果は入力に現れない。 |
+| `budget-initial-send` | 9 | 複数 pending item の select / within-size / initial start / pre-call / 未確認 unknown、および member 競合と別 batch の size 超過。 |
+| `budget-discard-pending-resend-ack` | 7 | restore budget 3 → discard 要求 → 明示 resend / invoked / finished → discard 確定 → ack 確定。pending 中に ack が立ち、discard 後は batch / item がなく ack gate が残り、後続 ack result は無操作。外側の到達性・保存確定は未確認。 |
+
+【負例】新規70段それぞれの TS 比較射影で hold 一値を反転し、元が equal の段は `different` となることを確認する。さらに invoked 直後の gate、重複 invoked の attempt flag、同一 attempt の result 後 units、通知 reason、gate 所有者・理由、他 batch の units / attempt / member、他 gate と pending item を個別に変える。これは比較器の感度の検査で、意味上の一致をテスト合格条件にせず、観測の網羅性も証明しない。
+
+【射影外】新 mode の gate list は順序と重複を保持し、全 batch の ID・ordered item ID・phase・units・active attempt・recovery・免除区分、pending item ID・免除区分、hold・pending discard、関連 action / observation の順序を比較する。item payload、holdClass の免除種別間の差、restart notice、discard tombstone、外側 lease / attention / shutdown、実 persistence・実通知・実送信は比較しない。通知 action は選択肢付き通知の存在や受領を示さない。TS snapshot はこれらを含む完全な内側 state / effects を別途 wire で比較するが、上部との比較ではない。
+
+【上部との差と分類】fresh attempt / 実 invocation の対応仮定つきで、threshold 到達の invoked 直後は upper `ExhaustionStops` が gate 不在により false。後段の result で gate を立てても中間の差は消えない。Lean の `exhaustedInvocationWithoutGate` は通知一覧・選択肢・将来 result を任意としてその一段を検査する。A は**候補**で人の裁定前。また discard pending 中に明示 resend が finished となり ack gate が立った後の discard committed result は batch / item と budget gate を除去し ack gate を残す。これを上部の保存確定・再取込防止を含む `discardCommitted` に写す仮定の下、`ResolutionIsolation` の ack 保護との A 候補であり、実行層の到達性・保存確定は未検証。別途、discard result の `(batchId, gateKind)` 相関では同組再要求中の古い result を区別できず、上部 `discardCommitted` の保存確定との対応は未接続。runtime 到達性・結果の因果は未観測で、欠陥と断定しない。上部の許可解除集合と TS の実解除集合、6規則の適用 / 自明 true / 仮定 / 未接続は [BRIDGE.md](BRIDGE.md#retry-budget-と-inbox-gate1105)。
+
 ## 未カバー
 
-他の初期値・ID・event の組合せ、hold 中の stall の一般的な競合や配送、stale reconnect の runtime 到達性、retry threshold・discard・ack、複数 batch と再 crash、TS production producer と reducer の配線は未検証。fixture は I/O、clock、queue / inbox 永続化、provider 側の受理・完了・副作用、実行層の event 順を再現しない。全域等価性、上部 Flow / #855 の性質、operator core は対象外。CI への組み込みは別途判断する。
+他の初期値・ID・event の組合せ、hold 中の stall の一般的な競合や配送、stale reconnect の runtime 到達性、retry threshold・discard・ack の一般条件、複数 batch と再 crash、TS production producer と reducer の配線は未検証。fixture は I/O、clock、queue / inbox 永続化、provider 側の受理・完了・副作用、実行層の event 順を再現しない。全域等価性、上部 Flow / #855 の性質、operator core は対象外。CI への組み込みは別途判断する。

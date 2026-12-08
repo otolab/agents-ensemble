@@ -10,7 +10,7 @@
 
 | ソースモジュール | 下部 | Lean のファイル |
 |---|---|---|
-| [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/Send.lean`、`formal/Wire.lean` |
+| [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/InboxBudget.lean`、`formal/InboxBudgetChecks.lean`、`formal/Send.lean`、`formal/Wire.lean` |
 | [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/watch/ack-transition-core/`](../../../packages/operator-agent/src/watch/ack-transition-core/) | [`operator-agent/src/watch/ack-transition-core/`](operator-agent/src/watch/ack-transition-core/) | `Contract.lean`、`ContractChecks.lean` |

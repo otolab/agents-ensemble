@@ -48,6 +48,69 @@
 
 【未接続】provider 停止・結果確定、取消し、永続化、再配送、Open Question drain、process 終了、session resume、#855 の `RecoveryPossible` と実行層の配線は対象外。結果が失敗か unknown かの TS 上の区別も従来どおり未接続。詳細な射影と差分は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
 
+## retry budget と inbox gate（#1105）
+
+【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。既存の payload / notice 射影 `stepInbox` と独立しており、両者を一つの state として合成した証明はない。
+
+### 状態・入力・観測の責務
+
+| 下部の情報 | 判断・観測に必要な理由、初期根拠、更新 | 落とす区別 |
+|---|---|---|
+| 全 pending item の ID / hold 免除 | 初期 fixture または restore 入力から受け、選択は指定 ID の存在・非空・重複なしを自ら判定。ack / discard 成功で対象 member を除く。 | item 本文・producer・pending acceptance・tombstone とその永続性。別の accept 射影と合成しない。 |
+| 全 batch の ID / ordered member / phase / units | 初期 fixture または restore 入力、select / size / start / result / ack / discard から独立更新。所有 batch ごとの count と selection の member 競合を区別する。 | 物理保存、ID の生成・履歴、一意性の runtime 保証。fixture の ID 表は string → Nat の一対一対応という仮定。 |
+| batch の hold 免除・recovery 可否・active attempt の ID / origin / invoked | restore / selection 入力からの分類、start・invoked・pre-call・result で更新。matching と同一 active attempt の再加算を区別する。 | holdClass の免除種別間の差、既終了 attempt の ledger、実 invocation の証拠。restore の units から過去の attempt を導かない。 |
+| 全 gate の `(batch, reason)` 順序付き list | restore 入力と size / result / ack / discard から更新。全 gate が通常 selection を止め、明示 resend は対象 budget gate 以外の gate があれば止まる。 | gate の永続保存、外側の attention / lease。順序・重複は射影で落とさない。 |
+| 局所 hold と pending discard | hold は初期 fixture または restore 入力、pending は discard 要求 / result。discard の相関は `(batch, reason)`。 | holdClass の分類の真実性、外側 hold・実 send の停止、要求固有 ID と保存成功の真実性。 |
+| ordered action / observation | preflight・start・dispatched・pre-call retry・ack / discard persist・retry・notify・scheduled / discarded を種類・対象・関連 ID で比較。 | `processResumeNotice`、通知の本文・選択肢・受領。notice の受渡しは従来の別 projection のみで比較する。 |
+
+`select` は caller が batch / member ID 列を与える要求であり、操作者指定と自動候補を区別しない。下部は結果を注入されず、独立再生した事前 state と入力から判定する。入力列の順序は受理後も保持する。hold 免除は入力属性から分類し、局所 hold とその通過判断を別々に扱う。上部 hold と同一であり、外側の実行可否も同じという対応は別の未検証仮定である。`dispatch.schedule` / `send.requested` の既存射影は gate の空 / 非空だけで、新しい局所状態との合成や lease の停止保証を示さない。
+
+### 10入力の局所担当
+
+| TS 入力 | 下部が扱う部分 | 残る部分 |
+|---|---|---|
+| `inbox.restore` | 複数 batch・units・recovery 可否・全 gate と局所 hold の再構築 | 過去 attempt の ledger、永続 snapshot の妥当性・tombstone |
+| `inbox.batch.select` | gate・局所 hold・member 所在と競合に基づく要求の受理 | 候補生成・一般 scheduler・全 membership 契約 |
+| `inbox.batch.start` | reason 別の gate / hold・active attempt | 外側 lease / availability / attention、明示 selection ID |
+| `inbox.send.invoked` | matching active attempt の一回の計上・observation | 実呼出し根拠、全履歴の attempt identity |
+| `inbox.send.preInvocationTransientFailure` | 未 invoked の非計上、retry 要求 | 根拠の真実性、既計上後の再分類 |
+| `inbox.send.result` | 未確認 unknown / finished / 明示失敗の局所 count・gate・action | TS unknown と上部の結果区分の対応、外側 lifecycle |
+| `inbox.sizePreflight.result` | size gate・非計上・通知 action | サイズ計測・再検査 |
+| `inbox.deliveryAck.result` | 失敗時 retry / 通知、成功時対象解除 | 保存確定・耐久性・retry の実行 |
+| `inbox.batch.discard` | 対象と gate の確認、pending と persist 要求 | 操作者選択・保存実行 |
+| `inbox.batch.discard.result` | matching 成否・対象 item / gate の局所削除 | 要求固有の相関、再取込防止・耐久性 |
+
+TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別であり、「同じ batch の他理由を常に保持」という追加条件は置かない。
+
+| 事象 | 上部が解除を許す対象 batch の理由 | 凍結 TS が実際に解除する理由 |
+|---|---|---|
+| ack committed | ack / budget | ack / budget（同じ batch の size と他 batch は保持） |
+| discard committed | budget / size | 要求の `gateKind` に一致する理由のみ（同じ batch の別理由と他 batch は保持） |
+| size resolved | size | この10入力には discard 以外の size 解除 event がない |
+
+これらは局所状態を直接与えた有限例も含む。`restore` の gate 再構築は通常解除の非干渉として扱わない。上部 `discardCommitted` が要求する保存上の確定・再取込防止は TS の result flag だけからは得られない。要求と結果に固有 ID はなく、同じ `(batch, gateKind)` の再要求中に来た古い result を区別できない。有限実行の入力は同組の result の受理を示すが、その結果が本当に旧要求由来だったか、runtime で到達可能かは未観測。相関を下部や adapter が補わず、分類保留の接続上の差候補とする。
+
+### 上部6規則への支援と差
+
+【対応仮定つき有限検査】[`RetryBudgetBridgeChecks.lean`](Ensemble/Flow/RetryBudgetBridgeChecks.lean) は `Flow/RetryBudget` の述語を実際に評価する。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めない。
+
+| 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
+|---|---|---|
+| `ConservativeCharge` | fresh invoked の units と仮定した ledger の一段を検査。下部は同一 active invoked を二重計上しない。 | ledger は fixture の比較仮定であり restore の count から得られない。他 event では述語は自明 true。 |
+| `ExcludeKnownPreCall` | 未 invoked の pre-call と仮定した非計上 ledger を検査。 | 根拠の取得・真実性、既計上 attempt の未決再分類。他 event は自明 true。 |
+| `ExhaustionStops` | 下記の invoked 直後は、対応仮定の下で **false**。 | result は同一 attempt の二度目の invoked に写さない。通知の本文・選択肢・受領は観測不足。他 event は自明 true。 |
+| `IndependentStops` | fresh invocation の事前条件と、size 超過の非計上・gate・通知 action を仮定つき有限 guard で検査。 | 外側の実 dispatch・全通常 send の保証ではない。他 event は自明 true。 |
+| `ExplicitResend` | 他 gate の阻止と明示 invocation の自動 units 非加算は下部 guard。上部述語は架空の selection ledger を仮定した一例のみ。 | TS に selection ID がなく、1選択高々1回を接続できない。明示 invocation の表示合算も未決。 |
+| `ResolutionIsolation` | ack 失敗・commit の有限例を、action を retry 要求・通知発出とみなす仮定で検査。複数 batch の gate 非干渉は別途有限照合。 | 全 event / 履歴での保証、通知受領、継続 retry、実保存確定、discard 上部 event の根拠は未接続。 |
+
+【A 候補・人の裁定前】restore count 2 → recovery start → invoked で、TS と下部は count 3、batch / item 保持、budget gate なし。重複 invoked は再加算せず、同じ attempt の unknown result で初めて gate と通知 action が現れる。2単位が別の既計上 attempt に由来し今回が fresh、TS invoked が上部の実呼出しに対応するという仮定の下、`exhaustedInvocationWithoutGate` は**任意の上部 result・通知一覧・選択肢の値**で `ExhaustionStops` が false と示す。gate 欠落と通知・選択肢の観測不足は別であり、後者が存在しないとは判定しない。result をまとめれば中間段を隠すため、各段を保持する。lease は budget gate ではない。runtime 到達性、上部への実際の対応と A/B は未裁定。
+
+【A 候補・人の裁定前】discard pending 中に同じ batch の明示 resend を開始し、finished result が ack gate を追加した後、元の discard committed result を渡すと、TS と下部は batch / item と budget gate を除去し、ack gate を残す。後続 ack result は batch 不在のため無操作。上部の `ResolutionIsolation` は ack gate がある batch の `discardCommitted` を禁止する。`discardCommittedWhileAckPending` はこの局所段が通知一覧・retry flag に依存せず false になることを検査する。ただし TS の result が保存上の確定と再取込防止を含む上部 event に対応すること、実行層でこの順序が到達することは未接続で、runtime 欠陥と断定しない。
+
+【指定範囲の有限 guard と既存 TS test】[`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の restore / budget / ack は `restores the same unknown batch, tracks retry budget units, and keeps ack retry separate`、複数 batch と gate は `keeps retry budgets batch-local while retry exhaustion stops shared dispatch`、pre-call と未確認 unknown は `retries only a confirmed pre-invocation transient without counting a send` / `charges an uncertain automatic send even when invocation was not confirmed`、hold と混合 batch は `does not let an exempt item make a mixed batch bypass a later hold`、discard は `keeps a retry-exhausted stop until discard commits, then resumes other batches` / `blocks hold bypass under a size stop and clears only the committed discard gate` にそれぞれ部分対応する。既存テストは意図の証拠であって上部仕様の正本ではない。同一 trace や一般同値を示さない。
+
+TS↔下部の段ごとの観測、元33段と追加分の別集計、単一値変異、射影外の詳細は [TRACE-COMPARISON.md](TRACE-COMPARISON.md#1105inbox-gate--budget-の独立再生) を参照。
+
 ## conductor transition core
 
 Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロットと #956 の境界整備を扱う。

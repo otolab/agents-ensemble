@@ -51,6 +51,8 @@
 | [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 | #955 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
+| `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
+| `Ensemble/Flow/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 |
 | `BoundaryWireRoundTrip.lean` | wire 往復の fixture test 用 | #956 |
 | `fixtures/` | 照合の共有 fixture | #899 |
 

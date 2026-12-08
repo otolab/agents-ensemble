@@ -87,6 +87,8 @@
 | 同 `formal/Base.lean` | 28 | 12-07 | 境界値の型と attempt ID | [#1047](https://github.com/otolab/agents-ensemble/issues/1047) で `Contract.lean` から分離 |
 | 同 `formal/Send.lean` | 221 | 12-07 | `stepConductor`。send、reconnect、availability、hold、shutdown | #1047、[#1055](https://github.com/otolab/agents-ensemble/issues/1055)、[#1071](https://github.com/otolab/agents-ensemble/issues/1071)、[#1079](https://github.com/otolab/agents-ensemble/issues/1079) |
 | 同 `formal/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
+| 同 `formal/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
+| 同 `formal/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
 | 同 `ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
 | `operator-agent/src/watch/ack-transition-core/` | 160 | 12-03 | 1 回の ack 処理の状態機械と、`#guard` 10 個 | [#901](https://github.com/otolab/agents-ensemble/issues/901) の子。PR #1015 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 72 | 12-03 | 2 つの hold gate の OR と、16 通りの遷移表 | 同。PR #1016 |
@@ -102,6 +104,8 @@
 | 置き場 | 行数 | 初出 | 中身 |
 |---|---|---|---|
 | `Ensemble/Oracle/ConductorTrace.lean` | 516 | 12-02 | fixture の JSON を読み、下部の `Contract` を動かして結果を出す実行ファイル。TypeScript との trace 照合に使う（[#899](https://github.com/otolab/agents-ensemble/issues/899)）。上部も ToBe も import しない |
+| `Ensemble/Oracle/InboxBudgetTrace.lean` | 155 | 12-08 | fixture から inbox gate の入力と局所射影を変換する。`ConductorTrace.lean` が読む（[#1105](https://github.com/otolab/agents-ensemble/issues/1105)） |
+| `Ensemble/Flow/RetryBudgetBridgeChecks.lean` | 89 | 12-08 | 上部 `RetryBudget` と下部 `InboxBudget` の有限比較（#1105）。置き場は `Flow/` だが、上部と下部の両方を import する。中間に当たる |
 | `BoundaryWireRoundTrip.lean` | 16 | 12-02 | 境界値の JSON を `Wire` に通して返すテスト補助 |
 
 ## 依存の向き
@@ -109,16 +113,17 @@
 import で確かめた。
 
 ```
-Packages（下部）   ← Oracle/ConductorTrace、BoundaryWireRoundTrip
+Packages（下部）   ← Oracle/ConductorTrace、Oracle/InboxBudgetTrace、BoundaryWireRoundTrip
+                   ← Flow/RetryBudgetBridgeChecks
 Flow/Spec          ← Flow/BatchRecovery ← ToBe/ConductorCore ← ToBe/ConductorRestore、ConductorGateTrace
                    ← Flow/SessionResume ← ToBe/SessionResumeProof
                    ← AsIs/ConcreteTrace、AsIs/Composition
 Flow/Shutdown      ← ToBe/ShutdownExamples
-Flow/RetryBudget   ← ToBe/RetryBudgetExamples
+Flow/RetryBudget   ← ToBe/RetryBudgetExamples、Flow/RetryBudgetBridgeChecks
 ```
 
 - 下部は `Ensemble/` を import しない。
-- `Flow/` は、下部にも `AsIs/`・`ToBe/` にも依存しない。
+- `Flow/` は、`RetryBudgetBridgeChecks.lean` を除き、下部にも `AsIs/`・`ToBe/` にも依存しない。
 - `Oracle/` と `BatchRecoveryAxioms.lean` は、`Ensemble.lean` から import されていない。`Oracle/` は実行ファイル `conductorTrace` の root としてビルドされる。
 
 ## 下部と ToBe の草案の関係

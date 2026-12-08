@@ -1,6 +1,7 @@
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
 import type { PiTranscriptHistorySnapshot, PiTranscriptSelection, PiTranscriptRange } from '../conductor/pi-transcript-history.js';
+import { assertPiAuxiliaryPositiveLimits } from '../conductor/pi-auxiliary-model.js';
 
 export interface RangeExtractionModel {
   contextWindow: number;
@@ -34,9 +35,7 @@ export async function extractSessionRange(input: {
   const { model, signal } = input;
   abort(signal);
   if (!input.focus.trim()) throw new Error('focus must be a non-empty natural-language instruction.');
-  if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0 || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) {
-    throw new Error('Extraction model contextWindow and maxTokens must be known positive integers.');
-  }
+  assertPiAuxiliaryPositiveLimits(model, 'Extraction');
   const budget = model.contextWindow - model.maxTokens;
   const fits = (pieces: Piece[]) => tokens(SYSTEM) + tokens(request(input.focus, pieces)) <= budget;
   if (budget <= 0 || !fits([{ ref: 'e1', content: 'x', partial: true }])) {

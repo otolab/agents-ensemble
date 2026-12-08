@@ -41,6 +41,8 @@ export type ConductorCompactionEvent =
       type: 'end';
       reason: 'manual' | 'threshold' | 'overflow';
       outcome: 'success' | 'failed' | 'aborted';
+      /** The compaction was saved, but a generation stage did not complete. */
+      incomplete?: Pick<import('../pi-extensions/chunked-compaction/state-update.js').CompactionStageDiagnostic, 'stage' | 'outcome' | 'stopReason'>;
       tokensBefore?: number;
       estimatedTokensAfter?: number;
       elapsedMs?: number;

@@ -690,6 +690,84 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(Boolean(lakeMissing))('keeps inbox budget protocol errors and unsupported steps distinct', () => {
+    run('lake', ['build', '--wfail', 'conductorTrace']);
+    const fixture = readFixture();
+    const output = JSON.parse(run(resolveBinary(), [FIXTURE]));
+    const ci = fixture.cases.findIndex(c => c.id === 'budget-threshold-prefix-and-resend');
+    const broken = structuredClone(output);
+    broken.cases[ci].steps[5].state.gates[0].reason = 'unknown';
+    expect(() => parseLean(JSON.stringify(broken), fixture)).toThrow('Lean gate reason');
+    const variant = structuredClone(fixture.cases[ci]!);
+    variant.steps[0]!.event = { type: 'inbox.accept', item: { id: 'i', holdClass: 'ordinary', payload: null } };
+    const single = { version: 1 as const, cases: [variant] };
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-trace-inbox-budget-'));
+    try {
+      const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(single));
+      const parsed = parseLean(run(resolveBinary(), [path]), single);
+      expect(parsed.cases[0]!.steps.map(step => step.status)).toEqual([
+        'unsupported', ...Array(variant.steps.length - 1).fill('unmapped'),
+      ]);
+      expect(observe(single, parsed).map(row => row.comparison)).toEqual([
+        'unsupported', ...Array(variant.steps.length - 1).fill('unmapped'),
+      ]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(Boolean(lakeMissing))('detects single-value mutations at every inbox budget stage', () => {
+    run('lake', ['build', '--wfail', 'conductorTrace']);
+    const fixture = readFixture();
+    const parsed = parseLean(run(resolveBinary(), [FIXTURE]), fixture);
+    const baseline = observe(fixture, parsed).filter(row => row.trace.startsWith('budget-'));
+    const mutated = observe(fixture, parsed, (value, trace) => {
+      if (!trace.startsWith('budget-')) return value;
+      const copy = structuredClone(value);
+      const state = copy.state as { hold: boolean };
+      state.hold = !state.hold;
+      expect(copy.state).not.toEqual(value.state);
+      return copy;
+    }).filter(row => row.trace.startsWith('budget-'));
+    expect(baseline.length).toBeGreaterThan(0);
+    expect(mutated).toHaveLength(baseline.length);
+    baseline.forEach((row, index) => {
+      expect(['equal', 'different']).toContain(row.comparison);
+      if (row.comparison === 'equal') expect(mutated[index]!.comparison).toBe('different');
+    });
+
+    type BudgetProjection = { gates: Array<{ batch: number; reason: string }>;
+      batches: Array<{ units: number; attempt: { invoked: boolean }; items: number[] }>;
+      items: Array<{ id: number }> };
+    type BudgetEffect = { reason: string | null };
+    const mutations: Array<[string, number, (state: BudgetProjection, effects: BudgetEffect[]) => void]> = [
+      ['budget-threshold-prefix-and-resend', 3, state => { state.gates.push({ batch: 1, reason: 'retryExhausted' }); }],
+      ['budget-threshold-prefix-and-resend', 4, state => { state.batches[0].attempt.invoked = false; }],
+      ['budget-threshold-prefix-and-resend', 6, state => { state.batches[0].units++; }],
+      ['budget-threshold-prefix-and-resend', 6, (_state, effects) => { effects[0].reason = 'sizeBlocked'; }],
+      ['budget-multiple-gates-pending-discard', 1, state => { state.gates[1].batch = 2; }],
+      ['budget-multiple-gates-pending-discard', 1, state => { state.gates[1].reason = 'ackPending'; }],
+      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].units++; }],
+      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].attempt.invoked = false; }],
+      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].items[0]++; }],
+      ['budget-multiple-gates-pending-discard', 6, state => { state.gates.pop(); }],
+      ['budget-ack-clear-reasons', 3, state => { state.items[0].id++; }],
+      ['budget-discard-pending-resend-ack', 5, state => { state.gates[1].reason = 'sizeBlocked'; }],
+      ['budget-discard-pending-resend-ack', 6, state => { state.gates.pop(); }],
+    ];
+    for (const [trace, stage, mutate] of mutations) {
+      const rows = observe(fixture, parsed, (value, id, step) => {
+        if (id !== trace || step !== stage) return value;
+        const copy = structuredClone(value);
+        mutate(copy.state as unknown as BudgetProjection, copy.effects as unknown as BudgetEffect[]);
+        expect(copy).not.toEqual(value);
+        return copy;
+      });
+      const before = baseline.find(row => row.trace === trace && row.step === stage);
+      const after = rows.find(row => row.trace === trace && row.step === stage);
+      expect(before).toBeDefined(); expect(after).toBeDefined();
+      if (before!.comparison === 'equal') expect(after!.comparison).toBe('different');
+    }
+  });
+
   it.skipIf(Boolean(lakeMissing))('builds Lean and compares the actual lower-core output', () => {
     if (lake.error || lake.status !== 0) throw new Error(`lake exists but is unusable: ${lake.error?.message ?? lake.stderr}`);
     checkManifest();

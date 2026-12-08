@@ -184,7 +184,7 @@ test('requests a gcloud TTY and attaches when the local input and output are TTY
     encoding: 'utf8',
   });
   if (pythonProbe.error || pythonProbe.status !== 0) {
-    t.skip('Python 3 with the standard pty module is unavailable');
+    t.skip('Python 3 with the standard pty module is unavailable; install it and rerun this test (see docs/testing-strategy.md)');
     return;
   }
 
@@ -205,6 +205,40 @@ test('requests a gcloud TTY and attaches when the local input and output are TTY
     ).length,
     1,
   );
+});
+
+test('reports the original OS error when the TTY fixture cannot open a PTY', async (t) => {
+  const pythonProbe = spawnSync('python3', ['-c', 'import pty'], {
+    encoding: 'utf8',
+  });
+  if (pythonProbe.error || pythonProbe.status !== 0) {
+    t.skip('Python 3 with the standard pty module is unavailable; install it and rerun this test (see docs/testing-strategy.md)');
+    return;
+  }
+
+  const fixture = await createFixture();
+  const result = runScriptInTty([fixture.root, '129'], {
+    ...fixture.env,
+    ENSEMBLE_REMOTE_SSH: gcloudCommand(fixture),
+  }, `
+import os
+import pty
+
+def denied_openpty():
+    raise PermissionError(1, 'simulated PTY denial')
+
+def failed_fallback():
+    raise OSError('simulated legacy fallback failure')
+
+os.openpty = denied_openpty
+pty._open_terminal = failed_fallback
+`);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /PTY fixture requires an available pseudo-terminal/);
+  assert.match(result.stderr, /os\.openpty.*errno=1.*simulated PTY denial/);
+  assert.match(result.stderr, /pty\.openpty.*simulated legacy fallback failure/);
+  assert.match(result.stderr, /docs\/testing-strategy\.md/);
+  assert.deepEqual(await readJsonLines(fixture.gcloudLog), []);
 });
 
 test('simultaneous invocations create one ensemble process for the same session', async () => {
@@ -723,12 +757,12 @@ function runScript(args, env) {
   });
 }
 
-function runScriptInTty(args, env) {
+function runScriptInTty(args, env, pythonPrefix = '') {
   return spawnSync(
     'python3',
     [
       '-c',
-      `
+      `${pythonPrefix}
 import errno
 import json
 import os
@@ -736,7 +770,31 @@ import pty
 import subprocess
 import sys
 
-master, slave = pty.openpty()
+# pty.openpty() can discard the os.openpty() error when its legacy fallback fails.
+original_openpty = getattr(os, 'openpty', None)
+os_openpty_error = None
+if original_openpty is not None:
+    def record_openpty():
+        global os_openpty_error
+        try:
+            return original_openpty()
+        except OSError as error:
+            os_openpty_error = error
+            raise
+    os.openpty = record_openpty
+
+try:
+    master, slave = pty.openpty()
+except OSError as error:
+    print('PTY fixture requires an available pseudo-terminal. Run the test in an environment that permits PTY allocation; see docs/testing-strategy.md for the command and prerequisites.', file=sys.stderr)
+    if os_openpty_error is not None:
+        print(f'os.openpty failed: errno={os_openpty_error.errno}, {os_openpty_error}', file=sys.stderr)
+    print(f'pty.openpty failed: {error}', file=sys.stderr)
+    sys.exit(1)
+finally:
+    if original_openpty is not None:
+        os.openpty = original_openpty
+
 try:
     result = subprocess.run(
         [sys.argv[1], *json.loads(sys.argv[2])],
