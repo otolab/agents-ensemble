@@ -69,6 +69,13 @@ describe('compaction fork context', () => {
     expect(f.prepareRequest).not.toHaveBeenCalled();
   });
 
+  it('uses the explicit auxiliary model even when the previous physical model is unavailable', async () => {
+    const f = fixture([assistant('stop', 'unknown')]);
+    const fork = await buildCompactionForkContext({ session: f.session, modelRegistry: f.modelRegistry, signal: new AbortController().signal, model: f.model as any });
+    expect(fork.model).toBe(f.model);
+    expect(f.find).not.toHaveBeenCalled();
+  });
+
   it('rejects missing physical models and aborts without requesting a model', async () => {
     const f = fixture([assistant('stop', 'unknown')]);
     await expect(buildCompactionForkContext({ session: f.session, modelRegistry: f.modelRegistry, signal: new AbortController().signal })).rejects.toThrow('physical model');

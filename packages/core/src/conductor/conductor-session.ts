@@ -1884,10 +1884,13 @@ async function runConductorSessionWithStartupGuard(
       })
     : undefined;
   if (sessionHistory) startupCleanup.add(() => sessionHistory.dispose());
+  let startupPiModelId: string | undefined;
   const sessionExtraction = sessionHistory
     ? createSessionRangeExtractionTool({
         acquireSnapshot: sessionHistory.acquireSnapshot,
-        prepareModel: async (modelId, signal) => {
+        prepareModel: async (signal) => {
+          const modelId = ensembleConfig.conductor.pi?.extraction?.model ?? startupPiModelId;
+          if (!modelId) throw new Error('The conductor Pi model selection is unavailable for extraction.');
           const { createPiRangeExtractionContext } = await import('./pi-range-extraction-model.js');
           return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, modelId }, signal);
         },
@@ -1946,11 +1949,9 @@ async function runConductorSessionWithStartupGuard(
             repoRoot: options.repoRoot,
             config: ensembleConfig,
           }),
-          ...(ensembleConfig.conductor.pi?.chunkedCompaction
-            ? {
-                piChunkedCompaction:
-                  ensembleConfig.conductor.pi.chunkedCompaction,
-              }
+          onPiModelResolved: (modelId: string) => { startupPiModelId = modelId; },
+          ...(ensembleConfig.conductor.pi?.compaction
+            ? { piCompaction: ensembleConfig.conductor.pi.compaction }
             : {}),
           ...(activeLocatedResumeStore
             ? {

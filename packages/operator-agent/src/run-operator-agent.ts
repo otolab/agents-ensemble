@@ -101,7 +101,7 @@ import {
   OPERATOR_AGENT_PROFILE_ENV,
   OPERATOR_AGENT_REASONING_ENV,
   normalizeRepositoryPattern,
-  resolveOperatorAgentPiChunkedCompaction,
+  resolveOperatorAgentPiCompaction,
   resolveOperatorPath,
   validateProfileName,
   type OperatorAgentConfiguration,
@@ -322,9 +322,9 @@ export async function runOperatorAgent(
             }
           },
           pi: runtime.piResourceRoots,
-          piChunkedCompaction: resolveOperatorAgentPiChunkedCompaction(
-            runtime.config.common.pi?.chunkedCompaction,
-            runtime.profile.pi?.chunkedCompaction,
+          piCompaction: resolveOperatorAgentPiCompaction(
+            runtime.config.common.pi?.compaction,
+            runtime.profile.pi?.compaction,
           ),
           sessionDir: operatorPiSessionDirectory(
             runtime.userEnsembleRoot,

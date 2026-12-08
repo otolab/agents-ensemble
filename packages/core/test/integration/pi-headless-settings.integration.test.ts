@@ -512,7 +512,7 @@ setInterval(() => {}, 60_000);
     });
     const agent = await PiConductorAgent.create({
       ...createOptions(),
-      piChunkedCompaction: { enabled: false },
+      piCompaction: { enabled: false },
     });
     agents.push(agent);
     const session = getSession(agent);
@@ -593,7 +593,7 @@ setInterval(() => {}, 60_000);
     await agent.close();
 
     const resumed = await PiConductorAgent.resume(agent.agentId, {
-      ...createOptions(), piChunkedCompaction: { enabled },
+      ...createOptions(), piCompaction: { enabled },
     });
     agents.push(resumed);
     const resumedSession = getSession(resumed);

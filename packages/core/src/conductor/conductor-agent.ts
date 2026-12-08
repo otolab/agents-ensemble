@@ -8,11 +8,11 @@ export interface ConductorPiResourceOptions {
   projectDir?: string;
 }
 
-export interface ConductorPiChunkedCompactionOptions {
+export interface ConductorPiCompactionOptions {
   /** Defaults to enabled for Pi conductor sessions. */
   enabled?: boolean;
-  /** @deprecated Accepted for compatibility but ignored; remove this setting. */
-  chunkTokens?: number;
+  /** Physical provider/model for the work-state fork. */
+  model?: string;
 }
 
 /** Pi retry lifecycle events. Summarization completion does not report an outcome. */
@@ -68,7 +68,9 @@ export interface ConductorAgentCreateOptions {
    */
   piInternalExtensions?: boolean;
   /** Pi backend only: configure work-state compaction or delegate to Pi. */
-  piChunkedCompaction?: ConductorPiChunkedCompactionOptions;
+  piCompaction?: ConductorPiCompactionOptions;
+  /** Pi backend only: report its startup model selection for auxiliary calls. */
+  onPiModelResolved?: (modelId: string) => void;
   /**
    * Operator-agent Pi only: publish MCP tools directly and omit the Codemode extension.
    * Omitted for Issue conductors, which keep the existing MCP exposure policy.

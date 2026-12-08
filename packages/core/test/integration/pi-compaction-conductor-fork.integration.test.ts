@@ -35,6 +35,7 @@ vi.mock('@earendil-works/pi-coding-agent', async importOriginal => {
 });
 import { createAgentSession, DefaultResourceLoader, estimateTokens } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { loadEnsembleConfig } from '../../src/config/load-ensemble-config.js';
 import { createCompactionBranchSession, disposeCompactionBranchSession } from '../../src/pi-extensions/chunked-compaction/branch-session.js';
 
 let root = '';
@@ -116,7 +117,7 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
-  const bodies: any[] = []; const events: any[] = []; const warnings: string[] = [];
+  const bodies: any[] = []; const events: any[] = [];
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     if (bodies.length >= 5) throw new Error('Unexpected request');
     const body = JSON.parse(String(init?.body)); bodies.push(body);
@@ -125,8 +126,7 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
         : bodies.length === 3 ? 'Synthetic current continuation.' : 'Synthetic explicit instructions.';
     return new Response(textSse(text, failedStage && bodies.length === failedStage + 1 ? 'max_tokens' : 'end_turn'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piChunkedCompaction: { chunkTokens: 1234 }, onWarning: message => warnings.push(message), onCompactionEvent: event => events.push(event) });
-  expect(warnings.some(message => message.includes('chunkTokens') && message.includes('適用されません'))).toBe(true);
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
   const manager = main.sessionManager;
@@ -167,6 +167,171 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
   expect(end.elapsedMs).toBeGreaterThanOrEqual(0);
   const startedStages = failedStage || 3;
   expect(end.providerUsage).toMatchObject({ inputSemantics: 'noncache', startedStages, observedStages: startedStages, allStartedStagesReported: true, inputTokens: startedStages * 10, outputTokens: startedStages * 2 });
+});
+
+it('reports the actual default model selection for auxiliary extraction', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-selection-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ defaultProvider: 'anthropic', defaultModel: 'claude-sonnet-4-6' }));
+  const selected: string[] = [];
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'default', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.', onPiModelResolved: id => selected.push(id) });
+  expect(selected).toEqual(['anthropic/claude-sonnet-4-6']);
+});
+
+it.each(['static', 'command'] as const)('uses a separate provider and preserves main %s authentication', async (authMode) => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-model-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  const marker = join(root, 'aux-auth'); const mainMarker = join(root, 'main-auth');
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: {
+    auxiliary: { api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'lower-key', models: [{ id: 'small', name: 'small', reasoning: false, contextWindow: 16000, maxTokens: 1000 }] },
+    ...(authMode === 'command' ? { main: { api: 'anthropic-messages', baseUrl: 'https://main.example.invalid', apiKey: `!printf x >> '${mainMarker}'; printf main-key`, models: [{ id: 'main', reasoning: true, contextWindow: 200000, maxTokens: 8192 }] } } : {}),
+  } }));
+  await writeFile(join(projectDir, 'auth.json'), JSON.stringify({ auxiliary: { type: 'api_key', key: `!printf x >> '${marker}'; printf aux-key` } }));
+  await mkdir(join(root, '.ensemble'));
+  await writeFile(join(root, '.ensemble', 'config.yaml'), 'conductor:\n  pi:\n    compaction:\n      model: auxiliary/small\n');
+  const config = await loadEnsembleConfig(root, { userEnsembleRoot: join(root, 'user'), writeStderr: () => {} });
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  const calls: Array<{ url: string; body: any; headers: Headers }> = []; const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push({ url: String(url), body, headers: new Headers(init?.headers) });
+    const text = calls.length === 2 ? JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier', activeInstructions: '(none)' })
+      : calls.length === 3 ? 'continuation' : calls.length === 4 ? 'instructions' : 'main response';
+    return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: authMode === 'command' ? 'main/main' : 'anthropic/claude-sonnet-4-6', ...(authMode === 'static' ? { apiKey: 'main-key' } : {}), systemPrompt: 'Synthetic instruction.', reasoning: 'low', piCompaction: config.conductor.pi?.compaction, onCompactionEvent: event => events.push(event) });
+  await expect(readFile(marker, 'utf8')).rejects.toThrow();
+  await expect(readFile(mainMarker, 'utf8')).rejects.toThrow();
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('Initial work.')).status).toBe('finished');
+  if (authMode === 'command') expect(await readFile(mainMarker, 'utf8')).toBeTruthy();
+  await expect(readFile(marker, 'utf8')).rejects.toThrow();
+  main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() }); main.refreshContext();
+  const model = main.model; const thinking = main.thinkingLevel; const sessionId = main.sessionId;
+  const result = await main.compact();
+  expect(result.summary).toContain('continuation');
+  expect(calls.slice(1, 4)).toHaveLength(3);
+  for (const call of calls.slice(1, 4)) {
+    expect(call.url).toContain('aux.example.invalid');
+    expect(call.body.model).toBe('small');
+    expect(call.body.max_tokens).toBeLessThanOrEqual(1000);
+    expect(call.body.thinking).toBeUndefined();
+    expect(call.headers.get('x-api-key')).toBe('aux-key');
+  }
+  expect(await readFile(marker, 'utf8')).toBeTruthy();
+  expect(main.model).toEqual(model); expect(main.thinkingLevel).toBe(thinking); expect(main.sessionId).toBe(sessionId);
+  expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+  expect((await conductor.send('Continue.')).status).toBe('finished');
+  expect(calls.at(-1)!.url).not.toContain('aux.example.invalid');
+  expect(calls.at(-1)!.headers.get('x-api-key')).toBe('main-key');
+});
+
+it('uses the configured fork model after closing and resuming the main session', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-resume-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
+    api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key',
+    models: [{ id: 'small', contextWindow: 16000, maxTokens: 1000 }],
+  } } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  let auxCount = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    const auxiliary = String(url).includes('aux.example.invalid');
+    if (auxiliary) auxCount++;
+    const text = !auxiliary ? 'main response' : auxCount === 1
+      ? JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier', activeInstructions: '(none)' })
+      : auxCount === 2 ? 'continuation' : 'instructions';
+    return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  const selected: string[] = [];
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic resume instruction.', piCompaction: { model: 'auxiliary/small' }, onPiModelResolved: (id: string) => selected.push(id) };
+  conductor = await PiConductorAgent.create(options);
+  const agentId = conductor.agentId;
+  expect((await conductor.send('Initial task.')).status).toBe('finished');
+  await conductor.closeForResume(); conductor = undefined;
+  conductor = await PiConductorAgent.resume(agentId, options);
+  expect((await conductor.send('Resume task.')).status).toBe('finished');
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() }); main.refreshContext();
+  expect((await main.compact()).summary).toContain('continuation');
+  expect(auxCount).toBe(3);
+  expect(selected).toEqual(['anthropic/claude-sonnet-4-6', 'anthropic/claude-sonnet-4-6']);
+  expect(main.model?.provider).toBe('anthropic');
+});
+
+it('does not save a checkpoint or retry on the main model when a small auxiliary model rejects the input', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-small-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
+    api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key',
+    models: [{ id: 'small', contextWindow: 5000, maxTokens: 200 }],
+  } } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  const urls: string[] = []; const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    urls.push(String(url));
+    return urls.length === 1
+      ? new Response(textSse('initial'), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      : new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'input too long' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.', piCompaction: { model: 'auxiliary/small' }, onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('initial')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'large input '.repeat(3000), timestamp: Date.now() });
+  main.refreshContext();
+  const before = structuredClone(main.sessionManager.getBranch());
+  await expect(main.compact()).rejects.toThrow();
+  expect(main.sessionManager.getBranch()).toEqual(before);
+  expect(urls.slice(1).every(url => url.includes('aux.example.invalid'))).toBe(true);
+  expect(events.some(event => event.type === 'end' && event.outcome === 'failed')).toBe(true);
+});
+
+it('does not fall back when an auxiliary credential command fails', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-auth-failure-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
+    api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: '!printf secret >&2; exit 1',
+    models: [{ id: 'small', contextWindow: 16000, maxTokens: 1000 }],
+  } } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  const urls: string[] = []; const events: any[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    urls.push(String(url));
+    return new Response(textSse('main response'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.', piCompaction: { model: 'auxiliary/small' }, onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('initial')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() }); main.refreshContext();
+  const before = structuredClone(main.sessionManager.getBranch());
+  await expect(main.compact()).rejects.toThrow();
+  expect(main.sessionManager.getBranch()).toEqual(before);
+  expect(urls).toHaveLength(1);
+  expect(events.some(event => event.type === 'end' && event.outcome === 'failed')).toBe(true);
+  expect(JSON.stringify(events)).not.toContain('secret');
+  expect((await conductor.send('continue')).status).toBe('finished');
+});
+
+it('does not fall back when a configured compaction model is invalid', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-conductor-bad-aux-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.' };
+  await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'missing/model' } })).rejects.toThrow(/model.*not found/i);
+  await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'default' } })).rejects.toThrow(/provider\/model/);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: { api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key', models: [{ id: 'missing-limits' }] } } }));
+  await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'auxiliary/missing-limits' } })).rejects.toThrow(/contextWindow and maxTokens.*explicitly/);
 });
 
 it('aborts a pending fork request without saving an intermediate checkpoint', async () => {
@@ -498,7 +663,7 @@ it('delegates to Pi without work-state stages when disabled', async () => {
     bodies.push(JSON.parse(String(init?.body)));
     return new Response(textSse('Synthetic Pi summary.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piChunkedCompaction: { enabled: false }, onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piCompaction: { enabled: false, model: 'missing/model' }, onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic task.')).status).toBe('finished');
   main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp: Date.now() }); main.refreshContext();

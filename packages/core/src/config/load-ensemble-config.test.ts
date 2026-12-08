@@ -193,23 +193,25 @@ describe('parseEnsembleConfig', () => {
     ).toThrow(/acp\.models\.high\.model must be a non-empty string/);
   });
 
-  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '32000'])(
-    'rejects an invalid conductor compaction chunk budget %s',
-    (chunkTokens) => {
-      expect(() =>
-        parseEnsembleConfig({
-          conductor: { pi: { chunkedCompaction: { chunkTokens } } },
-        }),
-      ).toThrow(/conductor\.pi\.chunkedCompaction\.chunkTokens/);
-    },
-  );
+  it('rejects legacy compaction settings instead of silently enabling it', () => {
+    expect(() => parseEnsembleConfig({ conductor: { pi: { chunkedCompaction: { enabled: false } } } }))
+      .toThrow(/chunkedCompaction.*migrate.*compaction/);
+    expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { chunkTokens: 100 } } } }))
+      .toThrow(/compaction\.chunkTokens.*removed/);
+  });
+
+  it.each(['', 'model', '/model', 'provider/', 42])('rejects invalid auxiliary model %s', (model) => {
+    for (const key of ['extraction', 'compaction']) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { [key]: { model } } } })).toThrow(/provider\/model/);
+    }
+  });
 
   it('rejects a non-boolean conductor compaction toggle', () => {
     expect(() =>
       parseEnsembleConfig({
-        conductor: { pi: { chunkedCompaction: { enabled: 'yes' } } },
+        conductor: { pi: { compaction: { enabled: 'yes' } } },
       }),
-    ).toThrow(/conductor\.pi\.chunkedCompaction\.enabled/);
+    ).toThrow(/conductor\.pi\.compaction\.enabled/);
   });
 
   it('parses Phase 1 keys', () => {
@@ -224,7 +226,8 @@ describe('parseEnsembleConfig', () => {
           pi: {
             agentDir: '~/.ensemble/pi',
             projectDir: '.ensemble/pi',
-            chunkedCompaction: { enabled: false, chunkTokens: 12_000 },
+            extraction: { model: 'extract/model' },
+            compaction: { enabled: false, model: 'compact/model' },
           },
         },
         acp: {
@@ -260,7 +263,8 @@ describe('parseEnsembleConfig', () => {
         pi: {
           agentDir: '~/.ensemble/pi',
           projectDir: '.ensemble/pi',
-          chunkedCompaction: { enabled: false, chunkTokens: 12_000 },
+          extraction: { model: 'extract/model' },
+          compaction: { enabled: false, model: 'compact/model' },
         },
       },
       acp: {
@@ -342,6 +346,13 @@ describe('loadEnsembleConfig', () => {
     await mkdir(root, { recursive: true });
     await writeFile(join(root, ENSEMBLE_CONFIG_FILE), body);
   }
+
+  it('merges auxiliary model settings across user and project layers', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    extraction:\n      model: user/extract\n    compaction:\n      enabled: false\n      model: user/compact\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    extraction:\n      model: project/extract\n    compaction:\n      enabled: true\n');
+    const config = await loadEnsembleConfig(repoRoot, { userEnsembleRoot });
+    expect(config.conductor.pi).toEqual({ extraction: { model: 'project/extract' }, compaction: { enabled: true, model: 'user/compact' } });
+  });
 
   it('replaces conductor MCP selections across user and project layers, including empty arrays', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  mcp:\n    servers: [user, shared]\n');

@@ -139,46 +139,42 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
   }
   const agentDir = readString(obj.agentDir);
   const projectDir = readString(obj.projectDir);
-  let chunkedCompaction:
-    | EnsembleConductorPiConfig['chunkedCompaction']
-    | undefined;
   if (obj.chunkedCompaction !== undefined) {
-    const rawChunkedCompaction = readObject(obj.chunkedCompaction);
-    if (!rawChunkedCompaction) {
-      throw new Error('conductor.pi.chunkedCompaction must be an object');
-    }
-    const enabled = readBoolean(rawChunkedCompaction.enabled);
-    if (
-      rawChunkedCompaction.enabled !== undefined &&
-      enabled === undefined
-    ) {
-      throw new Error('conductor.pi.chunkedCompaction.enabled must be a boolean');
-    }
-    const chunkTokens = readNumber(rawChunkedCompaction.chunkTokens);
-    if (
-      rawChunkedCompaction.chunkTokens !== undefined &&
-      (!Number.isSafeInteger(chunkTokens) || (chunkTokens ?? 0) <= 0)
-    ) {
-      throw new Error(
-        'conductor.pi.chunkedCompaction.chunkTokens must be a positive safe integer',
-      );
-    }
-    chunkedCompaction = {
-      ...(enabled !== undefined ? { enabled } : {}),
-      ...(chunkTokens !== undefined ? { chunkTokens } : {}),
-    };
+    throw new Error('conductor.pi.chunkedCompaction was removed; migrate to conductor.pi.compaction and remove chunkTokens');
   }
-  if (
-    agentDir === undefined &&
-    projectDir === undefined &&
-    chunkedCompaction === undefined
-  ) {
-    return undefined;
+  const parseModel = (value: unknown, path: string) => {
+    if (value === undefined) return undefined;
+    const model = readString(value);
+    if (!model || !/^[^/\s]+\/[^\s]+$/.test(model)) {
+      throw new Error(`${path} must be a physical provider/model`);
+    }
+    return model;
+  };
+  let extraction: EnsembleConductorPiConfig['extraction'];
+  if (obj.extraction !== undefined) {
+    const rawExtraction = readObject(obj.extraction);
+    if (!rawExtraction) throw new Error('conductor.pi.extraction must be an object');
+    const model = parseModel(rawExtraction.model, 'conductor.pi.extraction.model');
+    extraction = { ...(model !== undefined ? { model } : {}) };
   }
+  let compaction: EnsembleConductorPiConfig['compaction'];
+  if (obj.compaction !== undefined) {
+    const rawCompaction = readObject(obj.compaction);
+    if (!rawCompaction) throw new Error('conductor.pi.compaction must be an object');
+    if (rawCompaction.chunkTokens !== undefined) throw new Error('conductor.pi.compaction.chunkTokens was removed');
+    const enabled = readBoolean(rawCompaction.enabled);
+    if (rawCompaction.enabled !== undefined && enabled === undefined) {
+      throw new Error('conductor.pi.compaction.enabled must be a boolean');
+    }
+    const model = parseModel(rawCompaction.model, 'conductor.pi.compaction.model');
+    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}) };
+  }
+  if (agentDir === undefined && projectDir === undefined && extraction === undefined && compaction === undefined) return undefined;
   return {
     ...(agentDir !== undefined ? { agentDir } : {}),
     ...(projectDir !== undefined ? { projectDir } : {}),
-    ...(chunkedCompaction !== undefined ? { chunkedCompaction } : {}),
+    ...(extraction !== undefined ? { extraction } : {}),
+    ...(compaction !== undefined ? { compaction } : {}),
   };
 }
 

@@ -12,7 +12,7 @@ import {
   repositoryMatchesPatterns,
   resolveOperatorAgentConfigScope,
   resolveOperatorAgentScheduling,
-  resolveOperatorAgentPiChunkedCompaction,
+  resolveOperatorAgentPiCompaction,
   resolveOperatorPath,
   validateProfileName,
 } from './operator-agent-config.js';
@@ -39,9 +39,9 @@ describe('operator-agent config', () => {
         '    model: common-model',
         '  pi:',
         '    agentDir: ~/.ensemble/pi',
-        '    chunkedCompaction:',
+        '    compaction:',
         '      enabled: true',
-        '      chunkTokens: 24000',
+        '      model: shared/model',
         '  mcp:',
         '    servers:',
         '      - shared',
@@ -57,8 +57,8 @@ describe('operator-agent config', () => {
         '    pi:',
         '      projectDir: pi',
         '      skills: false',
-        '      chunkedCompaction:',
-        '        chunkTokens: 12000',
+        '      compaction:',
+        '        model: profile/model',
         '    mcp:',
         '      servers:',
         '        - github',
@@ -73,7 +73,7 @@ describe('operator-agent config', () => {
         conductor: { backend: 'pi', model: 'common-model' },
         pi: {
           agentDir: '~/.ensemble/pi',
-          chunkedCompaction: { enabled: true, chunkTokens: 24000 },
+          compaction: { enabled: true, model: 'shared/model' },
         },
         mcp: { servers: ['shared'] },
       },
@@ -87,7 +87,7 @@ describe('operator-agent config', () => {
           pi: {
             projectDir: 'pi',
             skills: false,
-            chunkedCompaction: { chunkTokens: 12000 },
+            compaction: { model: 'profile/model' },
           },
           mcp: { servers: ['github'] },
         },
@@ -95,30 +95,26 @@ describe('operator-agent config', () => {
     });
   });
 
-  it('resolves operator chunked compaction settings by profile field', () => {
-    expect(
-      resolveOperatorAgentPiChunkedCompaction(
-        { enabled: false, chunkTokens: 24_000 },
-        { enabled: true },
-      ),
-    ).toEqual({ enabled: true, chunkTokens: 24_000 });
-    expect(resolveOperatorAgentPiChunkedCompaction()).toEqual({
-      enabled: true,
-    });
+  it('resolves operator compaction settings by profile field', () => {
+    expect(resolveOperatorAgentPiCompaction({ enabled: false, model: 'shared/model' }, { enabled: true }))
+      .toEqual({ enabled: true, model: 'shared/model' });
+    expect(resolveOperatorAgentPiCompaction({ model: 'shared/model' }, { model: 'profile/model' }))
+      .toEqual({ enabled: true, model: 'profile/model' });
+    expect(resolveOperatorAgentPiCompaction()).toEqual({ enabled: true });
   });
 
-  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '32000'])(
-    'rejects an invalid operator compaction chunk budget %s',
-    (chunkTokens) => {
-      expect(() =>
-        parseOperatorAgentConfiguration({
-          version: 1,
-          common: { pi: { chunkedCompaction: { chunkTokens } } },
-          profiles: {},
-        }),
-      ).toThrow(/chunkedCompaction\.chunkTokens/);
-    },
-  );
+  it('rejects legacy compaction settings with migration guidance', () => {
+    for (const config of [
+      { common: { pi: { chunkedCompaction: { enabled: false } } }, profiles: {} },
+      { profiles: { work: { pi: { chunkedCompaction: { enabled: false } } } } },
+    ]) {
+      expect(() => parseOperatorAgentConfiguration({ version: 1, ...config })).toThrow(/chunkedCompaction.*migrate.*compaction/);
+    }
+  });
+
+  it.each(['', 'model', '/model', 'provider/', 42])('rejects invalid compaction model %s', model => {
+    expect(() => parseOperatorAgentConfiguration({ version: 1, common: { pi: { compaction: { model } } }, profiles: {} })).toThrow();
+  });
 
   it('keeps the default namespace for explicit default paths and symlink aliases', async () => {
     userRoot = await mkdtemp(join(tmpdir(), 'ensemble-operator-config-identity-'));

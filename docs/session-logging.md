@@ -354,7 +354,6 @@ let part = await call('extract_session_range', {
   snapshotId, // 省略すると新しい snapshot
   workUnitStartEntryId: units[0].startEntryId,
   focus: '決定事項とその根拠',
-  model: 'provider/model',
 });
 let json = '';
 while (true) {
@@ -372,9 +371,9 @@ const { snapshotId: evidenceSnapshotId, logicalRange, actualRange, findings } = 
 
 作業単位の代わりに `startEntryId` と `endEntryId` を両方指定できます。`actualRange` は call/result を保つため `logicalRange` より広がることがあります。巨大な entry も含め、system instruction・focus・出力予約を考慮した推定 token 予算で分割し、各 chunk の自由文 findings を順に返します。各 finding は同じ chunk から検証した entry ID を少なくとも一つ持ちます。結果の `snapshotId` は入力で指定したもの、または新規に開いた snapshot の ID です（snapshot の失効・退避条件は上記と同じです）。意味的な重複排除や全体再要約は行いません。入力予算は Pi の文字数ベース推定であり provider の厳密な tokenizer 上限を保証しません。context window / max output が不明・0・不足の場合は生成前にエラーです。`models.json` の custom model には両値を model 定義または `modelOverrides` で明示してください。
 
-`model` は直接指定する物理 `provider/model` です。組み込み catalog と user/project `models.json` の model・override を専用 context で解決し、conductor の既定モデルで上書きしません。extension を抽出のために再実行しないため、extension のみが登録する model は専用 catalog に入りません。catalog 内で virtual と確認できる model は説明付きで拒否し、catalog にない指定はモデル解決エラーです。virtual routing とその認証は [#1063](https://github.com/otolab/agents-ensemble/issues/1063) の対象です。
+抽出先は `conductor.pi.extraction.model` の物理 `provider/model` で決めます。省略時は conductor 起動時のモデル設定を使い、ツール呼び出しで変更できません。既定モデルが virtual または custom model の `contextWindow` / `maxTokens` を欠く場合、抽出はエラーになり、別モデルへ自動で切り替えません。組み込み catalog と user/project `models.json` の model・override を専用 context で解決します。extension を抽出のために再実行しないため、extension のみが登録する model は専用 catalog に入りません。catalog 内で virtual と確認できる model は説明付きで拒否し、catalog にない指定はモデル解決エラーです。virtual routing とその認証は [#1063](https://github.com/otolab/agents-ensemble/issues/1063) の対象です。
 
-各新規抽出は conductor と同じ user/project 設定・auth file・環境と認証解決を使いますが、実行中 conductor の可変 runtime と key を共有しません。conductor 起動時だけに渡された明示 API key は同じ provider でも引き継がれません。必要な認証は通常の Pi user/project 設定やログインで用意してください。project OAuth は既存 conductor と同様に拒否し、user OAuth は Pi が必要に応じ refresh します。Pi の `openai-codex` OAuth-only provider に project API key / command を指定した fixture では、通常 conductor と抽出の両方が request auth を解決できませんでした。これは実 provider・OAuth refresh の検証結果ではなく、他の OAuth-only provider や全設定への一般化でもありません。
+各新規抽出は conductor と同じ user/project 設定・auth file・環境と認証解決を使いますが、実行中 conductor の可変 runtime と key を共有しません。各抽出で Pi resource を読み直すため、固定されたモデル ID でも `models.json` の `baseUrl` や認証設定の変更によって実際の接続先は変わり得ます。Ensemble と Pi の project 設定はそれぞれ user 設定を上書きできます。conductor 起動時だけに渡された明示 API key は同じ provider でも引き継がれません。必要な認証は通常の Pi user/project 設定やログインで用意してください。project OAuth は既存 conductor と同様に拒否し、user OAuth は Pi が必要に応じ refresh します。Pi の `openai-codex` OAuth-only provider に project API key / command を指定した fixture では、通常 conductor と抽出の両方が request auth を解決できませんでした。これは実 provider・OAuth refresh の検証結果ではなく、他の OAuth-only provider や全設定への一般化でもありません。
 
 全 chunk の成功と根拠検査、専用 context の credential write 終結後にだけ結果を保持します。abort・session 終了・cleanup 失敗では部分結果を配送しません。同期 credential command は既存 timeout まで実行され得るため、即時中断は保証しません。session 終了は進行中の抽出に中断を伝え、その応答と cleanup を待ちます。provider が中断に応じない場合は終了が遅れることがあります。結果は session-local に最大4件、無使用10分で失効し、必要なら LRU で早期退避します。これは件数制限であり結果のメモリ量上限ではありません。`fragment` は結果全体の JSON 文字列で、UTF-16 offset 順に連結後に parse します。各応答は JSON escape と Pi adapter envelope を含めて16 KiB以下です。`cursor` は次の断片、`replayCursor` は同じ断片の再試行に使い、cursor の呼び出しには他の引数を混ぜません。再試行は runtime、credential command、LLM を再実行しません。失効・終了後は新しく抽出が必要です。
 

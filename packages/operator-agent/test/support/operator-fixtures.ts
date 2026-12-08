@@ -36,9 +36,9 @@ export async function writeOperatorSettings(
   backend: 'pi' | 'cursor',
   reasoning?: string,
   mcp?: { common?: string[]; profile?: string[] },
-  piChunkedCompaction?: {
-    common?: { enabled?: boolean; chunkTokens?: number };
-    profile?: { enabled?: boolean; chunkTokens?: number };
+  piCompaction?: {
+    common?: { enabled?: boolean; model?: string };
+    profile?: { enabled?: boolean; model?: string };
   },
 ): Promise<void> {
   const model = backend === 'pi' ? 'smoke-model' : 'cursor-model';
@@ -54,19 +54,11 @@ export async function writeOperatorSettings(
       ...(reasoning ? [`    reasoning: ${reasoning}`] : []),
       '  pi:',
       '    agentDir: pi-user',
-      ...(piChunkedCompaction?.common
+      ...(piCompaction?.common
         ? [
-            '    chunkedCompaction:',
-            ...(piChunkedCompaction.common.enabled !== undefined
-              ? [
-                  `      enabled: ${piChunkedCompaction.common.enabled}`,
-                ]
-              : []),
-            ...(piChunkedCompaction.common.chunkTokens !== undefined
-              ? [
-                  `      chunkTokens: ${piChunkedCompaction.common.chunkTokens}`,
-                ]
-              : []),
+            '    compaction:',
+            ...(piCompaction.common.enabled !== undefined ? [`      enabled: ${piCompaction.common.enabled}`] : []),
+            ...(piCompaction.common.model !== undefined ? [`      model: ${piCompaction.common.model}`] : []),
           ]
         : []),
       ...(mcp?.common !== undefined
@@ -87,19 +79,11 @@ export async function writeOperatorSettings(
       '        - Profile operator guidance.',
       '    pi:',
       '      projectDir: pi-project',
-      ...(piChunkedCompaction?.profile
+      ...(piCompaction?.profile
         ? [
-            '      chunkedCompaction:',
-            ...(piChunkedCompaction.profile.enabled !== undefined
-              ? [
-                  `        enabled: ${piChunkedCompaction.profile.enabled}`,
-                ]
-              : []),
-            ...(piChunkedCompaction.profile.chunkTokens !== undefined
-              ? [
-                  `        chunkTokens: ${piChunkedCompaction.profile.chunkTokens}`,
-                ]
-              : []),
+            '      compaction:',
+            ...(piCompaction.profile.enabled !== undefined ? [`        enabled: ${piCompaction.profile.enabled}`] : []),
+            ...(piCompaction.profile.model !== undefined ? [`        model: ${piCompaction.profile.model}`] : []),
           ]
         : []),
       ...(mcp?.profile !== undefined

@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type {
   ConductorBackend,
-  ConductorPiChunkedCompactionOptions,
+  ConductorPiCompactionOptions,
 } from '@agents-ensemble/core/operator-runtime';
 
 export const OPERATOR_AGENT_CONFIG_FILE = 'operator-agents.config.yaml';
@@ -24,13 +24,13 @@ export interface OperatorAgentSettings {
 
 export interface OperatorAgentPiCommonConfig {
   agentDir?: string;
-  chunkedCompaction?: ConductorPiChunkedCompactionOptions;
+  compaction?: ConductorPiCompactionOptions;
 }
 
 export interface OperatorAgentPiProfileConfig {
   projectDir?: string;
   skills?: boolean;
-  chunkedCompaction?: ConductorPiChunkedCompactionOptions;
+  compaction?: ConductorPiCompactionOptions;
 }
 
 export interface OperatorAgentMcpConfig {
@@ -374,14 +374,14 @@ export function resolveOperatorAgentScheduling(
   };
 }
 
-export function resolveOperatorAgentPiChunkedCompaction(
-  common?: ConductorPiChunkedCompactionOptions,
-  profile?: ConductorPiChunkedCompactionOptions,
-): ConductorPiChunkedCompactionOptions {
-  const chunkTokens = profile?.chunkTokens ?? common?.chunkTokens;
+export function resolveOperatorAgentPiCompaction(
+  common?: ConductorPiCompactionOptions,
+  profile?: ConductorPiCompactionOptions,
+): ConductorPiCompactionOptions {
+  const model = profile?.model ?? common?.model;
   return {
     enabled: profile?.enabled ?? common?.enabled ?? true,
-    ...(chunkTokens !== undefined ? { chunkTokens } : {}),
+    ...(model !== undefined ? { model } : {}),
   };
 }
 
@@ -463,18 +463,13 @@ function parseCommonPi(
   source: string,
 ): OperatorAgentPiCommonConfig {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['agentDir', 'chunkedCompaction'], source);
+  if (record.chunkedCompaction !== undefined) throw new Error(`Invalid ${source}.chunkedCompaction: migrate to compaction and remove chunkTokens.`);
+  assertOnlyKeys(record, ['agentDir', 'compaction'], source);
   const agentDir = optionalString(record.agentDir, `${source}.agentDir`, source);
-  const chunkedCompaction =
-    record.chunkedCompaction === undefined
-      ? undefined
-      : parsePiChunkedCompaction(
-          record.chunkedCompaction,
-          `${source}.chunkedCompaction`,
-        );
+  const compaction = record.compaction === undefined ? undefined : parsePiCompaction(record.compaction, `${source}.compaction`);
   return {
     ...(agentDir ? { agentDir } : {}),
-    ...(chunkedCompaction ? { chunkedCompaction } : {}),
+    ...(compaction ? { compaction } : {}),
   };
 }
 
@@ -483,7 +478,8 @@ function parseProfilePi(
   source: string,
 ): OperatorAgentPiProfileConfig {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['projectDir', 'skills', 'chunkedCompaction'], source);
+  if (record.chunkedCompaction !== undefined) throw new Error(`Invalid ${source}.chunkedCompaction: migrate to compaction and remove chunkTokens.`);
+  assertOnlyKeys(record, ['projectDir', 'skills', 'compaction'], source);
   const projectDir = optionalString(
     record.projectDir,
     `${source}.projectDir`,
@@ -492,44 +488,27 @@ function parseProfilePi(
   if (record.skills !== undefined && typeof record.skills !== 'boolean') {
     throw new Error(`Invalid ${source}.skills: expected a boolean.`);
   }
-  const chunkedCompaction =
-    record.chunkedCompaction === undefined
-      ? undefined
-      : parsePiChunkedCompaction(
-          record.chunkedCompaction,
-          `${source}.chunkedCompaction`,
-        );
+  const compaction = record.compaction === undefined ? undefined : parsePiCompaction(record.compaction, `${source}.compaction`);
   return {
     ...(projectDir ? { projectDir } : {}),
     ...(record.skills !== undefined ? { skills: record.skills } : {}),
-    ...(chunkedCompaction ? { chunkedCompaction } : {}),
+    ...(compaction ? { compaction } : {}),
   };
 }
 
-function parsePiChunkedCompaction(
-  value: unknown,
-  source: string,
-): ConductorPiChunkedCompactionOptions {
+function parsePiCompaction(value: unknown, source: string): ConductorPiCompactionOptions {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['enabled', 'chunkTokens'], source);
+  assertOnlyKeys(record, ['enabled', 'model'], source);
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
     throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
   }
-  if (
-    record.chunkTokens !== undefined &&
-    (typeof record.chunkTokens !== 'number' ||
-      !Number.isSafeInteger(record.chunkTokens) ||
-      record.chunkTokens <= 0)
-  ) {
-    throw new Error(
-      `Invalid ${source}.chunkTokens: expected a positive safe integer.`,
-    );
+  const model = optionalString(record.model, 'model', source);
+  if (model !== undefined && !/^[^/\s]+\/[^\s]+$/.test(model)) {
+    throw new Error(`Invalid ${source}.model: expected a physical provider/model.`);
   }
   return {
     ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
-    ...(record.chunkTokens !== undefined
-      ? { chunkTokens: record.chunkTokens }
-      : {}),
+    ...(model !== undefined ? { model } : {}),
   };
 }
 

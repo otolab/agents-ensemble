@@ -4063,14 +4063,18 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
-  it('registers Pi history tools and restores a recorded work unit through their Pi adapter', async () => {
+  it.each(['conductor', 'configured'] as const)('extracts through the Pi adapter using the %s model', async (selection) => {
     let tools: ConductorAgentCreateOptions['customTools'];
+    if (selection === 'configured') {
+      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+      await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'conductor:\n  pi:\n    extraction:\n      model: fixture/chosen\n');
+    }
     mockCreatePiRangeExtractionContext.mockImplementationOnce(async (options, signal) => {
       const { projectDir } = resolvePiResourceRoots(options);
       await mkdir(projectDir, { recursive: true });
       await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { fixture: {
         api: 'openai-completions', baseUrl: 'https://example.invalid/v1', apiKey: '!printf fixture-key',
-        models: [{ id: 'model', contextWindow: 4096, maxTokens: 512 }],
+        models: [{ id: 'model', contextWindow: 4096, maxTokens: 512 }, { id: 'chosen', contextWindow: 4096, maxTokens: 512 }],
       } } }));
       const actual = await vi.importActual<typeof import('./pi-range-extraction-model.js')>('./pi-range-extraction-model.js');
       return actual.createPiRangeExtractionContext(options, signal);
@@ -4090,6 +4094,7 @@ process.stdin.on('data', chunk => {
     vi.stubGlobal('fetch', fetchMock);
     mockCreate.mockImplementationOnce(async (agentOptions) => {
       tools = agentOptions.customTools;
+      agentOptions.onPiModelResolved?.('fixture/model');
       return {
         agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage(),
       } as any;
@@ -4152,7 +4157,7 @@ process.stdin.on('data', chunk => {
       const messages = pages.flatMap((page) => page.messages);
       expect(messages.map((entry: any) => entry.entryId)).toEqual(['a', hugeId, 'large', endId]);
       expect(messages[2].entry.message.content[0].text).toBe(huge);
-      let extracted = await invoke(extract, { snapshotId, workUnitStartEntryId: unit.startEntryId, focus: 'decisions', model: 'fixture/model' });
+      let extracted = await invoke(extract, { snapshotId, workUnitStartEntryId: unit.startEntryId, focus: 'decisions' });
       let extractedText = '';
       const replayCursor = extracted.replayCursor;
       const requestCount = fetchMock.mock.calls.length;
@@ -4168,6 +4173,8 @@ process.stdin.on('data', chunk => {
       await invoke(extract, { cursor: replayCursor });
       expect(fetchMock).toHaveBeenCalledTimes(requestCount);
       expect(mockCreatePiRangeExtractionContext).toHaveBeenCalledOnce();
+      expect(mockCreatePiRangeExtractionContext.mock.calls[0]![0].modelId).toBe(selection === 'configured' ? 'fixture/chosen' : 'fixture/model');
+      expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).model).toBe(selection === 'configured' ? 'chosen' : 'model');
       return { runId: 'history', status: 'finished', result: 'done' };
     });
     await runConductorSession({
@@ -4401,7 +4408,7 @@ process.stdin.on('data', chunk => {
           pi: {
             agentDir: '~/.custom-pi',
             projectDir: '.custom-project-pi',
-            chunkedCompaction: { enabled: false, chunkTokens: 16_000 },
+            compaction: { enabled: false, model: 'fixture/model' },
           },
         },
       },
@@ -4416,7 +4423,7 @@ process.stdin.on('data', chunk => {
           agentDir: join(homedir(), '.custom-pi'),
           projectDir: join(repoRoot, '.custom-project-pi'),
         },
-        piChunkedCompaction: { enabled: false, chunkTokens: 16_000 },
+        piCompaction: { enabled: false, model: 'fixture/model' },
       }),
     );
   });

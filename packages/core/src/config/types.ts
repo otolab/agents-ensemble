@@ -26,11 +26,11 @@ export interface EnsembleAcpPiConfig {
   runtime?: AcpPiRuntime;
 }
 
-export interface EnsemblePiChunkedCompactionConfig {
+export interface EnsemblePiCompactionConfig {
   /** Defaults to enabled. */
   enabled?: boolean;
-  /** @deprecated Accepted for compatibility but ignored; remove this setting. */
-  chunkTokens?: number;
+  /** Physical provider/model used by the work-state fork. */
+  model?: string;
 }
 
 /** Model catalog entry after all config layers have been merged. */
@@ -51,8 +51,10 @@ export interface EnsembleConductorPiConfig {
   agentDir?: string;
   /** Pi の project resource root。絶対パスまたは repoRoot 基準の相対パス。 */
   projectDir?: string;
+  /** 抽出先。省略時は conductor のモデル設定を使う。 */
+  extraction?: { model?: string };
   /** work-state compaction の設定。無効時は Pi 標準に委ねる。 */
-  chunkedCompaction?: EnsemblePiChunkedCompactionConfig;
+  compaction?: EnsemblePiCompactionConfig;
 }
 
 export interface EnsembleConductorConfig {

@@ -1,4 +1,4 @@
-import { type Usage } from '@earendil-works/pi-ai';
+import { type Model, type Usage } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   estimateTokens,
@@ -26,6 +26,7 @@ const WORK_STATE_STAGE_MAX_TOKENS = { topics: 5_120, continuation: 2_048, instru
 /** New history-fork path. It never falls back to a different summarizer. */
 export function createForkedWorkStateCompactionExtension(options: {
   getSession: () => AgentSession | undefined;
+  model?: Model<any>;
   createSession: (branch: SessionBeforeCompactEvent['branchEntries'], leafId: string) => Promise<AgentSession>;
   onCompactionEvent?: (event: ConductorCompactionEvent) => void;
   failureState?: ChunkedCompactionFailureState;
@@ -47,7 +48,7 @@ export function createForkedWorkStateCompactionExtension(options: {
         assertCompactionBranch(session, branch);
         // Used only to map Pi's cut to real branch entries, not as a substitute
         // for the forked session's request pipeline.
-        const fork = await buildCompactionForkContext({ session, branch, modelRegistry: context.modelRegistry, signal: event.signal });
+        const fork = await buildCompactionForkContext({ session, branch, modelRegistry: context.modelRegistry, signal: event.signal, model: options.model });
         const scope = await buildWorkStateScope({ session, branch, preparation, prefix: fork.prefix });
         assertCompactionBranch(session, branch);
         const branchSession = await options.createSession(branch, leafId);
