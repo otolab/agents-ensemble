@@ -16,7 +16,12 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
+import {
+  runSessionTimelineCommand,
+  type SessionTimelineCommandOptions,
+} from './session-timeline-command.js';
 import { resolveEnsemblePaths } from '@agents-ensemble/core/operator-runtime';
 import type {
   WorkerSessionFailure,
@@ -1110,70 +1115,100 @@ describe('ensemble session commands', () => {
       );
       await writeFile(summaryPath, `${invalidSummary.content}\n`, 'utf8');
 
-      const json = runCli([
-        'session',
-        'timeline',
-        conductorAgentId,
-        '--repo-root',
+      const assertJson = (stdout: string) => {
+        const output = JSON.parse(stdout);
+        expect(output.sources.sessionSummary).toMatchObject({
+          status: 'unavailable',
+          path: summaryPath,
+          reason: invalidSummary.reason,
+        });
+        expect(output.sources.sendCorrelation).toMatchObject({
+          status: 'unavailable',
+          reason:
+            'Pi sendCount は run ごとに再利用されます。対象 run の有効な時間窓を示す SessionSummary がないため provider history と照合しません。',
+        });
+        expect(output.sessionSummary).toBeNull();
+        expect(output.sendTimeline).toEqual([]);
+        expect(output.uncorrelatedProviderMessages).toMatchObject([
+          {
+            sendCount: 1,
+            inbound: 'Local fixture inbound api_key=fixture-api-key-653',
+          },
+        ]);
+      };
+      const assertText = (stdout: string) => {
+        expect(stdout).toContain(
+          `SessionSummary: 読取不能: ${invalidSummary.reason}`,
+        );
+        expect(stdout).toContain(
+          'send 番号の照合: Pi sendCount は run ごとに再利用されます。対象 run の有効な時間窓を示す SessionSummary がないため provider history と照合しません。',
+        );
+        expect(stdout).toContain(
+          '今回の run と send 番号を照合していない provider history:',
+        );
+        const [timelineText, uncorrelatedText] = stdout.split(
+          '今回の run と send 番号を照合していない provider history:',
+        );
+        expect(timelineText).not.toContain(
+          'Local fixture inbound api_key=fixture-api-key-653',
+        );
+        expect(uncorrelatedText).toContain(
+          'Local fixture inbound api_key=fixture-api-key-653',
+        );
+      };
+
+      const options = {
         repoRoot,
-        '--summary',
-        summaryPath,
-        '--json',
-      ]);
+        githubRepo: 'otolab/agents-ensemble',
+        summary: summaryPath,
+      };
+      const json = await runTimelineInProcess(conductorAgentId, { ...options, json: true });
+      expect(json.didExit).toBe(false);
+      expect(json.errors).toEqual([]);
+      expect(json.output).toHaveLength(1);
+      assertJson(json.output[0]);
 
-      expect(json.status).toBe(0);
-      const output = JSON.parse(json.stdout);
-      expect(output.sources.sessionSummary).toMatchObject({
-        status: 'unavailable',
-        path: summaryPath,
-        reason: invalidSummary.reason,
-      });
-      expect(output.sources.sendCorrelation).toMatchObject({
-        status: 'unavailable',
-        reason:
-          'Pi sendCount は run ごとに再利用されます。対象 run の有効な時間窓を示す SessionSummary がないため provider history と照合しません。',
-      });
-      expect(output.sessionSummary).toBeNull();
-      expect(output.sendTimeline).toEqual([]);
-      expect(output.uncorrelatedProviderMessages).toMatchObject([
-        {
-          sendCount: 1,
-          inbound: 'Local fixture inbound api_key=fixture-api-key-653',
-        },
-      ]);
+      const text = await runTimelineInProcess(conductorAgentId, options);
+      expect(text.didExit).toBe(false);
+      expect(text.errors).toEqual([]);
+      expect(text.output).toHaveLength(1);
+      assertText(text.output[0]);
 
-      const text = runCli([
-        'session',
-        'timeline',
-        conductorAgentId,
-        '--repo-root',
-        repoRoot,
-        '--summary',
-        summaryPath,
-      ]);
-
-      expect(text.status).toBe(0);
-      expect(text.stdout).toContain(
-        `SessionSummary: 読取不能: ${invalidSummary.reason}`,
-      );
-      expect(text.stdout).toContain(
-        'send 番号の照合: Pi sendCount は run ごとに再利用されます。対象 run の有効な時間窓を示す SessionSummary がないため provider history と照合しません。',
-      );
-      expect(text.stdout).toContain(
-        '今回の run と send 番号を照合していない provider history:',
-      );
-      const [timelineText, uncorrelatedText] = text.stdout.split(
-        '今回の run と send 番号を照合していない provider history:',
-      );
-      expect(timelineText).not.toContain(
-        'Local fixture inbound api_key=fixture-api-key-653',
-      );
-      expect(uncorrelatedText).toContain(
-        'Local fixture inbound api_key=fixture-api-key-653',
-      );
+      // Keep both formats as real CLI observations for two representative fixtures.
+      if (invalidSummary.name === 'malformed' || invalidSummary.name === 'unrepresentable-end') {
+        const args = ['session', 'timeline', conductorAgentId, '--repo-root', repoRoot, '--summary', summaryPath];
+        const cliJson = runCli([...args, '--json']);
+        expect(cliJson.status).toBe(0);
+        assertJson(cliJson.stdout);
+        const cliText = runCli(args);
+        expect(cliText.status).toBe(0);
+        assertText(cliText.stdout);
+      }
     }
-    // Five fixtures are each checked through two CLI subprocesses.
   }, 60_000);
+
+  it('marks malformed and invalid SessionSummary sources unavailable: action exits on a missing session', async () => {
+    const missingId = 'missing-timeline-session';
+    const result = await runTimelineInProcess(missingId, {
+      repoRoot,
+      githubRepo: 'otolab/agents-ensemble',
+    });
+
+    expect(result.didExit).toBe(true);
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toEqual([]);
+    expect(result.errors).toEqual([`No saved session found for ${missingId}.`]);
+  });
+
+  it('marks malformed and invalid SessionSummary sources unavailable: CLI exits on a missing session', () => {
+    const missingId = 'missing-timeline-session';
+    const result = runCli(['session', 'timeline', missingId, '--repo-root', repoRoot]);
+
+    expect(result.status).toBe(1);
+    expect(result.signal).toBeNull();
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain(`No saved session found for ${missingId}.`);
+  });
 
   it('warns that messages prints raw provider history which may contain secrets', () => {
     const result = runCli(['session', 'messages', '--help']);
@@ -3069,6 +3104,47 @@ describe('ensemble session commands', () => {
       sendCount: 1,
       dispatchSource: 'operator',
     });
+  }
+
+  async function runTimelineInProcess(
+    agentId: string,
+    options: SessionTimelineCommandOptions,
+  ) {
+    const previousHome = process.env.HOME;
+    const previousUserRoot = process.env.ENSEMBLE_USER_ROOT;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exitSentinel = new Error('timeline test exit sentinel');
+    let didExit = false;
+    let exitCode: number | string | null | undefined;
+    const exit = vi.spyOn(process, 'exit').mockImplementation((code) => {
+      didExit = true;
+      exitCode = code;
+      throw exitSentinel;
+    });
+    try {
+      process.env.HOME = homeRoot;
+      process.env.ENSEMBLE_USER_ROOT = userRoot;
+      try {
+        await runSessionTimelineCommand(agentId, options);
+      } catch (caught) {
+        if (caught !== exitSentinel) throw caught;
+      }
+      return {
+        output: log.mock.calls.map((args) => args[0]),
+        errors: error.mock.calls.map((args) => args[0]),
+        didExit,
+        exitCode,
+      };
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousUserRoot === undefined) delete process.env.ENSEMBLE_USER_ROOT;
+      else process.env.ENSEMBLE_USER_ROOT = previousUserRoot;
+      exit.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
   }
 
   function runCli(
