@@ -82,9 +82,11 @@ conductor の `conductor.pi.compaction` と operator-agent の `common.pi.compac
 
 既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。checkpoint 全体の約10,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。段ごとの目安は Topics 5,000、Continuation 3,000、明示指示 2,000 tokens です。
 
+ensemble 側の compaction 入力・state 診断と `extract_session_range` の分割予算には `gpt-tokenizer` の `o200k_base` による共通の文字列推定を使います。compaction の出力予約にはこの入力推定と Pi 既存の context margin / clamp を使い、利用可能な過去の assistant usage は Pi の基準に従って優先します。画像は Pi の既存予約を用いた概算です。provider 固有の framing・tokenizer・画像 token は一致を保証せず、provider usage の実測値とは別です。Pi 内部の compaction 発動・cut と adapter 内部の推定・thinking 調整は変更しないため、送信時の上限が ensemble の入力推定だけで決まるわけではありません。usage がない場合の他 backend の UTF-8 byte 近似も変更しません。
+
 旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。Topics は前 checkpoint と cut 前の新しい履歴を読み、更新した Topics・cut 時点の継続情報・有効な指示を中間 state として後段へ渡します。Continuation と明示指示はその state と保持 suffix を読み、最新の完了・取消・方針変更を反映します。本体の履歴・保持は変更しません。後段の cache hit は full prefix と同等とは限らず、段ごとに観測します。
 
-各段の入力は指示・tools・中間 state を含む選択後の fork context と出力要求に対し、モデルの context window と Pi SDK の推定・余裕を使って調整します。選択前の全文 usage は編集後の入力には流用しません。推定は provider の実測や上限保証ではありません。長大な保持 suffix、不可分の入力、provider や thinking の仕様により必要な余地が不足すると失敗し得ます。
+各段の入力は指示・tools・中間 state を含む選択後の fork context と出力要求に対し、モデルの context window、共通推定と Pi SDK の余裕を使って調整します。選択前の全文 usage は編集後の入力には流用しません。推定は provider の実測や上限保証ではありません。長大な保持 suffix、不可分の入力、provider や thinking の仕様により必要な余地が不足すると失敗し得ます。
 
 生成段が失敗した場合は後続を呼ばず、先に成功した結果を残して compaction を完了します。Continuation と明示指示の `length` 出力は不完全と明示して残し、Topics は構造と参照の検証を通る結果だけを使います。Topics が使えない場合は要約なしで完了します。別モデルや別の要約方式には自動で切り替えません。checkpoint と活動ログには失敗を表示し、現在の依頼や継続に必要な指示も欠落し得るため、作業再開前に原文を確認するよう案内します。Pi conductor は `list_work_units` と `read_session_range` で必要な範囲を読み戻せます。これらのツールがない利用先ではオペレータに回復を求めます。手順は [セッション記録](session-logging.md#pi-conductor-から作業単位と記録区間を読む)を参照してください。
 

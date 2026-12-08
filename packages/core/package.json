@@ -51,6 +51,7 @@
     "@gotgenes/pi-permission-system": "npm:@otolab/pi-permission-system@46.1.1-otolab.0",
     "@modular-prompt/core": "0.3.0",
     "@yuru7/pi-sandbox": "0.5.0",
+    "gpt-tokenizer": "4.1.2",
     "js-yaml": "4.1.0",
     "pi-acp": "npm:@otolab/pi-acp@0.0.35-otolab.3",
     "pi-acp-builtin": "npm:@otolab/pi-acp@0.0.35-otolab.3",
