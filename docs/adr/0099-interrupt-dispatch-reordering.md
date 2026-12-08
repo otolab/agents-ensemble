@@ -19,10 +19,10 @@ operator の意図は、失敗した指示を自動的に再実行すること�
 - `interrupt` は dispatch の順番を入れ替える操作であり、失敗復旧や指示の自動再実行ではない。順番入替を開始する時点から、後続と中断 batch の再 dispatch を dispatch hold で止め、interrupt 入力を先に扱う。
 - 処理中の send を cancel し、**対象 attempt と interrupt による中断結果の対応を確認してから**、その batch を保留する。queue に interrupt があるだけでは対応の根拠にならない。完了済み batch は再送せず、結果不明・対応不明を interrupt による中断と推定しない。同じ logical batch を重複して保留しない。
 - cancel が使えない、または失敗した場合は、現行の警告付き `next` fallback を維持する。進行中 batch は継続し、中断・保留扱いにしない。interrupt 入力はその終了後に処理し、その間の後続は hold で止める。
-- すでに有効な hold は維持する。interrupt の処理完了を解除の合図にせず、既存の明示解除手段を使う。自動解除や新しい確認操作は設けない。既存の hold 例外は維持する。
+- すでに有効な hold は維持する。interrupt の処理完了を解除の合図にせず、既存の明示解除手段を使う。自動解除や新しい確認操作は設けない。既存の hold 例外は維持する。hold の継続は既存の operator 向け reminder で通知する（既定では開始から約 30 分後以降であり、conductor への通知ではない）。
 - 処理中の interrupt 入力も後続の interrupt で中断対象になる。中断された入力は破棄せず、その batch を保留する。明示解除後は保留 batch 同士の元の順序を維持し、通常の後続 batch より先に戻す。選択と送信は残る gate や hold に従う。
 
-例えば、batch A の処理中に interrupt B が入り、B の処理中に interrupt C が入った場合、C を先に扱う。A と B は保留し、hold の明示解除後は **A → B → 通常の後続**の順に戻す。これは C が A や B を取り消すという意味ではない。
+例えば、batch A の処理中に interrupt B が入り、B の処理中に interrupt C が入った場合、C を先に扱う。A と B は保留し、hold の明示解除後は **A → B → 通常の後続**の順に戻す。これは C が A や B を取り消すという意味ではない。この順序は保留 batch と hold 対象の後続についてのものであり、hold 中に新着する通常の `next` を含む operator message は既存の例外として hold を通る。一方、すでに中断・保留した operator message batch は明示解除まで待つ。
 
 ### 保留 batch の再 dispatch
 
@@ -35,7 +35,7 @@ cancel の結果だけで provider 内の処理や tool の副作用がなかっ
 
 ### 対象外
 
-operator-agent と run はこの ADR では扱わない。
+operator-agent と run はこの ADR では扱わない。初回 `initialPrompt` も扱わない。
 
 ### 既存の判断への影響
 
