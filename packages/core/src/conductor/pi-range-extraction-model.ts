@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai';
 import { createPiConductorAuthContext } from './conductor-pi-auth.js';
+import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel } from './pi-auxiliary-model.js';
 import { resolvePiModelConfigFromResources, sanitizePiAssistantMessage } from './pi-conductor-agent.js';
 import { loadPiResources, type PiResourceLoaderOptions, type PiResources } from './pi-resource-loader.js';
 
@@ -23,18 +24,9 @@ export async function resolvePiRangeExtractionModel(
     { cwd: options.cwd, pi: options.pi, home: options.home, env: options.env, modelId: options.modelId },
     resources, authContext,
   );
-  if (resolved.model.api === 'pi-virtual') {
-    throw new Error('Virtual models are not supported for session range extraction; select a physical provider/model directly.');
-  }
-  // Pi supplies defaults for omitted custom model limits. They are useful for
-  // ordinary chat but are not known limits for bounded history extraction.
-  const config = resources.models.providers[provider];
-  const definition = config?.models?.find((candidate) => candidate.id === id);
-  const override = config?.modelOverrides?.[id];
-  if (definition && ((override?.contextWindow ?? definition.contextWindow) === undefined ||
-      (override?.maxTokens ?? definition.maxTokens) === undefined)) {
-    throw new Error('Extraction model contextWindow and maxTokens must be explicitly configured for a custom model.');
-  }
+  assertPiAuxiliaryPhysicalModel(resolved.model.api, 'Extraction');
+  // Pi defaults are not known limits for bounded history extraction.
+  assertPiAuxiliaryCustomLimits(resources.models, provider, id, 'Extraction');
   return resolved;
 }
 

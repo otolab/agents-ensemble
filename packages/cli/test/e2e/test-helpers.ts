@@ -12,7 +12,7 @@ export const CLI_ENTRY = join(
 
 export async function runEnsembleCli(
   args: string[],
-  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string } = {},
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -20,6 +20,7 @@ export async function runEnsembleCli(
       [CLI_ENTRY, ...args],
       {
         env: { ...process.env, ...options.env },
+        cwd: options.cwd,
         maxBuffer: 10 * 1024 * 1024,
         timeout: options.timeoutMs,
       },

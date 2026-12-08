@@ -1009,12 +1009,19 @@ const doctorCheck = doctor
     async (
       request: string[],
       options: { json?: boolean; repoRoot: string },
+      command: Command,
     ) => {
       try {
+        // Commander assigns this shared option to the parent even after
+        // `check`. Prefer that explicit value over the child's cwd default.
+        const parent = command.parent;
+        const repoRoot = parent?.getOptionValueSource('repoRoot') === 'cli'
+          ? parent.opts<{ repoRoot: string }>().repoRoot
+          : options.repoRoot;
         const report = await runDoctorCheckCommand({
           request,
           json: options.json,
-          repoRoot: resolve(options.repoRoot),
+          repoRoot: resolve(repoRoot),
         });
         process.exitCode = report.exitCode;
       } catch {

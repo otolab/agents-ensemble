@@ -2,7 +2,8 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { DEFAULT_JUDGE_MAX_TOKENS, judgeBuiltinOperation, validJudgeMaxTokens, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
+import { judgeBuiltinOperation, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
+import { JUDGE_CONFIG_MAX_BYTES, parseJudgeConfiguration } from './configuration.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
@@ -49,13 +50,8 @@ type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
 function configuration(): { provider: string; model: string; timeoutMs: number; maxTokens: number } | undefined {
   try {
     const path = join(getAgentDir(), 'extensions', NAME, 'config.json');
-    if (statSync(path).size > 16_384) return undefined;
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    const { provider, model, timeoutMs = 15_000, maxTokens = DEFAULT_JUDGE_MAX_TOKENS } = value as Record<string, unknown>;
-    if (typeof provider !== 'string' || !provider.trim() || typeof model !== 'string' || !model.trim()
-      || typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || !validJudgeMaxTokens(maxTokens)) return undefined;
-    return { provider, model, timeoutMs, maxTokens };
+    if (statSync(path).size > JUDGE_CONFIG_MAX_BYTES) return undefined;
+    return parseJudgeConfiguration(readFileSync(path, 'utf8'));
   } catch { return undefined; }
 }
 
