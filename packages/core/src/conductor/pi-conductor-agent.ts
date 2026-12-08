@@ -94,6 +94,10 @@ import {
 } from '../pi-extensions/chunked-compaction/index.js';
 import { createCompactionBranchSession, disposeCompactionBranchSession } from '../pi-extensions/chunked-compaction/branch-session.js';
 import { aggregateCompactionProviderUsage } from '../pi-extensions/chunked-compaction/provider-usage.js';
+import { createWorkUnitReminderExtension, createWorkUnitReminderState, type WorkUnitReminderState } from './pi-work-unit-reminder.js';
+
+// The session reuses its options on in-process reconnect; release state with them.
+const workUnitReminderStates = new WeakMap<ConductorAgentCreateOptions, Map<string, WorkUnitReminderState>>();
 
 export const PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE =
   'agents-ensemble/conductor-message-history/v1';
@@ -1180,6 +1184,16 @@ async function createPiConductorSessionLocked(
     ),
   };
   let session: AgentSession | undefined;
+  let reminderState: WorkUnitReminderState | undefined;
+  if (options.customTools?.report_session_state) {
+    let states = workUnitReminderStates.get(options);
+    if (!states) {
+      states = new Map();
+      workUnitReminderStates.set(options, states);
+    }
+    reminderState = states.get(agentId) ?? createWorkUnitReminderState();
+    states.set(agentId, reminderState);
+  }
   const resourceLoaderOptions = {
     cwd: options.cwd,
     agentDir: authContext.agentDir,
@@ -1258,6 +1272,7 @@ async function createPiConductorSessionLocked(
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),
+      ...(reminderState ? [createWorkUnitReminderExtension({ getSession: () => session, state: reminderState })] : []),
       createPiCompactionTelemetryExtension(options.onCompactionEvent),
     ],
   };

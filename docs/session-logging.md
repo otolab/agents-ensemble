@@ -293,6 +293,10 @@ if (units[0]) {
 
 作業単位は `report_session_state` の call が `workUnitStart: true` を持ち、対応する toolResult が成功した場合に、その result entry から始まります。時刻は result entry、statusLine は call の引数から取得します。失敗・未着・成功か不明な result や、不正な statusLine は開始点ではありません。同じ assistant message 内の複数の宣言も、それぞれの成功 result で区別します。各単位の `startEntryId` / `endEntryId` は開始 result から次の開始 result の直前までの論理区間です。`messageCount` はその区間内の `message` と `custom_message` entry の数で、`context_edit` などは含めません。境界がない旧データでは一覧は空です。最初の境界より前も entry ID で取得できます。
 
+Pi の Issue / run conductor は、最後の成功した開始宣言から `messageCount` が 100 件を超えた場合、予定済みの次のモデル呼び出しに harness の案内を添えます。開始宣言がない場合は、active branch の先頭から同じ基準で数え、宣言のない履歴として案内します。これは原文を読み戻しやすくするための目安で、作業単位を自動で登録・分割するものではありません。100 件は内部定数であり、設定項目や厳密な上限ではありません。曖昧な toolCall ID により開始点を確定できない場合は案内を控えます。
+
+案内はモデル入力のみに追加し、transcript には保存しません。案内自体は件数に加わらず、通知だけの呼び出しも発生しません。実行中なら次のモデル呼び出し、待機中なら次の通常ラウンドが配送機会です。次の呼び出しがなければ届かず、hold・max-turns・終了を迂回しません。同じ開始点への案内はプロセス内で原則1回とし、応答が失敗した場合は次の機会に再試行します。再開後は同じ開始点について再び案内されることがあります。
+
 `readRange` の selection は作業単位の開始 ID または `{ kind: 'entries', startEntryId, endEntryId }` です。entry ID 範囲は両端を含み、非 message entry も指定できます。未知 ID、active branch 外の ID、逆順の範囲はエラーです。snapshot 中に存在する toolCall と result を分断しないよう、実際に返す `actualRange` は `logicalRange` の外へ広がることがあります。複数の組の範囲が交差する場合は連鎖して広がります。隣接する作業単位の取得結果が重複することもあります。`pageRange` は今回のページで返した実範囲です。正の `limit` は message 件数の soft 上限で、不可分の組が大きければ超過します。メタ記録だけでページングが停止することはありません。result が snapshot にない call は `toolCalls` に `absentInSnapshot` と表示し、結果を待たずに返します。
 
 同じ toolCall ID が逐次再利用された場合は、未解決の call が一つのときに result を対応づけます。同じ ID の未解決 call が複数あるときに result が届いた場合、対応先を推測しません。その snapshot の `listWorkUnits` と作業単位指定の取得は、関係する ID を持つ `PiTranscriptAmbiguousToolCallError` になります。entry ID 指定の取得は引き続き可能です。曖昧な ID の全 call / result を含む範囲と、その範囲に交差する他の組を一括で返すため、soft 上限を超えることがあります。`toolCalls` は `present` / `absentInSnapshot` / `ambiguous`、`toolResult` は `matched` / `ambiguous` / `orphanResult` / `duplicateResult` を区別します。`diagnostics` には孤立 result・重複 result・曖昧な result の entry ID と toolCall ID が含まれ、各ページで snapshot 全体の診断を返します。
