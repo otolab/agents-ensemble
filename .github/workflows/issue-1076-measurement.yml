@@ -11,14 +11,14 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      RESULT_ROOT: ${{ runner.temp }}/issue-1076-results
     steps:
       - name: Start measurement budget
         shell: bash
         run: |
+          RESULT_ROOT="$RUNNER_TEMP/issue-1076-results"
           mkdir -p "$RESULT_ROOT"
           date +%s > "$RESULT_ROOT/started.epoch"
+          echo "RESULT_ROOT=$RESULT_ROOT" >> "$GITHUB_ENV"
 
       - name: Checkout measurement tools
         uses: actions/checkout@v4
