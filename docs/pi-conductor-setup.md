@@ -488,7 +488,7 @@ node scripts/pi/bench-cached-auth.mjs
 
 Pi builtin worker と Pi conductor は同じ Pi user resource root の `auth.json` や provider 設定を使います。worker の HOME・session map・transcript もその実効 root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi/`）配下の `worker/<repoKey>/issue-<issueNumber>/<workerKey>/` に置き、設定がない場合は従来どおり user root 配下を使います。workspace は `worker/<repoKey>/workspace/<slugKey>/<workerKey>/` を使います。
 
-同梱 `@otolab/pi-acp@0.0.35-otolab.2` は Pi CLI child に `PI_CODING_AGENT_DIR=agentDir` を渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読み込みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP `available_commands_update` に変換します。extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+同梱 `@otolab/pi-acp@0.0.35-otolab.3` は Pi CLI child に `PI_CODING_AGENT_DIR=agentDir` を渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読み込みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP `available_commands_update` に変換します。extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
 Pi SDK は worker cwd の `.pi/` も project resource root として扱い、`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` を project が trust されたときだけ読み込みます。trust は `project_trust` handler や Pi の trust store による判断を優先し、それがなければ `defaultProjectTrust`（`always` / `never` / `ask`）で決まります。builtin worker の Pi CLI child は RPC mode で対話 UI を持たないため、既定値 `ask` は未 trust として扱われます。Pi SDK の同名 prompt は project `.pi/prompts/` が user `agentDir/prompts/` より優先されます。
 

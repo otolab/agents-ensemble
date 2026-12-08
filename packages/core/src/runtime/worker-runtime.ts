@@ -157,6 +157,7 @@ export class WorkerRuntime {
   private readonly confirmingHandoffs = new Set<string>();
   private readonly idleResolvers = new Set<() => void>();
   private readonly closingSessions = new WeakMap<WorkerAcpSession, Promise<void>>();
+  private readonly clearPermissionFallbacks = new WeakMap<WorkerAcpSession, () => void>();
   private readonly closedSessions = new WeakSet<WorkerAcpSession>();
   private readonly unconfirmedSessionCloses = new Set<WorkerAcpSession>();
   private attachInFlight = 0;
@@ -204,6 +205,25 @@ export class WorkerRuntime {
 
   getAttached(name: string): AttachedWorker | undefined {
     return this.residents.get(name)?.attached;
+  }
+
+  /** Select only the runtime's current resident or its explicit recreate candidate. */
+  getPermissionInputTarget(workerId: string): { workerId: string; session: WorkerAcpSession } | undefined {
+    if (this.forceShutdownRequested) return undefined;
+    for (const [name, started] of this.configuredWorkers) {
+      if (started.workerId !== workerId) continue;
+      if (this.restarting.has(name)) return undefined;
+      // While recreating, never fall back to the old resident. The candidate is
+      // published only after attach has established its session and bridge.
+      const attached = this.recreating.has(name)
+        ? this.recreating.get(name)
+        : this.failedWorkers.has(name) ? undefined : this.residents.get(name)?.attached;
+      if (!attached) return undefined;
+      const session = attached.session;
+      if (this.closingSessions.has(session) || this.closedSessions.has(session)) return undefined;
+      return { workerId, session };
+    }
+    return undefined;
   }
 
   listRunning(): WorkerStartedInfo[] {
@@ -549,6 +569,8 @@ export class WorkerRuntime {
     if (this.closedSessions.has(session)) return;
     const existing = this.closingSessions.get(session);
     if (existing) return existing;
+    this.clearPermissionFallbacks.get(session)?.();
+    this.clearPermissionFallbacks.delete(session);
     this.acpTransitionsInFlight++;
     const close = closeWorkerAcpSession(session)
       .then(() => {
@@ -991,12 +1013,21 @@ export class WorkerRuntime {
     strictResumeSessionId?: string,
   ): Promise<AttachedWorker> {
     this.acpTransitionsInFlight++;
+    const unbound = this.options.inbox.createPermissionHandler(started.workerId);
+    let fallback = unbound;
     try {
-      return await attachWorker(this.workerAttachOptions(
-        started,
-        resumeSavedSession,
-        strictResumeSessionId,
-      ));
+      const attached = await attachWorker({
+        ...this.workerAttachOptions(started, resumeSavedSession, strictResumeSessionId),
+        permissionHandler: (params) => fallback(params),
+      });
+      // Only an owned connection can be assigned to this one session. A shared
+      // injected bridge may route its fallback to a different worker/session.
+      // Before new/load succeeds, the fallback is always unbound.
+      if (this.options.ownsWorkerAcpConnections !== false) {
+        fallback = this.options.inbox.createPermissionHandler(started.workerId, attached.session);
+        this.clearPermissionFallbacks.set(attached.session, () => { fallback = unbound; });
+      }
+      return attached;
     } catch (error) {
       if (error instanceof WorkerAcpCleanupError || error instanceof AcpBridgeCleanupError) this.acpCleanupUnconfirmed = true;
       throw error;
@@ -1062,9 +1093,11 @@ export class WorkerRuntime {
     prompt: string,
     onToolActivityObserved?: () => void,
   ) {
-    return runAttachedWorkerPrompt(resident.attached, prompt, {
+    const attached = resident.attached;
+    return runAttachedWorkerPrompt(attached, prompt, {
       permissionHandler: this.options.inbox.createPermissionHandler(
         resident.workerId,
+        attached.session,
       ),
       onUpdate: (update) => {
         const sessionUpdate = update.update?.sessionUpdate;

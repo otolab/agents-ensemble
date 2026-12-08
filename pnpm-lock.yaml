@@ -99,8 +99,8 @@ importers:
         specifier: 1.6.1
         version: 1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3)
       '@gotgenes/pi-permission-system':
-        specifier: 46.1.0
-        version: 46.1.0(@earendil-works/pi-coding-agent@1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3))(@earendil-works/pi-tui@1.6.1)
+        specifier: npm:@otolab/pi-permission-system@46.1.1-otolab.0
+        version: '@otolab/pi-permission-system@46.1.1-otolab.0(@earendil-works/pi-coding-agent@1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3))(@earendil-works/pi-tui@1.6.1)'
       '@modular-prompt/core':
         specifier: 0.3.0
         version: 0.3.0
@@ -111,11 +111,11 @@ importers:
         specifier: 4.1.0
         version: 4.1.0
       pi-acp:
-        specifier: npm:@otolab/pi-acp@0.0.35-otolab.2
-        version: '@otolab/pi-acp@0.0.35-otolab.2'
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.3
+        version: '@otolab/pi-acp@0.0.35-otolab.3'
       pi-acp-builtin:
-        specifier: npm:@otolab/pi-acp@0.0.35-otolab.2
-        version: '@otolab/pi-acp@0.0.35-otolab.2'
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.3
+        version: '@otolab/pi-acp@0.0.35-otolab.3'
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -701,13 +701,6 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@gotgenes/pi-permission-system@46.1.0':
-    resolution: {integrity: sha512-BsHAXlDHMqwFT9ydeekYxfOtIJVv7Cm9yJ3D+ji9oBNTdRd6M9bwET2YRDjC/CD+9EUx18lbq5fljCr3Bwh4LQ==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      '@earendil-works/pi-coding-agent': '>=1.0.0'
-      '@earendil-works/pi-tui': '>=1.0.0'
-
   '@hono/node-server@2.1.1':
     resolution: {integrity: sha512-ELuehkj5VCBdgEw9zs+ivkKwyzzUCSQuE96YmiPvn1ECBoZCczbFXJLeEGMTYjphP6gydh4pHMqEYPVMYUVgQg==}
     engines: {node: '>=20'}
@@ -909,10 +902,17 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@otolab/pi-acp@0.0.35-otolab.2':
-    resolution: {integrity: sha512-NuCIHSlEJa/J5gtH4A3z8Fhkc670NYt3QZkFJVbK3CjIsz3GtZtvBl2H7m8P++Icqq5k9LGlZckktqGBCKfcWQ==}
+  '@otolab/pi-acp@0.0.35-otolab.3':
+    resolution: {integrity: sha512-rYzhuzRI5IrchtSvwrT2iCaQtI2EjmPdZ8ikQXNjFjWgH9vPhtmEgq83Jpi0/JNeQXhzEMvR1hxwpBeeXP89SA==}
     engines: {node: '>=20'}
     hasBin: true
+
+  '@otolab/pi-permission-system@46.1.1-otolab.0':
+    resolution: {integrity: sha512-3ikC7QRQQs02OQtCMiwf74Ygdd8LQAkSOsSBhS1P3VNBFJYxIaVMzGe83uTD7kD1T7JZQzxdIFEdBEAYBijzcg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@earendil-works/pi-coding-agent': '>=1.0.0'
+      '@earendil-works/pi-tui': '>=1.0.0'
 
   '@otolab/react-ink-textarea@0.4.1-otolab.3':
     resolution: {integrity: sha512-dYmxkB47vYXoYo4qxQJmSkiTjfcxP2T1Xkdho1lfMAbkzI7DwOp2+r8fHBKnB717KUQQgPZv49lRmIESck9DtA==}
@@ -3266,17 +3266,6 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@gotgenes/pi-permission-system@46.1.0(@earendil-works/pi-coding-agent@1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3))(@earendil-works/pi-tui@1.6.1)':
-    dependencies:
-      '@earendil-works/pi-coding-agent': 1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3)
-      '@earendil-works/pi-tui': 1.6.1
-      jsonc-parser: 3.3.1
-      tree-sitter-bash: 0.25.1
-      web-tree-sitter: 0.26.13
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - tree-sitter
-
   '@hono/node-server@2.1.1(hono@4.13.3)':
     dependencies:
       hono: 4.13.3
@@ -3437,11 +3426,22 @@ snapshots:
   '@openai/codex@0.171.0-win32-x64':
     optional: true
 
-  '@otolab/pi-acp@0.0.35-otolab.2':
+  '@otolab/pi-acp@0.0.35-otolab.3':
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
       cross-spawn: 7.0.6
       zod: 3.25.76
+
+  '@otolab/pi-permission-system@46.1.1-otolab.0(@earendil-works/pi-coding-agent@1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3))(@earendil-works/pi-tui@1.6.1)':
+    dependencies:
+      '@earendil-works/pi-coding-agent': 1.6.1(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.22.0)(zod@4.4.3)
+      '@earendil-works/pi-tui': 1.6.1
+      jsonc-parser: 3.3.1
+      tree-sitter-bash: 0.25.1
+      web-tree-sitter: 0.26.13
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - tree-sitter
 
   '@otolab/react-ink-textarea@0.4.1-otolab.3(ink@7.1.1(@types/react@19.2.2)(react@19.2.0))(react@19.2.0)':
     dependencies:

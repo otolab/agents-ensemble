@@ -44,6 +44,7 @@ import type {
 } from '../github/github-client.js';
 import type { GitHubMonitorCursor } from '../github/github-monitor-cursor.js';
 import { PermissionPipeline } from '../permission/permission-pipeline.js';
+import { encode, gateDisplay, gateFrameBody, gateInput, selectOptions, gateMetadataBody, metadataNamespace } from '../../test/fixtures/permission-title-frame.js';
 import {
   createPiConductorAuthContext,
   resolvePiConductorApiKey,
@@ -9636,6 +9637,148 @@ process.stdin.on('data', chunk => {
     );
     expect(postLoopWaitIndex).toBeGreaterThanOrEqual(0);
     expect(stopIndex).toBeGreaterThan(postLoopWaitIndex);
+  });
+
+  it('registers get_permission_input and executes it against the current worker pending', async () => {
+    let conductorTools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (agentOptions) => {
+      conductorTools = agentOptions.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    let handler: PermissionHandler | undefined;
+    const connectAcp = vi.fn(async () => ({
+      newSession: vi.fn().mockResolvedValue('worker-session'), loadSession: vi.fn(),
+      promptSession: vi.fn(async (_id: string, _prompt: string, options: { permissionHandler?: PermissionHandler }) => {
+        handler = options.permissionHandler;
+        return { stopReason: 'end_turn' };
+      }),
+      close: vi.fn().mockResolvedValue(undefined), cancelSession: vi.fn(),
+    }) as unknown as AcpBridge);
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    const pipeline = new PermissionPipeline({});
+    let pendingId: string | undefined;
+    let workerId: string | undefined;
+    const title = 'Permission Required\nshort';
+    const encoded = JSON.stringify(gateMetadataBody);
+    const raw = { sessionId: 'worker-session',
+      toolCall: { toolCallId: 'pi-ui', title, rawInput: { method: 'select', title, options: selectOptions } },
+      options: selectOptions.map((name, i) => ({ name, optionId: `choice-${i}`, kind: 'allow_once' })),
+      _meta: { [metadataNamespace]: gateMetadataBody, 'other.namespace': { value: 'preserved' } } };
+    logger.subscribe((event) => {
+      if (event.type === 'permission.pending') {
+        pendingId = event.permission.id;
+        workerId = event.permission.workerId;
+        expect(event.rawIsInputRedacted).toBe(true);
+        expect(JSON.stringify(event)).toContain('other.namespace');
+        expect(event.inputRetrieval).toEqual({ tool: 'get_permission_input', pendingId, statusAtNotification: 'available' });
+        expect(JSON.stringify(event)).not.toContain(encoded);
+        expect(JSON.stringify(event)).not.toContain('本物末尾');
+        expect(pipeline.pending.get(pendingId)?.request.raw).toBe(raw);
+        expect((pipeline.pending.get(pendingId)?.request.raw as typeof raw).toolCall.title).toBe(title);
+      }
+    });
+    let operator: OperatorInputBindingApi | undefined;
+    let decision: Promise<PermissionDecision> | undefined;
+    let checked = false;
+    const onPostLoopWait = () => {
+      decision = Promise.resolve(handler!(raw));
+    };
+    mockSend.mockImplementation(async (message: string) => {
+      if (message.includes('permission.pending') && pendingId && !checked) {
+        checked = true;
+        expect(message).not.toContain(encoded);
+        expect(message).not.toContain('本物末尾');
+        expect(message).toContain('rawIsInputRedacted: true');
+        expect(message).toContain('rawIsFiltered: true');
+        expect(message).toContain('statusAtNotification: available');
+        expect(message).toContain('get_permission_input');
+        const result = await conductorTools!.get_permission_input!.execute({ pendingId });
+        expect(result.structuredContent).toEqual({ status: 'available', pendingId, workerId,
+          sessionId: 'worker-session', gateRequestId: gateFrameBody.requestId, executionId: gateFrameBody.executionId,
+          toolName: 'codemode', parent: { status: 'root' }, input: gateInput });
+        await conductorTools!.resolve_permission!.execute({ requestId: pendingId, decision: 'cancelled' });
+        expect((await conductorTools!.get_permission_input!.execute({ pendingId })).structuredContent?.reason).toBe('pending_not_found');
+        operator!.submit('/exit');
+      }
+      return { runId: 'run-1', status: 'finished', result: 'done' };
+    });
+    const result = await runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      defaultAcp: { defaultAcpCommand: process.execPath },
+      workerWorktree: { path: repoRoot, branch: 'main', issue: TEST_ISSUE, inRepo: true },
+      connectAcp, permissionPipeline: pipeline, sessionLogger: logger,
+      registerProcessSignalHandlers: false, disableGitHubMonitor: true, waitForOperatorExit: true,
+      onPostLoopWait, bindOperatorInput: (api) => { operator = api; },
+    });
+    expect(result.stopReason).toBe('completed');
+    expect(conductorTools?.get_permission_input).toBeDefined();
+    expect(checked).toBe(true);
+    await expect(decision).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+  });
+
+  it('redacts broken, unknown and mismatched frames at the actual logger and conductor event boundary', async () => {
+    let conductorTools: Parameters<typeof mockCreate>[0]['customTools'];
+    mockCreate.mockImplementationOnce(async (agentOptions) => {
+      conductorTools = agentOptions.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    let handler: PermissionHandler | undefined;
+    const connectAcp = vi.fn(async () => ({
+      newSession: vi.fn().mockResolvedValue('worker-session'), loadSession: vi.fn(),
+      promptSession: vi.fn(async (_id: string, _prompt: string, opts: { permissionHandler?: PermissionHandler }) => {
+        handler = opts.permissionHandler;
+        return { stopReason: 'end_turn' };
+      }),
+      close: vi.fn().mockResolvedValue(undefined), cancelSession: vi.fn(),
+    }) as unknown as AcpBridge);
+    const pipeline = new PermissionPipeline({});
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    const title = encode(gateDisplay, gateFrameBody);
+    const unknown = title.replace(/@@ENS-END v=1 bytes=(\d+)@@$/u, '@@ENS-END v=2 bytes=$1@@');
+    const raws = [[title.slice(0, -1), title.slice(0, -1)], [unknown, unknown], [title, 'ordinary']].map(([outer, inner]) => ({
+      sessionId: 'worker-session', toolCall: { toolCallId: 'pi-ui', title: outer,
+        rawInput: { method: 'select', title: inner, options: selectOptions } },
+      options: selectOptions.map((name, i) => ({ name, optionId: `choice-${i}`, kind: 'allow_once' })) }));
+    const encoded = Buffer.from(JSON.stringify(gateFrameBody), 'utf8').toString('base64');
+    let pendingId = '';
+    let index = 0;
+    const decisions: Promise<PermissionDecision>[] = [];
+    let operator: OperatorInputBindingApi | undefined;
+    logger.subscribe((event) => {
+      if (event.type !== 'permission.pending') return;
+      pendingId = event.permission.id;
+      expect(event.rawIsFrameRedacted).toBe(true);
+      expect(event.inputRetrieval).toEqual({ tool: 'get_permission_input', pendingId, statusAtNotification: 'unavailable' });
+      expect(JSON.stringify(event)).not.toContain(encoded);
+      expect(pipeline.pending.get(pendingId)?.request.raw).toBe(raws[index]);
+    });
+    const request = () => { decisions.push(Promise.resolve(handler!(raws[index]))); };
+    mockSend.mockImplementation(async (message: string) => {
+      if (message.includes('permission.pending') && pendingId) {
+        expect(message).not.toContain(encoded);
+        expect(message).toContain('rawIsFrameRedacted: true');
+        expect(message).toContain('statusAtNotification: unavailable');
+        expect(message).toContain('Permission input frame unavailable');
+        expect((await conductorTools!.get_permission_input!.execute({ pendingId })).structuredContent?.reason).toBe('scope_or_frame_unavailable');
+        await conductorTools!.resolve_permission!.execute({ requestId: pendingId, decision: 'cancelled' });
+        pendingId = '';
+        index += 1;
+        if (index < raws.length) request();
+        else operator!.submit('/exit');
+      }
+      return { runId: 'run-1', status: 'finished', result: 'done' };
+    });
+    const result = await runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { workers: [{ name: 'implementer', kind: 'implementer' }] },
+      defaultAcp: { defaultAcpCommand: process.execPath },
+      workerWorktree: { path: repoRoot, branch: 'main', issue: TEST_ISSUE, inRepo: true },
+      connectAcp, permissionPipeline: pipeline, sessionLogger: logger,
+      registerProcessSignalHandlers: false, disableGitHubMonitor: true, waitForOperatorExit: true,
+      onPostLoopWait: request, bindOperatorInput: (api) => { operator = api; },
+    });
+    expect(result.stopReason).toBe('completed');
+    expect(index).toBe(raws.length);
+    for (const decision of decisions) await expect(decision).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
   });
 
   it('waits for /exit after autonomous loop when waitForOperatorExit is true', async () => {

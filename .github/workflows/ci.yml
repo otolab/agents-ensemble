@@ -161,7 +161,7 @@ jobs:
             for (const alias of ["pi-acp", "pi-acp-builtin"]) {
               const manifestPath = require.resolve(`${alias}/package.json`);
               const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.2" || typeof manifest.bin?.["pi-acp"] !== "string") {
+              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.3" || typeof manifest.bin?.["pi-acp"] !== "string") {
                 throw new Error(`Unexpected ${alias} package or pi-acp bin`);
               }
               accessSync(resolve(dirname(manifestPath), manifest.bin["pi-acp"]), constants.X_OK);
@@ -196,6 +196,20 @@ jobs:
           test/integration/pi-permission-worker.integration.test.ts
           test/integration/pi-permission-loader.integration.test.ts
           test/integration/pi-permission-cleanup.integration.test.ts
+
+      - name: Published Pi sender and adapter permission-input boundary and conductor
+        run: |
+          pnpm --filter @agents-ensemble/core exec vitest run \
+            --config vitest.config.integration.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-permission-input.json" \
+            test/integration/pi-acp-title-metadata-copy.integration.test.ts \
+            test/integration/permission-system-v2-worker.integration.test.ts \
+            test/integration/permission-system-v2-conductor.integration.test.ts
+          node -e '
+            const r = require(process.argv[1]);
+            const a = r.testResults.flatMap(f => f.assertionResults);
+            if (a.length !== 4 || a.some(t => t.status !== "passed")) throw new Error(`Expected 4 executed permission-input cases: ${a.map(t => t.status).join(", ")}`);
+          ' "$RUNNER_TEMP/pi-permission-input.json"
 
       - name: Builtin Pi sandbox coexistence (OS-independent)
         run: |

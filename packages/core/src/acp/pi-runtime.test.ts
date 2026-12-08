@@ -92,9 +92,11 @@ describe('builtin Pi runtime helpers', () => {
     await writeFile(callerPath, '');
     await writeFile(entrypoint, '');
     const manifestPath = join(packageRoot, 'package.json');
-    const manifest = { name: '@gotgenes/pi-permission-system', version: '46.1.0', pi: { extensions: ['./src/index.ts'] } };
+    const manifest = { name: '@otolab/pi-permission-system', version: '46.1.1-otolab.0', pi: { extensions: ['./src/index.ts'] } };
     await writeFile(manifestPath, JSON.stringify(manifest));
     expect(resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toBe(entrypoint);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, name: '@gotgenes/pi-permission-system' }));
+    expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
     await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.0.0' }));
     expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
     await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['../../outside.ts'] } }));
@@ -142,7 +144,7 @@ describe('builtin Pi runtime helpers', () => {
       join(packageRoot, 'package.json'),
       JSON.stringify({
         name: '@otolab/pi-acp',
-        version: '0.0.35-otolab.2',
+        version: '0.0.35-otolab.3',
         bin: { 'pi-acp': 'dist/index.js' },
       }),
     );
@@ -154,7 +156,7 @@ describe('builtin Pi runtime helpers', () => {
     ).toBe(realpathSync(entrypoint));
   });
 
-  it('resolves the installed builtin adapter alias to @otolab/pi-acp@0.0.35-otolab.2', () => {
+  it('resolves the installed builtin adapter alias to @otolab/pi-acp@0.0.35-otolab.3', () => {
     const require = createRequire(import.meta.url);
     const manifestPath = require.resolve('pi-acp-builtin/package.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
@@ -162,14 +164,15 @@ describe('builtin Pi runtime helpers', () => {
       version: string;
     };
 
-    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.2' });
+    expect(manifest).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.3' });
     expect(resolveBuiltinPiAcpEntrypointPath()).toBe(
       realpathSync(join(dirname(manifestPath), 'dist', 'index.js')),
     );
   });
 
   it.each([
-    { name: 'pi-acp', version: '0.0.35-otolab.2' },
+    { name: 'pi-acp', version: '0.0.35-otolab.3' },
+    { name: '@otolab/pi-acp', version: '0.0.35-otolab.2' },
     { name: '@otolab/pi-acp', version: '0.0.35-otolab.1' },
     { name: '@otolab/pi-acp', version: '0.0.35' },
   ])('rejects an unexpected builtin adapter package $name@$version', async (manifest) => {
@@ -182,7 +185,7 @@ describe('builtin Pi runtime helpers', () => {
     await writeFile(callerPath, '');
 
     expect(() => resolveBuiltinPiAcpEntrypointPath(pathToFileURL(callerPath)))
-      .toThrow('expected @otolab/pi-acp@0.0.35-otolab.2');
+      .toThrow('expected @otolab/pi-acp@0.0.35-otolab.3');
   });
 
   it('resolves core wrappers from the published dist layout', async () => {

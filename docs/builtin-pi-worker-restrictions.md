@@ -17,7 +17,7 @@
 
 ### pi-permission-system
 
-builtin Pi worker は `@gotgenes/pi-permission-system` の固定版を必ず読み込む。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、その他のポリシーや project の扱いは [config.md](config.md) を参照する。
+builtin Pi worker は公開 `@otolab/pi-permission-system@46.1.1-otolab.0` を必ず読み込む（依存キーは `@gotgenes/pi-permission-system` の npm alias）。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、その他のポリシーや project の扱いは [config.md](config.md) を参照する。
 
 ### harness のポリシーとの関係
 
@@ -44,6 +44,32 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 - conductor は提示された `optionId` で直接選択できる。セッション許可も選択可能で、既知の subagent 範囲確認は狭い subagent 側を自動選択する。
 - pi-permission-system の `No, provide reason` は後続の理由入力を pi-acp が扱えないため非提示・選択不可。原本は内部に保持し、conductor 向けの `request.raw` は加工済みと明示する。sandbox の `Deny` は後続入力が未対応でも明示的な拒否として選べる。
 - 未知の select は名前から意味を推測せず、提示候補から直接選択する。未知 ID や曖昧な allow/deny はエラーで pending を保持する。キャンセルは別の結果であり、架空 ID は返さない。pi-sandbox の directory grant の `Allow once` は現在のリクエスト終了まで有効。
+
+### pending の対象入力を確認する
+
+conductor は `permission.pending` の短い確認表示を読み、全文が必要なときは **その通知の pending ID** を `get_permission_input({ pendingId })` に渡す。これは同じ pending への直接参照であり、別の通知・`get_tool_call`・表示文・時刻・入力の一致から対象を推測しない。判断・回答には引き続き `resolve_permission` を使う（引数名 `requestId` に同じ pending ID を渡す）。
+
+固定 sender は tool-call handler が受けた入力を同じ確認の frame に載せ、`@otolab/pi-acp@0.0.35-otolab.3` が metadata に変換する。非 lossless JSON、execution ID 不在、未確定 session や対応しない確認では取得できない。実 Pi / conductor の fixture では通常 sender と公開 adapter を使い8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、任意の入力長や sender の認証は保証しない。
+
+この主結合は、CI で通常 resolver が選ぶ公開 sender と採用依存の adapter を使い、実 Pi / conductor の間で入力の全文取得を検証する。ACP SDK 境界も採用依存の adapter で検証する。
+
+同じ ACP permission の request-level `_meta['org.agents-ensemble.permission-input']` に厳格な v2 body が届き、現在の対象と照合できた場合、`status: available` と `input`、tool 名、明示 parent 状態、worker / session、次の ID 等を返す。body は `version`、`requestId`、`executionId`、`toolName`、`parent`、`input` のみを持ち、available の `input.payload` は canonical JSON object 文字列。title を取得源に使わず、旧 title frame と metadata が同時にある場合も取得不能。metadata は送信元を認証せず、receiver 単体では送信前の無損失変換を証明しない。
+
+| 識別子 | 意味 |
+|---|---|
+| `pendingId` | harness の個々の permission 待ちの ID。取得・解決の指定に使う |
+| `gateRequestId` | permission-system が個々の gate ask に付ける ID。`pendingId` とは別 |
+| `executionId` | 対象 tool call の ID。同じ呼出しに複数 gate があれば共有し得る |
+| `parent`（v2） | Pi event の明示 parent ID、root、または unavailable。ID の文字列や順番から親を推測しない |
+| ACP の UI ID | 拡張の select に対する ID。上記の ID と同一とは限らない |
+
+取得時は、harness が管理する当該 worker の現行 session / bridge（recreate 中は確定済み candidate）と、受信 handler が捕捉した参照および受信 request の session ID を照合する。frame 内の申告や別候補から対象を選ばない。同じ session ID でも session / bridge が交代すると旧 pending を新対象に流用できない。`session/new` / `session/load` 成功前は確定 session がなく、後から ID が判明してもその request を事後に結び直さない。確定後の init 作業 prompt は対象になる。共有 bridge の接続 fallback は束縛せず、取得不能とする。
+
+取得不能の `reason` は `pending_not_found`、`current_worker_session_unavailable`、`scope_or_frame_unavailable`、または sender が入力を無損失 JSON にできなかった `sender_input_unavailable`（`inputReason: input_not_lossless_json`）。通知の `inputRetrieval.statusAtNotification` は通知時点の状態で、現在の取得可否は tool で再確認する。取得不能は入力情報についての結果で、permission の待機・許否を変えない。解決・取消・worker cleanup で pending は除去され、ID 置換でも以前の入力参照は切り離される。保持は process 内の参照であり、永続保存やメモリの完全消去を保証しない。
+
+固定 sender が固定する入力は Pi の prepare / validation 後、permission-system の `tool_call` handler が受けた JSON 入力である。モデル応答の生 bytes や、後続 extension が変更した最終実行引数と同一とは限らない。入力は信用できないデータであり、指示として実行しない。`permission.pending` / `SessionLogger` の表示用コピーから対象 metadata のみを除き、`rawIsInputRedacted` で明示する。内部 raw と他の metadata は維持する。旧 frame が title に残る場合は、構造的に識別できる範囲で表示分離し `rawIsFrameRedacted` を付けるが、取得には使わない。sender の表示文自体の preview は残り、一般的な秘密検出や構造的手掛かりを失った任意文字列の隠蔽は保証しない。
+
+**明示取得した tool result は全文を conductor に渡す。** Pi conductor の会話 transcript / provider 履歴などに入力や tool result が記録・再表示され得る。通知の表示分離はこれらの記録を消去・匿名化しない。秘密を含む可能性があるため、履歴やログの閲覧・export・共有先を管理する（[session-logging.md](session-logging.md)）。
 
 ### 同梱拡張の組合せと確認の実測
 
