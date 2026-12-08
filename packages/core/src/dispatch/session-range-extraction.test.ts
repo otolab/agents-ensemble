@@ -58,7 +58,9 @@ describe('session range extraction', () => {
     const tool = extraction.tools.extract_session_range!;
     // Exercise the registered Pi adapter as well as continuation calls.
     const piTool = toPiCodingAgentTools(extraction.tools)[0]!;
-    const firstOutput = await piTool.execute('call', { snapshotId: list.snapshotId, workUnitStartEntryId: 'unit', focus: 'important decisions', model: 'p/m' }, undefined, undefined as never, undefined as never);
+    expect(tool.inputSchema.properties).not.toHaveProperty('model');
+    await expect(tool.execute({ startEntryId: 'end', endEntryId: 'end', focus: 'x', model: 'p/m' })).rejects.toThrow('Unknown argument: model');
+    const firstOutput = await piTool.execute('call', { snapshotId: list.snapshotId, workUnitStartEntryId: 'unit', focus: 'important decisions' }, undefined, undefined as never, undefined as never);
     let current = JSON.parse(firstOutput.content[0]!.text!);
     let text = '';
     let count = 0;
@@ -89,7 +91,7 @@ describe('session range extraction', () => {
     const history = createSessionHistoryTools({ openSnapshot: snapshot });
     const selected = model((data) => ({ findings: [{ text: 'evidence', refs: [data.fragments[0].ref] }] }));
     const extraction = createSessionRangeExtractionTool({ acquireSnapshot: history.acquireSnapshot, prepareModel: async () => ({ model: selected, close: async () => {} }) });
-    const output = await part(extraction.tools.extract_session_range, { startEntryId: 'end', endEntryId: 'end', focus: 'x', model: 'p/m' });
+    const output = await part(extraction.tools.extract_session_range, { startEntryId: 'end', endEntryId: 'end', focus: 'x' });
     expect(output.complete).toBe(true);
     const result = JSON.parse(output.fragment);
     const entryId = result.findings[0].entryIds[0];
@@ -136,7 +138,7 @@ describe('session range extraction', () => {
       },
     };
     const extraction = createSessionRangeExtractionTool({ acquireSnapshot: async () => ({ snapshotId: 'fixture', snapshot: snap }), prepareModel: async () => ({ model: waiting, close: async () => {} }) });
-    const pending = extraction.tools.extract_session_range!.execute({ startEntryId: 'huge', endEntryId: 'huge', focus: 'x', model: 'p/m' }, controller.signal);
+    const pending = extraction.tools.extract_session_range!.execute({ startEntryId: 'huge', endEntryId: 'huge', focus: 'x' }, controller.signal);
     await vi.waitFor(() => expect(observed).toBeDefined());
     controller.abort();
     await expect(pending).rejects.toThrow('aborted');
@@ -145,7 +147,7 @@ describe('session range extraction', () => {
   });
   it('settles cleanup before commit and rejects cleanup failure, abort, and late shutdown', async () => {
     const snap = await snapshot();
-    const args = { startEntryId: 'end', endEntryId: 'end', focus: 'x', model: 'p/m' };
+    const args = { startEntryId: 'end', endEntryId: 'end', focus: 'x' };
     const selected = model(() => ({ findings: [] }));
     let release!: () => void;
     const wait = new Promise<void>((resolve) => { release = resolve; });
@@ -212,7 +214,7 @@ describe('session range extraction', () => {
     const selected = model(() => ({ findings: [] }));
     const extraction = createSessionRangeExtractionTool({ acquireSnapshot, prepareModel: async () => ({ model: selected, close: async () => {} }), now: () => now });
     const tool = extraction.tools.extract_session_range!;
-    const args = { startEntryId: 'end', endEntryId: 'end', focus: 'x', model: 'p/m' };
+    const args = { startEntryId: 'end', endEntryId: 'end', focus: 'x' };
     const first = await part(tool, args);
     await expect(tool.execute({ cursor: first.replayCursor + 'x' })).rejects.toThrow('Invalid');
     const second = await part(tool, args);

@@ -32,9 +32,9 @@ describe('operator compaction budgets from configuration to provider request', (
     await writeFile(join(userRoot, 'operator-agents.config.yaml'), [
       'version: 1', 'defaultProfile: smoke', 'common:', '  conductor:',
       '    backend: pi', '    model: anthropic/claude-sonnet-4-6', '    reasoning: off',
-      '  pi:', '    agentDir: pi-user', '    chunkedCompaction:', '      stageMaxTokens:',
+      '  pi:', '    agentDir: pi-user', '    compaction:', '      stageMaxTokens:',
       '        topics: 10000', '        continuation: 3000', 'profiles:', '  smoke:',
-      '    pi:', '      projectDir: pi-project', '      chunkedCompaction:',
+      '    pi:', '      projectDir: pi-project', '      compaction:',
       '        stageMaxTokens:', '          continuation: 5000',
       ...(partial ? [] : ['          instructions: 3000']), '',
     ].join('\n'));
@@ -53,7 +53,7 @@ describe('operator compaction budgets from configuration to provider request', (
       stdin: input, stdout: output, userEnsembleRoot: userRoot, autoDiscoverSessions: false,
       agentFactory: {
         create: async options => {
-          expect(options.piChunkedCompaction?.stageMaxTokens).toEqual({ topics: 10000, continuation: 5000, ...(partial ? {} : { instructions: 3000 }) });
+          expect(options.piCompaction?.stageMaxTokens).toEqual({ topics: 10000, continuation: 5000, ...(partial ? {} : { instructions: 3000 }) });
           await mkdir(options.pi!.projectDir!, { recursive: true });
           await writeFile(join(options.pi!.projectDir!, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
           const agent = await PiConductorAgent.create({ ...options, apiKey: 'fixture-only' });

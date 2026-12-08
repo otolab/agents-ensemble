@@ -130,14 +130,14 @@ describe('independent Pi extraction context', () => {
       ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     });
     vi.stubGlobal('fetch', fetchMock);
-    const prepare = vi.fn((modelId: string, signal?: AbortSignal) => createPiRangeExtractionContext({ ...options, modelId }, signal));
+    const prepare = vi.fn((signal?: AbortSignal) => createPiRangeExtractionContext(options, signal));
     const extraction = createSessionRangeExtractionTool({ acquireSnapshot: async () => ({ snapshotId: 'fixture', snapshot: snap }), prepareModel: prepare });
     const invoke = async (args: any) => {
       const output = await extraction.tools.extract_session_range!.execute(args);
       expect(Buffer.byteLength(JSON.stringify({ ...output, details: {} }))).toBeLessThanOrEqual(16 * 1024);
       return JSON.parse(output.content[0]!.text);
     };
-    let part = await invoke({ startEntryId: 'large', endEntryId: 'large', focus: 'decisions', model: options.modelId });
+    let part = await invoke({ startEntryId: 'large', endEntryId: 'large', focus: 'decisions' });
     const replay = part.replayCursor;
     let result = '';
     let fragments = 0;

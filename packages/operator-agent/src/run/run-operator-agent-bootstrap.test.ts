@@ -797,14 +797,14 @@ describe('runOperatorAgent', () => {
     expect(agentOptions?.customTools).toHaveProperty('write_operator_workspace_file');
   });
 
-  it('passes profile chunked-compaction settings to the Pi conductor factory', async () => {
+  it('passes merged compaction settings to the Pi conductor factory', async () => {
     await writeOperatorSettings(
       fixture.repoRoot,
       'pi',
       undefined,
       undefined,
       {
-        common: { enabled: false, chunkTokens: 24_000 },
+        common: { enabled: false, model: 'shared/model' },
         profile: { enabled: true },
       },
     );
@@ -832,9 +832,9 @@ describe('runOperatorAgent', () => {
       },
     );
 
-    expect(agentOptions?.piChunkedCompaction).toEqual({
+    expect(agentOptions?.piCompaction).toEqual({
       enabled: true,
-      chunkTokens: 24_000,
+      model: 'shared/model',
     });
   });
 
