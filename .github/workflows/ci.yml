@@ -259,7 +259,7 @@ jobs:
             if (codemode.length !== 6 || codemode.filter(t => t.status === "passed").length !== 5 || codemode.filter(t => t.status === "skipped" && t.fullName.includes("bash child")).length !== 1) throw new Error(`Unexpected codemode results: ${codemode.map(t => `${t.fullName}: ${t.status}`).join("; ")}`);
             const product = a.filter(t => t.fullName.includes("builtin Pi model judge product wrapper"));
             const skipped = product.filter(t => t.status !== "passed");
-            if (product.length !== 15 || skipped.length !== 2 || skipped.some(t => t.status !== "skipped" || !/bash allow|reload re-registers/.test(t.fullName))) throw new Error(`Unexpected product results: ${product.map(t => `${t.fullName}: ${t.status}`).join("; ")}`);
+            if (product.length !== 22 || skipped.length !== 2 || skipped.some(t => t.status !== "skipped" || !/bash allow|reload re-registers/.test(t.fullName))) throw new Error(`Unexpected product results: ${product.map(t => `${t.fullName}: ${t.status}`).join("; ")}`);
           ' "$RUNNER_TEMP/pi-judge.json"
 
       - name: CLI TTY close process e2e
