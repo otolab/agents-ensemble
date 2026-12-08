@@ -76,7 +76,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### send 開始・結果・確認（#1047）
 
-照らす規則は、【上部仕様】選択と開始は別で、dispatch 観測は開始に対応すること、失敗確定後の通常 input 自動再送を禁じ unknown には承認済みの例外を区別すること、到達可能な pending ごとに回復可能な有限経路が存在すること、状態と観測を整合させること。下部は send 要求と開始の別、matching result・確認と lease の局所状態を表すが、選択遷移は扱わず、上部命題の合成証明でもない。再送、終了後の再選択、provider、永続化や停止からの復元はこの局所状態の外にある。
+照らす規則は、【上部仕様】選択と開始は別で、dispatch 観測は開始に対応すること、失敗確定後の通常 input 自動再送を禁じ unknown には承認済みの例外を区別すること、到達可能な pending ごとに回復可能な有限経路が存在すること、状態と観測を整合させること。下部は send 要求と開始の別、matching result・確認と lease の局所状態を表す。#1071 の後は hold 関連の狭い選択も表すが、上部命題の合成証明ではない。再送、終了後の再選択、provider、永続化や停止からの復元はこの局所状態の外にある。
 
 【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。ToBe の `step` と `sendResultBeforeMatchingStartIsStutter` は開始済みを要求する別の草案であり、その差を上部仕様や runtime 到達性の判定に読み替えない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
 
@@ -110,14 +110,14 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 | 入力・状況 | 下部の局所保証と上部への接続・限界 |
 |---|---|
-| 明示要求、lease なし・shutdown なし | 排他的 reconnect lease と `startReconnect` action を返し、availability・attention を維持。action は実行完了ではない。Flow の pending reconnect / queue、hold・held・retry・frozen は表さず、`ReleaseIndependent` 全体は **unmapped**。 |
+| 明示要求、lease なし・shutdown なし | 排他的 reconnect lease と `startReconnect` action を返し、availability・attention を維持。action は実行完了ではない。Flow の pending reconnect / queue、retry・frozen と、下部 hold・held から上部への射影を表さず、`ReleaseIndependent` 全体は **unmapped**。 |
 | 要求拒否（lease 中または shutdown） | 状態・effect を維持する。send と reconnect は同じ lease を使い、双方の要求は排他的。これは待機要求の保存や処理順を保証しない。 |
 | matching 明示結果 | lease を解放し、成否を availability に設定し、結果を観測する。attention を維持し send action を返さない。成功直後の一段は `ReconnectRestoresAvailability` を支えるが、Flow の全成功 event との対応や後続入力による維持は **unmapped**。 |
 | stale／別種 lease の結果 | 状態・effect を維持し、成功した Flow event に射影しない候補として記録する。lifecycle の `settleReconnect` は token・数値 ID・attempt ID・kind の不一致で例外を投げるが、この例外は reducer 契約にはない。射影は全 trace の証明ではない。 |
 | 自動経路などの外部 availability 更新 | 結果値だけを反映し lease・attention・send 開始や直近結果を維持、send action も返さない。TS は attempt 相関なしで更新する。callback の相関や正当性の**引き受け手は未確認**であり caller が保証済みとはしない。Flow の明示 reconnect event との対応は **unmapped**。後続の明示結果と外部更新の順序で最後の値は変わりうる。 |
 | confirmation | 既存契約は matching ID かつ全 lease なしで attention のみ解除。reconnect 自体は attention を解除しない。TS の ID 省略時受理は #1047 の A/B 未裁定を維持する。confirmation の成立から availability・hold・送信成功を導かない。 |
 
-【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は queue や Flow の `pendingReconnects` 自体を表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影と自動 callback の started-send / attempt 前提は材料であり、後者を現行 TS の保証としない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032)）。
+【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は後述する hold 用の queue 射影を持つが、Flow の queue や `pendingReconnects` との対応は表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影と自動 callback の started-send / attempt 前提は材料であり、後者を現行 TS の保証としない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032)）。
 
 【進行性】下部は availability、lease と attention の一部を表すだけで、対象 item の継続 eligibility、scheduler の公平性、selection 後の実開始応答を引き受けない。有限例は `ReconnectResumes` の証明ではない。履歴・再送 origin がないため、reconnect の局所 action に send がないことも `NoAutomaticInputReplay` 全体の証明ではない。
 
@@ -130,9 +130,30 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 | `reconnectStale` / `oldResult`、`reconnectRejected` / `blockedReconnect` / `blockedSend` | reducer 意図テストの直接対応は未確認。初期状態や入力列は有限例で、runtime 到達性は未検証。 |
 | `autoDuringSend` / `autoDuringReconnect`、`failureAfterAuto` / `autoAfterFailure` / `autoAfterSuccess` | reducer 意図テストに直接対応は未確認。driver の reconnect test は別層の材料であり、callback 相関の証明ではない。 |
 
+### dispatch hold と狭い選択領域（#1071）
+
+【上部仕様】`Eligible` は各 item ID に pending と lifecycle ready を要求し、operator input / permission stall を hold の対象外とする。それ以外は hold OFF かつ当該 ID が held 外である必要がある。`HoldExemptDelivered` は、任意の有効な**無限実行**・時点・pending stall ID について、dispatch まで eligibility が継続し scheduler が弱公平なら、いつか dispatch されるという条件付き性質である。有限の選択例は公平性、進行性、send 完了や配送を示さない。`ReleaseIndependent` は各解除操作について対象外の停止要因を保持する。dispatch hold 解除時には held の変更を許すが、変更を要求しない。
+
+【現行コアと caller の境界】`dispatch.schedule` 自体は通常 queue の hold 対象を hold だけで除外しない。driver の `waitForDispatchBatch` が hold 中の選択に先立ち `bufferDispatchHoldEvents` を呼ぶ。下部契約はその順序を自動化せず、buffer 入力が来た場合の局所遷移を記述する。したがって同期 core 単独で通常 queue の対象を必ず阻害するとは主張しない。これと別に、現行 selector は hold 中の **held 再選択**を抑止する。driver の呼出し順序の合成は中間の未接続であり、上部との合成・全到達状態も未検証。公開入出力型の不足は具体化していないため C とせず、driver が存在するため D とも断定しない。A / B の裁定や runtime 不具合とも判定しない（[#1030 の元の分類案](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507083184)、[訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。
+
+`HoldState Id` は hold flag、通常 queue、held の ID・種類・trigger、autonomous turn を表し、`ConductorState` の同じ状態に組み込む。hold の設定、外部から渡された queue の buffer、held の明示除去、および狭い選択は `stepConductor` の event。buffer は現行 TS と同様、holdable がなければ state を変更せず、あれば渡された queue を対象に held に追加する。解除も選択も held を消さず、明示除去は選択とは別。send、reconnect、availability は同じ hold 状態を引き継ぐが、送信の完了、消費、保存・復元と driver は接続していない。
+
+**全 held 領域 D:** 選択前に hold OFF、通常 queue 空、held 非空・全件 worker、turn 上限未達（`maxTurns = 0` は無制限）、shutdown / inbox gate が開いている場合。D は事前状態だけから判定し、選択の結果を入力に与えない。領域内では held 全件を順序どおり選択し、選択と scheduled observation を比較する。TS の通常 queue と held 間の競合は queue 空の条件により発生しない。held が部分的に送信可能な場合、他種 held、競合や continuation を含む一般選択は **まだ**であり、対象外と決めたものではない。下部の領域外は `selectionUnmodelled` 印で表す。hold 中は held を選ばない局所条件を `selectionWithHeldSuppressed` 印に残し、通常 queue の結果は未記述とする。これらは TS の action や選択なしとは解釈しない。shutdown / inbox gate では結果のない選択 action を表すが、今回の trace adapter はその gate を比較領域に含めない。別に hold ON・通常 queue が単独の trigger permission stall・shutdown / inbox gate が開いている狭い領域を扱う。stall の選択は held を解除・消費しない。`maxTurns` は非負整数として写せる場合に限る。
+
+【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。解除時に held を空にする ToBe 草案との差は記録済みだが、`ReleaseIndependent` 違反や上部仕様の修正とは判定しない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032#issuecomment-7507083631)）。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
+
+#### 有限 guard と既存 TS test の対応
+
+| `ContractChecks.lean` の例 | 既存 TS reducer test・限界 |
+|---|---|
+| `holdBuffered` の holdable を held に移し、operator / reconnect / stall を通常 queue に残す | `holds eligible events in arrival order and leaves bypass events queued`。固定種類・固定 ID に限り、buffer caller の順序は検証しない。 |
+| `holdReleased` の OFF と held 保持、`removeHeld` の明示除去 | `arbitrates a released hold in the existing immediate/held/queue order`、`removes held payload only after lease and retains it through shutdown result`。後者は lease / 実行層を含み同一 trace ではない。 |
+| `allHeldDomain`、turn / queue / hold による領域外、`selectAllHeld`、`singleStallDomain` と非 trigger | 上記 arbitration test と `holds eligible events ...` に部分対応。単一 stall の実際の選択は別 fixture で有限照合し、一般選択や配送は未検証。 |
+| `coreHoldBuffered` → `coreHoldReleased` → `holdSelect` の held 維持、availability 更新時の hold 保持、shutdown 時の結果なし選択 action・領域外の未記述印 | `keeps selection, send lease acquisition, and actual send start distinct` 等に部分対応。固定 initial state のみで、全操作・全停止要因の独立性は未証明。 |
+
 ### 下部 Lean が扱わないもの
 
-- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect と外部 availability 更新の局所射影を扱う。queue selection、未送信 abort / transfer、待機 reconnect、全状態・全 event はモデル化しない。
+- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect、外部 availability 更新、および上記の hold 操作と狭い選択の局所射影を扱う。一般の queue / 部分選択、未送信 abort / transfer、待機 reconnect、全状態・全 event はまだモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡し、四箇所の重複判定を射影する。membership / tombstone の生成や復元、両者と通知の整合、hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

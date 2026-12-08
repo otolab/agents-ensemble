@@ -36,8 +36,9 @@ structure Candidate where
   lastFailureClass : Option Json
 
 /-- 分類を除く conductor 状態の射影。 -/
-def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json) : Json :=
-  Json.mkObj [
+def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json)
+    (includeHold : Bool) : Json :=
+  Json.mkObj ([
     ("lease", optionalJson (fun lease => match lease with
       | .send a p => Json.mkObj [("attempt", toJson a), ("payload", p.value)]
       | .reconnect a => Json.mkObj [("kind", toJson "reconnect"), ("attempt", toJson a)]) s.lease),
@@ -46,15 +47,30 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
     ("started", optionalJson toJson s.started),
     ("lastFailureClass", optionalJson id failureClass),
     ("shutdown", toJson s.shutdown),
-    ("inboxBlocked", toJson s.inboxBlocked)]
+    ("inboxBlocked", toJson s.inboxBlocked)] ++
+    if includeHold then [("dispatchHold", toJson s.hold.enabled),
+      ("queue", toJson (s.hold.queue.map (·.id))),
+      ("held", toJson (s.hold.held.map (·.id))),
+      ("autonomousTurns", toJson s.hold.autonomousTurns)] else [])
 
 /-- 三値を完了 / 非完了へ射影し、failure class は不透明に保持する。 -/
 def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
-  toJson ((t.actions.map fun
-    | .startSend attempt p => Json.mkObj [
-      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]
-    | .startReconnect attempt => Json.mkObj [
-      ("type", toJson "startReconnect"), ("attempt", toJson attempt)]) ++
+  toJson ((t.actions.flatMap fun
+    | .startSend attempt p => [Json.mkObj [
+      ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]]
+    | .startReconnect attempt => [Json.mkObj [
+      ("type", toJson "startReconnect"), ("attempt", toJson attempt)]]
+    | .holdChanged status enabled count flushed => [Json.mkObj [
+      ("type", toJson "holdChanged"), ("status", toJson status), ("enabled", toJson enabled),
+      ("heldCount", toJson count), ("flushed", optionalJson toJson flushed)]]
+    | .heldSelected ids => [Json.mkObj [("type", toJson "heldSelected"), ("ids", toJson ids),
+        ("source", toJson "dispatch-hold"), ("remaining", toJson ([] : List Nat)), ("fromHeld", toJson true)],
+      Json.mkObj [("type", toJson "scheduled"), ("ids", toJson ids), ("source", toJson "dispatch-hold")]]
+    | .stallSelected id => [Json.mkObj [("type", toJson "heldSelected"), ("ids", toJson [id]),
+        ("source", toJson "permission.stall"), ("remaining", toJson ([] : List Nat)), ("fromHeld", toJson false)],
+      Json.mkObj [("type", toJson "scheduled"), ("ids", toJson [id]), ("source", toJson "permission.stall")]]
+    | .selectionBlocked => [Json.mkObj [("type", toJson "selectionBlocked")]]
+    | .selectionWithHeldSuppressed | .selectionUnmodelled => []) ++
     (t.observations.map fun
     | .dispatched attempt data => Json.mkObj [
       ("type", toJson "dispatched"), ("attempt", toJson attempt), ("data", data.value)]
@@ -125,8 +141,36 @@ def present (j : Json) (name : String) : Bool :=
   | .ok _ => true
   | .error _ => false
 
+/-- 現在の oracle が項目種類を写せる範囲。 -/
+def holdKindSupported (event : Json) : Bool :=
+  match event.getObjValAs? String "type" with
+  | .ok kind => ["worker.completed", "worker.failed", "worker.session.recovered",
+      "operator.message", "operator.reconnect", "permission.stall"].contains kind
+  | .error _ => false
+
+/-- fixture で指定された参照 ID と項目の種類を写す。 -/
+def holdItem (id : Nat) (event : Json) : Except String (HoldItem Nat) := do
+  let kind ← event.getObjValAs? String "type"
+  let kind ← match kind with
+    | "worker.completed" | "worker.failed" | "worker.session.recovered" => pure HoldKind.worker
+    | "operator.message" => pure HoldKind.operatorInput
+    | "operator.reconnect" => pure HoldKind.reconnect
+    | "permission.stall" => pure HoldKind.permissionStall
+    | _ => throw "unsupported hold item kind"
+  let trigger := match event.getObjVal? "dispatchMode" with
+    | .ok (.str mode) => mode == "" || mode == "trigger"
+    | _ => true
+  return ⟨id, kind, trigger⟩
+
+/-- 入力位置ごとに与えた参照 ID を使う。内容の等しさから同一性を推測しない。 -/
+def holdItems (refs values : Json) : Except String (List (HoldItem Nat)) := do
+  let ids ← (← refs.getArr?).toList.mapM (fromJson? · : Json → Except String Nat)
+  let items := (← values.getArr?).toList
+  if ids.length != items.length then throw "hold reference count mismatch"
+  (ids.zip items).mapM fun (id, item) => holdItem id item
+
 /-- fixture の部分初期状態を conductor 契約の初期射影に変換する。 -/
-def initialConductor (ids initial : Json) : Except String (ConductorState Json jsonAssumption) := do
+def initialConductor (ids initial : Json) (mapping : Option Json) : Except String (ConductorState Json jsonAssumption) := do
   let available ← match initial.getObjVal? "agentAvailable" with
     | .ok v => fromJson? v
     | .error _ => pure true
@@ -145,14 +189,48 @@ def initialConductor (ids initial : Json) : Except String (ConductorState Json j
   let executionStopped ← match initial.getObjVal? "executionShutdownObserved" with
     | .ok value => fromJson? value
     | .error _ => pure false
+  let hold ← match mapping with
+    | none => pure ({} : HoldState Nat)
+    | some mapping => do
+      let queue ← holdItems (← field mapping "initialQueue")
+        ((initial.getObjVal? "queue").toOption.getD (toJson ([] : List Nat)))
+      let held ← holdItems (← field mapping "initialHeld")
+        ((initial.getObjVal? "heldEvents").toOption.getD (toJson ([] : List Nat)))
+      let enabled ← match initial.getObjVal? "dispatchHold" with
+        | .ok value => fromJson? value
+        | .error _ => pure false
+      let turns ← match initial.getObjVal? "autonomousTurns" with
+        | .ok value => fromJson? value
+        | .error _ => pure 0
+      pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
   return { lease := none, agentAvailable := available, attentionAttempt := attention,
-           shutdown := present initial "shutdownMode" || executionStopped, inboxBlocked := inboxBlocked }
+           shutdown := present initial "shutdownMode" || executionStopped, inboxBlocked := inboxBlocked,
+           hold := hold }
 
 /-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
-def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption) :
+def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
+    (state : ConductorState Json jsonAssumption) :
     Except String (Option (List (ConductorTransition Json jsonAssumption))) := do
   let kind ← event.getObjValAs? String "type"
-  if kind == "send.requested" then
+  if kind == "dispatchHold.set" && mapping.isSome then
+    return some [stepConductor state (.holdSet (← event.getObjValAs? Bool "enabled"))]
+  else if kind == "dispatchHold.buffer" && mapping.isSome then
+    let values ← field event "queue"
+    if !(← values.getArr?).toList.all holdKindSupported then return none
+    let refs ← field (← field mapping.get! "eventQueues") (toString index)
+    let items ← holdItems refs values
+    return some [stepConductor state (.holdBuffer items)]
+  else if kind == "dispatch.schedule" && mapping.isSome then
+    let input ← field event "input"
+    let maxTurns ← match input.getObjValAs? Nat "maxTurns" with
+      | .ok value => pure value
+      | .error _ => return none
+    if maxTurns > 9007199254740991 then return none
+    if !state.shutdown && !state.inboxBlocked &&
+        (allHeldDomain state.hold maxTurns || singleStallDomain state.hold) then
+      return some [stepConductor state (.holdSelect maxTurns)]
+    else return none
+  else if kind == "send.requested" then
     let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
     let value ← field event "payload"
     return some [stepConductor state (.sendRequested attempt (payload value))]
@@ -200,14 +278,15 @@ def conductorStep (ids event : Json) (state : ConductorState Json jsonAssumption
 候補の各段に一意の ID と前段の親を付け、候補別射影と結果を出力する。
 比較の可否は adapter が候補から決める。未対応後は連続性を仮定しない。
 -/
-def replayConductor (ids : Json) (events : List Json)
+def replayConductor (ids : Json) (events : List Json) (mapping : Option Json)
     (initial : ConductorState Json jsonAssumption) (initialFailureClass : Option Json) :
     Except String (List Json) := do
   let mut candidates : List Candidate := [{ id := 0, state := initial, lastFailureClass := initialFailureClass }]
   let mut nextId := 1
   let mut connected := true
   let mut output := []
-  for event in events do
+  for index in [:events.length] do
+    let event := events[index]!
     if !connected then
       output := output ++ [unavailable "unmapped" "先行段の未対応により連続性を失った"]
     else
@@ -215,7 +294,7 @@ def replayConductor (ids : Json) (events : List Json)
       let mut projections : List Json := []
       let mut supported := true
       for candidate in candidates do
-        match ← conductorStep ids event candidate.state with
+        match ← conductorStep ids event mapping (index + 1) candidate.state with
         | none => supported := false
         | some transitions =>
           for transition in transitions do
@@ -227,13 +306,21 @@ def replayConductor (ids : Json) (events : List Json)
             projections := projections ++ [Json.mkObj [
               ("id", toJson child.id), ("parent", toJson candidate.id),
               ("lastResult", lastResultJson child.state),
-              ("state", conductorStateJson child.state child.lastFailureClass),
+              ("state", conductorStateJson child.state child.lastFailureClass mapping.isSome),
               ("effects", conductorEffectsJson transition)]]
             next := next ++ [child]
             nextId := nextId + 1
       if !supported then
         connected := false
-        output := output ++ [unavailable "unsupported" "対象の下部契約に遷移がない"]
+        let reason := if mapping.isSome && (event.getObjVal? "type").toOption == some (toJson "dispatch.schedule") then
+          match (event.getObjVal? "input").bind (fun input => input.getObjValAs? Nat "maxTurns") with
+          | .error _ => "maxTurns を非負整数に写せない"
+          | .ok maxTurns => if maxTurns > 9007199254740991 then "maxTurns は安全な整数として写せない"
+            else "選択前状態が D または単独 stall 領域の外（部分選択や停止 gate はまだ）"
+        else if mapping.isSome && (event.getObjVal? "type").toOption == some (toJson "dispatchHold.buffer") then
+          "buffer 項目の種類を写せない"
+        else "対象の下部契約に遷移がない"
+        output := output ++ [unavailable "unsupported" reason]
       else if next.isEmpty then
         throw "conductor candidate set is empty"
       else
@@ -336,7 +423,21 @@ def runCase (c : Json) : Except String Json := do
       let failureClass := match initial.getObjVal? "lastFailureClass" with
         | .ok .null | .error _ => none
         | .ok value => some value
-      replayConductor ids events (← initialConductor ids initial) failureClass
+      let mapping := (c.getObjVal? "holdRefs").toOption
+      let initialHoldMappable ← if mapping.isNone then pure true else do
+        let turns := match initial.getObjVal? "autonomousTurns" with
+          | .error _ => true
+          | .ok value => match (fromJson? value : Except String Nat) with
+            | .ok n => n ≤ 9007199254740991
+            | .error _ => false
+        let values ← ["queue", "heldEvents"].mapM fun name => do
+          match initial.getObjVal? name with
+          | .error _ => pure true
+          | .ok values => pure ((← values.getArr?).toList.all holdKindSupported)
+        pure (turns && values.all (fun value => value))
+      if initialHoldMappable then
+        replayConductor ids events mapping (← initialConductor ids initial mapping) failureClass
+      else pure (events.map fun _ => unavailable "unmapped" "初期 hold 項目または turn 数を写せない")
     else if mode == "inbox" then do
       if present initial "durableInbox" then
         for event in events do

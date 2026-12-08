@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Base
+import «core».src.conductor.«transition-core».formal.Hold
 
 /-!
 # send の局所契約
@@ -41,6 +41,8 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   started : Option Id := none
   /-- 最後に受理した結果。分類は caller が与える。 -/
   lastResult : Option (Id × SendOutcome) := none
+  /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
+  hold : HoldState Id := {}
 
 /-- send 局所契約への入力。ID の意味と一意性は呼び出し側の前提。 -/
 inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop)
@@ -54,12 +56,25 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | reconnectRequested (attempt : Id)
   | reconnectResult (attempt : Id) (success : Bool)
   | availabilityUpdated (available : Bool)
+  | holdSet (enabled : Bool)
+  | holdBuffer (queue : List (HoldItem Id))
+  | holdRemove (ids : List Id)
+  | holdSelect (maxTurns : Nat)
 
 /-- 実行層へ返す send または明示 reconnect の要求。 -/
 inductive ConductorAction (Payload : Type) (isJsonSerializable : Payload → Prop)
     (Id : Type := Nat) where
   | startSend (attempt : Id) (payload : BoundaryPayload Payload isJsonSerializable)
   | startReconnect (attempt : Id)
+  | holdChanged (status : String) (enabled : Bool) (heldCount : Nat) (flushed : Option Nat)
+  | heldSelected (ids : List Id)
+  | stallSelected (id : Id)
+  /-- gate に阻止され、選択結果を持たない action。 -/
+  | selectionBlocked
+  /-- held は選ばないが通常 queue の選択結果は未記述。TS の action ではない。 -/
+  | selectionWithHeldSuppressed
+  /-- 領域外は未記述。TS の action や「選択なし」を意味しない。 -/
+  | selectionUnmodelled
 
 /-- send 開始・結果と明示 reconnect 結果の局所観測。data は内容を調べず受け渡す。 -/
 inductive ConductorObservation (Payload : Type) (isJsonSerializable : Payload → Prop)
@@ -141,5 +156,31 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       | _ => { state := state, actions := [] }
   | .availabilityUpdated available =>
       { state := { state with agentAvailable := available }, actions := [] }
+  | .holdSet enabled =>
+      let status := if enabled then (if state.hold.enabled then "updated" else "enabled") else "released"
+      { state := { state with hold := setHold state.hold enabled },
+        actions := [.holdChanged status enabled state.hold.held.length
+          (if enabled then none else some state.hold.held.length)] }
+  | .holdBuffer items =>
+      let next := bufferHold state.hold items
+      if state.hold.enabled && !(items.filter isHoldable).isEmpty then
+        { state := { state with hold := next },
+          actions := [.holdChanged "updated" true next.held.length none] }
+      else { state := state, actions := [] }
+  | .holdRemove ids =>
+      let next := removeHeld state.hold ids
+      if next.held.length == state.hold.held.length then { state := state, actions := [] }
+      else
+        { state := { state with hold := next },
+          actions := [.holdChanged "updated" next.enabled next.held.length none] }
+  | .holdSelect maxTurns =>
+      if state.shutdown || state.inboxBlocked then { state := state, actions := [.selectionBlocked] }
+      else if singleStallDomain state.hold then
+        match state.hold.queue with
+        | [item] => { state := state, actions := [.stallSelected item.id] }
+        | _ => { state := state, actions := [.selectionUnmodelled] }
+      else match selectAllHeld state.hold maxTurns with
+        | some ids => { state := state, actions := [.heldSelected ids] }
+        | none => { state := state, actions := [if state.hold.enabled then .selectionWithHeldSuppressed else .selectionUnmodelled] }
 
 end ConductorTransitionContract

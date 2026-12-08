@@ -22,14 +22,16 @@ def sentPayloads
     (actions : List (ConductorAction Nat fixtureAssumption)) : List Nat :=
   actions.filterMap fun
     | .startSend _ payload => some payload.value
-    | .startReconnect _ => none
+    | .startReconnect _ | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
+    | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
 /-- send action へ渡された attempt ID を取り出す。 -/
 def sentAttempts
     (actions : List (ConductorAction Nat fixtureAssumption)) : List AttemptId :=
   actions.filterMap fun
     | .startSend attempt _ => some attempt
-    | .startReconnect _ => none
+    | .startReconnect _ | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
+    | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
 /-- すべての dispatch gate が開いた初期 state。 -/
 def readyConductor : ConductorState Nat fixtureAssumption :=
@@ -257,5 +259,49 @@ def marked := stepOperatorMarker markerLease markerFixture
 #guard (stepOperatorMarker { lease := some (2, false), started := none } markerFixture).observations == []
 #guard (stepOperatorMarker { lease := some (1, true), started := none } markerFixture).observations == []
 #guard (stepOperatorMarker { lease := none, started := none } markerFixture).observations == []
+
+/-- 一つの worker と免除項目を使う hold の有限検査。 -/
+def holdWorker : HoldItem Nat := { id := 1, kind := .worker }
+def holdStall : HoldItem Nat := { id := 2, kind := .permissionStall }
+def holdOperator : HoldItem Nat := { id := 3, kind := .operatorInput }
+def holdReconnect : HoldItem Nat := { id := 4, kind := .reconnect }
+def holdEmpty : HoldState Nat := {}
+def holdOn := setHold holdEmpty true
+def holdBuffered := bufferHold holdOn [holdWorker, holdStall, holdOperator, holdReconnect]
+def holdReleased := setHold holdBuffered false
+#guard holdBuffered.held == [holdWorker]
+#guard holdBuffered.queue == [holdStall, holdOperator, holdReconnect]
+#guard holdReleased.held == [holdWorker]
+#guard selectAllHeld holdReleased 5 == none
+#guard selectAllHeld { holdReleased with queue := [] } 5 == some [1]
+#guard selectAllHeld { holdReleased with queue := [], autonomousTurns := 5 } 5 == none
+#guard selectAllHeld { holdBuffered with queue := [] } 5 == none
+#guard singleStallDomain { holdBuffered with queue := [holdStall] }
+#guard !singleStallDomain { holdBuffered with queue := [{ holdStall with trigger := false }] }
+#guard (removeHeld holdReleased [1]).held == []
+#guard (removeHeld holdReleased [2]).held == [holdWorker]
+
+/-- hold と send が同じ conductor state を受け渡す有限例。 -/
+def holdCore := { concreteReady with hold := { holdEmpty with queue := [holdWorker] } }
+def coreHoldOn := stepConductor holdCore (.holdSet true)
+def coreHoldBuffered := stepConductor coreHoldOn.state (.holdBuffer [holdWorker])
+def coreHoldReleased := stepConductor coreHoldBuffered.state (.holdSet false)
+#guard coreHoldReleased.state.hold.held == [holdWorker]
+#guard coreHoldReleased.state.agentAvailable == holdCore.agentAvailable
+#guard coreHoldReleased.state.attentionAttempt == holdCore.attentionAttempt
+#guard coreHoldReleased.state.shutdown == holdCore.shutdown
+#guard coreHoldReleased.state.inboxBlocked == holdCore.inboxBlocked
+#guard (stepConductor coreHoldReleased.state (.holdSelect 5)).actions.length == 1
+#guard (stepConductor coreHoldReleased.state (.holdSelect 5)).state.hold.held == [holdWorker]
+#guard (stepConductor coreHoldReleased.state (.availabilityUpdated false)).state.hold.held == [holdWorker]
+#guard match (stepConductor { coreHoldReleased.state with shutdown := true } (.holdSelect 5)).actions with
+  | [.selectionBlocked] => true
+  | _ => false
+#guard match (stepConductor coreHoldBuffered.state (.holdSelect 5)).actions with
+  | [.selectionWithHeldSuppressed] => true
+  | _ => false
+#guard match (stepConductor { holdCore with hold := { holdBuffered with queue := [holdStall] } } (.holdSelect 5)).actions with
+  | [.stallSelected 2] => true
+  | _ => false
 
 end ConductorTransitionContractChecks
