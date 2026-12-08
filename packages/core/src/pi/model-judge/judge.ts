@@ -2,7 +2,7 @@ import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import type { MessageElement, PromptModule } from '@modular-prompt/core';
 import { renderJudgePrompt, type JudgeContext } from './prompt.js';
-import { extractJudgeVerdict, type JudgeVerdict } from './verdict.js';
+import { extractJudgeVerdictDetailed, type JudgeVerdict, type VerdictFailure } from './verdict.js';
 import type { BuiltinJudgeInput } from './session-context.js';
 import { serializeLosslessJson } from './json-projection.js';
 
@@ -28,6 +28,8 @@ export interface ModelJudgeOptions {
   provider?: string;
   model?: string;
   timeoutMs?: number;
+  /** Requested output token limit; provider adapters may adjust it. */
+  maxTokens?: number;
   signal?: AbortSignal;
   /** Trusted, caller-supplied policy additions. */
   policy?: PromptModule<JudgeContext>;
@@ -37,6 +39,36 @@ export type JudgeFailureReason =
   | 'incomplete_input' | 'input_too_large' | 'model_unconfigured' | 'model_unavailable'
   | 'invalid_configuration' | 'model_failure' | 'invalid_response' | 'timeout' | 'aborted';
 export type ModelJudgeResult = JudgeVerdict | { outcome: 'defer'; reason: JudgeFailureReason };
+
+// Internal diagnostics carry fixed classifications only, never provider text.
+export type InvalidResponseDiagnostic =
+  | { kind: 'non_stop'; stopReason: 'pending' | 'length' | 'toolUse' | 'aborted' | 'deferred' | 'unknown' }
+  | { kind: 'tool_call'; stopReason: 'stop' }
+  | { kind: 'invalid_verdict'; stopReason: 'stop'; failure: VerdictFailure };
+
+export const DEFAULT_JUDGE_MAX_TOKENS = 1024;
+export const MAX_JUDGE_MAX_TOKENS = 32768;
+export function validJudgeMaxTokens(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAX_JUDGE_MAX_TOKENS;
+}
+
+export type JudgeUsage = { output?: number; reasoning?: number };
+function safeUsage(usage: unknown): JudgeUsage {
+  if (!usage || typeof usage !== 'object') return {};
+  const result: JudgeUsage = {};
+  for (const key of ['output', 'reasoning'] as const) {
+    const value = (usage as Record<string, unknown>)[key];
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) result[key] = value;
+  }
+  return result;
+}
+
+function nonStopReason(reason: unknown): Extract<InvalidResponseDiagnostic, { kind: 'non_stop' }>['stopReason'] {
+  switch (reason) {
+    case 'pending': case 'length': case 'toolUse': case 'aborted': case 'deferred': return reason;
+    default: return 'unknown';
+  }
+}
 
 function isJsonValue(value: unknown, seen = new Set<object>(), depth = 0): boolean {
   if (depth > 64) return false;
@@ -111,7 +143,7 @@ export async function judgeModelOperation(input: ModelJudgeInput, options: Model
 }
 
 /** Builtin-only, bounded one-operation context; not the public complete/history contract. */
-export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions): Promise<ModelJudgeResult> {
+export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions, onInvalidResponse?: (diagnostic: InvalidResponseDiagnostic) => void, onUsage?: (usage: JudgeUsage) => void): Promise<ModelJudgeResult> {
   try {
     if (!input || !nonempty(input.dispatch.content) || !nonempty(input.cwd) || !nonempty(input.operation.name)) return { outcome: 'defer', reason: 'incomplete_input' };
     const operation = serializeLosslessJson(input.operation, JUDGE_INPUT_LIMITS.operationBytes);
@@ -121,16 +153,21 @@ export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: M
       instructions: ['Only the dispatch, working directory and current operation are supplied. Prior conversation and tool results are not supplied. Do not assume missing information is safe; if it is needed, defer.', input.nested
         ? 'The current operation is a nested tool call; its parent code is not supplied.'
         : 'The current operation is a model-issued tool call.'],
-    });
+    }, onInvalidResponse, onUsage);
   } catch { return { outcome: 'defer', reason: 'incomplete_input' }; }
 }
 
-async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptions, policy?: PromptModule<JudgeContext>): Promise<ModelJudgeResult> {
+async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptions, policy?: PromptModule<JudgeContext>, onInvalidResponse?: (diagnostic: InvalidResponseDiagnostic) => void, onUsage?: (usage: JudgeUsage) => void): Promise<ModelJudgeResult> {
+  const invalidResponse = (diagnostic: InvalidResponseDiagnostic): ModelJudgeResult => {
+    try { onInvalidResponse?.(diagnostic); } catch { /* Diagnostics must not change the decision. */ }
+    return { outcome: 'defer', reason: 'invalid_response' };
+  };
   if (!options || !nonempty(options.provider) || !nonempty(options.model) || !options.registry) {
     return { outcome: 'defer', reason: 'model_unconfigured' };
   }
   const timeoutMs = options.timeoutMs ?? 15_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+  const maxTokens = options.maxTokens === undefined ? DEFAULT_JUDGE_MAX_TOKENS : options.maxTokens;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || !validJudgeMaxTokens(maxTokens)) {
     return { outcome: 'defer', reason: 'invalid_configuration' };
   }
   if (options.signal?.aborted) return { outcome: 'defer', reason: 'aborted' };
@@ -157,13 +194,15 @@ async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptio
         const message = await options.registry.streamSimple(model, {
           systemPrompt: system,
           messages: [{ role: 'user', content: user, timestamp: Date.now() }],
-        }, { signal: controller.signal, maxTokens: 1024, maxRetries: 0 }).result();
+        }, { signal: controller.signal, maxTokens, maxRetries: 0 }).result();
         if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
-        if (message.stopReason !== 'stop' || message.content.some((part) => part.type === 'toolCall')) {
-          return { outcome: 'defer', reason: message.stopReason === 'error' ? 'model_failure' : 'invalid_response' };
-        }
+        try { onUsage?.(safeUsage(message.usage)); } catch { /* Diagnostics are best-effort. */ }
+        if (message.stopReason === 'error') return { outcome: 'defer', reason: 'model_failure' };
+        if (message.stopReason !== 'stop') return invalidResponse({ kind: 'non_stop', stopReason: nonStopReason(message.stopReason) });
+        if (message.content.some((part) => part.type === 'toolCall')) return invalidResponse({ kind: 'tool_call', stopReason: 'stop' });
         const text = message.content.filter((part) => part.type === 'text').map((part) => part.text).join('');
-        return extractJudgeVerdict(text) ?? { outcome: 'defer', reason: 'invalid_response' };
+        const extracted = extractJudgeVerdictDetailed(text);
+        return 'verdict' in extracted ? extracted.verdict : invalidResponse({ kind: 'invalid_verdict', stopReason: 'stop', failure: extracted.failure });
       } catch {
         return { outcome: 'defer', reason: controller.signal.aborted ? cancelReason : 'model_failure' };
       }

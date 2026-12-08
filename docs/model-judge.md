@@ -56,26 +56,33 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 1. Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi`）と、送信先・料金を確認する。dispatch、操作、履歴は judge の model provider に送信され得る。
 2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
-3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。
+3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
 
    ```json
    {
      "provider": "my-provider",
      "model": "my-model",
-     "timeoutMs": 15000
+     "timeoutMs": 15000,
+     "maxTokens": 2048
    }
    ```
+
+   `maxTokens` は Pi に渡す出力上限の要求値であり、context による clamp や adapter による変更・省略があるため最終 payload やモデルの対応上限を保証しない。32768 は設定ミスによる過大要求を抑える運用上限で、費用・時間の保証ではない。増加は生成時間・費用を増やし得て、15 秒の既定 timeout 内に完了する保証もない。観測と provider の仕様・料金を確認して調整する。
 
 4. permission 設定を確認する。**新規 agentDir** には全 tool を `ask` とし、`authorizerChain` に `ensemble-model-judge` を含む設定が配置される。**既存 agentDir** では既存設定を上書きしないため、`<agentDir>/extensions/pi-permission-system/config.json` の `authorizerChain` に `ensemble-model-judge` がなければ、既存の chain とポリシーを維持して手で追加する。ほかの設定層に優先される場合もあるため、実効設定を確認する。
 
 ### 動作確認と defer の調査
 
 - 設定後、確認用の安全な操作を worker に依頼する。permission-system の policy がその操作を `ask` とし、chain が judge に到達することが必要。明示的な policy allow/deny は chain を通らない。
-- review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
+- review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。`invalid_response` では追加の `ensemble_model_judge.invalid_response.<内訳>.<stopReason>` も記録する。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
 - 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`observation_invalidated`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
-- review log は既定で有効だが、実効設定の `permissionReviewLog: false` では judge の理由も記録されない。書き込み失敗でも判定は変わらず、ログは保証されない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
+- `invalid_response` の内訳は `non_stop`（`stop` 以外で終了）、`tool_call.stop`（正常終了だが tool call が混入）、`invalid_verdict.stop`（正常終了だが判定 JSON を取得・検証できない）。`non_stop` の `stopReason` は `pending` / `length` / `toolUse` / `aborted` / `deferred` / `unknown` の固定値で、`length` は出力上限に達した手がかりになるが、それだけでは推論消費が原因とは分からない。`error` は従来どおり `model_failure`、judge の timeout は `timeout` である。非 `stop` と tool call が重なれば `non_stop` を記録する。
+- `invalid_verdict.stop` には、さらに `ensemble_model_judge.invalid_verdict.stop.<理由>` が追加される。理由は `too_large`、`extraction`（オブジェクトが不完全・0個・複数）、`json_or_duplicate`、`schema`、`risk_conflict`（high / critical の allow）、または `unknown`。既存の検査順で最初に検出された理由であり、後続の不正の有無は分からない。
+- 各 judge 診断行には、利用可能な範囲で数値 `requestedOutputLimit`（Pi に渡す、または判定前に失敗した場合は渡す予定だった `maxTokens`）、`elapsedMs`、`usageOutput`、`usageReasoning` を付ける。`elapsedMs` は builtin 判定関数の呼出し直前から結果取得までの単調時計による整数ミリ秒で、入力準備・モデル検索・待機を含む。未呼出し時は上限・時間を付けない。usage は Pi の provider / adapter が返す output / reasoning で、欠損・不正な数値は省略する。ただし adapter が欠損を 0 にする場合があり、特に reasoning の 0 は推論未使用の証拠ではない。reasoning は Pi の型では output の内数で、加算しない。provider ごとに計上の意味が異なり、課金額や上限到達の証明ではない。
+- 通常形式の `perm-`＋UUID の `requestId` は同じ permission request の決定行と照合できる。これは permission 単位であり judge 呼出し単位ではないため、同じ permission の再評価では呼出しを一意に区別できない。一つの tool call が複数 permission を生むこともある。review log の detail 文字列幅は既定1000文字、最小1文字に設定でき、ID が切り詰められた場合は一意な照合を保証しない。形式外の ID は省略する。event 名と数値は幅で切り詰められず、ID がなくても分類・集計できる。ID は追跡情報なので共有に注意する。
+- review log は既定で有効だが、実効設定の `permissionReviewLog: false` や書き込み失敗では記録されず、判定は変わらない。古いログには内訳や ID がない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
 
-judge が追加する行には固定の理由種別と共通メタデータだけを記録し、dispatch、操作、モデルの所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
+judge が追加する行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
 
 ## builtin Pi worker の制限
 
@@ -121,7 +128,7 @@ const result = await judgeModelOperation({
 
 `complete: true` は、呼出し側が dispatch、操作、履歴を欠落・切り詰めなく渡し、操作固有の必須フィールドも確認したという**明示的な申告**である。API はその申告の真偽や任意の tool のスキーマを検証できない。未知・欠落・切り詰めがある場合は `false` とする。空の dispatch/cwd/operation 名・空の操作オブジェクト、不正な JSON 値も defer する。dispatch は 32 KiB、操作 JSON は 32 KiB、履歴 JSON は 48 KiB が上限で、超過時は切り詰めず defer する。
 
-設定は関数引数のみで、既定 provider/model はない。`registry` のモデル一覧・認証と provider 設定は呼出し側が所有する。認証情報をこの API に渡す必要はなく、Pi registry が解決する。送信する dispatch、操作、履歴には機密情報が含まれ得るため、送信先とデータを事前に確認する。API は内容やモデル所見を記録しない。`timeoutMs` は既定 15,000 ms、1〜120,000 ms。`signal` で呼出し側から中断でき、timeout/abort では provider に中断を通知し、遅い結果を捨てる。任意の `policy` は信頼済みの呼出し側だけが指定する追加 modular-prompt module である。
+設定は関数引数のみで、既定 provider/model はない。`registry` のモデル一覧・認証と provider 設定は呼出し側が所有する。認証情報をこの API に渡す必要はなく、Pi registry が解決する。送信する dispatch、操作、履歴には機密情報が含まれ得るため、送信先とデータを事前に確認する。API は内容やモデル所見を記録しない。`maxTokens` は既定 1024、1〜32768 の安全な整数で、上記 builtin 設定と同じ要求値・制約である。`timeoutMs` は既定 15,000 ms、1〜120,000 ms。`signal` で呼出し側から中断でき、timeout/abort では provider に中断を通知し、遅い結果を捨てる。任意の `policy` は信頼済みの呼出し側だけが指定する追加 modular-prompt module である。
 
 ## 結果の検証
 
