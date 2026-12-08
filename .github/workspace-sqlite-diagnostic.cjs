@@ -69,9 +69,16 @@ try {
   function lockPath(root) {
     return path.join(path.dirname(root), `.ensemble-workspace-lock-${sha256(root)}.sqlite`);
   }
-  probe('original fixture layout and lock name', lockPath(actual));
+  const originalLock = lockPath(actual);
+  probe('original fixture layout and lock name', originalLock);
   probe('same parent, short DB name', path.join(path.dirname(actual), 'p.sqlite'));
   probe('shorter temp parent, original layout and lock name', lockPath(shorterRoot));
+  for (const length of [250, 255, 259, 260, 261, 265, 270]) {
+    const parent = path.dirname(actual);
+    const filename = 'x'.repeat(length - parent.length - 1 - '.sqlite'.length) + '.sqlite';
+    probe(`same parent, controlled DB path length ${length}`, path.join(parent, filename));
+  }
+  probe('original lock path with Windows namespace', path.toNamespacedPath(originalLock));
 } finally {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 }
