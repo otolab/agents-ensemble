@@ -188,29 +188,45 @@ describe('ensemble session commands', () => {
     expect(firstUnitPages.flatMap((page: { messages: Array<{ entryId: string }> }) => page.messages.map((item) => item.entryId))).toContain('a2');
   }, 30_000);
 
-  it('validates transcript options and explicit session scope', async () => {
+  it.each([
+    ['no range', []],
+    ['start without end', ['--start', 'u']],
+    ['work unit with end', ['--work-unit', 'r1', '--end', 'last']],
+    ['zero limit', ['--work-unit', 'r1', '--limit', '0']],
+    ['non-integer limit', ['--work-unit', 'r1', '--limit', '1e2']],
+    ['all pages with limit', ['--work-unit', 'r1', '--all-pages', '--limit', '1']],
+    ['page size without all pages', ['--work-unit', 'r1', '--page-size', '1']],
+    ['zero page size', ['--work-unit', 'r1', '--all-pages', '--page-size', '0']],
+    ['reversed range', ['--start', 'last', '--end', 'u']],
+    ['missing start entry', ['--start', 'missing', '--end', 'last']],
+    ['missing work unit', ['--work-unit', 'missing']],
+  ])('transcript validation: rejects %s', async (_name, args) => {
     await writeWorkUnitHistory();
     const base = ['session', 'transcript', conductorAgentId, '--repo-root', repoRoot];
-    for (const args of [
-      [], ['--start', 'u'], ['--work-unit', 'r1', '--end', 'last'],
-      ['--work-unit', 'r1', '--limit', '0'], ['--work-unit', 'r1', '--limit', '1e2'],
-      ['--work-unit', 'r1', '--all-pages', '--limit', '1'],
-      ['--work-unit', 'r1', '--page-size', '1'],
-      ['--work-unit', 'r1', '--all-pages', '--page-size', '0'],
-      ['--start', 'last', '--end', 'u'], ['--start', 'missing', '--end', 'last'],
-      ['--work-unit', 'missing'],
-    ]) {
-      const result = runCli([...base, ...args]);
-      expect(result.status, args.join(' ')).toBe(1);
-      expect(result.stdout).toBe('');
-      expect(result.stderr).not.toBe('');
-    }
+    const result = runCli([...base, ...args]);
+    expect(result.status, args.join(' ')).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).not.toBe('');
+  }, 30_000);
+
+  it('transcript validation: requires explicit scope', async () => {
+    await writeWorkUnitHistory();
+    const base = ['session', 'transcript', conductorAgentId, '--repo-root', repoRoot];
     const noScope = runCliExact([...base, '--work-unit', 'r1']);
     expect(noScope.status).toBe(1);
     expect(noScope.stderr).toContain('pass --github-repo or --issue-url');
+  }, 30_000);
+
+  it('transcript validation: rejects conflicting scope', async () => {
+    await writeWorkUnitHistory();
+    const base = ['session', 'transcript', conductorAgentId, '--repo-root', repoRoot];
     const wrongScope = runCliExact([...base, '--work-unit', 'r1', '--github-repo', 'other/repo', '--issue-url', ISSUE_URL]);
     expect(wrongScope.status).toBe(1);
     expect(wrongScope.stderr).toContain('refer to different GitHub repositories');
+  }, 30_000);
+
+  it('transcript validation: documents help', async () => {
+    await writeWorkUnitHistory();
     const help = runCli(['session', 'transcript', '--help']);
     expect(help.stdout).toContain('JSONL');
     expect(help.stdout).toContain('may contain secrets');
