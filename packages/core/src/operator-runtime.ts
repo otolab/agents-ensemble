@@ -117,7 +117,7 @@ export type {
 export type {
   ConductorAgent,
   ConductorAgentCreateOptions,
-  ConductorPiChunkedCompactionOptions,
+  ConductorPiCompactionOptions,
   ConductorRetryEvent,
   ConductorCompactionEvent,
   ConductorAgentFactory,

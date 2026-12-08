@@ -1122,6 +1122,33 @@ async function createPiConductorSessionLocked(
     authContext,
     commandAuthRequestGate,
   );
+  options.onPiModelResolved?.(`${resolved.provider}/${resolved.modelId}`);
+  if (options.apiKey !== undefined) {
+    await authContext.modelRuntime.setRuntimeApiKey(resolved.provider, options.apiKey);
+  }
+  let compactionModel: Model<any> | undefined;
+  if (options.piCompaction?.enabled !== false && options.piCompaction?.model !== undefined) {
+    if (!/^[^/\s]+\/[^\s]+$/.test(options.piCompaction.model)) {
+      throw new Error('Compaction model must be specified as a physical provider/model.');
+    }
+    const selected = await resolvePiModelConfigFromResources(
+      { cwd: options.cwd, pi: options.pi, modelId: options.piCompaction.model },
+      resources, authContext, commandAuthRequestGate,
+    );
+    if (selected.model.api === 'pi-virtual') throw new Error('Compaction model must be a physical provider/model.');
+    const config = resources.models.providers[selected.provider];
+    const definition = config?.models?.find(model => model.id === selected.modelId);
+    const override = config?.modelOverrides?.[selected.modelId];
+    if (definition && ((override?.contextWindow ?? definition.contextWindow) === undefined ||
+      (override?.maxTokens ?? definition.maxTokens) === undefined)) {
+      throw new Error('Compaction model contextWindow and maxTokens must be explicitly configured for a custom model.');
+    }
+    if (!Number.isSafeInteger(selected.model.contextWindow) || selected.model.contextWindow <= 0 ||
+        !Number.isSafeInteger(selected.model.maxTokens) || selected.model.maxTokens <= 0) {
+      throw new Error('Compaction model contextWindow and maxTokens must be known positive integers.');
+    }
+    compactionModel = selected.model;
+  }
   const unknownCompactionModelOverrideKeys =
     getUnknownPiCompactionModelOverrideKeys(resources.settings, [
       ...authContext.modelRegistry.getAll(),
@@ -1149,10 +1176,6 @@ async function createPiConductorSessionLocked(
           options.reasoning,
         )
       : undefined;
-  if (options.apiKey !== undefined) {
-    await authContext.modelRuntime.setRuntimeApiKey(resolved.provider, options.apiKey);
-  }
-
   const mcpAgentRootOptions = mcpLifecycleState.enabled
     ? await createPiMcpAgentRootOptions(authContext.agentDir)
     : {};
@@ -1198,11 +1221,6 @@ async function createPiConductorSessionLocked(
       getPiSkillsDiscoverySettingsOverrides(resources.settings),
     );
     settingsManager.setProjectTrusted(true);
-  }
-  if (options.piChunkedCompaction?.chunkTokens !== undefined) {
-    try {
-      options.onWarning?.('chunkedCompaction.chunkTokens は非推奨で、新しい compaction では適用されません。設定から削除してください。');
-    } catch { /* Observational warnings must not prevent startup. */ }
   }
   // Shared construction inputs; each compaction fork gets its own loader.
   const sessionInputs = {
@@ -1260,11 +1278,12 @@ async function createPiConductorSessionLocked(
         : []),
       // Compatibility decision: disabled delegates to Pi, without ensemble's
       // prompts or split-turn merge. See https://github.com/otolab/agents-ensemble/issues/1004#issuecomment-7368296096
-      ...(options.piChunkedCompaction?.enabled === false
+      ...(options.piCompaction?.enabled === false
         ? []
         : [
             createForkedWorkStateCompactionExtension({
               getSession: () => session,
+              model: compactionModel,
               createSession: async (branch, leafId) => {
                 const main = session;
                 if (!main || !main.model) throw new Error('Missing conductor session or model.');
@@ -1280,7 +1299,7 @@ async function createPiConductorSessionLocked(
                     const loader = new DefaultResourceLoader({ ...resourceLoaderOptions, settingsManager: forkSettings });
                     await loader.reload();
                     const { session: fork } = await createAgentSession({
-                      ...sessionInputs, model: main.model, thinkingLevel: main.thinkingLevel,
+                      ...sessionInputs, model: compactionModel ?? main.model, thinkingLevel: main.thinkingLevel,
                       settingsManager: forkSettings, resourceLoader: loader, sessionManager: forkManager,
                       sessionStartEvent: { type: 'session_start', reason: 'fork', previousSessionFile: main.sessionFile },
                     });
@@ -1304,7 +1323,7 @@ async function createPiConductorSessionLocked(
               },
               onCompactionEvent: options.onCompactionEvent,
               failureState: chunkedCompactionFailureState,
-              stageMaxTokens: options.piChunkedCompaction?.stageMaxTokens,
+              stageMaxTokens: options.piCompaction?.stageMaxTokens,
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),

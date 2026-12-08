@@ -72,7 +72,7 @@ export type {
   ConductorBackend,
   EnsembleConductorConfig,
   EnsembleConductorPiConfig,
-  EnsemblePiChunkedCompactionConfig,
+  EnsemblePiCompactionConfig,
   EnsembleConfig,
   EnsembleConfigLayer,
   EnsembleGitHubAuthConfig,

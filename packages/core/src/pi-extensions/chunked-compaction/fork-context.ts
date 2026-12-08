@@ -13,6 +13,8 @@ export async function buildCompactionForkContext(input: {
   signal: AbortSignal;
   /** An immutable snapshot shared with the cut/scope resolver. */
   branch?: SessionEntry[];
+  /** Explicit auxiliary model; do not require a resolvable main-session model. */
+  model?: Model<any>;
 }): Promise<{ prefix: Context; model: Model<any>; options: SimpleStreamOptions }> {
   const { session, modelRegistry, signal } = input;
   if (signal.aborted) throw new Error('Compaction aborted before fork preparation.');
@@ -32,9 +34,9 @@ export async function buildCompactionForkContext(input: {
   // A repeated manual compaction can have only user messages since the last
   // checkpoint. Use the currently selected physical model in that case; a
   // virtual model without a recent routed response is still ambiguous.
-  const model = last?.role === 'assistant'
+  const model = input.model ?? (last?.role === 'assistant'
     ? modelRegistry.find(last.provider, last.model)
-    : session.model;
+    : session.model);
   if (!model || model.api === 'pi-virtual') throw new Error('Cannot resolve the physical model for the compaction fork.');
   const transformed = session.agent.transformContext
     ? await session.agent.transformContext(projection.messages, signal)

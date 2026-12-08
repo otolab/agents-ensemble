@@ -2108,7 +2108,7 @@ describe('PiConductorAgent', () => {
     const disabled = await createPiAgent({
       cwd,
       pi: { agentDir },
-      piChunkedCompaction: { enabled: false },
+      piCompaction: { enabled: false },
       modelId: 'anthropic/model-1',
       systemPrompt: 'system',
     });

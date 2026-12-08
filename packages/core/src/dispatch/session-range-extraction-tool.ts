@@ -11,7 +11,7 @@ type Saved = { text: string; usedAt: number };
 
 export function createSessionRangeExtractionTool(options: {
   acquireSnapshot: (id?: string) => Promise<{ snapshotId: string; snapshot: PiTranscriptHistorySnapshot }>;
-  prepareModel: (model: string, signal?: AbortSignal) => Promise<{ model: RangeExtractionModel; close: () => Promise<void> }>;
+  prepareModel: (signal?: AbortSignal) => Promise<{ model: RangeExtractionModel; close: () => Promise<void> }>;
   now?: () => number;
 }): { tools: ConductorToolSet; dispose: () => Promise<void> } {
   const secret = randomBytes(32);
@@ -76,18 +76,17 @@ export function createSessionRangeExtractionTool(options: {
   const tools: ConductorToolSet = {
     extract_session_range: {
       name: 'extract_session_range',
-      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using a directly selected physical provider/model and a natural-language focus. Start with a work unit or inclusive entry range. Follow cursor and concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
+      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using the configured model and a natural-language focus. Start with a work unit or inclusive entry range. Follow cursor and concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         snapshotId: { type: 'string', description: 'Optional snapshot from list_work_units or read_session_range.' },
         workUnitStartEntryId: { type: 'string' }, startEntryId: { type: 'string' }, endEntryId: { type: 'string' },
         focus: { type: 'string', description: 'Natural-language perspective for extraction.' },
-        model: { type: 'string', description: 'Physical provider/model to call.' },
         cursor: { type: 'string', description: 'Continuation or replay cursor; do not combine with other arguments.' },
       } },
       async execute(args, signal) {
         assertOpen();
         signal?.throwIfAborted();
-        for (const key of Object.keys(args)) if (!['snapshotId', 'workUnitStartEntryId', 'startEntryId', 'endEntryId', 'focus', 'model', 'cursor'].includes(key)) throw new Error(`Unknown argument: ${key}.`);
+        for (const key of Object.keys(args)) if (!['snapshotId', 'workUnitStartEntryId', 'startEntryId', 'endEntryId', 'focus', 'cursor'].includes(key)) throw new Error(`Unknown argument: ${key}.`);
         if (args.cursor !== undefined) {
           if (Object.keys(args).length !== 1) throw new Error('cursor cannot be combined with other arguments.');
           const token = verify(string(args.cursor, 'cursor'));
@@ -99,7 +98,6 @@ export function createSessionRangeExtractionTool(options: {
           ? { kind: 'workUnit', startEntryId: string(args.workUnitStartEntryId, 'workUnitStartEntryId') }
           : { kind: 'entries', startEntryId: string(args.startEntryId, 'startEntryId'), endEntryId: string(args.endEntryId, 'endEntryId') };
         const focus = string(args.focus, 'focus');
-        const modelId = string(args.model, 'model');
         const snapshotId = args.snapshotId === undefined ? undefined : string(args.snapshotId, 'snapshotId');
         const controller = new AbortController();
         const onAbort = () => controller.abort(signal?.reason);
@@ -112,7 +110,7 @@ export function createSessionRangeExtractionTool(options: {
           controller.signal.throwIfAborted();
           const selectedSnapshot = await options.acquireSnapshot(snapshotId);
           assertOpen(); controller.signal.throwIfAborted();
-          const execution = await options.prepareModel(modelId, controller.signal);
+          const execution = await options.prepareModel(controller.signal);
           let result: Awaited<ReturnType<typeof extractSessionRange>>;
           try {
             assertOpen(); controller.signal.throwIfAborted();
