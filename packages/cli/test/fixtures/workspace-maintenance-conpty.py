@@ -122,56 +122,32 @@ for action in ('complete', 'cancel', 'kill'):
 # Python's own Windows path handling does not determine the result.
 with tempfile.TemporaryDirectory(prefix='ensemble-workspace-explicit-') as temp:
     setup = r'''
-const fs = require('node:fs');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const hash = value => createHash('sha256').update(value).digest('hex');
-const root = path.join(process.argv[1], 'long-workspace-root-'.repeat(8));
-fs.mkdirSync(root, { recursive: true });
-const config = path.join(root, 'alternate.yaml');
-fs.writeFileSync(config, 'version: 1\n');
-const scope = hash(fs.realpathSync(config));
-const workspace = path.join(root, 'operator-agents', '.config-scopes', scope, 'test');
-const legacy = path.join(root, 'operator-agents', 'test');
-fs.mkdirSync(workspace, { recursive: true });
-fs.mkdirSync(legacy, { recursive: true });
-const journal = dir => path.join(path.dirname(dir), `.ensemble-workspace-move-${hash(dir)}.json`);
-const alternateJournal = journal(fs.realpathSync(workspace));
-const legacyJournal = journal(fs.realpathSync(legacy));
-fs.writeFileSync(alternateJournal, 'alternate journal');
-fs.writeFileSync(legacyJournal, 'legacy journal');
-console.log(JSON.stringify({ root, config, alternateJournal, legacyJournal }));
+(async () => {
+  const root = path.join(process.argv[1], 'long-workspace-root-'.repeat(8));
+  await fs.mkdir(root, { recursive: true });
+  const config = path.join(root, 'alternate.yaml');
+  await fs.writeFile(config, 'version: 1\n');
+  const scope = hash(await fs.realpath(config));
+  const workspace = path.join(root, 'operator-agents', '.config-scopes', scope, 'test');
+  const legacy = path.join(root, 'operator-agents', 'test');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.mkdir(legacy, { recursive: true });
+  const journal = dir => path.join(path.dirname(dir), `.ensemble-workspace-move-${hash(dir)}.json`);
+  const alternateJournal = journal(await fs.realpath(workspace));
+  const legacyJournal = journal(await fs.realpath(legacy));
+  await fs.writeFile(alternateJournal, 'alternate journal');
+  await fs.writeFile(legacyJournal, 'legacy journal');
+  console.log(JSON.stringify({ root, config, alternateJournal, legacyJournal }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
 '''
     fixture = json.loads(subprocess.check_output([node, '-e', setup, temp], encoding='utf-8'))
     env = {**os.environ, 'ENSEMBLE_USER_ROOT': fixture['root']}
     args = [cli, 'operator-workspace-maintain', '--profile', 'test', '--config', fixture['config']]
     try:
-        # Temporary diagnostic: compare the CLI process environment and resolved path.
-        print('fixture=' + json.dumps(fixture), flush=True)
-        diagnostic = r'''
-const fs = require('node:fs/promises');
-const path = require('node:path');
-const { createHash } = require('node:crypto');
-(async () => {
-  const config = process.argv[1];
-  const canonical = await fs.realpath(config);
-  const scope = createHash('sha256').update(canonical).digest('hex');
-  const root = process.env.ENSEMBLE_USER_ROOT;
-  const workspace = path.join(root, 'operator-agents', '.config-scopes', scope, 'test');
-  let stat;
-  try { stat = { directory: (await fs.lstat(workspace)).isDirectory() }; }
-  catch (e) { stat = { code: e.code, message: e.message }; }
-  console.log(JSON.stringify({root, config, canonical, scope, workspace, stat}));
-  console.log('DIAGNOSTIC_END');
-})().catch(e => { console.error(e); process.exitCode = 1; });
-'''
-        probe = start(env, ['-e', ' '.join(diagnostic.splitlines()), fixture['config']])
-        try:
-            print('pty diagnostic=' + read_until(probe, 'DIAGNOSTIC_END'), flush=True)
-            code, output = finish(probe)
-            assert code == 0, (code, output)
-        finally:
-            cleanup(probe)
         for action in ('cancel', 'complete'):
             process = start(env, args)
             try:
