@@ -19,7 +19,9 @@
 
 config は default → 選択された user config → project config（読み込み有効時）の順に **deep merge** します。`--config <path>` を指定した場合は明示ファイルを user config 層として使い、標準 user config は読み込みません。project config は `config.loadProjectConfig` が有効な場合に適用され、同じキーは project config が優先します。この toggle は選択された user config から解決するため、明示ファイルにも指定できます。秘密情報（token 本体）は **config に平文で書かない**（[config.md](config.md)）。
 
-Issue session の SessionResumeStore、Open Question / session-state YAML、tool-call 履歴、Pi conductor transcript は `~/.ensemble/sessions/github.com/<owner>/<repo>/` を正本にします。新規作成・通常 flush は canonical slug 側だけに行います。
+Ensemble の user root は、core API の明示 `userEnsembleRoot` > 明示 `home` の `.ensemble` > 非空の `ENSEMBLE_USER_ROOT` > OS home の `.ensemble` の順です。`HOME` だけを変更しても継承された `ENSEMBLE_USER_ROOT` より優先されません。標準 user config などの配置と merge は [config.md](config.md#配置と解決順)、テストでの注意は [testing-strategy.md](testing-strategy.md#setup-と環境変数) を参照してください。
+
+Issue session の SessionResumeStore、Open Question / session-state YAML、tool-call 履歴、Pi conductor transcript は `<user root>/sessions/github.com/<owner>/<repo>/`（既定 `~/.ensemble/sessions/...`）を正本にします。新規作成・通常 flush は canonical slug 側だけに行います。
 
 ResumeStore の探索は全ローカル canonical slug を `repoRoot` の一致条件なしで調べます。関連する YAML・tool-call・Pi transcript も canonical slug だけを読みます。未移行の path-hash / project-local data は通常の session 操作では見えず、必要に応じて [一括 inventory / copy 手順](session-logging.md#legacy-data-の一括-inventory-copy)で明示移行します。
 
@@ -140,7 +142,7 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 | conductor reasoning | `conductor.reasoning` | `CONDUCTOR_REASONING` | `ensemble issue --reasoning` | backend 既定（明示値なし） | A |
 | conductor 詳細 telemetry | `conductor.verbose` | `CONDUCTOR_VERBOSE` | `--verbose` | `false` | A |
 | conductor backend | `conductor.backend` | — | — | `pi` | profile > config > default |
-| Pi user resource root | `conductor.pi.agentDir` | `PI_CODING_AGENT_DIR` | — | `~/.ensemble/pi` | config > environment > default。builtin worker の新規 storage root もこの root。resume は SessionResumeStore の保存 root を使う |
+| Pi user resource root | `conductor.pi.agentDir` | `PI_CODING_AGENT_DIR` | — | conductor は `~/.ensemble/pi` | config > environment。未指定時の builtin worker root は `<Ensemble user root>/pi` であり、独自 `ENSEMBLE_USER_ROOT` では conductor と異なる既知の制約がある（[config.md](config.md#pi-resource-root)、[#1097](https://github.com/otolab/agents-ensemble/issues/1097)）。worker の resume は SessionResumeStore の保存 HOME を使う |
 | Pi project resource root | `conductor.pi.projectDir` | — | — | `<repoRoot>/.ensemble/pi` | config |
 | worker ACP preset（全 worker 共通） | `acp.defaultPreset` | `ENSEMBLE_DEFAULT_ACP_CLI` | `--default-acp-cli` 等 | `cursor` | C |
 | worker ACP spawn env | `acp.env` | — | — | — | 選択された user config → project deep merge |

@@ -54,7 +54,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 ## builtin Pi worker の有効化
 
-1. Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi`）と、送信先・料金を確認する。dispatch、操作、履歴は judge の model provider に送信され得る。
+1. builtin worker の Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > `<Ensemble user root>/pi`）と、送信先・料金を確認する。独自 `ENSEMBLE_USER_ROOT` で Pi root が未指定の場合は conductor の既定と異なる既知の制約がある（[config.md](config.md#pi-resource-root)、[#1097](https://github.com/otolab/agents-ensemble/issues/1097)）。dispatch、操作、履歴は judge の model provider に送信され得る。
 2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
 3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
 

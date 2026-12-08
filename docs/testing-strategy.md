@@ -25,7 +25,7 @@
 |------------------|------|--------------|----------------------|----------|
 | `@agents-ensemble/core` | unit | `pnpm --filter @agents-ensemble/core test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Git、一時ディレクトリ、ローカル UDS。子プロセスは制御された Node fixture のみ。Lean wire test は環境変数がなければ skip |
 | Lean / TS wire | 形式モデル build / 有限例照合 | [Lean の検証手順](../formal/lean/README.md#記述と検証) | はい。Ubuntu の独立 job | elan と `lean-toolchain` の版、Node.js / pnpm。通常の unit suite と別に wire test を opt-in し、未実行を失敗とする |
-| `@agents-ensemble/core` | integration | `pnpm --filter @agents-ensemble/core test:integration` | 一部のみ。下記「CI 常時実行範囲」を参照 | Fake / in-process suite は追加設定不要。Codex の設定検証は optional の codex-acp と Codex 本体を使い、実認証は不要。実 `agent acp` suite は `test-acp.yaml` と、設定された `agentCommand`（省略時は PATH 上の `agent`）が必要。Cursor SDK suite は認証、ネットワーク、書き込み可能な隔離 HOME が必要 |
+| `@agents-ensemble/core` | integration | `pnpm --filter @agents-ensemble/core test:integration` | 一部のみ。下記「CI 常時実行範囲」を参照 | fake / in-process、実 ACP、実 Cursor SDK で条件が異なる。[実行環境と fixture](#実行環境と-fixture) を参照 |
 | `@agents-ensemble/core` | e2e | なし | なし | 現在 core に e2e suite はない。Vitest e2e config と package script は設けない |
 | `@agents-ensemble/cli` | unit | `pnpm --filter @agents-ensemble/cli test:run` | はい。root の `pnpm test:run` に含まれる | Node.js 22.19 以上、Git、一時ディレクトリ、ローカル UDS。ビルド済み CLI を起動するテストがあるため、単独実行前に `pnpm build` が必要 |
 | `@agents-ensemble/cli` | e2e | `pnpm --filter @agents-ensemble/cli test:e2e` | 一部のみ。PTY suites を個別に実行 | 先に `pnpm build` が必要。PTY suites は POSIX と Python 3 の標準 `pty` モジュールが必要。Pi TTY suites は localhost bind と Git も使う。Issue workflow suite は `test-acp.yaml`、Issue URL、repo、conductor 認証、利用可能な ACP 実行環境が必要 |
@@ -48,6 +48,37 @@ pnpm test:integration  # core integration 全体。設定済み実依存 suite �
 pnpm test:e2e          # CLI e2e 全体。Issue workflow suite は設定・認証時のみ実行
 pnpm test:all          # test:run → test:integration → test:e2e
 ```
+
+## 実行環境と fixture
+
+通常はローカルで上記コマンドを実行する。テストのために `ENSEMBLE_USER_ROOT` や `HOME`、認証変数を一律に追加・変更する必要はない。`ENSEMBLE_USER_ROOT` は製品の保存先指定であり、HOME を変える fixture に外から追加すると保存先を上書きする。テストの前提が環境と衝突する場合は、fixture 側で該当値を unset または検査し、変更した値を復元する。優先順位を検証するテストでは専用値を明示する。
+
+### 追加条件が必要な対象
+
+- `session-resume` / `pi-conductor` の fake smoke は追加の ACP 設定・Cursor 認証なしで実行できる。`session-resume` は先に `pnpm build` が必要。一部の他の fake ACP suite（`open-question-operator` の一部、`prompt-worker-roundtrip`、`worker-status-operator`）は既定 Cursor preset の起動前チェックにより PATH 上の `agent` を要求する。
+- 実 ACP の `acp-bridge` は `test-acp.yaml` と実行可能な agent command が必要。初回は `cp packages/core/test/integration/test-acp.yaml.example packages/core/test/integration/test-acp.yaml` し、対象環境に合わせて設定する。CLI の Issue e2e はさらに Issue / repository と認証が必要。
+- 実 Cursor SDK の `conductor-agent` / `issue-session` は Cursor の保存済みログインまたは `CURSOR_API_KEY` とネットワークが必要。認証不足または `ENSEMBLE_CURSOR_SDK_INTEGRATION_SKIP` 指定時は理由付きで skip する。Codex の設定検証は optional dependency とダミー認証を使い、モデルへの問い合わせはしない。
+- その他の個別条件・skip と CI の実行範囲は [外部環境を使うテスト](#外部環境を使うテスト) と [skip の記録](#明示的な-skip-の記録) を参照する。
+
+### setup と環境変数
+
+core integration の Vitest global setup は実行単位の一時領域を作り、通常の teardown 時に削除する。各 test file の setup はその下に HOME を作り、モジュール import 前に `ENSEMBLE_USER_ROOT` を unset する。明示 skip がなければ元 HOME の SDK 認証ファイルがある場合にコピーし、`CURSOR_API_KEY` は維持する。明示 skip 時は認証ファイルをコピーしない。認証不足時も fake suite は一時 HOME で動く。HOME の準備・コピー失敗は test 実行前のエラーとする。テスト中の env 変更は fixture が復元し、ケース固有の HOME / root が必要な suite は自分で用意する。
+
+以前の `ENSEMBLE_INTEGRATION_HOME` はバイパスとして使えなくなった。保存済み Cursor 認証の読取元を変える場合は実行前の `HOME`（Windows は `USERPROFILE`）を設定し、または `CURSOR_API_KEY` を使う。指定 HOME 自体を test 用の書き込み先にする必要はない。
+
+| 対象・設定主体 | 役割とテスト時の制御 |
+|----------------|----------------------|
+| 製品 `ENSEMBLE_USER_ROOT`（利用者） | user config・session・notes の保存先。明示 `userEnsembleRoot` > 明示 `home` > 非空 env > OS home の順。HOME 依存 fixture は env を unset し復元する。[設定の層](settings.md#設定の層) |
+| `HOME` / `USERPROFILE`（利用者・fixture） | 既定 user root と外部ツールの home に影響。integration setup / 対象 unit fixture は一時 HOME を設定し、通常のテスト終了時に復元する |
+| `PI_CODING_AGENT_DIR` / `conductor.pi.agentDir`（利用者・Pi fixture） | Pi resource / auth の保存先。関連テストは自身の明示設定・env を使う。conductor と builtin worker の既知の不一致は [config.md](config.md#pi-resource-root) / [#1097](https://github.com/otolab/agents-ensemble/issues/1097) |
+| `TMPDIR`（Windows は `TEMP` / `TMP` 等）（利用者・OS） | `tmpdir()` を使う fixture の保存先。integration setup は変更しない。operator-agent の user root / scratch probe は `<repository>/.tmp/operator-agent-vitest/` だが、他 suite 共通の保存先ではない |
+| XDG ４変数、Windows `APPDATA` / `LOCALAPPDATA`（利用者・integration setup） | 外部ツールの探索先。integration は一時 HOME 配下に設定し、通常のテスト終了時に復元する |
+| `PATH`、`CODEX_HOME`、`GH_CONFIG_DIR`（利用者・各 fixture） | agent / Git / CLI とその設定・認証に影響。各 suite の必要条件・子プロセス env を参照する |
+| `CURSOR_API_KEY`、`GITHUB_TOKEN` / `GH_TOKEN`、provider 固有 env（利用者） | 実 SDK・e2e・provider の認証。integration setup は値を消さない。対象 suite だけに必要 |
+| `ENSEMBLE_CURSOR_SDK_INTEGRATION_SKIP`（利用者・integration setup） | 実 Cursor SDK の skip 理由。指定時も HOME の準備は行い、setup が作った理由は終了時に復元する |
+| `ENSEMBLE_TEST_FIXTURE_ROOT` / `ENSEMBLE_TEST_CORE_STAGE`（利用者・CI） | 実 OS sandbox / worker 試験の opt-in と専用 fixture / stage。必要条件は skip 表を参照 |
+
+継承環境や書き込み拒否を再現する特殊な検証は使い捨て Docker と専用 fixture を使い、実ユーザーの保存先や credential を持ち込まない。通常のテストと区別する。環境変数だけで子 process の書き込みや通信を制限できるわけではない。
 
 ### 公開 tarball の builtin Pi CLI smoke（手動）
 
@@ -79,7 +110,7 @@ pnpm --filter @agents-ensemble/operator-agent build
 pnpm --filter @agents-ensemble/operator-agent test:run
 ```
 
-Vitest setup は `ENSEMBLE_USER_ROOT` と scratch filesystem probe を repository の無視対象 `.tmp/` 以下へ分離する。Node の `TMPDIR` は上書きしない。既定の絶対 temp path を保つことで、テストが作る一時 repository の path semantics を維持し、深い worktree から UDS socket を作る際の path 長超過も避ける。UDS probe はその `TMPDIR` 上で行う。
+operator-agent の Vitest setup は `ENSEMBLE_USER_ROOT` と scratch filesystem probe を `<repository>/.tmp/operator-agent-vitest/` 以下へ分離する。これは全 suite 共通の temp root ではない。Node の `TMPDIR` は上書きせず、各 fixture の `tmpdir()` と UDS probe は OS が解決する一時領域を使う。深い worktree の下へ UDS を移すと socket path が長さ制限を超える場合がある。
 
 operator-agent のテスト間で共有する fixture は `packages/operator-agent/test/support/` に置く。テスト本体は従来どおり `src/` または `test/` の Vitest の収集対象に置く。
 watch-pool の機能別テストは `packages/operator-agent/src/watch/` に置く。`operator-watch-reports.test.ts` は report の順序と cursor（旧形式を含む）を、`operator-watch-state.test.ts` は state の merge・partition と session 削除を検証する。pool の統合テストは `operator-watch-pool-{registration,observation,persistence,poll,messages}.test.ts` に分け、登録、観測、永続化・複数 process、poll、message 配送を検証する。共通の setup / teardown は `test/support/watch-pool-suite.ts` に置く。いずれも既存の `src/**/*.test.ts` で収集する。
@@ -113,7 +144,7 @@ integration / e2e は副作用のあるプロセスや共有状態を避ける�
 | core `test/integration` の Fake / in-process suites | integration | 一時ファイル、Fake ACP、または Node の ACP fixture を利用する。外部認証なしでローカル実行可能。CI では指定 suite のみ常時実行 |
 | `codex-model-reasoning.integration.test.ts` | integration | 固定版 codex-acp と Codex 本体を一時 HOME で起動する。ダミー認証と接続不能なローカル provider を使い、モデルへの問い合わせは行わない。optional dependency がない場合は理由付きで skip。CI でも実行 |
 | `acp-bridge.integration.test.ts` | integration | `test-acp.yaml` と、そこに指定する実行可能な `agentCommand` / ACP backend が必要。設定ファイルがない場合、または agent command が見つからない・実行できない場合は理由を表示して suite を skip。前提が揃った状態で backend 接続に失敗した場合は失敗として扱う |
-| `conductor-agent.integration.test.ts`、`issue-session.integration.test.ts` | integration | 実 Cursor SDK、認証（`CURSOR_API_KEY` または SDK login）、ネットワーク、隔離 HOME 用の一時書き込み領域が必要。認証がない、または隔離 HOME を準備できない場合は suite を skip |
+| `conductor-agent.integration.test.ts`、`issue-session.integration.test.ts` | integration | 実 Cursor SDK、認証（`CURSOR_API_KEY` または SDK login）、ネットワーク、隔離 HOME 用の一時書き込み領域が必要。認証なしは skip、隔離 HOME の準備失敗はエラー |
 | `packages/cli/test/e2e/conductor-auth-login.e2e.test.ts` | e2e | 実 `ensemble auth login` CLI を起動し、Pi login は PTY と fake Pi runtime、Cursor login は fake SDK login を使う。外部認証・ネットワークは不要。Pi TTY ケースには POSIX と Python 3 の標準 `pty` が必要 |
 | `packages/cli/test/e2e/issue.e2e.test.ts` | e2e | `packages/core/test/integration/test-acp.yaml` に有効な `issueUrl` と `repoRoot` があり、conductor 認証と GitHub API 認証（`GITHUB_TOKEN` / `GH_TOKEN` または設定済み `gh` fallback）が使える場合に実行。agent / ACP backend とネットワークも必要 |
 | CLI の TTY process / Pi TTY e2e | e2e | Python 3 の標準 `pty`、POSIX process group、localhost bind、Git が必要。PTY 非対応の Windows では該当テストを skip。PR / main のUbuntu runnerでは実行 |
@@ -148,7 +179,7 @@ CI の結果 JSON は指定ケース数と各 status を確認する。前提未
 | skip / guard | 必要条件・理由 | 解除方法 / 追跡 |
 |--------------|----------------|------------------|
 | `boundary-wire-lean.test.ts` の `describe.skipIf` | `ENSEMBLE_LEAN_WIRE_LAKE` が未設定なら Lean を起動できないため skip。通常の TS テストに Lean を必須にしない | [Lean の検証手順](../formal/lean/README.md#記述と検証)に従い build 後、`lake` のパスを設定して実行。CI の Lean job では実行を必須とする |
-| Cursor SDK integration の `describe.skipIf` | Cursor 認証、ネットワーク、書き込み可能な隔離 HOME がないと実接続できない。`ENSEMBLE_CURSOR_SDK_INTEGRATION_SKIP` は理由付きで明示的に skip する override | 認証を設定し一時 HOME を作成できる環境で実行し、override を設定している場合は unset。カスタム HOME を使う場合は `ENSEMBLE_INTEGRATION_HOME` に認証済みの隔離 HOME を指定 |
+| Cursor SDK integration の `describe.skipIf` | Cursor 認証がない、または `ENSEMBLE_CURSOR_SDK_INTEGRATION_SKIP` が指定された場合は実 SDK suite を skip | 認証とネットワークを用意し、skip override を unset。HOME 準備失敗は skip せずエラー |
 | `codex-model-reasoning.integration.test.ts` の `describe.skipIf` | codex-acp または Codex の optional dependency がなければ、実 adapter と app-server への設定適用を確認できない | optional dependency を含めて `pnpm install` し、対象 suite を再実行 |
 | `acp-bridge.integration.test.ts` の `describe.skipIf` | `test-acp.yaml` がない場合、または設定された `agentCommand`（省略時は PATH 上の `agent`）を見つけられない・実行できない場合、実 ACP backend を起動できない。skip 時は不足条件を suite 名に表示する | example からローカル設定を作り、`agentCommand` を PATH 上に用意するか実行可能なパスに設定して、該当 suite を実行 |
 | `issue.e2e.test.ts` の `describe.skipIf` | Issue / repository 設定または conductor 認証がない場合、Issue workflow を実行できない | `test-acp.yaml` と認証を設定して `pnpm test:e2e` を実行 |

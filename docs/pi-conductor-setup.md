@@ -484,9 +484,11 @@ node scripts/pi/bench-cached-auth.mjs
 | API key | `CURSOR_API_KEY` または Cursor SDK の stored login | Pi の TTY secret prompt / `--api-key-stdin` は user `auth.json` に保存します。request 時は project auth、`settings.json.apiKeys`、Pi provider 設定や環境・ambient auth が優先される場合があります（上記の解決順を参照） |
 | OAuth / 出力 | Cursor SDK の login | TTY の Pi OAuth flow。URL / device code は stderr |
 | model list | Cursor SDK の catalog | 認証済み Pi model のみ。`--provider` で絞り込み |
-| worker の認証 | Cursor worker は `agent login`。Pi BYO は Pi CLI が使う provider credential を用意 | Cursor worker は `agent login`。Pi BYO は Pi CLI が使う provider credential を用意。Pi builtin worker は Pi conductor と同じ user root の `auth.json` または provider 環境変数を使う |
+| worker の認証 | Cursor worker は `agent login`。Pi BYO は Pi CLI が使う provider credential を用意 | Cursor worker は `agent login`。Pi BYO は Pi CLI が使う provider credential を用意。Pi builtin worker はその実効 user root の `auth.json` または provider 環境変数を使う。conductor との root の既知の不一致は下記を参照 |
 
-Pi builtin worker と Pi conductor は同じ Pi user resource root の `auth.json` や provider 設定を使います。worker の HOME・session map・transcript もその実効 root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `~/.ensemble/pi/`）配下の `worker/<repoKey>/issue-<issueNumber>/<workerKey>/` に置き、設定がない場合は従来どおり user root 配下を使います。workspace は `worker/<repoKey>/workspace/<slugKey>/<workerKey>/` を使います。
+Pi builtin worker と Pi conductor が Pi user resource / auth root を共有することは本来の保証ですが、独自 `ENSEMBLE_USER_ROOT` と未指定 Pi root の組合せには既知の不一致があります。条件と明示設定は [config.md](config.md#pi-resource-root)、別途是正は [#1097](https://github.com/otolab/agents-ensemble/issues/1097) を参照してください。
+
+worker の HOME・session map・transcript は worker 側の実効 root 配下の `worker/<repoKey>/issue-<issueNumber>/<workerKey>/` に置きます。workspace は `worker/<repoKey>/workspace/<slugKey>/<workerKey>/` を使います。conductor transcript は別に Ensemble user root の sessions 配下を使い、worker resume は保存済み worker HOME を使います。
 
 同梱 `@otolab/pi-acp@0.0.35-otolab.3` は Pi CLI child に `PI_CODING_AGENT_DIR=agentDir` を渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読み込みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP `available_commands_update` に変換します。extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
@@ -498,7 +500,7 @@ Pi CLI child の `HOME` は host HOME が既定です。`acp.env.HOME`（Windows
 
 設定変更後の resume と履歴 reader は保存済み root を参照し、旧 Store に root がなければ従来 root を使います。旧 shared map を移す場合も、保存 session ID / cwd と transcript header が一致した entry だけをコピーし、元 map と transcript は残します。既存 map と旧 map は merge せず、競合や identity 不一致を検出した場合は resume を止めます。operator-agent の `common.pi.agentDir` は operator 自身の Pi resources に適用し、worker 保存先や履歴 reader は変更しません。POSIX では wrapper が `<agentDir>/worker` と repository storage tree の directory を `0700`、map / transcript を `0600` にし、新規 file は `umask 077` で制限します。Windows では wrapper が `icacls.exe` で専用 parent と repository storage tree を現在の account SID のみに許可し、PowerShell の .NET ACL API で owner と DACL を読み戻して検証します。ACL を設定・検証できない場合は builtin worker を起動しません。この制限は worker の map / transcript 用であり、共有 Pi settings / auth root には適用されません。同じ OS account の process、管理者 / SYSTEM / backup privilege、ACL を無視する storage、指定先外への書込みや upstream の権限拡大までは保護しません。詳細は [ADR 0070](adr/0070-issue-scoped-builtin-pi-storage.md)、[ADR 0071](adr/0071-builtin-pi-storage-windows-acl.md)、[ADR 0089](adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。
 
-Pi builtin worker を使う場合、`ensemble auth login --provider <id>` は選択中の conductor backend が Pi のとき、解決済み user root の `auth.json` に credential を保存し、worker と共有します。Cursor backend を config / profile で選んでいるときは `--provider` だけで Pi login には切り替わらないため、Pi backend の config / profile を選ぶか、provider 環境変数を設定してください。Cursor backend のまま Pi CLI から login する場合は、同じ directory を `PI_CODING_AGENT_DIR` に指定してください。Pi CLI の global install は不要ですが、provider credential は必要です。
+Pi builtin worker を使う場合、`ensemble auth login --provider <id>` は選択中の conductor backend が Pi のとき、conductor 側の user root の `auth.json` に credential を保存します。worker と共有するには上記の root の一致を確認してください。相対 `conductor.pi.agentDir` を使う場合は auth と issue の実行基準ディレクトリも確認します。Cursor backend を config / profile で選んでいるときは `--provider` だけで Pi login には切り替わらないため、Pi backend の config / profile を選ぶか、provider 環境変数を設定してください。Cursor backend のまま Pi CLI から login する場合は、同じ directory を `PI_CODING_AGENT_DIR` に指定してください。Pi CLI の global install は不要ですが、provider credential は必要です。
 
 Cursor backend の既存 `ensemble auth login`、`CURSOR_API_KEY`、model catalog の挙動は Pi の設定では変更されません。
 

@@ -198,7 +198,14 @@ describe('executeIssueCommand with the core session', () => {
   beforeEach(async () => {
     homeRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-session-home-'));
     vi.stubEnv('HOME', homeRoot);
-    delete process.env.ENSEMBLE_OPERATOR_MESSAGE;
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', homeRoot);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
+    vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', undefined);
+    const actualRoot = resolveEnsemblePaths({ repoRoot: homeRoot }).userRoot;
+    if (actualRoot !== join(homeRoot, '.ensemble')) {
+      throw new Error(`CLI session fixture could not isolate user root: ${actualRoot}`);
+    }
     mockClose.mockClear();
     mockCreate.mockReset();
     mockCreateCursorSdkConductorAgentFactory.mockReset();
@@ -249,7 +256,6 @@ describe('executeIssueCommand with the core session', () => {
   });
 
   afterEach(async () => {
-    delete process.env.ENSEMBLE_OPERATOR_MESSAGE;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     if (homeRoot) await rm(homeRoot, { recursive: true, force: true });
