@@ -110,6 +110,7 @@
     {
       "id": "selection-shutdown-before-send",
       "projection": "conductor",
+      "holdRefs": { "initialQueue": [1], "initialHeld": [], "eventQueues": {} },
       "initial": {
         "queue": [
           {

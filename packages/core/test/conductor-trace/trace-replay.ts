@@ -173,7 +173,14 @@ function allHeldDomain(state: ConductorCoreState, event: ConductorCoreEvent): bo
   const only = state.queue[0];
   const stallDomain = state.dispatchHold && state.queue.length === 1 && only?.type === 'permission.stall' &&
     (!('dispatchMode' in only) || !only.dispatchMode || only.dispatchMode === 'trigger');
-  return heldDomain || stallDomain;
+  const operator = state.queue[0];
+  const text = operator?.type === 'operator.message' ? operator.operatorInput ?? operator.text : undefined;
+  const operatorDomain = !state.dispatchHold && state.heldEvents.length === 0 && state.queue.length === 1 &&
+    operator?.type === 'operator.message' && operator.delivery !== 'idle' &&
+    (!('dispatchMode' in operator) || !operator.dispatchMode || operator.dispatchMode === 'trigger') &&
+    event.input.maxOperatorInputBytes === undefined && typeof text === 'string' &&
+    /^[\x00-\x7f]*$/.test(text) && text.length <= 1_048_576;
+  return heldDomain || stallDomain || operatorDomain;
 }
 
 /** Project only fields represented by the current lower contract. */
@@ -188,6 +195,8 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
         effects.push({ type: 'startSend', attempt: id(c.ids, effect.action.attemptId), payload: json(effect.action.payload) });
       } else if (effect.kind === 'action' && effect.action.type === 'startReconnect') {
         effects.push({ type: 'startReconnect', attempt: id(c.ids, effect.action.attemptId) });
+      } else if (effect.kind === 'action' && effect.action.type === 'stopExecution') {
+        effects.push({ type: 'stopExecution' });
       } else if (effect.kind === 'observation' && effect.observation.type === 'reconnect.result') {
         effects.push({ type: 'reconnect.result', attempt: id(c.ids, effect.observation.attemptId), succeeded: effect.observation.succeeded });
       } else if (effect.kind === 'observation' && effect.observation.type === 'dispatched') {
@@ -219,6 +228,8 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
         started: state.sendStartedAttemptId === undefined ? null : id(c.ids, state.sendStartedAttemptId),
         lastFailureClass: state.lastFailureClass ?? null,
         shutdown: state.shutdownMode !== undefined || state.executionShutdownObserved === true,
+        shutdownMode: state.shutdownMode ?? null,
+        executionShutdownObserved: state.executionShutdownObserved === true,
         inboxBlocked: state.durableInbox.stopGates.length > 0,
         ...(refs ? { dispatchHold: state.dispatchHold, queue: state.queue.map(item => holdRef(refs, item)),
           held: state.heldEvents.map(item => holdRef(refs, item)), autonomousTurns: state.autonomousTurns } : {}),
@@ -267,7 +278,7 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
   object(step.state, 'Lean state'); array(step.effects, 'Lean effects');
   const state = step.state;
   if (c.projection === 'conductor') {
-    keys(state, ['lease', 'agentAvailable', 'attentionAttempt', 'started', 'lastFailureClass', 'shutdown', 'inboxBlocked',
+    keys(state, ['lease', 'agentAvailable', 'attentionAttempt', 'started', 'lastFailureClass', 'shutdown', 'shutdownMode', 'executionShutdownObserved', 'inboxBlocked',
       ...(c.holdRefs ? ['dispatchHold', 'queue', 'held', 'autonomousTurns'] : [])], 'Lean conductor state');
     if (c.holdRefs) {
       if (typeof state.dispatchHold !== 'boolean') throw new Error('Lean dispatchHold');
@@ -278,7 +289,8 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
     }
     for (const key of ['attentionAttempt', 'started']) if (state[key] !== null) nat(state[key], 'Lean ' + key);
     if (state.lastFailureClass !== null && typeof state.lastFailureClass !== 'string') throw new Error('Lean failure class: expected string or null');
-    for (const key of ['agentAvailable', 'shutdown', 'inboxBlocked']) {
+    if (state.shutdownMode !== null && !['close', 'exit', 'signal'].includes(String(state.shutdownMode))) throw new Error('Lean shutdown mode');
+    for (const key of ['agentAvailable', 'shutdown', 'executionShutdownObserved', 'inboxBlocked']) {
       if (typeof state[key] !== 'boolean') throw new Error(`Lean state ${key}: expected boolean`);
     }
     if (state.lease !== null) {
@@ -308,12 +320,13 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
   for (const effect of step.effects) {
     object(effect, 'Lean effect');
     // Validate the action sum type, not which action a particular transition should emit.
-    if (c.projection === 'conductor' ? !['startSend', 'startReconnect', 'dispatched', 'send.result', 'reconnect.result',
+    if (c.projection === 'conductor' ? !['startSend', 'startReconnect', 'stopExecution', 'dispatched', 'send.result', 'reconnect.result',
       ...(c.holdRefs ? ['holdChanged', 'heldSelected', 'scheduled'] : [])].includes(String(effect.type)) :
       effect.type !== 'persistInboxItem' && effect.type !== 'startInboxBatchSend') {
       throw new Error(`Lean ${c.projection} effect: invalid type`);
     }
-    if (effect.type === 'startSend') { keys(effect, ['type', 'attempt', 'payload'], 'Lean startSend'); nat(effect.attempt, 'Lean attempt'); }
+    if (effect.type === 'stopExecution') { keys(effect, ['type'], 'Lean stopExecution'); }
+    else if (effect.type === 'startSend') { keys(effect, ['type', 'attempt', 'payload'], 'Lean startSend'); nat(effect.attempt, 'Lean attempt'); }
     else if (effect.type === 'startReconnect') { keys(effect, ['type', 'attempt'], 'Lean startReconnect'); nat(effect.attempt, 'Lean attempt'); }
     else if (effect.type === 'reconnect.result') { keys(effect, ['type', 'attempt', 'succeeded'], 'Lean reconnect result'); nat(effect.attempt, 'Lean attempt'); if (typeof effect.succeeded !== 'boolean') throw new Error('Lean reconnect result succeeded'); }
     else if (effect.type === 'dispatched') { keys(effect, ['type', 'attempt', 'data'], 'Lean dispatched'); nat(effect.attempt, 'Lean attempt'); object(effect.data, 'Lean dispatched data'); keys(effect.data, ['sourceKey', 'events'], 'Lean dispatched data'); if (typeof effect.data.sourceKey !== 'string') throw new Error('Lean dispatched sourceKey'); array(effect.data.events, 'Lean dispatched events'); }
@@ -341,7 +354,8 @@ function supportedEvent(c: TraceCase, event: ConductorCoreEvent): boolean {
   if (c.projection === 'conductor') return (!!c.holdRefs && (event.type === 'dispatchHold.set' ||
     (event.type === 'dispatchHold.buffer' && event.queue.every(item => supportedHoldKinds.has(item.type))))) ||
     event.type === 'send.requested' || event.type === 'send.started' ||
-    event.type === 'send.result' || event.type === 'reconnect.requested' || event.type === 'reconnect.result' ||
+    event.type === 'send.result' || event.type === 'session.shutdown' || event.type === 'session.executionShutdownObserved' ||
+    event.type === 'reconnect.requested' || event.type === 'reconnect.result' ||
     event.type === 'agent.availability' || (event.type === 'recovery.confirm' && event.expectedAttemptId !== undefined);
   return event.type === 'inbox.accept' || event.type === 'inbox.restore' ||
     (event.type === 'inbox.batch.start' && event.reason === 'restartRecovery');

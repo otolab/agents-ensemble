@@ -81,8 +81,8 @@ describe('shared finite trace fixture', () => {
     const fake = {
       version: 1,
       cases: [{ id: c.id, steps: [
-        { status: 'calculated', candidates: [{ id: 1, parent: 0, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] }] },
-        { status: 'calculated', candidates: [{ id: 2, parent: 1, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, inboxBlocked: false }, effects: [] }] },
+        { status: 'calculated', candidates: [{ id: 1, parent: 0, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] }] },
+        { status: 'calculated', candidates: [{ id: 2, parent: 1, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [] }] },
       ] }],
     };
     const parsed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
@@ -103,7 +103,8 @@ describe('shared finite trace fixture', () => {
     alteredExpected.effects = [];
     altered.steps[0]!.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(alteredExpected)));
     expect(observe({ version: 1, cases: [altered] })[0]?.tsExpected).toBe('different');
-    const selection = fixture.cases.find(item => item.id === 'selection-shutdown-before-send')!;
+    const selection = structuredClone(fixture.cases.find(item => item.id === 'selection-shutdown-before-send')!);
+    delete selection.holdRefs;
     const disconnected = { version: 1, cases: [{ id: selection.id, steps: [
       { status: 'unsupported', reason: 'not modelled' },
       { status: 'unmapped', reason: 'continuity lost' },
@@ -536,6 +537,159 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(Boolean(lakeMissing))('detects a single-field mutation at each newly comparable shutdown step', () => {
+    const fixture = readFixture();
+    const raw = JSON.parse(run(resolveBinary(), [FIXTURE]));
+    const targets = ['shutdown-after-lease-before-start', 'selection-shutdown-before-send'];
+    for (const name of targets) {
+      const ci = fixture.cases.findIndex(c => c.id === name); const c = fixture.cases[ci]!;
+      let state = createConductorCoreState(c.initial);
+      const refs = c.holdRefs ? new WeakMap<object, number>() : undefined;
+      c.initial.queue?.forEach((item, index) => refs?.set(item, c.holdRefs!.initialQueue[index]!));
+      let lastResult: { attempt: number; outcome: 'completed' } | null = null;
+      raw.cases[ci].steps = c.steps.map((step, si) => {
+        const transition = stepConductorCore(state, step.event); state = transition.state;
+        if (step.event.type === 'send.result' && step.event.completed) {
+          lastResult = { attempt: c.ids[step.event.attemptId]!, outcome: 'completed' };
+        }
+        const projection = project(c, step.event, transition, refs);
+        if (!projection) throw new Error('synthetic projection unavailable');
+        return { status: 'calculated', candidates: [{ id: si + 1, parent: si,
+          lastResult, state: projection.state, effects: projection.effects }] };
+      });
+    }
+    const artificial = parseLean(JSON.stringify(raw), fixture);
+    for (const [name, steps] of [['shutdown-after-lease-before-start', [2, 3, 4]], ['selection-shutdown-before-send', [1, 2, 3]]] as const) {
+      for (const index of steps) {
+        const changed = observe(fixture, artificial, (value, trace, step) => {
+          if (trace === name && step === index) {
+            const state = value.state as { agentAvailable: boolean }; state.agentAvailable = !state.agentAvailable;
+          }
+          return value;
+        });
+        expect(changed.find(row => row.trace === name && row.step === index)?.comparison).toBe('different');
+      }
+    }
+    for (const effectIndex of [0, 1]) {
+      const changed = observe(fixture, artificial, (value, trace, step) => {
+        if (trace === 'selection-shutdown-before-send' && step === 1) {
+          (value.effects as Array<{ ids: number[] }>)[effectIndex]!.ids = [99];
+        }
+        return value;
+      });
+      expect(changed.find(row => row.trace === 'selection-shutdown-before-send' && row.step === 1)?.comparison).toBe('different');
+    }
+  });
+
+  it.skipIf(Boolean(lakeMissing))('distinguishes shutdown inputs, mode and repeated observation', () => {
+    const template = structuredClone(readFixture().cases.find(c => c.id === 'shutdown-after-lease-before-start')!);
+    const scenarios = [
+      ['request-first', [{ type: 'session.shutdown', mode: 'close' }, { type: 'session.shutdown', mode: 'signal' },
+        { type: 'session.executionShutdownObserved' }, { type: 'session.executionShutdownObserved' }]],
+      ['observation-first', [{ type: 'session.executionShutdownObserved' }, { type: 'session.shutdown', mode: 'exit' },
+        { type: 'session.executionShutdownObserved' }]],
+    ] as const;
+    const cases = scenarios.map(([name, events]) => {
+      const c = structuredClone(template);
+      c.id = name;
+      c.steps = events.map(event => ({ event, expected: null }));
+      let state = createConductorCoreState(c.initial);
+      for (const step of c.steps) {
+        const transition = stepConductorCore(state, step.event); state = transition.state;
+        step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+      }
+      return c;
+    });
+    const tsRows = cases.map(c => c.steps.map(step => decodeBoundaryValue(step.expected) as {
+      state: { shutdownMode?: string; executionShutdownObserved?: boolean }; effects: Array<{ kind: string; action?: { type: string } }>;
+    }));
+    expect(tsRows[0]!.map(row => row.state.shutdownMode)).toEqual(['close', 'close', 'close', 'close']);
+    expect(tsRows[0]!.map(row => row.state.executionShutdownObserved === true)).toEqual([false, false, true, true]);
+    expect(tsRows[1]!.map(row => row.state.shutdownMode ?? null)).toEqual([null, 'exit', 'exit']);
+    expect(tsRows[1]!.map(row => row.state.executionShutdownObserved === true)).toEqual([true, true, true]);
+    const actions = (row: typeof tsRows[number][number]) => row.effects.filter(effect => effect.kind === 'action').map(effect => effect.action?.type);
+    expect(tsRows[0]!.map(actions)).toEqual([[], [], ['stopExecution'], ['stopExecution']]);
+    expect(tsRows[1]!.map(actions)).toEqual([['stopExecution'], [], ['stopExecution']]);
+    const fixture = { version: 1 as const, cases };
+    const dir = mkdtempSync(join(tmpdir(), 'shutdown-order-'));
+    try {
+      const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
+      const raw = JSON.parse(run(resolveBinary(), [path]));
+      const parsed = parseLean(JSON.stringify(raw), fixture);
+      const a = parsed.cases[0]!.steps.map(s => s.candidates![0]!);
+      const b = parsed.cases[1]!.steps.map(s => s.candidates![0]!);
+      expect(a.map(x => x.state)).toMatchObject([
+        { shutdown: true, shutdownMode: 'close', executionShutdownObserved: false },
+        { shutdown: true, shutdownMode: 'close', executionShutdownObserved: false },
+        { shutdown: true, shutdownMode: 'close', executionShutdownObserved: true },
+        { shutdown: true, shutdownMode: 'close', executionShutdownObserved: true },
+      ]);
+      expect(b.map(x => x.state)).toMatchObject([
+        { shutdown: true, shutdownMode: null, executionShutdownObserved: true },
+        { shutdown: true, shutdownMode: 'exit', executionShutdownObserved: true },
+        { shutdown: true, shutdownMode: 'exit', executionShutdownObserved: true },
+      ]);
+      expect(a.map(x => x.effects)).toEqual([[], [], [{ type: 'stopExecution' }], [{ type: 'stopExecution' }]]);
+      expect(b.map(x => x.effects)).toEqual([[{ type: 'stopExecution' }], [], [{ type: 'stopExecution' }]]);
+      // Artificially equal projections test the comparator without making runtime agreement a gate.
+      for (let ci = 0; ci < cases.length; ci++) {
+        const c = cases[ci]!; let state = createConductorCoreState(c.initial);
+        for (let si = 0; si < c.steps.length; si++) {
+          const transition = stepConductorCore(state, c.steps[si]!.event); state = transition.state;
+          const p = project(c, c.steps[si]!.event, transition)!;
+          raw.cases[ci].steps[si].candidates[0].state = p.state;
+          raw.cases[ci].steps[si].candidates[0].effects = p.effects;
+        }
+      }
+      const artificial = parseLean(JSON.stringify(raw), fixture);
+      const mutate = (name: string, step: number, field: 'shutdownMode' | 'executionShutdownObserved' | 'effect') => {
+        const rows = observe(fixture, artificial, (value, trace, index) => {
+          if (trace !== name || index !== step) return value;
+          if (field === 'effect') value.effects = [];
+          else if (field === 'shutdownMode') (value.state as { shutdownMode: string | null }).shutdownMode = 'signal';
+          else (value.state as { executionShutdownObserved: boolean }).executionShutdownObserved = false;
+          return value;
+        });
+        expect(rows.find(row => row.trace === name && row.step === step)?.comparison).toBe('different');
+      };
+      mutate('request-first', 2, 'shutdownMode');
+      mutate('request-first', 3, 'executionShutdownObserved');
+      mutate('request-first', 4, 'effect');
+      mutate('observation-first', 1, 'effect');
+      mutate('observation-first', 2, 'shutdownMode');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(Boolean(lakeMissing))('limits operator selection using the input state, not the selected result', () => {
+    const base = structuredClone(readFixture().cases.find(c => c.id === 'selection-shutdown-before-send')!);
+    const cases = [base, structuredClone(base), structuredClone(base), structuredClone(base), structuredClone(base)];
+    cases.forEach((c, i) => { c.id = `operator-domain-${i}`; c.steps = [c.steps[0]!]; });
+    const original = base.initial.queue![0]!;
+    cases[1]!.initial.queue = [original, structuredClone(original)]; cases[1]!.holdRefs!.initialQueue = [1, 2];
+    cases[2]!.initial.heldEvents = [structuredClone(original)]; cases[2]!.holdRefs!.initialHeld = [2];
+    cases[3]!.initial.queue = [{ ...original, delivery: 'idle' }];
+    const select = cases[4]!.steps[0]!.event;
+    if (select.type !== 'dispatch.schedule') throw new Error('selection fixture changed');
+    cases[4]!.steps[0]!.event = { ...select, input: { ...select.input, maxOperatorInputBytes: 0 } };
+    for (const c of cases) {
+      const t = stepConductorCore(createConductorCoreState(c.initial), c.steps[0]!.event);
+      c.steps[0]!.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(t)));
+    }
+    const fixture = { version: 1 as const, cases }; const dir = mkdtempSync(join(tmpdir(), 'operator-domain-'));
+    try {
+      const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
+      const parsed = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(parsed.cases.map(c => c.steps[0]!.status)).toEqual(['calculated', 'unsupported', 'unsupported', 'unsupported', 'unsupported']);
+      expect(observe(fixture, parsed).slice(1).map(row => row.comparison)).toEqual(['unsupported', 'unsupported', 'unsupported', 'unsupported']);
+      // null is not a typed schedule option; make sure the oracle does not silently treat it as absent.
+      const nullOption = structuredClone(base) as unknown as { steps: Array<{ event: { input: { maxOperatorInputBytes?: unknown } } }> };
+      nullOption.steps[0]!.event.input.maxOperatorInputBytes = null;
+      writeFileSync(path, JSON.stringify({ version: 1, cases: [nullOption] }));
+      const nullOutput = JSON.parse(run(resolveBinary(), [path]));
+      expect(nullOutput.cases[0].steps[0].status).toBe('unsupported');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it.skipIf(Boolean(lakeMissing))('builds Lean and compares the actual lower-core output', () => {
     if (lake.error || lake.status !== 0) throw new Error(`lake exists but is unusable: ${lake.error?.message ?? lake.stderr}`);
     checkManifest();
@@ -564,6 +718,9 @@ describe('shared finite trace fixture', () => {
           const dynamicSelection = fixture.cases[ci]!.holdRefs &&
             fixture.cases[ci]!.steps[si]!.event.type === 'dispatch.schedule';
           if (dynamicSelection && replacement === 'unsupported' && status === 'calculated') {
+            for (let later = si + 1; later < copy.cases[ci].steps.length; later++) {
+              copy.cases[ci].steps[later] = { status: 'unmapped', reason: 'continuity lost' };
+            }
             const rows = observe(fixture, parseLean(JSON.stringify(copy), fixture));
             expect(rows.find(row => row.trace === fixture.cases[ci]!.id && row.step === si + 1)?.comparison).toBe('different');
           } else {
