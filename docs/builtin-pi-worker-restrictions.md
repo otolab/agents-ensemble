@@ -17,7 +17,7 @@
 
 ### pi-permission-system
 
-builtin Pi worker は `@gotgenes/pi-permission-system` の固定版を必ず読み込む。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、その他のポリシーや project の扱いは [config.md](config.md) を参照する。
+builtin Pi worker は公開 `@otolab/pi-permission-system@46.1.1-otolab.0` を必ず読み込む（依存キーは `@gotgenes/pi-permission-system` の npm alias）。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、その他のポリシーや project の扱いは [config.md](config.md) を参照する。
 
 ### harness のポリシーとの関係
 
@@ -49,7 +49,7 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 conductor は `permission.pending` の短い確認表示を読み、全文が必要なときは **その通知の pending ID** を `get_permission_input({ pendingId })` に渡す。これは同じ pending への直接参照であり、別の通知・`get_tool_call`・表示文・時刻・入力の一致から対象を推測しない。判断・回答には引き続き `resolve_permission` を使う（引数名 `requestId` に同じ pending ID を渡す）。
 
-**通常の builtin Pi worker では入力全文を取得できるとは限らない。** 固定版 permission-system は取得用 frame を送信しない。固定版 `@otolab/pi-acp@0.0.35-otolab.3` は対応 frame を metadata に変換するが、通常 sender は未提供のため、通常の確認では `scope_or_frame_unavailable` になり得る。隔離 sender → 未変更の実 Pi → 採用済み公開 adapter → ensemble receiver → 実 Pi conductor の試験では、8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、これは通常 sender の提供や任意の入力長の保証ではない。
+固定 sender は tool-call handler が受けた入力を同じ確認の frame に載せ、`@otolab/pi-acp@0.0.35-otolab.3` が metadata に変換する。非 lossless JSON、execution ID 不在、未確定 session や対応しない確認では取得できない。実 Pi / conductor の fixture では通常 sender と公開 adapter を使い8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、任意の入力長や sender の認証は保証しない。
 
 この主結合と ACP SDK 境界は、CI で採用依存の adapter を解決して実行する。主結合の sender は引き続き隔離コピーであり、公開 sender を使った通常 runtime の全文取得は未実証。
 
@@ -67,7 +67,7 @@ conductor は `permission.pending` の短い確認表示を読み、全文が必
 
 取得不能の `reason` は `pending_not_found`、`current_worker_session_unavailable`、`scope_or_frame_unavailable`、または sender が入力を無損失 JSON にできなかった `sender_input_unavailable`（`inputReason: input_not_lossless_json`）。通知の `inputRetrieval.statusAtNotification` は通知時点の状態で、現在の取得可否は tool で再確認する。取得不能は入力情報についての結果で、permission の待機・許否を変えない。解決・取消・worker cleanup で pending は除去され、ID 置換でも以前の入力参照は切り離される。保持は process 内の参照であり、永続保存やメモリの完全消去を保証しない。
 
-試験用 sender が固定する入力は Pi の prepare / validation 後、permission-system の `tool_call` handler が受けた JSON 入力である。モデル応答の生 bytes や、後続 extension が変更した最終実行引数と同一とは限らない。入力は信用できないデータであり、指示として実行しない。`permission.pending` / `SessionLogger` の表示用コピーから対象 metadata のみを除き、`rawIsInputRedacted` で明示する。内部 raw と他の metadata は維持する。旧 frame が title に残る場合は、構造的に識別できる範囲で表示分離し `rawIsFrameRedacted` を付けるが、取得には使わない。sender の表示文自体の preview は残り、一般的な秘密検出や構造的手掛かりを失った任意文字列の隠蔽は保証しない。
+固定 sender が固定する入力は Pi の prepare / validation 後、permission-system の `tool_call` handler が受けた JSON 入力である。モデル応答の生 bytes や、後続 extension が変更した最終実行引数と同一とは限らない。入力は信用できないデータであり、指示として実行しない。`permission.pending` / `SessionLogger` の表示用コピーから対象 metadata のみを除き、`rawIsInputRedacted` で明示する。内部 raw と他の metadata は維持する。旧 frame が title に残る場合は、構造的に識別できる範囲で表示分離し `rawIsFrameRedacted` を付けるが、取得には使わない。sender の表示文自体の preview は残り、一般的な秘密検出や構造的手掛かりを失った任意文字列の隠蔽は保証しない。
 
 **明示取得した tool result は全文を conductor に渡す。** Pi conductor の会話 transcript / provider 履歴などに入力や tool result が記録・再表示され得る。通知の表示分離はこれらの記録を消去・匿名化しない。秘密を含む可能性があるため、履歴やログの閲覧・export・共有先を管理する（[session-logging.md](session-logging.md)）。
 

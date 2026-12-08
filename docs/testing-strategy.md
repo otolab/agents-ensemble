@@ -183,7 +183,7 @@ CI の結果 JSON は指定ケース数と各 status を確認する。前提未
 | Session resume integration | `test/integration/session-resume.integration.test.ts` |
 | Codex model reasoning integration | `test/integration/codex-model-reasoning.integration.test.ts` |
 | Claude and Pi worker ACP adapter integration tests | `test/integration/worker-model-reasoning-adapters.integration.test.ts`（Claude ACP 0.70.0 / BYO・builtin `@otolab/pi-acp@0.0.35-otolab.3` と core wrapper） |
-| Published Pi adapter permission-input boundary and conductor | `test/integration/pi-acp-title-metadata-copy.integration.test.ts` / `test/integration/permission-system-v2-conductor.integration.test.ts`（採用 adapter・実 ACP SDK、未変更 Pi / conductor と隔離 sender。通常 sender の提供を意味しない） |
+| Published Pi sender / adapter permission-input boundary and conductor | `test/integration/pi-acp-title-metadata-copy.integration.test.ts` / `test/integration/permission-system-v2-worker.integration.test.ts` / `test/integration/permission-system-v2-conductor.integration.test.ts`（公開 sender / adapter、実 ACP SDK、未変更 Pi / conductor。モデル応答と ask 設定は fixture） |
 | Operator usage integration | `test/integration/usage-operator.integration.test.ts` |
 | Conductor auth login e2e | `test/e2e/conductor-auth-login.e2e.test.ts` — 実 CLI から Pi OAuth URL / hidden manual-code 入力 / login 完了までを fake runtime で検証し、Cursor login SDK dispatch も credential-free fake で確認 |
 | Pi conductor integration | `pi-conductor.integration.test.ts`、`pi-headless-settings.integration.test.ts`、`pi-conductor-agent-registry.integration.test.ts` |

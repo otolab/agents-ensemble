@@ -9,29 +9,23 @@ import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
-import { decodePermissionInputFrame, type PermissionInputFrame } from '../../src/permission/permission-input-frame.js';
+import { decodePermissionInputMetadata, type PermissionInputFrame } from '../../src/permission/permission-input-frame.js';
 import { parsePermissionRequest } from '../../src/permission/permission-request.js';
-import { createPermissionSystemV2Copy } from '../fixtures/permission-system-v2-copy.js';
 
-// Real builtin Pi / pi-acp and sandbox; only the permission extension copy and
-// the model's responses are fixtures. This isolates the worker boundary before
-// coupling it to the conductor.
-describe('isolated v2 sender through real builtin Pi worker', () => {
+// Real bundled sender, Pi / pi-acp and sandbox; model responses are fixtures.
+describe('published v2 sender through real builtin Pi worker', () => {
   it('carries parent and nested tool_call data through real permission gates', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-worker-'));
     let server: Server | undefined;
     let client: Awaited<ReturnType<typeof spawnAcpProcess>> | undefined;
-    let verify: (() => Promise<void>) | undefined;
     const pidFile = join(root, 'pids');
     const frames: PermissionInputFrame[] = [];
     const displays: string[] = [];
     const requests: string[] = [];
     try {
-      const copyRoot = join(root, 'permission-copy');
       const cwd = join(root, 'work'); const agentDir = join(root, 'agent'); const home = join(root, 'home');
       const permissionDir = join(agentDir, 'extensions/pi-permission-system');
-      await Promise.all([copyRoot, cwd, agentDir, home, permissionDir].map((p) => mkdir(p, { recursive: true })));
-      const copy = await createPermissionSystemV2Copy(copyRoot); verify = copy.verifyOriginal;
+      await Promise.all([cwd, agentDir, home, permissionDir].map((p) => mkdir(p, { recursive: true })));
       const longDir = join(root, 'outside', ...Array.from({ length: 9 }, (_, i) => `${i}-${'d'.repeat(52)}`));
       await mkdir(longDir, { recursive: true });
       const readA = join(longDir, 'read-a.txt'); const readB = join(longDir, 'read-b.txt');
@@ -64,12 +58,11 @@ describe('isolated v2 sender through real builtin Pi worker', () => {
       const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
       const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }),
         { repoRoot: cwd, issueNumber: 1038, workerName: 'fixture', agentDir });
-      resolved.env = { ...resolved.env, ENSEMBLE_PI_PERMISSION_EXTENSION: copy.entry };
       const spawn = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd,
         env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', NODE_DISABLE_COMPILE_CACHE: '1' } });
       client = await spawnAcpProcess({ ...spawn, permissionHandler: async (raw) => {
         const request = parsePermissionRequest(raw);
-        frames.push(decodePermissionInputFrame(raw));
+        frames.push(decodePermissionInputMetadata(raw));
         const title = (raw as { toolCall?: { title?: string } }).toolCall?.title ?? '';
         displays.push(title);
         const yes = request.options?.find((option) => option.name === 'Yes');
@@ -108,7 +101,7 @@ describe('isolated v2 sender through real builtin Pi worker', () => {
           try {
             if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((e) => e ? reject(e) : resolve()));
           } finally {
-            try { await verify?.(); } finally { await rm(root, { recursive: true, force: true }); }
+            await rm(root, { recursive: true, force: true });
           }
         }
       }

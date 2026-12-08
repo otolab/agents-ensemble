@@ -2,13 +2,13 @@ import { existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnAcpProcess } from '../../src/acp/acp-process.js';
-import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBundledPiJudgeExtensionPath, resolveBundledPiPermissionExtensionPath } from '../../src/acp/pi-runtime.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -49,6 +49,10 @@ describe('builtin Pi model judge product wrapper', () => {
   });
 
   it('runs a write after a configured fixed-response judge allows it', async () => {
+    const senderEntry = await realpath(resolveBundledPiPermissionExtensionPath());
+    const judgeEntry = await realpath(resolveBundledPiJudgeExtensionPath());
+    const judgeService = await realpath(createRequire(judgeEntry).resolve('@gotgenes/pi-permission-system'));
+    expect(judgeService).toBe(join(dirname(senderEntry), 'service.ts'));
     root = await mkdtemp(join(tmpdir(), 'pi-model-judge-product-'));
     const cwd = join(root, 'work');
     const home = join(root, 'home');

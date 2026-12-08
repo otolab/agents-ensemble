@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import yaml from 'js-yaml';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBridge } from '../../src/acp/acp-bridge.js';
-import { configurePiWorkerRuntime, resolveBuiltinPiAcpEntrypointPath, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';
+import { configurePiWorkerRuntime, resolveBundledPiPermissionExtensionPath, resolveBuiltinPiAcpEntrypointPath, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';
 import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 import { resolveWorkerAcpSpawn, resolvedAcpSpawnToOptions } from '../../src/acp/resolve-acp-spawn.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
@@ -21,7 +21,6 @@ import * as issueContext from '../../src/github/issue-context.js';
 import * as githubAuth from '../../src/github/resolve-github-auth-token.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import { permissionInputNamespace } from '../../src/permission/permission-input-frame.js';
-import { createPermissionSystemV2Copy } from '../fixtures/permission-system-v2-copy.js';
 
 const issue = { owner: 'org', repo: 'repo', number: 1038, url: 'https://github.com/org/repo/issues/1038' } as const;
 type Message = { role: string; content?: unknown; tool_call_id?: string };
@@ -37,12 +36,11 @@ function resultYaml(content: unknown): Record<string, unknown> {
   return yaml.load(match[1]!) as Record<string, unknown>;
 }
 
-describe('isolated sender through the adopted pi-acp, real Pi worker and Pi conductor', () => {
+describe('published sender through the adopted pi-acp, real Pi worker and Pi conductor', () => {
   it('retrieves each exact pending in the conductor model tool-result history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-v2-conductor-'));
     const shutdown = new AbortController();
     let server: Server | undefined;
-    let verify: (() => Promise<void>) | undefined;
     const pidFile = join(root, 'pids');
     const adapterPidFile = join(root, 'adapter-pids');
     const errors: unknown[] = [];
@@ -57,12 +55,14 @@ describe('isolated sender through the adopted pi-acp, real Pi worker and Pi cond
     let cancelledOne = false; const readGateCounts = new Map<string, number>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const copyRoot = join(root, 'permission-copy'); const cwd = join(root, 'work');
+      const cwd = join(root, 'work');
       const agentDir = join(root, 'worker-agent'); const conductorAgent = join(root, 'conductor-agent');
       const conductorProject = join(root, 'conductor-project'); const home = join(root, 'home');
       const permissionDir = join(agentDir, 'extensions/pi-permission-system');
-      await Promise.all([copyRoot, cwd, agentDir, conductorAgent, conductorProject, home, permissionDir].map((p) => mkdir(p, { recursive: true })));
-      const copy = await createPermissionSystemV2Copy(copyRoot); verify = copy.verifyOriginal;
+      await Promise.all([cwd, agentDir, conductorAgent, conductorProject, home, permissionDir].map((p) => mkdir(p, { recursive: true })));
+      const senderEntry = resolveBundledPiPermissionExtensionPath();
+      const senderBytes = await readFile(senderEntry);
+      console.log('published sender entrypoint:', senderEntry, 'sha256:', createHash('sha256').update(senderBytes).digest('hex'));
       const longDir = join(root, 'outside', ...Array.from({ length: 9 }, (_, i) => `${i}-${'d'.repeat(52)}`));
       await mkdir(longDir, { recursive: true });
       const readA = join(longDir, 'read-a.txt'); const readB = join(longDir, 'read-b.txt');
@@ -154,7 +154,7 @@ describe('isolated sender through the adopted pi-acp, real Pi worker and Pi cond
       const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${workerModel}` } }, tags: { default: 'default' } } } as EnsembleConfig;
       const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }),
         { repoRoot: cwd, issueNumber: 1038, workerName: 'fixture', agentDir });
-      resolved.env = { ...resolved.env, ENSEMBLE_PI_PERMISSION_EXTENSION: copy.entry };
+      expect(resolved.env?.ENSEMBLE_PI_PERMISSION_EXTENSION).toBe(senderEntry);
       const spawn = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd,
         env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', NODE_DISABLE_COMPILE_CACHE: '1' } });
       // Copy the builtin wrapper only to record its PID and resolve its local
@@ -274,6 +274,7 @@ describe('isolated sender through the adopted pi-acp, real Pi worker and Pi cond
       expect(new Set(modelResults.map((r) => r.gateRequestId)).size).toBe(modelResults.length);
       expect(new Set(modelResults.map((r) => r.pendingId)).size).toBe(modelResults.length);
       expect(await readFile(entrypoint)).toEqual(adapterBytes);
+      expect(await readFile(senderEntry)).toEqual(senderBytes);
     } finally {
       if (timer) clearTimeout(timer);
       shutdown.abort(); vi.restoreAllMocks();
@@ -290,8 +291,8 @@ describe('isolated sender through the adopted pi-acp, real Pi worker and Pi cond
         try {
           if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((e) => e ? reject(e) : resolve()));
         } finally {
-          try { await verify?.(); } finally { await rm(root, { recursive: true, force: true }); }
-          console.log('cleanup: Pi/adapter pids exited; loopback closed; sender original verified; temporary test root removed');
+          await rm(root, { recursive: true, force: true });
+          console.log('cleanup: Pi/adapter pids exited; loopback closed; temporary test root removed');
         }
       }
     }

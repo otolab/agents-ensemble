@@ -92,9 +92,11 @@ describe('builtin Pi runtime helpers', () => {
     await writeFile(callerPath, '');
     await writeFile(entrypoint, '');
     const manifestPath = join(packageRoot, 'package.json');
-    const manifest = { name: '@gotgenes/pi-permission-system', version: '46.1.0', pi: { extensions: ['./src/index.ts'] } };
+    const manifest = { name: '@otolab/pi-permission-system', version: '46.1.1-otolab.0', pi: { extensions: ['./src/index.ts'] } };
     await writeFile(manifestPath, JSON.stringify(manifest));
     expect(resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toBe(entrypoint);
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, name: '@gotgenes/pi-permission-system' }));
+    expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
     await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '1.0.0' }));
     expect(() => resolveBundledPiPermissionExtensionPath(pathToFileURL(callerPath))).toThrow(/invalid.*manifest/);
     await writeFile(manifestPath, JSON.stringify({ ...manifest, pi: { extensions: ['../../outside.ts'] } }));

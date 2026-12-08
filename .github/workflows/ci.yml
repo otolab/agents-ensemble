@@ -197,17 +197,18 @@ jobs:
           test/integration/pi-permission-loader.integration.test.ts
           test/integration/pi-permission-cleanup.integration.test.ts
 
-      - name: Published Pi adapter permission-input boundary and conductor
+      - name: Published Pi sender and adapter permission-input boundary and conductor
         run: |
           pnpm --filter @agents-ensemble/core exec vitest run \
             --config vitest.config.integration.ts \
             --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-permission-input.json" \
             test/integration/pi-acp-title-metadata-copy.integration.test.ts \
+            test/integration/permission-system-v2-worker.integration.test.ts \
             test/integration/permission-system-v2-conductor.integration.test.ts
           node -e '
             const r = require(process.argv[1]);
             const a = r.testResults.flatMap(f => f.assertionResults);
-            if (a.length !== 3 || a.some(t => t.status !== "passed")) throw new Error(`Expected 3 executed permission-input cases: ${a.map(t => t.status).join(", ")}`);
+            if (a.length !== 4 || a.some(t => t.status !== "passed")) throw new Error(`Expected 4 executed permission-input cases: ${a.map(t => t.status).join(", ")}`);
           ' "$RUNNER_TEMP/pi-permission-input.json"
 
       - name: Builtin Pi sandbox coexistence (OS-independent)

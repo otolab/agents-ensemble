@@ -17,7 +17,9 @@ import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
 const PI_CODING_AGENT_PACKAGE = '@earendil-works/pi-coding-agent';
 const PI_PERMISSION_PACKAGE = '@gotgenes/pi-permission-system';
-const PI_PERMISSION_VERSION = '46.1.0';
+// The dependency key is an npm alias; validate the published manifest identity.
+const PI_PERMISSION_MANIFEST_NAME = '@otolab/pi-permission-system';
+const PI_PERMISSION_VERSION = '46.1.1-otolab.0';
 const PI_SANDBOX_PACKAGE = '@yuru7/pi-sandbox';
 const PI_SANDBOX_VERSION = '0.5.0';
 const BUILTIN_PI_ACP_PACKAGE = 'pi-acp-builtin';
@@ -132,7 +134,7 @@ export function resolveBundledPiPermissionExtensionPath(
   };
   const extensions = pkg.pi?.extensions;
   if (
-    pkg.name !== PI_PERMISSION_PACKAGE ||
+    pkg.name !== PI_PERMISSION_MANIFEST_NAME ||
     pkg.version !== PI_PERMISSION_VERSION ||
     !Array.isArray(extensions) ||
     extensions.length !== 1 ||

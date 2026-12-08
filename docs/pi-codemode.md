@@ -2,7 +2,7 @@
 
 > **正本:** ensemble が利用する固定版 Pi の codemode について、実行・ツール仲介・観測・記録の設計前提。builtin Pi worker の承認経路は [動作制限](builtin-pi-worker-restrictions.md)、sandbox の対象と限界は [sandbox の限界](builtin-pi-worker-security-limits.md)、judge 自体は [モデル判定](model-judge.md) を正本とする。
 
-ここでの Pi は `@earendil-works/pi-coding-agent` / `pi-agent-core` / `pi-codemode` **1.6.1**、permission-system は **46.1.0**、pi-sandbox は **0.5.0**。バージョンは [core の依存](../packages/core/package.json) に固定されている。以下は明記した実測以外、固定版の文書・実装の説明であり、将来のバージョンや任意の拡張に対する保証ではない。共通の Pi の性質と、ensemble の利用構成を分けて読む。
+ここでの Pi は `@earendil-works/pi-coding-agent` / `pi-agent-core` / `pi-codemode` **1.6.1**、permission-system は **@otolab/pi-permission-system 46.1.1-otolab.0**、pi-sandbox は **0.5.0**。バージョンは [core の依存](../packages/core/package.json) に固定されている。以下は明記した実測以外、固定版の文書・実装の説明であり、将来のバージョンや任意の拡張に対する保証ではない。共通の Pi の性質と、ensemble の利用構成を分けて読む。
 
 ## codemode は何をするか
 
@@ -77,7 +77,7 @@ Pi の子 `tools.*` は同じ tool pipeline を通るため、構成された `t
 
 builtin Pi worker では permission-system が `tool_call` を受け、設定・gate に応じて allow / deny / ask を処理する。固定版は hook の `toolCallId` と tool 名を gate 情報に渡すが、常に ask が発生するわけではなく、複数 gate や転送もある。sandbox は対応する tool の実行時制限であり、permission とは独立する。対象・例外・実測は [動作制限](builtin-pi-worker-restrictions.md) と [sandbox の限界](builtin-pi-worker-security-limits.md) を参照。これらの builtin worker 固有の構成を conductor / operator-agent に一般化しない。
 
-限定的な実測として、固定版 Pi 1.6.1・permission-system 46.1.0 の実 Pi ACP fixture で、親 `fixture-codemode` と並列 write 子 `fixture-codemode/1`・`/2` の hook ID とローカル authorizer の ID・tool 名が一致し、応答を逆順にしても各 allow / deny に対応する副作用を確認した（[調査記録](https://github.com/otolab/agents-ensemble/issues/1037#issuecomment-7453034403)）。これは一時 authorizer と fixture の結果であり、任意の extension 構成、全 tool、UI の request ID、製品 model judge による並列判定の保証ではない。
+限定的な実測として、Pi 1.6.1・旧 permission-system 46.1.0 の実 Pi ACP fixture で、親 `fixture-codemode` と並列 write 子 `fixture-codemode/1`・`/2` の hook ID とローカル authorizer の ID・tool 名が一致し、応答を逆順にしても各 allow / deny に対応する副作用を確認した（[調査記録](https://github.com/otolab/agents-ensemble/issues/1037#issuecomment-7453034403)）。これは一時 authorizer と fixture の結果であり、任意の extension 構成、全 tool、UI の request ID、製品 model judge による並列判定の保証ではない。
 
 ## ensemble の適用
 

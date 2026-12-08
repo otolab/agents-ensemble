@@ -48,7 +48,7 @@
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-codemode": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1",
-    "@gotgenes/pi-permission-system": "46.1.0",
+    "@gotgenes/pi-permission-system": "npm:@otolab/pi-permission-system@46.1.1-otolab.0",
     "@modular-prompt/core": "0.3.0",
     "@yuru7/pi-sandbox": "0.5.0",
     "js-yaml": "4.1.0",
