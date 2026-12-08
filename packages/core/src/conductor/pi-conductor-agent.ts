@@ -41,6 +41,7 @@ import {
   type SessionMessageEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
@@ -149,6 +150,30 @@ export type PiModelDetailsContextWindowSource =
   | 'pi-custom-model-default'
   | 'unavailable';
 
+/** Presence in the immutable generated chat catalog, not an availability check. */
+export function hasBuiltinPiChatModel(provider: string, modelId: string): boolean {
+  return getModel(provider as never, modelId as never) !== undefined;
+}
+
+export class PiModelDefinitionError extends Error {
+  constructor(readonly provider: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiModelDefinitionError';
+  }
+}
+
+export class PiModelSelectionError extends Error {
+  constructor(
+    readonly code: 'unconfigured' | 'ambiguous' | 'not_found' | 'provider_conflict',
+    message: string,
+    readonly modelId?: string,
+    readonly provider?: string,
+  ) {
+    super(message);
+    this.name = 'PiModelSelectionError';
+  }
+}
+
 export interface PiResolvedModelDetails {
   provider: string;
   id: string;
@@ -191,6 +216,22 @@ export async function resolvePiModelDetails(
     loadPromptResources: false,
     loadSkillContents: false,
   });
+  return resolvePiModelDetailsFromResources(options, resources);
+}
+
+/** Resolve the static catalog view without loading auth or executable resources. */
+export function resolvePiModelDetailsFromResources(
+  options: { modelId?: string; provider?: string },
+  resources: Pick<PiResources, 'settings' | 'models'>,
+): PiResolvedModelDetails {
+  return resolvePiStaticModelInfoFromResources(options, resources).details;
+}
+
+/** Internal static API information is separate from the public model details output. */
+export function resolvePiStaticModelInfoFromResources(
+  options: { modelId?: string; provider?: string },
+  resources: Pick<PiResources, 'settings' | 'models'>,
+): { details: PiResolvedModelDetails; api: string } {
   const selection = resolvePiModelSelection(
     options.modelId,
     resources.settings,
@@ -214,8 +255,11 @@ export async function resolvePiModelDetails(
   );
 
   if (!model) {
-    throw new Error(
+    throw new PiModelSelectionError(
+      'not_found',
       `Pi model "${selection.provider}/${selection.modelId}" was not found in the local Pi model catalog or models.json.`,
+      selection.modelId,
+      selection.provider,
     );
   }
 
@@ -239,16 +283,19 @@ export async function resolvePiModelDetails(
       : null;
 
   return {
-    provider: selection.provider,
-    id: selection.modelId,
-    name: model.name || selection.modelId,
-    contextWindow,
-    contextWindowSource,
-    maxTokens,
-    modelSource: definition ? 'models.json' : 'pi-ai',
-    selection: {
-      model: selection.modelSource,
-      provider: selection.providerSource,
+    api: model.api,
+    details: {
+      provider: selection.provider,
+      id: selection.modelId,
+      name: model.name || selection.modelId,
+      contextWindow,
+      contextWindowSource,
+      maxTokens,
+      modelSource: definition ? 'models.json' : 'pi-ai',
+      selection: {
+        model: selection.modelSource,
+        provider: selection.providerSource,
+      },
     },
   };
 }
@@ -629,7 +676,9 @@ export class PiConductorAgent implements ConductorAgent {
           this.compactionStartedAt = undefined;
           const chunkedFailure =
             this.chunkedCompactionFailureState.errorMessage;
-          const providerUsage = aggregateCompactionProviderUsage(this.chunkedCompactionFailureState.stages ?? []);
+          const stages = this.chunkedCompactionFailureState.stages ?? [];
+          const providerUsage = aggregateCompactionProviderUsage(stages);
+          const failedStage = stages.find(stage => stage.outcome !== 'success' && stage.outcome !== 'retry');
           delete this.chunkedCompactionFailureState.errorMessage;
           delete this.chunkedCompactionFailureState.stages;
           this.onCompactionEvent?.({
@@ -642,6 +691,9 @@ export class PiConductorAgent implements ConductorAgent {
             ...(event.result ? { tokensBefore: event.result.tokensBefore } : {}),
             ...(elapsedMs !== undefined ? { elapsedMs } : {}),
             ...(providerUsage ? { providerUsage } : {}),
+            ...(!event.aborted && event.result && event.errorMessage == null && failedStage
+              ? { incomplete: { stage: failedStage.stage, outcome: failedStage.outcome, ...(failedStage.stopReason ? { stopReason: failedStage.stopReason } : {}) } }
+              : {}),
             ...(event.result?.estimatedTokensAfter !== undefined
               ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
               : {}),
@@ -1100,18 +1152,9 @@ async function createPiConductorSessionLocked(
       { cwd: options.cwd, pi: options.pi, modelId: options.piCompaction.model },
       resources, authContext, commandAuthRequestGate,
     );
-    if (selected.model.api === 'pi-virtual') throw new Error('Compaction model must be a physical provider/model.');
-    const config = resources.models.providers[selected.provider];
-    const definition = config?.models?.find(model => model.id === selected.modelId);
-    const override = config?.modelOverrides?.[selected.modelId];
-    if (definition && ((override?.contextWindow ?? definition.contextWindow) === undefined ||
-      (override?.maxTokens ?? definition.maxTokens) === undefined)) {
-      throw new Error('Compaction model contextWindow and maxTokens must be explicitly configured for a custom model.');
-    }
-    if (!Number.isSafeInteger(selected.model.contextWindow) || selected.model.contextWindow <= 0 ||
-        !Number.isSafeInteger(selected.model.maxTokens) || selected.model.maxTokens <= 0) {
-      throw new Error('Compaction model contextWindow and maxTokens must be known positive integers.');
-    }
+    assertPiAuxiliaryPhysicalModel(selected.model.api, 'Compaction');
+    assertPiAuxiliaryCustomLimits(resources.models, selected.provider, selected.modelId, 'Compaction');
+    assertPiAuxiliaryPositiveLimits(selected.model, 'Compaction');
     compactionModel = selected.model;
   }
   const unknownCompactionModelOverrideKeys =
@@ -1288,6 +1331,7 @@ async function createPiConductorSessionLocked(
               },
               onCompactionEvent: options.onCompactionEvent,
               failureState: chunkedCompactionFailureState,
+              historyToolsAvailable: Boolean(options.customTools?.list_work_units && options.customTools?.read_session_range),
               stageMaxTokens: options.piCompaction?.stageMaxTokens,
             }),
           ]),
@@ -1691,7 +1735,8 @@ function createPiModel(
   const api = definition.api ?? providerConfig.api;
   const baseUrl = definition.baseUrl ?? providerConfig.baseUrl;
   if (!api || !baseUrl) {
-    throw new Error(
+    throw new PiModelDefinitionError(
+      provider, definition.id,
       `Pi models.json provider "${provider}" model "${definition.id}" requires api and baseUrl.`,
     );
   }
@@ -1790,7 +1835,7 @@ function mergePiObjects(
   return merged;
 }
 
-function resolvePiModelSelection(
+export function resolvePiModelSelection(
   requestedModelId: string | undefined,
   settings: PiSettingsFile,
   models: PiModelsFile,
@@ -1837,7 +1882,8 @@ function resolvePiModelSelection(
     const slash = selected.indexOf('/');
     const qualifiedProvider = selected.slice(0, slash);
     if (explicitProvider && explicitProvider !== qualifiedProvider) {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'provider_conflict',
         `Pi model "${selected}" conflicts with --provider "${explicitProvider}".`,
       );
     }
@@ -1855,7 +1901,8 @@ function resolvePiModelSelection(
   }
 
   if (!modelId) {
-    throw new Error(
+    throw new PiModelSelectionError(
+      'unconfigured',
       'Pi conductor model is not configured. Set defaultProvider/defaultModel in Pi settings.json or pass modelId as provider/model.',
     );
   }
@@ -1873,14 +1920,18 @@ function resolvePiModelSelection(
     if (matches.length === 1) {
       provider = matches[0];
     } else if (matches.length > 1) {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'ambiguous',
         `Pi model "${modelId}" exists under multiple providers: ${matches.join(', ')}. ` +
           'Specify provider/model or pass --provider <id>.',
+        modelId,
       );
     } else {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'not_found',
         `Pi model "${modelId}" was not found in the local Pi model catalog or models.json. ` +
           'Use a known model ID or specify provider/model.',
+        modelId,
       );
     }
   }

@@ -27,7 +27,7 @@ describe('operator compaction budgets from configuration to provider request', (
     { length: false, partial: false },
     { length: true, partial: false },
     { length: false, partial: true },
-  ])('uses merged limits and handles length atomically ($length length, $partial partial)', async ({ length, partial }) => {
+  ])('uses merged limits and completes with an incomplete checkpoint on length ($length length, $partial partial)', async ({ length, partial }) => {
     const userRoot = join(fixture.repoRoot, '.ensemble');
     await writeFile(join(userRoot, 'operator-agents.config.yaml'), [
       'version: 1', 'defaultProfile: smoke', 'common:', '  conductor:',
@@ -67,12 +67,26 @@ describe('operator compaction budgets from configuration to provider request', (
             manager.appendMessage({ role: 'user', content: 'Recent work.', timestamp });
             session.refreshContext();
             const before = structuredClone(manager.getBranch());
+            const result = await session.compact();
+            expect(result.summary).toContain('Continuation.');
             if (length) {
-              await expect(session.compact()).rejects.toThrow();
-              expect(manager.getBranch()).toEqual(before);
-            } else {
-              const result = await session.compact();
-              expect(result.summary).toContain('Continuation.');
+              const after = manager.getBranch();
+              expect(after.slice(0, before.length)).toEqual(before);
+              expect(after).toHaveLength(before.length + 1);
+              expect(after.at(-1)).toMatchObject({ type: 'compaction', summary: result.summary, firstKeptEntryId: result.firstKeptEntryId });
+              expect(manager.getEntry(result.firstKeptEntryId)).toBeDefined();
+              expect(result.summary).toContain('## Incomplete checkpoint');
+              expect(result.summary).toContain('continuation stage failed (non-stop; stop reason: length)');
+              expect(result.summary).toContain('## Topics');
+              expect(result.summary).toContain('"text":"Topic."');
+              expect(result.summary).toContain('## Continuation (truncated)\nContinuation.');
+              expect(result.summary).toContain('## Earlier state at the cut');
+              expect(result.summary).toContain('Continuation at the cut:\nEarlier.');
+              expect(result.summary).toContain('Instructions at the cut:\nNone.');
+              expect(result.summary).toContain('current request and instructions needed to continue may be missing or outdated');
+              expect(result.summary).toContain('Before resuming work, check the relevant original session records; do not guess');
+              expect(result.summary).toContain('Ask the operator');
+              expect(result.summary).not.toContain('## Instructions\nInstructions.');
             }
           } finally {
             await agent.close();
@@ -88,6 +102,10 @@ describe('operator compaction budgets from configuration to provider request', (
       await run;
       expect(bodies.slice(1).map(body => body.max_tokens)).toEqual(length ? [10000, 5000] : [10000, 5000, partial ? 6000 : 3000]);
       expect(output.capturedText()).toContain(`stopReason=${length ? 'length' : 'stop'}`);
+      if (length) {
+        expect(output.capturedText()).toContain('compaction 完了。ただし continuation 段が失敗し checkpoint');
+        expect(output.capturedText()).toContain('は不完全です（non-stop, length）');
+      }
     } finally {
       input.destroy();
       vi.unstubAllGlobals();

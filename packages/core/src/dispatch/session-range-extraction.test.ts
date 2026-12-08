@@ -112,6 +112,8 @@ describe('session range extraction', () => {
     await expect(extractSessionRange({ ...base, model: tiny })).rejects.toThrow('positive');
     tiny.contextWindow = 512;
     await expect(extractSessionRange({ ...base, model: tiny })).rejects.toThrow('insufficient');
+    tiny.contextWindow = 511;
+    await expect(extractSessionRange({ ...base, model: tiny })).rejects.toThrow('insufficient');
     tiny.contextWindow = undefined as unknown as number;
     await expect(extractSessionRange({ ...base, model: tiny })).rejects.toThrow('positive');
     expect(tiny.calls).not.toHaveBeenCalled();

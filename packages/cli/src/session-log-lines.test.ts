@@ -70,6 +70,17 @@ describe('session-log-lines', () => {
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'start', reason: 'overflow' } })).toBeUndefined();
   });
 
+  it('reports a completed compaction separately from a failed generation stage', () => {
+    const line = formatHarnessLogBody({ type: 'conductor.compaction', event: {
+      type: 'end', reason: 'overflow', outcome: 'success', tokensBefore: 1000, estimatedTokensAfter: 300,
+      incomplete: { stage: 'continuation', outcome: 'non-stop', stopReason: 'length' },
+    } });
+    expect(line).toContain('completed with incomplete checkpoint');
+    expect(line).toContain('stage=continuation outcome=non-stop stopReason=length');
+    expect(line).toContain('estimatedTokensAfter=300');
+    expect(line).not.toContain('compaction failed');
+  });
+
   it('distinguishes raw stage usage, missing fields, request caps, and estimated state size', () => {
     const stage = formatHarnessLogBody({ type: 'conductor.compaction', event: {
       type: 'stage', reason: 'threshold', requestedMaxTokens: 2048,

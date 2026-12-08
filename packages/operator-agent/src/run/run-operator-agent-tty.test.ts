@@ -788,6 +788,7 @@ describe('runOperatorAgent', () => {
       tokensBefore: 2800,
       isSplitTurn: false,
     });
+    emit({ type: 'stage', reason: 'threshold', requestedMaxTokens: 9000, diagnostic: { stage: 'continuation', outcome: 'retry', elapsedMs: 5, attempt: 1, streamInvoked: true, targetTokens: 3000, outputTokens: 3001, outputTokensSource: 'provider' } });
     emit({
       type: 'end',
       reason: 'threshold',
@@ -815,6 +816,8 @@ describe('runOperatorAgent', () => {
     emit({ type: 'end', reason: 'manual', outcome: 'failed', errorMessage: 'failure detail' });
     emit({ type: 'start', reason: 'overflow' });
     emit({ type: 'end', reason: 'overflow', outcome: 'aborted' });
+    emit({ type: 'start', reason: 'overflow' });
+    emit({ type: 'end', reason: 'overflow', outcome: 'success', incomplete: { stage: 'topics', outcome: 'invalid-state', stopReason: 'length' } });
     input.write('second\n');
     finishFirst!({ runId: 'first', status: 'completed', result: 'first done' });
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
@@ -822,11 +825,14 @@ describe('runOperatorAgent', () => {
     const transcript = normalizeTtyText(output.capturedText());
     expect(transcript).toContain('compaction 入力診断（自動、対象 18 件、推定 2400 tokens、圧縮前 2800 tokens、分割ターン なし）');
     expect(transcript).toContain('compaction 開始（自動）');
+    expect(transcript).toContain('stage=continuation outcome=retry elapsedMs=5 sdkRequestedMaxTokens=9000 attempt=1 streamInvoked=true targetTokens=3000 outputTokens=3001 outputTokensSource=provider');
     expect(transcript).toContain('compaction 成功（このプロセスで 1 回、圧縮前 2800 tokens、圧縮後推定 350 tokens、usage input=2400 output=120 total=2520 reasoning=20 cacheRead=30 cacheWrite=10）');
     expect(transcript).toContain('compaction 入力診断（手動、対象 7 件、推定 900 tokens、圧縮前 1000 tokens、分割ターン あり）');
     expect(transcript).toContain('compaction 開始（手動）');
     expect(transcript).toContain('compaction 失敗: failure detail');
     expect(transcript).toContain('compaction 中断');
+    expect(transcript).toContain('compaction 完了。ただし topics 段が失敗し checkpoint は不完全です（invalid-state, length）');
+    expect(transcript).toContain('このプロセスで 2 回');
     input.write('/exit\n');
     input.end();
     await run;

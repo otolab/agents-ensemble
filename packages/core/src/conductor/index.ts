@@ -1,4 +1,11 @@
 export {
+  PiAuxiliaryModelError,
+  assertPiAuxiliaryPhysicalModel,
+  assertPiAuxiliaryCustomLimits,
+  assertPiAuxiliaryPositiveLimits,
+} from './pi-auxiliary-model.js';
+
+export {
   openPiTranscriptHistorySnapshot,
   PiTranscriptAmbiguousToolCallError,
   type OpenPiTranscriptHistoryInput,
@@ -35,8 +42,14 @@ export {
 } from './cursor-sdk-conductor-agent.js';
 export {
   PiConductorAgent,
+  PiModelSelectionError,
+  PiModelDefinitionError,
+  hasBuiltinPiChatModel,
   createPiConductorAgentFactory,
   resolvePiModelDetails,
+  resolvePiModelDetailsFromResources,
+  resolvePiStaticModelInfoFromResources,
+  resolvePiModelSelection,
   resolvePiModelConfig,
 } from './pi-conductor-agent.js';
 export type {
@@ -50,7 +63,10 @@ export type {
   WriteConductorSetupOptions,
 } from './conductor-setup.js';
 export {
+  PiResourceFormatError,
   loadPiResources,
+  loadPiModelResources,
+  readPiModelsFile,
   readPiSettingsFile,
   resolvePiResourceRoots,
 } from './pi-resource-loader.js';
@@ -60,6 +76,7 @@ export type {
   PiModelCostTier,
   PiModelDefinition,
   PiModelOverride,
+  PiModelResources,
   PiModelsFile,
   PiPromptResource,
   PiProviderConfig,

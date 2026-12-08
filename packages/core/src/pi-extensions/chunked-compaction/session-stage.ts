@@ -3,6 +3,7 @@ import { normalizeContext, type AssistantMessage, type Context, type Message, ty
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
+import { WorkStateScopeError } from './scope.js';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 
 /** Run one stage using the forked session's normal Pi request pipeline. */
@@ -22,6 +23,7 @@ export async function runCompactionSessionStage(input: {
   if (!leafId) throw new Error('Compaction fork has no leaf.');
   const abort = () => { void session.abort().catch(() => {}); };
   input.options.signal?.addEventListener('abort', abort, { once: true });
+  let selectionError: WorkStateScopeError | undefined;
   try {
     if (input.options.signal?.aborted) throw new Error('Compaction aborted.');
     session.setAutoRetryEnabled(false);
@@ -35,7 +37,8 @@ export async function runCompactionSessionStage(input: {
         const originalLength = originalPrefix.messages.length;
         const systemUpdates = actualPrefix.slice(originalLength);
         if (!isDeepStrictEqual(actualPrefix.slice(0, originalLength), originalPrefix.messages) || firstKeptMessageIndex < 0 || firstKeptMessageIndex > originalLength || systemUpdates.some(message => message.role !== 'system')) {
-          throw new Error('Compaction fork prefix changed before selection.');
+          selectionError = new WorkStateScopeError('prefix-mapping');
+          throw selectionError;
         }
         if (systemUpdates.length) {
           // Pi can record a new system/tool snapshot when a legacy branch has
@@ -43,7 +46,8 @@ export async function runCompactionSessionStage(input: {
           // recorded on this fork, not arbitrary context-hook additions.
           const recorded = normalizeContext({ messages: await session.agent.convertToLlm(session.sessionManager.buildSessionProjection().messages) }).messages;
           if (!isDeepStrictEqual(recorded.slice(originalLength), context.messages.slice(originalLength))) {
-            throw new Error('Compaction fork system updates were not recorded.');
+            selectionError = new WorkStateScopeError('prefix-mapping');
+            throw selectionError;
           }
         }
         const selected = region === 'before-cut'
@@ -114,9 +118,13 @@ export async function runCompactionSessionStage(input: {
       return next;
     };
     await session.prompt(input.prompt);
+    if (selectionError) throw selectionError;
     if (!responsePromise) throw new Error('Compaction did not issue a request.');
     const response = await responsePromise;
     return { response, ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}) };
+  } catch (error) {
+    if (selectionError) throw selectionError;
+    throw error;
   } finally {
     input.options.signal?.removeEventListener('abort', abort);
     session.agent.streamFunction = stream;

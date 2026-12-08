@@ -55,6 +55,8 @@ describe('topic reference contract', () => {
     expect(contract.allowedIds).toEqual([f.id, latest]);
     expect(validateTopicReferences(topic([f.id]), contract)).toBe(false);
     expect(validateTopicReferences(topic([f.id, latest]), contract)).toBe(true);
+    const incomplete = createTopicReferenceContract({ branch: f.manager.getBranch(), referencesAvailable: true, newlySummarizedIds: [latest], previousSummary: `## Incomplete checkpoint\nEarlier state may be missing.\n\n## Topics\n${topic([f.id])}\n\n## Earlier state at the cut\nold`, allowUnindexed: true });
+    expect(incomplete.allowedIds).toEqual([f.id, latest]);
     const malformed = createTopicReferenceContract({ branch: f.manager.getBranch(), referencesAvailable: true, newlySummarizedIds: [latest], previousSummary: `## Topics\n${topic(['bogus'])}\n\n## Continuation\nold`, allowUnindexed: true });
     expect(malformed.allowedIds).toEqual([latest]);
   });

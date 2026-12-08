@@ -359,6 +359,11 @@ export async function runOperatorAgent(
             } else if (event.type === 'stage') {
               const d = event.diagnostic;
               const fields = [`stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${event.requestedMaxTokens}`];
+              if (d.attempt !== undefined) fields.push(`attempt=${d.attempt}`);
+              if (d.streamInvoked !== undefined) fields.push(`streamInvoked=${d.streamInvoked}`);
+              if (d.targetTokens !== undefined) fields.push(`targetTokens=${d.targetTokens}`);
+              if (d.outputTokens !== undefined) fields.push(`outputTokens=${d.outputTokens}`);
+              if (d.outputTokensSource !== undefined) fields.push(`outputTokensSource=${d.outputTokensSource}`);
               if (d.stopReason !== undefined) fields.push(`stopReason=${d.stopReason}`);
               if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
               if (d.request) {
@@ -394,7 +399,11 @@ export async function runOperatorAgent(
                     ...(event.usage.cacheWriteTokens === undefined ? [] : [`cacheWrite=${event.usage.cacheWriteTokens}`]),
                   ].join(' ')}`
                 : '';
-              ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}）`);
+              if (event.incomplete) {
+                ttyChannels.harness(`operator: compaction 完了。ただし ${event.incomplete.stage} 段が失敗し checkpoint は不完全です（${event.incomplete.outcome}${event.incomplete.stopReason ? `, ${event.incomplete.stopReason}` : ''}）。このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}`);
+              } else {
+                ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}）`);
+              }
             } else if (event.outcome === 'aborted') {
               ttyChannels.harness('operator: compaction 中断');
             } else {

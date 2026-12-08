@@ -1,5 +1,6 @@
 import «core».src.conductor.«transition-core».formal.Send
 import «core».src.conductor.«transition-core».formal.Hold
+import «core».src.conductor.«transition-core».formal.InboxBudget
 
 /-!
 # conductor transition core の下部契約
@@ -12,7 +13,8 @@ trace refinement は示さない。
 受け取り、opaque 値の受け渡しだけを扱う。具体的な wire table については
 `WirePayload` が wire の往復条件を述語に使う。TypeScript の validator や codec との
 全入力についての同値性、wire から JavaScript 値への復元、producer と module の
-接続はこの Lean 契約では証明しない。inbox の全 gate、永続化、外部送信も対象外。
+接続はこの Lean 契約では証明しない。inbox gate の局所射影は `formal/InboxBudget.lean` に分け、
+永続化、外側の lease・実行層との合成、外部送信は対象外。
 -/
 
 namespace ConductorTransitionContract

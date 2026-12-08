@@ -2,6 +2,7 @@ import { normalizeContext, type AssistantMessage, type Model, type SimpleStreamO
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it, vi } from 'vitest';
 import { runCompactionStateUpdate, type CompactionStageDiagnostic } from './state-update.js';
+import { WorkStateScopeError } from './scope.js';
 
 const model = { api: 'openai-responses', provider: 'fixture', id: 'fixture' } as Model<any>;
 const prefix = normalizeContext({ messages: [{ role: 'system', content: 'private-prefix', timestamp: 0 }, { role: 'user', content: 'private-history', timestamp: 1 }] });
@@ -105,6 +106,31 @@ describe('three-stage compaction state update', () => {
     expect(messages.slice(-4).map(m => m.role)).toEqual(['assistant', 'user', 'assistant', 'user']);
   });
 
+  it('does not convert a provider aborted response into a completed checkpoint', async () => {
+    const f = setup([response('aborted', 'aborted')]);
+    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('aborted');
+    expect(f.diagnostics[0]?.outcome).toBe('aborted');
+  });
+
+  it('respects an explicit abort during a retry instead of producing an incomplete checkpoint', async () => {
+    const controller = new AbortController();
+    const f = setup([], controller.signal);
+    let calls = 0;
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      calls++;
+      if (calls === 1) {
+        await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: 301 } } }, model);
+        return { result: async () => response('first draft') };
+      }
+      controller.abort();
+      return { result: async () => response('aborted draft', 'aborted') };
+    }) as AgentSession['agent']['streamFunction'];
+    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('aborted');
+    expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', 'aborted']);
+    expect(f.requests).toHaveLength(2);
+  });
+
   it('uses an explicitly labelled Japanese-aware estimate if provider output is absent', async () => {
     const f = setup([response('日本語'), response('done'), response('done')]);
     f.input.stream = (async (_model, context, options) => {
@@ -169,15 +195,50 @@ describe('three-stage compaction state update', () => {
     expect(JSON.stringify(f.requests[2]!.context)).not.toContain('latest continuation');
   });
 
-  it.each([0, 1, 2])('fails without returning any partial checkpoint when stage %i does not stop', async index => {
-    for (const failure of [response('partial', 'length'), response('aborted', 'aborted'), new Error('secret error'), { ...response('tool'), content: [{ type: 'toolCall', id: 'x', name: 'bad', arguments: {} }] } as AssistantMessage, response('')]) {
+  it.each([0, 1, 2])('retains preceding stages and stops after a failure at stage %i', async index => {
+    for (const failed of [response('partial', 'length'), new Error('secret error'), { ...response('tool'), content: [{ type: 'toolCall', id: 'x', name: 'bad', arguments: {} }] } as AssistantMessage, response('')]) {
       const results: Array<AssistantMessage | Error> = [response('first'), response('second'), response('third')];
-      results[index] = failure;
+      results[index] = failed;
       const f = setup(results);
-      await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('Compaction stage');
+      const result = await runCompactionStateUpdate(f.input);
+      expect(result.summary).toContain('Incomplete checkpoint');
+      if (index >= 1) expect(result.summary).toContain('first');
+      if (index >= 2) expect(result.summary).toContain('second');
+      if (index > 0 && !(failed instanceof Error) && failed.stopReason === 'length') expect(result.summary).toContain('partial');
+      else expect(result.summary).not.toContain('partial');
       expect(f.requests).toHaveLength(index + 1);
       expect(f.diagnostics.at(-1)?.outcome).not.toBe('success');
       expect(JSON.stringify(f.diagnostics)).not.toContain('secret error');
+    }
+  });
+
+  it('keeps a length-stopped Topics result only when its structure and references validate', async () => {
+    const references = { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] };
+    const state = { topics: [{ text: 'validated topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old goal', activeInstructions: 'old instructions' };
+    for (const [text, kept] of [[JSON.stringify(state), true], ['{"topics":[{"text":"invalid fragment', false]] as const) {
+      const f = setup([response(text, 'length')]);
+      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: references });
+      expect(result.summary.includes('validated topic')).toBe(kept);
+      expect(result.summary.includes('old goal')).toBe(kept);
+      expect(result.summary.includes('old instructions')).toBe(kept);
+      expect(result.summary).not.toContain('invalid fragment');
+      expect(result.failure?.stage).toBe('topics');
+      expect(f.requests).toHaveLength(1);
+    }
+  });
+
+  it('carries cut-time sections separately, marked as potentially stale, after later failure', async () => {
+    const references = { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] };
+    const state = { topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old goal', activeInstructions: 'old instructions' };
+    for (const results of [
+      [response(JSON.stringify(state)), response('partial goal', 'length')],
+      [response(JSON.stringify(state)), response('current goal'), response('', 'stop')],
+    ]) {
+      const f = setup([...results]);
+      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: references });
+      expect(result.summary).toContain('old goal');
+      expect(result.summary).toContain('old instructions');
+      expect(result.summary).toContain('not necessarily current');
     }
   });
 
@@ -217,14 +278,19 @@ describe('three-stage compaction state update', () => {
     for (const second of [response('{"topics":[]'), response(valid, 'length')]) {
       const f = setup([response(valid), second]);
       f.input.targetTokens = 4;
-      await expect(runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } })).rejects.toThrow('Compaction stage topics failed');
+      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
+      expect(result.failure?.outcome).toBe(second.stopReason === 'length' ? 'non-stop' : 'invalid-state');
+      expect(result.summary).toContain('Incomplete checkpoint');
+      expect(f.requests).toHaveLength(2);
       expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', second.stopReason === 'length' ? 'non-stop' : 'invalid-state']);
     }
   });
 
-  it('cancels if the cut state lacks the explicit-instructions carrier', async () => {
+  it('discards an invalid cut state and completes without a summary', async () => {
     const f = setup([response(JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old continuation' }))]);
-    await expect(runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } })).rejects.toThrow('invalid-state');
+    const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
+    expect(result.failure?.outcome).toBe('invalid-state');
+    expect(result.summary).not.toContain('old continuation');
     expect(f.requests).toHaveLength(1);
     expect(f.diagnostics[0]?.outcome).toBe('invalid-state');
   });
@@ -238,7 +304,7 @@ describe('three-stage compaction state update', () => {
       await options?.onPayload?.({ max_tokens: 1500, thinking: { type: 'enabled', budget_tokens: 1024 }, secret: 'private-payload' }, f.input.model);
       return { result: async () => response('must not run') };
     }) as unknown as AgentSession['agent']['streamFunction'];
-    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('request-constraint');
+    expect((await runCompactionStateUpdate(f.input)).failure?.outcome).toBe('request-constraint');
     expect(hook).toHaveBeenCalledOnce();
     expect(f.diagnostics[0]).toMatchObject({ outcome: 'request-constraint', request: { capField: 'max_tokens', maxTokens: 1500, thinkingBudgetTokens: 476 } });
     expect(JSON.stringify(f.diagnostics)).not.toContain('private-payload');
@@ -247,10 +313,15 @@ describe('three-stage compaction state update', () => {
   it('does not copy a nonstandard provider stop reason into diagnostics', async () => {
     const malformed = { ...response('partial'), stopReason: 'private-provider-payload' } as unknown as AssistantMessage;
     const f = setup([malformed]);
-    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('non-stop');
+    expect((await runCompactionStateUpdate(f.input)).failure?.outcome).toBe('non-stop');
     expect(f.diagnostics[0]).toMatchObject({ stage: 'topics', outcome: 'non-stop' });
     expect(f.diagnostics[0]).not.toHaveProperty('stopReason');
     expect(JSON.stringify(f.diagnostics)).not.toContain('private-provider-payload');
+  });
+
+  it('does not turn a fork selection integrity error into a completed checkpoint', async () => {
+    const f = setup([]);
+    await expect(runCompactionStateUpdate({ ...f.input, runStage: async () => { throw new WorkStateScopeError('prefix-mapping'); } })).rejects.toThrow('prefix-mapping');
   });
 
   it('reports an already aborted run without calling the model', async () => {
