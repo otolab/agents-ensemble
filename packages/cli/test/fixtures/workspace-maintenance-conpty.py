@@ -1,5 +1,6 @@
 """Exercise the built CLI through Windows ConPTY, including a competing instance."""
 import hashlib
+import json
 import os
 import select
 import signal
@@ -115,3 +116,52 @@ for action in ('complete', 'cancel', 'kill'):
         finally:
             cleanup(process)
     print(f'ConPTY {action}: ok', flush=True)
+
+# Exercise the explicit-config CLI path with a long workspace, including cancel
+# and a later successful completion. Node creates and removes the fixture so
+# Python's own Windows path handling does not determine the result.
+with tempfile.TemporaryDirectory(prefix='ensemble-workspace-explicit-') as temp:
+    setup = r'''
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const hash = value => createHash('sha256').update(value).digest('hex');
+const root = path.join(process.argv[1], 'long-workspace-root-'.repeat(8));
+fs.mkdirSync(root, { recursive: true });
+const config = path.join(root, 'alternate.yaml');
+fs.writeFileSync(config, 'version: 1\n');
+const scope = hash(fs.realpathSync(config));
+const workspace = path.join(root, 'operator-agents', '.config-scopes', scope, 'test');
+const legacy = path.join(root, 'operator-agents', 'test');
+fs.mkdirSync(workspace, { recursive: true });
+fs.mkdirSync(legacy, { recursive: true });
+const journal = dir => path.join(path.dirname(dir), `.ensemble-workspace-move-${hash(dir)}.json`);
+const alternateJournal = journal(fs.realpathSync(workspace));
+const legacyJournal = journal(fs.realpathSync(legacy));
+fs.writeFileSync(alternateJournal, 'alternate journal');
+fs.writeFileSync(legacyJournal, 'legacy journal');
+console.log(JSON.stringify({ root, config, alternateJournal, legacyJournal }));
+'''
+    fixture = json.loads(subprocess.check_output([node, '-e', setup, temp], encoding='utf-8'))
+    env = {**os.environ, 'ENSEMBLE_USER_ROOT': fixture['root']}
+    args = [cli, 'operator-workspace-maintain', '--profile', 'test', '--config', fixture['config']]
+    try:
+        for action in ('cancel', 'complete'):
+            process = start(env, args)
+            try:
+                read_until(process, 'type COMPLETE')
+                process.write('COMPLETE\r\n' if action == 'complete' else 'cancel\r\n')
+                code, output = finish(process)
+                assert code == 0, (action, code, output)
+            finally:
+                cleanup(process)
+            verify = r'''
+const fs = require('node:fs');
+const [alternate, legacy, action] = process.argv.slice(1);
+if (fs.existsSync(alternate) !== (action === 'cancel')) throw Error('unexpected alternate journal state');
+if (fs.readFileSync(legacy, 'utf8') !== 'legacy journal') throw Error('legacy journal changed');
+'''
+            subprocess.run([node, '-e', verify, fixture['alternateJournal'], fixture['legacyJournal'], action], check=True)
+    finally:
+        subprocess.run([node, '-e', 'require("node:fs").rmSync(process.argv[1], {recursive: true, force: true})', fixture['root']], check=True)
+    print('ConPTY explicit-config long workspace cancel and complete: ok', flush=True)
