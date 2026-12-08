@@ -1,4 +1,5 @@
 import type { Context } from '@earendil-works/pi-ai';
+import { missingExtractionLimits, splitExtractionModelId } from '../dispatch/session-range-extraction-conditions.js';
 import { createPiConductorAuthContext } from './conductor-pi-auth.js';
 import { resolvePiModelConfigFromResources, sanitizePiAssistantMessage } from './pi-conductor-agent.js';
 import { loadPiResources, type PiResourceLoaderOptions, type PiResources } from './pi-resource-loader.js';
@@ -9,31 +10,37 @@ export async function resolvePiRangeExtractionModel(
   resources: PiResources,
   authContext: Awaited<ReturnType<typeof createPiConductorAuthContext>>,
 ) {
-  const separator = options.modelId.indexOf('/');
-  if (separator <= 0 || separator === options.modelId.length - 1) {
-    throw new Error('Extraction model must be specified as provider/model.');
+  const selection = splitExtractionModelId(options.modelId);
+  if (!selection) {
+    throw new Error('Extraction model must be specified as provider/model. Use ensemble models show <provider/model> --usage extraction before retrying.');
   }
-  const provider = options.modelId.slice(0, separator);
-  const id = options.modelId.slice(separator + 1);
+  const { provider, id } = selection;
   const projectDefinesModel = resources.modelsLayers.at(-1)?.providers[provider]?.models?.some((model) => model.id === id);
   if (!projectDefinesModel && authContext.modelRegistry.find(provider, id)?.api === 'pi-virtual') {
-    throw new Error('Virtual models are not supported for session range extraction; select a physical provider/model directly.');
+    throw new Error('Virtual models are not supported for session range extraction; select a physical provider/model and use ensemble models show <provider/model> --usage extraction before retrying.');
   }
-  const resolved = await resolvePiModelConfigFromResources(
-    { cwd: options.cwd, pi: options.pi, home: options.home, env: options.env, modelId: options.modelId },
-    resources, authContext,
-  );
+  let resolved: Awaited<ReturnType<typeof resolvePiModelConfigFromResources>>;
+  try {
+    resolved = await resolvePiModelConfigFromResources(
+      { cwd: options.cwd, pi: options.pi, home: options.home, env: options.env, modelId: options.modelId },
+      resources, authContext,
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Pi conductor model "') && error.message.includes('was not found in pi-ai or models.json')) {
+      throw new Error(`${error.message} Check ensemble models show <provider/model> --usage extraction and fix the model selection before retrying.`);
+    }
+    throw error;
+  }
   if (resolved.model.api === 'pi-virtual') {
-    throw new Error('Virtual models are not supported for session range extraction; select a physical provider/model directly.');
+    throw new Error('Virtual models are not supported for session range extraction; select a physical provider/model and use ensemble models show <provider/model> --usage extraction before retrying.');
   }
   // Pi supplies defaults for omitted custom model limits. They are useful for
   // ordinary chat but are not known limits for bounded history extraction.
   const config = resources.models.providers[provider];
   const definition = config?.models?.find((candidate) => candidate.id === id);
   const override = config?.modelOverrides?.[id];
-  if (definition && ((override?.contextWindow ?? definition.contextWindow) === undefined ||
-      (override?.maxTokens ?? definition.maxTokens) === undefined)) {
-    throw new Error('Extraction model contextWindow and maxTokens must be explicitly configured for a custom model.');
+  if (missingExtractionLimits(definition, override).length) {
+    throw new Error('Extraction model contextWindow and maxTokens must be explicitly configured for a custom model. Fix models.json and use ensemble models show <provider/model> --usage extraction before retrying.');
   }
   return resolved;
 }
@@ -44,7 +51,7 @@ export async function createPiRangeExtractionContext(
   signal?: AbortSignal,
 ) {
   if (!/^[^/]+\/.+/.test(options.modelId)) {
-    throw new Error('Extraction model must be specified as provider/model.');
+    throw new Error('Extraction model must be specified as provider/model. Use ensemble models show <provider/model> --usage extraction before retrying.');
   }
   signal?.throwIfAborted();
   const fixedOptions = { cwd: options.cwd, pi: options.pi, home: options.home, env: { ...(options.env ?? process.env) } };

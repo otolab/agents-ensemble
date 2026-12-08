@@ -10,6 +10,7 @@ import {
   listConductorModels,
   resolveConductorModelId,
   resolvePiModelDetails,
+  diagnosePiExtractionModel,
   resolveIssueUrl,
   escapeTerminalControlCharacters,
   renameWorkspaceSlug,
@@ -28,7 +29,7 @@ import {
   runCommandExitCode,
 } from './run-command.js';
 import { formatModelsListJson, formatModelsListNote, formatModelsListText } from './format-models-list.js';
-import { formatModelDetailsJson, formatModelDetailsText } from './format-model-details.js';
+import { formatExtractionDiagnosticText, formatModelDetailsJson, formatModelDetailsText } from './format-model-details.js';
 import { isOperatorInputTty } from './prompt-operator-input.js';
 import { resolveIssueSummaryFormat } from './resolve-summary-format.js';
 import { writeIssueSessionSummary } from './write-issue-session-summary.js';
@@ -1229,6 +1230,7 @@ models
   )
   .option('--profile <name>', 'Team profile used to resolve conductor.backend')
   .option('--provider <id>', 'Pi provider ID to use for an unqualified model ID')
+  .option('--usage <usage>', 'Check local model conditions for a usage (extraction)')
   .option('--json', 'Output JSON')
   .action(
     async (
@@ -1237,16 +1239,30 @@ models
         repoRoot: string;
         profile?: string;
         provider?: string;
+        usage?: string;
         json?: boolean;
       },
     ) => {
       try {
+        if (options.usage !== undefined && options.usage !== 'extraction') {
+          throw new Error('Unknown model usage; supported usage: extraction.');
+        }
+        if (options.usage === 'extraction' && options.provider) {
+          throw new Error('Extraction diagnostics require provider/model as the model argument; do not use --provider.');
+        }
         const context = await resolveConductorCommandContext(options);
         if (context.auth.backend !== 'pi' || !context.auth.pi) {
           throw new Error(
             '`ensemble models show` requires the Pi backend; the configured backend is ' +
               `"${context.auth.backend}". Cursor model details do not include contextWindow.`,
           );
+        }
+
+        if (options.usage === 'extraction') {
+          const report = await diagnosePiExtractionModel({ ...context.auth.pi, modelId: model ?? '' });
+          console.log(options.json ? JSON.stringify(report, null, 2) : formatExtractionDiagnosticText(report));
+          process.exitCode = report.status === 'fail' ? 1 : report.status === 'unknown' ? 2 : 0;
+          return;
         }
 
         const modelId =

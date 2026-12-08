@@ -44,6 +44,8 @@ export type {
   PiResolvedModel,
   PiResolvedModelDetails,
 } from './pi-conductor-agent.js';
+export { diagnosePiExtractionModel } from './pi-extraction-diagnostic.js';
+export type { PiExtractionDiagnostic, PiExtractionDiagnosticCheck } from './pi-extraction-diagnostic.js';
 export { writeConductorSetupFiles } from './conductor-setup.js';
 export type {
   ConductorSetupFiles,

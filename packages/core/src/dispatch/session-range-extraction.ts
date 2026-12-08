@@ -1,6 +1,7 @@
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai';
 import type { PiTranscriptHistorySnapshot, PiTranscriptSelection, PiTranscriptRange } from '../conductor/pi-transcript-history.js';
+import { validExtractionLimit } from './session-range-extraction-conditions.js';
 
 export interface RangeExtractionModel {
   contextWindow: number;
@@ -34,13 +35,13 @@ export async function extractSessionRange(input: {
   const { model, signal } = input;
   abort(signal);
   if (!input.focus.trim()) throw new Error('focus must be a non-empty natural-language instruction.');
-  if (!Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0 || !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0) {
-    throw new Error('Extraction model contextWindow and maxTokens must be known positive integers.');
+  if (!validExtractionLimit(model.contextWindow) || !validExtractionLimit(model.maxTokens)) {
+    throw new Error('Extraction model contextWindow and maxTokens must be known positive integers. Fix models.json and use ensemble models show <provider/model> --usage extraction before retrying.');
   }
   const budget = model.contextWindow - model.maxTokens;
   const fits = (pieces: Piece[]) => tokens(SYSTEM) + tokens(request(input.focus, pieces)) <= budget;
   if (budget <= 0 || !fits([{ ref: 'e1', content: 'x', partial: true }])) {
-    throw new Error('Extraction model contextWindow leaves insufficient estimated input room after instructions, focus, and maxTokens output reserve.');
+    throw new Error('Extraction model contextWindow leaves insufficient estimated input room after instructions, focus, and maxTokens output reserve. Shorten the focus or choose another model before retrying; check the model with ensemble models show <provider/model> --usage extraction.');
   }
   let page = input.snapshot.readRange({ selection: input.selection, limit: 100 });
   const logicalRange = page.logicalRange;

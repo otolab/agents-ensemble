@@ -76,7 +76,7 @@ export function createSessionRangeExtractionTool(options: {
   const tools: ConductorToolSet = {
     extract_session_range: {
       name: 'extract_session_range',
-      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using a directly selected physical provider/model and a natural-language focus. Start with a work unit or inclusive entry range. Follow cursor and concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
+      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using a directly selected physical provider/model and a natural-language focus. Start with a work unit or inclusive entry range. Follow cursor and concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted. Before extraction, check the selected model with ensemble models show <provider/model> --usage extraction. Do not repeat a configuration failure without fixing the setting or choosing another model.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         snapshotId: { type: 'string', description: 'Optional snapshot from list_work_units or read_session_range.' },
         workUnitStartEntryId: { type: 'string' }, startEntryId: { type: 'string' }, endEntryId: { type: 'string' },

@@ -380,6 +380,8 @@ const { snapshotId: evidenceSnapshotId, logicalRange, actualRange, findings } = 
 
 `model` は直接指定する物理 `provider/model` です。組み込み catalog と user/project `models.json` の model・override を専用 context で解決し、conductor の既定モデルで上書きしません。extension を抽出のために再実行しないため、extension のみが登録する model は専用 catalog に入りません。catalog 内で virtual と確認できる model は説明付きで拒否し、catalog にない指定はモデル解決エラーです。virtual routing とその認証は [#1063](https://github.com/otolab/agents-ensemble/issues/1063) の対象です。
 
+抽出を試す前に `ensemble models show <provider/model> --usage extraction --repo-root <repo-root>` でローカル設定条件を確認できます。設定エラーが出た場合は同じ設定のまま抽出を繰り返さず、診断結果を基に修正するか別の物理 model を選んでください。診断の対象・判定不能・終了コードと保証しない範囲は [Pi conductor セットアップ](pi-conductor-setup.md) を参照してください。抽出時は設定を読み直して再検査します。
+
 各新規抽出は conductor と同じ user/project 設定・auth file・環境と認証解決を使いますが、実行中 conductor の可変 runtime と key を共有しません。conductor 起動時だけに渡された明示 API key は同じ provider でも引き継がれません。必要な認証は通常の Pi user/project 設定やログインで用意してください。project OAuth は既存 conductor と同様に拒否し、user OAuth は Pi が必要に応じ refresh します。Pi の `openai-codex` OAuth-only provider に project API key / command を指定した fixture では、通常 conductor と抽出の両方が request auth を解決できませんでした。これは実 provider・OAuth refresh の検証結果ではなく、他の OAuth-only provider や全設定への一般化でもありません。
 
 全 chunk の成功と根拠検査、専用 context の credential write 終結後にだけ結果を保持します。abort・session 終了・cleanup 失敗では部分結果を配送しません。同期 credential command は既存 timeout まで実行され得るため、即時中断は保証しません。session 終了は進行中の抽出に中断を伝え、その応答と cleanup を待ちます。provider が中断に応じない場合は終了が遅れることがあります。結果は session-local に最大4件、無使用10分で失効し、必要なら LRU で早期退避します。これは件数制限であり結果のメモリ量上限ではありません。`fragment` は結果全体の JSON 文字列で、UTF-16 offset 順に連結後に parse します。各応答は JSON escape と Pi adapter envelope を含めて16 KiB以下です。`cursor` は次の断片、`replayCursor` は同じ断片の再試行に使い、cursor の呼び出しには他の引数を混ぜません。再試行は runtime、credential command、LLM を再実行しません。失効・終了後は新しく抽出が必要です。

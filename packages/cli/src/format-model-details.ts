@@ -1,6 +1,7 @@
 import {
   escapeTerminalControlCharacters,
   type PiResolvedModelDetails,
+  type PiExtractionDiagnostic,
 } from '@agents-ensemble/core';
 
 const MODEL_SOURCE_LABELS: Record<PiResolvedModelDetails['modelSource'], string> = {
@@ -36,6 +37,17 @@ export function formatModelDetailsText(details: PiResolvedModelDetails): string 
     `model source: ${MODEL_SOURCE_LABELS[details.modelSource]}`,
     `selection source: model=${safe(details.selection.model)}; provider=${safe(details.selection.provider)}`,
     '注: 表示値は Pi の組み込み情報またはローカル定義です。provider 側の上限を検証した値ではありません。',
+  ].join('\n');
+}
+
+export function formatExtractionDiagnosticText(report: PiExtractionDiagnostic): string {
+  const safe = escapeTerminalControlCharacters;
+  return [
+    `extraction model: ${safe(report.model || '(not specified)')}`,
+    `status: ${report.status}`,
+    ...report.checks.map((check) =>
+      `[${check.status}] ${check.id}: ${safe(check.message)}${check.action ? `\n  ${safe(check.action)}` : ''}`),
+    safe(report.note),
   ].join('\n');
 }
 

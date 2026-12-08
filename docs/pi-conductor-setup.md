@@ -203,6 +203,7 @@ ensemble models list
 ensemble models list --provider <provider-id>
 ensemble models show <provider>/<model-id>
 ensemble models show <model-id> --provider <provider-id> --json
+ensemble models show <provider>/<model-id> --usage extraction
 ```
 
 `auth status` は Pi の auth file の場所、provider ごとの configured 状態、credential の source を表示します。auth entry の型が分かる場合は `mode` も表示し、user `auth.json` の保存 API key は `mode=api_key; source=stored` となります。`settings.json.apiKeys[provider]` の command は `source=settings_json; mode=command` と scope / config path を表示します。別 source に隠れている場合も設定場所と `command-effective=false` を確認できます。`api_key_stored` は認証 taxonomy の識別子で、status の `mode` には使いません。既存 `source` は出所を示す値として維持します。API key、token、環境変数値、command 本文は表示しません。
@@ -232,6 +233,12 @@ request の解決順は status lookup と同じではありません。非 comma
 `models show [model]` は Pi がローカルの組み込み情報と user → project の `models.json` から解決する provider、model ID、name、`contextWindow`、`maxTokens` を表示します。`--json` は同じ情報を機械処理しやすい形で出力します。model を省略したときは `CONDUCTOR_MODEL_ID` → merged config の `conductor.model` → Pi settings の `defaultModel` / `model` / `modelId` の順で選びます。`default` / `auto` は Pi settings の選択に委ねます。provider は `provider/model`、`--provider`、Pi settings の `defaultProvider`、model ID に一致する provider が一つだけある場合の順で解決します。同じ ID が複数 provider にあるときは推測せず、`provider/model` または `--provider` を指定してください。`provider/model` と異なる `--provider` を同時に指定するとエラーになります。
 
 この表示は Pi の組み込みモデル情報とローカル定義を使い、認証情報を解決せず remote catalog に接続しません。JSON / text の出力に credentials や headers は含めません。`models.json` の custom model に `contextWindow` がない場合、Pi の model resolver が使う既定値 `128000` を表示し、その出所も示します。値は provider の実際の上限を照会・検証したものではありません。Pi 以外の backend、たとえば Cursor SDK からは `contextWindow` を取得できないため、利用できないことを示すエラーになります。
+
+`--usage extraction` は、`extract_session_range` に渡す予定の**物理 `provider/model` を明示**して、抽出前にローカル設定を確認します。`--provider` や model の省略は使えません。session と同じ `--repo-root` / profile と Pi resource root を指定してください。user → project の `models.json` を読み、custom model の `contextWindow` / `maxTokens` が Pi の既定値ではなく明示された正の安全な整数か確認します。既知の virtual model は拒否し、local catalog にない model などは判定不能とします。各条件を `ok` / `fail` / `unknown` で表示し、不備や判定不能には対処先を添えます。
+
+終了コードは、検査したローカル条件に不備・判定不能がなければ 0、不備があれば 1、判定不能のみなら 2 です。`--json` は `usage`, `model`, `status`, `checks`（各項目の `id`, `status`, `message`, 任意の `action`）, `note` を出力します。設定ファイルを読めない場合や不正な option は通常の CLI エラーです。通常の `models show` の出力は変わりません。
+
+診断は明示的に実行した場合だけ行われ、認証コマンド・通信・extension 実行はしません。`ok` は確認したローカル設定条件についてのみで、runtime registry 全体、認証、provider の実際の上限や応答、focus と入力に依存する予算、診断後の設定変更を保証しません。抽出時にも再検査します。失敗した場合は設定を直すか別の物理 model を選び、同じ設定のまま繰り返さないでください。
 
 ### OpenAI 互換 provider の catalog を比較・追加する
 
