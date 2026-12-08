@@ -131,6 +131,8 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 
 `ensemble auth set-command --provider <id> -- '!command'` は command を user `settings.json.apiKeys[provider]` に登録します。project に保存する場合は `--target project` を明示してください。registration と `auth status` は command を実行しません。削除には `ensemble auth clear-command --provider <id>` を使い、通常の `apiKeys[provider]` key を残します。手順の詳細は [Pi conductor セットアップと認証](pi-conductor-setup.md) を参照してください。
 
+以前のバージョンで独自 `ENSEMBLE_USER_ROOT` を設定し、Pi root を明示していなかった場合、builtin worker の認証・resource と新規保存先が変わります。既存データへの影響と対処は [Pi worker runtime](config.md#pi-worker-runtime) を参照してください。
+
 ## 一覧 — Phase 1（config.yaml）
 
 | 設定 | config キー | 環境変数 | CLI | コード default | 解決 |
@@ -140,7 +142,7 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 | conductor reasoning | `conductor.reasoning` | `CONDUCTOR_REASONING` | `ensemble issue --reasoning` | backend 既定（明示値なし） | A |
 | conductor 詳細 telemetry | `conductor.verbose` | `CONDUCTOR_VERBOSE` | `--verbose` | `false` | A |
 | conductor backend | `conductor.backend` | — | — | `pi` | profile > config > default |
-| Pi user resource root | `conductor.pi.agentDir` | `PI_CODING_AGENT_DIR` | — | `~/.ensemble/pi` | config > environment > default。builtin worker の新規 storage root もこの root。resume は SessionResumeStore の保存 root を使う |
+| Pi user resource root | `conductor.pi.agentDir` | `PI_CODING_AGENT_DIR` | — | `HOME/.ensemble/pi` | config > environment > default。`ENSEMBLE_USER_ROOT` は既定 Pi root を変えない。builtin worker の新規 storage はこの root 配下。resume は保存済み worker HOME を使い、認証・resource は現在の Pi root を使う |
 | Pi project resource root | `conductor.pi.projectDir` | — | — | `<repoRoot>/.ensemble/pi` | config |
 | worker ACP preset（全 worker 共通） | `acp.defaultPreset` | `ENSEMBLE_DEFAULT_ACP_CLI` | `--default-acp-cli` 等 | `cursor` | C |
 | worker ACP spawn env | `acp.env` | — | — | — | 選択された user config → project deep merge |

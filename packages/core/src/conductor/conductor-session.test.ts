@@ -4421,6 +4421,71 @@ process.stdin.on('data', chunk => {
     );
   });
 
+  it.each([
+    { name: 'default', env: undefined, config: undefined, expected: 'home', backend: 'pi', workspace: false },
+    { name: 'empty env', env: '', config: undefined, expected: 'home', backend: 'pi', workspace: false },
+    { name: 'Pi env', env: 'environment-pi', config: undefined, expected: 'env', backend: 'pi', workspace: false },
+    { name: 'config wins', env: 'environment-pi', config: './configured-pi', expected: 'config', backend: 'pi', workspace: false },
+    { name: 'tilde config', env: undefined, config: '~/configured-pi', expected: 'tilde', backend: 'pi', workspace: false },
+    { name: 'empty programmatic config', env: 'environment-pi', config: '', expected: 'env', backend: 'pi', workspace: false },
+    { name: 'whitespace Pi env', env: '   ', config: undefined, expected: 'whitespace', backend: 'pi', workspace: false },
+    { name: 'Cursor conductor', env: undefined, config: undefined, expected: 'home', backend: 'cursor', workspace: false },
+    { name: 'workspace', env: undefined, config: undefined, expected: 'home', backend: 'pi', workspace: true },
+  ] as const)('shares the session Pi root with builtin worker: $name', async (scenario) => {
+    stubUnusedControlServer();
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(userEnsembleRoot, 'separate-ensemble'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', scenario.env);
+    mockSend.mockResolvedValue({ runId: 'root-case', status: 'finished', result: 'done' });
+    const config = {
+      ...DEFAULT_ENSEMBLE_CONFIG,
+      conductor: {
+        ...DEFAULT_ENSEMBLE_CONFIG.conductor,
+        backend: scenario.backend,
+        ...(scenario.config !== undefined ? { pi: { agentDir: scenario.config } } : {}),
+      },
+      acp: { ...DEFAULT_ENSEMBLE_CONFIG.acp, defaultPreset: 'pi' as const, pi: { runtime: 'builtin' as const } },
+      session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+    };
+    let observed: NodeJS.ProcessEnv | undefined;
+    const startWorkers = WorkerSession.prototype.startWorkers;
+    vi.spyOn(WorkerSession.prototype, 'startWorkers').mockImplementation(function (this: WorkerSession) {
+      const options = (this as unknown as { options: { workers: Array<{ spawn?: { env?: NodeJS.ProcessEnv } }> } }).options;
+      observed = { ...options.workers[0]?.spawn?.env };
+      startWorkers.call(this);
+    });
+    const issueUrl = scenario.workspace ? 'workspace://research' : TEST_ISSUE.url;
+    await runConductorSession({
+      issueUrl, repoRoot, conductorCwd: repoRoot,
+      profile: { conductor: { backend: scenario.backend }, workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config, defaultAcp: { config, env: {} },
+      workerWorktree: { path: repoRoot, branch: 'main', issue: TEST_ISSUE, inRepo: true },
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      registerProcessSignalHandlers: false, waitForOperatorExit: false,
+    });
+    const expected = {
+      home: join(userEnsembleRoot, '.ensemble', 'pi'),
+      env: join(repoRoot, 'environment-pi'),
+      config: join(repoRoot, 'configured-pi'),
+      tilde: join(userEnsembleRoot, 'configured-pi'),
+      whitespace: join(repoRoot, '   '),
+    }[scenario.expected];
+    if (scenario.backend === 'pi') {
+      const options = mockCreate.mock.calls[0]![0] as ConductorAgentCreateOptions;
+      expect(resolvePiResourceRoots({ cwd: options.cwd, pi: options.pi }).agentDir).toBe(expected);
+    }
+    const paths = resolveEnsemblePaths({ repoRoot, piAgentDir: expected });
+    const home = scenario.workspace
+      ? paths.piWorkspaceWorkerDir('implementer', 'research')
+      : paths.piWorkerDir('implementer', TEST_ISSUE.number);
+    expect(observed).toMatchObject({
+      PI_CODING_AGENT_DIR: expected,
+      HOME: home,
+      USERPROFILE: home,
+      PI_CODING_AGENT_SESSION_DIR: join(home, 'sessions'),
+    });
+    expect(piConductorSessionDir({ cwd: repoRoot, issueUrl })).toContain(join('separate-ensemble', scenario.workspace ? 'workspaces' : 'sessions'));
+  });
+
   it('shares a custom Pi user root with builtin workers and isolates their logs', async () => {
     stubUnusedControlServer();
     mockSend.mockResolvedValue({
@@ -4528,7 +4593,8 @@ process.stdin.on('data', chunk => {
     );
   });
 
-  it('resumes builtin Pi from the saved worker home after agentDir changes', async () => {
+  it.each([true, false])('resumes builtin Pi with saved home present=%s after agentDir changes', async (hasSavedHome) => {
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(userEnsembleRoot, 'separate-ensemble'));
     const agentId = 'resume-builtin-pi-saved-home';
     const oldAgentDir = join(repoRoot, 'old-pi-agent');
     const currentAgentDir = join(repoRoot, 'current-pi-agent');
@@ -4548,6 +4614,9 @@ process.stdin.on('data', chunk => {
       repoRoot,
       piAgentDir: oldAgentDir,
     }).piWorkerDir('implementer', TEST_ISSUE.number);
+    const expectedWorkerHome = hasSavedHome
+      ? savedWorkerHome
+      : resolveEnsemblePaths({ repoRoot }).piWorkerDir('implementer', TEST_ISSUE.number);
     const savedSpawn = acpSpawnFingerprint(
       resolveWorkerAcpSpawn({
         defaultOptions: { config: ensembleConfig, env: {} },
@@ -4558,6 +4627,7 @@ process.stdin.on('data', chunk => {
       {
         version: SESSION_RESUME_STORE_VERSION,
         conductorAgentId: agentId,
+        conductorBackend: 'pi',
         issueUrl: TEST_ISSUE.url,
         repoRoot,
         profile: {
@@ -4569,7 +4639,7 @@ process.stdin.on('data', chunk => {
           implementer: {
             acpSessionId: 'saved-builtin-pi-session',
             acpCwd: repoRoot,
-            piWorkerHome: savedWorkerHome,
+            ...(hasSavedHome ? { piWorkerHome: savedWorkerHome } : {}),
             acpSpawn: savedSpawn,
           },
         },
@@ -4605,6 +4675,7 @@ process.stdin.on('data', chunk => {
       issueUrl: TEST_ISSUE.url,
       repoRoot,
       profile: {
+        conductor: { backend: 'pi' },
         workers: [{ name: 'implementer', kind: 'implementer' }],
       },
       ensembleConfig,
@@ -4625,11 +4696,13 @@ process.stdin.on('data', chunk => {
       waitForOperatorExit: false,
     });
 
+    const resumeOptions = mockResume.mock.calls[0]![1] as ConductorAgentCreateOptions;
+    expect(resolvePiResourceRoots({ cwd: resumeOptions.cwd, pi: resumeOptions.pi }).agentDir).toBe(currentAgentDir);
     expect(connectAcp.mock.calls[0]?.[0].spawn.env).toMatchObject({
-      HOME: savedWorkerHome,
-      USERPROFILE: savedWorkerHome,
+      HOME: expectedWorkerHome,
+      USERPROFILE: expectedWorkerHome,
       PI_CODING_AGENT_DIR: currentAgentDir,
-      PI_CODING_AGENT_SESSION_DIR: join(savedWorkerHome, 'sessions'),
+      PI_CODING_AGENT_SESSION_DIR: join(expectedWorkerHome, 'sessions'),
       ENSEMBLE_PI_RESUME_SESSION_ID: 'saved-builtin-pi-session',
       ENSEMBLE_PI_RESUME_CWD: repoRoot,
     });
@@ -4643,7 +4716,7 @@ process.stdin.on('data', chunk => {
       sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }),
     );
     expect(resumedStore?.workers.implementer?.piWorkerHome).toBe(
-      savedWorkerHome,
+      expectedWorkerHome,
     );
   });
 
