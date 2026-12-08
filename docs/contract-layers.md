@@ -5,7 +5,7 @@
 稼働中のシステムに Lean 4 の形式化と検証を持ち込み、リファクタリングの判断に使うための方法をまとめます。
 
 - **対象読者**: 既存の TypeScript コードを Lean と突き合わせながら整理する人と AI エージェント。Lean を自分で書けることは前提にしません。
-- **位置づけ**: 形式化の方法論の正本です。agents-ensemble への導入の判断と当てはめ（置き場、命名、ビルド、既存資産の扱い）は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が決めます。日々の作業の観点は、スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) にあります。
+- **位置づけ**: 形式化の方法論の正本です。agents-ensemble への導入の判断と当てはめ（置き場、命名、ビルド、既存資産の扱い）は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が決めます。置き場だけは [ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md) が改めました。日々の作業の観点は、スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) にあります。
 - **確定度**: 現時点で考えた限りの版であり、これで終わりではありません。パイロットを 1 周回した結果で書き換える想定です。
 - **具体例**: agents-ensemble（`conductor` と `operator-agent` の dispatch 周辺）を題材にします。方法そのものは特定のシステムに依存しません。以前の方針（[ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md) など）から変えた点は[9章](#9-以前の方針から変えた点)に並べます。
 
@@ -18,7 +18,7 @@
 | 本体 | 目的、考え方、三層の定義、進め方と次の手の決め方、結果の読み方と記録の置き場 | この文書 |
 | 手順書 | ある局面で、何をどの順にするか。理由と、残す記録 | [`docs/contract-layers/`](contract-layers/README.md)（[導入](contract-layers/adoption.md)、[契約の引き上げ](contract-layers/vertical-raise.md)） |
 | 観点 | 作業中に自分へ向ける問い | スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
-| 導入の判断 | このシステムでの置き場、命名、ビルド | [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) |
+| 導入の判断 | このシステムでの置き場、命名、ビルド | [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)。置き場は [ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md) |
 
 ---
 
@@ -51,7 +51,7 @@
 | 層 | 誰から誰への契約か | 役割 | 記述媒体の例 |
 |---|---|---|---|
 | **上部** | システム → 外部・運用者・監査（システム契約） | プロセスやモジュールをまたいで、全体が守る振る舞い・禁止事項・回復のルールを定める | `formal/lean/Ensemble/Flow/Spec.lean` |
-| **下部** | 個別モジュール → 呼び出し元（モジュール契約） | `index.ts` で区切った同期・純粋ロジックの入出力と、局所的な性質を定めて検証する | モジュールに同居する `Contract.lean` / `ContractChecks.lean` |
+| **下部** | 個別モジュール → 呼び出し元（モジュール契約） | `index.ts` で区切った同期・純粋ロジックの入出力と、局所的な性質を定めて検証する | モジュールごとの `Contract.lean` / `ContractChecks.lean`（Lean の置き場に、ソースと同じディレクトリ構造で置く） |
 | **中間** | 下部の集まり → 上部（接続と責務の引き受け） | 下部の契約と非同期の制御を組み合わせたとき、上部の契約を支え切れているか、どこに隙間があるかを見えるようにする | 対応表 `BRIDGE.md`、実行トレースの検証、必要ならモデル検査や合成証明 |
 
 ### 目的としないもの
@@ -165,14 +165,18 @@
 
 ### 配置と命名
 
-TypeScript と Lean は `import` のグラフでつながりません。実装を変えるときに人も AI も仕様を見落とさないよう、`index.ts` と同じディレクトリに Lean を同居させます。
+下部はソースモジュールごとに 1 つ書きます。Lean は 1 か所にまとめて置き、下部用にソースと同じディレクトリ構造を作ります。`packages/xxx/src/yyy/index.ts` に対する下部は、`formal/lean/Packages/xxx/src/yyy/` の下に置きます（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md））。
+
+- **まとめて置く理由**: Lean がソースツリーに散っていると、下部がどこに、いくつあるのかを一覧できません。一般的でない配置は、作業する agent を迷わせます。また、Lean の project root をリポジトリルートにすると、Lean の道具が関係のないファイルまで対象にします。
+- **同じ構造にする理由**: どのソースモジュールの下部かを、path だけで対応づけられるようにするためです。
+- **失うものと手当て**: TypeScript と Lean は `import` のグラフでつながりません。以前は、実装を変えるときに仕様を見落とさないよう `index.ts` と同じディレクトリに Lean を同居させていました。まとめて置くと、ソースのディレクトリを見ても下部があることは分かりません。代わりに、下部の置き場に索引（[`formal/lean/Packages/README.md`](../formal/lean/Packages/README.md)）を置き、下部を足すたびに更新します。
 
 | ファイル | 役割 | 変更の性格 |
 |---|---|---|
 | `Contract.lean` | 外部契約。export に対応する型・状態・同期遷移と、境界の外に残した未モデル化範囲（docstring に明示） | 慎重にレビューする |
 | `ContractChecks.lean` | モジュール局所の検証（`#guard`、小さな定理） | 試行錯誤しながら積む |
 
-- 2 本のあいだはサブディレクトリを切りません。3 本目以降が要る場合は、必要に応じてそのモジュールの直下に `formal/` を設けられます。
+- 2 本のあいだはサブディレクトリを切りません。3 本目以降が要る場合は、必要に応じてそのモジュールの下部のディレクトリの直下に `formal/` を設けられます。
 - ファイル名は PascalCase の単一識別子にします。Lean 4 / Lake はファイル名中のドットを名前空間の区切りと解釈するため、`index.contract.lean` のような TypeScript 流の名前は使えません。
 - 下部の検証ファイルに `Spec` の語は使いません。上部の `Flow/Spec.lean`（仕様の本体）と意味が衝突するためです。
 
@@ -282,7 +286,7 @@ TypeScript と Lean は `import` のグラフでつながりません。実装�
 
 **縦に固有の危険**
 
-縦では、すでに動いている実装の隣で契約を書きます。最初の切り出しにはなかった危険が 2 つあります。
+縦では、すでに動いている実装に対して契約を書きます。最初の切り出しにはなかった危険が 2 つあります。
 
 | 危険 | 何が起きるか | 防ぎ方 | 元になる考え方 |
 |---|---|---|---|
@@ -461,10 +465,10 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 |---|---|---|
 | モデルが写すもの | 現行 TS の忠実な写し（As-Is）。仕様に反してもモデルを直さず、反例として記録する | 下部は「保証しようとしている意図」を書く。実装との差はズレとして分類し、直す先を決める |
 | 進め方 | Phase を直列に進める（As-Is → To-Be の設計と証明 → Oracle → テストのテスト） | 上下を並行させ、1 関心事・1 モジュールの小さな循環を回す。上から下へ落とす流れは一旦止める |
-| Lean の置き場 | `formal/lean/` に集約 | 上部は `formal/lean/` に残す。下部は `index.ts` と同居させ、こちらを正本にする |
+| Lean の置き場 | `formal/lean/` に集約 | すべて `formal/lean/` に置く。下部は `formal/lean/Packages/` に、ソースと同じディレクトリ構造で置き、こちらを正本にする。いったん `index.ts` と同居させたが（ADR 0092）、agent が迷うため改めた（ADR 0100） |
 | 集約モデル（`Ensemble/AsIs/`） | 中心の成果物 | 移行期の資産。全面移行の完了は条件にしない |
 | 合成の試作（`Composition` など） | 上下をつなぐ本線 | 中間への早い試作。中間の正本とはみなさない |
-| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` は `index.ts` と同居。3 本目以降は必要に応じて `formal/` を設けられる |
+| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` を、モジュールの下部のディレクトリに置く。3 本目以降は必要に応じて `formal/` を設けられる |
 | 設計カタログ | モジュール設計書を先に揃える（#942） | 採らない（トップダウンになるため） |
 | 中間へ寄せる圧力 | 3 点（対応表、ズレの記録、型の共有） | 4 点（実行事実の射影を追加） |
 
@@ -479,7 +483,7 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 
 ## 10. 未決事項と次の調査
 
-- **Lake のビルド構成の最終確認**: 上部と下部を 1 つの Lake パッケージでビルドする構成は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) §5 にあります。仮の下部ファイルでの `lake build --wfail` は通りました。残っているのは、**lean-lsp-mcp で下部のファイルの診断が取れることの確認**です。
+- **Lake のビルド構成**: 上部と下部を 1 つの Lake パッケージでビルドします。root は `formal/lean/` です（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md)）。この配置で、`lake build --wfail` が通ることと、lean-lsp-mcp で下部のファイルの診断が取れることを確かめました（2026-12-09）。
 - **パイロットモジュールの選定**: 作業の Issue で決めます。巨大な `index.ts` を持つモジュールは、契約化の前に export の分割が要ります。
 - **既存の対応表との関係**: `formal/lean/Ensemble/AsIs/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と、新設する `BRIDGE.md` の役割分担は未整理です。
 - **既存の作業・資産との再整理**: 次の 2 点は、いま進めている Lean の作業が終わった時点でまとめて整理し直します。それまでは個別に手を入れません。

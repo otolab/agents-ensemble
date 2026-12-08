@@ -11,7 +11,8 @@ description: 既存コードを Lean 4 の契約（上部=システム契約、�
 
 このリポジトリ（agents-ensemble）での参照先:
 
-- 導入の判断と置き場・命名・ビルド: [ADR 0092](../../../docs/adr/0092-contract-based-three-layer-formalization.md)
+- 導入の判断と命名・ビルド: [ADR 0092](../../../docs/adr/0092-contract-based-three-layer-formalization.md)
+- 置き場: [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)。Lean はすべて `formal/lean/` にある。下部は `formal/lean/Packages/` に、ソースと同じディレクトリ構造で置く。どのモジュールに下部があるかは [索引](../../../formal/lean/Packages/README.md) で確かめる
 - Lean の作業規約とコマンド: [formal/lean/README.md](../../../formal/lean/README.md)
 - 方法論の本文: [docs/contract-layers.md](../../../docs/contract-layers.md)
 

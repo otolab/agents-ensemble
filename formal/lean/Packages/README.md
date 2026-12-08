@@ -1,0 +1,23 @@
+# 下部の契約（索引）
+
+> 契約ベースの三層の**下部**を置く。考え方は [方法論の本体](../../../docs/contract-layers.md)、置き場の判断は [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)、命名とビルドは [formal/lean/README.md](../README.md) を正とする。
+
+下部はソースモジュールごとに 1 つある。ここのディレクトリ構造は、リポジトリの `packages/` と同じである。`packages/xxx/src/yyy/index.ts` に対する下部は、`xxx/src/yyy/` の下に置く。
+
+ソースの側には、下部があることを示す印はない。**下の表にあるソースを変えるときは、対応する下部を確かめる。**
+
+## 一覧
+
+| ソースモジュール | 下部 | Lean のファイル |
+|---|---|---|
+| [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/Send.lean`、`formal/Wire.lean` |
+| [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
+| [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
+| [`packages/operator-agent/src/watch/ack-transition-core/`](../../../packages/operator-agent/src/watch/ack-transition-core/) | [`operator-agent/src/watch/ack-transition-core/`](operator-agent/src/watch/ack-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
+
+## 足すとき
+
+1. ソースと同じ path のディレクトリを、ここに作る。
+2. `Contract.lean` と `ContractChecks.lean` を置く。
+3. [`../lakefile.toml`](../lakefile.toml) の `Packages` library の `roots` に、module 名を足す。
+4. 上の表に 1 行足す。
