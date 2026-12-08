@@ -12,6 +12,7 @@ import Ensemble.ToBe.ConductorCore
 namespace Ensemble.ToBe.ConductorRestore
 
 open Ensemble.Flow
+open Ensemble.Vocabulary Ensemble.Shared.BatchLedger
 open Ensemble.ToBe.ConductorCore
 
 /-- restore 関係で用いる conductor core state の略記。 -/
@@ -678,8 +679,8 @@ theorem restoreRelPreservesBatchAndUnknownAttempt
   simp [restoreSelectedUnknown, Ensemble.ToBe.ConductorCore.recordBatchResult,
     Ensemble.ToBe.ConductorCore.recordBatchStart, hRestore.scheduled,
     hRestore.selectionMembersMatch,
-    Ensemble.Flow.setBatchRecord, Ensemble.Flow.recordBatchResult,
-    Ensemble.Flow.updateBatchAttemptResult]
+    Ensemble.Shared.BatchLedger.setBatchRecord, Ensemble.Shared.BatchLedger.recordBatchResult,
+    Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- recovery request は同じ batch と同じ ordered item ID を使う。 -/
 def recoverySelection (snapshot : DurableSnapshot) :
@@ -721,11 +722,11 @@ theorem restoreRelPreservesEveryBatchMember
   constructor
   · simpa [restoreSelectedUnknown, Ensemble.ToBe.ConductorCore.recordBatchResult,
       Ensemble.ToBe.ConductorCore.recordBatchStart, hRestore.scheduled,
-      hRestore.noPriorBatch, Ensemble.Flow.setBatchRecord,
+      hRestore.noPriorBatch, Ensemble.Shared.BatchLedger.setBatchRecord,
       Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesItems] using hMarked.1
   · simpa [restoreSelectedUnknown, Ensemble.ToBe.ConductorCore.recordBatchResult,
       Ensemble.ToBe.ConductorCore.recordBatchStart, hRestore.scheduled,
-      hRestore.noPriorBatch, Ensemble.Flow.setBatchRecord,
+      hRestore.noPriorBatch, Ensemble.Shared.BatchLedger.setBatchRecord,
       Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesLastAttempt] using hMarked.2
 
 /--

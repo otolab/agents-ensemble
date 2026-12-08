@@ -5,7 +5,7 @@ import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 有限の上下比較。下部と上部 event / attempt の対応は fixture の仮定であり、runtime 接続ではない。
 通知の未観測部分を補わない。未決の再分類関係には踏み込まない。
 -/
-namespace Ensemble.Flow.RetryBudgetBridgeChecks
+namespace Ensemble.Bridges.RetryBudgetBridgeChecks
 open ConductorTransitionContract.InboxBudget
 open ConductorTransitionContract.InboxBudgetChecks
 namespace U
@@ -86,4 +86,4 @@ def afterSize := (step limit beforeSize (.sizeResult 1 false)).1
 #guard U.ExplicitResend (view unknown [90, 91, 20] [] false true false) (.resend 1 900)
   (view (step limit unknown (.start 1 21 .explicit)).1 [90, 91, 20] [] false true false [900])
 
-end Ensemble.Flow.RetryBudgetBridgeChecks
+end Ensemble.Bridges.RetryBudgetBridgeChecks

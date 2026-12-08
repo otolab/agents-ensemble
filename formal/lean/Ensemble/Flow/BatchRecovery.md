@@ -10,6 +10,8 @@ batch 初回送信は `Event.batchSendStarted` で記録する。この event �
 
 ## membership・attempt・result
 
+batch の型は `Ensemble/Vocabulary.lean`、台帳の更新と局所補題は `Ensemble/Shared/BatchLedger.lean` にある。上部の遷移と復旧条件は `Flow/` に残る。
+
 `State.batchHistory` は `BatchId` から `BatchRecord` への抽象 ledger である。record には初回 send-start 時の member 列と、時系列順の `BatchAttempt` 列を持たせる。member 列は ID 重複のない非空列で、順序は初回 request の内容として保存する。recovery observation の順序は契約しないため、coverage は `List.Perm` で照合する。欠落・追加・重複・ID 差し替え・attempt 不一致は許さない。
 
 `BatchAttemptHistoryIdsUnique` は、ledger にある各 record の中で attempt ID が重複しないという invariant であり、record 間の一意性までは表さない。`batch_recovery_preserves_attempt_history_unique` が保存を証明するのも、この record 内の一意性である。一方、新 attempt を作る各 transition の `¬ BatchAttemptRecorded` は、現在の ledger の全 record を検索する freshness guard である。`BatchAttemptFreshInFlowState` はさらに `completed` と各 item の `lastAttempt` との衝突を除く。したがって「record 内 invariant」と「新規記録時の ledger 横断 guard」は別の条件であり、前者を後者の証明と読み替えない。

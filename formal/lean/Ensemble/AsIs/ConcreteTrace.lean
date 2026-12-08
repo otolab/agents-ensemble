@@ -8,6 +8,7 @@ import Ensemble.Flow.Spec
 namespace Ensemble.AsIs.ConcreteTrace
 
 open Ensemble.Flow
+open Ensemble.Vocabulary
 
 /-- 具体実行上、選択と dispatch を別時点に置く場合の直接的な進行条件。
     選択の弱公平性に加え、対象が可能な時の選択が後の dispatch に至る

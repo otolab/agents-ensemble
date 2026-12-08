@@ -1,3 +1,5 @@
+import Ensemble.Shared.BatchLedger
+
 /-! # dispatch フローの抽象仕様
 
 性質ごとの operator 合意範囲は対応する Issue に従う。ここにある全性質が合意済みとは限らない。
@@ -9,10 +11,8 @@ operator に通知し batch 全体の discard を可能にする契約だが、�
 -/
 namespace Ensemble.Flow
 
-/-- 受理された入力または通知の識別子。再送では同じ識別子を使う。 -/
-abbrev EventId := Nat
-/-- send の試行を区別する識別子。 -/
-abbrev AttemptId := Nat
+open Ensemble.Vocabulary Ensemble.Shared.BatchLedger
+
 /-- 明示的な時刻。単位は具体的なモデルが定める。 -/
 abbrev Time := Nat
 /-- send または reconnect の排他的な所有権。 -/
@@ -26,10 +26,6 @@ inductive Retry where
   | send (readyAt : Time)
   | ack (readyAt : Time)
   deriving DecidableEq
-/-- 受理された項目の種類。stall は dispatch hold 対象外の通知。 -/
-inductive ItemKind where
-  | operatorInput | worker | watchReport | permissionStall
-  deriving DecidableEq
 /-- 各項目の現在の状態。send 後も識別子と種類を保持する。 -/
 inductive ItemStatus where
   | pending | dispatched | discarded
@@ -39,43 +35,11 @@ structure Item where
   kind : ItemKind
   status : ItemStatus
   deriving DecidableEq
-/-- send の終了結果。失敗と結果不明を分ける。 -/
-inductive SendResult where
-  | completed | failed | unknown
-  deriving DecidableEq
-/-- 一つの論理 batch を識別する抽象 ID。runtime の永続 ID との同一性は主張しない。 -/
-abbrev BatchId := Nat
-/-- batch を構成する項目の ID と種類。member の列挙順は初回 request の記録に使う。 -/
-structure BatchMember where
-  id : EventId
-  kind : ItemKind
-  deriving DecidableEq
-/-- attempt を開始した経路。後続の recovery / resend 可否を区別する。 -/
-inductive BatchAttemptOrigin where
-  | initialSend
-  | processRestartRecovery
-  | operatorResend
-  deriving DecidableEq
-/-- batch 内の一回の send-start と、その後に確定した結果。`none` は結果待ち。 -/
-structure BatchAttempt where
-  attempt : AttemptId
-  origin : BatchAttemptOrigin
-  result : Option SendResult
-  deriving DecidableEq
-/-- batch ID、初回に固定した ordered membership、上書きしない attempt / result 履歴。 -/
-structure BatchRecord where
-  id : BatchId
-  members : List BatchMember
-  attempts : List BatchAttempt
-  deriving DecidableEq
 /-- recovery request の envelope。再開通知は member ではなく request の前置情報。 -/
 inductive BatchRecoveryEnvelope where
   | none
   | processRestartNotice
   deriving DecidableEq
-/-- member の ID が重複せず、空でもない batch membership。 -/
-def ValidBatchMembers (members : List BatchMember) : Prop :=
-  members ≠ [] ∧ (members.map (·.id)).Nodup
 /-- 停止要因と項目の抽象的な観測。held と frozen は項目 ID の集合。 -/
 structure State where
   lease : Option Lease
@@ -169,25 +133,12 @@ def BatchInputReplayProjection (record : BatchRecord) (member : BatchMember)
         else none
     | _ => none
   else none
-/-- 直近 attempt が未確定である。 -/
-def LastStartedBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
-  ∃ priorAttempts origin, record.attempts = priorAttempts ++
-    [{ attempt := attempt, origin := origin, result := none }]
-/-- 直近 attempt が結果不明である。origin は復旧経路の判定に使う。 -/
-def LastUnknownBatchAttempt (record : BatchRecord) (attempt : AttemptId) : Prop :=
-  ∃ priorAttempts origin, record.attempts = priorAttempts ++
-    [{ attempt := attempt, origin := origin, result := some .unknown }]
 /-- process restart recovery が source にできる unknown attempt。operator resend 後は除く。 -/
 def LastUnknownBatchAttemptNotOperatorResend
     (record : BatchRecord) (attempt : AttemptId) : Prop :=
   ∃ priorAttempts origin, origin ≠ .operatorResend ∧
     record.attempts = priorAttempts ++
       [{ attempt := attempt, origin := origin, result := some .unknown }]
-/-- 直近 attempt が明示 operator resend であり、失敗確定している。 -/
-def LastFailedOperatorResendBatchAttempt
-    (record : BatchRecord) (attempt : AttemptId) : Prop :=
-  ∃ priorAttempts, record.attempts = priorAttempts ++
-    [{ attempt := attempt, origin := .operatorResend, result := some .failed }]
 /-- 具体的モデルが与える遷移関係。1 遷移で複数の観測が生じてよい。 -/
 abbrev Transition := State → Event → List Observation → State → Prop
 /-- 有限の実行。初期状態と具体的遷移は呼び出し側が与える。 -/

@@ -92,7 +92,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 ### 上部6規則への支援と差
 
-【対応仮定つき有限検査】[`RetryBudgetBridgeChecks.lean`](Ensemble/Flow/RetryBudgetBridgeChecks.lean) は `Flow/RetryBudget` の述語を実際に評価する。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めない。
+【対応仮定つき有限検査】[`RetryBudgetBridgeChecks.lean`](Ensemble/Bridges/RetryBudgetBridgeChecks.lean) は `Flow/RetryBudget` の述語を実際に評価する。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めない。
 
 | 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
 |---|---|---|
