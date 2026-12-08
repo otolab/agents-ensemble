@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 /** The protected operation has not started and can safely be retried. */
@@ -10,13 +10,19 @@ export class OperatorLockTimeoutError extends Error {
   }
 }
 
+/** Use Windows' long-path syntax without changing which lock database is selected. */
+export function sqliteLockPath(databasePath: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? win32.toNamespacedPath(databasePath) : databasePath;
+}
+
 /** Serialize cooperating operations for a canonical workspace across processes. */
 export async function withOperatorWorkspaceLock<T>(
   root: string,
   operation: () => Promise<T>,
 ): Promise<T> {
   const id = createHash('sha256').update(root).digest('hex');
-  const database = new DatabaseSync(join(dirname(root), `.ensemble-workspace-lock-${id}.sqlite`));
+  const databasePath = join(dirname(root), `.ensemble-workspace-lock-${id}.sqlite`);
+  const database = new DatabaseSync(sqliteLockPath(databasePath));
   let locked = false;
   try {
     database.exec('PRAGMA busy_timeout = 0');
