@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { normalizeContext, type AssistantMessage, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { normalizeContext, type AssistantMessage, type Context, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
@@ -9,6 +9,9 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 export async function runCompactionSessionStage(input: {
   session: AgentSession;
   prompt: string;
+  followUps?: Message[];
+  onStreamInvoked?: () => void;
+  onContextExhausted?: (estimatedInputTokens: number) => void;
   options: SimpleStreamOptions;
   selection?: { originalPrefix: Context; firstKeptMessageIndex: number; region: 'before-cut' | 'retained' };
 }): Promise<{ response: AssistantMessage; estimatedInputTokens?: number }> {
@@ -67,6 +70,14 @@ export async function runCompactionSessionStage(input: {
           : message);
         context = { ...context, messages };
       }
+      // Keep the selected source and initial prompt unchanged; only append the
+      // previous drafts and rewrite instructions for this stage.
+      if (input.followUps?.length) {
+        const followUps = input.followUps.map(message => message.role === 'assistant'
+          ? { ...message, usage: { ...message.usage, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } }
+          : message);
+        context = normalizeContext({ ...context, messages: [...context.messages, ...followUps] });
+      }
       try {
         const estimate = estimateContextTokens(context).tokens;
         if (Number.isFinite(estimate) && estimate >= 0) estimatedInputTokens = estimate;
@@ -74,8 +85,15 @@ export async function runCompactionSessionStage(input: {
       // The actual fork request context contains the provider-visible prefix,
       // tools and stage instruction. Use the SDK's own context-window margin
       // and output clamp; the adapter may further adjust for thinking.
+      // An estimate at or beyond the window leaves no output space. Do not
+      // mistake this preflight stop for a provider request or trim the prefix.
+      if (input.followUps?.length && model.contextWindow > 0 && estimatedInputTokens !== undefined && estimatedInputTokens >= model.contextWindow) {
+        input.onContextExhausted?.(estimatedInputTokens);
+        throw new Error('Compaction retry context is exhausted.');
+      }
       const requested = Math.min(input.options.maxTokens ?? model.maxTokens, model.maxTokens);
       const maxTokens = clampMaxTokensToContext(model, context, requested);
+      input.onStreamInvoked?.();
       const next = await stream(model, context, {
         ...options,
         maxTokens,

@@ -73,9 +73,14 @@ describe('session-log-lines', () => {
   it('distinguishes raw stage usage, missing fields, request caps, and estimated state size', () => {
     const stage = formatHarnessLogBody({ type: 'conductor.compaction', event: {
       type: 'stage', reason: 'threshold', requestedMaxTokens: 2048,
-      diagnostic: { stage: 'topics', outcome: 'success', elapsedMs: 12, stopReason: 'stop', request: { capField: 'omitted' }, usage: { inputSemantics: 'total', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0 } },
+      diagnostic: { stage: 'topics', attempt: 2, streamInvoked: false, targetTokens: 5000, outputTokens: 3500, outputTokensSource: 'estimate', outcome: 'success', elapsedMs: 12, stopReason: 'stop', request: { capField: 'omitted' }, usage: { inputSemantics: 'total', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0 } },
     } });
     expect(stage).toContain('sdkRequestedMaxTokens=2048');
+    expect(stage).toContain('attempt=2');
+    expect(stage).toContain('streamInvoked=false');
+    expect(stage).toContain('targetTokens=5000');
+    expect(stage).toContain('outputTokens=3500');
+    expect(stage).toContain('outputTokensSource=estimate');
     expect(stage).toContain('requestCapField=omitted');
     expect(stage).toContain('providerInputSemantics=total');
     expect(stage).toContain('providerOutput=0');

@@ -52,6 +52,103 @@ describe('three-stage compaction state update', () => {
     expect(JSON.stringify(f.diagnostics)).not.toContain('continuation\"}');
   });
 
+  it('retries a one-token excess while preserving the initial context and accounting for every attempt', async () => {
+    const f = setup([]);
+    const results = [response('first topic'), response('smaller topic'), response('continuation'), response('instructions')];
+    const counts = [301, 300, 180, 120];
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      const output = counts.shift()!;
+      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: output, output_tokens_details: { reasoning_tokens: 50 } } } }, model);
+      return { result: async () => results.shift()! };
+    }) as AgentSession['agent']['streamFunction'];
+    const result = await runCompactionStateUpdate(f.input);
+    expect(result.summary).toContain('smaller topic');
+    expect(result.usages).toHaveLength(4);
+    expect(f.diagnostics.map(d => [d.stage, d.attempt, d.outcome, d.outputTokens, d.outputTokensSource])).toEqual([
+      ['topics', 1, 'retry', 301, 'provider'], ['topics', 2, 'success', 300, 'provider'],
+      ['continuation', 1, 'success', 180, 'provider'], ['instructions', 1, 'success', 120, 'provider'],
+    ]);
+    const first = f.requests[0]!.context as typeof prefix;
+    const second = f.requests[1]!.context as typeof prefix;
+    expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(second.messages.at(-2)).toEqual(response('first topic'));
+    expect(JSON.stringify(second.messages.at(-1))).toContain('301 tokens');
+    expect(JSON.stringify(f.requests[2]!.context)).not.toContain('first topic');
+  });
+
+  it('accepts the third valid attempt and keeps both previous drafts in order', async () => {
+    const f = setup([]);
+    const results = [response('draft one'), response('draft two'), response('draft three'), response('continuation'), response('instructions')];
+    const counts = [301, 302, 300, 180, 120];
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: counts.shift() } } }, model);
+      return { result: async () => results.shift()! };
+    }) as AgentSession['agent']['streamFunction'];
+    const result = await runCompactionStateUpdate(f.input);
+    expect(result.summary).toContain('draft three');
+    expect(result.usages).toHaveLength(5);
+    const messages = (f.requests[2]!.context as typeof prefix).messages;
+    expect(messages.slice(-4).map(m => m.role)).toEqual(['assistant', 'user', 'assistant', 'user']);
+    expect(JSON.stringify(messages.slice(-4))).toContain('draft one');
+    expect(JSON.stringify(messages.slice(-4))).toContain('draft two');
+  });
+
+  it('fails after exactly three oversized valid results instead of claiming success', async () => {
+    const f = setup([response('one'), response('two'), response('three')]);
+    f.input.targetTokens = 4; // topics target 2; observed provider output is 3
+    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('topics failed: oversize');
+    expect(f.requests).toHaveLength(3);
+    expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', 'retry', 'oversize']);
+    const messages = (f.requests[2]!.context as typeof prefix).messages;
+    expect(messages.slice(-4).map(m => m.role)).toEqual(['assistant', 'user', 'assistant', 'user']);
+  });
+
+  it('uses an explicitly labelled Japanese-aware estimate if provider output is absent', async () => {
+    const f = setup([response('日本語'), response('done'), response('done')]);
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { input_tokens: 4 } } }, model);
+      return { result: async () => [response('日本語'), response('done'), response('done')][f.requests.length - 1]! };
+    }) as AgentSession['agent']['streamFunction'];
+    await runCompactionStateUpdate(f.input);
+    expect(f.diagnostics[0]).toMatchObject({ outputTokens: 3, outputTokensSource: 'estimate' });
+    expect(f.diagnostics[0]!.usage).not.toHaveProperty('outputTokens');
+  });
+
+  it('falls back to estimation when Anthropic only reports initial output zero', async () => {
+    const f = setup([]);
+    const anthropic = { ...model, api: 'anthropic-messages' } as Model<any>;
+    f.input.model = anthropic;
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      await options?.onProviderStreamEvent?.({ type: 'message_start', message: { usage: { output_tokens: 0 } } }, anthropic);
+      await options?.onProviderStreamEvent?.({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: {} }, anthropic);
+      return { result: async () => response('日本語') };
+    }) as AgentSession['agent']['streamFunction'];
+    await runCompactionStateUpdate(f.input);
+    expect(f.diagnostics[0]).toMatchObject({ outputTokens: 3, outputTokensSource: 'estimate' });
+    expect(f.diagnostics[0]!.usage).not.toHaveProperty('outputTokens');
+  });
+
+  it('distinguishes a retry stopped before stream invocation', async () => {
+    const f = setup([]);
+    let calls = 0;
+    await expect(runCompactionStateUpdate({ ...f.input, runStage: async ({ options, onStreamInvoked, onContextExhausted }) => {
+      calls++;
+      if (calls === 1) {
+        onStreamInvoked();
+        await options.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: 301 } } }, model);
+        return { response: response('first') };
+      }
+      onContextExhausted(128000);
+      throw new Error('no room');
+    } })).rejects.toThrow('context-exhausted');
+    expect(f.diagnostics.map(d => [d.attempt, d.outcome, d.streamInvoked])).toEqual([[1, 'retry', true], [2, 'context-exhausted', false]]);
+    expect(f.diagnostics[1]?.estimatedInputTokens).toBe(128000);
+  });
+
   it('keeps the prior checkpoint and later work available to every independent stage', async () => {
     const f = setup([response('merged topic'), response('latest continuation'), response('active instruction')]);
     const shared = normalizeContext({ messages: [
@@ -98,6 +195,33 @@ describe('three-stage compaction state update', () => {
     expect(JSON.stringify(f.requests[2]!.context)).not.toContain('latest continuation');
   });
 
+  it('validates the topics retry and passes its required intermediate state to later stages', async () => {
+    const draft = (instruction: string) => JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier continuation', activeInstructions: instruction });
+    const f = setup([]);
+    const results = [response(draft('first instruction')), response(draft('final instruction')), response('later'), response('instruction')];
+    const counts = [301, 300, 180, 120];
+    f.input.stream = (async (_model, context, options) => {
+      f.requests.push({ context, options });
+      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: counts.shift() } } }, model);
+      return { result: async () => results.shift()! };
+    }) as AgentSession['agent']['streamFunction'];
+    await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
+    const retry = f.requests[1]!.context as typeof prefix;
+    expect(JSON.stringify(retry.messages.at(-1))).toContain('required state fields');
+    for (const request of f.requests.slice(2)) expect(JSON.stringify(request.context)).toContain('final instruction');
+    expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', 'success', 'success', 'success']);
+  });
+
+  it('does not accept invalid state or length responses as successful retries', async () => {
+    const valid = JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier', activeInstructions: 'active' });
+    for (const second of [response('{"topics":[]'), response(valid, 'length')]) {
+      const f = setup([response(valid), second]);
+      f.input.targetTokens = 4;
+      await expect(runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } })).rejects.toThrow('Compaction stage topics failed');
+      expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', second.stopReason === 'length' ? 'non-stop' : 'invalid-state']);
+    }
+  });
+
   it('cancels if the cut state lacks the explicit-instructions carrier', async () => {
     const f = setup([response(JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old continuation' }))]);
     await expect(runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } })).rejects.toThrow('invalid-state');
@@ -135,6 +259,6 @@ describe('three-stage compaction state update', () => {
     const f = setup([], controller.signal);
     await expect(runCompactionStateUpdate(f.input)).rejects.toThrow('aborted');
     expect(f.requests).toHaveLength(0);
-    expect(f.diagnostics).toEqual([{ stage: 'topics', outcome: 'aborted', elapsedMs: 0 }]);
+    expect(f.diagnostics).toEqual([{ stage: 'topics', streamInvoked: false, outcome: 'aborted', elapsedMs: 0 }]);
   });
 });

@@ -61,7 +61,7 @@ it.each([
   }));
   const options: SimpleStreamOptions = { apiKey: 'fixture-only', reasoning: 'high', maxRetries: 0, disableContinuation: true };
   const run = runCompactionStateUpdate({
-    prefix, model, options, targetTokens: 6_000, scope: 'Synthetic scope: process work-unit entries fixture-a through fixture-b; preserve other work.',
+    prefix, model, options, targetTokens: 11_000, scope: 'Synthetic scope: process work-unit entries fixture-a through fixture-b; preserve other work.',
     stageOptions: { topics: { maxTokens: 2_048 }, continuation: { maxTokens: 2_048 }, instructions: { maxTokens: 2_048 } },
     stream: (m, context, stageOptions) => {
       expect(stageOptions?.reasoning).toBe('high');

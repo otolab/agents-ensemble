@@ -136,6 +136,11 @@ export function formatHarnessLogBody(
       if (compaction.type === 'stage') {
         const { diagnostic: d } = compaction;
         const fields = [`reason=${compaction.reason}`, `stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${compaction.requestedMaxTokens}`];
+        if (d.attempt !== undefined) fields.push(`attempt=${d.attempt}`);
+        if (d.streamInvoked !== undefined) fields.push(`streamInvoked=${d.streamInvoked}`);
+        if (d.targetTokens !== undefined) fields.push(`targetTokens=${d.targetTokens}`);
+        if (d.outputTokens !== undefined) fields.push(`outputTokens=${d.outputTokens}`);
+        if (d.outputTokensSource !== undefined) fields.push(`outputTokensSource=${d.outputTokensSource}`);
         if (d.stopReason !== undefined) fields.push(`stopReason=${d.stopReason}`);
         if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
         if (d.request) {
