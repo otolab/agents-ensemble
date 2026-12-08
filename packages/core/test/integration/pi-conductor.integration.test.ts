@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -225,7 +225,12 @@ vi.mock('@earendil-works/pi-coding-agent', async () => {
 });
 
 describe('Pi conductor backend integration', () => {
-  beforeEach(() => {
+  let home = '';
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'ensemble-pi-conductor-home-'));
+    vi.stubEnv('HOME', home);
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
     fakeSessions.length = 0;
     vi.spyOn(issueContextModule, 'fetchIssueContext').mockResolvedValue({
       issue: TEST_ISSUE,
@@ -238,8 +243,11 @@ describe('Pi conductor backend integration', () => {
     vi.spyOn(worktreeModule, 'resolveWorkerWorkspace').mockResolvedValue(TEST_WORKTREE);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    if (home) await rm(home, { recursive: true, force: true });
+    home = '';
   });
 
   it('runs Pi kickoff through the real harness registry and a fake ACP worker', async () => {

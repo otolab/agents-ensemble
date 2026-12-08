@@ -26,7 +26,7 @@
 | Pi codemode の実行・観測境界 | [pi-codemode.md](pi-codemode.md) | 固定版 Pi の tool 仲介・記録と ensemble の利用構成 |
 | 形式モデル | [作業規約](../formal/lean/README.md)、[抽象仕様](../formal/lean/Ensemble/Flow/Spec.lean) | Lean による dispatch フローのモデル |
 | 形式化の方法論（契約ベースの三層） | [contract-layers.md](contract-layers.md) | 目的と考え方、上部・下部・中間の定義、循環と次の手の決め方、記録の置き場。局面ごとの手順書（導入、契約の引き上げ）は [contract-layers/](contract-layers/README.md)。導入の判断は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
-| テスト分類・実行方針 | [testing-strategy.md](testing-strategy.md) | unittest / integration / e2e |
+| テスト分類・実行条件 | [testing-strategy.md](testing-strategy.md) | コマンド、追加条件、fixture と環境変数、CI 範囲 |
 | 開発環境・テスト実行 | [development.md](development.md) | worktree・pnpm・ブランチ運用の注意 |
 | 文書の更新ルール | [documentation-policy.md](documentation-policy.md) | ADR 不変性・索引の役割 |
 
@@ -75,7 +75,7 @@
 | 文書 | 内容 |
 |------|------|
 | [development.md](development.md) | ローカル開発・テスト・worktree・ブランチ運用の注意 |
-| [testing-strategy.md](testing-strategy.md) | unittest / integration / e2e の分類と実行方針 |
+| [testing-strategy.md](testing-strategy.md) | テストコマンド・追加条件・fixture と環境変数・CI 範囲 |
 | [tui-ink-upgrade.md](tui-ink-upgrade.md) | Ink / React / `ink-testing-library` 更新時の TUI resize 回帰ゲート |
 | [modular-prompt.md](modular-prompt.md) | modular-prompt のセクション分担と実装との一致 |
 | [../AGENTS.md](../AGENTS.md) | エージェント向け索引 |

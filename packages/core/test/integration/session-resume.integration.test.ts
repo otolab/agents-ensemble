@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fork } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -121,6 +121,7 @@ describe('session resume integration', () => {
   beforeEach(async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-resume-'));
     vi.stubEnv('HOME', repoRoot);
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', repoRoot);
 
     vi.spyOn(issueContextModule, 'fetchIssueContext').mockResolvedValue({
       issue: TEST_ISSUE,
@@ -155,9 +156,11 @@ describe('session resume integration', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
+    repoRoot = '';
   });
 
   it('continues a workspace through the run command with notes and no GitHub monitor', async () => {
@@ -542,7 +545,12 @@ describe('session resume integration', () => {
       const after = await loadSessionResumeStore(path);
       expect(after!.workers['ping-1']!.acpSessionId).toBe(ready.prompts[0]);
     } finally {
-      for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await Promise.all(children.map(async (child) => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+        child.kill('SIGKILL');
+        await closed;
+      }));
     }
   });
 
