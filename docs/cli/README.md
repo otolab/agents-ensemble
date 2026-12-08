@@ -351,7 +351,32 @@ ensemble session timeline <conductorAgentId> \
   --harness-log harness.log
 ```
 
-`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `work-units` / `transcript` / `workers generations` / `workers messages` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる repository slug を指す場合はエラーになります。
+`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `work-units` / `compactions` / `transcript` / `workers generations` / `workers messages` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる scope を指す場合はエラーになります。
+
+### run の保存 session を読む
+
+`ensemble run list` の各行には slug、更新時刻、最新の conductor session ID が表示されます。slug を `workspace://<slug>` の形にして `--issue-url` に渡してください。引数なしの `session list` と `--github-repo` では workspace を選べません。最新以外の session は、その workspace を指定した `session list` から選びます。
+
+```bash
+ensemble run list
+ensemble session list --issue-url workspace://investigation
+ensemble session show <conductorAgentId> --issue-url workspace://investigation
+ensemble session messages <conductorAgentId> --issue-url workspace://investigation
+ensemble session work-units <conductorAgentId> --issue-url workspace://investigation
+ensemble session transcript <conductorAgentId> --issue-url workspace://investigation \
+  --work-unit <作業単位の開始ID> --all-pages --json
+
+# Pi conductor の compaction と、それより前の原文を確認する
+ensemble session compactions <conductorAgentId> --issue-url workspace://investigation
+ensemble session transcript <conductorAgentId> --issue-url workspace://investigation \
+  --start <compactionのID> --end <compactionのID> --all-pages --json
+ensemble session transcript <conductorAgentId> --issue-url workspace://investigation \
+  --start <firstのID> --end <previousのID> --all-pages --json
+```
+
+`compactions` の `first` は active branch の先頭、`previous` はその compaction の直前の entry ID です。compaction が先頭の場合、`previous` はありません。原文の範囲が長いときも `--all-pages` で取得できます。作業単位のない古い session でも ID を探せます。これらは Pi conductor 向けで、Cursor conductor や worker の transcript には使えません。`messages` は user inbound と最終応答の quick peek です。tool output や thinking を含む原文は `transcript` で確認してください。
+
+workspace でも `session export <conductorAgentId> --issue-url workspace://investigation --output <新しいディレクトリ>` を使えます。ただし workspace の usage 履歴は未対応で、bundle の `session/usage.json` に `unsupported` と記録されます。出力は秘密値を含み得ます。
 
 `--repo-root <path>` は各 subcommand で指定できます（既定値は現在のディレクトリ）。session data の保存・通常読み取りは canonical slug を使い、`--repo-root` は clone 固有の実行 context / Pi の transcript 内 CWD 判定に使います。path-hash や project-local legacy data は通常読み取りません。各 subcommand の `--json` は JSON を出力します。例外として `transcript --all-pages --json` はページごとの JSONL です。テキスト表示は `NO_COLOR` が空でない値に設定されていると色を使いません。
 
@@ -375,7 +400,9 @@ raw copy では symlink と通常 file 以外の source を追いません。任
 
 ### Pi conductor の作業単位と区間
 
-`work-units` は Pi conductor transcript の active branch にある作業単位を一覧します。開始 ID・終端 ID・開始時刻・statusLine・message 件数を返し、`--json` では `conductorAgentId` と `workUnits` を持つ JSON object です。`report_session_state` の成功 result が開始点です。旧データに開始点がなければ空の一覧になります。Cursor conductor と worker transcript は対象外です。
+`work-units` は Pi conductor transcript の active branch にある作業単位を一覧します。開始 ID・終端 ID・開始時刻・statusLine・message 件数を返し、`--json` では `conductorAgentId` と `workUnits` を持つ JSON object です。`messageCount` は作業単位の論理範囲内にある `message` と `custom_message` entry の件数です。user / assistant / tool result も含みますが、`custom` や `compaction` は含みません。`report_session_state` の成功 result が開始点です。旧データに開始点がなければ空の一覧になります。Cursor conductor と worker transcript は対象外です。
+
+`compactions` は作業単位の有無にかかわらず active branch の compaction を古い順に一覧します。`--json` の `compactions` には `entryId`、`timestamp`、`firstEntryId`、直前 entry がある場合は `previousEntryId` が入ります。別 branch の entry は表示しません。各一覧と transcript は別 snapshot のため、間に branch が変わると ID を読めない場合があります。
 
 `transcript` は `--work-unit <開始ID>` または `--start <ID> --end <ID>` のいずれかで指定します。entry ID は両端を含み、最初の作業単位より前の範囲も取得できます。通常は1ページを返し、`--limit` の既定は100です。`--all-pages` を指定すると開始時に開いた同一 snapshot の全ページを順に出力し、ページごとの上限は `--page-size`（既定100）で指定します。`--limit` と `--all-pages`、`--page-size` 単独は使えません。上限は message 件数の soft 上限で、call/result を分断しないため超過することがあります。
 

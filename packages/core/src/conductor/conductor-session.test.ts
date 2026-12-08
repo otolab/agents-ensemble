@@ -4063,7 +4063,12 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
-  it.each(['conductor', 'configured'] as const)('extracts through the Pi adapter using the %s model', async (selection) => {
+  it.each([
+    [TEST_ISSUE.url, 'conductor'],
+    [TEST_ISSUE.url, 'configured'],
+    ['workspace://history-test', 'conductor'],
+    ['workspace://history-test', 'configured'],
+  ] as const)('extracts through the Pi adapter for %s using the %s model', async (historyUrl, selection) => {
     let tools: ConductorAgentCreateOptions['customTools'];
     if (selection === 'configured') {
       await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
@@ -4112,7 +4117,7 @@ process.stdin.on('data', chunk => {
         item('large', hugeId, { role: 'user', content: [{ type: 'text', text: huge }], timestamp: 1 }),
         item(endId, 'large', { role: 'user', content: [{ type: 'text', text: 'end' }], timestamp: 1 }),
       ];
-      const dir = piConductorSessionDir({ cwd: repoRoot, issueUrl: TEST_ISSUE.url });
+      const dir = piConductorSessionDir({ cwd: repoRoot, issueUrl: historyUrl });
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'history.jsonl'), transcript.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
       const piTools = toPiCodingAgentTools(tools!);
@@ -4178,7 +4183,7 @@ process.stdin.on('data', chunk => {
       return { runId: 'history', status: 'finished', result: 'done' };
     });
     await runConductorSession({
-      issueUrl: TEST_ISSUE.url, repoRoot, conductorCwd: repoRoot,
+      issueUrl: historyUrl, repoRoot, conductorCwd: repoRoot,
       profile: { conductor: { backend: 'pi' }, workers: [] },
       permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
     });
