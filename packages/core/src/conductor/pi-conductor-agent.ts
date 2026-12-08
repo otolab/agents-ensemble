@@ -1269,6 +1269,7 @@ async function createPiConductorSessionLocked(
               },
               onCompactionEvent: options.onCompactionEvent,
               failureState: chunkedCompactionFailureState,
+              stageMaxTokens: options.piChunkedCompaction?.stageMaxTokens,
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),

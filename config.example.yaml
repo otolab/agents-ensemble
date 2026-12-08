@@ -36,6 +36,8 @@ conductor:
     # 旧 chunkTokens は非推奨・無効。設定から削除してください。
     # chunkedCompaction:
     #   enabled: false
+    #   stageMaxTokens:
+    #     continuation: 6144  # 段ごとの設定と制約は docs/config.md を参照
     # models.json の apiKey: "!..." で使うキャッシュ helper と旧
     # ~/.ensemble/pi/cached-auth.sh からの移行は docs/pi-conductor-setup.md を参照。
     # 上記の各 root に settings.json / auth.json / models.json、

@@ -379,9 +379,13 @@ export function resolveOperatorAgentPiChunkedCompaction(
   profile?: ConductorPiChunkedCompactionOptions,
 ): ConductorPiChunkedCompactionOptions {
   const chunkTokens = profile?.chunkTokens ?? common?.chunkTokens;
+  const stageMaxTokens = common?.stageMaxTokens !== undefined || profile?.stageMaxTokens !== undefined
+    ? { ...common?.stageMaxTokens, ...profile?.stageMaxTokens }
+    : undefined;
   return {
     enabled: profile?.enabled ?? common?.enabled ?? true,
     ...(chunkTokens !== undefined ? { chunkTokens } : {}),
+    ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
   };
 }
 
@@ -511,7 +515,7 @@ function parsePiChunkedCompaction(
   source: string,
 ): ConductorPiChunkedCompactionOptions {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['enabled', 'chunkTokens'], source);
+  assertOnlyKeys(record, ['enabled', 'chunkTokens', 'stageMaxTokens'], source);
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
     throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
   }
@@ -525,11 +529,27 @@ function parsePiChunkedCompaction(
       `Invalid ${source}.chunkTokens: expected a positive safe integer.`,
     );
   }
+  let stageMaxTokens: ConductorPiChunkedCompactionOptions['stageMaxTokens'];
+  if (record.stageMaxTokens !== undefined) {
+    const stageSource = `${source}.stageMaxTokens`;
+    const stages = asRecord(record.stageMaxTokens, stageSource);
+    assertOnlyKeys(stages, ['topics', 'continuation', 'instructions'], stageSource);
+    stageMaxTokens = {};
+    for (const key of ['topics', 'continuation', 'instructions'] as const) {
+      const value = stages[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+        throw new Error(`Invalid ${stageSource}.${key}: expected a positive safe integer.`);
+      }
+      stageMaxTokens[key] = value;
+    }
+  }
   return {
     ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
     ...(record.chunkTokens !== undefined
       ? { chunkTokens: record.chunkTokens }
       : {}),
+    ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
   };
 }
 
