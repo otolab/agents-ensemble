@@ -1,0 +1,87 @@
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  JUDGE_CONFIG_MAX_BYTES,
+  PiResourceFormatError,
+  hasBuiltinPiChatModel,
+  parseJudgeConfiguration,
+  readPiModelsFile,
+  resolveConductorPiResourcePaths,
+  resolveDefaultAcpSpawn,
+  resolvePiResourceRoots,
+  type EnsembleConfig,
+} from '@agents-ensemble/core';
+import { displayModelReference } from './model-mapping-check.js';
+
+export interface JudgeModelDetails {
+  selection: 'profile_and_authorizer_not_checked';
+  reason?: 'not_applicable' | 'not_configured' | 'insufficient_information' | 'invalid_configuration' | 'invalid_models_resource';
+  root?: string;
+  provider?: string;
+  model?: string;
+  localCatalog?: 'builtin' | 'models_json_declaration' | 'not_found' | 'unavailable';
+}
+
+type JudgeCheck = { status: 'ok' | 'fail' | 'skipped'; summary: string; action?: string; details: JudgeModelDetails };
+
+export async function checkJudgeModel(input: { repoRoot: string; config: EnsembleConfig; env?: NodeJS.ProcessEnv }): Promise<JudgeCheck> {
+  const env = input.env ?? process.env;
+  const selection = 'profile_and_authorizer_not_checked' as const;
+  let preset: string;
+  try { preset = resolveDefaultAcpSpawn({ config: input.config, env }).preset; }
+  catch {
+    return { status: 'skipped', summary: 'worker preset を解決できないため model judge は未確認です。', details: { selection, reason: 'insufficient_information' } };
+  }
+  if (preset !== 'pi' || input.config.acp.pi?.runtime !== 'builtin') {
+    return { status: 'skipped', summary: 'builtin Pi worker model judge は現在の worker preset/runtime では対象外です。', details: { selection, reason: 'not_applicable' } };
+  }
+  const pi = resolveConductorPiResourcePaths({ repoRoot: input.repoRoot, config: input.config, env });
+  const root = resolvePiResourceRoots({ cwd: input.repoRoot, pi, env }).agentDir;
+  const details: JudgeModelDetails = { selection, root: displayModelReference(root) };
+  const path = join(root, 'extensions', 'ensemble-model-judge', 'config.json');
+  let source: string;
+  try {
+    const size = (await stat(path)).size;
+    if (size > JUDGE_CONFIG_MAX_BYTES) return invalid(details);
+    source = await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'skipped', summary: `model judge 設定が未作成です（root: ${details.root}）。起動時に空の bundled 既定が作成されます。使用可否は未確認。`, details: { ...details, reason: 'not_configured' } };
+    }
+    return { status: 'skipped', summary: 'model judge 設定を読み取れないため未確認です。', details: { ...details, reason: 'insufficient_information' } };
+  }
+  const parsed = parseJudgeConfiguration(source);
+  if (!parsed) return invalid(details);
+  let localCatalog: NonNullable<JudgeModelDetails['localCatalog']> = 'not_found';
+  try {
+    const models = await readPiModelsFile(join(root, 'models.json'));
+    if (models.providers[parsed.provider]?.models?.some((model) => model.id === parsed.model)) localCatalog = 'models_json_declaration';
+    else if (hasBuiltinPiChatModel(parsed.provider, parsed.model)) localCatalog = 'builtin';
+  } catch (error) {
+    if (error instanceof PiResourceFormatError) {
+      return {
+        status: 'fail',
+        summary: `model judge のローカル models.json の形式が不正です（root: ${details.root}）。judge 設定の形式は確認済み、実行時 registry は未確認。`,
+        action: 'builtin Pi worker の models.json の構文と形式を確認してください。',
+        details: { ...details, provider: displayModelReference(parsed.provider), model: displayModelReference(parsed.model), reason: 'invalid_models_resource', localCatalog: 'unavailable' },
+      };
+    }
+    localCatalog = 'unavailable';
+  }
+  const provider = displayModelReference(parsed.provider);
+  const model = displayModelReference(parsed.model);
+  return {
+    status: 'ok',
+    summary: `model judge ${provider}/${model}（root: ${details.root}）の設定形式を確認。local catalog: ${localCatalog}; worker の選択・authorizer 有効化・実行時 registry・認証は未確認。`,
+    details: { ...details, provider, model, localCatalog },
+  };
+}
+
+function invalid(details: JudgeModelDetails): JudgeCheck {
+  return {
+    status: 'fail',
+    summary: `model judge 設定が不正です（root: ${details.root}）。使用時は判断が defer されます。authorizer の選択は未確認。`,
+    action: 'ensemble-model-judge/config.json の provider、model、timeoutMs、maxTokens を確認してください。',
+    details: { ...details, reason: 'invalid_configuration' },
+  };
+}

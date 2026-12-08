@@ -14,6 +14,8 @@ roots = [
   "«core».src.conductor.«transition-core».formal.Base",
   "«core».src.conductor.«transition-core».formal.Send",
   "«core».src.conductor.«transition-core».formal.Hold",
+  "«core».src.conductor.«transition-core».formal.InboxBudget",
+  "«core».src.conductor.«transition-core».formal.InboxBudgetChecks",
   "«core».src.conductor.«transition-core».Contract",
   "«core».src.conductor.«transition-core».ContractChecks",
   "«operator-agent».src.watch.«ack-transition-core».Contract",

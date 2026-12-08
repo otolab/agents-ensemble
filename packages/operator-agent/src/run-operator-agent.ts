@@ -394,7 +394,11 @@ export async function runOperatorAgent(
                     ...(event.usage.cacheWriteTokens === undefined ? [] : [`cacheWrite=${event.usage.cacheWriteTokens}`]),
                   ].join(' ')}`
                 : '';
-              ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}）`);
+              if (event.incomplete) {
+                ttyChannels.harness(`operator: compaction 完了。ただし ${event.incomplete.stage} 段が失敗し checkpoint は不完全です（${event.incomplete.outcome}${event.incomplete.stopReason ? `, ${event.incomplete.stopReason}` : ''}）。このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}`);
+              } else {
+                ttyChannels.harness(`operator: compaction 成功（このプロセスで ${compactionCount} 回${tokens}${estimatedTokensAfter}${usage}）`);
+              }
             } else if (event.outcome === 'aborted') {
               ttyChannels.harness('operator: compaction 中断');
             } else {

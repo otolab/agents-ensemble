@@ -19,6 +19,10 @@ import {
 import type { Writable } from 'node:stream';
 import { resolveConductorAuthContext } from './conductor-auth-command.js';
 import { createDoctorReadConfigTool } from './doctor/doctor-config-tools.js';
+import { checkAcpModelMappings, type AcpModelMappingDetails } from './doctor/model-mapping-check.js';
+import { checkPiConductorModel, type PiConductorModelDetails } from './doctor/pi-model-check.js';
+import { checkPiAuxiliaryModels, type PiAuxiliaryModelDetails } from './doctor/pi-auxiliary-model-check.js';
+import { checkJudgeModel, type JudgeModelDetails } from './doctor/judge-model-check.js';
 import {
   DOCTOR_CHECK_SYSTEM_PROMPT,
   DOCTOR_DIAGNOSTIC_RESPONSE_CODES,
@@ -29,14 +33,14 @@ export type DoctorCheckMode = 'basic' | 'agent';
 export type DoctorCheckStatus = 'ok' | 'fail' | 'skipped';
 
 export interface DoctorCheck {
-  id: 'conductor.auth' | 'worker.spawn' | 'config.read';
+  id: 'conductor.auth' | 'worker.spawn' | 'config.read' | 'worker.models' | 'conductor.model' | 'conductor.extractionModel' | 'conductor.compactionModel' | 'worker.modelJudge';
   status: DoctorCheckStatus;
   summary: string;
   action?: string;
   details?: {
     projectConfigEnabled: boolean;
     settings: DoctorConfigSnapshot['settings'];
-  };
+  } | AcpModelMappingDetails | PiConductorModelDetails | PiAuxiliaryModelDetails | JudgeModelDetails | { skippedReason: 'insufficient_information' };
 }
 
 export interface DoctorCheckReport {
@@ -222,6 +226,47 @@ export async function runDoctorCheckCommand(
     }
   }
 
+  if (context) {
+    const mapping = checkAcpModelMappings(context.config);
+    report.checks.push({ id: 'worker.models', ...mapping });
+    if (mapping.action) report.nextActions.push(mapping.action);
+    const conductorModel = await checkPiConductorModel({
+      repoRoot, config: context.config, backend: context.auth.backend,
+    });
+    report.checks.push({ id: 'conductor.model', ...conductorModel });
+    if (conductorModel.action) report.nextActions.push(conductorModel.action);
+    const auxiliary = await checkPiAuxiliaryModels({ repoRoot, config: context.config, backend: context.auth.backend, conductor: conductorModel });
+    report.checks.push({ id: 'conductor.extractionModel', ...auxiliary.extraction });
+    report.checks.push({ id: 'conductor.compactionModel', ...auxiliary.compaction });
+    if (auxiliary.extraction.action) report.nextActions.push(auxiliary.extraction.action);
+    if (auxiliary.compaction.action) report.nextActions.push(auxiliary.compaction.action);
+    const judge = await checkJudgeModel({ repoRoot, config: context.config });
+    report.checks.push({ id: 'worker.modelJudge', ...judge });
+    if (judge.action) report.nextActions.push(judge.action);
+  } else {
+    report.checks.push({
+      id: 'worker.models',
+      status: 'skipped',
+      summary: '設定を解決できないため、ACP model mapping は未確認です。',
+      details: { skippedReason: 'insufficient_information' },
+    });
+    report.checks.push({
+      id: 'conductor.model',
+      status: 'skipped',
+      summary: '設定を解決できないため、conductor model は未確認です。',
+      details: { skippedReason: 'insufficient_information' },
+    });
+    for (const id of ['conductor.extractionModel', 'conductor.compactionModel'] as const) {
+      report.checks.push({ id, status: 'skipped', summary: '設定を解決できないため、Pi 用途別モデルは未確認です。', details: { skippedReason: 'insufficient_information' } });
+    }
+    report.checks.push({
+      id: 'worker.modelJudge',
+      status: 'skipped',
+      summary: '設定を解決できないため、model judge は未確認です。',
+      details: { skippedReason: 'insufficient_information' },
+    });
+  }
+
   if (request && context) {
     if (context.auth.backend === 'cursor') {
       rejectCursorRequest(report);
@@ -241,6 +286,11 @@ export async function runDoctorCheckCommand(
     'conductor.auth',
     'worker.spawn',
     'config.read',
+    'worker.models',
+    'conductor.model',
+    'conductor.extractionModel',
+    'conductor.compactionModel',
+    'worker.modelJudge',
   ];
   report.checks.sort(
     (left, right) => checkOrder.indexOf(left.id) - checkOrder.indexOf(right.id),

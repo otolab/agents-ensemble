@@ -48,7 +48,7 @@ describe('compaction fork selected context', () => {
     await expect(runCompactionSessionStage({
       session: f.session, prompt: 'stage prompt', options: { maxTokens: 100 },
       selection: { originalPrefix: { messages: f.source }, firstKeptMessageIndex: 1, region: 'before-cut' },
-    })).rejects.toThrow('Compaction fork');
+    })).rejects.toThrow('Work-state scope mismatch: prefix-mapping');
     expect(f.stream).not.toHaveBeenCalled();
     expect(f.branch).toHaveBeenCalledWith('leaf');
     expect(f.refreshContext).toHaveBeenCalledOnce();

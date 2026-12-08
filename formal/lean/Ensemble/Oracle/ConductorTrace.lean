@@ -1,5 +1,6 @@
 import Lean
 import core.src.conductor.«transition-core».Contract
+import Ensemble.Oracle.InboxBudgetTrace
 
 /-!
 既存下部契約だけを呼ぶ、有限 fixture 用の局所射影。対象外イベント後は
@@ -453,6 +454,15 @@ def replay {α : Type} (step : Json → α → Except String (Option (α × Json
         output := output ++ [result]
   return output
 
+/-- gate 射影は fixture の初期値・入力だけを読み、凍結 TS の状態は読まない。 -/
+def inboxBudgetStep (ids event : Json) (state : ConductorTransitionContract.InboxBudget.State) :
+    Except String (Option (ConductorTransitionContract.InboxBudget.State × Json)) := do
+  match ← InboxBudgetTrace.event ids event with
+  | none => pure none
+  | some input =>
+    let (next, effects) := ConductorTransitionContract.InboxBudget.step ⟨3, by decide⟩ state input
+    pure (some (next, calculated (InboxBudgetTrace.stateJson next) (InboxBudgetTrace.effectsJson effects)))
+
 /-- 共有 fixture の一つの trace を下部契約に限定して再生する。 -/
 def runCase (c : Json) : Except String Json := do
   let id ← c.getObjValAs? String "id"
@@ -486,6 +496,8 @@ def runCase (c : Json) : Except String Json := do
           if (← event.getObjValAs? String "type") != "inbox.accept" then
             throw "inbox initial projection only supports accept events"
       replay (inboxStep ids) events (← initialInbox ids initial)
+    else if mode == "inboxBudget" then do
+      replay (inboxBudgetStep ids) events (← InboxBudgetTrace.initial ids initial)
     else throw s!"unknown projection: {mode}"
   return Json.mkObj [("id", toJson id), ("steps", toJson results)]
 

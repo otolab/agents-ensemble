@@ -1,0 +1,155 @@
+import Lean
+import core.src.conductor.«transition-core».formal.InboxBudget
+
+/-! 共有 fixture から inbox gate の入力と局所射影を独立に変換する。TS の状態は受け取らない。 -/
+open Lean
+open ConductorTransitionContract.InboxBudget
+
+namespace InboxBudgetTrace
+
+def field (j : Json) (name : String) : Except String Json := j.getObjVal? name
+
+def arrayField (j : Json) (name : String) : Except String (List Json) := do
+  match j.getObjVal? name with
+  | .error _ => pure []
+  | .ok v => pure (← v.getArr?).toList
+
+def id (ids : Json) (j : Json) : Except String Nat := do
+  let name ← fromJson? j
+  let n ← ids.getObjValAs? Nat name
+  if n > 9007199254740991 then throw "ID exceeds safe integer" else pure n
+
+def idField (ids j : Json) (name : String) : Except String Nat := do
+  id ids (← field j name)
+
+def idsField (ids j : Json) (name : String) : Except String (List Nat) := do
+  (← arrayField j name).mapM (id ids)
+
+def natField (j : Json) (name : String) : Except String Nat := do
+  let n ← j.getObjValAs? Nat name
+  if n > 9007199254740991 then throw "budget exceeds safe integer" else pure n
+
+def boolDefault (j : Json) (name : String) (fallback : Bool := false) : Except String Bool :=
+  match j.getObjVal? name with
+  | .error _ => pure fallback
+  | .ok v => fromJson? v
+
+def exempt (j : Json) : Except String Bool := do
+  let k ← j.getObjValAs? String "holdClass"
+  if ["ordinary", "permissionStall", "githubConnectivity", "deliveryUnknown", "processResume"].contains k
+  then pure (k != "ordinary") else throw "unknown inbox hold class"
+
+def item (ids j : Json) : Except String Item := do
+  return { id := ← idField ids j "id", exempt := ← exempt j }
+
+def reason : String → Except String Reason
+  | "retryExhausted" => pure .budget
+  | "sizeBlocked" => pure .size
+  | "ackPending" => pure .ack
+  | _ => throw "unknown stop reason"
+
+def origin : String → Except String Origin
+  | "initial" => pure .initial
+  | "restartRecovery" => pure .recovery
+  | "operatorResend" => pure .explicit
+  | _ => throw "unknown send reason"
+
+def phase : String → Except String Phase
+  | "selected" => pure .selected | "sizeChecking" => pure .checking
+  | "ready" => pure .ready | "sending" => pure .sending
+  | "deliveryUnknown" => pure .unknown | "retryExhausted" => pure .exhausted
+  | "sizeBlocked" => pure .oversized | "ackPending" => pure .acknowledging
+  | _ => throw "unknown batch phase"
+
+def gate (ids j : Json) : Except String Gate := do
+  return { batch := ← idField ids j "batchId", reason := ← reason (← j.getObjValAs? String "kind") }
+
+def attempt (ids j : Json) : Except String Attempt := do
+  return { id := ← idField ids j "attemptId", origin := ← origin (← j.getObjValAs? String "reason"),
+           invoked := ← j.getObjValAs? Bool "invoked" }
+
+def batch (ids j : Json) : Except String Batch := do
+  let a ← match j.getObjVal? "sendAttempt" with
+    | .error _ | .ok .null => pure none
+    | .ok value => some <$> attempt ids value
+  return { id := ← idField ids j "id", items := ← idsField ids j "itemIds",
+           exempt := ← exempt j, phase := ← phase (← j.getObjValAs? String "status"),
+           units := ← natField j "automaticRetryBudgetUnits",
+           recovery := ← boolDefault j "restartRecoveryAvailable", attempt := a }
+
+def initial (ids j : Json) : Except String State := do
+  let hold ← boolDefault j "dispatchHold"
+  match j.getObjVal? "durableInbox" with
+  | .error _ => pure { hold := hold }
+  | .ok inbox =>
+    let items ← (← arrayField inbox "pendingItems").mapM (item ids)
+    let batches ← (← arrayField inbox "batches").mapM (batch ids)
+    let gates ← (← arrayField inbox "stopGates").mapM (gate ids)
+    let discard ← match inbox.getObjVal? "pendingDiscard" with
+      | .error _ | .ok .null => pure none
+      | .ok v => some <$> (do
+          return { batch := ← idField ids v "batchId", reason := ← reason (← v.getObjValAs? String "gateKind") })
+    pure { items := items, batches := batches, gates := gates, hold := hold, discard := discard }
+
+def restored (ids j : Json) (kind : RestoreKind) : Except String Restored := do
+  let isExempt ← if kind == .unknown then pure true else exempt j
+  return { id := ← idField ids j "id", items := ← idsField ids j "itemIds",
+           units := ← natField j "automaticRetryBudgetUnits", kind := kind, exempt := isExempt }
+
+def event (ids j : Json) : Except String (Option Event) := do
+  let kind ← j.getObjValAs? String "type"
+  match kind with
+  | "inbox.restore" =>
+    let items ← (← arrayField j "pendingItems").mapM (item ids)
+    let unknown ← (← arrayField j "deliveryUnknownBatches").mapM fun v => restored ids v .unknown
+    let size ← (← arrayField j "sizeBlockedBatches").mapM fun v => restored ids v .size
+    return some (.restore items (unknown ++ size) (← j.getObjValAs? Bool "dispatchHold"))
+  | "inbox.batch.select" => return some (.select (← idField ids j "batchId") (← idsField ids j "itemIds"))
+  | "inbox.batch.start" => return some (.start (← idField ids j "batchId") (← idField ids j "attemptId")
+      (← origin (← j.getObjValAs? String "reason")))
+  | "inbox.send.invoked" => return some (.invoked (← idField ids j "attemptId"))
+  | "inbox.send.preInvocationTransientFailure" => return some (.preTransient (← idField ids j "attemptId"))
+  | "inbox.send.result" =>
+    let outcome ← match (← j.getObjValAs? String "outcome") with
+      | "finished" => pure Outcome.finished
+      | "deliveryUnknown" => pure Outcome.unknown
+      | "operatorResendFailureConfirmed" => pure Outcome.explicitFailure
+      | _ => throw "unknown send outcome"
+    return some (.result (← idField ids j "attemptId") outcome)
+  | "inbox.sizePreflight.result" => return some (.sizeResult (← idField ids j "batchId") (← j.getObjValAs? Bool "withinLimit"))
+  | "inbox.deliveryAck.result" => return some (.ackResult (← idField ids j "batchId") (← j.getObjValAs? Bool "committed"))
+  | "inbox.batch.discard" => return some (.discard (← idField ids j "batchId") (← reason (← j.getObjValAs? String "gateKind")))
+  | "inbox.batch.discard.result" => return some (.discardResult (← idField ids j "batchId")
+      (← reason (← j.getObjValAs? String "gateKind")) (← j.getObjValAs? Bool "committed"))
+  | _ => return none
+
+def opt {α : Type} (f : α → Json) : Option α → Json
+  | none => .null | some v => f v
+
+def phaseName : Phase → String
+  | .selected => "selected" | .checking => "sizeChecking" | .ready => "ready"
+  | .sending => "sending" | .unknown => "deliveryUnknown" | .exhausted => "retryExhausted"
+  | .oversized => "sizeBlocked" | .acknowledging => "ackPending"
+
+def gateJson (g : Gate) : Json := Json.mkObj [("batch", toJson g.batch), ("reason", toJson (reasonName g.reason))]
+
+def attemptJson (a : Attempt) : Json := Json.mkObj [("id", toJson a.id), ("origin", toJson (originName a.origin)),
+  ("invoked", toJson a.invoked)]
+
+def batchJson (b : Batch) : Json := Json.mkObj [
+  ("id", toJson b.id), ("items", toJson b.items), ("exempt", toJson b.exempt),
+  ("phase", toJson (phaseName b.phase)), ("units", toJson b.units), ("recovery", toJson b.recovery),
+  ("attempt", opt attemptJson b.attempt)]
+
+def stateJson (s : State) : Json := Json.mkObj [
+  ("items", toJson (s.items.map fun i => Json.mkObj [("id", toJson i.id), ("exempt", toJson i.exempt)])),
+  ("batches", toJson (s.batches.map batchJson)), ("gates", toJson (s.gates.map gateJson)),
+  ("hold", toJson s.hold), ("discard", opt gateJson s.discard)]
+
+def effectJson (e : Effect) : Json := Json.mkObj [
+  ("kind", toJson e.kind), ("batch", toJson e.batch), ("items", toJson e.items),
+  ("attempt", opt toJson e.attempt), ("reason", opt toJson e.reason)]
+
+def effectsJson (es : List Effect) : Json := toJson (es.map effectJson)
+
+end InboxBudgetTrace
