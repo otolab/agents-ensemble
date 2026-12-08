@@ -49,6 +49,17 @@ pnpm test:e2e          # CLI e2e 全体。Issue workflow suite は設定・認�
 pnpm test:all          # test:run → test:integration → test:e2e
 ```
 
+### builtin Pi user root の process 検証（隔離環境・手動）
+
+`pi-shared-user-root.integration.test.ts` は `ENSEMBLE_PI_ROOT_PROCESS_TEST=1` のときだけ実行する。事前に core を build し、HOME・環境変数・一時領域を開発環境から隔離した container などで実行する。
+
+```bash
+pnpm --filter @agents-ensemble/core build
+ENSEMBLE_PI_ROOT_PROCESS_TEST=1 pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-shared-user-root.integration.test.ts
+```
+
+conductor factory と prompt 応答は fake だが、worker の ACP adapter・wrapper・Pi CLI は実 process で起動する。ダミー credential と user extension marker、session map と別々の保存先を確認し、model request は送らない。実 provider 認証、生成結果、resume の実 process 動作は検証しない。テスト自体は OS レベルの network sandbox ではない。
+
 ### 公開 tarball の builtin Pi CLI smoke（手動）
 
 POSIX、Node.js 22.19 以上、Git、ローカル TCP bind、pnpm 10.33.4 と npm が必要。repository root で以下を実行する。npm cache に全依存がある場合は `--offline` を追加できる。実行後は表示された一時ディレクトリを削除する。

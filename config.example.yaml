@@ -40,7 +40,9 @@ conductor:
     # compaction:
     #   enabled: true
     #   model: provider/summary-model
-    # 旧 chunkedCompaction は compaction に移し、chunkTokens は削除してください。
+    #   stageMaxTokens:
+    #     continuation: 6144  # 段ごとの設定と制約は docs/config.md を参照
+    # 旧 chunkedCompaction の enabled / stageMaxTokens は compaction に移し、chunkTokens は削除してください。
     # models.json の apiKey: "!..." で使うキャッシュ helper と旧
     # ~/.ensemble/pi/cached-auth.sh からの移行は docs/pi-conductor-setup.md を参照。
     # 上記の各 root に settings.json / auth.json / models.json、

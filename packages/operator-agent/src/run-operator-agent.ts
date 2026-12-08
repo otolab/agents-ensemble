@@ -359,6 +359,7 @@ export async function runOperatorAgent(
             } else if (event.type === 'stage') {
               const d = event.diagnostic;
               const fields = [`stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${event.requestedMaxTokens}`];
+              if (d.stopReason !== undefined) fields.push(`stopReason=${d.stopReason}`);
               if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
               if (d.request) {
                 fields.push(`requestCapField=${d.request.capField}`);

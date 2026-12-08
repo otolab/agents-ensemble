@@ -167,7 +167,23 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
       throw new Error('conductor.pi.compaction.enabled must be a boolean');
     }
     const model = parseModel(rawCompaction.model, 'conductor.pi.compaction.model');
-    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}) };
+    let stageMaxTokens: NonNullable<EnsembleConductorPiConfig['compaction']>['stageMaxTokens'];
+    if (rawCompaction.stageMaxTokens !== undefined) {
+      const source = 'conductor.pi.compaction.stageMaxTokens';
+      const stages = readObject(rawCompaction.stageMaxTokens);
+      if (!stages) throw new Error(`${source} must be an object`);
+      stageMaxTokens = {};
+      for (const [key, value] of Object.entries(stages)) {
+        if (key !== 'topics' && key !== 'continuation' && key !== 'instructions') {
+          throw new Error(`${source}.${key} is not a recognized stage`);
+        }
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+          throw new Error(`${source}.${key} must be a positive safe integer`);
+        }
+        stageMaxTokens[key] = value;
+      }
+    }
+    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}) };
   }
   if (agentDir === undefined && projectDir === undefined && extraction === undefined && compaction === undefined) return undefined;
   return {

@@ -1,3 +1,4 @@
+import type { CompactionStageMaxTokens } from '../config/types.js';
 import type { McpServerConfigMap } from '../mcp/load-mcp-config.js';
 import type { ConductorToolSet } from './conductor-tool.js';
 
@@ -13,6 +14,8 @@ export interface ConductorPiCompactionOptions {
   enabled?: boolean;
   /** Physical provider/model for the work-state fork. */
   model?: string;
+  /** Requested output budgets for the work-state stages. */
+  stageMaxTokens?: CompactionStageMaxTokens;
 }
 
 /** Pi retry lifecycle events. Summarization completion does not report an outcome. */

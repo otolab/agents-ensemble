@@ -111,7 +111,14 @@ it('keeps the actual conductor usable and compares its request prefix with a fre
   expect(disposeMain).not.toHaveBeenCalled();
 });
 
-it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (failed stage: %s)', async failedStage => {
+it.each([
+  { failedStage: 0, configured: false, partial: false },
+  { failedStage: 1, configured: false, partial: false },
+  { failedStage: 2, configured: false, partial: false },
+  { failedStage: 3, configured: false, partial: false },
+  { failedStage: 0, configured: true, partial: false },
+  { failedStage: 0, configured: true, partial: true },
+])('runs history-fork compaction atomically ($configured configured, failed stage: $failedStage, partial: $partial)', async ({ failedStage, configured, partial }) => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-work-state-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
@@ -126,7 +133,16 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
         : bodies.length === 3 ? 'Synthetic current continuation.' : 'Synthetic explicit instructions.';
     return new Response(textSse(text, failedStage && bodies.length === failedStage + 1 ? 'max_tokens' : 'end_turn'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', onCompactionEvent: event => events.push(event) });
+  let stageMaxTokens: { topics?: number; continuation?: number; instructions?: number } | undefined;
+  if (configured) {
+    const userRoot = join(root, 'user');
+    await mkdir(join(root, '.ensemble'));
+    await mkdir(userRoot);
+    await writeFile(join(userRoot, 'config.yaml'), 'conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        topics: 10000\n        continuation: 3000\n');
+    await writeFile(join(root, '.ensemble', 'config.yaml'), `conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        continuation: 5000\n${partial ? '' : '        instructions: 3000\n'}`);
+    stageMaxTokens = (await loadEnsembleConfig(root, { userEnsembleRoot: userRoot, writeStderr: () => {} })).conductor.pi?.compaction?.stageMaxTokens;
+  }
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'off', piCompaction: { ...(stageMaxTokens ? { stageMaxTokens } : {}) }, onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
   const manager = main.sessionManager;
@@ -142,6 +158,7 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
     await expect(main.compact()).rejects.toThrow();
     expect(manager.getBranch()).toEqual(before);
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual([...Array(failedStage - 1).fill('success'), 'non-stop']);
+    expect(events.filter(event => event.type === 'stage').at(-1).diagnostic.stopReason).toBe('length');
     expect(bodies).toHaveLength(failedStage + 1);
   } else {
     const result = await main.compact();
@@ -149,8 +166,16 @@ it.each([0, 1, 2, 3])('runs the default history-fork compaction atomically (fail
     expect(result.summary).toContain('Synthetic current continuation.');
     expect(result.summary).toContain('Synthetic explicit instructions.');
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
-    expect(events.some(event => event.type === 'state' && event.targetTokens === 4000)).toBe(true);
+    expect(events.some(event => event.type === 'state' && event.targetTokens === 10000)).toBe(true);
     expect(bodies).toHaveLength(4);
+    const expectedLimits = configured ? [10000, 5000, partial ? 4096 : 3000] : [15360, 6144, 4096];
+    const stageEvents = events.filter(event => event.type === 'stage');
+    expect(stageEvents.map(event => event.requestedMaxTokens)).toEqual(expectedLimits);
+    expect(bodies.slice(1).map(body => body.max_tokens)).toEqual(expectedLimits);
+    expect(stageEvents.map(event => event.diagnostic.request.maxTokens)).toEqual(expectedLimits);
+    for (const [index, target] of [5000, 3000, 2000].entries()) {
+      expect(JSON.stringify(bodies[index + 1].messages.at(-1))).toContain(`Aim for about ${target} tokens`);
+    }
     expect(bodies[1].system).toEqual(bodies[2].system);
     expect(bodies[1].tools).toEqual(bodies[2].tools);
     expect(JSON.stringify(bodies[1].messages.slice(0, -1))).toContain('Synthetic earlier work.');

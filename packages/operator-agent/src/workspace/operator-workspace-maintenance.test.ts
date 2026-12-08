@@ -49,7 +49,10 @@ describe('workspace maintenance', () => {
   });
 
   it('maintains the workspace selected by an explicit config path', async () => {
-    const parent = await mkdtemp(join(tmpdir(), 'workspace-maintenance-config-'));
+    const temp = await mkdtemp(join(tmpdir(), 'workspace-maintenance-config-'));
+    // Exercise a long workspace path independently of the runner's temp directory.
+    const parent = join(temp, 'long-workspace-root-'.repeat(8));
+    await mkdir(parent);
     const previous = process.env.ENSEMBLE_USER_ROOT;
     process.env.ENSEMBLE_USER_ROOT = parent;
     const configPath = join(parent, 'alternate.yaml');
@@ -74,7 +77,10 @@ describe('workspace maintenance', () => {
     try {
       await maintainOperatorWorkspace(
         'test',
-        async (status) => status.status === 'journal_unreadable',
+        async (status, journal) => {
+          expect(journal).toBe(alternateJournal);
+          return status.status === 'journal_unreadable';
+        },
         { configPath },
       );
       await expect(readFile(alternateJournal)).rejects.toMatchObject({
@@ -86,7 +92,7 @@ describe('workspace maintenance', () => {
     } finally {
       if (previous === undefined) delete process.env.ENSEMBLE_USER_ROOT;
       else process.env.ENSEMBLE_USER_ROOT = previous;
-      await rm(parent, { recursive: true, force: true });
+      await rm(temp, { recursive: true, force: true });
     }
   });
 
