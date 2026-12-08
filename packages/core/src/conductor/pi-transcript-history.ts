@@ -13,7 +13,17 @@ export interface PiTranscriptRange {
 export interface PiTranscriptWorkUnit extends PiTranscriptRange {
   startedAt: string;
   statusLine: string;
+  /** Number of message and custom_message entries in the logical range. */
   messageCount: number;
+}
+
+export interface PiTranscriptCompaction {
+  entryId: string;
+  timestamp: string;
+  /** First entry on this active branch, for reading earlier original records. */
+  firstEntryId: string;
+  /** The previous active-branch entry, if any. */
+  previousEntryId?: string;
 }
 
 /** Raw recorded entries, not a reconstruction of the current model context. */
@@ -62,6 +72,11 @@ export interface PiTranscriptHistorySnapshot {
   readRange(input: { selection: PiTranscriptSelection; limit: number } | { cursor: string; limit: number }): PiTranscriptPage;
 }
 
+/** Snapshot returned by the built-in reader, with compaction discovery. */
+export interface PiTranscriptReadableSnapshot extends PiTranscriptHistorySnapshot {
+  listCompactions(): PiTranscriptCompaction[];
+}
+
 export interface OpenPiTranscriptHistoryInput {
   conductorAgentId: string;
   cwd: string;
@@ -71,7 +86,7 @@ export interface OpenPiTranscriptHistoryInput {
 }
 
 /** Capture once; subsequent operations use only the captured active branch. */
-export async function openPiTranscriptHistorySnapshot(input: OpenPiTranscriptHistoryInput): Promise<PiTranscriptHistorySnapshot> {
+export async function openPiTranscriptHistorySnapshot(input: OpenPiTranscriptHistoryInput): Promise<PiTranscriptReadableSnapshot> {
   const location = await readPiTranscriptSnapshot(input);
   if (!location) throw new Error('The Pi conductor transcript is missing or unreadable.');
   const branch = createPiTranscriptSession(location.contents, input.cwd).getBranch();
@@ -79,7 +94,7 @@ export async function openPiTranscriptHistorySnapshot(input: OpenPiTranscriptHis
 }
 
 /** Capture an already-authorized active branch without opening another session. */
-export function createPiTranscriptHistorySnapshot(branch: SessionEntry[]): PiTranscriptHistorySnapshot {
+export function createPiTranscriptHistorySnapshot(branch: SessionEntry[]): PiTranscriptReadableSnapshot {
   return new TranscriptSnapshot(branch);
 }
 
@@ -99,7 +114,7 @@ interface Group { start: number; end: number }
 interface CallState { index: number; call: Call; result: 'present' | 'absentInSnapshot' | 'ambiguous' }
 type ResultStatus = 'matched' | 'ambiguous' | 'orphanResult' | 'duplicateResult';
 
-class TranscriptSnapshot implements PiTranscriptHistorySnapshot {
+class TranscriptSnapshot implements PiTranscriptReadableSnapshot {
   readonly #entries: SessionEntry[];
   readonly #indices: Map<string, number>;
   readonly #groups: Group[];
@@ -210,6 +225,13 @@ class TranscriptSnapshot implements PiTranscriptHistorySnapshot {
   listWorkUnits(): PiTranscriptWorkUnit[] {
     this.#assertUnambiguous();
     return structuredClone(this.#units);
+  }
+
+  listCompactions(): PiTranscriptCompaction[] {
+    return this.#entries.flatMap((entry, index) => entry.type === 'compaction'
+      ? [{ entryId: entry.id, timestamp: entry.timestamp, firstEntryId: this.#entries[0]!.id,
+          ...(index > 0 ? { previousEntryId: this.#entries[index - 1]!.id } : {}) }]
+      : []);
   }
 
   readRange(input: { selection: PiTranscriptSelection; limit: number } | { cursor: string; limit: number }): PiTranscriptPage {

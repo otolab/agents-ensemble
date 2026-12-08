@@ -29,6 +29,16 @@ describe('active-branch transcript snapshot', () => {
     expect(snapshot.readRange({ cursor: page.cursor!, limit: 1 }).messages.map(item => item.entryId)).toEqual(['last']);
   });
 
+  it('lists compactions without requiring work-unit boundaries or unambiguous tool calls', () => {
+    const compaction = { type: 'compaction', id: 'c', parentId: null, timestamp: time, summary: 'summary', firstKeptEntryId: 'c', tokensBefore: 1 } as SessionEntry;
+    const snapshot = createPiTranscriptHistorySnapshot([compaction, call('a', 'c', 'x'), call('b', 'a', 'x'), result('r', 'b', 'x')]);
+    expect(snapshot.listCompactions()).toEqual([{ entryId: 'c', timestamp: time, firstEntryId: 'c' }]);
+    expect(snapshot.listWorkUnits.bind(snapshot)).toThrow(PiTranscriptAmbiguousToolCallError);
+    const found = snapshot.listCompactions();
+    found[0]!.entryId = 'changed';
+    expect(snapshot.listCompactions()[0]!.entryId).toBe('c');
+  });
+
   it('captures a private snapshot and does not turn failed or ambiguous calls into boundaries', () => {
     const branch = [call('failed-call', null, 'one'), result('failed', 'failed-call', 'one', true)];
     const snapshot = createPiTranscriptHistorySnapshot(branch);

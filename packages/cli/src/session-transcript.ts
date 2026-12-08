@@ -2,7 +2,8 @@ import { resolve } from 'node:path';
 import {
   escapeTerminalControlCharacters,
   openPiTranscriptHistorySnapshot,
-  type PiTranscriptHistorySnapshot,
+  type PiTranscriptReadableSnapshot,
+  type PiTranscriptCompaction,
   type PiTranscriptPage,
   type PiTranscriptSelection,
   type PiTranscriptWorkUnit,
@@ -70,7 +71,7 @@ export function parseTranscriptOptions(options: TranscriptOptions): {
   };
 }
 
-export async function openSavedTranscript(input: SavedTranscriptSelector): Promise<PiTranscriptHistorySnapshot> {
+export async function openSavedTranscript(input: SavedTranscriptSelector): Promise<PiTranscriptReadableSnapshot> {
   const repoRoot = resolve(input.repoRoot);
   const conductorAgentId = nonEmpty(input.conductorAgentId, 'conductorAgentId');
   const located = await findSessionResumeStoreBySelector(repoRoot, {
@@ -92,8 +93,13 @@ export async function openSavedTranscript(input: SavedTranscriptSelector): Promi
 export function formatWorkUnitsText(conductorAgentId: string, units: PiTranscriptWorkUnit[]): string {
   if (units.length === 0) return `${escapeTerminalControlCharacters(conductorAgentId)}: 作業単位はありません。`;
   return units.map((unit) =>
-    `${escapeTerminalControlCharacters(unit.startEntryId)} → ${escapeTerminalControlCharacters(unit.endEntryId)}  ${escapeTerminalControlCharacters(unit.startedAt)}  ${unit.messageCount} messages  ${escapeTerminalControlCharacters(unit.statusLine)}`,
+    `${escapeTerminalControlCharacters(unit.startEntryId)} → ${escapeTerminalControlCharacters(unit.endEntryId)}  ${escapeTerminalControlCharacters(unit.startedAt)}  ${unit.messageCount} messages (message + custom_message)  ${escapeTerminalControlCharacters(unit.statusLine)}`,
   ).join('\n');
+}
+
+export function formatCompactionsText(conductorAgentId: string, compactions: PiTranscriptCompaction[]): string {
+  if (compactions.length === 0) return `${escapeTerminalControlCharacters(conductorAgentId)}: compaction はありません。`;
+  return compactions.map((item) => `${escapeTerminalControlCharacters(item.entryId)}  ${escapeTerminalControlCharacters(item.timestamp)}  first=${escapeTerminalControlCharacters(item.firstEntryId)}  previous=${item.previousEntryId ? escapeTerminalControlCharacters(item.previousEntryId) : '—'}`).join('\n');
 }
 
 /** One captured snapshot and one cursor chain per invocation. */
