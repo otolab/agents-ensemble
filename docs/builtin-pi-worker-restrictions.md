@@ -51,7 +51,7 @@ conductor は `permission.pending` の短い確認表示を読み、全文が必
 
 固定 sender は tool-call handler が受けた入力を同じ確認の frame に載せ、`@otolab/pi-acp@0.0.35-otolab.3` が metadata に変換する。非 lossless JSON、execution ID 不在、未確定 session や対応しない確認では取得できない。実 Pi / conductor の fixture では通常 sender と公開 adapter を使い8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、任意の入力長や sender の認証は保証しない。
 
-この主結合と ACP SDK 境界は、CI で採用依存の adapter を解決して実行する。主結合の sender は引き続き隔離コピーであり、公開 sender を使った通常 runtime の全文取得は未実証。
+この主結合は、CI で通常 resolver が選ぶ公開 sender と採用依存の adapter を使い、実 Pi / conductor の間で入力の全文取得を検証する。ACP SDK 境界も採用依存の adapter で検証する。
 
 同じ ACP permission の request-level `_meta['org.agents-ensemble.permission-input']` に厳格な v2 body が届き、現在の対象と照合できた場合、`status: available` と `input`、tool 名、明示 parent 状態、worker / session、次の ID 等を返す。body は `version`、`requestId`、`executionId`、`toolName`、`parent`、`input` のみを持ち、available の `input.payload` は canonical JSON object 文字列。title を取得源に使わず、旧 title frame と metadata が同時にある場合も取得不能。metadata は送信元を認証せず、receiver 単体では送信前の無損失変換を証明しない。
 
