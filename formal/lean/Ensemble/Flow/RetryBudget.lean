@@ -252,19 +252,6 @@ def ReclassificationAssumption (reclassification step : Transition) : Prop :=
 def Safety (limit : Nat) (reclassification step : Transition) : Prop :=
   0 < limit ∧ ∀ s e t, step s e t → Allowed limit reclassification s e t
 
-/-- 通常条件・非干渉・未決関係の各前提が揃った場合に限る、条件付きの全遷移保証。 -/
-theorem safetyOfBoundary (limit : Nat) (reclassification step : Transition)
-    (positive : 0 < limit) (normal : NormalSafety limit step)
-    (isolated : BoundaryIsolation step)
-    (boundary : ReclassificationAssumption reclassification step) :
-    Safety limit reclassification step := by
-  constructor
-  · exact positive
-  · intro s e t h
-    cases hBoundary : IsReclassification s e with
-    | false => exact Or.inl (normal s e t h hBoundary)
-    | true => exact Or.inr ⟨isolated s e t h hBoundary, boundary s e t h hBoundary⟩
-
 /-- 同じ view の列をつなぐ有限履歴。 -/
 inductive Run (step : Transition) : View → List Event → View → Prop where
   | nil (s : View) : Run step s [] s

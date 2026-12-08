@@ -6,6 +6,23 @@ import Ensemble.Flow.RetryBudget
 後日の根拠を境界へ渡す履歴には、未決の関係について別途仮定を置く。有限例は実際の送信、保存、
 通知受領や選択後の必須実行を保証しない。
 -/
+namespace Ensemble.Flow.RetryBudget
+
+/-- 通常条件・非干渉・未決関係の各前提が揃った場合に限る、条件付きの全遷移保証。 -/
+theorem safetyOfBoundary (limit : Nat) (reclassification step : Transition)
+    (positive : 0 < limit) (normal : NormalSafety limit step)
+    (isolated : BoundaryIsolation step)
+    (boundary : ReclassificationAssumption reclassification step) :
+    Safety limit reclassification step := by
+  constructor
+  · exact positive
+  · intro s e t h
+    cases hBoundary : IsReclassification s e with
+    | false => exact Or.inl (normal s e t h hBoundary)
+    | true => exact Or.inr ⟨isolated s e t h hBoundary, boundary s e t h hBoundary⟩
+
+end Ensemble.Flow.RetryBudget
+
 namespace Ensemble.Flow.RetryBudget.Examples
 
 /-- 通常条件に合う一段を許す例示 relation。再分類は含めない。 -/
