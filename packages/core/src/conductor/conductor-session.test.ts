@@ -4063,7 +4063,7 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
-  it('registers Pi history tools and restores a recorded work unit through their Pi adapter', async () => {
+  it.each([TEST_ISSUE.url, 'workspace://history-test'])('registers Pi history tools and restores a recorded work unit through their Pi adapter (%s)', async (historyUrl) => {
     let tools: ConductorAgentCreateOptions['customTools'];
     mockCreatePiRangeExtractionContext.mockImplementationOnce(async (options, signal) => {
       const { projectDir } = resolvePiResourceRoots(options);
@@ -4107,7 +4107,7 @@ process.stdin.on('data', chunk => {
         item('large', hugeId, { role: 'user', content: [{ type: 'text', text: huge }], timestamp: 1 }),
         item(endId, 'large', { role: 'user', content: [{ type: 'text', text: 'end' }], timestamp: 1 }),
       ];
-      const dir = piConductorSessionDir({ cwd: repoRoot, issueUrl: TEST_ISSUE.url });
+      const dir = piConductorSessionDir({ cwd: repoRoot, issueUrl: historyUrl });
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'history.jsonl'), transcript.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
       const piTools = toPiCodingAgentTools(tools!);
@@ -4171,7 +4171,7 @@ process.stdin.on('data', chunk => {
       return { runId: 'history', status: 'finished', result: 'done' };
     });
     await runConductorSession({
-      issueUrl: TEST_ISSUE.url, repoRoot, conductorCwd: repoRoot,
+      issueUrl: historyUrl, repoRoot, conductorCwd: repoRoot,
       profile: { conductor: { backend: 'pi' }, workers: [] },
       permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false,
     });

@@ -265,7 +265,9 @@ resume 時に legacy 情報を除去する `requireSessionResumeStoreForResume` 
 
 ### Pi conductor の作業単位と記録区間を core API で読む
 
-利用者は `ensemble session work-units` と `ensemble session transcript` からも同じ API を使えます。単発取得と同一 snapshot 内の全ページ取得、出力形式、秘密値の注意は [CLI の使い方](cli/README.md#pi-conductor-の作業単位と区間)を参照してください。CLI のページ分割は snapshot 初期読込のメモリ使用量を制限しません。
+利用者は `ensemble session work-units`、`compactions`、`transcript` からも同じ API を使えます。run session は `ensemble run list` で slug と最新 session ID を見つけ、`--issue-url workspace://<slug>` で選びます。既定の session list や `--github-repo` では workspace は選べません。workspace の export は対応していますが、usage 履歴は未対応です。手順、単発取得と同一 snapshot 内の全ページ取得、出力形式、秘密値の注意は [CLI の使い方](cli/README.md#run-の保存-session-を読む)を参照してください。CLI のページ分割は snapshot 初期読込のメモリ使用量を制限しません。
+
+`work-units` の `messageCount` は、各作業単位の論理範囲にある `message` と `custom_message` を数え、`custom` や `compaction` は含みません。`compactions` は作業単位の有無にかかわらず active branch の compaction ID、branch 先頭 ID、直前 entry ID を一覧します。これらを使って compaction 自体やその前の原文を範囲指定できます。
 
 `@agents-ensemble/core` の `openPiTranscriptHistorySnapshot` は、Issue または workspace の Pi conductor transcript を一度読み、active branch の不変 snapshot を返します。既存の履歴・export と同じ検証を使うため、追記中の変更や不完全な entry を検出した場合は失敗します。再試行してください。これは観測できた時点の prefix であり、最新の追記まで含む保証はありません。Cursor conductor や worker transcript は対象外です。
 

@@ -79,6 +79,15 @@ describe('ensemble session commands', () => {
     conductorCwd = '';
   });
 
+  it('guides workspace discovery in run and session help', () => {
+    expect(runCliExact(['run', '--help']).stdout).toContain('workspace://<slug>');
+    for (const command of [['list'], ['show'], ['export'], ['messages'], ['work-units'], ['compactions'], ['transcript'], ['workers', 'generations'], ['workers', 'messages'], ['timeline']]) {
+      const help = runCliExact(['session', ...command, '--help']);
+      expect(help.status, command.join(' ')).toBe(0);
+      expect(help.stdout, command.join(' ')).toContain('workspace://<slug>');
+    }
+  }, 30_000);
+
   it('registers list, show, and messages as read-only CLI commands', () => {
     const result = runCli(['session', '--help']);
 
@@ -255,6 +264,83 @@ describe('ensemble session commands', () => {
     expect(range.status).toBe(0);
     expect(JSON.parse(range.stdout).complete).toBe(true);
   });
+
+  it('discovers workspace history, compactions and raw entries across the active branch', async () => {
+    const workspace = 'workspace://history';
+    await writeResumeStore({ issueUrl: workspace });
+    await writeMixedWorkspaceHistory(workspace);
+    const run = runCliExact(['run', 'list', '--repo-root', repoRoot]);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(`history\t`);
+    expect(run.stdout).toContain(conductorAgentId);
+    const list = runCliExact(['session', 'list', '--repo-root', repoRoot, '--issue-url', workspace, '--json']);
+    expect(list.status).toBe(0);
+    expect(JSON.parse(list.stdout).sessions.map((s: { conductorAgentId: string }) => s.conductorAgentId)).toEqual([conductorAgentId]);
+    const unscoped = runCliExact(['session', 'list', '--repo-root', repoRoot, '--json']);
+    expect(JSON.parse(unscoped.stdout).sessions.map((s: { issueUrl: string }) => s.issueUrl)).not.toContain(workspace);
+    const repoOnly = runCliExact(['session', 'list', '--repo-root', repoRoot, '--github-repo', 'otolab/agents-ensemble', '--json']);
+    expect(repoOnly.status).toBe(0);
+    expect(JSON.parse(repoOnly.stdout).sessions.map((s: { issueUrl: string }) => s.issueUrl)).not.toContain(workspace);
+    const scope = ['--repo-root', repoRoot, '--issue-url', workspace];
+    const units = runCliExact(['session', 'work-units', conductorAgentId, ...scope, '--json']);
+    expect(units.status).toBe(0);
+    expect(JSON.parse(units.stdout).workUnits.map((u: { startEntryId: string; endEntryId: string; messageCount: number }) => [u.startEntryId, u.endEntryId, u.messageCount]))
+      .toEqual([['r1', 'a2', 4], ['r2', 'last', 2]]);
+    const unitText = runCliExact(['session', 'work-units', conductorAgentId, ...scope]);
+    expect(unitText.stdout).toContain('4 messages (message + custom_message)');
+    const compactions = runCliExact(['session', 'compactions', conductorAgentId, ...scope, '--json']);
+    expect(compactions.status).toBe(0);
+    const found = JSON.parse(compactions.stdout).compactions;
+    expect(found).toEqual([
+      { entryId: 'c0', timestamp: '2027-01-01T00:00:00.000Z', firstEntryId: 'u', previousEntryId: 'u' },
+      { entryId: 'c1', timestamp: '2027-01-01T00:00:00.000Z', firstEntryId: 'u', previousEntryId: 'custom' },
+    ]);
+    const text = runCliExact(['session', 'compactions', conductorAgentId, ...scope]);
+    expect(text.stdout).toContain('c0');
+    expect(text.stdout).toContain('c1');
+    expect(text.stdout).toContain('first=u  previous=u');
+    expect(text.stdout).not.toContain('dead-compaction');
+    const read = (start: string, end: string) => runCliExact(['session', 'transcript', conductorAgentId, ...scope, '--start', start, '--end', end, '--all-pages', '--page-size', '1', '--json']);
+    const compaction = read(found[0].entryId, found[0].entryId);
+    expect(compaction.status).toBe(0);
+    expect(JSON.parse(compaction.stdout).records[0].entry.summary).toBe('first summary');
+    const original = read(found[0].firstEntryId, found[0].previousEntryId);
+    expect(original.status).toBe(0);
+    expect(JSON.stringify(JSON.parse(original.stdout).messages)).toContain('original before compaction');
+    const raw = read(found[1].firstEntryId, found[1].entryId);
+    expect(raw.status).toBe(0);
+    const pages = raw.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.at(-1).complete).toBe(true);
+    const items = pages.flatMap((p: { messages: object[]; records: object[] }) => [...p.messages, ...p.records]);
+    expect(JSON.stringify(items)).toContain('original before compaction');
+    expect(JSON.stringify(items)).not.toContain('dead-compaction');
+    expect(JSON.stringify(items)).toContain('custom_message');
+    expect(JSON.stringify(items)).toContain('custom');
+    expect(JSON.stringify(items)).toContain('compaction');
+    const bundle = join(tempRoot, 'workspace-bundle');
+    const exported = runCliExact(['session', 'export', conductorAgentId, ...scope, '--output', bundle, '--json']);
+    expect(exported.status).toBe(0);
+    expect(JSON.parse(await readFile(join(bundle, 'session', 'usage.json'), 'utf8')).status).toBe('unsupported');
+    expect(await readFile(join(bundle, 'conductor', 'pi-transcript.jsonl'), 'utf8')).toContain('original before compaction');
+    const missing = runCliExact(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot]);
+    expect(missing.status).toBe(1);
+    const wrong = runCliExact(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot, '--github-repo', 'otolab/agents-ensemble', '--issue-url', workspace]);
+    expect(wrong.status).toBe(1);
+    await writeWorkUnitHistory();
+    const empty = runCli(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(JSON.parse(empty.stdout).compactions).toEqual([]);
+    expect(runCli(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot]).stdout).toContain('compaction はありません');
+    await writeResumeStore({ conductorBackend: 'cursor' });
+    const unsupported = runCli(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot]);
+    expect(unsupported.status).toBe(1);
+    expect(unsupported.stderr).toContain('backend cursor');
+    await writeResumeStore();
+    await writeMixedWorkspaceHistory(ISSUE_URL);
+    const issue = runCli(['session', 'compactions', conductorAgentId, '--repo-root', repoRoot, '--json']);
+    expect(issue.status).toBe(0);
+    expect(JSON.parse(issue.stdout).compactions.map((c: { entryId: string }) => c.entryId)).toEqual(['c0', 'c1']);
+  }, 90_000);
 
   it('exports a worktree Pi transcript and Codex worker history with one command', async () => {
     conductorAgentId = 'session-export-cli-worktree-fixture';
@@ -2828,6 +2914,37 @@ describe('ensemble session commands', () => {
     await writeFile(join(dir, `${conductorAgentId}.jsonl`), entries.map((item) => JSON.stringify(item)).join('\n') + '\n');
   }
 
+  async function writeMixedWorkspaceHistory(url: string): Promise<void> {
+    const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
+    const dir = url.startsWith('workspace://')
+      ? join(paths.workspaceSlugDir(url.slice('workspace://'.length)), 'pi')
+      : paths.canonicalPiSessionsDir(url);
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+    const timestamp = '2027-01-01T00:00:00.000Z';
+    const entry = (id: string, parentId: string | null, message: object) => ({ type: 'message', id, parentId, timestamp, message });
+    const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }], timestamp: 1 });
+    const call = (id: string) => ({ role: 'assistant', content: [{ type: 'toolCall', id, name: 'report_session_state', arguments: { workUnitStart: true, statusLine: id } }], api: 'anthropic-messages', provider: 'anthropic', model: 'fixture', usage: {}, stopReason: 'toolUse', timestamp: 1 });
+    const result = (id: string) => ({ role: 'toolResult', toolCallId: id, toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 1 });
+    const compact = (id: string, parentId: string, summary: string) => ({ type: 'compaction', id, parentId, timestamp, summary, firstKeptEntryId: 'u', tokensBefore: 100 });
+    const entries = [
+      { type: 'session', version: 3, id: conductorAgentId, cwd: conductorCwd, timestamp },
+      entry('u', null, user('original before compaction')),
+      compact('c0', 'u', 'first summary'),
+      entry('a1', 'c0', call('one')),
+      entry('r1', 'a1', result('one')),
+      entry('middle', 'r1', user('middle')),
+      { type: 'custom_message', id: 'cm', parentId: 'middle', timestamp, customType: 'fixture', content: 'custom message', display: true },
+      { type: 'custom', id: 'custom', parentId: 'cm', timestamp, customType: 'fixture', data: {} },
+      compact('c1', 'custom', 'second summary'),
+      compact('dead-compaction', 'c1', 'not active'),
+      entry('a2', 'c1', call('two')),
+      entry('r2', 'a2', result('two')),
+      entry('last', 'r2', user('last')),
+    ];
+    await writeFile(join(dir, `${conductorAgentId}.jsonl`), entries.map((item) => JSON.stringify(item)).join('\n') + '\n');
+  }
+
   async function writePiHistory(
     entries?: Array<{
       sendCount: number;
@@ -2944,7 +3061,7 @@ describe('ensemble session commands', () => {
   ) {
     const idRead =
       args[0] === 'session' &&
-      (['export', 'show', 'messages', 'timeline', 'work-units', 'transcript'].includes(args[1] ?? '') ||
+      (['export', 'show', 'messages', 'timeline', 'work-units', 'compactions', 'transcript'].includes(args[1] ?? '') ||
         (args[1] === 'workers' && ['messages', 'generations'].includes(args[2] ?? '')));
     const hasScope =
       args.includes('--github-repo') || args.includes('--issue-url');

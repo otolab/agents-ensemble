@@ -50,6 +50,7 @@ import {
   readSavedSessionTimeline,
 } from './session-timeline.js';
 import {
+  formatCompactionsText,
   formatWorkUnitsText,
   openSavedTranscript,
   readSavedTranscriptPages,
@@ -217,7 +218,7 @@ session
 session
   .command('export')
   .description(
-    'Export a raw saved session bundle for offline analysis (may contain secrets)',
+    'Export a raw saved session bundle for offline analysis (may contain secrets; workspace usage history is unsupported)',
   )
   .argument('<conductorAgentId>', 'Conductor session id')
   .requiredOption('--output <dir>', 'Create a new bundle directory at this path')
@@ -227,7 +228,7 @@ session
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option(
     '--include-tool-calls',
     'Include optional tool-call snapshot history when available',
@@ -283,7 +284,7 @@ session
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Filter by GitHub repository slug')
-  .option('--issue-url <url>', 'Filter by GitHub Issue URL')
+  .option('--issue-url <url>', 'Filter by GitHub Issue URL or workspace://<slug> (required to list workspace sessions)')
   .option('--conductor-agent-id <id>', 'Filter by conductor session id')
   .option(
     '--limit <n>',
@@ -333,7 +334,7 @@ session
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option('--json', 'Output JSON')
   .action(
     async (
@@ -366,11 +367,11 @@ session
 
 session
   .command('work-units')
-  .description('List saved Pi conductor work units (may contain secrets)')
+  .description('List saved Pi conductor work units; counts message and custom_message entries (may contain secrets)')
   .argument('<conductorAgentId>', 'Conductor session id')
   .option('--repo-root <path>', 'Current clone for local fallback paths', process.cwd())
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option('--json', 'Output JSON')
   .action(async (conductorAgentId: string, options: Omit<SavedTranscriptSelector, 'conductorAgentId'> & { json?: boolean }) => {
     try {
@@ -386,12 +387,33 @@ session
   });
 
 session
+  .command('compactions')
+  .description('List compaction entry IDs on the active Pi conductor branch for transcript --start/--end')
+  .argument('<conductorAgentId>', 'Conductor session id')
+  .option('--repo-root <path>', 'Current clone for local fallback paths', process.cwd())
+  .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
+  .option('--json', 'Output JSON')
+  .action(async (conductorAgentId: string, options: Omit<SavedTranscriptSelector, 'conductorAgentId'> & { json?: boolean }) => {
+    try {
+      const snapshot = await openSavedTranscript({ ...options, conductorAgentId });
+      const compactions = snapshot.listCompactions();
+      console.log(options.json
+        ? JSON.stringify({ conductorAgentId, compactions }, null, 2)
+        : formatCompactionsText(conductorAgentId, compactions));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  });
+
+session
   .command('transcript')
   .description('Read a raw Pi conductor transcript range (may contain secrets)')
   .argument('<conductorAgentId>', 'Conductor session id')
   .option('--repo-root <path>', 'Current clone for local fallback paths', process.cwd())
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option('--work-unit <entryId>', 'Work unit start entry ID')
   .option('--start <entryId>', 'Inclusive start entry ID (requires --end)')
   .option('--end <entryId>', 'Inclusive end entry ID (requires --start)')
@@ -428,7 +450,7 @@ session
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option(
     '--limit <n>',
     'Number of messages to return (default: 20, maximum: 100)',
@@ -487,7 +509,7 @@ sessionWorkers
   .requiredOption('--worker <name>', 'Worker name')
   .option('--repo-root <path>', 'Current clone', process.cwd())
   .option('--github-repo <owner/repo>', 'Repository scope')
-  .option('--issue-url <url>', 'Issue or workspace scope')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .action(async (conductorAgentId: string, options: {
     worker: string; repoRoot: string; githubRepo?: string; issueUrl?: string;
   }) => {
@@ -516,7 +538,7 @@ sessionWorkers
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option('--generation <number>', 'Known generation number, oldest first')
   .option('--json', 'Output JSON')
   .action(
@@ -566,7 +588,7 @@ session
     process.cwd(),
   )
   .option('--github-repo <owner/repo>', 'Repository scope for the saved session')
-  .option('--issue-url <url>', 'Issue scope for the saved session')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
   .option(
     '--summary <path>',
     'Read an existing SessionSummary JSON file',
@@ -802,7 +824,7 @@ program
 program
   .command('run [command-or-brief]')
   .description(
-    'Start conductor orchestration from a brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces.',
+    'Start conductor orchestration from a brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces; read their sessions with `ensemble session list --issue-url workspace://<slug>`.',
   )
   .argument('[message...]', 'Initial operator message words')
   .option('--repo-root <path>', 'Path to the local git clone', process.cwd())
