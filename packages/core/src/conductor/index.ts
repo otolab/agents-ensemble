@@ -35,8 +35,12 @@ export {
 } from './cursor-sdk-conductor-agent.js';
 export {
   PiConductorAgent,
+  PiModelSelectionError,
+  PiModelDefinitionError,
+  hasBuiltinPiChatModel,
   createPiConductorAgentFactory,
   resolvePiModelDetails,
+  resolvePiModelDetailsFromResources,
   resolvePiModelConfig,
 } from './pi-conductor-agent.js';
 export type {
@@ -50,7 +54,10 @@ export type {
   WriteConductorSetupOptions,
 } from './conductor-setup.js';
 export {
+  PiResourceFormatError,
   loadPiResources,
+  loadPiModelResources,
+  readPiModelsFile,
   readPiSettingsFile,
   resolvePiResourceRoots,
 } from './pi-resource-loader.js';
@@ -60,6 +67,7 @@ export type {
   PiModelCostTier,
   PiModelDefinition,
   PiModelOverride,
+  PiModelResources,
   PiModelsFile,
   PiPromptResource,
   PiProviderConfig,

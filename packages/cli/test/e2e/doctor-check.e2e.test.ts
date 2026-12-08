@@ -14,6 +14,122 @@ describe('ensemble doctor check e2e', () => {
     }
   });
 
+  it('reports merged ACP references without loading a profile or starting a worker', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-doctor-models-e2e-'));
+    const repoRoot = join(fixtureRoot, 'repo');
+    const otherRoot = join(fixtureRoot, 'other');
+    const userRoot = join(fixtureRoot, 'ensemble-user');
+    const home = join(fixtureRoot, 'home');
+    const binDir = join(fixtureRoot, 'bin');
+    const marker = join(fixtureRoot, 'worker-started');
+    await Promise.all([
+      mkdir(join(repoRoot, '.ensemble'), { recursive: true }),
+      mkdir(join(otherRoot, '.ensemble'), { recursive: true }),
+      mkdir(userRoot, { recursive: true }),
+      mkdir(home, { recursive: true }),
+      mkdir(binDir, { recursive: true }),
+    ]);
+    await writeFile(join(userRoot, 'config.yaml'), [
+      'profile:', '  default: missing-profile',
+      'conductor:', '  backend: cursor',
+      'acp:', '  defaultPreset: cursor', '  models:', '    standard: user-model',
+      '  tags:', '    default: standard', '    high: missing', '',
+    ].join('\n'));
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), [
+      'acp:', '  models:', '    standard: project-model', '',
+    ].join('\n'));
+    await writeFile(join(otherRoot, '.ensemble', 'config.yaml'), [
+      'acp:', '  models:', '    standard: other-model', '',
+    ].join('\n'));
+    await writeFile(join(binDir, 'agent'), `#!/bin/sh\nprintf started > '${marker}'\n`);
+    await chmod(join(binDir, 'agent'), 0o755);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, ENSEMBLE_USER_ROOT: userRoot,
+      PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`, CURSOR_API_KEY: 'cursor-secret-sentinel' };
+    delete env.ENSEMBLE_DEFAULT_ACP_CLI;
+    const result = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const report = JSON.parse(result.stdout);
+    expect(result.exitCode).toBe(1);
+    expect(report.checks).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: 'worker.models', status: 'fail', details: expect.objectContaining({
+        selection: 'profile_not_loaded', fallback: 'default_mapping',
+        mappings: [
+          { tag: 'default', key: 'standard', model: 'project-model' },
+          { tag: 'high', key: 'missing', model: null },
+        ],
+      }),
+    })]));
+    expect(result.stdout).not.toContain('cursor-secret-sentinel');
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const text = await runEnsembleCli(['doctor', 'check', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(text.exitCode).toBe(1);
+    expect(text.stdout).toContain('standard → project-model');
+    expect(text.stdout).toContain('参照先なし');
+    expect(text.stdout).toContain('profile 未読');
+
+    // Both spellings are parsed as parent options by Commander. If repeated,
+    // the last CLI value wins, including across the subcommand boundary.
+    for (const { args, cwd } of [
+      { args: ['doctor', '--repo-root', repoRoot, 'check', '--json'], cwd: otherRoot },
+      { args: ['doctor', '--repo-root', otherRoot, 'check', '--repo-root', repoRoot, '--json'], cwd: otherRoot },
+      { args: ['doctor', 'check', '--json'], cwd: repoRoot },
+    ]) {
+      const selected = await runEnsembleCli(args, { env, cwd, timeoutMs: 30_000 });
+      expect(selected.exitCode).toBe(1);
+      const check = JSON.parse(selected.stdout).checks.find((item: { id: string }) => item.id === 'worker.models');
+      expect(check.details.mappings[0].model).toBe('project-model');
+    }
+  });
+
+  it('reports a missing Pi conductor model and invalid judge separately in text and JSON', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-doctor-pi-e2e-'));
+    const repoRoot = join(fixtureRoot, 'repo');
+    const userRoot = join(fixtureRoot, 'ensemble-user');
+    const piRoot = join(fixtureRoot, 'pi-user');
+    const home = join(fixtureRoot, 'home');
+    const marker = join(fixtureRoot, 'command-executed');
+    await Promise.all([
+      mkdir(repoRoot, { recursive: true }), mkdir(userRoot, { recursive: true }), mkdir(home, { recursive: true }),
+      mkdir(join(piRoot, 'extensions', 'ensemble-model-judge'), { recursive: true }),
+    ]);
+    await writeFile(join(userRoot, 'config.yaml'), [
+      'conductor:', '  backend: pi', '  model: openai/nonexistent-doctor-fixture', '  pi:', `    agentDir: ${piRoot}`,
+      'acp:', '  defaultPreset: pi', '  pi:', '    runtime: builtin', '',
+    ].join('\n'));
+    await writeFile(join(piRoot, 'models.json'), JSON.stringify({ providers: { openai: { apiKey: `!touch ${marker}` } } }));
+    await writeFile(join(piRoot, 'extensions', 'ensemble-model-judge', 'config.json'), '{invalid PRIVATE_JUDGE_SENTINEL');
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ENSEMBLE_USER_ROOT: userRoot,
+      OPENAI_API_KEY: 'openai-secret-sentinel' };
+    for (const key of ['CONDUCTOR_MODEL_ID', 'PI_CODING_AGENT_DIR', 'ENSEMBLE_DEFAULT_ACP_CLI']) delete env[key];
+    const result = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const report = JSON.parse(result.stdout);
+    expect(result.exitCode).toBe(1);
+    expect(report.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'conductor.model', status: 'fail', summary: expect.stringContaining('モデルが見つかりません'), details: expect.objectContaining({ reason: 'not_found', requested: 'openai/nonexistent-doctor-fixture' }) }),
+      expect.objectContaining({ id: 'worker.modelJudge', status: 'fail', details: expect.objectContaining({ reason: 'invalid_configuration' }) }),
+    ]));
+    expect(report.nextActions).toEqual(expect.arrayContaining([
+      expect.stringContaining('conductor.model'), expect.stringContaining('ensemble-model-judge/config.json'),
+    ]));
+    expect(result.stdout).not.toContain('PRIVATE_JUDGE_SENTINEL');
+    expect(result.stdout).not.toContain('openai-secret-sentinel');
+    expect(result.stdout).not.toContain(marker);
+    const text = await runEnsembleCli(['doctor', 'check', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(text.exitCode).toBe(1);
+    expect(text.stdout).toContain('openai/nonexistent-doctor-fixture');
+    expect(text.stdout).toContain('モデルが見つかりません');
+    expect(text.stdout).toContain('ensemble-model-judge/config.json');
+    expect(text.stdout).not.toContain('PRIVATE_JUDGE_SENTINEL');
+    expect(text.stdout).not.toContain('openai-secret-sentinel');
+    await writeFile(join(piRoot, 'extensions', 'ensemble-model-judge', 'config.json'), JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+    const validJudge = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(validJudge.exitCode).toBe(1); // the conductor reference is still missing
+    expect(JSON.parse(validJudge.stdout).checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'worker.modelJudge', status: 'ok', details: expect.objectContaining({ provider: 'openai', model: 'gpt-4o', localCatalog: 'builtin', selection: 'profile_and_authorizer_not_checked' }) }),
+      expect.objectContaining({ id: 'conductor.model', status: 'fail', details: expect.objectContaining({ reason: 'not_found' }) }),
+    ]));
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('runs non-TTY basic checks without starting a model or the fake worker CLI', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-doctor-check-e2e-'));
     const repoRoot = join(fixtureRoot, 'repo');

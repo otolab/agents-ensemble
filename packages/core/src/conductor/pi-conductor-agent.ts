@@ -149,6 +149,30 @@ export type PiModelDetailsContextWindowSource =
   | 'pi-custom-model-default'
   | 'unavailable';
 
+/** Presence in the immutable generated chat catalog, not an availability check. */
+export function hasBuiltinPiChatModel(provider: string, modelId: string): boolean {
+  return getModel(provider as never, modelId as never) !== undefined;
+}
+
+export class PiModelDefinitionError extends Error {
+  constructor(readonly provider: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiModelDefinitionError';
+  }
+}
+
+export class PiModelSelectionError extends Error {
+  constructor(
+    readonly code: 'unconfigured' | 'ambiguous' | 'not_found' | 'provider_conflict',
+    message: string,
+    readonly modelId?: string,
+    readonly provider?: string,
+  ) {
+    super(message);
+    this.name = 'PiModelSelectionError';
+  }
+}
+
 export interface PiResolvedModelDetails {
   provider: string;
   id: string;
@@ -191,6 +215,14 @@ export async function resolvePiModelDetails(
     loadPromptResources: false,
     loadSkillContents: false,
   });
+  return resolvePiModelDetailsFromResources(options, resources);
+}
+
+/** Resolve the static catalog view without loading auth or executable resources. */
+export function resolvePiModelDetailsFromResources(
+  options: { modelId?: string; provider?: string },
+  resources: Pick<PiResources, 'settings' | 'models'>,
+): PiResolvedModelDetails {
   const selection = resolvePiModelSelection(
     options.modelId,
     resources.settings,
@@ -214,8 +246,11 @@ export async function resolvePiModelDetails(
   );
 
   if (!model) {
-    throw new Error(
+    throw new PiModelSelectionError(
+      'not_found',
       `Pi model "${selection.provider}/${selection.modelId}" was not found in the local Pi model catalog or models.json.`,
+      selection.modelId,
+      selection.provider,
     );
   }
 
@@ -1672,7 +1707,8 @@ function createPiModel(
   const api = definition.api ?? providerConfig.api;
   const baseUrl = definition.baseUrl ?? providerConfig.baseUrl;
   if (!api || !baseUrl) {
-    throw new Error(
+    throw new PiModelDefinitionError(
+      provider, definition.id,
       `Pi models.json provider "${provider}" model "${definition.id}" requires api and baseUrl.`,
     );
   }
@@ -1818,7 +1854,8 @@ function resolvePiModelSelection(
     const slash = selected.indexOf('/');
     const qualifiedProvider = selected.slice(0, slash);
     if (explicitProvider && explicitProvider !== qualifiedProvider) {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'provider_conflict',
         `Pi model "${selected}" conflicts with --provider "${explicitProvider}".`,
       );
     }
@@ -1836,7 +1873,8 @@ function resolvePiModelSelection(
   }
 
   if (!modelId) {
-    throw new Error(
+    throw new PiModelSelectionError(
+      'unconfigured',
       'Pi conductor model is not configured. Set defaultProvider/defaultModel in Pi settings.json or pass modelId as provider/model.',
     );
   }
@@ -1854,14 +1892,18 @@ function resolvePiModelSelection(
     if (matches.length === 1) {
       provider = matches[0];
     } else if (matches.length > 1) {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'ambiguous',
         `Pi model "${modelId}" exists under multiple providers: ${matches.join(', ')}. ` +
           'Specify provider/model or pass --provider <id>.',
+        modelId,
       );
     } else {
-      throw new Error(
+      throw new PiModelSelectionError(
+        'not_found',
         `Pi model "${modelId}" was not found in the local Pi model catalog or models.json. ` +
           'Use a known model ID or specify provider/model.',
+        modelId,
       );
     }
   }
