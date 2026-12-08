@@ -473,7 +473,8 @@ def Runner.settleReconnect (r : Runner) (lease : Lease) (success : Bool) : Excep
   let lifecycle ← r.lifecycle.settleReconnect lease success
   return { r with lifecycle }
 
-/-- 停止済みなら結果なしで状態を保つ。それ以外は send を settle し、完了時に ack、例外時に終了する。 -/
+/-- 停止済みなら結果なしで状態を保つ。それ以外は send を settle し、完了時に ack、
+未完了時の settlement issue または例外では retry せず終了する。 -/
 def Runner.settleSend (r : Runner) (input : SettlementInput) (inbox : Inbox) (now : Nat) : Runner × Option SettlementResult :=
   if r.stopped then (r, none) else
   let hasUser := r.batch.any (·.user)
@@ -481,8 +482,10 @@ def Runner.settleSend (r : Runner) (input : SettlementInput) (inbox : Inbox) (no
   let result := settleConductorDispatch r.lifecycle input inbox
   let session := (r.batch.head?).bind (fun e => if e.user then none else some e.session)
   let selection := { r.selection with lastSession := session, continuationConsumed := r.batchUsedContinuation }
-  let retryPending := result.result.toOption == some false
-  let failed := match result.result with | .error _ => true | .ok _ => false
+  let failed := match result.result with
+    | .error _ => true
+    | .ok completed => !completed && result.settlementIssue.isSome
+  let retryPending := result.result.toOption == some false && !failed
   let ackStart := (OperatorAckContract.step OperatorAckContract.initialState .start).state
   ({ r with lifecycle := result.lifecycle, selection, retryPending, retryStoredAt := if retryPending then some (now + 5000) else none, ack := if result.result.toOption == some true then .attempting ackStart.attempts ackStart.retries else .idle, stopped := failed }, some result)
 
@@ -717,7 +720,7 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   lease.isSome && r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired && next.isNone
 ))
 
-/- user の send 後に inbox commit が失敗しても、lifecycle を確定し確認を要求する。 -/
+/- inbox commit 失敗後も lease を確定・確認待ちにし、retry せず停止する。 -/
 #guard (decide (
   let user : Event := { id := 1, user := true }
   let q := ({} : Queue).submitUser user
@@ -727,9 +730,19 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let r := { r with queue, batch := batch.get!.events }
   let (r, result) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .transport, hasInbox := true, hasReservation := true, commitValid := false } {} 100
   let (_, nextSend) := r.beginSend 2
+  let (continued, confirmed) := r.recoveryContinue none
   result.any (fun x => x.settlementIssue == some .commitRejected && x.result.toOption == some false) &&
-    !r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired &&
-    r.queue.conversationHold && r.queue.pending.isEmpty && r.ack == .idle && r.retryPending && nextSend.isNone
+    r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired &&
+    r.queue.conversationHold && r.queue.pending.isEmpty && r.ack == .idle &&
+    !r.retryPending && r.retryStoredAt.isNone && nextSend.isNone &&
+    r.finishRetryRecord true == r && r.finishRetryRecord false == r && continued == r && !confirmed
+))
+
+/- 停止後に report を含む retry 待ちを仮に与えても保存結果で再投入しない。
+   これは停止 gate の合成検査であり、この batch が TS で到達可能とは主張しない。 -/
+#guard (decide (
+  let r : Runner := { stopped := true, retryPending := true, retryStoredAt := some 5100, batch := [{ id := 2, user := false, reportId := some "report" }] }
+  r.finishRetryRecord true == r && r.queue.pending.isEmpty && r.queue.held.isEmpty
 ))
 
 /- 停止済みでは reconnect lease を持っていても settle は lifecycle を変更しない。 -/

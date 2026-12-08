@@ -907,6 +907,28 @@ def reportAwaitingRetry : System :=
       (fun e => e.user && e.id == 7)
 ))
 
+/- inbox settlement issue 後、合成層から retry 成功を与えても runner は進まない。 -/
+#guard (decide (
+  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+    { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
+  let dummy : Lease := ⟨0, "", .send, 0⟩
+  let failure : SettlementInput :=
+    { lease := dummy, workflow := .operatorAgent, status := .other,
+      failureClass := .transport, commitValid := false }
+  let sending := run { operatorCanInspectRecovery := true } [
+    .operatorInput { id := 7, user := true, bytes := 1 } true 100,
+    .operatorBeginCommit 1 config 0 true true,
+    .operatorCommitSuccess "batch" "payload"
+  ]
+  let stopped := step sending (.operatorSendResult failure 100)
+  let retried := step stopped (.operatorRetryResult true)
+  sending.operatorSend.isSome && sending.operatorReservation.isSome &&
+    stopped.operator.stopped && stopped.operator.lifecycle.activeLease.isNone &&
+    stopped.operator.lifecycle.confirmationRequired && !stopped.operator.retryPending &&
+    stopped.operator.retryStoredAt.isNone && stopped.operatorSend.isNone &&
+    retried.operator == stopped.operator && retried.operatorInbox == stopped.operatorInbox
+))
+
 /- 未完了の user send 後、retry 保存待ちに別入力を受けて停止すると、
    確認待ちと保留入力が残る。停止後の回復操作は上の定理により効かない。 -/
 #guard (decide (
