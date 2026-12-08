@@ -146,6 +146,32 @@ console.log(JSON.stringify({ root, config, alternateJournal, legacyJournal }));
     env = {**os.environ, 'ENSEMBLE_USER_ROOT': fixture['root']}
     args = [cli, 'operator-workspace-maintain', '--profile', 'test', '--config', fixture['config']]
     try:
+        # Temporary diagnostic: compare the CLI process environment and resolved path.
+        print('fixture=' + json.dumps(fixture), flush=True)
+        diagnostic = r'''
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+(async () => {
+  const config = process.argv[1];
+  const canonical = await fs.realpath(config);
+  const scope = createHash('sha256').update(canonical).digest('hex');
+  const root = process.env.ENSEMBLE_USER_ROOT;
+  const workspace = path.join(root, 'operator-agents', '.config-scopes', scope, 'test');
+  let stat;
+  try { stat = { directory: (await fs.lstat(workspace)).isDirectory() }; }
+  catch (e) { stat = { code: e.code, message: e.message }; }
+  console.log(JSON.stringify({root, config, canonical, scope, workspace, stat}));
+  console.log('DIAGNOSTIC_END');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''
+        probe = start(env, ['-e', ' '.join(diagnostic.splitlines()), fixture['config']])
+        try:
+            print('pty diagnostic=' + read_until(probe, 'DIAGNOSTIC_END'), flush=True)
+            code, output = finish(probe)
+            assert code == 0, (code, output)
+        finally:
+            cleanup(probe)
         for action in ('cancel', 'complete'):
             process = start(env, args)
             try:
