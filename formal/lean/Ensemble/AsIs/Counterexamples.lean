@@ -16,32 +16,11 @@ open Ensemble.AsIs
 /-!
 ## commit 後・send 前に停止した入力の観測
 
-`ObservedHistory.lean` の固定列は、初期状態から user input を受理し、batch を
-選択・commit した後、send 開始前に停止する。具体 queue から入力が除かれ、
-send は始まらず、runner は停止する。履歴はモデル上の dispatch 対象からの
-不在を保持し、観測上は pending でも明示破棄でもない。この固定列を含む
-限定射影は `NoEventLoss` と
-`AcceptedEventRetained` を満たさない。4種類の固定操作・固定値の長さ3以下
-85列には同現象がなく、提示列はこの範囲で最短。TS の実行時到達性は未検査。
-
-TS の `run-operator-conversation.ts` は commit 後の停止結果で return し、
-`operator-watch-dispatch.ts` は user batch を同期的に queue commit する。
-`run-operator-waiters.ts` は operation 完了後にも停止を判定する。
-これは静的対応であり、実行時の再現を示すものではない。TS には表示用 TUI
-履歴も存在する。全保管先から内容が消失するとの証明ではない。限定射影は
-`ObservationConsistent` も満たさない。合成モデル全体や TS 実行時の検証と
-同一視せず、TS 到達反例の候補として扱う。
+旧固定列は暫定 user commit の rollback を欠き、入力が消失したと観測していた。
+現行の停止経路では rollback され、`ObservedLoss.after_pending` が同じ固定入力の
+保留を確認する。旧限定射影からの 3 反例は現行に対応しないため廃止した。
+一般的な保持性や TS 全経路の到達性を証明するものではない。
 -/
-example : ¬ Ensemble.Flow.NoEventLoss
-    (ConcreteTrace.projectedInitial ObservedLoss.model ObservedLoss.initial)
-    (ConcreteTrace.projectedStep ObservedLoss.model) := ObservedLoss.no_event_loss_fails
-
-example : ¬ Ensemble.Flow.AcceptedEventRetained
-    (ConcreteTrace.projectedInitial ObservedLoss.model ObservedLoss.initial)
-    (ConcreteTrace.projectedStep ObservedLoss.model) := ObservedLoss.accepted_event_retained_fails
-
-example : ¬ Ensemble.Flow.ObservationConsistent
-    (ConcreteTrace.projectedStep ObservedLoss.model) := ObservedLoss.observation_consistent_fails
 
 /-!
 ## 停止済み operator は限定した回復操作では戻れない

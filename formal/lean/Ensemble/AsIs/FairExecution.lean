@@ -73,7 +73,7 @@ theorem hold_true_noop (s : System) (active : s.conductor.hold.active = true) :
     | mk hold queue batchState lifecycle =>
       cases hold with
       | mk wasActive held =>
-        simp_all [step, Ensemble.AsIs.ConductorQueue.setHold]
+        simp_all [step, Ensemble.AsIs.ConductorQueue.setHold, ConductorTransitionContract.setHold]
 
 def model : Model ConcreteState where
   observe := observeConcrete
