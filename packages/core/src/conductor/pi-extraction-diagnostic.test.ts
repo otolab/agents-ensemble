@@ -50,6 +50,29 @@ describe('local extraction model diagnostic', () => {
     await changed.close();
   });
 
+  it.each(['contextWindow', 'maxTokens'] as const)('uses runtime override precedence for %s, including null and other falsy values', async (field) => {
+    const options = await fixture();
+    await writeModels(options.pi.agentDir, { providers: { local: provider({ contextWindow: 4096, maxTokens: 512 }) } });
+    const original = field === 'contextWindow' ? 4096 : 512;
+    for (const value of [undefined, null, 0, false, '', 1024]) {
+      await writeModels(options.pi.projectDir, { providers: { local: { modelOverrides: { example: { [field]: value } } } } });
+      const expected = value === undefined ? original : value;
+      const result = await diagnosePiExtractionModel(options);
+      const context = await createPiRangeExtractionContext(options);
+      try {
+        expect(context.model[field]).toBe(expected);
+        const valid = typeof expected === 'number' && Number.isSafeInteger(expected) && expected > 0;
+        expect(result.status).toBe(valid ? 'ok' : 'fail');
+        expect(result.checks).toContainEqual(expect.objectContaining({ id: field, status: valid ? 'ok' : 'fail' }));
+        if (!valid) {
+          await expect(extractSessionRange({ snapshot: {} as never, selection: {} as never, focus: 'x', model: context.model })).rejects.toThrow(/positive integers/);
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   it.each([0, -1, 1.5, '512', Number.MAX_SAFE_INTEGER + 1])('rejects invalid limits: %s', async (value) => {
     const options = await fixture();
     await writeModels(options.pi.projectDir, { providers: { local: provider({ contextWindow: 4096, maxTokens: value }) } });
@@ -65,6 +88,14 @@ describe('local extraction model diagnostic', () => {
     expect((await diagnosePiExtractionModel(builtInOptions)).status).toBe('ok');
     await writeModels(options.pi.projectDir, { providers: { openai: { modelOverrides: { [builtin.id]: { maxTokens: 0 } } } } });
     expect((await diagnosePiExtractionModel(builtInOptions)).checks).toContainEqual(expect.objectContaining({ id: 'maxTokens', status: 'fail' }));
+    for (const field of ['contextWindow', 'maxTokens'] as const) {
+      await writeModels(options.pi.projectDir, { providers: { openai: { modelOverrides: { [builtin.id]: { [field]: null } } } } });
+      const diagnostic = await diagnosePiExtractionModel(builtInOptions);
+      expect(diagnostic.checks).toContainEqual(expect.objectContaining({ id: field, status: 'fail' }));
+      const context = await createPiRangeExtractionContext(builtInOptions);
+      expect(context.model[field]).toBeNull();
+      await context.close();
+    }
     await writeModels(options.pi.projectDir, { providers: { local: provider({ maxTokens: 512 }) } });
     const missing = await diagnosePiExtractionModel(options);
     expect(missing.checks).toContainEqual(expect.objectContaining({ id: 'contextWindow', status: 'fail', message: expect.stringContaining('explicitly') }));

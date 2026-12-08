@@ -67,7 +67,8 @@ export async function diagnosePiExtractionModel(
   }
   const missing = missingExtractionLimits(definition, override);
   for (const field of ['contextWindow', 'maxTokens'] as const) {
-    const value = override?.[field] ?? (definition ? definition[field] : builtin?.[field]);
+    // applyPiModelOverride applies every value except undefined, including null.
+    const value = override?.[field] !== undefined ? override[field] : (definition ? definition[field] : builtin?.[field]);
     if (missing.includes(field)) {
       checks.push({ id: field, status: 'fail', message: `${field} is not explicitly configured for this custom model.`, action: `Set ${field} on the model or modelOverrides in ${location}.` });
     } else if (!validExtractionLimit(value)) {

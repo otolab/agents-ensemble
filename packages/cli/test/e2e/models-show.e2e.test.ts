@@ -183,6 +183,27 @@ describe('ensemble models show CLI', () => {
     expect(await readFile(marker, 'utf8').catch(() => 'not run')).toBe('not run');
   });
 
+  it.each(['contextWindow', 'maxTokens'] as const)('reports a null project %s override as a failure', async (field) => {
+    const fixture = await createFixture('pi');
+    fixtureRoot = fixture.root;
+    await writeFile(join(fixture.agentDir, 'models.json'), JSON.stringify({ providers: { local: {
+      api: 'openai-completions', baseUrl: 'https://example.invalid',
+      models: [{ id: 'test', contextWindow: 4096, maxTokens: 512 }],
+    } } }));
+    await writeFile(join(fixture.projectDir, 'models.json'), JSON.stringify({ providers: { local: {
+      modelOverrides: { test: { [field]: null } },
+    } } }));
+    const result = await runEnsembleCli(
+      ['models', 'show', 'local/test', '--usage', 'extraction', '--repo-root', fixture.repoRoot, '--json'],
+      { env: fixture.env },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      model: 'local/test', status: 'fail',
+      checks: expect.arrayContaining([expect.objectContaining({ id: field, status: 'fail', message: expect.stringContaining('positive safe integer') })]),
+    });
+  });
+
   it('reports ambiguous unqualified IDs and tells the operator how to select one', async () => {
     const fixture = await createFixture('pi');
     fixtureRoot = fixture.root;
