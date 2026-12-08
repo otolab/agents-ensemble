@@ -109,6 +109,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: pnpm install --frozen-lockfile
+      - name: Diagnose workspace SQLite paths (temporary)
+        run: node .github/workspace-sqlite-diagnostic.cjs
       - run: pnpm run build
       - name: Install ConPTY test dependency
         run: >-
@@ -116,9 +118,36 @@ jobs:
       - name: Test workspace maintenance through Windows ConPTY
         run: python packages/cli/test/fixtures/workspace-maintenance-conpty.py (Get-Command node).Source packages/cli/dist/index.js
       - name: Test workspace locking and maintenance
+        run: pnpm --filter @agents-ensemble/operator-agent exec vitest run --config vitest.workspace.config.ts src/workspace/operator-workspace-lock.test.ts src/workspace/operator-workspace-maintenance.test.ts
+      - name: Test workspace tools
+        run: pnpm --filter @agents-ensemble/operator-agent exec vitest run --config vitest.workspace.config.ts src/workspace/operator-workspace-tools.test.ts -t "creates parent directories|serializes competing moves in one instance|fails closed on an unreadable move record|bounds watch lock waits|takes the workspace lock before waiting|serializes moves from separate processes"
+
+  windows-intentional-failure-probe:
+    if: github.event_name == 'pull_request' && github.head_ref == 'ensemble/issue-970'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Intentionally fail a native command
+        id: deliberate_failure
+        run: node -e "process.exit(1)"
+      - name: Normal step must be skipped
+        id: normal_step
+        run: node -e "console.log('ERROR: normal step ran')"
+      - name: Later command succeeds despite failure
+        id: later_success
+        if: always()
+        run: node -e "console.log('intentional probe: later native command succeeded')"
+      - name: Check step outcomes (job must still fail)
+        if: always()
+        env:
+          FAILURE_OUTCOME: ${{ steps.deliberate_failure.outcome }}
+          NORMAL_OUTCOME: ${{ steps.normal_step.outcome }}
+          LATER_OUTCOME: ${{ steps.later_success.outcome }}
         run: |
-          pnpm --filter @agents-ensemble/operator-agent exec vitest run --config vitest.workspace.config.ts src/workspace/operator-workspace-lock.test.ts src/workspace/operator-workspace-maintenance.test.ts
-          pnpm --filter @agents-ensemble/operator-agent exec vitest run --config vitest.workspace.config.ts src/workspace/operator-workspace-tools.test.ts -t "creates parent directories|serializes competing moves in one instance|fails closed on an unreadable move record|bounds watch lock waits|takes the workspace lock before waiting|serializes moves from separate processes"
+          Write-Host "deliberate=$env:FAILURE_OUTCOME normal=$env:NORMAL_OUTCOME later=$env:LATER_OUTCOME"
+          if ($env:FAILURE_OUTCOME -ne 'failure' -or $env:NORMAL_OUTCOME -ne 'skipped' -or $env:LATER_OUTCOME -ne 'success') { throw 'Unexpected probe outcomes' }
 
   build-and-test:
     runs-on: ubuntu-latest
