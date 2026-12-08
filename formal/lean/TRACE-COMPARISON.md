@@ -81,6 +81,9 @@ TS の出典は `packages/core/src/conductor/transition-core/` の reducer と�
 
 | fixture | 段 | event |
 |---|---:|---|
+| 該当 fixture なし | — | `tick` の dispatch hold reminder の時刻と通知のみ。[#1030 のオペレータ承認](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7510787627) |
+
+これは入力全体の除外ではない。時刻保持と `heldEventCount` の入力検証には承認を広げない。除外部分の通知時機・回数は下部契約で検査しない。
 
 ## #1055：reconnect の変更前後
 
@@ -145,6 +148,15 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 【引き続き落とす観測】queue / held item の内容は種類・trigger・参照 ID と選択条件の限定的な判定に縮約する。通知の時計、queue 以外の実行層、provider、永続化、参照 ID の一般的対応、結果の failed / unknown 分類とその根拠は比較しない。開始履歴・待機終端・遅延観測も下部にはなく、上部 `StartFactPreserved` 等の成立とは区別する。
 
+## 解凍に向けた残りの見取り図（#1094）
+
+[19入力の調査と根拠](https://github.com/otolab/agents-ensemble/issues/1094#issuecomment-7514555254)では、ADR 0098 / 0099 の提案について、入力の部分ごとに遷移変更の見込み・前提としての依存・関係を確認できない部分を分けた。両 ADR は proposed であり、実装箇所の確定や現行 runtime の保証ではない。
+
+- 順序7後半の #1105 は既存の retry budget / inbox gate を扱う。#1093 の上部は将来契約で、0098 の reset と 0099 の変更は対象外。局所契約がある入力の未対応部分全体まで順序7に割り当てたわけではない。
+- 一般選択・保持と send の境界、interrupt の batch 順序、reconnect 復旧と loop、bootstrap には、順序1〜7と別に引き受け先を決める部分がある。上部にない規則は先に薄く書く案であり、特に既存上部は interrupt 中断と batch 間順序、failed 後の reconnect 復旧を直接表さない。提案と現行上部の変更時期は #1030 で調整する。
+- `tick` の reminder の時刻と通知だけは承認済み対象外。`heldEventCount` の入力検証は未承認の対象外候補で、除外すると不正 count の拒否を検査しない。`cursorBootstrap.*` 3入力は対象外にせず保留する。
+- 詳細には 19入力の根拠、一般の `dispatch.schedule` 等の残り、順序案と接続の限界を記載した。新しい担当・対象外・解凍の判断はこれらの記録だけでは確定しない。
+
 ## reducer の入力イベントの仕分け（#1085）
 
 ### 読み方と残りの範囲
@@ -171,7 +183,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 |---|---|---|---|
 | `queue.arrival` | まだ: waiter との一致、queue 格納と `O: accepted`。inbox accept とは別 | S `ObservationConsistent` の受理は候補だが、受理地点が異なり射影未接続 | 外 |
 | `queue.remove` | まだ: 参照に基づく queue 除去。出力 — | S `ObservationConsistent` の項目状態は候補、除去との対応未接続 | 外 |
-| `tick` | まだ: 時刻・reminder 期限と `A: dispatchHoldReminder` | S `HoldExemptDelivered` は公平性を条件とする配送の規則で、時刻・通知は扱わない | 外 |
+| `tick` | 対象外と決めた: reminder の時刻・通知。まだ: `currentTime` の保持と `heldEventCount` の検証。詳細は [#1094](https://github.com/otolab/agents-ensemble/issues/1094#issuecomment-7514555254) | S `HoldExemptDelivered` は公平性を条件とする配送の規則で、時刻・通知は扱わない | 外 |
 | `session.shutdown` | 入: `shutdownRequested` の最初の mode と lease 等の保持。まだ: 現行 session からの mode 入力、上部の開始履歴・判断との対応。出力 — | H `RequestPreservesFacts`、`StartFactPreserved` | 6 |
 | `session.executionShutdownObserved` | 入: 別 flag と `A: stopExecution`。まだ: 観測と上部 view / 実行層の接続、停止完了 | H `StartFactPreserved` は関連するが、要求と実行停止観測は別 | 6 |
 | `dispatch.schedule` | 入: `holdSelect` の停止 / inbox gate、全 held worker・単独 stall・単独 operator の狭い領域。まだ: 一般選択・競合・部分選択・byte / source / continuation、driver の buffer 順序。`A: dispatchSelection`、`O: scheduled` は開始ではない | S `Eligible` / `HoldExemptDelivered`、H `StartNeedsStartEvent`。射影・配送は未接続 | 5・6・7?・外 |
@@ -223,10 +235,11 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 ### 対象外の候補（未承認）
 
-- `tick` の **reminder 時刻・通知の部分**: hold に付随する運用上の通知であり、現在の下部は時計を持たない。候補から外すと通知の時機・回数はこの契約では検査できない。hold に関する他の部分まで対象外にする提案ではない。
-- `cursorBootstrap.status` / `cursorBootstrap.check` / `cursorBootstrap.dispatchResult` の **Cursor 固有の bootstrap 状態と判断**: backend 固有の初期化であり、確認した上部の dispatch / inbox 規則には直接の照らす先がない。一方、初回 send の判断に関わるため、契約から除くとその判断の検査が残らない。単に backend 固有だから不要とは決めない。
+- `tick` の `heldEventCount` 入力が非負の安全な整数かの検証: reminder 用の呼出し入力に対する例外であり、保持・選択や batch 復旧の判断とは別の境界である。ADR 0098 / 0099 に不正 count に対する `TypeError` の規則は確認できない。除外すれば不正 count の拒否をこの下部契約で検査しない。reminder 通知そのものの承認とは別の候補であり、通知の値・件数の正しさまで除外したと決めるものではない。
 
-どちらも **「まだ」**であり、上部の規則が見つからないことだけを対象外の根拠にはしない。候補と失う検査範囲は [#1030](https://github.com/otolab/agents-ensemble/issues/1030) に返し、承認・対象境界は人が判断する。
+候補は **「まだ」**であり、上部の規則が見つからないことだけを対象外の根拠にはしない。候補と失う検査範囲は [#1094 の調査](https://github.com/otolab/agents-ensemble/issues/1094#issuecomment-7514555254)に記録し、承認・対象境界は人が判断する。
+
+#1085 が挙げた `tick` の reminder 時刻・通知は、上記「対象外と決めた段」のとおり承認済み。`cursorBootstrap.status` / `check` / `dispatchResult` の旧候補は、[同じ決定](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7510787627)により対象外にせず保留する。初回 send の判断を契約から除くとその判断の検査が残らない。
 
 ### 母集団の検査
 
