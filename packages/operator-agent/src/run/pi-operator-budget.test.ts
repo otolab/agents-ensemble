@@ -104,7 +104,8 @@ describe('operator compaction budgets from configuration to provider request', (
       expect(output.capturedText()).toContain(`stopReason=${length ? 'length' : 'stop'}`);
       if (length) {
         expect(output.capturedText()).toContain('compaction 完了。ただし continuation 段が失敗し checkpoint');
-        expect(output.capturedText()).toContain('は不完全です（non-stop, length）');
+        expect(output.capturedText()).toContain('は不完全です（non-stop, length, candidateAttempt=1, candidateState=truncated,');
+        expect(output.capturedText()).toContain('candidateOutputTokens=2, candidateOutputTokensSource=provider');
       }
     } finally {
       input.destroy();

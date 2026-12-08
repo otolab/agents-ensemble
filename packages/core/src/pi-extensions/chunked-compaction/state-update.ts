@@ -6,6 +6,12 @@ import { validateTopicReferences, type TopicReferenceContract } from './topic-re
 import { WorkStateScopeError } from './scope.js';
 
 export type CompactionStage = 'topics' | 'continuation' | 'instructions';
+export interface CompactionCandidateDiagnostic {
+  attempt: number;
+  state: 'complete' | 'truncated';
+  outputTokens?: number;
+  outputTokensSource?: 'provider' | 'estimate';
+}
 export interface CompactionStageDiagnostic {
   stage: CompactionStage;
   elapsedMs: number;
@@ -16,6 +22,8 @@ export interface CompactionStageDiagnostic {
   targetTokens?: number;
   outputTokens?: number;
   outputTokensSource?: 'provider' | 'estimate';
+  /** The candidate selected when this stage ends; absent when none was usable. */
+  candidate?: CompactionCandidateDiagnostic;
   stopReason?: AssistantMessage['stopReason'];
   usage?: CompactionProviderUsage;
   /** Pi-ai's context estimate, not a provider token count. */
@@ -90,14 +98,14 @@ export async function runCompactionStateUpdate(input: {
   /** Omitted only for isolated synthetic runner tests. */
   topicReferences?: TopicReferenceContract;
   onStage?: (diagnostic: CompactionStageDiagnostic) => void;
-}): Promise<{ summary: string; usages: Usage[]; failure?: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason'] } }> {
+}): Promise<{ summary: string; usages: Usage[]; failure?: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason']; candidate?: CompactionCandidateDiagnostic } }> {
   if (input.selectedTopicsScope && !input.topicReferences) throw new Error('Selected compaction requires a topic reference contract.');
   const stages: CompactionStage[] = ['topics', 'continuation', 'instructions'];
   const outputs: Partial<Record<CompactionStage, string>> = {};
   const usages: Usage[] = [];
   let cutState: string | undefined;
   let cutFields: { cutContinuation: string; activeInstructions: string } | undefined;
-  let failure: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason'] } | undefined;
+  let failure: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason']; candidate?: CompactionCandidateDiagnostic } | undefined;
   for (const stage of stages) {
     if (input.options.signal?.aborted) {
       try { input.onStage?.({ stage, streamInvoked: false, outcome: 'aborted', elapsedMs: 0 }); } catch { /* observational only */ }
@@ -128,6 +136,8 @@ export async function runCompactionStateUpdate(input: {
       ...(referenceInstructions ? [referenceInstructions] : []),
     ].join('\n\n');
     const followUps: Message[] = [];
+    // A Topics candidate and both cut-time carriers must come from the same attempt.
+    let candidate: { text: string; diagnostic: CompactionCandidateDiagnostic; cutState?: string; cutFields?: typeof cutFields } | undefined;
     const initialPrompt: Message = { role: 'user', content: prompt, timestamp: Date.now() };
     for (let attempt = 1; attempt <= 3; attempt++) {
       const context = normalizeContext({ messages: [...input.prefix.messages, initialPrompt, ...followUps] });
@@ -171,6 +181,7 @@ export async function runCompactionStateUpdate(input: {
       let outputTokensSource: 'provider' | 'estimate' | undefined;
       let streamInvoked = false;
       let contextExhausted = false;
+      let integrityError = false;
       try {
         let dispatched: { response: AssistantMessage; estimatedInputTokens?: number };
         if (input.runStage) {
@@ -219,33 +230,42 @@ export async function runCompactionStateUpdate(input: {
           else if (input.topicReferences && (stage === 'topics'
             ? !validateTopicReferences(topics, input.topicReferences)
             : /\[work-unit\s*:|"workUnitStartEntryIds"\s*:/i.test(text))) outcome = 'invalid-reference';
-          else if (response.stopReason === 'stop' && outputTokens! > sectionTarget) {
-            outcome = attempt < 3 ? 'retry' : 'oversize';
-            if (outcome === 'retry') {
-              const measurement = outputTokensSource === 'provider' ? 'provider-reported output tokens, which may include reasoning' : 'estimated visible-text tokens';
-              followUps.push(response, { role: 'user', content: `The previous attempt measured ${outputTokens} tokens (${measurement}); it exceeds the ${sectionTarget}-token goal. Rewrite it more concisely, preserving the most important information, all required state fields and the required output format.`, timestamp: Date.now() });
-            }
-          } else {
-            outcome = response.stopReason === 'length' ? 'non-stop' : 'success';
-            if (nextCutState) cutState = nextCutState;
-            if (nextCutFields) cutFields = nextCutFields;
-            // Persist only validated Topics; retain other length output as incomplete.
+          else {
+            // Keep the latest usable result, not necessarily the smallest one.
+            // Unvalidated length-stopped Topics are never eligible.
             if (stage !== 'topics' || input.topicReferences || response.stopReason !== 'length') {
-              outputs[stage] = stage === 'topics' && input.topicReferences ? JSON.stringify(JSON.parse(topics)) : text;
+              candidate = {
+                text: stage === 'topics' && input.topicReferences ? JSON.stringify(JSON.parse(topics)) : text,
+                diagnostic: { attempt, state: response.stopReason === 'length' ? 'truncated' : 'complete', ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}) },
+                ...(nextCutState ? { cutState: nextCutState } : {}),
+                ...(nextCutFields ? { cutFields: nextCutFields } : {}),
+              };
             }
+            if (response.stopReason === 'length') outcome = 'non-stop';
+            else if (outputTokens! > sectionTarget) {
+              outcome = attempt < 3 ? 'retry' : 'oversize';
+              if (outcome === 'retry') {
+                const measurement = outputTokensSource === 'provider' ? 'provider-reported output tokens, which may include reasoning' : 'estimated visible-text tokens';
+                followUps.push(response, { role: 'user', content: `The previous attempt measured ${outputTokens} tokens (${measurement}); it exceeds the ${sectionTarget}-token goal. Rewrite it more concisely, preserving the most important information, all required state fields and the required output format.`, timestamp: Date.now() });
+              }
+            } else outcome = 'success';
           }
         }
       } catch (error) {
-        if (error instanceof WorkStateScopeError) throw error;
+        if (error instanceof WorkStateScopeError) { integrityError = true; throw error; }
         outcome = input.options.signal?.aborted ? 'aborted' : contextExhausted ? 'context-exhausted' : requestConstraint ? 'request-constraint' : 'error';
       } finally {
         const usage = observer.get();
-        try { input.onStage?.({ stage, attempt, streamInvoked, targetTokens: sectionTarget, outcome, elapsedMs: Math.max(0, Date.now() - started), ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}), ...(stopReason ? { stopReason } : {}), ...(usage ? { usage } : {}), ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}), ...(request ? { request } : {}) }); } catch { /* observational only */ }
+        try { input.onStage?.({ stage, attempt, streamInvoked, targetTokens: sectionTarget, outcome, elapsedMs: Math.max(0, Date.now() - started), ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}), ...(!integrityError && outcome !== 'aborted' && outcome !== 'retry' && candidate ? { candidate: candidate.diagnostic } : {}), ...(stopReason ? { stopReason } : {}), ...(usage ? { usage } : {}), ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}), ...(request ? { request } : {}) }); } catch { /* observational only */ }
       }
-      if (outcome === 'success') break;
-      if (outcome === 'aborted' || outcome === 'oversize' || outcome === 'context-exhausted') throw new CompactionStageError(stage, outcome);
+      if (outcome === 'aborted') throw new CompactionStageError(stage, outcome);
       if (outcome !== 'retry') {
-        failure = { stage, outcome, ...(stopReason ? { stopReason } : {}) };
+        if (candidate) {
+          outputs[stage] = candidate.text;
+          if (candidate.cutState) cutState = candidate.cutState;
+          if (candidate.cutFields) cutFields = candidate.cutFields;
+        }
+        if (outcome !== 'success') failure = { stage, outcome, ...(stopReason ? { stopReason } : {}), ...(candidate ? { candidate: candidate.diagnostic } : {}) };
         break;
       }
     }
@@ -253,10 +273,11 @@ export async function runCompactionStateUpdate(input: {
   }
   if (!failure) return { summary: `## Topics\n${outputs.topics}\n\n## Continuation\n${outputs.continuation}\n\n## Explicit Instructions\n${outputs.instructions}`, usages };
   const sections = [
-    `## Incomplete checkpoint\nCompaction completed, but the ${failure.stage} stage failed (${failure.outcome}${failure.stopReason ? `; stop reason: ${failure.stopReason}` : ''}). Some earlier context is not summarized. Later stages were not run. Treat any truncated text as incomplete.`,
+    `## Incomplete checkpoint\nCompaction completed, but the ${failure.stage} stage failed (${failure.outcome}${failure.stopReason ? `; stop reason: ${failure.stopReason}` : ''}). Some earlier context is not summarized. Later stages were not run. Treat any truncated text as incomplete.${failure.candidate ? ` The ${failure.stage} candidate is from attempt ${failure.candidate.attempt} and is ${failure.candidate.state}.` : ''}`,
+    // Keep the canonical Topics heading for reference recovery on the next compaction.
     ...(outputs.topics ? [`## Topics\n${outputs.topics}`] : []),
-    ...(outputs.continuation ? [`## Continuation${failure.stage === 'continuation' ? ' (truncated)' : ''}\n${outputs.continuation}`] : []),
-    ...(outputs.instructions ? [`## Explicit Instructions${failure.stage === 'instructions' ? ' (truncated)' : ''}\n${outputs.instructions}`] : []),
+    ...(outputs.continuation ? [`## Continuation${failure.stage === 'continuation' && failure.candidate?.state === 'truncated' ? ' (truncated)' : ''}\n${outputs.continuation}`] : []),
+    ...(outputs.instructions ? [`## Explicit Instructions${failure.stage === 'instructions' && failure.candidate?.state === 'truncated' ? ' (truncated)' : ''}\n${outputs.instructions}`] : []),
   ];
   // These cut-time carriers are the only known source of earlier continuation
   // and instructions when their later stage never produced a complete result.

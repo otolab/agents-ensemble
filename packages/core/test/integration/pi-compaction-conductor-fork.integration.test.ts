@@ -388,6 +388,46 @@ it('saves an incomplete checkpoint without retrying on the main model when an au
   expect(events.some(event => event.type === 'end' && event.outcome === 'success' && event.incomplete?.outcome === 'error')).toBe(true);
 });
 
+it('keeps a validated draft when retry context is exhausted before invoking the adapter', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-compaction-retry-context-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
+    api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key',
+    models: [{ id: 'small', contextWindow: 5000, maxTokens: 15000 }],
+  } } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  const urls: string[] = []; const events: any[] = [];
+  const draft = JSON.stringify({ topics: [{ text: 'first valid topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'first cut', activeInstructions: 'FIRST_INSTRUCTION ' + 'x'.repeat(24000) });
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    urls.push(String(url));
+    if (urls.length > 2) throw new Error('Retry must not reach the adapter');
+    return new Response(urls.length === 1 ? textSse('initial') : textSse(draft, 'end_turn', 10, 5001), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.', piCompaction: { model: 'auxiliary/small' }, onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('initial')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'Earlier work.', timestamp: Date.now() });
+  main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() });
+  main.refreshContext();
+  const before = structuredClone(main.sessionManager.getBranch());
+  const result = await main.compact();
+  expect(result.summary).toContain('Incomplete checkpoint');
+  expect(result.summary).toContain('first valid topic');
+  expect(result.summary).toContain('first cut');
+  expect(result.summary).toContain('FIRST_INSTRUCTION');
+  expect(result.summary).not.toContain('(truncated)');
+  expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+  expect(urls).toHaveLength(2);
+  const stages = events.filter(event => event.type === 'stage').map(event => event.diagnostic);
+  expect(stages.map((d: any) => [d.attempt, d.outcome, d.streamInvoked])).toEqual([[1, 'retry', true], [2, 'context-exhausted', false]]);
+  expect(stages[1]).toMatchObject({ candidate: { attempt: 1, state: 'complete', outputTokens: 5001, outputTokensSource: 'provider' } });
+  expect(stages[1]).not.toHaveProperty('usage');
+  expect(events.find(event => event.type === 'end')).toMatchObject({ outcome: 'success', incomplete: { stage: 'topics', outcome: 'context-exhausted', candidate: { attempt: 1, state: 'complete' } }, providerUsage: { startedStages: 1, observedStages: 1, outputTokens: 5001 } });
+  expect(result.usage?.output).toBe(5001);
+});
+
 it('does not fall back when an auxiliary credential command fails', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-auth-failure-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));

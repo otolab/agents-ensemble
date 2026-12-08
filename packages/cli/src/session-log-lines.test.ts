@@ -73,10 +73,10 @@ describe('session-log-lines', () => {
   it('reports a completed compaction separately from a failed generation stage', () => {
     const line = formatHarnessLogBody({ type: 'conductor.compaction', event: {
       type: 'end', reason: 'overflow', outcome: 'success', tokensBefore: 1000, estimatedTokensAfter: 300,
-      incomplete: { stage: 'continuation', outcome: 'non-stop', stopReason: 'length' },
+      incomplete: { stage: 'continuation', outcome: 'non-stop', stopReason: 'length', candidate: { attempt: 2, state: 'truncated', outputTokens: 11, outputTokensSource: 'provider' } },
     } });
     expect(line).toContain('completed with incomplete checkpoint');
-    expect(line).toContain('stage=continuation outcome=non-stop stopReason=length');
+    expect(line).toContain('stage=continuation outcome=non-stop stopReason=length candidateAttempt=2 candidateState=truncated candidateOutputTokens=11 candidateOutputTokensSource=provider');
     expect(line).toContain('estimatedTokensAfter=300');
     expect(line).not.toContain('compaction failed');
   });
@@ -84,18 +84,16 @@ describe('session-log-lines', () => {
   it('distinguishes raw stage usage, missing fields, request caps, and estimated state size', () => {
     const stage = formatHarnessLogBody({ type: 'conductor.compaction', event: {
       type: 'stage', reason: 'threshold', requestedMaxTokens: 2048,
-      diagnostic: { stage: 'topics', attempt: 2, streamInvoked: false, targetTokens: 5000, outputTokens: 3500, outputTokensSource: 'estimate', outcome: 'success', elapsedMs: 12, stopReason: 'stop', request: { capField: 'omitted' }, usage: { inputSemantics: 'total', inputTokens: 100, outputTokens: 0, cacheReadTokens: 0 } },
+      diagnostic: { stage: 'topics', attempt: 2, streamInvoked: false, targetTokens: 5000, outcome: 'context-exhausted', elapsedMs: 12, candidate: { attempt: 1, state: 'complete', outputTokens: 5500, outputTokensSource: 'estimate' }, request: { capField: 'omitted' } },
     } });
     expect(stage).toContain('sdkRequestedMaxTokens=2048');
     expect(stage).toContain('attempt=2');
     expect(stage).toContain('streamInvoked=false');
     expect(stage).toContain('targetTokens=5000');
-    expect(stage).toContain('outputTokens=3500');
-    expect(stage).toContain('outputTokensSource=estimate');
+    expect(stage).not.toContain(' outputTokens=');
+    expect(stage).toContain('candidateAttempt=1 candidateState=complete candidateOutputTokens=5500 candidateOutputTokensSource=estimate');
     expect(stage).toContain('requestCapField=omitted');
-    expect(stage).toContain('providerInputSemantics=total');
-    expect(stage).toContain('providerOutput=0');
-    expect(stage).toContain('providerCacheRead=0');
+    expect(stage).not.toContain('providerOutput=');
     expect(stage).not.toContain('providerCacheWrite=');
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5 } })).toBe('conductor.compaction state reason=threshold estimatedTokens=300 targetTokens=600 targetRatio=0.500');
   });

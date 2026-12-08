@@ -141,6 +141,11 @@ export function formatHarnessLogBody(
         if (d.targetTokens !== undefined) fields.push(`targetTokens=${d.targetTokens}`);
         if (d.outputTokens !== undefined) fields.push(`outputTokens=${d.outputTokens}`);
         if (d.outputTokensSource !== undefined) fields.push(`outputTokensSource=${d.outputTokensSource}`);
+        if (d.candidate) {
+          fields.push(`candidateAttempt=${d.candidate.attempt}`, `candidateState=${d.candidate.state}`);
+          if (d.candidate.outputTokens !== undefined) fields.push(`candidateOutputTokens=${d.candidate.outputTokens}`);
+          if (d.candidate.outputTokensSource !== undefined) fields.push(`candidateOutputTokensSource=${d.candidate.outputTokensSource}`);
+        }
         if (d.stopReason !== undefined) fields.push(`stopReason=${d.stopReason}`);
         if (d.estimatedInputTokens !== undefined) fields.push(`piAiEstimatedInput=${d.estimatedInputTokens}`);
         if (d.request) {
@@ -208,7 +213,7 @@ export function formatHarnessLogBody(
       }
       if (compaction.incomplete) {
         const failure = compaction.incomplete;
-        return `conductor.compaction completed with incomplete checkpoint stage=${failure.stage} outcome=${failure.outcome}${failure.stopReason ? ` stopReason=${failure.stopReason}` : ''} ${details.join(' ')}`;
+        return `conductor.compaction completed with incomplete checkpoint stage=${failure.stage} outcome=${failure.outcome}${failure.stopReason ? ` stopReason=${failure.stopReason}` : ''}${failure.candidate ? ` candidateAttempt=${failure.candidate.attempt} candidateState=${failure.candidate.state}${failure.candidate.outputTokens !== undefined ? ` candidateOutputTokens=${failure.candidate.outputTokens}` : ''}${failure.candidate.outputTokensSource ? ` candidateOutputTokensSource=${failure.candidate.outputTokensSource}` : ''}` : ''} ${details.join(' ')}`;
       }
       return `conductor.compaction success ${details.join(' ')}`;
     }

@@ -817,7 +817,8 @@ describe('runOperatorAgent', () => {
     emit({ type: 'start', reason: 'overflow' });
     emit({ type: 'end', reason: 'overflow', outcome: 'aborted' });
     emit({ type: 'start', reason: 'overflow' });
-    emit({ type: 'end', reason: 'overflow', outcome: 'success', incomplete: { stage: 'topics', outcome: 'invalid-state', stopReason: 'length' } });
+    emit({ type: 'stage', reason: 'overflow', requestedMaxTokens: 15000, diagnostic: { stage: 'topics', outcome: 'context-exhausted', elapsedMs: 1, attempt: 2, streamInvoked: false, candidate: { attempt: 1, state: 'complete', outputTokens: 5001, outputTokensSource: 'provider' } } });
+    emit({ type: 'end', reason: 'overflow', outcome: 'success', incomplete: { stage: 'topics', outcome: 'context-exhausted', candidate: { attempt: 1, state: 'complete', outputTokens: 5001, outputTokensSource: 'provider' } } });
     input.write('second\n');
     finishFirst!({ runId: 'first', status: 'completed', result: 'first done' });
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
@@ -831,7 +832,8 @@ describe('runOperatorAgent', () => {
     expect(transcript).toContain('compaction 開始（手動）');
     expect(transcript).toContain('compaction 失敗: failure detail');
     expect(transcript).toContain('compaction 中断');
-    expect(transcript).toContain('compaction 完了。ただし topics 段が失敗し checkpoint は不完全です（invalid-state, length）');
+    expect(transcript).toContain('stage=topics outcome=context-exhausted elapsedMs=1 sdkRequestedMaxTokens=15000 attempt=2 streamInvoked=false candidateAttempt=1 candidateState=complete candidateOutputTokens=5001 candidateOutputTokensSource=provider');
+    expect(transcript).toContain('compaction 完了。ただし topics 段が失敗し checkpoint は不完全です（context-exhausted, candidateAttempt=1, candidateState=complete, candidateOutputTokens=5001, candidateOutputTokensSource=provider）');
     expect(transcript).toContain('このプロセスで 2 回');
     input.write('/exit\n');
     input.end();
