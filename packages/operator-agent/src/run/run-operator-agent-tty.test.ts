@@ -815,6 +815,8 @@ describe('runOperatorAgent', () => {
     emit({ type: 'end', reason: 'manual', outcome: 'failed', errorMessage: 'failure detail' });
     emit({ type: 'start', reason: 'overflow' });
     emit({ type: 'end', reason: 'overflow', outcome: 'aborted' });
+    emit({ type: 'start', reason: 'overflow' });
+    emit({ type: 'end', reason: 'overflow', outcome: 'success', incomplete: { stage: 'topics', outcome: 'invalid-state', stopReason: 'length' } });
     input.write('second\n');
     finishFirst!({ runId: 'first', status: 'completed', result: 'first done' });
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
@@ -827,6 +829,8 @@ describe('runOperatorAgent', () => {
     expect(transcript).toContain('compaction 開始（手動）');
     expect(transcript).toContain('compaction 失敗: failure detail');
     expect(transcript).toContain('compaction 中断');
+    expect(transcript).toContain('compaction 完了。ただし topics 段が失敗し checkpoint は不完全です（invalid-state, length）');
+    expect(transcript).toContain('このプロセスで 2 回');
     input.write('/exit\n');
     input.end();
     await run;

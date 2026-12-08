@@ -32,6 +32,7 @@ export function createForkedWorkStateCompactionExtension(options: {
   onCompactionEvent?: (event: ConductorCompactionEvent) => void;
   failureState?: ChunkedCompactionFailureState;
   stageMaxTokens?: CompactionStageMaxTokens;
+  historyToolsAvailable?: boolean;
 }): ExtensionFactory {
   const stageMaxTokens = {
     topics: options.stageMaxTokens?.topics ?? WORK_STATE_STAGE_MAX_TOKENS.topics,
@@ -88,7 +89,18 @@ export function createForkedWorkStateCompactionExtension(options: {
         if (event.signal.aborted) throw new Error('Compaction aborted.');
         assertCompactionBranch(session, branch);
         const { readFiles, modifiedFiles } = getFileLists(preparation.fileOps, previousExtensionFileLists(event));
-        const summary = result.summary + formatFileOperationDetails(readFiles, modifiedFiles);
+        const projected = buildSessionProjection(branch).entries;
+        const cut = projected.findIndex(entry => entry.sourceEntry.id === preparation.firstKeptEntryId);
+        const latestUserBeforeCut = cut >= 0
+          ? projected.slice(0, cut).reverse().find(entry => entry.messages.some(message => message.role === 'user'))?.sourceEntry.id
+          : undefined;
+        const recovery = result.failure
+          ? '\n\nThe current request and instructions needed to continue may be missing or outdated. Before resuming work, check the relevant original session records; do not guess from this incomplete checkpoint.' +
+            (options.historyToolsAvailable
+              ? ` Call list_work_units, then selectively read relevant work with read_session_range using the snapshotId and workUnitStartEntryId. Follow the returned cursors as needed.${latestUserBeforeCut ? ` For unindexed history, the latest visible user entry before the cut is ${latestUserBeforeCut}; it may not be the current request. To inspect it, use read_session_range with both startEntryId and endEntryId set to that ID.` : ''}`
+              : ' Ask the operator to help recover the relevant original session records before proceeding.')
+          : '';
+        const summary = result.summary + recovery + formatFileOperationDetails(readFiles, modifiedFiles);
         const usage = result.usages.reduce<Usage | undefined>((total, item) => combineUsage(total, item), undefined);
         pending = { summary };
         if (options.failureState) delete options.failureState.errorMessage;

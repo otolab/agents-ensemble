@@ -3,6 +3,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { createCompactionProviderUsageObserver, type CompactionProviderUsage } from './provider-usage.js';
 import { validateTopicReferences, type TopicReferenceContract } from './topic-references.js';
+import { WorkStateScopeError } from './scope.js';
 
 export type CompactionStage = 'topics' | 'continuation' | 'instructions';
 export interface CompactionStageDiagnostic {
@@ -51,9 +52,9 @@ function safeStopReason(value: unknown): AssistantMessage['stopReason'] | undefi
 }
 
 /**
- * Execute independent forks; only return a checkpoint after all three succeed.
- * The caller must validate actual per-provider output limits and input budget
- * before invoking this function. Diagnostic callbacks receive no model text.
+ * Execute independent forks. A generation failure ends the sequence, but the
+ * validated results so far remain available for a partial checkpoint.
+ * Diagnostic callbacks receive no model text.
  */
 export async function runCompactionStateUpdate(input: {
   prefix: Context;
@@ -71,12 +72,14 @@ export async function runCompactionStateUpdate(input: {
   /** Omitted only for isolated synthetic runner tests. */
   topicReferences?: TopicReferenceContract;
   onStage?: (diagnostic: CompactionStageDiagnostic) => void;
-}): Promise<{ summary: string; usages: Usage[] }> {
+}): Promise<{ summary: string; usages: Usage[]; failure?: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason'] } }> {
   if (input.selectedTopicsScope && !input.topicReferences) throw new Error('Selected compaction requires a topic reference contract.');
   const stages: CompactionStage[] = ['topics', 'continuation', 'instructions'];
-  const outputs: string[] = [];
+  const outputs: Partial<Record<CompactionStage, string>> = {};
   const usages: Usage[] = [];
   let cutState: string | undefined;
+  let cutFields: { cutContinuation: string; activeInstructions: string } | undefined;
+  let failure: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason'] } | undefined;
   for (const stage of stages) {
     if (input.options.signal?.aborted) {
       try { input.onStage?.({ stage, outcome: 'aborted', elapsedMs: 0 }); } catch { /* observational only */ }
@@ -152,16 +155,17 @@ export async function runCompactionStateUpdate(input: {
       // A custom provider can violate its TypeScript contract. Never copy an
       // arbitrary string from it into body-free production diagnostics.
       stopReason = safeStopReason(response.stopReason);
-      if (input.options.signal?.aborted || response.stopReason === 'aborted') outcome = 'aborted';
+      if (input.options.signal?.aborted) outcome = 'aborted';
       else if (requestConstraint) outcome = 'request-constraint';
       else if (response.content.some(block => block.type === 'toolCall')) outcome = 'tool-call';
-      else if (response.stopReason === 'error') outcome = 'error';
-      else if (response.stopReason !== 'stop') outcome = 'non-stop';
-      else if (!contentText(response.content).trim()) outcome = 'empty';
+      else if (response.stopReason === 'error' || response.stopReason === 'aborted') outcome = 'error';
+      else if (response.stopReason !== 'stop' && response.stopReason !== 'length') outcome = 'non-stop';
+      else if (!contentText(response.content).trim()) outcome = response.stopReason === 'length' ? 'non-stop' : 'empty';
       else {
         const text = contentText(response.content);
         let topics = text;
         let nextCutState: string | undefined;
+        let nextCutFields: typeof cutFields;
         let invalidCutState = false;
         if (stage === 'topics' && input.topicReferences && input.selectedTopicsScope) {
           try {
@@ -170,6 +174,7 @@ export async function runCompactionStateUpdate(input: {
                 typeof state.cutContinuation !== 'string' || !state.cutContinuation.trim() || typeof state.activeInstructions !== 'string' || !state.activeInstructions.trim()) throw new Error('Invalid cut state.');
             topics = JSON.stringify({ topics: state.topics });
             nextCutState = JSON.stringify({ topics: state.topics, cutContinuation: state.cutContinuation, activeInstructions: state.activeInstructions });
+            nextCutFields = { cutContinuation: state.cutContinuation, activeInstructions: state.activeInstructions };
           } catch { invalidCutState = true; }
         }
         if (invalidCutState) outcome = 'invalid-state';
@@ -177,20 +182,43 @@ export async function runCompactionStateUpdate(input: {
           ? !validateTopicReferences(topics, input.topicReferences)
           : /\[work-unit\s*:|"workUnitStartEntryIds"\s*:/i.test(text))) outcome = 'invalid-reference';
         else {
-          outcome = 'success';
+          outcome = response.stopReason === 'length' ? 'non-stop' : 'success';
           if (nextCutState) cutState = nextCutState;
+          if (nextCutFields) cutFields = nextCutFields;
           // Persist canonical topic JSON, not the transitional cut state.
-          outputs.push(stage === 'topics' && input.topicReferences ? JSON.stringify(JSON.parse(topics)) : text);
-          usages.push(response.usage);
+          if (stage !== 'topics' || input.topicReferences || response.stopReason !== 'length') {
+            outputs[stage] = stage === 'topics' && input.topicReferences ? JSON.stringify(JSON.parse(topics)) : text;
+          }
         }
       }
-    } catch {
+      if (response.usage) usages.push(response.usage);
+    } catch (error) {
+      if (error instanceof WorkStateScopeError) throw error;
       outcome = input.options.signal?.aborted ? 'aborted' : requestConstraint ? 'request-constraint' : 'error';
     } finally {
       const usage = observer.get();
       try { input.onStage?.({ stage, outcome, elapsedMs: Math.max(0, Date.now() - started), ...(stopReason ? { stopReason } : {}), ...(usage ? { usage } : {}), ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}), ...(request ? { request } : {}) }); } catch { /* observational only */ }
     }
-    if (outcome !== 'success') throw new CompactionStageError(stage, outcome);
+    if (outcome === 'aborted') throw new CompactionStageError(stage, outcome);
+    if (outcome !== 'success') {
+      failure = { stage, outcome, ...(stopReason ? { stopReason } : {}) };
+      break;
+    }
   }
-  return { summary: `## Topics\n${outputs[0]}\n\n## Continuation\n${outputs[1]}\n\n## Explicit Instructions\n${outputs[2]}`, usages };
+  if (!failure) return { summary: `## Topics\n${outputs.topics}\n\n## Continuation\n${outputs.continuation}\n\n## Explicit Instructions\n${outputs.instructions}`, usages };
+  const sections = [
+    `## Incomplete checkpoint\nCompaction completed, but the ${failure.stage} stage failed (${failure.outcome}${failure.stopReason ? `; stop reason: ${failure.stopReason}` : ''}). Some earlier context is not summarized. Later stages were not run. Treat any truncated text as incomplete.`,
+    ...(outputs.topics ? [`## Topics\n${outputs.topics}`] : []),
+    ...(outputs.continuation ? [`## Continuation${failure.stage === 'continuation' ? ' (truncated)' : ''}\n${outputs.continuation}`] : []),
+    ...(outputs.instructions ? [`## Explicit Instructions${failure.stage === 'instructions' ? ' (truncated)' : ''}\n${outputs.instructions}`] : []),
+  ];
+  // These cut-time carriers are the only known source of earlier continuation
+  // and instructions when their later stage never produced a complete result.
+  if (cutFields) {
+    const missing: string[] = [];
+    if (cutFields.cutContinuation !== '(none)') missing.push(`Continuation at the cut:\n${cutFields.cutContinuation}`);
+    if (cutFields.activeInstructions !== '(none)') missing.push(`Instructions at the cut:\n${cutFields.activeInstructions}`);
+    if (missing.length) sections.push(`## Earlier state at the cut\nThese are from the Topics stage at the cut, not necessarily current; check the retained conversation for later changes.\n${missing.join('\n\n')}`);
+  }
+  return { summary: sections.join('\n\n'), usages, failure };
 }

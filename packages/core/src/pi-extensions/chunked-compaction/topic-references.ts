@@ -25,7 +25,7 @@ export function createTopicReferenceContract(input: {
     const allIds = units.map(unit => unit.startEntryId);
     const all = new Set(allIds);
     const base: TopicReferenceContract = { snapshot, units, allowedIds: allIds, requiredIds: [], allowUnindexed: true };
-    const prior = input.previousSummary?.match(/^## Topics\n([^\n]+)\n\n## Continuation(?:\n|$)/)?.[1];
+    const prior = input.previousSummary?.match(/^## Topics\n([^\n]+)(?:\n\n## |$)/m)?.[1];
     const priorIds: string[] = prior && validateTopicReferences(prior, base)
       ? (JSON.parse(prior) as { topics: Array<{ workUnitStartEntryIds: string[] }> }).topics.flatMap(topic => topic.workUnitStartEntryIds)
       : [];

@@ -74,7 +74,7 @@ Pi conductor の `conductor.pi.extraction.model` は、履歴抽出に使う物�
 
 `stageMaxTokens` は各段の出力要求の上限を段ごとに指定します。既定値は `topics: 15360`、`continuation: 6144`、`instructions: 4096` です。正の安全な整数を指定し、指定しない段には既定値を使います。不正な値や未知の段名は設定エラーになります。conductor の user / project 設定、operator-agent の common / profile 設定はいずれも段ごとに上書きします。Topics は保存する section に加え、後段用の一時的な Continuation と指示も出力するため、より大きな余裕を取っています。
 
-これらは SDK への要求値であり、モデルの `maxTokens`・context window・provider adapter の thinking の扱いにより、実際の要求上限や本文に使える余地は変わります。上限を上げても必要情報の保持や checkpoint の品質は保証されず、生成時間やコストが増える可能性があります。段別診断の `sdkRequestedMaxTokens`、`requestMaxTokens`、`providerOutput`、`stopReason` は利用可能な情報に応じて表示されます。`length` など正常終了でない場合は途中結果を保存しません。
+これらは SDK への要求値であり、モデルの `maxTokens`・context window・provider adapter の thinking の扱いにより、実際の要求上限や本文に使える余地は変わります。上限を上げても必要情報の保持や checkpoint の品質は保証されず、生成時間やコストが増える可能性があります。段別診断の `sdkRequestedMaxTokens`、`requestMaxTokens`、`providerOutput`、`stopReason` は利用可能な情報に応じて表示されます。
 
 Ensemble 設定は選択された user config → project config の順に読み、project が同じ項目を上書きできます（project 読み込みは user の `config.loadProjectConfig` で無効化できます）。抽出のモデル ID は起動時に決まりますが、各新規抽出は Pi の user/project resources を読み直します。同じ ID の `models.json` の `baseUrl` や認証設定が変われば、実際の接続先も変わり得ます。モデル ID の固定は URL や認証先の固定ではありません。
 
@@ -84,7 +84,11 @@ conductor の `conductor.pi.compaction` と operator-agent の `common.pi.compac
 
 旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。Topics は前 checkpoint と cut 前の新しい履歴を読み、更新した Topics・cut 時点の継続情報・有効な指示を中間 state として後段へ渡します。Continuation と明示指示はその state と保持 suffix を読み、最新の完了・取消・方針変更を反映します。本体の履歴・保持は変更しません。後段の cache hit は full prefix と同等とは限らず、段ごとに観測します。
 
-各段の入力は指示・tools・中間 state を含む選択後の fork context と出力要求に対し、モデルの context window と Pi SDK の推定・余裕を使って調整します。選択前の全文 usage は編集後の入力には流用しません。推定は provider の実測や上限保証ではありません。長大な保持 suffix、不可分の入力、provider や thinking の仕様により必要な余地が不足すると失敗し得ます。失敗時は途中結果を保存せず、別の要約方式には自動 fallback しません。
+各段の入力は指示・tools・中間 state を含む選択後の fork context と出力要求に対し、モデルの context window と Pi SDK の推定・余裕を使って調整します。選択前の全文 usage は編集後の入力には流用しません。推定は provider の実測や上限保証ではありません。長大な保持 suffix、不可分の入力、provider や thinking の仕様により必要な余地が不足すると失敗し得ます。
+
+生成段が失敗した場合は後続を呼ばず、先に成功した結果を残して compaction を完了します。Continuation と明示指示の `length` 出力は不完全と明示して残し、Topics は構造と参照の検証を通る結果だけを使います。Topics が使えない場合は要約なしで完了します。別モデルや別の要約方式には自動で切り替えません。checkpoint と活動ログには失敗を表示し、現在の依頼や継続に必要な指示も欠落し得るため、作業再開前に原文を確認するよう案内します。Pi conductor は `list_work_units` と `read_session_range` で必要な範囲を読み戻せます。これらのツールがない利用先ではオペレータに回復を求めます。手順は [セッション記録](session-logging.md#pi-conductor-から作業単位と記録区間を読む)を参照してください。
+
+明示的な中断、branch・cut の整合性エラー、確定処理そのものの失敗は、生成段の失敗とは区別します。Pi の保持境界は変更しないため、保持部分が大きい場合は compaction が完了しても context 全体の縮小や window 内への収まりを保証しません。
 
 `enabled: false` は従来どおり Pi 標準の compaction に委譲します。この場合、専用の `compaction.model` と `stageMaxTokens`、ensemble のプロンプトと prefix のマージは適用されません。これは既存の設定との互換性を保つため、[Issue #1004](https://github.com/otolab/agents-ensemble/issues/1004) で明示的に選んだ扱いです。有効時の拡張による compaction 後に `enabled: false` に切り替えた場合、Pi 標準は前回の拡張由来ファイル一覧を次の compaction に引き継ぎません。これはオペレータが承認した既知の制約です。
 
