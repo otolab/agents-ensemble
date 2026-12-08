@@ -71,11 +71,12 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 ### 動作確認と defer の調査
 
 - 設定後、確認用の安全な操作を worker に依頼する。permission-system の policy がその操作を `ask` とし、chain が judge に到達することが必要。明示的な policy allow/deny は chain を通らない。
-- review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
+- review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。`invalid_response` では追加の `ensemble_model_judge.invalid_response.<内訳>.<stopReason>` も記録する。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
 - 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`observation_invalidated`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
-- review log は既定で有効だが、実効設定の `permissionReviewLog: false` では judge の理由も記録されない。書き込み失敗でも判定は変わらず、ログは保証されない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
+- `invalid_response` の内訳は `non_stop`（`stop` 以外で終了）、`tool_call.stop`（正常終了だが tool call が混入）、`invalid_verdict.stop`（正常終了だが判定 JSON を取得・検証できない）。`non_stop` の `stopReason` は `pending` / `length` / `toolUse` / `aborted` / `deferred` / `unknown` の固定値で、`length` は出力上限に達した手がかりになるが、それだけでは推論消費が原因とは分からない。`error` は従来どおり `model_failure`、judge の timeout は `timeout` である。非 `stop` と tool call が重なれば `non_stop` を記録する。
+- review log は既定で有効だが、実効設定の `permissionReviewLog: false` では judge の理由も記録されない。書き込み失敗でも判定は変わらず、ログは保証されない。診断行には操作との相関 ID がなく、並行した判定では行の前後だけで一対一に対応付けられない。古いログには内訳がない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
 
-judge が追加する行には固定の理由種別と共通メタデータだけを記録し、dispatch、操作、モデルの所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
+judge が追加する行には固定の理由・診断種別と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
 
 ## builtin Pi worker の制限
 

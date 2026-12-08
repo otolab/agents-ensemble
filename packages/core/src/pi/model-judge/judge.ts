@@ -38,6 +38,18 @@ export type JudgeFailureReason =
   | 'invalid_configuration' | 'model_failure' | 'invalid_response' | 'timeout' | 'aborted';
 export type ModelJudgeResult = JudgeVerdict | { outcome: 'defer'; reason: JudgeFailureReason };
 
+// Internal diagnostics carry fixed classifications only, never provider text.
+export type InvalidResponseDiagnostic =
+  | { kind: 'non_stop'; stopReason: 'pending' | 'length' | 'toolUse' | 'aborted' | 'deferred' | 'unknown' }
+  | { kind: 'tool_call' | 'invalid_verdict'; stopReason: 'stop' };
+
+function nonStopReason(reason: unknown): Extract<InvalidResponseDiagnostic, { kind: 'non_stop' }>['stopReason'] {
+  switch (reason) {
+    case 'pending': case 'length': case 'toolUse': case 'aborted': case 'deferred': return reason;
+    default: return 'unknown';
+  }
+}
+
 function isJsonValue(value: unknown, seen = new Set<object>(), depth = 0): boolean {
   if (depth > 64) return false;
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
@@ -111,7 +123,7 @@ export async function judgeModelOperation(input: ModelJudgeInput, options: Model
 }
 
 /** Builtin-only, bounded one-operation context; not the public complete/history contract. */
-export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions): Promise<ModelJudgeResult> {
+export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions, onInvalidResponse?: (diagnostic: InvalidResponseDiagnostic) => void): Promise<ModelJudgeResult> {
   try {
     if (!input || !nonempty(input.dispatch.content) || !nonempty(input.cwd) || !nonempty(input.operation.name)) return { outcome: 'defer', reason: 'incomplete_input' };
     const operation = serializeLosslessJson(input.operation, JUDGE_INPUT_LIMITS.operationBytes);
@@ -121,11 +133,15 @@ export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: M
       instructions: ['Only the dispatch, working directory and current operation are supplied. Prior conversation and tool results are not supplied. Do not assume missing information is safe; if it is needed, defer.', input.nested
         ? 'The current operation is a nested tool call; its parent code is not supplied.'
         : 'The current operation is a model-issued tool call.'],
-    });
+    }, onInvalidResponse);
   } catch { return { outcome: 'defer', reason: 'incomplete_input' }; }
 }
 
-async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptions, policy?: PromptModule<JudgeContext>): Promise<ModelJudgeResult> {
+async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptions, policy?: PromptModule<JudgeContext>, onInvalidResponse?: (diagnostic: InvalidResponseDiagnostic) => void): Promise<ModelJudgeResult> {
+  const invalidResponse = (diagnostic: InvalidResponseDiagnostic): ModelJudgeResult => {
+    try { onInvalidResponse?.(diagnostic); } catch { /* Diagnostics must not change the decision. */ }
+    return { outcome: 'defer', reason: 'invalid_response' };
+  };
   if (!options || !nonempty(options.provider) || !nonempty(options.model) || !options.registry) {
     return { outcome: 'defer', reason: 'model_unconfigured' };
   }
@@ -159,11 +175,11 @@ async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptio
           messages: [{ role: 'user', content: user, timestamp: Date.now() }],
         }, { signal: controller.signal, maxTokens: 1024, maxRetries: 0 }).result();
         if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
-        if (message.stopReason !== 'stop' || message.content.some((part) => part.type === 'toolCall')) {
-          return { outcome: 'defer', reason: message.stopReason === 'error' ? 'model_failure' : 'invalid_response' };
-        }
+        if (message.stopReason === 'error') return { outcome: 'defer', reason: 'model_failure' };
+        if (message.stopReason !== 'stop') return invalidResponse({ kind: 'non_stop', stopReason: nonStopReason(message.stopReason) });
+        if (message.content.some((part) => part.type === 'toolCall')) return invalidResponse({ kind: 'tool_call', stopReason: 'stop' });
         const text = message.content.filter((part) => part.type === 'text').map((part) => part.text).join('');
-        return extractJudgeVerdict(text) ?? { outcome: 'defer', reason: 'invalid_response' };
+        return extractJudgeVerdict(text) ?? invalidResponse({ kind: 'invalid_verdict', stopReason: 'stop' });
       } catch {
         return { outcome: 'defer', reason: controller.signal.aborted ? cancelReason : 'model_failure' };
       }

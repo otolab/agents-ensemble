@@ -137,6 +137,38 @@ describe('model judge extension input admission', () => {
     expect(f.review.mock.calls).toEqual([[`ensemble_model_judge.defer.${reason}`]]);
   });
 
+  it.each([
+    [{ kind: 'non_stop', stopReason: 'length' }, 'non_stop.length'],
+    [{ kind: 'tool_call', stopReason: 'stop' }, 'tool_call.stop'],
+    [{ kind: 'invalid_verdict', stopReason: 'stop' }, 'invalid_verdict.stop'],
+    [{ kind: 'non_stop', stopReason: 'stop-secret' }, 'unknown'],
+    [{ kind: 'kind-secret', stopReason: 'stop' }, 'unknown'],
+  ])('logs only allowlisted diagnostic %s', async (diagnostic, expected) => {
+    const f = fixture(); observe(f);
+    mocks.judge.mockImplementation(async (_input, _options, report) => {
+      report(diagnostic);
+      return { outcome: 'defer', reason: 'invalid_response' };
+    });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.invalid_response'],
+      [`ensemble_model_judge.invalid_response.${expected}`],
+    ]);
+    expect(JSON.stringify(f.review.mock.calls)).not.toContain('secret');
+  });
+
+  it('does not log a late diagnostic when the observation is invalidated', async () => {
+    const f = fixture(); observe(f);
+    let finish!: () => void;
+    mocks.judge.mockImplementation((_input, _options, report) => new Promise(resolve => {
+      finish = () => { report({ kind: 'non_stop', stopReason: 'length' }); resolve({ outcome: 'defer', reason: 'invalid_response' }); };
+    }));
+    const pending = f.authorize({ toolCallId: 'observed' });
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'observed' }); finish();
+    expect(await pending).toEqual({ kind: 'defer' });
+    expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated']]);
+  });
+
   it('logs model defer without its rationale and replaces unknown API reasons', async () => {
     const f = fixture(); observe(f);
     mocks.judge.mockResolvedValueOnce({ outcome: 'defer', rationale: 'rationale-secret', risk_level: 'high', user_authorization: 'low' })
@@ -163,6 +195,13 @@ describe('model judge extension input admission', () => {
     const f = fixture(); f.review.mockImplementation(() => { throw new Error('log-secret'); });
     expect(await f.authorize({ toolCallId: 'missing' })).toEqual({ kind: 'defer' });
     expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.observation_unavailable');
+    observe(f);
+    mocks.judge.mockImplementation(async (_input, _options, report) => {
+      report({ kind: 'non_stop', stopReason: 'length' });
+      return { outcome: 'defer', reason: 'invalid_response' };
+    });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.invalid_response.non_stop.length');
   });
 
   it('registers each distinct service once and disposes only successful owned registrations', () => {

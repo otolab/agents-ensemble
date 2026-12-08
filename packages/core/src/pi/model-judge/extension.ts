@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { judgeBuiltinOperation } from './judge.js';
+import { judgeBuiltinOperation, type InvalidResponseDiagnostic } from './judge.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
@@ -18,9 +18,18 @@ const DEFER_REASONS = new Set([
   'model_deferred', 'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
   'invalid_configuration', 'model_failure', 'invalid_response', 'timeout', 'aborted',
 ]);
-function defer(log: { review(event: string): void }, reason: string): { kind: 'defer' } {
+const INVALID_RESPONSE_DIAGNOSTICS = new Set([
+  'non_stop.pending', 'non_stop.length', 'non_stop.toolUse', 'non_stop.aborted', 'non_stop.deferred', 'non_stop.unknown',
+  'tool_call.stop', 'invalid_verdict.stop',
+]);
+function defer(log: { review(event: string): void }, reason: string, diagnostic?: InvalidResponseDiagnostic): { kind: 'defer' } {
   const safeReason = DEFER_REASONS.has(reason) ? reason : 'unknown';
   try { log.review(`ensemble_model_judge.defer.${safeReason}`); } catch { /* Logging must not change the permission decision. */ }
+  if (safeReason === 'invalid_response' && diagnostic) {
+    const detail = `${diagnostic.kind}.${diagnostic.stopReason}`;
+    const safeDetail = INVALID_RESPONSE_DIAGNOSTICS.has(detail) ? detail : 'unknown';
+    try { log.review(`ensemble_model_judge.invalid_response.${safeDetail}`); } catch { /* Best-effort only. */ }
+  }
   return { kind: 'defer' };
 }
 
@@ -78,11 +87,12 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
         const config = configuration();
         if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable');
         if (!config) return defer(log, 'configuration_unavailable');
+        let diagnostic: InvalidResponseDiagnostic | undefined;
         const result = await judgeBuiltinOperation(observation.input, {
           ...config, registry: observationRegistry.get(observation)!, signal: observation.controller.signal,
-        });
+        }, (value) => { diagnostic = value; });
         if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated');
-        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred');
+        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic);
         return { kind: result.outcome };
       });
       registrations.set(service, dispose);

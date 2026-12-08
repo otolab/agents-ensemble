@@ -44,6 +44,33 @@ describe('builtin one-operation judge', () => {
     expect((await judgeBuiltinOperation({ dispatch: { content: 'write' }, cwd: '/work', operation: { name: 'write', input: { path: 'p', content: 'x'.repeat(33_000) } } }, options(registry))).outcome).toBe('defer');
     expect(stream).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { answer: message('secret', 'length'), diagnostic: { kind: 'non_stop', stopReason: 'length' } },
+    { answer: message('secret', 'pending'), diagnostic: { kind: 'non_stop', stopReason: 'pending' } },
+    { answer: message('secret', 'toolUse'), diagnostic: { kind: 'non_stop', stopReason: 'toolUse' } },
+    { answer: message('secret', 'aborted'), diagnostic: { kind: 'non_stop', stopReason: 'aborted' } },
+    { answer: message('secret', 'deferred'), diagnostic: { kind: 'non_stop', stopReason: 'deferred' } },
+    { answer: message('secret', 'untrusted-stop-secret'), diagnostic: { kind: 'non_stop', stopReason: 'unknown' } },
+    { answer: { ...message('secret'), content: [{ type: 'toolCall', id: 'secret', name: 'secret', arguments: {} }] } as AssistantMessage, diagnostic: { kind: 'tool_call', stopReason: 'stop' } },
+    { answer: message('invalid-response-secret'), diagnostic: { kind: 'invalid_verdict', stopReason: 'stop' } },
+  ])('classifies invalid responses without returning provider content: $diagnostic.kind / $diagnostic.stopReason', async ({ answer, diagnostic }) => {
+    const { registry } = registryFor(async () => answer);
+    const observe = vi.fn();
+    const result = await judgeBuiltinOperation({ dispatch: { content: 'fixture' }, cwd: '/work', operation: { name: 'read', input: { path: 'p' } } }, options(registry), observe);
+    expect(result).toEqual({ outcome: 'defer', reason: 'invalid_response' });
+    expect(observe).toHaveBeenCalledExactlyOnceWith(diagnostic);
+  });
+
+  it('does not let diagnostic callback errors change a defer or report provider errors as invalid responses', async () => {
+    const builtin = { dispatch: { content: 'fixture' }, cwd: '/work', operation: { name: 'read', input: { path: 'p' } } };
+    const bad = registryFor(async () => message('secret', 'length'));
+    expect(await judgeBuiltinOperation(builtin, options(bad.registry), () => { throw new Error('secret'); })).toEqual({ outcome: 'defer', reason: 'invalid_response' });
+    const failed = registryFor(async () => message('secret', 'error'));
+    const observe = vi.fn();
+    expect(await judgeBuiltinOperation(builtin, options(failed.registry), observe)).toEqual({ outcome: 'defer', reason: 'model_failure' });
+    expect(observe).not.toHaveBeenCalled();
+  });
 });
 
 describe('judgeModelOperation', () => {
