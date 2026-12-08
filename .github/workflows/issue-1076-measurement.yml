@@ -1,0 +1,87 @@
+name: Issue 1076 measurement (temporary)
+
+on:
+  push:
+    branches: [ensemble/issue-1076-measurement]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RESULT_ROOT: ${{ runner.temp }}/issue-1076-results
+    steps:
+      - name: Start measurement budget
+        shell: bash
+        run: |
+          mkdir -p "$RESULT_ROOT"
+          date +%s > "$RESULT_ROOT/started.epoch"
+
+      - name: Checkout measurement tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+
+      - name: Read fixed subject
+        id: subject
+        shell: bash
+        run: |
+          set -eu
+          subject=$(<control/.github/issue-1076/subject.txt)
+          [[ "$subject" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$subject" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout subject
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.subject.outputs.sha }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+
+      - name: Verify subject and prepare
+        timeout-minutes: 8
+        shell: bash
+        run: bash control/.github/issue-1076/measure.sh prepare
+
+      - name: Measure without instrumentation
+        timeout-minutes: 21
+        shell: bash
+        run: bash control/.github/issue-1076/measure.sh timing
+
+      - name: Save timing checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-1076-${{ github.run_id }}-timing
+          path: ${{ env.RESULT_ROOT }}
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Count session CLI starts separately
+        timeout-minutes: 7
+        shell: bash
+        run: bash control/.github/issue-1076/measure.sh count
+
+      - name: Save final evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-1076-${{ github.run_id }}-final
+          path: ${{ env.RESULT_ROOT }}
+          if-no-files-found: warn
+          retention-days: 14
