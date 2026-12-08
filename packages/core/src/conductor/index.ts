@@ -1,4 +1,11 @@
 export {
+  PiAuxiliaryModelError,
+  assertPiAuxiliaryPhysicalModel,
+  assertPiAuxiliaryCustomLimits,
+  assertPiAuxiliaryPositiveLimits,
+} from './pi-auxiliary-model.js';
+
+export {
   openPiTranscriptHistorySnapshot,
   PiTranscriptAmbiguousToolCallError,
   type OpenPiTranscriptHistoryInput,
@@ -41,6 +48,8 @@ export {
   createPiConductorAgentFactory,
   resolvePiModelDetails,
   resolvePiModelDetailsFromResources,
+  resolvePiStaticModelInfoFromResources,
+  resolvePiModelSelection,
   resolvePiModelConfig,
 } from './pi-conductor-agent.js';
 export type {

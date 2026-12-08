@@ -3,4 +3,4 @@
 "@agents-ensemble/core": patch
 ---
 
-Report configured model selections and known local configuration errors in `ensemble doctor check`, and honor its `--repo-root` option.
+Report configured conductor, extraction, compaction, worker mapping, and model-judge selections and known local configuration errors in `ensemble doctor check`, and honor its `--repo-root` option.

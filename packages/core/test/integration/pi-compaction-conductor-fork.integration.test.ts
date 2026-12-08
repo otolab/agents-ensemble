@@ -357,6 +357,12 @@ it('does not fall back when a configured compaction model is invalid', async () 
   await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'default' } })).rejects.toThrow(/provider\/model/);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: { api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key', models: [{ id: 'missing-limits' }] } } }));
   await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'auxiliary/missing-limits' } })).rejects.toThrow(/contextWindow and maxTokens.*explicitly/);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: { api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key', models: [{ id: 'small', contextWindow: 8000, maxTokens: 500 }], modelOverrides: { small: { maxTokens: 0 } } } } }));
+  await expect(PiConductorAgent.create({ ...options, piCompaction: { model: 'auxiliary/small' } })).rejects.toThrow(/positive integers/);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: { api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key', models: [{ id: 'small', contextWindow: 8000 }], modelOverrides: { small: { maxTokens: 500 } } } } }));
+  conductor = await PiConductorAgent.create({ ...options, piCompaction: { model: 'auxiliary/small' } });
+  await conductor.close();
+  conductor = undefined;
 });
 
 it('aborts a pending fork request without saving an intermediate checkpoint', async () => {

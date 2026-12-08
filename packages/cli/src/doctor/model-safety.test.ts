@@ -28,6 +28,7 @@ describe('additional model diagnostics side effects', () => {
       const { checkPiConductorModel } = await import(pathToFileURL(process.argv[2]).href);
       const { checkJudgeModel } = await import(pathToFileURL(process.argv[3]).href);
       const { DEFAULT_ENSEMBLE_CONFIG } = await import(pathToFileURL(process.argv[4]).href);
+      const { checkPiAuxiliaryModels } = await import(pathToFileURL(process.argv[5]).href);
       const reads = []; const forbidden = [];
       const read = fsp.readFile; fsp.readFile = (...args) => { reads.push(String(args[0])); return read(...args); };
       const block = (obj, names) => { for (const name of names) obj[name] = (...args) => { forbidden.push(name); throw new Error('unexpected ' + name); }; };
@@ -43,20 +44,24 @@ describe('additional model diagnostics side effects', () => {
       config.acp.defaultPreset = 'pi'; config.acp.pi = { runtime: 'builtin' };
       const pi = await checkPiConductorModel({ repoRoot: root, config, backend: 'pi', env: {} });
       const judge = await checkJudgeModel({ repoRoot: root, config, env: {} });
-      console.log(JSON.stringify({ reads, forbidden, pi: pi.status, judge: judge.status }));
+      const auxiliary = await checkPiAuxiliaryModels({ repoRoot: root, config, backend: 'pi', env: {}, conductor: pi });
+      console.log(JSON.stringify({ reads, forbidden, pi: pi.status, judge: judge.status, extraction: auxiliary.extraction.status }));
     `;
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, root,
       fileURLToPath(new URL('../../dist/doctor/pi-model-check.js', import.meta.url)),
       fileURLToPath(new URL('../../dist/doctor/judge-model-check.js', import.meta.url)),
       fileURLToPath(new URL('../../../core/dist/index.js', import.meta.url)),
+      fileURLToPath(new URL('../../dist/doctor/pi-auxiliary-model-check.js', import.meta.url)),
     ], { encoding: 'utf8' });
     const result = JSON.parse(output);
     expect(result.pi).toBe('ok');
     expect(result.judge).toBe('ok');
+    expect(result.extraction).toBe('ok');
     expect(result.forbidden).toEqual([]);
     expect(result.reads.sort()).toEqual([
       join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
       join(user, 'extensions', 'ensemble-model-judge', 'config.json'), join(user, 'models.json'),
+      join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
     ].sort());
   });
 });

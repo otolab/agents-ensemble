@@ -21,6 +21,7 @@ import { resolveConductorAuthContext } from './conductor-auth-command.js';
 import { createDoctorReadConfigTool } from './doctor/doctor-config-tools.js';
 import { checkAcpModelMappings, type AcpModelMappingDetails } from './doctor/model-mapping-check.js';
 import { checkPiConductorModel, type PiConductorModelDetails } from './doctor/pi-model-check.js';
+import { checkPiAuxiliaryModels, type PiAuxiliaryModelDetails } from './doctor/pi-auxiliary-model-check.js';
 import { checkJudgeModel, type JudgeModelDetails } from './doctor/judge-model-check.js';
 import {
   DOCTOR_CHECK_SYSTEM_PROMPT,
@@ -32,14 +33,14 @@ export type DoctorCheckMode = 'basic' | 'agent';
 export type DoctorCheckStatus = 'ok' | 'fail' | 'skipped';
 
 export interface DoctorCheck {
-  id: 'conductor.auth' | 'worker.spawn' | 'config.read' | 'worker.models' | 'conductor.model' | 'worker.modelJudge';
+  id: 'conductor.auth' | 'worker.spawn' | 'config.read' | 'worker.models' | 'conductor.model' | 'conductor.extractionModel' | 'conductor.compactionModel' | 'worker.modelJudge';
   status: DoctorCheckStatus;
   summary: string;
   action?: string;
   details?: {
     projectConfigEnabled: boolean;
     settings: DoctorConfigSnapshot['settings'];
-  } | AcpModelMappingDetails | PiConductorModelDetails | JudgeModelDetails | { skippedReason: 'insufficient_information' };
+  } | AcpModelMappingDetails | PiConductorModelDetails | PiAuxiliaryModelDetails | JudgeModelDetails | { skippedReason: 'insufficient_information' };
 }
 
 export interface DoctorCheckReport {
@@ -234,6 +235,11 @@ export async function runDoctorCheckCommand(
     });
     report.checks.push({ id: 'conductor.model', ...conductorModel });
     if (conductorModel.action) report.nextActions.push(conductorModel.action);
+    const auxiliary = await checkPiAuxiliaryModels({ repoRoot, config: context.config, backend: context.auth.backend, conductor: conductorModel });
+    report.checks.push({ id: 'conductor.extractionModel', ...auxiliary.extraction });
+    report.checks.push({ id: 'conductor.compactionModel', ...auxiliary.compaction });
+    if (auxiliary.extraction.action) report.nextActions.push(auxiliary.extraction.action);
+    if (auxiliary.compaction.action) report.nextActions.push(auxiliary.compaction.action);
     const judge = await checkJudgeModel({ repoRoot, config: context.config });
     report.checks.push({ id: 'worker.modelJudge', ...judge });
     if (judge.action) report.nextActions.push(judge.action);
@@ -250,6 +256,9 @@ export async function runDoctorCheckCommand(
       summary: '設定を解決できないため、conductor model は未確認です。',
       details: { skippedReason: 'insufficient_information' },
     });
+    for (const id of ['conductor.extractionModel', 'conductor.compactionModel'] as const) {
+      report.checks.push({ id, status: 'skipped', summary: '設定を解決できないため、Pi 用途別モデルは未確認です。', details: { skippedReason: 'insufficient_information' } });
+    }
     report.checks.push({
       id: 'worker.modelJudge',
       status: 'skipped',
@@ -279,6 +288,8 @@ export async function runDoctorCheckCommand(
     'config.read',
     'worker.models',
     'conductor.model',
+    'conductor.extractionModel',
+    'conductor.compactionModel',
     'worker.modelJudge',
   ];
   report.checks.sort(

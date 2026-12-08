@@ -41,6 +41,7 @@ import {
   type SessionMessageEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
@@ -223,6 +224,14 @@ export function resolvePiModelDetailsFromResources(
   options: { modelId?: string; provider?: string },
   resources: Pick<PiResources, 'settings' | 'models'>,
 ): PiResolvedModelDetails {
+  return resolvePiStaticModelInfoFromResources(options, resources).details;
+}
+
+/** Internal static API information is separate from the public model details output. */
+export function resolvePiStaticModelInfoFromResources(
+  options: { modelId?: string; provider?: string },
+  resources: Pick<PiResources, 'settings' | 'models'>,
+): { details: PiResolvedModelDetails; api: string } {
   const selection = resolvePiModelSelection(
     options.modelId,
     resources.settings,
@@ -274,16 +283,19 @@ export function resolvePiModelDetailsFromResources(
       : null;
 
   return {
-    provider: selection.provider,
-    id: selection.modelId,
-    name: model.name || selection.modelId,
-    contextWindow,
-    contextWindowSource,
-    maxTokens,
-    modelSource: definition ? 'models.json' : 'pi-ai',
-    selection: {
-      model: selection.modelSource,
-      provider: selection.providerSource,
+    api: model.api,
+    details: {
+      provider: selection.provider,
+      id: selection.modelId,
+      name: model.name || selection.modelId,
+      contextWindow,
+      contextWindowSource,
+      maxTokens,
+      modelSource: definition ? 'models.json' : 'pi-ai',
+      selection: {
+        model: selection.modelSource,
+        provider: selection.providerSource,
+      },
     },
   };
 }
@@ -1135,18 +1147,9 @@ async function createPiConductorSessionLocked(
       { cwd: options.cwd, pi: options.pi, modelId: options.piCompaction.model },
       resources, authContext, commandAuthRequestGate,
     );
-    if (selected.model.api === 'pi-virtual') throw new Error('Compaction model must be a physical provider/model.');
-    const config = resources.models.providers[selected.provider];
-    const definition = config?.models?.find(model => model.id === selected.modelId);
-    const override = config?.modelOverrides?.[selected.modelId];
-    if (definition && ((override?.contextWindow ?? definition.contextWindow) === undefined ||
-      (override?.maxTokens ?? definition.maxTokens) === undefined)) {
-      throw new Error('Compaction model contextWindow and maxTokens must be explicitly configured for a custom model.');
-    }
-    if (!Number.isSafeInteger(selected.model.contextWindow) || selected.model.contextWindow <= 0 ||
-        !Number.isSafeInteger(selected.model.maxTokens) || selected.model.maxTokens <= 0) {
-      throw new Error('Compaction model contextWindow and maxTokens must be known positive integers.');
-    }
+    assertPiAuxiliaryPhysicalModel(selected.model.api, 'Compaction');
+    assertPiAuxiliaryCustomLimits(resources.models, selected.provider, selected.modelId, 'Compaction');
+    assertPiAuxiliaryPositiveLimits(selected.model, 'Compaction');
     compactionModel = selected.model;
   }
   const unknownCompactionModelOverrideKeys =
@@ -1826,7 +1829,7 @@ function mergePiObjects(
   return merged;
 }
 
-function resolvePiModelSelection(
+export function resolvePiModelSelection(
   requestedModelId: string | undefined,
   settings: PiSettingsFile,
   models: PiModelsFile,

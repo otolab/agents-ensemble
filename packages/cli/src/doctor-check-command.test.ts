@@ -137,6 +137,8 @@ describe('runDoctorCheckCommand', () => {
       'config.read',
       'worker.models',
       'conductor.model',
+      'conductor.extractionModel',
+      'conductor.compactionModel',
       'worker.modelJudge',
     ]);
     expect(JSON.parse(output.text())).toEqual(report);

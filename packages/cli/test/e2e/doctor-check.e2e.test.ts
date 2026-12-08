@@ -130,6 +130,47 @@ describe('ensemble doctor check e2e', () => {
     await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('shows inherited extraction and dedicated compaction outcomes in text and JSON', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-doctor-aux-e2e-'));
+    const repoRoot = join(fixtureRoot, 'repo'); const userRoot = join(fixtureRoot, 'ensemble-user');
+    const piRoot = join(fixtureRoot, 'pi-user'); const project = join(fixtureRoot, 'pi-project'); const home = join(fixtureRoot, 'home');
+    await Promise.all([repoRoot, userRoot, piRoot, project, home].map((path) => mkdir(path, { recursive: true })));
+    const config = (body: string) => ['conductor:', '  backend: pi', '  model: anthropic/claude-sonnet-4-6', '  pi:', `    agentDir: ${piRoot}`, `    projectDir: ${project}`, body, 'acp:', '  defaultPreset: claude', ''].join('\n');
+    await writeFile(join(userRoot, 'config.yaml'), config('    compaction:\n      model: openai/does-not-exist'));
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ENSEMBLE_USER_ROOT: userRoot, CONDUCTOR_MODEL_ID: 'openai/gpt-4o', OPENAI_API_KEY: 'e2e-key-secret' };
+    for (const key of ['PI_CODING_AGENT_DIR', 'ENSEMBLE_DEFAULT_ACP_CLI']) delete env[key];
+    const json = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const report = JSON.parse(json.stdout);
+    expect(json.exitCode).toBe(1);
+    expect(report.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'conductor.extractionModel', status: 'ok', details: expect.objectContaining({ selection: 'inherited_conductor', provider: 'openai', model: 'gpt-4o' }) }),
+      expect.objectContaining({ id: 'conductor.compactionModel', status: 'fail', details: expect.objectContaining({ reason: 'not_found', model: 'does-not-exist' }) }),
+    ]));
+    expect(report.nextActions).toEqual(expect.arrayContaining([expect.stringContaining('conductor.pi.compaction.model')]));
+    const text = await runEnsembleCli(['doctor', 'check', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(text.exitCode).toBe(1);
+    expect(text.stdout).toContain('openai/gpt-4o');
+    expect(text.stdout).toContain('起動時の実効 conductor から継承');
+    expect(text.stdout).toContain('openai/does-not-exist');
+    expect(text.stdout).toContain('ローカルで見つかりません');
+    expect(text.stdout).not.toContain('e2e-key-secret');
+    await writeFile(join(project, 'models.json'), JSON.stringify({ providers: { local: { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'aux', contextWindow: 8000 }], modelOverrides: { aux: { maxTokens: 500 } } } } }));
+    await writeFile(join(userRoot, 'config.yaml'), config('    extraction:\n      model: local/aux\n    compaction:\n      model: local/aux'));
+    const dedicated = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const checks = JSON.parse(dedicated.stdout).checks;
+    expect(checks).toEqual(expect.arrayContaining(['conductor.extractionModel', 'conductor.compactionModel'].map((id) => expect.objectContaining({ id, status: 'ok', details: expect.objectContaining({ selection: 'dedicated', provider: 'local', model: 'aux' }) }))));
+    await writeFile(join(project, 'models.json'), JSON.stringify({ providers: { local: { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'aux', contextWindow: 8000 }] } } }));
+    const missingLimit = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const missingReport = JSON.parse(missingLimit.stdout);
+    expect(missingLimit.exitCode).toBe(1);
+    expect(missingReport.checks).toEqual(expect.arrayContaining(['conductor.extractionModel', 'conductor.compactionModel'].map((id) => expect.objectContaining({ id, status: 'fail', details: expect.objectContaining({ reason: 'missing_limits' }), summary: expect.stringContaining('maxTokens') }))));
+    expect(missingReport.nextActions).toEqual(expect.arrayContaining([expect.stringContaining('conductor.pi.extraction.model')]));
+    const missingText = await runEnsembleCli(['doctor', 'check', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(missingText.exitCode).toBe(1);
+    expect(missingText.stdout).toContain('local/aux');
+    expect(missingText.stdout).toContain('contextWindow / maxTokens 明示値が不足');
+  });
+
   it('runs non-TTY basic checks without starting a model or the fake worker CLI', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-doctor-check-e2e-'));
     const repoRoot = join(fixtureRoot, 'repo');
