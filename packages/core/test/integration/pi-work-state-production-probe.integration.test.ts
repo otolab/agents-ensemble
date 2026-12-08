@@ -158,7 +158,9 @@ async function runProbe(mode: 'offline' | 'live', mutation?: 'cap' | 'usage' | '
   }));
   const events: any[] = [];
   const systemPrompt = compileConductorSystemPrompt({ issueUrl: 'https://github.com/synthetic/probe/issues/1', profile: { workers: [{ name: 'implementer', kind: 'implementer' }, { name: 'reviewer', kind: 'reviewer' }], agents: { conductor: {}, implementer: {}, reviewer: {} }, materials: [] } });
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'litellm-local/gpt-6-luna', reasoning, ...(live ? {} : { apiKey: 'fixture-only' }), systemPrompt, onCompactionEvent: event => {
+  // Keep the offline fixture's stage requests within the probe's existing safety guards.
+  // The separately approved live probe retains its original configuration and guards.
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'litellm-local/gpt-6-luna', reasoning, ...(live ? {} : { apiKey: 'fixture-only', piCompaction: { stageMaxTokens: { topics: caps[2]!, continuation: caps[3]!, instructions: caps[4]! } } }), systemPrompt, onCompactionEvent: event => {
     events.push(event);
     if (event.type === 'stage' && event.diagnostic.outcome === 'success') current = event.diagnostic.stage === 'topics' ? 'continuation' : event.diagnostic.stage === 'continuation' ? 'instructions' : undefined;
   } });
@@ -207,11 +209,15 @@ it('runs the actual production extension through five guarded stub requests', as
   const result = await runProbe('offline');
   expect(result.attempts).toBe(5);
   expect(result.metrics.map(item => item.label)).toEqual(labels);
+  expect(result.metrics.map(item => item.outputLimit)).toEqual(caps);
   expect(result.metrics.slice(2).every(item => item.toolsMatchMain2 === true && item.sameCacheKey === true)).toBe(true);
   expect(result.thinking).toBe('medium');
   expect(result.topicsIds).toHaveLength(1);
   expect(result.afterProjection).toBeLessThan(result.beforeProjection);
   expect(result.summary).toContain('Synthetic decision A.');
+  expect(result.summary).toContain('## Continuation\nSynthetic next step.');
+  expect(result.summary).toContain('## Explicit Instructions\nUse --strict.');
+  expect(result.summary).not.toContain('Incomplete checkpoint');
 });
 
 it.each([
