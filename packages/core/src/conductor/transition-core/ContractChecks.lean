@@ -23,7 +23,7 @@ def sentPayloads
   actions.filterMap fun
     | .startSend _ payload => some payload.value
     | .startReconnect _ | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
-    | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
+    | .operatorSelected _ | .stopExecution | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
 /-- send action へ渡された attempt ID を取り出す。 -/
 def sentAttempts
@@ -31,14 +31,13 @@ def sentAttempts
   actions.filterMap fun
     | .startSend attempt _ => some attempt
     | .startReconnect _ | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
-    | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
+    | .operatorSelected _ | .stopExecution | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
 /-- すべての dispatch gate が開いた初期 state。 -/
 def readyConductor : ConductorState Nat fixtureAssumption :=
   { lease := none
     agentAvailable := true
     attentionAttempt := none
-    shutdown := false
     inboxBlocked := false }
 
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
@@ -97,7 +96,7 @@ def secondReconnect := stepConductor reconnectSuccess.state (.reconnectRequested
 def oldResult := stepConductor secondReconnect.state (.reconnectResult 8 false)
 def autoAfterSuccess := stepConductor reconnectSuccess.state (.availabilityUpdated false)
 def blockedSend := stepConductor reconnectStart.state (.sendRequested 10 (fixturePayload 5))
-def blockedReconnect := stepConductor { readyConductor with shutdown := true } (.reconnectRequested 8)
+def blockedReconnect := stepConductor { readyConductor with executionShutdownObserved := true } (.reconnectRequested 8)
 def confirmDuringReconnect := stepConductor reconnectStart.state (.recoveryConfirm 7)
 def confirmAfterReconnect := stepConductor reconnectSuccess.state (.recoveryConfirm 7)
 
@@ -127,13 +126,59 @@ def confirmAfterReconnect := stepConductor reconnectSuccess.state (.recoveryConf
 
 /-- shutdown 中は send action を返さず state を変えない。 -/
 def shutdownConductor : ConductorState Nat fixtureAssumption :=
-  { readyConductor with shutdown := true }
+  { readyConductor with executionShutdownObserved := true }
 
 def blockedSendResult :=
   stepConductor shutdownConductor (.sendRequested 8 (fixturePayload 42))
 
-#guard blockedSendResult.state.shutdown
+#guard isShutdown blockedSendResult.state
 #guard blockedSendResult.actions.isEmpty
+
+/-- mode と実行停止観測を別に扱う固定有限例。再観測の action は現行局所決定の記録。 -/
+def requestedClose := stepConductor sendStarted.state (.shutdownRequested .close)
+def requestedAgain := stepConductor requestedClose.state (.shutdownRequested .signal)
+def requestThenObserved := stepConductor requestedAgain.state .executionShutdownObserved
+def observedOnly := stepConductor sendStarted.state .executionShutdownObserved
+def observedThenRequest := stepConductor observedOnly.state (.shutdownRequested .close)
+def observedAgain := stepConductor observedOnly.state .executionShutdownObserved
+def stoppedBeforeStart := stepConductor sendRequestResult.state (.shutdownRequested .signal)
+def startedAfterStop := stepConductor stoppedBeforeStart.state (.sendStarted 7 (fixturePayload 5))
+def resultAfterStop := stepConductor startedAfterStop.state (.sendResult 7 .completed true none none)
+
+#guard requestedClose.state.shutdownMode == some .close && !requestedClose.state.executionShutdownObserved
+#guard requestedAgain.state.shutdownMode == some .close && requestedAgain.actions.isEmpty
+#guard requestThenObserved.state.shutdownMode == some .close && requestThenObserved.state.executionShutdownObserved
+#guard observedOnly.state.shutdownMode.isNone && observedOnly.state.executionShutdownObserved
+#guard observedThenRequest.state.shutdownMode == some .close && observedThenRequest.state.executionShutdownObserved
+#guard isShutdown requestedClose.state && isShutdown observedOnly.state && isShutdown requestThenObserved.state
+#guard requestedClose.state.started == some 7 && requestedClose.state.lease.isSome
+#guard observedOnly.state.started == some 7 && observedOnly.state.lease.isSome
+#guard startedAfterStop.state.started == some 7 && startedAfterStop.observations.length == 1
+#guard resultAfterStop.state.lease.isNone && resultAfterStop.state.lastResult == some (7, .completed)
+#guard match requestThenObserved.actions, observedOnly.actions, observedAgain.actions with
+  | [.stopExecution], [.stopExecution], [.stopExecution] => true
+  | _, _, _ => false
+#guard (stepConductor requestedClose.state (.sendRequested 8 (fixturePayload 42))).actions.isEmpty
+#guard (stepConductor observedOnly.state (.reconnectRequested 8)).actions.isEmpty
+
+/-- 単独 operator 選択と追加候補の有限例。eligible は caller が選択前に検査する。 -/
+def operatorItem : HoldItem Nat := { id := 11, kind := .operatorInput, operatorEligible := true }
+def operatorState := { readyConductor with hold := { queue := [operatorItem] } }
+def operatorSelected := stepConductor operatorState (.holdSelect 5 true)
+#guard match operatorSelected.actions with
+  | [.operatorSelected 11] => true
+  | _ => false
+#guard match operatorSelected.observations with
+  | [.operatorScheduled 11] => true
+  | _ => false
+#guard operatorSelected.state.hold.queue == [operatorItem]
+#guard !singleOperatorDomain { operatorState.hold with queue := [operatorItem, operatorItem] }
+#guard !singleOperatorDomain { operatorState.hold with held := [operatorItem] }
+#guard !singleOperatorDomain { operatorState.hold with enabled := true }
+#guard !singleOperatorDomain { operatorState.hold with queue := [{ operatorItem with operatorEligible := false }] }
+#guard match (stepConductor operatorState (.holdSelect 5 false)).actions with
+  | [.selectionUnmodelled] => true
+  | _ => false
 
 /--
 空の inbox state に新規 ID 11 を渡したときの受理と payload pass-through。
@@ -236,7 +281,7 @@ def wireFixture : Wire.Table :=
 
 /-- 有効 wire payload を受理できる状態。 -/
 def concreteReady : ConductorState Wire.Table WireValid :=
-  { lease := none, agentAvailable := true, attentionAttempt := none, shutdown := false,
+  { lease := none, agentAvailable := true, attentionAttempt := none,
     inboxBlocked := false }
 
 /-- 有効な wire payload は send 後の lease に保持される。 -/
@@ -289,18 +334,18 @@ def coreHoldReleased := stepConductor coreHoldBuffered.state (.holdSet false)
 #guard coreHoldReleased.state.hold.held == [holdWorker]
 #guard coreHoldReleased.state.agentAvailable == holdCore.agentAvailable
 #guard coreHoldReleased.state.attentionAttempt == holdCore.attentionAttempt
-#guard coreHoldReleased.state.shutdown == holdCore.shutdown
+#guard isShutdown coreHoldReleased.state == isShutdown holdCore
 #guard coreHoldReleased.state.inboxBlocked == holdCore.inboxBlocked
-#guard (stepConductor coreHoldReleased.state (.holdSelect 5)).actions.length == 1
-#guard (stepConductor coreHoldReleased.state (.holdSelect 5)).state.hold.held == [holdWorker]
+#guard (stepConductor coreHoldReleased.state (.holdSelect 5 false)).actions.length == 1
+#guard (stepConductor coreHoldReleased.state (.holdSelect 5 false)).state.hold.held == [holdWorker]
 #guard (stepConductor coreHoldReleased.state (.availabilityUpdated false)).state.hold.held == [holdWorker]
-#guard match (stepConductor { coreHoldReleased.state with shutdown := true } (.holdSelect 5)).actions with
+#guard match (stepConductor { coreHoldReleased.state with executionShutdownObserved := true } (.holdSelect 5 false)).actions with
   | [.selectionBlocked] => true
   | _ => false
-#guard match (stepConductor coreHoldBuffered.state (.holdSelect 5)).actions with
+#guard match (stepConductor coreHoldBuffered.state (.holdSelect 5 false)).actions with
   | [.selectionWithHeldSuppressed] => true
   | _ => false
-#guard match (stepConductor { holdCore with hold := { holdBuffered with queue := [holdStall] } } (.holdSelect 5)).actions with
+#guard match (stepConductor { holdCore with hold := { holdBuffered with queue := [holdStall] } } (.holdSelect 5 false)).actions with
   | [.stallSelected 2] => true
   | _ => false
 

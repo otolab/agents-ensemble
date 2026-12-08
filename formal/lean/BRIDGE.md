@@ -18,6 +18,36 @@
 
 `outbox` は inbox commit 前の回収責務を表す一件の意味上の view であり、物理 outbox の削除・ack は意味しない。`inbox` も commit の view である。これらの実状態からの射影は未定義。`logicalSession` / `AttemptKey` / `Outcome.origin` は対象を区別する抽象名で、実 ID の一意性や開始時から全 child を識別できる前提ではない。論理 Issue session の名前を復元時に得て照合できること自体は **unmapped**。旧 worker outcome と旧 conductor send result は別で、例示 relation の旧 send 観測 stutter は committed outcome の破棄を許すものではない。inbox commit 後の ack / 明示 discard、観測した send success の未 ack crash、複数 outcome の同時進行、provider 停止 / 継続自体はこの view では扱わない。保存順序や不明時の全体停止も選んでいない。counter の不一致は[既報](https://github.com/otolab/agents-ensemble/issues/1031#issuecomment-7407640364)の別問題として残す。
 
+## shutdown と conductor 下部（#1079）
+
+【上部仕様・静的対応】照らす先は `Flow/Shutdown.lean` の一 attempt view。下表は局所的に支える部分と未接続を分けたもので、上部 relation の合成証明ではない。
+
+| 上部規則 | 下部が支える局所部分 | 不足・意味の違い・対象外 |
+|---|---|---|
+| `StartNeedsStartEvent` | 選択、lease 要求、matching `sendStarted` を別にし、開始観測は matching start に限る。 | `started` は lease 単位、上部は実 send 開始。実行層の入力順・実呼出しと上部 view の射影は未接続。選択が最終的な開始に至る保証はない。 |
+| `StartFactPreserved` | 停止要求・実行停止観測は現在の lease と `started` を変えない。 | result は現在 lease の `started` を消す。これは attempt 開始履歴の保存を証明せず、履歴を持たないことだけで上部違反とも断定しない。履歴と射影は未接続。 |
+| `JudgmentNeedsEvidence` | 停止入力は `lastResult` を変えない。結果分類は caller 入力である。 | 上部 judgment と根拠 event・根拠の妥当性は表さない。未開始でも matching result を受ける局所条件だけから根拠の十分性は言えない。 |
+| `StartExcludesNotInvoked` | 選択や停止だけから開始や確定結果を作らない。 | 下部は `notInvoked` judgment を持たず、矛盾排除の全体条件は未接続。 |
+| `RequestPreservesFacts` | `shutdownRequested` は mode のみを記録し、現在の lease・started・結果を維持する。 | mode 付き TS event は現行 session から未接続。上部の要求とこの event の対応、開始履歴・judgment の対応は未証明。実行停止観測を要求と同一視しない。 |
+| `LateObservationPreservesJudgment` | 現在の matching result を入力として扱う。 | 待機終端、遅延観測と判断の反映を区別する状態や event は下部にない。実行層の遅延結果の扱いは未接続。 |
+
+【現行の局所決定】最初の `shutdownRequested` mode を保持し、異なる再要求でも上書きしない。`executionShutdownObserved` は別の flag を立て、毎回 `stopExecution` action を返す。後者の再観測時も action を返すことは TS reducer の現行決定であり、上部規則の帰結ではない。二つの状態を OR にした gate は send / reconnect の新規要求を拒否するが、これは上部に照らす先がない局所決定であり、shutdown 要求後の実 send 開始の一律禁止ではない。発行済み lease は停止で取り消さず、matching start / result は別入力として受ける。実行層が action を実行する保証はない。
+
+【指定範囲の有限検査】追加 guard と既存 `conductor-transition-core.test.ts` のケースの対応は次のとおり。同一 trace や全入力の同値は意味しない。
+
+| 下部 guard / 対象 | 既存 TS ケースと限界 |
+|---|---|
+| `requestedClose`・`requestedAgain` の mode と空 action | `keeps queue and held items when shutdown precedes lease acquisition` は単一要求に部分対応。異 mode 再要求の既存ケースは未確認。 |
+| `observedOnly`・`requestThenObserved`・`observedThenRequest` の mode / flag / gate | `observes execution shutdown without inventing a mode or revoking an issued lease` は観測のみの例。両順序の既存ケースは未確認。 |
+| `observedAgain` を含む `stopExecution` action | 同ケースは初回観測に部分対応。再観測の既存ケースは未確認。 |
+| 両停止入力による lease / started 保持、`startedAfterStop`・`resultAfterStop` | `keeps queue payload ownership and accepts started/result after reentrant shutdown`、`observes execution shutdown without inventing a mode or revoking an issued lease` に部分対応。TS の payload-free transfer は下部にない。 |
+| 停止後の send / reconnect 要求拒否 | `keeps queue and held items when shutdown precedes lease acquisition` と実行停止観測ケースは send に部分対応。停止後 reconnect 拒否の直接対応ケースは未確認。 |
+| `operatorSelected` と queue 保持・複数候補 / held / hold / 適格性の領域外 guard | `keeps selection, send lease acquisition, and actual send start distinct`、停止前の queue 保持ケースに部分対応。領域外を同じ形で検証する既存ケースは未確認。 |
+
+異 mode 再要求、両順序、再観測と選択領域境界は、照合テストの人工入力列で TS と Lean をそれぞれ検査する。有限例は runtime 到達性を示さない。
+
+【未接続】provider 停止・結果確定、取消し、永続化、再配送、Open Question drain、process 終了、session resume、#855 の `RecoveryPossible` と実行層の配線は対象外。結果が失敗か unknown かの TS 上の区別も従来どおり未接続。詳細な射影と差分は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
+
 ## conductor transition core
 
 Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロットと #956 の境界整備を扱う。

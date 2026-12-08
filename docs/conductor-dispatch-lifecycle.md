@@ -191,7 +191,7 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 
 選択 / schedule と実 send 開始は別段階として扱い、選択だけで provider send の成功や完了を意味させない。一方、#855 の `ScheduledDispatches` は `.schedule id` の遷移内に、実 send 開始を指す `Observation.dispatched` を要求する。具体遷移列を一つの抽象 `.schedule` に対応づける案はあるが、中断・停止・無限待機を含む全 trace と公平性を検証していないため、現時点で同値性や整合を証明したとは言えない。#855 の性質や `dispatched` の意味を変えず、この抽象化候補と未証明条件を明示する。operator 合意の記録差も未解決であり、どちらの記録も書き換えない。
 
-形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send の要求・開始・結果・確認、明示 reconnect と外部 availability 更新、inbox、operator 開始 marker の局所射影を扱う。reconnect 成功直後と後続の availability 維持は別であり、自動 callback の相関の引き受け手は未確認である。詳しい対応と未接続は [BRIDGE](../formal/lean/BRIDGE.md#reconnect1055) を参照する。payload-free control 移行、実 send 開始と marker の厳密対応、未送信 abort、実行層 shutdown 観測、reminder snapshot / timer 実行との接続は記述・検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
+形式化の方法論は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) と [contract-layers.md](contract-layers.md) を正本とする。下部 `Contract.lean` は send の要求・開始・結果・確認、明示 reconnect と外部 availability 更新、inbox、operator 開始 marker の局所射影を扱う。reconnect 成功直後と後続の availability 維持は別であり、自動 callback の相関の引き受け手は未確認である。詳しい対応と未接続は [BRIDGE](../formal/lean/BRIDGE.md#reconnect1055) を参照する。下部は mode 付き shutdown 要求と実行停止観測を別の入力・状態として扱い、後者の `stopExecution` action を表す。ただし payload-free control 移行、実 send 開始と marker の厳密対応、未送信 abort、実行層からの shutdown 観測の配線、reminder snapshot / timer 実行との接続は検証していない。上部から下部を導出せず、未接続はそれだけで失敗条件にしない。trace 照合は個別 trace の比較であり、全 trace・公平性・Lean / TS の全域一致、I/O 成功、配送期限、外部 effect の exactly-once を証明しない。
 
 ## Conductor と operator のイベント契約
 

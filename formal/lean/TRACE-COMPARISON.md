@@ -9,7 +9,7 @@
 - `fixtures/conductor/traces.json` は初期状態・イベントと、凍結 commit の TS を実行して取り直した各段の完全な state と順序付き effects を持つ。snapshot は #956 の `encodeBoundaryValue` による tagged wire（undefined / 不在、-0、prototype、UTF-16 を保持）で保存する。これは実行時観測であり、単独では期待契約の根拠にならない。wire 復元後の参照同一性は保証しない。
 - Lean oracle が読む初期状態・イベントと比較射影は従来の通常 JSON であり、TS snapshot の wire を Lean に渡すものではない。Lean 側では指定 fixture の JSON payload を opaque として扱う。wire 全域の往復や TS / Lean の全域同値をこの trace で検証したとはしない。#956 と [BRIDGE.md](BRIDGE.md) の C を参照。
 - `Ensemble/Oracle/ConductorTrace.lean` は `stepConductor` / `stepInbox` を fixture ごとに初期状態から再生する。途中の TS 状態を注入せず、未対応 event を no-op にしない。未対応後の段は `unmapped`。inbox の item / batch ID は型引数だが、この oracle は `Nat` を選ぶ。`ids` は各 fixture に現れる比較対象の string ID → Nat の一対一表で、四つの ID 集合を含め同じ表を使う。これは当該 fixture の等値・非等値を保つための前提であり、実際の ID の一意性や一般的な TS / Lean 間の対応を証明しない。
-- conductor は send lease の attempt / payload、reconnect lease の種類 / attempt、availability・attention attempt・started・shutdown・inbox blocked と、`startSend` / `startReconnect` / `dispatched` / `send.result` / `reconnect.result` の局所射影を比較する。dispatched の source / events、result attempt・完了 / 非完了・不透明な failureClass も比較する。oracle wrapper は lastFailureClass を観測情報として別に保持・比較し、保証の根拠にしない。通常 JSON 射影では不在と undefined は null に縮約する。failed / unknown の分類は TS から確定できず、未接続のまま候補を表示する。
+- conductor は send lease の attempt / payload、reconnect lease の種類 / attempt、availability・attention attempt・started・shutdown mode・実行停止観測・共通 shutdown gate・inbox blocked と、`startSend` / `startReconnect` / `stopExecution` / `dispatched` / `send.result` / `reconnect.result` の局所射影を比較する。dispatched の source / events、result attempt・完了 / 非完了・不透明な failureClass も比較する。oracle wrapper は lastFailureClass を観測情報として別に保持・比較し、保証の根拠にしない。通常 JSON 射影では不在と undefined は null に縮約する。failed / unknown の分類は TS から確定できず、未接続のまま候補を表示する。
 - inbox accept は pending acceptance / item の ID・payload、discarded ID、各 batch の member ID、および `persistInboxItem` action を比較する。非空 inbox 初期状態を明示する fixture は accept のみを再生し、初期状態の実到達・生成・保存は仮定しない。restore は従来どおり通知だけの射影であり、restore 後の tombstone / membership を同期しない。このため、同一 trace の restore 後の accept は `unmapped` とし、古い Lean state との比較結果を不一致と誤報しない。
 - restart recovery は **単一 batch、hold なし、budget が3未満、他の stop gate なし、available / attention なし / shutdown なし**の fixture に限り、batch ID・notice と start action の attempt・notice を比較する。restored pending item、membership、status、budget、lease、reason、実送信は比較しない。射影外に action が出た場合は比較不能とする。
 
@@ -24,7 +24,7 @@ CONDUCTOR_TRACE_REPORT=./conductor-trace-report.json \
 
 #899 の旧固定点は `64ebef70…` と統合 tree `1cbbd897…` に基づく。旧 tree を展開する runner と歴史的依存の照合は廃止したため、現在のコマンドでは旧固定点を再現しない。旧記録は #899 と当時の commit を参照する。
 
-プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、対応表付き fixture の `dispatchHold.set` / `dispatchHold.buffer` と後述の狭い `dispatch.schedule`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
+プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / `session.shutdown` / `session.executionShutdownObserved` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、対応表付き fixture の `dispatchHold.set` / `dispatchHold.buffer` と後述の狭い `dispatch.schedule`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
 【仮定・指定範囲の有限検査】非完了の TS result は failed / unknown のどちらとも確定せず、Lean oracle は受理時に両方の次状態を保持し、後続 event をそれぞれ適用する。未受理 result は分岐しない。各候補の ID・前段の親 ID・lastResult attempt / outcome・state / effect を出力し、親を辿って履歴を確認する。ID の位置や大小を意味上の対応に使わず、attempt は fixture の ID 表で対応させる。adapter は TS の result observation から最後に観測した attempt と完了 / 非完了を候補と比べ、分類そのものは推測しない。前段にあった候補に後継がない場合は意味差として報告し、存在しない親への参照は形式エラーにする。`candidateContinuity` は親に後継があるかだけを示し、候補分類の完全性や親子の結果保持の証明ではない。
 
@@ -121,6 +121,29 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 【負例】新規に比較する既存6段と追加3段それぞれで、TS 射影の hold flag を Lean 候補と反対にする単一値変異を加え `different` を検出する。さらに queue ID、buffer 後の held ID、解除後の held 有無、選択 action と scheduled observation の ID を別々に変え、同内容の異なる object に同一 ID を割り当てる表は拒否する。2件の held が事前 D に入る人工例で、選択 action を1件だけに変えると `different` になる。turn 上限到達・負の max の人工例は、選択結果でなく事前条件 / 写像不能により `unsupported` となることを確認する。負の初期 turn は最初から `unmapped`、未記述の buffer 項目はその段が `unsupported`、以降が `unmapped` になることも検査する。単一値変異は観測の網羅性を証明しない。意味上の一致自体はテスト合格条件にしない。
 
 【射影で落とす観測】各項目の内容全体は ID / 種類 / trigger に縮約し、比較する state は hold、queue / held の ID 列、turn、既存 send / reconnect gate のみ。通知の reminder 時刻・interval・実行層・実 send・永続化、全 source / priority / byte 数・continuation・item 内容の変化は比較しない。固定 TS snapshot は state / effects の値を wire で比較するが、wire 間の参照同一性を保証せず、ID 対応も fixture と runtime object に限定される。shutdown と execution shutdown は OR、inbox gate は空か否かに縮約する。旧6段の入力・期待 snapshot は不変で、対応表だけを追加した。上部 `Eligible` と held の直接射影は意味上の未接続であり、driver の順序合成は中間の未接続である。いずれも C と分類せず、D・A / B や runtime 不具合とも断定しない。[#1030 の元の分類案](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507083184)は[訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)で撤回済み。ToBe 草案との差は [#1032](https://github.com/otolab/agents-ensemble/issues/1032#issuecomment-7507083631) に記録した。
+
+## #1079：shutdown の変更前後
+
+【指定範囲の有限検査】同じ凍結4ファイルと既存33段について、旧射影／旧契約の report `/tmp/issue-1079-before.json` は TS snapshot 33/33、equal / different / unsupported / unmapped **27 / 0 / 2 / 4**。新射影／新契約の report `/tmp/issue-1079-after.json` は TS snapshot 33/33、**33 / 0 / 0 / 0**。別集計の `hold-permission-stall` は前後とも TS 3/3、3 / 0 / 0 / 0。変化は下記6段だけで、既存27段と追加3段の status は変わらない。これは比較可能な局所射影の数であり、全域同値・分類・runtime 到達性ではない。
+
+| fixture / 段 | 前 → 後 | 比較したもの |
+|---|---|---|
+| `shutdown-after-lease-before-start` 2 | unsupported → equal | mode `signal`、実行観測 false、gate、既発行 lease と空 effect |
+| 同 3 | unmapped → equal | 停止後の matching start、started と dispatched の attempt / source / events |
+| 同 4 | unmapped → equal | matching result、lease 解放、started と完了観測 |
+| `selection-shutdown-before-send` 1 | unsupported → equal | 単独 operator の選択 action と scheduled observation、queue / held の参照 ID |
+| 同 2 | unmapped → equal | mode `close`、観測 false、gate と queue 保持 |
+| 同 3 | unmapped → equal | 停止 gate 下の send 要求、空 effect と queue 保持 |
+
+【比較項目の増減】既存の `shutdown` OR gate は保持し、`shutdownMode`（null / close / exit / signal）と `executionShutdownObserved`、`stopExecution` effect を追加した。`selection-shutdown-before-send` は fixture の `holdRefs` だけを追加し、queue / held / hold / turn と、選択 action / scheduled 観測を新たに比較する。固定 TS snapshot・入力は変更していない。旧射影の比較項目を意図的に削除していないが、項目本文・参照の一般的な同一性など下記の射影外は残る。mode の不在と undefined は通常 JSON では null に畳む。
+
+旧契約には二つの停止状態も停止入力もないため、新射影／旧契約で mode・観測・effect の計算を成立させることはできない。adapter と契約を一緒に広げた結果であり、その中間段階の数は測定していない。33段の旧・新の各状態と比較項目を上記のように分け、数の増加を契約変更だけの効果とはみなさない。
+
+【選択領域】追加領域は hold OFF・held 空・queue が trigger の operator message 1件・shutdown / inbox gate が開いている事前状態で、非 idle、ASCII 本文（`operatorInput` 優先）、既定 byte 上限内、明示 byte 上限なしの入力に限る。ASCII 制約は fixture 射影の安全な限定で、一般の文字列の不適格を意味しない。本文・idle の適格性は項目入力から caller が下部へ渡し、byte option は event から判定する。選択済みの結果は入力にしない。2件目、held の別候補、idle、明示上限は領域外として `unsupported` を検査する。hold と gate による全般的な競合、一般の byte 上限、実行層の reservation は未接続。
+
+【負例と区別】新しく比較する6段それぞれで、人工的に一致させた射影の availability を一つ反転すると `different` になる。さらに単独 operator 選択の action ID と scheduled observation ID、要求のみ・観測のみ・両方について mode / 観測 flag / `stopExecution` を別々に変えた負例を検査する。異 mode 再要求、要求→観測、観測→要求、再観測は人工入力列で Lean と TS を別々に再生し、再観測でも action が出るという現行局所決定を記録する。変異検査は観測の完全性や runtime 到達性を証明しない。意味上の未接続・差はテストの合格条件にしない。
+
+【引き続き落とす観測】queue / held item の内容は種類・trigger・参照 ID と選択条件の限定的な判定に縮約する。通知の時計、queue 以外の実行層、provider、永続化、参照 ID の一般的対応、結果の failed / unknown 分類とその根拠は比較しない。開始履歴・待機終端・遅延観測も下部にはなく、上部 `StartFactPreserved` 等の成立とは区別する。
 
 ## 未カバー
 

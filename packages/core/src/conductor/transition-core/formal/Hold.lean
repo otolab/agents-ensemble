@@ -5,6 +5,7 @@ import «core».src.conductor.«transition-core».formal.Base
 
 項目の識別、保留と選択は process 内の局所状態である。ID は caller が与え、永続 ID を
 意味しない。選択と除去は別操作とし、選択は send 開始・配送を意味しない。
+単独 operator 選択は caller が確認した適格性と、競合のない事前状態に限る。
 部分選択、選択前の queue 候補生成、実行層、永続化と復元は未接続である。
 -/
 namespace ConductorTransitionContract
@@ -24,6 +25,8 @@ structure HoldItem (Id : Type) where
   kind : HoldKind
   /-- trigger でない項目は通常 queue の stall 選択に使わない。 -/
   trigger : Bool := true
+  /-- 非 idle かつ既定 byte 上限内であることを、caller が項目の入力から確認した値。 -/
+  operatorEligible : Bool := false
   deriving DecidableEq, Repr
 
 /-- 本モデルで種類が分かる trigger 項目だけを held に移す。 -/
@@ -64,6 +67,16 @@ def allHeldDomain {Id : Type} (state : HoldState Id) (maxTurns : Nat) : Bool :=
   !state.enabled && state.queue.isEmpty && !state.held.isEmpty &&
     state.held.all (fun item => item.kind == .worker) &&
     (maxTurns == 0 || state.autonomousTurns < maxTurns)
+
+/--
+通常 queue に単独の trigger operator message があり、held に競合候補がない領域。
+項目の `operatorEligible` は caller が本文と idle policy を事前に調べた入力であり、
+event の byte 制限が検査済みであることは別の `holdSelect` 引数で表す。
+-/
+def singleOperatorDomain {Id : Type} (state : HoldState Id) : Bool :=
+  !state.enabled && state.held.isEmpty && match state.queue with
+    | [item] => item.kind == .operatorInput && item.trigger && item.operatorEligible
+    | _ => false
 
 /-- hold 中、単一の trigger stall が通常 queue にある場合の狭い選択領域。 -/
 def singleStallDomain {Id : Type} (state : HoldState Id) : Bool :=

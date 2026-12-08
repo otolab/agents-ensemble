@@ -35,6 +35,19 @@ structure Candidate where
   state : ConductorState Json jsonAssumption
   lastFailureClass : Option Json
 
+/-- mode は局所状態の値であり、実行停止の原因ではない。 -/
+def shutdownModeJson : ShutdownMode → Json
+  | .close => toJson "close"
+  | .exit => toJson "exit"
+  | .signal => toJson "signal"
+
+/-- fixture の mode を検証する。 -/
+def parseShutdownMode : String → Except String ShutdownMode
+  | "close" => pure .close
+  | "exit" => pure .exit
+  | "signal" => pure .signal
+  | _ => throw "invalid shutdown mode"
+
 /-- 分類を除く conductor 状態の射影。 -/
 def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json)
     (includeHold : Bool) : Json :=
@@ -46,7 +59,9 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
     ("attentionAttempt", optionalJson toJson s.attentionAttempt),
     ("started", optionalJson toJson s.started),
     ("lastFailureClass", optionalJson id failureClass),
-    ("shutdown", toJson s.shutdown),
+    ("shutdown", toJson (isShutdown s)),
+    ("shutdownMode", optionalJson shutdownModeJson s.shutdownMode),
+    ("executionShutdownObserved", toJson s.executionShutdownObserved),
     ("inboxBlocked", toJson s.inboxBlocked)] ++
     if includeHold then [("dispatchHold", toJson s.hold.enabled),
       ("queue", toJson (s.hold.queue.map (·.id))),
@@ -69,6 +84,9 @@ def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
     | .stallSelected id => [Json.mkObj [("type", toJson "heldSelected"), ("ids", toJson [id]),
         ("source", toJson "permission.stall"), ("remaining", toJson ([] : List Nat)), ("fromHeld", toJson false)],
       Json.mkObj [("type", toJson "scheduled"), ("ids", toJson [id]), ("source", toJson "permission.stall")]]
+    | .operatorSelected id => [Json.mkObj [("type", toJson "heldSelected"), ("ids", toJson [id]),
+        ("source", toJson "operator"), ("remaining", toJson ([] : List Nat)), ("fromHeld", toJson false)]]
+    | .stopExecution => [Json.mkObj [("type", toJson "stopExecution")]]
     | .selectionBlocked => [Json.mkObj [("type", toJson "selectionBlocked")]]
     | .selectionWithHeldSuppressed | .selectionUnmodelled => []) ++
     (t.observations.map fun
@@ -80,7 +98,9 @@ def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
       ("failureClass", optionalJson (·.value) failureClass)]
     | .reconnectResult attempt success => Json.mkObj [
       ("type", toJson "reconnect.result"), ("attempt", toJson attempt),
-      ("succeeded", toJson success)]))
+      ("succeeded", toJson success)]
+    | .operatorScheduled id => Json.mkObj [("type", toJson "scheduled"),
+      ("ids", toJson [id]), ("source", toJson "operator")]))
 
 /-- 直近結果の attempt と三値を候補ごとに公開する。 -/
 def lastResultJson (s : ConductorState Json jsonAssumption) : Json :=
@@ -96,7 +116,7 @@ def nextFailureClass (previous : Option Json)
     match observation with
     | .result _ .completed _ => none
     | .result _ _ failureClass => failureClass.map (·.value)
-    | .dispatched _ _ | .reconnectResult _ _ => current) previous
+    | .dispatched _ _ | .reconnectResult _ _ | .operatorScheduled _ => current) previous
 
 /-- inbox item の識別子と payload の射影。 -/
 def inboxItemJson (item : InboxItem Nat Json jsonAssumption) : Json :=
@@ -160,7 +180,16 @@ def holdItem (id : Nat) (event : Json) : Except String (HoldItem Nat) := do
   let trigger := match event.getObjVal? "dispatchMode" with
     | .ok (.str mode) => mode == "" || mode == "trigger"
     | _ => true
-  return ⟨id, kind, trigger⟩
+  let operatorEligible := if kind == .operatorInput then
+    let text := match event.getObjValAs? String "operatorInput" with
+      | .ok text => some text
+      | .error _ => (event.getObjValAs? String "text").toOption
+    let nonIdle := (event.getObjValAs? String "delivery").toOption != some "idle"
+    match text with
+    | some text => nonIdle && text.toList.all (fun c => c.toNat < 128) && text.length ≤ 1048576
+    | none => false
+    else false
+  return { id := id, kind := kind, trigger := trigger, operatorEligible := operatorEligible }
 
 /-- 入力位置ごとに与えた参照 ID を使う。内容の等しさから同一性を推測しない。 -/
 def holdItems (refs values : Json) : Except String (List (HoldItem Nat)) := do
@@ -186,6 +215,10 @@ def initialConductor (ids initial : Json) (mapping : Option Json) : Except Strin
       | .ok gates => do
         let values ← gates.getArr?
         pure (!values.isEmpty)
+  let shutdownMode ← match initial.getObjVal? "shutdownMode" with
+    | .ok (.str mode) => some <$> parseShutdownMode mode
+    | .error _ | .ok .null => pure none
+    | _ => throw "invalid initial shutdown mode"
   let executionStopped ← match initial.getObjVal? "executionShutdownObserved" with
     | .ok value => fromJson? value
     | .error _ => pure false
@@ -204,7 +237,7 @@ def initialConductor (ids initial : Json) (mapping : Option Json) : Except Strin
         | .error _ => pure 0
       pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
   return { lease := none, agentAvailable := available, attentionAttempt := attention,
-           shutdown := present initial "shutdownMode" || executionStopped, inboxBlocked := inboxBlocked,
+           shutdownMode := shutdownMode, executionShutdownObserved := executionStopped, inboxBlocked := inboxBlocked,
            hold := hold }
 
 /-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
@@ -226,10 +259,19 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
       | .ok value => pure value
       | .error _ => return none
     if maxTurns > 9007199254740991 then return none
-    if !state.shutdown && !state.inboxBlocked &&
-        (allHeldDomain state.hold maxTurns || singleStallDomain state.hold) then
-      return some [stepConductor state (.holdSelect maxTurns)]
+    let defaultByteLimit := match input.getObjVal? "maxOperatorInputBytes" with
+      | .error _ => true
+      | .ok _ => false
+    let operatorDomain := defaultByteLimit && singleOperatorDomain state.hold
+    if !isShutdown state && !state.inboxBlocked &&
+        (allHeldDomain state.hold maxTurns || singleStallDomain state.hold || operatorDomain) then
+      return some [stepConductor state (.holdSelect maxTurns defaultByteLimit)]
     else return none
+  else if kind == "session.shutdown" then
+    let mode ← parseShutdownMode (← event.getObjValAs? String "mode")
+    return some [stepConductor state (.shutdownRequested mode)]
+  else if kind == "session.executionShutdownObserved" then
+    return some [stepConductor state .executionShutdownObserved]
   else if kind == "send.requested" then
     let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
     let value ← field event "payload"
