@@ -1,5 +1,31 @@
 # @agents-ensemble/cli
 
+## 0.29.0
+
+### Minor Changes
+
+- d4327d3: Add CLI access to Pi conductor work units and snapshot transcript ranges, including same-snapshot multi-page output. Reuse the core transcript parsing path while preserving existing session export and messages behavior.
+- 9e2732e: Pi conductor と operator-agent の compaction を、直近の履歴を保持する 3 段階の work-state 更新に変更します。旧 `chunkTokens` は互換性のため受理しますが適用されないため、設定から削除してください。`enabled: false` は Pi 標準の compaction を使います。段ごとの推定・provider usage を診断表示します。
+
+### Patch Changes
+
+- Updated dependencies [210cec2]
+- Updated dependencies [2600cf0]
+- Updated dependencies [1816ee1]
+- Updated dependencies [0709177]
+- Updated dependencies [2250b14]
+- Updated dependencies [8680be1]
+- Updated dependencies [c420a1f]
+- Updated dependencies [d548ac8]
+- Updated dependencies [5961b38]
+- Updated dependencies [b2a2050]
+- Updated dependencies [de73207]
+- Updated dependencies [d4327d3]
+- Updated dependencies [e10b080]
+- Updated dependencies [9e2732e]
+  - @agents-ensemble/core@0.29.0
+  - @agents-ensemble/operator-agent@0.9.0
+
 ## 0.28.0
 
 ### Patch Changes
