@@ -256,7 +256,9 @@ ensemble models diff --provider litellm --json
 
 `add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は省略時 user で、project へ書く場合は `--target project` を指定します。project は `conductor.pi.projectDir`（既定 `<repoRoot>/.ensemble/pi`）、user は `conductor.pi.agentDir`（既定 `~/.ensemble/pi`）にある `models.json` です。
 
-既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。LiteLLM の `supported_reasoning_efforts: null` または省略は不明として map を作らず、既存の手編集値も残します。`[]` は既知の空集合なので `thinkingLevelMap` の全 level を `null` にしますが、それだけでは `reasoning: false` を設定しません。`supports_reasoning: false` は schema default と明示値を response 上で区別できないため、否定の根拠に使いません。`supports_reasoning: true` は `reasoning: true` に反映し、effort list が不明なら既存の level map は保持します。`contextWindow`、model 名、`maxTokens`、`cost`、header など既存の項目は refresh でも保持します。
+既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。保存先のモデルが別の層に隠れていても、その明示値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
+
+LiteLLM の `supported_reasoning_efforts: null` または省略は不明として map を作らず、既存の手編集値も残します。`[]` は既知の空集合なので `thinkingLevelMap` の全 level を `null` にしますが、それだけでは `reasoning: false` を設定しません。`supports_reasoning: false` は schema default と明示値を response 上で区別できないため、否定の根拠に使いません。`supports_reasoning: true` は `reasoning: true` に反映し、effort list が不明なら既存の level map は保持します。
 
 `models add` と非推奨の `models sync` が同期する field は次のとおりです。実装では endpoint と provider ごとに source を登録し、Pi field・追加時の扱い・refresh 対象を一つの field registry で管理します。
 
@@ -264,6 +266,8 @@ ensemble models diff --provider litellm --json
 |---|---|---|---|
 | OpenAI 互換 `GET /v1/models` | `data[].id` | `id` | 明示選択した ID を保存。LiteLLM group metadata の join key にも使う |
 | OpenAI 互換 `GET /v1/models` | `data[].max_input_tokens`（provider が返す場合） | `contextWindow` | 正の安全な整数だけ。新規追加時に設定し、既存行の refresh では更新しない |
+| OpenAI 互換 `GET /v1/models` | `data[].max_output_tokens`（provider が返す場合） | `maxTokens` | provider ID によらず、正の安全な整数を新規追加時に設定。refresh では明示値がない場合だけ補完 |
+| LiteLLM (`provider: litellm`) `GET /model_group/info` | `data[].max_output_tokens` | `maxTokens` | `/v1/models` に有効値がない場合、ID が完全一致する group の正の安全な整数を使う。refresh では明示値がない場合だけ補完 |
 | Magpie `GET /v1/models` 拡張 | `reasoning` | `reasoning` | boolean を保存。省略時は effort 一覧から推定 |
 | Magpie `GET /v1/models` 拡張 | `supported_reasoning_levels`（`{ effort }[]`）または `reasoning_levels`（`string[]`） | `thinkingLevelMap` | Pi native の `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` を完全一致で対応。provider 値 `none` は `off` に対応し、未対応 level は `null` |
 | LiteLLM (`provider: litellm`) `GET /model_group/info` | `data[].model_group` | — | `/v1/models` の `id` と完全一致する行だけを結合し、追加対象 ID は増やさない。reasoning fieldを含む応答で一致しない追加対象があれば、理由を推定せず warning を出す |
@@ -288,7 +292,9 @@ LiteLLM v1.108.3 では、`/v1/models` は caller の key/team alias に応じ�
 
 `model_group` と `/v1/models` の `id` を結合しても、`/v1/models` にないgroupは追加しません。必要なreasoning fieldが `/model_group/info` にあるため、Codex 専用catalogを読む必要はありません。
 
-`models add` / `models sync` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。新しい API client は不要です。追加 endpoint の取得失敗・不正な response は warning に記録し、従来の `/v1/models` による追加処理を続けます。この場合 reasoning metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
+`models add` / `models sync` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。追加 endpoint の取得失敗・不正な response は warning に記録し、`/v1/models` の有効な出力上限を含む追加処理を続けます。この場合 group 由来の metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
+
+`litellm-local` など別名の provider でも `/v1/models` に出力上限があれば取り込みます。ただし provider 名や URL から LiteLLM と推定して補助 endpoint を呼ぶことはありません。別名で `/model_group/info` にしか値がない場合は自動取得できないため、必要なら `models.json` に手動で設定してください。
 
 LiteLLM の `supported_reasoning_efforts` は Pi の `thinkingLevelMap` に同期します。以下は現行実装の同期対象外です。
 
@@ -296,13 +302,12 @@ LiteLLM の `supported_reasoning_efforts` は Pi の `thinkingLevelMap` に同�
 |---|---|---|
 | LiteLLM `GET /model_group/info` | `supports_fast_mode` | Pi の `models.json` に対応する fast-mode field がない |
 | LiteLLM `GET /model_group/info` | `input_cost_per_token` / `output_cost_per_token` | Pi の `cost` に必要な cache read / write 単価がこの response にない。欠損を 0 として書くと cost estimate を誤らせる |
-| LiteLLM `GET /model_group/info` | `max_output_tokens` | Pi の `maxTokens` に自動同期しない。既存の出力上限設定を維持する |
 | LiteLLM `GET /model_group/info` / provider catalog（値がある場合） | `providers`、`mode`、`name` / `display_name`、`description`、modalities、その他 capability flags | conductor の reasoning validation に使わず、Pi field への写像も定めていない |
 | — | 独立した efficiency metric | この同期では対応する source field と Pi field の mapping を定義していない |
-| OpenAI 互換 `GET /v1/models` | `max_output_tokens`、`owned_by`、`created` | 出力上限や表示 metadata の自動変更はこの同期対象外。既存 Pi 設定を保持する |
+| OpenAI 互換 `GET /v1/models` | `owned_by`、`created` | 表示 metadata は同期しない |
 | Codex 用 `GET /v1/models?client_version=...` | `models[]` | `/model_group/info` が必要な LiteLLM reasoning effort を提供するため、Codex 固有 catalog を別途取り込まない |
 
-Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https://github.com/yetone/magpie/blob/main/docs/integrating.md)、[`GET /v1/models` route](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L914-L916)、[row の metadata fields](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1263-L1284)、[response envelope](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1645-L1649)、[reasoning catalog test](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway_test.go#L987-L1065)で確認できます。reasoning field を返さない provider は従来どおり ID と `max_input_tokens` 由来の `contextWindow` だけを同期します。
+Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https://github.com/yetone/magpie/blob/main/docs/integrating.md)、[`GET /v1/models` route](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L914-L916)、[row の metadata fields](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1263-L1284)、[response envelope](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1645-L1649)、[reasoning catalog test](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway_test.go#L987-L1065)で確認できます。reasoning field を返さない provider でも、ID と、取得できた token 上限は同期します。
 
 従来の `models sync` は非推奨ですが、互換性のため少なくとも 1 リリースは利用できます。比較には `models diff`、追加には `models add` を使ってください。複数 ID を追加する `sync --add first --add second` は `add first second` に移行できます。どちらも全 ID を検証してから書き込み、書込先の省略時は user です。
 
@@ -311,7 +316,7 @@ Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https:
 | フィールド | `sync --json` | `diff --json` |
 |---|---|---|
 | `provider` | provider ID の文字列 | 同じ |
-| `apiOnly` | `{ id, maxInputTokens?, reasoning?, thinkingLevelMap? }` の配列 | ID の文字列配列 |
+| `apiOnly` | `{ id, maxInputTokens?, maxOutputTokens?, reasoning?, thinkingLevelMap? }` の配列 | ID の文字列配列 |
 | `jsonOnly` / `shared` | ID の文字列配列 | 同じ |
 | `added` / `skipped` | 追加・スキップした ID の文字列配列 | なし |
 | `refreshed` | metadata を更新した ID の文字列配列 | なし |
@@ -328,7 +333,9 @@ user の `models.json` に追加しても、project の同じ provider に `mode
 
 これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / 旧 `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
 
-API が `max_input_tokens` を返す場合は、追加する Pi model の `contextWindow` にその整数値を設定します。Pi の `contextWindow` はモデルの入力コンテキスト上限として使われます。この値は provider が返した上限の取り込みであり、Pi の出力上限 `maxTokens` は設定しません。endpoint 側の値が不正または欠落していれば `contextWindow` は省略され、Pi の既定値が使われます。
+API が正の安全な整数の `max_input_tokens` / `max_output_tokens` を返す場合は、それぞれ新規 Pi model の `contextWindow` / `maxTokens` に設定します。小数表記でも整数値であれば受け入れます。不正または欠落した値は省略され、Pi の既定値が使われます。ただし custom model のセッション範囲抽出では、既定値ではなく両上限の明示設定が必要です。
+
+取得した出力上限は縮小せずに保存します。LiteLLM group の出力上限は deployment 間の最大値であり、すべての deployment に安全な上限とは限りません。必要に応じて provider の実効上限と照合し、`models.json` を調整してください（[出力上限の照合](session-metrics.md#34-context-compaction-回数)）。また、セッション範囲抽出の入力予算は `contextWindow - maxTokens` なので、出力上限が大きいほど入力に使える余地は減り、余地が不足すると抽出はエラーになります。
 
 追加内容は、次回の `ensemble models list --provider <id>` で読み直されます。新しい conductor session でも create / resume 時に `models.json` が読み込まれます。実行中 session は hot reload しません。
 

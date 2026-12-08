@@ -114,6 +114,32 @@ describe('ensemble models catalog CLI', () => {
     expect(list.stderr).toContain('team 設定');
   });
 
+  it('adds and refreshes missing output limits through the CLI without overwriting explicit values', async () => {
+    await setRemoteModels([
+      { id: 'new-model', max_input_tokens: 922000, max_output_tokens: 128000 },
+      { id: 'missing-limit', max_output_tokens: 4096 },
+      { id: 'manual-limit', max_output_tokens: 8192 },
+    ]);
+    const modelsPath = join(repoRoot, 'project-pi', 'models.json');
+    const config = JSON.parse(await readFile(modelsPath, 'utf8'));
+    config.providers.litellm.models = [
+      { id: 'missing-limit', contextWindow: 64000 },
+      { id: 'manual-limit', contextWindow: 64000, maxTokens: 1024 },
+    ];
+    await writeFile(modelsPath, JSON.stringify(config));
+    const added = run('add', 'new-model', '--provider', 'litellm', '--target', 'project', '--json');
+    expect(added.status).toBe(0);
+    expect(JSON.parse(added.stdout).added).toEqual(['new-model']);
+    const refreshed = run('add', 'missing-limit', 'manual-limit', '--provider', 'litellm', '--target', 'project', '--refresh-metadata', '--json');
+    expect(refreshed.status).toBe(0);
+    expect(JSON.parse(refreshed.stdout)).toMatchObject({ refreshed: ['missing-limit'], skipped: ['manual-limit'] });
+    expect(JSON.parse(await readFile(modelsPath, 'utf8')).providers.litellm.models).toEqual([
+      { id: 'missing-limit', contextWindow: 64000, maxTokens: 4096 },
+      { id: 'manual-limit', contextWindow: 64000, maxTokens: 1024 },
+      { id: 'new-model', contextWindow: 922000, maxTokens: 128000 },
+    ]);
+  });
+
   it('imports Magpie /v1/models reasoning metadata and refreshes only API-supplied fields', async () => {
     const catalog = JSON.parse(
       await readFile(
@@ -143,6 +169,7 @@ describe('ensemble models catalog CLI', () => {
       {
         id: 'openai/limited-reasoning',
         contextWindow: 9216,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -157,6 +184,7 @@ describe('ensemble models catalog CLI', () => {
       {
         id: 'openai/medium-reasoning',
         contextWindow: 8192,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: null,
@@ -214,6 +242,7 @@ describe('ensemble models catalog CLI', () => {
         id: 'openai/limited-reasoning',
         name: 'Hand edited name',
         contextWindow: 12345,
+        maxTokens: 2048,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -275,6 +304,7 @@ describe('ensemble models catalog CLI', () => {
       {
         id: 'gpt-6.1-terra',
         contextWindow: 196608,
+        maxTokens: 32768,
         reasoning: true,
         thinkingLevelMap: {
           off: 'none',
@@ -289,6 +319,7 @@ describe('ensemble models catalog CLI', () => {
       {
         id: 'gpt-6.1-plain',
         contextWindow: 65536,
+        maxTokens: 8192,
       },
       {
         id: 'gpt-6.1-false-empty-efforts',
@@ -346,7 +377,7 @@ describe('ensemble models catalog CLI', () => {
       await readFile(join(repoRoot, 'project-pi', 'models.json'), 'utf8'),
     );
     expect(projectModels.providers.litellm.models).toEqual([
-      { id: 'team-key-alias', contextWindow: 65536 },
+      { id: 'team-key-alias', contextWindow: 65536, maxTokens: 8192 },
     ]);
   });
 
