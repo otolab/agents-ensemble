@@ -98,7 +98,7 @@ backend を選んだ後の主経路は共通です。リポジトリのディレ
 
 `ensemble doctor check` は設定を変更しない非対話診断です。team profile や Issue session を読み込まず、conductor backend / 認証情報の有無、worker adapter / CLI の PATH 前提、secret を含まない許可済み config 項目を確認します。merged config の `acp.tags` と `acp.models` も表示し、参照先が存在しない mapping は失敗として報告します。profile は読まないため、どの worker がその mapping を選ぶかは未確認です。未対応 tag は `default` mapping、なければ preset native default へ委譲されます。ACP model ID の外部 runtime での存在や worker CLI の認証、GitHub のログイン状態は検証しません。
 
-Pi conductor と extraction / compaction の各モデルは settings / models のローカル選択を検査し、専用設定か継承かを表示します。extraction の未指定時は起動時に解決された conductor model を継承します。compaction の未指定時は直近 assistant 履歴のモデル、なければ live session model に委ねるため、静的に実効モデルは確定しません。`conductor.pi.compaction.enabled: false` は ensemble の専用 compaction を無効にし Pi 標準へ委譲します。専用 auxiliary model の不存在、virtual、custom model の明示上限不足や不正な上限は確定できれば失敗として報告します。Pi user 定義の一部は実行時 registry の既定値が必要で未確認になります。`skipped` は無効・対象外・実行時依存・情報不足を含み、すべて正常という意味ではありません。
+Pi conductor と extraction / compaction の各モデルは settings / models のローカル選択を検査し、専用設定か継承かを表示します。extraction の未指定時は起動時に解決された conductor model を継承します。compaction の未指定時は直近 assistant 履歴のモデル、なければ live session model に委ねるため、静的に実効モデルは確定しません。`conductor.pi.compaction.enabled: false` は ensemble の専用 compaction を無効にし Pi 標準へ委譲します。専用 auxiliary model の不存在、virtual、custom model の明示上限不足や不正な上限は確定できれば失敗として報告します。extraction では `contextWindow` が `maxTokens` 以下で入力予算がない場合も失敗です。Pi user 定義の一部は実行時 registry の既定値が必要で未確認になります。`skipped` は無効・対象外・実行時依存・情報不足を含み、すべて正常という意味ではありません。
 
 builtin Pi worker の model judge は別設定の形式とローカル catalog の手掛かりを確認しますが、実行時 registry や authorizer の有効化は保証しません。静的な成功は実認証・モデル呼出しや、抽出入力・compaction 履歴が収まることを保証しません。追加のモデル静的調査は credential や theme を読み取らず、extension を実行しません（従来の認証チェックは別です）。
 

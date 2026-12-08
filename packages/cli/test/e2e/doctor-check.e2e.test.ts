@@ -169,6 +169,20 @@ describe('ensemble doctor check e2e', () => {
     expect(missingText.exitCode).toBe(1);
     expect(missingText.stdout).toContain('local/aux');
     expect(missingText.stdout).toContain('contextWindow / maxTokens 明示値が不足');
+    await writeFile(join(project, 'models.json'), JSON.stringify({ providers: { local: { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'aux', contextWindow: 8000, maxTokens: 500 }], modelOverrides: { aux: { maxTokens: 8000 } } } } }));
+    const zeroBudget = await runEnsembleCli(['doctor', 'check', '--json', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    const zeroReport = JSON.parse(zeroBudget.stdout);
+    expect(zeroBudget.exitCode).toBe(1);
+    expect(zeroReport.checks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'conductor.extractionModel', status: 'fail', details: expect.objectContaining({ reason: 'insufficient_input_budget', provider: 'local', model: 'aux' }), summary: expect.stringContaining('入力予算がありません') }),
+      expect.objectContaining({ id: 'conductor.compactionModel', status: 'ok' }),
+    ]));
+    expect(zeroReport.nextActions).toEqual(expect.arrayContaining([expect.stringContaining('contextWindow を maxTokens より大きく')]));
+    const zeroText = await runEnsembleCli(['doctor', 'check', '--repo-root', repoRoot], { env, timeoutMs: 30_000 });
+    expect(zeroText.exitCode).toBe(1);
+    expect(zeroText.stdout).toContain('local/aux');
+    expect(zeroText.stdout).toContain('contextWindow が maxTokens 以下のため入力予算がありません');
+    expect(zeroText.stdout).toContain('contextWindow を maxTokens より大きく');
   });
 
   it('runs non-TTY basic checks without starting a model or the fake worker CLI', async () => {

@@ -76,6 +76,38 @@ describe('Pi auxiliary model diagnostics', () => {
     expect(result.compaction).toMatchObject({ status: 'fail', details: { reason: 'virtual' } });
   });
 
+  it('rejects only extraction when effective positive limits leave no input budget', async () => {
+    const f = await fixture();
+    f.config.conductor.model = 'openai/gpt-4o';
+    f.config.conductor.pi!.extraction = { model: 'local/aux' };
+    f.config.conductor.pi!.compaction = { model: 'local/aux' };
+    const provider = { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'aux', contextWindow: 512, maxTokens: 512 }] };
+    await f.models({ local: provider });
+    let result = await f.check();
+    expect(result.extraction).toMatchObject({ status: 'fail', summary: expect.stringContaining('入力予算がありません'), action: expect.stringContaining('contextWindow を maxTokens より大きく'), details: { selection: 'dedicated', reason: 'insufficient_input_budget', provider: 'local', model: 'aux' } });
+    expect(result.compaction.status).toBe('ok');
+
+    f.config.conductor.model = 'local/aux';
+    delete f.config.conductor.pi!.extraction;
+    await f.models({ local: { ...provider, modelOverrides: { aux: { maxTokens: 513 } } } });
+    result = await f.check();
+    expect(result.extraction).toMatchObject({ status: 'fail', details: { selection: 'inherited_conductor', reason: 'insufficient_input_budget' } });
+    expect(result.compaction.status).toBe('ok');
+
+    await f.models({ local: { ...provider, modelOverrides: { aux: { maxTokens: 511 } } } });
+    result = await f.check();
+    expect(result.extraction).toMatchObject({ status: 'ok', details: { selection: 'inherited_conductor' }, summary: expect.stringContaining('入力依存の成功は未確認') });
+    await f.models({ local: { ...provider, modelOverrides: { aux: { maxTokens: 0 } } } });
+    expect((await f.check()).extraction).toMatchObject({ status: 'fail', details: { reason: 'invalid_limits' } });
+  });
+
+  it('detects a zero budget even when user registry defaults are unavailable', async () => {
+    const f = await fixture();
+    f.config.conductor.model = 'openai/custom';
+    await writeFile(join(f.user, 'models.json'), JSON.stringify({ providers: { openai: { models: [{ id: 'custom', contextWindow: 512, maxTokens: 512 }] } } }));
+    expect((await f.check()).extraction).toMatchObject({ status: 'fail', details: { selection: 'inherited_conductor', reason: 'insufficient_input_budget' } });
+  });
+
   it('rejects a virtual inherited conductor and reports unreadable versus malformed resources', async () => {
     const f = await fixture();
     f.config.conductor.model = 'local/router';

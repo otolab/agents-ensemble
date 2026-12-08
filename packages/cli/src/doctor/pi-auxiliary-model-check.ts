@@ -30,6 +30,16 @@ export interface PiAuxiliaryModelDetails {
 }
 type Result = { status: Status; summary: string; action?: string; details: PiAuxiliaryModelDetails };
 
+class ExtractionInputBudgetError extends Error {}
+
+// Call only after positive integer validation. This is the input-independent
+// necessary condition; the runtime still checks the actual estimated input.
+function assertExtractionInputBudget(model: { contextWindow: unknown; maxTokens: unknown }): void {
+  if (typeof model.contextWindow === 'number' && typeof model.maxTokens === 'number' && model.contextWindow <= model.maxTokens) {
+    throw new ExtractionInputBudgetError();
+  }
+}
+
 /** Inspect only configuration and the static catalog; never create a Pi runtime. */
 export async function checkPiAuxiliaryModels(input: {
   repoRoot: string;
@@ -92,13 +102,18 @@ export async function checkPiAuxiliaryModels(input: {
       // first, as runtime does, and inspect limits even if registry defaults are unknown.
       if (definition && (definition.api ?? config?.api) === 'pi-virtual') assertPiAuxiliaryPhysicalModel('pi-virtual', usage);
       assertPiAuxiliaryCustomLimits(resources.models, provider, modelId, usage);
-      if (definition) assertPiAuxiliaryPositiveLimits({
-        contextWindow: override?.contextWindow !== undefined ? override.contextWindow : definition.contextWindow,
-        maxTokens: override?.maxTokens !== undefined ? override.maxTokens : definition.maxTokens,
-      }, usage);
+      if (definition) {
+        const limits = {
+          contextWindow: override?.contextWindow !== undefined ? override.contextWindow : definition.contextWindow,
+          maxTokens: override?.maxTokens !== undefined ? override.maxTokens : definition.maxTokens,
+        };
+        assertPiAuxiliaryPositiveLimits(limits, usage);
+        if (details.usage === 'extraction') assertExtractionInputBudget(limits);
+      }
       const { details: model, api } = resolvePiStaticModelInfoFromResources({ modelId: requested }, resources);
       assertPiAuxiliaryPhysicalModel(api, usage);
       assertPiAuxiliaryPositiveLimits(model, usage);
+      if (details.usage === 'extraction') assertExtractionInputBudget(model);
       const safeProvider = displayModelReference(model.provider);
       const safeModel = displayModelReference(model.id);
       const resolvedDetails = { ...details, provider: safeProvider, model: safeModel };
@@ -118,6 +133,14 @@ export async function checkPiAuxiliaryModels(input: {
       if (error instanceof PiAuxiliaryModelError) {
         const reason = error.code === 'virtual' ? 'virtual model は使用不可' : error.code === 'missing_limits' ? 'custom model の contextWindow / maxTokens 明示値が不足' : 'contextWindow / maxTokens は正の安全な整数が必要';
         return { status: 'fail', summary: `Pi ${details.usage} model ${reference}（${label}）は使用できません: ${reason}。`, action: `${details.source} と Pi models.json のモデルおよび上限を確認してください。`, details: { ...identified, reason: error.code } };
+      }
+      if (error instanceof ExtractionInputBudgetError) {
+        return {
+          status: 'fail',
+          summary: `Pi extraction model ${reference}（${label}）は contextWindow が maxTokens 以下のため入力予算がありません。`,
+          action: `${details.source} と Pi models.json の model / modelOverrides の上限を確認し、contextWindow を maxTokens より大きくしてください。`,
+          details: { ...identified, reason: 'insufficient_input_budget' },
+        };
       }
       if (error instanceof PiModelSelectionError) {
         // An inherited selection that cannot start is not an independent model.
