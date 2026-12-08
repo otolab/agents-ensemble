@@ -24,7 +24,7 @@ CONDUCTOR_TRACE_REPORT=./conductor-trace-report.json \
 
 #899 の旧固定点は `64ebef70…` と統合 tree `1cbbd897…` に基づく。旧 tree を展開する runner と歴史的依存の照合は廃止したため、現在のコマンドでは旧固定点を再現しない。旧記録は #899 と当時の commit を参照する。
 
-プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
+プロトコルの対応 domain は、conductor の `send.requested` / `send.started` / `send.result` / ID 指定の `recovery.confirm` / `reconnect.requested` / `reconnect.result` / `agent.availability`、対応表付き fixture の `dispatchHold.set` / `dispatchHold.buffer` と後述の狭い `dispatch.schedule`、inbox の `inbox.accept` / `inbox.restore` / `inbox.batch.start`（`restartRecovery`）に限る。対応 event の oracle 出力は候補別射影を含む `calculated`、未対応は `unsupported`、その後の連続性喪失は `unmapped` とする。adapter は候補射影が異なる段を `unmapped` と報告するが、候補自体は後続に進める。理由文字列だけで `calculated` を `unmapped` に変更することは認めない。不正な status は出力破損であり、意味上の未接続ではない。conductor は `startSend` / `startReconnect` action と `dispatched` / `send.result` / `reconnect.result` observation、inbox は `persistInboxItem` / `startInboxBatchSend` action の型・ID・field を検査する。型が合う値の違いは `different` として扱う。この domain は adapter の範囲であり、下部契約一般の全域的な性質ではない。
 
 【仮定・指定範囲の有限検査】非完了の TS result は failed / unknown のどちらとも確定せず、Lean oracle は受理時に両方の次状態を保持し、後続 event をそれぞれ適用する。未受理 result は分岐しない。各候補の ID・前段の親 ID・lastResult attempt / outcome・state / effect を出力し、親を辿って履歴を確認する。ID の位置や大小を意味上の対応に使わず、attempt は fixture の ID 表で対応させる。adapter は TS の result observation から最後に観測した attempt と完了 / 非完了を候補と比べ、分類そのものは推測しない。前段にあった候補に後継がない場合は意味差として報告し、存在しない親への参照は形式エラーにする。`candidateContinuity` は親に後継があるかだけを示し、候補分類の完全性や親子の結果保持の証明ではない。
 
@@ -101,6 +101,27 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 【射影で落とす観測】固定 TS snapshot は完全な state・順序付き effect を wire で保持するが、比較射影は queue・pending reconnect・hold・retry・時計・token・数値 lease ID・通知・実行層を表さない。shutdown gate は `shutdownMode` の有無と `executionShutdownObserved` の OR であり、二つの理由・観測の違いは失う。従来は後者を初期・比較射影から落としていたため、[不足を記録](https://github.com/otolab/agents-ensemble/issues/1055#issuecomment-7474604150)したうえで、reconnect 要求の拒否条件を正しく比較できるよう射影を訂正した。これは照合器の入力不足であり、契約と実装の意味差ではない。shutdown の遷移や runtime 接続を追加したのではない。通常 JSON は不在と undefined を null にまとめ、payload の参照同一性を表さない。ID は fixture 内の一対一表に限る。send の failureClass・lastFailureClass・候補の親／attempt／三値は引き続き保持する。今回の send 共通射影・分類未接続、inbox の限定射影は変更していない。これらの区別は一致の根拠に含めない。
 
+## #1071：hold の変更前後
+
+【指定範囲の有限検査】変更前 `/tmp/issue-1071-before.json` と変更後 `/tmp/issue-1071-after.json` は凍結4 TS・既存33段を共有する。TS snapshot は **33/33 → 33/33**、Lean 射影の equal / different / unsupported / unmapped は **21 / 0 / 4 / 8 → 27 / 0 / 2 / 4**。ID・段ごとの比較で変化したのは次の6段だけ。追加 `hold-permission-stall` は別集計で **TS snapshot 3/3、Lean 3 / 0 / 0 / 0**。これらは局所観測の有限例であり、進行性・配送・全域同値を示さない。
+
+| fixture / 段 | 前 → 後 | 入力、状態・effect の比較、領域と未接続 |
+|---|---|---|
+| `dispatch-hold-set-release` 1 | unsupported → equal | hold ON、queue / held 空。flag・所在・enabled 通知を比較。選択なし。 |
+| 同 2 | unmapped → equal | hold OFF。flag・空の所在・released 通知と flushed 0 を比較。 |
+| `held-item-release-and-reselection` 1 | unsupported → equal | hold ON、初期 queue に ID 1。flag・ID 1 の所在と通知を比較。選択なし。 |
+| 同 2 | unmapped → equal | caller が別参照 ID 2 を含む queue を buffer に渡す。queue 空・held `[2]`・updated / 件数を比較。初期の ID 1 と ID 2 を同一視しない。driver の呼び順自体は未接続。 |
+| 同 3 | unmapped → equal | hold OFF。held `[2]` は残り、released の held / flushed count 1 を比較。解除は消費・配送ではない。 |
+| 同 4 | unmapped → equal | hold OFF・queue 空・held `[2]` worker・turn 0 / max 5・停止 gate なしという事前 D に入る。held `[2]` の保持、選択 action の ID・source・remaining・fromHeld と、scheduled observation の ID・source を別々に比較。開始・消費・配信は未接続。 |
+
+追加 stall 3段は hold ON、worker と stall の buffer、hold ON のまま通常 queue の単独 stall を選択。worker は held に残り、選択結果と scheduled observation の stall ID を別々に比較する。単独 trigger stall の局所選択であり、他の通常 queue 競合・複数 stall や無限実行での配送を示さない。
+
+【入力・領域・結果を分離】`holdRefs` は初期 queue / held と buffer 入力位置ごとの fixture ローカル Nat ID を指定し、adapter は TS object 参照と ID の一対一性と列長を検査する。同じ内容の別 object を別 ID とし、再生後の位置・選択で同じ参照を追う。Lean は状態を独立再生し、TS 中間状態や選択結果を注入しない。まず写像可能な非負安全整数 `maxTurns` と既知の種類を要求し、事前状態から [BRIDGE の D](BRIDGE.md#dispatch-hold-と狭い選択領域1071) または単独 stall 領域を判定し、その後に結果を比較する。範囲外の部分選択は理由付き `unsupported`、後続は `unmapped`。選択入力の数値を写せない場合や buffer 項目の種類をまだ写せない場合も理由付き `unsupported`。初期状態の項目・turn 数を写せない場合は初段から理由付き `unmapped`。領域内なのに Lean が unsupported、または TS の選択対象・順序・source・観測が異なる場合は `different` とし、結果の一部だけを見て領域外にはしない。通常 queue の hold 対象除去は driver の buffer 順序に依存し、selector 単体の保証ではない。
+
+【負例】新規に比較する既存6段と追加3段それぞれで、TS 射影の hold flag を Lean 候補と反対にする単一値変異を加え `different` を検出する。さらに queue ID、buffer 後の held ID、解除後の held 有無、選択 action と scheduled observation の ID を別々に変え、同内容の異なる object に同一 ID を割り当てる表は拒否する。2件の held が事前 D に入る人工例で、選択 action を1件だけに変えると `different` になる。turn 上限到達・負の max の人工例は、選択結果でなく事前条件 / 写像不能により `unsupported` となることを確認する。負の初期 turn は最初から `unmapped`、未記述の buffer 項目はその段が `unsupported`、以降が `unmapped` になることも検査する。単一値変異は観測の網羅性を証明しない。意味上の一致自体はテスト合格条件にしない。
+
+【射影で落とす観測】各項目の内容全体は ID / 種類 / trigger に縮約し、比較する state は hold、queue / held の ID 列、turn、既存 send / reconnect gate のみ。通知の reminder 時刻・interval・実行層・実 send・永続化、全 source / priority / byte 数・continuation・item 内容の変化は比較しない。固定 TS snapshot は state / effects の値を wire で比較するが、wire 間の参照同一性を保証せず、ID 対応も fixture と runtime object に限定される。shutdown と execution shutdown は OR、inbox gate は空か否かに縮約する。旧6段の入力・期待 snapshot は不変で、対応表だけを追加した。上部 `Eligible` と held の直接射影は未接続であり、分類案と ToBe 草案との差は [#1030](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507083184) / [#1032](https://github.com/otolab/agents-ensemble/issues/1032#issuecomment-7507083631) に記録した。
+
 ## 未カバー
 
-他の初期値・ID・event の組合せ、hold 中の permission stall、stale reconnect の runtime 到達性、retry threshold・discard・ack、複数 batch と再 crash、TS production producer と reducer の配線は未検証。fixture は I/O、clock、queue / inbox 永続化、provider 側の受理・完了・副作用、実行層の event 順を再現しない。全域等価性、上部 Flow / #855 の性質、operator core は対象外。CI への組み込みは別途判断する。
+他の初期値・ID・event の組合せ、hold 中の stall の一般的な競合や配送、stale reconnect の runtime 到達性、retry threshold・discard・ack、複数 batch と再 crash、TS production producer と reducer の配線は未検証。fixture は I/O、clock、queue / inbox 永続化、provider 側の受理・完了・副作用、実行層の event 順を再現しない。全域等価性、上部 Flow / #855 の性質、operator core は対象外。CI への組み込みは別途判断する。

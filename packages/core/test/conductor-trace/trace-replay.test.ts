@@ -413,6 +413,129 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(Boolean(lakeMissing))('retains hold reference identity and detects mutations in each newly compared step', () => {
+    const fixture = readFixture();
+    const lean = parseLean(run(resolveBinary(), [FIXTURE]), fixture);
+    const names = ['dispatch-hold-set-release', 'held-item-release-and-reselection', 'hold-permission-stall'];
+    for (const name of names) {
+      const ci = fixture.cases.findIndex(c => c.id === name);
+      const c = fixture.cases[ci]!;
+      for (let index = 0; index < c.steps.length; index++) {
+        const expectedState = lean.cases[ci]!.steps[index]!.candidates![0]!.state as { dispatchHold: boolean };
+        const mutated = observe(fixture, lean, (value, trace, step) => {
+          if (trace === name && step === index + 1) {
+            const state = value.state as { dispatchHold: boolean };
+            state.dispatchHold = !expectedState.dispatchHold;
+          }
+          return value;
+        });
+        expect(mutated.find(row => row.trace === name && row.step === index + 1)?.comparison).toBe('different');
+      }
+    }
+    const ci = fixture.cases.findIndex(c => c.id === 'held-item-release-and-reselection');
+    type HoldProjection = { state: { queue: number[]; held: number[] }; effects: Array<{ ids: number[] }> };
+    const checkField = (step: number, change: (value: HoldProjection) => void) => {
+      const mutated = observe(fixture, lean, (value, trace, n) => {
+        if (trace === fixture.cases[ci]!.id && n === step) change(value as unknown as HoldProjection);
+        return value;
+      });
+      expect(mutated.find(row => row.trace === fixture.cases[ci]!.id && row.step === step)?.comparison).toBe('different');
+    };
+    checkField(1, value => { value.state.queue = [2]; });
+    checkField(2, value => { value.state.held = [1]; });
+    checkField(3, value => { value.state.held = []; });
+    checkField(4, value => { value.effects[0].ids = [1]; });
+    checkField(4, value => { value.effects[1].ids = [1]; });
+    const invalid = structuredClone(fixture);
+    invalid.cases[ci]!.holdRefs!.eventQueues['2'] = [1];
+    expect(() => observe(invalid)).toThrow('not injective');
+  });
+
+  it.skipIf(Boolean(lakeMissing))('reports a simulated partial selection inside the input domain as different', () => {
+    const c = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
+    const buffer = c.steps[1]!.event;
+    if (buffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
+    const another = structuredClone(buffer.queue[0]!);
+    c.steps[1]!.event = { ...buffer, queue: [...buffer.queue, another] };
+    c.holdRefs!.eventQueues['2'] = [2, 3];
+    let state = createConductorCoreState(c.initial);
+    for (const step of c.steps) {
+      const transition = stepConductorCore(state, step.event); state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const fixture = { version: 1 as const, cases: [c] };
+    const dir = mkdtempSync(join(tmpdir(), 'hold-partial-'));
+    try {
+      const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
+      const parsed = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(parsed.cases[0]!.steps[3]!.status).toBe('calculated');
+      const rows = observe(fixture, parsed, (value, _trace, step) => {
+        if (step === 4) (value.effects as Array<{ ids: number[] }>)[0]!.ids = [2];
+        return value;
+      });
+      expect(rows[3]!.comparison).toBe('different');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(Boolean(lakeMissing))('leaves held partial selection unmapped from the pre-state, not the result', () => {
+    const c = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
+    c.initial = { ...c.initial, autonomousTurns: 5 };
+    let state = createConductorCoreState(c.initial);
+    for (const step of c.steps) {
+      const transition = stepConductorCore(state, step.event); state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const fixture = { version: 1 as const, cases: [c] };
+    const dir = mkdtempSync(join(tmpdir(), 'hold-domain-'));
+    try {
+      const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
+      const parsed = parseLean(run(resolveBinary(), [path]), fixture);
+      const rows = observe(fixture, parsed);
+      expect(parsed.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'calculated', 'calculated', 'unsupported']);
+      expect(rows[3]!.comparison).toBe('unsupported');
+      expect(rows[2]!.candidates![0]!.state).toMatchObject({ dispatchHold: false, held: [2], autonomousTurns: 5 });
+      c.initial = { ...c.initial, autonomousTurns: 0 };
+      const event = c.steps[3]!.event;
+      if (event.type !== 'dispatch.schedule') throw new Error('hold fixture changed');
+      c.steps[3]!.event = { ...event, input: { ...event.input, maxTurns: -1 } };
+      state = createConductorCoreState(c.initial);
+      for (const step of c.steps) {
+        const transition = stepConductorCore(state, step.event); state = transition.state;
+        step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+      }
+      writeFileSync(path, JSON.stringify(fixture));
+      const unmappable = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(unmappable.cases[0]!.steps[3]!.status).toBe('unsupported');
+      expect(unmappable.cases[0]!.steps[3]!.reason).toContain('非負整数');
+      expect(observe(fixture, unmappable)[3]!.comparison).toBe('unsupported');
+      c.initial = { ...c.initial, autonomousTurns: -1 };
+      state = createConductorCoreState(c.initial);
+      for (const step of c.steps) {
+        const transition = stepConductorCore(state, step.event); state = transition.state;
+        step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+      }
+      writeFileSync(path, JSON.stringify(fixture));
+      const badInitial = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(observe(fixture, badInitial).map(row => row.comparison)).toEqual(['unmapped', 'unmapped', 'unmapped', 'unmapped']);
+      expect(badInitial.cases[0]!.steps[0]!.reason).toContain('初期 hold');
+      c.initial = { ...c.initial, autonomousTurns: 0 };
+      const buffer = c.steps[1]!.event;
+      if (buffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
+      c.steps[1]!.event = { ...buffer, queue: [...buffer.queue, { type: 'permission.pending', permission: {
+        id: 'p', workerId: 'worker', createdAt: 1, request: { toolName: 'shell', sessionId: 's', raw: null },
+      } }] };
+      c.holdRefs!.eventQueues['2'] = [2, 3];
+      state = createConductorCoreState(c.initial);
+      for (const step of c.steps) {
+        const transition = stepConductorCore(state, step.event); state = transition.state;
+        step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+      }
+      writeFileSync(path, JSON.stringify(fixture));
+      const unknownKind = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(unknownKind.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'unsupported', 'unmapped', 'unmapped']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it.skipIf(Boolean(lakeMissing))('builds Lean and compares the actual lower-core output', () => {
     if (lake.error || lake.status !== 0) throw new Error(`lake exists but is unusable: ${lake.error?.message ?? lake.stderr}`);
     checkManifest();
@@ -438,7 +561,14 @@ describe('shared finite trace fixture', () => {
         for (const replacement of forbidden) {
           const copy = structuredClone(real);
           copy.cases[ci].steps[si] = { status: replacement, reason: 'damaged output' };
-          expect(() => parseLean(JSON.stringify(copy), fixture)).toThrow();
+          const dynamicSelection = fixture.cases[ci]!.holdRefs &&
+            fixture.cases[ci]!.steps[si]!.event.type === 'dispatch.schedule';
+          if (dynamicSelection && replacement === 'unsupported' && status === 'calculated') {
+            const rows = observe(fixture, parseLean(JSON.stringify(copy), fixture));
+            expect(rows.find(row => row.trace === fixture.cases[ci]!.id && row.step === si + 1)?.comparison).toBe('different');
+          } else {
+            expect(() => parseLean(JSON.stringify(copy), fixture)).toThrow();
+          }
         }
       }
     }
