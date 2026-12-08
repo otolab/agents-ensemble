@@ -145,6 +145,124 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 【引き続き落とす観測】queue / held item の内容は種類・trigger・参照 ID と選択条件の限定的な判定に縮約する。通知の時計、queue 以外の実行層、provider、永続化、参照 ID の一般的対応、結果の failed / unknown 分類とその根拠は比較しない。開始履歴・待機終端・遅延観測も下部にはなく、上部 `StartFactPreserved` 等の成立とは区別する。
 
+## reducer の入力イベントの仕分け（#1085）
+
+### 読み方と残りの範囲
+
+- 母集団は `ConductorCoreEvent` の **44種**。conductor 固有32種と、その union に内包される inbox 12種であり、inbox を二重に数えない。入力の種類の網羅であって、状態・分岐・意味の網羅ではない。
+- 下表では **17種に下部契約の局所的な記述があり、残る27種には対応遷移を確認できなかった**。17種も各行の「入った部分」に限る。残りは「まだ」であり、対象外の決定ではない。特に `dispatch.schedule`、`inbox.restore`、`inbox.batch.start` をイベント全体の完了と数えない。対応の有無は静的な読解であり、契約の妥当性、実装との同値、上部との接続を示さない。
+- 順序7の既定範囲は **retry budget と inbox の gate**。下表の「7」はその部分に直接関わる10入力を示し、各入力のすべてを引き受けると決めたものではない。`dispatch.schedule` と `send.requested` は inbox gate を消費するため関連するが、残りを7が引き受けるかは未確定（「7?」）。inbox の選択・復元・ack・discard などにも gate / budget 以外の意味があり、その部分の担当は未確定。
+- 「外」は、親 #1030 の決定した順序1〜7と完了済み子 Issue の記述に、**その未対応部分の担当を確認できない**ことを示す。順序5の hold と関係する reminder や permission、順序3の send と関係する abort も、関係があるだけでは担当済みとはしない。表中の「外」と各部分対応行の残りが、次に範囲を決めるための地図である。
+- 対象外候補は後述するが、いずれも人の承認前の「まだ」。対象外候補がない部分も含め、残りを契約へ入れる作業、差の分類と裁定は #1085 では行わない。
+
+### 根拠と照らす先
+
+【実装と下部の静的対応】TS は [`conductor-transition-core.ts`](../../packages/core/src/conductor/transition-core/conductor-transition-core.ts) の `ConductorCoreEvent` / `stepConductorCore` と [`conductor-inbox-transition-core.ts`](../../packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts) の `ConductorInboxCoreEvent` / `stepConductorInboxCore`。下部は [`Contract.lean`](../../packages/core/src/conductor/transition-core/Contract.lean) の `stepInbox` / `stepOperatorMarker`、[`formal/Send.lean`](../../packages/core/src/conductor/transition-core/formal/Send.lean) の `stepConductor`、[`formal/Hold.lean`](../../packages/core/src/conductor/transition-core/formal/Hold.lean) の helper を読む。各行の `入` はこの下部に記述された局所部分、`まだ` はその外に残る部分を示す。後者には下部にまだ記述のない遷移と、実行層・上部への接続が未検証の部分の両方を具体的に記す。未検証の実行層をすべて下部契約に入れるべきだという意味ではない。既存の [`BRIDGE.md`](BRIDGE.md) は接続と制限の根拠であり、表はこれを置き換えない。
+
+上部欄は**照らす候補**であり、下部がその性質を満たすという主張ではない。`S` は [`Flow/Spec.lean`](Ensemble/Flow/Spec.lean)、`H` は [`Flow/Shutdown.lean`](Ensemble/Flow/Shutdown.lean)、`R` は [`Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean)、`A88` は [ADR 0088](../../docs/adr/0088-conductor-durable-inbox-recovery-contract.md)、`A91` は [ADR 0091](../../docs/adr/0091-conductor-uncertain-send-retry-budget.md) を指す。ADR の durable inbox / retry は将来契約で、runtime 実装済みを意味しない。A88 の retry 回数は A91 により部分 supersede されている。`なし` は、この5つと `BRIDGE.md`、親 #1030 の順序表を確認した範囲で当該部分に直接照らせる規則を確認できなかったことを意味し、全上部に規則がないという断定ではない。関連はあっても具体的な規則との対応を確認できないときもその旨を記す。
+
+出力は入力ごとの補助情報として、特に判断材料になる action / observation を挙げる。`A:` は action、`O:` は observation、`—` はその入力で effect がないことを示す。出力が条件付きであることや、実行層で実際に実行・観測されることは別問題。出力全体の独立した網羅表ではなく、同名の `send.result` なども入力とは別に数える。
+
+順序欄の `2`〜`6` は親の順序との対応、`7` は上記の gate / budget 部分、`7?` は関連するが担当未確定、`外` は上記の意味での空白。複数の記号は部分ごとに異なる対応を持つことを示す。順序1は凍結と固定点であり、個々の遷移の契約化ではない。
+
+### conductor 固有の入力（32種）
+
+| 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
+|---|---|---|---|
+| `queue.arrival` | まだ: waiter との一致、queue 格納と `O: accepted`。inbox accept とは別 | S `ObservationConsistent` の受理は候補だが、受理地点が異なり射影未接続 | 外 |
+| `queue.remove` | まだ: 参照に基づく queue 除去。出力 — | S `ObservationConsistent` の項目状態は候補、除去との対応未接続 | 外 |
+| `tick` | まだ: 時刻・reminder 期限と `A: dispatchHoldReminder` | S `HoldExemptDelivered` は公平性を条件とする配送の規則で、時刻・通知は扱わない | 外 |
+| `session.shutdown` | 入: `shutdownRequested` の最初の mode と lease 等の保持。まだ: 現行 session からの mode 入力、上部の開始履歴・判断との対応。出力 — | H `RequestPreservesFacts`、`StartFactPreserved` | 6 |
+| `session.executionShutdownObserved` | 入: 別 flag と `A: stopExecution`。まだ: 観測と上部 view / 実行層の接続、停止完了 | H `StartFactPreserved` は関連するが、要求と実行停止観測は別 | 6 |
+| `dispatch.schedule` | 入: `holdSelect` の停止 / inbox gate、全 held worker・単独 stall・単独 operator の狭い領域。まだ: 一般選択・競合・部分選択・byte / source / continuation、driver の buffer 順序。`A: dispatchSelection`、`O: scheduled` は開始ではない | S `Eligible` / `HoldExemptDelivered`、H `StartNeedsStartEvent`。射影・配送は未接続 | 5・6・7?・外 |
+| `send.requested` | 入: `sendRequested` の局所 gate、lease と `A: startSend` payload。まだ: ID・実行層、inbox gate が成立するまでの接続 | H `StartNeedsStartEvent`、S `NoAutomaticInputReplay` は履歴・再送の接続未済 | 3・6・7? |
+| `send.transferControl` | まだ: payload の所有権移譲と control-only lease。出力 — | H `StartNeedsStartEvent` は選択と開始の区別に関連するが、所有権は扱わない | 外 |
+| `send.abortUnsent` | まだ: matching non-inbox lease の解除。出力 — | H `StartExcludesNotInvoked` / `JudgmentNeedsEvidence` は関連するが、abort の意味・根拠との対応未接続 | 外 |
+| `send.started` | 入: `sendStarted` の matching lease、started と `O: dispatched` の data 射影。まだ: 実開始との接続・開始履歴、参照と ID | H `StartNeedsStartEvent` / `StartFactPreserved`、S `ObservationConsistent` | 3・6 |
+| `operator.send.started` | 入: `stepOperatorMarker` の non-inbox lease guard と marker 射影。これは operator の別の局所契約であり、順序3・6で追加された conductor send そのものではない。まだ: 実 agent 呼出し、Flow の実開始との接続。`O: operator.send.startMarker` は外部 receipt ではない | H `StartNeedsStartEvent`、S `ObservationConsistent` は実開始との対応未接続 | 外 |
+| `send.result` | 入: `sendResult` の matching lease 解放、結果・availability・attention、`O: send.result` の局所射影。まだ: failed / unknown の分類根拠、開始履歴・遅延結果 | H `JudgmentNeedsEvidence` / `LateObservationPreservesJudgment`、S `ObservationConsistent` | 3・6 |
+| `reconnect.requested` | 入: `reconnectRequested` の停止 / lease guard と `A: startReconnect`。まだ: 待機 reconnect queue・実行層 | S `ReconnectRestoresAvailability` / `ReconnectResumes` は結果・進行まで含む | 4・6 |
+| `reconnect.result` | 入: `reconnectResult` の matching lease、availability と `O: reconnect.result`。まだ: callback 相関・実行層、後続の進行 | S `ReconnectRestoresAvailability` / `ReconnectResumes` | 4 |
+| `agent.availability` | 入: `availabilityUpdated` の値更新と lease / attention 保持。まだ: 外部入力の相関・正当性と後続の進行。出力 — | S `ReconnectRestoresAvailability` / `ReconnectResumes` との射影は未接続 | 4 |
+| `recovery.confirm` | 入: `recoveryConfirm` の ID 一致時の解除。まだ: TS の ID 省略時、履歴と再送制御。出力 — | S `NoAutomaticInputReplay` / `RecoveryPossible` は全経路の接続未済 | 3 |
+| `dispatchHold.set` | 入: `holdSet` の flag、`A: dispatchHoldChanged` の局所射影。まだ: reminder 時刻・実行層 | S `ReleaseIndependent` / `HoldExemptDelivered` | 5・外 |
+| `dispatchHold.buffer` | 入: `holdBuffer` の holdable と queue / held 射影、`A: dispatchHoldChanged`。まだ: 実参照の一般対応、driver の呼出し順 | S `HoldExemptDelivered` / `Eligible`。保持集合と阻害集合の射影未接続 | 5 |
+| `dispatchHold.remove` | 入: `holdRemove` の指定 ID 除去と通知射影。まだ: TS 参照と ID の一般対応・caller の除去順。`A: dispatchHoldChanged` | S `ReleaseIndependent` / `Eligible` は保持との射影未接続 | 5 |
+| `permissions.prune` | まだ: pending permission にない項目を queue / held から除去し、必要なら `A: dispatchHoldChanged` | S `Eligible` / `HoldExemptDelivered` は関連するが stale permission の除去規則との対応未接続 | 外 |
+| `dispatch.continuationConsumed` | まだ: 選択に伴う continuation 状態。出力 — | S `Eligible` / `ScheduledDispatches` は関連、continuation の規則との対応未接続 | 外 |
+| `dispatch.batchSettled` | まだ: 最終 source と continuation の更新。出力 — | S `ScheduledDispatches` は関連、source 履歴の規則との対応未接続 | 外 |
+| `dispatch.turnsAfterBatch` | まだ: batch 後の autonomous turns と `A: turnsUpdated` | S `ScheduledDispatches` は関連、turn 算定は確認範囲に直接規則なし | 外 |
+| `dispatch.turnsAfterSend` | まだ: send 後の autonomous turns と `A: turnsUpdated` | S `ScheduledDispatches` は関連、turn 算定は確認範囲に直接規則なし | 外 |
+| `dispatch.canSend` | まだ: event と turn 上限による `A: dispatchGate` | S `Eligible` は関連、turn gate との対応未接続 | 外 |
+| `dispatch.idleOperatorMessageGate` | まだ: idle message の判定と `A: idleOperatorMessageGate` | S `Eligible` は関連、idle 判定との対応未接続 | 外 |
+| `cursorBootstrap.status` | まだ: backend 固有の status 更新。出力 — | 確認範囲に直接規則なし | 外 |
+| `cursorBootstrap.check` | まだ: bootstrap 判断・pending の `A: cursorBootstrapDecision` | 確認範囲に直接規則なし | 外 |
+| `cursorBootstrap.dispatchResult` | まだ: bootstrap を含む完了結果の反映。出力 — | S `ObservationConsistent` は関連、bootstrap 判定との対応未接続 | 外 |
+| `issueLoop.stopCheck` | まだ: loop stop 判定と `A: issueLoopStop` | 確認範囲に loop 停止判定の直接規則なし。H は process 終了を扱わない | 外 |
+| `issueLoop.confirmationGate` | まだ: operator の確認可否による `A: issueLoopConfirmationGate` | S `RecoveryPossible` は関連、loop 停止との対応未接続 | 外 |
+| `issueLoop.driverStopCheck` | まだ: 停止・継続・worker inbox drain の `A: issueLoopDecision` | S `RecoveryPossible` / `HoldExemptDelivered` は関連、driver の判断順・進行との対応未接続 | 外 |
+
+### inbox 入力（12種、上記44種の内数）
+
+各行は `stepConductorCore` と `stepConductorInboxCore` の両方を対象とする。外側は `inbox.restore` で hold を更新し、select / start に共通 gate を置く。invoked / preInvocation failure / result は durable-inbox の matching lease を確認し、開始・解除や lifecycle も更新する。他の6入力は内側の結果を受け渡す。内側を直接呼ぶ場合に外側 guard があるとは扱わない。
+
+| 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
+|---|---|---|---|
+| `inbox.accept` | 入: `stepInbox.accept` の4集合での重複拒否と `A: persistInboxItem`。まだ: commit、実保存、ID の一般対応 | S `ObservationConsistent`、A88 §3。受理前要求と commit 後の観測は別 | 2 |
+| `inbox.accept.result` | まだ: commit 成否、pending 移動と `O: inbox.accepted`。外側は内側へ委譲 | S `ObservationConsistent`、A88 §3、R `HandoffPreservesOrigin`。永続化・producer との接続未済 | 外 |
+| `inbox.restore` | 入: 以前からある `restoreDeliveryUnknown` の単一 batch ID と notice 射影。まだ: pending・membership・tombstone・複数 batch、budget による gate 復元、外側 hold 更新。出力 — | A88 §§3–5、A91 retry budget、S `BatchRecoveryObservationConsistent` | 7・外 |
+| `inbox.batch.select` | まだ: 外側共通 gate、内側の stop gate / hold、membership と size check 開始。`A: preflightInboxBatchSize`、`O: inbox.scheduled` | A88 §§4–5 の batch / gate、S `Eligible` | 7・外 |
+| `inbox.batch.start` | 入: 以前からある `startRestartRecovery` の batch ID・attempt・notice 受け渡し。まだ: initial / operator resend、内外 gate・hold・lease、membership・budget。`A: startInboxBatchSend` | A88 §§4–5、A91 retry / 明示 resend、S `BatchRecoveryObservationConsistent` | 7・外 |
+| `inbox.send.invoked` | まだ: 外側 matching lease と started、内側 invocation / budget 更新、`O: inbox.dispatched` | A91 の保守的 budget、S `BatchRecoveryObservationConsistent`。入力と実 invocation の接続未済 | 7・外 |
+| `inbox.send.preInvocationTransientFailure` | まだ: 外側 lease 解放、内側の未 invocation guard / budget 非消費と `A: retryInboxSendBeforeInvocation` | A91 の根拠ある send 前一時失敗。根拠の取得・実 retry は未接続 | 7・外 |
+| `inbox.send.result` | まだ: 外側 matching lease・lifecycle と `O: send.result`、内側の結果不明・budget / gate・ack 要求・通知 | A91 の結果不明と budget、A88 §§3–4 の ack / recovery、H `JudgmentNeedsEvidence` | 7・外 |
+| `inbox.sizePreflight.result` | まだ: size gate の設定と `A: notifyInboxOperator`。外側は内側へ委譲 | A88 §§4–5 の size preflight と停止 | 7・外 |
+| `inbox.deliveryAck.result` | まだ: ack 失敗の retry / 通知、commit 後の batch・item 除去と gate 更新。外側は内側へ委譲 | A88 §3 の delivery ack・ack-only retry | 7・外 |
+| `inbox.batch.discard` | まだ: 対象 gate / batch の検査、pending discard と `A: persistInboxBatchDiscard`。外側は内側へ委譲 | A88 §§4–5 の明示 discard と gate | 7・外 |
+| `inbox.batch.discard.result` | まだ: 保存結果、tombstone 生成・gate 解除と `O: inbox.discarded`。外側は内側へ委譲 | A88 §§4–5 の永続確定後の破棄・再取込抑止 | 7・外 |
+
+### 対象外の候補（未承認）
+
+- `tick` の **reminder 時刻・通知の部分**: hold に付随する運用上の通知であり、現在の下部は時計を持たない。候補から外すと通知の時機・回数はこの契約では検査できない。hold に関する他の部分まで対象外にする提案ではない。
+- `cursorBootstrap.status` / `cursorBootstrap.check` / `cursorBootstrap.dispatchResult` の **Cursor 固有の bootstrap 状態と判断**: backend 固有の初期化であり、確認した上部の dispatch / inbox 規則には直接の照らす先がない。一方、初回 send の判断に関わるため、契約から除くとその判断の検査が残らない。単に backend 固有だから不要とは決めない。
+
+どちらも **「まだ」**であり、上部の規則が見つからないことだけを対象外の根拠にはしない。候補と失う検査範囲は [#1030](https://github.com/otolab/agents-ensemble/issues/1030) に返し、承認・対象境界は人が判断する。
+
+### 母集団の検査
+
+型は `ConductorCoreEvent` 内の固有 union と `ConductorCoreInboxEvent`（`ConductorInboxCoreEvent` の `inbox.send.result` を追加フィールド付きで置換）を展開する。両 `step` の `switch (event.type)` の case と、上記表の入力をそれぞれ集合として照合した。固有32 + inbox12 = 44、外側 case 44、内側 case 12、表 44。外側と union、内側と inbox、表と union の各差集合は空、表の重複もない。これは現 tree の型と分岐の種類の静的照合であり、実行時到達性や意味上の網羅ではない。リポジトリルートからの再確認方法は次のとおり。抽出は現在のソース形状に依存するため、型や switch の書き方が変わった場合は見直す。
+
+```sh
+python3 - <<'PY'
+from collections import Counter
+from pathlib import Path
+import re
+p = Path('packages/core/src/conductor/transition-core')
+a = (p / 'conductor-transition-core.ts').read_text()
+b = (p / 'conductor-inbox-transition-core.ts').read_text()
+d = Path('formal/lean/TRACE-COMPARISON.md').read_text()
+def types(text, start, end):
+    return set(re.findall(r"\btype: '([^']+)'", text.split(start, 1)[1].split(end, 1)[0]))
+def cases(text, fn):
+    body = text.split('export function ' + fn + '(', 1)[1].split('\n}\n', 1)[0]
+    return set(re.findall(r"case '([^']+)'", body))
+core = types(a, 'export type ConductorCoreEvent =', 'const EMPTY_EFFECTS')
+inbox = types(b, 'export type ConductorInboxCoreEvent =', '// Operational stop threshold')
+outer, inner = cases(a, 'stepConductorCore'), cases(b, 'stepConductorInboxCore')
+part = d.split('### conductor 固有の入力（32種）', 1)[1].split('### 対象外の候補', 1)[0]
+table = Counter(re.findall(r'^\| `([^`]+)` \|', part, re.M))
+print('core / inbox / union / outer / inner / table:',
+      len(core), len(inbox), len(core | inbox), len(outer), len(inner), sum(table.values()))
+for label, left, right in [('union / outer', core | inbox, outer),
+                           ('inbox / inner', inbox, inner),
+                           ('union / table', core | inbox, set(table))]:
+    print(label, 'left only:', sorted(left - right), 'right only:', sorted(right - left))
+print('duplicate table rows:', {k: v for k, v in table.items() if v != 1})
+assert not core & inbox and core | inbox == outer == set(table) and inbox == inner
+assert all(v == 1 for v in table.values())
+PY
+```
+
 ## 未カバー
 
 他の初期値・ID・event の組合せ、hold 中の stall の一般的な競合や配送、stale reconnect の runtime 到達性、retry threshold・discard・ack、複数 batch と再 crash、TS production producer と reducer の配線は未検証。fixture は I/O、clock、queue / inbox 永続化、provider 側の受理・完了・副作用、実行層の event 順を再現しない。全域等価性、上部 Flow / #855 の性質、operator core は対象外。CI への組み込みは別途判断する。
