@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { judgeBuiltinOperation, type InvalidResponseDiagnostic } from './judge.js';
+import { DEFAULT_JUDGE_MAX_TOKENS, judgeBuiltinOperation, validJudgeMaxTokens, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
@@ -10,9 +10,8 @@ const NAME = 'ensemble-model-judge';
 const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-model-judge registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
 const ACKNOWLEDGE = 'Acknowledge receipt';
 
-// Only these fixed strings can reach the review log; model output and request
-// details are never passed to the logger. The reason is in the event name so
-// permission-system's configurable detail-width cap cannot truncate it.
+// Classifications are event names so the review detail-width cap cannot
+// truncate them. Only a validated permission ID and safe numeric details follow.
 const DEFER_REASONS = new Set([
   'forwarded', 'observation_unavailable', 'configuration_unavailable', 'observation_invalidated',
   'model_deferred', 'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
@@ -22,28 +21,41 @@ const INVALID_RESPONSE_DIAGNOSTICS = new Set([
   'non_stop.pending', 'non_stop.length', 'non_stop.toolUse', 'non_stop.aborted', 'non_stop.deferred', 'non_stop.unknown',
   'tool_call.stop', 'invalid_verdict.stop',
 ]);
-function defer(log: { review(event: string): void }, reason: string, diagnostic?: InvalidResponseDiagnostic): { kind: 'defer' } {
+const VERDICT_FAILURES = new Set(['too_large', 'extraction', 'json_or_duplicate', 'schema', 'risk_conflict']);
+type DiagnosticContext = { requestId?: unknown; maxTokens?: unknown; elapsedMs?: unknown; usage?: JudgeUsage };
+function defer(log: { review(event: string, details?: Record<string, unknown>): void }, reason: string, diagnostic?: InvalidResponseDiagnostic, context: DiagnosticContext = {}): { kind: 'defer' } {
   const safeReason = DEFER_REASONS.has(reason) ? reason : 'unknown';
-  try { log.review(`ensemble_model_judge.defer.${safeReason}`); } catch { /* Logging must not change the permission decision. */ }
+  const details: Record<string, unknown> = {};
+  if (typeof context.requestId === 'string' && /^perm-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(context.requestId)) details.requestId = context.requestId;
+  // Numeric-only names avoid the permission logger's secret-key redaction.
+  for (const [key, value] of Object.entries({ requestedOutputLimit: context.maxTokens, elapsedMs: context.elapsedMs, usageOutput: context.usage?.output, usageReasoning: context.usage?.reasoning })) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) details[key] = value;
+  }
+  const review = (event: string) => { try { log.review(event, details); } catch { /* Logging must not change the permission decision. */ } };
+  review(`ensemble_model_judge.defer.${safeReason}`);
   if (safeReason === 'invalid_response' && diagnostic) {
     const detail = `${diagnostic.kind}.${diagnostic.stopReason}`;
     const safeDetail = INVALID_RESPONSE_DIAGNOSTICS.has(detail) ? detail : 'unknown';
-    try { log.review(`ensemble_model_judge.invalid_response.${safeDetail}`); } catch { /* Best-effort only. */ }
+    review(`ensemble_model_judge.invalid_response.${safeDetail}`);
+    if (safeDetail === 'invalid_verdict.stop' && diagnostic.kind === 'invalid_verdict') {
+      const failure = VERDICT_FAILURES.has(diagnostic.failure) ? diagnostic.failure : 'unknown';
+      review(`ensemble_model_judge.invalid_verdict.stop.${failure}`);
+    }
   }
   return { kind: 'defer' };
 }
 
 type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
-function configuration(): { provider: string; model: string; timeoutMs: number } | undefined {
+function configuration(): { provider: string; model: string; timeoutMs: number; maxTokens: number } | undefined {
   try {
     const path = join(getAgentDir(), 'extensions', NAME, 'config.json');
     if (statSync(path).size > 16_384) return undefined;
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    const { provider, model, timeoutMs = 15_000 } = value as Record<string, unknown>;
+    const { provider, model, timeoutMs = 15_000, maxTokens = DEFAULT_JUDGE_MAX_TOKENS } = value as Record<string, unknown>;
     if (typeof provider !== 'string' || !provider.trim() || typeof model !== 'string' || !model.trim()
-      || typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) return undefined;
-    return { provider, model, timeoutMs };
+      || typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || !validJudgeMaxTokens(maxTokens)) return undefined;
+    return { provider, model, timeoutMs, maxTokens };
   } catch { return undefined; }
 }
 
@@ -82,17 +94,21 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     if (registrations.has(service)) return;
     try {
       const dispose = service.registerAuthorizer(NAME, async (details, _query, log) => {
-        if (details.forwarding) return defer(log, 'forwarded');
+        const requestId = details.requestId;
+        if (details.forwarding) return defer(log, 'forwarded', undefined, { requestId });
         const observation = tracker.get(details.toolCallId);
         const config = configuration();
-        if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable');
-        if (!config) return defer(log, 'configuration_unavailable');
+        if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable', undefined, { requestId });
+        if (!config) return defer(log, 'configuration_unavailable', undefined, { requestId });
         let diagnostic: InvalidResponseDiagnostic | undefined;
+        let usage: JudgeUsage | undefined;
+        const start = performance.now();
         const result = await judgeBuiltinOperation(observation.input, {
           ...config, registry: observationRegistry.get(observation)!, signal: observation.controller.signal,
-        }, (value) => { diagnostic = value; });
-        if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated');
-        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic);
+        }, (value) => { diagnostic = value; }, (value) => { usage = value; });
+        const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
+        if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated', undefined, context);
+        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic, context);
         return { kind: result.outcome };
       });
       registrations.set(service, dispose);

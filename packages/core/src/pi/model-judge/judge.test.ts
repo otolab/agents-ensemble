@@ -53,7 +53,7 @@ describe('builtin one-operation judge', () => {
     { answer: message('secret', 'deferred'), diagnostic: { kind: 'non_stop', stopReason: 'deferred' } },
     { answer: message('secret', 'untrusted-stop-secret'), diagnostic: { kind: 'non_stop', stopReason: 'unknown' } },
     { answer: { ...message('secret'), content: [{ type: 'toolCall', id: 'secret', name: 'secret', arguments: {} }] } as AssistantMessage, diagnostic: { kind: 'tool_call', stopReason: 'stop' } },
-    { answer: message('invalid-response-secret'), diagnostic: { kind: 'invalid_verdict', stopReason: 'stop' } },
+    { answer: message('invalid-response-secret'), diagnostic: { kind: 'invalid_verdict', stopReason: 'stop', failure: 'extraction' } },
   ])('classifies invalid responses without returning provider content: $diagnostic.kind / $diagnostic.stopReason', async ({ answer, diagnostic }) => {
     const { registry } = registryFor(async () => answer);
     const observe = vi.fn();
@@ -74,6 +74,31 @@ describe('builtin one-operation judge', () => {
 });
 
 describe('judgeModelOperation', () => {
+  it.each([undefined, 1, 1024, 32768])('passes requested maxTokens %s to Pi', async (maxTokens) => {
+    const { registry, stream } = registryFor(async () => message(JSON.stringify(valid)));
+    expect(await judgeModelOperation(input, { ...options(registry), maxTokens })).toEqual(valid);
+    expect(stream.mock.calls[0][2]).toMatchObject({ maxTokens: maxTokens ?? 1024, maxRetries: 0 });
+  });
+  it.each([0, -1, 32769, 1.5, Infinity, NaN, null, '1024', Number.MAX_SAFE_INTEGER + 1])('rejects invalid maxTokens %s without calling Pi', async (maxTokens) => {
+    const { registry, stream, find } = registryFor(async () => message(JSON.stringify(valid)));
+    expect(await judgeModelOperation(input, { ...options(registry), maxTokens } as any)).toEqual({ outcome: 'defer', reason: 'invalid_configuration' });
+    expect(find).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+  });
+
+  it('reports only safe usage numbers, without changing results', async () => {
+    const builtin = { dispatch: { content: 'fixture' }, cwd: '/work', operation: { name: 'read', input: { path: 'p' } } };
+    const observe = vi.fn();
+    const { registry } = registryFor(async () => ({ ...message('invalid', 'length'), usage: { output: 55, reasoning: 0, input: 999, secret: 'private' } } as unknown as AssistantMessage));
+    expect(await judgeBuiltinOperation(builtin, options(registry), undefined, observe)).toEqual({ outcome: 'defer', reason: 'invalid_response' });
+    expect(observe).toHaveBeenCalledExactlyOnceWith({ output: 55, reasoning: 0 });
+    const bad = registryFor(async () => ({ ...message('invalid', 'length'), usage: { output: -1, reasoning: Infinity } } as unknown as AssistantMessage));
+    await judgeBuiltinOperation(builtin, options(bad.registry), undefined, observe);
+    expect(observe).toHaveBeenLastCalledWith({});
+    const missing = registryFor(async () => message('invalid', 'length'));
+    await judgeBuiltinOperation(builtin, options(missing.registry), undefined, observe);
+    expect(observe).toHaveBeenLastCalledWith({});
+  });
   it.each(['low', 'medium', 'high', 'critical'] as const)('validates all authorization levels for %s risk', async (risk) => {
     const expected = risk === 'critical' ? 'deny' : risk === 'high' ? 'defer' : 'allow';
     for (const authorization of ['high', 'medium', 'low', 'unknown']) {
@@ -169,6 +194,19 @@ describe('judgeModelOperation', () => {
   ])('defers for invalid or contradictory JSON', async (answer) => {
     const { registry } = registryFor(async () => message(answer));
     expect(await judgeModelOperation(input, options(registry))).toEqual({ outcome: 'defer', reason: 'invalid_response' });
+  });
+
+  it.each(['timeout', 'abort'] as const)('does not report late usage after %s', async (kind) => {
+    const builtin = { dispatch: { content: 'fixture' }, cwd: '/work', operation: { name: 'read', input: { path: 'p' } } };
+    let complete!: (result: AssistantMessage) => void;
+    const { registry } = registryFor(() => new Promise(resolve => { complete = resolve; }));
+    const controller = new AbortController(); const usage = vi.fn(); const diagnostic = vi.fn();
+    const pending = judgeBuiltinOperation(builtin, { ...options(registry), timeoutMs: kind === 'timeout' ? 10 : 1000, signal: controller.signal }, diagnostic, usage);
+    if (kind === 'abort') controller.abort();
+    expect(await pending).toEqual({ outcome: 'defer', reason: kind === 'abort' ? 'aborted' : 'timeout' });
+    complete({ ...message('secret', 'length'), usage: { output: 88, reasoning: 5 } } as unknown as AssistantMessage);
+    await Promise.resolve(); await Promise.resolve();
+    expect(usage).not.toHaveBeenCalled(); expect(diagnostic).not.toHaveBeenCalled();
   });
 
   it('aborts an uncooperative provider on timeout and discards a late allow', async () => {

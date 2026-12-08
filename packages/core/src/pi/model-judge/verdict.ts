@@ -35,9 +35,12 @@ function hasDuplicateTopLevelKeys(json: string): boolean {
   return false;
 }
 
-/** Extract exactly one JSON object, tolerating a surrounding Markdown fence. */
-export function extractJudgeVerdict(text: string): JudgeVerdict | undefined {
-  if (text.length > 64 * 1024) return undefined;
+export type VerdictFailure = 'too_large' | 'extraction' | 'json_or_duplicate' | 'schema' | 'risk_conflict';
+export type VerdictExtraction = { verdict: JudgeVerdict } | { failure: VerdictFailure };
+
+/** Extract and validate once, reporting only the first existing failure branch. */
+export function extractJudgeVerdictDetailed(text: string): VerdictExtraction {
+  if (text.length > 64 * 1024) return { failure: 'too_large' };
   const objects: unknown[] = [];
   let start = -1;
   let depth = 0;
@@ -58,22 +61,28 @@ export function extractJudgeVerdict(text: string): JudgeVerdict | undefined {
     else if (char === '}' && --depth === 0) {
       try {
         const json = text.slice(start, i + 1);
-        if (hasDuplicateTopLevelKeys(json)) return undefined;
+        if (hasDuplicateTopLevelKeys(json)) return { failure: 'json_or_duplicate' };
         objects.push(JSON.parse(json));
-      } catch { return undefined; }
+      } catch { return { failure: 'json_or_duplicate' }; }
     }
   }
-  if (depth !== 0 || objects.length !== 1) return undefined;
+  if (depth !== 0 || objects.length !== 1) return { failure: 'extraction' };
   const value = objects[0];
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { failure: 'schema' };
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort().join(',');
-  if (keys !== 'outcome,rationale,risk_level,user_authorization') return undefined;
-  if (typeof record.risk_level !== 'string' || !['low', 'medium', 'high', 'critical'].includes(record.risk_level)) return undefined;
-  if (typeof record.user_authorization !== 'string' || !['high', 'medium', 'low', 'unknown'].includes(record.user_authorization)) return undefined;
-  if (typeof record.outcome !== 'string' || !['allow', 'deny', 'defer'].includes(record.outcome)) return undefined;
-  if (typeof record.rationale !== 'string' || !record.rationale.trim() || record.rationale.length > 4096) return undefined;
+  if (keys !== 'outcome,rationale,risk_level,user_authorization') return { failure: 'schema' };
+  if (typeof record.risk_level !== 'string' || !['low', 'medium', 'high', 'critical'].includes(record.risk_level)) return { failure: 'schema' };
+  if (typeof record.user_authorization !== 'string' || !['high', 'medium', 'low', 'unknown'].includes(record.user_authorization)) return { failure: 'schema' };
+  if (typeof record.outcome !== 'string' || !['allow', 'deny', 'defer'].includes(record.outcome)) return { failure: 'schema' };
+  if (typeof record.rationale !== 'string' || !record.rationale.trim() || record.rationale.length > 4096) return { failure: 'schema' };
   const verdict = record as unknown as JudgeVerdict;
-  if ((verdict.risk_level === 'high' || verdict.risk_level === 'critical') && verdict.outcome === 'allow') return undefined;
-  return verdict;
+  if ((verdict.risk_level === 'high' || verdict.risk_level === 'critical') && verdict.outcome === 'allow') return { failure: 'risk_conflict' };
+  return { verdict };
+}
+
+/** Extract exactly one JSON object, tolerating a surrounding Markdown fence. */
+export function extractJudgeVerdict(text: string): JudgeVerdict | undefined {
+  const result = extractJudgeVerdictDetailed(text);
+  return 'verdict' in result ? result.verdict : undefined;
 }
