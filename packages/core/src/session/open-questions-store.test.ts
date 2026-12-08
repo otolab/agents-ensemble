@@ -28,9 +28,12 @@ describe('open questions store', () => {
   let tempDir = '';
 
   afterEach(async () => {
-    if (tempDir) await rm(tempDir, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-    tempDir = '';
+    try {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true });
+    } finally {
+      vi.unstubAllEnvs();
+      tempDir = '';
+    }
   });
 
   async function createHome(): Promise<string> {
@@ -38,6 +41,13 @@ describe('open questions store', () => {
       join(tmpdir(), 'ensemble-open-questions-'),
     );
     vi.stubEnv('HOME', directory);
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', directory);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
+    const actualRoot = resolveEnsemblePaths({ repoRoot: directory }).userRoot;
+    const expectedRoot = join(directory, '.ensemble');
+    if (actualRoot !== expectedRoot) {
+      throw new Error(`Test HOME isolation failed: expected ${expectedRoot}, got ${actualRoot}`);
+    }
     return directory;
   }
 

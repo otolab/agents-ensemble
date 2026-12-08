@@ -44,31 +44,20 @@ Lean の CI 検査をローカルで再現するには、elan と `lean-toolchai
 
 conductor transition-core の TS は commit `266ff40a30b9e667baf3a7c6e3e961ff0050d66f` から凍結している。対象は `packages/core/src/conductor/transition-core/` の reducer 2 本、`boundary-value.ts`、`index.ts` で、呼び出し側の実行層は対象外。#1030 の契約引き上げを一巡した後にオペレータが解凍を判断し、一巡で自動的に解凍はしない。A / B の裁定は人が行い、凍結中に A と裁定された差は修正せず #1030 に蓄積する。利用者に実害がある場合だけ、オペレータに例外を諮る。現在 tree での有限 trace 照合と drift guard は [TRACE-COMPARISON.md](../formal/lean/TRACE-COMPARISON.md) を参照する。
 
-テスト用の `home` や `userEnsembleRoot` の指定だけでは、継承した `PI_CODING_AGENT_DIR` 等による実ユーザー設定へのアクセスを防げない。Pi setup / resource test は `env` も明示し、一時 HOME と一時 Pi / Ensemble root を使う。session test で ownership lock を扱う場合は test ごとに user root を分ける。実ユーザー設定を fixture として使わない。広範な suite を不明な環境で実行する場合は、環境を最小化した上で書き込み先を worktree と専用 temporary directory に制限し、必要な通信も個別に確認する。環境変数の隔離だけで子 process のファイル書き込みは防げない。Unix socket を使う test と localhost TCP / 実認証を使う integration・e2e は、必要な権限と検証範囲を分ける。
+通常のローカルテストは `pnpm build` 後に次を使う。suite 別の追加条件、fixture と環境変数の責任、特殊条件の Docker 検証は [testing-strategy.md](testing-strategy.md#実行環境と-fixture) を参照する。
 
 ```bash
 # unittest（CI 必須）
 pnpm test:run
 
-# integration（fake / in-process smoke は設定不要、実 agent acp 経路は test-acp.yaml と利用可能な agent command が必要）
+# core integration（対象により追加条件あり）
 pnpm test:integration
 
-# CLI 縦切り e2e（実 ACP 設定を使うシナリオと、認証不要の Pi + stdio MCP PTY teardown fixture）
+# CLI e2e（対象により追加条件あり）
 pnpm test:e2e
 ```
 
-integration は fake / in-process、実 ACP、実 Cursor SDK の経路に分かれる。`session-resume.integration.test.ts` や `pi-conductor.integration.test.ts` は fake / in-process 経路の例で、外部認証なしで実行できる。`codex-model-reasoning.integration.test.ts` は optional dependency の codex-acp と Codex を隔離環境で起動し、ダミー認証で設定の適用を確認する。モデルへの問い合わせは行わない。`conductor-agent.integration.test.ts` と `issue-session.integration.test.ts` は実 Cursor SDK 経路で、Cursor の保存済みログインまたは `CURSOR_API_KEY` がある場合に実行され、integration 共通 setup が一時 HOME に状態を隔離する（認証がない場合やサンドボックスで一時 HOME を作成・書き込みできない場合は理由付きで skip）。CI で常時実行する integration suite の一覧と前提条件は [testing-strategy.md](testing-strategy.md) を参照する。
-
 Ink / React / `ink-testing-library` の更新、または TUI の resize 配線を変更する場合は、3 系統の回帰ゲートと判定基準を [Ink / React アップグレード回帰手順](tui-ink-upgrade.md) に従って確認する。
-
-integration / e2e の設定を初めて作る場合:
-
-```bash
-cp packages/core/test/integration/test-acp.yaml.example \
-   packages/core/test/integration/test-acp.yaml
-```
-
-`test-acp.yaml` が必要な実 agent ACP integration / e2e は、設定ファイルに指定した `agentCommand`（省略時は PATH 上の `agent`）が実行可能であることも必要とする。CLI suite は `issueUrl` / `repoRoot` なども環境に合わせて設定してから実行する。skip 条件と再実行方法を含む詳細は [testing-strategy.md](testing-strategy.md) に記載している。Pi + stdio MCP の TTY `/exit` teardown と `/close` resume の process fixture はローカル fake model / GitHub 応答を使い、外部認証は不要。Python 3 の標準 `pty` モジュールと localhost bind が必要で、Windows では skip する。
 
 ローカルセッションを確認する場合は、ビルド後に次を実行する。詳細なオプションや利用者向け手順は [cli/README.md](cli/README.md) を参照する。
 

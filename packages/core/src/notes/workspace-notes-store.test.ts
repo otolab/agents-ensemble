@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,19 +13,63 @@ import {
   archiveWorkspaceNote,
 } from './workspace-notes-store.js';
 import { createWorkspaceNotesTools } from './workspace-notes-tools.js';
+import { resolveEnsemblePaths } from '../ensemble-paths.js';
+
+function isolateNotesHome(repoRoot: string): void {
+  vi.stubEnv('HOME', repoRoot);
+  if (process.platform === 'win32') vi.stubEnv('USERPROFILE', repoRoot);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
+  const expectedRoot = join(repoRoot, '.ensemble');
+  const actualRoot = resolveEnsemblePaths({ repoRoot }).userRoot;
+  if (actualRoot !== expectedRoot) {
+    throw new Error(`Notes fixture could not isolate user root: expected ${expectedRoot}, got ${actualRoot}`);
+  }
+}
 
 describe('workspace notes store', () => {
   const temps: string[] = [];
 
   afterEach(async () => {
-    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-    vi.unstubAllEnvs();
+    try {
+      await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('uses separate fixture roots despite an inherited user root', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-notes-isolation-'));
+    temps.push(root);
+    const sentinel = join(root, 'inherited');
+    const first = join(root, 'first');
+    const second = join(root, 'second');
+    await Promise.all([sentinel, first, second].map((path) => mkdir(path)));
+    await writeFile(join(sentinel, 'marker'), 'untouched');
+    const originalRoot = process.env.ENSEMBLE_USER_ROOT;
+    try {
+      process.env.ENSEMBLE_USER_ROOT = sentinel;
+      isolateNotesHome(first);
+      const note = await createWorkspaceNote({ repoRoot: first, slugKey: 'same', summary: 'first' });
+      isolateNotesHome(second);
+      expect((await listWorkspaceNotes({ repoRoot: second, slugKey: 'same' })).items).toEqual([]);
+      await createWorkspaceNote({ repoRoot: second, slugKey: 'same', summary: 'second' });
+      isolateNotesHome(first);
+      expect((await readWorkspaceNote({ repoRoot: first, slugKey: 'same', noteId: note.id })).note.summary).toBe('first');
+      expect(await readdir(sentinel)).toEqual(['marker']);
+      expect(await readFile(join(sentinel, 'marker'), 'utf8')).toBe('untouched');
+      vi.unstubAllEnvs();
+      expect(process.env.ENSEMBLE_USER_ROOT).toBe(sentinel);
+    } finally {
+      vi.unstubAllEnvs();
+      if (originalRoot === undefined) delete process.env.ENSEMBLE_USER_ROOT;
+      else process.env.ENSEMBLE_USER_ROOT = originalRoot;
+    }
   });
 
   it('requires summary and appends memos', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-notes-'));
     temps.push(repoRoot);
-    vi.stubEnv('HOME', repoRoot);
+    isolateNotesHome(repoRoot);
     const slug = `test-${randomUUID().slice(0, 8)}`;
     const note = await createWorkspaceNote({
       repoRoot,
@@ -86,7 +130,7 @@ describe('workspace notes store', () => {
   it('preserves concurrent updates and pages archived history without leaking it', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-notes-'));
     temps.push(repoRoot);
-    vi.stubEnv('HOME', repoRoot);
+    isolateNotesHome(repoRoot);
     const slugKey = `test-${randomUUID()}`;
     const note = await createWorkspaceNote({ repoRoot, slugKey, summary: 'History' });
     const memos = await Promise.all(Array.from({ length: 12 }, (_, i) =>
@@ -108,7 +152,7 @@ describe('workspace notes store', () => {
   it('rejects path-like and malformed note IDs before reading or updating another workspace', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-note-boundary-'));
     temps.push(repoRoot);
-    vi.stubEnv('HOME', repoRoot);
+    isolateNotesHome(repoRoot);
     const other = await createWorkspaceNote({ repoRoot, slugKey: 'other', summary: 'private' });
     const original = await pushWorkspaceMemo({
       repoRoot, slugKey: 'other', noteId: other.id, body: 'original',

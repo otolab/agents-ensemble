@@ -48,9 +48,12 @@ describe('tool-call snapshot history', () => {
   let repoRoot = '';
 
   afterEach(async () => {
-    if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-    repoRoot = '';
+    try {
+      if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
+    } finally {
+      vi.unstubAllEnvs();
+      repoRoot = '';
+    }
   });
 
   async function createHome(): Promise<string> {
@@ -58,6 +61,13 @@ describe('tool-call snapshot history', () => {
       join(tmpdir(), 'ensemble-tool-calls-'),
     );
     vi.stubEnv('HOME', directory);
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', directory);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
+    const actualRoot = resolveEnsemblePaths({ repoRoot: directory }).userRoot;
+    const expectedRoot = join(directory, '.ensemble');
+    if (actualRoot !== expectedRoot) {
+      throw new Error(`Test HOME isolation failed: expected ${expectedRoot}, got ${actualRoot}`);
+    }
     return directory;
   }
 

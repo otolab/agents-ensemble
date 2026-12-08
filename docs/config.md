@@ -19,7 +19,9 @@ conductor の MCP server はこの config.yaml で選択し、定義は別の JS
 - project config の読み込み可否は選択された user config の `config.loadProjectConfig` で制御する。`--config` は標準 user config の値を引き継がないため、明示ファイルにこのキーがなければ default の `true` が使われる
 - `--config` の相対パスはコマンドを実行したディレクトリを基準に解決し、`~` / `~/...` は home に展開する。指定先が存在しない場合は起動エラー
 - config ファイルが無い場合は **コード内デフォルト**
-- 項目ごとの **環境変数・CLI フラグは、config の各層より優先**
+- CLI・環境変数と config の優先順位は項目ごとに異なる。例外を含む一覧は [settings.md](settings.md) を参照
+
+表の `~/.ensemble` は既定の Ensemble user root です。非空の `ENSEMBLE_USER_ROOT` を指定すると標準 user config もその root 配下の `config.yaml` になります。core API の明示 root / home を含む解決順とテスト時の注意は [settings.md](settings.md#設定の層)、[testing-strategy.md](testing-strategy.md#setup-と環境変数) を参照してください。
 
 選択された user config の `config.loadProjectConfig: false` を指定すると、project config を読み込まず user 層までで解決します。既定値は `true` です。この制御キーは user 層でのみ有効で、project 側に同じキーを書いても無視されます。`--config` を使う場合は明示ファイル内の値が有効になり、標準 `~/.ensemble/config.yaml` の toggle は読み込まれません。project config を読み込んだ場合は絶対パスを、user 設定でスキップした場合はその旨を起動時に stderr へ表示します。project config が無く、読み込みが有効な場合は表示しません。
 
@@ -479,7 +481,7 @@ acp:
 
 POSIX 用 launcher は、core の `publishConfig.executableFiles` により公開 tarball で実行権を保ちます。bin に登録しないため、この launcher 用の `.bin` link や PATH 上のコマンドは作られず、インストール時の bin 補正もありません。runtime は core 内の launcher を直接解決します。実行権がない場合は起動前にパスを含むエラーを出します。インストール状態と filesystem の実行権を確認してください。Windows は従来どおり `.cmd` を使います。
 
-builtin の user settings と認証には、Pi conductor と同じ user resource root を使い、解決順は `conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > `~/.ensemble/pi/` です。同梱する `defaultThinkingLevel: medium` と `enableSkillCommands: true` は初回のみ `settings.json` へコピーし、既存の設定を上書きしません。認証済み provider がない場合、Pi ACP は `AUTH_REQUIRED` で attach を拒否します。Pi CLI を別途用意する必要はありませんが、provider の認証は必要です。Pi backend が選択されている場合、`ensemble auth login --provider <provider-id>` は同じ user root の `auth.json` に credential を保存します。Cursor backend が選択中なら `--provider` だけでは Pi 認証へ切り替わらず、Pi credential は設定されません。provider 環境変数も利用できます。`acp.env.PI_CODING_AGENT_DIR` ではなく `conductor.pi.agentDir`（または `PI_CODING_AGENT_DIR`）で user root を設定してください。認証手順は [Pi conductor セットアップ](pi-conductor-setup.md)を参照してください。
+builtin の user settings と認証は conductor と同じ Pi user resource root を使います。同梱する `defaultThinkingLevel: medium` と `enableSkillCommands: true` は初回のみ `settings.json` へコピーし、既存の設定を上書きしません。認証済み provider がない場合、Pi ACP は `AUTH_REQUIRED` で attach を拒否します。Pi CLI を別途用意する必要はありませんが、provider の認証は必要です。Pi backend が選択されている場合、`ensemble auth login --provider <provider-id>` は実効 user root の `auth.json` に credential を保存し、worker と共有します。Cursor backend が選択中なら `--provider` だけでは Pi 認証へ切り替わらず、Pi credential は設定されません。provider 環境変数も利用できます。`acp.env.PI_CODING_AGENT_DIR` ではなく `conductor.pi.agentDir`（または `PI_CODING_AGENT_DIR`）で user root を設定してください。認証手順は [Pi conductor セットアップ](pi-conductor-setup.md)を参照してください。
 
 builtin Pi worker は未改変の `@yuru7/pi-sandbox` 0.5.0、同梱の model judge、公開 `@otolab/pi-permission-system@46.1.1-otolab.0`（依存キーは `@gotgenes/pi-permission-system` の npm alias）をこの順に CLI の `-e` で必ず読み込みます。起動時に `<agentDir>/pi-sandbox.json` がなければ `{"approvalMode":"human"}` のみを配置し、既存ファイルは上書きしません。原版の設定優先順位によって既存 `sandbox.json` の approval が変わる場合や、信頼された project の approval 設定が優先される場合があります。詳細は [builtin Pi worker の sandbox の限界](builtin-pi-worker-security-limits.md) を参照してください。利用者の `settings.json` に登録する必要はなく、他の拡張の探索も無効にはしません。permission extension の既定ではすべての tool が `ask` です。起動時に `<agentDir>/extensions/pi-permission-system/config.json`（既定 `~/.ensemble/pi/extensions/pi-permission-system/config.json`）がなければ同梱の `{"permission":{"*":"ask"},"authorizerChain":["ensemble-model-judge"]}` を配置し、既存ファイルは上書きしません。このファイルを編集してポリシーを変更できます。起動時に `<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の provider・model を持つ雛形を配置し、既存ファイルは上書きしません。利用者が provider・model を設定するまでは judge は defer します。defer の理由は、有効で書き込み可能な permission review log に種別だけを記録しますが、同じログの他の行には操作内容が含まれ得ます。新規・既存環境での有効化と動作確認、送信データ、登録衝突と dispatch・入力相関の前提は [モデル判定](model-judge.md) を参照してください。judge 実行中の取消し後に通常の操作確認が残った場合は、[対象 pending の明示解消](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照してください。
 
@@ -711,7 +713,11 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 | ユーザ | `~/.ensemble/pi/` |
 | プロジェクト | `<repoRoot>/.ensemble/pi/` |
 
-`conductor.pi.agentDir` / `conductor.pi.projectDir` は resource root のパスだけを上書きします。相対パスは `<repoRoot>` 基準、`~` はユーザ home 基準です。各 root の Pi 標準 resource を次のように解決します。
+`conductor.pi.agentDir` / `conductor.pi.projectDir` は resource root のパスだけを上書きします。相対パスは `<repoRoot>` 基準、`~` はユーザ home 基準です。
+
+builtin Pi worker は conductor と同じ実効 user resource / auth root を使います。既定 Pi root は `HOME/.ensemble/pi` であり、`ENSEMBLE_USER_ROOT` では変わりません。旧保存先からの移行は [Pi worker runtime](#pi-worker-runtime) を参照してください。conductor transcript は Ensemble user root の sessions 配下、worker map / transcript は worker 専用 HOME 配下であり、resource / auth root と区別します。resume では保存済み worker HOME を再利用し、resource / auth は現在の Pi root を使います。
+
+各 root の Pi 標準 resource を次のように解決します。
 
 - `settings.json` / `auth.json`: user → project の deep merge。credential は provider 単位で project entry を優先します。
 - `models.json`: Pi 標準の `providers` / `models` / built-in `modelOverrides` / request headers を model 解決へ反映します。Google Gemini 3+ を model ID に世代が現れない名前で提供する場合は、`google-generative-ai` / `google-vertex` model の `compat.supportsStrictMode: true` で strict tool schema 対応を明示できます。

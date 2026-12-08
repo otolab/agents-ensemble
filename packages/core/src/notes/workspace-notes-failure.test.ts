@@ -27,6 +27,8 @@ afterEach(async () => {
 it('keeps committed history readable after a failed atomic replacement', async () => {
   root = await mkdtemp(join(tmpdir(), 'ensemble-notes-failure-'));
   vi.stubEnv('HOME', root);
+  if (process.platform === 'win32') vi.stubEnv('USERPROFILE', root);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
   const scope = { repoRoot: root, slugKey: 'test' };
   const note = await createWorkspaceNote({ ...scope, summary: 'History' });
   await pushWorkspaceMemo({ ...scope, noteId: note.id, body: 'committed' });

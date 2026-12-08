@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ['test/integration/**/*.integration.test.ts'],
     exclude: ['**/*.e2e.test.ts'],
+    globalSetup: ['test/integration/helpers/integration-global-setup.ts'],
     setupFiles: ['test/integration/helpers/cursor-sdk-integration-home.ts'],
     fileParallelism: false,
     maxWorkers: 1,

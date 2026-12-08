@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeAcpSpawnEnvDigest } from '../acp/resolve-acp-spawn.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
@@ -89,16 +89,70 @@ describe('SessionResumeStore', () => {
   let tempDir = '';
 
   afterEach(async () => {
-    if (tempDir) await rm(tempDir, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-    tempDir = '';
+    try {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true });
+    } finally {
+      vi.unstubAllEnvs();
+      tempDir = '';
+    }
   });
 
   async function createHome(prefix: string): Promise<string> {
     const directory = await mkdtemp(join(tmpdir(), prefix));
     vi.stubEnv('HOME', directory);
+    if (process.platform === 'win32') vi.stubEnv('USERPROFILE', directory);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', undefined);
+    const actualRoot = resolveEnsemblePaths({ repoRoot: directory }).userRoot;
+    const expectedRoot = join(directory, '.ensemble');
+    if (actualRoot !== expectedRoot) {
+      throw new Error(`Test HOME isolation failed: expected ${expectedRoot}, got ${actualRoot}`);
+    }
     return directory;
   }
+
+  it('isolates successive homes from an inherited user root and restores the environment', async () => {
+    const originalRoot = process.env.ENSEMBLE_USER_ROOT;
+    const originalHome = process.env.HOME;
+    const originalProfile = process.env.USERPROFILE;
+    const sentinel = await mkdtemp(join(tmpdir(), 'ensemble-inherited-root-'));
+    const marker = join(sentinel, 'marker');
+    let secondHome = '';
+    try {
+      await writeFile(marker, 'untouched');
+      process.env.ENSEMBLE_USER_ROOT = sentinel;
+      tempDir = await createHome('ensemble-first-home-');
+      const input = { repoRoot: tempDir, issueUrl: TEST_ISSUE_URL, conductorAgentId: 'same-agent' };
+      const firstPath = sessionResumeStorePath(input);
+      expect(firstPath.startsWith(`${join(tempDir, '.ensemble')}${sep}`)).toBe(true);
+      await saveSessionResumeStore(firstPath, baseResumeStore({ conductorAgentId: 'same-agent', repoRoot: tempDir }));
+
+      secondHome = await createHome('ensemble-second-home-');
+      const secondPath = sessionResumeStorePath({ ...input, repoRoot: secondHome });
+      expect(secondPath.startsWith(`${join(secondHome, '.ensemble')}${sep}`)).toBe(true);
+      await expect(loadSessionResumeStore(secondPath)).resolves.toBeUndefined();
+      await saveSessionResumeStore(secondPath, baseResumeStore({ conductorAgentId: 'same-agent', repoRoot: secondHome }));
+      expect((await loadSessionResumeStore(firstPath))?.repoRoot).toBe(tempDir);
+      expect((await loadSessionResumeStore(secondPath))?.repoRoot).toBe(secondHome);
+      expect(await readdir(sentinel)).toEqual(['marker']);
+      expect(await readFile(marker, 'utf8')).toBe('untouched');
+
+      vi.unstubAllEnvs();
+      expect(process.env.ENSEMBLE_USER_ROOT).toBe(sentinel);
+      expect(process.env.HOME).toBe(originalHome);
+      expect(process.env.USERPROFILE).toBe(originalProfile);
+
+      delete process.env.ENSEMBLE_USER_ROOT;
+      vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempDir, '.ensemble'));
+      vi.unstubAllEnvs();
+      expect(process.env.ENSEMBLE_USER_ROOT).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      if (originalRoot === undefined) delete process.env.ENSEMBLE_USER_ROOT;
+      else process.env.ENSEMBLE_USER_ROOT = originalRoot;
+      if (secondHome) await rm(secondHome, { recursive: true, force: true });
+      await rm(sentinel, { recursive: true, force: true });
+    }
+  });
 
   it('preserves the rename recreation gate in the versioned store', async () => {
     tempDir = await createHome('ensemble-session-rename-');
