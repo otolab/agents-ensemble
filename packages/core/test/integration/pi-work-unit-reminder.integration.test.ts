@@ -46,7 +46,7 @@ async function setup() {
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
-  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Fixture.', piInternalExtensions: false, piSkills: false, piPromptResources: false, piChunkedCompaction: { enabled: false }, customTools: createReportSessionStateTool() };
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Fixture.', piInternalExtensions: false, piSkills: false, piPromptResources: false, piCompaction: { enabled: false }, customTools: createReportSessionStateTool() };
   const agent = await PiConductorAgent.create(options); agents.push(agent);
   sessionOf(agent).setAutoCompactionEnabled(false);
   sessionOf(agent).setAutoRetryEnabled(false);
