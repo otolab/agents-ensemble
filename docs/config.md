@@ -68,7 +68,11 @@ operator-agent は既定で `~/.ensemble/operator-agents.config.yaml` を読み�
 
 相対 Pi path は共通設定なら `~/.ensemble/`、profile の `pi.projectDir` なら選択 workspace を基準にします。既定 config の path と namespace は従来のままなので、既存 workspace の内容も同じ場所から引き続き利用されます。
 
-conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。全体の約4,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。
+conductor の `conductor.pi.chunkedCompaction` と operator-agent の `common.pi.chunkedCompaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.chunkedCompaction` で項目ごとに上書きできます。既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。checkpoint 全体の約10,000 tokens は目標であり、上限保証や超過時の失敗条件ではありません。段ごとの目安は Topics 5,000、Continuation 3,000、明示指示 2,000 tokens です。
+
+`stageMaxTokens` は各段の出力要求の上限を段ごとに指定します。既定値は `topics: 15360`、`continuation: 6144`、`instructions: 4096` です。正の安全な整数を指定し、指定しない段には既定値を使います。不正な値や未知の段名は設定エラーになります。conductor の user / project 設定、operator-agent の common / profile 設定はいずれも段ごとに上書きします。Topics は保存する section に加え、後段用の一時的な Continuation と指示も出力するため、より大きな余裕を取っています。
+
+これらは SDK への要求値であり、モデルの `maxTokens`・context window・provider adapter の thinking の扱いにより、実際の要求上限や本文に使える余地は変わります。上限を上げても必要情報の保持や checkpoint の品質は保証されず、生成時間やコストが増える可能性があります。段別診断の `sdkRequestedMaxTokens`、`requestMaxTokens`、`providerOutput`、`stopReason` は利用可能な情報に応じて表示されます。`length` など正常終了でない場合は途中結果を保存しません。
 
 旧 batch 分割は廃止しました。`chunkTokens` は互換性のため設定として受理しますが**非推奨・無効**で、明示設定時は警告します。設定から削除してください。全文 prefix の上限や1回の取込量としても使いません。Topics は前 checkpoint と cut 前の新しい履歴を読み、更新した Topics・cut 時点の継続情報・有効な指示を中間 state として後段へ渡します。Continuation と明示指示はその state と保持 suffix を読み、最新の完了・取消・方針変更を反映します。本体の履歴・保持は変更しません。後段の cache hit は full prefix と同等とは限らず、段ごとに観測します。
 
@@ -88,6 +92,8 @@ common:
     agentDir: ~/.ensemble/pi
     chunkedCompaction:
       enabled: true
+      stageMaxTokens:
+        continuation: 6144
 profiles:
   personal:
     include:
@@ -102,7 +108,8 @@ profiles:
       skills: true
       # common の設定を項目ごとに上書きする
       chunkedCompaction:
-        enabled: false
+        stageMaxTokens:
+          topics: 15360
     mcp:
       servers:
         - github-read-only
@@ -344,6 +351,8 @@ conductor:
     # enabled: false で Pi 標準の compaction に委譲する。
     # chunkedCompaction:
     #   enabled: true
+    #   stageMaxTokens:
+    #     continuation: 6144
 
 acp:
   defaultPreset: codex                # ENSEMBLE_DEFAULT_ACP_CLI 相当

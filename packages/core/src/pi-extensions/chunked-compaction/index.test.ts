@@ -16,6 +16,7 @@ vi.mock('./state-update.js', () => ({
 }));
 
 import { createForkedWorkStateCompactionExtension } from './index.js';
+import { runCompactionStateUpdate } from './state-update.js';
 
 function usage(value: number) {
   return {
@@ -25,10 +26,10 @@ function usage(value: number) {
   };
 }
 
-function handler() {
+function handler(stageMaxTokens?: { topics?: number; continuation?: number; instructions?: number }) {
   let callback: ((event: SessionBeforeCompactEvent, context: ExtensionContext) => Promise<SessionBeforeCompactResult | undefined>) | undefined;
   const session = { agent: { streamFunction: vi.fn() } } as unknown as AgentSession;
-  createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session })({
+  createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session, stageMaxTokens })({
     on: (event, fn) => { if (event === 'session_before_compact') callback = fn as typeof callback; return () => {}; },
   } as unknown as ExtensionAPI);
   if (!callback) throw new Error('Missing handler');
@@ -63,6 +64,16 @@ function eventWithPreviousFiles(details: unknown, fromHook = true): SessionBefor
 const context = { modelRegistry: {} } as unknown as ExtensionContext;
 
 describe('history-fork work-state compaction file and usage preservation', () => {
+  it.each([
+    { config: undefined, expected: [15360, 6144, 4096] },
+    { config: { continuation: 8000 }, expected: [15360, 8000, 4096] },
+  ])('resolves default and partial stage budgets', async ({ config, expected }) => {
+    await handler(config)(eventWithPreviousFiles({ readFiles: [], modifiedFiles: [] }), context);
+    const input = vi.mocked(runCompactionStateUpdate).mock.lastCall![0];
+    expect(input.targetTokens).toBe(10000);
+    expect(['topics', 'continuation', 'instructions'].map(stage => input.stageOptions[stage as keyof typeof input.stageOptions].maxTokens)).toEqual(expected);
+  });
+
   it('merges extension file lists with current operations without mutating preparation, and combines stage usage once', async () => {
     const e = eventWithPreviousFiles({ readFiles: ['z.ts', 'old.ts', 'old.ts'], modifiedFiles: ['b.ts', 'changed.ts'] });
     e.preparation.fileOps = { read: new Set(['a.ts', 'b.ts']), written: new Set(['z.ts']), edited: new Set(['changed.ts']) };

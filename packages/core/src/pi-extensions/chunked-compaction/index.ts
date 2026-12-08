@@ -6,6 +6,7 @@ import {
   type ExtensionFactory,
   type SessionBeforeCompactEvent,
 } from '@earendil-works/pi-coding-agent';
+import type { CompactionStageMaxTokens } from '../../config/types.js';
 import type { ConductorCompactionEvent } from '../../conductor/conductor-agent.js';
 import { buildCompactionForkContext } from './fork-context.js';
 import { assertCompactionBranch, buildWorkStateScope, WorkStateScopeError } from './scope.js';
@@ -19,9 +20,9 @@ export interface ChunkedCompactionFailureState {
 }
 
 /** The NextState target is shared across sections, not an output hard limit. */
-export const DEFAULT_WORK_STATE_TARGET_TOKENS = 4_000;
+export const DEFAULT_WORK_STATE_TARGET_TOKENS = 10_000;
 // Topics also carries the cut-time continuation and instructions to the later stages.
-const WORK_STATE_STAGE_MAX_TOKENS = { topics: 5_120, continuation: 2_048, instructions: 1_536 } as const;
+const WORK_STATE_STAGE_MAX_TOKENS = { topics: 15_360, continuation: 6_144, instructions: 4_096 } as const;
 
 /** New history-fork path. It never falls back to a different summarizer. */
 export function createForkedWorkStateCompactionExtension(options: {
@@ -29,7 +30,13 @@ export function createForkedWorkStateCompactionExtension(options: {
   createSession: (branch: SessionBeforeCompactEvent['branchEntries'], leafId: string) => Promise<AgentSession>;
   onCompactionEvent?: (event: ConductorCompactionEvent) => void;
   failureState?: ChunkedCompactionFailureState;
+  stageMaxTokens?: CompactionStageMaxTokens;
 }): ExtensionFactory {
+  const stageMaxTokens = {
+    topics: options.stageMaxTokens?.topics ?? WORK_STATE_STAGE_MAX_TOKENS.topics,
+    continuation: options.stageMaxTokens?.continuation ?? WORK_STATE_STAGE_MAX_TOKENS.continuation,
+    instructions: options.stageMaxTokens?.instructions ?? WORK_STATE_STAGE_MAX_TOKENS.instructions,
+  };
   return pi => {
     let pending: { summary: string } | undefined;
     const emit = (event: ConductorCompactionEvent) => { try { options.onCompactionEvent?.(event); } catch { /* observational */ } };
@@ -61,9 +68,9 @@ export function createForkedWorkStateCompactionExtension(options: {
             ...(event.customInstructions ? { additionalInstructions: event.customInstructions } : {}),
             topicReferences: scope.references,
             stageOptions: {
-              topics: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.topics },
-              continuation: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.continuation },
-              instructions: { maxTokens: WORK_STATE_STAGE_MAX_TOKENS.instructions },
+              topics: { maxTokens: stageMaxTokens.topics },
+              continuation: { maxTokens: stageMaxTokens.continuation },
+              instructions: { maxTokens: stageMaxTokens.instructions },
             },
             runStage: ({ stage, prompt, options: stageOptions }) => runCompactionSessionStage({
               session: branchSession, prompt, options: stageOptions,
@@ -71,7 +78,7 @@ export function createForkedWorkStateCompactionExtension(options: {
             }),
             onStage: diagnostic => {
               options.failureState?.stages?.push(diagnostic);
-              emit({ type: 'stage', reason: event.reason, requestedMaxTokens: WORK_STATE_STAGE_MAX_TOKENS[diagnostic.stage], diagnostic });
+              emit({ type: 'stage', reason: event.reason, requestedMaxTokens: stageMaxTokens[diagnostic.stage], diagnostic });
             },
           });
         } finally {

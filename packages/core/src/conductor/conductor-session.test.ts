@@ -4401,7 +4401,7 @@ process.stdin.on('data', chunk => {
           pi: {
             agentDir: '~/.custom-pi',
             projectDir: '.custom-project-pi',
-            chunkedCompaction: { enabled: false, chunkTokens: 16_000 },
+            chunkedCompaction: { enabled: false, chunkTokens: 16_000, stageMaxTokens: { continuation: 7000 } },
           },
         },
       },
@@ -4416,7 +4416,7 @@ process.stdin.on('data', chunk => {
           agentDir: join(homedir(), '.custom-pi'),
           projectDir: join(repoRoot, '.custom-project-pi'),
         },
-        piChunkedCompaction: { enabled: false, chunkTokens: 16_000 },
+        piChunkedCompaction: { enabled: false, chunkTokens: 16_000, stageMaxTokens: { continuation: 7000 } },
       }),
     );
   });

@@ -204,6 +204,19 @@ describe('parseEnsembleConfig', () => {
     },
   );
 
+  it.each(['topics', 'continuation', 'instructions'])('validates conductor %s stage limit', stage => {
+    for (const value of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100', NaN, Infinity]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { chunkedCompaction: { stageMaxTokens: { [stage]: value } } } } })).toThrow(`stageMaxTokens.${stage}`);
+    }
+    expect(parseEnsembleConfig({ conductor: { pi: { chunkedCompaction: { stageMaxTokens: { [stage]: 1234 } } } } })).toMatchObject({ conductor: { pi: { chunkedCompaction: { stageMaxTokens: { [stage]: 1234 } } } } });
+  });
+
+  it('rejects invalid conductor stage maps and unknown stage names', () => {
+    for (const stageMaxTokens of [null, [], 1, 'invalid', { typo: 42 }]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { chunkedCompaction: { stageMaxTokens } } } })).toThrow(/stageMaxTokens/);
+    }
+  });
+
   it('rejects a non-boolean conductor compaction toggle', () => {
     expect(() =>
       parseEnsembleConfig({
@@ -369,6 +382,12 @@ describe('loadEnsembleConfig', () => {
     });
     expect(config.acp.defaultPreset).toBe('cursor');
     expect(output).toEqual([]);
+  });
+
+  it('merges compaction stage limits between user and project independently', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    chunkedCompaction:\n      stageMaxTokens:\n        topics: 11000\n        continuation: 5000\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    chunkedCompaction:\n      stageMaxTokens:\n        continuation: 7000\n        instructions: 3000\n');
+    expect((await loadConfig()).conductor.pi?.chunkedCompaction?.stageMaxTokens).toEqual({ topics: 11000, continuation: 7000, instructions: 3000 });
   });
 
   it('loads user config only', async () => {

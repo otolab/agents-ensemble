@@ -163,9 +163,26 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
         'conductor.pi.chunkedCompaction.chunkTokens must be a positive safe integer',
       );
     }
+    let stageMaxTokens: NonNullable<EnsembleConductorPiConfig['chunkedCompaction']>['stageMaxTokens'];
+    if (rawChunkedCompaction.stageMaxTokens !== undefined) {
+      const source = 'conductor.pi.chunkedCompaction.stageMaxTokens';
+      const stages = readObject(rawChunkedCompaction.stageMaxTokens);
+      if (!stages) throw new Error(`${source} must be an object`);
+      stageMaxTokens = {};
+      for (const [key, value] of Object.entries(stages)) {
+        if (key !== 'topics' && key !== 'continuation' && key !== 'instructions') {
+          throw new Error(`${source}.${key} is not a recognized stage`);
+        }
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+          throw new Error(`${source}.${key} must be a positive safe integer`);
+        }
+        stageMaxTokens[key] = value;
+      }
+    }
     chunkedCompaction = {
       ...(enabled !== undefined ? { enabled } : {}),
       ...(chunkTokens !== undefined ? { chunkTokens } : {}),
+      ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
     };
   }
   if (
