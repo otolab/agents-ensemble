@@ -1,5 +1,26 @@
 # @agents-ensemble/core
 
+## 0.29.0
+
+### Minor Changes
+
+- 210cec2: Connect the standalone model judge to builtin Pi worker permission checks. New Pi agent directories include the judge in the default authorizer chain; existing permission settings are preserved. Configure a provider and model in the Pi agent directory to enable model review. Registration conflicts are escalated to the conductor as an actionable receipt request; acknowledgement does not mean the judge is connected or authorize an operation.
+- b2a2050: Add independent Pi conductor session-range extraction with evidence entry IDs and replayable bounded result fragments. Fix project static API key precedence over settings credentials in the shared Pi runtime.
+- 9e2732e: Pi conductor と operator-agent の compaction を、直近の履歴を保持する 3 段階の work-state 更新に変更します。旧 `chunkTokens` は互換性のため受理しますが適用されないため、設定から削除してください。`enabled: false` は Pi 標準の compaction を使います。段ごとの推定・provider usage を診断表示します。
+
+### Patch Changes
+
+- 2600cf0: builtin Pi worker の model judge が codemode の子操作を個別に判定し、過去の大きな tool result や nestedCalls によって後続操作を一律 defer しないようにします。
+- 1816ee1: conductor の base プロンプトに、compaction 時の指示と要約に関する補足を追加します。
+- 0709177: conductor のプロンプトで、目標の理解を立場の中心に据え、目指す解決の水準（よく検討された必要十分な最小手順の解決）と worker 間に直接対話手段がない前提を明記する
+- 2250b14: conductor のプロンプトで、Issue の把握時に親 Issue・前提 Issue や暗黙の前提、理解に要る知識を調べるよう補足し、with-architect profile にも Issue の目的と進行確認の整理を反映する
+- 8680be1: conductor のプロンプトで、permission を自分で判定するか人に渡すかの基準を、影響の場所（worktree の内外）ではなく操作の性質とリスクで書き直す
+- c420a1f: 開発用の conductor 有限 trace 照合を現在の tree で実行できるようにし、凍結中の transition-core の変更を drift として検出します。
+- d548ac8: builtin Pi worker に model judge の設定雛形を配置し、defer の理由を permission review log で確認できるようにします。
+- 5961b38: Expose Pi conductor work-unit listing and cursor-based transcript range reading, including bounded fragments for large entries.
+- de73207: Add scoped `get_permission_input` retrieval for pending permission requests carrying supported request metadata, and keep that metadata out of the automatic pending presentation. Update both Pi adapter aliases to `@otolab/pi-acp@0.0.35-otolab.3`, which can convert compatible frames to metadata. Pin the builtin sender to the published `@otolab/pi-permission-system@46.1.1-otolab.0` through the existing dependency alias. Retrieval remains unavailable for unsupported requests, non-lossless inputs, or unbound sessions.
+- d4327d3: Add CLI access to Pi conductor work units and snapshot transcript ranges, including same-snapshot multi-page output. Reuse the core transcript parsing path while preserving existing session export and messages behavior.
+
 ## 0.28.0
 
 ### Minor Changes
