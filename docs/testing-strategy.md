@@ -33,10 +33,19 @@
 | Builtin Pi storage ACL (Windows) | unit / filesystem smoke | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-session-map.test.ts` | はい。`windows-latest` の専用 job | `icacls.exe` による現在の account の ACL 更新と .NET での読み戻し、temp directory。実 Pi CLI / provider は起動しない |
 | Builtin Pi runtime (Windows) | unit | `pnpm --filter @agents-ensemble/core exec vitest run src/acp/pi-runtime.test.ts` | はい。`windows-latest` の専用 job | 空白を含むパスの `.cmd` 実行と引数転送を確認。POSIX 実行ビットは検査しない |
 | `.github/scripts` | Node test | `pnpm test:release-workflow` | はい | Node.js 22 と Git。一時 Git repository を使い、GitHub には接続しない。POSIX では pnpm pack・tar と一時領域を使い、core tarball の launcher の mode、manifest の bin 不在、HOME / 引数の受け渡しを検証する |
-| `scripts/remote-ensemble-issue.test.mjs` | 補助 Node test | `node --test scripts/remote-ensemble-issue.test.mjs` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Bash 3.2+、POSIX shell、fake SSH / gcloud / tmux fixture。Python 3 の標準 `pty` module があれば TTY 経路も実行する。実 SSH / gcloud 接続・認証は行わない |
+| `scripts/remote-ensemble-issue.test.mjs` | 補助 Node test | `node --test scripts/remote-ensemble-issue.test.mjs` | はい。root の `pnpm test:run` に含まれる | Node.js 22、Bash 3.2+、POSIX shell、fake SSH / gcloud / tmux fixture。TTY 経路には Python 3 の標準 `pty` module と疑似端末の確保が必要。実 SSH / gcloud 接続・認証は行わない |
 | `scripts/pi` | Node test | `node --test scripts/pi/cached-auth.test.mjs` | いいえ | Node.js。Linux 固有の PID namespace / procfs を検証する2ケースは非Linuxで skip。CI 対応は Issue #475 の範囲 |
 
 `remote-ensemble-issue.test.mjs` は、引用符付き gcloud argv、`--project` などの値、remote command / TTY option と `--` separator の位置、TTY attach、session の再利用、同時起動、実行ファイルの欠落・実行権限不足、remote PATH に `ensemble` がない場合の失敗、Node が PATH にない tmux pane での起動失敗と runtime PATH を戻す wrapper、pane command の即時終了、tmux が dead pane と報告する状態を確認する。fake gcloud は受け取った argv を検査してから生成された remote command をローカル shell で実行し、認証や SSH 接続を行わない。fake tmux は pane command の process 生存を追跡し、起動失敗時に session が残らない動きを模擬する。実 gcloud の option parser、認証、接続先固有の tmux / TTY 設定の確認は、この suite の範囲外。
+
+TTY ケースには Python 3 の標準 `pty` に加え、実行環境が疑似端末を確保できることが必要。Python または `pty` がない場合は理由を表示して skip するので、Python 3 を用意して再実行する。PTY 取得が拒否された場合は失敗として、`os.openpty()` のエラー（取得できた場合）と `pty.openpty()` の最終エラーを表示する。Python の fallback による `out of pty devices` だけでは、端末資源の枯渇とは判断できない。実行環境の制約や端末資源を確認し、PTY を確保できる環境（通常のターミナルなど）から次を実行する。実際に確保できるかは環境によって異なる。
+
+```bash
+python3 -c 'import os; master, slave = os.openpty(); os.close(master); os.close(slave)'
+node --test --test-name-pattern='^requests a gcloud TTY and attaches when the local input and output are TTYs$' scripts/remote-ensemble-issue.test.mjs
+```
+
+前者は `os.openpty()` を直接確認する診断であり、単体テストの代わりではない。単体ケースの通過後、suite 全体も上記のコマンドで確認する。
 
 Root scripts:
 
