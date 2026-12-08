@@ -1,6 +1,6 @@
 # 下部の契約（索引）
 
-> 契約ベースの三層の**下部**を置く。考え方は [方法論の本体](../../../docs/contract-layers.md)、置き場の判断は [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)、命名とビルドは [formal/lean/README.md](../README.md) を正とする。
+> 契約ベースの三層の**下部**を置く。考え方は [方法論の本体](../../../docs/contract-layers.md)、置き場の判断は [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)、命名とビルドは [作業規約](../CONVENTIONS.md) を正とする。
 
 下部はソースモジュールごとに 1 つある。ここのディレクトリ構造は、リポジトリの `packages/` と同じである。`packages/xxx/src/yyy/index.ts` に対する下部は、`xxx/src/yyy/` の下に置く。
 

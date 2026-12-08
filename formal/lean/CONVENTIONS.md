@@ -1,0 +1,79 @@
+# Lean 形式モデルの作業規約
+
+> 置き場、命名、記述、検証、道具の規約を置く。ファイルの一覧は [README.md](README.md)。
+
+## 置き場
+
+dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。上部モデルは `formal/lean/Ensemble/`、下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library 名は上部が `Ensemble`、下部が `Packages`。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
+
+## 下部モジュール
+
+Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `srcDir` は `Packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `formal/lean/Packages/` からの相対 path（＝リポジトリの `packages/` からの相対 path と同じ）を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `formal/lean/Packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
+
+下部のファイルは、モジュールの `index.ts` があるディレクトリに対応する `formal/lean/Packages/` 配下のディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降は必要に応じてそのディレクトリの直下に `formal/` を設けられる。たとえば conductor transition core の wire は `transition-core/formal/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
+
+ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
+
+## 記述と検証
+
+- mathlib に依存しない。標準ライブラリのほかに依存を追加する場合は Batteries / Plausible までとし、バージョンを固定して manifest を更新する。
+- すべての定義・定理に、意図を説明する日本語の docstring を付ける。
+- 性質の文面は `Flow/Spec.lean` に置き、証明は別ファイルに置く。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
+- `sorry`、`native_decide`、標準外の公理を使わない。
+
+[elan の公式手順](https://lean-lang.org/install/)で elan を導入し、`formal/lean/` で次を実行する。`formal/lean/lean-toolchain` に固定した版が使われる。
+
+```sh
+lake build
+lake build --wfail
+```
+
+PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。現在の tree で TS と下部契約を照合する有限 trace suite は通常 CI の対象外である。実行方法と比較範囲は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照する。
+
+transition core の JSON wire を TypeScript と Lean の間で往復する fixture test は、CI の Lean job でも実行する。ローカルでは上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。これは有限例の照合であり、全域証明ではない。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
+
+```sh
+ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \
+  pnpm --filter @agents-ensemble/core exec vitest run src/conductor/transition-core/boundary-wire-lean.test.ts
+```
+
+証明した各定理について、対象モジュールを import する Lean file に `#print axioms 定理名` を書いて、`formal/lean/` から `lake env lean 確認用ファイル.lean` を実行する。出力に含まれる公理が `propext`、`Classical.choice`、`Quot.sound` のみであることを確認する。公理への依存がない場合も許される。`sorryAx` を含むその他の公理は許されない。警告なしのビルドだけでは `native_decide` や標準外の公理を十分に検出できないため、ソースと公理の両方を確認する。
+
+
+## TypeScript との対応
+
+`Ensemble/AsIs/` は現行 TypeScript の状態と遷移を忠実に写すモデルである。仕様に反する場合もモデルを直さず、具体的なイベント列と日本語の説明を `Counterexamples.lean` に記録する。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Ensemble/AsIs/Composition.md) に整理する。
+
+As-Is の変更には、対象モデルの文書または Issue に次の形式で対応表を残す。パスはリポジトリルートから記し、関数と定義を個別に対応させる。対応しない部分や抽象化も表の近くに説明する。
+
+| TypeScript のファイル | 関数 | Lean の定義 |
+|---|---|---|
+| `packages/.../example.ts` | `example` | `Ensemble.AsIs.example` |
+
+## lean-lsp-mcp
+
+エージェントは [lean-lsp-mcp](https://github.com/project-numina/lean-lsp-mcp) を使う。プロジェクト単位の MCP サーバー `lean-lsp` として、次の 2 か所に登録してある（どちらも `uvx lean-lsp-mcp==0.33.0`。版は固定する）。
+
+- Claude Code: リポジトリルートの `.mcp.json`。初回起動時にこのサーバーの利用を承認する。
+- Codex: リポジトリルートの `.codex/config.toml`。Codex はプロジェクトが trusted のときにだけこのファイルを読む（`~/.codex/config.toml` の `[projects."<リポジトリのパス>"]` に `trust_level = "trusted"`）。`codex mcp list` に `lean-lsp` が出ることで確認できる。
+
+使い方の前提は次のとおり。
+
+- 事前に elan と [uv](https://docs.astral.sh/uv/) を導入し、`formal/lean/` で `lake build` を実行しておく。未ビルドだと初回の診断が遅く、タイムアウトしやすい。
+- `LEAN_PROJECT_PATH` は設定しない。lean-lsp-mcp は対象ファイルの祖先にある `lean-toolchain`（`formal/lean/`）からプロジェクトを見つける。上部（`Ensemble/`）・下部（`Packages/`）とも同じ project root になる。
+- 版を上げるときは `.mcp.json` と `.codex/config.toml` の両方を書き換える。ほかのクライアントでは、同じコマンドと引数をクライアントの設定に書く（[上流の設定例](https://github.com/project-numina/lean-lsp-mcp#setup)）。
+
+編集後は `lean_diagnostic_messages` に対象ファイルを指定してエラー・警告を確認する。証明中は `lean_goal` にファイルと行・列を指定してその位置の証明状態を確認し、必要に応じて `lean_hover_info` で定義や型を調べる。MCP の診断に加え、上記のビルドと公理の確認を行う。
+
+### 大きいファイルを読むとき
+
+数千行のファイル（`Ensemble/ToBe/ConductorCore.lean` など）をまるごと読むと、エージェントのコンテキストがあふれる。次のように使い分ける（2026-12-08、版 0.33.0 で確かめた範囲）。
+
+| したいこと | 使うもの | 注意 |
+|---|---|---|
+| ファイルが通っているかを見る | `lean_diagnostic_messages`（`severity: "error"`、`timeout_s` を指定） | 応答は短い。`partial: false` なら最後まで elaboration 済み。warning と `sorry` は、絞り込みを外さないと見えない |
+| 何が定義されているかを見る | `lean_file_outline`（`max_declarations` で絞る） | |
+| 定義の行番号を引く | `lean_declaration_file`（`context_lines` を小さく） | `def` の本体は返らない。返る宣言の範囲は先頭の 1 行だった。本体は、引いた行番号から通常のファイル読みで行範囲を指定して読む |
+| ある語彙を探す | `lean_local_search`（`project_root` に `formal/lean` の絶対パスを渡す） | root が `formal/lean/` なので、リポジトリ直下の作業用 worktree（`.ensemble/worktrees/`、`.claude/worktrees/`）の複製は混ざらない（2026-12-09 に確認）。`index` が `consulted` でない空の結果は、不在の証明にならない。無いことを確かめるときは、該当する `inductive`／`structure` の定義を直接読む |
+
+`lean_references`（変更の及ぶ範囲を見る）は、まだ試していない。
