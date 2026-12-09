@@ -1,8 +1,22 @@
 # Flow の batch recovery 契約
 
-この文書と `BatchRecovery.lean` は、delivery-unknown となった logical batch を同じ ID・member で再送開始する抽象契約を記述する。根拠は Issue #918、accepted ADR 0088 §4、#855 の Flow property である。
+この文書は、delivery-unknown となった logical batch を同じ ID・member で再送開始する旧 Flow view の抽象契約を説明する。根拠は Issue #918、accepted ADR 0088 §4、#855 の Flow property である。`BatchRecovery.lean` は互換入口として旧 relation・証明・例を集約する。
 
 > **旧 relation の範囲:** 本文の unknown-only source や通常 failed 後の no-replay は ADR 0098 / 0099 を含まない。#1117 の reconnect / interrupt の照合では [`DispatchRecovery.lean`](DispatchRecovery.lean) を入口とし、この旧禁止を同じ新経路に同時に課さない。維持する既存条件と未接続は [上部スライスの対応表](README.md) を参照。本文は旧 relation の説明として残す。
+
+## 旧 batch recovery の読み順
+
+| ファイル | 内容 |
+|---|---|
+| [`Legacy/Batch/Step.lean`](Legacy/Batch/Step.lean) | 旧 `BatchRecoveryStep`、状態更新と一段の補題。 |
+| [`Legacy/Batch/ReplayCore.lean`](Legacy/Batch/ReplayCore.lean) | input 射影、owner・prefix の基盤と初回送信の対応。 |
+| [`Legacy/Batch/ReplayCorrespondence.lean`](Legacy/Batch/ReplayCorrespondence.lean) | trace / 台帳の対応と prefix invariant の保存。 |
+| [`Legacy/Batch/ReplayResults.lean`](Legacy/Batch/ReplayResults.lean) | 結果・origin ごとの旧 relation における帰結。 |
+| [`Legacy/Batch/ReplayProof.lean`](Legacy/Batch/ReplayProof.lean) | 旧 `NoAutomaticInputReplay` の全体証明。 |
+| [`Legacy/Batch/Observation.lean`](Legacy/Batch/Observation.lean) | 旧 relation の観測・coverage と射影の補題。 |
+| [`Legacy/Batch/Examples.lean`](Legacy/Batch/Examples.lean) | 旧 relation の有限例・負例。 |
+
+旧 view の共通基盤と性質は [Flow の索引](README.md#旧-flow-と-batch-recovery)にある。証明に使う coverage や履歴の局所補題は旧側に残すが、新 view にそのまま適用できることは示していない。recovery observation の並べ替えを許す例は観測列の順序についてであり、元 request の member 順序の変更を許すものではない。
 
 ## 抽象 send-start と既存 schedule
 
