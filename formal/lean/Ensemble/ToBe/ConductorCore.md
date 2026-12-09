@@ -68,6 +68,18 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 既存の局所観測として、`ConductorAvailabilityChecks.lean` の `heldArrival` / `holdReleased` は旧 worker 7 の pending と解除後の選択拒否を、別の caller 実入力 `holdWorker` / `canonicalBuffered` / `canonicalReleased` は正規解除後の held 選択を示す。`ContractChecks.lean` の `payloadAccept` / `payloadCommit` は明示 payload と `true` の結果入力により正規 item と `inboxAccepted` が生じる例である。これらは各々実際に指定した入力に限る部分観測であり、旧 arrival から payload・commit や hold 属性を合成する対応定理、runtime 到達性、一般 refinement ではない。旧入口の退役時には上記保証を保持したと表示せず、部分対応と未代替範囲を明記する。
 
+### restore の純粋候補と退役準備（inq12 / 13 / 14 確認中）
+
+`ConductorRestoreCandidates.lean` に旧 snapshot の分類・identity / key・一時計上候補・旧 recovery selection 候補とその純粋な既存定理を分離した。helper は旧 `State` を受け取らず、caller が与えた ID / members / attempt / count / key だけを使う。旧 snapshot からの reader はそれらの helper を呼び、候補 count の算出と live ledger の `budgetSet` は別のまま。旧 key 補正の採否は inq12 待ち。構築は実行受理・外部成功・復元成功ではない。
+
+notice は旧 `DurableSnapshot` の値ではなく生成しない。正規の明示 notice から action 候補を作る `InboxPayload.lean` の既存 `ConductorTransitionContract.recoveryStartCandidate` は `stepConductor` の受理された recovery start で使われ、候補構築自体は受理を意味しない。正規 `inboxRestore` は実入力 batch / notice / count を受けるが、旧 snapshot からその情報の変換は未確立。
+
+開始未観測の `restoreSelectedUnknownBeforeStart` は仮想 start / result を作らない一方、旧 active / stopped と live budget を更新する未承認 state 候補であり、純粋 helper ではない。その item / history 保持、identity・key 整合、`selectedUnknownBeforeStartCannotFlowRestartRecovery` はこの候補または入力条件に限る。仮想 start / result / gate を作る `restoreSelectedUnknown`、`RestoreRel`、その recovery trace は別の試作であり、実開始や正規復元の保証ではない。両者の入口・定理は今は削除しない。
+
+承認後の最小切断候補は、仮想 writer `restoreSelectedUnknown` と private gate helper、`RestoredGeneration` / `RestoreRel`、同 relation の局所定理・witness / recovery trace、および availability / attention / 公理監査のその依存部分。before-start 候補の state 更新とその局所定理は別に扱い、純粋 identity / count 定理を失わないよう整理する。旧 `sendResults` は仮想 restore に唯一の更新があるが、before-start の保持定理にも現れる。旧 `recordBatchResult` は仮想 restore 以外に旧 core の helper 定理（`batchResultLedgerUpdateCorresponds` 等）から参照され、削除時に局所対応を個別に保持・歴史化・限定する必要がある。`recordBatchStart` / `markDispatched` は残存旧 `sendStarted` も使うため restore と一緒に削除できない。旧 `items` / `held` の arrival / discard writer は inq13 も待つ。
+
+歴史的保証の再現基点は、削除前の `2dad51f3` を隔離して `git archive 2dad51f3 formal/lean | tar -x -C <temp>`、その `formal/lean` で `lake build --wfail` と `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean` を実行する。これは旧全 `State` / `step` を現行の歴史モジュールとして残す計画ではない。selection の ordered membership / source、caller 採番の freshness、logical history の開始・結果・重複防止・Flow 接続は正規実行側にまだ別途必要で、実際の入力・所有者を決めるまで旧保証の代替や欠落情報の補完を主張しない。
+
 ### inq-8: attention 一欄化と旧保証の限定
 
 `State.attention` / `attentionAttemptId` の旧保存欄を除去し、`canonical.attentionAttempt` のみを所有する。初期化、旧 confirmation、restore 試作はこの Option を更新し、record helper は正規欄を保持する。inq-8 移管時は旧 matching started result も更新したが、その後 [inq-9](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538826109) で旧 result 入口ごと除去した。正規 result step を旧 step から重ねて実行しない。

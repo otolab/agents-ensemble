@@ -1,4 +1,5 @@
 import Ensemble.ToBe.ConductorCore
+import Ensemble.ToBe.ConductorRestoreCandidates
 
 /-!
 # 停止 snapshot と新 generation の抽象 restore
@@ -17,6 +18,7 @@ open Ensemble.ToBe.ConductorCore
 
 attribute [local simp] Ensemble.ToBe.ConductorCore.State.attention
   Ensemble.ToBe.ConductorCore.State.attentionAttemptId
+  unknownStartIdentity unknownAttemptKey selectedUnknownBudgetInputFor recoverySelectionCandidate
 
 /-- restore 関係で用いる conductor core state の略記。 -/
 abbrev CoreState := Ensemble.ToBe.ConductorCore.State
@@ -29,28 +31,6 @@ private def candidateAddStopGate (gates : List StopGate) (gate : StopGate) : Lis
 @[simp] private def candidateWithStopGates (s : CoreState) (gates : List StopGate) : CoreState :=
   { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
       gates := gates.map StopGate.toGate } } }
-
-/-- snapshot 上で区別する送信・結果の分類。 -/
-inductive SnapshotClass where
-  | unselected
-  | selectedUnknown
-  | startedUnknown
-  | knownNotInvoked
-  | acknowledged
-  | failed
-  deriving DecidableEq
-
-/--
-logical batch を構成する同じ member と同じ attempt の予算計上 key。
-core の attempt allocator が restore をまたいで identity を保つ抽象条件の下で使う。
--/
-structure UnknownAttemptKey where
-  /-- attempt が最初に選ばれた generation。restore 後も同じ attempt なら値を維持する。 -/
-  originGeneration : Nat
-  batch : BatchId
-  members : List BatchMember
-  attempt : Ensemble.ToBe.ConductorCore.AttemptId
-  deriving DecidableEq
 
 /-- stop 時に保存された durable snapshot の抽象入力。 -/
 structure DurableSnapshot where
@@ -85,104 +65,26 @@ structure RestoredGeneration where
 def RestoredGeneration.automaticBudgetUnits (restored : RestoredGeneration) : Nat :=
   restored.core.autoSendBudgetUnits restored.selectedBatch
 
-/-- 不確定 attempt の計上済み key を併せて持つ、restore 候補の budget ledger。 -/
-structure RetryBudgetLedger where
-  /-- この ledger が数える logical batch。 -/
-  batch : BatchId
-  units : Nat
-  charged : List UnknownAttemptKey
-  deriving DecidableEq
+/-- 旧 snapshot から identity 成分だけを読む。一時 view で state は更新しない。 -/
+def selectedUnknownIdentity (snapshot : DurableSnapshot) : UnknownStartIdentity :=
+  unknownStartIdentity snapshot.attemptOriginGeneration snapshot.selection.batch
+    snapshot.members snapshot.attempt
 
-/-- 計上 key は重複せず ledger の batch に属し、各 key 分の unit が count に含まれる。 -/
-def RetryBudgetLedger.KeysConsistent (ledger : RetryBudgetLedger) : Prop :=
-  ledger.charged.Nodup ∧
-    (∀ key, key ∈ ledger.charged → key.batch = ledger.batch) ∧
-    ledger.charged.length ≤ ledger.units
-
-/--
-invocation 有無が不明な同一 logical attempt は一度だけ計上する候補関数。
-`charged` の永続保存はこの定義の前提であり、Lean model はそれを保証しない。
--/
-def chargeUnknownAttemptOnce
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey) : RetryBudgetLedger :=
-  if key.batch ≠ ledger.batch then ledger
-  else if key ∈ ledger.charged then ledger
-  else { ledger with units := ledger.units + 1, charged := key :: ledger.charged }
+attribute [local simp] selectedUnknownIdentity
 
 /-- selected-unknown snapshot の logical batch と attempt から安定 key を作る。 -/
 def selectedUnknownKey (snapshot : DurableSnapshot) : UnknownAttemptKey :=
-  ⟨snapshot.attemptOriginGeneration, snapshot.selection.batch,
-    snapshot.members, snapshot.attempt⟩
+  unknownAttemptKey snapshot.attemptOriginGeneration snapshot.selection.batch
+    snapshot.members snapshot.attempt
 
 /-- selected unknown snapshot が caller から受け取る batch 別の count / key ledger。 -/
 def selectedUnknownBudgetInput (snapshot : DurableSnapshot) : RetryBudgetLedger :=
-  { batch := snapshot.selection.batch
-    units := snapshot.automaticBudgetUnits
-    charged := snapshot.chargedUnknownAttempts }
+  selectedUnknownBudgetInputFor snapshot.selection.batch snapshot.automaticBudgetUnits
+    snapshot.chargedUnknownAttempts
 
-/-- snapshot の batch 別予算と計上済み key から unknown attempt を一度だけ計上する。 -/
+/-- 旧 key 補正の候補だけを返す。live ledger への適用ではない。 -/
 def restoreRetryBudgetLedger (snapshot : DurableSnapshot) : RetryBudgetLedger :=
   chargeUnknownAttemptOnce (selectedUnknownBudgetInput snapshot) (selectedUnknownKey snapshot)
-
-/-- 同じ snapshot / attempt を繰り返し restore しても、計上済み key なら加算しない。 -/
-theorem chargeUnknownAttemptOnce_idempotent
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey) :
-    chargeUnknownAttemptOnce (chargeUnknownAttemptOnce ledger key) key =
-      chargeUnknownAttemptOnce ledger key := by
-  by_cases hBatch : key.batch = ledger.batch
-  · by_cases hCharged : key ∈ ledger.charged
-    · simp [chargeUnknownAttemptOnce, hBatch, hCharged]
-    · simp [chargeUnknownAttemptOnce, hBatch, hCharged]
-  · simp [chargeUnknownAttemptOnce, hBatch]
-
-/-- 未計上の unknown attempt は、最初の分類でちょうど一単位を加える。 -/
-theorem chargeUnknownAttemptOnce_addsOne
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey)
-    (hBatch : key.batch = ledger.batch)
-    (hUncharged : key ∉ ledger.charged) :
-    (chargeUnknownAttemptOnce ledger key).units = ledger.units + 1 := by
-  simp [chargeUnknownAttemptOnce, hBatch, hUncharged]
-
-/-- 対応 batch の unknown attempt は restore ledger に計上済み key として残る。 -/
-theorem chargeUnknownAttemptOnce_containsKey
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey)
-    (hBatch : key.batch = ledger.batch) :
-    key ∈ (chargeUnknownAttemptOnce ledger key).charged := by
-  by_cases hCharged : key ∈ ledger.charged
-  · simp [chargeUnknownAttemptOnce, hBatch, hCharged]
-  · simp [chargeUnknownAttemptOnce, hBatch, hCharged]
-
-/-- 別 batch の unknown key はこの batch の budget ledger を変更しない。 -/
-theorem chargeUnknownAttemptOnce_preservesOtherBatch
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey)
-    (hBatch : key.batch ≠ ledger.batch) :
-    chargeUnknownAttemptOnce ledger key = ledger := by
-  simp [chargeUnknownAttemptOnce, hBatch]
-
-/-- ledger の key/count 整合条件は、対応 batch の unknown key を一度計上しても保たれる。 -/
-theorem chargeUnknownAttemptOnce_preservesKeysConsistent
-    (ledger : RetryBudgetLedger) (key : UnknownAttemptKey)
-    (consistent : ledger.KeysConsistent)
-    (sameBatch : key.batch = ledger.batch) :
-    (chargeUnknownAttemptOnce ledger key).KeysConsistent := by
-  rcases consistent with ⟨keysUnique, keysMatchBatch, countCoversKeys⟩
-  by_cases alreadyCharged : key ∈ ledger.charged
-  · simpa [RetryBudgetLedger.KeysConsistent, chargeUnknownAttemptOnce,
-      sameBatch, alreadyCharged] using
-      (show ledger.KeysConsistent from ⟨keysUnique, keysMatchBatch, countCoversKeys⟩)
-  · have chargeEq :
-        chargeUnknownAttemptOnce ledger key =
-          { ledger with units := ledger.units + 1, charged := key :: ledger.charged } := by
-      simp [chargeUnknownAttemptOnce, sameBatch, alreadyCharged]
-    rw [chargeEq]
-    refine ⟨List.nodup_cons.mpr ⟨alreadyCharged, keysUnique⟩, ?_, ?_⟩
-    · intro candidate candidatePresent
-      simp only [List.mem_cons] at candidatePresent
-      rcases candidatePresent with rfl | candidatePresent
-      · exact sameBatch
-      · exact keysMatchBatch candidate candidatePresent
-    · simp only [List.length_cons]
-      omega
 
 /-- snapshot 作成 generation が変わっても attempt 起点を保てば key は変わらない。 -/
 theorem selectedUnknownKeyStableAcrossSnapshotGeneration
@@ -190,24 +92,6 @@ theorem selectedUnknownKeyStableAcrossSnapshotGeneration
     selectedUnknownKey { snapshot with sourceGeneration := nextGeneration } =
       selectedUnknownKey snapshot := by
   rfl
-
-/-- send-start を観測したかどうか。invocation の不確定分類とは別に保持する。 -/
-inductive RestoreStartObservation where
-  | unobserved
-  | observed
-  deriving DecidableEq
-
-/-- batch と ordered members、attempt 起点を保つ世代間の attempt identity。 -/
-structure UnknownStartIdentity where
-  originGeneration : Nat
-  batch : BatchId
-  members : List BatchMember
-  attempt : Ensemble.ToBe.ConductorCore.AttemptId
-  deriving DecidableEq
-
-/-- attempt identity から retry budget の計上 key を作る。両者の格納先は別に保つ。 -/
-def UnknownStartIdentity.budgetKey (identity : UnknownStartIdentity) : UnknownAttemptKey :=
-  ⟨identity.originGeneration, identity.batch, identity.members, identity.attempt⟩
 
 /--
 `selectedUnknown` の候補 bridge。Flow event を生成せず、未開始 lease を新 generation から
@@ -235,8 +119,9 @@ def SelectedUnknownBeforeStartBridge.budget (bridge : SelectedUnknownBeforeStart
     charged := bridge.chargedUnknownAttempts }
 
 /--
-開始未観測 unknown を別 metadata として保持する候補 restore。
-`recordBatchStart` / `recordBatchResult` を呼ばず、Flow observation を捏造しない。
+開始未観測 unknown を別 metadata として保持する旧候補 restore。
+`recordBatchStart` / `recordBatchResult` を呼ばず、Flow observation を捏造しないが、
+旧 core の active / stopped と正規 live budget を更新する試作であり、純粋情報 helper ではない。
 snapshot の永続保存や caller による分類・budget の正しさは前提であり、保証しない。
 -/
 def restoreSelectedUnknownBeforeStart
@@ -254,11 +139,7 @@ def restoreSelectedUnknownBeforeStart
           budget := ConductorTransitionContract.InboxBudget.budgetSet
             snapshot.core.canonical.inbox.budget snapshot.selection.batch budget.units } } }
     selection := snapshot.selection
-    identity :=
-      { originGeneration := snapshot.attemptOriginGeneration
-        batch := snapshot.selection.batch
-        members := snapshot.members
-        attempt := snapshot.attempt }
+    identity := selectedUnknownIdentity snapshot
     selectionBatchMatchesIdentity := rfl
     selectionMembersMatchIdentity := membersMatch
     classification := .selectedUnknown
@@ -708,8 +589,7 @@ theorem restoreRelPreservesBatchAndUnknownAttempt
 /-- recovery request は同じ batch と同じ ordered item ID を使う。 -/
 def recoverySelection (snapshot : DurableSnapshot) :
     Ensemble.ToBe.ConductorCore.Selection :=
-  ⟨snapshot.selection.ids, .restartRecovery, snapshot.selection.batch,
-    some snapshot.attempt⟩
+  recoverySelectionCandidate snapshot.selection.ids snapshot.selection.batch snapshot.attempt
 
 /-- attention は復元時に残し、明示的な既存操作 `recoveryContinue` が解除する。 -/
 theorem restoredUnknownRecoveryContinueClearsAttention

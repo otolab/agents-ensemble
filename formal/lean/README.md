@@ -90,7 +90,8 @@
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
-| `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
+| `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案。state 更新を含む候補は未承認 | 前 | #897 #1127 |
+| `ToBe/ConductorRestoreCandidates.lean` | 旧 snapshot の identity・count・selection の純粋候補。実行受理・正規計上の保証ではない | 前 | #1127 |
 | `ToBe/ConductorGateTrace.lean` | 正規 inbox gate の固定例と残存旧 event の有限 run | 前 | #897 |
 | `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability / hold と旧 step / restore の保持検査 | 後 | #1127 |
 | `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と正規 normal result / restore の局所検査 | 後 | #1127 |
