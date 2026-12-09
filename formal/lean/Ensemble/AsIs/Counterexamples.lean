@@ -10,6 +10,7 @@ import Ensemble.AsIs.ObservedLoss
 #855 の命題自体が破れると示した箇所と、それを示していない箇所を区別する。
 -/
 namespace Ensemble.AsIs.Counterexamples
+open Ensemble.Bridges
 
 open Ensemble.AsIs
 

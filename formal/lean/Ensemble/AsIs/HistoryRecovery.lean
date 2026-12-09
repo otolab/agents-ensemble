@@ -20,7 +20,7 @@ structure History where
   actions : List Action
 
 /-- 操作列を具体状態に対して順に適用する。 -/
-def History.state (h : History) : Ensemble.AsIs.Composition.System :=
+def History.state (h : History) : Ensemble.Bridges.Composition.System :=
   let start := match h.origin with | .stopped => stoppedExample | .live => liveExample
   runActions start h.actions
 

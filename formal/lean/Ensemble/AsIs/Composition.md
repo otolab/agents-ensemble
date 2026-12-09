@@ -6,7 +6,7 @@
 
 ## TS の関数と Lean 定義の対応
 
-パスはリポジトリルートから記す。Lean の名前は `Ensemble.AsIs.` を省略する。
+パスはリポジトリルートから記す。Lean の名前は名前空間を省略する。`Composition`・`ConcreteTrace`・`RecoveryProjection` と主体別モデルは `Ensemble.Bridges`、未移行の履歴・観測・検査は `Ensemble.AsIs` の配下にある。
 `Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
 `ObservedHistory` の列は具体状態を保持する観測接続の試作であり、全遷移の写像ではない。
 

@@ -1,14 +1,15 @@
 import Ensemble.AsIs.ObservedHistory
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # commit 後停止の観測履歴
 
 固定した入力・設定と具体履歴に限る。TS の実行時再現や全遷移の忠実性は仮定しない。
 -/
 namespace Ensemble.AsIs.ObservedLoss
+open Ensemble.Bridges
 
 open Ensemble.AsIs.ObservedHistory
-open Ensemble.AsIs.ConcreteTrace
+open Ensemble.Bridges.ConcreteTrace
 open Ensemble.Flow
 
 /-- 初期状態から固定した入力を受理した履歴。 -/

@@ -16,7 +16,7 @@ open Ensemble.AsIs.StoppedRecovery
 #guard (liveExample.operator.stopped == false && stoppedExample.operator.stopped)
 
 /-- 停止状態を availability に畳み込む候補。実際の lifecycle availability とは異なる。 -/
-def readinessEncodedAvailability (s : Ensemble.AsIs.Composition.System) : Bool :=
+def readinessEncodedAvailability (s : Ensemble.Bridges.Composition.System) : Bool :=
   s.operator.lifecycle.available && !s.operator.stopped
 
 /- この候補は到達例を区別できるが、停止側の lifecycle の true を false に変える。 -/

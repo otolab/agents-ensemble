@@ -1,4 +1,4 @@
-import Ensemble.AsIs.Composition
+import Ensemble.Bridges.CompositionChecks
 
 /-! # 停止した operator の具体回復経路
 
@@ -6,8 +6,8 @@ import Ensemble.AsIs.Composition
 -/
 namespace Ensemble.AsIs.StoppedRecovery
 
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
 /-- #855 の回復操作のうち operator に関わる操作、conductor hold 解除、内部待機。 -/
 inductive Action where
@@ -33,10 +33,10 @@ def apply (s : System) : Action → System
 theorem action_preserves_stopped_operator (s : System) (h : s.operator.stopped = true)
     (event : Action) : (apply s event).operator = s.operator := by
   cases event <;> simp [apply, step, h,
-    Ensemble.AsIs.OperatorDispatch.Runner.recoveryContinue,
-    Ensemble.AsIs.OperatorDispatch.Runner.requestReconnect,
-    Ensemble.AsIs.OperatorDispatch.Runner.beginReconnect,
-    Ensemble.AsIs.OperatorDispatch.Runner.finishRetryRecord]
+    Ensemble.Bridges.OperatorDispatch.Runner.recoveryContinue,
+    Ensemble.Bridges.OperatorDispatch.Runner.requestReconnect,
+    Ensemble.Bridges.OperatorDispatch.Runner.beginReconnect,
+    Ensemble.Bridges.OperatorDispatch.Runner.finishRetryRecord]
   case sendResult =>
     split <;> simp
 
@@ -56,7 +56,7 @@ theorem actions_preserve_stopped_operator (s : System) (h : s.operator.stopped =
 
 /-- 初期状態から user 送信失敗後、確認待ちのまま停止する具体状態に至る。 -/
 def stoppedExample : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
@@ -83,7 +83,7 @@ theorem example_request_stop :
     stoppedExample.operatorInputEnded = false := by decide +kernel
 
 /-- 入力終了後は新たな通常入力を受理しない。 -/
-theorem stopped_example_rejects_input (event : Ensemble.AsIs.OperatorDispatch.Event)
+theorem stopped_example_rejects_input (event : Ensemble.Bridges.OperatorDispatch.Event)
     (nonblank : Bool) (limit : Nat) :
     step stoppedExample (.operatorInput event nonblank limit) = stoppedExample := by
   simp [step, example_request_stop, example_stopped]
@@ -99,7 +99,7 @@ theorem example_pending :
 
 /-- report send が未完了になり、retry 保存を待つ具体状態。 -/
 def reportRetryWaitingStart : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let failure : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -160,7 +160,7 @@ theorem no_attention_free_recovery :
 /-- 限定例の attention と入力 2 を具体 operator から読む観測。
     他の項目や任意の send 履歴の一般的な観測ではない。 -/
 def observeExample (s : System) : Ensemble.Flow.State :=
-  { Ensemble.AsIs.RecoveryProjection.observe s.operator with
+  { Ensemble.Bridges.RecoveryProjection.observe s.operator with
     items := fun id => if id = 2 &&
       s.operator.queue.pending.any (fun e => e.user && e.id == 2)
       then some ⟨.operatorInput, .pending⟩ else none }
@@ -182,7 +182,7 @@ theorem no_concrete_eligible_recovery :
 
 /-- 同じ観測を持つ稼働中状態。retry 保存が成功した具体列で得る。 -/
 def liveExample : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
@@ -200,7 +200,7 @@ def liveExample : System :=
 
 /-- 限定観測では稼働中と停止後が同じ状態に写る。 -/
 theorem same_example_observation : observeExample liveExample = observeExample stoppedExample := by
-  unfold observeExample Ensemble.AsIs.RecoveryProjection.observe
+  unfold observeExample Ensemble.Bridges.RecoveryProjection.observe
   dsimp only
   congr 1
   all_goals
@@ -211,14 +211,14 @@ theorem same_example_observation : observeExample liveExample = observeExample s
   simp [livePending, example_pending]
 
 /-- 存在による単一遷移射影に、稼働中状態の解除を含める。 -/
-def recoveryModel : Ensemble.AsIs.ConcreteTrace.Model System where
+def recoveryModel : Ensemble.Bridges.ConcreteTrace.Model System where
   observe := observeExample
   step := fun s e obs t =>
     e = .operation .recoveryContinue ∧ obs = [] ∧ t = step s .operatorRecoveryContinue
 
 /-- 異なる具体状態を経由する射影遷移が存在する。 -/
 theorem spliced_abstract_step :
-    Ensemble.AsIs.ConcreteTrace.projectedStep recoveryModel (observeExample stoppedExample)
+    Ensemble.Bridges.ConcreteTrace.projectedStep recoveryModel (observeExample stoppedExample)
       (.operation .recoveryContinue) [] (observeExample (step liveExample .operatorRecoveryContinue)) := by
   exact ⟨liveExample, step liveExample .operatorRecoveryContinue, same_example_observation, rfl,
     rfl, rfl, rfl⟩
@@ -236,7 +236,7 @@ theorem spliced_target_eligible :
 /-- 射影遷移には元の回復命題が求める形の抽象経路がある。 -/
 theorem projected_recovery_exists :
     ∃ trace target,
-      Ensemble.Flow.Run (Ensemble.AsIs.ConcreteTrace.projectedStep recoveryModel)
+      Ensemble.Flow.Run (Ensemble.Bridges.ConcreteTrace.projectedStep recoveryModel)
         (observeExample stoppedExample) trace target ∧
       (∀ entry ∈ trace, Ensemble.Flow.RecoveryEvent entry.1) ∧
       Ensemble.Flow.Eligible target 2 := by

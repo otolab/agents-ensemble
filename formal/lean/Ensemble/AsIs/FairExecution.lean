@@ -1,5 +1,5 @@
-import Ensemble.AsIs.Composition
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.CompositionChecks
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # 限定実行における公平性条件の点検
 
@@ -10,7 +10,8 @@ eligible のまま、外部から与えた hold tool 操作を二回受けた後
 全操作や TS driver の自律進行を含む合成モデルではない。
 -/
 namespace Ensemble.AsIs.FairExecution
-open Ensemble.AsIs.Composition Ensemble.AsIs.ConcreteTrace Ensemble.AsIs.ConductorDispatchLifecycle Ensemble.Flow
+open Ensemble.Bridges
+open Ensemble.Bridges.Composition Ensemble.Bridges.ConcreteTrace Ensemble.Bridges.ConductorDispatchLifecycle Ensemble.Flow
 
 structure ConcreteState where
   system : System
@@ -73,7 +74,7 @@ theorem hold_true_noop (s : System) (active : s.conductor.hold.active = true) :
     | mk hold queue batchState lifecycle =>
       cases hold with
       | mk wasActive held =>
-        simp_all [step, Ensemble.AsIs.ConductorQueue.setHold, ConductorTransitionContract.setHold]
+        simp_all [step, Ensemble.Bridges.ConductorQueue.setHold, ConductorTransitionContract.setHold]
 
 def model : Model ConcreteState where
   observe := observeConcrete

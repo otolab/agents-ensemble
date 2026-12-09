@@ -1,16 +1,16 @@
-import Ensemble.AsIs.ConcreteTrace
-import Ensemble.AsIs.OperatorDispatch
+import Ensemble.Bridges.ConcreteTrace
+import Ensemble.Bridges.OperatorDispatch
 
 /-! # 回復操作の射影と具体状態の区別
 
 これは回復操作の接続だけを取り出した検査であり、全 dispatch フローのモデルではない。
 queue 内の項目や履歴は扱わず、runner の停止を抽象状態に写さない場合の限界を示す。
 -/
-namespace Ensemble.AsIs.RecoveryProjection
+namespace Ensemble.Bridges.RecoveryProjection
 
 open Ensemble.Flow
-open Ensemble.AsIs.ConcreteTrace
-open Ensemble.AsIs.OperatorDispatch
+open Ensemble.Bridges.ConcreteTrace
+open Ensemble.Bridges.OperatorDispatch
 
 /-- lifecycle と operator の hold を回復操作の検査に必要な範囲で射影する。 -/
 def observe (r : Runner) : State where
@@ -64,4 +64,4 @@ theorem no_lift :
   change true = false at h'
   contradiction
 
-end Ensemble.AsIs.RecoveryProjection
+end Ensemble.Bridges.RecoveryProjection

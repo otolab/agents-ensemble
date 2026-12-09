@@ -1,4 +1,4 @@
-import Ensemble.AsIs.Composition
+import Ensemble.Bridges.CompositionChecks
 import Ensemble.AsIs.StoppedRecovery
 
 /-! # 具体操作と観測履歴の接続（operator の初期部分）
@@ -10,8 +10,8 @@ conductor の未追跡項目を含む batch および全履歴の抽象状態へ
 -/
 namespace Ensemble.AsIs.ObservedHistory
 
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 open Ensemble.Flow
 open Ensemble.Vocabulary
 
@@ -57,7 +57,7 @@ structure History where
   supported : Bool := true
 
 /-- 空の履歴から、入力または report を受け付ける。ID は履歴中で一意とする。 -/
-def accept (h : History) (event : Ensemble.AsIs.OperatorDispatch.Event) (kind : ItemKind) : History :=
+def accept (h : History) (event : Ensemble.Bridges.OperatorDispatch.Event) (kind : ItemKind) : History :=
   if (kind != .operatorInput && kind != .watchReport) ||
       (kind == .watchReport && event.usableReportId.isNone) ||
       h.items.any (fun item => item.actor == .operator && item.logicalId == event.id) ||
@@ -73,7 +73,7 @@ def accept (h : History) (event : Ensemble.AsIs.OperatorDispatch.Event) (kind : 
   { h with concrete := next, items := h.items ++ [item], entries := h.entries ++ [⟨.operator, abstractEvent, [.accepted event.id kind]⟩] }
 
 /-- commit などの中間具体操作。抽象 dispatch は send 開始まで発行しない。 -/
-def internal (h : History) (event : Ensemble.AsIs.Composition.Event) : History :=
+def internal (h : History) (event : Ensemble.Bridges.Composition.Event) : History :=
   match event with
   | .operatorBeginCommit _ cfg now _ canInspect =>
     if now < h.operatorNow then { h with supported := false } else
@@ -258,7 +258,7 @@ def conductorDispatchHold (h : History) (enabled : Bool) : History :=
   { h with concrete := next, entries := h.entries ++ [⟨.conductor, .operation (.setDispatchHold enabled), []⟩] }
 
 /-- 送信済み batch の ack 成否・待機・後処理。send の再実行は行わない。 -/
-def operatorAckStep (h : History) (event : Ensemble.AsIs.Composition.Event) : History :=
+def operatorAckStep (h : History) (event : Ensemble.Bridges.Composition.Event) : History :=
   match event with
   | .operatorAckResult _ now | .operatorAdvanceAck now _ =>
     if now < h.operatorNow then { h with supported := false } else
@@ -275,7 +275,7 @@ def operatorAckStep (h : History) (event : Ensemble.AsIs.Composition.Event) : Hi
 
 /-- ack の対象とする各操作は dispatch の具体記録を追加しない。 -/
 theorem operatorAckStep_preserves_dispatch_marks (h : History)
-    (event : Ensemble.AsIs.Composition.Event) :
+    (event : Ensemble.Bridges.Composition.Event) :
     (operatorAckStep h event).concreteMarks = h.concreteMarks := by
   cases event <;> simp [operatorAckStep] <;> split <;> (try split) <;> rfl
 
@@ -390,7 +390,7 @@ theorem dispatchHeld_operator_held_false (h : History) (id : EventId) :
   rfl
 
 /-- hold・入力終了を含む固定 prefix を、同じ具体履歴に適用する。 -/
-def releasePrefix (events : List Ensemble.AsIs.Composition.Event) : History :=
+def releasePrefix (events : List Ensemble.Bridges.Composition.Event) : History :=
   events.foldl (fun h event => match event with
     | .operatorInput input _ _ => accept h input .operatorInput
     | .operatorReport report _ _ _ => accept h report .watchReport
@@ -574,7 +574,7 @@ def resumeHeldExample : History :=
 ))
 
 /-- 有効な成功結果を記録する履歴では、観測上の availability も回復する。 -/
-theorem observed_operator_reconnect_success (h : History) (lease : Ensemble.AsIs.ConductorDispatchLifecycle.Lease)
+theorem observed_operator_reconnect_success (h : History) (lease : Ensemble.Bridges.ConductorDispatchLifecycle.Lease)
     (running : h.concrete.operator.stopped = false)
     (pending : h.concrete.operatorReconnect = some lease)
     (matching : h.concrete.operator.lifecycle.matches lease .reconnect = true) :
@@ -622,7 +622,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 
 /- 完了後の ack 失敗・待機・成功は send を繰り返さず、期限を観測する。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -644,7 +644,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 
 /- send 開始後の中断では、結果の有無と lease を区別する。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let h := accept {} { id := 7, user := true, bytes := 1 } .operatorInput
   let h := internal h (.operatorBeginCommit 10 cfg 0 true false)
@@ -679,7 +679,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 /- 正常実行で #855 の項目状態・attempt・完了が受理、dispatch、結果に対応する。
    これはこの固定列の検査であり、全遷移の観測整合性ではない。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -697,7 +697,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 /- 空履歴から user を受理し、具体的な lease と単一 batch から schedule と
    dispatch を記録して send 完了を観測する。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -716,7 +716,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 /- report 再投入は新たな物理 ID を得るが論理 ID を保ち、未完了結果と
    同じ観測上の遷移に requeue を記録する。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -737,7 +737,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 /- retry 保存待ちで入力終了すると、同じ失敗 attempt を requeue なしで
    記録し、後から受理した入力は保留状態を保つ。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -759,7 +759,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
 
 /-- report 失敗後に入力終了して停止した、初期状態からの具体履歴。 -/
 def stoppedReportHistory : History :=
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -790,7 +790,7 @@ deriving instance DecidableEq for Item
 
 /- 選択と send は同時ではない。停止要求で選択済み batch が send に至らない列。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let h := accept {} { id := 7, user := true } .operatorInput
   let selected := internal h (.operatorBeginCommit 10 cfg 0 true false)
@@ -805,7 +805,7 @@ deriving instance DecidableEq for Item
 
 /- send 前の停止では暫定 user commit が戻され、入力は保留として残る。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let h := accept {} { id := 7, user := true } .operatorInput
   let h := internal h (.operatorBeginCommit 10 cfg 0 true false)
@@ -831,7 +831,7 @@ theorem stopped_report_observed_eligible :
       all_goals decide +kernel
 
 /-- 停止した同じ runner では、どの指定値でも新しい commit は開始できない。 -/
-theorem stopped_report_no_commit (token now : Nat) (cfg : Ensemble.AsIs.OperatorDispatch.Scheduling)
+theorem stopped_report_no_commit (token now : Nat) (cfg : Ensemble.Bridges.OperatorDispatch.Scheduling)
     (reservationOk canInspect : Bool) :
     step stoppedReportHistory.concrete (.operatorBeginCommit token cfg now reservationOk canInspect) =
       stoppedReportHistory.concrete := by
@@ -864,7 +864,7 @@ theorem stopped_report_not_ready_after_recovery
 /-- 同じ具体操作列の後も、新しい commit は開始できない。 -/
 theorem stopped_report_no_commit_after_recovery
     (events : List Ensemble.AsIs.StoppedRecovery.Action)
-    (token now : Nat) (cfg : Ensemble.AsIs.OperatorDispatch.Scheduling)
+    (token now : Nat) (cfg : Ensemble.Bridges.OperatorDispatch.Scheduling)
     (reservationOk canInspect : Bool) :
     let s := Ensemble.AsIs.StoppedRecovery.runActions stoppedReportHistory.concrete events
     step s (.operatorBeginCommit token cfg now reservationOk canInspect) = s := by
@@ -880,7 +880,7 @@ theorem stopped_report_no_commit_after_recovery
 def failedInputHistoryFor
     (id : Nat) (status : ConductorTransitionContract.SendStatus) (failureClass : FailureClass)
     (agentAvailable : Option Bool) : History :=
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let failure : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -951,7 +951,7 @@ def noRepeatedInputDispatchFor
    同じ具体履歴に保持し、選択を検査する。 -/
 def retrySessionHistoryAfterSave
     (agentAvailable : Option Bool) (sendNow : Nat) : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -1009,7 +1009,7 @@ def retrySessionAfterRefreshBeforeSelectionAt5200 : History := Id.run do
 
 /- unavailable なまま session b が到着しても lifecycle gate は選択を開始させない。 -/
 def retrySessionWhileUnavailable : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let mut h := retrySessionHistoryAfterSave (some false) 100
   h := { h with operatorNow := 5200 }
@@ -1044,7 +1044,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 
 /- refresh は追跡項目とローカル期限を保ち、選択結果を変えない。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let before := retrySessionNoRefreshBeforeSelectionAt5200
   let after := retrySessionAfterRefreshBeforeSelectionAt5200
@@ -1074,7 +1074,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 /- 抽象の retry / item / time フィールドでは refresh 前後を区別できない。
    この射影だけで Eligible 全体や abstract transition equivalence は主張しない。 -/
 #guard (decide (
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let h := retrySessionAfterRefreshAt900
   let observed := observeDispatchHeld h .operator
@@ -1091,7 +1091,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 
 #guard (decide (
   let h := retrySessionHistoryAt100
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let beforeQueueDeadline :=
     (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 5099).2
@@ -1106,7 +1106,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 
 #guard (decide (
   let h := retrySessionHistory
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let s := observeDispatchHeld h .operator
   let selected := (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 0).2
@@ -1123,7 +1123,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 
 /- ready な別 session を dispatch して ack を終えた後も、retry report は期限まで残る。 -/
 def retrySessionAfterOtherDispatch : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let success : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -1138,7 +1138,7 @@ def retrySessionAfterOtherDispatch : History := Id.run do
 
 /- 期限到来後に frozen retry を dispatch する同一 concrete history。 -/
 def retrySessionAfterRetryDispatch : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let mut h := retrySessionAfterOtherDispatch
   h := internal h (.operatorBeginCommit 21 cfg 5000 true false)
@@ -1168,7 +1168,7 @@ def retrySessionAfterReconnect : History := Id.run do
   return operatorReconnectResult h true
 
 def retryReconnectAfterOtherDispatch : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let success : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -1182,7 +1182,7 @@ def retryReconnectAfterOtherDispatch : History := Id.run do
   return operatorAckStep h .operatorFinishAcknowledged
 
 def retryReconnectAfterRetryDispatch : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let cfg : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let mut h := retryReconnectAfterOtherDispatch
   h := internal h (.operatorBeginCommit 32 cfg 5000 true false)

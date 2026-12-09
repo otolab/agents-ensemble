@@ -4,7 +4,7 @@
 
 ファイルの一覧は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
 
-以下は調査時点の行数と依存関係を残した記録である。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。現在の配置は README を参照する。
+以下は調査時点の行数と依存関係を残した記録である。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。#1130 の dispatch モデル移行は [移行記録](Ensemble/Bridges/DispatchMigration.md) に記す。現在の配置は README を参照する。
 
 ## 要点
 

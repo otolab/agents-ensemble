@@ -13,8 +13,9 @@
 | [Packages/README.md](Packages/README.md) | 下部の索引。ソースモジュールとの対応 |
 | [Ensemble/Flow/README.md](Ensemble/Flow/README.md) | 上部スライスの読み方 |
 | [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | batch recovery の抽象契約 |
-| [Ensemble/AsIs/Composition.md](Ensemble/AsIs/Composition.md) | AsIs と TS 関数の対応、抽象化、未判定の性質 |
-| [Ensemble/AsIs/OperatorDispatch.md](Ensemble/AsIs/OperatorDispatch.md) | operator-agent の AsIs モデル |
+| [Ensemble/AsIs/Composition.md](Ensemble/AsIs/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
+| [Ensemble/AsIs/OperatorDispatch.md](Ensemble/AsIs/OperatorDispatch.md) | operator-agent の限定実行モデル |
+| [Ensemble/Bridges/DispatchMigration.md](Ensemble/Bridges/DispatchMigration.md) | dispatch モデルの移行記録と未接続 |
 | [Ensemble/ToBe/ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor core の草案と Flow 性質の対応 |
 
 リポジトリ側の文書：
@@ -62,6 +63,8 @@
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
 | `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
+| `Ensemble/Bridges/{ConductorDispatchLifecycle,ConductorQueue,OperatorDispatch}.lean` と各 `Checks` | 下部の局所判断を使う限定実行モデルと検査 | #1130 |
+| `Ensemble/Bridges/{Composition,CompositionChecks,ConcreteTrace,RecoveryProjection}.lean` | 主体の合成・具体実行と射影・限定検査 | #1130 |
 | `BoundaryWireRoundTrip.lean` | wire 往復の fixture test 用 | #956 |
 | `fixtures/` | 照合の共有 fixture | #899 |
 
@@ -82,7 +85,7 @@
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `AsIs/`（15 本） | 現行 TS の状態と遷移の写し | 前 | #894 |
+| `AsIs/`（9 本） | 移行途中の履歴・観測・検査 | 前 | #894 #1130 |
 | `ToBe/ConductorCore.lean` | conductor reducer の草案 | 前 | #897 |
 | `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
 | `ToBe/ConductorGateTrace.lean` | stop gate の有限 trace | 前 | #897 |

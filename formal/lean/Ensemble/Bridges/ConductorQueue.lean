@@ -1,4 +1,4 @@
-import Ensemble.AsIs.ConductorDispatchLifecycle
+import Ensemble.Bridges.ConductorDispatchLifecycle
 import «core».src.conductor.«transition-core».formal.Selection
 
 /-!
@@ -6,21 +6,21 @@ import «core».src.conductor.«transition-core».formal.Selection
 
 | TypeScript のファイル | 関数 | Lean の定義 | 対応範囲 |
 |---|---|---|---|
-| `packages/core/src/conductor/session/dispatch-hold.ts` | `createDispatchHoldState` | `Ensemble.AsIs.ConductorQueue.Hold` | 初期値 |
-| `packages/core/src/conductor/session/dispatch-hold.ts` | `bufferDispatchHoldEvents` | `Ensemble.AsIs.ConductorQueue.bufferHold` | 保留対象の移動。通知は省略 |
-| `packages/core/src/conductor/session/dispatch-hold.ts` | `pruneStalePermissionEvents` | `Ensemble.AsIs.ConductorQueue.prunePermissions` | queue と held の除去。pending 判定は入力 |
-| `packages/core/src/conductor/session/dispatch-hold.ts` | `isHoldableDispatchEvent` | `Ensemble.AsIs.ConductorQueue.holdable` | 保留対象の判定 |
-| `packages/core/src/conductor/session/dispatch-hold.ts` | `filterActivePermissionEvents` | `Ensemble.AsIs.ConductorQueue.prunePermissions` | 生存判定と除去 |
-| `packages/core/src/dispatch/set-dispatch-hold-tool.ts` | `createSetDispatchHoldTool（execute）` | `Ensemble.AsIs.ConductorQueue.setHold` | hold 切替と解除前の回収。出力・通知は省略 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `enqueue` | `Ensemble.AsIs.ConductorQueue.enqueue` | waiter 不在時の追加。waiter への直接配送は対象外 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `dequeue` | `Ensemble.AsIs.ConductorQueue.dequeue` | 先頭の取り出し |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `snapshot` | `Ensemble.AsIs.ConductorQueue.Driver.queue` | 値として queue を保持 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `replaceQueue` | `Ensemble.AsIs.ConductorQueue.replaceQueue` | queue の置換 |
+| `packages/core/src/conductor/session/dispatch-hold.ts` | `createDispatchHoldState` | `Ensemble.Bridges.ConductorQueue.Hold` | 初期値 |
+| `packages/core/src/conductor/session/dispatch-hold.ts` | `bufferDispatchHoldEvents` | `Ensemble.Bridges.ConductorQueue.bufferHold` | 保留対象の移動。通知は省略 |
+| `packages/core/src/conductor/session/dispatch-hold.ts` | `pruneStalePermissionEvents` | `Ensemble.Bridges.ConductorQueue.prunePermissions` | queue と held の除去。pending 判定は入力 |
+| `packages/core/src/conductor/session/dispatch-hold.ts` | `isHoldableDispatchEvent` | `Ensemble.Bridges.ConductorQueue.holdable` | 保留対象の判定 |
+| `packages/core/src/conductor/session/dispatch-hold.ts` | `filterActivePermissionEvents` | `Ensemble.Bridges.ConductorQueue.prunePermissions` | 生存判定と除去 |
+| `packages/core/src/dispatch/set-dispatch-hold-tool.ts` | `createSetDispatchHoldTool（execute）` | `Ensemble.Bridges.ConductorQueue.setHold` | hold 切替と解除前の回収。出力・通知は省略 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `enqueue` | `Ensemble.Bridges.ConductorQueue.enqueue` | waiter 不在時の追加。waiter への直接配送は対象外 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `dequeue` | `Ensemble.Bridges.ConductorQueue.dequeue` | 先頭の取り出し |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `snapshot` | `Ensemble.Bridges.ConductorQueue.Driver.queue` | 値として queue を保持 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `replaceQueue` | `Ensemble.Bridges.ConductorQueue.replaceQueue` | queue の置換 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `removeEvents` | `ConductorTransitionContract.Selection.removeEvents` | object identity による除去 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `prependSilent` | `Ensemble.AsIs.ConductorQueue.prependSilent` | 先頭への挿入 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvent` | `Ensemble.AsIs.ConductorQueue.findEvent` | 最初の一致を除去 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvents` | `Ensemble.AsIs.ConductorQueue.findEvents` | 全一致を除去 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `waitForMatchingEvent` | `Ensemble.AsIs.ConductorQueue.findEvent` | queue 内の検索のみ。非同期待機は対象外 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `prependSilent` | `Ensemble.Bridges.ConductorQueue.prependSilent` | 先頭への挿入 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvent` | `Ensemble.Bridges.ConductorQueue.findEvent` | 最初の一致を除去 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvents` | `Ensemble.Bridges.ConductorQueue.findEvents` | 全一致を除去 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `waitForMatchingEvent` | `Ensemble.Bridges.ConductorQueue.findEvent` | queue 内の検索のみ。非同期待機は対象外 |
 | `packages/core/src/conductor/session/select-dispatch-batch.ts` | `eventSourceKey` | `ConductorTransitionContract.Selection.source` | source の分類 |
 | `packages/core/src/conductor/session/select-dispatch-batch.ts` | `staticEventPriority` | `ConductorTransitionContract.Selection.priority` | event ごとの静的優先度 |
 | `packages/core/src/conductor/session/select-dispatch-batch.ts` | `isDispatchable` | `ConductorTransitionContract.Selection.eligible` | dispatch 可否 |
@@ -33,19 +33,22 @@ import «core».src.conductor.«transition-core».formal.Selection
 | `packages/core/src/conductor/session/dispatch-mode.ts` | `sessionEventDispatchMode` | `ConductorTransitionContract.Selection.Event.mode` | mode は明示入力 |
 | `packages/core/src/conductor/session/dispatch-mode.ts` | `isTriggerSessionEvent` | `ConductorTransitionContract.Selection.isTrigger` | trigger の判定 |
 | `packages/core/src/conductor/session-policy.ts` | `canDispatchConductorSend` | `ConductorTransitionContract.Selection.canSend` | max-turns の判定 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `canDispatchIdleOperatorMessage` | `Ensemble.AsIs.ConductorQueue.allowIdle` | idle operator の可否 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `isImmediateDispatchSource` | `Ensemble.AsIs.ConductorQueue.immediate` | 即時優先 source の判定 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `waitForDispatchBatch` | `Ensemble.AsIs.ConductorQueue.chooseDispatch` | 同期的な queue / held 選択。待機・通知・予約処理の内部は省略 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.AsIs.ConductorQueue.beginDispatch` | send / reconnect の lease 取得と選択 event の除去 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.AsIs.ConductorQueue.recordSend` | send 開始後の batch 状態更新 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.AsIs.ConductorQueue.settleReconnect` | reconnect 結果と後着分の除去 |
-| `packages/core/src/conductor/conductor-session-driver.ts` | `runOperatorReconnect` | `Ensemble.AsIs.ConductorQueue.settleReconnect` | 外部入力の成否を lifecycle に反映。実接続は対象外 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `canDispatchIdleOperatorMessage` | `Ensemble.Bridges.ConductorQueue.allowIdle` | idle operator の可否 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `isImmediateDispatchSource` | `Ensemble.Bridges.ConductorQueue.immediate` | 即時優先 source の判定 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `waitForDispatchBatch` | `Ensemble.Bridges.ConductorQueue.chooseDispatch` | 同期的な queue / held 選択。待機・通知・予約処理の内部は省略 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.Bridges.ConductorQueue.beginDispatch` | send / reconnect の lease 取得と選択 event の除去 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.Bridges.ConductorQueue.recordSend` | send 開始後の batch 状態更新 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `runConductorSessionDriver` | `Ensemble.Bridges.ConductorQueue.settleReconnect` | reconnect 結果と後着分の除去 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | `runOperatorReconnect` | `Ensemble.Bridges.ConductorQueue.settleReconnect` | 外部入力の成否を lifecycle に反映。実接続は対象外 |
 | `packages/core/src/conductor/session/dispatch-hold-reminder-monitor.ts` | `createDispatchHoldReminderMonitor` | — | 通知のみで dispatch 状態を変えないため対象外 |
 
 queue の要素 ID は TS の object identity に対応する。同じ ID は同じ event object を表す必要がある。operator の入力は UTF-8 byte 数を保持し、表示内容や payload は省略する。pending の生存集合、予約の可否、停止信号、reconnect の成否、実行中 worker 数と lease token は外部から与える。負の max-turns は 0 に正規化し、負の byte 上限は `none` で表す。byte 上限の未指定には既定値 1048576 を使う。通知、timer、非同期 waiter、例外および recovery inbox の内部は扱わない。waiter に配送される到着は呼び出し側が別途表現する。reminder は operator への通知だけで dispatch 状態を変更しないため対象外とする。選択後に queue に追加された event は `removeEvents` で維持する。
 -/
-namespace Ensemble.AsIs.ConductorQueue
-open Ensemble.AsIs.ConductorDispatchLifecycle
+/-! queue と held の管理、idle 判断と lease 取得後の除去は限定モデル側の操作である。
+予約の内部・非同期 waiter・通知は下部と接続していない。 -/
+
+namespace Ensemble.Bridges.ConductorQueue
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
 -- 選択の型と同期判断は conductor transition-core 下部が所有する。
 open ConductorTransitionContract.Selection
@@ -183,86 +186,4 @@ def settleReconnect (d : Driver) (lease : Lease) (success aborted : Bool) : Exce
   let queue := if success && !aborted then d.queue.filter (fun e => e.kind != .reconnect) else d.queue
   pure { d with lifecycle := lifecycle, queue := queue }
 
-/- hold 中の pending は保留され、stall は選択される。解除後は全件を一束にする。 -/
-#guard (decide (
-  let p : Event := { id := 1, kind := .permission, name := "p" }
-  let w : Event := { id := 2, kind := .workerCompleted, name := "w" }
-  let stall : Event := { id := 3, kind := .stall }
-  let d : Driver := { hold := { active := true }, queue := [p, w, stall] }
-  let (d, chosen) := chooseDispatch d 0 5 0 none (some 1048576) true
-  let (released, q) := setHold d.hold d.queue false
-  let (_, next) := chooseDispatch { d with hold := released, queue := q.filter (fun e => e.id != 3) } 0 5 0 none (some 1048576) true
-  (d.hold.held.map _root_.ConductorTransitionContract.Selection.Event.id, chosen.map (fun x => x.batch.source), next.map (fun x => x.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id)) =
-    ([1, 2], some .stall, some [1, 2])
-))
-/- 上限到達後は保留された permission だけを選び worker は残る。 -/
-#guard (decide (
-  let p : Event := { id := 1, kind := .permission, name := "p" }
-  let w : Event := { id := 2, kind := .workerCompleted, name := "w" }
-  let d : Driver := { hold := { held := [w, p] } }
-  let (_, result) := chooseDispatch d 2 2 0 none (some 1048576) true
-  result.map (fun x => (x.batch.source, x.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id)) = some (.permission, [1])
-))
-/- reconnect 成功は後着 reconnect を除去し、失敗は保持する。 -/
-#guard (decide (
-  let r : Event := { id := 1, kind := .reconnect }
-  let r2 : Event := { id := 2, kind := .reconnect }
-  let d : Driver := { lifecycle := { available := false }, queue := [r] }
-  let (_, picked) := chooseDispatch d 0 0 0 none (some 1048576) true
-  let (busy, lease) := beginDispatch d (picked.getD ⟨⟨[], .reconnect⟩, false, false⟩) 1
-  let busy := { busy with queue := [r2] }
-  let ok := (settleReconnect busy lease.get! true false).toOption.getD busy
-  let bad := (settleReconnect busy lease.get! false false).toOption.getD busy
-  (ok.queue.length, ok.lifecycle.available, bad.queue.length, bad.lifecycle.available) = (0, true, 1, false)
-))
-
-/- 解除直前の queue を回収し、後着 inform と stale permission も処理する。 -/
-#guard (decide (
-  let pending : Event := { id := 1, kind := .permission, name := "old" }
-  let inform : Event := { id := 2, kind := .connectivity, mode := .inform }
-  let (h, q) := setHold { active := true } [pending, inform] false
-  let (h, q) := prunePermissions h q []
-  (h.active, h.held.map _root_.ConductorTransitionContract.Selection.Event.id, q.length) = (false, [2], 0)
-))
-/- 即時 source は解除済み held に優先し、通常 event は後回しになる。 -/
-#guard (decide (
-  let w : Event := { id := 1, kind := .workerCompleted, name := "w" }
-  let p : Event := { id := 2, kind := .permission }
-  let g : Event := { id := 3, kind := .github }
-  let d : Driver := { hold := { held := [w] }, queue := [g, p] }
-  let (_, selected) := chooseDispatch d 0 0 0 none (some 1048576) true
-  let (_, held) := chooseDispatch { d with queue := [g] } 0 0 0 none (some 1048576) true
-  (selected.map (fun x => x.batch.source), held.map (fun x => x.batch.source)) = (some .permission, some .held)
-))
-/- 取得できない lease は選択された reconnect を消費しない。 -/
-#guard (decide (
-  let r : Event := { id := 1, kind := .reconnect }
-  let (l, _) := ({} : Lifecycle).beginSend 1
-  let d : Driver := { lifecycle := l, queue := [r] }
-  let (_, selected) := chooseDispatch d 0 0 0 none (some 1048576) true
-  let (d, lease) := beginDispatch d (selected.getD ⟨⟨[], .reconnect⟩, false, false⟩) 2
-  (d.queue.map _root_.ConductorTransitionContract.Selection.Event.id, lease.isNone) = ([1], true)
-))
-/- 代表操作列の結果を出力する。 -/
-#eval (Id.run do
-  let p : Event := { id := 1, kind := .permission, name := "p" }
-  let stall : Event := { id := 2, kind := .stall }
-  let d : Driver := { hold := { active := true }, queue := [p, stall] }
-  let (d, chosen) := chooseDispatch d 0 5 0 none (some 1048576) true
-  let (h, q) := setHold d.hold [] false
-  let (_, released) := chooseDispatch { d with hold := h, queue := q } 0 5 0 none (some 1048576) true
-  return (chosen.map (fun x => x.batch.source), released.map (fun x => x.batch.source)))
-
-/- reconnect 成功後の状態と、上限到達後の保留選択を評価する。 -/
-#eval (Id.run do
-  let r : Event := { id := 1, kind := .reconnect }
-  let w : Event := { id := 2, kind := .workerCompleted, name := "w" }
-  let p : Event := { id := 3, kind := .permission }
-  let d : Driver := { lifecycle := { available := false }, queue := [r], hold := { held := [w, p] } }
-  let (_, selected) := chooseDispatch d 2 2 0 none (some 1048576) true
-  let (busy, lease) := beginDispatch d (selected.getD ⟨⟨[], .reconnect⟩, false, false⟩) 1
-  let ready := (settleReconnect busy lease.get! true false).toOption.getD busy
-  let (_, held) := chooseDispatch ready 2 2 0 none (some 1048576) true
-  return (ready.lifecycle.state, held.map (fun x => x.batch.source)))
-
-end Ensemble.AsIs.ConductorQueue
+end Ensemble.Bridges.ConductorQueue

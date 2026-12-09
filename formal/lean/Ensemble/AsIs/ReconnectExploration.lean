@@ -1,5 +1,5 @@
-import Ensemble.AsIs.Composition
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.CompositionChecks
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # reconnect 後の自律ターン上限
 
@@ -7,8 +7,8 @@ import Ensemble.AsIs.ConcreteTrace
 -/
 namespace Ensemble.AsIs.ReconnectExploration
 
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
 /-- 一件目の worker send を終えた、自律ターン上限つきの状態。 -/
 def startWithMaxTurns (maxTurns : Nat) : System :=
@@ -99,14 +99,14 @@ theorem blocked_selection_fixed :
   rfl
 
 /-- 限定観測は到達済み状態を #855 の worker eligible 状態に対応させる。 -/
-def blockedModel : Ensemble.AsIs.ConcreteTrace.Model System where
+def blockedModel : Ensemble.Bridges.ConcreteTrace.Model System where
   observe := fun _ => workerObservation
   step := fun s event obs t =>
     s = blocked ∧ event = .tick 0 ∧ obs = [] ∧
       t = step s (.conductorBeginSend 3 0 none none true)
 
 /-- 固定された具体状態を保ちながら、同じ選択試行を繰り返す無限列。 -/
-def repeatedBlocked : Ensemble.AsIs.ConcreteTrace.Execution blockedModel where
+def repeatedBlocked : Ensemble.Bridges.ConcreteTrace.Execution blockedModel where
   state := fun _ => blocked
   event := fun _ => .tick 0
   observations := fun _ => []
@@ -117,7 +117,7 @@ def repeatedBlocked : Ensemble.AsIs.ConcreteTrace.Execution blockedModel where
 /-- この限定観測では常に eligible だが、選択が現れないため弱公平ではない。 -/
 theorem repeated_blocked_not_fair :
     ¬ Ensemble.Flow.SchedulerFair repeatedBlocked.project 2 := by
-  apply Ensemble.AsIs.ConcreteTrace.continuously_eligible_without_selection_not_fair
+  apply Ensemble.Bridges.ConcreteTrace.continuously_eligible_without_selection_not_fair
     repeatedBlocked.project 0 2
   · intro _ _
     exact workerObservation_eligible

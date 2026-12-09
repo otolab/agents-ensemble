@@ -5,7 +5,7 @@ import Ensemble.Flow.Spec
 抽象状態が同じでも具体状態が異なる場合がある。有限実行は具体的な中間状態を
 保持し、射影した遷移を逆向きにつないで具体実行とみなさない。
 -/
-namespace Ensemble.AsIs.ConcreteTrace
+namespace Ensemble.Bridges.ConcreteTrace
 
 open Ensemble.Flow
 open Ensemble.Vocabulary
@@ -204,4 +204,4 @@ theorem Execution.project_valid {σ : Type} {model : Model σ} (run : Execution 
   intro n
   exact ⟨run.state n, run.state (n + 1), rfl, rfl, run.valid n⟩
 
-end Ensemble.AsIs.ConcreteTrace
+end Ensemble.Bridges.ConcreteTrace
