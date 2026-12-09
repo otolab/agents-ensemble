@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelsError } from '@earendil-works/pi-ai/models';
-import { estimateTokens } from '@earendil-works/pi-coding-agent';
+import { estimateAgentMessageTokens } from '../token-estimation.js';
 
 const {
   mockCreateAgentSession,
@@ -1130,7 +1130,7 @@ describe('PiConductorAgent', () => {
       reason: 'overflow',
       messagesToSummarize: 2,
       estimatedTokens: messagesToSummarize.reduce(
-        (total, message) => total + estimateTokens(message as never),
+        (total, message) => total + estimateAgentMessageTokens(message as never),
         0,
       ),
       tokensBefore: 400,
@@ -1150,7 +1150,7 @@ describe('PiConductorAgent', () => {
         reason: 'overflow',
         messagesToSummarize: 2,
         estimatedTokens: messagesToSummarize.reduce(
-          (total, message) => total + estimateTokens(message as never),
+          (total, message) => total + estimateAgentMessageTokens(message as never),
           0,
         ),
         tokensBefore: 400,

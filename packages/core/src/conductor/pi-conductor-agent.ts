@@ -26,7 +26,6 @@ import {
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
-  estimateTokens,
   DefaultResourceLoader,
   ModelRuntime,
   type ModelRuntimeAuthOverrides,
@@ -41,6 +40,7 @@ import {
   type SessionMessageEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { estimateAgentMessageTokens } from '../token-estimation.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
@@ -1599,7 +1599,7 @@ function createPiCompactionTelemetryExtension(
           reason: event.reason,
           messagesToSummarize: preparation.messagesToSummarize.length,
           estimatedTokens: preparation.messagesToSummarize.reduce(
-            (total, message) => total + estimateTokens(message),
+            (total, message) => total + estimateAgentMessageTokens(message),
             0,
           ),
           tokensBefore: preparation.tokensBefore,

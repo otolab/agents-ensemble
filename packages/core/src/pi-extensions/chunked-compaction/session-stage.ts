@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeContext, type AssistantMessage, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { clampEstimatedMaxTokens, estimateContextTokens } from '../../token-estimation.js';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
-import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 import { WorkStateScopeError } from './scope.js';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 
@@ -71,15 +70,12 @@ export async function runCompactionSessionStage(input: {
           : message);
         context = { ...context, messages };
       }
-      try {
-        const estimate = estimateContextTokens(context).tokens;
-        if (Number.isFinite(estimate) && estimate >= 0) estimatedInputTokens = estimate;
-      } catch { /* SDK retains responsibility for request limits. */ }
-      // The actual fork request context contains the provider-visible prefix,
-      // tools and stage instruction. Use the SDK's own context-window margin
-      // and output clamp; the adapter may further adjust for thinking.
+      // Count the actual selected fork context, retaining Pi's usage-anchor semantics.
+      // Apply the SDK's existing margin and clamp; its adapter may further adjust
+      // the cap for thinking and apply its own internal context estimate.
+      estimatedInputTokens = estimateContextTokens(context);
       const requested = Math.min(input.options.maxTokens ?? model.maxTokens, model.maxTokens);
-      const maxTokens = clampMaxTokensToContext(model, context, requested);
+      const maxTokens = clampEstimatedMaxTokens(model, estimatedInputTokens, requested);
       const next = await stream(model, context, {
         ...options,
         maxTokens,
