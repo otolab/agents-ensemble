@@ -74,6 +74,73 @@ theorem initialInboxStartedAndResult :
         some (.batchSendStarted 21 [⟨11, .worker⟩] 31, [.dispatched 11 31]) ∧
       unknownStep.2 = some (.batchSendResult 21 31 .unknown, []) := by decide
 
+/-- 有限例の Flow state。正規 state からこの対応が一般に得られると仮定しない。 -/
+def fixtureFlowBefore : Ensemble.Flow.State :=
+  { lease := none, available := true, attention := false, dispatchHold := false,
+    conversationHold := false, reportHold := false, held := fun _ => False,
+    pendingReconnects := 0, retry := .none, frozen := fun _ => False,
+    items := fun id => if id == 11 then some ⟨.worker, .pending⟩ else none,
+    lastAttempt := fun _ => none, completed := fun _ => False, now := 0 }
+
+/-- 明示した Flow state に対し、正規 invocation 射影が Flow の開始 relation に入る。 -/
+theorem fixtureInitialFlowStep :
+    ∃ event observations,
+      (stepWithFlowObservation fixtureKind startedLeaseStep.1.state
+        (.inboxEvent (.invoked 31) false none none)).2 = some (event, observations) ∧
+      Ensemble.Flow.BatchRecoveryStep fixtureFlowBefore event observations
+        (Ensemble.Flow.batchSendStartedState fixtureFlowBefore 21 [⟨11, .worker⟩] 31) := by
+  apply projectedInitialStartCorresponds fixtureKind startedLeaseStep.1.state 31 21
+    [⟨11, .worker⟩] fixtureFlowBefore
+  · decide
+  · simp [Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique, fixtureFlowBefore]
+  · rfl
+  · simp [Ensemble.Shared.BatchLedger.ValidBatchMembers]
+  · simp [Ensemble.Shared.BatchLedger.BatchAttemptRecorded, fixtureFlowBefore]
+  · simp [Ensemble.Flow.BatchAttemptFreshInFlowState, fixtureFlowBefore]
+  · intro member hMember
+    simp at hMember
+    subst member
+    rfl
+
+/-- 開始後の fixture state と、同じ ID・kind・attempt の上部 record。 -/
+def fixtureFlowAfterStart :=
+  Ensemble.Flow.batchSendStartedState fixtureFlowBefore 21 [⟨11, .worker⟩] 31
+
+def fixtureFlowRecord : BatchRecord :=
+  ⟨21, [⟨11, .worker⟩], [⟨31, .initialSend, none⟩]⟩
+
+/-- 明示した Flow state 上の結果 relation。一般的な state 対応は仮定していない。 -/
+theorem fixtureInitialFlowResult :
+    ∃ event observations,
+      (stepWithFlowObservation fixtureKind invokedStep.1.state
+        (.inboxEvent (.result 31 .unknown) false none none)).2 = some (event, observations) ∧
+      Ensemble.Flow.BatchRecoveryStep fixtureFlowAfterStart event observations
+        (Ensemble.Flow.batchSendResultState fixtureFlowAfterStart 21 fixtureFlowRecord 31 .unknown) := by
+  apply projectedInitialResultCorresponds fixtureKind invokedStep.1.state 31 21
+    .unknown .unknown fixtureFlowAfterStart fixtureFlowRecord
+  · decide
+  · apply Ensemble.Shared.BatchLedger.setBatchRecord_preserves_unique
+    · simp [Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique, fixtureFlowBefore]
+    · simp [Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique]
+  · simp [fixtureFlowAfterStart, Ensemble.Flow.batchSendStartedState,
+      Ensemble.Shared.BatchLedger.setBatchRecord, fixtureFlowRecord]
+  · rfl
+  · simp [Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique, fixtureFlowRecord]
+  · exact ⟨[], .initialSend, rfl⟩
+  · intro member hMember
+    simp [fixtureFlowRecord] at hMember
+    subst member
+    simp [fixtureFlowAfterStart, Ensemble.Flow.batchSendStartedState,
+      Ensemble.Shared.BatchLedger.setBatchMemberAttempts]
+  · intro member hMember
+    simp [fixtureFlowRecord] at hMember
+    subst member
+    simp [fixtureFlowAfterStart, Ensemble.Flow.batchSendStartedState,
+      Ensemble.Flow.dispatchBatchItems, fixtureFlowBefore]
+  · simp [fixtureFlowAfterStart, Ensemble.Flow.batchSendStartedState, fixtureFlowBefore]
+
 #print axioms initialInboxStartedAndResult
+#print axioms fixtureInitialFlowStep
+#print axioms fixtureInitialFlowResult
 
 end Ensemble.Bridges.ConductorInboxFlowChecks

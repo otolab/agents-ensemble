@@ -21,7 +21,8 @@
 | 旧名 | 元の主張・失う範囲 | 移行先・現状 |
 |---|---|---|
 | `coreBatchAttemptInvariant_afterSchedule` / `activeSendLeaseAttemptFresh` | eligible な一段 schedule が単調 allocator の次番号を lease し、未使用を導く。現行 inbox は preflight 待ちを挟み、attempt は caller 入力。 | 正規の accepted start 後について caller の鮮度条件を明示する必要がある。一般定理は未移行。 |
-| `scheduledBatchSendStartedCorresponds` | 草案の未開始 lease と freshness 等の仮定から、開始と Flow batch ledger が対応する。 | 中間 `stepWithFlowObservation` は正規 invocation の event / observation のみ射影し、kind の正しさ・Flow state の一致は未証明。 |
+| `scheduledBatchSendStartedCorresponds` | 草案の未開始 lease と freshness 等の仮定から、開始と Flow batch ledger・各 item が対応する。 | 中間 `projectedInitialStartCorresponds` は正規 invocation の event / observation と、明示した上部鮮度・pending 等の前提の下で Flow の開始 relation を示す。kind の正しさ、上部と正規 state の一致・各 item / ledger の一致は未証明であり、旧定理全体の移行ではない。 |
+| `batchSendResultCorresponds` | 草案の matching started lease と Flow ledger の仮定から、結果の上部遷移と ledger が対応する。 | 中間 `projectedInitialResultCorresponds` は初回 inbox の正規 result 射影と、明示した上部 record・item・freshness 等の前提の下で Flow の結果 relation を示す。上部と正規 state の ledger の一致は未証明。 |
 | `reachableScheduledBatchSendStartedCorresponds` | eligible な schedule 一段で lease を作り、任意の未開始 prefix 後に Flow start と対応。 | 外部の preflight 成功と accepted start を別に扱い、inq-2 の開始前 result を除く prefix に限定する必要がある。一般対応定理は未移行。 |
 | `coreAttemptView_preservedBeforeSendStarted` / `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` | 未開始の matching result を含む任意 prefix で lease と選択 item / attempt view を保持。 | matching result による lease 解放を含まない範囲へ限定する必要がある。一般定理は未移行。 |
 | `conditionalCoreEventualDispatch` | selection 弱公平性と lease 後の start 応答から有限 dispatch を得る。 | preflight の成功・応答、および accepted start に至る環境条件を別途要求する必要がある。新しい進行性定理は未移行。 |

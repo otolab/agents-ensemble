@@ -1,4 +1,4 @@
-import Ensemble.Flow.Spec
+import Ensemble.Flow.BatchRecovery
 import «core».src.conductor.«transition-core».formal.Send
 
 /-! # 正規 inbox から Flow への局所観測
@@ -115,7 +115,66 @@ theorem stepWithFlowObservation_core {Payload : Type} {serializable : Payload �
     (event : ConductorEvent Payload serializable Nat) :
     (stepWithFlowObservation kindOf state event).1 = stepConductor state event := rfl
 
+/--
+正規 step の初回開始射影に対する局所 Flow 対応。Flow 側の鮮度・pending 等は
+明示的な前提であり、下部入力や runtime から導いたものではない。
+-/
+theorem projectedInitialStartCorresponds {Payload : Type} {serializable : Payload → Prop}
+    (kindOf : EventId → Option ItemKind)
+    (state : ConductorState Payload serializable Nat) (attempt batch : Nat)
+    (members : List BatchMember) (flowState : Ensemble.Flow.State)
+    (hProjection : (stepWithFlowObservation kindOf state
+      (.inboxEvent (.invoked attempt) false none none)).2 =
+        some (.batchSendStarted batch members attempt,
+          Ensemble.Flow.BatchMemberObservations members attempt))
+    (hHistoryUnique : Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique flowState.batchHistory)
+    (hBatchUnused : flowState.batchHistory batch = none)
+    (hMembersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers members)
+    (hAttemptFresh : ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded flowState.batchHistory attempt)
+    (hFreshInState : Ensemble.Flow.BatchAttemptFreshInFlowState flowState attempt)
+    (hPending : ∀ member, member ∈ members →
+      flowState.items member.id = some ⟨member.kind, .pending⟩) :
+    ∃ event observations,
+      (stepWithFlowObservation kindOf state
+        (.inboxEvent (.invoked attempt) false none none)).2 = some (event, observations) ∧
+      Ensemble.Flow.BatchRecoveryStep flowState event observations
+        (Ensemble.Flow.batchSendStartedState flowState batch members attempt) := by
+  refine ⟨.batchSendStarted batch members attempt,
+    Ensemble.Flow.BatchMemberObservations members attempt, hProjection, ?_⟩
+  exact Ensemble.Flow.BatchRecoveryStep.batchSendStarted hHistoryUnique hBatchUnused
+    hMembersValid hAttemptFresh hFreshInState hPending (List.Perm.refl _)
+
+/-- 初回結果についても、上部状態の整合性を独立の前提として明示する。 -/
+theorem projectedInitialResultCorresponds {Payload : Type} {serializable : Payload → Prop}
+    (kindOf : EventId → Option ItemKind)
+    (state : ConductorState Payload serializable Nat) (attempt batch : Nat)
+    (outcome : InboxBudget.Outcome) (result : SendResult)
+    (flowState : Ensemble.Flow.State) (record : BatchRecord)
+    (hProjection : (stepWithFlowObservation kindOf state
+      (.inboxEvent (.result attempt outcome) false none none)).2 =
+        some (.batchSendResult batch attempt result, []))
+    (hHistoryUnique : Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique flowState.batchHistory)
+    (hRecordPresent : flowState.batchHistory batch = some record)
+    (hRecordIdentity : record.id = batch)
+    (hRecordUnique : Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record)
+    (hLatest : Ensemble.Shared.BatchLedger.LastStartedBatchAttempt record attempt)
+    (hMemberAttempts : ∀ member, member ∈ record.members →
+      flowState.lastAttempt member.id = some attempt)
+    (hDispatched : ∀ member, member ∈ record.members →
+      flowState.items member.id = some ⟨member.kind, .dispatched⟩)
+    (hIncomplete : ¬ flowState.completed attempt) :
+    ∃ event observations,
+      (stepWithFlowObservation kindOf state
+        (.inboxEvent (.result attempt outcome) false none none)).2 = some (event, observations) ∧
+      Ensemble.Flow.BatchRecoveryStep flowState event observations
+        (Ensemble.Flow.batchSendResultState flowState batch record attempt result) := by
+  refine ⟨.batchSendResult batch attempt result, [], hProjection, ?_⟩
+  exact Ensemble.Flow.BatchRecoveryStep.batchSendResult hHistoryUnique hRecordPresent
+    hRecordIdentity hRecordUnique hLatest hMemberAttempts hDispatched hIncomplete
+
 #print axioms flowMembers_preserves_ids
 #print axioms stepWithFlowObservation_core
+#print axioms projectedInitialStartCorresponds
+#print axioms projectedInitialResultCorresponds
 
 end Ensemble.Bridges.ConductorInboxFlow

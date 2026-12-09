@@ -54,7 +54,7 @@
 
 `ConductorState.observedInboxHistory` は正規 step が初回 inbox invocation と受理結果から構築する観測履歴であり、TS の永続 state と同一ではない。select → preflight 成功 → start 受理では履歴を作らず、matching `invoked` で ordered item ID と初回 attempt を追加し、matching result でその record を更新する。開始前 unknown は履歴を作らない。履歴は ID 再利用を仮定せず現在の lease に結び付いた位置だけを更新し、restore はその相関を破棄する。境界は Flow の `ItemKind` を与えないため member の種類は `Unit` であり、recovery / resend の履歴、通常 send と全入力の性質は未接続。`ContractChecks.lean` の有限経路と ID 再利用 guard は一般定理や runtime 到達性を意味しない。
 
-【中間の局所射影】`Ensemble/Bridges/ConductorInboxFlow.lean` の `stepWithFlowObservation` は正規 step の結果をそのまま返し（`stepWithFlowObservation_core`）、初回 invocation / その結果だけを Flow event に写す。種類は外部の部分写像として与え、欠ければ射影しない。`flowMembers_preserves_ids` は写像成功時の member ID 順序の保存を示すが、与えた種類が正しいことは示さない。`ConductorInboxFlowChecks.lean` は正規 select → 外部 preflight → start → invoked → unknown の有限例と、待機・失敗・stale・種類欠落・開始前 unknown を検査する。旧草案の実行受理や旧対応定理はこの射影にまだ置き換わっていない。
+【中間の局所射影】`Ensemble/Bridges/ConductorInboxFlow.lean` の `stepWithFlowObservation` は正規 step の結果をそのまま返し（`stepWithFlowObservation_core`）、初回 invocation / その結果だけを Flow event に写す。種類は外部の部分写像として与え、欠ければ射影しない。`flowMembers_preserves_ids` は写像成功時の member ID 順序の保存を示すが、与えた種類が正しいことは示さない。`projectedInitialStartCorresponds` / `projectedInitialResultCorresponds` は、正規 step の射影と別途明示した Flow 側の freshness・pending・record 等を前提に Flow relation を導く。正規 state と Flow state の対応・下部 ledger の一致は未証明。`ConductorInboxFlowChecks.lean` は正規 select → 外部 preflight → start → invoked → unknown の有限例、明示した Flow state に対する開始・結果 relation、待機・失敗・stale・種類欠落・開始前 unknown を検査する。旧草案の実行受理や旧対応定理全体はこの射影にまだ置き換わっていない。
 
 ### 状態・入力・観測の責務
 
