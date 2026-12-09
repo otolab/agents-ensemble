@@ -1,5 +1,6 @@
 import Ensemble.Flow.BatchRecovery
 import Ensemble.Shared.BatchLedger
+import «core».src.conductor.«transition-core».formal.Send
 
 /-!
 # conductor の To-Be 遷移コア
@@ -37,12 +38,8 @@ inductive Operation where
   | setDispatchHold (enabled : Bool)
   deriving DecidableEq
 
-/-- send の由来。replay tag は呼び出し元が与える区分で、外部事実を検証しない。 -/
-inductive DispatchCause where
-  | scheduled
-  | restartRecovery
-  | operatorResend
-  deriving DecidableEq
+/-- send の由来は下部の共有する分類を参照する。 -/
+abbrev DispatchCause := ConductorTransitionContract.DispatchCause
 
 /-- durable inbox 全体の dispatch を止める gate の理由。 -/
 inductive StopGateKind where
@@ -79,13 +76,8 @@ inductive InboxGateEvent where
       (ids : List EventId) (committed : Bool)
   deriving DecidableEq
 
-/-- scheduler が選んだ一 batch。ADR 0088 の logical batch 単位で cause を共有する。 -/
-structure Selection where
-  ids : List EventId
-  cause : DispatchCause
-  batch : Ensemble.Vocabulary.BatchId := 0
-  sourceAttempt : Option AttemptId := none
-  deriving DecidableEq
+/-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
+abbrev Selection := ConductorTransitionContract.Selection
 
 /-- 実行中 lease が所有する send または reconnect。 -/
 inductive Active where

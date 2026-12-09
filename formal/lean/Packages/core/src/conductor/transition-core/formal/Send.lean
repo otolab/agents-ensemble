@@ -1,4 +1,6 @@
 import «core».src.conductor.«transition-core».formal.Hold
+import «core».src.conductor.«transition-core».formal.InboxBudget
+import Ensemble.Vocabulary
 
 /-!
 # send の局所契約
@@ -18,14 +20,28 @@ reconnect が attention を維持し send を要求しないことは、ADR 0072
 -/
 namespace ConductorTransitionContract
 
-/-- 結果の意味。非完了を失敗確定と結果不明に分ける。 -/
-inductive SendOutcome where
-  | completed | failed | unknown
-  deriving DecidableEq, Repr
+/-- batch の開始経路。caller が与える分類であり、外部事実は検証しない。 -/
+inductive DispatchCause where
+  | scheduled
+  | restartRecovery
+  | operatorResend
+  deriving DecidableEq
+
+/-- 同一 batch の ordered item ID と元 attempt を保つ selection。 -/
+structure Selection where
+  ids : List Ensemble.Vocabulary.EventId
+  cause : DispatchCause
+  batch : Ensemble.Vocabulary.BatchId := 0
+  sourceAttempt : Option Ensemble.Vocabulary.AttemptId := none
+  deriving DecidableEq
+
+/-- 結果の意味。非完了を失敗確定と結果不明に分ける共有語彙。 -/
+abbrev SendOutcome := Ensemble.Vocabulary.SendResult
 
 /-- send と明示 reconnect が排他的に所有する局所 lease。 -/
 inductive ConductorLease (Payload : Type) (isJsonSerializable : Payload → Prop) (Id : Type) where
   | send (attempt : Id) (payload : BoundaryPayload Payload isJsonSerializable)
+  | inboxSend (attempt : Id)
   | reconnect (attempt : Id)
 
 /-- 要求で指定された停止理由。実行層が停止を観測した理由とは限らない。 -/
@@ -46,10 +62,12 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   shutdownMode : Option ShutdownMode := none
   /-- 実行層が停止 signal を観測したこと。要求の原因を意味しない。 -/
   executionShutdownObserved : Bool := false
-  /-- durable inbox が dispatch を止めているか。 -/
-  inboxBlocked : Bool
-  /-- 現在の lease について通知された開始。 -/
-  started : Option Id := none
+  /-- durable inbox が所有する item、batch と gate。 -/
+  inbox : InboxBudget.Core Id := {}
+  /-- 局所検査の閾値。TS 比較では3であり、runtime の設定可能性を意味しない。 -/
+  inboxLimit : { n : Nat // 0 < n } := ⟨3, by decide⟩
+  /-- inbox attempt に表現されていない開始 marker（通常 send や restore 後）。 -/
+  unrepresentedStarted : Option Id := none
   /-- 最後に受理した結果。分類は caller が与える。 -/
   lastResult : Option (Id × SendOutcome) := none
   /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
@@ -67,6 +85,10 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | reconnectRequested (attempt : Id)
   | reconnectResult (attempt : Id) (success : Bool)
   | availabilityUpdated (available : Bool)
+  /-- inbox の入力と、result 時に lifecycle が受け取る分類。 -/
+  | inboxEvent (event : InboxBudget.Event Id) (requiresConfirmation : Bool)
+      (available : Option Bool)
+      (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
   | holdSet (enabled : Bool)
   | holdBuffer (queue : List (HoldItem Id))
   | holdRemove (ids : List Id)
@@ -109,17 +131,39 @@ structure ConductorTransition (Payload : Type) (isJsonSerializable : Payload →
   state : ConductorState Payload isJsonSerializable Id
   actions : List (ConductorAction Payload isJsonSerializable Id)
   observations : List (ConductorObservation Payload isJsonSerializable Id) := []
+  /-- inbox helper が返す順序付きの局所作用・観測。 -/
+  inboxEffects : List (InboxBudget.Effect Id) := []
+
+/-- inbox gate の空 / 非空は独立した可変 flag にせず、所有状態から導く。 -/
+def ConductorState.inboxBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) : Bool :=
+  !state.inbox.gates.isEmpty
+
+/-- inbox の開始はその attempt の invoked から導き、二重に書き込まない。 -/
+def ConductorState.started {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type} [BEq Id]
+    (state : ConductorState Payload isJsonSerializable Id) : Option Id :=
+  match state.lease with
+  | some (.inboxSend attempt) =>
+      match InboxBudget.findAttempt (state.inbox.view state.hold.enabled) attempt with
+      | some batch => if batch.attempt.any (·.invoked) then some attempt else state.unrepresentedStarted
+      | none => state.unrepresentedStarted
+  | _ => state.unrepresentedStarted
 
 /-- 二つの異なる入力が共有する、現行の局所的な停止 gate。 -/
 def isShutdown {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
     (state : ConductorState Payload isJsonSerializable Id) : Bool :=
   state.shutdownMode.isSome || state.executionShutdownObserved
 
-/-- send 要求を受け付ける局所 gate。 -/
+/-- send 要求の gate。空 / 非空だけが与えられる射影でも同じ判定を利用する。 -/
+def canDispatchWithBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) (blocked : Bool) : Bool :=
+  state.lease.isNone && state.agentAvailable && state.attentionAttempt.isNone &&
+    !isShutdown state && !blocked
+
+/-- 正規 state の gate 列から判定する。 -/
 def canDispatch {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
     (state : ConductorState Payload isJsonSerializable Id) : Bool :=
-  state.lease.isNone && state.agentAvailable && state.attentionAttempt.isNone &&
-    !isShutdown state && !state.inboxBlocked
+  canDispatchWithBlocked state state.inboxBlocked
 
 /--
 matching send lease の start は観測を出す。matching send result は開始前でも lease を解放し、
@@ -130,14 +174,17 @@ matching send lease の start は観測を出す。matching send result は開�
 停止要求は最初の mode を記録し、実行停止の観測は毎回 stopExecution action を返す。
 これらのイベントは現在の lease・started・lastResult を維持する。
 I/O の順序、三値の分類根拠、全入力に対する TS / Flow との対応は含まない。
+
+外側 gate の空 / 非空射影を受ける実装部分。opaque 射影では inbox event を再生しない。
+正規入口 `stepConductor` は必ず正規 state の gate を渡す。
 -/
-def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
-    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id)
+def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id) (blocked : Bool)
     (event : ConductorEvent Payload isJsonSerializable Id) :
     ConductorTransition Payload isJsonSerializable Id :=
   match event with
   | .sendRequested attempt payload =>
-      if canDispatch state then
+      if canDispatchWithBlocked state blocked then
         { state := { state with lease := some (.send attempt payload) }
           actions := [.startSend attempt payload] }
       else { state := state, actions := [] }
@@ -145,7 +192,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            { state := { state with started := some attempt }, actions := [],
+            { state := { state with unrepresentedStarted := some attempt }, actions := [],
               observations := [.dispatched attempt data] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
@@ -155,7 +202,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
           if active = attempt then
             let next := { state with
               lease := none
-              started := none
+              unrepresentedStarted := none
               agentAvailable := available.getD state.agentAvailable
               attentionAttempt := if outcome == .completed then none
                 else if requiresConfirmation then some attempt else state.attentionAttempt
@@ -182,6 +229,57 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       | _ => { state := state, actions := [] }
   | .availabilityUpdated available =>
       { state := { state with agentAvailable := available }, actions := [] }
+  | .inboxEvent input requiresConfirmation available failureClass =>
+      let view := state.inbox.view state.hold.enabled
+      let allowed := match input with
+        | .select _ _ => canDispatchWithBlocked state blocked
+        | .start _ _ origin =>
+            if origin == .explicit then
+              !isShutdown state && state.lease.isNone && state.agentAvailable &&
+                state.attentionAttempt.isNone
+            else canDispatchWithBlocked state blocked
+        | .invoked attempt | .preTransient attempt | .result attempt _ =>
+            match state.lease with
+            | some (.inboxSend active) => active == attempt
+            | _ => false
+        | _ => true
+      if !allowed then { state := state, actions := [] }
+      else
+        let (next, effects) := InboxBudget.step state.inboxLimit view input
+        let afterInbox := { state with inbox := next.core }
+        -- restore / ack / discard may remove the batch while the outer start marker remains.
+        let base := if afterInbox.started == state.started then afterInbox
+          else { afterInbox with unrepresentedStarted := state.started }
+        match input with
+        | .restore _ _ hold =>
+            { state := { base with hold := setHold base.hold hold }, actions := [], inboxEffects := effects }
+        | .start _ attempt _ =>
+            if effects.any (fun effect => effect.kind == "start") then
+              { state := { base with lease := some (.inboxSend attempt) }, actions := [], inboxEffects := effects }
+            else { state := state, actions := [], inboxEffects := effects }
+        | .invoked _ =>
+            if next == view then { state := state, actions := [] }
+            else { state := { base with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
+        | .preTransient _ =>
+            if next == view then { state := state, actions := [] }
+            else { state := { base with lease := none, unrepresentedStarted := none }, actions := [], inboxEffects := effects }
+        | .result attempt outcome =>
+            if next == view then { state := state, actions := [] }
+            else
+              let result : SendOutcome := match outcome with
+                | .finished => .completed
+                | .unknown => .unknown
+                | .explicitFailure => .failed
+              let final := { base with
+                lease := none
+                unrepresentedStarted := none
+                agentAvailable := available.getD state.agentAvailable
+                attentionAttempt := if result == .completed then none
+                  else if requiresConfirmation then some attempt else state.attentionAttempt
+                lastResult := some (attempt, result) }
+              { state := final, actions := [],
+                observations := [.result attempt result failureClass], inboxEffects := effects }
+        | _ => { state := base, actions := [], inboxEffects := effects }
   | .holdSet enabled =>
       let status := if enabled then (if state.hold.enabled then "updated" else "enabled") else "released"
       { state := { state with hold := setHold state.hold enabled },
@@ -200,7 +298,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
         { state := { state with hold := next },
           actions := [.holdChanged "updated" next.enabled next.held.length none] }
   | .holdSelect maxTurns operatorEligible =>
-      if isShutdown state || state.inboxBlocked then { state := state, actions := [.selectionBlocked] }
+      if isShutdown state || blocked then { state := state, actions := [.selectionBlocked] }
       else if operatorEligible && singleOperatorDomain state.hold then
         match state.hold.queue with
         | [item] => { state := state, actions := [.operatorSelected item.id],
@@ -217,5 +315,12 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       { state := { state with shutdownMode := state.shutdownMode.orElse (fun _ => some mode) }, actions := [] }
   | .executionShutdownObserved =>
       { state := { state with executionShutdownObserved := true }, actions := [.stopExecution] }
+
+/-- 正規の一段遷移。gate 判定は必ず正規 inbox state から取る。 -/
+def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id)
+    (event : ConductorEvent Payload isJsonSerializable Id) :
+    ConductorTransition Payload isJsonSerializable Id :=
+  stepConductorWithBlocked state state.inboxBlocked event
 
 end ConductorTransitionContract

@@ -50,7 +50,7 @@
 
 ## retry budget と inbox gate（#1105）
 
-【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。既存の payload / notice 射影 `stepInbox` と独立しており、両者を一つの state として合成した証明はない。
+【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。既存の payload / notice 射影 `stepInbox` はまだ別であり、両者を一つの state として合成した証明はない。
 
 ### 状態・入力・観測の責務
 
@@ -63,7 +63,7 @@
 | 局所 hold と pending discard | hold は初期 fixture または restore 入力、pending は discard 要求 / result。discard の相関は `(batch, reason)`。 | holdClass の分類の真実性、外側 hold・実 send の停止、要求固有 ID と保存成功の真実性。 |
 | ordered action / observation | preflight・start・dispatched・pre-call retry・ack / discard persist・retry・notify・scheduled / discarded を種類・対象・関連 ID で比較。 | `processResumeNotice`、通知の本文・選択肢・受領。notice の受渡しは従来の別 projection のみで比較する。 |
 
-`select` は caller が batch / member ID 列を与える要求であり、操作者指定と自動候補を区別しない。下部は結果を注入されず、独立再生した事前 state と入力から判定する。入力列の順序は受理後も保持する。hold 免除は入力属性から分類し、局所 hold とその通過判断を別々に扱う。上部 hold と同一であり、外側の実行可否も同じという対応は別の未検証仮定である。`dispatch.schedule` / `send.requested` の既存射影は gate の空 / 非空だけで、新しい局所状態との合成や lease の停止保証を示さない。
+`select` は caller が batch / member ID 列を与える要求であり、操作者指定と自動候補を区別しない。下部は結果を注入されず、独立再生した事前 state と入力から判定する。入力列の順序は受理後も保持する。hold 免除は入力属性から分類し、局所 hold とその通過判断を別々に扱う。上部 hold と同一であり、外側の実行可否も同じという対応は別の未検証仮定である。`stepConductor` の `send.requested` / 狭い hold selection は同じ inbox state の gate から停止を判定する。ただし任意 trace についての停止保証や、payload / notice 射影との合流は未証明。
 
 ### 10入力の局所担当
 
@@ -246,7 +246,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### 下部 Lean が扱わないもの
 
-- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect、外部 availability 更新、および上記の hold 操作と狭い選択の局所射影を扱う。一般の queue / 部分選択、未送信 abort / transfer、待機 reconnect、全状態・全 event はまだモデル化しない。
+- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect、外部 availability 更新、および上記の hold 操作と狭い選択、inbox budget の10入力を同じ外側 state で扱う。inbox accept / payload の既存射影は未合流。一般の queue / 部分選択、未送信 abort / transfer、待機 reconnect、全状態・全 event はまだモデル化しない。
 - `ConductorTransitionContract.stepInbox` は item の accept と restart recovery notice の受け渡し、四箇所の重複判定を射影する。membership / tombstone の生成や復元、両者と通知の整合、hold、retry budget、size preflight、discard、durable persistence の意味はモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

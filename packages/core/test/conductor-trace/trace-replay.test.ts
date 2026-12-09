@@ -30,6 +30,32 @@ describe('shared finite trace fixture', () => {
     }
   });
 
+  it.skipIf(Boolean(lakeMissing))('preserves the opaque initial conductor gate projection', () => {
+    run('lake', ['build', '--wfail', 'conductorTrace']);
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-gate-domain-'));
+    try {
+      const gates = [[], [{ kind: 'ackPending', batchId: 'not-mapped' }],
+        [{ kind: 'unrecognised', batchId: 'not-mapped' }], [null, 42]];
+      const cases = gates.map((stopGates, i) => ({
+        id: `gate-${i}`, projection: 'conductor', ids: { attempt: 1 },
+        initial: { durableInbox: { stopGates } },
+        steps: [
+          { event: { type: 'send.requested', attemptId: 'attempt', payload: {} } },
+          { event: { type: 'agent.availability', available: false } },
+        ],
+      }));
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify({ version: 1, cases }));
+      const output = JSON.parse(run(resolveBinary(), [path]));
+      for (const [i, result] of output.cases.entries()) {
+        expect(result.steps.map((step: { status: string }) => step.status)).toEqual(['calculated', 'calculated']);
+        expect(result.steps[0].candidates[0].state.inboxBlocked).toBe(i !== 0);
+        expect(result.steps[0].candidates[0].effects).toHaveLength(i === 0 ? 1 : 0);
+        expect(result.steps[1].candidates[0].state.inboxBlocked).toBe(i !== 0);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('compares complete snapshots in boundary wire form', () => {
     const c = structuredClone(readFixture().cases[0]!);
     const event = c.steps[0]!.event;

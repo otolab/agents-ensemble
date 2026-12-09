@@ -13,8 +13,9 @@ trace refinement は示さない。
 受け取り、opaque 値の受け渡しだけを扱う。具体的な wire table については
 `WirePayload` が wire の往復条件を述語に使う。TypeScript の validator や codec との
 全入力についての同値性、wire から JavaScript 値への復元、producer と module の
-接続はこの Lean 契約では証明しない。inbox gate の局所射影は `formal/InboxBudget.lean` に分け、
-永続化、外側の lease・実行層との合成、外部送信は対象外。
+接続はこの Lean 契約では証明しない。`stepConductor` は inbox gate / budget の局所 helper を
+同じ state の lease・hold・lifecycle と接続する。一方、下記の payload / 受理射影 `stepInbox` は
+まだ別であり、同じ state への合流は未完了。永続化、実行層との接続と外部送信は対象外。
 -/
 
 namespace ConductorTransitionContract

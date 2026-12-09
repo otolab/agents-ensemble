@@ -15,7 +15,7 @@ inductive ItemKind where
 /-- send の終了結果。失敗と結果不明を分ける。 -/
 inductive SendResult where
   | completed | failed | unknown
-  deriving DecidableEq
+  deriving DecidableEq, Repr
 /-- 一つの論理 batch を識別する抽象 ID。runtime の永続 ID との同一性は主張しない。 -/
 abbrev BatchId := Nat
 /-- batch を構成する項目の ID と種類。member の列挙順は初回 request の記録に使う。 -/

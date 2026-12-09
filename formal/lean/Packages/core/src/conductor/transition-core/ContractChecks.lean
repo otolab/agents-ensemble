@@ -37,8 +37,7 @@ def sentAttempts
 def readyConductor : ConductorState Nat fixtureAssumption :=
   { lease := none
     agentAvailable := true
-    attentionAttempt := none
-    inboxBlocked := false }
+    attentionAttempt := none }
 
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
 def sendRequestResult :=
@@ -281,15 +280,14 @@ def wireFixture : Wire.Table :=
 
 /-- 有効 wire payload を受理できる状態。 -/
 def concreteReady : ConductorState Wire.Table WireValid :=
-  { lease := none, agentAvailable := true, attentionAttempt := none,
-    inboxBlocked := false }
+  { lease := none, agentAvailable := true, attentionAttempt := none }
 
 /-- 有効な wire payload は send 後の lease に保持される。 -/
 theorem concreteSendRetains (payload : WirePayload) :
     ((stepConductor concreteReady (.sendRequested 7 payload)).state.lease.map
       fun lease => match lease with
         | .send _ p => p.value
-        | .reconnect _ => payload.value) = some payload.value := by
+        | .inboxSend _ | .reconnect _ => payload.value) = some payload.value := by
   rfl
 
 /-- TS の marker test に対応する、順序付き occurrence の有限例。 -/
@@ -348,5 +346,80 @@ def coreHoldReleased := stepConductor coreHoldBuffered.state (.holdSet false)
 #guard match (stepConductor { holdCore with hold := { holdBuffered with queue := [holdStall] } } (.holdSelect 5 false)).actions with
   | [.stallSelected 2] => true
   | _ => false
+
+/-- 外側 step と inbox helper の有限例。旧 notice 射影には budget / phase / gate が含まれない。 -/
+def legacyNoticeView : InboxState Nat Nat Nat fixtureAssumption :=
+  { pendingAcceptances := [], pendingItems := [{ id := 10, payload := fixturePayload 23 }],
+    discardedItemIds := [], batches := [{ itemIds := [10] }],
+    deliveryUnknownBatch := some { id := 1, processResumeNotice := some (fixturePayload 31) } }
+#guard resumedNotices (stepInbox legacyNoticeView (.startRestartRecovery 1 20)).actions == [31]
+
+def inboxRestored := stepConductor readyConductor
+  (.inboxEvent (.restore [⟨10, true⟩] [⟨1, [10], 2, .unknown, true⟩] false) false none none)
+def inboxStarted := stepConductor inboxRestored.state
+  (.inboxEvent (.start 1 20 .recovery) false none none)
+def inboxRestoredExhausted := stepConductor readyConductor
+  (.inboxEvent (.restore [⟨10, true⟩] [⟨1, [10], 3, .unknown, true⟩] false) false none none)
+def inboxExhaustedStart := stepConductor inboxRestoredExhausted.state
+  (.inboxEvent (.start 1 20 .recovery) false none none)
+def inboxInvoked := stepConductor inboxStarted.state
+  (.inboxEvent (.invoked 20) false none none)
+def inboxUnknown := stepConductor inboxInvoked.state
+  (.inboxEvent (.result 20 .unknown) true none none)
+def inboxEarlyUnknown := stepConductor inboxStarted.state
+  (.inboxEvent (.result 20 .unknown) true none none)
+def inboxPreTransient := stepConductor inboxStarted.state
+  (.inboxEvent (.preTransient 20) false none none)
+def inboxRestoredDuringSend := stepConductor inboxInvoked.state
+  (.inboxEvent (.restore [] [] true) false none none)
+def inboxFresh := stepConductor readyConductor
+  (.inboxEvent (.restore [⟨10, false⟩] [] false) false none none)
+def inboxSelected := stepConductor inboxFresh.state
+  (.inboxEvent (.select 1 [10]) false none none)
+def inboxOversized := stepConductor inboxSelected.state
+  (.inboxEvent (.sizeResult 1 false) false none none)
+def inboxDiscard := stepConductor inboxOversized.state
+  (.inboxEvent (.discard 1 .size) false none none)
+def inboxDiscarded := stepConductor inboxDiscard.state
+  (.inboxEvent (.discardResult 1 .size true) false none none)
+def inboxFinished := stepConductor inboxInvoked.state
+  (.inboxEvent (.result 20 .finished) false none none)
+def inboxAcked := stepConductor inboxFinished.state
+  (.inboxEvent (.ackResult 1 true) false none none)
+
+#guard match inboxStarted.state.lease with
+  | some (.inboxSend 20) => true
+  | _ => false
+#guard inboxStarted.inboxEffects.map (·.kind) == ["start"]
+#guard inboxExhaustedStart.inboxEffects == [] && inboxExhaustedStart.state.lease.isNone
+#guard inboxInvoked.state.inbox.batches.map (·.units) == [3]
+#guard inboxInvoked.state.inbox.gates == []
+#guard inboxInvoked.state.started == some 20
+#guard inboxInvoked.inboxEffects.map (·.kind) == ["dispatched"]
+#guard inboxUnknown.state.inboxBlocked && inboxUnknown.state.lease.isNone
+#guard inboxUnknown.state.attentionAttempt == some 20
+#guard inboxUnknown.state.inbox.gates == [⟨1, .budget⟩]
+#guard inboxEarlyUnknown.state.inbox.batches.map (·.units) == [3]
+#guard inboxEarlyUnknown.state.started.isNone && inboxEarlyUnknown.state.lease.isNone
+#guard inboxEarlyUnknown.inboxEffects.map (·.kind) == ["notify"]
+#guard inboxPreTransient.state.inbox.batches.map (·.units) == [2]
+#guard inboxPreTransient.state.lease.isNone && inboxPreTransient.state.attentionAttempt.isNone
+#guard inboxRestoredDuringSend.state.hold.enabled
+#guard inboxRestoredDuringSend.state.inbox.batches.isEmpty
+#guard inboxRestoredDuringSend.state.started == some 20
+#guard inboxSelected.inboxEffects.map (·.kind) == ["preflight", "scheduled"]
+#guard inboxOversized.state.inboxBlocked
+#guard inboxDiscard.inboxEffects.map (·.kind) == ["persistDiscard"]
+#guard !inboxDiscarded.state.inboxBlocked && inboxDiscarded.state.inbox.items.isEmpty
+#guard inboxFinished.state.inbox.gates == [⟨1, .ack⟩]
+#guard !inboxAcked.state.inboxBlocked && inboxAcked.state.inbox.items.isEmpty
+#guard (stepConductor { inboxFresh.state with hold := { enabled := true } }
+  (.inboxEvent (.select 1 [10]) false none none)).inboxEffects.isEmpty
+#guard (stepConductor inboxStarted.state
+  (.inboxEvent (.invoked 21) false none none)).inboxEffects == []
+#guard (stepConductor inboxUnknown.state
+  (.sendRequested 30 (fixturePayload 3))).actions.isEmpty
+#guard (stepConductor inboxStarted.state
+  (.inboxEvent (.result 20 .finished) false none none)).state.lease.isSome
 
 end ConductorTransitionContractChecks
