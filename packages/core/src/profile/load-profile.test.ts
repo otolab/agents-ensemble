@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   bundledDefaultProfilePath,
@@ -869,7 +869,11 @@ describe('default profile compilation', () => {
     expect(prompt.indexOf('### User instructions')).toBeLessThan(
       prompt.indexOf('### 標準動作モード（conductor）'),
     );
-    expect(prompt).toContain('**すべてを理解することは求められていない。**');
+    const bundledConductorMaterial = await readFile(
+      join(dirname(bundledDefaultProfilePath()), 'team-conductor.md'),
+      'utf8',
+    );
+    expect(prompt).toContain(bundledConductorMaterial.trim());
     expect(prompt).toContain('permission.pending');
     expect(prompt).toContain('resolve_permission');
     expect(prompt).toContain('operatorSummary');

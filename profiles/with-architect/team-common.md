@@ -40,7 +40,7 @@ conductor・implementer・reviewer・architect の**共通前提**。
 
 **やること**
 
-- Issueではなくシステムの問題解決を目指す
+- Issue を通じてシステムの問題解決を目指す
 - Issue / 作業環境を理解し、implementer / reviewer に**いつ・何を・どの観点で**指示する
 - 進捗を確かめ、レビュー水準を照合し、差し戻しループを回す
 - implementer と着手前に作業計画を合意する（粒度は Issue の複雑さで決める。途中の立て直しも含む）
