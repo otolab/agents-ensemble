@@ -4,7 +4,7 @@
 
 ## DispatchRecovery（#1117、作業中）
 
-[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した観測 view と一段の性質で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
+[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した稼働中 view の性質と、保存済み状態を前提とする restart 関係で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。保存成功、電源断耐久性、根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
 
 [`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`earlyReleaseReinterruptTrace` は先行解除・再中断・元順の統合、`queuedInterruptCanPrecedeA` は interrupt 入力も ready 列にある場合の優先、`bothArriveWhileCancelWaiting` は待機中に B/C が到着し同一 operator batch にまとめられる一例。`earlyBarrierBlocksA`、`earlyBarrierCannotVanish`、`earlyConfirmationCannotResetHold` 等は上部述語の負例である。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
 
@@ -31,7 +31,7 @@
 | single lease、hold・停止要因の独立、hold 例外 | `LeaseChangesOnlyOnEvidence`、`HoldPersists`、`ReleaseHeldInOrder`、`PendingInterruptRetained`、`GateRemovalEvidence`、`HeldDoesNotBypass`、`HoldExemptEligibility`、`ReconnectIsolation`。結果前の自動 reconnect は send lease を保持し、別送信を重ねない。新着の単独 operator / stall batch と既保留 batch を分ける。旧 `HoldExemptDelivered` の弱公平性を伴う無限実行の性質自体は新 view に射影していない。 |
 | 保守的 budget 計上・3単位停止 | 通常 send の基準は引き続き `RetryBudget.lean`。新 view は `InterruptedHeld` の非消費、`ExplicitReconnectReset` の対象限定 reset、`ReconnectIsolation` / `ExclusiveUntilAck` の非干渉を記す。両 view の対応や全履歴の合成は未証明。 |
 | Cursor bootstrap / one-shot | `BootstrapDecisionOnly`、`BootstrapRequest`、`NoBatchReconnect`、`NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity`。条件付きの機会は時間内進行や成功を保証せず、one-shot view と batch view の接続は未証明。 |
-| 未選択 item の保持、restart の通常 unknown recovery | 旧 `NoEventLoss` / `AcceptedEventRetained` と ADR 0088 / `BatchRecovery.lean` の対象範囲に残る。新 view は選択済み batch に注目し、受理・crash 後の保存・射影を証明しない。 |
+| 未選択 item と restart | 未選択 item の保持は旧 `NoEventLoss` / `AcceptedEventRetained` の範囲に残る。保存上確認できる interrupt 保留は `RestartRestoresSavedInterrupts` が入口であり、未 ack のみを根拠に旧 unknown-only recovery / hold bypass を適用しない。中断が保存されず unknown としてしか復元できない場合は、ADR 0088 / `BatchRecovery.lean` の通常 unknown recovery の対象。両 view の trace 接続、受理・crash 後の保存・射影は未証明。 |
 
 先行 hold 解除は [Issue #1117 の conductor 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535436109)に従い、結果確認時に再設定せず、別の順序責務を保つ。開始時の相関・hold・順序登録と、確認時の結果・処遇・lease はそれぞれ一つの論理更新であり、その間の cancel 待ちは短い更新区間に含めない。具体的な lock・時間値は指定せず、具体 trace の operator 承認も主張しない。
 
@@ -41,7 +41,9 @@ cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、�
 
 `deferDuringStartingUpdate` と `deferAfterSettlingWithoutSend` / `deferTargetsCurrentSend` は開始・結果確定の各更新中に届く例。`deferredRejectsOldAttempt`、`deferredCannotApplyInsideUpdate`、`arrivalIsNotImmediateInterrupt`、`receiptCannotBeDisplayedAsInterrupted` は古い対象・早すぎる適用・誤表示の負例である。有限例は全上部述語の同時成立や実装到達性を意味しない。
 
-保存済み interrupt 保留の restart は区間受付と別の境界であり、この同一 process view では扱わない。[Issue の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)と本作業指示の調整は別に確認する。現行 runtime / 下部との適合、異なる上部 view の trace 接続は未証明。
+[inq-7](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981) は `SavedInterruptWellFormed` と `RestartRestoresSavedInterrupts` の snapshot 間関係に反映した。保存済み保留の hold・元順・本文・attempt 結果と保存済み先行責務を保持し、`restoredHoldBlocksStart` と `restoredInterruptIsNotUnknown` は未解除の保留と保存済み結果の不変性を示す。保存済みの明示解除を再 hold せず、既に解除された中断と先行責務も保持する。`savedInterruptRestartThenRelease` は復元→解除→A→B の有限例、`savedHoldCannotBeDropped` / `savedInterruptOrderCannotSwap` / `savedInterruptCannotBecomeUnknown` / `releasedInterruptCannotBecomeUnknown` / `savedInterruptBarrierCannotVanish` は負例、`unknownOnlyIsNotSavedInterrupted` は結果不明のみの場合との区別を示す。
+
+この関係は保存上確認できた snapshot を前提とし、実際に保存されたこと・電源断耐久性を証明しない。`SavedInterruptWellFormed` を満たさない snapshot や不完全保存を、中断と推定しない。現行 runtime / 下部との適合、旧 unknown-only slice と新 view の trace 接続は未証明。
 
 ## SessionResume（#1031）
 

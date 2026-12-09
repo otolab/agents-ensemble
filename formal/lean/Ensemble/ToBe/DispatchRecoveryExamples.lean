@@ -825,6 +825,100 @@ theorem bothArriveWhileCancelWaiting : traceOK both0 [
   (.result 5 501 .finished, both5), (.ackCommitted 5, both6), (.releaseHold, both7),
   (.start interruptedRequest 101 102, both8)] = true := by decide
 
+/- 保存済み A/B の中断保留を復元し、明示解除後に A → B の順で戻す。 -/
+theorem savedInterruptedHoldValid : SavedInterruptWellFormed o8 := by
+  simp [SavedInterruptWellFormed, HeldInOriginalOrder, ReadyInterruptOrder, LastResult,
+    o8, o7, o6, o5, o4, o3, o2, o1, o0, emptyView, putBatch, findBatch,
+    a0, a1, b0, b1, bInitial, c0, cInitial, cFinished, cDone]
+  exact ⟨⟨101, [], rfl⟩, ⟨201, [], rfl⟩⟩
+
+private def restoredAfterRestart : View := { o8 with eligible := [1, 2] }
+theorem savedInterruptRestartThenRelease :
+    RestartRestoresSavedInterrupts o8 restoredAfterRestart ∧
+    edgeOK restoredAfterRestart .releaseHold o9 = true ∧
+    edgeOK o9 (.start interruptedRequest 101 102) o10 = true ∧
+    edgeOK o10 (.result 1 102 .finished) o11 = true ∧
+    edgeOK o11 (.ackCommitted 1) o12 = true ∧
+    edgeOK o12 (.start bInterrupted 201 202) o13 = true := by
+  refine ⟨?_, by decide, by decide, by decide, by decide, by decide⟩
+  intro valid
+  exact savedInterruptIdentityRestore (saved := o8) rfl valid
+
+theorem restoredInterruptWaitsForRelease (step : Transition) (after : View)
+    (noBypass : HeldDoesNotBypass step)
+    (start : step restoredAfterRestart (.start interruptedRequest 101 102) after) : False := by
+  exact restoredHoldBlocksStart savedInterruptedHoldValid savedInterruptRestartThenRelease.1
+    rfl (by decide) noBypass rfl start
+
+private def restoreWithoutHold : View := { o8 with dispatchHold := false, held := [] }
+theorem savedHoldCannotBeDropped : ¬ RestartRestoresSavedInterrupts o8 restoreWithoutHold := by
+  intro restore
+  have sameHold := (restore savedInterruptedHoldValid).1
+  cases sameHold
+
+private def restoreSwapped : View := { o8 with held := [2, 1] }
+theorem savedInterruptOrderCannotSwap : ¬ RestartRestoresSavedInterrupts o8 restoreSwapped := by
+  intro restore
+  have sameHeld := (restore savedInterruptedHoldValid).2.1
+  exact (by decide : restoreSwapped.held ≠ o8.held) sameHeld
+
+private def unknownHeld : Batch := { a1 with attempts := [⟨101, some .unknown⟩] }
+private def restoreAsUnknown : View := { (putBatch o8 unknownHeld) with held := [1, 2] }
+theorem savedInterruptCannotBecomeUnknown : ¬ RestartRestoresSavedInterrupts o8 restoreAsUnknown := by
+  intro restore
+  rcases restoredInterruptIsNotUnknown savedInterruptedHoldValid restore (id := 1)
+      (before := a1) (attempt := 101) (Or.inl (by decide)) rfl ⟨[], rfl⟩ with ⟨after, found, _, notUnknown⟩
+  have foundUnknown : findBatch restoreAsUnknown 1 = some unknownHeld := rfl
+  have same : after = unknownHeld := Option.some.inj (found.symm.trans foundUnknown)
+  subst after
+  exact notUnknown ⟨[], rfl⟩
+
+/-- 既に明示解除され保存された A は、restart だけで再 hold しない。 -/
+theorem releasedSavedInterruptValid : SavedInterruptWellFormed early3 := by
+  simp [SavedInterruptWellFormed, HeldInOriginalOrder, ReadyInterruptOrder, early3, early2,
+    o1, o0, emptyView, putBatch, findBatch, aReady, a1, a0, bInitial, b0, cInitial]
+
+theorem releasedInterruptSurvivesRestart :
+    SavedInterruptWellFormed early3 ∧ RestartRestoresSavedInterrupts early3 early3 ∧
+      early3.dispatchHold = false ∧ (1, 20) ∈ early3.orderBarriers := by
+  exact ⟨releasedSavedInterruptValid, savedInterruptIdentityRestore rfl, rfl, by decide⟩
+
+private def releasedAsUnknown : Batch := { aReady with attempts := [⟨101, some .unknown⟩] }
+private def badReleasedRestore : View := putBatch early3 releasedAsUnknown
+theorem releasedInterruptCannotBecomeUnknown : ¬ RestartRestoresSavedInterrupts early3 badReleasedRestore := by
+  intro restore
+  rcases restoredInterruptIsNotUnknown releasedSavedInterruptValid restore (id := 1)
+      (before := aReady) (attempt := 101) (Or.inr (by decide)) rfl ⟨[], rfl⟩ with
+    ⟨after, found, _, notUnknown⟩
+  have foundUnknown : findBatch badReleasedRestore 1 = some releasedAsUnknown := rfl
+  have same : after = releasedAsUnknown := Option.some.inj (found.symm.trans foundUnknown)
+  subst after
+  exact notUnknown ⟨[], rfl⟩
+
+private def reholdAfterRestart : View := { early3 with dispatchHold := true }
+theorem releasedInterruptCannotBeReheld : ¬ RestartRestoresSavedInterrupts early3 reholdAfterRestart := by
+  intro restore
+  have sameHold := (restore releasedSavedInterruptValid).1
+  cases sameHold
+
+private def lostSavedBarrier : View := { early3 with orderBarriers := [] }
+theorem savedInterruptBarrierCannotVanish : ¬ RestartRestoresSavedInterrupts early3 lostSavedBarrier := by
+  intro restore
+  rcases restore releasedSavedInterruptValid with ⟨_, _, _, _, _, _, _, barriers⟩
+  have kept := barriers 1 20 (by decide) (Or.inr (by decide))
+  exact (by decide : (1, 20) ∉ lostSavedBarrier.orderBarriers) kept
+
+/-- 中断結果が保存されず unknown しか確認できない場合は別の旧 recovery 起点。 -/
+private def onlyUnknown : Batch := { a1 with
+  attempts := [⟨101, some .unknown⟩], disposition := .recoveryWaiting }
+theorem unknownOnlyIsNotSavedInterrupted :
+    LastResult onlyUnknown 101 .unknown ∧ ¬ LastResult onlyUnknown 101 .interrupted := by
+  refine ⟨⟨[], rfl⟩, ?_⟩
+  intro interrupted
+  rcases interrupted with ⟨prior, h⟩
+  have sameLast := congrArg List.getLast? h
+  simp [onlyUnknown, a1, a0] at sameLast
+
 /- 短い整合更新中の到着は cancel ではなく、区間終了後に現在の send を選ぶ。 -/
 private def checkedDispatch : Transition := fun s e t => edgeOK s e t = true
 private def deferred0 : DeferredInterruptView := ⟨o1, some .settling, [], [], []⟩

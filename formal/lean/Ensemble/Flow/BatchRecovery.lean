@@ -5,6 +5,8 @@ import Ensemble.Flow.Spec
 ここで定める transition は batch の論理記録と Flow observation の対応だけを表す。
 provider 呼び出し・process restart・永続 restore の実行モデルではない。
 この旧 source 条件は ADR 0098 / 0099 の reconnect・interrupt を含まない。
+restart 時に中断を保存上確認できる batch に unknown-only recovery を重ねない。中断を確認できず
+unknown としてしか復元できない場合の通常 recovery は引き続きこの旧 slice の範囲である。
 新しい将来契約は Flow/DispatchRecovery.lean に分離し、両者の trace 接続は未証明。
 -/
 

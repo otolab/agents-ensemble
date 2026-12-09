@@ -6,10 +6,10 @@ ADR 0098 / 0099 と Issue #1117 の判断を記す将来契約。状態は保存
 同じ batch と attempt を追うための観測 view である。既存 Flow の旧 replay 条件とは未接続。
 先行 hold 解除後も interrupt 先行と元順序の責務を保持する。短い整合更新は operator の許容を受けた
 conductor の設計判断であり、具体 trace の operator 承認を意味しない。区間中の interrupt は受理・保持し、
-区間終了後に適用する。保存済み interrupt 保留の restart は、この同一 process view では扱わない。
+区間終了後に適用する。保存済み 保存済み interrupt 保留の restart は別の snapshot 間の処遇として扱い、保存成功や電源断耐久性は仮定しない。
 provider 内部の進行、外部副作用の一回性、最終配信、有限時間内の進行は保証しない。
-同一 process の稼働中 view であり、shutdown や crash の遷移、ack 前 crash 後に結果不明として
-復旧する ADR 0088 の経路は扱わない。`other` はこの範囲内の他事象である。
+稼働中の `View` とは別に、保存された情報を前提とする restart 関係を置く。shutdown や crash の遷移、
+ack 前 crash 後に結果不明として復旧する ADR 0088 の実行経路は扱わない。`other` は稼働中の事象である。
 -/
 namespace Ensemble.Flow.DispatchRecovery
 
@@ -524,6 +524,84 @@ def DeferredAppliedAfterWindow (states : Nat → DeferredInterruptView) : Prop :
   ∀ n k input, n ≤ k → (states n).updating ≠ none → input ∈ (states n).pending →
     (states k).updating = none → ∃ m target, k ≤ m ∧ (input, target) ∈ (states m).applied
 
+/-!
+### 保存済み interrupt 保留の restart
+
+保存された snapshot の中断結果・処遇・順序・hold を前提とする復元後の規則であり、snapshot の
+保存成功・保存形式・電源断耐久性や、旧 unknown-only view との trace 接続は主張しない。
+明示解除が保存済みなら再度 hold を立てず、既に登録済みの先行責務は引き継ぐ。
+-/
+
+/-- 保存済み ready 列のうち、明示解除済みの中断 batch。 -/
+def SavedInterruptedReady (s : View) : List BatchId :=
+  s.ready.filter fun id => match findBatch s id with
+    | some b => b.disposition == .ready &&
+        (b.attempts.getLast?.map (fun a => a.result == some .interrupted)).getD false
+    | none => false
+
+/-- `View` のうち保存済みと確認された部分だけを読む。確認できない結果はこの前提に含めない。 -/
+def SavedInterruptWellFormed (s : View) : Prop :=
+  HeldInOriginalOrder s ∧ ReadyInterruptOrder s ∧
+  (s.dispatchHold = false → s.held = []) ∧
+  (∀ id, id ∈ s.held → id ∉ s.ready ∧ ∃ b attempt,
+    findBatch s id = some b ∧ b.disposition = .interruptHeld ∧
+      LastResult b attempt .interrupted)
+
+/--
+保存された held / ready の区別、元の本文・members・attempt 履歴・順序と hold を復元する。
+保存済みの interrupt 先行責務も保持する。held batch を既存の unknown recovery の bypass に移さない。
+他の保存対象、保存成功、選択や最終配信はこの関係では定めない。
+-/
+def RestartRestoresSavedInterrupts (saved restored : View) : Prop :=
+  SavedInterruptWellFormed saved →
+    restored.dispatchHold = saved.dispatchHold ∧ restored.held = saved.held ∧
+    HeldInOriginalOrder restored ∧
+    (SavedInterruptedReady saved).Sublist restored.ready ∧ ReadyInterruptOrder restored ∧
+    (∀ id, id ∈ saved.held ∨ id ∈ SavedInterruptedReady saved →
+      ∀ before, findBatch saved id = some before → ∃ after,
+        findBatch restored id = some after ∧ SameContents before after ∧
+        after.attempts = before.attempts ∧ after.disposition = before.disposition) ∧
+    (∀ id, id ∈ saved.held → id ∉ restored.ready ∧
+      ∀ attempt, restored.lease ≠ some (.send id attempt)) ∧
+    (∀ id interrupt, (id, interrupt) ∈ saved.orderBarriers →
+      (id ∈ saved.held ∨ id ∈ SavedInterruptedReady saved) →
+      (id, interrupt) ∈ restored.orderBarriers)
+
+/-- lease が空の保存 view は、必要な状態を維持すれば復元例になる。 -/
+theorem savedInterruptIdentityRestore {saved : View} (lease : saved.lease = none) :
+    RestartRestoresSavedInterrupts saved saved := by
+  intro valid
+  refine ⟨rfl, rfl, valid.1, List.filter_sublist, valid.2.1, ?_, ?_, ?_⟩
+  · intro id _ before found
+    exact ⟨before, found, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+  · intro id held
+    refine ⟨(valid.2.2.2 id held).1, ?_⟩
+    intro attempt
+    rw [lease]
+    simp
+  · intro id interrupt present _
+    exact present
+
+/-- 保存済み interrupted は未 ack だけを理由に unknown へ読み替えられない。 -/
+theorem restoredInterruptIsNotUnknown {saved restored : View} {id : BatchId}
+    {before : Batch} {attempt : AttemptId}
+    (valid : SavedInterruptWellFormed saved) (restore : RestartRestoresSavedInterrupts saved restored)
+    (stored : id ∈ saved.held ∨ id ∈ SavedInterruptedReady saved)
+    (present : findBatch saved id = some before) (known : LastResult before attempt .interrupted) :
+    ∃ after, findBatch restored id = some after ∧ LastResult after attempt .interrupted ∧
+      ¬ LastResult after attempt .unknown := by
+  rcases restore valid with ⟨_, _, _, _, _, records, _, _⟩
+  rcases records id stored before present with ⟨after, found, _, history, _⟩
+  have interrupted : LastResult after attempt .interrupted := by
+    rw [LastResult, history]
+    exact known
+  refine ⟨after, found, interrupted, ?_⟩
+  intro unknown
+  rcases interrupted with ⟨priorKnown, knownHistory⟩
+  rcases unknown with ⟨priorUnknown, unknownHistory⟩
+  have sameLast := congrArg List.getLast? (knownHistory.symm.trans unknownHistory)
+  simp at sameLast
+
 /-- 明示解除以外では hold を自動解除しない。 -/
 def HoldPersists (step : Transition) : Prop :=
   ∀ s e t, step s e t → s.dispatchHold = true → e ≠ .releaseHold →
@@ -544,6 +622,21 @@ def HoldExemptEligibility (s : View) (otherwiseEligible : BatchId → Prop) : Pr
 def HeldDoesNotBypass (step : Transition) : Prop :=
   ∀ s t request source attempt, step s (.start request source attempt) t →
     request.batch ∈ s.held → s.dispatchHold = false
+
+/-- 保存された hold は解除されるまで既保留 batch の start を許さない。 -/
+theorem restoredHoldBlocksStart {saved restored after : View} {step : Transition}
+    {id : BatchId} {request : Request} {source attempt : AttemptId}
+    (valid : SavedInterruptWellFormed saved) (restore : RestartRestoresSavedInterrupts saved restored)
+    (hold : saved.dispatchHold = true) (held : id ∈ saved.held)
+    (noBypass : HeldDoesNotBypass step) (same : request.batch = id)
+    (start : step restored (.start request source attempt) after) : False := by
+  have restoredFields := restore valid
+  have member : request.batch ∈ restored.held := by
+    rw [restoredFields.2.1, same]
+    exact held
+  have disabled := noBypass restored after request source attempt start member
+  rw [restoredFields.1, hold] at disabled
+  cases disabled
 
 /-- 開始には空き lease と gate 等を満たす資格が必要で、新 attempt を末尾に追加する。 -/
 def StartCorrelation (step : Transition) : Prop :=
