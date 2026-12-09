@@ -133,15 +133,6 @@ theorem otherEventsPreserveCanonicalExceptAttention (s : State) (event : Event)
           | reconnect id => simp [step, hActive]
           | send id selection started =>
               cases started <;> by_cases h : id = attempt <;> simp [step, hActive, h]
-  | sendResult attempt result =>
-      cases hActive : s.active with
-      | none => simp [step, hActive]
-      | some active =>
-          cases active with
-          | reconnect id => simp [step, hActive]
-          | send id selection started =>
-              cases started <;> by_cases h : id = attempt <;>
-                cases result <;> simp [step, hActive, h]
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -265,12 +256,11 @@ private def unstarted : State :=
   (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
   (step unavailable .shutdown).1.available,
   (step unavailable (.arrival .worker 7)).1.available,
-  (step started (.sendResult 9 .unknown)).1.available,
   (recordAutomaticBudgetUnit unavailable mixedRecoverySelection).available,
   (recordBatchStart unavailable mixedRecoverySelection 9).available,
   (recordBatchResult unavailable 7 9 .unknown).available,
   (markDispatched unavailable [7] 9).available] ==
-  [true, true, false, true, false, false, false, false, false, true,
+  [true, true, false, true, false, false, false, false, false,
     false, false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
@@ -283,7 +273,6 @@ private def unstarted : State :=
 #guard !(step unavailable (.inboxGate (.sizePreflightBlocked 7))).1.available
 #guard !(step unavailable (.schedule mixedRecoverySelection)).1.available
 #guard !(step unavailable (.sendStarted 9)).1.available
-#guard !(step unavailable (.sendResult 9 .completed)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available
 #guard (step unavailable (.automaticReconnectAvailability 9 true)).1.available
 #guard !(step reconnecting (.automaticReconnectAvailability 99 false)).1.available

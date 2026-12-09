@@ -130,6 +130,16 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard verticalCompleted.inbox.batches.map (·.phase) == [.acknowledging]
 #guard verticalCompleted.inbox.gates == [⟨21, .ack⟩]
 
+/-- 外部 ack の失敗と成功を明示入力し、同じ正規 state の経路で処理する。 -/
+def verticalAckRetry := (stepConductor verticalCompleted
+  (.inboxEvent (.ackResult 21 false) false none none)).state
+def verticalAckCommitted := (stepConductor verticalAckRetry
+  (.inboxEvent (.ackResult 21 true) false none none)).state
+#guard verticalAckRetry.inbox.gates == [⟨21, .ack⟩]
+#guard verticalAckRetry.inbox.batches.map (·.phase) == [.acknowledging]
+#guard verticalAckCommitted.inbox.gates.isEmpty && verticalAckCommitted.inbox.batches.isEmpty
+#guard verticalAckCommitted.inbox.items.isEmpty
+
 /-- 復元した unknown batch の recovery 受理と結果。 -/
 def recoveryRestored := (stepConductor readyConductor
   (.inboxRestore [verticalPending] [(⟨21, [11], 1, .unknown, true⟩, none)] [] false)).state

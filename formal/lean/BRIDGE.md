@@ -54,7 +54,7 @@
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
-#1127 の内部移行として旧草案の availability・hold flag・attention を正規 `ConductorState` に集約した。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。inq-7 は hold 解除後の旧 held を保持し、inq-8 は旧 Bool / Option 不整合 state の保証を除く。旧 held / active と内側の held payload / lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。inq-2 の開始前 matching normal result は採用済みだが旧入口にはまだ反映しておらず、旧結果入口の退役（inq-9）は承認済みだが未実施。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
+#1127 の内部移行として旧草案の availability・hold flag・attention を正規 `ConductorState` に集約した。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。inq-7 は hold 解除後の旧 held を保持し、inq-8 は旧 Bool / Option 不整合 state の保証を除く。旧 held / active と内側の held payload / lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。inq-9 により旧未分類 result constructor・分岐と分岐内 writer を除去し、開始前 matching normal result は正規入口で受理する。旧 schedule と正規 lease は未接続であり、旧 lease から結果を生成しない。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
 
 ### 状態・入力・観測の責務
 
@@ -177,7 +177,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 照らす規則は、【上部仕様】選択と開始は別で、dispatch 観測は開始に対応すること、失敗確定後の通常 input 自動再送を禁じ unknown には承認済みの例外を区別すること、到達可能な pending ごとに回復可能な有限経路が存在すること、状態と観測を整合させること。下部は send 要求と開始の別、matching result・確認と lease の局所状態を表す。#1071 の後は hold 関連の狭い選択も表すが、上部命題の合成証明ではない。再送、終了後の再選択、provider、永続化や停止からの復元はこの局所状態の外にある。
 
-【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。ToBe の `step` と `sendResultBeforeMatchingStartIsStutter` は開始済みを要求する別の草案であり、その差を上部仕様や runtime 到達性の判定に読み替えない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
+【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。旧 ToBe `step` の開始済み guard と `sendResultBeforeMatchingStartIsStutter` は旧入口とともに除去した。正規入口の結果を旧 schedule から導けるという意味ではない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
 
 【上部仕様と静的対応】`NoAutomaticInputReplay` が必要とする同一 item・attempt と結果履歴、通常送信／operator resend／restart recovery の origin は局所契約にない。確認は再送ではないが、それだけで自動再送禁止は示せない。`ObservationConsistent` の item 状態と dispatch 観測の対応も未接続。`RecoveryPossible` の lease・availability・attention は局所状態で別々に表すが、pending item、他 gate と環境を含む有限回復経路は未接続。これらは上部性質の証明ではない。
 

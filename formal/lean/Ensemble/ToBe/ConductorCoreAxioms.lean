@@ -8,7 +8,7 @@ import Ensemble.ToBe
 実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
 -/
 
-/-! ConductorCore: 132 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+/-! ConductorCore: 129 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
 #print axioms Ensemble.ToBe.ConductorCore.projectValidReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectStaleReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectSuccessHasExplicitLease
@@ -46,15 +46,13 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.projectDispatchedObservationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectSendStartedBatchObservations
 #print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedCarriesSelectionTags
+#print axioms Ensemble.ToBe.ConductorCore.batchResultLedgerUpdateCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.scheduledBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.recoveryBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.operatorResendBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.batchSendResultCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoverySelectionIsEligible
 #print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryScheduleStoresLease
 #print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryCarriesFlowTransition
-#print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedOrReleased
-#print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedWhenNoResult
 #print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
 #print axioms Ensemble.ToBe.ConductorCore.explicitReconnectSuccessCorresponds
@@ -88,7 +86,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.unstartedLeasePrefixPreservesSelectedItemAndAttemptView
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_preservedBeforeSendStarted
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_alongUnstartedPrefix
-#print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryTrace
+#print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreserved
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_reachable
@@ -136,37 +134,21 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_keepsPendingLease
 #print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedAfterShutdown
 #print axioms Ensemble.ToBe.ConductorCore.scheduleRejectedWhileStopped
-#print axioms Ensemble.ToBe.ConductorCore.sendResultBeforeMatchingStartIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeaseCannotBecomeFlowEligible
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath
 
-/-! ConductorGateTrace: 21 theorem — gate / confirmation trace の全 theorem. -/
+/-! ConductorGateTrace: 6 theorem — gate と有限 run の全 theorem. -/
 #print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepUsesMainReducer
 #print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepPreservesCorePayload
-#print axioms Ensemble.ToBe.ConductorGateTrace.thresholdUnknownTraceA2B0
-#print axioms Ensemble.ToBe.ConductorGateTrace.thresholdConfirmationKeepsSharedGate
-#print axioms Ensemble.ToBe.ConductorGateTrace.belowThresholdUnknownIsOnlyLifecycleAttention
-#print axioms Ensemble.ToBe.ConductorGateTrace.afterRecoveryUnknownCarriesAttentionAttempt
-#print axioms Ensemble.ToBe.ConductorGateTrace.staleRecoveryConfirmationKeepsCurrentAttention
-#print axioms Ensemble.ToBe.ConductorGateTrace.matchingRecoveryConfirmationKeepsSharedGate
-#print axioms Ensemble.ToBe.ConductorGateTrace.recoveryConfirmationIsCorrelatedInCoreRun
+#print axioms Ensemble.ToBe.ConductorGateTrace.committedAckRemovesOwnedGates
+#print axioms Ensemble.ToBe.ConductorGateTrace.failedAckKeepsGates
+#print axioms Ensemble.ToBe.ConductorGateTrace.committedDiscardRemovesOwnedGate
 #print axioms Ensemble.ToBe.ConductorGateTrace.reducerRunTraceIsCoreRun
-#print axioms Ensemble.ToBe.ConductorGateTrace.reachableStaleConfirmationIsNoop
-#print axioms Ensemble.ToBe.ConductorGateTrace.reachableMatchingConfirmationKeepsRetryGate
-#print axioms Ensemble.ToBe.ConductorGateTrace.retryExhaustedConfirmationTraceIsReachable
-#print axioms Ensemble.ToBe.ConductorGateTrace.reachableAckCommitReleasesOnlyOwnedGates
-#print axioms Ensemble.ToBe.ConductorGateTrace.operatorResendThenAckPending
-#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitReleasesSharedGateForB
-#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitThenSchedulesB
-#print axioms Ensemble.ToBe.ConductorGateTrace.ackRetryThenCommittedRelease
-#print axioms Ensemble.ToBe.ConductorGateTrace.ackCommitThenSchedulesBIsMainCoreRun
-#print axioms Ensemble.ToBe.ConductorGateTrace.anotherGateBlocksResendUntilCommittedDiscard
-#print axioms Ensemble.ToBe.ConductorGateTrace.reachableDiscardCommitReleasesOnlyOwnedGate
 
-/-! ConductorRestore: 40 theorem — restore relation・witness の全 theorem. -/
+/-! ConductorRestore: 39 theorem — restore relation・witness の全 theorem. -/
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_containsKey
@@ -199,7 +181,6 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelRecoverySelectionEligible
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelConditionalRecoveryPathExists
 #print axioms Ensemble.ToBe.ConductorRestore.restoreRelMembersAreNotPending
-#print axioms Ensemble.ToBe.ConductorRestore.staleSendResultAfterRestoreIsStutter
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesBudget
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownDoesNotDoubleChargeMarkedAttempt
@@ -239,5 +220,5 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.restoreCandidateAttention
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingStartedResultAttention
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.normalMatchingUnknownAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingConfirmationAttention

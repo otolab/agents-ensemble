@@ -48,13 +48,17 @@ theorem restoreCandidateAttention (snapshot : DurableSnapshot) :
     (restoreSelectedUnknown snapshot).core.attentionAttemptId = some snapshot.attempt := by
   rfl
 
-/-- 旧 started result の受理条件は変えず、正規 attention 一欄を更新する。 -/
-theorem matchingStartedResultAttention (s : State) (attempt : AttemptId)
-    (selection : Selection) (result : Ensemble.Vocabulary.SendResult)
-    (hLease : s.active = some (.send attempt selection true)) :
-    (step s (.sendResult attempt result)).1.attentionAttemptId =
-      if result == .completed then none else some attempt := by
-  cases result <;> simp [step, hLease, State.attentionAttemptId]
+/-- 正規 normal の matching unknown は確認が必要な場合に attention を設定し lease を解放する。 -/
+theorem normalMatchingUnknownAttention
+    (s : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
+    (attempt : AttemptId)
+    (payload : ConductorTransitionContract.BoundaryPayload Unit (fun _ => True))
+    (hLease : s.lease = some (.send attempt payload)) :
+    let next := (ConductorTransitionContract.stepConductor s
+      (.sendResult attempt .unknown true none none)).state
+    next.attentionAttempt = some attempt ∧ next.lease = none := by
+  simp [ConductorTransitionContract.stepConductor,
+    ConductorTransitionContract.stepConductorWithBlocked, hLease]
 
 /-- matching confirmation は対象だけを解除し、旧 event の guard を維持する。 -/
 theorem matchingConfirmationAttention (s : State) (attempt : AttemptId)
@@ -62,18 +66,5 @@ theorem matchingConfirmationAttention (s : State) (attempt : AttemptId)
     (stepRecoveryConfirm s (some attempt)).1.attentionAttemptId = none := by
   simp [matchingRecoveryConfirmationClearsAttention s attempt hNoActive hAttention,
     State.withAttentionAttempt, State.attentionAttemptId]
-
-private def arrived : State := (step initialState (.arrival .worker 7)).1
-private def selection : Selection := ⟨[7], .scheduled, 7, none⟩
-private def selected : State := (step arrived (.schedule selection)).1
-private def started : State := (step selected (.sendStarted 0)).1
-private def unknown : State := (step started (.sendResult 0 .unknown)).1
-private def confirmed : State := (step unknown (.recoveryConfirm (some 0))).1
-#guard (step selected (.sendResult 0 .unknown)).1.active.isSome
-#guard (step started (.sendResult 1 .unknown)).1.active.isSome
-#guard unknown.attention && unknown.attentionAttemptId == some 0
-#guard !(step unknown (.recoveryConfirm (some 1))).1.attentionAttemptId.isNone
-#guard !confirmed.attention && confirmed.attentionAttemptId.isNone
-#guard !(step started (.sendResult 0 .completed)).1.attention
 
 end Ensemble.ToBe.ConductorAttentionChecks

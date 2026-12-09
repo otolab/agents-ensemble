@@ -917,16 +917,6 @@ theorem restoreRelMembersAreNotPending
   rw [Ensemble.Flow.Pending, hFlowItem] at hPending
   cases hPending
 
-/-- 新 generation で元 attempt から遅れて届いた結果は、lease がない限り state stutter。 -/
-theorem staleSendResultAfterRestoreIsStutter
-    (snapshot : DurableSnapshot) (restored : RestoredGeneration)
-    (hRestore : RestoreRel snapshot restored) (result : SendResult) :
-    step restored.core (.sendResult snapshot.attempt result) = (restored.core, []) := by
-  have hLeaseNone : restored.core.active = none :=
-    (restoreRelResetsGenerationLease snapshot restored hRestore).2.1
-  simp [step, hLeaseNone]
-
-
 /-- arrival → schedule → shutdown の concrete reducer state。 -/
 def stoppedSelectionWitness : CoreState :=
   Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState

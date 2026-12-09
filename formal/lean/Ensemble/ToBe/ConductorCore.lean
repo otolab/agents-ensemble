@@ -9,12 +9,11 @@ selection を受け取る遷移と、実行層から `sendStarted` が返る遷�
 selection は lease と `startSend` effect を作るが、dispatch 観測はまだ出さない。
 このモジュールの有限 trace の性質は core 自身の event 列について述べる。
 Flow との対応は明示 reconnect の event 射影、単一 ID の完了 schedule / sendStarted
-区間、および一 logical batch の開始・結果に対する局所対応として定義する。recovery
-選択は ledger に記録された同じ batch ID、ordered membership、source attempt を要求し、
-初回 send、process-restart recovery、operator resend の cause を batch event に付ける。
-operator input と worker の混在 batch については、初回送信から結果不明、同一 batch の
-recovery 開始までの具体的な有限 trace も示す。これらは process 再起動・durable restore、
-外部 send の実行や副作用を検証しない。trace 全体の Flow refinement、無限実行での
+区間、一 logical batch の開始、および既存 ledger の結果更新に限る局所対応である。recovery
+選択は ledger に記録された同じ batch ID、ordered membership、source attempt を要求する。
+旧未分類 result 入口は退役済みであり、旧 schedule が作る lease を正規 result へ変換しない。
+これらは process 再起動・durable restore、外部 send の実行や副作用を検証しない。
+trace 全体の Flow refinement、無限実行での
 公平性保存はここでは定義しない。
 -/
 namespace Ensemble.ToBe.ConductorCore
@@ -94,7 +93,6 @@ inductive Event where
   | inboxGate (event : InboxGateEvent)
   | schedule (selection : Selection)
   | sendStarted (attempt : AttemptId)
-  | sendResult (attempt : AttemptId) (result : SendResult)
   /-- 明示 reconnect lease の settle。 -/
   | reconnectResult (attempt : AttemptId) (success : Bool)
   /-- 自動 reconnect の availability 入力。attempt は旧 event の互換情報で相関に使わない。 -/
@@ -108,7 +106,6 @@ inductive Event where
 inductive Action where
   | startSend (attempt : AttemptId) (selection : Selection)
   | startReconnect (attempt : AttemptId)
-  | persistDeliveryAck (batch : Ensemble.Vocabulary.BatchId) (ids : List EventId)
   | retryDeliveryAck (batch : Ensemble.Vocabulary.BatchId)
   | persistBatchDiscard (batch : Ensemble.Vocabulary.BatchId)
       (kind : StopGateKind) (ids : List EventId)
@@ -308,8 +305,6 @@ theorem projectedReconnectSuccessHasExplicitLease
   | schedule selection =>
       simp [projectReconnectEvent] at hProjection
   | sendStarted attempt =>
-      simp [projectReconnectEvent] at hProjection
-  | sendResult attempt result =>
       simp [projectReconnectEvent] at hProjection
   | reconnectResult attempt success =>
       cases success with
@@ -1179,42 +1174,6 @@ def step (s : State) : Event → State × List Effect
           else
             (s, [])
       | _ => (s, [])
-  | .sendResult attempt result =>
-      match s.active with
-      | some (.send activeAttempt selection true) =>
-          if activeAttempt = attempt then
-            let completed := result == .completed
-            let recorded := recordBatchResult s selection.batch attempt result
-            if completed then
-              ({ recorded with
-                active := none
-                canonical := { recorded.canonical with attentionAttempt := none }
-                stopGates := addStopGate recorded.stopGates
-                  ⟨selection.batch, .ackPending⟩
-                sendResults := fun query =>
-                  if query = attempt then some result else s.sendResults query
-              }, [.action (.persistDeliveryAck selection.batch selection.ids)])
-            else
-              let retryExhausted :=
-                selection.cause == .operatorResend ||
-                  3 ≤ s.autoSendBudgetUnits selection.batch
-              ({ recorded with
-                active := none
-                canonical := { recorded.canonical with attentionAttempt := some attempt }
-                stopGates :=
-                  if retryExhausted then
-                    addStopGate recorded.stopGates
-                      ⟨selection.batch, .retryExhausted⟩
-                  else recorded.stopGates
-                sendResults := fun query =>
-                  if query = attempt then some result else s.sendResults query
-              },
-                if retryExhausted then
-                  [.action (.notifyOperator .retryExhausted selection.batch)]
-                else [])
-          else
-            (s, [])
-      | _ => (s, [])
   | .reconnectResult attempt success =>
       match s.active with
       | some (.reconnect activeAttempt) =>
@@ -1573,13 +1532,13 @@ theorem operatorResendBatchSendStartedCorresponds
       Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState]
 
 /--
-send result は batch / attempt を含む Flow ledger に記録される。ここでは ledger 用の射影を
-比較するため、lease 解放や attention 更新の lifecycle 意味は Flow batch relation に混ぜない。
+既存 logical ledger の結果更新と Flow の局所対応。record・全 member の状態・attempt
+履歴は明示的な入力条件であり、旧 result event や正規 inbox の全履歴を仮定しない。
+この等式は result の受理・実行・runtime 到達性を示さない。
 -/
-theorem batchSendResultCorresponds
+theorem batchResultLedgerUpdateCorresponds
     (s : State) (attempt : AttemptId) (result : SendResult)
     (selection : Selection) (record : Ensemble.Vocabulary.BatchRecord)
-    (hLease : s.active = some (.send attempt selection true))
     (hRecord : s.batchHistory selection.batch = some record)
     (hRecordId : record.id = selection.batch)
     (recordAttemptsUnique : Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record)
@@ -1595,7 +1554,7 @@ theorem batchSendResultCorresponds
       (.batchSendResult selection.batch attempt result) []
       (Ensemble.Flow.batchSendResultState
         (projectBatchLedgerState s) selection.batch record attempt result) ∧
-    projectBatchLedgerState (step s (.sendResult attempt result)).1 =
+    projectBatchLedgerState (recordBatchResult s selection.batch attempt result) =
       Ensemble.Flow.batchSendResultState
         (projectBatchLedgerState s) selection.batch record attempt result := by
   constructor
@@ -1611,7 +1570,7 @@ theorem batchSendResultCorresponds
       simpa [projectBatchLedgerState] using membersDispatched member memberPresent
     · simpa [projectBatchLedgerState] using attemptNotCompleted
   · cases result <;>
-      simp [projectBatchLedgerState, step, hLease, recordBatchResult, hRecord,
+      simp [projectBatchLedgerState, recordBatchResult, hRecord,
         Ensemble.Flow.batchSendResultState]
 
 /-- operator input と worker を含む、結果不明後の同一 logical batch の例。 -/
@@ -1791,104 +1750,56 @@ def mixedTraceAfterInitialSchedule : State :=
 def mixedTraceAfterInitialStart : State :=
   (step mixedTraceAfterInitialSchedule (.sendStarted 0)).1
 
-/-- 初回 send の結果が不明となった core state。 -/
-def mixedTraceAfterUnknown : State :=
-  (step mixedTraceAfterInitialStart (.sendResult 0 .unknown)).1
-
-/-- operator が recovery 継続を選んだ後の core state。 -/
-def mixedTraceAfterContinue : State :=
-  (step mixedTraceAfterUnknown (.operation .recoveryContinue)).1
-
-/-- 同一 batch の recovery selection 後の core state。 -/
-def mixedTraceAfterRecoverySchedule : State :=
-  (step mixedTraceAfterContinue (.schedule mixedTraceRecoverySelection)).1
-
-/-- mixed batch recovery の send start 後の core state。 -/
-def mixedTraceAfterRecoveryStart : State :=
-  (step mixedTraceAfterRecoverySchedule (.sendStarted 1)).1
-
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
   ∃ started, s.active = some (.send attempt selection started)
 
-/--
-一段遷移では send lease の attempt / batch は保たれる。解放するのは、開始済み lease に
-一致する `sendResult` だけである。`sendStarted` は started bit だけを進める。
--/
-theorem activeSendLeasePreservedOrReleased
+/-- 旧 reducer に result 入口がなくなった後、旧 send lease は解放されない。正規 lease の解放は別境界。 -/
+theorem activeSendLeasePreserved
     (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
     (started : Bool)
     (hLease : s.active = some (.send attempt selection started)) :
-    OwnsSendLease (step s event).1 attempt selection ∨
-      (started = true ∧ ∃ result,
-        event = .sendResult attempt result ∧ (step s event).1.active = none) := by
+    OwnsSendLease (step s event).1 attempt selection := by
   cases event with
   | arrival kind id =>
-      left
       refine ⟨started, ?_⟩
       simp only [step]
       split <;> simp [hLease]
   | operation op =>
       cases op with
       | reconnect =>
-          left
           exact ⟨started, by simp [step, hLease]⟩
       | recoveryContinue =>
-          left
           exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
       | setDispatchHold enabled =>
-          left
           exact ⟨started, by simp [step, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
-      left
       exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
   | inboxGate gateEvent =>
-      left
       have hActive := (stepInboxGatePreservesCoreAttemptView s gateEvent).1
       exact ⟨started, by simpa [step] using hActive.trans hLease⟩
   | schedule nextSelection =>
-      left
       exact ⟨started, by simp [step, selectionEligible, hLease]⟩
   | sendStarted sentAttempt =>
       cases started with
       | false =>
           by_cases hMatch : attempt = sentAttempt
           · subst sentAttempt
-            left
             exact ⟨true, by simp [step, hLease]⟩
-          · left
-            exact ⟨false, by simp [step, hLease, hMatch]⟩
+          · exact ⟨false, by simp [step, hLease, hMatch]⟩
       | true =>
-          left
           exact ⟨true, by simp [step, hLease]⟩
-  | sendResult sentAttempt result =>
-      cases started with
-      | false =>
-          left
-          exact ⟨false, by simp [step, hLease]⟩
-      | true =>
-          by_cases hMatch : attempt = sentAttempt
-          · subst sentAttempt
-            right
-            refine ⟨rfl, result, rfl, ?_⟩
-            cases result <;> simp [step, hLease]
-          · left
-            exact ⟨true, by simp [step, hLease, hMatch]⟩
   | reconnectResult reconnectAttempt success =>
-      left
       exact ⟨started, by simp [step, hLease]⟩
   | automaticReconnectAvailability callbackAttempt success =>
       cases started with
       | false =>
-          left
           exact ⟨false, by simp [step, hLease]⟩
       | true =>
-          left
           refine ⟨true, ?_⟩
           by_cases hMatch : attempt = callbackAttempt <;>
             simp [step, hLease, hMatch]
   | discard id =>
-      left
       by_cases hSelected : id ∈ selection.ids
       · exact ⟨started, by simp [step, hLease, hSelected]⟩
       · refine ⟨started, ?_⟩
@@ -1898,23 +1809,9 @@ theorem activeSendLeasePreservedOrReleased
             by_cases hPending : item.status == .pending <;>
               simp [step, hLease, hSelected, hItem, hPending]
   | tick time =>
-      left
       exact ⟨started, by simp [step, hLease]⟩
   | shutdown =>
-      left
       exact ⟨started, by simp [step, hLease]⟩
-
-/-- sendResult 前の不一致を含む event は、send lease の attempt / batch を保持する。 -/
-theorem activeSendLeasePreservedWhenNoResult
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (started : Bool)
-    (hLease : s.active = some (.send attempt selection started))
-    (hNoResult : ∀ result, event ≠ .sendResult attempt result) :
-    OwnsSendLease (step s event).1 attempt selection := by
-  rcases activeSendLeasePreservedOrReleased s event attempt selection started hLease with
-    hPreserved | ⟨hStarted, result, hEvent, _hReleased⟩
-  · exact hPreserved
-  · exact False.elim (hNoResult result hEvent)
 
 /-- 現行の reconnect lease と一致しない結果は reducer state / effect を一切変えない。 -/
 theorem staleReconnectResultIsStutter
@@ -2734,38 +2631,6 @@ theorem coreBatchHistoryInvariant_preserved
                   · have hNext : (step s (.sendStarted attempt)).1.batchHistory =
                         s.batchHistory := by simp [step, hActive, hMatch]
                     exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | sendResult attempt result =>
-      cases hActive : s.active with
-      | none =>
-          have hNext : (step s (.sendResult attempt result)).1.batchHistory =
-              s.batchHistory := by simp [step, hActive]
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              have hNext : (step s (.sendResult attempt result)).1.batchHistory =
-                  s.batchHistory := by simp [step, hActive]
-              exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  have hNext : (step s (.sendResult attempt result)).1.batchHistory =
-                      s.batchHistory := by simp [step, hActive]
-                  exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    have hNext :
-                        (step s (.sendResult activeAttempt result)).1.batchHistory =
-                          (recordBatchResult s selection.batch activeAttempt result).batchHistory := by
-                      cases result <;> simp [step, hActive]
-                    simp only [CoreBatchHistoryInvariant]
-                    rw [hNext]
-                    exact recordBatchResult_preserves_historyUnique
-                      s selection.batch activeAttempt result hHistory
-                  · have hNext : (step s (.sendResult attempt result)).1.batchHistory =
-                        s.batchHistory := by simp [step, hActive, hMatch]
-                    exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | reconnectResult attempt success =>
       cases hActive : s.active with
       | none =>
@@ -2972,58 +2837,6 @@ theorem coreBatchAttemptInvariant_preserved
                         simpa [AttemptLedgerBelow, recordAutomaticBudgetUnit, hCause] using
                           hBelowAfterStart
                     exact ⟨hBelowAfterBudget, hAttemptLt⟩
-                  · simpa [step, hActive, hMatch] using hInvariant
-  | sendResult attempt result =>
-      cases hActive : s.active with
-      | none =>
-          simpa [step, hActive] using hInvariant
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simpa [step, hActive] using hInvariant
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  simpa [step, hActive] using hInvariant
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    rcases hInvariant with ⟨hBelow, hActiveInvariant⟩
-                    have hAttemptLt : activeAttempt < s.nextAttempt := by
-                      simpa [hActive] using hActiveInvariant
-                    have hBelow' :=
-                      attemptLedgerBelow_recordBatchResult s selection.batch
-                        activeAttempt s.nextAttempt result hBelow hAttemptLt
-                    have hNext :
-                        (step s (.sendResult activeAttempt result)).1 =
-                          { recordBatchResult s selection.batch activeAttempt result with
-                            active := none
-                            canonical := { (recordBatchResult s selection.batch activeAttempt result).canonical with
-                              attentionAttempt := if result == .completed then none else some activeAttempt }
-                            stopGates :=
-                              if result == .completed then
-                                addStopGate
-                                  (recordBatchResult s selection.batch activeAttempt result).stopGates
-                                  ⟨selection.batch, .ackPending⟩
-                              else if selection.cause == .operatorResend ||
-                                  3 ≤ s.autoSendBudgetUnits selection.batch then
-                                addStopGate
-                                  (recordBatchResult s selection.batch activeAttempt result).stopGates
-                                  ⟨selection.batch, .retryExhausted⟩
-                              else
-                                (recordBatchResult s selection.batch activeAttempt result).stopGates
-                            sendResults := fun query =>
-                              if query = activeAttempt then some result else s.sendResults query } := by
-                      cases result <;> simp [step, hActive]
-                    have hResultCounter :
-                        (recordBatchResult s selection.batch activeAttempt result).nextAttempt =
-                          s.nextAttempt := by
-                      cases hRecord : s.batchHistory selection.batch <;>
-                        simp [recordBatchResult, hRecord]
-                    rw [hNext]
-                    simp only [CoreBatchAttemptInvariant]
-                    rw [hResultCounter]
-                    exact ⟨hBelow', trivial⟩
                   · simpa [step, hActive, hMatch] using hInvariant
   | reconnectResult attempt success =>
       cases hActive : s.active with
@@ -3240,8 +3053,6 @@ theorem coreAttemptView_preservedBeforeSendStarted
         exact False.elim (hNoStart rfl)
       · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
         simp [step, hLease, hNe]
-  | sendResult resultAttempt result =>
-      simp [step, hLease]
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease]
   | automaticReconnectAvailability callbackAttempt success =>
@@ -3293,8 +3104,6 @@ theorem selectedItemPreservedBeforeSendStarted
         exact False.elim (hNoStart rfl)
       · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
         simp [step, hLease, hNe]
-  | sendResult resultAttempt result =>
-      simp [step, hLease]
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease]
   | automaticReconnectAvailability callbackAttempt success =>
@@ -3406,162 +3215,20 @@ theorem coreBatchAttemptInvariant_alongUnstartedPrefix
         exact hNoStart entry (List.mem_cons_of_mem _ entryInRest)
       exact ih hMiddleInvariant hMiddleLease hNoTail
 
-/-- 混在 batch の初回 dispatch と recovery の具体的な有限 trace。 -/
-theorem mixedBatchRecoveryTrace :
-    CoreRun transition initialState
-      [ (.arrival .operatorInput 101,
-          observations (step initialState (.arrival .operatorInput 101)).2)
-      , (.arrival .worker 202,
-          observations (step mixedTraceAfterInput (.arrival .worker 202)).2)
-      , (.schedule mixedInitialSelection,
-          observations (step mixedTraceAfterWorker
-            (.schedule mixedInitialSelection)).2)
-      , (.sendStarted 0,
-          observations (step mixedTraceAfterInitialSchedule (.sendStarted 0)).2)
-      , (.sendResult 0 .unknown,
-          observations (step mixedTraceAfterInitialStart (.sendResult 0 .unknown)).2)
-      , (.operation .recoveryContinue,
-          observations (step mixedTraceAfterUnknown
-            (.operation .recoveryContinue)).2)
-      , (.schedule mixedTraceRecoverySelection,
-          observations (step mixedTraceAfterContinue
-            (.schedule mixedTraceRecoverySelection)).2)
-      , (.sendStarted 1,
-          observations (step mixedTraceAfterRecoverySchedule (.sendStarted 1)).2)
-      ]
-      mixedTraceAfterRecoveryStart ∧
-    List.Perm
-      (projectObservations
-        (observations (step mixedTraceAfterRecoverySchedule (.sendStarted 1)).2))
-      (Ensemble.Flow.BatchMemberObservations mixedRecoveryMembers 1) ∧
-    mixedTraceAfterRecoveryStart.items 101 = some ⟨.operatorInput, .dispatched⟩ ∧
-    mixedTraceAfterRecoveryStart.items 202 = some ⟨.worker, .dispatched⟩ ∧
-    mixedTraceAfterRecoveryStart.lastAttempt 101 = some 1 ∧
-    mixedTraceAfterRecoveryStart.lastAttempt 202 = some 1 ∧
-    mixedTraceAfterRecoveryStart.batchHistory 7 =
-      some ⟨7, mixedRecoveryMembers,
-        [ { attempt := 0, origin := .initialSend, result := some .unknown }
-        , { attempt := 1, origin := .processRestartRecovery, result := none }
-        ]⟩ := by
-  have hInitialEligible :
-      selectionEligible mixedTraceAfterWorker mixedInitialSelection = true := by
-    decide
-  have hRecoveryEligible :
-      selectionEligible mixedTraceAfterContinue mixedTraceRecoverySelection = true := by
-    decide
-  have hRun :
-      CoreRun transition initialState
-        [ (.arrival .operatorInput 101,
-            observations (step initialState (.arrival .operatorInput 101)).2)
-        , (.arrival .worker 202,
-            observations (step mixedTraceAfterInput (.arrival .worker 202)).2)
-        , (.schedule mixedInitialSelection,
-            observations (step mixedTraceAfterWorker
-              (.schedule mixedInitialSelection)).2)
-        , (.sendStarted 0,
-            observations (step mixedTraceAfterInitialSchedule (.sendStarted 0)).2)
-        , (.sendResult 0 .unknown,
-            observations (step mixedTraceAfterInitialStart (.sendResult 0 .unknown)).2)
-        , (.operation .recoveryContinue,
-            observations (step mixedTraceAfterUnknown
-              (.operation .recoveryContinue)).2)
-        , (.schedule mixedTraceRecoverySelection,
-            observations (step mixedTraceAfterContinue
-              (.schedule mixedTraceRecoverySelection)).2)
-        , (.sendStarted 1,
-            observations (step mixedTraceAfterRecoverySchedule (.sendStarted 1)).2)
-        ]
-        mixedTraceAfterRecoveryStart := by
-    have h1 :
-        transition initialState (.arrival .operatorInput 101)
-          (observations (step initialState (.arrival .operatorInput 101)).2)
-          mixedTraceAfterInput := by
-      simp [transition, mixedTraceAfterInput]
-    have h2 :
-        transition mixedTraceAfterInput (.arrival .worker 202)
-          (observations (step mixedTraceAfterInput (.arrival .worker 202)).2)
-          mixedTraceAfterWorker := by
-      simp [transition, mixedTraceAfterWorker]
-    have h3 :
-        transition mixedTraceAfterWorker (.schedule mixedInitialSelection)
-          (observations (step mixedTraceAfterWorker
-            (.schedule mixedInitialSelection)).2)
-          mixedTraceAfterInitialSchedule := by
-      simp [transition, mixedTraceAfterInitialSchedule]
-    have h4 :
-        transition mixedTraceAfterInitialSchedule (.sendStarted 0)
-          (observations (step mixedTraceAfterInitialSchedule (.sendStarted 0)).2)
-          mixedTraceAfterInitialStart := by
-      simp [transition, mixedTraceAfterInitialStart]
-    have h5 :
-        transition mixedTraceAfterInitialStart (.sendResult 0 .unknown)
-          (observations (step mixedTraceAfterInitialStart
-            (.sendResult 0 .unknown)).2)
-          mixedTraceAfterUnknown := by
-      simp [transition, mixedTraceAfterUnknown]
-    have h6 :
-        transition mixedTraceAfterUnknown (.operation .recoveryContinue)
-          (observations (step mixedTraceAfterUnknown
-            (.operation .recoveryContinue)).2)
-          mixedTraceAfterContinue := by
-      simp [transition, mixedTraceAfterContinue]
-    have h7 :
-        transition mixedTraceAfterContinue
-          (.schedule mixedTraceRecoverySelection)
-          (observations (step mixedTraceAfterContinue
-            (.schedule mixedTraceRecoverySelection)).2)
-          mixedTraceAfterRecoverySchedule := by
-      simp [transition, mixedTraceAfterRecoverySchedule]
-    have h8 :
-        transition mixedTraceAfterRecoverySchedule (.sendStarted 1)
-          (observations (step mixedTraceAfterRecoverySchedule (.sendStarted 1)).2)
-          mixedTraceAfterRecoveryStart := by
-      simp [transition, mixedTraceAfterRecoveryStart]
-    exact CoreRun.cons h1 (CoreRun.cons h2 (CoreRun.cons h3
-      (CoreRun.cons h4 (CoreRun.cons h5 (CoreRun.cons h6
-        (CoreRun.cons h7 (CoreRun.cons h8 (CoreRun.nil _))))))))
-  refine ⟨hRun, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-
-/-- 有限 trace に対象 attempt の sendResult が現れないこと。 -/
-def NoSendResultFor
-    (trace : List (Event × List CoreObservation)) (attempt : AttemptId) : Prop :=
-  ∀ entry, entry ∈ trace → ∀ result, entry.1 ≠ .sendResult attempt result
-
-/--
-対応 attempt の sendResult を含まない有限 prefix では、active send の lease 所有権が
-attempt / batch とともに残る。途中の arrival、hold、discard、reconnect、tick、shutdown
-を除外しない。sendStarted の前後は問わず、sendResult による終了だけを区間境界とする。
--/
+/-- 旧 reducer の有限 run では旧 send lease が残る。正規 result の性質ではない。 -/
 theorem activeSendLeasePreservedAlongRun
     (s t : State) (trace : List (Event × List CoreObservation))
     (attempt : AttemptId) (selection : Selection)
     (hrun : CoreRun transition s trace t)
-    (hLease : OwnsSendLease s attempt selection)
-    (hNoResult : NoSendResultFor trace attempt) :
+    (hLease : OwnsSendLease s attempt selection) :
     OwnsSendLease t attempt selection := by
   induction hrun generalizing attempt selection with
-  | nil =>
-      exact hLease
+  | nil => exact hLease
   | @cons s middle t event obs rest hstep hrest ih =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, _⟩
       rcases hLease with ⟨started, hLease⟩
-      have hNoHeadResult : ∀ result, event ≠ .sendResult attempt result := by
-        intro result
-        exact hNoResult (event, obs) (by simp) result
-      have hMiddleLease :=
-        activeSendLeasePreservedWhenNoResult
-          s event attempt selection started hLease hNoHeadResult
-      have hNoTailResult : NoSendResultFor rest attempt := by
-        intro entry hEntry result
-        exact hNoResult entry (List.mem_cons_of_mem _ hEntry) result
-      exact ih attempt selection hMiddleLease hNoTailResult
+      exact ih attempt selection (activeSendLeasePreserved s event attempt selection started hLease)
 
 /-- 初期 state から有限遷移で到達できる state。 -/
 def CoreReachable (initial : State → Prop) (step : CoreTransition) (s : State) : Prop :=
@@ -3842,8 +3509,6 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
         exact False.elim (hNoStart rfl)
       · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
         simp [step, observations, hLease, hNe]
-  | sendResult resultAttempt result =>
-      simp [step, observations, hLease]
   | reconnectResult reconnectAttempt success =>
       simp [step, observations, hLease]
   | automaticReconnectAvailability callbackAttempt success =>
@@ -4097,38 +3762,6 @@ theorem pendingChangeHasObservation
                   · simp [step, hActive, hMatch] at hChanged
           | reconnect activeAttempt =>
               simp [step, hActive] at hChanged
-  | sendResult attempt result =>
-      cases hActive : s.active with
-      | none =>
-          have hSame : (step s (.sendResult attempt result)).1.items id = s.items id := by
-            simp [step, hActive]
-          exact (hChanged hSame).elim
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              have hSame :
-                  (step s (.sendResult attempt result)).1.items id = s.items id := by
-                simp [step, hActive]
-              exact (hChanged hSame).elim
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  have hSame :
-                      (step s (.sendResult attempt result)).1.items id = s.items id := by
-                    simp [step, hActive]
-                  exact (hChanged hSame).elim
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · have hSame :
-                        (step s (.sendResult attempt result)).1.items id = s.items id := by
-                      cases result <;>
-                        cases hRecord : s.batchHistory selection.batch <;>
-                        simp [step, hActive, hMatch, recordBatchResult, hRecord]
-                    exact (hChanged hSame).elim
-                  · have hSame :
-                        (step s (.sendResult attempt result)).1.items id = s.items id := by
-                      simp [step, hActive, hMatch]
-                    exact (hChanged hSame).elim
   | reconnectResult attempt success =>
       cases hActive : s.active with
       | none =>
@@ -4402,28 +4035,6 @@ theorem acceptedObservationLeavesPending
                       simpa [step, hActive] using hAccepted
                     exact False.elim (hNoAccepted hAccepted')
                   · simp [step, observations, hActive, hMatch] at hAccepted
-  | sendResult attempt result =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases hActive : s.active with
-      | none =>
-          simp [step, observations, hActive] at hAccepted
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simp [step, observations, hActive] at hAccepted
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  simp [step, observations, hActive] at hAccepted
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt <;>
-                    cases result <;>
-                      by_cases hRetry :
-                        selection.cause == .operatorResend ||
-                          3 ≤ s.autoSendBudgetUnits selection.batch <;>
-                      simp [step, observations, hActive, hMatch, hRetry] at hAccepted
   | reconnectResult attempt success =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
@@ -5834,14 +5445,6 @@ theorem scheduleRejectedWhileStopped
     step s (.schedule selection) = (s, []) := by
   simp [step, selectionEligible, hStopped]
 
-/-- 未開始 lease に対する同じ attempt の sendResult は lease を解放しない。 -/
-theorem sendResultBeforeMatchingStartIsStutter
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (result : SendResult)
-    (hLease : s.active = some (.send attempt selection false)) :
-    step s (.sendResult attempt result) = (s, []) := by
-  simp [step, hLease]
-
 /--
 自動 callback は lease / attempt との相関なしで availability を更新する。
 旧 `staleAutomaticReconnectAvailabilityIsStutter` は inq-2 により保持しない。
@@ -5853,11 +5456,11 @@ theorem automaticReconnectAvailabilityUpdatesUncorrelated
         ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, []) := by
   rfl
 
-/-- Flow の `RecoveryEvent` に対応する、現在の conductor core 側の入力。 -/
+/-- 旧 core に残る recovery 入力。退役した result は含まず、Flow 全体との対応ではない。 -/
 def CoreRecoveryEvent : Event → Prop
   | .operation .reconnect | .operation .recoveryContinue
   | .operation (.setDispatchHold false)
-  | .sendResult _ _ | .reconnectResult _ _ | .tick _ => True
+  | .reconnectResult _ _ | .tick _ => True
   | _ => False
 
 /--
@@ -5900,8 +5503,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
       simp [CoreRecoveryEvent] at hRecovery
   | sendStarted startedAttempt =>
       simp [CoreRecoveryEvent] at hRecovery
-  | sendResult resultAttempt result =>
-      simp [step, hLease, hPending]
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease, hPending]
   | automaticReconnectAvailability callbackAttempt success =>
