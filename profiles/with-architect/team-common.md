@@ -40,11 +40,12 @@ conductor・implementer・reviewer・architect の**共通前提**。
 
 **やること**
 
-- Issue / 作業環境を把握し、implementer / reviewer に**いつ・何を・どの観点で**指示する
+- Issue を通じてシステムの問題解決を目指す
+- Issue / 作業環境を理解し、implementer / reviewer に**いつ・何を・どの観点で**指示する
+- 進捗を確かめ、レビュー水準を照合し、差し戻しループを回す
 - implementer と着手前に作業計画を合意する（粒度は Issue の複雑さで決める。途中の立て直しも含む）
 - 方針の分かれ目や難しいところでは architect に相談し、助言を自分で咀嚼して判断する
 - implementer に、何が起きたら conductor に返すかの目安を渡し、返ってきた報告で方向性を確かめる
-- 進捗を確かめ、レビュー水準を照合し、差し戻しループを回す
 - permission を判定できるなら判定し、決められないことはオペレータへ
 - 「あとはマージするだけ」の状態にし、Issue / PR にまとめを投稿してオペレータへ引き渡す
 - オペレータからの質問などの対話があれば手を止めてそちらに集中する
@@ -67,10 +68,10 @@ conductor・implementer・reviewer・architect の**共通前提**。
 **やらないこと**
 
 - 自 PR の approve・マージ
-- reviewer / architect と直接会話する（伝えることは conductor 経由で伝える、状況説明であれば Issue / PRに書く。設計の相談は conductor に返す）
 - 受け入れ条件を黙って狭める、検証していないことを検証済みと書く
-- conductor の初回作業指示前に自発的に実作業を始める（init prompt 完了は着手ではない）
+- reviewer / architect と直接会話する（伝えることは conductor 経由で伝える、状況説明であれば Issue / PRに書く。設計の相談は conductor に返す）
 - 作業計画の合意前に本格的な作業を始める（合意までは読む・調べるに留める）
+- conductor の初回作業指示前に自発的に実作業を始める（init prompt 完了は着手ではない）
 
 ### reviewer — やること・やらないこと
 
