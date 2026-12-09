@@ -38,46 +38,33 @@ function setup(manager: SessionManager, cutId: string, splitAt?: number) {
 }
 
 describe('production work-state scope', () => {
-  it('maps an existing checkpoint, real unit IDs and a split turn without copying the prefix body', async () => {
+  it('maps an existing checkpoint and a split turn without copying retained content', async () => {
     const manager = SessionManager.inMemory('/tmp');
     user(manager, 'private earlier');
-    call(manager, 'old');
-    const old = result(manager, 'old');
+    call(manager, 'old'); result(manager, 'old');
     const kept = user(manager, 'private retained from prior checkpoint');
     const checkpoint = manager.appendCompaction('private legacy checkpoint', kept, 100, { readFiles: ['old.ts'], modifiedFiles: [] }, true);
     user(manager, 'private current task');
-    call(manager, 'new');
-    const current = result(manager, 'new');
+    call(manager, 'new'); result(manager, 'new');
     const cut = user(manager, 'private kept tail');
     const f = setup(manager, cut, 1);
-    const { text: scope } = await buildWorkStateScope(f.input);
+    const { text: scope, firstKeptMessageIndex } = await buildWorkStateScope(f.input);
     const metadata = await f.metadata();
-    expect(metadata).toMatchObject({ firstKeptEntryId: cut, splitTurn: true, previousCheckpointEntryId: checkpoint, latestWorkUnitStartEntryId: current, workUnitReferencesAvailable: true });
-    expect(metadata.workUnits.map((item: { startEntryId: string }) => item.startEntryId)).toEqual([old, current]);
-    expect(metadata.turnPrefix.last).toBe(metadata.retained.first - 1);
+    expect(metadata).toMatchObject({ splitTurn: true, previousCheckpointEntryId: checkpoint, logicalPrefixMessages: firstKeptMessageIndex });
+    expect(metadata.turnPrefix.last).toBe(firstKeptMessageIndex);
     expect(metadata.history.last).toBe(metadata.turnPrefix.first - 1);
-    expect(metadata.workUnits[1].newlySummarized).toBeDefined();
-    expect(metadata.workUnits[1].retained).toBeDefined();
-    const unitRange = metadata.workUnits[1].newlySummarizedEntries;
-    expect(unitRange.startEntryId).toBe(current);
-    const page = createPiTranscriptHistorySnapshot(f.input.branch).readRange({ selection: { kind: 'entries', ...unitRange }, limit: 100 });
-    expect(page.logicalRange).toEqual(unitRange);
-    expect(page.messages.some(item => item.entryId === current)).toBe(true);
-    expect(page.actualRange.startEntryId).not.toBe(current); // #988 expands the marker's call/result pair.
+    expect(metadata.retained).toBeUndefined();
     expect(scope).not.toContain('private');
-    expect(f.input.prefix.messages.length).toBe(metadata.logicalPrefixMessages);
     assertCompactionBranch(f.input.session, f.input.branch);
   });
 
-  it('summarizes unindexed legacy data without inventing unit references', async () => {
+  it('maps unindexed legacy data', async () => {
     const manager = SessionManager.inMemory('/tmp');
     user(manager, 'legacy');
     const cut = user(manager, 'retained');
     const metadata = await setup(manager, cut).metadata();
-    expect(metadata.workUnitReferencesAvailable).toBe(true);
-    expect(metadata.workUnits).toEqual([]);
     expect(metadata.newlySummarized).toBeDefined();
-    expect(metadata.latestWorkUnitStartEntryId).toBeUndefined();
+    expect(metadata.retained).toBeUndefined();
   });
 
   it('maps edited context by the original entry ID without restoring the raw body', async () => {
@@ -94,17 +81,11 @@ describe('production work-state scope', () => {
     expect(JSON.stringify(page)).toContain('raw private value'); // #988 reads raw history, not projection.
   });
 
-  it('does not fabricate work-unit references for ambiguous call IDs', async () => {
+  it('accepts ambiguous calls on the same side of the cut', async () => {
     const manager = SessionManager.inMemory('/tmp');
-    user(manager, 'before');
-    call(manager, 'same');
-    call(manager, 'same');
-    result(manager, 'same');
+    user(manager, 'before'); call(manager, 'same'); call(manager, 'same'); result(manager, 'same');
     const cut = user(manager, 'kept');
-    const metadata = await setup(manager, cut).metadata();
-    expect(metadata.workUnitReferencesAvailable).toBe(false);
-    expect(metadata.workUnits).toEqual([]);
-    expect(metadata.newlySummarized).toBeDefined();
+    expect((await setup(manager, cut).metadata()).newlySummarized).toBeDefined();
   });
 
   it('rejects a known call/result crossing the cut but accepts orphan legacy results', async () => {
@@ -116,7 +97,7 @@ describe('production work-state scope', () => {
     const legacy = SessionManager.inMemory('/tmp');
     user(legacy, 'before');
     const orphan = result(legacy, 'missing', 'read');
-    await expect(buildWorkStateScope(setup(legacy, orphan).input)).resolves.toMatchObject({ text: expect.stringContaining('firstKeptEntryId') });
+    await expect(buildWorkStateScope(setup(legacy, orphan).input)).resolves.toMatchObject({ text: expect.stringContaining('newlySummarized') });
   });
 
   it('rejects stale preparation, changed prefix and branch mutation without exposing contents', async () => {

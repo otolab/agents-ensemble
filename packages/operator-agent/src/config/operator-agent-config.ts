@@ -379,12 +379,14 @@ export function resolveOperatorAgentPiCompaction(
   profile?: ConductorPiCompactionOptions,
 ): ConductorPiCompactionOptions {
   const model = profile?.model ?? common?.model;
+  const maxWorkReferences = profile?.maxWorkReferences ?? common?.maxWorkReferences;
   const stageMaxTokens = common?.stageMaxTokens !== undefined || profile?.stageMaxTokens !== undefined
     ? { ...common?.stageMaxTokens, ...profile?.stageMaxTokens }
     : undefined;
   return {
     enabled: profile?.enabled ?? common?.enabled ?? true,
     ...(model !== undefined ? { model } : {}),
+    ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
   };
 }
@@ -502,13 +504,17 @@ function parseProfilePi(
 
 function parsePiCompaction(value: unknown, source: string): ConductorPiCompactionOptions {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens'], source);
+  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens', 'maxWorkReferences'], source);
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
     throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
   }
   const model = optionalString(record.model, 'model', source);
   if (model !== undefined && !/^[^/\s]+\/[^\s]+$/.test(model)) {
     throw new Error(`Invalid ${source}.model: expected a physical provider/model.`);
+  }
+  const maxWorkReferences = record.maxWorkReferences;
+  if (maxWorkReferences !== undefined && (typeof maxWorkReferences !== 'number' || !Number.isSafeInteger(maxWorkReferences) || maxWorkReferences < 0)) {
+    throw new Error(`Invalid ${source}.maxWorkReferences: expected a non-negative safe integer.`);
   }
   let stageMaxTokens: ConductorPiCompactionOptions['stageMaxTokens'];
   if (record.stageMaxTokens !== undefined) {
@@ -528,6 +534,7 @@ function parsePiCompaction(value: unknown, source: string): ConductorPiCompactio
   return {
     ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
     ...(model !== undefined ? { model } : {}),
+    ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
   };
 }

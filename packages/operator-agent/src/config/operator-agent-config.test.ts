@@ -135,6 +135,18 @@ describe('operator-agent config', () => {
     }
   });
 
+  it('validates and merges operator work reference limits, including zero', () => {
+    for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
+      for (const config of [
+        { common: { pi: { compaction: { maxWorkReferences: value } } }, profiles: {} },
+        { profiles: { work: { pi: { compaction: { maxWorkReferences: value } } } } },
+      ]) expect(() => parseOperatorAgentConfiguration({ version: 1, ...config })).toThrow(/maxWorkReferences/);
+    }
+    expect(resolveOperatorAgentPiCompaction({ maxWorkReferences: 5 }, { maxWorkReferences: 0 })).toEqual({ enabled: true, maxWorkReferences: 0 });
+    expect(resolveOperatorAgentPiCompaction({ maxWorkReferences: 5 }, {})).toEqual({ enabled: true, maxWorkReferences: 5 });
+    expect(parseOperatorAgentConfiguration({ version: 1, common: { pi: { compaction: { maxWorkReferences: 0 } } }, profiles: {} }).common.pi?.compaction?.maxWorkReferences).toBe(0);
+  });
+
   it('rejects invalid operator stage maps and unknown names', () => {
     for (const stageMaxTokens of [null, [], 1, 'invalid', { typo: 42 }]) {
       expect(() => parseOperatorAgentConfiguration({ version: 1, common: { pi: { compaction: { stageMaxTokens } } }, profiles: {} })).toThrow(/stageMaxTokens/);

@@ -39,6 +39,7 @@ export const RESUME_FEASIBILITY_CONFIG_CLASSIFICATION = {
   'conductor.pi.extraction.model': 'neutral',
   'conductor.pi.compaction.enabled': 'neutral',
   'conductor.pi.compaction.model': 'neutral',
+  'conductor.pi.compaction.maxWorkReferences': 'neutral',
   'conductor.pi.compaction.stageMaxTokens.topics': 'neutral',
   'conductor.pi.compaction.stageMaxTokens.continuation': 'neutral',
   'conductor.pi.compaction.stageMaxTokens.instructions': 'neutral',

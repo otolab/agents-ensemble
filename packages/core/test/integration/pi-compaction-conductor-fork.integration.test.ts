@@ -186,9 +186,10 @@ it.each([
     expect(bodies[1].tools).toEqual(bodies[2].tools);
     expect(JSON.stringify(bodies[1].messages.slice(0, -1))).toContain('Synthetic earlier work.');
     expect(JSON.stringify(bodies[1].messages.slice(0, -1))).not.toContain('Synthetic recent work.');
-    expect(JSON.stringify(bodies[2].messages.slice(0, -1))).toContain('Synthetic recent work.');
-    expect(JSON.stringify(bodies[2].messages.slice(0, -1))).not.toContain('Synthetic earlier work.');
-    expect(JSON.stringify(bodies[2].messages.at(-1))).toContain('Synthetic earlier instructions.');
+    for (const body of bodies.slice(1)) {
+      expect(JSON.stringify(body.messages.slice(0, -1))).toContain('Synthetic earlier work.');
+      expect(JSON.stringify(body.messages.slice(0, -1))).not.toContain('Synthetic recent work.');
+    }
   }
   expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
   expect(main.autoCompactionEnabled).toBe(autoCompaction);
@@ -234,7 +235,7 @@ it.each([false, true])('retries oversized output through the real fork and adapt
   expect(result.usage?.output).toBe(laterLength ? 13001 : 15001);
   if (laterLength) {
     expect(result.summary).toContain('Incomplete checkpoint');
-    expect(result.summary).toContain('Continuation (truncated)');
+    expect(result.summary).toContain('continuation candidate is from attempt 1 and is truncated');
     expect(result.summary).toContain('active constraint');
     expect(bodies).toHaveLength(4);
   }
@@ -563,9 +564,9 @@ it.each([
     const stages = capture.contexts.map((context, index) => {
       const last = context.messages.at(-1)!;
       const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
-      const metadata = prompt.split('\n').find(line => line.startsWith('{"version":1,')) ?? '';
+      const metadata = prompt.split('\n').find(line => line.startsWith('{"logicalPrefixMessages":')) ?? '';
       const metadataValue = metadata ? JSON.parse(metadata) : {};
-      return { stage: events.filter(event => event.type === 'stage')[index]?.diagnostic, prefixEstimate: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), fullEstimate: estimateContextTokens(context), promptChars: prompt.length, promptEstimatedTokens: estimateTextTokens(prompt), metadataChars: metadata.length, metadataEstimatedTokens: estimateTextTokens(metadata), retained: metadataValue.retained, logicalPrefixMessages: metadataValue.logicalPrefixMessages };
+      return { stage: events.filter(event => event.type === 'stage')[index]?.diagnostic, prefixEstimate: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), fullEstimate: estimateContextTokens(context), promptChars: prompt.length, promptEstimatedTokens: estimateTextTokens(prompt), metadataChars: metadata.length, metadataEstimatedTokens: estimateTextTokens(metadata), logicalPrefixMessages: metadataValue.logicalPrefixMessages };
     });
     console.log('Synthetic budget trace:', JSON.stringify({ input, output, succeeds, model: { contextWindow: main.model?.contextWindow, maxTokens: main.model?.maxTokens }, beforeCompletionUsage, beforeUsage, compactionSettings, stages }));
   }
@@ -586,16 +587,11 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     const body = JSON.parse(String(init?.body));
     const last = body.messages.at(-1);
     const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
-    const kind = prompt.includes('Update the topic state') ? 'topics'
-      : prompt.includes('Rebuild continuation information') ? 'continuation'
+    const kind = prompt.includes('Summarize the topics') ? 'topics'
+      : prompt.includes('Describe the goal, progress') ? 'continuation'
         : prompt.includes('Extract explicit user instructions') ? 'instructions' : 'main';
     requests.push({ kind, max: body.max_tokens, thinking: body.thinking?.budget_tokens });
-    if (kind === 'topics') {
-      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
-      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
-      const topic = { text: 'Synthetic topic.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) };
-      return new Response(textSse(JSON.stringify({ topics: [topic], cutContinuation: 'Earlier continuation.', activeInstructions: 'Earlier instructions.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
-    }
+    if (kind === 'topics') return new Response(textSse('Synthetic topic.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     if (kind !== 'main') return new Response(textSse('Synthetic section.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     normalRequests++;
     const text = normalRequests === 2 ? 'y'.repeat(nearLimit ? 57_000 : trailing ? 6_000 : 37_200) : 'Synthetic normal answer.';
@@ -619,19 +615,12 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     trailingUsage = main.getContextUsage();
     expect(trailingUsage?.tokens).toBe(overflow ? 364_500 : 193_250); // Pi uses chars/4 after the latest usage.
     const beforeManual = structuredClone(main.sessionManager.getBranch());
-    if (overflow) {
-      const result = await main.compact();
-      expect(result.summary).toContain('Incomplete checkpoint');
-      expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
-      expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
-      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'request-constraint']);
-      expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics']);
-    } else {
-      await main.compact();
-      expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
-      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
-      expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
-    }
+    const result = await main.compact();
+    expect(result.summary).not.toContain('Incomplete checkpoint');
+    expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
+    expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
+    expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+    expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
   } else {
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
     const compactions = main.sessionManager.getBranch().filter(entry => entry.type === 'compaction');
@@ -644,7 +633,7 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     expect(main.sessionManager.getBranch().slice(0, firstBranch.length)).toEqual(firstBranch);
     expect((await conductor.send('Synthetic post-compaction continuation.')).status).toBe('finished');
   }
-  expect(capture.contexts).toHaveLength(overflow ? 2 : 3);
+  expect(capture.contexts).toHaveLength(3);
   for (const [index, context] of capture.contexts.entries()) {
     // Selected history invalidates provider usage for the original full prefix.
     const estimate = estimateContextTokens(context);
@@ -652,17 +641,9 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimateSharedContextTokens(context));
   }
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
-  const continuationPrefix = JSON.stringify(capture.contexts[1]!.messages.slice(0, -1));
-  if (overflow) {
-    expect(topicPrefix).toContain('x'.repeat(1_000));
-    expect(continuationPrefix).toContain('z'.repeat(1_000));
-  } else {
-    expect(topicPrefix).not.toContain('x'.repeat(1_000));
-    expect(continuationPrefix).toContain('x'.repeat(1_000));
-  }
-  if (!overflow) expect(capture.contexts[1]!.messages.slice(0, -1)).toEqual(capture.contexts[2]!.messages.slice(0, -1));
-  expect(JSON.stringify(capture.contexts[1]!.messages.at(-1))).toContain('Earlier instructions.');
-  if (!overflow) expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('Earlier instructions.');
+  for (const context of capture.contexts.slice(1)) expect(JSON.stringify(context.messages.slice(0, -1))).toBe(topicPrefix);
+  if (overflow) expect(topicPrefix).not.toContain('z'.repeat(1_000));
+  else expect(topicPrefix).not.toContain('x'.repeat(1_000));
   expect(events.some(event => event.type === 'start' && event.reason === (trailing ? 'manual' : 'threshold'))).toBe(true);
   expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
   expect(main.autoCompactionEnabled).toBe(true); expect(disposeMain).not.toHaveBeenCalled();
@@ -670,8 +651,8 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
   if (trace) console.log('Synthetic auto budget trace:', JSON.stringify({ mode, trailingUsage, requests, stages: capture.contexts.map((context, index) => {
     const last = context.messages.at(-1)!;
     const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
-    const line = prompt.split('\n').find(value => value.startsWith('{"version":1,'));
-    return { prefix: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), full: estimateContextTokens(context), retained: line && JSON.parse(line).retained, diagnostic: events.filter(event => event.type === 'stage')[index]?.diagnostic };
+    const line = prompt.split('\n').find(value => value.startsWith('{"logicalPrefixMessages":'));
+    return { prefix: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), full: estimateContextTokens(context), logicalPrefixMessages: line && JSON.parse(line).logicalPrefixMessages, diagnostic: events.filter(event => event.type === 'stage')[index]?.diagnostic };
   }) }));
 });
 
@@ -689,12 +670,7 @@ it('compacts accumulated ordinary turns while keeping the default recent suffix'
     const body = JSON.parse(String(init?.body));
     const last = body.messages.at(-1);
     const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
-    if (prompt.includes('Update the topic state')) {
-      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
-      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
-      const topics = [{ text: 'Synthetic accumulated work.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) }];
-      return new Response(textSse(JSON.stringify({ topics, cutContinuation: 'Earlier work.', activeInstructions: 'Preserve previous instructions.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
-    }
+    if (prompt.includes('Summarize the topics')) return new Response(textSse('Synthetic accumulated work.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     return new Response(textSse('Synthetic section.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
   conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low' });
@@ -721,7 +697,7 @@ it('compacts accumulated ordinary turns while keeping the default recent suffix'
   for (const [index, id] of turnIds.entries()) {
     const marker = `Synthetic-turn-${String(index).padStart(2, '0')}:`;
     expect(topicsPrefix.includes(marker)).toBe(compressed.includes(id));
-    expect(laterPrefix.includes(marker)).toBe(retained.includes(id));
+    expect(laterPrefix.includes(marker)).toBe(compressed.includes(id));
   }
   const afterProjection = manager.buildSessionProjection();
   const afterEstimate = afterProjection.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
@@ -732,7 +708,7 @@ it('compacts accumulated ordinary turns while keeping the default recent suffix'
   if (trace) console.log('Synthetic accumulated-turn projection:', JSON.stringify({ compressedTurns: compressed.length, retainedTurns: retained.length, beforeEstimate, afterEstimate, topicInput: estimateContextTokens(capture.contexts[0]!).tokens }));
 });
 
-it('gives Continuation the retained completion, cancellation, and policy change after Pi cut', async () => {
+it('excludes retained completion, cancellation, and policy change from all stages at the Pi cut', async () => {
   vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1');
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-continuation-cut-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
@@ -744,17 +720,13 @@ it('gives Continuation the retained completion, cancellation, and policy change 
     const body = JSON.parse(String(init?.body));
     const last = body.messages.at(-1);
     const prompt = typeof last?.content === 'string' ? last.content : (last?.content ?? []).map((block: any) => block.text ?? '').join('');
-    const kind = prompt.includes('Update the topic state') ? 'topics'
-      : prompt.includes('Rebuild continuation information') ? 'continuation'
+    const kind = prompt.includes('Summarize the topics') ? 'topics'
+      : prompt.includes('Describe the goal, progress') ? 'continuation'
         : prompt.includes('Extract explicit user instructions') ? 'instructions' : 'main';
     kinds.push(kind);
-    if (kind === 'topics') {
-      const line = prompt.split('\n').find((value: string) => value.startsWith('{"version":1,'));
-      const ids: string[] = JSON.parse(line).newlySummarizedWorkUnitStartEntryIds;
-      return new Response(textSse(JSON.stringify({ topics: [{ text: 'Earlier synthetic work.', workUnitStartEntryIds: ids, ...(ids.length ? {} : { unindexed: true }) }], cutContinuation: 'A is in progress; B is active.', activeInstructions: 'Use policy A; always use --strict and --safety.' })), { status: 200, headers: { 'content-type': 'text/event-stream' } });
-    }
-    const text = kind === 'continuation' ? 'A completed. B cancelled. Policy B is current.'
-      : kind === 'instructions' ? 'Use policy B; always use --strict and --safety.' : 'A is in progress. B is active. Use policy A.';
+    const text = kind === 'topics' ? 'Earlier synthetic work.'
+      : kind === 'continuation' ? 'A is in progress; B is active; policy A.'
+        : kind === 'instructions' ? 'Use policy A; always use --strict and --safety.' : 'A is in progress. B is active. Use policy A.';
     return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
   conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low' });
@@ -767,7 +739,7 @@ it('gives Continuation the retained completion, cancellation, and policy change 
   const timestamp = Date.now();
   manager.appendMessage({ role: 'user', content: 'New explicit instruction: always use --strict.', timestamp });
   const retainedStart = manager.appendMessage({ role: 'user', content: 'x'.repeat(90_000), timestamp });
-  const changes = manager.appendMessage({ role: 'user', content: 'A completed. Cancel B. Replace policy A with policy B.', timestamp });
+  const changes = manager.appendMessage({ role: 'user', content: 'A completed. Cancel B. Replace policy A with policy B. Cancel --strict.', timestamp });
   const confirmation = manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'A completed. B cancelled. Policy B is current.' }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
   main.refreshContext();
   const before = structuredClone(manager.getBranch());
@@ -780,19 +752,18 @@ it('gives Continuation the retained completion, cancellation, and policy change 
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
   expect(topicPrefix).toContain('always use --strict');
   expect(topicPrefix).toContain('--safety');
+  expect(topicPrefix).toContain('Prior topic.'); // Legacy JSON checkpoint is passed through as content.
   expect(topicPrefix).not.toContain('A completed. Cancel B.');
-  const continuation = capture.contexts[1]!;
-  expect(capture.contexts[1]!.messages.slice(0, -1)).toEqual(capture.contexts[2]!.messages.slice(0, -1));
-  expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('always use --strict');
-  expect(JSON.stringify(capture.contexts[2]!.messages.at(-1))).toContain('--safety');
-  expect(JSON.stringify(continuation.messages.slice(0, -1))).toContain('A completed. Cancel B. Replace policy A with policy B.');
-  expect(JSON.stringify(continuation.messages.slice(0, -1))).toContain('A completed. B cancelled. Policy B is current.');
-  const prompt = JSON.stringify(continuation.messages.at(-1));
-  expect(prompt).toContain('suffix for the current continuation and latest explicit instructions');
-  expect(prompt).toContain('Rebuild continuation information for the latest work only');
-  expect(prompt).toContain('always use --strict');
-  expect(result.summary).toContain('A completed. B cancelled. Policy B is current.'); // The stub, not an LLM, produced this.
-  expect(result.summary).toContain('Use policy B; always use --strict and --safety.');
+  expect(topicPrefix).not.toContain('Cancel --strict.');
+  for (const context of capture.contexts) {
+    const prefix = JSON.stringify(context.messages.slice(0, -1));
+    expect(prefix).toBe(topicPrefix);
+    expect(prefix).not.toContain('A completed. Cancel B.');
+    expect(prefix).not.toContain('A completed. B cancelled. Policy B is current.');
+  }
+  expect(result.summary).toContain('A is in progress; B is active; policy A.');
+  expect(result.summary).toContain('Use policy A; always use --strict and --safety.');
+  expect(result.summary).not.toContain('B cancelled');
   expect(result.details).toMatchObject({ readFiles: ['old-read.ts'], modifiedFiles: ['old-edit.ts'] });
   const projectionIds = manager.buildSessionProjection().entries.map(entry => entry.sourceEntry.id);
   expect(projectionIds).toContain(changes); expect(projectionIds).toContain(confirmation);

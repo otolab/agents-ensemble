@@ -387,7 +387,7 @@ export async function runOperatorAgent(
               }
               ttyChannels.harness(`operator: compaction stage ${fields.join(' ')}`);
             } else if (event.type === 'state') {
-              ttyChannels.harness(`operator: compaction state estimatedTokens=${event.estimatedTokens} targetTokens=${event.targetTokens} targetRatio=${event.targetRatio.toFixed(3)}`);
+              ttyChannels.harness(`operator: compaction state estimatedTokens=${event.estimatedTokens} targetTokens=${event.targetTokens} targetRatio=${event.targetRatio.toFixed(3)}${event.workReferences ? ` workReferences=${event.workReferences.outcome} workReferencesCount=${event.workReferences.count}` : ''}`);
             } else if (event.outcome === 'success') {
               compactionCount += 1;
               const tokens = event.tokensBefore === undefined ? '' : `、圧縮前 ${event.tokensBefore} tokens`;

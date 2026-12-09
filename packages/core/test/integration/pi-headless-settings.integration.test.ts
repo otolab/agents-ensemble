@@ -58,16 +58,11 @@ function createSummaryStream(text: string) {
 }
 
 function topicState(label: string): string {
-  return JSON.stringify({
-    topics: [{ text: label, workUnitStartEntryIds: [], unindexed: true }],
-    cutContinuation: `${label} at the cut`,
-    activeInstructions: `${label} instructions`,
-  });
+  return label;
 }
 
 function workStateSummary(label: string): string {
-  const topics = JSON.stringify({ topics: [{ text: label, workUnitStartEntryIds: [], unindexed: true }] });
-  return `## Topics\n${topics}\n\n## Continuation\n${label} continuation\n\n## Explicit Instructions\n${label} instructions`;
+  return `## Topics\n> ${label}\n\n## Continuation\n> ${label} continuation\n\n### Work References\n(none)\n\n### Explicit Instructions\n> ${label} instructions\n\n### Files`;
 }
 
 describe('Pi headless settings with the real SDK', () => {
@@ -489,11 +484,12 @@ setInterval(() => {}, 60_000);
     expect(histories[0]).toContain('prefix progress');
     expect(histories[0]).not.toContain('retained suffix');
     for (const history of histories.slice(1)) {
-      expect(history).toContain('retained suffix');
-      expect(history).not.toContain('earlier task');
+      expect(history).not.toContain('retained suffix');
+      expect(history).toContain('earlier task');
+      expect(history).toContain('prefix progress');
     }
     const requests = contexts.map(context => JSON.stringify(context));
-    expect(requests.slice(1).every(request => request.includes('split checkpoint at the cut'))).toBe(true);
+    expect(requests.slice(1).every(request => !request.includes('split checkpoint at the cut'))).toBe(true);
     expect(requests.every(request => request.includes('keep the important constraint'))).toBe(true);
     // The raw fixture branch lacks a prior system record. Pi adds a recorded
     // system/tool snapshot in the fork, which must survive selected contexts.

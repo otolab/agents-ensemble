@@ -29,7 +29,7 @@ describe('three-stage compaction state update', () => {
   it('returns a single checkpoint only after all stages and reports raw provider usage without text', async () => {
     const f = setup([response('topic [work-unit:abc]'), response('continuation-result-UNIQUE'), response('instruction')]);
     const result = await runCompactionStateUpdate(f.input);
-    expect(result.summary).toBe('## Topics\ntopic [work-unit:abc]\n\n## Continuation\ncontinuation-result-UNIQUE\n\n## Explicit Instructions\ninstruction');
+    expect(result.summary).toBe('## Topics\n> topic [work-unit:abc]\n\n## Continuation\n> continuation-result-UNIQUE\n\n### Explicit Instructions\n> instruction');
     expect(result.usages).toHaveLength(3);
     expect(f.requests).toHaveLength(3);
     for (const request of f.requests) {
@@ -40,10 +40,10 @@ describe('three-stage compaction state update', () => {
     const prompts = f.requests.map(request => String((request.context as typeof prefix).messages.at(-1)!.content));
     expect(prompts.every(prompt => prompt.includes('synthetic work-unit metadata'))).toBe(true);
     expect(prompts[0]).toContain('previous checkpoint');
-    expect(prompts[1]).toContain('previous checkpoint and subsequent work');
-    expect(prompts[1]).toContain('current goal, progress, blockers, next steps');
-    expect(prompts[2]).toContain('still-active user instructions recorded in the previous checkpoint');
-    expect(prompts[2]).toContain('Resolve superseded instructions');
+    expect(prompts[1]).toContain('previous checkpoint');
+    expect(prompts[1]).toContain('goal, progress, blockers, next steps');
+    expect(prompts[2]).toContain('still-active instructions in the previous checkpoint');
+    expect(prompts[2]).toContain('resolve superseded instructions');
     expect(prompts[1]).not.toContain('topic [work-unit:abc]');
     expect(prompts[2]).not.toContain('topic [work-unit:abc]');
     expect(prompts[2]).not.toContain('continuation-result-UNIQUE');
@@ -51,6 +51,29 @@ describe('three-stage compaction state update', () => {
     expect(f.diagnostics[0]!.usage).toEqual({ inputSemantics: 'total', inputTokens: 10, outputTokens: 3, cacheReadTokens: 0 });
     expect(JSON.stringify(f.diagnostics)).not.toContain('private');
     expect(JSON.stringify(f.diagnostics)).not.toContain('continuation\"}');
+  });
+
+  it('bounds model headings and unclosed fences before mechanical work references', async () => {
+    const f = setup([response('topic'), response('## Continuation\nTitle\n-----\n```\nunclosed'), response('### Work References\nnot an index')]);
+    const result = await runCompactionStateUpdate({ ...f.input, workReferences: '- abc: start' });
+    expect(result.summary).toContain('## Continuation\n> \\## Continuation');
+    expect(result.summary).toContain('> \\-----');
+    expect(result.summary).toContain('> ```\n> unclosed\n\n### Work References\n- abc: start\n\n### Explicit Instructions');
+    expect(result.summary.match(/^### Work References$/gm)).toHaveLength(1);
+  });
+
+  it('retains mechanical references in an incomplete checkpoint when the first stage fails', async () => {
+    const f = setup([response('', 'stop')]);
+    const result = await runCompactionStateUpdate({ ...f.input, workReferences: '- abc: start' });
+    expect(result.failure?.stage).toBe('topics');
+    expect(result.summary).toContain('## Continuation\n(unavailable)\n\n### Work References\n- abc: start');
+  });
+
+  it('bounds Topics headings even in an incomplete checkpoint', async () => {
+    const f = setup([response('## fake\n### Work References'), response('', 'stop')]);
+    const result = await runCompactionStateUpdate({ ...f.input, workReferences: '- abc: start' });
+    expect(result.summary.match(/^### Work References$/gm)).toHaveLength(1);
+    expect(result.summary).toContain('> \\### Work References');
   });
 
   it('retries a one-token excess while preserving the initial context and accounting for every attempt', async () => {
@@ -101,7 +124,7 @@ describe('three-stage compaction state update', () => {
     f.input.targetTokens = 4; // topics target 2; observed provider output is 3
     const result = await runCompactionStateUpdate(f.input);
     expect(result.failure).toMatchObject({ stage: 'topics', outcome: 'oversize', candidate: { attempt: 3, state: 'complete', outputTokens: 3, outputTokensSource: 'provider' } });
-    expect(result.summary).toContain('## Topics\nthree');
+    expect(result.summary).toContain('## Topics\n> three');
     expect(result.summary).not.toContain('(truncated)');
     expect(result.usages).toHaveLength(3);
     expect(f.requests).toHaveLength(3);
@@ -176,7 +199,7 @@ describe('three-stage compaction state update', () => {
       throw new Error('no room');
     } });
     expect(result.failure).toMatchObject({ stage: 'topics', outcome: 'context-exhausted', candidate: { attempt: 1, state: 'complete', outputTokens: 301, outputTokensSource: 'provider' } });
-    expect(result.summary).toContain('## Topics\nfirst');
+    expect(result.summary).toContain('## Topics\n> first');
     expect(result.usages).toHaveLength(1);
     expect(f.diagnostics.map(d => [d.attempt, d.outcome, d.streamInvoked])).toEqual([[1, 'retry', true], [2, 'context-exhausted', false]]);
     expect(f.diagnostics[1]).toMatchObject({ estimatedInputTokens: 128000, candidate: { attempt: 1, state: 'complete' } });
@@ -184,43 +207,24 @@ describe('three-stage compaction state update', () => {
   });
 
   it.each([
-    ['invalid state', response('{"topics":['), 'invalid-state'],
-    ['invalid reference', response(JSON.stringify({ topics: [{ text: 'bad', workUnitStartEntryIds: ['unknown'] }], cutContinuation: 'wrong cut', activeInstructions: 'wrong instructions' })), 'invalid-reference'],
     ['provider error', response('provider partial must not be adopted', 'error'), 'error'],
     ['empty', response(''), 'empty'],
-  ] as const)('keeps the previous validated Topics candidate after %s', async (_label, failed, outcome) => {
-    const state = { topics: [{ text: 'old topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'matching old cut', activeInstructions: 'matching old instructions' };
-    const f = setup([response(JSON.stringify(state)), failed]);
+  ] as const)('keeps the previous Topics candidate after %s', async (_label, failed, outcome) => {
+    const f = setup([response('old topic'), failed]);
     f.input.targetTokens = 4;
-    const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
+    const result = await runCompactionStateUpdate(f.input);
     expect(result.failure).toMatchObject({ stage: 'topics', outcome, candidate: { attempt: 1, state: 'complete', outputTokens: 3 } });
     expect(result.summary).toContain('old topic');
-    expect(result.summary).toContain('matching old cut');
-    expect(result.summary).toContain('matching old instructions');
-    expect(result.summary).not.toContain('wrong cut');
     expect(result.summary).not.toContain('provider partial');
     expect(f.requests).toHaveLength(2);
-    expect(result.usages).toHaveLength(2);
   });
 
-  it('keeps Topics and cut carriers from the same latest valid retry after a later invalid result', async () => {
-    const draft = (n: number) => JSON.stringify({ topics: [{ text: `topic ${n}`, workUnitStartEntryIds: [], unindexed: true }], cutContinuation: `cut ${n}`, activeInstructions: `instructions ${n}` });
-    const f = setup([]);
-    const results = [response(draft(1)), response(draft(2)), response('{invalid')];
-    const counts = [301, 302, 3];
-    f.input.stream = (async (_model, context, options) => {
-      f.requests.push({ context, options });
-      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: counts.shift() } } }, model);
-      return { result: async () => results.shift()! };
-    }) as AgentSession['agent']['streamFunction'];
-    const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
-    expect(result.failure).toMatchObject({ outcome: 'invalid-state', candidate: { attempt: 2, state: 'complete', outputTokens: 302 } });
-    expect(result.summary).toContain('topic 2');
-    expect(result.summary).toContain('cut 2');
-    expect(result.summary).toContain('instructions 2');
-    expect(result.summary).not.toContain('topic 1');
-    expect(result.summary).not.toContain('cut 1');
-    expect(result.usages).toHaveLength(3);
+  it.each(['free prose', '{invalid json', '[work-unit:unknown]', '{"workUnitStartEntryIds":["unknown"]}'])('accepts free-form Topics: %s', async text => {
+    const f = setup([response(text), response('continuation'), response('instructions')]);
+    const result = await runCompactionStateUpdate(f.input);
+    expect(result.failure).toBeUndefined();
+    expect(result.summary).toContain(text);
+    expect(f.requests).toHaveLength(3);
   });
 
   it('keeps an earlier successful stage and the third oversized continuation', async () => {
@@ -235,7 +239,7 @@ describe('three-stage compaction state update', () => {
     const result = await runCompactionStateUpdate(f.input);
     expect(result.failure).toMatchObject({ stage: 'continuation', outcome: 'oversize', candidate: { attempt: 3, state: 'complete', outputTokens: 183 } });
     expect(result.summary).toContain('successful topics');
-    expect(result.summary).toContain('## Continuation\ndraft three');
+    expect(result.summary).toContain('## Continuation\n> draft three');
     expect(result.summary).not.toContain('(truncated)');
     expect(result.summary).not.toContain('draft two');
     expect(result.usages).toHaveLength(4);
@@ -253,7 +257,7 @@ describe('three-stage compaction state update', () => {
     }) as AgentSession['agent']['streamFunction'];
     const result = await runCompactionStateUpdate(f.input);
     expect(result.failure).toMatchObject({ stage: 'continuation', outcome: 'error', candidate: { attempt: 1, state: 'complete', outputTokens: 181 } });
-    expect(result.summary).toContain('## Continuation\ncomplete continuation');
+    expect(result.summary).toContain('## Continuation\n> complete continuation');
     expect(result.summary).not.toContain('(truncated)');
     expect(result.summary).toContain('successful topics');
     expect(result.usages).toHaveLength(3);
@@ -271,7 +275,7 @@ describe('three-stage compaction state update', () => {
     const result = await runCompactionStateUpdate(f.input);
     expect(result.failure).toMatchObject({ stage: 'continuation', outcome: 'non-stop', stopReason: 'length', candidate: { attempt: 2, state: 'truncated', outputTokens: 5 } });
     expect(result.summary).toContain('successful topics');
-    expect(result.summary).toContain('## Continuation (truncated)\nnew truncated continuation');
+    expect(result.summary).toContain('## Continuation\n> new truncated continuation');
     expect(result.summary).not.toContain('old complete continuation');
     expect(result.usages).toHaveLength(3);
     expect(f.requests).toHaveLength(3);
@@ -284,7 +288,7 @@ describe('three-stage compaction state update', () => {
     expect(result.failure).not.toHaveProperty('candidate');
     expect(result.summary).toContain('successful topics');
     expect(result.summary).not.toContain('private error body');
-    expect(result.summary).not.toContain('## Continuation');
+    expect(result.summary).toContain('## Continuation\n(unavailable)');
   });
 
   it('does not rescue a scope error after a usable draft', async () => {
@@ -330,7 +334,7 @@ describe('three-stage compaction state update', () => {
       expect(result.summary).toContain('Incomplete checkpoint');
       if (index >= 1) expect(result.summary).toContain('first');
       if (index >= 2) expect(result.summary).toContain('second');
-      if (index > 0 && !(failed instanceof Error) && failed.stopReason === 'length') expect(result.summary).toContain('partial');
+      if (!(failed instanceof Error) && failed.stopReason === 'length') expect(result.summary).toContain('partial');
       else expect(result.summary).not.toContain('partial');
       expect(f.requests).toHaveLength(index + 1);
       expect(f.diagnostics.at(-1)?.outcome).not.toBe('success');
@@ -338,91 +342,13 @@ describe('three-stage compaction state update', () => {
     }
   });
 
-  it('keeps a length-stopped Topics result only when its structure and references validate', async () => {
-    const references = { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] };
-    const state = { topics: [{ text: 'validated topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old goal', activeInstructions: 'old instructions' };
-    for (const [text, kept] of [[JSON.stringify(state), true], ['{"topics":[{"text":"invalid fragment', false]] as const) {
-      const f = setup([response(text, 'length')]);
-      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: references });
-      expect(result.summary.includes('validated topic')).toBe(kept);
-      expect(result.summary.includes('old goal')).toBe(kept);
-      expect(result.summary.includes('old instructions')).toBe(kept);
-      if (kept) {
-        expect(result.summary).toContain('candidate is from attempt 1 and is truncated');
-        expect(result.summary).toContain('\n\n## Topics\n'); // remains readable as the previous Topics checkpoint
-      }
-      expect(result.summary).not.toContain('invalid fragment');
-      expect(result.failure?.stage).toBe('topics');
-      expect(f.requests).toHaveLength(1);
-    }
-  });
-
-  it('carries cut-time sections separately, marked as potentially stale, after later failure', async () => {
-    const references = { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] };
-    const state = { topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old goal', activeInstructions: 'old instructions' };
-    for (const results of [
-      [response(JSON.stringify(state)), response('partial goal', 'length')],
-      [response(JSON.stringify(state)), response('current goal'), response('', 'stop')],
-    ]) {
-      const f = setup([...results]);
-      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: references });
-      expect(result.summary).toContain('old goal');
-      expect(result.summary).toContain('old instructions');
-      expect(result.summary).toContain('not necessarily current');
-    }
-  });
-
-  it('passes the cut state, including newly summarized instructions, to both later stages', async () => {
-    const state = { topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old continuation', activeInstructions: 'old safety; new strict' };
-    const f = setup([response(JSON.stringify(state)), response('latest continuation'), response('latest instructions')]);
-    const references = { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] };
-    const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: references });
-    expect(result.summary).toContain('{"topics":[{"text":"topic"');
-    expect(result.summary).not.toContain('old safety; new strict');
-    for (const request of f.requests.slice(1)) {
-      expect(JSON.stringify(request.context)).toContain('old safety; new strict');
-      expect(JSON.stringify(request.context)).toContain('old continuation');
-    }
-    expect(JSON.stringify(f.requests[2]!.context)).not.toContain('latest continuation');
-  });
-
-  it('validates the topics retry and passes its required intermediate state to later stages', async () => {
-    const draft = (instruction: string) => JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier continuation', activeInstructions: instruction });
-    const f = setup([]);
-    const results = [response(draft('first instruction')), response(draft('final instruction')), response('later'), response('instruction')];
-    const counts = [301, 300, 180, 120];
-    f.input.stream = (async (_model, context, options) => {
-      f.requests.push({ context, options });
-      await options?.onProviderStreamEvent?.({ type: 'response.completed', response: { usage: { output_tokens: counts.shift() } } }, model);
-      return { result: async () => results.shift()! };
-    }) as AgentSession['agent']['streamFunction'];
-    await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
-    const retry = f.requests[1]!.context as typeof prefix;
-    expect(JSON.stringify(retry.messages.at(-1))).toContain('required state fields');
-    for (const request of f.requests.slice(2)) expect(JSON.stringify(request.context)).toContain('final instruction');
-    expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', 'success', 'success', 'success']);
-  });
-
-  it('does not accept invalid state or length responses as successful retries', async () => {
-    const valid = JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier', activeInstructions: 'active' });
-    for (const second of [response('{"topics":[]'), response(valid, 'length')]) {
-      const f = setup([response(valid), second]);
-      f.input.targetTokens = 4;
-      const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
-      expect(result.failure?.outcome).toBe(second.stopReason === 'length' ? 'non-stop' : 'invalid-state');
-      expect(result.summary).toContain('Incomplete checkpoint');
-      expect(f.requests).toHaveLength(2);
-      expect(f.diagnostics.map(d => d.outcome)).toEqual(['retry', second.stopReason === 'length' ? 'non-stop' : 'invalid-state']);
-    }
-  });
-
-  it('discards an invalid cut state and completes without a summary', async () => {
-    const f = setup([response(JSON.stringify({ topics: [{ text: 'topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'old continuation' }))]);
-    const result = await runCompactionStateUpdate({ ...f.input, selectedTopicsScope: 'cut prefix metadata', topicReferences: { allowedIds: [], requiredIds: [], allowUnindexed: true, units: [] } });
-    expect(result.failure?.outcome).toBe('invalid-state');
-    expect(result.summary).not.toContain('old continuation');
+  it('keeps free-form length-stopped Topics as explicitly truncated', async () => {
+    const f = setup([response('partial free-form [work-unit:unknown]', 'length')]);
+    const result = await runCompactionStateUpdate(f.input);
+    expect(result.summary).toContain('partial free-form [work-unit:unknown]');
+    expect(result.summary).toContain('candidate is from attempt 1 and is truncated');
+    expect(result.failure?.outcome).toBe('non-stop');
     expect(f.requests).toHaveLength(1);
-    expect(f.diagnostics[0]?.outcome).toBe('invalid-state');
   });
 
   it('checks the final adapter payload after the inherited payload hook and reports only safe fields', async () => {

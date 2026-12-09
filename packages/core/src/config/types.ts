@@ -39,6 +39,8 @@ export interface EnsemblePiCompactionConfig {
   model?: string;
   /** Requested output budgets for the work-state stages. */
   stageMaxTokens?: CompactionStageMaxTokens;
+  /** Maximum recent work-unit references; zero disables them. */
+  maxWorkReferences?: number;
 }
 
 /** Model catalog entry after all config layers have been merged. */

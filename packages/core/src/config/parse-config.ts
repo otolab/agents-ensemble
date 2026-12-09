@@ -167,6 +167,10 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
       throw new Error('conductor.pi.compaction.enabled must be a boolean');
     }
     const model = parseModel(rawCompaction.model, 'conductor.pi.compaction.model');
+    const maxWorkReferences = rawCompaction.maxWorkReferences;
+    if (maxWorkReferences !== undefined && (typeof maxWorkReferences !== 'number' || !Number.isSafeInteger(maxWorkReferences) || maxWorkReferences < 0)) {
+      throw new Error('conductor.pi.compaction.maxWorkReferences must be a non-negative safe integer');
+    }
     let stageMaxTokens: NonNullable<EnsembleConductorPiConfig['compaction']>['stageMaxTokens'];
     if (rawCompaction.stageMaxTokens !== undefined) {
       const source = 'conductor.pi.compaction.stageMaxTokens';
@@ -183,7 +187,7 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
         stageMaxTokens[key] = value;
       }
     }
-    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}) };
+    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}) };
   }
   if (agentDir === undefined && projectDir === undefined && extraction === undefined && compaction === undefined) return undefined;
   return {

@@ -730,7 +730,8 @@ describe('runOperatorAgent', () => {
       });
       await status('compacting');
       options!.onCompactionEvent!({ type: 'stage', reason: 'threshold', requestedMaxTokens: 2048, diagnostic: { stage: 'topics', outcome: 'success', elapsedMs: 3 } });
-      options!.onCompactionEvent!({ type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5 });
+      options!.onCompactionEvent!({ type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5, workReferences: { outcome: 'included', count: 2 } });
+      await vi.waitFor(() => expect(output.capturedText()).toContain('workReferences=included workReferencesCount=2'));
       await status('compacting');
       options!.onRetryEvent!({ type: 'summarization_retry_scheduled', attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: 'failed' });
       await status('retrying (1/3)');

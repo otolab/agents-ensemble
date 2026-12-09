@@ -13,6 +13,7 @@ import { assertCompactionBranch, buildWorkStateScope, WorkStateScopeError } from
 import { CompactionStageError, runCompactionStateUpdate } from './state-update.js';
 import { runCompactionSessionStage } from './session-stage.js';
 import { disposeCompactionBranchSession } from './branch-session.js';
+import { selectWorkReferences, formatWorkReferences } from './work-units.js';
 
 export interface ChunkedCompactionFailureState {
   errorMessage?: string;
@@ -32,6 +33,7 @@ export function createForkedWorkStateCompactionExtension(options: {
   onCompactionEvent?: (event: ConductorCompactionEvent) => void;
   failureState?: ChunkedCompactionFailureState;
   stageMaxTokens?: CompactionStageMaxTokens;
+  maxWorkReferences?: number;
   historyToolsAvailable?: boolean;
 }): ExtensionFactory {
   const stageMaxTokens = {
@@ -40,7 +42,7 @@ export function createForkedWorkStateCompactionExtension(options: {
     instructions: options.stageMaxTokens?.instructions ?? WORK_STATE_STAGE_MAX_TOKENS.instructions,
   };
   return pi => {
-    let pending: { summary: string } | undefined;
+    let pending: { summary: string; workReferences: { outcome: 'disabled' | 'empty' | 'unavailable' | 'included'; count: number } } | undefined;
     const emit = (event: ConductorCompactionEvent) => { try { options.onCompactionEvent?.(event); } catch { /* observational */ } };
     pi.on('session_before_compact', async (event, context) => {
       pending = undefined;
@@ -58,6 +60,8 @@ export function createForkedWorkStateCompactionExtension(options: {
         // for the forked session's request pipeline.
         const fork = await buildCompactionForkContext({ session, branch, modelRegistry: context.modelRegistry, signal: event.signal, model: options.model });
         const scope = await buildWorkStateScope({ session, branch, preparation, prefix: fork.prefix });
+        const references = selectWorkReferences(branch, preparation.firstKeptEntryId, options.maxWorkReferences);
+        const workReferences = formatWorkReferences(references);
         assertCompactionBranch(session, branch);
         const branchSession = await options.createSession(branch, leafId);
         let result: Awaited<ReturnType<typeof runCompactionStateUpdate>>;
@@ -66,17 +70,17 @@ export function createForkedWorkStateCompactionExtension(options: {
             prefix: fork.prefix, model: fork.model, stream: session.agent.streamFunction,
             options: { signal: event.signal }, targetTokens: DEFAULT_WORK_STATE_TARGET_TOKENS,
             scope: scope.text,
-            selectedTopicsScope: scope.topicsText,
             ...(event.customInstructions ? { additionalInstructions: event.customInstructions } : {}),
-            topicReferences: scope.references,
+            ...(workReferences !== undefined ? { workReferences } : {}),
+            ...(references.outcome === 'included' ? { topicReferenceClues: workReferences } : {}),
             stageOptions: {
               topics: { maxTokens: stageMaxTokens.topics },
               continuation: { maxTokens: stageMaxTokens.continuation },
               instructions: { maxTokens: stageMaxTokens.instructions },
             },
-            runStage: ({ stage, prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions }) => runCompactionSessionStage({
+            runStage: ({ prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions }) => runCompactionSessionStage({
               session: branchSession, prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions,
-              selection: { originalPrefix: fork.prefix, firstKeptMessageIndex: scope.firstKeptMessageIndex, region: stage === 'topics' ? 'before-cut' : 'retained' },
+              selection: { originalPrefix: fork.prefix, firstKeptMessageIndex: scope.firstKeptMessageIndex, region: 'before-cut' },
             }),
             onStage: diagnostic => {
               options.failureState?.stages?.push(diagnostic);
@@ -100,9 +104,9 @@ export function createForkedWorkStateCompactionExtension(options: {
               ? ` Call list_work_units, then selectively read relevant work with read_session_range using the snapshotId and workUnitStartEntryId. Follow the returned cursors as needed.${latestUserBeforeCut ? ` For unindexed history, the latest visible user entry before the cut is ${latestUserBeforeCut}; it may not be the current request. To inspect it, use read_session_range with both startEntryId and endEntryId set to that ID.` : ''}`
               : ' Ask the operator to help recover the relevant original session records before proceeding.')
           : '';
-        const summary = result.summary + recovery + formatFileOperationDetails(readFiles, modifiedFiles);
+        const summary = result.summary + recovery + '\n\n### Files' + formatFileOperationDetails(readFiles, modifiedFiles);
         const usage = result.usages.reduce<Usage | undefined>((total, item) => combineUsage(total, item), undefined);
-        pending = { summary };
+        pending = { summary, workReferences: { outcome: references.outcome, count: references.entries.length } };
         if (options.failureState) delete options.failureState.errorMessage;
         return { compaction: { summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, ...(usage ? { usage } : {}), details: { readFiles, modifiedFiles } } };
       } catch (error) {
@@ -116,7 +120,7 @@ export function createForkedWorkStateCompactionExtension(options: {
       const candidate = pending; pending = undefined;
       if (!candidate || !event.fromExtension || event.compactionEntry.summary !== candidate.summary) return;
       const estimatedTokens = estimateTextTokens(event.compactionEntry.summary);
-      emit({ type: 'state', reason: event.reason, estimatedTokens, targetTokens: DEFAULT_WORK_STATE_TARGET_TOKENS, targetRatio: estimatedTokens / DEFAULT_WORK_STATE_TARGET_TOKENS });
+      emit({ type: 'state', reason: event.reason, estimatedTokens, targetTokens: DEFAULT_WORK_STATE_TARGET_TOKENS, targetRatio: estimatedTokens / DEFAULT_WORK_STATE_TARGET_TOKENS, workReferences: candidate.workReferences });
     });
     pi.on('session_compact_failed', () => { pending = undefined; });
   };

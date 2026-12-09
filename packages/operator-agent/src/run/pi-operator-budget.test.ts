@@ -43,7 +43,7 @@ describe('operator compaction budgets from configuration to provider request', (
       const body = JSON.parse(String(init?.body)); bodies.push(body);
       if (bodies.length > 4) throw new Error('Unexpected request');
       const text = bodies.length === 1 ? 'Initial response.' : bodies.length === 2
-        ? JSON.stringify({ topics: [{ text: 'Topic.', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'Earlier.', activeInstructions: 'None.' })
+        ? 'Topic.'
         : bodies.length === 3 ? 'Continuation.' : 'Instructions.';
       return new Response(textSse(text, length && bodies.length === 3 ? 'max_tokens' : 'end_turn'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }));
@@ -75,14 +75,12 @@ describe('operator compaction budgets from configuration to provider request', (
               expect(after).toHaveLength(before.length + 1);
               expect(after.at(-1)).toMatchObject({ type: 'compaction', summary: result.summary, firstKeptEntryId: result.firstKeptEntryId });
               expect(manager.getEntry(result.firstKeptEntryId)).toBeDefined();
-              expect(result.summary).toContain('## Incomplete checkpoint');
+              expect(result.summary).toContain('**Incomplete checkpoint:**');
               expect(result.summary).toContain('continuation stage failed (non-stop; stop reason: length)');
               expect(result.summary).toContain('## Topics');
-              expect(result.summary).toContain('"text":"Topic."');
-              expect(result.summary).toContain('## Continuation (truncated)\nContinuation.');
-              expect(result.summary).toContain('## Earlier state at the cut');
-              expect(result.summary).toContain('Continuation at the cut:\nEarlier.');
-              expect(result.summary).toContain('Instructions at the cut:\nNone.');
+              expect(result.summary).toContain('> Topic.');
+              expect(result.summary).toContain('## Continuation\n> Continuation.');
+              expect(result.summary).toContain('### Explicit Instructions\n(unavailable)');
               expect(result.summary).toContain('current request and instructions needed to continue may be missing or outdated');
               expect(result.summary).toContain('Before resuming work, check the relevant original session records; do not guess');
               expect(result.summary).toContain('Ask the operator');

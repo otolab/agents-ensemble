@@ -96,6 +96,7 @@ describe('session-log-lines', () => {
     expect(stage).not.toContain('providerOutput=');
     expect(stage).not.toContain('providerCacheWrite=');
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5 } })).toBe('conductor.compaction state reason=threshold estimatedTokens=300 targetTokens=600 targetRatio=0.500');
+    expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'state', reason: 'threshold', estimatedTokens: 300, targetTokens: 600, targetRatio: 0.5, workReferences: { outcome: 'unavailable', count: 0 } } })).toContain('workReferences=unavailable workReferencesCount=0');
   });
 
   it('keeps the input diagnostic visible alongside the existing failed compaction detail', () => {

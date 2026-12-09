@@ -32,9 +32,9 @@ function textSse(text: string, stop = 'end_turn', input = 10, output = 2) {
 }
 
 it.each([
-  { reason: 'threshold', keep: 1, long: false, scenario: 'invalid' },
-  { reason: 'overflow', keep: 1, long: false, scenario: 'invalid' },
-  { reason: 'overflow', keep: 20_000, long: true, scenario: 'invalid' },
+  { reason: 'threshold', keep: 1, long: false, scenario: 'empty' },
+  { reason: 'overflow', keep: 1, long: false, scenario: 'empty' },
+  { reason: 'overflow', keep: 20_000, long: true, scenario: 'empty' },
   { reason: 'threshold', keep: 1, long: false, scenario: 'oversize' },
   { reason: 'overflow', keep: 1, long: false, scenario: 'oversize' },
   { reason: 'threshold', keep: 1, long: false, scenario: 'length' },
@@ -51,16 +51,15 @@ it.each([
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)); requests.push(body);
     const content = JSON.stringify(body.messages);
-    if (content.includes('Update the topic state')) {
+    if (content.includes('Summarize the topics')) {
       topicRequests++;
-      if (scenario === 'invalid') {
-        // A truncated, invalid Topics object must not be copied into the checkpoint.
-        return new Response(textSse('{"topics":[{"text":"discard fragment', 'max_tokens'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      if (scenario === 'empty') {
+        return new Response(textSse(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
-      const state = JSON.stringify({ topics: [{ text: `topic draft ${topicRequests}`, workUnitStartEntryIds: [unit] }], cutContinuation: `cut ${topicRequests}`, activeInstructions: `instruction ${topicRequests}` });
+      const state = `topic draft ${topicRequests}`;
       return new Response(textSse(state, 'end_turn', 10, scenario === 'oversize' ? 5000 + topicRequests : 2), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
-    if (content.includes('Rebuild continuation information')) {
+    if (content.includes('Describe the goal, progress')) {
       if (scenario !== 'length') throw new Error('Unexpected later stage');
       continuationRequests++;
       return new Response(textSse(continuationRequests === 1 ? 'old complete continuation' : 'latest truncated continuation', continuationRequests === 1 ? 'end_turn' : 'max_tokens', 10, continuationRequests === 1 ? 3001 : 9), { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -98,14 +97,12 @@ it.each([
   expect(saved!.summary).not.toContain('discard fragment');
   if (scenario === 'oversize') {
     expect(saved!.summary).toContain('topic draft 3');
-    expect(saved!.summary).toContain('cut 3');
-    expect(saved!.summary).toContain('instruction 3');
     expect(saved!.summary).not.toContain('topic draft 2');
     expect(saved!.summary).not.toContain('(truncated)');
     expect(topicRequests).toBe(3);
   } else if (scenario === 'length') {
     expect(saved!.summary).toContain('topic draft 1');
-    expect(saved!.summary).toContain('Continuation (truncated)\nlatest truncated continuation');
+    expect(saved!.summary).toContain('## Continuation\n> latest truncated continuation');
     expect(saved!.summary).not.toContain('old complete continuation');
     expect(continuationRequests).toBe(2);
   }
@@ -127,13 +124,13 @@ it.each([
   expect(nextMainRequest).not.toContain('OLD_UNIQUE_HISTORY');
   expect(nextMainRequest).not.toContain('RETAINED_RECENT_REQUEST');
   const end = events.find(event => event.type === 'end' && event.reason === reason);
-  expect(end).toMatchObject({ outcome: 'success', incomplete: scenario === 'invalid'
-    ? { stage: 'topics', outcome: 'invalid-state' }
+  expect(end).toMatchObject({ outcome: 'success', incomplete: scenario === 'empty'
+    ? { stage: 'topics', outcome: 'empty' }
     : scenario === 'oversize'
       ? { stage: 'topics', outcome: 'oversize', candidate: { attempt: 3, state: 'complete', outputTokens: 5003, outputTokensSource: 'provider' } }
       : { stage: 'continuation', outcome: 'non-stop', stopReason: 'length', candidate: { attempt: 2, state: 'truncated', outputTokens: 9, outputTokensSource: 'provider' } } });
-  const expectedUsage = scenario === 'invalid' ? 2 : scenario === 'oversize' ? 5001 + 5002 + 5003 : 2 + 3001 + 9;
-  const expectedAttempts = scenario === 'invalid' ? 1 : 3;
+  const expectedUsage = scenario === 'empty' ? 2 : scenario === 'oversize' ? 5001 + 5002 + 5003 : 2 + 3001 + 9;
+  const expectedAttempts = scenario === 'empty' ? 1 : 3;
   expect(end.providerUsage).toMatchObject({ startedStages: expectedAttempts, observedStages: expectedAttempts, allStartedStagesReported: true, outputTokens: expectedUsage });
   expect(end.usage.outputTokens).toBe(expectedUsage);
   expect(compactionCount).toBe(1);
