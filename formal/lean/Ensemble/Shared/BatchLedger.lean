@@ -144,15 +144,10 @@ theorem setBatchMemberAttempts_of_mem {Id : Type} [DecidableEq Id]
     List.any_eq_true.mpr ⟨member, memberPresent, by simp⟩
   simp [hAny]
 
-/-- 観測済み一回の invocation を記録する。先行 attempt の存在・履歴の完全性は仮定しない。 -/
-@[simp] def observedBatchRecord {Id : Type} (batch : Id) (members : List (BatchMember Id Kind))
-    (attempt : Id) (origin : BatchAttemptOrigin) : BatchRecord Id Kind :=
-  ⟨batch, members, [{ attempt := attempt, origin := origin, result := none }]⟩
-
-/-- 実際に観測された初回 invocation の membership と attempt を記録する。 -/
+/-- 初回 invocation の membership と attempt を記録する。 -/
 @[simp] def initialBatchRecord {Id : Type} (batch : Id) (members : List (BatchMember Id Kind))
     (attempt : Id) : BatchRecord Id Kind :=
-  observedBatchRecord batch members attempt .initialSend
+  ⟨batch, members, [{ attempt := attempt, origin := .initialSend, result := none }]⟩
 
 /-- ID が一致する attempt の結果を設定する。既存の結果も上書きする。 -/
 def updateBatchAttemptResult {Id : Type} [DecidableEq Id] (entry : BatchAttempt Id) (attempt : Id)

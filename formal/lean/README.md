@@ -41,7 +41,7 @@
 | `Ensemble/Vocabulary.lean` | 上下で使う ID・項目・結果・batch の型 | #1125 |
 | `Ensemble/Shared/BatchLedger.lean` | batch 台帳の述語・純粋な更新・局所補題 | #1125 |
 
-上部と下部のどちらからも利用できる。下部は inbox の観測済み invocation episode の構築に共有台帳を使う。
+上部と草案から共有 vocabulary / 台帳 helper を利用する。
 
 ### 上部：`Ensemble/Flow/`
 
@@ -63,7 +63,6 @@
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
 | `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
-| `Ensemble/Bridges/ConductorInboxFlow.lean` / `ConductorInboxFlowChecks.lean` | 初回 inbox の正規 step から Flow 観測への限定射影と有限検査。種類対応は外部仮定 | #1127 |
 | `Ensemble/Bridges/{ConductorDispatchLifecycle,ConductorQueue,OperatorDispatch}.lean` と各 `Checks` | 下部の局所判断を使う限定実行モデルと検査 | #1130 |
 | `Ensemble/Bridges/{Composition,CompositionChecks,ConcreteTrace,RecoveryProjection}.lean` | 主体の合成・具体実行と射影・限定検査 | #1130 |
 | `Ensemble/Bridges/ObservedHistory*.lean`、`ObservedLoss.lean` | 履歴、観測と保持・retry の限定検査 | #1130 |

@@ -67,6 +67,9 @@ def verticalCommitted := (stepConductor verticalAccept (.inboxAcceptResult 11 tr
 def verticalSelected := (stepConductor verticalCommitted
   (.inboxEvent (.select 21 [11]) false none none)).state
 
+def verticalWaitingStart := (stepConductor verticalSelected
+  (.inboxEvent (.start 21 31 .initial) false none none)).state
+
 def verticalReady := (stepConductor verticalSelected
   (.inboxEvent (.sizeResult 21 true) false none none)).state
 
@@ -97,40 +100,30 @@ def verticalRejectedStart := (stepConductor verticalOversized
 def verticalCompleted := (stepConductor verticalInvoked
   (.inboxEvent (.result 31 .finished) false none none)).state
 
-/-- 過去の batch / attempt ID の再利用は caller が防ぐという仮定を置かない。 -/
-def verticalReusedReady := { verticalReady with
-  observedInboxHistory := [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩] }
-
-def verticalReusedLeased := (stepConductor verticalReusedReady
-  (.inboxEvent (.start 21 31 .initial) false none none)).state
-
-def verticalReusedInvoked := (stepConductor verticalReusedLeased
-  (.inboxEvent (.invoked 31) false none none)).state
-
-def verticalReusedUnknown := (stepConductor verticalReusedInvoked
-  (.inboxEvent (.result 31 .unknown) false none none)).state
-
+#guard verticalAccept.inboxAcceptances.map (·.item.id) == [11]
+#guard verticalCommitted.inbox.items.map (·.id) == [11]
 #guard verticalSelected.inbox.batches.map (·.items) == [[11]]
+#guard verticalSelected.inbox.batches.map (·.phase) == [.checking]
+#guard verticalWaitingStart.lease.isNone && verticalWaitingStart.inbox.batches.map (·.phase) == [.checking]
+#guard verticalReady.inbox.batches.map (·.phase) == [.ready]
 #guard match verticalLeased.lease with | some (.inboxSend 31) => true | _ => false
-#guard verticalRejectedStart.lease.isNone
-#guard verticalRejectedStart.observedInboxHistory.isEmpty
-#guard verticalLeased.observedInboxHistory.isEmpty
-#guard verticalLeased.inboxStartedRecord.isNone
-#guard verticalInvoked.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, none⟩]⟩]
-#guard verticalUnknown.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩]
-#guard verticalUnknown.inboxStartedRecord.isNone
-#guard verticalEarlyUnknown.observedInboxHistory.isEmpty
-#guard verticalStaleInvoked.observedInboxHistory.isEmpty
-#guard verticalRepeatedInvoked.observedInboxHistory == verticalInvoked.observedInboxHistory
-#guard verticalCompleted.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩]
-#guard verticalReusedUnknown.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩,
-   ⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩]
+#guard verticalLeased.started.isNone && verticalLeased.inbox.batches.map (·.phase) == [.sending]
+#guard verticalInvoked.started == some 31 && verticalInvoked.inbox.batches.map (·.units) == [1]
+#guard verticalStaleInvoked.started.isNone && verticalStaleInvoked.inbox == verticalLeased.inbox
+#guard verticalRepeatedInvoked.started == some 31 && verticalRepeatedInvoked.inbox == verticalInvoked.inbox
+#guard verticalUnknown.lease.isNone && verticalUnknown.started.isNone
+#guard verticalUnknown.inbox.batches.map (·.phase) == [.unknown]
+#guard verticalUnknown.inbox.batches.map (·.units) == [1] && verticalUnknown.inbox.gates.isEmpty
+#guard verticalEarlyUnknown.lease.isNone && verticalEarlyUnknown.started.isNone
+#guard verticalEarlyUnknown.inbox.batches.map (·.phase) == [.unknown]
+#guard verticalEarlyUnknown.inbox.batches.map (·.units) == [1]
+#guard verticalOversized.inbox.gates == [⟨21, .size⟩]
+#guard verticalRejectedStart.lease.isNone && verticalRejectedStart.inbox.batches.map (·.phase) == [.oversized]
+#guard verticalCompleted.lease.isNone && verticalCompleted.started.isNone
+#guard verticalCompleted.inbox.batches.map (·.phase) == [.acknowledging]
+#guard verticalCompleted.inbox.gates == [⟨21, .ack⟩]
 
-/-- 復元した unknown batch の観測済み recovery invocation。旧 attempt は復元しない。 -/
+/-- 復元した unknown batch の recovery 受理と結果。 -/
 def recoveryRestored := (stepConductor readyConductor
   (.inboxRestore [verticalPending] [(⟨21, [11], 1, .unknown, true⟩, none)] [] false)).state
 
@@ -146,7 +139,7 @@ def recoveryUnknown := (stepConductor recoveryInvoked
 def recoveryEarlyUnknown := (stepConductor recoveryLeased
   (.inboxEvent (.result 41 .unknown) false none none)).state
 
-/-- retry gate からの明示 resend も、観測した invocation だけを記録する。 -/
+/-- retry gate からの明示 resend の受理と結果。 -/
 def resendRestored := (stepConductor readyConductor
   (.inboxRestore [verticalPending] [(⟨21, [11], 3, .unknown, true⟩, none)] [] false)).state
 
@@ -159,39 +152,20 @@ def resendInvoked := (stepConductor resendLeased
 def resendFailed := (stepConductor resendInvoked
   (.inboxEvent (.result 51 .explicitFailure) false none none)).state
 
-#guard recoveryRestored.observedInboxHistory.isEmpty
-#guard recoveryLeased.observedInboxHistory.isEmpty
-#guard recoveryUnknown.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨41, .processRestartRecovery, some .unknown⟩]⟩]
-#guard recoveryEarlyUnknown.observedInboxHistory.isEmpty
-#guard resendLeased.observedInboxHistory.isEmpty
-#guard resendFailed.observedInboxHistory ==
-  [⟨21, [⟨11, ()⟩], [⟨51, .operatorResend, some .failed⟩]⟩]
-
-/-- 指定例の recovery は既存の観測済み invocation と結果だけを記録する。 -/
-theorem recoveryUnknownRecorded :
-    recoveryUnknown.observedInboxHistory =
-      [⟨21, [⟨11, ()⟩], [⟨41, .processRestartRecovery, some .unknown⟩]⟩] := by decide
-
-/-- 指定例の resend は明示された origin と結果を保つ。 -/
-theorem resendFailureRecorded :
-    resendFailed.observedInboxHistory =
-      [⟨21, [⟨11, ()⟩], [⟨51, .operatorResend, some .failed⟩]⟩] := by decide
-
-#print axioms recoveryUnknownRecorded
-#print axioms resendFailureRecorded
-
-/-- この有限の一経路では、実 invocation 後の unknown が同じ履歴に記録される。 -/
-theorem verticalInitialUnknownRecorded :
-    verticalUnknown.observedInboxHistory =
-      [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩] := by decide
-
-/-- 開始前 unknown から架空の invocation 履歴は作らない。 -/
-theorem verticalEarlyUnknownHasNoStartedRecord :
-    verticalEarlyUnknown.observedInboxHistory = [] := by decide
-
-#print axioms verticalInitialUnknownRecorded
-#print axioms verticalEarlyUnknownHasNoStartedRecord
+#guard recoveryRestored.inbox.batches.map (·.phase) == [.unknown]
+#guard match recoveryLeased.lease with | some (.inboxSend 41) => recoveryLeased.started.isNone | _ => false
+#guard recoveryInvoked.started == some 41 && recoveryInvoked.inbox.batches.map (·.units) == [2]
+#guard recoveryUnknown.lease.isNone && recoveryUnknown.started.isNone
+#guard recoveryUnknown.inbox.batches.map (·.phase) == [.unknown]
+#guard recoveryUnknown.inbox.batches.map (·.units) == [2] && recoveryUnknown.inbox.gates.isEmpty
+#guard recoveryEarlyUnknown.lease.isNone && recoveryEarlyUnknown.started.isNone
+#guard recoveryEarlyUnknown.inbox.batches.map (·.units) == [2]
+#guard resendRestored.inbox.gates == [⟨21, .budget⟩]
+#guard match resendLeased.lease with | some (.inboxSend 51) => resendLeased.started.isNone | _ => false
+#guard resendInvoked.started == some 51 && resendInvoked.inbox.batches.map (·.units) == [3]
+#guard resendFailed.lease.isNone && resendFailed.started.isNone
+#guard resendFailed.inbox.batches.map (·.phase) == [.exhausted]
+#guard resendFailed.inbox.batches.map (·.units) == [3] && resendFailed.inbox.gates == [⟨21, .budget⟩]
 
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
 def sendRequestResult :=

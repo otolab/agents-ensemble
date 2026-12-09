@@ -2,7 +2,6 @@ import «core».src.conductor.«transition-core».formal.Hold
 import «core».src.conductor.«transition-core».formal.InboxBudget
 import «core».src.conductor.«transition-core».formal.InboxPayload
 import Ensemble.Vocabulary
-import Ensemble.Shared.BatchLedger
 
 /-!
 # send の局所契約
@@ -94,10 +93,6 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   inboxLimit : { n : Nat // 0 < n } := ⟨3, by decide⟩
   /-- inbox attempt に表現されていない開始 marker（通常 send や restore 後）。 -/
   unrepresentedStarted : Option Id := none
-  /-- 観測済み inbox invocation の episode。先行履歴は復元せず、member kind は Unit。 -/
-  observedInboxHistory : List (Ensemble.Vocabulary.BatchRecord Id Unit) := []
-  /-- 現在の inbox lease が実際に開始した履歴の位置。受理判定には使わない。 -/
-  inboxStartedRecord : Option Nat := none
   /-- 最後に受理した結果。分類は caller が与える。 -/
   lastResult : Option (Id × SendOutcome) := none
   /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
@@ -353,8 +348,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         inboxPayloads := items.map (·.item)
         inboxNotices := batches.map fun (batch, notice) => ⟨batch.id, notice⟩
         inboxDiscarded := discarded
-        inboxAnonymousMemberships := []
-        inboxStartedRecord := none }
+        inboxAnonymousMemberships := [] }
       { state := updated, actions := [], inboxEffects := effects }
   | .inboxEvent input requiresConfirmation available failureClass =>
       let view := state.inbox.view state.hold.enabled
@@ -388,7 +382,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 (state.inboxNotices.find? (fun item => item.id == batch)).bind (·.processResumeNotice)
                 else none
               let candidate : InboxBatch Id Payload isJsonSerializable := ⟨batch, notice⟩
-              { state := { base with lease := some (.inboxSend attempt), inboxStartedRecord := none }, actions := [],
+              { state := { base with lease := some (.inboxSend attempt) }, actions := [],
                 inboxEffects := effects, inboxPayloadActions := [recoveryStartCandidate candidate attempt] }
             else { state := state, actions := [], inboxEffects := effects }
         | .discardResult id _ true =>
@@ -398,33 +392,14 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 else (state.inboxDiscarded ++ batch.items).eraseDups
               | none => state.inboxDiscarded
             { state := { base with inboxDiscarded := discarded }, actions := [], inboxEffects := effects }
-        | .invoked attempt =>
+        | .invoked _ =>
             if next == view then { state := state, actions := [] }
-            else
-              let started := match InboxBudget.findAttempt view attempt with
-                | some batch =>
-                    match batch.attempt with
-                    | some entry =>
-                      let members : List (Ensemble.Vocabulary.BatchMember Id Unit) :=
-                        batch.items.map fun id => ⟨id, ()⟩
-                      let origin : Ensemble.Vocabulary.BatchAttemptOrigin := match entry.origin with
-                        | .initial => .initialSend
-                        | .recovery => .processRestartRecovery
-                        | .explicit => .operatorResend
-                      let record := Ensemble.Shared.BatchLedger.observedBatchRecord
-                        batch.id members attempt origin
-                      { base with
-                        observedInboxHistory := state.observedInboxHistory ++ [record]
-                        inboxStartedRecord := some state.observedInboxHistory.length }
-                    | none => base
-                | none => base
-              { state := { started with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
+            else { state := { base with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
         | .preTransient _ =>
             if next == view then { state := state, actions := [] }
             else { state := { base with
               lease := none
-              unrepresentedStarted := none
-              inboxStartedRecord := none }, actions := [], inboxEffects := effects }
+              unrepresentedStarted := none }, actions := [], inboxEffects := effects }
         | .result attempt outcome =>
             if next == view then { state := state, actions := [] }
             else
@@ -432,15 +407,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 | .finished => .completed
                 | .unknown => .unknown
                 | .explicitFailure => .failed
-              let history := match state.inboxStartedRecord with
-                | some index => state.observedInboxHistory.modify index
-                    (fun record => Ensemble.Shared.BatchLedger.recordBatchResult record attempt result)
-                | none => state.observedInboxHistory
               let final := { base with
                 lease := none
                 unrepresentedStarted := none
-                observedInboxHistory := history
-                inboxStartedRecord := none
                 agentAvailable := available.getD state.agentAvailable
                 attentionAttempt := if result == .completed then none
                   else if requiresConfirmation then some attempt else state.attentionAttempt
