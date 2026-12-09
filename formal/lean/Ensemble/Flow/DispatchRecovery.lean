@@ -123,6 +123,10 @@ structure View where
   eligible : List BatchId
   gates : List Gate
   budget : List (BatchId × Nat)
+  /-- 稼働中 reconnect 操作の抽象的な相関。send lease を保つ自動操作も含む。 -/
+  activeReconnect : Option (ReconnectKind × Nat × BatchId × AttemptId)
+  /-- 同じ操作 ID を別の要求に再利用せず、遅延結果を新操作と混同しない。 -/
+  reconnectOperations : List Nat
   resetOperations : List Nat
   resendOperations : List Nat
   /-- 破棄済み producer item の再取込抑止を表す抽象集合。 -/
@@ -155,6 +159,8 @@ inductive Event where
   | ackCommitted (batch : BatchId)
   /-- operator の明示 batch 破棄と再取込抑止の保存確定。 -/
   | discardCommitted (batch : BatchId)
+  /-- 別の関心事の gate が、その管理側で正当に解除された証拠。 -/
+  | externalGateCleared (key : Nat)
   | other
   deriving DecidableEq
 
@@ -209,7 +215,8 @@ def HeldInOriginalOrder (s : View) : Prop :=
 /-- 一意性は抽象 view の前提であり、runtime の ID 生成や永続性の保証ではない。 -/
 def ViewWellFormed (s : View) : Prop :=
   UniqueBatches s ∧ HeldInOriginalOrder s ∧
-  (s.budget.map (·.1)).Nodup ∧ s.resetOperations.Nodup ∧ s.resendOperations.Nodup ∧
+  (s.budget.map (·.1)).Nodup ∧ s.reconnectOperations.Nodup ∧
+  s.resetOperations.Nodup ∧ s.resendOperations.Nodup ∧
   (∀ b, b ∈ s.batches → b.members ≠ [] ∧ (b.members.map (·.id)).Nodup ∧
     (b.attempts.map (·.id)).Nodup) ∧
   (∀ id, id ∈ s.held → ∃ b, findBatch s id = some b ∧ b.disposition = .interruptHeld)
@@ -218,11 +225,18 @@ def ViewWellFormed (s : View) : Prop :=
 def WellFormedPreserved (step : Transition) : Prop :=
   ∀ s e t, step s e t → ViewWellFormed s → ViewWellFormed t
 
+/-- send 結果確定時、同じ attempt の自動 reconnect がまだ進行中なら lease を引き継ぐ。
+どちらの場合も終わった send の lease は解放し、別 send と重複させない。 -/
+def SendSettledLease (s t : View) (batch : BatchId) (attempt : AttemptId) : Prop :=
+  (t.lease = none ∧ ∀ op, s.activeReconnect ≠ some (.automatic, op, batch, attempt)) ∨
+  ∃ op, s.activeReconnect = some (.automatic, op, batch, attempt) ∧
+    t.lease = some (.reconnect op batch attempt)
+
 /-- 結果確定には対象 lease と未確定 attempt が必要であり、結果を二度確定しない。 -/
 def ResultCorrelation (step : Transition) : Prop :=
   (∀ s t batch attempt result, step s (.result batch attempt result) t →
-    result ≠ .interrupted ∧ s.lease = some (.send batch attempt) ∧ t.lease = none ∧
-    ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
+    result ≠ .interrupted ∧ s.lease = some (.send batch attempt) ∧
+    SendSettledLease s t batch attempt ∧ ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
       RecordsResult before after attempt result ∧
       .sendResult batch attempt result ∈ t.observations) ∧
   (∀ s t batch attempt interrupt, step s (.interruptConfirmed batch attempt interrupt) t →
@@ -273,6 +287,38 @@ def ReleaseHeldInOrder (step : Transition) : Prop :=
       t.ready = s.held ++ s.ready ∧
       (∀ batch, batch ∈ s.held → ∃ b, findBatch t batch = some b ∧
         b.disposition = .ready)
+
+/--
+中断保留の責務は後続事象でも残る。明示 discard と、有効な明示解除だけが held の
+除去根拠であり、解除後の待機列も開始・discard による対象消費以外では元順を保つ。
+列の外にある hold 例外・高優先処理は対象としない。先行解除後の中断確認は規定しない。
+-/
+def PendingInterruptRetained (step : Transition) : Prop :=
+  ∀ s e t, step s e t →
+    (∀ id, id ∈ s.held →
+      (e = .releaseHold ∧ s.dispatchHold = true ∧ s.lease = none) ∨
+      e = .discardCommitted id ∨
+      (id ∈ t.held ∧ ∃ b, findBatch t id = some b ∧ b.disposition = .interruptHeld)) ∧
+    (∀ id, id ∈ t.held → id ∉ s.held →
+      ∃ attempt interrupt, e = .interruptConfirmed id attempt interrupt) ∧
+    HeldInOriginalOrder t ∧
+    (if e = .releaseHold ∧ s.dispatchHold = true ∧ s.lease = none then
+       t.ready = s.held ++ s.ready
+     else ∃ suffix, t.ready = (match e with
+       | .start request _ _ => s.ready.erase request.batch
+       | .discardCommitted id => s.ready.erase id
+       | _ => s.ready) ++ suffix) ∧
+    t.ready.Nodup ∧
+    (match e with
+     | .start request _ _ => request.batch ∉ t.ready
+     | .discardCommitted id => id ∉ t.ready ∧ id ∉ t.held
+     | _ => True) ∧
+    (∀ id before previous, id ∈ s.ready → findBatch s id = some before →
+      before.disposition = .ready → LastResult before previous .interrupted →
+      (∃ request source attempt, e = .start request source attempt ∧ request.batch = id) ∨
+      e = .discardCommitted id ∨
+      (id ∈ t.ready ∧ ∃ after, findBatch t id = some after ∧
+        after.disposition = .ready ∧ LastResult after previous .interrupted))
 
 /-- 明示解除以外では hold を自動解除しない。 -/
 def HoldPersists (step : Transition) : Prop :=
@@ -409,12 +455,42 @@ def FinishedAndAck (step : Transition) : Prop :=
       findBatch s batch = some before ∧ before.workflow = .issue ∧
       before.disposition = .ackWaiting ∧ LastResult before attempt .finished ∧
       findBatch t batch = some after ∧ after.disposition = .completed ∧
-      .ack batch ∉ t.gates ∧ t.dispatchHold = s.dispatchHold ∧
-      (∀ gate, gate ∈ s.gates → gate ≠ .ack batch →
+      .ack batch ∉ t.gates ∧ .budget batch ∉ t.gates ∧ t.dispatchHold = s.dispatchHold ∧
+      (∀ gate, gate ∈ s.gates → gate ≠ .ack batch → gate ≠ .budget batch →
         gate ≠ .recoveryExclusive batch → gate ∈ t.gates)) ∧
   (∀ s t batch, step s (.ackRetry batch) t → .ack batch ∈ s.gates →
     t.budget = s.budget ∧ t.resetOperations = s.resetOperations ∧
     .ack batch ∈ t.gates)
+
+/-- 新しい接続・送信観測に必要な事象と batch 履歴。過去に正しかった観測の保持は別条件。 -/
+def ObservationEvidence (s : View) (e : Event) (t : View) (observation : Observation) : Prop :=
+  match observation, e with
+  | .reconnectSucceeded op batch source, .reconnectResult kind op' batch' source' true =>
+      op = op' ∧ batch = batch' ∧ source = source' ∧
+        s.activeReconnect = some (kind, op, batch, source)
+  | .reconnectFailed op batch source, .reconnectResult kind op' batch' source' false =>
+      op = op' ∧ batch = batch' ∧ source = source' ∧
+        s.activeReconnect = some (kind, op, batch, source)
+  | .sendStarted batch attempt, .start request _ attempt' =>
+      batch = request.batch ∧ attempt = attempt' ∧
+        ∃ b, findBatch t batch = some b ∧ PendingAttempt b attempt
+  | .memberDispatched batch attempt member, .start request _ attempt' =>
+      batch = request.batch ∧ attempt = attempt' ∧
+        ∃ b m, findBatch t batch = some b ∧ PendingAttempt b attempt ∧
+          m ∈ b.members ∧ m.id = member
+  | .sendResult batch attempt result, .result batch' attempt' result' =>
+      batch = batch' ∧ attempt = attempt' ∧ result = result' ∧
+        ∃ b, findBatch t batch = some b ∧ LastResult b attempt result
+  | .sendResult batch attempt result, .interruptConfirmed batch' attempt' _ =>
+      batch = batch' ∧ attempt = attempt' ∧ result = .interrupted ∧
+        ∃ b, findBatch t batch = some b ∧ LastResult b attempt result
+  | .notificationCleared _ _, _ | .warning, _ => True
+  | _, _ => False
+
+/-- 新しい観測だけを対応事実に結ぶ。初期 view の過去観測の正しさは別の前提。 -/
+def NewObservationsSupported (step : Transition) : Prop :=
+  ∀ s e t observation, step s e t → observation ∈ t.observations →
+    observation ∉ s.observations → ObservationEvidence s e t observation
 
 /-- 観測履歴は残し、異なる結果を過去の観測に上書きしない。 -/
 def ObservationsPreserved (step : Transition) : Prop :=
@@ -472,6 +548,24 @@ def ReconnectStarted (step : Transition) : Prop :=
     op ∉ s.resetOperations ∧
     (∀ b a, .reconnectSucceeded op b a ∉ s.observations ∧
       .reconnectFailed op b a ∉ s.observations)
+
+/-- 開始した操作の kind / ID / 対象を結果まで引き継ぐ。送信中の自動操作も同じ相関を使う。 -/
+def ReconnectOperationCorrelation (step : Transition) : Prop :=
+  ∀ s e t, step s e t → match e with
+    | .reconnectStarted kind op batch source =>
+        s.activeReconnect = none ∧ op ∉ s.reconnectOperations ∧
+          t.activeReconnect = some (kind, op, batch, source) ∧
+          t.reconnectOperations = op :: s.reconnectOperations
+    | .reconnectResult kind op batch source _ =>
+        s.activeReconnect = some (kind, op, batch, source) ∧ op ∈ s.reconnectOperations ∧
+          t.activeReconnect = none ∧ t.reconnectOperations = s.reconnectOperations
+    | .unmatchedReconnect op =>
+        t.reconnectOperations = s.reconnectOperations ∧
+          (t.activeReconnect = s.activeReconnect ∨
+            ∃ kind batch source, s.activeReconnect = some (kind, op, batch, source) ∧
+              t.activeReconnect = none)
+    | _ => t.activeReconnect = s.activeReconnect ∧
+        t.reconnectOperations = s.reconnectOperations
 
 /-- reconnect 結果は対象 lease に相関し、要求・失敗・自動経路は予算を reset しない。 -/
 def ReconnectCorrelation (step : Transition) : Prop :=
@@ -534,6 +628,17 @@ def ExplicitReconnectReset (step : Transition) : Prop :=
     op ∉ s.resetOperations →
       t.resetOperations = op :: s.resetOperations ∧
       t.budget = s.budget.map (fun entry => if entry.1 = batch then (batch, 0) else entry)
+
+/-- 明示的に表現する各 gate は、対応する事象に限って解除できる。
+別の関心事の `.other` gate はその管理側の解除確定を独立した証拠として受け入れる。 -/
+def GateRemovalEvidence (step : Transition) : Prop :=
+  ∀ s e t gate, step s e t → gate ∈ s.gates → gate ∉ t.gates →
+    match gate with
+    | .budget batch => (∃ op source, e = .reconnectResult .explicit op batch source true) ∨
+        e = .ackCommitted batch ∨ e = .discardCommitted batch
+    | .recoveryExclusive batch => e = .ackCommitted batch ∨ e = .discardCommitted batch
+    | .ack batch => e = .ackCommitted batch
+    | .other key => e = .externalGateCleared key
 
 /-- 重複成功通知は reset を繰り返さず、無関係な停止理由と hold を解除しない。 -/
 def ReconnectIsolation (step : Transition) : Prop :=
@@ -637,7 +742,11 @@ structure OneShotView where
   deriving DecidableEq, Repr
 
 inductive OneShotEvent where
-  | automaticReconnect | automaticSend | errorExit | other
+  | automaticReconnect | automaticSend | errorExit
+  /-- 接続と送信は別の結果事象であり、片方をもう片方の receipt にしない。 -/
+  | reconnectResult (success : Bool)
+  | sendResult (result : Result)
+  | other
   deriving DecidableEq, Repr
 
 abbrev OneShotTransition := OneShotView → OneShotEvent → OneShotView → Prop
@@ -660,6 +769,25 @@ def OneShotSafety (step : OneShotTransition) : Prop :=
     (∀ observation, observation ∈ s.observations → observation ∈ t.observations) ∧
     ((s.remaining = 0 ∧ .errorStopped .budgetExhausted ∈ t.observations) ∨
      (s.recoveryImpossible = true ∧ .errorStopped .automaticUnavailable ∈ t.observations)))
+
+/-- one-shot の新観測を対応する接続・送信事象に結ぶ。履歴初期値の正しさは前提。 -/
+def OneShotObservationEvidence (s : OneShotView) (e : OneShotEvent)
+    (observation : OneShotObservation) : Prop :=
+  match observation, e with
+  | .reconnectStarted, .automaticReconnect => True
+  | .reconnectSucceeded, .reconnectResult true => .reconnectStarted ∈ s.observations
+  | .reconnectFailed, .reconnectResult false => .reconnectStarted ∈ s.observations
+  | .recoveryStarted, .automaticSend => s.reconnectSucceeded = true ∧
+      .reconnectSucceeded ∈ s.observations
+  | .recoveryFinished, .sendResult .finished => .recoveryStarted ∈ s.observations
+  | .recoveryFailed, .sendResult .failed => .recoveryStarted ∈ s.observations
+  | .recoveryUnknown, .sendResult .unknown => .recoveryStarted ∈ s.observations
+  | .errorStopped _, .errorExit => True
+  | _, _ => False
+
+def OneShotObservationsSupported (step : OneShotTransition) : Prop :=
+  ∀ s e t observation, step s e t → observation ∈ t.observations →
+    observation ∉ s.observations → OneShotObservationEvidence s e observation
 
 /-- 条件が満たされた場合の自動操作の選択可能性。時間・成功・公平性は保証しない。 -/
 def OneShotOpportunity (step : OneShotTransition) : Prop :=
@@ -691,10 +819,10 @@ theorem resultThenInterruptRequiresNewLease {step : Transition}
     {attempt : AttemptId} {result : Result} {interrupt : EventId}
     (first : step s (.result batch attempt result) t)
     (second : step t (.interruptConfirmed batch attempt interrupt) u) : False := by
-  have ended := (h.1 s t batch attempt result first).2.2.1
+  have settled := (h.1 s t batch attempt result first).2.2.1
   have owned := (h.2 t u batch attempt interrupt second).2.2.1
-  rw [ended] at owned
-  contradiction
+  rcases settled with ⟨ended, _⟩ | ⟨_, _, ended⟩ <;>
+    rw [ended] at owned <;> cases owned
 
 /-- ack 保存が未確定なら、対象以外も含め send を開始しない。 -/
 theorem ackBlocksAllStarts {step : Transition} (h : StartCorrelation step)

@@ -27,7 +27,7 @@ private def bReady : Batch := { b1 with disposition := .ready }
 private def b2 : Batch := { bReady with attempts := [⟨201, some .interrupted⟩, ⟨202, none⟩], disposition := .sending }
 private def interruptedRequest : Request := ⟨1, "A body", [workerFailure], .interrupted 101, false⟩
 private def reconnectRequest : Request := ⟨1, "A body", [workerFailure], .reconnect 102 .failed, false⟩
-private def emptyView : View := ⟨[], none, false, [], [], none, [], [], [], [], [], [], [], [], [], []⟩
+private def emptyView : View := ⟨[], none, false, [], [], none, [], [], [], none, [], [], [], [], [], [], [], []⟩
 private def heldAB : View := { emptyView with batches := [a1, b1], dispatchHold := true, held := [1, 2] }
 private def heldAgain : View := { heldAB with batches := [a2Interrupted, b1] }
 private def releasedAB : View := { emptyView with batches := [aReady, bReady], ready := [1, 2, 3] }
@@ -143,10 +143,11 @@ theorem interruptStepRetainsBatch : InterruptedHeld confirmStep := by
 
 /-- a2 failed を対象とする明示 reconnect 成功の非空の一段。 -/
 private def reconnectBefore : View := { emptyView with
+  activeReconnect := some (.explicit, 55, 1, 102), reconnectOperations := [55],
   batches := [a2Failed], lease := some (.reconnect 55 1 102),
   gates := [.budget 1, .other 42], budget := [(1, 3), (2, 2)] }
 private def reconnectAfter : View := { reconnectBefore with
-  lease := none, gates := [.recoveryExclusive 1, .other 42],
+  activeReconnect := none, lease := none, gates := [.recoveryExclusive 1, .other 42],
   budget := [(1, 0), (2, 2)], resetOperations := [55],
   observations := [.reconnectSucceeded 55 1 102] }
 private def reconnectStep : Transition :=
@@ -200,7 +201,9 @@ theorem raceResultCorrelated : ResultCorrelation raceStep := by
     rcases h with ⟨_, impossible, _⟩ | ⟨rfl, he, rfl⟩
     · cases impossible
     · cases he
-      refine ⟨by decide, rfl, rfl, a0, aFinished, rfl, rfl, ?_, ?_⟩
+      refine ⟨by decide, rfl, Or.inl ⟨rfl, ?_⟩, a0, aFinished, rfl, rfl, ?_, ?_⟩
+      · intro op impossible
+        cases impossible
       · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
       · decide
   · intro s t batch attempt interrupt h
@@ -251,7 +254,8 @@ private def heldOrderOK (s : View) : Bool :=
   decide (orders.length = s.held.length ∧ s.held.Nodup ∧ orders.Pairwise (· < ·))
 private def wellFormedOK (s : View) : Bool :=
   decide ((s.batches.map (·.id)).Nodup ∧ (s.batches.map (·.order)).Nodup ∧
-    (s.budget.map (·.1)).Nodup ∧ s.resetOperations.Nodup ∧ s.resendOperations.Nodup) &&
+    (s.budget.map (·.1)).Nodup ∧ s.reconnectOperations.Nodup ∧
+    s.resetOperations.Nodup ∧ s.resendOperations.Nodup) &&
   heldOrderOK s && s.batches.all (fun b => decide (b.members ≠ [] ∧
     (b.members.map (·.id)).Nodup ∧ (b.attempts.map (·.id)).Nodup)) &&
   s.held.all (fun id => match findBatch s id with
@@ -333,8 +337,14 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
   | .result batch attempt result =>
       match findBatch s batch, findBatch t batch with
       | some before, some after =>
-          decide (s.lease = some (.send batch attempt) ∧ t.lease = none ∧
-            result ≠ .interrupted) && recordResultOK before after attempt result &&
+          decide (s.lease = some (.send batch attempt) ∧ result ≠ .interrupted) &&
+          (match s.activeReconnect with
+           | some (.automatic, op, b, a) =>
+               if b = batch ∧ a = attempt then
+                 decide (t.lease = some (.reconnect op batch attempt))
+               else decide (t.lease = none)
+           | _ => decide (t.lease = none)) &&
+          recordResultOK before after attempt result &&
           otherHistoryOK s t (some batch) && has t (.sendResult batch attempt result) &&
           (match result with
            | .finished => decide (after.disposition = .ackWaiting ∧ .ack batch ∈ t.gates) &&
@@ -344,6 +354,9 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
            | .interrupted => false)
       | _, _ => false
   | .reconnectStarted kind op batch source =>
+      decide (s.activeReconnect = none ∧ op ∉ s.reconnectOperations ∧
+        t.activeReconnect = some (kind, op, batch, source) ∧
+        t.reconnectOperations = op :: s.reconnectOperations) &&
       decide (((s.lease = none ∧ t.lease = some (.reconnect op batch source)) ∨
         (kind = .automatic ∧ s.lease = some (.send batch source) ∧ t.lease = s.lease)) ∧
         t.budget = s.budget ∧ t.resetOperations = s.resetOperations ∧ op ∉ s.resetOperations) &&
@@ -355,6 +368,8 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
            decide (b.attempts.getLast? = some ⟨source, none⟩)
        | none => false)
   | .reconnectResult kind op batch source success =>
+      decide (s.activeReconnect = some (kind, op, batch, source) ∧ op ∈ s.reconnectOperations ∧
+        t.activeReconnect = none ∧ t.reconnectOperations = s.reconnectOperations) &&
       match findBatch s batch with
       | none => false
       | some before =>
@@ -381,6 +396,65 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
       | _, _ => false
   | _ => false
 
+/-- 具体例で、列の消費理由・後続順と、新観測の対応事象を検査する。 -/
+private def pendingOrderOK (s : View) (e : Event) (t : View) : Bool :=
+  let release := e == .releaseHold && s.dispatchHold && s.lease == none
+  let retained := match e with
+    | .start request _ _ => s.ready.erase request.batch
+    | .discardCommitted id => s.ready.erase id
+    | _ => s.ready
+  (if release then decide (t.ready = s.held ++ s.ready) else
+    decide (t.ready.take retained.length = retained)) &&
+  decide t.ready.Nodup &&
+  (match e with
+   | .start request _ _ => !t.ready.contains request.batch
+   | .discardCommitted id => !t.ready.contains id && !t.held.contains id
+   | _ => true) &&
+  s.held.all (fun id => release || e == .discardCommitted id ||
+    (t.held.contains id && match findBatch t id with
+      | some b => b.disposition == .interruptHeld
+      | none => false)) &&
+  t.held.all (fun id => s.held.contains id || match e with
+    | .interruptConfirmed target _ _ => id == target
+    | _ => false) &&
+  s.ready.all (fun id => match findBatch s id with
+    | some b => if b.disposition == .ready &&
+        (b.attempts.getLast?.map (fun a => a.result == some .interrupted)).getD false then
+          (match e with
+           | .start request _ _ => request.batch == id
+           | .discardCommitted target => target == id
+           | _ => false) ||
+          (t.ready.contains id && match findBatch t id with
+            | some after => after.disposition == .ready && after.attempts == b.attempts
+            | none => false)
+        else true
+    | none => true)
+
+private def observationEvidenceOK (s : View) (e : Event) (t : View) (obs : Observation) : Bool :=
+  match obs, e with
+  | .reconnectSucceeded op b a, .reconnectResult kind op' b' a' true
+  | .reconnectFailed op b a, .reconnectResult kind op' b' a' false =>
+      decide (op = op' ∧ b = b' ∧ a = a' ∧ s.activeReconnect = some (kind, op, b, a))
+  | .sendStarted b a, .start request _ a' =>
+      decide (b = request.batch ∧ a = a') &&
+        (match findBatch t b with
+         | some batch => decide (batch.attempts.getLast? = some ⟨a, none⟩)
+         | none => false)
+  | .memberDispatched b a id, .start request _ a' =>
+      decide (b = request.batch ∧ a = a') &&
+        (match findBatch t b with
+         | some batch => decide (batch.attempts.getLast? = some ⟨a, none⟩) &&
+             batch.members.any (fun member => member.id == id)
+         | none => false)
+  | .sendResult b a result, .result b' a' result' =>
+      decide (b = b' ∧ a = a' ∧ result = result') &&
+        (match findBatch t b with | some batch => lastIs batch a result | none => false)
+  | .sendResult b a result, .interruptConfirmed b' a' _ =>
+      decide (b = b' ∧ a = a' ∧ result = .interrupted) &&
+        (match findBatch t b with | some batch => lastIs batch a result | none => false)
+  | .notificationCleared _ _, _ | .warning, _ => true
+  | _, _ => false
+
 /-- 辺を通して履歴・観測・無関係な gate と hold を保持する。 -/
 private def edgeOK (s : View) (e : Event) (t : View) : Bool :=
   let target := match e with
@@ -406,16 +480,23 @@ private def edgeOK (s : View) (e : Event) (t : View) : Bool :=
        | _ => false
    | none, none => true) &&
   s.observations.all (has t) && wellFormedOK s && wellFormedOK t &&
-  (if e = .releaseHold then true else
-    decide ((s.dispatchHold = true → t.dispatchHold = true) ∧
-      (∀ old ∈ s.held, old ∈ t.held))) &&
+  pendingOrderOK s e t &&
+  (if e = .releaseHold then true else decide (s.dispatchHold = true → t.dispatchHold = true)) &&
+  (match e with
+   | .reconnectStarted _ _ _ _ | .reconnectResult _ _ _ _ _ => true
+   | .unmatchedReconnect _ => true
+   | _ => decide (t.activeReconnect = s.activeReconnect ∧
+       t.reconnectOperations = s.reconnectOperations)) &&
   s.gates.all (fun gate => t.gates.contains gate ||
     match e, gate with
     | .reconnectResult .explicit _ batch _ true, .budget target => batch == target
-    | .ackCommitted batch, .ack target | .ackCommitted batch, .recoveryExclusive target => batch == target
+    | .ackCommitted batch, .ack target | .ackCommitted batch, .budget target
+    | .ackCommitted batch, .recoveryExclusive target => batch == target
+    | .discardCommitted batch, .budget target | .discardCommitted batch, .recoveryExclusive target => batch == target
+    | .externalGateCleared key, .other target => key == target
     | _, _ => false) &&
   t.observations.all (fun obs => if s.observations.contains obs then true else
-    match obs with
+    observationEvidenceOK s e t obs && match obs with
     | .notificationCleared batch attempt =>
         match findBatch t batch with
         | some b => lastIs b attempt .finished || lastIs b attempt .running
@@ -491,6 +572,45 @@ private def bBeforeA : View := { (putBatch o9 b2) with
     [.sendStarted 2 202, .memberDispatched 2 202 20] }
 theorem bCannotPassHeldA : edgeOK o9 (.start bInterrupted 201 202) bBeforeA = false := by decide
 
+/-- R1: review の `.other` による消失と、解除後の順序入替は上部条件自体が拒否する。 -/
+private def vanishedHeld : View := { o2 with held := [] }
+private def swappedReady : View := { o9 with ready := [2, 1, 4] }
+
+theorem heldCannotVanish : ¬ PendingInterruptRetained (single o2 .other vanishedHeld) := by
+  intro h
+  have keep := (h o2 .other vanishedHeld ⟨rfl, rfl, rfl⟩).1 1 (by decide)
+  simp [vanishedHeld] at keep
+
+theorem releasedOrderCannotSwap : ¬ PendingInterruptRetained (single o9 .other swappedReady) := by
+  intro h
+  have queue := (h o9 .other swappedReady ⟨rfl, rfl, rfl⟩).2.2.2.1
+  change ∃ suffix : List BatchId, [2, 1, 4] = [1, 2, 4] ++ suffix at queue
+  simp at queue
+
+/-- R3: hold 解除は独立 gate を落とせないが、管理側の解除は許す。 -/
+private def gateBeforeRelease : View := { o8 with gates := [.other 9] }
+private def gateAfterRelease : View := { o9 with gates := [.other 9] }
+private def gateLostOnRelease : View := { o9 with gates := [] }
+private def externalGateBefore : View := { emptyView with gates := [.other 9] }
+
+theorem holdReleasePreservesOtherGate :
+    edgeOK gateBeforeRelease .releaseHold gateAfterRelease = true ∧
+    edgeOK gateBeforeRelease .releaseHold gateLostOnRelease = false ∧
+    ¬ GateRemovalEvidence (single gateBeforeRelease .releaseHold gateLostOnRelease) := by
+  refine ⟨by decide, by decide, ?_⟩
+  intro h
+  have bad := h gateBeforeRelease .releaseHold gateLostOnRelease (.other 9)
+    ⟨rfl, rfl, rfl⟩ (by decide) (by decide)
+  cases bad
+
+theorem externalGateMayClear :
+    GateRemovalEvidence (single externalGateBefore (.externalGateCleared 9) emptyView) := by
+  intro s e t gate step present _
+  rcases step with ⟨rfl, rfl, rfl⟩
+  have same : gate = .other 9 := by simpa [externalGateBefore] using present
+  subst gate
+  rfl
+
 /-- A/a2 が再中断された場合も B の前に A を戻す。 -/
 private def repeatRequested : View := { o10 with
   dispatchHold := true, interruptRequests := o10.interruptRequests ++ [(1, 102, 99)] }
@@ -510,15 +630,23 @@ private def r1 : View := { (putBatch r0 a1) with
   lease := none, held := [1],
   observations := [.sendResult 1 101 .interrupted] }
 private def r2 : View := { (putBatch r1 aReady) with dispatchHold := false, held := [], ready := [1] }
+/-- R1 の正例: 明示解除で保留 A が ready に戻る。 -/
+theorem releaseRetainsInterrupt : PendingInterruptRetained (single r1 .releaseHold r2) := by
+  intro s e t step
+  rcases step with ⟨rfl, rfl, rfl⟩
+  simp [HeldInOriginalOrder, r1, r2, r0, beforeInterrupt, emptyView, putBatch]
+
 private def r3 : View := { (putBatch r2 a2) with
   lease := some (.send 1 102), ready := [],
   observations := r2.observations ++ [.sendStarted 1 102, .memberDispatched 1 102 10] }
 private def r4 : View := { (putBatch r3 a2Failed) with
   lease := none, budget := [(1, 3)],
   gates := [.budget 1], observations := r3.observations ++ [.sendResult 1 102 .failed] }
-private def r5 : View := { r4 with lease := some (.reconnect 55 1 102) }
+private def r5 : View := { r4 with
+  lease := some (.reconnect 55 1 102), activeReconnect := some (.explicit, 55, 1, 102),
+  reconnectOperations := [55] }
 private def r6 : View := { r5 with
-  lease := none, budget := [(1, 0)], resetOperations := [55],
+  activeReconnect := none, lease := none, budget := [(1, 0)], resetOperations := [55],
   gates := [.recoveryExclusive 1], observations := r5.observations ++ [.reconnectSucceeded 55 1 102] }
 private def r7 : View := { (putBatch r6 a3) with
   lease := some (.send 1 103),
@@ -589,24 +717,99 @@ theorem reconnectRejectsWrongSource :
 theorem reconnectRejectsWrongBatch :
     edgeOK r5 (.reconnectResult .explicit 55 2 102 true) r6 = false := by decide
 
-private def automaticSuccess : View := { r5 with
-  lease := none, observations := r5.observations ++ [.reconnectSucceeded 55 1 102] }
+private def autoReconnect : View := { r5 with activeReconnect := some (.automatic, 55, 1, 102) }
+private def automaticSuccess : View := { autoReconnect with
+  activeReconnect := none, lease := none,
+  observations := autoReconnect.observations ++ [.reconnectSucceeded 55 1 102] }
 
 theorem automaticReconnectDoesNotReset :
-    edgeOK r5 (.reconnectResult .automatic 55 1 102 true) automaticSuccess = true ∧
-    edgeOK r5 (.reconnectResult .automatic 55 1 102 true) r6 = false := by decide
+    edgeOK r4 (.reconnectStarted .automatic 55 1 102) autoReconnect = true ∧
+    edgeOK autoReconnect (.reconnectResult .automatic 55 1 102 true) automaticSuccess = true ∧
+    edgeOK autoReconnect (.reconnectResult .automatic 55 1 102 true) r6 = false := by decide
+
+theorem reconnectKindMismatchRejected :
+    edgeOK autoReconnect (.reconnectResult .explicit 55 1 102 true) r6 = false ∧
+    edgeOK r5 (.reconnectResult .automatic 55 1 102 true) automaticSuccess = false := by decide
+
+/-- R2: それぞれの正しい操作種別を要求から結果へ引き継ぐ。 -/
+theorem reconnectKindMatched :
+    ReconnectOperationCorrelation (single r4 (.reconnectStarted .explicit 55 1 102) r5) ∧
+    ReconnectOperationCorrelation (single r5 (.reconnectResult .explicit 55 1 102 true) r6) ∧
+    ReconnectOperationCorrelation (single r4 (.reconnectStarted .automatic 55 1 102) autoReconnect) ∧
+    ReconnectOperationCorrelation (single autoReconnect (.reconnectResult .automatic 55 1 102 true) automaticSuccess) := by
+  repeat' constructor
+  all_goals
+    intro s e t h
+    rcases h with ⟨rfl, he, rfl⟩
+    cases he
+    first | exact ⟨rfl, by decide, rfl, rfl⟩ | exact ⟨rfl, by decide, rfl, rfl⟩
+
+/-- checker だけでなく、操作相関の上部条件も両方向の kind 変更を拒否する。 -/
+theorem reconnectKindMismatchViolatesRule :
+    ¬ ReconnectOperationCorrelation (single autoReconnect (.reconnectResult .explicit 55 1 102 true) r6) ∧
+    ¬ ReconnectOperationCorrelation (single r5 (.reconnectResult .automatic 55 1 102 true) automaticSuccess) := by
+  constructor <;> intro h
+  · have evidence := h autoReconnect (.reconnectResult .explicit 55 1 102 true) r6 ⟨rfl, rfl, rfl⟩
+    have : autoReconnect.activeReconnect = some (.explicit, 55, 1, 102) := evidence.1
+    contradiction
+  · have evidence := h r5 (.reconnectResult .automatic 55 1 102 true) automaticSuccess ⟨rfl, rfl, rfl⟩
+    have : r5.activeReconnect = some (.automatic, 55, 1, 102) := evidence.1
+    contradiction
 
 /-- send 結果未確定での自動 reconnect 成功は、その send の lease を保持する。 -/
-private def autoWhileSending : View := { r3 with
-  observations := r3.observations ++ [.reconnectSucceeded 77 1 102] }
+private def autoPending : View := { r3 with
+  activeReconnect := some (.automatic, 77, 1, 102), reconnectOperations := [77] }
+private def autoWhileSending : View := { autoPending with
+  activeReconnect := none, observations := r3.observations ++ [.reconnectSucceeded 77 1 102] }
 private def overlappingSend : View := { (putBatch autoWhileSending a3) with
   lease := some (.send 1 103), observations := autoWhileSending.observations ++
     [.sendStarted 1 103, .memberDispatched 1 103 10] }
 
 theorem automaticBeforeResultKeepsLease :
-    traceOK r3 [(.reconnectStarted .automatic 77 1 102, r3),
+    traceOK r3 [(.reconnectStarted .automatic 77 1 102, autoPending),
       (.reconnectResult .automatic 77 1 102 true, autoWhileSending)] = true ∧
     edgeOK autoWhileSending (.start reconnectRequest 102 103) overlappingSend = false := by decide
+
+/-- 逆順でも、send の確定後に進行中の自動 reconnect へ lease を引き継ぐ。 -/
+private def autoSendFailedFirst : View := { (putBatch autoPending a2Failed) with
+  lease := some (.reconnect 77 1 102), budget := [(1, 3)], gates := [.budget 1],
+  observations := autoPending.observations ++ [.sendResult 1 102 .failed] }
+private def autoReconnectAfterFailure : View := { autoSendFailedFirst with
+  lease := none, activeReconnect := none,
+  observations := autoSendFailedFirst.observations ++ [.reconnectSucceeded 77 1 102] }
+
+theorem automaticResultAfterSendFailure :
+    traceOK r3 [(.reconnectStarted .automatic 77 1 102, autoPending),
+      (.result 1 102 .failed, autoSendFailedFirst),
+      (.reconnectResult .automatic 77 1 102 true, autoReconnectAfterFailure)] = true ∧
+    SendSettledLease autoPending autoSendFailedFirst 1 102 ∧
+    autoReconnectAfterFailure.budget = autoSendFailedFirst.budget ∧
+    Gate.budget 1 ∈ autoReconnectAfterFailure.gates := by
+  refine ⟨by decide, Or.inr ⟨77, rfl, rfl⟩, rfl, by decide⟩
+
+/-- R4: failed と矛盾する finished の併記や、架空の接続成功を上部条件が拒否する。 -/
+private def contradictoryResult : View := { r4 with observations :=
+  r4.observations ++ [.sendResult 1 102 .finished] }
+private def fabricatedReconnect : View := { r4 with observations :=
+  r4.observations ++ [.reconnectSucceeded 99 1 102] }
+
+theorem contradictoryResultRejected :
+    ¬ NewObservationsSupported (single r3 (.result 1 102 .failed) contradictoryResult) := by
+  intro h
+  have bad := h r3 (.result 1 102 .failed) contradictoryResult (.sendResult 1 102 .finished)
+    ⟨rfl, rfl, rfl⟩ (by decide) (by decide)
+  simp [ObservationEvidence] at bad
+
+theorem fabricatedReconnectRejected :
+    ¬ NewObservationsSupported (single r4 .other fabricatedReconnect) := by
+  intro h
+  have bad := h r4 .other fabricatedReconnect (.reconnectSucceeded 99 1 102)
+    ⟨rfl, rfl, rfl⟩ (by decide) (by decide)
+  exact bad
+
+theorem reconnectObservationHasEvidence :
+    ObservationEvidence r5 (.reconnectResult .explicit 55 1 102 true) r6
+      (.reconnectSucceeded 55 1 102) := by exact ⟨rfl, rfl, rfl, rfl⟩
 
 private def duplicateReconnect : View := { r6 with lease := some (.reconnect 55 1 102) }
 theorem duplicateOperationCannotRestart :
@@ -635,6 +838,35 @@ theorem explicitResendExample :
     intro op _ present
     change op ∈ ([] : List Nat) at present
     simp at present
+
+/-- 明示 resend 成功後、ack 確定は当該 budget gate のみを解く。予算値と他 gate は残る。 -/
+private def manualFinished : View := { (putBatch resendAfter a3Finished) with
+  lease := none, gates := [.budget 1, .ack 1, .other 9], pendingFailures := [],
+  observations := resendAfter.observations ++
+    [.sendResult 1 103 .finished, .notificationCleared 1 103] }
+private def manualAck : View := { (putBatch manualFinished a3Done) with gates := [.other 9] }
+private def manualAckDropsOther : View := { manualAck with gates := [] }
+
+theorem manualResendAckClearsOnlyOwnGate :
+    edgeOK resendAfter (.result 1 103 .finished) manualFinished = true ∧
+    edgeOK manualFinished (.ackCommitted 1) manualAck = true ∧
+    edgeOK manualFinished (.ackCommitted 1) manualAckDropsOther = false ∧
+    manualAck.budget = resendAfter.budget := by decide
+
+theorem manualAckGateRemovalHasEvidence :
+    GateRemovalEvidence (single manualFinished (.ackCommitted 1) manualAck) := by
+  intro s e t gate step present absent
+  rcases step with ⟨rfl, rfl, rfl⟩
+  change gate ∈ [.budget 1, .ack 1, .other 9] at present
+  change gate ∉ [.other 9] at absent
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at present
+  rcases present with budget | ack | other
+  · subst gate
+    exact Or.inr (Or.inl rfl)
+  · subst gate
+    rfl
+  · subst gate
+    exact False.elim (absent (by simp))
 
 /- Cursor 初回には batch がない。接続成功は send ではない。 -/
 private def noBatchBefore : NoBatchBootstrapView :=
@@ -670,8 +902,27 @@ private def oneShotStep : OneShotTransition := fun s event t =>
   | .errorExit => t.stopped = true ∧ t.bodyShown = false ∧
       (∀ observation, observation ∈ s.observations → observation ∈ t.observations) ∧
       ((s.remaining = 0 ∧ .errorStopped .budgetExhausted ∈ t.observations) ∨
-       (s.recoveryImpossible = true ∧ .errorStopped .automaticUnavailable ∈ t.observations))
-  | .other => False
+       (s.recoveryImpossible = true ∧ .errorStopped .automaticUnavailable ∈ t.observations)) ∧
+      (∀ observation, observation ∈ t.observations → observation ∉ s.observations →
+        OneShotObservationEvidence s .errorExit observation)
+  | .reconnectResult _ | .sendResult _ | .other => False
+
+/-- 接続開始だけで send 完了を表示する one-shot は、観測根拠の規則で拒否する。 -/
+private def oneShotBefore : OneShotView := ⟨false, 2, true, true, true, false, false, false, false, []⟩
+private def oneShotFalseFinished : OneShotView := { oneShotBefore with
+  observations := [.reconnectStarted, .recoveryFinished] }
+private def oneShotFalseStep : OneShotTransition := fun s e t =>
+  s = oneShotBefore ∧ e = .automaticReconnect ∧ t = oneShotFalseFinished
+
+theorem connectionIsNotSendSuccess : ¬ OneShotObservationsSupported oneShotFalseStep := by
+  intro h
+  have bad := h oneShotBefore .automaticReconnect oneShotFalseFinished .recoveryFinished
+    ⟨rfl, rfl, rfl⟩ (by decide) (by decide)
+  exact bad
+
+theorem oneShotFinishedHasSendEvidence :
+    OneShotObservationEvidence { oneShotBefore with observations := [.recoveryStarted] }
+      (.sendResult .finished) .recoveryFinished := by simp [OneShotObservationEvidence]
 
 theorem oneShotExampleSafety : OneShotSafety oneShotStep := by
   constructor
@@ -683,7 +934,23 @@ theorem oneShotExampleSafety : OneShotSafety oneShotStep := by
     rcases h with ⟨allowed, eligible, connected, possible, running, observed, rfl⟩
     exact ⟨allowed, eligible, connected, possible, running, observed, by simp⟩
   · intro s t h
-    exact h
+    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+
+theorem oneShotExampleObservations : OneShotObservationsSupported oneShotStep := by
+  intro s e t observation step present fresh
+  cases e with
+  | automaticReconnect =>
+      rcases step with ⟨_, _, _, _, rfl⟩
+      have eq : observation = .reconnectStarted := by simpa [fresh] using present
+      subst observation
+      trivial
+  | automaticSend =>
+      rcases step with ⟨_, _, connected, _, _, observed, rfl⟩
+      have eq : observation = .recoveryStarted := by simpa [fresh] using present
+      subst observation
+      exact ⟨connected, observed⟩
+  | errorExit => exact step.2.2.2.2 observation present fresh
+  | reconnectResult _ | sendResult _ | other => contradiction
 
 theorem oneShotExampleOpportunity : OneShotOpportunity oneShotStep := by
   constructor
@@ -699,10 +966,18 @@ theorem oneShotExampleOpportunity : OneShotOpportunity oneShotStep := by
     · refine ⟨{ s with
           stopped := true, bodyShown := false,
           observations := .errorStopped .budgetExhausted :: s.observations }, ?_⟩
-      exact ⟨rfl, rfl, (by intro observation present; simp [present]), Or.inl ⟨exhausted, by simp⟩⟩
+      refine ⟨rfl, rfl, (by intro observation present; simp [present]), Or.inl ⟨exhausted, by simp⟩, ?_⟩
+      intro observation present fresh
+      have eq : observation = .errorStopped .budgetExhausted := by simpa [fresh] using present
+      subst observation
+      trivial
     · refine ⟨{ s with
           stopped := true, bodyShown := false,
           observations := .errorStopped .automaticUnavailable :: s.observations }, ?_⟩
-      exact ⟨rfl, rfl, (by intro observation present; simp [present]), Or.inr ⟨impossible, by simp⟩⟩
+      refine ⟨rfl, rfl, (by intro observation present; simp [present]), Or.inr ⟨impossible, by simp⟩, ?_⟩
+      intro observation present fresh
+      have eq : observation = .errorStopped .automaticUnavailable := by simpa [fresh] using present
+      subst observation
+      trivial
 
 end Ensemble.ToBe.DispatchRecoveryExamples

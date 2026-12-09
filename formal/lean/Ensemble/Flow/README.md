@@ -8,6 +8,15 @@
 
 [`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`reinterruptPreservesOrder` と `ackRejectsEarlyB` は再中断時の順序と ack 中の負例。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
 
+レビュー R1〜R4 への対応は以下の上部条件と局所例で確認する。例が上部全条件を同時に満たす一般証明ではない。
+
+| 指摘 | 上部条件 | 例 |
+|---|---|---|
+| R1: 保留消失・解除後の順序入替 | `PendingInterruptRetained`、`ReleaseHeldInOrder`、`HistoryPreserved`、`ReleasedHeldPriority` | `heldCannotVanish`、`releasedOrderCannotSwap`、`releaseRetainsInterrupt`、3連続経路・再中断 |
+| R2: reconnect 要求と結果の kind 相関 | `ReconnectOperationCorrelation`、`ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset`、`ReconnectIsolation`。抽象操作 ID はこの process view 内で再利用しない。send 結果が先でも進行中の自動 reconnect に single lease を引き継ぐ。 | `reconnectKindMatched`、`reconnectKindMismatchViolatesRule`、`automaticReconnectDoesNotReset`、`automaticResultAfterSendFailure`、`reconnectStepResetsOnlyTarget` |
+| R3: gate の解除根拠と非干渉 | `GateRemovalEvidence`、`FinishedAndAck`、`ReconnectIsolation`、`DiscardAfterCommit`。別関心事の gate はその管理側の解除確定を独立事象で表す。明示 resend 成功後の ack は対象 budget gate を解除できるが budget の値を reset しない。 | `holdReleasePreservesOtherGate`、`externalGateMayClear`、`manualResendAckClearsOnlyOwnGate`、`manualAckGateRemovalHasEvidence` |
+| R4: 新しい接続・送信観測の根拠 | `NewObservationsSupported` / `ObservationEvidence`、`OneShotObservationsSupported` / `OneShotObservationEvidence`。初期 view の過去観測が正しいことは別の前提。 | `contradictoryResultRejected`、`fabricatedReconnectRejected`、`connectionIsNotSendSuccess`、`oneShotExampleObservations` |
+
 ### 旧規則との入口・維持する条件
 
 **#1117 の reconnect / interrupt を照合する入口は `DispatchRecovery.lean`**。旧 `NoAutomaticInputReplay` の通常 failed 後禁止と、旧 `BatchRecoveryStep` の unknown-only source / origin 制約を、新しい reconnect / interrupt の同じ trace に同時に課さない。旧定理は旧 relation で成立した歴史的結果として残る。新規則が扱わない旧契約まで削除する意味ではない。各 view の対応・合成は未証明であり、下表は証明済み refinement ではなく規則の参照先である。
@@ -19,7 +28,7 @@
 | 明示 resend 一操作一送信・budget 非 reset、batch discard | `ExplicitResendOnce`、`DiscardAfterCommit`。discard は batch 全体と再取込抑止の確定が根拠で、他 gate / hold を維持する。先行明示 resend の failed / unknown を reconnect 復旧から一律除外しない。操作認証や実呼出しは対象外。 |
 | worker failure 通知の整理 | `WorkerFailureNotification`、`NotificationCorrelation`。同じ attempt の finished / running を根拠に整理し、要求・中断・送信開始では整理しない。通知整理を durable ack と同一視しない。 |
 | completed 後の再送禁止・Issue delivery ack | `StartCorrelation`、`FinishedAndAck`、`ackBlocksAllStarts`、`ExclusiveUntilAck`。稼働中の finished と ack を区別し ack-only retry を保つ。ack 前 crash 後の unknown recovery は別境界で、この同一 process view は扱わない。operator-agent に Issue の ack を追加しない。 |
-| single lease、hold・停止要因の独立、hold 例外 | `LeaseChangesOnlyOnEvidence`、`HoldPersists`、`ReleaseHeldInOrder`、`HeldDoesNotBypass`、`HoldExemptEligibility`、`ReconnectIsolation`。結果前の自動 reconnect は send lease を保持し、別送信を重ねない。新着の単独 operator / stall batch と既保留 batch を分ける。旧 `HoldExemptDelivered` の弱公平性を伴う無限実行の性質自体は新 view に射影していない。 |
+| single lease、hold・停止要因の独立、hold 例外 | `LeaseChangesOnlyOnEvidence`、`HoldPersists`、`ReleaseHeldInOrder`、`PendingInterruptRetained`、`GateRemovalEvidence`、`HeldDoesNotBypass`、`HoldExemptEligibility`、`ReconnectIsolation`。結果前の自動 reconnect は send lease を保持し、別送信を重ねない。新着の単独 operator / stall batch と既保留 batch を分ける。旧 `HoldExemptDelivered` の弱公平性を伴う無限実行の性質自体は新 view に射影していない。 |
 | 保守的 budget 計上・3単位停止 | 通常 send の基準は引き続き `RetryBudget.lean`。新 view は `InterruptedHeld` の非消費、`ExplicitReconnectReset` の対象限定 reset、`ReconnectIsolation` / `ExclusiveUntilAck` の非干渉を記す。両 view の対応や全履歴の合成は未証明。 |
 | Cursor bootstrap / one-shot | `BootstrapDecisionOnly`、`BootstrapRequest`、`NoBatchReconnect`、`NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity`。条件付きの機会は時間内進行や成功を保証せず、one-shot view と batch view の接続は未証明。 |
 | 未選択 item の保持、restart の通常 unknown recovery | 旧 `NoEventLoss` / `AcceptedEventRetained` と ADR 0088 / `BatchRecovery.lean` の対象範囲に残る。新 view は選択済み batch に注目し、受理・crash 後の保存・射影を証明しない。 |
