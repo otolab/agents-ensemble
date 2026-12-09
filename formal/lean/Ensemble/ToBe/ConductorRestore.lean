@@ -15,6 +15,9 @@ open Ensemble.Flow
 open Ensemble.Vocabulary Ensemble.Shared.BatchLedger
 open Ensemble.ToBe.ConductorCore
 
+attribute [local simp] Ensemble.ToBe.ConductorCore.State.attention
+  Ensemble.ToBe.ConductorCore.State.attentionAttemptId
+
 /-- restore 関係で用いる conductor core state の略記。 -/
 abbrev CoreState := Ensemble.ToBe.ConductorCore.State
 
@@ -389,8 +392,7 @@ def restoreSelectedUnknown
     core :=
       { unknown with
         active := none
-        attention := true
-        attentionAttemptId := some snapshot.attempt
+        canonical := { unknown.canonical with attentionAttempt := some snapshot.attempt }
         stopped := false
         stopGates :=
           if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
@@ -781,9 +783,7 @@ theorem restoreRelRecoverySelectionEligible
   have hRecoveryContinue :
       (step (restoreSelectedUnknown snapshot).core
         (.operation .recoveryContinue)).1 =
-        { (restoreSelectedUnknown snapshot).core with
-          attention := false
-          attentionAttemptId := none } := by
+        (restoreSelectedUnknown snapshot).core.withAttentionAttempt none := by
     simp [step, stepRecoveryConfirm, restoreSelectedUnknown]
   rw [hRecoveryContinue]
   simp [

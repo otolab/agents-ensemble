@@ -54,7 +54,7 @@
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
-#1127 の内部移行として旧草案の availability 保存欄を正規 `ConductorState.agentAvailable` に移し、正規 step と共通の純粋な局所更新を呼ぶ。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。旧 stale callback stutter 保証は除去済み。残る旧 active と内側の lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。inq-2 の開始前 matching normal result は採用済みだが旧入口にはまだ反映していない。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
+#1127 の内部移行として旧草案の availability・hold flag・attention を正規 `ConductorState` に集約した。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。inq-7 は hold 解除後の旧 held を保持し、inq-8 は旧 Bool / Option 不整合 state の保証を除く。旧 held / active と内側の held payload / lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。inq-2 の開始前 matching normal result は採用済みだが旧入口にはまだ反映しておらず、旧結果入口の退役（inq-9）は承認済みだが未実施。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
 
 ### 状態・入力・観測の責務
 

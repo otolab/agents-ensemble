@@ -208,7 +208,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonempty
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
 
-/-! ConductorAvailabilityChecks: 14 theorem — availability の局所更新と旧 reader の監査. -/
+/-! ConductorAvailabilityChecks: 20 theorem — availability / hold と旧 reader の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.markDispatchedPreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
@@ -218,8 +218,26 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.inboxGatePreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttention
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveHold
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveHold
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreBeforeStartAgainPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectUsesCanonicalUpdate
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticUsesCanonicalUpdate
+
+/-! ConductorAttentionChecks: 10 theorem — 一欄化後の型上の整合性と局所確認. -/
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.attentionConsistent
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.initialConsistent
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.stepConsistent
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.runConsistent
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.reachableConsistent
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.restoreCandidateAttention
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingStartedResultAttention
+#print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingConfirmationAttention

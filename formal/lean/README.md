@@ -92,7 +92,9 @@
 | `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
 | `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
 | `ToBe/ConductorGateTrace.lean` | stop gate の有限 trace | 前 | #897 |
-| `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability 局所更新と旧 step / restore の保持検査 | 後 | #1127 |
+| `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability / hold と旧 step / restore の保持検査 | 後 | #1127 |
+| `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と旧 result / restore の局所検査 | 後 | #1127 |
+| `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCore.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |

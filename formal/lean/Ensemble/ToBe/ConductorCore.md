@@ -10,6 +10,7 @@
 |---|---|
 | `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect は旧条件、自動 callback は inq-2 の無相関入力で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
 | `State.dispatchHold` | 旧保存欄・直接 writer を削除。旧名は正規 `canonical.hold.enabled` の読み取り accessor。旧 hold 入口と正規入口は純粋 `setHold` を使うが、正規 action を旧 effect に変換せず、step を二重実行しない。旧 `held` は未移行（下記）。 |
+| `State.attention` / `State.attentionAttemptId` | 両旧保存欄・writer を削除。正規 `canonical.attentionAttempt` が唯一の所在で、旧名は `isSome` と Option の読み取り accessor。旧 result 入口の受理は未移行（下記）。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
@@ -37,7 +38,7 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 ### inq-7: hold flag の所有移管と解除時の意味変更
 
-所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。`otherEventsPreserveCanonical` は従来の二つの availability 入力に加え hold 入力も除外するよう限定し、全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
+所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。旧 confirmation / started result が正規 attention を更新するため、正規全体の不変ではなく attention 以外を保持する主張である。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
 
 | 旧名 | 旧範囲・変更／維持 |
 |---|---|
@@ -49,6 +50,32 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 | `CoreNoEventLoss` / `noEventLoss` | item の pending が dispatch / 明示 discard まで残る旧定理を保持。held が選択可能になる保証や、正規 inbox の外部 commit 成功ではない。 |
 
 正規 `HoldState.held` は caller の `HoldItem`（kind / trigger / operator eligibility と順序）であり、旧 `held` は任意の ID 列と旧 `items` を別々に読む。任意旧 state に不足属性を捏造せず、旧 arrival / dispatch / discard を正規 hold event と二重実行しないため、旧 ID 列と正規 held payload は未移行の別表現として扱い、同期しない。有限例では正規の実入力による held worker は解除後 `holdSelect` で選択され、再 hold 後は held 選択が抑止される一方、旧 selector は解除後もその held ID を除外する。これは同値や一般 refinement を示さない。別の `DispatchRecoveryExamples.lean` は提案 ADR 0098 / 0099 用の独立した上部有限例であり、この旧 `step` の writer ではない。
+
+### inq-8: attention 一欄化と旧保証の限定
+
+`State.attention` / `attentionAttemptId` の旧保存欄を除去し、`canonical.attentionAttempt` のみを所有する。初期化、matching started result、confirmation、restore 試作はこの Option を更新し、record helper は正規欄を保持する。旧 result の started guard、matching 条件、gate / budget / effect は変更していない。正規 result step を旧 step から重ねて実行しない。旧 result 入口の退役は [inq-9 で承認済み](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538826109) だが、今回の attention 単位では未実施。
+
+| 旧名 | 消える範囲・根拠／限定後の主張 |
+|---|---|
+| `State.attention` / `State.attentionAttemptId` / `projectState` | 任意旧 state の `(true, none)` と `(false, some id)` は表現できなくなる。旧 initial と全 event からの有限到達では整合することを下記の旧 revision 証明で確認したが、任意旧 state や runtime 到達性は証明していない。新 state は `attention = attentionAttemptId.isSome` を型から導出する。 |
+| `recoveryConfirmationWithoutAttentionIsNoop` | 旧 ID が none・Bool が true という不整合 state の範囲を失う。新 state では none のとき Bool も false、confirmation の no-op は保持。 |
+| `omittedRecoveryConfirmationClearsAttention` / `matchingRecoveryConfirmationClearsAttention` | 旧 ID が some・Bool が false という不整合 state の範囲を失う。新 state で対象を `none` にする結論を `State.withAttentionAttempt` で記述し、他の欄と旧 guard を保持。 |
+| `staleRecoveryConfirmationIsNoop` / `recoveryConfirmationDuringActiveLeaseIsNoop` | 不整合 state を除いた新 state に対して、旧 no-op の主張を保持。 |
+| `selectionEligible` / `singletonSelectionProjectsEligible` / `selectionMemberProjectsEligible` | attention Bool の独立した旧不整合入力が消える。新 state に対する selector と条件付き射影の主張は保持し、未裁定 gate / hold / arrival への新たな条件は追加しない。 |
+| `CoreReleaseIndependent` / `releaseIndependent` | 不整合旧 state の観測範囲は消える。新 state について旧結論を保持し、全正規 lifecycle や Flow refinement を主張しない。 |
+| `recoveryConfirmPreservesCanonical` / `otherEventsPreserveCanonical` | attention が正規欄に移ったため正規 state 全体の不変は失う。`recoveryConfirmPreservesCanonicalExceptAttention` / `otherEventsPreserveCanonicalExceptAttention` は正規 attention を除く欄を保持し、availability・hold の個別保持は継続。 |
+
+旧二欄の証明本体は [`historical/AttentionInvariant1127.lean`](../../historical/AttentionInvariant1127.lean) に保存した。このファイルは旧二欄の不整合例も含むため、現行 state でなく移管前 `c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b` に対して実行する。`initialConsistent` / `stepConsistent` は旧 initial / 全 event、`runConsistent` / `reachableConsistent` は有限実行を証明する。before-start restore と再 restore は **入力 snapshot / bridge の整合性を前提**に保存し、`restoreCandidateConsistent` は別の restore 試作が両欄を設定する事実。任意の永続 snapshot の整合性や runtime における保存・復元の正しさは導かない。現行 `ConductorAttentionChecks.lean` の定理は一欄化後の型上の事実であり、歴史的な独立二欄の保存証明の代替ではない。
+
+再現（作業 tree を変更しない）:
+
+```sh
+repo=$(git rev-parse --show-toplevel)
+tmp=$(mktemp -d)
+git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$tmp"
+(cd "$tmp/formal/lean" && lake build --wfail && \
+  lake env lean "$repo/formal/lean/historical/AttentionInvariant1127.lean")
+```
 
 ### 残る移行（#1127 は継続）
 

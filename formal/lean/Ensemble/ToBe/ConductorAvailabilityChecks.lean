@@ -3,8 +3,8 @@ import Ensemble.ToBe.ConductorRestore
 /-!
 # 移行中の availability の局所検査
 
-旧 state は正規 state の availability と hold flag を使用する。他の正規欄と旧欄の
-整合や旧 reducer の受理を正規 reducer に統合済みであることは主張しない。
+旧 state は正規 state の availability・hold flag・attention を使用する。他の正規欄と
+旧欄の整合や旧 reducer の受理を正規 reducer に統合済みであることは主張しない。
 -/
 namespace Ensemble.ToBe.ConductorAvailabilityChecks
 
@@ -76,8 +76,9 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
     (step s (.automaticReconnectAvailability attempt success)).1.available = success := by
   simp [step]
 
-@[simp] theorem recoveryConfirmPreservesCanonical (s : State) (expected : Option AttemptId) :
-    (stepRecoveryConfirm s expected).1.canonical = s.canonical := by
+@[simp] theorem recoveryConfirmPreservesCanonicalExceptAttention (s : State) (expected : Option AttemptId) :
+    { (stepRecoveryConfirm s expected).1.canonical with
+      attentionAttempt := s.canonical.attentionAttempt } = s.canonical := by
   by_cases hActive : s.active.isSome
   · simp [stepRecoveryConfirm, hActive]
   · cases hAttention : s.attentionAttemptId with
@@ -102,12 +103,13 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hg : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates <;>
         cases committed <;> simp [stepInboxGate, hp, hg]
 
-/-- availability と hold の更新入力以外では、旧 step は正規 state を変更しない。 -/
-theorem otherEventsPreserveCanonical (s : State) (event : Event)
+/-- availability と hold の更新入力以外では、attention 以外の正規欄を保つ。 -/
+theorem otherEventsPreserveCanonicalExceptAttention (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
     (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
-    (step s event).1.canonical = s.canonical := by
+    { (step s event).1.canonical with attentionAttempt := s.canonical.attentionAttempt } =
+      s.canonical := by
   cases event with
   | reconnectResult attempt success => exact False.elim (hReconnect attempt success rfl)
   | automaticReconnectAvailability attempt success => exact False.elim (hAutomatic attempt success rfl)
@@ -175,7 +177,7 @@ theorem otherEventsPreserveAvailability (s : State) (event : Event)
     intro enabled
     cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonical s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttention s event hReconnect hAutomatic hHold)
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -213,7 +215,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonical s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttention s event hReconnect hAutomatic hHold)
 
 /-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
 theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)

@@ -11,6 +11,8 @@ namespace Ensemble.ToBe.ConductorGateTrace
 
 open Ensemble.ToBe.ConductorCore
 
+attribute [local simp] State.attention State.attentionAttemptId
+
 /-- inbox gate reducer は主 reducer の event domain から同じ state/effect を返す。 -/
 theorem inboxGateStepUsesMainReducer (s : State) (event : InboxGateEvent) :
     step s (.inboxGate event) = stepInboxGate s event := rfl

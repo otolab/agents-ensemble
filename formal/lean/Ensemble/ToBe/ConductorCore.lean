@@ -134,11 +134,8 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   active : Option Active
-  /-- availability と hold flag の所在。lease 等と旧欄の整合は仮定しない。 -/
+  /-- availability・hold flag・attention の所在。lease 等の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
-  attention : Bool
-  /-- confirmation が解除できる attention の attempt。TS の optional ID に対応する。 -/
-  attentionAttemptId : Option AttemptId := none
   /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
   items : EventId → Option Item
@@ -163,6 +160,14 @@ structure State where
 
 /-- 旧名による読み取り。hold flag の所在は正規 conductor state のみ。 -/
 @[simp] def State.dispatchHold (s : State) : Bool := s.canonical.hold.enabled
+
+/-- 旧 attention 名は正規 attempt を読むだけであり、Bool の独立保存はない。 -/
+def State.attentionAttemptId (s : State) : Option AttemptId := s.canonical.attentionAttempt
+def State.attention (s : State) : Bool := s.attentionAttemptId.isSome
+
+/-- 他の正規欄を保持し、観測済みの attempt または解除を設定する。 -/
+@[simp] def State.withAttentionAttempt (s : State) (attempt : Option AttemptId) : State :=
+  { s with canonical := { s.canonical with attentionAttempt := attempt } }
 
 /-- stop gate を重複なく加える。 -/
 def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
@@ -349,7 +354,6 @@ theorem projectedReconnectSuccessHasExplicitLease
 def initialState : State where
   active := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
-  attention := false
   held := []
   items := fun _ => none
   lastAttempt := fun _ => none
@@ -359,7 +363,6 @@ def initialState : State where
   batchHistory := fun _ => none
   nextAttempt := 0
   autoSendBudgetUnits := fun _ => 0
-  attentionAttemptId := none
   stopGates := []
   pendingDiscard := none
   now := 0
@@ -421,7 +424,7 @@ def stepRecoveryConfirm (s : State) (expectedAttemptId : Option AttemptId) :
     | none => (s, [])
     | some attentionAttempt =>
         if expectedAttemptId.isNone || expectedAttemptId == some attentionAttempt then
-          ({ s with attention := false, attentionAttemptId := none }, [])
+          (s.withAttentionAttempt none, [])
         else
           (s, [])
 
@@ -440,7 +443,7 @@ theorem omittedRecoveryConfirmationClearsAttention
     (hNoActive : s.active = none)
     (hAttention : s.attentionAttemptId = some attentionAttempt) :
     stepRecoveryConfirm s none =
-      ({ s with attention := false, attentionAttemptId := none }, []) := by
+      (s.withAttentionAttempt none, []) := by
   simp [stepRecoveryConfirm, hNoActive, hAttention]
 
 /-- 対象 attempt の明示 confirmation は attention のみを解除し、gate 等を保持する。 -/
@@ -449,7 +452,7 @@ theorem matchingRecoveryConfirmationClearsAttention
     (hNoActive : s.active = none)
     (hAttention : s.attentionAttemptId = some attentionAttempt) :
     stepRecoveryConfirm s (some attentionAttempt) =
-      ({ s with attention := false, attentionAttemptId := none }, []) := by
+      (s.withAttentionAttempt none, []) := by
   simp [stepRecoveryConfirm, hNoActive, hAttention]
 
 /-- attention がない state では optional ID の値にかかわらず confirmation は no-op。 -/
@@ -1185,8 +1188,7 @@ def step (s : State) : Event → State × List Effect
             if completed then
               ({ recorded with
                 active := none
-                attention := false
-                attentionAttemptId := none
+                canonical := { recorded.canonical with attentionAttempt := none }
                 stopGates := addStopGate recorded.stopGates
                   ⟨selection.batch, .ackPending⟩
                 sendResults := fun query =>
@@ -1198,8 +1200,7 @@ def step (s : State) : Event → State × List Effect
                   3 ≤ s.autoSendBudgetUnits selection.batch
               ({ recorded with
                 active := none
-                attention := true
-                attentionAttemptId := some attempt
+                canonical := { recorded.canonical with attentionAttempt := some attempt }
                 stopGates :=
                   if retryExhausted then
                     addStopGate recorded.stopGates
@@ -1629,7 +1630,6 @@ batch 全 member が同じ unknown attempt のまま残る core state。
 def mixedRecoveryReadyState : State where
   active := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
-  attention := false
   held := []
   items := fun id =>
     if id = 101 then some ⟨.operatorInput, .dispatched⟩
@@ -1971,7 +1971,7 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.nextAttempt = s.nextAttempt ∧
       next.now = s.now ∧
       next.stopped = s.stopped := by
-  simp [step]
+  simp [step, State.attention, State.attentionAttemptId]
 
 /-- callback は Flow event を生まない一方、availability は成功値へ変わる。 -/
 theorem automaticReconnectCallbackIsLocal
@@ -2998,9 +2998,8 @@ theorem coreBatchAttemptInvariant_preserved
                         (step s (.sendResult activeAttempt result)).1 =
                           { recordBatchResult s selection.batch activeAttempt result with
                             active := none
-                            attention := !(result == .completed)
-                            attentionAttemptId :=
-                              if result == .completed then none else some activeAttempt
+                            canonical := { (recordBatchResult s selection.batch activeAttempt result).canonical with
+                              attentionAttempt := if result == .completed then none else some activeAttempt }
                             stopGates :=
                               if result == .completed then
                                 addStopGate
@@ -5535,7 +5534,7 @@ theorem releaseIndependent : CoreReleaseIndependent := by
       by_cases hCanStart : !s.stopped && s.active.isNone
       · have hCond : s.stopped = false ∧ s.active = none := by
           simpa using hCanStart
-        simp [projectState, hCond]
+        simp [projectState, hCond, State.attention, State.attentionAttemptId]
       · have hCond : ¬ (s.stopped = false ∧ s.active = none) := by
           intro h
           apply hCanStart
@@ -5556,7 +5555,7 @@ theorem releaseIndependent : CoreReleaseIndependent := by
       subst enabled
       simp [transition, step] at hstep
       rcases hstep with ⟨rfl, _⟩
-      simp [projectState]
+      simp [projectState, State.attention, State.attentionAttemptId]
 
 /-- RecoveryPossible の境界調査に使う通常 batch 選択。 -/
 def recoveryPossibleProbeSelection : Selection :=
@@ -5675,7 +5674,8 @@ theorem recoveryPossibleProbeStoppedBeforeSelectionFacts :
   simp [Ensemble.Flow.Eligible, Ensemble.Flow.Pending,
     Ensemble.Flow.LifecycleReady, projectState,
     recoveryPossibleProbeStoppedBeforeSelection,
-    recoveryPossibleProbeAfterArrival, step, initialState]
+    recoveryPossibleProbeAfterArrival, step, initialState, State.attention,
+    State.attentionAttemptId]
 
 /--
 arrival と selection の後に reducer が無変化の tick を無限に受け取る実行。
