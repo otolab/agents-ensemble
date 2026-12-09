@@ -10,7 +10,7 @@
 | `Event.tick` / `State.now` | 任意時刻へ代入する無 effect の実行入口。guard は使わず、後退も可能。比較時刻を `FlowComparison.now` の明示入力へ切り、実 clock・単調性を仮定しない。 |
 | `recoveryPossibleProbeStoppedStateFacts` / `recoveryPossibleProbeStoppedBeforeSelectionFacts` | 人工旧 lease / item と旧停止状態について Flow 射影の eligibility を観測。旧停止欄とイベントの退役により削除。正規 shutdown と Flow state の完全対応や到達保証はない。 |
 | `selectedThenInfiniteTickRun_valid` / `selectedThenInfiniteTickRun_neverDispatches` / `selectedThenInfiniteTickRun_keepsPendingLease` | 人工旧 lease の不変 tick suffix について CoreRun・dispatch 不在・pending と旧 stopped の保持。tick 入口の退役で削除。正規 fairness・runtime 到達の保証ではなかった。 |
-| before-start の `core.stopped := false` / 再 snapshot の `stopped := true` | 旧比較 state の仮想更新を除去。分類・identity / budget の純粋候補は保持し、旧 state 全体への依存は別途整理する。正規 shutdown / restore の受理や provider 停止は生成しない。 |
+| before-start の `core.stopped := false` / 再 snapshot の `stopped := true` | 旧比較 state の仮想更新を除去。分類・identity / budget の純粋候補は保持し、旧 state 全体への依存と active metadata の仮想更新も後続区切りで除去した。正規 shutdown / restore の受理や provider 停止は生成しない。 |
 
 正規定理 `requested_gates` / `observed_gates` / `shutdown_blocks_new_requests` は要求または観測で新規 send / reconnect / inbox select・start / hold selection を gate する局所性質。既存 lease の開始・結果を禁止しない。停止観測は毎回 `stopExecution` action を返し、mode を作らない。最初の要求 mode を保持する。固定検査は `formal/ShutdownChecks.lean` と既存 `ContractChecks.lean`。
 

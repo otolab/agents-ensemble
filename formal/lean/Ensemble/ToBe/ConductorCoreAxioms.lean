@@ -91,6 +91,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesOtherBatch
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesKeysConsistent
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownKeyStableAcrossSnapshotGeneration
+#print axioms Ensemble.ToBe.ConductorRestore.beforeStartPreservesCanonicalInput
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesItem
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartKeepsObservationAbsent
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesIdentity

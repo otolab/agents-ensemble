@@ -38,14 +38,14 @@ theorem reachableConsistent (s : State)
 theorem beforeStartRestorePreservesAttention (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.attentionAttemptId =
-      snapshot.core.attentionAttemptId := by
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.attentionAttempt =
+      snapshot.canonical.attentionAttempt := by
   rfl
 
 /-- 再 restore も入力 bridge の正規 attention を保持する。 -/
 theorem beforeStartAgainPreservesAttention (bridge : SelectedUnknownBeforeStartBridge) :
-    (restoreSelectedUnknownBeforeStartAgain bridge).core.attentionAttemptId =
-      bridge.core.attentionAttemptId := by
+    (restoreSelectedUnknownBeforeStartAgain bridge).canonical.attentionAttempt =
+      bridge.canonical.attentionAttempt := by
   rfl
 
 /-- 正規 normal の matching unknown は確認が必要な場合に attention を設定し lease を解放する。 -/

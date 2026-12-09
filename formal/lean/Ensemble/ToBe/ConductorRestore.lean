@@ -4,9 +4,9 @@ import Ensemble.ToBe.ConductorRestoreCandidates
 /-!
 # 開始未観測 snapshot の局所候補
 
-旧仮想 start / result / gate を生成する restore は inq14 で退役した。ここには純粋候補と
-未開始の整合 snapshot から旧 state を更新する比較試作だけを残す。正規 restore の受理、
-永続成功、実際の開始・結果、旧 provider の停止は保証しない。
+旧仮想 start / result / gate を生成する restore は inq14 で退役した。ここには caller の
+明示 snapshot と比較値から作る純粋候補だけを残す。正規 state は変更しない。正規 restore の
+受理、永続成功、実際の開始・結果、旧 provider の停止は保証しない。
 -/
 
 namespace Ensemble.ToBe.ConductorRestore
@@ -15,18 +15,16 @@ open Ensemble.Flow
 open Ensemble.Vocabulary Ensemble.Shared.BatchLedger
 open Ensemble.ToBe.ConductorCore
 
-attribute [local simp] Ensemble.ToBe.ConductorCore.State.attention
-  Ensemble.ToBe.ConductorCore.State.attentionAttemptId
-  unknownStartIdentity unknownAttemptKey selectedUnknownBudgetInputFor recoverySelectionCandidate
+attribute [local simp] unknownStartIdentity unknownAttemptKey selectedUnknownBudgetInputFor recoverySelectionCandidate
 
-/-- restore 関係で用いる conductor core state の略記。 -/
-abbrev CoreState := Ensemble.ToBe.ConductorCore.State
+/-- 比較 caller が明示する正規 state の値。実行状態を更新する owner ではない。 -/
+abbrev CanonicalInput := ConductorTransitionContract.ConductorState Unit (fun _ => True) Ensemble.Vocabulary.AttemptId
 
 /-- stop 時に保存された durable snapshot の抽象入力。 -/
 structure DurableSnapshot where
   /-- snapshot を作った generation。 -/
   sourceGeneration : Nat
-  core : CoreState
+  canonical : CanonicalInput
   /-- caller の比較 item view。正規 inbox からの復元や保存成功を示さない。 -/
   items : Ensemble.Vocabulary.EventId → Option Item
   selection : Ensemble.ToBe.ConductorCore.Selection
@@ -35,7 +33,7 @@ structure DurableSnapshot where
   /-- `attempt` の起点 generation。再 restore 時に同じ論理 attempt なら caller が維持する。 -/
   attemptOriginGeneration : Nat
   classification : SnapshotClass
-  /-- 選択中 logical batch の予算単位数。snapshot producer が core state と一致させる。 -/
+  /-- 選択中 logical batch の予算単位数。caller の snapshot 入力であり整合は仮定しない。 -/
   automaticBudgetUnits : Nat
   /-- 保守的に計上済みの attempt key。永続化の実装・保持はこのモデルの保証外。 -/
   chargedUnknownAttempts : List UnknownAttemptKey
@@ -71,13 +69,13 @@ theorem selectedUnknownKeyStableAcrossSnapshotGeneration
   rfl
 
 /--
-`selectedUnknown` の候補 bridge。Flow event を生成せず、未開始 lease を新 generation から
-外しつつ、pending item と batch ledger をそのまま保つ。`classification` は呼び出し側が
-unknown と判断した分類、`startObservation` は core が実際に観測した事実を表す。
+`selectedUnknown` の純粋候補。Flow event を生成せず、明示比較 item と正規 state 値を
+そのまま保持する。`classification` は呼び出し側が与えた分類、`startObservation` の
+unobserved はこの候補で開始観測を追加しないことを表す。実状態の lease は更新しない。
 -/
 structure SelectedUnknownBeforeStartBridge where
   generation : Nat
-  core : CoreState
+  canonical : CanonicalInput
   items : Ensemble.Vocabulary.EventId → Option Item
   selection : Ensemble.ToBe.ConductorCore.Selection
   identity : UnknownStartIdentity
@@ -90,18 +88,19 @@ structure SelectedUnknownBeforeStartBridge where
   chargedUnknownAttempts : List UnknownAttemptKey
   oldProviderMayContinue : Bool
 
-/-- count は core から、key は外側 metadata から作る一時的な view。 -/
+/-- count は明示正規入力から、key は外側 metadata から作る一時的な view。 -/
 def SelectedUnknownBeforeStartBridge.budget (bridge : SelectedUnknownBeforeStartBridge) : RetryBudgetLedger :=
   { batch := bridge.selection.batch
-    units := bridge.core.autoSendBudgetUnits bridge.selection.batch
+    units := ConductorTransitionContract.InboxBudget.budgetLookup
+      bridge.canonical.inbox.budget bridge.selection.batch
     charged := bridge.chargedUnknownAttempts }
 
 /--
 開始未観測 unknown を別 metadata として保持する旧候補 restore。
 旧 `recordBatchStart` を呼ばず、Flow observation を捏造しないが、
-旧 core の active metadata を更新する比較試作であり、正規実行ではない。
-正規 live budget と計上 key は変更しない。snapshot の永続保存や caller による分類・budget の
-正しさは前提であり、保証しない。
+旧 active metadata を更新せず、caller の正規 state 値をそのまま渡す純粋候補。
+正規実行や live budget / 計上 key を変更しない。snapshot の永続保存や caller による
+分類・budget の正しさは保証しない。
 -/
 def restoreSelectedUnknownBeforeStart
     (snapshot : DurableSnapshot)
@@ -109,7 +108,7 @@ def restoreSelectedUnknownBeforeStart
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id)) :
     SelectedUnknownBeforeStartBridge :=
   { generation := snapshot.sourceGeneration + 1
-    core := { snapshot.core with activeMetadata := none }
+    canonical := snapshot.canonical
     items := snapshot.items
     selection := snapshot.selection
     identity := selectedUnknownIdentity snapshot
@@ -129,7 +128,7 @@ attempt identity と計上済み key / units は caller が一緒に保存・復
 def snapshotSelectedUnknownBeforeStartBridge
     (bridge : SelectedUnknownBeforeStartBridge) : DurableSnapshot :=
   { sourceGeneration := bridge.generation
-    core := bridge.core
+    canonical := bridge.canonical
     items := bridge.items
     selection := bridge.selection
     members := bridge.identity.members
@@ -148,7 +147,15 @@ def restoreSelectedUnknownBeforeStartAgain
     bridge.classificationIsSelectedUnknown
     bridge.selectionMembersMatchIdentity
 
-/-- pending item は開始未観測 bridge の作成で dispatched に変わらない。 -/
+/-- caller の正規値は丸ごと保持する。これは実行状態の更新や restore ではない。 -/
+theorem beforeStartPreservesCanonicalInput
+    (snapshot : DurableSnapshot)
+    (classification : snapshot.classification = .selectedUnknown)
+    (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id)) :
+    (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).canonical =
+      snapshot.canonical := rfl
+
+/-- 明示された比較 item は開始未観測候補の作成で変更しない。 -/
 theorem restoreSelectedUnknownBeforeStartPreservesItem
     (snapshot : DurableSnapshot)
     (classification : snapshot.classification = .selectedUnknown)

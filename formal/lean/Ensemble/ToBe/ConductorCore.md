@@ -110,7 +110,7 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 
 `History.start_seen`、`rejected_preserves`、`start_records_request_only`、`result_preserves_ackResults` は局所定理。`HistoryChecks.lean` は blocked / shutdown / lease gate、内側拒否、effect なし unknown / ack / 同一 state restore、duplicate restore、要求と invocation、finished と ack commit、discard 成否、normal early result、同一 ID 再使用を固定検査する。ID は caller の入力のままで再使用を新たに拒否しない。固定例は到達性や一般 refinement ではない。
 
-現行の残存旧 `Event` は 4 constructor: `operation`（recoveryContinue のみ）、`recoveryConfirm`、`reconnectResult`、`automaticReconnectAvailability`。旧 reconnect の生成入口が消えたため旧 reconnect metadata は人工入力に限られるが、その結果を受ける旧入口はまだ残る。残存独立 writer は confirmation の attention と旧 reconnect 結果 / callback の availability。before-start 比較は旧 active metadata を更新する。旧 active metadata / reconnect result の退役、未分類 accept reservation の完了は未解決。
+現行の残存旧 `Event` は 4 constructor: `operation`（recoveryContinue のみ）、`recoveryConfirm`、`reconnectResult`、`automaticReconnectAvailability`。旧 reconnect の生成入口が消えたため旧 reconnect metadata は人工入力に限られるが、その結果を受ける旧入口はまだ残る。残存独立 writer は confirmation の attention と旧 reconnect 結果 / callback の availability。before-start 候補は旧 `State` を受けず、明示された正規値を変更しない。旧 active metadata / reconnect result の退役、未分類 accept reservation の完了は未解決。
 
 検証: `formal/lean` の `lake build --wfail` 146 jobs、conductor trace baseline 17 tests、公理監査 `sorryAx` なし。history 段階 `24c3fbed` 比の共通 112 宣言中 110 件不変、`inboxRestoreDuplicateIdsNoop` と `normalMatchingUnknownAttention` は `[propext, Classical.choice, Quot.sound]` から `[propext]` に減少、47 件退役・6 件追加。次の allocator 欄・旧要求退役は `d40ecf1a` 比で共通 117 件すべて公理不変、旧 `stepRecoveryConfirmPreservesCoreAttemptView` を退役し active 保持に限定した `stepRecoveryConfirmPreservesActive` を追加。旧 `CoreReleaseIndependent` は reconnect を失い recoveryContinue のみに限定。公理集合の一致は statement の同一性ではない。
 
@@ -129,6 +129,12 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 旧 `Event.discard` は人工旧 item を直接 discarded に変更し即時観測を出していた。実在 batch / reason / phase と結果のない旧 ID から正規 discard の要求や成功を捏造せず、入口と最後の旧 item status writer を削除。正規要求と matching 結果は `inboxEvent` を直接使い、成功前の確定ではない。正規固定経路 `ConductorGateTrace.lean` は失敗・再要求・成功と別 item の保持を検査する。旧 no-loss・discard・item status helper の保証と退役理由は [DiscardInvariant1127.md](../../historical/DiscardInvariant1127.md)。続けて旧 `State.items` を実除去し、`FlowComparison.items` と `DurableSnapshot.items` / before-start bridge の明示比較入力へ切り出した。`selectionMembers` / membership ID 定理は caller の lookup を受ける純粋候補であり、欠落項目を補わず到達や受理を意味しない。`projectBatchLedgerState` は旧 `State` を受け取らない。
 
 公理監査 `2c89716a` → `41cbaea9`: 共通108件中104件不変、4件で `[propext, Classical.choice, Quot.sound]` から `[propext]` に減少。9件退役・限定保持定理1件追加。`41cbaea9` → items 分離: 共通102件の公理不変、7件退役・比較用4件追加。`lake build --wfail` 150 jobs、`sorryAx` なし。公理集合は statement の同一性を示さない。
+
+### before-start 候補の旧 State 依存退役
+
+旧 `CoreState` 引数と before-start の `activeMetadata := none` を実除去。`DurableSnapshot.canonical` は caller が渡す正規 state の値、`items` は独立した比較入力であり、候補は両方をそのまま持ち運ぶだけ。`beforeStartPreservesCanonicalInput` は入力値全体の保持を示し、人工 reconnect lease も勝手に消さない固定例を置く。これは実行 state の更新、正規 restore 受理、前 state からの到達や外部 provider の停止ではない。以前の人工旧 lease を新 generation から外す比較更新は失う。classification・identity・count / key の純粋候補は維持し、欠けた source / kind / 成功を補わない。
+
+`98989543` 比で公理監査の共通106件はすべて不変、`beforeStartPreservesCanonicalInput` 1件追加。変更された statement もあるため公理集合は statement の同一性ではない。`lake build --wfail` 150 jobs、`sorryAx` なし。
 
 ### inq13: 旧 arrival 退役と残る items
 
@@ -156,7 +162,7 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 
 `ConductorRestoreCandidates.lean` の分類・identity / key・一時計上候補・selection 候補と純粋定理は維持し、旧 `State` 全体を必要としない。正規 `InboxPayload.lean` の `recoveryStartCandidate` は実入力 notice を保持し、候補構築は正規 step の受理を意味しない。正規 `inboxRestore` は実入力 batch / notice / count を使い、旧 snapshot からの変換は未確立。key 補正候補を live ledger に適用しない。
 
-`restoreSelectedUnknownBeforeStart` と再 snapshot 試作は仮想 start / result / gate を作らず、旧 active metadata を更新する比較 state であり実復元の成功ではない。旧 stopped 更新は inq17 で除去した。item / identity、開始未観測、正規 availability / budget / hold 保持などは残る。旧 history / lastAttempt / sendResults と writer、旧 `sendStarted` は inq16 で退役した。Flow 比較に必要な旧 history は明示 `FlowComparison` として与え、正規 history との整合は仮定しない。
+`restoreSelectedUnknownBeforeStart` と再 snapshot 候補は仮想 start / result / gate を作らず、旧 `State` の依存と active metadata 更新を除去した。明示された正規 state 値は lease を含め丸ごと保持し、実 restore を実行しない。旧 stopped 更新は inq17 で除去した。item / identity、候補内の開始観測非追加、正規入力の availability / budget / hold 保持などは残る。旧 history / lastAttempt / sendResults と writer、旧 `sendStarted` は inq16 で退役した。Flow 比較に必要な旧 history は明示 `FlowComparison` として与え、正規 history との整合は仮定しない。
 
 公理監査は `e89b5640` → 現行で共通 182 件すべて不変、旧名 19 件を除き before-start に限定した 3 件を追加（追加 3 件は公理なし）。`sorryAx` なし。これは statement の同一性や正規実行との同値ではない。
 

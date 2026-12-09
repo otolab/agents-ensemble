@@ -21,8 +21,8 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
 theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.available =
-      snapshot.core.available := by
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.agentAvailable =
+      snapshot.canonical.agentAvailable := by
   rfl
 
 /-- 旧分岐条件のまま、明示 reconnect は一致時だけ availability を書き換える。 -/
@@ -120,8 +120,8 @@ theorem legacyStepPreservesBudget (s : State) (event : Event) :
 theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.inbox.budget =
-      snapshot.core.canonical.inbox.budget := by
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.inbox.budget =
+      snapshot.canonical.inbox.budget := by
   rfl
 
 /-- 残存旧 event は正規 hold 全体を変更しない。 -/
@@ -151,14 +151,14 @@ theorem otherEventsPreserveHold (s : State) (event : Event) :
 theorem beforeStartPreservesHold (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.hold =
-      snapshot.core.canonical.hold := by
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.hold =
+      snapshot.canonical.hold := by
   rfl
 
 /-- 開始未観測の再 restore でも、同じ正規 hold を保持する。 -/
 theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStartBridge) :
-    (restoreSelectedUnknownBeforeStartAgain bridge).core.canonical.hold =
-      bridge.core.canonical.hold := by
+    (restoreSelectedUnknownBeforeStartAgain bridge).canonical.hold =
+      bridge.canonical.hold := by
   simp [restoreSelectedUnknownBeforeStartAgain, snapshotSelectedUnknownBeforeStartBridge,
     restoreSelectedUnknownBeforeStart]
 
@@ -276,10 +276,10 @@ private def sharedBudgetContainer : State := { markerStarted with canonical := s
 /- snapshot count と live count が異なる人工入力でも before-start は key 補正を適用しない。
    純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/
 private def legacyBudgetSnapshot : DurableSnapshot :=
-  let core := recoveryPossibleProbeAfterSelection
+  let canonical := { initialState.canonical with lease := some (.reconnect 55) }
   { sourceGeneration := 0
-    core := { core with canonical := { core.canonical with inbox := { core.canonical.inbox with
-      budget := ConductorTransitionContract.InboxBudget.budgetSet core.canonical.inbox.budget 7 2 } } }
+    canonical := { canonical with inbox := { canonical.inbox with
+      budget := ConductorTransitionContract.InboxBudget.budgetSet canonical.inbox.budget 7 2 } }
     items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none
     selection := recoveryPossibleProbeSelection
     members := [⟨7, .worker⟩]
@@ -291,8 +291,9 @@ private def legacyBudgetSnapshot : DurableSnapshot :=
     oldProviderMayContinue := true }
 private def legacyBudgetBefore := restoreSelectedUnknownBeforeStart legacyBudgetSnapshot rfl (by decide)
 #guard (restoreRetryBudgetLedger legacyBudgetSnapshot).units == 9
-#guard legacyBudgetBefore.core.autoSendBudgetUnits 7 == 2
+#guard ConductorTransitionContract.InboxBudget.budgetLookup legacyBudgetBefore.canonical.inbox.budget 7 == 2
 #guard legacyBudgetBefore.chargedUnknownAttempts == []
+#guard match legacyBudgetBefore.canonical.lease with | some (.reconnect 55) => true | _ => false
 #guard match legacyBudgetBefore.items 7 with | some ⟨.worker, .pending⟩ => true | _ => false
 #guard (selectionMembers legacyBudgetSnapshot.items ⟨[7, 99], .scheduled, 7, none⟩).map (·.id) == [7]
 private def itemComparison : FlowComparison := {
