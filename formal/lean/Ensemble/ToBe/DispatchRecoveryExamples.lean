@@ -825,6 +825,69 @@ theorem bothArriveWhileCancelWaiting : traceOK both0 [
   (.result 5 501 .finished, both5), (.ackCommitted 5, both6), (.releaseHold, both7),
   (.start interruptedRequest 101 102, both8)] = true := by decide
 
+/- 短い整合更新中の到着は cancel ではなく、区間終了後に現在の send を選ぶ。 -/
+private def checkedDispatch : Transition := fun s e t => edgeOK s e t = true
+private def deferred0 : DeferredInterruptView := ⟨o1, some .settling, [], [], []⟩
+private def deferred1 : DeferredInterruptView := { deferred0 with arrivals := [30], pending := [30] }
+private def deferred2 : DeferredInterruptView := { deferred1 with dispatch := o2, updating := none }
+private def deferredNoSend : DeferredInterruptView := { deferred2 with pending := [], applied := [(30, none)] }
+private def deferredCurrent : DeferredInterruptView := { deferred2 with dispatch := o3 }
+private def deferredOnB : DeferredInterruptView := { deferredCurrent with
+  dispatch := o4, pending := [], applied := [(30, some (2, 201))] }
+
+theorem deferAfterSettlingWithoutSend :
+    DeferredInterruptStep checkedDispatch deferred0 (.arrive 30) deferred1 ∧
+    DeferredInterruptStep checkedDispatch deferred1 (.commit (.interruptConfirmed 1 101 20)) deferred2 ∧
+    DeferredInterruptStep checkedDispatch deferred2 (.apply 30 none) deferredNoSend ∧
+    deferred1.dispatch = deferred0.dispatch ∧ deferred1.applied = [] := by
+  simp only [DeferredInterruptStep, checkedDispatch, deferred0, deferred1, deferred2,
+    deferredNoSend, CurrentSend]
+  decide
+
+theorem deferTargetsCurrentSend :
+    DeferredInterruptStep checkedDispatch deferred2 (.advance (.start bNormal 0 201)) deferredCurrent ∧
+    DeferredInterruptStep checkedDispatch deferredCurrent (.apply 30 (some (2, 201))) deferredOnB ∧
+    deferredOnB.dispatch.lease = some (.send 2 201) := by
+  unfold DeferredInterruptStep checkedDispatch
+  decide
+
+theorem deferredRejectsOldAttempt :
+    ¬ DeferredInterruptStep checkedDispatch deferredCurrent (.apply 30 (some (1, 101))) deferredOnB := by
+  unfold DeferredInterruptStep checkedDispatch
+  decide
+
+theorem deferredCannotApplyInsideUpdate :
+    ¬ DeferredInterruptStep checkedDispatch deferred1 (.apply 30 (some (1, 101))) deferredOnB := by
+  unfold DeferredInterruptStep checkedDispatch
+  decide
+
+private def falseImmediateInterrupt : DeferredInterruptView := { deferred1 with dispatch := o2 }
+theorem arrivalIsNotImmediateInterrupt :
+    ¬ DeferredInterruptStep checkedDispatch deferred0 (.arrive 30) falseImmediateInterrupt := by
+  unfold DeferredInterruptStep checkedDispatch
+  decide
+
+theorem receiptCannotBeDisplayedAsInterrupted :
+    ¬ DeferredPresentationHonest deferred1 (fun _ => .interrupted) := by
+  intro honest
+  exact honest.1 30 (by decide) rfl
+
+private def startDeferred0 : DeferredInterruptView := ⟨o0, some .starting, [], [], []⟩
+private def startDeferred1 : DeferredInterruptView := { startDeferred0 with arrivals := [30], pending := [30] }
+private def startDeferred2 : DeferredInterruptView := { startDeferred1 with dispatch := o1, updating := none }
+private def twoRequests : View := { o1 with
+  interruptRequests := o1.interruptRequests ++ [(1, 101, 30)], orderBarriers := [(1, 20), (1, 30)] }
+private def startDeferred3 : DeferredInterruptView := { startDeferred2 with
+  dispatch := twoRequests, pending := [], applied := [(30, some (1, 101))] }
+
+theorem deferDuringStartingUpdate :
+    DeferredInterruptStep checkedDispatch startDeferred0 (.arrive 30) startDeferred1 ∧
+    DeferredInterruptStep checkedDispatch startDeferred1 (.commit (.cancelRequested 1 101 20)) startDeferred2 ∧
+    DeferredInterruptStep checkedDispatch startDeferred2 (.apply 30 (some (1, 101))) startDeferred3 := by
+  simp only [DeferredInterruptStep, checkedDispatch, startDeferred0, startDeferred1,
+    startDeferred2, startDeferred3, CurrentSend]
+  decide
+
 /-- 中断結果が自動 reconnect の結果より先でも、操作は相関された lease で決着する。 -/
 private def autoInterrupt1 : View := { o0 with
   activeReconnect := some (.automatic, 77, 1, 101), reconnectOperations := [77] }

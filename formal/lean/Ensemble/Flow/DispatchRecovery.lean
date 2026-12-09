@@ -5,8 +5,8 @@ import Ensemble.Vocabulary
 ADR 0098 / 0099 と Issue #1117 の判断を記す将来契約。状態は保存形式や reducer ではなく、
 同じ batch と attempt を追うための観測 view である。既存 Flow の旧 replay 条件とは未接続。
 先行 hold 解除後も interrupt 先行と元順序の責務を保持する。短い整合更新は operator の許容を受けた
-conductor の設計判断であり、具体 trace の operator 承認を意味しない。区間中の受付挙動と保存済み
-interrupt 保留の restart は、この作業指示では未反映である。
+conductor の設計判断であり、具体 trace の operator 承認を意味しない。区間中の interrupt は受理・保持し、
+区間終了後に適用する。保存済み interrupt 保留の restart は、この同一 process view では扱わない。
 provider 内部の進行、外部副作用の一回性、最終配信、有限時間内の進行は保証しない。
 同一 process の稼働中 view であり、shutdown や crash の遷移、ack 前 crash 後に結果不明として
 復旧する ADR 0088 の経路は扱わない。`other` はこの範囲内の他事象である。
@@ -384,6 +384,145 @@ def InterruptOrderPreserved (step : Transition) : Prop :=
 def InterruptPrecedesRedispatch (step : Transition) : Prop :=
   ∀ s t request source attempt, step s (.start request source attempt) t →
     ∀ interrupt, (request.batch, interrupt) ∉ s.orderBarriers
+
+/-!
+### 短い整合更新中に受理した interrupt
+
+到着記録は更新時点の attempt 相関や cancel ではない。以下はこの境界だけを見る抽象 view であり、
+汎用入力 queue、保存形式、lock 方式、区間長を指定しない。`applied` は既存選択への引渡しの記録で、
+選択・送信・最終配信を意味しない。
+-/
+
+inductive InterruptUpdate where
+  | starting
+  | settling
+  deriving DecidableEq
+
+structure DeferredInterruptView where
+  dispatch : View
+  updating : Option InterruptUpdate
+  arrivals : List EventId
+  pending : List EventId
+  /-- 適用時の send。none は進行中 send がなく、古い attempt を cancel しない。 -/
+  applied : List (EventId × Option (BatchId × AttemptId))
+  deriving DecidableEq
+
+inductive DeferredInterruptEvent where
+  | begin (kind : InterruptUpdate)
+  | arrive (input : EventId)
+  | commit (event : Event)
+  | apply (input : EventId) (target : Option (BatchId × AttemptId))
+  | advance (event : Event)
+  deriving DecidableEq
+
+abbrev DeferredInterruptTransition := DeferredInterruptView → DeferredInterruptEvent →
+  DeferredInterruptView → Prop
+
+/-- 適用時点の send だけを対象にする。reconnect lease は古い send ではない。 -/
+def CurrentSend (s : View) : Option (BatchId × AttemptId) :=
+  match s.lease with
+  | some (.send batch attempt) => some (batch, attempt)
+  | _ => none
+
+/--
+受理時には保留を追加するだけで dispatch を変えず、即時中断を観測しない。適用は区間外に限り、
+その時点の send と相関して既存の cancel 開始規則に渡す。send がなければ cancel せず既存選択へ渡す。
+commit で underlying の一段を反映するまで到着以外を挟まない。`advance` は区間外の通常事象である。
+-/
+def DeferredInterruptStep (dispatchStep : Transition) : DeferredInterruptTransition := fun s e t =>
+  match e with
+  | .begin kind => s.updating = none ∧ t = { s with updating := some kind }
+  | .arrive input => s.updating ≠ none ∧ input ∉ s.arrivals ∧
+      t = { s with arrivals := s.arrivals ++ [input], pending := s.pending ++ [input] }
+  | .commit event =>
+      (match s.updating, event with
+       | some .starting, .cancelRequested _ _ _ => True
+       | some .settling, .interruptConfirmed _ _ _ => True
+       | _, _ => False) ∧
+      dispatchStep s.dispatch event t.dispatch ∧
+      t = { s with dispatch := t.dispatch, updating := none }
+  | .apply input target =>
+      s.updating = none ∧ input ∈ s.pending ∧ target = CurrentSend s.dispatch ∧
+      (match target with
+       | some (batch, attempt) => dispatchStep s.dispatch (.cancelRequested batch attempt input) t.dispatch
+       | none => t.dispatch = s.dispatch) ∧
+      t = { s with
+        dispatch := t.dispatch, pending := s.pending.erase input,
+        applied := s.applied ++ [(input, target)] }
+  | .advance event => s.updating = none ∧ dispatchStep s.dispatch event t.dispatch ∧
+      t = { s with dispatch := t.dispatch }
+
+/-- 到着時は dispatch・適用履歴を変えず、入力を保留に記録する。 -/
+theorem deferredArrivalRetained {dispatchStep : Transition} {s t : DeferredInterruptView}
+    {input : EventId} (h : DeferredInterruptStep dispatchStep s (.arrive input) t) :
+    t.dispatch = s.dispatch ∧ t.updating = s.updating ∧
+      t.pending = s.pending ++ [input] ∧ t.applied = s.applied ∧ input ∈ t.arrivals := by
+  rcases h with ⟨_, _, rfl⟩
+  simp
+
+/-- 適用は整合更新の終了後で、対象は適用時点の send に限る。 -/
+theorem deferredApplicationCorrelated {dispatchStep : Transition} {s t : DeferredInterruptView}
+    {input : EventId} {target : Option (BatchId × AttemptId)}
+    (h : DeferredInterruptStep dispatchStep s (.apply input target) t) :
+    s.updating = none ∧ input ∈ s.pending ∧ target = CurrentSend s.dispatch :=
+  ⟨h.1, h.2.1, h.2.2.1⟩
+
+/-- 表示の意味だけを分類し、具体的な文言や UI 実装は定めない。 -/
+inductive InterruptPresentation where
+  | notShown | received | deferred | interrupted
+  deriving DecidableEq
+
+/-- 保留中の受理を中断済みと表示せず、中断表示には相関済みの結果観測を要求する。 -/
+def DeferredPresentationHonest (s : DeferredInterruptView)
+    (shown : EventId → InterruptPresentation) : Prop :=
+  (∀ input, input ∈ s.pending → shown input ≠ .interrupted) ∧
+  (∀ input, input ∈ s.arrivals → shown input = .interrupted → ∃ batch attempt,
+    (batch, attempt, input) ∈ s.dispatch.interruptRequests ∧
+      .sendResult batch attempt .interrupted ∈ s.dispatch.observations)
+
+theorem deferredReceiptIsNotInterrupted {dispatchStep : Transition} {s t : DeferredInterruptView}
+    {input : EventId} {shown : EventId → InterruptPresentation}
+    (arrival : DeferredInterruptStep dispatchStep s (.arrive input) t)
+    (honest : DeferredPresentationHonest t shown) : shown input ≠ .interrupted := by
+  have retained := deferredArrivalRetained arrival
+  apply honest.1 input
+  rw [retained.2.2.1]
+  simp
+
+/-- 他の契約が対象 attempt への cancel 開始を許すなら、区間終了後の適用経路がある。
+これは scheduler の公平性や進行時間の保証ではない。 -/
+def DeferredApplyOpportunity (dispatchStep : Transition) (step : DeferredInterruptTransition) : Prop :=
+  ∀ s input, s.updating = none → input ∈ s.pending →
+    (match CurrentSend s.dispatch with
+     | some (batch, attempt) => ∃ t, dispatchStep s.dispatch (.cancelRequested batch attempt input) t
+     | none => True) →
+    ∃ t, step s (.apply input (CurrentSend s.dispatch)) t
+
+theorem deferredApplicationAvailable (dispatchStep : Transition) :
+    DeferredApplyOpportunity dispatchStep (DeferredInterruptStep dispatchStep) := by
+  intro s input idle pending possible
+  cases current : CurrentSend s.dispatch with
+  | none =>
+      refine ⟨{ s with
+        pending := s.pending.erase input, applied := s.applied ++ [(input, none)] }, ?_⟩
+      simp [DeferredInterruptStep, idle, pending, current]
+  | some pair =>
+      obtain ⟨batch, attempt⟩ := pair
+      simp [current] at possible
+      rcases possible with ⟨dispatchAfter, step⟩
+      refine ⟨{ s with
+        dispatch := dispatchAfter, pending := s.pending.erase input,
+        applied := s.applied ++ [(input, some (batch, attempt))] }, ?_⟩
+      simp [DeferredInterruptStep, idle, pending, current, step]
+
+/--
+同一 process 内の実行に対する進行の約束。区間中に保持した入力は、その区間が終了した後に
+いつか適用される。区間が終了しない実行や process 停止・再起動はこの条件の対象外。
+`DeferredInterruptStep` 単独から公平性や本条件の成立を証明したものではない。
+-/
+def DeferredAppliedAfterWindow (states : Nat → DeferredInterruptView) : Prop :=
+  ∀ n k input, n ≤ k → (states n).updating ≠ none → input ∈ (states n).pending →
+    (states k).updating = none → ∃ m target, k ≤ m ∧ (input, target) ∈ (states m).applied
 
 /-- 明示解除以外では hold を自動解除しない。 -/
 def HoldPersists (step : Transition) : Prop :=

@@ -30,7 +30,9 @@ operator の意図は、失敗した指示を自動的に再実行すること�
 
 cancel 待ち中に既存の明示手段で hold が解除された場合、その解除は有効であり、後から中断を確認したことを理由に hold を再設定・再解除しない。hold の状態と B を A より先に扱う順序責務は別に保持する。既に解除済みの中断 batch と後から確認された中断 batch は、双方を保持して元順に統合し、通常後続より先に戻す。順序責務は対応する interrupt 入力の開始など、根拠ある処理で解消する。これらは具体的な race trace への operator の個別承認を意味しない。
 
-短い整合区間中の interrupt 受付と、保存済み interrupt 保留の restart は別の境界であり、[Issue の後続判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173)・[restart の判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)を本節の同一 process view の証明とは混同しない。
+[inq-6 の operator 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173)により、短い整合区間中に届いた interrupt は受理・保持し、区間終了後に適用する（`defer_application`）。受理は即時中断ではなく、そのように表示しない。到着時の記録と、適用時の対象 attempt の相関を分ける。適用前に状態が変わった場合はその時点の send を対象とし、古い attempt を無条件に cancel しない。進行中 send がないときは古い send を cancel せず既存の選択に渡す。受付順について新しい LIFO / FIFO 規則は設けない。
+
+保存済み interrupt 保留の restart は、区間中の受理とは別の境界であり、同一 process view では扱わない。関連する [Issue の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)と作業指示の調整は別に確認する。
 
 ### 保留 batch の再 dispatch
 

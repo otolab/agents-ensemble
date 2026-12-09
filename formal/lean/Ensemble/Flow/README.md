@@ -37,7 +37,11 @@
 
 cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、従来の選択に委ねる。現行 TS の `selectDispatchBatchCore` は operator source を優先し、選択された同 source の queue 順を保って byte 上限までまとめるが、これは将来契約との適合証明ではない。`bothArriveWhileCancelWaiting` は同一 batch になった一例であり、すべての到着順・サイズ・選択の証明ではない。
 
-短い更新区間中の受付挙動と、保存済み interrupt 保留の restart はこの同一 process view に未反映。それぞれの [Issue 後続判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173) / [restart 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)と本作業指示の調整が必要である。現行 runtime / 下部との適合、異なる上部 view の trace 接続は未証明。
+[inq-6 の `defer_application` 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173)は `DeferredInterruptStep` に反映した。短い更新区間中の到着は受理・保持し dispatch を変えず、区間終了後に `CurrentSend` を評価して適用する。現在 send がなければ古い attempt を cancel せず既存選択への引渡しを記録する。`DeferredPresentationHonest` は受理中を中断済みと表示せず、中断表示に相関した結果観測を要求する。`DeferredAppliedAfterWindow` は同一 process 内で区間が終了した後の適用を要求する進行の文面であり、`DeferredInterruptStep` 単独からの公平性・進行証明ではない。`deferredApplicationAvailable` は対応する cancel 開始が可能な場合の条件付き機会を示す。これらは汎用 queue・runtime lock・具体的な時間を規定せず、選択や送信の完了を保証しない。
+
+`deferDuringStartingUpdate` と `deferAfterSettlingWithoutSend` / `deferTargetsCurrentSend` は開始・結果確定の各更新中に届く例。`deferredRejectsOldAttempt`、`deferredCannotApplyInsideUpdate`、`arrivalIsNotImmediateInterrupt`、`receiptCannotBeDisplayedAsInterrupted` は古い対象・早すぎる適用・誤表示の負例である。有限例は全上部述語の同時成立や実装到達性を意味しない。
+
+保存済み interrupt 保留の restart は区間受付と別の境界であり、この同一 process view では扱わない。[Issue の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)と本作業指示の調整は別に確認する。現行 runtime / 下部との適合、異なる上部 view の trace 接続は未証明。
 
 ## SessionResume（#1031）
 
