@@ -1,5 +1,12 @@
 # @agents-ensemble/core
 
+## 0.29.2
+
+### Patch Changes
+
+- 20dce5a: Align Pi compaction checkpoints with the cut boundary, carry forward prior summaries, and add configurable work references and diagnostics.
+- 01df60d: Fix builtin Pi model judge dispatch selection after compaction and ignore later user messages for direct tool calls.
+
 ## 0.29.1
 
 ### Patch Changes

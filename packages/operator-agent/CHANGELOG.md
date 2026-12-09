@@ -1,5 +1,14 @@
 # @agents-ensemble/operator-agent
 
+## 0.9.2
+
+### Patch Changes
+
+- 20dce5a: Align Pi compaction checkpoints with the cut boundary, carry forward prior summaries, and add configurable work references and diagnostics.
+- Updated dependencies [20dce5a]
+- Updated dependencies [01df60d]
+  - @agents-ensemble/core@0.29.2
+
 ## 0.9.1
 
 ### Patch Changes
