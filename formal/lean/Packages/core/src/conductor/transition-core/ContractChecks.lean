@@ -133,6 +133,7 @@ def verticalCompleted := (stepConductor verticalInvoked
 /-- 外部 ack の失敗と成功を明示入力し、同じ正規 state の経路で処理する。 -/
 def verticalAckRetry := (stepConductor verticalCompleted
   (.inboxEvent (.ackResult 21 false) false none none)).state
+/-- 失敗後に外部から成功を受け取り、対象 batch を確定する例。 -/
 def verticalAckCommitted := (stepConductor verticalAckRetry
   (.inboxEvent (.ackResult 21 true) false none none)).state
 #guard verticalAckRetry.inbox.gates == [⟨21, .ack⟩]

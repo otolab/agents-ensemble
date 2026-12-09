@@ -47,6 +47,27 @@ inductive StopGateKind where
   | sizeBlocked
   deriving DecidableEq
 
+/-- 旧理由を正規 inbox が保持する同じ理由へ写す。受理条件は判定しない。 -/
+def StopGateKind.toReason : StopGateKind → ConductorTransitionContract.InboxBudget.Reason
+  | .ackPending => .ack
+  | .retryExhausted => .budget
+  | .sizeBlocked => .size
+
+/-- 正規 inbox の理由を旧 gate 語彙として読む。 -/
+def StopGateKind.ofReason : ConductorTransitionContract.InboxBudget.Reason → StopGateKind
+  | .ack => .ackPending
+  | .budget => .retryExhausted
+  | .size => .sizeBlocked
+
+/-- 旧理由からの往復は全 constructor について同一。 -/
+@[simp] theorem StopGateKind.ofReason_toReason (kind : StopGateKind) :
+    StopGateKind.ofReason kind.toReason = kind := by cases kind <;> rfl
+
+/-- 正規理由からの往復は全 constructor について同一。 -/
+@[simp] theorem StopGateKind.toReason_ofReason
+    (reason : ConductorTransitionContract.InboxBudget.Reason) :
+    (StopGateKind.ofReason reason).toReason = reason := by cases reason <;> rfl
+
 /-- inbox gate は全体に作用するが、発生理由と所有 batch を保持する。 -/
 structure StopGate where
   batch : Ensemble.Vocabulary.BatchId
@@ -131,7 +152,7 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   active : Option Active
-  /-- availability・hold flag・attention の所在。lease 等の整合は仮定しない。 -/
+  /-- availability・hold flag・attention・discard の所在。lease や gate 等の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
@@ -147,8 +168,6 @@ structure State where
   autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat
   /-- inbox 全体にかかる停止 gate。batch ごとの retry count とは別状態。 -/
   stopGates : List StopGate := []
-  /-- discard の永続化結果を待つ pending gate projection。 -/
-  pendingDiscard : Option (Ensemble.Vocabulary.BatchId × StopGateKind) := none
   now : Time
   stopped : Bool
 
@@ -161,6 +180,36 @@ structure State where
 /-- 旧 attention 名は正規 attempt を読むだけであり、Bool の独立保存はない。 -/
 def State.attentionAttemptId (s : State) : Option AttemptId := s.canonical.attentionAttempt
 def State.attention (s : State) : Bool := s.attentionAttemptId.isSome
+
+/-- discard の旧名は正規 inbox の保存欄を語彙変換して読む。 -/
+def State.pendingDiscard (s : State) : Option (Ensemble.Vocabulary.BatchId × StopGateKind) :=
+  s.canonical.inbox.discard.map fun gate => (gate.batch, StopGateKind.ofReason gate.reason)
+
+/-- 他の状態を保持して正規 inbox の discard 欄だけを更新する。受理は判定しない。 -/
+@[simp] def State.withPendingDiscard (s : State)
+    (pending : Option (Ensemble.Vocabulary.BatchId × StopGateKind)) : State :=
+  { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
+      discard := pending.map fun (batch, kind) => ⟨batch, kind.toReason⟩ } } }
+
+/-- 旧語彙で入力した値は正規欄から損失なく読める。 -/
+@[simp] theorem State.pendingDiscard_withPendingDiscard
+    (s : State) (pending : Option (Ensemble.Vocabulary.BatchId × StopGateKind)) :
+    (s.withPendingDiscard pending).pendingDiscard = pending := by
+  cases pending with
+  | none => rfl
+  | some p => cases p with | mk batch kind => cases kind <;> rfl
+
+/-- 正規欄を旧語彙に読み直しても、任意の理由と batch は失われない。 -/
+theorem State.pendingDiscard_readBack (s : State) :
+    (s.withPendingDiscard s.pendingDiscard).canonical.inbox.discard =
+      s.canonical.inbox.discard := by
+  cases h : s.canonical.inbox.discard with
+  | none => simp [State.withPendingDiscard, State.pendingDiscard, h]
+  | some gate =>
+      cases gate with
+      | mk batch reason =>
+          cases reason <;> simp [State.withPendingDiscard, State.pendingDiscard, h,
+            StopGateKind.ofReason, StopGateKind.toReason]
 
 /-- 他の正規欄を保持し、観測済みの attempt または解除を設定する。 -/
 @[simp] def State.withAttentionAttempt (s : State) (attempt : Option AttemptId) : State :=
@@ -359,7 +408,6 @@ def initialState : State where
   nextAttempt := 0
   autoSendBudgetUnits := fun _ => 0
   stopGates := []
-  pendingDiscard := none
   now := 0
   stopped := false
 
@@ -390,19 +438,18 @@ def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
           s.pendingDiscard.isSome then
         (s, [])
       else
-        ({ s with pendingDiscard := some (batch, kind) },
+        (s.withPendingDiscard (some (batch, kind)),
           [.action (.persistBatchDiscard batch kind ids)])
   | .discardResult batch kind ids committed =>
       if s.pendingDiscard != some (batch, kind) ||
           ⟨batch, kind⟩ ∉ s.stopGates then
         (s, [])
       else if committed then
-        ({ s with
-          pendingDiscard := none
+        ({ s.withPendingDiscard none with
           stopGates := removeStopGate s.stopGates batch kind
         }, [.observation (.inboxDiscarded batch ids)])
       else
-        ({ s with pendingDiscard := none },
+        (s.withPendingDiscard none,
           [.action (.notifyOperator .discardFailed batch)])
 
 /--

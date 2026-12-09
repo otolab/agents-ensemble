@@ -54,7 +54,7 @@
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
-#1127 の内部移行として旧草案の availability・hold flag・attention を正規 `ConductorState` に集約した。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。inq-7 は hold 解除後の旧 held を保持し、inq-8 は旧 Bool / Option 不整合 state の保証を除く。旧 held / active と内側の held payload / lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。inq-9 により旧未分類 result constructor・分岐と分岐内 writer を除去し、開始前 matching normal result は正規入口で受理する。旧 schedule と正規 lease は未接続であり、旧 lease から結果を生成しない。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
+#1127 の内部移行として旧草案の availability・hold flag・attention・pending discard を正規 `ConductorState` に集約した。pending discard の旧 batch / reason は正規 `inbox.discard` と可逆に対応するが、旧 gate と正規 inbox gate / batch の整合は仮定しない。旧入口の自動 availability は inq-2 に従い lease / attempt との相関を要求せず値を更新する。inq-7 は hold 解除後の旧 held を保持し、inq-8 は旧 Bool / Option 不整合 state の保証を除く。旧 held / active / stopGates と内側の held payload / lease / inbox phase / gate の整合や、旧 step の受理一本化は未主張。旧 gate の任意 state 更新と正規 phase guard を同一受理とみなさない。inq-9 により旧未分類 result constructor・分岐と分岐内 writer を除去し、開始前 matching normal result は正規入口で受理する。旧 schedule と正規 lease は未接続であり、旧 lease から結果を生成しない。詳細は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況)。
 
 ### 状態・入力・観測の責務
 

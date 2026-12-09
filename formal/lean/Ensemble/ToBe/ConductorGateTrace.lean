@@ -75,16 +75,59 @@ theorem committedDiscardRemovesOwnedGate (s : State) (batch : Ensemble.Vocabular
   simp [stepInboxGate, hPending, hGate]
 
 /- 結果 event のない任意の合成 state で旧 gate の局所条件を検査する。到達性は主張しない。 -/
+/-- 旧 gate の局所条件を確認する、到達性を仮定しない入力。 -/
 private def gateFixture : State :=
   { initialState with stopGates := [⟨7, .ackPending⟩, ⟨7, .retryExhausted⟩, ⟨8, .sizeBlocked⟩] }
 #guard (stepInboxGate gateFixture (.deliveryAckResult 7 false)).1.stopGates == gateFixture.stopGates
 #guard (stepInboxGate gateFixture (.deliveryAckResult 7 false)).2 ==
   [.action (.retryDeliveryAck 7), .action (.notifyOperator .ackPending 7)]
 #guard (stepInboxGate gateFixture (.deliveryAckResult 7 true)).1.stopGates == [⟨8, .sizeBlocked⟩]
+/-- 合成 state 上で discard の外部結果を待つ例。 -/
 private def discardPending := (stepInboxGate gateFixture (.discardRequested 8 .sizeBlocked [8])).1
 #guard discardPending.pendingDiscard == some (8, .sizeBlocked)
+#guard discardPending.canonical.inbox.discard == some ⟨8, .size⟩
 #guard (stepInboxGate discardPending (.discardResult 8 .sizeBlocked [8] true)).1.stopGates ==
   [⟨7, .ackPending⟩, ⟨7, .retryExhausted⟩]
+#guard (stepInboxGate discardPending (.discardResult 8 .sizeBlocked [8] false)).1.canonical.inbox.discard.isNone
+#guard (stepInboxGate discardPending (.discardResult 8 .sizeBlocked [8] false)).2 ==
+  [.action (.notifyOperator .discardFailed 8)]
+#guard (stepInboxGate discardPending (.discardResult 7 .retryExhausted [7] true)).1.canonical.inbox.discard ==
+  some ⟨8, .size⟩
+#guard (stepInboxGate discardPending (.discardRequested 7 .retryExhausted [7])).2.isEmpty
+/- 旧 gate のみを持つこの合成 state は正規 batch を持たない。両入口の受理は異なる。 -/
+#guard (ConductorTransitionContract.stepConductor gateFixture.canonical
+  (.inboxEvent (.discard 8 .size) false none none)).state.inbox.discard.isNone
+/-- 正規欄の任意の ack 理由も旧 reader では情報を失わない。 -/
+private def arbitraryCanonicalDiscard := gateFixture.withPendingDiscard (some (12, .ackPending))
+#guard arbitraryCanonicalDiscard.canonical.inbox.discard == some ⟨12, .ack⟩
+#guard arbitraryCanonicalDiscard.pendingDiscard == some (12, .ackPending)
+
+/-- 旧 initial から gate 入力を二回与え、唯一の正規 discard 欄へ設定する例。 -/
+private def reachableGate := (step initialState (.inboxGate (.sizePreflightBlocked 8))).1
+/-- 上の旧 gate に対応する discard を要求した状態。 -/
+private def reachablePending :=
+  (step reachableGate (.inboxGate (.discardRequested 8 .sizeBlocked []))).1
+#guard reachablePending.pendingDiscard == some (8, .sizeBlocked)
+#guard reachablePending.canonical.inbox.discard == some ⟨8, .size⟩
+
+/-- 実到達性を仮定しない ready batch。旧 gate の入力と正規 phase guard を比較する。 -/
+private def readyBatchFixture : State :=
+  { initialState with canonical := { initialState.canonical with
+      inbox := { initialState.canonical.inbox with batches := [
+        { id := 8, items := [], exempt := false, phase := .ready, units := 0 }] } } }
+#guard (stepInboxGate readyBatchFixture (.sizePreflightBlocked 8)).1.stopGates == [⟨8, .sizeBlocked⟩]
+#guard (ConductorTransitionContract.stepConductor readyBatchFixture.canonical
+  (.inboxEvent (.sizeResult 8 false) false none none)).state.inbox.gates.isEmpty
+/-- 旧・正規の理由と batch を揃えても ready phase は正規 discard を拒否する。 -/
+private def readyDiscardFixture : State :=
+  { readyBatchFixture with
+    stopGates := [⟨8, .sizeBlocked⟩]
+    canonical := { readyBatchFixture.canonical with
+      inbox := { readyBatchFixture.canonical.inbox with gates := [⟨8, .size⟩] } } }
+#guard (stepInboxGate readyDiscardFixture (.discardRequested 8 .sizeBlocked [8])).1.pendingDiscard ==
+  some (8, .sizeBlocked)
+#guard (ConductorTransitionContract.stepConductor readyDiscardFixture.canonical
+  (.inboxEvent (.discard 8 .size) false none none)).state.inbox.discard.isNone
 
 /-- main reducer の event と、同じ一段から得る observation 列。 -/
 def reducerTraceEntry (s : State) (event : Event) :

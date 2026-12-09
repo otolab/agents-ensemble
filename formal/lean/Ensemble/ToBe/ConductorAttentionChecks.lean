@@ -15,16 +15,21 @@ open Ensemble.ToBe.ConductorRestore
 /-- 新 state は不整合な Bool / Option の組を表現しない。 -/
 def AttentionConsistent (s : State) : Prop := s.attention = s.attentionAttemptId.isSome
 
+/-- 新 state の任意値は attention の型上の整合性を満たす。 -/
 theorem attentionConsistent (s : State) : AttentionConsistent s := rfl
 
+/-- 初期 state も型上の整合性を満たす。 -/
 theorem initialConsistent : AttentionConsistent initialState := attentionConsistent _
 
+/-- 任意の旧 event 後も型上の整合性を満たす。 -/
 theorem stepConsistent (s : State) (event : Event) :
     AttentionConsistent (step s event).1 := attentionConsistent _
 
+/-- 有限実行の終点も型上の整合性を満たす。 -/
 theorem runConsistent (s t : State) (trace : List (Event × List CoreObservation))
     (_run : CoreRun transition s trace t) : AttentionConsistent t := attentionConsistent _
 
+/-- 旧 initial からの到達先も型上の整合性を満たす。 -/
 theorem reachableConsistent (s : State)
     (_reachable : CoreReachable (fun state => state = initialState) transition s) :
     AttentionConsistent s := attentionConsistent _

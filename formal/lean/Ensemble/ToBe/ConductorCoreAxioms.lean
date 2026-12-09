@@ -8,7 +8,11 @@ import Ensemble.ToBe
 実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
 -/
 
-/-! ConductorCore: 129 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+/-! ConductorCore: 133 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+#print axioms Ensemble.ToBe.ConductorCore.StopGateKind.ofReason_toReason
+#print axioms Ensemble.ToBe.ConductorCore.StopGateKind.toReason_ofReason
+#print axioms Ensemble.ToBe.ConductorCore.State.pendingDiscard_withPendingDiscard
+#print axioms Ensemble.ToBe.ConductorCore.State.pendingDiscard_readBack
 #print axioms Ensemble.ToBe.ConductorCore.projectValidReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectStaleReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectSuccessHasExplicitLease
@@ -200,8 +204,8 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.inboxGatePreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttention
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.inboxGatePreservesCanonicalExceptDiscard
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionAndDiscard
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
