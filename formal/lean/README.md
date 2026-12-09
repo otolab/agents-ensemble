@@ -47,10 +47,13 @@
 
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `Spec.lean` | 抽象仕様と性質の文面 | 前 | #854 #855 |
-| `BatchRecovery.lean` | batch recovery の契約と証明 | 前 | #918 |
+| `Spec.lean` | 旧 Flow 仕様の互換入口。旧規則も読み込む | 前 | #854 #855 #1126 |
+| `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
+| `Legacy/Spec.lean` | 旧 replay・観測条件 | 前 | #855 #1126 |
+| `BatchRecovery.lean` | 旧 batch recovery の互換入口 | 前 | #918 #1126 |
+| `Legacy/Batch/` | 旧 batch relation・射影・証明・例。読み順は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
-| `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件（作業中） | 後 | #1117 |
+| `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
 | `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |
 | `SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `Shutdown.lean` | shutdown と dispatch の性質 | 後 | #1073 |
@@ -96,7 +99,7 @@
 | `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
 | `ToBe/ConductorGateTrace.lean` | stop gate の有限 trace | 前 | #897 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
-| `ToBe/DispatchRecoveryExamples.lean` | reconnect / interrupt の例（作業中） | 後 | #1117 |
+| `ToBe/DispatchRecoveryExamples.lean` | reconnect / interrupt の例 | 後 | #1117 |
 
 ### 入口と設定
 
