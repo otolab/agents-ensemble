@@ -9,7 +9,7 @@
 | 旧名 | 移行先・状態 |
 |---|---|
 | `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect は旧条件、自動 callback は inq-2 の無相関入力で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
-| `State.dispatchHold` | 旧保存欄・直接 writer を削除。旧名は正規 `canonical.hold.enabled` の読み取り accessor。旧 hold 入口と正規入口は純粋 `setHold` を使うが、正規 action を旧 effect に変換せず、step を二重実行しない。旧 `held` は未移行（下記）。 |
+| `State.dispatchHold` | 旧保存欄・直接 writer を削除。旧名は正規 `canonical.hold.enabled` の読み取り accessor。旧 hold 入口と正規入口は純粋 `setHold` を使うが、正規 action を旧 effect に変換せず、step を二重実行しない。旧 `held` 欄・writer は inq15 で除去、旧 selector と入口は残る（下記）。 |
 | `State.attention` / `State.attentionAttemptId` | 両旧保存欄・writer を削除。正規 `canonical.attentionAttempt` が唯一の所在で、旧名は `isSome` と Option の読み取り accessor。旧 result 入口は inq-9 で退役済み（下記）。 |
 | `State.pendingDiscard` | 旧保存欄・reader・writer を削除。正規 `canonical.inbox.discard` を使用（下記）。 |
 | `State.stopGates` | 旧保存欄・gate event writer を削除。正規 `canonical.inbox.gates` が唯一の所在で、旧名は順序・重複を保持する selector 用 reader（下記）。 |
@@ -42,20 +42,35 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 ### inq-7: hold flag の所有移管と解除時の意味変更
 
-所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard`、started marker で `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に限定し、inq11 の budget 移管で一旦 budget も除外した。inq12 で旧 budget writer を退役し、budget を保持する `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に戻した。旧 confirmation は正規 attention を更新し、旧 schedule / matching start は marker を更新する。旧 gate 入口の退役後、この定理は正規 inbox event を含まない残存旧 event のみを扱う。正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
+所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。inq-7 では旧 `setDispatchHold false` による held の消去を廃止し、inq15 で旧 `held` 自体も除去した。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard`、started marker で `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に限定し、inq11 の budget 移管で一旦 budget も除外した。inq12 で旧 budget writer を退役し、budget を保持する `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に戻した。旧 confirmation は正規 attention を更新し、旧 schedule / matching start は marker を更新する。旧 gate 入口の退役後、この定理は正規 inbox event を含まない残存旧 event のみを扱う。正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
 
 | 旧名 | 旧範囲・変更／維持 |
 |---|---|
-| `step` の `setDispatchHold false` / `State.held` | 解除時 `held := []` を失う（inq-7）。代わりに両方の enabled 値で held を保持する。旧 `held` 自体と dispatch / discard の writer は未移行。arrival writer は後の inq13 で除去。 |
-| `itemEligible` / `selectionEligible` / `selectionItemEligible` | 旧 selector の定義は不変。ただし人工的に held と pending を指定した worker 7 は解除後も held が残るため選択できない。inq13 前の arrival による到達は退役した。再 hold 後も選択できない。解除が selection eligibility を回復する一般保証はない。 |
+| `step` の `setDispatchHold false` / `State.held` | 解除時 `held := []` を失った（inq-7）。inq13 で arrival writer、inq15 で旧 held 欄と dispatch / discard writer を除去し、正規 held は両 enabled 値で保持する。 |
+| `itemEligible` / `selectionEligible` / `selectionItemEligible` | inq15 の第一段階では正規 held の ID を読むよう変更したが旧 selector は残存し、解除後も held ID を選ばない。正規 `holdSelect` の条件付き選択ではないため、旧 selector / schedule 入口の退役は未完了。 |
 | `singletonSelectionProjectsEligible` / `selectionMemberProjectsEligible` | 主張と証明は保持。ただし `selectionEligible` が前提なので、解除後に held が残る上記対象には適用できない。 |
 | `CoreScheduledSelectionEnabled` / `conditionalCoreEventualDispatch` | 定義・定理は保持する条件付き進行性であり、保持された held 項目でその eligibility 前提が自動的に満たされる保証はない。 |
 | `CoreReleaseIndependent` / `releaseIndependent` | 旧主張をそのまま保持。hold 解除時の held は不変を要求せず、消去も要求しない。他の対象外 field の独立性の結論は継続する。 |
 | `CoreNoEventLoss` / `noEventLoss` | item の pending が dispatch / 明示 discard まで残る旧定理を保持。held が選択可能になる保証や、正規 inbox の外部 commit 成功ではない。 |
 
-正規 `HoldState.held` は caller の `HoldItem`（kind / trigger / operator eligibility と順序）であり、旧 `held` は任意の ID 列と旧 `items` を別々に読む。任意旧 state に不足属性を捏造せず、残存旧 dispatch / discard を正規 hold event と二重実行せず、旧 ID 列と正規 held payload は未移行の別表現として扱い、同期しない。有限例では正規の実入力による held worker は解除後 `holdSelect` で選択され、再 hold 後は held 選択が抑止される一方、旧 selector は解除後もその held ID を除外する。これは同値や一般 refinement を示さない。別の `DispatchRecoveryExamples.lean` は提案 ADR 0098 / 0099 用の独立した上部有限例であり、この旧 `step` の writer ではない。
+正規 `HoldState.held` は caller の実在 `HoldItem`（kind / trigger / operator eligibility と順序）のみを保持する。inq15 第一段階で旧 ID-only 欄と start / discard による独立 writer を除去し、旧値に不足属性を捏造しない。旧 start / discard は正規 held を削除せず、正規 hold event を二重実行しない。旧 item と正規 held の整合は仮定しない。正規の入力順末尾追加、免除・trigger、解除後の条件付き選択、再 hold 時の選択抑止を固定検査する。旧 selector は正規 held の ID を読み、解除後も除外する暫定 reader として残存するため、正規 holdSelect とは一致せず、入口と selector の除去が次の作業。有限例は同値や一般 refinement ではない。別の `DispatchRecoveryExamples.lean` は proposed ADR 0098 / 0099 用の独立した上部有限例で、この旧 `step` の writer ではない。
 
-### inq13: 旧 arrival 退役と残る items / held
+### inq15 第一段階: 旧 held 欄・writer の除去
+
+[inq15 承認](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7541937456) に基づき `State.held : List EventId`、`markDispatched` と旧 discard の ID filter を削除した。旧値を正規 `HoldItem` に変換せず、正規 `canonical.hold.held` と実入力 `holdBuffer` / `holdSelect` / `holdRemove` が唯一の held 所在・操作である。旧 start / discard は正規 held を変更しないため、合成入力で旧 item だけが変更され正規 held が残りうる。正規 `holdRemove` の実行や両 owner の整合を捏造しない。
+
+| 失った旧保証・定義 | 限定と代替 |
+|---|---|
+| 任意の ID-only held state、旧 `markDispatched` と pending discard の ID filter | 保存欄・writer 自体を削除。旧 item の status / lastAttempt 更新は残すが、実在 `HoldItem` や hold removal の証拠は生まない。任意旧 state は正規 payload を再構成できない。 |
+| `automaticReconnectCallbackPreservesOtherCoreState`、`holdUsesCanonicalSetter` の旧 held 保持 | 正規 `hold.held` の保持に statement を変更。全入力で hold と旧 items が整合する保証ではない。 |
+| `projectState` と `singletonSelectionProjectsEligible` の旧 held 射影 | 正規 `HoldItem` の ID 射影に限定し、旧 Flow 対応は正規 hold selection の対応や refinement ではない。 |
+| 旧 arrival の先頭追加・旧 selector の解除後除外 | 前者は inq13、旧欄は本段階で退役。後者は正規 held ID を読む暫定 selector に残り、承認された正規 `holdSelect` に置換できていない。旧 `schedule` と hold operation 入口、旧 selector の退役は **未完了**。 |
+
+固定検査は実 `HoldItem` の複数回 buffer による末尾順、trigger・免除、解除後の queue / worker / turn 条件、再 hold 時の抑止と選択後の保持を確認する。holdBuffer 入力と現実 queue の一致、同じ ID の重複防止、外部配送・runtime 到達は caller / 別契約である。旧規則と証明は直前 `8989593a` の `formal/lean` を `git archive 8989593a formal/lean | tar -x -C <一時 dir>` で隔離し、その `formal/lean` で `lake build --wfail`・`lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean` を実行すれば再現できる。
+
+公理監査は `8989593a` → 本段階で共通 185 件中 182 件不変、3 件に `Quot.sound` が追加（`activeCoreLeaseExcludesFlowEligibility`、`pendingUnderUnstartedLeaseCannotBecomeFlowEligible`、`recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath`）。`sorryAx` なし。statement の保持や一般同値ではない。
+
+### inq13: 旧 arrival 退役と残る items
 
 [inq13 承認](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7541925996) により旧 `Event.arrival` と同一分岐の items pending / kind、held 先頭追加、`.flow (.accepted ...)` 観測を削除した。stutter 入口や旧値から payload / exempt / commit 成功を補う adapter は置かない。新しい item の実行受入は caller の明示 `inboxAccept` と matching `inboxAcceptResult id true` という正規二段境界であり、persist 要求だけは成功ではない。
 
@@ -65,13 +80,13 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 | `acceptedObservationLeavesPending` / `CoreAcceptedEventRetained` / `acceptedEventRetained` | 旧一段で accepted が観測されると同じ kind の旧 pending が直後に存在し、旧 dispatch / discard まで保たれるという主張とその述語を削除。正規 commit は kind を持たず、旧 pending の一般復元も不可能なので無条件の代替はない。 |
 | `CoreNoEventLoss` / `noEventLoss` / `pendingPreservedAlongRun` | 入力に既存の旧 pending を仮定し、残存旧 event 中に対象の dispatch / discard 観測がなければ同じ旧 kind を保つ条件付き定理は残る。新規の正規 acceptance や任意旧 arrival を含む run の保証ではない。 |
 | `State.items` / `markDispatched` / 旧 `discard` | 保存欄、旧 status 更新、reader は未退役。旧 schedule / start、discard、restore と Flow 局所定理が必要とする kind、pending / dispatched / discarded、ordered member 等は正規 item / payload / batch / tombstone から一般に復元できない。正規 metadata への取り込みか別判断が必要で、同期コピーや不足情報の捏造をしない。 |
-| `State.held` / `itemEligible` | arrival による先頭追加だけ退役。旧 held 自体と start / discard の除去、正規 `HoldItem` の末尾 buffer や解除後選択との違いは残る。順序・selection は inq15 未裁定であり、今回採用していない。 |
+| `State.held` / `itemEligible` | arrival 先頭追加は inq13、旧 held 欄と start / discard writer は inq15 第一段階で退役。正規 `HoldItem` 末尾 buffer と解除後選択を採用するが、旧 selector / schedule 入口の退役は未完了。 |
 | `recoveryPossibleProbeStoppedStateReachable` / `recoveryPossibleProbeAfterSelectionReachable`、`selectedUnknownBeforeStartBridgeNonempty` / `selectedShutdownRestoreAndRecoveryTrace` | 空の `initialState` から旧 arrival で pending に至る到達保証は退役。明示的に旧 item を入れた人工 `recoveryPossibleProbeSeed` からの旧 schedule / shutdown に範囲を限定し `...ReachableFromSeed` と改名。仮想 restore 依存の `...NonemptyFromSeed` / `...TraceFromSeed` は inq14 で退役。accept / commit からの到達を示さない。同じ名前の `recoveryPossibleProbeStoppedStateFacts` 等の固定 state も seed に対する事実であり、初期到達の保証ではない。 |
 | `mixedTraceAfterInput` / `mixedTraceAfterWorker` / `mixedTraceAfterInitialSchedule` / `mixedTraceAfterInitialStart` と selection fixture | 旧 arrival で作る未使用の mixed trace 定義を除去。旧 kind / status 一般観測、初期 state からの旧 mixed trace や Flow / runtime 対応は未代替。既存の別の明示 metadata に基づく recovery 局所定理は維持。 |
 
 `ContractChecks.lean` の `payloadAccept` / `payloadCommit` は具体的な ID 11、payload 23、exempt false、外部からの true 結果による部分観測。要求時に persist action が生じ、item / accepted は空、matching true で item / payload / accepted が生じる。false・別 ID・重複結果では accepted が出ない。これは実際の永続成功や旧 kind への対応ではない。
 
-正規 `inboxAcceptUnclassified` は別途残る **persist 要求のみ** の既存 API で、分類済み `inboxAcceptResult` はその reservation を commit せず item / `inboxAccepted` を生じない。同 ID の classified accept 要求も既知 ID として抑止される。未分類予約と正常完了の接続・後続処理は未確立で、この変更で分類や結果を補っていない。純粋な `knownInboxItemId` の重複判定や restore 情報候補は実行成功ではない。正規 hold は別の caller 実入力による有限例であり、人工の旧 `heldSeed` と対応させない。
+正規 `inboxAcceptUnclassified` は別途残る **persist 要求のみ** の既存 API で、分類済み `inboxAcceptResult` はその reservation を commit せず item / `inboxAccepted` を生じない。同 ID の classified accept 要求も既知 ID として抑止される。未分類予約と正常完了の接続・後続処理は未確立で、この変更で分類や結果を補っていない。純粋な `knownInboxItemId` の重複判定や restore 情報候補は実行成功ではない。正規 hold は caller 実入力による有限例であり、旧 ID-only state からの移行を主張しない。
 
 公理監査（`7777039e` → 現行）は `sorryAx` なし、共通 197 件中 196 件不変、`recoveryPossibleProbeStoppedStateFacts` は `[propext]` から `[propext, Quot.sound]` に増加。旧名 6 件を監査から除き、人工 seed へ限定した改名 4 件を追加。公理集合比較は statement の同一性ではない。退役前の保証は `git archive 7777039e formal/lean | tar -x -C <temp>` で隔離し、`formal/lean` で `lake build --wfail` と `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean` を実行して再現できる。
 
@@ -125,7 +140,7 @@ git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$t
 | `staleRecoveryConfirmationKeepsCurrentAttention`、`matchingRecoveryConfirmationKeepsSharedGate`、`recoveryConfirmationIsCorrelatedInCoreRun`、`reachableStaleConfirmationIsNoop`、`reachableMatchingConfirmationKeepsRetryGate`、`retryExhaustedConfirmationTraceIsReachable` | **除去・未代替**: 旧結果後の confirmation・gate trace。確認単体の旧局所定理は残るが、正規と旧 gate の全体対応はない。 |
 | `reachableAckCommitReleasesOnlyOwnedGates`、`operatorResendThenAckPending`、`ackCommitReleasesSharedGateForB`、`ackCommitThenSchedulesB`、`ackRetryThenCommittedRelease`、`ackCommitThenSchedulesBIsMainCoreRun`、`anotherGateBlocksResendUntilCommittedDiscard`、`reachableDiscardCommitReleasesOnlyOwnedGate` | **旧到達 trace と旧 gate 局所等式は除去**。正規 accept → select → preflight → start → invoked → completed → 明示 ack 失敗 → 成功の有限例は、旧 trace の再現・到達可能性を示さない。 |
 
-残る旧 `sendResults` / `batchHistory` / `completed` 等や `recordBatchResult` は restore 試作にも writer があり、欄・helper 自体は退役していない。budget は下記のとおり正規 ledger に集約済み。旧 `active`・items・held・gate・allocator と旧 schedule/start も残る。gate 受理は inq10 で正規入口に限定した。arrival は inq13 で退役し、shutdown 規則は未裁定。正規 inbox は完全な logical attempt 履歴、kind、source attempt を持たず、正規 state と旧欄の整合も仮定しない。有限検査は runtime 到達性、一般 TS / Lean 同値、Flow refinement ではない。
+旧 `sendResults` の仮想 writer は inq14 で退役したが欄が残り、`batchHistory` / `completed` 等と `recordBatchResult` helper も残る。budget は下記のとおり正規 ledger に集約済み。旧 active metadata・items・allocator と旧 schedule/start、正規 gate の旧 reader が残る。gate 受理は inq10 で正規入口に限定した。arrival は inq13 で退役し、shutdown 規則は未裁定。正規 inbox は完全な logical attempt 履歴、kind、source attempt を持たず、正規 state と旧欄の整合も仮定しない。有限検査は runtime 到達性、一般 TS / Lean 同値、Flow refinement ではない。
 
 ### inq10: gate / ack / discard の旧入口退役
 
@@ -188,7 +203,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 | 順 | 対象宣言・ファイルと除去する重複 | 決まっていること・次に確認すること |
 |---|---|---|
-| 1 | `ToBe/ConductorCore.lean` の `activeMetadata` / held 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result / gate 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
+| 1 | `ToBe/ConductorCore.lean` の `activeMetadata` / items / 旧 selector 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result / gate 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
 | 2 | 草案の `items` / `lastAttempt` / `completed` / `batchHistory` / `nextAttempt`、`selectionEligible`・`recordBatchStart`・`recordBatchResult` と allocator / ledger invariant を統合する。対象は `formal/InboxBudget.lean`・`formal/Send.lean`・`Ensemble/Shared/BatchLedger.lean`。 | 正規 state は完全台帳を持たない。後述の kind / source / 採番の根拠を評価し、正規 state を正本にして導出できる値・外部前提を分ける。旧定理の保証範囲が inq-2 / 3 を超えて失われる場合は黙って前提を追加せず判断を求める。 |
 | 3 | Flow 射影と対応・prefix・reachable・progress 定理を `Ensemble/Bridges/` へ移し、`ConductorRestore.lean`・`ConductorGateTrace.lean` の参照と `ConductorCoreAxioms.lean` を更新する。 | 下部は Flow を import しない。未観測開始や #1128 を先取りしない。旧名・旧主張・限定理由・新定理の公理を照合し、trace / fixture / 文書・索引を再検査する。 |
 

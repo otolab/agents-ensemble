@@ -158,8 +158,6 @@ structure State where
   activeMetadata : Option ActiveMetadata
   /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
-  /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
-  held : List EventId
   items : EventId → Option Item
   lastAttempt : EventId → Option AttemptId
   lastDispatchCause : EventId → Option DispatchCause
@@ -183,14 +181,14 @@ def State.active (s : State) : Option Active :=
 /-- active view は metadata と marker 以外の record 更新に依存しない。 -/
 @[simp] theorem State.active_fields (s : State)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (held : List EventId) (items : EventId → Option Item)
+    (items : EventId → Option Item)
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
     (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
-    ({ activeMetadata := s.activeMetadata, canonical := canonical, held := held, items := items,
+    ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
        sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
        now := now, stopped := stopped } : State).active = s.active := by
@@ -207,13 +205,13 @@ def State.active (s : State) : Option Active :=
 @[simp low] theorem State.active_constructed
     (metadata : Option ActiveMetadata)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (held : List EventId) (items : EventId → Option Item)
+    (items : EventId → Option Item)
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
     (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool) :
-    ({ activeMetadata := metadata, canonical := canonical, held := held, items := items,
+    ({ activeMetadata := metadata, canonical := canonical, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
        sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
        now := now, stopped := stopped } : State).active =
@@ -268,7 +266,7 @@ def projectState (s : State) : Ensemble.Flow.State where
   dispatchHold := s.dispatchHold
   conversationHold := false
   reportHold := false
-  held := fun id => id ∈ s.held
+  held := fun id => id ∈ s.canonical.hold.held.map (·.id)
   pendingReconnects := 0
   retry := .none
   frozen := fun _ => False
@@ -410,7 +408,6 @@ theorem projectedReconnectSuccessHasExplicitLease
 def initialState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
-  held := []
   items := fun _ => none
   lastAttempt := fun _ => none
   lastDispatchCause := fun _ => none
@@ -527,7 +524,7 @@ def itemEligible (s : State) (id : EventId) : Bool :=
   | none => false
   | some item =>
       item.status == .pending &&
-        (holdExempt item.kind || (!s.dispatchHold && !(s.held.contains id)))
+        (holdExempt item.kind || (!s.dispatchHold && !((s.canonical.hold.held.map (·.id)).contains id)))
 
 /--
 単一 item の eligibility は通常の pending selection にだけ使う。
@@ -681,7 +678,6 @@ def markDispatched (s : State) (ids : List EventId) (attempt : AttemptId) : Stat
         s with
         items := updateItemStatus s.items id .dispatched
         lastAttempt := fun query => if query = id then some attempt else s.lastAttempt query
-        held := s.held.filter fun heldId => heldId != id
       }
       markDispatched next rest attempt
 
@@ -889,32 +885,28 @@ theorem markDispatchedMarksListed
               { s with
                 items := updateItemStatus s.items head .dispatched
                 lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query
-                held := s.held.filter fun heldId => heldId != head }
+                  if query = head then some attempt else s.lastAttempt query }
               rest attempt).items head =
               (updateItemStatus s.items head .dispatched) head :=
           markDispatchedPreservesUnlisted
             { s with
               items := updateItemStatus s.items head .dispatched
               lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query
-              held := s.held.filter fun heldId => heldId != head }
+                if query = head then some attempt else s.lastAttempt query }
             rest attempt head hHeadNotTail
         have hAttemptAway :
             (markDispatched
               { s with
                 items := updateItemStatus s.items head .dispatched
                 lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query
-                held := s.held.filter fun heldId => heldId != head }
+                  if query = head then some attempt else s.lastAttempt query }
               rest attempt).lastAttempt head =
               (if head = head then some attempt else s.lastAttempt head) :=
           markDispatchedPreservesUnlistedLastAttempt
             { s with
               items := updateItemStatus s.items head .dispatched
               lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query
-              held := s.held.filter fun heldId => heldId != head }
+                if query = head then some attempt else s.lastAttempt query }
             rest attempt head hHeadNotTail
         constructor
         · simpa [markDispatched, updateItemStatus, hPending] using hItemAway
@@ -925,8 +917,7 @@ theorem markDispatchedMarksListed
             ({ s with
                 items := updateItemStatus s.items head .dispatched
                 lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query
-                held := s.held.filter fun heldId => heldId != head }).items id =
+                  if query = head then some attempt else s.lastAttempt query }).items id =
               some ⟨kind, .pending⟩ := by
           simp [updateItemStatus, hIdNotHead, hPending]
         have hTailResult :=
@@ -934,8 +925,7 @@ theorem markDispatchedMarksListed
             { s with
               items := updateItemStatus s.items head .dispatched
               lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query
-              held := s.held.filter fun heldId => heldId != head }
+                if query = head then some attempt else s.lastAttempt query }
             hTailNodup hTailListed hTailPending
         simpa [markDispatched, hIdNotHead, updateItemStatus, hPending] using hTailResult
 
@@ -1078,7 +1068,6 @@ def step (s : State) : Event → State × List Effect
                 items := fun query =>
                   if query = id then some { item with status := .discarded }
                   else s.items query
-                held := s.held.filter fun heldId => heldId != id
               }, [.observation (.flow (.discarded id))])
             else
               (s, [])
@@ -1475,7 +1464,6 @@ def mixedRecoveryReadyState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none,
                  inbox := { budget := [(7, 1)] } }
-  held := []
   items := fun id =>
     if id = 101 then some ⟨.operatorInput, .dispatched⟩
     else if id = 202 then some ⟨.worker, .dispatched⟩
@@ -1710,7 +1698,7 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.active = s.active ∧
       next.attention = s.attention ∧
       next.dispatchHold = s.dispatchHold ∧
-      next.held = s.held ∧
+      next.canonical.hold.held = s.canonical.hold.held ∧
       next.items = s.items ∧
       next.lastAttempt = s.lastAttempt ∧
       next.completed = s.completed ∧
@@ -3754,12 +3742,12 @@ theorem singletonSelectionProjectsEligible
       have hItemFacts :
           item.status = .pending ∧
             ((item.kind = .operatorInput ∨ item.kind = .permissionStall) ∨
-              (s.dispatchHold = false ∧ id ∉ s.held)) := by
+              (s.dispatchHold = false ∧ id ∉ s.canonical.hold.held.map (·.id))) := by
         simpa [selectionItemEligible, itemEligible, holdExempt, hLookup] using hItemEligible
       rcases hItemFacts with ⟨hPending, hAllowed⟩
       have hAllowedFlow :
           item.kind = .operatorInput ∨ item.kind = .permissionStall ∨
-            (s.dispatchHold = false ∧ id ∉ s.held) := by
+            (s.dispatchHold = false ∧ id ∉ s.canonical.hold.held.map (·.id)) := by
         rcases hAllowed with hCommon | hHeld
         · rcases hCommon with hOperator | hPermission
           · exact Or.inl hOperator

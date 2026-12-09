@@ -472,6 +472,21 @@ def holdReleased := setHold holdBuffered false
 #guard (removeHeld holdReleased [1]).held == []
 #guard (removeHeld holdReleased [2]).held == [holdWorker]
 
+/- 新しい実入力だけを後から buffer する。末尾順、免除、trigger と保持を検査する。
+   入力が実 queue であることは caller の責務であり、重複 ID の検証ではない。 -/
+def holdWorker2 : HoldItem Nat := { id := 5, kind := .worker }
+def holdNonTrigger : HoldItem Nat := { id := 6, kind := .worker, trigger := false }
+def holdAppended := bufferHold holdBuffered [holdWorker2, holdNonTrigger, holdOperator]
+def holdAppendReleased := setHold holdAppended false
+#guard holdAppended.held == [holdWorker, holdWorker2]
+#guard holdAppended.queue == [holdNonTrigger, holdOperator]
+#guard selectAllHeld holdAppendReleased 0 == none
+#guard selectAllHeld { holdAppendReleased with queue := [] } 0 == some [1, 5]
+#guard selectAllHeld { holdAppendReleased with queue := [], autonomousTurns := 5 } 5 == none
+#guard selectAllHeld { holdAppendReleased with queue := [], held := [holdOperator] } 0 == none
+#guard (setHold holdAppendReleased true).held == [holdWorker, holdWorker2]
+#guard selectAllHeld { (setHold holdAppendReleased true) with queue := [] } 0 == none
+
 /-- hold と send が同じ conductor state を受け渡す有限例。 -/
 def holdCore := { concreteReady with hold := { holdEmpty with queue := [holdWorker] } }
 def coreHoldOn := stepConductor holdCore (.holdSet true)

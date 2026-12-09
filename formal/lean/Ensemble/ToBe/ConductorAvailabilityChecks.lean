@@ -200,13 +200,14 @@ theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
       snapshot.core.canonical.inbox.budget := by
   rfl
 
-/-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
+/-- 旧 hold 入口は正規 setter を使い、正規 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
     (step s (.operation (.setDispatchHold enabled))).1.canonical =
         { s.canonical with hold := ConductorTransitionContract.setHold s.canonical.hold enabled } ∧
-      (step s (.operation (.setDispatchHold enabled))).1.held = s.held ∧
+      (step s (.operation (.setDispatchHold enabled))).1.canonical.hold.held =
+        s.canonical.hold.held ∧
       (step s (.operation (.setDispatchHold enabled))).2 = [] := by
-  simp [step]
+  simp [step, ConductorTransitionContract.setHold]
 
 /-- 同じ setter の state だけの等式。正規 event の action を旧 effect と同一視しない。 -/
 theorem holdSetterStateAgrees (s : State) (enabled : Bool) :
@@ -238,7 +239,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
   exact congrArg (fun canonical => canonical.hold)
     (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
-/-- before-start 試作は正規 hold を保持し、旧 held と同期しない。 -/
+/-- before-start 試作は正規 hold を保持する。 -/
 theorem beforeStartPreservesHold (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
@@ -430,29 +431,7 @@ private def legacyBudgetBefore := restoreSelectedUnknownBeforeStart legacyBudget
 #guard legacyBudgetBefore.core.autoSendBudgetUnits 7 == 2
 #guard legacyBudgetBefore.chargedUnknownAttempts == []
 
-/- 旧 item / held の人工 seed。解除しても held が残り、旧 selector はその ID を選ばない。 -/
-private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1
-private def heldSeed : State := { holdEnabled with
-  held := [7]
-  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
-private def holdReleased : State := (step heldSeed (.operation (.setDispatchHold false))).1
-private def holdReenabled : State := (step holdReleased (.operation (.setDispatchHold true))).1
-private def heldSelection : Selection := ⟨[7], .scheduled, 7, none⟩
-
-#guard holdEnabled.dispatchHold && heldSeed.held == [7]
-#guard !holdReleased.dispatchHold && holdReleased.held == [7]
-#guard holdReleased.items 7 == some ⟨.worker, .pending⟩
-#guard !itemEligible holdReleased 7 && !selectionEligible holdReleased heldSelection
-#guard holdReenabled.dispatchHold && holdReenabled.held == [7]
-#guard !itemEligible holdReenabled 7 && !selectionEligible holdReenabled heldSelection
-#guard (step holdReleased (.schedule heldSelection)).2 == []
-#guard (step holdReenabled (.schedule heldSelection)).2 == []
-private def holdOperatorSeed : State := { holdEnabled with
-  items := fun id => if id = 8 then some ⟨.operatorInput, .pending⟩ else none }
-#guard holdOperatorSeed.held == []
-#guard itemEligible holdOperatorSeed 8
-
-/- 正規 hold は別の実入力から開始する。旧 held を正規 payload に変換しない。 -/
+/- 正規 hold は明示 HoldItem 入力から開始する。旧 ID から属性を補わない。 -/
 private def holdWorker : ConductorTransitionContract.HoldItem Nat := { id := 7, kind := .worker }
 private def canonicalEnabled :=
   (ConductorTransitionContract.stepConductor initialState.canonical (.holdSet true)).state
@@ -468,5 +447,14 @@ private def canonicalReenabled :=
 #guard canonicalReenabled.hold.held == [holdWorker]
 #guard match (ConductorTransitionContract.stepConductor canonicalReenabled (.holdSelect 0 false)).actions with
   | [.selectionWithHeldSuppressed] => true | _ => false
+
+/- 合成入力で旧 item writer は正規 held を削除しない。両 owner の整合は主張しない。
+   旧 schedule 判定はまだ別に残り、この ID は release 後も旧経路では選択しない。 -/
+private def heldOwnerProbe : State := { initialState with
+  canonical := canonicalReleased
+  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
+#guard (markDispatched heldOwnerProbe [7] 0).canonical.hold.held == [holdWorker]
+#guard (step heldOwnerProbe (.discard 7)).1.canonical.hold.held == [holdWorker]
+#guard !selectionEligible heldOwnerProbe ⟨[7], .scheduled, 7, none⟩
 
 end Ensemble.ToBe.ConductorAvailabilityChecks
