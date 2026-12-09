@@ -1,4 +1,5 @@
 import core.src.conductor.«transition-core».Contract
+import Ensemble.Shared.BatchLedger
 
 /-!
 一般化された opaque payload の受け渡しと、具体的な wire table の例を確認する。
@@ -9,6 +10,17 @@ wire fixture の判定も個別例であり、TypeScript との全入力同値�
 namespace ConductorTransitionContractChecks
 
 open ConductorTransitionContract
+
+/-- 文字列 ID でも共有台帳と selection は同じ ID を保持する。 -/
+def stringSelection : Selection String :=
+  ⟨["item-a"], .restartRecovery, "batch-a", some "attempt-a"⟩
+
+def stringUnknownRecord : Ensemble.Vocabulary.BatchRecord String :=
+  ⟨"batch-a", [⟨"item-a", .worker⟩], [⟨"attempt-a", .initialSend, some .unknown⟩]⟩
+
+#guard stringSelection.batch == stringUnknownRecord.id
+#guard Ensemble.Shared.BatchLedger.sourceEligible stringSelection.cause stringUnknownRecord "attempt-a"
+#guard !(Ensemble.Shared.BatchLedger.sourceEligible stringSelection.cause stringUnknownRecord "other")
 
 /-- fixture 用のシリアライズ可能性仮定。JSON 互換性を検査しない。 -/
 def fixtureAssumption (_ : Nat) : Prop := True

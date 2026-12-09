@@ -21,19 +21,15 @@ reconnect が attention を維持し send を要求しないことは、ADR 0072
 -/
 namespace ConductorTransitionContract
 
-/-- batch の開始経路。caller が与える分類であり、外部事実は検証しない。 -/
-inductive DispatchCause where
-  | scheduled
-  | restartRecovery
-  | operatorResend
-  deriving DecidableEq
+/-- batch の開始経路は上部・下部の中立 vocabulary を共有する。 -/
+abbrev DispatchCause := Ensemble.Vocabulary.DispatchCause
 
 /-- 同一 batch の ordered item ID と元 attempt を保つ selection。 -/
-structure Selection where
-  ids : List Ensemble.Vocabulary.EventId
+structure Selection (Id : Type := Nat) where
+  ids : List Id
   cause : DispatchCause
-  batch : Ensemble.Vocabulary.BatchId := 0
-  sourceAttempt : Option Ensemble.Vocabulary.AttemptId := none
+  batch : Id
+  sourceAttempt : Option Id := none
   deriving DecidableEq
 
 /-- 結果の意味。非完了を失敗確定と結果不明に分ける共有語彙。 -/

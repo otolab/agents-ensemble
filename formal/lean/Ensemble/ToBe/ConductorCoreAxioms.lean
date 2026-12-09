@@ -96,6 +96,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.reachableActiveSendLeaseAttemptFresh
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_restartRecovery_unknown
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_operatorResend_sourceAllowed
+#print axioms Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed
 #print axioms Ensemble.ToBe.ConductorCore.selectionEligible_recoveryBatchFacts
 #print axioms Ensemble.ToBe.ConductorCore.unstartedLeaseNoSelectedDispatchOrDiscard_observations
 #print axioms Ensemble.ToBe.ConductorCore.unstartedLeasePrefixHasNoSelectedDispatchOrDiscard

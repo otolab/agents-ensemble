@@ -18,9 +18,13 @@ inductive SendResult where
   deriving DecidableEq, Repr
 /-- 一つの論理 batch を識別する抽象 ID。runtime の永続 ID との同一性は主張しない。 -/
 abbrev BatchId := Nat
+/-- batch の開始経路。caller が与える分類であり、外部事実は検証しない。 -/
+inductive DispatchCause where
+  | scheduled | restartRecovery | operatorResend
+  deriving DecidableEq
 /-- batch を構成する項目の ID と種類。member の列挙順は初回 request の記録に使う。 -/
-structure BatchMember where
-  id : EventId
+structure BatchMember (Id : Type := Nat) where
+  id : Id
   kind : ItemKind
   deriving DecidableEq
 /-- attempt を開始した経路。後続の recovery / resend 可否を区別する。 -/
@@ -30,15 +34,15 @@ inductive BatchAttemptOrigin where
   | operatorResend
   deriving DecidableEq
 /-- batch 内の一回の send-start と、その後に確定した結果。`none` は結果待ち。 -/
-structure BatchAttempt where
-  attempt : AttemptId
+structure BatchAttempt (Id : Type := Nat) where
+  attempt : Id
   origin : BatchAttemptOrigin
   result : Option SendResult
   deriving DecidableEq
 /-- batch ID、初回に固定した ordered membership、上書きしない attempt / result 履歴。 -/
-structure BatchRecord where
-  id : BatchId
-  members : List BatchMember
-  attempts : List BatchAttempt
+structure BatchRecord (Id : Type := Nat) where
+  id : Id
+  members : List (BatchMember Id)
+  attempts : List (BatchAttempt Id)
   deriving DecidableEq
 end Ensemble.Vocabulary
