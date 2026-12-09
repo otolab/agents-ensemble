@@ -9,7 +9,7 @@
 | 旧名 | 移行先・状態 |
 |---|---|
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
-| `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。台帳と正規 step の接続は未着手。 |
+| `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。正規 step は観測 episode を持つが、草案の完全台帳との統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
 | `batchSourceEligible_operatorResend_sourceAllowed` | `Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed` に証明を移動。旧名は同じ主張の wrapper。 |
 | `batchSourceEligible_restartRecovery_unknown` | Flow の述語に依存し、草案に残存。中間へ移す。 |
@@ -20,13 +20,32 @@
 
 | 旧名 | 元の主張・失う範囲 | 移行先・現状 |
 |---|---|---|
-| `coreBatchAttemptInvariant_afterSchedule` / `activeSendLeaseAttemptFresh` | eligible な一段 schedule が単調 allocator の次番号を lease し、未使用を導く。現行 inbox は preflight 待ちを挟み、attempt は caller 入力。 | 正規の accepted start 後について caller の鮮度条件を明示する必要がある。一般定理は未移行。 |
+| `coreBatchAttemptInvariant_afterSchedule` / `activeSendLeaseAttemptFresh` | eligible な一段 schedule が単調 allocator の次番号を lease し、未使用を導く。現行 inbox は preflight 待ちを挟み、attempt は caller 入力。 | **inq-3 承認済み**: 一段開始を失う。**未裁定の不足**: caller 採番の鮮度は未証明。正規 accepted start 後の一般定理は未移行。 |
 | `scheduledBatchSendStartedCorresponds` | 草案の未開始 lease と freshness 等の仮定から、開始と Flow batch ledger・各 item が対応する。 | 中間 `projectedInitialStartCorresponds` は正規 invocation の event / observation と、明示した上部鮮度・pending 等の前提の下で Flow の開始 relation を示す。kind の正しさ、上部と正規 state の一致・各 item / ledger の一致は未証明であり、旧定理全体の移行ではない。 |
 | `batchSendResultCorresponds` | 草案の matching started lease と Flow ledger の仮定から、結果の上部遷移と ledger が対応する。 | 中間 `projectedInitialResultCorresponds` は初回 inbox の正規 result 射影と、明示した上部 record・item・freshness 等の前提の下で Flow の結果 relation を示す。上部と正規 state の ledger の一致は未証明。 |
-| `reachableScheduledBatchSendStartedCorresponds` | eligible な schedule 一段で lease を作り、任意の未開始 prefix 後に Flow start と対応。 | 外部の preflight 成功と accepted start を別に扱い、inq-2 の開始前 result を除く prefix に限定する必要がある。一般対応定理は未移行。 |
-| `coreAttemptView_preservedBeforeSendStarted` / `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` | 未開始の matching result を含む任意 prefix で lease と選択 item / attempt view を保持。 | matching result による lease 解放を含まない範囲へ限定する必要がある。一般定理は未移行。 |
-| `conditionalCoreEventualDispatch` | selection 弱公平性と lease 後の start 応答から有限 dispatch を得る。 | preflight の成功・応答、および accepted start に至る環境条件を別途要求する必要がある。新しい進行性定理は未移行。 |
-| `sendResultBeforeMatchingStartIsStutter` / `activeSendLeasePreservedOrReleased` / `staleAutomaticReconnectAvailabilityIsStutter` | 開始前 matching result の stutter、または started lease 相関のない自動 availability の stutter を含む。 | inq-2 で現行の matching result 受理・availability 更新を採用。旧 stutter 範囲は維持しない。一般定理は未移行。 |
+| `reachableScheduledBatchSendStartedCorresponds` | eligible な schedule 一段で lease を作り、任意の未開始 prefix 後に Flow start と対応。 | **inq-3 承認済み**: 外部 preflight 成功と accepted start を別に扱う。**inq-2 承認済み**: 開始前 result を含む prefix は保てない。一般対応定理は未移行。 |
+| `coreAttemptView_preservedBeforeSendStarted` / `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` | 未開始の matching result を含む任意 prefix で lease と選択 item / attempt view を保持。 | **inq-2 承認済みの喪失**: matching result による lease 解放を含む範囲。一般定理は未移行。 |
+| `conditionalCoreEventualDispatch` | selection 弱公平性と lease 後の start 応答から有限 dispatch を得る。 | **inq-3 承認済みの限定**: preflight の成功・応答、および accepted start に至る環境条件を別途要求する。新しい進行性定理は未移行。 |
+| `sendResultBeforeMatchingStartIsStutter` | 未開始の matching result は state / effect を変えない。 | **inq-2 承認済みの喪失**: 通常 send の matching result は開始前でも受理して lease を解放する。旧定理は草案に残存し、正規 step へ未移行。 |
+| `activeSendLeasePreservedOrReleased` | send lease を解放するのは started lease の matching result のみ。 | **inq-2 承認済みの喪失**: 未開始の matching result でも解放される。旧定理は草案に残存し、正規 step へ未移行。 |
+| `staleAutomaticReconnectAvailabilityIsStutter` | started lease との相関がない callback は state / effect を変えない。 | **inq-2 承認済みの喪失**: 現行の availability 更新は started lease 相関を要求しない。旧定理は草案に残存し、正規 step へ未移行。 |
+| `reachableRecoveryBatchSendStartedCorresponds` / `reachableOperatorResendBatchSendStartedCorresponds` | 既存 source と全 member・ledger の条件が未開始 prefix を通じて保たれ、Flow start に対応する。 | **inq-2 による波及**: matching result を含む旧任意 prefix は保てない。加えて source / kind の出所は下記の未解決事項。旧定理は草案に残存し、正規 step へ未移行。 |
+
+### 次の作業単位（checkpoint 後、#1127 は継続）
+
+| 順 | 対象宣言・ファイルと除去する重複 | 決まっていること・次に確認すること |
+|---|---|---|
+| 1 | `ToBe/ConductorCore.lean` の `State` の `active` / `available` / `attention` / `stopGates` / hold と `step` の各更新枝を、`formal/Send.lean` の `ConductorState` / `stepConductor` に統合する。arrival・schedule・start・result・reconnect・gate・discard・shutdown が同じ欄を共有するので、初回枝だけの fallback を残さない。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect を含む全 writer を確認し、旧 state / reducer を削除する。 |
+| 2 | 草案の `items` / `lastAttempt` / `completed` / `batchHistory` / `autoSendBudgetUnits` / `nextAttempt`、`selectionEligible`・`recordBatchStart`・`recordBatchResult` と allocator / ledger invariant を統合する。対象は `formal/InboxBudget.lean`・`formal/Send.lean`・`Ensemble/Shared/BatchLedger.lean`。 | 観測 episode は完全台帳ではない。後述の kind / source / 採番の根拠を評価し、正規 state を正本にして導出できる値・外部前提を分ける。旧定理の保証範囲が inq-2 / 3 を超えて失われる場合は黙って前提を追加せず判断を求める。 |
+| 3 | Flow 射影と対応・prefix・reachable・progress 定理を `Ensemble/Bridges/` へ移し、`ConductorRestore.lean`・`ConductorGateTrace.lean` の参照と `ConductorCoreAxioms.lean` を更新する。 | 下部は Flow を import しない。未観測開始や #1128 を先取りしない。旧名・旧主張・限定理由・新定理の公理を照合し、trace / fixture / 文書・索引を再検査する。 |
+
+**不足情報（上の承認済み保証喪失とは別）**:
+
+1. `ItemKind` と通常 send の ordered membership / batch ID は現行境界で一律に与えられない。`InboxBudget.Item.exempt` は kind 全種ではなく、通常 `sendRequested` は opaque payload と attempt だけ。実行層からの対応根拠を確認し、与えられない情報は中間の明示的条件・未接続として扱う。
+2. recovery の source attempt と先行履歴は `InboxBudget.Restored` にない。一方 `batchRecoverySelectionEligible` と reachable recovery / resend 定理は同一 source・全 member の旧状態を要求する。episode を連結して根拠を捏造せず、既観測の情報と restore caller の証拠を分ける。
+3. attempt ID は正規 step の caller 入力であり、旧 `nextAttempt` の単調採番・freshness は自動的には導けない。実行層 allocator の契約と ID 対応を確認し、仮定・証明・保証できない範囲を区別する。
+
+checkpoint の episode / 初回 Flow 射影は次の移行で利用できる候補であり、独立 review が採否を判断する。#1128 は #1127 の統合完了まで待機する。
 
 ## 草案が置くもの
 

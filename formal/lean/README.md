@@ -89,7 +89,7 @@
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `ToBe/ConductorCore.lean` | conductor reducer の草案 | 前 | #897 |
+| `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
 | `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
 | `ToBe/ConductorGateTrace.lean` | stop gate の有限 trace | 前 | #897 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
