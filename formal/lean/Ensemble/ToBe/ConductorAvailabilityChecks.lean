@@ -3,8 +3,8 @@ import Ensemble.ToBe.ConductorRestore
 /-!
 # 移行中の availability の局所検査
 
-旧 state は正規 state の availability だけを使用する。他の正規欄と旧欄の整合や
-旧 reducer の受理を正規 reducer に統合済みであることは主張しない。
+旧 state は正規 state の availability と hold flag を使用する。他の正規欄と旧欄の
+整合や旧 reducer の受理を正規 reducer に統合済みであることは主張しない。
 -/
 namespace Ensemble.ToBe.ConductorAvailabilityChecks
 
@@ -102,10 +102,11 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hg : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates <;>
         cases committed <;> simp [stepInboxGate, hp, hg]
 
-/-- availability の二入力以外では、旧 step は正規 state を変更しない。 -/
+/-- availability と hold の更新入力以外では、旧 step は正規 state を変更しない。 -/
 theorem otherEventsPreserveCanonical (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
-    (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success) :
+    (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
+    (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
     (step s event).1.canonical = s.canonical := by
   cases event with
   | reconnectResult attempt success => exact False.elim (hReconnect attempt success rfl)
@@ -115,7 +116,7 @@ theorem otherEventsPreserveCanonical (s : State) (event : Event)
       | reconnect =>
           by_cases h : !s.stopped && s.active.isNone <;> simp [step, h]
       | recoveryContinue => simp [step]
-      | setDispatchHold enabled => simp [step]
+      | setDispatchHold enabled => exact False.elim (hHold enabled rfl)
   | recoveryConfirm expected => simp [step]
   | inboxGate gate => simp [step]
   | arrival kind id =>
@@ -160,6 +161,75 @@ theorem otherEventsPreserveCanonical (s : State) (event : Event)
                     cases hStatus : item.status <;> simp [step, hActive, hSelected, hItem, hStatus]
   | tick time => simp [step]
   | shutdown => simp [step]
+
+/-- hold 操作も availability を保持し、他の非 availability 入力と同じである。 -/
+theorem otherEventsPreserveAvailability (s : State) (event : Event)
+    (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
+    (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success) :
+    (step s event).1.available = s.available := by
+  by_cases ht : event = .operation (.setDispatchHold true)
+  · subst event; simp [step]
+  by_cases hf : event = .operation (.setDispatchHold false)
+  · subst event; simp [step]
+  have hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled) := by
+    intro enabled
+    cases enabled <;> assumption
+  exact congrArg (fun canonical => canonical.agentAvailable)
+    (otherEventsPreserveCanonical s event hReconnect hAutomatic hHold)
+
+/-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
+theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
+    (step s (.operation (.setDispatchHold enabled))).1.canonical =
+        { s.canonical with hold := ConductorTransitionContract.setHold s.canonical.hold enabled } ∧
+      (step s (.operation (.setDispatchHold enabled))).1.held = s.held ∧
+      (step s (.operation (.setDispatchHold enabled))).2 = [] := by
+  simp [step]
+
+/-- 同じ setter の state だけの等式。正規 event の action を旧 effect と同一視しない。 -/
+theorem holdSetterStateAgrees (s : State) (enabled : Bool) :
+    (step s (.operation (.setDispatchHold enabled))).1.canonical =
+      (ConductorTransitionContract.stepConductor s.canonical (.holdSet enabled)).state := by
+  rfl
+
+/-- hold 操作以外は正規 hold 全体を変更しない。 -/
+theorem otherEventsPreserveHold (s : State) (event : Event)
+    (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
+    (step s event).1.canonical.hold = s.canonical.hold := by
+  by_cases hr : ∃ attempt success, event = .reconnectResult attempt success
+  · obtain ⟨attempt, success, rfl⟩ := hr
+    cases hActive : s.active with
+    | none => simp [step, hActive]
+    | some active =>
+        cases active with
+        | send id selection started => simp [step, hActive]
+        | reconnect id => by_cases h : id = attempt <;> simp [step, hActive, h]
+  by_cases ha : ∃ attempt success, event = .automaticReconnectAvailability attempt success
+  · obtain ⟨attempt, success, rfl⟩ := ha
+    simp [step]
+  have hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success := by
+    intro attempt success heq
+    exact hr ⟨attempt, success, heq⟩
+  have hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success := by
+    intro attempt success heq
+    exact ha ⟨attempt, success, heq⟩
+  exact congrArg (fun canonical => canonical.hold)
+    (otherEventsPreserveCanonical s event hReconnect hAutomatic hHold)
+
+/-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
+theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)
+    (hClass : snapshot.classification = .selectedUnknown)
+    (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.hold =
+        snapshot.core.canonical.hold ∧
+      (restoreSelectedUnknown snapshot).core.canonical.hold = snapshot.core.canonical.hold := by
+  simp [restoreSelectedUnknownBeforeStart, restoreSelectedUnknown]
+
+/-- 開始未観測の再 restore でも、同じ正規 hold を保持する。 -/
+theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStartBridge) :
+    (restoreSelectedUnknownBeforeStartAgain bridge).core.canonical.hold =
+      bridge.core.canonical.hold := by
+  simp [restoreSelectedUnknownBeforeStartAgain, snapshotSelectedUnknownBeforeStartBridge,
+    restoreSelectedUnknownBeforeStart]
 
 /-- 旧明示 reconnect の成功・失敗は正規 state 全体に局所更新を適用するだけ。 -/
 theorem reconnectUsesCanonicalUpdate (s : State) (attempt : AttemptId) (success : Bool)
@@ -222,5 +292,40 @@ private def unstarted : State :=
 #guard !(step unavailable (.discard 7)).1.available
 #guard !(step unavailable (.tick 10)).1.available
 #guard !(recordDispatchCause unavailable [7] .scheduled).available
+
+/- 旧 item / held の有限例。解除しても held が残り、旧 selector はその ID を選ばない。 -/
+private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1
+private def heldArrival : State := (step holdEnabled (.arrival .worker 7)).1
+private def holdReleased : State := (step heldArrival (.operation (.setDispatchHold false))).1
+private def holdReenabled : State := (step holdReleased (.operation (.setDispatchHold true))).1
+private def heldSelection : Selection := ⟨[7], .scheduled, 7, none⟩
+
+#guard holdEnabled.dispatchHold && heldArrival.held == [7]
+#guard !holdReleased.dispatchHold && holdReleased.held == [7]
+#guard holdReleased.items 7 == some ⟨.worker, .pending⟩
+#guard !itemEligible holdReleased 7 && !selectionEligible holdReleased heldSelection
+#guard holdReenabled.dispatchHold && holdReenabled.held == [7]
+#guard !itemEligible holdReenabled 7 && !selectionEligible holdReenabled heldSelection
+#guard (step holdReleased (.schedule heldSelection)).2 == []
+#guard (step holdReenabled (.schedule heldSelection)).2 == []
+#guard (step holdEnabled (.arrival .operatorInput 8)).1.held == []
+#guard itemEligible (step holdEnabled (.arrival .operatorInput 8)).1 8
+
+/- 正規 hold は別の実入力から開始する。旧 held を正規 payload に変換しない。 -/
+private def holdWorker : ConductorTransitionContract.HoldItem Nat := { id := 7, kind := .worker }
+private def canonicalEnabled :=
+  (ConductorTransitionContract.stepConductor initialState.canonical (.holdSet true)).state
+private def canonicalBuffered :=
+  (ConductorTransitionContract.stepConductor canonicalEnabled (.holdBuffer [holdWorker])).state
+private def canonicalReleased :=
+  (ConductorTransitionContract.stepConductor canonicalBuffered (.holdSet false)).state
+private def canonicalReenabled :=
+  (ConductorTransitionContract.stepConductor canonicalReleased (.holdSet true)).state
+#guard canonicalReleased.hold.held == [holdWorker]
+#guard match (ConductorTransitionContract.stepConductor canonicalReleased (.holdSelect 0 false)).actions with
+  | [.heldSelected [7]] => true | _ => false
+#guard canonicalReenabled.hold.held == [holdWorker]
+#guard match (ConductorTransitionContract.stepConductor canonicalReenabled (.holdSelect 0 false)).actions with
+  | [.selectionWithHeldSuppressed] => true | _ => false
 
 end Ensemble.ToBe.ConductorAvailabilityChecks

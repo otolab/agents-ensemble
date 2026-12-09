@@ -134,12 +134,12 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   active : Option Active
-  /-- 移行中は availability のみを使用する。lease 等と旧欄の整合は仮定しない。 -/
+  /-- availability と hold flag の所在。lease 等と旧欄の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   attention : Bool
   /-- confirmation が解除できる attention の attempt。TS の optional ID に対応する。 -/
   attentionAttemptId : Option AttemptId := none
-  dispatchHold : Bool
+  /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
   items : EventId → Option Item
   lastAttempt : EventId → Option AttemptId
@@ -160,6 +160,9 @@ structure State where
 
 /-- 旧名による読み取り。値の所在は正規 conductor state のみ。 -/
 @[simp] def State.available (s : State) : Bool := s.canonical.agentAvailable
+
+/-- 旧名による読み取り。hold flag の所在は正規 conductor state のみ。 -/
+@[simp] def State.dispatchHold (s : State) : Bool := s.canonical.hold.enabled
 
 /-- stop gate を重複なく加える。 -/
 def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
@@ -347,7 +350,6 @@ def initialState : State where
   active := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   attention := false
-  dispatchHold := false
   held := []
   items := fun _ => none
   lastAttempt := fun _ => none
@@ -1151,10 +1153,8 @@ def step (s : State) : Event → State × List Effect
   | .inboxGate event =>
       stepInboxGate s event
   | .operation (.setDispatchHold enabled) =>
-      ({ s with
-        dispatchHold := enabled
-        held := if enabled then s.held else []
-      }, [])
+      ({ s with canonical := { s.canonical with
+          hold := ConductorTransitionContract.setHold s.canonical.hold enabled } }, [])
   | .schedule selection =>
       if selectionEligible s selection then
         let attempt := s.nextAttempt
@@ -1630,7 +1630,6 @@ def mixedRecoveryReadyState : State where
   active := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   attention := false
-  dispatchHold := false
   held := []
   items := fun id =>
     if id = 101 then some ⟨.operatorInput, .dispatched⟩

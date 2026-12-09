@@ -9,6 +9,7 @@
 | 旧名 | 移行先・状態 |
 |---|---|
 | `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect は旧条件、自動 callback は inq-2 の無相関入力で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
+| `State.dispatchHold` | 旧保存欄・直接 writer を削除。旧名は正規 `canonical.hold.enabled` の読み取り accessor。旧 hold 入口と正規入口は純粋 `setHold` を使うが、正規 action を旧 effect に変換せず、step を二重実行しない。旧 `held` は未移行（下記）。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
@@ -33,6 +34,21 @@
 | `reachableRecoveryBatchSendStartedCorresponds` / `reachableOperatorResendBatchSendStartedCorresponds` | 既存 source と全 member・ledger の条件が未開始 prefix を通じて保たれ、Flow start に対応する。 | **inq-2 による波及**: matching result を含む旧任意 prefix は保てない。加えて source / kind の出所は下記の未解決事項。旧定理は草案に残存し、正規 step へ未移行。 |
 
 availability は正規 `ConductorState.agentAvailable` が唯一の保存先。旧初期状態・fixture・restore を含め独立コピーはなく、正規結果処理と旧入口は同じ純粋 `updateAgentAvailability` を使う。`ConductorAvailabilityChecks.lean` は明示 reconnect の相関条件と自動 callback の無相関更新、他の全旧 event・record helper・restore 候補による保持を検査する。旧 `active` 等は残っており、内側の正規 lease / phase / gate はそれらと整合しているとは仮定しない。無相関 callback は旧入口でも反映済み。開始前 matching normal result は **inq-2 採用済みだが未移行**。残る旧証明は正規 step の受理一本化を示さない。
+
+### inq-7: hold flag の所有移管と解除時の意味変更
+
+所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。`otherEventsPreserveCanonical` は従来の二つの availability 入力に加え hold 入力も除外するよう限定し、全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
+
+| 旧名 | 旧範囲・変更／維持 |
+|---|---|
+| `step` の `setDispatchHold false` / `State.held` | 解除時 `held := []` を失う（inq-7）。代わりに両方の enabled 値で held を保持する。旧 `held` 自体と arrival / dispatch / discard の writer は未移行。 |
+| `itemEligible` / `selectionEligible` / `selectionItemEligible` | 旧 selector の定義は不変。ただし worker 7 を hold 中に arrival した後の解除は、以前は held を消して当該 pending item を選択できたが、今は held が残るため選択できない。再 hold 後も選択できない。解除が selection eligibility を回復する一般保証はない。 |
+| `singletonSelectionProjectsEligible` / `selectionMemberProjectsEligible` | 主張と証明は保持。ただし `selectionEligible` が前提なので、解除後に held が残る上記対象には適用できない。 |
+| `CoreScheduledSelectionEnabled` / `conditionalCoreEventualDispatch` | 定義・定理は保持する条件付き進行性であり、保持された held 項目でその eligibility 前提が自動的に満たされる保証はない。 |
+| `CoreReleaseIndependent` / `releaseIndependent` | 旧主張をそのまま保持。hold 解除時の held は不変を要求せず、消去も要求しない。他の対象外 field の独立性の結論は継続する。 |
+| `CoreNoEventLoss` / `noEventLoss` | item の pending が dispatch / 明示 discard まで残る旧定理を保持。held が選択可能になる保証や、正規 inbox の外部 commit 成功ではない。 |
+
+正規 `HoldState.held` は caller の `HoldItem`（kind / trigger / operator eligibility と順序）であり、旧 `held` は任意の ID 列と旧 `items` を別々に読む。任意旧 state に不足属性を捏造せず、旧 arrival / dispatch / discard を正規 hold event と二重実行しないため、旧 ID 列と正規 held payload は未移行の別表現として扱い、同期しない。有限例では正規の実入力による held worker は解除後 `holdSelect` で選択され、再 hold 後は held 選択が抑止される一方、旧 selector は解除後もその held ID を除外する。これは同値や一般 refinement を示さない。別の `DispatchRecoveryExamples.lean` は提案 ADR 0098 / 0099 用の独立した上部有限例であり、この旧 `step` の writer ではない。
 
 ### 残る移行（#1127 は継続）
 
