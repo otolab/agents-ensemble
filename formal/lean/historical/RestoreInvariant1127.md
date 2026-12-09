@@ -15,10 +15,10 @@
 | `restoreRelPreservesBatchAndUnknownAttempt` / `restoreRelPreservesEveryBatchMember` / `restoreRelMembersAreNotPending` | 同じ batch、ordered members、attempt を仮想 unknown とし member を dispatched にする帰結。未観測 start を補うため退役し、正規 restore における kind / source / logical history の一般対応ではない。 |
 | `restoredUnknownRecoveryContinueClearsAttention` / `restoreRelRecoverySelectionEligible` / `restoreRelConditionalRecoveryPathExists` | 仮想状態、availability true、gate 空等の条件で旧 confirmation・旧 recovery selection・matching start までの有限 path を示した。正規 phase / gate / lease 受理や開始の観測ではないため退役。 |
 | `selectedShutdownHasNonemptyRestoreRel` / `selectedShutdownRestoreAndRecoveryTraceFromSeed` | 人工 pending seed → 旧 schedule / shutdown と仮想 restore 後 recovery の具体 witness。旧空 initial、正規 accept / commit、runtime からの到達を主張しない。仮想 relation がなくなるため除去。 |
-| `selectedUnknownBeforeStartBridgeNonemptyFromSeed` | before-start bridge の人工 seed witness 自体は仮想 `RestoreRel` の証明を使っていた。これを分離せず retire し、一般の before-start item / batch history / identity / observation 保持定理を個別に残す。具体入力からの正規復元は主張しない。 |
+| `selectedUnknownBeforeStartBridgeNonemptyFromSeed` | before-start bridge の人工 seed witness 自体は仮想 `RestoreRel` の証明を使っていた。これを分離せず retire し、当時一般の before-start item / batch history / identity / observation 保持定理を個別に残した。後続で旧 batch history 保持は退役し、item / identity / observation は明示比較入力の局所性質として残る。具体入力からの正規復元は主張しない。 |
 | `restoreCandidateAttention`、`restoreCandidatesPreserveAvailability` / `restoreCandidatesPreserveHold` / `legacyRestoreCandidatesPreserveBudget` | 仮想候補の attention 設定、または仮想候補と before-start の組合せの各欄保持。前者を除去し後者は `beforeStartPreservesAvailability` / `beforeStartPreservesHold` / `beforeStartPreservesBudget` に限定。 |
 
-独立の純粋な `ConductorRestoreCandidates.lean` の identity / key / count / selection と `chargeUnknownAttemptOnce` の局所定理、正規 `recoveryStartCandidate` は保持する。純粋 count は live ledger に適用しない。before-start 試作は旧 `activeMetadata` / `stopped` を更新する比較 state であり、純粋 helper や正規 restore の成功ではない。整合 snapshot・開始未観測・history 保存の局所性質は仮想開始とは別に追跡する。
+独立の純粋な `ConductorRestoreCandidates.lean` の identity / key / count / selection と `chargeUnknownAttemptOnce` の局所定理、正規 `recoveryStartCandidate` は保持する。純粋 count は live ledger に適用しない。当時の before-start 試作は旧 `activeMetadata` / `stopped` を更新する比較 state だったが、後続で旧 `State` 依存とその更新を退役した。現行の候補は明示正規入力を変更せず、正規 restore の成功・外部 provider 停止ではない。
 
 ## 再現
 
