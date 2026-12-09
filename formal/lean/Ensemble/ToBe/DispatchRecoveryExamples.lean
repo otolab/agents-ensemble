@@ -1278,7 +1278,48 @@ private def noBatchAfter : NoBatchBootstrapView := { noBatchBefore with
 private def bootstrappedRequest : Request := { bNormal with bootstrap := true }
 
 theorem noBatchReconnectExample : NoBatchReconnect noBatchBefore noBatchAfter 8 true := by
-  simp [NoBatchReconnect, noBatchBefore, noBatchAfter]
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBefore, noBatchAfter]
+
+private def noBatchBeforeWithHistory : NoBatchBootstrapView := { noBatchBefore with
+  observations := [.reconnectFailedNoBatch 7] }
+private def noBatchFailed : NoBatchBootstrapView := { noBatchBeforeWithHistory with
+  observations := [.reconnectFailedNoBatch 7, .reconnectFailedNoBatch 8] }
+private def noBatchSucceededWithHistory : NoBatchBootstrapView := { noBatchBeforeWithHistory with
+  confirmationPending := false,
+  observations := [.reconnectFailedNoBatch 7, .reconnectSucceededNoBatch 8] }
+
+theorem noBatchFailureKeepsHistory : NoBatchReconnect noBatchBeforeWithHistory noBatchFailed 8 false := by
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBeforeWithHistory, noBatchFailed, noBatchBefore]
+
+theorem noBatchSuccessKeepsHistory :
+    NoBatchReconnect noBatchBeforeWithHistory noBatchSucceededWithHistory 8 true := by
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBeforeWithHistory,
+    noBatchSucceededWithHistory, noBatchBefore]
+
+/-- レビューの反例: 今回の失敗に加え同操作の成功を新たに観測してはならない。 -/
+private def noBatchContradictoryFailure : NoBatchBootstrapView := { noBatchBefore with
+  observations := [.reconnectFailedNoBatch 8, .reconnectSucceededNoBatch 8] }
+theorem noBatchFailureCannotInventSuccess :
+    ¬ NoBatchReconnect noBatchBefore noBatchContradictoryFailure 8 false := by
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBefore, noBatchContradictoryFailure]
+
+private def noBatchContradictorySuccess : NoBatchBootstrapView := { noBatchAfter with
+  observations := [.reconnectSucceededNoBatch 8, .reconnectFailedNoBatch 8] }
+theorem noBatchSuccessCannotInventFailure :
+    ¬ NoBatchReconnect noBatchBefore noBatchContradictorySuccess 8 true := by
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBefore, noBatchAfter, noBatchContradictorySuccess]
+
+private def noBatchWrongOperation : NoBatchBootstrapView := { noBatchFailed with
+  observations := [.reconnectFailedNoBatch 7, .reconnectFailedNoBatch 8, .reconnectFailedNoBatch 9] }
+theorem noBatchCannotInventOtherOperation :
+    ¬ NoBatchReconnect noBatchBeforeWithHistory noBatchWrongOperation 8 false := by
+  simp [NoBatchReconnect, NoBatchObservationEvidence, noBatchBeforeWithHistory,
+    noBatchWrongOperation, noBatchFailed, noBatchBefore]
+
+private def noBatchLostHistory : NoBatchBootstrapView := { noBatchFailed with
+  observations := [.reconnectFailedNoBatch 8] }
+theorem noBatchCannotLoseHistory : ¬ NoBatchReconnect noBatchBeforeWithHistory noBatchLostHistory 8 false := by
+  simp [NoBatchReconnect, noBatchBeforeWithHistory, noBatchLostHistory, noBatchFailed, noBatchBefore]
 
 theorem bootstrapNextEventExample :
     NoBatchNextRequest .incomplete true (some bootstrappedRequest) ∧

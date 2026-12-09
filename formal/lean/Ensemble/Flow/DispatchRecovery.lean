@@ -997,10 +997,18 @@ structure NoBatchBootstrapView where
   observations : List NoBatchObservation
   deriving DecidableEq, Repr
 
+/-- 今回の接続結果が根拠となる no-batch 観測。過去の観測の正しさは別の前提。 -/
+def NoBatchObservationEvidence (op : Nat) (success : Bool) (observation : NoBatchObservation) : Prop :=
+  match observation with
+  | .reconnectSucceededNoBatch observedOp => observedOp = op ∧ success = true
+  | .reconnectFailedNoBatch observedOp => observedOp = op ∧ success = false
+
 def NoBatchReconnect (before after : NoBatchBootstrapView) (op : Nat) (success : Bool) : Prop :=
   after.bootstrap = before.bootstrap ∧ after.budget = before.budget ∧
   after.hold = before.hold ∧ after.gates = before.gates ∧ after.sendCount = before.sendCount ∧
   (∀ observation, observation ∈ before.observations → observation ∈ after.observations) ∧
+  (∀ observation, observation ∈ after.observations → observation ∉ before.observations →
+    NoBatchObservationEvidence op success observation) ∧
   (success = true → after.confirmationPending = false ∧
     .reconnectSucceededNoBatch op ∈ after.observations) ∧
   (success = false → after.confirmationPending = before.confirmationPending ∧
