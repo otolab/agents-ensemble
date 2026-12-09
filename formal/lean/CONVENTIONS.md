@@ -4,7 +4,13 @@
 
 ## 置き場
 
-dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。上部モデルは `formal/lean/Ensemble/`、下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library 名は上部が `Ensemble`、下部が `Packages`。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
+dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。上部モデルは `formal/lean/Ensemble/Flow/`、下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library は、共有・上部・中間を含む `Ensemble` と、下部の `Packages` に分かれる。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
+
+## 共有と中間
+
+`Ensemble/Vocabulary.lean` は上下に依存しない共有の型だけを置く。batch 台帳の純粋な更新・述語・局所補題は `Ensemble/Shared/BatchLedger.lean` に置き、上部と下部の状態や規則を import しない。既存の ID は抽象的な別名であり、別の ID 名前空間や runtime の永続 ID との同一性は仮定しない。
+
+`Ensemble/Bridges/` は上部と下部の両方を import して比較・接続する Lean の置き場である。上部・下部・共有側から中間を import しない。下部は上部を import せず、ソースモジュールごとに実態に合わせた記述を 1 本にする。`Ensemble/Oracle/` の fixture 変換と `BRIDGE.md` の対応表はそれぞれの役割のまま残す。
 
 ## 下部モジュール
 

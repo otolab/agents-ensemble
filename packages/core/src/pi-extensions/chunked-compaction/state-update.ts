@@ -1,6 +1,6 @@
 import { contentText, normalizeContext, type AssistantMessage, type Context, type Message, type Model, type SimpleStreamOptions, type Usage } from '@earendil-works/pi-ai';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { estimateContextTokens } from '../../token-estimation.js';
 import { createCompactionProviderUsageObserver, type CompactionProviderUsage } from './provider-usage.js';
 import { validateTopicReferences, type TopicReferenceContract } from './topic-references.js';
 import { WorkStateScopeError } from './scope.js';
@@ -26,7 +26,7 @@ export interface CompactionStageDiagnostic {
   candidate?: CompactionCandidateDiagnostic;
   stopReason?: AssistantMessage['stopReason'];
   usage?: CompactionProviderUsage;
-  /** Pi-ai's context estimate, not a provider token count. */
+  /** Shared context estimate, not a provider token count. */
   estimatedInputTokens?: number;
   /** Values observed in an adapter payload before sending; not provider usage. */
   request?: CompactionRequestDiagnostic;
@@ -144,7 +144,7 @@ export async function runCompactionStateUpdate(input: {
       let estimatedInputTokens: number | undefined;
       if (!input.runStage) {
         try {
-          const estimate = estimateContextTokens(context).tokens;
+          const estimate = estimateContextTokens(context);
           if (Number.isFinite(estimate) && estimate >= 0) estimatedInputTokens = estimate;
         } catch { /* observational only */ }
       }

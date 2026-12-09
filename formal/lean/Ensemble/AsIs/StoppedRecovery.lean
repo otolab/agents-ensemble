@@ -14,7 +14,7 @@ inductive Action where
   | recoveryContinue | resumeWatch | reportHoldOff | dispatchHoldOff
   | requestReconnect | beginReconnect (token : Nat) | reconnectResult (success : Bool) | wait
   | sendResult (input : SettlementInput) (now : Nat)
-  | retryResult (readTime : Nat → Nat) (success : Bool)
+  | retryResult (success : Bool)
 
 /-- 内部待機はこの限定モデルでは状態を変えない。 -/
 def apply (s : System) : Action → System
@@ -27,7 +27,7 @@ def apply (s : System) : Action → System
   | .reconnectResult success => step s (.operatorReconnectResult success)
   | .wait => s
   | .sendResult input now => step s (.operatorSendResult input now)
-  | .retryResult readTime success => step s (.operatorRetryResult readTime success)
+  | .retryResult success => step s (.operatorRetryResult success)
 
 /-- 指定操作は停止した operator を変更しない。 -/
 theorem action_preserves_stopped_operator (s : System) (h : s.operator.stopped = true)
@@ -68,7 +68,7 @@ def stoppedExample : System :=
     .operatorCommitApply "batch" "payload" 0,
     .operatorCommitSuccess "batch" "payload",
     .operatorSendResult failure 0,
-    .operatorRetryResult (fun _ => 0) true,
+    .operatorRetryResult true,
     .operatorInput { id := 2, user := true } true 100,
     .operatorRequestStop,
     .operatorWaitStopped
@@ -194,7 +194,7 @@ def liveExample : System :=
     .operatorCommitApply "batch" "payload" 0,
     .operatorCommitSuccess "batch" "payload",
     .operatorSendResult failure 0,
-    .operatorRetryResult (fun _ => 0) true,
+    .operatorRetryResult true,
     .operatorInput { id := 2, user := true } true 100
   ]
 

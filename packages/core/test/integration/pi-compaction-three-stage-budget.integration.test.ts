@@ -7,6 +7,7 @@ import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 import { runCompactionStateUpdate, type CompactionStageDiagnostic } from '../../src/pi-extensions/chunked-compaction/state-update.js';
+import { estimateContextTokens as estimateSharedContextTokens } from '../../src/token-estimation.js';
 
 afterEach(() => vi.unstubAllGlobals());
 const model = getBuiltinModel('anthropic', 'claude-sonnet-4-5');
@@ -92,7 +93,7 @@ it.each([
     const expanded = Math.min(base + 16_384, model.maxTokens);
     expect(body.max_tokens).toBe(clampMaxTokensToContext(model, contexts[index]!, expanded));
     expect(diagnostics[index]).toMatchObject({
-      estimatedInputTokens: estimates[index],
+      estimatedInputTokens: estimateSharedContextTokens(contexts[index]!),
       request: { capField: 'max_tokens', maxTokens: body.max_tokens, thinkingBudgetTokens: body.thinking!.budget_tokens },
       usage: { inputSemantics: 'noncache', inputTokens: 100, outputTokens: reportedOutput },
     });

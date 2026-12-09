@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeContext, type AssistantMessage, type Context, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
-import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { clampEstimatedMaxTokens, estimateContextTokens } from '../../token-estimation.js';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
-import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 import { WorkStateScopeError } from './scope.js';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 
@@ -82,21 +81,15 @@ export async function runCompactionSessionStage(input: {
           : message);
         context = normalizeContext({ ...context, messages: [...context.messages, ...followUps] });
       }
-      try {
-        const estimate = estimateContextTokens(context).tokens;
-        if (Number.isFinite(estimate) && estimate >= 0) estimatedInputTokens = estimate;
-      } catch { /* SDK retains responsibility for request limits. */ }
-      // The actual fork request context contains the provider-visible prefix,
-      // tools and stage instruction. Use the SDK's own context-window margin
-      // and output clamp; the adapter may further adjust for thinking.
-      // An estimate at or beyond the window leaves no output space. Do not
-      // mistake this preflight stop for a provider request or trim the prefix.
-      if (input.followUps?.length && model.contextWindow > 0 && estimatedInputTokens !== undefined && estimatedInputTokens >= model.contextWindow) {
+      // Estimate the complete selected context, then retain Pi's margin and clamp.
+      // The adapter may further adjust the cap for thinking.
+      estimatedInputTokens = estimateContextTokens(context);
+      if (input.followUps?.length && model.contextWindow > 0 && estimatedInputTokens >= model.contextWindow) {
         input.onContextExhausted?.(estimatedInputTokens);
         throw new Error('Compaction retry context is exhausted.');
       }
       const requested = Math.min(input.options.maxTokens ?? model.maxTokens, model.maxTokens);
-      const maxTokens = clampMaxTokensToContext(model, context, requested);
+      const maxTokens = clampEstimatedMaxTokens(model, estimatedInputTokens, requested);
       input.onStreamInvoked?.();
       const next = await stream(model, context, {
         ...options,

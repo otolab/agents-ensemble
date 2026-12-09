@@ -113,8 +113,8 @@ theorem thresholdUnknownTraceA2B0 :
     initialState, step, selectionEligible, stopGatesPermitSelection,
     batchRecoverySelectionEligible, batchSourceEligible,
     recordBatchStart, recordBatchResult, recordAutomaticBudgetUnit, recordDispatchCause,
-    addStopGate, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+    addStopGate, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.recordBatchResult, Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- confirmation は lifecycle attention だけを下げ、閾値 gate は残して B を止める。 -/
 theorem thresholdConfirmationKeepsSharedGate :
@@ -127,8 +127,8 @@ theorem thresholdConfirmationKeepsSharedGate :
     normalSelectionB, budgetTraceInitial, initialState, step, stepRecoveryConfirm,
     selectionEligible, stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, recordBatchStart, recordBatchResult, addStopGate,
-    recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+    recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.recordBatchResult, Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- 閾値未満では unknown が confirmation attention を立てても retry gate は作らない。 -/
 theorem belowThresholdUnknownIsOnlyLifecycleAttention :
@@ -146,8 +146,8 @@ theorem belowThresholdUnknownIsOnlyLifecycleAttention :
     selectionEligible, stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, selectionItemEligible, itemEligible, holdExempt,
     recordBatchStart, recordBatchResult,
-    recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+    recordAutomaticBudgetUnit, recordDispatchCause, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.recordBatchResult, Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- matching recovery attempt を持つ非空 state を作る batch result trace。 -/
 theorem afterRecoveryUnknownCarriesAttentionAttempt :
@@ -157,8 +157,8 @@ theorem afterRecoveryUnknownCarriesAttentionAttempt :
     initialState, step, selectionEligible, stopGatesPermitSelection,
     batchRecoverySelectionEligible, batchSourceEligible, recordBatchStart,
     recordBatchResult, recordAutomaticBudgetUnit, recordDispatchCause,
-    addStopGate, Ensemble.Flow.setBatchRecord, Ensemble.Flow.recordBatchResult,
-    Ensemble.Flow.updateBatchAttemptResult]
+    addStopGate, Ensemble.Shared.BatchLedger.setBatchRecord, Ensemble.Shared.BatchLedger.recordBatchResult,
+    Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- 古い confirmation は、その直後も同じ state / 空 effect のまま。 -/
 theorem staleRecoveryConfirmationKeepsCurrentAttention :
@@ -583,9 +583,9 @@ theorem operatorResendThenAckPending :
     budgetTraceInitial, initialState, step, stepRecoveryConfirm, selectionEligible,
     stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, recordBatchStart, recordBatchResult,
-    recordAutomaticBudgetUnit, recordDispatchCause, addStopGate, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.setBatchMemberAttempts,
-    Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+    recordAutomaticBudgetUnit, recordDispatchCause, addStopGate, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.setBatchMemberAttempts,
+    Ensemble.Shared.BatchLedger.recordBatchResult, Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- ack commit 完了後は A の gate だけが消え、B の通常 dispatch が選択可能になる。 -/
 theorem ackCommitReleasesSharedGateForB :
@@ -600,9 +600,9 @@ theorem ackCommitReleasesSharedGateForB :
     stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, selectionItemEligible, itemEligible, holdExempt,
     recordBatchStart, recordBatchResult, recordAutomaticBudgetUnit,
-    recordDispatchCause, addStopGate, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.setBatchMemberAttempts, Ensemble.Flow.recordBatchResult,
-    Ensemble.Flow.updateBatchAttemptResult]
+    recordDispatchCause, addStopGate, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.setBatchMemberAttempts, Ensemble.Shared.BatchLedger.recordBatchResult,
+    Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- A の ack commit 後、B の通常 selection は schedule observation と start action を返す。 -/
 theorem ackCommitThenSchedulesB :
@@ -620,9 +620,9 @@ theorem ackCommitThenSchedulesB :
     stopGatesPermitSelection, batchRecoverySelectionEligible,
     batchSourceEligible, selectionItemEligible, itemEligible, holdExempt,
     recordBatchStart, recordBatchResult, recordAutomaticBudgetUnit,
-    recordDispatchCause, addStopGate, Ensemble.Flow.setBatchRecord,
-    Ensemble.Flow.setBatchMemberAttempts, Ensemble.Flow.recordBatchResult,
-    Ensemble.Flow.updateBatchAttemptResult]
+    recordDispatchCause, addStopGate, Ensemble.Shared.BatchLedger.setBatchRecord,
+    Ensemble.Shared.BatchLedger.setBatchMemberAttempts, Ensemble.Shared.BatchLedger.recordBatchResult,
+    Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- ack commit の失敗は両 gate を維持して再試行と通知を返し、成功は A の二 gate だけを解放する。 -/
 theorem ackRetryThenCommittedRelease :
@@ -716,8 +716,8 @@ theorem anotherGateBlocksResendUntilCommittedDiscard :
     initialState, step, selectionEligible, stopGatesPermitSelection,
     batchRecoverySelectionEligible, batchSourceEligible, recordBatchStart,
     recordBatchResult, recordAutomaticBudgetUnit, recordDispatchCause, addStopGate,
-    removeStopGate, Ensemble.Flow.setBatchRecord, Ensemble.Flow.setBatchMemberAttempts,
-    Ensemble.Flow.recordBatchResult, Ensemble.Flow.updateBatchAttemptResult]
+    removeStopGate, Ensemble.Shared.BatchLedger.setBatchRecord, Ensemble.Shared.BatchLedger.setBatchMemberAttempts,
+    Ensemble.Shared.BatchLedger.recordBatchResult, Ensemble.Shared.BatchLedger.updateBatchAttemptResult]
 
 /-- third unknown 後、confirmation を経て別 batch の size gate が加わる到達可能 state。 -/
 def reachableBeforeDiscardGateResolution : State :=

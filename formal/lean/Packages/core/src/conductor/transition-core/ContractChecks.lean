@@ -10,6 +10,11 @@ namespace ConductorTransitionContractChecks
 
 open ConductorTransitionContract
 
+/- status の射影は workflow ごとの完了判定を区別する。 -/
+#guard (isDispatchCompleted .issue .running)
+#guard (!(isDispatchCompleted .operatorAgent .running))
+#guard (isDispatchCompleted .operatorAgent .completed)
+
 /-- fixture 用のシリアライズ可能性仮定。JSON 互換性を検査しない。 -/
 def fixtureAssumption (_ : Nat) : Prop := True
 
@@ -57,6 +62,13 @@ def failed := stepConductor sendStarted.state (.sendResult 7 .failed true none n
 def unknown := stepConductor sendStarted.state (.sendResult 7 .unknown true none none)
 def earlyResult := stepConductor sendRequestResult.state (.sendResult 7 .unknown true none none)
 def staleResult := stepConductor sendStarted.state (.sendResult 8 .failed true none none)
+
+/- abortUnsent は結果を作らず matching send lease だけを解放する。 -/
+#guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lease.isNone
+#guard (stepConductor sendStarted.state (.abortUnsent 7)).state.started.isNone
+#guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lastResult == sendStarted.state.lastResult
+#guard (stepConductor { sendStarted.state with lastResult := some (5, .failed) } (.abortUnsent 7)).state.lastResult == some (5, .failed)
+#guard (stepConductor sendStarted.state (.abortUnsent 8)).state.lease.isSome
 def staleConfirm := stepConductor failed.state (.recoveryConfirm 8)
 def matchingConfirm := stepConductor failed.state (.recoveryConfirm 7)
 def activeConfirm := stepConductor { sendStarted.state with attentionAttempt := some 7 } (.recoveryConfirm 7)
@@ -348,5 +360,39 @@ def coreHoldReleased := stepConductor coreHoldBuffered.state (.holdSet false)
 #guard match (stepConductor { holdCore with hold := { holdBuffered with queue := [holdStall] } } (.holdSelect 5 false)).actions with
   | [.stallSelected 2] => true
   | _ => false
+
+
+/- TS selectDispatchBatchCore の値域を絞った代表検査。 -/
+namespace SelectionChecks
+open ConductorTransitionContract.Selection
+
+#guard (immediate .operator && immediate .reconnect && immediate .permission && !(immediate .stall))
+
+/- operator、permission、worker continuation、静的優先の順に選択する。 -/
+#guard (decide (
+  let w : Event := { id := 1, kind := .workerCompleted, name := "w" }
+  let p : Event := { id := 2, kind := .permission }
+  let o : Event := { id := 3, kind := .operator }
+  let f : Event := { id := 4, kind := .workerFailed, name := "other" }
+  let state := afterSend (.worker "w")
+  ((selectBatch [w, p, o] state 0 0).map (fun s => s.batch.source),
+   (selectBatch [w, p] state 0 0).map (fun s => s.batch.source),
+   (selectBatch [f, w] state 0 0).map (fun s => s.batch.source),
+   (selectBatch [f, w] { state with consumed := true } 0 0).map (fun s => s.batch.source)) =
+   (some .operator, some .permission, some (.worker "w"), some (.worker "other"))
+))
+
+/- 同一 source の inform を同梱し、operator 入力は byte 上限で分割する。 -/
+#guard (decide (
+  let g : Event := { id := 1, kind := .github }
+  let i : Event := { id := 2, kind := .connectivity, mode := .inform }
+  let a : Event := { id := 3, kind := .operator, bytes := 3 }
+  let b : Event := { id := 4, kind := .operator, bytes := 3 }
+  ((selectBatch [i, g] {} 0 0).map (fun s => s.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id),
+   (selectBatch [a, b] {} 0 0 true (some 5)).map (fun s => s.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id)) = (some [2, 1], some [3])
+))
+
+
+end SelectionChecks
 
 end ConductorTransitionContractChecks

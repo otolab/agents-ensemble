@@ -1,4 +1,5 @@
 import Ensemble.AsIs.ConductorDispatchLifecycle
+import «core».src.conductor.«transition-core».formal.Selection
 
 /-!
 # 現行 conductor の hold と queue
@@ -15,23 +16,23 @@ import Ensemble.AsIs.ConductorDispatchLifecycle
 | `packages/core/src/conductor/session/session-event-queue.ts` | `dequeue` | `Ensemble.AsIs.ConductorQueue.dequeue` | 先頭の取り出し |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `snapshot` | `Ensemble.AsIs.ConductorQueue.Driver.queue` | 値として queue を保持 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `replaceQueue` | `Ensemble.AsIs.ConductorQueue.replaceQueue` | queue の置換 |
-| `packages/core/src/conductor/session/session-event-queue.ts` | `removeEvents` | `Ensemble.AsIs.ConductorQueue.removeEvents` | object identity による除去 |
+| `packages/core/src/conductor/session/session-event-queue.ts` | `removeEvents` | `ConductorTransitionContract.Selection.removeEvents` | object identity による除去 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `prependSilent` | `Ensemble.AsIs.ConductorQueue.prependSilent` | 先頭への挿入 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvent` | `Ensemble.AsIs.ConductorQueue.findEvent` | 最初の一致を除去 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `findSendEvents` | `Ensemble.AsIs.ConductorQueue.findEvents` | 全一致を除去 |
 | `packages/core/src/conductor/session/session-event-queue.ts` | `waitForMatchingEvent` | `Ensemble.AsIs.ConductorQueue.findEvent` | queue 内の検索のみ。非同期待機は対象外 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `eventSourceKey` | `Ensemble.AsIs.ConductorQueue.source` | source の分類 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `staticEventPriority` | `Ensemble.AsIs.ConductorQueue.priority` | event ごとの静的優先度 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `isDispatchable` | `Ensemble.AsIs.ConductorQueue.eligible` | dispatch 可否 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `pickStaticSourceKey` | `Ensemble.AsIs.ConductorQueue.staticSource` | source ごとの優先度と到着順 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `canUseWorkerContinuation` | `Ensemble.AsIs.ConductorQueue.selectBatch` | worker continuation の選択条件 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `selectDispatchBatch` | `Ensemble.AsIs.ConductorQueue.selectBatch` | source 選択と束の構築 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `selectDispatchBatch` | `Ensemble.AsIs.ConductorQueue.boundOperator` | operator 束の byte 上限 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `dispatchBatchStateAfterSend` | `Ensemble.AsIs.ConductorQueue.afterSend` | 送信後の状態 |
-| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `markContinuationConsumed` | `Ensemble.AsIs.ConductorQueue.consumeContinuation` | continuation の消費 |
-| `packages/core/src/conductor/session/dispatch-mode.ts` | `sessionEventDispatchMode` | `Ensemble.AsIs.ConductorQueue.Event.mode` | mode は明示入力 |
-| `packages/core/src/conductor/session/dispatch-mode.ts` | `isTriggerSessionEvent` | `Ensemble.AsIs.ConductorQueue.isTrigger` | trigger の判定 |
-| `packages/core/src/conductor/session-policy.ts` | `canDispatchConductorSend` | `Ensemble.AsIs.ConductorQueue.canSend` | max-turns の判定 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `eventSourceKey` | `ConductorTransitionContract.Selection.source` | source の分類 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `staticEventPriority` | `ConductorTransitionContract.Selection.priority` | event ごとの静的優先度 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `isDispatchable` | `ConductorTransitionContract.Selection.eligible` | dispatch 可否 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `pickStaticSourceKey` | `ConductorTransitionContract.Selection.staticSource` | source ごとの優先度と到着順 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `canUseWorkerContinuation` | `ConductorTransitionContract.Selection.selectBatch` | worker continuation の選択条件 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `selectDispatchBatch` | `ConductorTransitionContract.Selection.selectBatch` | source 選択と束の構築 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `selectDispatchBatch` | `ConductorTransitionContract.Selection.boundOperator` | operator 束の byte 上限 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `dispatchBatchStateAfterSend` | `ConductorTransitionContract.Selection.afterSend` | 送信後の状態 |
+| `packages/core/src/conductor/session/select-dispatch-batch.ts` | `markContinuationConsumed` | `ConductorTransitionContract.Selection.consumeContinuation` | continuation の消費 |
+| `packages/core/src/conductor/session/dispatch-mode.ts` | `sessionEventDispatchMode` | `ConductorTransitionContract.Selection.Event.mode` | mode は明示入力 |
+| `packages/core/src/conductor/session/dispatch-mode.ts` | `isTriggerSessionEvent` | `ConductorTransitionContract.Selection.isTrigger` | trigger の判定 |
+| `packages/core/src/conductor/session-policy.ts` | `canDispatchConductorSend` | `ConductorTransitionContract.Selection.canSend` | max-turns の判定 |
 | `packages/core/src/conductor/conductor-session-driver.ts` | `canDispatchIdleOperatorMessage` | `Ensemble.AsIs.ConductorQueue.allowIdle` | idle operator の可否 |
 | `packages/core/src/conductor/conductor-session-driver.ts` | `isImmediateDispatchSource` | `Ensemble.AsIs.ConductorQueue.immediate` | 即時優先 source の判定 |
 | `packages/core/src/conductor/conductor-session-driver.ts` | `waitForDispatchBatch` | `Ensemble.AsIs.ConductorQueue.chooseDispatch` | 同期的な queue / held 選択。待機・通知・予約処理の内部は省略 |
@@ -46,40 +47,9 @@ queue の要素 ID は TS の object identity に対応する。同じ ID は同
 namespace Ensemble.AsIs.ConductorQueue
 open Ensemble.AsIs.ConductorDispatchLifecycle
 
-/-- 振る舞いに関係する event 種別。 -/
-inductive EventKind where
-  | operator | reconnect | permission | stall | workerCompleted | workerFailed
-  | workerRecovered | github | connectivity | recoveryReport
-  deriving Repr, BEq, DecidableEq
-/-- dispatch mode。 -/
-inductive Mode where
-  | trigger | inform | telemetry
-  deriving Repr, BEq, DecidableEq
-/-- 同一性と選択に必要な event 属性。 -/
-structure Event where
-  id : Nat
-  kind : EventKind
-  name : String := ""
-  mode : Mode := .trigger
-  idle : Bool := false
-  bytes : Nat := 0
-  deriving Repr, BEq, DecidableEq
-/-- dispatch の source。 -/
-inductive Source where
-  | operator | reconnect | permission | stall | worker (name : String) | github | recoveryReport | held
-  deriving Repr, BEq, DecidableEq
-/-- event の source key。 -/
-def source (e : Event) : Source :=
-  match e.kind with
-  | .operator => .operator | .reconnect => .reconnect | .permission => .permission
-  | .stall => .stall | .workerCompleted | .workerFailed | .workerRecovered => .worker e.name
-  | .github | .connectivity => .github | .recoveryReport => .recoveryReport
-/-- 単独で dispatch を起こせるか。 -/
-def isTrigger (e : Event) : Bool := e.mode == .trigger
-/-- 自律ターン上限下でも送信可能か。0 は無制限。 -/
-def canSend (e : Event) (turns maxTurns : Nat) : Bool :=
-  e.kind == .operator || e.kind == .reconnect || e.kind == .permission ||
-  e.kind == .stall || e.kind == .recoveryReport || maxTurns == 0 || turns < maxTurns
+-- 選択の型と同期判断は conductor transition-core 下部が所有する。
+open ConductorTransitionContract.Selection
+
 /-- queue 末尾に追加する。 -/
 def enqueue (q : List Event) (e : Event) : List Event := q ++ [e]
 /-- queue 先頭を取り出す。 -/
@@ -87,9 +57,6 @@ def dequeue (q : List Event) : Option Event × List Event :=
   match q with | [] => (none, []) | e :: rest => (some e, rest)
 /-- queue を置換する。 -/
 def replaceQueue (_q next : List Event) : List Event := next
-/-- object identity が一致する event をすべて除去する。 -/
-def removeEvents (q selected : List Event) : List Event :=
-  q.filter fun e => !(selected.any fun s => s.id == e.id)
 /-- waiter を起こさず先頭へ戻す。 -/
 def prependSilent (q : List Event) (e : Event) : List Event := e :: q
 /-- 最初に条件を満たす event を取り出す。 -/
@@ -107,90 +74,39 @@ structure Hold where
   active : Bool := false
   held : List Event := []
   deriving Repr, BEq, DecidableEq
-/-- hold に移す event の判定。 -/
+/-- 物理 event を保持したまま、下部の hold 種別へ射影する。
+connectivity は非 trigger でも保留されるため trigger を有効として渡す。 -/
+def holdItem (e : Event) : ConductorTransitionContract.HoldItem Event :=
+  { id := e
+    kind := match e.kind with
+      | .operator => .operatorInput
+      | .reconnect => .reconnect
+      | .stall => .permissionStall
+      | .workerCompleted | .workerFailed | .workerRecovered => .worker
+      | _ => .holdable
+    trigger := isTrigger e || e.kind == .connectivity
+    operatorEligible := !e.idle }
+
+/-- 下部の hold 判定。 -/
 def holdable (e : Event) : Bool :=
-  e.kind == .connectivity || (isTrigger e && e.kind != .operator &&
-    e.kind != .reconnect && e.kind != .stall)
+  ConductorTransitionContract.isHoldable (holdItem e)
+
 /-- hold 中の対象を queue から保留領域へ移す。 -/
 def bufferHold (h : Hold) (q : List Event) : Hold × List Event :=
-  if h.active then
-    let held := q.filter holdable
-    ({ h with held := h.held ++ held }, removeEvents q held)
-  else (h, q)
+  let state : ConductorTransitionContract.HoldState Event :=
+    { enabled := h.active, queue := q.map holdItem, held := h.held.map holdItem }
+  let next := ConductorTransitionContract.bufferHold state state.queue
+  ({ active := next.enabled, held := next.held.map (·.id) }, next.queue.map (·.id))
 /-- pending 集合に存在しない permission を両方から除く。 -/
 def prunePermissions (h : Hold) (q : List Event) (pending : List String) : Hold × List Event :=
   let keep := fun e : Event => e.kind != .permission || pending.contains e.name
   ({ h with held := h.held.filter keep }, q.filter keep)
 /-- 解除前に queue を回収してから hold を切り替える。 -/
 def setHold (h : Hold) (q : List Event) (active : Bool) : Hold × List Event :=
-  if active then ({ h with active := true }, q) else
-    let (h, q) := bufferHold h q
-    ({ h with active := false }, q)
-/-- 前回 source と continuation の消費状態。 -/
-structure BatchState where
-  last : Option Source := none
-  consumed : Bool := false
-  deriving Repr, BEq, DecidableEq
-/-- 一度の dispatch に選ばれた event と source。 -/
-structure Batch where
-  events : List Event
-  source : Source
-  deriving Repr, BEq, DecidableEq
-/-- 送信後、次の worker continuation を有効にする。 -/
-def afterSend (s : Source) : BatchState := ⟨some s, false⟩
-/-- 選択した worker continuation の消費を記録する。 -/
-def consumeContinuation (s : BatchState) (b : Batch) : BatchState :=
-  match s.last with
-  | some (.worker n) => if !s.consumed && b.source == .worker n then { s with consumed := true } else s
-  | _ => s
-/-- 静的優先度。source 内では最小値を使う。 -/
-def priority (e : Event) : Nat :=
-  match e.kind with
-  | .operator => 0 | .permission | .reconnect | .recoveryReport => 1
-  | .workerFailed | .workerRecovered => 2 | .workerCompleted => 3
-  | .github => 4 | .stall => 5 | .connectivity => 6
-/-- 指定条件で batch の主体になれるか。 -/
-def eligible (e : Event) (turns maxTurns : Nat) (idleAllowed : Bool) : Bool :=
-  (e.kind != .operator || !e.idle || idleAllowed) && isTrigger e && canSend e turns maxTurns
-/-- operator batch を先頭から byte 上限まで取る。 -/
-def boundOperator (events : List Event) (limit : Nat) (used : Nat := 0) : List Event :=
-  match events with
-  | [] => []
-  | e :: rest => if e.kind != .operator || e.bytes > limit || used + e.bytes > limit then []
-      else e :: boundOperator rest limit (used + e.bytes)
-/-- source ごとの最小優先度と最初の位置で静的 source を選ぶ。 -/
-def staticSource (es : List Event) : Option Source := Id.run do
-  let mut best : Option (Source × Nat) := none
-  for e in es do
-    let key := source e
-    let p := (es.filter (fun x => source x == key)).foldl (fun n x => min n (priority x)) (priority e)
-    match best with
-    | none => best := some (key, p)
-    | some (_, old) => if p < old then best := some (key, p)
-  return best.map Prod.fst
-/-- 選択結果と残りの queue。 -/
-structure Selection where
-  batch : Batch
-  remaining : List Event
-  deriving Repr, BEq, DecidableEq
-/-- 現行の優先順位、同梱、operator byte 上限に従って選択する。 -/
-def selectBatch (q : List Event) (s : BatchState) (turns maxTurns : Nat)
-    (idleAllowed : Bool := true) (byteLimit : Option Nat := some 1048576) : Option Selection := do
-  let es := q.filter fun e => eligible e turns maxTurns idleAllowed
-  if es.isEmpty then none else
-    let keys := es.map source
-    let chosen ← if keys.contains .operator then some .operator
-      else if keys.contains .permission then some .permission
-      else match s.last with
-        | some (.worker n) => if !s.consumed && keys.contains (.worker n) then some (.worker n) else staticSource es
-        | _ => staticSource es
-    let batch := q.filter fun e => source e == chosen &&
-      (eligible e turns maxTurns idleAllowed || (e.mode == .inform && canSend e turns maxTurns))
-    let batch := if chosen == .operator then match byteLimit with
-      | some n => boundOperator batch n
-      | none => batch
-      else batch
-    if batch.isEmpty then none else some ⟨⟨batch, chosen⟩, removeEvents q batch⟩
+  let (h, q) := if active then (h, q) else bufferHold h q
+  let state : ConductorTransitionContract.HoldState Event := { enabled := h.active }
+  let next := ConductorTransitionContract.setHold state active
+  ({ h with active := next.enabled }, q)
 /-- hold、queue、lifecycle の組み合わせ。 -/
 structure Driver where
   hold : Hold := {}
@@ -212,8 +128,6 @@ def allowIdle (d : Driver) (running turns maxTurns : Nat) : Bool :=
       (held.all (fun e => canSend e turns maxTurns) || (selectBatch held d.batchState turns maxTurns true).isSome)
     let others := d.queue.filter fun e => e.kind != .operator && e.kind != .reconnect
     !heldReady && (selectBatch others d.batchState turns maxTurns true).isNone
-/-- 即時優先 source。 -/
-def immediate (s : Source) : Bool := s == .operator || s == .reconnect || s == .permission
 /-- 一回の同期選択。予約失敗は選択を返さない。 -/
 def chooseDispatch (d : Driver) (turns maxTurns running : Nat) (pending : Option (List String))
     (byteLimit : Option Nat) (reservationOk : Bool) : Driver × Option Dispatch := Id.run do
@@ -223,13 +137,30 @@ def chooseDispatch (d : Driver) (turns maxTurns running : Nat) (pending : Option
   let (h, q) := bufferHold d.hold d.queue
   let (h, q) := match pending with | none => (h, q) | some ps => prunePermissions h q ps
   let d := { d with hold := h, queue := q }
+  -- 下部の狭い選択領域では core の action を利用する。その他は既存 selector に委ねる。
+  let holdState : ConductorTransitionContract.HoldState Event :=
+    { enabled := h.active, queue := q.map holdItem, held := h.held.map holdItem, autonomousTurns := turns }
+  let core : ConductorTransitionContract.ConductorState Unit (fun _ => True) Event :=
+    { lease := none, agentAvailable := true, attentionAttempt := none, inboxBlocked := false, hold := holdState }
+  let operatorEligible := match q with
+    | [e] => e.bytes <= 1048576 && byteLimit.all (fun limit => e.bytes <= limit)
+    | _ => false
+  let selection := ConductorTransitionContract.stepConductor core (.holdSelect maxTurns operatorEligible)
+  match selection.actions with
+  | [.operatorSelected e] =>
+    return (d, if reservationOk then some ⟨⟨[e], .operator⟩, false, true⟩ else none)
+  | [.stallSelected e] =>
+    return (d, if reservationOk then some ⟨⟨[e], .stall⟩, false, true⟩ else none)
+  | [.heldSelected events] =>
+    return (d, if reservationOk then some ⟨⟨events, .held⟩, true, false⟩ else none)
+  | _ => pure ()
   let sel := selectBatch q d.batchState turns maxTurns (allowIdle d running turns maxTurns) byteLimit
   if let some s := sel then
     if immediate s.batch.source then
       return (d, if reservationOk then some ⟨s.batch, false, true⟩ else none)
   if !h.active && !h.held.isEmpty then
     let all := h.held.all fun e => canSend e turns maxTurns
-    let hs := if all then some (Selection.mk ⟨h.held, .held⟩ []) else selectBatch h.held d.batchState turns maxTurns true
+    let hs := if all then some (_root_.ConductorTransitionContract.Selection.Selection.mk ⟨h.held, .held⟩ []) else selectBatch h.held d.batchState turns maxTurns true
     if let some s := hs then
       return (d, if reservationOk then some ⟨s.batch, true, !all⟩ else none)
   return (d, if reservationOk then sel.map fun s => ⟨s.batch, false, true⟩ else none)
@@ -261,7 +192,7 @@ def settleReconnect (d : Driver) (lease : Lease) (success aborted : Bool) : Exce
   let (d, chosen) := chooseDispatch d 0 5 0 none (some 1048576) true
   let (released, q) := setHold d.hold d.queue false
   let (_, next) := chooseDispatch { d with hold := released, queue := q.filter (fun e => e.id != 3) } 0 5 0 none (some 1048576) true
-  (d.hold.held.map Event.id, chosen.map (fun x => x.batch.source), next.map (fun x => x.batch.events.map Event.id)) =
+  (d.hold.held.map _root_.ConductorTransitionContract.Selection.Event.id, chosen.map (fun x => x.batch.source), next.map (fun x => x.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id)) =
     ([1, 2], some .stall, some [1, 2])
 ))
 /- 上限到達後は保留された permission だけを選び worker は残る。 -/
@@ -270,20 +201,7 @@ def settleReconnect (d : Driver) (lease : Lease) (success aborted : Bool) : Exce
   let w : Event := { id := 2, kind := .workerCompleted, name := "w" }
   let d : Driver := { hold := { held := [w, p] } }
   let (_, result) := chooseDispatch d 2 2 0 none (some 1048576) true
-  result.map (fun x => (x.batch.source, x.batch.events.map Event.id)) = some (.permission, [1])
-))
-/- operator、permission、worker continuation、静的優先の順に選択する。 -/
-#guard (decide (
-  let w : Event := { id := 1, kind := .workerCompleted, name := "w" }
-  let p : Event := { id := 2, kind := .permission }
-  let o : Event := { id := 3, kind := .operator }
-  let f : Event := { id := 4, kind := .workerFailed, name := "other" }
-  let state := afterSend (.worker "w")
-  ((selectBatch [w, p, o] state 0 0).map (fun s => s.batch.source),
-   (selectBatch [w, p] state 0 0).map (fun s => s.batch.source),
-   (selectBatch [f, w] state 0 0).map (fun s => s.batch.source),
-   (selectBatch [f, w] { state with consumed := true } 0 0).map (fun s => s.batch.source)) =
-   (some .operator, some .permission, some (.worker "w"), some (.worker "other"))
+  result.map (fun x => (x.batch.source, x.batch.events.map _root_.ConductorTransitionContract.Selection.Event.id)) = some (.permission, [1])
 ))
 /- reconnect 成功は後着 reconnect を除去し、失敗は保持する。 -/
 #guard (decide (
@@ -304,7 +222,7 @@ def settleReconnect (d : Driver) (lease : Lease) (success aborted : Bool) : Exce
   let inform : Event := { id := 2, kind := .connectivity, mode := .inform }
   let (h, q) := setHold { active := true } [pending, inform] false
   let (h, q) := prunePermissions h q []
-  (h.active, h.held.map Event.id, q.length) = (false, [2], 0)
+  (h.active, h.held.map _root_.ConductorTransitionContract.Selection.Event.id, q.length) = (false, [2], 0)
 ))
 /- 即時 source は解除済み held に優先し、通常 event は後回しになる。 -/
 #guard (decide (
@@ -323,18 +241,8 @@ def settleReconnect (d : Driver) (lease : Lease) (success aborted : Bool) : Exce
   let d : Driver := { lifecycle := l, queue := [r] }
   let (_, selected) := chooseDispatch d 0 0 0 none (some 1048576) true
   let (d, lease) := beginDispatch d (selected.getD ⟨⟨[], .reconnect⟩, false, false⟩) 2
-  (d.queue.map Event.id, lease.isNone) = ([1], true)
+  (d.queue.map _root_.ConductorTransitionContract.Selection.Event.id, lease.isNone) = ([1], true)
 ))
-/- 同一 source の inform を同梱し、operator 入力は byte 上限で分割する。 -/
-#guard (decide (
-  let g : Event := { id := 1, kind := .github }
-  let i : Event := { id := 2, kind := .connectivity, mode := .inform }
-  let a : Event := { id := 3, kind := .operator, bytes := 3 }
-  let b : Event := { id := 4, kind := .operator, bytes := 3 }
-  ((selectBatch [i, g] {} 0 0).map (fun s => s.batch.events.map Event.id),
-   (selectBatch [a, b] {} 0 0 true (some 5)).map (fun s => s.batch.events.map Event.id)) = (some [2, 1], some [3])
-))
-
 /- 代表操作列の結果を出力する。 -/
 #eval (Id.run do
   let p : Event := { id := 1, kind := .permission, name := "p" }

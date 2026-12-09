@@ -33,6 +33,15 @@
 
 時期は、三層の方式を決めた時点（ADR 0092）の前か後か。詳細は [INVENTORY.md](INVENTORY.md)。
 
+### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
+
+| ファイル | 役割 | Issue |
+|---|---|---|
+| `Ensemble/Vocabulary.lean` | 上下で使う ID・項目・結果・batch の型 | #1125 |
+| `Ensemble/Shared/BatchLedger.lean` | batch 台帳の述語・純粋な更新・局所補題 | #1125 |
+
+上部と下部のどちらからも利用できる。既存の下部契約はまだ batch 台帳を使わないため、共有側を import していない。
+
 ### 上部：`Ensemble/Flow/`
 
 | ファイル | 役割 | 時期 | Issue |
@@ -52,7 +61,7 @@
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
-| `Ensemble/Flow/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 |
+| `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
 | `BoundaryWireRoundTrip.lean` | wire 往復の fixture test 用 | #956 |
 | `fixtures/` | 照合の共有 fixture | #899 |
 

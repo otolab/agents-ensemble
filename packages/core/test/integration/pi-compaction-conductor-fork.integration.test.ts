@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSession, CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent';
 import type { Context } from '@earendil-works/pi-ai';
 import { estimateContextTokens, estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { estimateContextTokens as estimateSharedContextTokens } from '../../src/token-estimation.js';
 
 const capture = vi.hoisted(() => ({ sessionOptions: undefined as CreateAgentSessionOptions | undefined, loaderOptions: undefined as any, contexts: [] as Context[] }));
 vi.mock('@earendil-works/pi-coding-agent', async importOriginal => {
@@ -399,7 +400,7 @@ it('keeps a validated draft when retry context is exhausted before invoking the 
   } } }));
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
   const urls: string[] = []; const events: any[] = [];
-  const draft = JSON.stringify({ topics: [{ text: 'first valid topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'first cut', activeInstructions: 'FIRST_INSTRUCTION ' + 'x'.repeat(24000) });
+  const draft = JSON.stringify({ topics: [{ text: 'first valid topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'first cut', activeInstructions: 'FIRST_INSTRUCTION ' + 'x'.repeat(60000) });
   vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
     urls.push(String(url));
     if (urls.length > 2) throw new Error('Retry must not reach the adapter');
@@ -648,7 +649,7 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     // Selected history invalidates provider usage for the original full prefix.
     const estimate = estimateContextTokens(context);
     expect(estimate.usageTokens).toBe(0);
-    expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimate.tokens);
+    expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimateSharedContextTokens(context));
   }
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
   const continuationPrefix = JSON.stringify(capture.contexts[1]!.messages.slice(0, -1));
