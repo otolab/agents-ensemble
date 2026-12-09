@@ -1,6 +1,6 @@
 # 下部契約の対応表
 
-上部 `Ensemble.Flow.Spec`、下部 module、実装の対応を記録する。
+上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
 ## Issue session の停止と再開 (#1031)
@@ -11,7 +11,7 @@
 |---|---|
 | ADR 0088 §§2–3 | `CommittedOutcomeRetained` は outbox commit 後から inbox commit まで同じ結果を保持する**必要条件**、`HandoffPreservesOrigin` は受理時の同一性と拒否時の outbox 保持。`OutcomeRecoveryPossible` は環境の受理を含む経路の存在。実 outbox の durable commit、再提示元へのアクセス、handoff ack、inbox commit の protocol・実装対応は **unmapped**。最終配送、電源断、outbox commit 前の損失は保証しない。 |
 | ADR 0091 / `Bridges/ConductorRestoreComparison.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
-| `Flow/Spec.lean` / `Flow/BatchRecovery.lean` | 一件 view は batch・全 member・pending・ack / discard を表さず、restore を跨ぐ trace relation と `BatchRecoveryStep` の接続は **unmapped**。`OutcomeRecoveryPossible` と例示有限経路は #855 の全 reachable pending `RecoveryPossible` を代替しない。 |
+| `Flow/Properties.lean` / `Flow/BatchRecovery.lean` | 一件 view は batch・全 member・pending・ack / discard を表さず、restore を跨ぐ trace relation と `BatchRecoveryStep` の接続は **unmapped**。`OutcomeRecoveryPossible` と例示有限経路は #855 の全 reachable pending `RecoveryPossible` を代替しない。 |
 | 現行 runtime | `WorkerSession` / `openWorkerAcpSession` の保存 ID と `session/load`、`WorkerRuntime` → `ConductorInbox` → `SessionEventQueue`、conductor factory の resume は静的な関連箇所。現行の completed stale filter、保存結果不明、旧 producer からの再提示と相関、permissions / authority の判断に関する上部 trace refinement は **unmapped**。現行 runtime に commit 後回収を実装済みとは主張しない。 |
 
 `AuthorityRequiresDecision` は未許可から許可への変化に独立の判断を求める上部条件である。`exampleSafety` はこれを含む上部条件を例示 `Step` の更新から示す。任意 relation では `unauthorizedAcrossRun` / `noStartWithoutDecision` が上部条件を前提に判断なしの開始を排除し、`observationGrantViolatesSafety` / `lateGrantViolatesSafety` が指摘された権限獲得を含む relation の不適合を示す。`decisionEnablesResumeWitness` は別の判断を含む開始経路を示す。判断の実行主体・妥当性と runtime への接続は **unmapped**。`retainedUntilInbox` は任意 relation が保持条件を満たすという前提の下で有限実行を扱う。`unknownAcrossRun` は例示 relation の根拠なし有限実行に限る。`exampleOutcomeRecoveryPossible` は受理 event を選べる例示 relation の可能性であり、環境の進行保証ではない。有限 witness は commit 前後の停止、観測欠落、旧 send 応答、再停止、handoff 拒否後の受理、別途与えた権限を示すが、特定の ID の生成・保存、provider の生死、live authority の妥当性を証明しない。
@@ -131,13 +131,13 @@ Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロ�
 
 ### 対応
 
-| 上部 `Flow/Spec.lean` | 下部 `transition-core` | 対応状況 |
+| 上部 `Ensemble/Flow/` | 下部 `transition-core` | 対応状況 |
 |---|---|---|
-| `ObservationConsistent` の受理 | `stepConductor` の inbox accept | 【静的対応】四箇所の既知 ID を拒否し、既存 ID を新規受理しないための局所条件を支える。上部の受理は observation と `none → pending` の対応であり、下部の accept は永続化前の要求。commit / 観測、ID と状態の射影、全 event の trace は `unmapped`。 |
-| `ObservationConsistent` の dispatch 観測・結果 | `stepConductorCore`、Lean `stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。Flow の item・`lastAttempt`・completion と観測の双方向整合、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
+| 受理の観測と状態の対応（上部の文面なし。旧 `ObservationConsistent` は削除） | `stepConductor` の inbox accept | 【静的対応】四箇所の既知 ID を拒否し、既存 ID を新規受理しないための局所条件を支える。下部の accept は永続化前の要求。照らす上部の文面がなく、commit / 観測、ID と状態の射影、全 event の trace は `unmapped`。 |
+| dispatch 観測・結果と状態の対応（旧 `ObservationConsistent` は削除。reconnect / interrupt は `DispatchRecovery.lean` の `StartCorrelation` / `ResultCorrelation` が候補） | `stepConductorCore`、Lean `stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。上部の view との射影、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
 | `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepConductor` | `batches` の member ID は accept 時の重複拒否に使えるが、完全な recovery ledger・全 member の Flow observation coverage・状態と attempt の対応はない。通知・membership・budget は同じ state で扱うが、上部との整合、永続化、実行層との接続は **unmapped**。 |
-| `NoAutomaticInputReplay` / `RecoveryPossible` | conductor / inbox の複数 event と外側の lifecycle | 【静的対応】下部は失敗確定と結果不明を分け、confirmation は再送 action を返さず attention のみを解除する。ただし完全な attempt 履歴を持たず、非再送の全 trace は `unmapped`。確認と matching result の lease 解放は回復の局所材料だが、全 reachable pending の有限回復経路、他 gate・外部結果は `unmapped`。環境成功・配信を約束しない。上部の定義・性質は変更しない。 |
-| 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。`Flow/Spec.lean` には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
+| `RecoveryPossible`、再送の根拠（`DispatchRecovery.lean` の `NoUnjustifiedReplay`。旧 `NoAutomaticInputReplay` は削除） | conductor / inbox の複数 event と外側の lifecycle | 【静的対応】下部は失敗確定と結果不明を分け、confirmation は再送 action を返さず attention のみを解除する。ただし完全な attempt 履歴を持たず、再送の根拠の全 trace は `unmapped`。確認と matching result の lease 解放は回復の局所材料だが、全 reachable pending の有限回復経路、他 gate・外部結果は `unmapped`。環境成功・配信を約束しない。上部の定義・性質は変更しない。 |
+| 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。上部には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
 ### 公開境界の棚卸し（#956）
 
@@ -165,7 +165,7 @@ wire は `version`、`root` と平坦な node table からなる tagged JSON。�
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
-ID 表現にも C の未接続がある。TS の conductor attempt・inbox item・batch ID は `string`。send attempt と inbox item / batch の ID は型引数で、send の `stepConductor` は `DecidableEq Id` と Lean の等値で同じ型内の厳密一致を判定する。inbox guard は `String` も使う。型の一般化や同型内の等値は、TS と Lean の state / event 間の ID 同一性・一意性を証明しない。trace fixture は各 fixture 内の string → Nat 一対一表を前提とし、send guard は Nat に限る。共有の `AttemptId` と operator marker は Nat のまま。一般の ID 対応は #1032 を参照。
+ID 表現にも C の未接続がある。TS の conductor attempt・inbox item・batch ID は `string`。send attempt と inbox item / batch の ID は型引数で、send の `stepConductor` は `DecidableEq Id` と Lean の等値で同じ型内の厳密一致を判定する。inbox guard は `String` も使う。型の一般化や同型内の等値は、TS と Lean の state / event 間の ID 同一性・一意性を証明しない。trace fixture は各 fixture 内の string → Nat 一対一表を前提とし、send guard は Nat に限る。共有の `AttemptId` と operator marker は Nat のまま。一般の ID 対応は #1152 で扱う（#1032 から切り出した）。
 
 #### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
@@ -185,7 +185,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。旧 ToBe `step` の開始済み guard と `sendResultBeforeMatchingStartIsStutter` は旧入口とともに除去した。正規入口の結果を旧 schedule から導けるという意味ではない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
 
-【上部仕様と静的対応】`NoAutomaticInputReplay` が必要とする同一 item・attempt と結果履歴、通常送信／operator resend／restart recovery の origin は局所契約にない。確認は再送ではないが、それだけで自動再送禁止は示せない。`ObservationConsistent` の item 状態と dispatch 観測の対応も未接続。`RecoveryPossible` の lease・availability・attention は局所状態で別々に表すが、pending item、他 gate と環境を含む有限回復経路は未接続。これらは上部性質の証明ではない。
+【上部仕様と静的対応】再送の根拠を述べるのに必要な同一 item・attempt と結果履歴、通常送信／operator resend／restart recovery の origin は局所契約にない。確認は再送ではないが、それだけで根拠のない再送がないことは示せない。item 状態と dispatch 観測の対応も未接続（旧 `NoAutomaticInputReplay` / `ObservationConsistent` は削除済み）。`RecoveryPossible` の lease・availability・attention は局所状態で別々に表すが、pending item、他 gate と環境を含む有限回復経路は未接続。これらは上部性質の証明ではない。
 
 【照合用観測】oracle wrapper の `lastFailureClass` は受理された result observation からのみ更新し、TS の同名状態と比較する補助情報である。failureClass の解釈、結果分類の正当性、上部保証の根拠にはしない。result observation 自体の failureClass も別に比較する。通常 JSON 射影では不在と `undefined` を null にまとめるが、固定 TS snapshot は両者を wire で区別する。
 
@@ -224,7 +224,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は後述する hold 用の queue 射影を持つが、Flow の queue や `pendingReconnects` との対応は表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影は局所材料であり、自動 callback は #1127 inq-2 に従い started-send / attempt に相関せず更新する。
 
-【進行性】下部は availability、lease と attention の一部を表すだけで、対象 item の継続 eligibility、scheduler の公平性、selection 後の実開始応答を引き受けない。有限例は `ReconnectResumes` の証明ではない。履歴・再送 origin がないため、reconnect の局所 action に send がないことも `NoAutomaticInputReplay` 全体の証明ではない。
+【進行性】下部は availability、lease と attention の一部を表すだけで、対象 item の継続 eligibility、scheduler の公平性、selection 後の実開始応答を引き受けない。有限例は `ReconnectResumes` の証明ではない。履歴・再送 origin がないため、reconnect の局所 action に send がないことも、根拠のない再送がないこと（`NoUnjustifiedReplay`）の証明ではない。
 
 #### 有限 guard と既存 TS test の対応
 
@@ -301,7 +301,7 @@ marker 失敗は checked transition の state 代入前で、runner は agent �
 
 | 上部・実行層の関心 | 対応と限界 |
 |---|---|
-| `NoAutomaticInputReplay` | `unmapped`。ack core は user input や送信を扱わず、上部の非再送性を証明しない。実行層は ack のみ再試行するが、この局所契約だけでは runner 全体の挙動を導けない。 |
+| 再送の根拠（`NoUnjustifiedReplay`。旧 `NoAutomaticInputReplay` は削除） | `unmapped`。ack core は user input や送信を扱わず、上部の再送条件を証明しない。実行層は ack のみ再試行するが、この局所契約だけでは runner 全体の挙動を導けない。 |
 | `ResumeWatchPreservesReportHold` / operator の `ReleaseIndependent` | `unmapped`。hold・解除操作をこの core は持たない。 |
 | `NoEventLoss` など合成性質 | `unmapped`。保存、配信、プロセス間 handoff を含む上部性質は局所 ack の結果から導けない。 |
 | ack の成功 / 失敗・待機結果 | `stepAck` / `OperatorAckContract.step` の局所対応。実 Error、callback の例外、時間、EOF / signal、保存と lock は async adapter と呼出側に残る。effect 実行や永続化の成功を Lean は保証しない。 |

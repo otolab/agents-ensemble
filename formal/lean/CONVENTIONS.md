@@ -24,7 +24,7 @@ Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `s
 
 - mathlib に依存しない。標準ライブラリのほかに依存を追加する場合は Batteries / Plausible までとし、バージョンを固定して manifest を更新する。
 - すべての定義・定理に、意図を説明する日本語の docstring を付ける。
-- 上部の性質の文面は関心事ごとの `Ensemble/Flow/` に置き、証明は別ファイルに置く。`Flow/Spec.lean` は旧 Flow の互換入口で、旧規則も読み込む。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
+- 上部の性質の文面は関心事ごとの `Ensemble/Flow/` に置き、証明は別ファイルに置く。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
 - `sorry`、`native_decide`、標準外の公理を使わない。
 
 [elan の公式手順](https://lean-lang.org/install/)で elan を導入し、`formal/lean/` で次を実行する。`formal/lean/lean-toolchain` に固定した版が使われる。

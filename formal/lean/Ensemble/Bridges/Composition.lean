@@ -1,6 +1,6 @@
 import Ensemble.Bridges.ConductorQueue
 import Ensemble.Bridges.OperatorDispatch
-import Ensemble.Flow.Spec
+import Ensemble.Flow.Properties
 
 /-! # conductor と operator の具体状態
 

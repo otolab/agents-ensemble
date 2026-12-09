@@ -4,6 +4,8 @@
 
 **#1129:** 現行 Lean は provisional user commit の rollback、retry 共通 deadline、および refresh 時の期限の最大値を反映し、旧固定列から導いた `ObservedLoss` の限定反例と直接転記を廃止した。一般的な保持性を証明したものではない。過去の調査結果と現行の固定検査を区別する。旧検査の由来と処理は [43 検査の台帳](https://github.com/otolab/agents-ensemble/issues/1129#issuecomment-7534525097) と [旧固定列の整理](https://github.com/otolab/agents-ensemble/issues/1129#issuecomment-7534196169) を参照。
 
+**旧規則の削除:** 以下の表にある `NoAutomaticInputReplay` と `ObservationConsistent` は、調査時点の上部の性質である。ADR 0098 / 0099 と衝突するため、のちに上部から削除した。表の該当行は当時の照合先の記録であり、いまの上部に同名の性質は無い。`ObservedHistory` の固定検査そのものは残っている。
+
 ## TS の関数と Lean 定義の対応
 
 パスはリポジトリルートから記す。Lean の名前は `Ensemble.Bridges` を省略する。

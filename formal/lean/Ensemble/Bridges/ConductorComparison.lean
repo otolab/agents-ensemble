@@ -1,3 +1,4 @@
+import Ensemble.Flow.Properties
 import Ensemble.Flow.BatchRecovery
 import Ensemble.Shared.BatchLedger
 import «core».src.conductor.«transition-core».formal.Send
@@ -85,7 +86,6 @@ theorem StopGate.canonicalList_roundtrip
 /-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
 abbrev Selection := ConductorTransitionContract.Selection
 
-
 /-- caller の明示値による Flow 比較入力。正規 inbox との整合は仮定しない。 -/
 structure FlowComparison where
   /-- 外部比較用の時刻と item kind / status。正規実行 state ではない。 -/
@@ -94,7 +94,6 @@ structure FlowComparison where
   lastAttempt : EventId → Option AttemptId
   completed : AttemptId → Bool
   batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
-
 
 /--
 batch ledger の局所対応に使う射影。lease・hold・availability など lifecycle 側の欄は
@@ -116,7 +115,6 @@ def projectBatchLedgerState (comparison : FlowComparison) : Ensemble.Flow.State 
   completed := fun attempt => comparison.completed attempt
   now := comparison.now
   batchHistory := comparison.batchHistory
-
 
 /-- 明示 item の pending と比較用 Flow view の pending は一致する。実受理ではない。 -/
 theorem comparisonPending_iff_projected (comparison : FlowComparison) (id : EventId)
@@ -143,38 +141,6 @@ def selectionMembers (items : EventId → Option Item) (selection : Selection) :
     List Ensemble.Vocabulary.BatchMember :=
   selection.ids.filterMap fun id =>
     (items id).map fun item => ⟨id, item.kind⟩
-
-/--
-旧来の単一 ID event `.restartRecoveryDispatch` は、更新済み Flow でも batch recovery の
-event domain ではない。worker の復旧は batch event の枝で扱い、この補題は旧 event を
-Flow の observation consistency に混ぜられないことだけを示す。
--/
-theorem observationConsistentForbidsLegacyWorkerRecoveryDispatch
-    (flowStep : Ensemble.Flow.Transition)
-    (s t : Ensemble.Flow.State) (id attempt : EventId)
-    (obs : List Ensemble.Flow.Observation)
-    (hWorker : s.items id = some ⟨.worker, .dispatched⟩)
-    (hObserved : .dispatched id attempt ∈ obs)
-    (hStep : flowStep s (.restartRecoveryDispatch id attempt) obs t) :
-    ¬ Ensemble.Flow.ObservationConsistent flowStep := by
-  intro hConsistent
-  have hDispatchCorrespondence :=
-    (hConsistent s (.restartRecoveryDispatch id attempt) obs t hStep).2.1
-  rcases hDispatchCorrespondence id attempt hObserved with
-    ⟨kind, hPending, _hTarget, _hAttempt, _hIncomplete⟩ |
-    ⟨_hEvent, hInput, _hTarget, _hPrevious, _hAttempt, _hIncomplete⟩ |
-    ⟨_kind, _batch, _source, _envelope, _record, hBatchEvent, _recorded,
-      _identity, _unknown, _member, _sourceItem, _targetItem, _attempt, _incomplete⟩ |
-    ⟨_batch, _source, _record, hBatchEvent, _recorded, _identity, _sourceAllowed,
-      _member⟩
-  · change s.items id = some ⟨kind, .pending⟩ at hPending
-    rw [hWorker] at hPending
-    cases hPending
-  · rw [hWorker] at hInput
-    cases hInput
-  · cases hBatchEvent
-  · cases hBatchEvent
-
 
 /-- restart recovery の eligibility 条件は直近 unknown source を要求する。 -/
 theorem batchSourceEligible_restartRecovery_unknown
@@ -230,7 +196,6 @@ theorem batchSourceEligible_operatorResend_sourceAllowed
       Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source :=
   Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed record source hEligible
 
-
 /-- item が全て存在すると、filterMap 後の member ID 列も元 ID 列と一致する。 -/
 theorem batchMembers_map_ids_of_present
     (items : EventId → Option Item) (ids : List EventId)
@@ -258,6 +223,5 @@ theorem selectionMembers_map_ids_of_present
     (selectionMembers items selection).map (·.id) = selection.ids := by
   simpa [selectionMembers] using
     batchMembers_map_ids_of_present items selection.ids hPresent
-
 
 end Ensemble.ToBe.ConductorCore

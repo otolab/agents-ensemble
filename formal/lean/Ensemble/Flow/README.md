@@ -4,17 +4,18 @@
 
 ## 旧 Flow と batch recovery
 
-旧 Flow view の名前空間は `Ensemble.Flow` のまま。`Spec.lean` と `BatchRecovery.lean` は既存利用者の互換入口であり、旧条件も読み込む。新しい reconnect / interrupt の照合入口は `DispatchRecovery.lean` である。
+旧 Flow view の名前空間は `Ensemble.Flow` のまま。reconnect / interrupt の照合入口は `DispatchRecovery.lean` である。ADR 0098 / 0099 と衝突する旧規則（通常 failed 後の再 dispatch を禁じる `NoAutomaticInputReplay` とその証明、`ObservationConsistent`）は削除した。互換入口だった `Spec.lean` も無い。
 
 | 置き場 | 内容 |
 |---|---|
 | [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。新 view の共通型ではない。 |
 | [`RecoveryEligibility.lean`](RecoveryEligibility.lean) | 旧 view の回復 event、選択可能性と公平性の前提。 |
 | [`Properties.lean`](Properties.lean) | 旧 view における保持、解除の独立性、条件付き進行などの性質。 |
-| [`Legacy/Spec.lean`](Legacy/Spec.lean) | 旧 no-replay と旧観測整合性。dispatched 節が旧経路に限られるため、`ObservationConsistent` を命題全体として隔離する。他の全節が衝突するという意味ではない。 |
-| [`Legacy/Batch/`](Legacy/Batch/) | 旧 relation、射影、証明と例。[BatchRecovery.md](BatchRecovery.md) に読み順と範囲を記す。 |
+| [`BatchRecovery.lean`](BatchRecovery.lean) / [`BatchRecoveryExamples.lean`](BatchRecoveryExamples.lean) | 再起動後の unknown batch を同じ ID・member で再送する relation、coverage の証明と例。[BatchRecovery.md](BatchRecovery.md) に範囲を記す。 |
 
-旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。旧 batch の通常 failed 後の禁止や unknown-only source を新経路へ重ねて課さない。
+旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。`BatchRecoveryStep` の unknown-only source を reconnect / interrupt の経路へ重ねて課さない。
+
+削除した `ObservationConsistent` は、dispatched 節のほかに受理・破棄・再投入の観測と状態の対応も述べていた。これらの節に代わる上部の文面は、いまは無い。
 
 ## DispatchRecovery（#1117）
 
@@ -33,11 +34,11 @@
 
 ### 旧規則との入口・維持する条件
 
-**#1117 の reconnect / interrupt を照合する入口は `DispatchRecovery.lean`**。旧 `NoAutomaticInputReplay` の通常 failed 後禁止と、旧 `BatchRecoveryStep` の unknown-only source / origin 制約を、新しい reconnect / interrupt の同じ trace に同時に課さない。旧定理は旧 relation で成立した歴史的結果として残る。新規則が扱わない旧契約まで削除する意味ではない。各 view の対応・合成は未証明であり、下表は証明済み refinement ではなく規則の参照先である。
+**#1117 の reconnect / interrupt を照合する入口は `DispatchRecovery.lean`**。`BatchRecoveryStep` の unknown-only source / origin 制約を、reconnect / interrupt の同じ trace に同時に課さない。通常 failed 後の再 dispatch を禁じていた旧 `NoAutomaticInputReplay` は削除済みである。新規則が扱わない再起動後の unknown recovery は `BatchRecovery.lean` に残る。各 view の対応・合成は未証明であり、下表は証明済み refinement ではなく規則の参照先である。
 
 | 既存の条件・判断 | #1117 での入口と範囲 |
 |---|---|
-| failed / unknown 後の同一 input replay 制限 | `NoUnjustifiedReplay` は新規送信と interrupted / reconnect / 明示 resend / restart の根拠を区別する。`ReconnectRedispatch` は最新 failed / unknown と成功した reconnect を相関する。旧 no-replay は新 reconnect を禁止する規則として使わない。 |
+| failed / unknown 後の同一 input replay 制限 | `NoUnjustifiedReplay` は新規送信と interrupted / reconnect / 明示 resend / restart の根拠を区別する。`ReconnectRedispatch` は最新 failed / unknown と成功した reconnect を相関する。旧 no-replay は削除済みで、reconnect を禁止する規則は無い。 |
 | batch / item identity、result / attempt と member coverage | `SameContents`、`SameRequest`、`HistoryPreserved`、`ResultCorrelation`、`StartCorrelation`、`BatchObservationCoverage`。coverage の `List.Perm` と本文・ordered member の完全一致は別条件。旧 ledger との射影や ID 永続性は未証明。 |
 | 明示 resend 一操作一送信・budget 非 reset、batch discard | `ExplicitResendOnce`、`DiscardAfterCommit`。discard は batch 全体と再取込抑止の確定が根拠で、他 gate / hold を維持する。先行明示 resend の failed / unknown を reconnect 復旧から一律除外しない。操作認証や実呼出しは対象外。 |
 | worker failure 通知の整理 | `WorkerFailureNotification`、`NotificationCorrelation`。同じ attempt の finished / running を根拠に整理し、要求・中断・送信開始では整理しない。通知整理を durable ack と同一視しない。 |
@@ -75,7 +76,7 @@ cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、�
 
 ## Shutdown（#1073）
 
-#1073 の shutdown と dispatch に関する性質文面。既存 `Spec.lean` を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。例示 relation・有限履歴・負例は [`ShutdownExamples.lean`](ShutdownExamples.lean) に置き、実装の適合や `RecoveryPossible` の成立を示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
+#1073 の shutdown と dispatch に関する性質文面。既存の旧 Flow の性質を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。例示 relation・有限履歴・負例は [`ShutdownExamples.lean`](ShutdownExamples.lean) に置き、実装の適合や `RecoveryPossible` の成立を示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
 
 ## RetryBudget（#1093）
 
