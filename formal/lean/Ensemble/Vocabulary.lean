@@ -22,10 +22,10 @@ abbrev BatchId := Nat
 inductive DispatchCause where
   | scheduled | restartRecovery | operatorResend
   deriving DecidableEq
-/-- batch を構成する項目の ID と種類。member の列挙順は初回 request の記録に使う。 -/
-structure BatchMember (Id : Type := Nat) where
+/-- batch member の ID と付帯情報。Flow は ItemKind、種類を知らない下部は Unit を使う。 -/
+structure BatchMember (Id : Type := Nat) (Kind : Type := ItemKind) where
   id : Id
-  kind : ItemKind
+  kind : Kind
   deriving DecidableEq
 /-- attempt を開始した経路。後続の recovery / resend 可否を区別する。 -/
 inductive BatchAttemptOrigin where
@@ -39,10 +39,10 @@ structure BatchAttempt (Id : Type := Nat) where
   origin : BatchAttemptOrigin
   result : Option SendResult
   deriving DecidableEq
-/-- batch ID、初回に固定した ordered membership、上書きしない attempt / result 履歴。 -/
-structure BatchRecord (Id : Type := Nat) where
+/-- batch ID、初回に固定した ordered membership と attempt / result 履歴。 -/
+structure BatchRecord (Id : Type := Nat) (Kind : Type := ItemKind) where
   id : Id
-  members : List (BatchMember Id)
+  members : List (BatchMember Id Kind)
   attempts : List (BatchAttempt Id)
   deriving DecidableEq
 end Ensemble.Vocabulary

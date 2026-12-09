@@ -4,7 +4,7 @@
 
 ## #1127 の移行状況
 
-草案 reducer の正規 step への統合は**未完了**。以下の旧証明は草案 reducer に対するものであり、現行下部に対する保証としては読まない。とくに未開始 matching result と自動 availability は inq-2 で現行下部を採用済みであり、下記の旧 stutter 性質は統合後に維持できない。旧名・範囲と理由の追跡は [Issue #1127](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7535691040) を参照する。
+草案 reducer の正規 step への統合は**未完了**。下部の初回 inbox selection → preflight → lease → invocation → result は正規 state に観測履歴を作るが、草案 `step` は依然として別の実行受理と state 更新を行う。両者は初回 record の純粋構築と結果更新を共有するだけであり、一本化とは呼べない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。以下の旧証明は草案 reducer に対するものであり、現行下部に対する保証としては読まない。とくに未開始 matching result と自動 availability は inq-2 で現行下部を採用済みであり、下記の旧 stutter 性質は統合後に維持できない。旧名・範囲と理由の追跡は [Issue #1127](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7535691040) を参照する。
 
 | 旧名 | 移行先・状態 |
 |---|---|

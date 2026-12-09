@@ -860,8 +860,8 @@ def recordBatchStart (s : State) (selection : Selection) (attempt : AttemptId) :
       let dispatched := markDispatched s selection.ids attempt
       let causeRecorded := recordDispatchCause dispatched selection.ids .scheduled
       let initialRecord : Ensemble.Vocabulary.BatchRecord :=
-        ⟨selection.batch, selectionMembers s selection,
-          [{ attempt := attempt, origin := .initialSend, result := none }]⟩
+        Ensemble.Shared.BatchLedger.initialBatchRecord
+          selection.batch (selectionMembers s selection) attempt
       let nextHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory selection.batch
         (some initialRecord)
       { causeRecorded with batchHistory := nextHistory }

@@ -51,6 +51,92 @@ def readyConductor : ConductorState Nat fixtureAssumption :=
     agentAvailable := true
     attentionAttempt := none }
 
+/-- 正規経路: 受理・selection・preflight・start・invoked・result。 -/
+def verticalPending : InboxPending Nat Nat fixtureAssumption :=
+  ⟨⟨11, fixturePayload 41⟩, true⟩
+
+def verticalAccept := (stepConductor readyConductor (.inboxAccept verticalPending)).state
+
+def verticalCommitted := (stepConductor verticalAccept (.inboxAcceptResult 11 true)).state
+
+def verticalSelected := (stepConductor verticalCommitted
+  (.inboxEvent (.select 21 [11]) false none none)).state
+
+def verticalReady := (stepConductor verticalSelected
+  (.inboxEvent (.sizeResult 21 true) false none none)).state
+
+def verticalLeased := (stepConductor verticalReady
+  (.inboxEvent (.start 21 31 .initial) false none none)).state
+
+def verticalInvoked := (stepConductor verticalLeased
+  (.inboxEvent (.invoked 31) false none none)).state
+
+def verticalUnknown := (stepConductor verticalInvoked
+  (.inboxEvent (.result 31 .unknown) false none none)).state
+
+def verticalEarlyUnknown := (stepConductor verticalLeased
+  (.inboxEvent (.result 31 .unknown) false none none)).state
+
+def verticalStaleInvoked := (stepConductor verticalLeased
+  (.inboxEvent (.invoked 32) false none none)).state
+
+def verticalRepeatedInvoked := (stepConductor verticalInvoked
+  (.inboxEvent (.invoked 31) false none none)).state
+
+def verticalOversized := (stepConductor verticalSelected
+  (.inboxEvent (.sizeResult 21 false) false none none)).state
+
+def verticalRejectedStart := (stepConductor verticalOversized
+  (.inboxEvent (.start 21 31 .initial) false none none)).state
+
+def verticalCompleted := (stepConductor verticalInvoked
+  (.inboxEvent (.result 31 .finished) false none none)).state
+
+/-- 過去の batch / attempt ID の再利用は caller が防ぐという仮定を置かない。 -/
+def verticalReusedReady := { verticalReady with
+  observedInboxHistory := [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩] }
+
+def verticalReusedLeased := (stepConductor verticalReusedReady
+  (.inboxEvent (.start 21 31 .initial) false none none)).state
+
+def verticalReusedInvoked := (stepConductor verticalReusedLeased
+  (.inboxEvent (.invoked 31) false none none)).state
+
+def verticalReusedUnknown := (stepConductor verticalReusedInvoked
+  (.inboxEvent (.result 31 .unknown) false none none)).state
+
+#guard verticalSelected.inbox.batches.map (·.items) == [[11]]
+#guard match verticalLeased.lease with | some (.inboxSend 31) => true | _ => false
+#guard verticalRejectedStart.lease.isNone
+#guard verticalRejectedStart.observedInboxHistory.isEmpty
+#guard verticalLeased.observedInboxHistory.isEmpty
+#guard verticalLeased.inboxStartedRecord.isNone
+#guard verticalInvoked.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, none⟩]⟩]
+#guard verticalUnknown.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩]
+#guard verticalUnknown.inboxStartedRecord.isNone
+#guard verticalEarlyUnknown.observedInboxHistory.isEmpty
+#guard verticalStaleInvoked.observedInboxHistory.isEmpty
+#guard verticalRepeatedInvoked.observedInboxHistory == verticalInvoked.observedInboxHistory
+#guard verticalCompleted.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩]
+#guard verticalReusedUnknown.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩,
+   ⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩]
+
+/-- この有限の一経路では、実 invocation 後の unknown が同じ履歴に記録される。 -/
+theorem verticalInitialUnknownRecorded :
+    verticalUnknown.observedInboxHistory =
+      [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩] := by decide
+
+/-- 開始前 unknown から架空の invocation 履歴は作らない。 -/
+theorem verticalEarlyUnknownHasNoStartedRecord :
+    verticalEarlyUnknown.observedInboxHistory = [] := by decide
+
+#print axioms verticalInitialUnknownRecorded
+#print axioms verticalEarlyUnknownHasNoStartedRecord
+
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
 def sendRequestResult :=
   stepConductor readyConductor (.sendRequested 7 (fixturePayload 41))

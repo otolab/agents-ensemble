@@ -8,37 +8,39 @@ namespace Ensemble.Shared.BatchLedger
 
 open Ensemble.Vocabulary
 
+variable {Kind : Type}
+
 /-- member の ID が重複せず、空でもない batch membership。 -/
-def ValidBatchMembers {Id : Type} (members : List (BatchMember Id)) : Prop :=
+def ValidBatchMembers {Id : Type} (members : List (BatchMember Id Kind)) : Prop :=
   members ≠ [] ∧ (members.map (·.id)).Nodup
 /-- 直近 attempt が未確定である。 -/
-def LastStartedBatchAttempt {Id : Type} (record : BatchRecord Id) (attempt : Id) : Prop :=
+def LastStartedBatchAttempt {Id : Type} (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ priorAttempts origin, record.attempts = priorAttempts ++
     [{ attempt := attempt, origin := origin, result := none }]
 /-- 直近 attempt が結果不明である。origin は復旧経路の判定に使う。 -/
-def LastUnknownBatchAttempt {Id : Type} (record : BatchRecord Id) (attempt : Id) : Prop :=
+def LastUnknownBatchAttempt {Id : Type} (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ priorAttempts origin, record.attempts = priorAttempts ++
     [{ attempt := attempt, origin := origin, result := some .unknown }]
 /-- 直近 attempt が明示 operator resend であり、失敗確定している。 -/
 def LastFailedOperatorResendBatchAttempt {Id : Type}
-    (record : BatchRecord Id) (attempt : Id) : Prop :=
+    (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ priorAttempts, record.attempts = priorAttempts ++
     [{ attempt := attempt, origin := .operatorResend, result := some .failed }]
 /-- 通常 send / restart recovery の failed result。operator resend は含めない。 -/
 def LastFailedNonOperatorResendBatchAttempt {Id : Type}
-    (record : BatchRecord Id) (attempt : Id) : Prop :=
+    (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ prior origin, origin ≠ .operatorResend ∧
     record.attempts = prior ++
       [{ attempt := attempt, origin := origin, result := some .failed }]
 
 /-- 直近 attempt が completed result である。 -/
-def LastCompletedBatchAttempt {Id : Type} (record : BatchRecord Id) (attempt : Id) : Prop :=
+def LastCompletedBatchAttempt {Id : Type} (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ prior origin, record.attempts = prior ++
     [{ attempt := attempt, origin := origin, result := some .completed }]
 
 /-- 記録済み batch の直近結果が指定された recovery source かを判定する。 -/
 @[simp] def sourceEligible {Id : Type} [DecidableEq Id]
-    (cause : DispatchCause) (record : BatchRecord Id) (source : Id) : Bool :=
+    (cause : DispatchCause) (record : BatchRecord Id Kind) (source : Id) : Bool :=
   match record.attempts.getLast? with
   | some last =>
       last.attempt == source &&
@@ -52,7 +54,7 @@ def LastCompletedBatchAttempt {Id : Type} (record : BatchRecord Id) (attempt : I
 
 /-- operator resend の source は unknown または失敗した operator resend。 -/
 theorem batchSourceEligible_operatorResend_sourceAllowed {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (source : Id)
+    (record : BatchRecord Id Kind) (source : Id)
     (hEligible : sourceEligible .operatorResend record source = true) :
     LastUnknownBatchAttempt record source ∨ LastFailedOperatorResendBatchAttempt record source := by
   unfold sourceEligible at hEligible
@@ -109,38 +111,43 @@ theorem batchSourceEligible_operatorResend_sourceAllowed {Id : Type} [DecidableE
                   simpa [hAttempt] using hAttempts
 
 /-- 履歴内のどこかに既に記録された send attempt。ID の再利用を防ぐ。 -/
-def BatchAttemptRecorded {Id : Type} (history : Id → Option (BatchRecord Id)) (attempt : Id) : Prop :=
+def BatchAttemptRecorded {Id : Type} (history : Id → Option (BatchRecord Id Kind)) (attempt : Id) : Prop :=
   ∃ batch record entry, history batch = some record ∧
     entry ∈ record.attempts ∧ entry.attempt = attempt
 
 /-- 各 batch record 内の attempt ID は重複しない。 -/
-def BatchAttemptIdsUnique {Id : Type} (record : BatchRecord Id) : Prop :=
+def BatchAttemptIdsUnique {Id : Type} (record : BatchRecord Id Kind) : Prop :=
   (record.attempts.map (·.attempt)).Nodup
 
 /-- batch ledger の全 record が attempt ID 一意性を保つ。 -/
-def BatchAttemptHistoryIdsUnique {Id : Type} (history : Id → Option (BatchRecord Id)) : Prop :=
+def BatchAttemptHistoryIdsUnique {Id : Type} (history : Id → Option (BatchRecord Id Kind)) : Prop :=
   ∀ batch record, history batch = some record → BatchAttemptIdsUnique record
 
 /-- batch 履歴 map の一つの slot を更新する。 -/
-def setBatchRecord {Id : Type} [DecidableEq Id] (history : Id → Option (BatchRecord Id))
-    (batch : Id) (record : Option (BatchRecord Id)) : Id → Option (BatchRecord Id) :=
+def setBatchRecord {Id : Type} [DecidableEq Id] (history : Id → Option (BatchRecord Id Kind))
+    (batch : Id) (record : Option (BatchRecord Id Kind)) : Id → Option (BatchRecord Id Kind) :=
   fun id => if id == batch then record else history id
 
 /-- batch の全 member に一つの attempt を記録する。 -/
 def setBatchMemberAttempts {Id : Type} [DecidableEq Id] (lastAttempt : Id → Option Id)
-    (members : List (BatchMember Id)) (attempt : Id) : Id → Option Id :=
+    (members : List (BatchMember Id Kind)) (attempt : Id) : Id → Option Id :=
   fun id =>
     if members.any (fun member => member.id == id) then some attempt else lastAttempt id
 
 /-- membership 中の項目には共通 attempt が記録される。 -/
 theorem setBatchMemberAttempts_of_mem {Id : Type} [DecidableEq Id]
-    (lastAttempt : Id → Option Id) (members : List (BatchMember Id))
-    (attempt : Id) (member : BatchMember Id) (memberPresent : member ∈ members) :
+    (lastAttempt : Id → Option Id) (members : List (BatchMember Id Kind))
+    (attempt : Id) (member : BatchMember Id Kind) (memberPresent : member ∈ members) :
     setBatchMemberAttempts lastAttempt members attempt member.id = some attempt := by
   unfold setBatchMemberAttempts
   have hAny : members.any (fun candidate => candidate.id == member.id) = true :=
     List.any_eq_true.mpr ⟨member, memberPresent, by simp⟩
   simp [hAny]
+
+/-- 実際に観測された初回 invocation の membership と attempt を記録する。 -/
+@[simp] def initialBatchRecord {Id : Type} (batch : Id) (members : List (BatchMember Id Kind))
+    (attempt : Id) : BatchRecord Id Kind :=
+  ⟨batch, members, [{ attempt := attempt, origin := .initialSend, result := none }]⟩
 
 /-- ID が一致する attempt の結果を設定する。既存の結果も上書きする。 -/
 def updateBatchAttemptResult {Id : Type} [DecidableEq Id] (entry : BatchAttempt Id) (attempt : Id)
@@ -148,8 +155,8 @@ def updateBatchAttemptResult {Id : Type} [DecidableEq Id] (entry : BatchAttempt 
   if entry.attempt == attempt then { entry with result := some result } else entry
 
 /-- ID が一致する全 attempt の結果を設定し、それ以外の entry は保つ。 -/
-def recordBatchResult {Id : Type} [DecidableEq Id] (record : BatchRecord Id) (attempt : Id)
-    (result : SendResult) : BatchRecord Id :=
+def recordBatchResult {Id : Type} [DecidableEq Id] (record : BatchRecord Id Kind) (attempt : Id)
+    (result : SendResult) : BatchRecord Id Kind :=
   { record with attempts := (record.attempts.map
       fun entry => updateBatchAttemptResult entry attempt result) }
 
@@ -169,7 +176,7 @@ theorem updateBatchAttemptResult_preserves_origin {Id : Type} [DecidableEq Id]
 
 /-- result map 内の entry は元 entry と同じ ID / origin を持つ。 -/
 theorem recordBatchResult_attempt_preimage {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (attempt : Id) (result : SendResult)
+    (record : BatchRecord Id Kind) (attempt : Id) (result : SendResult)
     (entry : BatchAttempt Id)
     (present : entry ∈ (recordBatchResult record attempt result).attempts) :
     ∃ previous, previous ∈ record.attempts ∧
@@ -186,7 +193,7 @@ theorem recordBatchResult_attempt_preimage {Id : Type} [DecidableEq Id]
 
 /-- 元 record の entry は result 更新後も ID / origin を保った entry として残る。 -/
 theorem recordBatchResult_attempt_image {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (attempt : Id) (result : SendResult)
+    (record : BatchRecord Id Kind) (attempt : Id) (result : SendResult)
     (entry : BatchAttempt Id) (present : entry ∈ record.attempts) :
     updateBatchAttemptResult entry attempt result ∈
       (recordBatchResult record attempt result).attempts := by
@@ -219,14 +226,14 @@ theorem updateBatchAttemptResult_map_of_fresh {Id : Type} [DecidableEq Id]
 
 /-- result 更新後も attempt ID 列は変わらず、一意性を保つ。 -/
 theorem recordBatchResult_preserves_attempt_ids {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (attempt : Id) (result : SendResult) :
+    (record : BatchRecord Id Kind) (attempt : Id) (result : SendResult) :
     (recordBatchResult record attempt result).attempts.map (·.attempt) =
       record.attempts.map (·.attempt) := by
   simp [recordBatchResult, List.map_map, updateBatchAttemptResult_preserves_id]
 
 /-- 重複 ID を含まない record の result 更新は ID 一意性を保つ。 -/
 theorem recordBatchResult_preserves_unique_attempt_ids {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (attempt : Id) (result : SendResult)
+    (record : BatchRecord Id Kind) (attempt : Id) (result : SendResult)
     (unique : BatchAttemptIdsUnique record) :
     BatchAttemptIdsUnique (recordBatchResult record attempt result) := by
   unfold BatchAttemptIdsUnique at unique ⊢
@@ -235,7 +242,7 @@ theorem recordBatchResult_preserves_unique_attempt_ids {Id : Type} [DecidableEq 
 
 /-- 一意な最新 attempt の結果更新は、末尾のその一件だけを書き換える。 -/
 theorem recordBatchResult_updates_exact_latest {Id : Type} [DecidableEq Id]
-    (record : BatchRecord Id) (attempt : Id) (result : SendResult)
+    (record : BatchRecord Id Kind) (attempt : Id) (result : SendResult)
     (unique : BatchAttemptIdsUnique record)
     (latest : LastStartedBatchAttempt record attempt) :
     ∃ prior origin,
@@ -260,7 +267,7 @@ theorem recordBatchResult_updates_exact_latest {Id : Type} [DecidableEq Id]
 
 /-- fresh な attempt を末尾に足しても batch record 内の ID は一意。 -/
 theorem appendBatchAttempt_preserves_unique {Id : Type}
-    (record : BatchRecord Id) (attempt : Id) (origin : BatchAttemptOrigin)
+    (record : BatchRecord Id Kind) (attempt : Id) (origin : BatchAttemptOrigin)
     (unique : BatchAttemptIdsUnique record)
     (fresh : attempt ∉ record.attempts.map (·.attempt)) :
     BatchAttemptIdsUnique
@@ -280,8 +287,8 @@ theorem appendBatchAttempt_preserves_unique {Id : Type}
 
 /-- 一件の slot を更新し、その slot の一意性を使って ledger 全体の一意性を保つ。 -/
 theorem setBatchRecord_preserves_unique {Id : Type} [DecidableEq Id]
-    (history : Id → Option (BatchRecord Id)) (batch : Id)
-    (record : BatchRecord Id)
+    (history : Id → Option (BatchRecord Id Kind)) (batch : Id)
+    (record : BatchRecord Id Kind)
     (historyUnique : BatchAttemptHistoryIdsUnique history)
     (recordUnique : BatchAttemptIdsUnique record) :
     BatchAttemptHistoryIdsUnique (setBatchRecord history batch (some record)) := by
