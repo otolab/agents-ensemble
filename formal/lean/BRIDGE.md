@@ -5,7 +5,7 @@
 
 ## Issue session の停止と再開 (#1031)
 
-上部の文面は [`Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean)、証明と有限例は [`ToBe/SessionResumeProof.lean`](Ensemble/ToBe/SessionResumeProof.lean)。一件に注目する view と例示 relation は、方式や実際の保存を表すものではない。
+上部の文面は [`Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean)、証明と有限例は [`Flow/SessionResumeProof.lean`](Ensemble/Flow/SessionResumeProof.lean)。一件に注目する view と例示 relation は、方式や実際の保存を表すものではない。
 
 | 対応先 | 対応と未接続 |
 |---|---|
