@@ -1,5 +1,28 @@
 # @agents-ensemble/operator-agent
 
+## 0.9.1
+
+### Patch Changes
+
+- 82dc002: Increase work-state compaction budgets and allow per-stage output limits to be configured.
+- 73a3f10: Pi の履歴抽出と work-state compaction のモデルを設定できるようにします。抽出ツールの `model` 引数を削除し、旧 `chunkedCompaction` 設定は `compaction` への移行を要求します。
+- 0b4aca4: Pi の compaction で生成段が失敗しても、可能な途中結果と原文確認の案内を checkpoint に残して処理を完了します。不完全な checkpoint は活動ログで分かるようにします。
+- 6bca2c1: Compaction の各段に出力目標を伝え、目標を超えた場合は直前の結果を踏まえて再生成します。再生成が目標に届かない場合も、最後の採用可能な候補と先行段を不完全 checkpoint に残し、回復を案内します。試行ごとの計測値・計測元と採用候補をログに表示します。
+- 6093e6e: Windows で workspace の path が長い場合も、workspace lock の SQLite DB を開いて maintenance やファイル操作を行えるようにします。
+- Updated dependencies [82dc002]
+- Updated dependencies [d7da4c6]
+- Updated dependencies [04a5b5d]
+- Updated dependencies [29da8d0]
+- Updated dependencies [47fe163]
+- Updated dependencies [73a3f10]
+- Updated dependencies [0b4aca4]
+- Updated dependencies [4ad153e]
+- Updated dependencies [b2c52e3]
+- Updated dependencies [09646e2]
+- Updated dependencies [3bbd773]
+- Updated dependencies [6bca2c1]
+  - @agents-ensemble/core@0.29.1
+
 ## 0.9.0
 
 ### Minor Changes

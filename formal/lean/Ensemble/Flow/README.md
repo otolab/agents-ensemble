@@ -2,7 +2,21 @@
 
 > `Flow/` のスライスごとに、何を述べ、何を述べないかを置く。一覧は [formal/lean/README.md](../../README.md)。
 
-## DispatchRecovery（#1117、作業中）
+## 旧 Flow と batch recovery
+
+旧 Flow view の名前空間は `Ensemble.Flow` のまま。`Spec.lean` と `BatchRecovery.lean` は既存利用者の互換入口であり、旧条件も読み込む。新しい reconnect / interrupt の照合入口は `DispatchRecovery.lean` である。
+
+| 置き場 | 内容 |
+|---|---|
+| [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。新 view の共通型ではない。 |
+| [`RecoveryEligibility.lean`](RecoveryEligibility.lean) | 旧 view の回復 event、選択可能性と公平性の前提。 |
+| [`Properties.lean`](Properties.lean) | 旧 view における保持、解除の独立性、条件付き進行などの性質。 |
+| [`Legacy/Spec.lean`](Legacy/Spec.lean) | 旧 no-replay と旧観測整合性。dispatched 節が旧経路に限られるため、`ObservationConsistent` を命題全体として隔離する。他の全節が衝突するという意味ではない。 |
+| [`Legacy/Batch/`](Legacy/Batch/) | 旧 relation、射影、証明と例。[BatchRecovery.md](BatchRecovery.md) に読み順と範囲を記す。 |
+
+旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。旧 batch の通常 failed 後の禁止や unknown-only source を新経路へ重ねて課さない。
+
+## DispatchRecovery（#1117）
 
 [`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した稼働中 view の性質と、保存済み状態を前提とする restart 関係で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。保存成功、電源断耐久性、根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
 
@@ -47,7 +61,9 @@ cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、�
 
 ## SessionResume（#1031）
 
-#1031 の harness 停止・再起動から Issue session 復元までの性質文面。**オペレータによる文面レビューの入口**。一件に注目した抽象 view であり、全 child の開始時追跡や保存形式を定めない。対応する例示 relation と証明は [`../ToBe/SessionResumeProof.lean`](../ToBe/SessionResumeProof.lean)、既存モデル・実装との未接続は [BRIDGE.md](../../BRIDGE.md#issue-session-の停止と再開-1031) に記す。
+#1031 の harness 停止・再起動から Issue session 復元までの性質文面。**オペレータによる文面レビューの入口**。一件に注目した抽象 view であり、全 child の開始時追跡や保存形式を定めない。対応する例示 relation と証明は [`SessionResumeProof.lean`](SessionResumeProof.lean)、既存モデル・実装との未接続は [BRIDGE.md](../../BRIDGE.md#issue-session-の停止と再開-1031) に記す。
+
+`SessionResumeProof.lean` は定理の完全修飾名との互換性を保つため、移動前の `Ensemble.ToBe.SessionResumeProof` 名前空間を維持している。
 
 ### 停止から再開までの読み方
 
@@ -59,8 +75,8 @@ cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、�
 
 ## Shutdown（#1073）
 
-#1073 の shutdown と dispatch に関する性質文面。既存 `Spec.lean` を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。例示 relation・有限履歴・負例は [`../ToBe/ShutdownExamples.lean`](../ToBe/ShutdownExamples.lean) に置き、実装の適合や `RecoveryPossible` の成立を示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
+#1073 の shutdown と dispatch に関する性質文面。既存 `Spec.lean` を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。例示 relation・有限履歴・負例は [`ShutdownExamples.lean`](ShutdownExamples.lean) に置き、実装の適合や `RecoveryPossible` の成立を示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
 
 ## RetryBudget（#1093）
 
-#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[`../ToBe/RetryBudgetExamples.lean`](../ToBe/RetryBudgetExamples.lean) の例はモデル内の有限履歴・負例であり、実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。既存 Flow・#855・下部との接続も未検証。
+#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[`RetryBudgetExamples.lean`](RetryBudgetExamples.lean) の例はモデル内の有限履歴・負例であり、実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。既存 Flow・#855・下部との接続も未検証。

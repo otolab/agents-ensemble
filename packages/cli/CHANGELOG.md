@@ -1,5 +1,31 @@
 # @agents-ensemble/cli
 
+## 0.29.1
+
+### Patch Changes
+
+- d7da4c6: Make workspace session history discoverable and list Pi compaction entry IDs and preceding ranges for transcript inspection. Clarify work-unit message counts.
+- 47fe163: Report configured conductor, extraction, compaction, worker mapping, and model-judge selections and known local configuration errors in `ensemble doctor check`, and honor its `--repo-root` option.
+- 0b4aca4: Pi の compaction で生成段が失敗しても、可能な途中結果と原文確認の案内を checkpoint に残して処理を完了します。不完全な checkpoint は活動ログで分かるようにします。
+- 5ad2afd: Extract the session timeline command action and reorganize its invalid-summary tests to exercise the real reader and formatter in process, retaining representative CLI checks.
+- 6bca2c1: Compaction の各段に出力目標を伝え、目標を超えた場合は直前の結果を踏まえて再生成します。再生成が目標に届かない場合も、最後の採用可能な候補と先行段を不完全 checkpoint に残し、回復を案内します。試行ごとの計測値・計測元と採用候補をログに表示します。
+- 637568d: Import available model output limits into `models.json` when adding models, and fill missing limits on metadata refresh without overwriting explicit settings.
+- Updated dependencies [82dc002]
+- Updated dependencies [d7da4c6]
+- Updated dependencies [04a5b5d]
+- Updated dependencies [29da8d0]
+- Updated dependencies [47fe163]
+- Updated dependencies [73a3f10]
+- Updated dependencies [0b4aca4]
+- Updated dependencies [4ad153e]
+- Updated dependencies [b2c52e3]
+- Updated dependencies [09646e2]
+- Updated dependencies [3bbd773]
+- Updated dependencies [6bca2c1]
+- Updated dependencies [6093e6e]
+  - @agents-ensemble/core@0.29.1
+  - @agents-ensemble/operator-agent@0.9.1
+
 ## 0.29.0
 
 ### Minor Changes

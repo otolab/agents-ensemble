@@ -1,5 +1,22 @@
 # @agents-ensemble/core
 
+## 0.29.1
+
+### Patch Changes
+
+- 82dc002: Increase work-state compaction budgets and allow per-stage output limits to be configured.
+- d7da4c6: Make workspace session history discoverable and list Pi compaction entry IDs and preceding ranges for transcript inspection. Clarify work-unit message counts.
+- 04a5b5d: conductor のプロンプトで、Issue そのものではなくシステムの問題を解く立場を明記し、目指す解決の水準を「システムにとって必要十分な最小手順の解決」に改める
+- 29da8d0: conductor のプロンプトで、状況理解のための情報収集を随時行うことを明記し、レビュー往復では共有 worktree 上の作業が重ならないよう指示を調整する形に改める
+- 47fe163: Report configured conductor, extraction, compaction, worker mapping, and model-judge selections and known local configuration errors in `ensemble doctor check`, and honor its `--repo-root` option.
+- 73a3f10: Pi の履歴抽出と work-state compaction のモデルを設定できるようにします。抽出ツールの `model` 引数を削除し、旧 `chunkedCompaction` 設定は `compaction` への移行を要求します。
+- 0b4aca4: Pi の compaction で生成段が失敗しても、可能な途中結果と原文確認の案内を checkpoint に残して処理を完了します。不完全な checkpoint は活動ログで分かるようにします。
+- 4ad153e: Pi conductor の作業単位が長くなったとき、予定済みのモデル呼び出しで自然な区切りを案内します。
+- b2c52e3: Add configurable model judge output limits and safe, bounded defer diagnostics for builtin Pi workers.
+- 09646e2: builtin Pi worker が conductor と同じ実効 user resource root を使うように修正しました。独自 `ENSEMBLE_USER_ROOT` を使い Pi root を明示していなかった環境では、worker の認証・resource の参照先と新規 worker の保存先が `HOME/.ensemble/pi` に変わります。保存済み worker HOME の resume は維持し、旧 credential や設定の自動移行は行いません。
+- 3bbd773: Use a shared tokenizer estimate for Pi compaction diagnostics and output reservation and session range extraction, improving handling of Japanese text. Estimates remain approximate and do not replace provider usage or Pi's internal compaction rules.
+- 6bca2c1: Compaction の各段に出力目標を伝え、目標を超えた場合は直前の結果を踏まえて再生成します。再生成が目標に届かない場合も、最後の採用可能な候補と先行段を不完全 checkpoint に残し、回復を案内します。試行ごとの計測値・計測元と採用候補をログに表示します。
+
 ## 0.29.0
 
 ### Minor Changes
