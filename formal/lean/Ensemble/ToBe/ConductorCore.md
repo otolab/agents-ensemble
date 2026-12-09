@@ -106,6 +106,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 | `sizePreflightBlocked` | 無条件 gate 追加・通知は退役。正規 `sizeResult` は存在する batch の checking phase に外部 preflight 結果を与える。ready の batch や不在 batch は受理しない。 |
 | `deliveryAckResult`、`committedAckRemovesOwnedGates`、`failedAckKeepsGates` | 旧 gate の存在だけを仮定した任意 state の等式は退役。正規 ack は実在する acknowledging batch を要求し、gate の有無は guard にしない。成功時は batch / items も更新する。旧 gate-only 更新を保持したとは主張しない。 |
 | `discardRequested` / `discardResult`、`committedDiscardRemovesOwnedGate` | caller が独立に指定した IDs を受け取る旧入口とその任意 state の等式は退役。正規 discard 要求は実在 batch の phase / gate / pending を検査し、membership から IDs を得る。結果は実在 batch と matching pending を要求するが gate / phase を再検査しない。commit 成功は batch / items と tombstone も更新する。 |
+| `inboxGateStepUsesMainReducer` | 旧 `Event.inboxGate` が旧 gate reducer を呼ぶ入口の等式は退役。正規 `inboxEvent` が唯一の gate 実行入口であり、旧 step との等式は主張しない。 |
 | `stepInboxGatePreservesCoreAttemptView` / `stepInboxGatePreservesItems` / `inboxGateStepPreservesCorePayload` / `inboxGatePreservesCanonicalExceptGatesAndDiscard` | 旧 gate step に対する全域非変更性は退役。旧 queue items・logical history は正規 inbox と未接続で、正規 step についての非変更性や同期を主張しない。 |
 | `State.pendingDiscard` / `withPendingDiscard` とその往復定理 | 旧 reader / setter を除去。正規 `inbox.discard` のみを使う。理由の純粋な語彙往復 `StopGateKind.ofReason_toReason` / `toReason_ofReason` は維持する。 |
 | `State.withStopGates` とその往復定理 | 共通の旧 setter を除去。`StopGate.list_roundtrip` / `canonicalList_roundtrip` は任意列の順序・重複を含む可逆変換を維持。`State.stopGates` は未移行の旧 selector 用読取りとして残る。 |
@@ -131,7 +132,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 旧 initial → arrival → schedule → matching start の有限例は batch 7 の count 1 と正規 batch 空を保ち、架空 batch を作らない。`ConductorAvailabilityChecks` の合成容器例では正規 restore の count 2、recovery invoked の +1 が旧 reader に 3 と見える。これは runtime 到達性・lease / phase の整合ではない。正規 select が既存 ledger ID を新規選択した場合は従来の初期化によりその count を 0 にし、旧 reader も 0 を見る。逆に restore の count set や旧 start の increment も相手 reader に見える。移行前の二つの独立値は同時に保持できず、この相互作用は一般同値を意味しない。最終的な計上・eligibility の統一判断は未裁定。
 
-`ConductorCoreAxioms.lean` の監査は `sorryAx` なし。共通の 204 定理では 202 件が同じ公理集合、`restoreSelectedUnknownBeforeStartAgainPreservesBudget` / `restoreSelectedUnknownDoesNotDoubleChargeMarkedAttempt` は `[propext, Quot.sound]` から `[propext]` に減少。新しい `budgetLookup_set_self` は公理なし、`budgetLookup_set_other`、有限 set 列対応と下部重複 restore no-op は `[propext]`、有限 support 二定理と外側 no-op は `[propext, Classical.choice, Quot.sound]`。保持性二定理は budget を除く名前に限定した。
+`ConductorCoreAxioms.lean` の監査は `sorryAx` なし。以下は budget 単独の `d0bc7904` → `d4b6f72b` の比較であり、reviewer の `2a72b1ad` → `d4b6f72b` 全区間（共通195件中6件に公理差、`restoreSelectedUnknownOperatorResendKeepsRetryGate` に `Quot.sound` 追加）とは異なる。budget 単独の共通 204 定理では 202 件が同じ公理集合、`restoreSelectedUnknownBeforeStartAgainPreservesBudget` / `restoreSelectedUnknownDoesNotDoubleChargeMarkedAttempt` は `[propext, Quot.sound]` から `[propext]` に減少。新しい `budgetLookup_set_self` は公理なし、`budgetLookup_set_other`、有限 set 列対応と下部重複 restore no-op は `[propext]`、有限 support 二定理と外側 no-op は `[propext, Classical.choice, Quot.sound]`。保持性二定理は budget を除く名前に限定した。
 
 ### started marker の構造移管（実行受理は未統合）
 

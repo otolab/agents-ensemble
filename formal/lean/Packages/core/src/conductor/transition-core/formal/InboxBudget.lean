@@ -50,6 +50,7 @@ structure Batch (Id : Type := Nat) where
 /-- batch の有無に依存しない有限 budget 台帳。未登録 ID は 0。 -/
 abbrev BudgetLedger (Id : Type) := List (Id × Nat)
 
+/-- 台帳の先頭一致を読み、ID が未登録なら 0 を返す。 -/
 def budgetLookup {Id : Type} [BEq Id] (ledger : BudgetLedger Id) (id : Id) : Nat :=
   match ledger.find? (fun entry => entry.1 == id) with
   | some entry => entry.2
@@ -59,9 +60,11 @@ def budgetLookup {Id : Type} [BEq Id] (ledger : BudgetLedger Id) (id : Id) : Nat
 def budgetSet {Id : Type} [BEq Id] (ledger : BudgetLedger Id) (id : Id) (units : Nat) : BudgetLedger Id :=
   (id, units) :: ledger.filter (fun entry => entry.1 != id)
 
+/-- 現在の読値に一単位加え、同じ台帳へ設定する。 -/
 def budgetIncrement {Id : Type} [BEq Id] (ledger : BudgetLedger Id) (id : Id) : BudgetLedger Id :=
   budgetSet ledger id (budgetLookup ledger id + 1)
 
+/-- 対象 ID を設定すると、対象の読値は設定値になる。 -/
 @[simp] theorem budgetLookup_set_self (ledger : BudgetLedger Nat) (id units : Nat) :
     budgetLookup (budgetSet ledger id units) id = units := by
   unfold budgetLookup budgetSet
@@ -71,6 +74,7 @@ def budgetIncrement {Id : Type} [BEq Id] (ledger : BudgetLedger Id) (id : Id) : 
     exact decide_eq_true rfl
   rw [h]
 
+/-- 対象と異なる ID の読値は設定で変化しない。 -/
 @[simp] theorem budgetLookup_set_other (ledger : BudgetLedger Nat) (id other units : Nat) (h : other ≠ id) :
     budgetLookup (budgetSet ledger id units) other = budgetLookup ledger other := by
   have h' : id ≠ other := Ne.symm h
@@ -173,6 +177,7 @@ structure State (Id : Type := Nat) where
 def Core.batchUnits {Id : Type} [BEq Id] (core : Core Id) : List Nat :=
   core.batches.map fun batch => budgetLookup core.budget batch.id
 
+/-- 一時 view でも batch の count は同じ台帳から読む。 -/
 def State.batchUnits {Id : Type} [BEq Id] (state : State Id) : List Nat :=
   state.batches.map fun batch => budgetLookup state.budget batch.id
 
