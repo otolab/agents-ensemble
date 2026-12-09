@@ -100,6 +100,7 @@
 |---|---|---|---|
 | [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) / [段階記録](Ensemble/ToBe/ConductorCoreStages1127.md) | 現行構成・承認済み変更／旧段階の履歴 | 前 | #897 #1127 |
 | [historical/ConductorCoreOriginal1127.md](historical/ConductorCoreOriginal1127.md) | 元 6,119 行の132定理の旧名・行番号・現行／退役索引 | 後 | #1127 |
+| [historical/ConductorRestoreGateTrace1128.md](historical/ConductorRestoreGateTrace1128.md) | 旧 restore / gate trace の134宣言と、現行配置・変更・退役の対応 | 後 | #1128 |
 | `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCoreStages1127.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
 | `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
 | `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
