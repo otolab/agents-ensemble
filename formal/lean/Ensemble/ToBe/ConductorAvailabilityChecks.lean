@@ -87,27 +87,8 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hMatch : expected.isNone || expected == some id <;>
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
-/-- 旧 gate 入力は正規 gate と discard 欄以外を保持する。 -/
-@[simp] theorem inboxGatePreservesCanonicalExceptGatesAndDiscard (s : State) (event : InboxGateEvent) :
-    { (stepInboxGate s event).1.canonical with
-      inbox := { (stepInboxGate s event).1.canonical.inbox with
-        gates := s.canonical.inbox.gates
-        discard := s.canonical.inbox.discard } } = s.canonical := by
-  cases event with
-  | sizePreflightBlocked batch => simp [stepInboxGate]
-  | deliveryAckResult batch committed =>
-      by_cases h : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates <;>
-        cases committed <;> simp [stepInboxGate, h]
-  | discardRequested batch kind ids =>
-      by_cases hk : kind == .ackPending <;>
-        by_cases hg : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates <;>
-        by_cases hp : s.pendingDiscard.isSome <;> simp [stepInboxGate, hk, hg, hp]
-  | discardResult batch kind ids committed =>
-      by_cases hp : s.pendingDiscard = some (batch, kind) <;>
-        by_cases hg : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates <;>
-        cases committed <;> simp [stepInboxGate, hp, hg]
-
-/-- availability と hold の更新入力以外では、attention / gates / discard 以外を保つ。 -/
+/-- 残存する旧 event に限り、availability と hold の更新入力以外では
+attention / gates / discard 以外を保つ。正規 inbox event はこの型に含まれない。 -/
 theorem otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
@@ -133,10 +114,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard (s : State) (
       have hi : (stepRecoveryConfirm s expected).1.canonical.inbox = s.canonical.inbox :=
         congrArg (fun c => c.inbox) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
       simpa only [step, hi] using recoveryConfirmPreservesCanonicalExceptAttention s expected
-  | inboxGate gate =>
-      have ha : (stepInboxGate s gate).1.canonical.attentionAttempt = s.canonical.attentionAttempt :=
-        congrArg (fun c => c.attentionAttempt) (inboxGatePreservesCanonicalExceptGatesAndDiscard s gate)
-      simpa only [step, ha] using inboxGatePreservesCanonicalExceptGatesAndDiscard s gate
   | arrival kind id =>
       by_cases h : s.stopped = false ∧ s.items id = none <;> simp [step, h]
   | schedule selection =>
@@ -286,7 +263,6 @@ private def unstarted : State :=
 #guard !(step unavailable (.operation .recoveryContinue)).1.available
 #guard !(step unavailable (.recoveryConfirm none)).1.available
 #guard !(step unavailable (.operation (.setDispatchHold true))).1.available
-#guard !(step unavailable (.inboxGate (.sizePreflightBlocked 7))).1.available
 #guard !(step unavailable (.schedule mixedRecoverySelection)).1.available
 #guard !(step unavailable (.sendStarted 9)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available

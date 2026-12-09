@@ -11,8 +11,8 @@
 | `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect は旧条件、自動 callback は inq-2 の無相関入力で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
 | `State.dispatchHold` | 旧保存欄・直接 writer を削除。旧名は正規 `canonical.hold.enabled` の読み取り accessor。旧 hold 入口と正規入口は純粋 `setHold` を使うが、正規 action を旧 effect に変換せず、step を二重実行しない。旧 `held` は未移行（下記）。 |
 | `State.attention` / `State.attentionAttemptId` | 両旧保存欄・writer を削除。正規 `canonical.attentionAttempt` が唯一の所在で、旧名は `isSome` と Option の読み取り accessor。旧 result 入口は inq-9 で退役済み（下記）。 |
-| `State.pendingDiscard` | 旧保存欄・直接 writer を削除。正規 `canonical.inbox.discard` が唯一の所在で、旧名は batch / reason を旧語彙に写す reader。gate / batch の整合や受理一致は未主張（下記）。 |
-| `State.stopGates` | 旧保存欄・直接 writer を削除。正規 `canonical.inbox.gates` が唯一の所在で、旧名は順序・重複を保持する reader。gate event の受理は未統合（下記）。 |
+| `State.pendingDiscard` | 旧保存欄・reader・writer を削除。正規 `canonical.inbox.discard` を使用（下記）。 |
+| `State.stopGates` | 旧保存欄・gate event writer を削除。正規 `canonical.inbox.gates` が唯一の所在で、旧名は順序・重複を保持する selector 用 reader（下記）。 |
 | `State.autoSendBudgetUnits` / `recordAutomaticBudgetUnit` | **未移管**。旧 total 関数と正規 batch 内 `units` の表現域が異なり、restore writer も残る（下記）。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
@@ -41,7 +41,7 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 ### inq-7: hold flag の所有移管と解除時の意味変更
 
-所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` に限定した。旧 confirmation と旧 gate がそれぞれ正規 attention / gate / discard を更新するため、正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
+所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` に限定した。旧 confirmation は正規 attention を更新する。旧 gate 入口の退役後、この定理は正規 inbox event を含まない残存旧 event のみを扱う。正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
 
 | 旧名 | 旧範囲・変更／維持 |
 |---|---|
@@ -92,26 +92,30 @@ git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$t
 | `coreBatchAttemptInvariant` / `coreBatchHistoryInvariant`、prefix / reachable、`CoreNoEventLoss` / `CoreAcceptedEventRetained`、`conditionalCoreEventualDispatch` | **旧領域に限定して維持**: result がない残存旧 event 列に対して成立。旧 result を含む任意 trace、正規 allocator freshness・result 後の進行や、Flow refinement の証明にはならない。`NoSendResultFor` は不要になり除去、`CoreRecoveryEvent` も result を含まない。 |
 | `mixedBatchRecoveryTrace`、`thresholdUnknownTraceA2B0`、`thresholdConfirmationKeepsSharedGate`、`belowThresholdUnknownIsOnlyLifecycleAttention`、`afterRecoveryUnknownCarriesAttentionAttempt` | **除去・未代替**: 旧 unknown が作る mixed recovery / 閾値・attention 到達 trace。正規 vertical initial unknown、別途 restore を入力する recovery / resend の固定例はこれらの到達性を代替しない。 |
 | `staleRecoveryConfirmationKeepsCurrentAttention`、`matchingRecoveryConfirmationKeepsSharedGate`、`recoveryConfirmationIsCorrelatedInCoreRun`、`reachableStaleConfirmationIsNoop`、`reachableMatchingConfirmationKeepsRetryGate`、`retryExhaustedConfirmationTraceIsReachable` | **除去・未代替**: 旧結果後の confirmation・gate trace。確認単体の旧局所定理は残るが、正規と旧 gate の全体対応はない。 |
-| `reachableAckCommitReleasesOnlyOwnedGates`、`operatorResendThenAckPending`、`ackCommitReleasesSharedGateForB`、`ackCommitThenSchedulesB`、`ackRetryThenCommittedRelease`、`ackCommitThenSchedulesBIsMainCoreRun`、`anotherGateBlocksResendUntilCommittedDiscard`、`reachableDiscardCommitReleasesOnlyOwnedGate` | **旧到達 trace は除去**。`committedAckRemovesOwnedGates` / `failedAckKeepsGates` / `committedDiscardRemovesOwnedGate` は gate が実在し外部結果が明示された任意 state での局所等式。合成 gate 検査と正規 accept → select → preflight → start → invoked → completed → 明示 ack 失敗 → 成功の有限例を追加したが、旧 trace の再現・到達可能性は示さない。 |
+| `reachableAckCommitReleasesOnlyOwnedGates`、`operatorResendThenAckPending`、`ackCommitReleasesSharedGateForB`、`ackCommitThenSchedulesB`、`ackRetryThenCommittedRelease`、`ackCommitThenSchedulesBIsMainCoreRun`、`anotherGateBlocksResendUntilCommittedDiscard`、`reachableDiscardCommitReleasesOnlyOwnedGate` | **旧到達 trace と旧 gate 局所等式は除去**。正規 accept → select → preflight → start → invoked → completed → 明示 ack 失敗 → 成功の有限例は、旧 trace の再現・到達可能性を示さない。 |
 
-残る旧 `sendResults` / `batchHistory` / `completed` / `autoSendBudgetUnits` 等や `recordBatchResult` は restore 試作にも writer があり、欄・helper 自体は退役していない。旧 `active`・items・held・gate・allocator と旧 schedule/start も残る。未裁定の gate / arrival / shutdown 規則は変更していない。正規 inbox は完全な logical attempt 履歴、kind、source attempt を持たず、正規 state と旧欄の整合も仮定しない。有限検査は runtime 到達性、一般 TS / Lean 同値、Flow refinement ではない。
+残る旧 `sendResults` / `batchHistory` / `completed` / `autoSendBudgetUnits` 等や `recordBatchResult` は restore 試作にも writer があり、欄・helper 自体は退役していない。旧 `active`・items・held・gate・allocator と旧 schedule/start も残る。gate 受理は inq10 で正規入口に限定した。未裁定の arrival / shutdown 規則は変更していない。正規 inbox は完全な logical attempt 履歴、kind、source attempt を持たず、正規 state と旧欄の整合も仮定しない。有限検査は runtime 到達性、一般 TS / Lean 同値、Flow refinement ではない。
 
-### discard pending の所有移管（gate 規則は未統合）
+### inq10: gate / ack / discard の旧入口退役
 
-旧 `pendingDiscard : Option (BatchId × StopGateKind)` の保存欄と直接 record writer を削除し、正規 `canonical.inbox.discard : Option (InboxBudget.Gate AttemptId)` を唯一の保存先とする。旧 reader と `withPendingDiscard` は `ackPending ↔ ack`、`retryExhausted ↔ budget`、`sizeBlocked ↔ size` を変換する。`StopGateKind.ofReason_toReason` / `toReason_ofReason` と `State.pendingDiscard_withPendingDiscard` / `pendingDiscard_readBack` は、任意の batch・理由・Option を両方向で損失なく扱う。旧の任意 state にあった ack 理由も表せる。ただし移管前は旧 pending と正規 discard が別々の値を持てたため、その組を新 state は表せない。移管前の旧 initial → `sizePreflightBlocked 8` → `discardRequested 8 sizeBlocked []` では旧 pending が `some (8, sizeBlocked)`、正規 discard は `none` だった。移管後は同じ旧入力が正規 discard を設定する。これは旧モデル内の有限到達であって runtime 到達性ではない。表現を一欄にする保証範囲の変更を、両旧欄の整合や外部成功の証明とは扱わない。存在しない batch、phase、metadata、外部成功は生成しない。
+inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGate` と旧 `step` の分岐を削除した。旧 size / ack / discard の action と discard observation、旧 gate の add / remove helper、pending discard reader / setter も退役。stutter API や旧 metadata からの合成 adapter は残さず、正規 gate 入力は `stepConductor` の `inboxEvent` に直接与える。旧 `step` から正規 step を呼んで重ね合わせることはしない。
 
-| 旧名・保証 | 移行先・限定 |
+| 旧名・保証 | 行先・失う範囲 |
 |---|---|
-| `pendingDiscard` の設定 / 解除 | 旧 `discardRequested` / `discardResult` の既存 guard と action は維持し、正規欄だけを設定 / 解除。正規 `stepConductor` は同時実行しない。 |
-| `inboxGatePreservesCanonical` | discard 移管時に全正規 state の不変を失い、`inboxGatePreservesCanonicalExceptDiscard` に限定。その後 gate 欄も移管したため `inboxGatePreservesCanonicalExceptGatesAndDiscard` に再限定。 |
-| `otherEventsPreserveCanonicalExceptAttention` | discard 移管後は `...ExceptAttentionAndDiscard`、gate 移管後は `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` に限定。availability / hold の個別保持、および gate・item・attempt の局所定理は維持。 |
-| `stopGates`、`stepInboxGate`、正規 `inbox.gates` / `batches` | gate の保存欄は後続単位で移管済み（下記）。旧 gate 入力による更新は正規 batch / phase との整合、正規 event の受理や runtime 到達性を示さない。 |
+| `sizePreflightBlocked` | 無条件 gate 追加・通知は退役。正規 `sizeResult` は存在する batch の checking phase に外部 preflight 結果を与える。ready の batch や不在 batch は受理しない。 |
+| `deliveryAckResult`、`committedAckRemovesOwnedGates`、`failedAckKeepsGates` | 旧 gate の存在だけを仮定した任意 state の等式は退役。正規 ack は実在する acknowledging batch を要求し、gate の有無は guard にしない。成功時は batch / items も更新する。旧 gate-only 更新を保持したとは主張しない。 |
+| `discardRequested` / `discardResult`、`committedDiscardRemovesOwnedGate` | caller が独立に指定した IDs を受け取る旧入口とその任意 state の等式は退役。正規 discard 要求は実在 batch の phase / gate / pending を検査し、membership から IDs を得る。結果は実在 batch と matching pending を要求するが gate / phase を再検査しない。commit 成功は batch / items と tombstone も更新する。 |
+| `stepInboxGatePreservesCoreAttemptView` / `stepInboxGatePreservesItems` / `inboxGateStepPreservesCorePayload` / `inboxGatePreservesCanonicalExceptGatesAndDiscard` | 旧 gate step に対する全域非変更性は退役。旧 queue items・logical history は正規 inbox と未接続で、正規 step についての非変更性や同期を主張しない。 |
+| `State.pendingDiscard` / `withPendingDiscard` とその往復定理 | 旧 reader / setter を除去。正規 `inbox.discard` のみを使う。理由の純粋な語彙往復 `StopGateKind.ofReason_toReason` / `toReason_ofReason` は維持する。 |
+| `State.withStopGates` とその往復定理 | 共通の旧 setter を除去。`StopGate.list_roundtrip` / `canonicalList_roundtrip` は任意列の順序・重複を含む可逆変換を維持。`State.stopGates` は未移行の旧 selector 用読取りとして残る。 |
+| `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` と旧 `CoreRun` 定理 | gate event を含まない残存旧 `Event` のみの定理として保持。正規 `inboxEvent` が batch / item / gate を変える場合の非更新性ではない。 |
+| `reachableAckCommitReleasesOnlyOwnedGates`、`ackCommitThenSchedulesBIsMainCoreRun`、`anotherGateBlocksResendUntilCommittedDiscard`、`reachableDiscardCommitReleasesOnlyOwnedGate` 等 | inq-9 で除去した旧 result → gate → schedule の到達 trace は引き続き未代替。今回の固定正規例は旧 schedule への接続や一般 refinement の証明ではない。 |
 
-具体的な合成入力: batch 8 が正規 `.ready` のとき、旧 `sizePreflightBlocked 8` は gate を追加するが、正規 `sizeResult 8 false` は `.checking` でないため追加しない。別の入力で旧 / 正規双方に同じ size gate と batch 8 を与えても、batch phase が `.ready` なら旧 `discardRequested` は pending を設定し、正規 `.discard` は phase guard で拒否する。`ConductorGateTrace.lean` の `#guard` はこの二つの違いと、旧要求・失敗・成功・stale の局所状態を確認する。どちらも指定した合成 state であり、実行時到達性や判定裁定ではない。旧 size / discard の受理規則や外部 commit の正しさは変更していない。
+`ConductorGateTrace.lean` と `ContractChecks.lean` の固定例は、明示的な accept 結果 → select → 外部 preflight 結果から size gate、正規 membership を使う discard と結果、別経路の start → invoked → completed → 外部 ack 失敗 / 成功を検査する。欠けた batch・不適切 phase・不一致 discard 結果の拒否も検査する。これらは入力した外部結果を Lean が消費する有限例で、外部 I/O の実成功、runtime 到達性や一般 TS / Lean 同値ではない。
 
-### stop gate 列の所有移管（実行受理は未統合）
+移行前の独立 gate / discard 欄と正規欄の異なる組、また移管後の正規 batch 不在でも旧 event だけで gate を作る実行は表せない。これは inq10 による旧保証の喪失であり、任意の既存 `ConductorState` が整合していることの証明ではない。旧 `selectionEligible` は正規 gate の reader を使うが、旧 schedule / items / active は正規 batch / lease / membership と接続されていない。未承認の `restoreSelectedUnknown` は仮想の開始・結果・旧 budget 計上と gate 再構築を含む独立試作で、その gate 更新 helper を restore ファイル内に閉じた。正規 event の実行入口・実開始の証拠として扱わない。正規 `inboxRestore` と候補との対応、budget、arrival / commit、shutdown は未裁定のまま。
 
-旧 `State.stopGates` 保存欄と旧 gate / restore 試作内の直接 record writer を削除し、`canonical.inbox.gates` を唯一の保存先とした。旧名は正規列を `StopGate.ofGate` で読む reader、`withStopGates` は既存の旧純粋更新結果を正規欄へ写す。batch と理由は可逆であり、`State.stopGates_withStopGates` / `stopGates_readBack` は任意列の順序と重複を含む往復を証明する。旧 gate の add / ack / discard と restore の分岐条件、旧 action・観測は変えていない。正規 step は重ねて実行せず、batch・phase・membership・外部成功を生成しない。旧局所更新 helper の結果は正規欄にだけ保存する。\n\n移管前の旧初期 state → `sizePreflightBlocked 8` では旧 gate は `[⟨8, sizeBlocked⟩]`、正規 gate は空だった。移管後は正規 gate に `[⟨8, size⟩]` が設定される。移管前は両欄が任意に異なりえたが、その組を一欄化後は表せない。この旧 Lean モデルの有限到達例は runtime 到達性ではない。旧の gate local observation と guards の保持と、移行容器に対する「正規 gate は不変」補助保証の喪失を区別する。`inboxGatePreservesCanonicalExceptGatesAndDiscard` / `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` はそれぞれ残る正規欄の保持を述べる。\n\n旧と正規の batch / phase / membership による受理規則は**未統合**。`inq10` は確認中であり、この欄の移管は新受理の承認や実装ではない。上記 `.ready` の size / discard の合成反例は引き続き成立する。正規 gate 列に旧入力が書き込まれても正規 batch・phase・pending との整合を主張しない。availability / hold 個別保持と旧 gate の局所定理を維持し、一般 TS / Lean 同値や Flow refinement は未証明。\n\n### budget 保存欄の調査（移管未完了）
+### budget 保存欄の調査（移管未完了）
 
 旧 `autoSendBudgetUnits : BatchId → Nat` は正規 batch の存在に関わらず任意 ID を読め、旧 `recordAutomaticBudgetUnit` は scheduled / restartRecovery の matching `sendStarted` で対象 ID に 1 を加える。明示 resend は加算しない。旧 selection は自動経路で `units < 3` を要求する。一方、正規 `InboxBudget.Core.batches` は順序付き有限列で `units` は各 `Batch` の内側にあり、`findBatch` は最初の一致を選び、`replaceBatch` は同じ ID の全要素を置換する。任意 state では同 ID の複数 batch が異なる `units` を持てる。単一の旧 ID 別 total 関数との可逆対応はない。正規 start / invoked / result の guard、正の `inboxLimit`、unknown の開始前計上は旧の selection / start と同一視しない。
 
@@ -125,7 +129,7 @@ git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$t
 
 | 順 | 対象宣言・ファイルと除去する重複 | 決まっていること・次に確認すること |
 |---|---|---|
-| 1 | `ToBe/ConductorCore.lean` の `active` / held / gate 受理等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
+| 1 | `ToBe/ConductorCore.lean` の `active` / held 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result / gate 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
 | 2 | 草案の `items` / `lastAttempt` / `completed` / `batchHistory` / `autoSendBudgetUnits` / `nextAttempt`、`selectionEligible`・`recordBatchStart`・`recordBatchResult` と allocator / ledger invariant を統合する。対象は `formal/InboxBudget.lean`・`formal/Send.lean`・`Ensemble/Shared/BatchLedger.lean`。 | 正規 state は完全台帳を持たない。後述の kind / source / 採番の根拠を評価し、正規 state を正本にして導出できる値・外部前提を分ける。旧定理の保証範囲が inq-2 / 3 を超えて失われる場合は黙って前提を追加せず判断を求める。 |
 | 3 | Flow 射影と対応・prefix・reachable・progress 定理を `Ensemble/Bridges/` へ移し、`ConductorRestore.lean`・`ConductorGateTrace.lean` の参照と `ConductorCoreAxioms.lean` を更新する。 | 下部は Flow を import しない。未観測開始や #1128 を先取りしない。旧名・旧主張・限定理由・新定理の公理を照合し、trace / fixture / 文書・索引を再検査する。 |
 
@@ -139,7 +143,7 @@ git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$t
 
 ## 草案が置くもの
 
-再設計案と性質の証明。ADR 0092 の方針では移行期の資産であり、得られた定義・trace・論点は下部の契約と中間の対応表の材料として使う。`ConductorCore.lean` は #896 と ADR 0088 / 0091 の境界に沿う reducer 草案を置き、selection と `sendStarted` を別 event として扱う。batch ID・ordered membership・source attempt を ledger に保持し、通常送信、process-restart recovery、operator resend、結果記録を Flow の batch transition に局所対応させる。ADR 0091 の budget は logical batch ごとに分け、batch 間で計数を混ぜない。旧 result を通る混在 batch の有限 trace は入口の退役に伴って除去した。明示 reconnect、batch 開始時の観測・状態対応、開始前 prefix の item 保持、中間 event をまたぐ active send lease の有限保持も扱う。`ConductorGateTrace.lean` は gate 専用 state/effect projection と明示された外部 ack / discard に対する局所性質を証明する。旧結果から gate を作る有限 trace は除去済み。`ConductorRestore.lean` は選択後・開始前の停止 snapshot を `selectedUnknown` と分類した場合に限る抽象 `RestoreRel` と、復元後の条件付き有限 recovery path を置く。durable store の実装・marker 保存、旧 provider の停止、外部 send や副作用、世代をまたぐ全 trace refinement は主張しない。
+再設計案と性質の証明。ADR 0092 の方針では移行期の資産であり、得られた定義・trace・論点は下部の契約と中間の対応表の材料として使う。`ConductorCore.lean` は #896 と ADR 0088 / 0091 の境界に沿う reducer 草案を置き、selection と `sendStarted` を別 event として扱う。batch ID・ordered membership・source attempt を ledger に保持し、通常送信、process-restart recovery、operator resend、結果記録を Flow の batch transition に局所対応させる。ADR 0091 の budget は logical batch ごとに分け、batch 間で計数を混ぜない。旧 result を通る混在 batch の有限 trace は入口の退役に伴って除去した。明示 reconnect、batch 開始時の観測・状態対応、開始前 prefix の item 保持、中間 event をまたぐ active send lease の有限保持も扱う。`ConductorGateTrace.lean` は正規 inbox の固定 gate 経路を検査し、残存旧 event の有限 run を証明する。旧 gate projection と旧結果から gate を作る有限 trace は除去済み。`ConductorRestore.lean` は選択後・開始前の停止 snapshot を `selectedUnknown` と分類した場合に限る抽象 `RestoreRel` と、復元後の条件付き有限 recovery path を置く。durable store の実装・marker 保存、旧 provider の停止、外部 send や副作用、世代をまたぐ全 trace refinement は主張しない。
 
 ## conductor core と Flow 性質の対応
 
@@ -205,9 +209,9 @@ budget と stop gate は異なる単位・役割を持つ。budget は batch ご
 | `ackPending` | 成功結果を得た元 batch が所有する ack 停止理由。 | ack persistence 失敗時は gate を保ち retry action と通知を返す。commit 成功時は同 batch の `ackPending` / `retryExhausted` をともに解除し、items を inbox から確定除去する。 | ack pending 中は通常 dispatch を止め、retry gate と同居している間は operator resend も不可。 |
 | `sizeBlocked` | preflight に失敗した対象 batch が所有する size 停止理由。 | preflight 失敗で追加して通知。明示 discard の commit 成功でこの gate だけを解除。失敗時は gate を維持する。 | A の retry gate に加えて B の size gate があれば A の operator resend も不可。B の discard commit 後も A の retry gate は残り、A の resend 条件だけが再評価可能になる。 |
 
-`attention` と `retryExhausted` は別段階の同一フラグではない。前者は lifecycle が結果確認を待つ attempt 単位の状態、後者は batch が所有し inbox 全体を止める永続 gate である。旧 trace では閾値到達後の unknown で両方が立ち、confirmation は attention のみを外すため B は引き続き止まった。retry gate だけが残れば operator resend が可能になる。これらの旧 result に依存する有限 gate trace は入口とともに除去した。残る gate projection の局所定理・合成 state 検査と、別の正規 inbox 有限例はそれらの到達可能 trace の代替証明ではない。
+`attention` と `retryExhausted` は別段階の同一フラグではない。前者は lifecycle が結果確認を待つ attempt 単位の状態、後者は batch が所有し inbox 全体を止める永続 gate である。旧 trace では閾値到達後の unknown で両方が立ち、confirmation は attention のみを外すため B は引き続き止まった。retry gate だけが残れば operator resend が可能になる。これらの旧 result に依存する有限 gate trace は入口とともに除去した。旧 gate projection も inq10 で退役済み。正規 inbox 有限例はそれらの到達可能 trace の代替証明ではない。
 
-形式側の `stepInboxGate` は #906 の stop-gate 専用 projection であり、TS 全 reducer の同値証明ではない。batch item の削除・tombstone、discard ID と batch membership の一致、実 persistence commit、通知配送、operator 操作の発生はこの Lean component が保証しない。#906 の復元 caller と per-attempt key の接続も未確認である。
+旧 `stepInboxGate` は退役した。正規 inbox は batch membership に基づき item 削除・tombstone をモデル化するが、実 persistence commit、通知配送、operator 操作の発生を保証しない。#906 の復元 caller と per-attempt key の接続も未確認である。
 
 この計数・gate 修正は Flow / dispatch 意味を直さない。既存仮想復元は依然として `recordBatchStart` を通し、実 `sendStarted` observation がない状態から item を dispatched にする試作である。これは実開始の観測とはみなさず、Flow 対応は未解決のまま保留する。`UnknownAttemptKey` が同じ論理 attempt の二重計上を防いでも、この state / observation の差は解消しない。`chargeUnknownAttemptOnce_idempotent` は key と counter が次の snapshot で一貫して保存される場合のモデル性質であり、snapshot producer、durable marker、restore caller の正しさは証明しない。
 

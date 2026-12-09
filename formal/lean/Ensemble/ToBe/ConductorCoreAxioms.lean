@@ -6,18 +6,19 @@ import Ensemble.ToBe
 このファイルは README の規約に従い、To-Be conductor の証明済み theorem を
 モジュール別にすべて `#print axioms` する。対象 declaration 数も section ごとに記す。
 実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
+inq10 で旧 gate step 自体とその局所等式・非変更定理を退役したため監査対象外。
+残存 CoreRun / 非変更定理は正規 inbox event を含まない旧 Event に限る。
+旧名と未代替 trace は ConductorCore.md の対応表を参照する。
 -/
 
-/-! ConductorCore: 138 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+/-! ConductorCore: 135 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.ofGate_toGate
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.toGate_ofGate
-#print axioms Ensemble.ToBe.ConductorCore.State.stopGates_withStopGates
-#print axioms Ensemble.ToBe.ConductorCore.State.stopGates_readBack
+#print axioms Ensemble.ToBe.ConductorCore.StopGate.list_roundtrip
+#print axioms Ensemble.ToBe.ConductorCore.StopGate.canonicalList_roundtrip
 #print axioms Ensemble.ToBe.ConductorCore.State.stopGates_withAttentionAttempt
 #print axioms Ensemble.ToBe.ConductorCore.StopGateKind.ofReason_toReason
 #print axioms Ensemble.ToBe.ConductorCore.StopGateKind.toReason_ofReason
-#print axioms Ensemble.ToBe.ConductorCore.State.pendingDiscard_withPendingDiscard
-#print axioms Ensemble.ToBe.ConductorCore.State.pendingDiscard_readBack
 #print axioms Ensemble.ToBe.ConductorCore.projectValidReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectStaleReconnectResult
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectSuccessHasExplicitLease
@@ -28,8 +29,6 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesCoreAttemptView
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
-#print axioms Ensemble.ToBe.ConductorCore.stepInboxGatePreservesCoreAttemptView
-#print axioms Ensemble.ToBe.ConductorCore.stepInboxGatePreservesItems
 #print axioms Ensemble.ToBe.ConductorCore.automaticSelectionRejectedAtBudgetThreshold
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_incrementsSelectedBatch
 #print axioms Ensemble.ToBe.ConductorCore.recordAutomaticBudgetUnit_preservesOtherBatch
@@ -149,12 +148,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeaseCannotBecomeFlowEligible
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath
 
-/-! ConductorGateTrace: 6 theorem — gate と有限 run の全 theorem. -/
-#print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepUsesMainReducer
-#print axioms Ensemble.ToBe.ConductorGateTrace.inboxGateStepPreservesCorePayload
-#print axioms Ensemble.ToBe.ConductorGateTrace.committedAckRemovesOwnedGates
-#print axioms Ensemble.ToBe.ConductorGateTrace.failedAckKeepsGates
-#print axioms Ensemble.ToBe.ConductorGateTrace.committedDiscardRemovesOwnedGate
+/-! ConductorGateTrace: 1 theorem — 残存旧 event の有限 run. -/
 #print axioms Ensemble.ToBe.ConductorGateTrace.reducerRunTraceIsCoreRun
 
 /-! ConductorRestore: 39 theorem — restore relation・witness の全 theorem. -/
@@ -198,7 +192,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonempty
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
 
-/-! ConductorAvailabilityChecks: 20 theorem — availability / hold と旧 reader の監査. -/
+/-! ConductorAvailabilityChecks: 19 theorem — availability / hold と旧 reader の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.markDispatchedPreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
@@ -209,7 +203,6 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.inboxGatePreservesCanonicalExceptGatesAndDiscard
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter

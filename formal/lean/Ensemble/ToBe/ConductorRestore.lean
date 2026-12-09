@@ -21,6 +21,15 @@ attribute [local simp] Ensemble.ToBe.ConductorCore.State.attention
 /-- restore 関係で用いる conductor core state の略記。 -/
 abbrev CoreState := Ensemble.ToBe.ConductorCore.State
 
+/- 以下の gate 更新は未承認の restore 候補の内部構成に限る。
+   現行 gate / ack / discard の実行入口ではない。 -/
+private def candidateAddStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
+  if gate ∈ gates then gates else gates ++ [gate]
+
+@[simp] private def candidateWithStopGates (s : CoreState) (gates : List StopGate) : CoreState :=
+  { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
+      gates := gates.map StopGate.toGate } } }
+
 /-- snapshot 上で区別する送信・結果の分類。 -/
 inductive SnapshotClass where
   | unselected
@@ -388,9 +397,9 @@ def restoreSelectedUnknown
   let unknown :=
     Ensemble.ToBe.ConductorCore.recordBatchResult
       started snapshot.selection.batch snapshot.attempt .unknown
-  let gated := unknown.withStopGates
+  let gated := candidateWithStopGates unknown
     (if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
-      Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates
+      candidateAddStopGate unknown.stopGates
         ⟨snapshot.selection.batch, .retryExhausted⟩
     else unknown.stopGates)
   { generation := snapshot.sourceGeneration + 1
@@ -433,8 +442,8 @@ theorem restoreSelectedUnknownOperatorResendKeepsRetryGate
   let gate : Ensemble.ToBe.ConductorCore.StopGate :=
     ⟨snapshot.selection.batch, .retryExhausted⟩
   have hGate :
-      gate ∈ Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates gate := by
-    unfold Ensemble.ToBe.ConductorCore.addStopGate
+      gate ∈ candidateAddStopGate unknown.stopGates gate := by
+    unfold candidateAddStopGate
     by_cases h : gate ∈ unknown.stopGates <;> simp [h]
   simpa [restoreSelectedUnknown, hCause, Ensemble.ToBe.ConductorCore.State.stopGates,
     List.map_map, Function.comp_def] using hGate

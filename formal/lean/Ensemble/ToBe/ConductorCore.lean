@@ -93,27 +93,16 @@ def StopGate.ofGate (gate : ConductorTransitionContract.InboxBudget.Gate Attempt
     (StopGate.ofGate gate).toGate = gate := by
   cases gate with | mk batch reason => cases reason <;> rfl
 
-/-- operator への通知理由。discard 失敗は gate そのものではない。 -/
-inductive OperatorNotice where
-  | ackPending
-  | retryExhausted
-  | sizeBlocked
-  | discardFailed
-  deriving DecidableEq
+/-- 旧 gate 列の変換は順序と重複を保って往復する。 -/
+theorem StopGate.list_roundtrip (gates : List StopGate) :
+    (gates.map StopGate.toGate).map StopGate.ofGate = gates := by
+  simp [List.map_map, Function.comp_def]
 
-/--
-inbox gate 専用の入力。結果 event は対応する外部 persistence 結果を受け取った後に限り
-与えられる。ここで表すのは gate projection とその action / observation で、batch item
-の durable 削除や保存成功自体は保証しない。
--/
-inductive InboxGateEvent where
-  | sizePreflightBlocked (batch : Ensemble.Vocabulary.BatchId)
-  | deliveryAckResult (batch : Ensemble.Vocabulary.BatchId) (committed : Bool)
-  | discardRequested (batch : Ensemble.Vocabulary.BatchId) (kind : StopGateKind)
-      (ids : List EventId)
-  | discardResult (batch : Ensemble.Vocabulary.BatchId) (kind : StopGateKind)
-      (ids : List EventId) (committed : Bool)
-  deriving DecidableEq
+/-- 正規 gate 列も旧語彙との往復で変化しない。 -/
+theorem StopGate.canonicalList_roundtrip
+    (gates : List (ConductorTransitionContract.InboxBudget.Gate AttemptId)) :
+    (gates.map StopGate.ofGate).map StopGate.toGate = gates := by
+  simp [List.map_map, Function.comp_def]
 
 /-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
 abbrev Selection := ConductorTransitionContract.Selection
@@ -129,8 +118,6 @@ inductive Event where
   | operation (op : Operation)
   /-- API の optional attempt ID。`none` は TS の引数省略 / `undefined` に対応する。 -/
   | recoveryConfirm (expectedAttemptId : Option AttemptId)
-  /-- durable inbox gate 入力を主 reducer と trace に含める。 -/
-  | inboxGate (event : InboxGateEvent)
   | schedule (selection : Selection)
   | sendStarted (attempt : AttemptId)
   /-- 明示 reconnect lease の settle。 -/
@@ -146,10 +133,6 @@ inductive Event where
 inductive Action where
   | startSend (attempt : AttemptId) (selection : Selection)
   | startReconnect (attempt : AttemptId)
-  | retryDeliveryAck (batch : Ensemble.Vocabulary.BatchId)
-  | persistBatchDiscard (batch : Ensemble.Vocabulary.BatchId)
-      (kind : StopGateKind) (ids : List EventId)
-  | notifyOperator (notice : OperatorNotice) (batch : Ensemble.Vocabulary.BatchId)
   deriving DecidableEq
 
 /-- core の状態遷移を記録する観測。schedule と Flow 共通観測を区別する。 -/
@@ -158,8 +141,6 @@ inductive CoreObservation where
   | flow (observation : Ensemble.Flow.Observation)
   /-- batch の各 dispatch observation に対応する Flow event tag を記録する。 -/
   | taggedDispatches (entries : List (Ensemble.Flow.Event × Ensemble.Flow.Observation))
-  /-- inbox discard の結果。Flow observation ではなく #906 inbox projection の観測。 -/
-  | inboxDiscarded (batch : Ensemble.Vocabulary.BatchId) (ids : List EventId)
   deriving DecidableEq
 
 /-- reducer が返す作用依頼または状態遷移の観測。 -/
@@ -202,51 +183,6 @@ def State.attention (s : State) : Bool := s.attentionAttemptId.isSome
 def State.stopGates (s : State) : List StopGate :=
   s.canonical.inbox.gates.map StopGate.ofGate
 
-/-- 正規 inbox gate 列だけを更新する。順序・重複を変更せず受理判定もしない。 -/
-@[simp] def State.withStopGates (s : State) (gates : List StopGate) : State :=
-  { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
-      gates := gates.map StopGate.toGate } } }
-
-/-- 旧語彙の任意列を正規欄から順序・重複ごと読み戻す。 -/
-@[simp] theorem State.stopGates_withStopGates (s : State) (gates : List StopGate) :
-    (s.withStopGates gates).stopGates = gates := by
-  simp [State.stopGates, State.withStopGates, List.map_map, Function.comp_def]
-
-/-- 正規 gate の任意列も旧語彙を経て損失なく読み戻せる。 -/
-theorem State.stopGates_readBack (s : State) :
-    (s.withStopGates s.stopGates).canonical.inbox.gates = s.canonical.inbox.gates := by
-  simp [State.stopGates, State.withStopGates, List.map_map, Function.comp_def]
-
-/-- discard の旧名は正規 inbox の保存欄を語彙変換して読む。 -/
-def State.pendingDiscard (s : State) : Option (Ensemble.Vocabulary.BatchId × StopGateKind) :=
-  s.canonical.inbox.discard.map fun gate => (gate.batch, StopGateKind.ofReason gate.reason)
-
-/-- 他の状態を保持して正規 inbox の discard 欄だけを更新する。受理は判定しない。 -/
-@[simp] def State.withPendingDiscard (s : State)
-    (pending : Option (Ensemble.Vocabulary.BatchId × StopGateKind)) : State :=
-  { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
-      discard := pending.map fun (batch, kind) => ⟨batch, kind.toReason⟩ } } }
-
-/-- 旧語彙で入力した値は正規欄から損失なく読める。 -/
-@[simp] theorem State.pendingDiscard_withPendingDiscard
-    (s : State) (pending : Option (Ensemble.Vocabulary.BatchId × StopGateKind)) :
-    (s.withPendingDiscard pending).pendingDiscard = pending := by
-  cases pending with
-  | none => rfl
-  | some p => cases p with | mk batch kind => cases kind <;> rfl
-
-/-- 正規欄を旧語彙に読み直しても、任意の理由と batch は失われない。 -/
-theorem State.pendingDiscard_readBack (s : State) :
-    (s.withPendingDiscard s.pendingDiscard).canonical.inbox.discard =
-      s.canonical.inbox.discard := by
-  cases h : s.canonical.inbox.discard with
-  | none => simp [State.withPendingDiscard, State.pendingDiscard, h]
-  | some gate =>
-      cases gate with
-      | mk batch reason =>
-          cases reason <;> simp [State.withPendingDiscard, State.pendingDiscard, h,
-            StopGateKind.ofReason, StopGateKind.toReason]
-
 /-- 他の正規欄を保持し、観測済みの attempt または解除を設定する。 -/
 @[simp] def State.withAttentionAttempt (s : State) (attempt : Option AttemptId) : State :=
   { s with canonical := { s.canonical with attentionAttempt := attempt } }
@@ -254,22 +190,6 @@ theorem State.pendingDiscard_readBack (s : State) :
 /-- attention の変更は正規 gate 列を変更しない。 -/
 @[simp] theorem State.stopGates_withAttentionAttempt (s : State) (attempt : Option AttemptId) :
     (s.withAttentionAttempt attempt).stopGates = s.stopGates := rfl
-
-/-- stop gate を重複なく加える。 -/
-def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
-  if gate ∈ gates then gates else gates ++ [gate]
-
-/-- batch と理由が一致する stop gate を除く。 -/
-def removeStopGate (gates : List StopGate) (batch : Ensemble.Vocabulary.BatchId)
-    (kind : StopGateKind) : List StopGate :=
-  gates.filter fun gate => !(gate.batch == batch && gate.kind == kind)
-
-/-- successful delivery acknowledgement は同じ batch の ack / retry gate を解放する。 -/
-def removeAcknowledgedBatchGates (gates : List StopGate)
-    (batch : Ensemble.Vocabulary.BatchId) : List StopGate :=
-  gates.filter fun gate =>
-    !(gate.batch == batch &&
-      (gate.kind == .ackPending || gate.kind == .retryExhausted))
 
 /-- retry gate 単独の batch に限り、明示 operator resend を許す。 -/
 def stopGatesPermitSelection (s : State) (selection : Selection) : Bool :=
@@ -389,8 +309,6 @@ theorem projectedReconnectSuccessHasExplicitLease
       simp [projectReconnectEvent] at hProjection
   | recoveryConfirm expectedAttemptId =>
       simp [projectReconnectEvent] at hProjection
-  | inboxGate gateEvent =>
-      simp [projectReconnectEvent] at hProjection
   | schedule selection =>
       simp [projectReconnectEvent] at hProjection
   | sendStarted attempt =>
@@ -449,46 +367,6 @@ def initialState : State where
   autoSendBudgetUnits := fun _ => 0
   now := 0
   stopped := false
-
-/--
-TS inbox reducer の gate 射影。gate の全追加・解除分岐を定義する。batch 自体の削除、
-discard tombstone、provider / persistence の実行はこの射影の外に置く。
--/
-def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
-  | .sizePreflightBlocked batch =>
-      let gate : StopGate := ⟨batch, .sizeBlocked⟩
-      (s.withStopGates (addStopGate s.stopGates gate),
-        [.action (.notifyOperator .sizeBlocked batch)])
-  | .deliveryAckResult batch committed =>
-      if ⟨batch, .ackPending⟩ ∈ s.stopGates then
-        if committed then
-          (s.withStopGates (removeAcknowledgedBatchGates s.stopGates batch),
-            [])
-        else
-          (s,
-            [ .action (.retryDeliveryAck batch)
-            , .action (.notifyOperator .ackPending batch)
-            ])
-      else
-        (s, [])
-  | .discardRequested batch kind ids =>
-      if kind == .ackPending ||
-          (⟨batch, kind⟩ ∉ s.stopGates) ||
-          s.pendingDiscard.isSome then
-        (s, [])
-      else
-        (s.withPendingDiscard (some (batch, kind)),
-          [.action (.persistBatchDiscard batch kind ids)])
-  | .discardResult batch kind ids committed =>
-      if s.pendingDiscard != some (batch, kind) ||
-          ⟨batch, kind⟩ ∉ s.stopGates then
-        (s, [])
-      else if committed then
-        ((s.withPendingDiscard none).withStopGates
-          (removeStopGate s.stopGates batch kind), [.observation (.inboxDiscarded batch ids)])
-      else
-        (s.withPendingDiscard none,
-          [.action (.notifyOperator .discardFailed batch)])
 
 /--
 TS `recovery.confirm(expectedAttemptId?)` の pure reducer 対応。`none` は引数省略と
@@ -585,68 +463,6 @@ theorem stepRecoveryConfirmPreservesItemsAndHasNoEffects
           · simp [stepRecoveryConfirm, hActive, hAttention, hExpected]
   | some active =>
       simp [stepRecoveryConfirm, hActive]
-
-/-- inbox gate projection は lifecycle・attempt・batch payload を変更しない。 -/
-theorem stepInboxGatePreservesCoreAttemptView (s : State) (event : InboxGateEvent) :
-    (stepInboxGate s event).1.active = s.active ∧
-      (stepInboxGate s event).1.nextAttempt = s.nextAttempt ∧
-      (stepInboxGate s event).1.batchHistory = s.batchHistory ∧
-      (stepInboxGate s event).1.lastAttempt = s.lastAttempt ∧
-      (stepInboxGate s event).1.completed = s.completed := by
-  cases event with
-  | sizePreflightBlocked batch =>
-      simp [stepInboxGate]
-  | deliveryAckResult batch committed =>
-      by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
-      · by_cases hCommitted : committed
-        · simp [stepInboxGate, hGate, hCommitted]
-        · simp [stepInboxGate, hGate, hCommitted]
-      · simp [stepInboxGate, hGate]
-  | discardRequested batch kind ids =>
-      by_cases hAck : kind = .ackPending
-      · simp [stepInboxGate, hAck]
-      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-        · by_cases hPending : s.pendingDiscard.isSome
-          · simp [stepInboxGate, hGate, hPending]
-          · simp [stepInboxGate, hAck, hGate, hPending]
-        · simp [stepInboxGate, hGate]
-  | discardResult batch kind ids committed =>
-      by_cases hPending : s.pendingDiscard = some (batch, kind)
-      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-        · by_cases hCommitted : committed
-          · simp [stepInboxGate, hPending, hGate, hCommitted]
-          · simp [stepInboxGate, hPending, hGate, hCommitted]
-        · simp [stepInboxGate, hPending, hGate]
-      · simp [stepInboxGate, hPending]
-
-/-- inbox gate transition は queue item を変更しない。 -/
-theorem stepInboxGatePreservesItems (s : State) (event : InboxGateEvent) :
-    (stepInboxGate s event).1.items = s.items := by
-  cases event with
-  | sizePreflightBlocked batch =>
-      simp [stepInboxGate]
-  | deliveryAckResult batch committed =>
-      by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
-      · by_cases hCommitted : committed
-        · simp [stepInboxGate, hGate, hCommitted]
-        · simp [stepInboxGate, hGate, hCommitted]
-      · simp [stepInboxGate, hGate]
-  | discardRequested batch kind ids =>
-      by_cases hAck : kind = .ackPending
-      · simp [stepInboxGate, hAck]
-      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-        · by_cases hPending : s.pendingDiscard.isSome
-          · simp [stepInboxGate, hGate, hPending]
-          · simp [stepInboxGate, hAck, hGate, hPending]
-        · simp [stepInboxGate, hGate]
-  | discardResult batch kind ids committed =>
-      by_cases hPending : s.pendingDiscard = some (batch, kind)
-      · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-        · by_cases hCommitted : committed
-          · simp [stepInboxGate, hPending, hGate, hCommitted]
-          · simp [stepInboxGate, hPending, hGate, hCommitted]
-        · simp [stepInboxGate, hPending, hGate]
-      · simp [stepInboxGate, hPending]
 
 /-- 項目が dispatch hold の対象外かどうか。 -/
 def holdExempt (kind : ItemKind) : Bool :=
@@ -1154,7 +970,6 @@ def projectObservations (observations : List CoreObservation) :
     | .scheduled _ => none
     | .flow observation => some observation
     | .taggedDispatches _ => none
-    | .inboxDiscarded _ _ => none
 
 /-- 観測列の連結は Flow 射影後も連結に対応する。 -/
 theorem projectObservations_append (left right : List CoreObservation) :
@@ -1233,8 +1048,6 @@ def step (s : State) : Event → State × List Effect
       stepRecoveryConfirm s none
   | .recoveryConfirm expectedAttemptId =>
       stepRecoveryConfirm s expectedAttemptId
-  | .inboxGate event =>
-      stepInboxGate s event
   | .operation (.setDispatchHold enabled) =>
       ({ s with canonical := { s.canonical with
           hold := ConductorTransitionContract.setHold s.canonical.hold enabled } }, [])
@@ -1871,9 +1684,6 @@ theorem activeSendLeasePreserved
           exact ⟨started, by simp [step, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
       exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
-  | inboxGate gateEvent =>
-      have hActive := (stepInboxGatePreservesCoreAttemptView s gateEvent).1
-      exact ⟨started, by simpa [step] using hActive.trans hLease⟩
   | schedule nextSelection =>
       exact ⟨started, by simp [step, selectionEligible, hLease]⟩
   | sendStarted sentAttempt =>
@@ -2677,10 +2487,6 @@ theorem coreBatchHistoryInvariant_preserved
           s.batchHistory :=
         (stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId).2.2.1
       exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | inboxGate gateEvent =>
-      have hNext : (step s (.inboxGate gateEvent)).1.batchHistory =
-          s.batchHistory := (stepInboxGatePreservesCoreAttemptView s gateEvent).2.2.1
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | sendStarted attempt =>
       cases hActive : s.active with
       | none =>
@@ -2840,13 +2646,6 @@ theorem coreBatchAttemptInvariant_preserved
         ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
       exact coreBatchAttemptInvariant_ofAttemptViewEq s
         (step s (.recoveryConfirm expectedAttemptId)).1 hInvariant
-        (by simpa [step] using hHistory)
-        hLast hCompleted hNext hActive
-  | inboxGate gateEvent =>
-      rcases stepInboxGatePreservesCoreAttemptView s gateEvent with
-        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
-      exact coreBatchAttemptInvariant_ofAttemptViewEq s
-        (step s (.inboxGate gateEvent)).1 hInvariant
         (by simpa [step] using hHistory)
         hLast hCompleted hNext hActive
   | schedule selection =>
@@ -3137,10 +2936,6 @@ theorem coreAttemptView_preservedBeforeSendStarted
           simp [step]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, hLease]
-  | inboxGate gateEvent =>
-      rcases stepInboxGatePreservesCoreAttemptView s gateEvent with
-        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
-      exact ⟨hHistory, hLast, hCompleted, hNext, hActive⟩
   | schedule nextSelection =>
       simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3189,9 +2984,6 @@ theorem selectedItemPreservedBeforeSendStarted
       cases op <;> simp [step, stepRecoveryConfirm, hLease]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, hLease]
-  | inboxGate gateEvent =>
-      have hItems := stepInboxGatePreservesItems s gateEvent
-      simpa [step] using congrFun hItems id
   | schedule nextSelection =>
       simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3571,32 +3363,6 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
       | setDispatchHold enabled => simp [step, observations]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, observations, hLease]
-  | inboxGate gateEvent =>
-      cases gateEvent with
-      | sizePreflightBlocked batch =>
-          simp [step, stepInboxGate, observations, hLease]
-      | deliveryAckResult batch committed =>
-          by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
-          · cases committed with
-            | false => simp [step, stepInboxGate, observations, hGate]
-            | true => simp [step, stepInboxGate, observations, hGate]
-          · simp [step, stepInboxGate, observations, hGate]
-      | discardRequested batch kind ids =>
-          by_cases hAck : kind == .ackPending
-          · simp [step, stepInboxGate, observations, hAck]
-          · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-            · by_cases hPending : s.pendingDiscard.isSome
-              · simp [step, stepInboxGate, observations, hAck, hGate, hPending]
-              · simp [step, stepInboxGate, observations, hAck, hGate, hPending]
-            · simp [step, stepInboxGate, observations, hAck, hGate]
-      | discardResult batch kind ids committed =>
-          by_cases hPending : s.pendingDiscard = some (batch, kind)
-          · by_cases hGate : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates
-            · by_cases hCommitted : committed
-              · simp [step, stepInboxGate, observations, hPending, hGate, hCommitted]
-              · simp [step, stepInboxGate, observations, hPending, hGate, hCommitted]
-            · simp [step, stepInboxGate, observations, hPending, hGate]
-          · simp [step, stepInboxGate, observations, hPending]
   | schedule nextSelection =>
       simp [step, observations, selectionEligible, hLease]
   | sendStarted startedAttempt =>
@@ -3779,11 +3545,6 @@ theorem pendingChangeHasObservation
         simpa [step] using
           congrFun
             (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expectedAttemptId).1 id
-      exact (hChanged hSame).elim
-  | inboxGate gateEvent =>
-      have hItems := stepInboxGatePreservesItems s gateEvent
-      have hSame : (step s (.inboxGate gateEvent)).1.items id = s.items id := by
-        simpa [step] using congrFun hItems id
       exact (hChanged hSame).elim
   | schedule selection =>
       by_cases hEligible : selectionEligible s selection
@@ -4068,32 +3829,6 @@ theorem acceptedObservationLeavesPending
             s expectedAttemptId).2
       rw [hEffects] at hAccepted
       simp [observations] at hAccepted
-  | inboxGate gateEvent =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases gateEvent with
-      | sizePreflightBlocked batch =>
-          simp [step, stepInboxGate, observations] at hAccepted
-      | deliveryAckResult batch committed =>
-          by_cases hGate : (⟨batch, .ackPending⟩ : StopGate) ∈ s.stopGates
-          · by_cases hCommitted : committed <;>
-              simp [step, stepInboxGate, observations, hGate, hCommitted] at hAccepted
-          · simp [step, stepInboxGate, observations, hGate] at hAccepted
-      | discardRequested batch discardKind ids =>
-          by_cases hAck : discardKind == .ackPending
-          · simp [step, stepInboxGate, observations, hAck] at hAccepted
-          · by_cases hGate : (⟨batch, discardKind⟩ : StopGate) ∈ s.stopGates
-            · by_cases hPending : s.pendingDiscard.isSome <;>
-                simp [step, stepInboxGate, observations, hAck, hGate, hPending] at hAccepted
-            · simp [step, stepInboxGate, observations, hAck, hGate] at hAccepted
-      | discardResult batch discardKind ids committed =>
-          by_cases hPending : s.pendingDiscard = some (batch, discardKind)
-          · by_cases hGate : (⟨batch, discardKind⟩ : StopGate) ∈ s.stopGates
-            · by_cases hCommitted : committed <;>
-                simp [step, stepInboxGate, observations, hPending, hGate, hCommitted] at hAccepted
-            · simp [step, stepInboxGate, observations, hPending, hGate] at hAccepted
-          · simp [step, stepInboxGate, observations, hPending] at hAccepted
   | schedule selection =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
@@ -5592,8 +5327,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
           | true =>
               simp [CoreRecoveryEvent] at hRecovery
   | recoveryConfirm expectedAttemptId =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | inboxGate gateEvent =>
       simp [CoreRecoveryEvent] at hRecovery
   | schedule scheduled =>
       simp [CoreRecoveryEvent] at hRecovery

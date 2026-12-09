@@ -36,7 +36,7 @@
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
 | `Ensemble/ToBe/ConductorCore.lean` | 6,119 | 12-01 午前 | 証明つきのモデル | 再設計した reducer の草案を書き、性質を全域証明する（[#897](https://github.com/otolab/agents-ensemble/issues/897)） |
 | `Ensemble/ToBe/ConductorRestore.lean` | 1,332 | 12-01 午前 | 証明つきのモデル | 停止時の snapshot からの復元を抽象化して証明する |
-| `Ensemble/ToBe/ConductorGateTrace.lean` | 797 | 12-01 13 時 | 証明つきのモデル | inbox の gate と batch の budget を conductor の core に射影する |
+| `Ensemble/ToBe/ConductorGateTrace.lean` | — | #1127 | 有限検査・旧 run の定理 | 正規 inbox gate の固定例。旧 gate reducer は退役済み |
 | `Ensemble/ToBe/ConductorCoreAxioms.lean` | 208 | 12-01 午前 | 道具 | ToBe の定理の公理の監査 |
 
 ### `Ensemble/AsIs/` の内訳
