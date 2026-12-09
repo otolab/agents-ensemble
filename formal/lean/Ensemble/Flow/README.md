@@ -2,7 +2,21 @@
 
 > `Flow/` のスライスごとに、何を述べ、何を述べないかを置く。一覧は [formal/lean/README.md](../../README.md)。
 
-## DispatchRecovery（#1117、作業中）
+## 旧 Flow と batch recovery
+
+旧 Flow view の名前空間は `Ensemble.Flow` のまま。`Spec.lean` と `BatchRecovery.lean` は既存利用者の互換入口であり、旧条件も読み込む。新しい reconnect / interrupt の照合入口は `DispatchRecovery.lean` である。
+
+| 置き場 | 内容 |
+|---|---|
+| [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。新 view の共通型ではない。 |
+| [`RecoveryEligibility.lean`](RecoveryEligibility.lean) | 旧 view の回復 event、選択可能性と公平性の前提。 |
+| [`Properties.lean`](Properties.lean) | 旧 view における保持、解除の独立性、条件付き進行などの性質。 |
+| [`Legacy/Spec.lean`](Legacy/Spec.lean) | 旧 no-replay と旧観測整合性。dispatched 節が旧経路に限られるため、`ObservationConsistent` を命題全体として隔離する。他の全節が衝突するという意味ではない。 |
+| [`Legacy/Batch/`](Legacy/Batch/) | 旧 relation、射影、証明と例。[BatchRecovery.md](BatchRecovery.md) に読み順と範囲を記す。 |
+
+旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。旧 batch の通常 failed 後の禁止や unknown-only source を新経路へ重ねて課さない。
+
+## DispatchRecovery（#1117）
 
 [`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した稼働中 view の性質と、保存済み状態を前提とする restart 関係で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。保存成功、電源断耐久性、根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
 
