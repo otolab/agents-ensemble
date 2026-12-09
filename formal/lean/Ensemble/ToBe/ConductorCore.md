@@ -4,11 +4,11 @@
 
 ## #1127 の移行状況
 
-草案 reducer の正規 step への統合は**未完了**。下部の初回 inbox selection → preflight → lease → invocation → result は正規 state が受理するが、草案 `State` / `step` は依然として別の実行受理と state 更新を行う。正規 state は草案の logical batch 履歴を持たず、一本化とは呼べない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。以下の旧証明は草案 reducer に対するものであり、現行下部に対する保証としては読まない。とくに未開始 matching result と自動 availability は inq-2 で現行下部を採用済みであり、下記の旧 stutter 性質は統合後に維持できない。旧名・範囲と理由の追跡は [Issue #1127](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7535691040) を参照する。
+草案 reducer の正規 step への統合は**未完了**。下部の初回 inbox selection → preflight → lease → invocation → result は正規 state が受理するが、草案 `State` / `step` は依然として別の実行受理と state 更新を行う。正規 state は草案の logical batch 履歴を持たず、一本化とは呼べない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。以下の旧証明は草案 reducer に対するものであり、現行下部に対する保証としては読まない。とくに未開始 matching result と自動 availability は inq-2 で現行下部を採用済みであり、下記の旧 stutter 性質は維持できない。無相関 availability は旧入口にも適用済み、未開始 matching normal result は未移行。旧名・範囲と理由の追跡は [Issue #1127](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7535691040) を参照する。
 
 | 旧名 | 移行先・状態 |
 |---|---|
-| `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect / 自動 callback の旧条件で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
+| `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect は旧条件、自動 callback は inq-2 の無相関入力で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
@@ -17,7 +17,7 @@
 
 ### inq-2 / inq-3 で承認された差と定理の行先
 
-旧定理は現時点では草案についてそのまま build されている。下表の新主張は移行先の設計・未証明範囲であり、旧証明を新 step の証明と扱わない。
+旧定理のうち無相関 availability と矛盾するものは承認済みの変更に従い除去した。他の旧定理は現時点では草案について build されている。下表の新主張は移行先の設計・未証明範囲であり、旧証明を新 step の証明と扱わない。
 
 | 旧名 | 元の主張・失う範囲 | 移行先・現状 |
 |---|---|---|
@@ -29,10 +29,10 @@
 | `conditionalCoreEventualDispatch` | selection 弱公平性と lease 後の start 応答から有限 dispatch を得る。 | **inq-3 承認済みの限定**: preflight の成功・応答、および accepted start に至る環境条件を別途要求する。新しい進行性定理は未移行。 |
 | `sendResultBeforeMatchingStartIsStutter` | 未開始の matching result は state / effect を変えない。 | **inq-2 承認済みの喪失**: 通常 send の matching result は開始前でも受理して lease を解放する。旧定理は草案に残存し、正規 step へ未移行。 |
 | `activeSendLeasePreservedOrReleased` | send lease を解放するのは started lease の matching result のみ。 | **inq-2 承認済みの喪失**: 未開始の matching result でも解放される。旧定理は草案に残存し、正規 step へ未移行。 |
-| `staleAutomaticReconnectAvailabilityIsStutter` | started lease との相関がない callback は state / effect を変えない。 | **inq-2 承認済みの喪失**: 現行の availability 更新は started lease 相関を要求しない。旧定理は草案に残存し、正規 step へ未移行。 |
+| `staleAutomaticReconnectAvailabilityIsStutter` | started lease との相関がない callback は state / effect を変えない。 | **inq-2 承認済みの喪失を適用済み**。旧定理は除去し、`automaticReconnectAvailabilityUpdatesUncorrelated`・`automaticReconnectCallbackPreservesOtherCoreState` で値の更新と他欄の保持を示す。旧 event の attempt は互換入力で相関に使わない。 |
 | `reachableRecoveryBatchSendStartedCorresponds` / `reachableOperatorResendBatchSendStartedCorresponds` | 既存 source と全 member・ledger の条件が未開始 prefix を通じて保たれ、Flow start に対応する。 | **inq-2 による波及**: matching result を含む旧任意 prefix は保てない。加えて source / kind の出所は下記の未解決事項。旧定理は草案に残存し、正規 step へ未移行。 |
 
-availability は正規 `ConductorState.agentAvailable` が唯一の保存先。旧初期状態・fixture・restore を含め独立コピーはなく、正規結果処理と旧入口は同じ純粋 `updateAgentAvailability` を使う。`ConductorAvailabilityChecks.lean` は二つの更新イベントの旧条件、他の全旧 event・record helper・restore 候補による保持を検査する。旧 `active` 等は残っており、内側の正規 lease / phase / gate はそれらと整合しているとは仮定しない。旧 started lease 相関の callback は inq-2 による無相関 callback と異なり、**採用済みだがこの小単位では未移行**。開始前 result も同様。旧証明はその条件のまま存続し、正規 step の受理一本化を示さない。
+availability は正規 `ConductorState.agentAvailable` が唯一の保存先。旧初期状態・fixture・restore を含め独立コピーはなく、正規結果処理と旧入口は同じ純粋 `updateAgentAvailability` を使う。`ConductorAvailabilityChecks.lean` は明示 reconnect の相関条件と自動 callback の無相関更新、他の全旧 event・record helper・restore 候補による保持を検査する。旧 `active` 等は残っており、内側の正規 lease / phase / gate はそれらと整合しているとは仮定しない。無相関 callback は旧入口でも反映済み。開始前 matching normal result は **inq-2 採用済みだが未移行**。残る旧証明は正規 step の受理一本化を示さない。
 
 ### 残る移行（#1127 は継続）
 
@@ -71,7 +71,7 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 | `NoAutomaticInputReplay` / `ObservationConsistent` / `BatchRecoveryObservationConsistent` | 更新済み Flow は operator input の replay 例外と、全 member を扱う batch recovery / observation consistency を別々に定める。通常 batch・process-restart recovery・operator resend は異なる event として記録する。 | `selectionEligible_recoveryBatchFacts` は guard から record identity、ordered membership、全 member の kind・dispatched 状態・source attempt を抽出し、source result の分類も Flow の recovery / resend 定義へ対応させる。reachable state の ledger invariant と開始前 prefix の item / history 保持を加え、`reachableRecoveryBatchSendStartedCorresponds` と `reachableOperatorResendBatchSendStartedCorresponds` が、operator input と worker を含む任意の全 batch member の観測・状態を一段の `BatchRecoveryStep` に対応させる。観測 coverage は `List.Perm` であり、順序自体を Flow 契約として追加しない。`batchSendResultCorresponds` は結果後 ledger の局所対応を示す。Flow relation 自体の `batch_observation_consistent` / `batch_recovery_observation_consistent` と、core trace 全体の refinement・全 `NoAutomaticInputReplay` / `ObservationConsistent` は区別する。cause tag は分類を記録するだけで、実際の process restart、永続化、再送上限、TTY 選択、環境準備、外部副作用を証明しない。 |
 | `ResumeWatchPreservesReportHold`、report / conversation hold 専用の `ReleaseIndependent` | operator-agent / operator core の状態と操作を対象にする。 | #897 の conductor core の範囲外。 |
 
-停止 trace は進行性の前提と混ぜない。`conditionalCoreEventualDispatch` の `CoreSendStartedEventuallyResponds` は、shutdown を挟まない区間内での実行層応答を仮定する。これは runtime が shutdown 後も応答する保証ではなく、停止 trace にはこの進行性の結論を当てない。`matchingSendStartedAfterShutdown` は core が shutdown 後も matching start を受理することを示す局所遷移事実で、send が実際に始まる保証を与えない。`scheduleRejectedWhileStopped`、`sendResultBeforeMatchingStartIsStutter`、`staleAutomaticReconnectAvailabilityIsStutter` は停止・未開始 lease 時の局所挙動を示す。これらの安全性・保持事実と、非停止 trace 上の条件付き進行性は別の主張である。 |
+停止 trace は進行性の前提と混ぜない。`conditionalCoreEventualDispatch` の `CoreSendStartedEventuallyResponds` は、shutdown を挟まない区間内での実行層応答を仮定する。これは runtime が shutdown 後も応答する保証ではなく、停止 trace にはこの進行性の結論を当てない。`matchingSendStartedAfterShutdown` は core が shutdown 後も matching start を受理することを示す局所遷移事実で、send が実際に始まる保証を与えない。`scheduleRejectedWhileStopped`、`sendResultBeforeMatchingStartIsStutter` は停止・未開始 lease 時の局所挙動を示す。自動 callback は `automaticReconnectAvailabilityUpdatesUncorrelated` のとおり相関なしで値を更新する。これらの安全性・保持事実と、非停止 trace 上の条件付き進行性は別の主張である。 |
 
 ADR 0091 は accepted であり、結果不明の自動 invocation を保守的に一単位として数え、同じ logical batch の3単位を hard cap ではなく自動 retry を抑える閾値とする。Lean の counter は `BatchId → Nat` であり、別 batch の計数は共有しない。閾値の停止は counter とは別の共有 gate の判断である。Lean の `DispatchCause` / tag は呼び出し元が与える分類で、budget の到達が実際に確認されたこと、durable marker、provider invocation や外部副作用を証明しない。process 再起動後に旧 provider 処理が残っている可能性も、この core から排除しない。
 

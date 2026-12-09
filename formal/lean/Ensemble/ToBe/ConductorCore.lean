@@ -97,7 +97,7 @@ inductive Event where
   | sendResult (attempt : AttemptId) (result : SendResult)
   /-- 明示 reconnect lease の settle。 -/
   | reconnectResult (attempt : AttemptId) (success : Bool)
-  /-- 進行中 send の内部で完了した自動 reconnect callback。 -/
+  /-- 自動 reconnect の availability 入力。attempt は旧 event の互換情報で相関に使わない。 -/
   | automaticReconnectAvailability (attempt : AttemptId) (success : Bool)
   | discard (id : EventId)
   | tick (time : Time)
@@ -1223,14 +1223,9 @@ def step (s : State) : Event → State × List Effect
           else
             (s, [])
       | _ => (s, [])
-  | .automaticReconnectAvailability attempt success =>
-      match s.active with
-      | some (.send activeAttempt _ true) =>
-          if activeAttempt = attempt then
-            ({ s with canonical :=
-              ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
-          else (s, [])
-      | _ => (s, [])
+  | .automaticReconnectAvailability _ success =>
+      ({ s with canonical :=
+        ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
   | .discard id =>
       let selected :=
         match s.active with
@@ -1959,13 +1954,12 @@ theorem explicitReconnectSuccessCorresponds
   simp [projectReconnectEvent, projectReconnectResult, step, hLease, projectState]
 
 /--
-自動 callback は active send 内で availability を更新しうる。次の補題は実際の reducer
-state の局所性を述べる。event 射影が none であることから state stutter や trace refinement
-を導くものではない。
+自動 callback は lease・attempt に相関せず availability を更新する。次の補題は実際の
+reducer state の局所性を述べる。event 射影が none であることから state stutter や trace
+refinement を導くものではない。
 -/
 theorem automaticReconnectCallbackPreservesOtherCoreState
-    (s : State) (attempt : AttemptId) (selection : Selection) (success : Bool)
-    (hSend : s.active = some (.send attempt selection true)) :
+    (s : State) (attempt : AttemptId) (success : Bool) :
     let next := (step s (.automaticReconnectAvailability attempt success)).1
     next.available = success ∧
       next.active = s.active ∧
@@ -1978,17 +1972,16 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.nextAttempt = s.nextAttempt ∧
       next.now = s.now ∧
       next.stopped = s.stopped := by
-  simp [step, hSend]
+  simp [step]
 
 /-- callback は Flow event を生まない一方、availability は成功値へ変わる。 -/
 theorem automaticReconnectCallbackIsLocal
-    (s : State) (attempt : AttemptId) (selection : Selection) (success : Bool)
-    (hSend : s.active = some (.send attempt selection true)) :
+    (s : State) (attempt : AttemptId) (success : Bool) :
     projectAutomaticReconnectAvailability s attempt success = none ∧
       (step s (.automaticReconnectAvailability attempt success)).1.available = success ∧
       (step s (.automaticReconnectAvailability attempt success)).1.active = s.active ∧
       (step s (.automaticReconnectAvailability attempt success)).2 = [] := by
-  simp [projectAutomaticReconnectAvailability, step, hSend]
+  simp [projectAutomaticReconnectAvailability, step]
 
 /-- core の遷移関係の型。 -/
 abbrev CoreTransition :=
@@ -2795,31 +2788,9 @@ theorem coreBatchHistoryInvariant_preserved
                     s.batchHistory := by simp [step, hActive, hMatch]
                 exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | automaticReconnectAvailability attempt success =>
-      cases hActive : s.active with
-      | none =>
-          have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-              s.batchHistory := by simp [step, hActive]
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-                  s.batchHistory := by simp [step, hActive]
-              exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-                      s.batchHistory := by simp [step, hActive]
-                  exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-                        s.batchHistory := by simp [step, hActive, hMatch]
-                    exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-                  · have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-                        s.batchHistory := by simp [step, hActive, hMatch]
-                    exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
+      have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
+          s.batchHistory := by simp [step]
+      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -3077,24 +3048,10 @@ theorem coreBatchAttemptInvariant_preserved
                 exact ⟨by simpa [AttemptLedgerBelow] using hBelow, trivial⟩
               · simpa [step, hActive, hMatch] using hInvariant
   | automaticReconnectAvailability attempt success =>
-      cases hActive : s.active with
-      | none =>
-          simpa [step, hActive] using hInvariant
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simpa [step, hActive] using hInvariant
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  simpa [step, hActive] using hInvariant
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · refine coreBatchAttemptInvariant_ofAttemptViewEq
-                      s (step s (.automaticReconnectAvailability attempt success)).1
-                      hInvariant ?_ ?_ ?_ ?_ ?_
-                    all_goals simp [step, hActive, hMatch]
-                  · simpa [step, hActive, hMatch] using hInvariant
+      refine coreBatchAttemptInvariant_ofAttemptViewEq
+        s (step s (.automaticReconnectAvailability attempt success)).1
+        hInvariant ?_ ?_ ?_ ?_ ?_
+      all_goals simp [step]
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -5887,30 +5844,15 @@ theorem sendResultBeforeMatchingStartIsStutter
   simp [step, hLease]
 
 /--
-対応する started lease がない自動 reconnect callback は core state / effect を変えない。
-sendResult 後や未開始 lease 中の古い callback はこの場合に含まれる。
+自動 callback は lease / attempt との相関なしで availability を更新する。
+旧 `staleAutomaticReconnectAvailabilityIsStutter` は inq-2 により保持しない。
 -/
-theorem staleAutomaticReconnectAvailabilityIsStutter
-    (s : State) (attempt : AttemptId) (success : Bool)
-    (hStale : ∀ selection,
-      s.active ≠ some (.send attempt selection true)) :
-    step s (.automaticReconnectAvailability attempt success) = (s, []) := by
-  cases hActive : s.active with
-  | none =>
-      simp [step, hActive]
-  | some active =>
-      cases active with
-      | send activeAttempt selection started =>
-          cases started with
-          | false =>
-              simp [step, hActive]
-          | true =>
-              by_cases hMatch : activeAttempt = attempt
-              · subst activeAttempt
-                exact False.elim (hStale selection hActive)
-              · simp [step, hActive, hMatch]
-      | reconnect activeAttempt =>
-          simp [step, hActive]
+theorem automaticReconnectAvailabilityUpdatesUncorrelated
+    (s : State) (attempt : AttemptId) (success : Bool) :
+    step s (.automaticReconnectAvailability attempt success) =
+      ({ s with canonical :=
+        ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, []) := by
+  rfl
 
 /-- Flow の `RecoveryEvent` に対応する、現在の conductor core 側の入力。 -/
 def CoreRecoveryEvent : Event → Prop

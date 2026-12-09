@@ -137,7 +137,7 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedAfterShutdown
 #print axioms Ensemble.ToBe.ConductorCore.scheduleRejectedWhileStopped
 #print axioms Ensemble.ToBe.ConductorCore.sendResultBeforeMatchingStartIsStutter
-#print axioms Ensemble.ToBe.ConductorCore.staleAutomaticReconnectAvailabilityIsStutter
+#print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeaseCannotBecomeFlowEligible

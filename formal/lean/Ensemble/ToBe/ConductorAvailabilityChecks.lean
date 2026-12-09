@@ -71,19 +71,10 @@ theorem reconnectAvailability (s : State) (attempt : AttemptId) (success : Bool)
       | send id selection started => simp [step, hActive]
       | reconnect id => by_cases h : id = attempt <;> simp [step, hActive, h]
 
-/-- 旧 callback は開始済み matching send のみ更新する。inq-2 の無相関入力は未移行。 -/
+/-- callback は lease / attempt との相関なしに入力値を反映する。 -/
 theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool) :
-    (step s (.automaticReconnectAvailability attempt success)).1.available =
-      match s.active with
-      | some (.send id _ true) => if id = attempt then success else s.available
-      | _ => s.available := by
-  cases hActive : s.active with
-  | none => simp [step, hActive]
-  | some active =>
-      cases active with
-      | reconnect id => simp [step, hActive]
-      | send id selection started =>
-          cases started <;> by_cases h : id = attempt <;> simp [step, hActive, h]
+    (step s (.automaticReconnectAvailability attempt success)).1.available = success := by
+  simp [step]
 
 @[simp] theorem recoveryConfirmPreservesCanonical (s : State) (expected : Option AttemptId) :
     (stepRecoveryConfirm s expected).1.canonical = s.canonical := by
@@ -177,13 +168,11 @@ theorem reconnectUsesCanonicalUpdate (s : State) (attempt : AttemptId) (success 
       ConductorTransitionContract.updateAgentAvailability s.canonical (some success) := by
   simp [step, hLease]
 
-/-- 旧 callback も同じ局所更新を使う。lease の整合は仮定しない。 -/
-theorem automaticUsesCanonicalUpdate (s : State) (attempt : AttemptId)
-    (selection : Selection) (success : Bool)
-    (hSend : s.active = some (.send attempt selection true)) :
+/-- callback はどの lease でも同じ局所更新を使う。lease の整合は仮定しない。 -/
+theorem automaticUsesCanonicalUpdate (s : State) (attempt : AttemptId) (success : Bool) :
     (step s (.automaticReconnectAvailability attempt success)).1.canonical =
       ConductorTransitionContract.updateAgentAvailability s.canonical (some success) := by
-  simp [step, hSend]
+  simp [step]
 
 private def unavailable : State :=
   { initialState with canonical :=
@@ -195,7 +184,7 @@ private def started : State :=
 private def unstarted : State :=
   { initialState with active := some (.send 9 mixedRecoverySelection false) }
 
-/- 基点と変更後で同じ入力を比較した availability の有限観測。 -/
+/- inq-2 適用後の availability の有限観測。stale・未開始 callback も値を更新する。 -/
 #guard [initialState.available, reconnecting.available,
   (step reconnecting (.reconnectResult 0 false)).1.available,
   (step reconnecting (.reconnectResult 1 false)).1.available,
@@ -209,7 +198,7 @@ private def unstarted : State :=
   (recordBatchStart unavailable mixedRecoverySelection 9).available,
   (recordBatchResult unavailable 7 9 .unknown).available,
   (markDispatched unavailable [7] 9).available] ==
-  [true, true, false, true, false, true, true, false, false, true,
+  [true, true, false, true, false, false, false, false, false, true,
     false, false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
@@ -224,7 +213,12 @@ private def unstarted : State :=
 #guard !(step unavailable (.sendStarted 9)).1.available
 #guard !(step unavailable (.sendResult 9 .completed)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available
-#guard !(step unavailable (.automaticReconnectAvailability 9 true)).1.available
+#guard (step unavailable (.automaticReconnectAvailability 9 true)).1.available
+#guard !(step reconnecting (.automaticReconnectAvailability 99 false)).1.available
+#guard !(step { initialState with stopped := true }
+  (.automaticReconnectAvailability 99 false)).1.available
+#guard (step { unstarted with canonical := unavailable.canonical }
+  (.automaticReconnectAvailability 99 true)).1.available
 #guard !(step unavailable (.discard 7)).1.available
 #guard !(step unavailable (.tick 10)).1.available
 #guard !(recordDispatchCause unavailable [7] .scheduled).available
