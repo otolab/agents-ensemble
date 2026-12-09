@@ -27,7 +27,6 @@ abbrev Time := Ensemble.Flow.Time
 
 /-- conductor の状態を変更する利用者操作。operator core 固有の操作は含めない。 -/
 inductive Operation where
-  | reconnect
   | recoveryContinue
   deriving DecidableEq
 
@@ -125,11 +124,6 @@ inductive Event where
   | shutdown
   deriving DecidableEq
 
-/-- 実行層へ依頼する作用。作用の依頼自体は外部処理の開始・成功を意味しない。 -/
-inductive Action where
-  | startReconnect (attempt : AttemptId)
-  deriving DecidableEq
-
 /-- core の状態遷移を記録する観測。 -/
 inductive CoreObservation where
   | flow (observation : Ensemble.Flow.Observation)
@@ -139,7 +133,6 @@ inductive CoreObservation where
 
 /-- reducer が返す作用依頼または状態遷移の観測。 -/
 inductive Effect where
-  | action (action : Action)
   | observation (observation : CoreObservation)
   deriving DecidableEq
 
@@ -149,7 +142,6 @@ structure State where
   /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   items : EventId → Option Item
-  nextAttempt : AttemptId
   now : Time
   stopped : Bool
 
@@ -166,11 +158,10 @@ def State.active (s : State) : Option Active :=
 @[simp] theorem State.active_fields (s : State)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
-    (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
     ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items,
-       nextAttempt := nextAttempt, now := now, stopped := stopped } : State).active = s.active := by
+       now := now, stopped := stopped } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
   | some metadata =>
@@ -185,10 +176,9 @@ def State.active (s : State) : Option Active :=
     (metadata : Option ActiveMetadata)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
-    (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool) :
     ({ activeMetadata := metadata, canonical := canonical, items := items,
-       nextAttempt := nextAttempt, now := now, stopped := stopped } : State).active =
+       now := now, stopped := stopped } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
         | .reconnect attempt => .reconnect attempt) := rfl
@@ -376,7 +366,6 @@ def initialState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   items := fun _ => none
-  nextAttempt := 0
   now := 0
   stopped := false
 
@@ -439,11 +428,10 @@ theorem recoveryConfirmationDuringActiveLeaseIsNoop
     stepRecoveryConfirm s expectedAttempt = (s, []) := by
   simp [stepRecoveryConfirm, hActive]
 
-/-- confirmation は active view と旧 attempt allocator を変更しない。 -/
-theorem stepRecoveryConfirmPreservesCoreAttemptView
+/-- confirmation は active view を変更しない。 -/
+theorem stepRecoveryConfirmPreservesActive
     (s : State) (expectedAttempt : Option AttemptId) :
-    (stepRecoveryConfirm s expectedAttempt).1.active = s.active ∧
-      (stepRecoveryConfirm s expectedAttempt).1.nextAttempt = s.nextAttempt := by
+    (stepRecoveryConfirm s expectedAttempt).1.active = s.active := by
   cases hActive : s.active with
   | none =>
       cases hAttention : s.attentionAttemptId with
@@ -541,7 +529,6 @@ theorem updateItemStatus_away
 /-- effect 列から状態遷移の観測を取り出す。 -/
 def observations (effects : List Effect) : List CoreObservation :=
   effects.filterMap fun
-    | .action _ => none
     | .observation observation => some observation
 
 /-- observation effect の map を展開すると、同じ core observation 列に戻る。 -/
@@ -590,13 +577,6 @@ theorem projectDispatchedObservationMap (ids : List EventId) (attempt : AttemptI
 
 /-- pure reducer。外部 I/O は action effect として返し、結果は別 event で受け取る。 -/
 def step (s : State) : Event → State × List Effect
-  | .operation .reconnect =>
-      if !s.stopped && s.active.isNone then
-        let attempt := s.nextAttempt
-        ({ s with activeMetadata := some (.reconnect attempt), nextAttempt := attempt + 1 },
-          [.action (.startReconnect attempt)])
-      else
-        (s, [])
   | .operation .recoveryContinue =>
       stepRecoveryConfirm s none
   | .recoveryConfirm expectedAttemptId =>
@@ -653,8 +633,6 @@ theorem activeSendLeasePreserved
   cases event with
   | operation op =>
       cases op with
-      | reconnect =>
-          exact ⟨started, by simp [step, hLease]⟩
       | recoveryContinue =>
           exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
@@ -733,7 +711,6 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.dispatchHold = s.dispatchHold ∧
       next.canonical.hold.held = s.canonical.hold.held ∧
       next.items = s.items ∧
-      next.nextAttempt = s.nextAttempt ∧
       next.now = s.now ∧
       next.stopped = s.stopped := by
   simp [step, State.attention, State.attentionAttemptId]
@@ -1013,7 +990,6 @@ theorem selectedItemPreservedUnderLegacyLease
   cases event with
   | operation op =>
       cases op with
-      | reconnect => simp [step, hLease]
       | recoveryContinue =>
           simpa [step] using congrFun (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
   | recoveryConfirm expected =>
@@ -1039,14 +1015,6 @@ theorem pendingChangeHasObservation
   cases event with
   | operation op =>
       cases op with
-      | reconnect =>
-          by_cases hCanStart : !s.stopped && s.active.isNone
-          · have hSame : (step s (.operation .reconnect)).1.items id = s.items id := by
-              simp [step, hCanStart]
-            exact (hChanged hSame).elim
-          · have hSame : (step s (.operation .reconnect)).1.items id = s.items id := by
-              simp [step, hCanStart]
-            exact (hChanged hSame).elim
       | recoveryContinue =>
           have hSame :
               (step s (.operation .recoveryContinue)).1.items id = s.items id := by
@@ -1231,32 +1199,21 @@ theorem noEventLoss (initial : State → Prop) : CoreNoEventLoss initial := by
   intro s trace t id kind _ hPending hrun hNoDispatch hNoDiscard
   exact pendingPreservedAlongRun s t trace id kind hrun hPending hNoDispatch hNoDiscard
 
-/--
-残存旧 recovery / reconnect 操作の field 独立性を検査する。旧 hold 入口は退役したため、
-Flow の hold 解除や operator 専用操作はこの述語に含めない。
--/
+/-- 旧 recoveryContinue の field 独立性。旧 reconnect 操作は退役した。 -/
 def CoreReleaseIndependent : Prop :=
-  ∀ s t obs op (comparison : FlowComparison),
-    transition s (.operation op) obs t →
-    (op = .recoveryContinue ∨ op = .reconnect) →
+  ∀ s t obs (comparison : FlowComparison),
+    transition s (.operation .recoveryContinue) obs t →
     let before := projectState s comparison
     let after := projectState t comparison
     after.retry = before.retry ∧
     after.frozen = before.frozen ∧
     after.held = before.held ∧
-    (op ≠ .reconnect →
-      after.lease = before.lease ∧
-      after.pendingReconnects = before.pendingReconnects) ∧
-    (op = .recoveryContinue →
-      after.reportHold = before.reportHold ∧
-      after.conversationHold = before.conversationHold ∧
-      after.dispatchHold = before.dispatchHold ∧
-      after.available = before.available) ∧
-    (op = .reconnect →
-      after.reportHold = before.reportHold ∧
-      after.conversationHold = before.conversationHold ∧
-      after.dispatchHold = before.dispatchHold ∧
-      after.attention = before.attention)
+    after.lease = before.lease ∧
+    after.pendingReconnects = before.pendingReconnects ∧
+    after.reportHold = before.reportHold ∧
+    after.conversationHold = before.conversationHold ∧
+    after.dispatchHold = before.dispatchHold ∧
+    after.available = before.available
 
 /--
 core が lease を持つ間、Flow projection 上の lifecycle は ready ではない。
@@ -1304,31 +1261,18 @@ theorem selectionMembers_map_ids_of_present
   simpa [selectionMembers] using
     batchMembers_map_ids_of_present s selection.ids hPresent
 
-/-- 残存旧 recovery / reconnect 操作は対象外 field を保つ。 -/
+/-- 残存旧 recoveryContinue は対象外 field を保つ。 -/
 theorem releaseIndependent : CoreReleaseIndependent := by
-  intro s t obs op comparison hstep hop
-  cases op with
-  | reconnect =>
-      simp [transition, step] at hstep
-      rcases hstep with ⟨rfl, _⟩
-      by_cases hCanStart : !s.stopped && s.active.isNone
-      · have hCond : s.stopped = false ∧ s.active = none := by
-          simpa using hCanStart
-        simp [projectState, hCond, State.attention, State.attentionAttemptId]
-      · have hCond : ¬ (s.stopped = false ∧ s.active = none) := by
-          intro h
-          apply hCanStart
-          simp [h]
-        simp [projectState, hCond]
-  | recoveryContinue =>
-      simp [transition, step] at hstep
-      rcases hstep with ⟨rfl, _⟩
-      cases hActive : s.active with
-      | none =>
-          cases hAttention : s.attentionAttemptId <;>
-            simp [projectState, stepRecoveryConfirm, hActive, hAttention]
-      | some active =>
-          simp [projectState, stepRecoveryConfirm, hActive]
+  intro s t obs comparison hstep
+  simp [transition, step] at hstep
+  rcases hstep with ⟨rfl, _⟩
+  cases hActive : s.active with
+  | none =>
+      cases hAttention : s.attentionAttemptId <;>
+        simp [projectState, stepRecoveryConfirm, hActive, hAttention]
+  | some active =>
+      simp [projectState, stepRecoveryConfirm, hActive]
+
 /-- RecoveryPossible の境界調査に使う通常 batch 選択。 -/
 def recoveryPossibleProbeSelection : Selection :=
   ⟨[7], .scheduled, 7, none⟩
@@ -1341,8 +1285,7 @@ def recoveryPossibleProbeSeed : State := { initialState with
 def recoveryPossibleProbeAfterSelection : State :=
   { recoveryPossibleProbeSeed with
     activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-    canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-    nextAttempt := 1 }
+    canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } }
 
 /-- shutdown 後も未開始 lease と pending 通知が残る probe state。 -/
 def recoveryPossibleProbeStoppedState : State :=
@@ -1360,14 +1303,12 @@ theorem recoveryPossibleProbeStoppedStateFacts (comparison : FlowComparison) :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by rfl
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
   have hStopped :
       recoveryPossibleProbeStoppedState =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
           canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1
           stopped := true } := by
     unfold recoveryPossibleProbeStoppedState
     rw [hAfterSelection]
@@ -1448,8 +1389,7 @@ theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by rfl
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
   have hRunIndex : n + 2 = Nat.succ (Nat.succ n) := by omega
   rw [hRunIndex]
   simp only [selectedThenInfiniteTickRun]
@@ -1469,8 +1409,7 @@ theorem automaticReconnectAvailabilityUpdatesUncorrelated
 
 /-- 旧 core に残る recovery 入力。退役した result は含まず、Flow 全体との対応ではない。 -/
 def CoreRecoveryEvent : Event → Prop
-  | .operation .reconnect | .operation .recoveryContinue
-  | .reconnectResult _ _ | .tick _ => True
+  | .operation .recoveryContinue | .reconnectResult _ _ | .tick _ => True
   | _ => False
 
 /--
@@ -1492,8 +1431,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
   cases event with
   | operation operation =>
       cases operation with
-      | reconnect =>
-          simp [step, hLease, hPending]
       | recoveryContinue =>
           simp [step, stepRecoveryConfirm, hLease, hPending]
   | recoveryConfirm expectedAttemptId =>
@@ -1573,8 +1510,7 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath (comparison : F
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by rfl
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
   have hLease :
       recoveryPossibleProbeAfterSelection.active =
         some (.send 0 recoveryPossibleProbeSelection false) := by

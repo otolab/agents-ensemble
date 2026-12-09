@@ -88,7 +88,10 @@ def updateCurrent {Id : Type} (s : State Id) (f : AttemptFact Id → AttemptFact
 
 /-- 与えられた旧 state 等に履歴の対応がない場合、受理前 view の事実だけ記録する。 -/
 def ensureInbox {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (a : Attempt Id) : State Id :=
-  if matchesCurrent s a.id (.known b.id) then s else
+  let isMatch := s.current.any fun n => (s.attempts[n]?).any fun fact =>
+    fact.id == a.id && fact.batch == .known b.id && fact.members == .known b.items &&
+      fact.origin == .known a.origin
+  if isMatch then s else
     start s { id := a.id, batch := .known b.id, members := .known b.items, origin := .known a.origin }
 
 def ensureNormal {Id : Type} [BEq Id] (s : State Id) (id : Id) : State Id :=
@@ -177,6 +180,7 @@ theorem result_preserves_ackResults {Id : Type} [BEq Id] (s : State Id)
     (applyInbox s (some (.result b a outcome))).ackResults = s.ackResults := by
   simp only [applyInbox]
   unfold ensureInbox
+  dsimp only
   split <;> rfl
 
 end ConductorTransitionContract.History

@@ -1,6 +1,6 @@
 # inq16 の旧 history / start 依存宣言の退役
 
-正規受理から部分 history を記録し、旧 `sendStarted`、`recordBatchStart` / `recordDispatchCause` / `markDispatched` と旧 State の `batchHistory` / `lastAttempt` / `lastDispatchCause` / `completed` を削除した。旧 status / kind、source、global freshness は正規情報から作れない。旧独立 writer の結果を新 owner と二重更新しない。旧 item discard と reconnect allocator は別責務で残る。
+正規受理から部分 history を記録し、旧 `sendStarted`、`recordBatchStart` / `recordDispatchCause` / `markDispatched` と旧 State の `batchHistory` / `lastAttempt` / `lastDispatchCause` / `completed` を削除した。旧 status / kind、source、global freshness は正規情報から作れない。旧独立 writer の結果を新 owner と二重更新しない。この段階で旧 item discard と reconnect allocator は別責務として残った。後続で旧 reconnect allocator / 要求も退役し、旧 item discard と人工 metadata の reconnect result は残る。
 
 以下は `24c3fbed` の監査対象から今回退役した 47 宣言。旧 statement と仮定は当該 revision の `formal/lean/Ensemble/ToBe/ConductorCore.lean`、`ConductorRestore.lean`、`ConductorAvailabilityChecks.lean` を正とし、追記列は共通の喪失・未代替範囲を簡約する。定理名の公理集合不変と文面不変は別。
 

@@ -34,7 +34,7 @@
 | `Ensemble/AsIs/`（15 本） | 約 5,400 | 11-24〜11-27 | 現行実装の書き起こし、反例、有限探索 | 現行 TypeScript の状態と遷移を写し、仕様に反する経路を反例として記録する |
 | `Ensemble/Flow/BatchRecovery.lean` | 3,990 | 11-29 | 証明つきのモデル | ADR 0088 の batch 復旧の契約を Flow に書き戻す。全域証明が受け入れ条件（[#918](https://github.com/otolab/agents-ensemble/issues/918)）。ToBe の証明の土台 |
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
-| `Ensemble/ToBe/ConductorCore.lean` | 移行中 | #1127 | 証明つき草案 | 旧 selection / start / result と history writer を退役した残存 reducer。Flow 履歴比較は明示入力。正規 step への統合は未完了 |
+| `Ensemble/ToBe/ConductorCore.lean` | 移行中 | #1127 | 証明つき草案 | 旧 selection / start / send result と history writer、旧 reconnect 要求・allocator を退役した残存 reducer。Flow 履歴比較は明示入力。正規 step への統合は未完了 |
 | `Ensemble/ToBe/ConductorRestore.lean` | 移行中 | #1127 | 証明つきの比較試作 | 開始未観測 snapshot の before-start 局所性質。仮想 restore は退役し、歴史資料を参照 |
 | `Ensemble/ToBe/ConductorGateTrace.lean` | — | #1127 | 有限検査・旧 run の定理 | 正規 inbox gate の固定例。旧 gate reducer は退役済み |
 | `Ensemble/ToBe/ConductorCoreAxioms.lean` | 208 | 12-01 午前 | 道具 | ToBe の定理の公理の監査 |

@@ -22,6 +22,16 @@ def unknown := stepConductor started.state (.inboxEvent (.result 11 .unknown) fa
 #guard unknown.state.history.results == [⟨11, some 0, .inbox .unknown⟩]
 #guard unknown.state.lastResult == some (11, .unknown)
 
+/- 不整合な人工履歴を与えても、異なる membership の要求と結果を結合しない。 -/
+def inconsistent : S := { started.state with history := { started.state.history with
+  attempts := [{ id := 11, batch := .known 7, members := .known [999],
+                 origin := .known .initial, leaseAccepted := true }] } }
+def partialResult := stepConductor inconsistent (.inboxEvent (.result 11 .unknown) false none none)
+#guard partialResult.state.history.attempts.length == 2
+#guard (partialResult.state.history.attempts[1]?).any fun a =>
+  !a.leaseAccepted && !a.invocationObserved && a.members == .known [5]
+#guard partialResult.state.history.results == [⟨11, some 1, .inbox .unknown⟩]
+
 def blocked : S := { ready with agentAvailable := false }
 def rejectedOuter := stepConductor blocked (.inboxEvent (.select 7 [5]) false none none)
 def rejectedInner := stepConductor ready (.inboxEvent (.start 7 11 .initial) false none none)
@@ -75,6 +85,10 @@ def reconnectDone := stepConductor reconnect.state (.reconnectResult 12 true)
 #guard reconnectDone.state.history.seen == [12]
 #guard reconnectDone.state.history.reconnects == [{ id := 12, requestAccepted := true, result := .known true }]
 #guard (stepConductor reconnect.state (.reconnectResult 13 true)).state.history == reconnect.state.history
+#guard (stepConductor reconnect.state (.reconnectRequested 13)).state.history == reconnect.state.history
+#guard (stepConductor { ready with shutdownMode := some .close } (.reconnectRequested 12)).state.history == ready.history
+#guard (stepConductor reconnectDone.state (.reconnectRequested 12)).state.history.reconnects.length == 2
+#guard (stepConductor reconnectDone.state (.reconnectRequested 12)).state.history.seen == [12]
 #guard (stepConductor ready (.availabilityUpdated false)).state.history.availabilityUpdates == [false]
 
 def normal := stepConductor ready (.sendRequested 44 ⟨(), True.intro⟩)

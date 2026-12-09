@@ -33,7 +33,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.matchingRecoveryConfirmationClearsAttention
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationWithoutAttentionIsNoop
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
-#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesCoreAttemptView
+#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesActive
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
 #print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
 #print axioms Ensemble.ToBe.ConductorCore.updateItemStatus_at

@@ -70,8 +70,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
   | automaticReconnectAvailability attempt success => exact False.elim (hAutomatic attempt success rfl)
   | operation op =>
       cases op with
-      | reconnect =>
-          by_cases h : !s.stopped && s.active.isNone <;> simp [step, h]
       | recoveryContinue =>
           have hi : (stepRecoveryConfirm s none).1.canonical.inbox = s.canonical.inbox :=
             congrArg (fun c => c.inbox) (recoveryConfirmPreservesCanonicalExceptAttention s none)
@@ -202,7 +200,8 @@ private def unavailable : State :=
   { initialState with canonical :=
       ConductorTransitionContract.updateAgentAvailability initialState.canonical (some false) }
 
-private def reconnecting : State := (step initialState (.operation .reconnect)).1
+/-- 明示した人工 reconnect lease。旧生成入口からの到達ではない。 -/
+private def reconnecting : State := { initialState with activeMetadata := some (.reconnect 0) }
 private def mixedRecoverySelection : Selection := ⟨[101, 202], .restartRecovery, 7, some 3⟩
 private def started : State :=
   { initialState with
@@ -242,7 +241,7 @@ private def unstarted : State :=
 /- 旧 marker は実行を生成しない明示 seed。正規受理や到達性は仮定しない。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
 private def markerLease : State := { initialState with
-  activeMetadata := some (.send 0 markerSelection), nextAttempt := 1 }
+  activeMetadata := some (.send 0 markerSelection) }
 private def markerStarted : State := { markerLease with
   canonical := { markerLease.canonical with unrepresentedStarted := some 0 } }
 
