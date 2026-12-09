@@ -45,14 +45,13 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
     (recordBatchResult s batch attempt result).canonical = s.canonical := by
   cases h : s.batchHistory batch <;> simp [recordBatchResult, h]
 
-/-- 旧の二つの restore 候補は availability を再初期化せず snapshot の正規欄を保持する。 -/
-theorem restoreCandidatesPreserveAvailability (snapshot : DurableSnapshot)
+/-- before-start 試作は snapshot の availability を保つ。 -/
+theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
     (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.available =
-        snapshot.core.available ∧
-      (restoreSelectedUnknown snapshot).core.available = snapshot.core.available := by
-  simp [restoreSelectedUnknownBeforeStart, restoreSelectedUnknown]
+      snapshot.core.available := by
+  rfl
 
 /-- 旧分岐条件のまま、明示 reconnect は一致時だけ availability を書き換える。 -/
 theorem reconnectAvailability (s : State) (attempt : AttemptId) (success : Bool) :
@@ -193,15 +192,13 @@ theorem legacyStepPreservesBudget (s : State) (event : Event) :
   exact congrArg (fun c => c.inbox.budget)
     (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
-/-- 旧 restore 両試作も live budget を更新せず、実入力による正規 restore とは別である。 -/
-theorem legacyRestoreCandidatesPreserveBudget (snapshot : DurableSnapshot)
+/-- before-start 試作は live budget を更新せず、正規 restore とは別。 -/
+theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
     (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.inbox.budget =
-        snapshot.core.canonical.inbox.budget ∧
-      (restoreSelectedUnknown snapshot).core.canonical.inbox.budget =
-        snapshot.core.canonical.inbox.budget := by
-  simp [restoreSelectedUnknownBeforeStart, restoreSelectedUnknown]
+      snapshot.core.canonical.inbox.budget := by
+  rfl
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -241,14 +238,13 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
   exact congrArg (fun canonical => canonical.hold)
     (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
-/-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
-theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)
+/-- before-start 試作は正規 hold を保持し、旧 held と同期しない。 -/
+theorem beforeStartPreservesHold (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
     (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
     (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.hold =
-        snapshot.core.canonical.hold ∧
-      (restoreSelectedUnknown snapshot).core.canonical.hold = snapshot.core.canonical.hold := by
-  simp [restoreSelectedUnknownBeforeStart, restoreSelectedUnknown]
+      snapshot.core.canonical.hold := by
+  rfl
 
 /-- 開始未観測の再 restore でも、同じ正規 hold を保持する。 -/
 theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStartBridge) :
@@ -414,25 +410,25 @@ private def legacyHighStarted := (step legacyHighScheduled (.sendStarted 0)).1
 #guard legacyHighStarted.autoSendBudgetUnits 7 == 3
 #guard legacyHighStarted.canonical.inbox.batches.isEmpty
 
-/- snapshot count と live count が一致しない合成入力でも、旧候補は key 補正を適用しない。
+/- snapshot count と live count が異なる人工入力でも before-start は key 補正を適用しない。
    純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/
-private def legacyBudgetSnapshot : DurableSnapshot := { selectedUnknownWitness with
-  core := { selectedUnknownWitness.core with canonical := { selectedUnknownWitness.core.canonical with
-    inbox := { selectedUnknownWitness.core.canonical.inbox with
-      budget := ConductorTransitionContract.InboxBudget.budgetSet
-        selectedUnknownWitness.core.canonical.inbox.budget 7 2 } } }
-  automaticBudgetUnits := 8 }
+private def legacyBudgetSnapshot : DurableSnapshot :=
+  let core := recoveryPossibleProbeStoppedState
+  { sourceGeneration := 0
+    core := { core with canonical := { core.canonical with inbox := { core.canonical.inbox with
+      budget := ConductorTransitionContract.InboxBudget.budgetSet core.canonical.inbox.budget 7 2 } } }
+    selection := recoveryPossibleProbeSelection
+    members := [⟨7, .worker⟩]
+    attempt := 0
+    attemptOriginGeneration := 0
+    classification := .selectedUnknown
+    automaticBudgetUnits := 8
+    chargedUnknownAttempts := []
+    oldProviderMayContinue := true }
 private def legacyBudgetBefore := restoreSelectedUnknownBeforeStart legacyBudgetSnapshot rfl (by decide)
-private def legacyBudgetVirtual := restoreSelectedUnknown legacyBudgetSnapshot
 #guard (restoreRetryBudgetLedger legacyBudgetSnapshot).units == 9
 #guard legacyBudgetBefore.core.autoSendBudgetUnits 7 == 2
-#guard legacyBudgetVirtual.core.autoSendBudgetUnits 7 == 2
-#guard legacyBudgetBefore.chargedUnknownAttempts == [] && legacyBudgetVirtual.chargedUnknownAttempts == []
-#guard legacyBudgetVirtual.core.stopGates == []
-/- inq14 保留の仮想 operator-resend gate は旧保証を維持し、正規実行とは扱わない。 -/
-private def legacyOperatorSnapshot : DurableSnapshot := { legacyBudgetSnapshot with
-  selection := { legacyBudgetSnapshot.selection with cause := .operatorResend } }
-#guard (restoreSelectedUnknown legacyOperatorSnapshot).core.stopGates == [⟨7, .retryExhausted⟩]
+#guard legacyBudgetBefore.chargedUnknownAttempts == []
 
 /- 旧 item / held の人工 seed。解除しても held が残り、旧 selector はその ID を選ばない。 -/
 private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1

@@ -149,7 +149,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 /-! ConductorGateTrace: 1 theorem — 残存旧 event の有限 run. -/
 #print axioms Ensemble.ToBe.ConductorGateTrace.reducerRunTraceIsCoreRun
 
-/-! ConductorRestore: 純粋候補・残存 restore relation と witness の監査. -/
+/-! ConductorRestore: 純粋候補・before-start 試作・record helper の監査. -/
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_addsOne
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_containsKey
@@ -161,27 +161,12 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartKeepsObservationAbsent
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesIdentity
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartCannotFlowRestartRecovery
-#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownOperatorResendKeepsRetryGate
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultPreservesNextAttempt
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchResultUnknownPreservesCompleted
 #print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesCompleted
-#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesNextAttempt
-#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownPreservesCompleted
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelDoesNotAssumeOldProviderStopped
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelResetsGenerationLease
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesAttemptOrigin
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesBatchAndUnknownAttempt
-#print axioms Ensemble.ToBe.ConductorRestore.restoredUnknownRecoveryContinueClearsAttention
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelPreservesEveryBatchMember
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelRecoverySelectionEligible
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelConditionalRecoveryPathExists
-#print axioms Ensemble.ToBe.ConductorRestore.restoreRelMembersAreNotPending
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
-#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownHasNonemptyRestoreRel
-#print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonemptyFromSeed
-#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTraceFromSeed
 
 /-! ConductorAvailabilityChecks: availability / hold / budget と旧 reader の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
@@ -189,18 +174,18 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchStartPreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchResultPreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.legacyStepPreservesBudget
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.legacyRestoreCandidatesPreserveBudget
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveHold
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveHold
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreBeforeStartAgainPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectUsesCanonicalUpdate
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticUsesCanonicalUpdate
@@ -213,7 +198,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.reachableConsistent
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.restoreCandidateAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.normalMatchingUnknownAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingConfirmationAttention
 

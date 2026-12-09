@@ -48,11 +48,6 @@ theorem beforeStartAgainPreservesAttention (bridge : SelectedUnknownBeforeStartB
       bridge.core.attentionAttemptId := by
   rfl
 
-/-- 試作 restore は snapshot に実在する attempt を指定する。start 観測ではない。 -/
-theorem restoreCandidateAttention (snapshot : DurableSnapshot) :
-    (restoreSelectedUnknown snapshot).core.attentionAttemptId = some snapshot.attempt := by
-  rfl
-
 /-- 正規 normal の matching unknown は確認が必要な場合に attention を設定し lease を解放する。 -/
 theorem normalMatchingUnknownAttention
     (s : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)

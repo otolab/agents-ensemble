@@ -90,12 +90,13 @@
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
-| `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案。state 更新を含む候補は未承認 | 前 | #897 #1127 |
+| `ToBe/ConductorRestore.lean` | 開始未観測 snapshot の旧 before-start 比較試作。仮想 start / result / gate は退役、正規復元ではない | 前 | #897 #1127 |
 | `ToBe/ConductorRestoreCandidates.lean` | 旧 snapshot の identity・count・selection の純粋候補。実行受理・正規計上の保証ではない | 前 | #1127 |
 | `ToBe/ConductorGateTrace.lean` | 正規 inbox gate の固定例と残存旧 event の有限 run | 前 | #897 |
 | `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability / hold と旧 step / restore の保持検査 | 後 | #1127 |
 | `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と正規 normal result / restore の局所検査 | 後 | #1127 |
 | `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCore.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
+| `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |
