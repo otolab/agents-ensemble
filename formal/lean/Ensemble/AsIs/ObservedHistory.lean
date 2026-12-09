@@ -102,13 +102,7 @@ def internal (h : History) (event : Ensemble.AsIs.Composition.Event) : History :
   | .operatorCommitStopped .. =>
     let next := step h.concrete event
     if next.operator.stopped && !h.concrete.operator.stopped then
-      let committed := h.concrete.operatorCommitApplied == some true
-      let ids := h.concrete.operatorPreparing.toList.flatMap fun batch =>
-        batch.events.filterMap fun item => if item.user && committed then some item.id else none
-      let items := h.items.map fun item =>
-        if item.actor == .operator && ids.contains item.concreteId then { item with missingFromDispatch := true }
-        else item
-      { h with concrete := next, items, entries := h.entries ++ [⟨.operator, .tick 0, []⟩] }
+      { h with concrete := next, entries := h.entries ++ [⟨.operator, .tick 0, []⟩] }
     else { h with concrete := next }
   | .operatorInputEnd | .operatorRequestStop =>
     { h with concrete := step h.concrete event }
@@ -172,9 +166,9 @@ def sendResult (h : History) (input : SettlementInput) : History :=
     else { h with concrete := next, supported := false }
   | _, _ => { h with concrete := next }
 
-/-- 保存成功後、再投入時計を別入力として受け、同一 report の再投入を記録する。 -/
-def retrySavedWithReadTime (h : History) (readTime : Nat → Nat) : History :=
-  let next := step h.concrete (.operatorRetryResult readTime true)
+/-- 保存成功後、同一 deadline での report 再投入を記録する。 -/
+def retrySaved (h : History) : History :=
+  let next := step h.concrete (.operatorRetryResult true)
   match h.delayedFailure with
   | none => { h with concrete := next }
   | some attempt =>
@@ -188,10 +182,6 @@ def retrySavedWithReadTime (h : History) (readTime : Nat → Nat) : History :=
       | none => item
       | some (_, concreteId) => { item with concreteId, pending := true }
     { h with concrete := next, items, entries := h.entries ++ [⟨.operator, .sendResult attempt .failed, updates.map (fun x => .requeued x.1)⟩], delayedFailure := none, supported := h.supported && updates.length == expected.length }
-
-/-- 時計を揃える既定 fixture。TS の保存時刻と再投入時刻が一致するとは主張しない。 -/
-def retrySaved (h : History) : History :=
-  retrySavedWithReadTime h (fun _ => h.operatorNow)
 
 /-- retry 保存待ちの停止後、遅延した失敗結果を再投入なしで記録する。 -/
 def retryStopped (h : History) : History :=
@@ -211,7 +201,7 @@ def retryException (h : History) : History :=
     else { h with concrete := next }
   | none => { h with concrete := next }
 
-/-- send 待機中断は結果を捏造せず、lease を保持した停止として記録する。 -/
+/-- send 待機中断は未完了・確認待ちを確定し、停止を記録する。 -/
 def interruptSend (h : History) : History :=
   let next := step h.concrete .operatorInterruptSend
   if next.operator.stopped && !h.concrete.operator.stopped then
@@ -290,7 +280,7 @@ theorem operatorAckStep_preserves_dispatch_marks (h : History)
   cases event <;> simp [operatorAckStep] <;> split <;> (try split) <;> rfl
 
 /-- conductor が worker 完了を受理し、その主体に属する項目として記録する。 -/
-def conductorAcceptWorker (h : History) (event : Ensemble.AsIs.ConductorQueue.Event) : History :=
+def conductorAcceptWorker (h : History) (event : ConductorTransitionContract.Selection.Event) : History :=
   if event.kind != .workerCompleted ||
       h.items.any (fun item => item.actor == .conductor && item.logicalId == event.id) ||
       h.concrete.conductor.queue.any (fun item => item.id == event.id) then h else
@@ -299,7 +289,7 @@ def conductorAcceptWorker (h : History) (event : Ensemble.AsIs.ConductorQueue.Ev
   { h with concrete := next, items := h.items ++ [item], entries := h.entries ++ [⟨.conductor, .arrival .worker event.id, [.accepted event.id .worker]⟩] }
 
 /-- permission stall を conductor の独立した受理項目として記録する。 -/
-def conductorAcceptStall (h : History) (event : Ensemble.AsIs.ConductorQueue.Event) : History :=
+def conductorAcceptStall (h : History) (event : ConductorTransitionContract.Selection.Event) : History :=
   if event.kind != .stall ||
       h.items.any (fun item => item.actor == .conductor && item.logicalId == event.id) ||
       h.concrete.conductor.queue.any (fun item => item.id == event.id) then h else
@@ -661,8 +651,8 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
   let h := dispatch h "" ""
   let h := internal h .operatorRequestStop
   let h := interruptSend h
-  h.concrete.operator.stopped && h.concrete.operatorSend.isSome &&
-    (observe h .operator).lease.isSome &&
+  h.concrete.operator.stopped && h.concrete.operatorSend.isNone &&
+    (observe h .operator).lease.isNone && h.concrete.operator.lifecycle.confirmationRequired &&
     h.entries = [
       ⟨.operator, .operation (.input 7), [.accepted 7 .operatorInput]⟩,
       ⟨.operator, .schedule 7, [.dispatched 7 1]⟩,
@@ -813,8 +803,7 @@ deriving instance DecidableEq for Item
     after.entries = h.entries
 ))
 
-/- user batch は send 開始前の commit で queue から外れ、停止後は失われた
-   項目として履歴に残る。明示破棄を観測したことにはしない。 -/
+/- send 前の停止では暫定 user commit が戻され、入力は保留として残る。 -/
 #guard (decide (
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
@@ -822,9 +811,9 @@ deriving instance DecidableEq for Item
   let h := internal h (.operatorBeginCommit 10 cfg 0 true false)
   let h := internal h .operatorRequestStop
   let h := internal h (.operatorCommitStopped "" "" true)
-  h.items.any (fun item => item.logicalId == 7 && item.missingFromDispatch) &&
-    ((observe h .operator).items 7).isNone &&
-    !(h.concrete.operator.queue.pending.any (fun item => item.id == 7)) &&
+  h.items.any (fun item => item.logicalId == 7 && !item.missingFromDispatch) &&
+    ((observe h .operator).items 7).isSome &&
+    (h.concrete.operator.queue.pending.any (fun item => item.id == 7)) &&
     h.concrete.operatorSend.isNone && h.concrete.operator.stopped &&
     h.concrete.operatorPreparing.isNone
 ))
@@ -889,7 +878,7 @@ theorem stopped_report_no_commit_after_recovery
 
 /-- 通常入力を送信して、指定した未完了結果を受けた固定の具体履歴。 -/
 def failedInputHistoryFor
-    (id : Nat) (status : SendStatus) (failureClass : FailureClass)
+    (id : Nat) (status : ConductorTransitionContract.SendStatus) (failureClass : FailureClass)
     (agentAvailable : Option Bool) : History :=
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
@@ -930,14 +919,14 @@ def inputReplayTraces : Nat → List (List InputReplayAction)
 /- 固定探索する結果値。`.other` は operator runner で再送されない失敗結果をまとめた値、
    `.running` は未完了の status を表す。failure class と status の積はモデル上の入力域であり、
    すべての組合せが TS runtime で観測されたと主張しない。 -/
-def inputReplayOutcomes : List (SendStatus × FailureClass × Option Bool) :=
+def inputReplayOutcomes : List (ConductorTransitionContract.SendStatus × FailureClass × Option Bool) :=
   [(.other, .auth, none), (.other, .transport, none),
     (.other, .providerError, none), (.other, .cancelled, none),
     (.other, .sendRejected, some false), (.running, .incompleteStatus, none)]
 
 /-- 固定失敗後の操作列で、最初の入力 ID の dispatch は一回だけか。 -/
 def noRepeatedInputDispatchFor
-    (id : Nat) (status : SendStatus) (failureClass : FailureClass)
+    (id : Nat) (status : ConductorTransitionContract.SendStatus) (failureClass : FailureClass)
     (agentAvailable : Option Bool)
     (events : List InputReplayAction) : Bool :=
   let initial := failedInputHistoryFor id status failureClass agentAvailable
@@ -960,8 +949,8 @@ def noRepeatedInputDispatchFor
 
 /- retry 保存後、期限前の frozen batch と別 session の ready report を
    同じ具体履歴に保持し、選択を検査する。 -/
-def retrySessionHistoryAfterSaveWithClocks
-    (agentAvailable : Option Bool) (sendNow queueReadNow : Nat) : History := Id.run do
+def retrySessionHistoryAfterSave
+    (agentAvailable : Option Bool) (sendNow : Nat) : History := Id.run do
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
@@ -973,26 +962,26 @@ def retrySessionHistoryAfterSaveWithClocks
   h := dispatch h "batch" "payload"
   h := { h with operatorNow := sendNow }
   h := sendResult h input
-  return retrySavedWithReadTime h (fun _ => queueReadNow)
+  return retrySaved h
 
-def retrySessionHistoryWithClocks
-    (agentAvailable : Option Bool) (sendNow queueReadNow : Nat) : History :=
+def retrySessionHistoryAt
+    (agentAvailable : Option Bool) (sendNow : Nat) : History :=
   accept
-    (retrySessionHistoryAfterSaveWithClocks agentAvailable sendNow queueReadNow)
+    (retrySessionHistoryAfterSave agentAvailable sendNow)
     { id := 22, user := false, session := "b", reportId := some "s" } .watchReport
 
 def retrySessionHistoryWithAvailability (agentAvailable : Option Bool) : History :=
-  retrySessionHistoryWithClocks agentAvailable 0 0
+  retrySessionHistoryAt agentAvailable 0
 
 def retrySessionHistory : History := retrySessionHistoryWithAvailability none
 
-/- 保存時 100+5秒と、保存後に再読した queue 時計 900+5秒を別々に保つ。 -/
-def retrySessionHistoryWithClockSkew : History :=
-  retrySessionHistoryWithClocks (some false) 100 900
+/- 時刻 100 に未完了結果を受けた retry。 -/
+def retrySessionHistoryAt100 : History :=
+  retrySessionHistoryAt (some false) 100
 
 /- retry deadline の再照合を、実際の履歴の内部 transition として保持する。 -/
 def retrySessionReconnectedNoRefreshAt900 : History := Id.run do
-  let mut h := retrySessionHistoryAfterSaveWithClocks (some false) 100 900
+  let mut h := retrySessionHistoryAfterSave (some false) 100
   h := operatorRequestReconnect h
   h := operatorBeginReconnect h 40
   return operatorReconnectResult h true
@@ -1018,21 +1007,11 @@ def retrySessionAfterRefreshBeforeSelectionAt5200 : History := Id.run do
   h := { h with operatorNow := 5200 }
   return accept h { id := 22, user := false, session := "b", reportId := some "s" } .watchReport
 
-/- 永続 retry deadline を再読して event を上書きした後、二つ目の session の poll が
-   queue を起こすと、selector は in-memory deadline より早く session a を選ぶ。 -/
-def retrySessionAfterRefreshWithClockSkew : History := Id.run do
-  let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
-    { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
-  let mut h := retrySessionAfterRefreshBeforeSelectionAt5200
-  h := internal h (.operatorBeginCommit 41 cfg 5200 true false)
-  h := internal h (.operatorCommitApply "batch-a-early" "payload-a" 5200)
-  return dispatch h "batch-a-early" "payload-a"
-
 /- unavailable なまま session b が到着しても lifecycle gate は選択を開始させない。 -/
 def retrySessionWhileUnavailable : History := Id.run do
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
-  let mut h := retrySessionHistoryAfterSaveWithClocks (some false) 100 900
+  let mut h := retrySessionHistoryAfterSave (some false) 100
   h := { h with operatorNow := 5200 }
   h := accept h { id := 22, user := false, session := "b", reportId := some "s" } .watchReport
   return internal h (.operatorBeginCommit 41 cfg 5200 true false)
@@ -1043,9 +1022,9 @@ def retrySessionWhileUnavailable : History := Id.run do
     h.concrete.operator.lifecycle.available &&
     h.concrete.operator.lifecycle.canDispatch &&
     h.concrete.operator.retryStoredAt == some 5100 &&
-    h.concrete.operator.queue.retryById == [("r", 5900)] &&
+    h.concrete.operator.queue.retryById == [("r", 5100)] &&
     h.concrete.operator.queue.pending.any (fun event =>
-      event.reportId == some "r" && event.readyAt == 5900 &&
+      event.reportId == some "r" && event.readyAt == 5100 &&
         event.retryReadyAt == some 5100 && event.frozenBatchId == some "batch") &&
     h.items == retrySessionReconnectedNoRefreshAt900.items &&
     h.entries.any (fun entry => entry.event == .tick 900)
@@ -1053,7 +1032,7 @@ def retrySessionWhileUnavailable : History := Id.run do
 
 #guard (decide (
   let h := retrySessionWhileUnavailable
-  let before := retrySessionHistoryAfterSaveWithClocks (some false) 100 900
+  let before := retrySessionHistoryAfterSave (some false) 100
   h.supported &&
     !h.concrete.operator.lifecycle.canDispatch &&
     h.concrete.operator.queue.pending.any (fun event => event.reportId == some "r") &&
@@ -1063,22 +1042,7 @@ def retrySessionWhileUnavailable : History := Id.run do
     h.concreteMarks == before.concreteMarks
 ))
 
-#guard (decide (
-  let h := retrySessionAfterRefreshWithClockSkew
-  h.supported &&
-    h.concrete.operator.queue.retryById == [] &&
-    h.entries.any (fun entry => entry.event == .arrival .watchReport 22 &&
-      Observation.accepted 22 .watchReport ∈ entry.observations) &&
-    h.entries.flatMap (fun entry =>
-      entry.observations.filterMap (fun observation => match observation with
-        | .dispatched id attempt => if id == 7 then some attempt else none
-        | _ => none)) == [1, 3] &&
-    h.items.any (fun item => item.logicalId == 7 && !item.pending && item.lastAttempt == some 3) &&
-    h.items.any (fun item => item.logicalId == 22 && item.pending)
-))
-
-/- refresh は追跡項目を落とさない。比較した #855 の retry / now / item 値は同じだが、
-   具体 queue deadline が違い、session 別 selector の結果も変わる。 -/
+/- refresh は追跡項目とローカル期限を保ち、選択結果を変えない。 -/
 #guard (decide (
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
@@ -1096,12 +1060,12 @@ def retrySessionWhileUnavailable : History := Id.run do
     beforeObserved.items 22 == afterObserved.items 22 &&
     before.concrete.operator.queue.pending.any
       (fun event => event.id == 8 && event.reportId == some "r" &&
-        event.retryReadyAt == some 5900 && event.readyAt == 0) &&
+        event.retryReadyAt == some 5100 && event.readyAt == 0) &&
     after.concrete.operator.queue.pending.any
       (fun event => event.id == 8 && event.reportId == some "r" &&
-        event.retryReadyAt == some 5100 && event.readyAt == 5900) &&
+        event.retryReadyAt == some 5100 && event.readyAt == 5100) &&
     (beforeSelected.any (fun batch =>
-      batch.session == some "b" && batch.events.any (fun event => event.id == 22))) &&
+      batch.session == some "a" && batch.events.any (fun event => event.id == 8))) &&
     (afterSelected.any (fun batch =>
       batch.session == some "a" && batch.events.any (fun event => event.id == 8))) &&
     beforeObserved.now == afterObserved.now
@@ -1122,20 +1086,20 @@ def retrySessionWhileUnavailable : History := Id.run do
     selected.isNone &&
     h.concrete.operator.queue.pending.any
       (fun event => event.reportId == some "r" &&
-        event.retryReadyAt == some 5100 && event.readyAt == 5900)
+        event.retryReadyAt == some 5100 && event.readyAt == 5100)
 ))
 
 #guard (decide (
-  let h := retrySessionHistoryWithClockSkew
+  let h := retrySessionHistoryAt100
   let cfg : Ensemble.AsIs.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let beforeQueueDeadline :=
-    (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 5899).2
+    (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 5099).2
   let atQueueDeadline :=
-    (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 5900).2
+    (h.concrete.operator.queue.selectBatch h.concrete.operator.selection cfg 5100).2
   h.concrete.operator.retryStoredAt == some 5100 &&
     h.concrete.operator.queue.pending.any
-      (fun e => e.id == 8 && e.retryReadyAt == some 5900 && e.frozenBatchId == some "batch") &&
+      (fun e => e.id == 8 && e.retryReadyAt == some 5100 && e.frozenBatchId == some "batch") &&
     beforeQueueDeadline.any (fun b => b.session == some "b" && b.events.any (fun e => e.id == 22)) &&
     atQueueDeadline.any (fun b => b.session == some "a" && b.events.any (fun e => e.id == 8))
 ))

@@ -1,4 +1,7 @@
 import Ensemble.AsIs.ConductorDispatchLifecycle
+import «operator-agent».src.dispatch.«hold-transition-core».Contract
+import «operator-agent».src.watch.«ack-transition-core».Contract
+import «operator-agent».src.dispatch.«selection-transition-core».Contract
 
 /-!
 # operator-agent の hold と send・ack・reconnect
@@ -51,21 +54,28 @@ structure Queue where
 /-- どちらかの hold が有効なら report を保留する。 -/
 def Queue.isHeld (q : Queue) : Bool := q.conversationHold || q.reportHold
 
-/-- hold の論理和が変化した場合だけ report を移動する。 -/
-def Queue.updateHold (q : Queue) (previous : Bool) : Queue × Nat :=
-  if previous == q.isHeld then (q, 0)
-  else if q.isHeld then
+/-- 下部が返した hold の変化に従い、実行層が report を移動する。 -/
+def Queue.updateHold (q : Queue) (edge : OperatorHoldContract.Edge) : Queue × Nat :=
+  match edge with
+  | .unchanged => (q, 0)
+  | .entered =>
     ({ q with held := q.held ++ q.pending.filter (fun e => !e.user), pending := q.pending.filter (·.user) }, 0)
-  else
+  | .released =>
     ({ q with pending := (q.pending ++ q.held).mergeSort (fun a b => a.arrival <= b.arrival), held := [] }, q.held.length)
+
+/-- 二つの gate と変化の判定を下部に委ね、queue の移動は実行層で行う。 -/
+def Queue.applyHold (q : Queue) (event : OperatorHoldContract.Event) : Queue × Nat :=
+  let transition := OperatorHoldContract.step ⟨q.conversationHold, q.reportHold⟩ event
+  let q := { q with conversationHold := transition.state.conversationHold, reportHold := transition.state.reportHold }
+  q.updateHold transition.edge
 
 /-- 会話 hold を設定する。 -/
 def Queue.setConversationHold (q : Queue) (value : Bool) : Queue × Nat :=
-  ({ q with conversationHold := value }).updateHold q.isHeld
+  q.applyHold (.setConversationHold value)
 
 /-- 手動 hold を設定する。 -/
 def Queue.setHold (q : Queue) (value : Bool) : Queue × Nat :=
-  ({ q with reportHold := value }).updateHold q.isHeld
+  q.applyHold (.setReportHold value)
 
 /-- 受理された通常入力を追加して会話 hold を設定する。 -/
 def Queue.submitUser (q : Queue) (event : Event) : Queue :=
@@ -112,22 +122,28 @@ def Queue.requeueReport (q : Queue) (event : Event) (now delay : Nat) : Queue :=
   else { q with nextIdentity := fresh + 1, pending := (q.pending ++ [event]).mergeSort (fun a b => (a.arrivalOrder.getD a.arrival < b.arrivalOrder.getD b.arrival) || (a.arrivalOrder.getD a.arrival == b.arrivalOrder.getD b.arrival && a.arrival <= b.arrival)) }
 
 /--
-永続 watch state で queue にある report を再照合する。`readyAt` は永続期限と
-in-memory の report 別 retry index の最大値にする一方、event 本体は永続値で上書きする。
-現行 TS の selector が frozen deadline に event の `retryReadyAt` を読む差を保持する。
+永続 watch state で queue にある report を再照合する。report 別 retry index と
+永続された期限の最大を event の `retryReadyAt` にも反映する。
 -/
 def Queue.reconcileQueuedReport (q : Queue) (persisted : Event) (persistedReadyAt : Nat) : Queue :=
   match persisted.usableReportId with
   | none => q
   | some reportId =>
     if q.inFlight.contains reportId then q else
-    let indexedRetry := ((q.retryById.find? (fun entry => entry.1 == reportId)).map (·.2)).getD 0
-    let readyAt := max persistedReadyAt (max (persisted.retryReadyAt.getD 0) indexedRetry)
+    let indexedRetry := (q.retryById.find? (fun entry => entry.1 == reportId)).map (·.2)
+    let retryReadyAt := indexedRetry.map (fun localTime => max (persisted.retryReadyAt.getD 0) localTime) |>.orElse (fun _ => persisted.retryReadyAt)
+    let readyAt := max persistedReadyAt (retryReadyAt.getD 0)
+    let matchesReport := fun queued : Event => !queued.user && queued.usableReportId == some reportId
     let update := fun queued =>
-      if !queued.user && queued.usableReportId == some reportId then
-        { persisted with id := queued.id, arrival := queued.arrival, readyAt }
+      if matchesReport queued then
+        { persisted with id := queued.id, arrival := queued.arrival, readyAt, retryReadyAt }
       else queued
-    { q with pending := q.pending.map update, held := q.held.map update }
+    let retainRetry := (q.pending ++ q.held).any (fun queued =>
+      matchesReport queued && (queued.frozenBatchId.isSome || persisted.frozenBatchId.isSome))
+    let retryById := match retryReadyAt with
+      | some deadline => if retainRetry then q.retryById.filter (fun x => x.1 != reportId) ++ [(reportId, deadline)] else q.retryById
+      | none => q.retryById
+    { q with pending := q.pending.map update, held := q.held.map update, retryById }
 
 /-- commit 対象の report に外部供給された batch ID と payload を凍結する。 -/
 def freezeReports (events : List Event) (batchId payload : String) : List Event :=
@@ -296,20 +312,27 @@ def Queue.selectBatchWith (q : Queue) (state : SelectionState) (cfg : Scheduling
     let (next, found) := q.candidate cfg state now (reports.filter (fun e => e.session == session)) alreadyReady
     q := next
     if let some c := found then candidates := candidates ++ [c]
-  if !readyUsers.isEmpty then
+  let indexed := candidates.zipIdx
+  let positions := fun p => (indexed.filter (fun x => p x.1)).map (·.2)
+  let ranked := fun xs => xs.map fun (c, i) =>
+    (⟨i, c.aged, c.priority == 1⟩ : OperatorSelectionContract.RankedCandidate)
+  let projection : OperatorSelectionContract.Projection :=
+    { readyUser := !readyUsers.isEmpty
+      focus := positions (fun c => state.focus == some c.session)
+      questions := positions (·.question)
+      continuation := positions (fun c => state.lastSession == some c.session)
+      continuationConsumed := state.continuationConsumed
+      normal := ranked (indexed.filter (fun x => x.1.priority == 1 || x.1.aged))
+      fallback := ranked indexed }
+  match OperatorSelectionContract.selectPriority projection with
+  | .none => return (q, none)
+  | .user =>
     if users.isEmpty then return (q, none)
     else return (q, some { session := none, events := users })
-  let focus := state.focus.bind (fun id => candidates.find? (fun c => c.session == id))
-  let question := candidates.find? (·.question)
-  let preferred := focus.orElse (fun _ => question)
-  let continuation := if state.continuationConsumed then none else state.lastSession.bind (fun id => candidates.find? (fun c => c.session == id))
-  let selected := (preferred.orElse (fun _ => continuation)).orElse (fun _ =>
-    (candidates.find? (fun c => c.priority == 1 || c.aged)).orElse (fun _ => candidates.head?))
-  match selected with
-  | none => return (q, none)
-  | some c =>
+  | .candidate position _ usedContinuation =>
+    let some c := candidates[position]? | return (q, none)
     let first := c.events.head!
-    return (q, some { session := some c.session, events := c.events, usedContinuation := preferred.isNone && continuation.isSome, priority := if c.aged then 1 else c.priority, batchId := first.frozenBatchId, payload := first.frozenPayload.filter (fun s => !s.isEmpty) })
+    return (q, some { session := some c.session, events := c.events, usedContinuation, priority := if c.aged then 1 else c.priority, batchId := first.frozenBatchId, payload := first.frozenPayload.filter (fun s => !s.isEmpty) })
 
 /-- 通常選択では既選択 batch を指定しない。 -/
 def Queue.selectBatch (q : Queue) (state : SelectionState) (cfg : Scheduling) (now : Nat) : Queue × Option Batch :=
@@ -414,12 +437,19 @@ inductive CommitResult where
 /-- 停止済みなら何もせず、それ以外は commit 結果に応じて lease を解放する。 -/
 def Runner.settleBeforeSend (r : Runner) (lease : Lease) (result : CommitResult) : Except LeaseError Runner := do
   if r.stopped then return r
-  let outcome : SendOutcome := if result == .error then { completed := false, requiresConfirmation := some false } else { completed := true }
-  let lifecycle ← r.lifecycle.settleSend lease outcome
+  let lifecycle ← if result == .error then
+      r.lifecycle.settleSend lease { completed := false, requiresConfirmation := some true }
+    else r.lifecycle.abortUnsent lease
   return { r with lifecycle, stopped := r.stopped || result == .stopped || result == .error }
 
-/-- send 待ちの中断は lifecycle を settle せず runner を停止する。 -/
-def Runner.interruptSend (r : Runner) : Runner := { r with stopped := true }
+/-- send 待ちの中断は未完了・確認待ちとして lease を確定し、runner を停止する。
+    listener 例外による確定失敗はこの process-local 成功経路に含めない。 -/
+def Runner.interruptSend (r : Runner) : Runner :=
+  if r.stopped then r else
+    let lifecycle := match r.lifecycle.activeLease with
+      | some lease => (r.lifecycle.settleSend lease { completed := false, requiresConfirmation := some true }).toOption.getD r.lifecycle
+      | none => r.lifecycle
+    { r with lifecycle, stopped := true }
 
 /-- `/reconnect` は要求を一件積む。 -/
 def Runner.requestReconnect (r : Runner) : Runner :=
@@ -443,7 +473,8 @@ def Runner.settleReconnect (r : Runner) (lease : Lease) (success : Bool) : Excep
   let lifecycle ← r.lifecycle.settleReconnect lease success
   return { r with lifecycle }
 
-/-- 停止済みなら結果なしで状態を保つ。それ以外は send を settle し、完了時に ack、例外時に終了する。 -/
+/-- 停止済みなら結果なしで状態を保つ。それ以外は send を settle し、完了時に ack、
+未完了時の settlement issue または例外では retry せず終了する。 -/
 def Runner.settleSend (r : Runner) (input : SettlementInput) (inbox : Inbox) (now : Nat) : Runner × Option SettlementResult :=
   if r.stopped then (r, none) else
   let hasUser := r.batch.any (·.user)
@@ -451,34 +482,46 @@ def Runner.settleSend (r : Runner) (input : SettlementInput) (inbox : Inbox) (no
   let result := settleConductorDispatch r.lifecycle input inbox
   let session := (r.batch.head?).bind (fun e => if e.user then none else some e.session)
   let selection := { r.selection with lastSession := session, continuationConsumed := r.batchUsedContinuation }
-  let retryPending := result.result.toOption == some false
-  let failed := match result.result with | .error _ => true | .ok _ => false
-  ({ r with lifecycle := result.lifecycle, selection, retryPending, retryStoredAt := if retryPending then some (now + 5000) else none, ack := if result.result.toOption == some true then .attempting 1 0 else .idle, stopped := failed }, some result)
+  let failed := match result.result with
+    | .error _ => true
+    | .ok completed => !completed && result.settlementIssue.isSome
+  let retryPending := result.result.toOption == some false && !failed
+  let ackStart := (OperatorAckContract.step OperatorAckContract.initialState .start).state
+  ({ r with lifecycle := result.lifecycle, selection, retryPending, retryStoredAt := if retryPending then some (now + 5000) else none, ack := if result.result.toOption == some true then .attempting ackStart.attempts ackStart.retries else .idle, stopped := failed }, some result)
 
-/-- 保存後に report ごとの時計値を順に受けて再投入する。停止・例外なら再投入せず終了する。 -/
-def Runner.finishRetryRecord (r : Runner) (readTime : Nat → Nat) (succeeded : Bool) : Runner :=
+/-- 一度決めた期限で全 report を再投入する。停止・例外なら再投入せず終了する。 -/
+def Runner.finishRetryRecord (r : Runner) (succeeded : Bool) : Runner :=
   if r.stopped || !r.retryPending then r else if !succeeded then { r with retryPending := false, stopped := true } else
     let floor := r.batch.foldl (fun n e => max n (e.id + 1)) r.queue.nextIdentity
-    let (queue, _) := r.batch.foldl (fun (q, index) e =>
-      if e.user then (q, index) else (q.requeueReport e (readTime index) 5000, index + 1))
-      ({ r.queue with nextIdentity := floor }, 0)
+    let queue := r.batch.foldl (fun q e =>
+      if e.user then q else q.requeueReport e (r.retryStoredAt.getD 0) 0)
+      { r.queue with nextIdentity := floor }
     { r with queue, retryPending := false }
 
 /-- ack に失敗すると最大3回まで5秒後の retry を待つ。 -/
 def Runner.ackResult (r : Runner) (success : Bool) (now : Nat) : Runner :=
   if r.stopped then r else match r.ack with
   | .attempting attempts retries =>
-    if success then { r with ack := .acknowledged }
-    else if retries >= 3 then { r with ack := .exhausted, stopped := true }
-    else { r with ack := .waiting attempts (retries + 1) (now + 5000) }
+    let state : OperatorAckContract.State := ⟨.attempting, attempts, retries⟩
+    let next := (OperatorAckContract.step state (if success then .ackSucceeded else .ackFailed)).state
+    match next.phase with
+    | .acknowledged => { r with ack := .acknowledged }
+    | .exhausted => { r with ack := .exhausted, stopped := true }
+    | .waiting => { r with ack := .waiting next.attempts next.retries (now + OperatorAckContract.retryDelayMs) }
+    | _ => r
   | _ => r
 
 /-- ack の待機中に停止するか、期限到来後に次の試行を開始する。 -/
 def Runner.advanceAck (r : Runner) (now : Nat) (stopped : Bool) : Runner :=
   if r.stopped then r else match r.ack with
   | .waiting attempts retries ready =>
-    if stopped then { r with ack := .stopped, stopped := true }
-    else if now >= ready then { r with ack := .attempting (attempts + 1) retries } else r
+    if !stopped && now < ready then r else
+    let state : OperatorAckContract.State := ⟨.waiting, attempts, retries⟩
+    let next := (OperatorAckContract.step state (if stopped then .waitStopped else .waitFinished)).state
+    match next.phase with
+    | .stopped => { r with ack := .stopped, stopped := true }
+    | .attempting => { r with ack := .attempting next.attempts next.retries }
+    | _ => r
   | _ => r
 
 /-- ack 成功後、user batch かつ pending user がなければ会話 hold を解除する。 -/
@@ -521,17 +564,17 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
     b.events.all (fun e => e.frozenBatchId.isNone && e.frozenPayload.isNone) && b.events == q.pending
 ))
 
-/- 複数 report はそれぞれ時計を読み、最後の期限まで frozen batch を選べない。 -/
+/- 複数 report は共通 deadline まで frozen batch を選べない。 -/
 #guard (decide (
   let first : Event := { id := 1, arrival := 1, user := false, session := "a", reportId := some "x", frozenBatchId := some "b", frozenPayload := some "p" }
   let second : Event := { id := 2, arrival := 2, user := false, session := "a", reportId := some "y", frozenBatchId := some "b", frozenPayload := some "p" }
   let user : Event := { id := 3, user := true }
-  let r : Runner := { retryPending := true, batch := [first, user, second] }
-  let r := r.finishRetryRecord (fun i => if i == 0 then 100 else 101) true
+  let r : Runner := { retryPending := true, retryStoredAt := some 5100, batch := [first, user, second] }
+  let r := r.finishRetryRecord true
   let cfg : Scheduling := { maxWait := 10, idleAging := 100, maxUserBytes := 100 }
-  let (_, early) := r.queue.selectBatch {} cfg 5100
-  let (_, ready) := r.queue.selectBatch {} cfg 5101
-  r.queue.pending.map (·.retryReadyAt) == [some 5100, some 5101] && early.isNone &&
+  let (_, early) := r.queue.selectBatch {} cfg 5099
+  let (_, ready) := r.queue.selectBatch {} cfg 5100
+  r.queue.pending.map (·.retryReadyAt) == [some 5100, some 5100] && early.isNone &&
     ready.map (fun b => b.events.length) == some 2
 ))
 
@@ -551,7 +594,7 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let (lifecycle, lease) := ({} : Lifecycle).beginSend 1
   let r : Runner := { lifecycle, queue := { inFlight := ["x"] }, batch := [e] }
   let (r, result) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .incompleteStatus } {} 100
-  let r := r.finishRetryRecord (fun _ => 100) true
+  let r := r.finishRetryRecord true
   result.bind (fun x => x.result.toOption) == some false && r.queue.inFlight.isEmpty &&
     r.queue.pending.head!.retryReadyAt == some 5100 && r.queue.pending.head!.frozenPayload == some "payload" && r.ack == .idle
 ))
@@ -591,7 +634,7 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let (r, lease) := ({} : Runner).beginSend 1
   let rejected := (r.settleBeforeSend lease.get! .rejected).toOption.get!
   let failed := (r.settleBeforeSend lease.get! .error).toOption.get!
-  rejected.lifecycle.canDispatch && !rejected.stopped && failed.lifecycle.canDispatch && failed.stopped
+  rejected.lifecycle.canDispatch && !rejected.stopped && failed.lifecycle.confirmationRequired && failed.stopped
 ))
 
 /- 空の report ID は arrival を request key とし、in-flight に記録しない。 -/
@@ -635,16 +678,16 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   valid && current.usedContinuation
 ))
 
-/- retry 保存待ちの停止は再投入を行わず、保存と queue の時刻は別に取る。 -/
+/- retry 保存待ちの停止は再投入を行わず、成功時は共通 deadline を使う。 -/
 #guard (decide (
   let e : Event := { id := 1, user := false, reportId := some "x", frozenBatchId := some "b" }
   let (r, lease) := ({} : Runner).beginSend 1
   let r := { r with queue := { inFlight := ["x"] }, batch := [e] }
   let (r, _) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .transport } {} 100
-  let stopped := r.finishRetryRecord (fun _ => 900) false
-  let resumed := r.finishRetryRecord (fun _ => 900) true
+  let stopped := r.finishRetryRecord false
+  let resumed := r.finishRetryRecord true
   stopped.stopped && stopped.queue.pending.isEmpty && stopped.queue.inFlight == ["x"] &&
-    resumed.retryStoredAt == some 5100 && resumed.queue.pending.head!.retryReadyAt == some 5900
+    resumed.retryStoredAt == some 5100 && resumed.queue.pending.head!.retryReadyAt == some 5100
 ))
 
 /- 凍結が永続化済みなら lock 解放エラーでも rollback しない。 -/
@@ -669,15 +712,15 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
     failure.bind (fun x => x.result.toOption) == some false && !incomplete.stopped && incomplete.retryPending && incomplete.queue.conversationHold
 ))
 
-/- send の待機中断では lease を settle せず、次の処理を開始しない。 -/
+/- send の待機中断では確認待ちとして lease を確定し、次の処理を開始しない。 -/
 #guard (decide (
   let (r, lease) := ({} : Runner).beginSend 1
   let r := r.interruptSend
   let (_, next) := r.beginSend 2
-  lease.isSome && r.stopped && r.lifecycle.activeLease == lease && next.isNone
+  lease.isSome && r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired && next.isNone
 ))
 
-/- user の send 後に inbox commit が失敗すると、入力は戻らず runner は終了する。 -/
+/- inbox commit 失敗後も lease を確定・確認待ちにし、retry せず停止する。 -/
 #guard (decide (
   let user : Event := { id := 1, user := true }
   let q := ({} : Queue).submitUser user
@@ -686,19 +729,20 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let (queue, batch) := r.queue.takeBatch {} cfg 0 "unused" "unused"
   let r := { r with queue, batch := batch.get!.events }
   let (r, result) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .transport, hasInbox := true, hasReservation := true, commitValid := false } {} 100
-  let afterReconnectRequest := r.requestReconnect
-  let (_, nextSend) := afterReconnectRequest.beginSend 2
-  let (_, reconnect) := afterReconnectRequest.beginReconnect 3
-  let (_, confirmed) := afterReconnectRequest.recoveryContinue none
-  let retryInput : SettlementInput := { lease := lease.get!, workflow := .operatorAgent, status := .finished, failureClass := .transport }
-  let (reapplied, retryResult) := r.settleSend retryInput ({} : Inbox) 101
-  let beforeSend := (r.settleBeforeSend lease.get! .rejected).toOption
-  let reconnectSettled := (r.settleReconnect lease.get! true).toOption
-  (result.map (fun x => match x.result with | .error .commitRejected => true | _ => false) == some true) &&
-    r.stopped && r.lifecycle.activeLease.isSome && r.queue.conversationHold && r.queue.pending.isEmpty &&
-    r.ack == .idle && !r.retryPending && afterReconnectRequest.pendingReconnects == 0 &&
-    nextSend.isNone && reconnect.isNone && !confirmed && reapplied == r && retryResult.isNone &&
-    beforeSend == some r && reconnectSettled == some r
+  let (_, nextSend) := r.beginSend 2
+  let (continued, confirmed) := r.recoveryContinue none
+  result.any (fun x => x.settlementIssue == some .commitRejected && x.result.toOption == some false) &&
+    r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired &&
+    r.queue.conversationHold && r.queue.pending.isEmpty && r.ack == .idle &&
+    !r.retryPending && r.retryStoredAt.isNone && nextSend.isNone &&
+    r.finishRetryRecord true == r && r.finishRetryRecord false == r && continued == r && !confirmed
+))
+
+/- 停止後に report を含む retry 待ちを仮に与えても保存結果で再投入しない。
+   これは停止 gate の合成検査であり、この batch が TS で到達可能とは主張しない。 -/
+#guard (decide (
+  let r : Runner := { stopped := true, retryPending := true, retryStoredAt := some 5100, batch := [{ id := 2, user := false, reportId := some "report" }] }
+  r.finishRetryRecord true == r && r.queue.pending.isEmpty && r.queue.held.isEmpty
 ))
 
 /- 停止済みでは reconnect lease を持っていても settle は lifecycle を変更しない。 -/
@@ -718,7 +762,7 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let (continued, ok) := r.recoveryContinue none
   send == r && sendLease.isNone && reconnect == r && reconnectLease.isNone &&
     r.requestReconnect == r && r.recoveryList == r && continued == r && !ok &&
-    r.recoveryClear inbox "1" == inbox && r.finishRetryRecord (fun _ => 0) true == r &&
+    r.recoveryClear inbox "1" == inbox && r.finishRetryRecord true == r &&
     r.ackResult true 0 == r && r.advanceAck 0 false == r && r.finishAcknowledged == r && r.interruptSend == r
 ))
 
@@ -749,7 +793,7 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   r.lifecycle.available && r.lifecycle.confirmationRequired && r.pendingReconnects == 0
 ))
 
-/- 永続 refresh 後は map が5900を保ってもevent期限5100で別session通知時に選択される。 -/
+/- 永続 refresh はローカル期限を保持し、別 session を先に選ぶ。 -/
 #guard (decide (
   let a : Event := {
     id := 1, arrival := 1, user := false, session := "a", reportId := some "a",
@@ -769,8 +813,8 @@ def Runner.finishAcknowledged (r : Runner) : Runner :=
   let (_, selected) := q.selectBatch {} cfg 5200
   refreshed.retryById == [("a", 5900)] &&
     refreshed.pending.head!.readyAt == 5900 &&
-    refreshed.pending.head!.retryReadyAt == some 5100 &&
-    selected.map (fun batch => batch.events.map (·.reportId)) == some [some "a"]
+    refreshed.pending.head!.retryReadyAt == some 5900 &&
+    selected.map (fun batch => batch.events.map (·.reportId)) == some [some "b"]
 ))
 
 /- 明示時刻を使った代表操作列を実行可能な値として表示する。 -/
