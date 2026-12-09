@@ -40,7 +40,7 @@
 | `Ensemble/Vocabulary.lean` | 上下で使う ID・項目・結果・batch の型 | #1125 |
 | `Ensemble/Shared/BatchLedger.lean` | batch 台帳の述語・純粋な更新・局所補題 | #1125 |
 
-上部と下部のどちらからも利用できる。下部は初回 inbox の観測履歴の構築に共有台帳を使う。
+上部と下部のどちらからも利用できる。下部は inbox の観測済み invocation episode の構築に共有台帳を使う。
 
 ### 上部：`Ensemble/Flow/`
 

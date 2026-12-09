@@ -80,7 +80,7 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   inboxLimit : { n : Nat // 0 < n } := ⟨3, by decide⟩
   /-- inbox attempt に表現されていない開始 marker（通常 send や restore 後）。 -/
   unrepresentedStarted : Option Id := none
-  /-- 初回 inbox invocation の観測履歴。member kind は境界にないため Unit で表す。 -/
+  /-- 観測済み inbox invocation の episode。先行履歴は復元せず、member kind は Unit。 -/
   observedInboxHistory : List (Ensemble.Vocabulary.BatchRecord Id Unit) := []
   /-- 現在の inbox lease が実際に開始した履歴の位置。受理判定には使わない。 -/
   inboxStartedRecord : Option Nat := none
@@ -381,14 +381,20 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             else
               let started := match InboxBudget.findAttempt view attempt with
                 | some batch =>
-                    if batch.attempt.any (fun (a : InboxBudget.Attempt Id) => a.origin == InboxBudget.Origin.initial) then
+                    match batch.attempt with
+                    | some entry =>
                       let members : List (Ensemble.Vocabulary.BatchMember Id Unit) :=
                         batch.items.map fun id => ⟨id, ()⟩
-                      let record := Ensemble.Shared.BatchLedger.initialBatchRecord batch.id members attempt
+                      let origin : Ensemble.Vocabulary.BatchAttemptOrigin := match entry.origin with
+                        | .initial => .initialSend
+                        | .recovery => .processRestartRecovery
+                        | .explicit => .operatorResend
+                      let record := Ensemble.Shared.BatchLedger.observedBatchRecord
+                        batch.id members attempt origin
                       { base with
                         observedInboxHistory := state.observedInboxHistory ++ [record]
                         inboxStartedRecord := some state.observedInboxHistory.length }
-                    else base
+                    | none => base
                 | none => base
               { state := { started with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
         | .preTransient _ =>

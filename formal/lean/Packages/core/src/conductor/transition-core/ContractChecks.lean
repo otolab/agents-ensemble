@@ -125,6 +125,57 @@ def verticalReusedUnknown := (stepConductor verticalReusedInvoked
   [⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .completed⟩]⟩,
    ⟨21, [⟨11, ()⟩], [⟨31, .initialSend, some .unknown⟩]⟩]
 
+/-- 復元した unknown batch の観測済み recovery invocation。旧 attempt は復元しない。 -/
+def recoveryRestored := (stepConductor readyConductor
+  (.inboxRestore [verticalPending] [(⟨21, [11], 1, .unknown, true⟩, none)] [] false)).state
+
+def recoveryLeased := (stepConductor recoveryRestored
+  (.inboxEvent (.start 21 41 .recovery) false none none)).state
+
+def recoveryInvoked := (stepConductor recoveryLeased
+  (.inboxEvent (.invoked 41) false none none)).state
+
+def recoveryUnknown := (stepConductor recoveryInvoked
+  (.inboxEvent (.result 41 .unknown) false none none)).state
+
+def recoveryEarlyUnknown := (stepConductor recoveryLeased
+  (.inboxEvent (.result 41 .unknown) false none none)).state
+
+/-- retry gate からの明示 resend も、観測した invocation だけを記録する。 -/
+def resendRestored := (stepConductor readyConductor
+  (.inboxRestore [verticalPending] [(⟨21, [11], 3, .unknown, true⟩, none)] [] false)).state
+
+def resendLeased := (stepConductor resendRestored
+  (.inboxEvent (.start 21 51 .explicit) false none none)).state
+
+def resendInvoked := (stepConductor resendLeased
+  (.inboxEvent (.invoked 51) false none none)).state
+
+def resendFailed := (stepConductor resendInvoked
+  (.inboxEvent (.result 51 .explicitFailure) false none none)).state
+
+#guard recoveryRestored.observedInboxHistory.isEmpty
+#guard recoveryLeased.observedInboxHistory.isEmpty
+#guard recoveryUnknown.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨41, .processRestartRecovery, some .unknown⟩]⟩]
+#guard recoveryEarlyUnknown.observedInboxHistory.isEmpty
+#guard resendLeased.observedInboxHistory.isEmpty
+#guard resendFailed.observedInboxHistory ==
+  [⟨21, [⟨11, ()⟩], [⟨51, .operatorResend, some .failed⟩]⟩]
+
+/-- 指定例の recovery は既存の観測済み invocation と結果だけを記録する。 -/
+theorem recoveryUnknownRecorded :
+    recoveryUnknown.observedInboxHistory =
+      [⟨21, [⟨11, ()⟩], [⟨41, .processRestartRecovery, some .unknown⟩]⟩] := by decide
+
+/-- 指定例の resend は明示された origin と結果を保つ。 -/
+theorem resendFailureRecorded :
+    resendFailed.observedInboxHistory =
+      [⟨21, [⟨11, ()⟩], [⟨51, .operatorResend, some .failed⟩]⟩] := by decide
+
+#print axioms recoveryUnknownRecorded
+#print axioms resendFailureRecorded
+
 /-- この有限の一経路では、実 invocation 後の unknown が同じ履歴に記録される。 -/
 theorem verticalInitialUnknownRecorded :
     verticalUnknown.observedInboxHistory =

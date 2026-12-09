@@ -67,6 +67,12 @@ def staleTransition := stepConductor verticalLeased
   some (.batchSendResult 21 31 .unknown)
 #guard (projectInitialResult (fun _ => none) invokedTransition.state unknownTransition).isNone
 #guard (projectInitialResult fixtureKind verticalLeased earlyUnknownTransition).isNone
+#guard (stepWithFlowObservation fixtureKind recoveryLeased
+  (.inboxEvent (.invoked 41) false none none)).2.isNone
+#guard (stepWithFlowObservation fixtureKind recoveryInvoked
+  (.inboxEvent (.result 41 .unknown) false none none)).2.isNone
+#guard (stepWithFlowObservation fixtureKind resendLeased
+  (.inboxEvent (.invoked 51) false none none)).2.isNone
 
 /-- 指定された種類対応の有限 trace について、開始・結果の観測が正規 step から得られる。 -/
 theorem initialInboxStartedAndResult :
