@@ -119,7 +119,6 @@ inductive Event where
   | reconnectResult (attempt : AttemptId) (success : Bool)
   /-- 自動 reconnect の availability 入力。attempt は旧 event の互換情報で相関に使わない。 -/
   | automaticReconnectAvailability (attempt : AttemptId) (success : Bool)
-  | discard (id : EventId)
   deriving DecidableEq
 
 /-- core の状態遷移を記録する観測。 -/
@@ -348,8 +347,6 @@ theorem projectedReconnectSuccessHasExplicitLease
                     at hProjection
   | automaticReconnectAvailability attempt success =>
       simp [projectReconnectEvent] at hProjection
-  | discard id =>
-      simp [projectReconnectEvent] at hProjection
 
 /-- 受理項目を queue、held buffer、lease payload のいずれかに保持する初期状態。 -/
 def initialState : State where
@@ -490,30 +487,6 @@ theorem observationConsistentForbidsLegacyWorkerRecoveryDispatch
   · cases hBatchEvent
   · cases hBatchEvent
 
-/-- batch 内の既存項目の状態を更新する。 -/
-def updateItemStatus
-    (items : EventId → Option Item) (id : EventId) (status : ItemStatus) :
-    EventId → Option Item :=
-  fun query =>
-    if query = id then
-      (items id).map fun item => { item with status := status }
-    else
-      items query
-
-/-- 更新対象の ID を引いたとき、項目状態を指定した値へ写す。 -/
-theorem updateItemStatus_at
-    (items : EventId → Option Item) (id : EventId) (status : ItemStatus) :
-    updateItemStatus items id status id =
-      (items id).map fun item => { item with status := status } := by
-  simp [updateItemStatus]
-
-/-- 更新対象でない ID の lookup は項目状態の更新後も変わらない。 -/
-theorem updateItemStatus_away
-    (items : EventId → Option Item) (updatedId query : EventId)
-    (status : ItemStatus) (hAway : query ≠ updatedId) :
-    updateItemStatus items updatedId status query = items query := by
-  simp [updateItemStatus, hAway]
-
 /-- effect 列から状態遷移の観測を取り出す。 -/
 def observations (effects : List Effect) : List CoreObservation :=
   effects.filterMap fun
@@ -581,25 +554,20 @@ def step (s : State) : Event → State × List Effect
   | .automaticReconnectAvailability _ success =>
       ({ s with canonical :=
         ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
-  | .discard id =>
-      let selected :=
-        match s.active with
-        | some (.send _ selection _) => selection.ids.contains id
-        | _ => false
-      if !selected then
-        match s.items id with
-        | some item =>
-            if item.status == .pending then
-              ({ s with
-                items := fun query =>
-                  if query = id then some { item with status := .discarded }
-                  else s.items query
-              }, [.observation (.flow (.discarded id))])
-            else
-              (s, [])
-        | none => (s, [])
-      else
-        (s, [])
+
+/-- 残存旧 event は items を読まず更新しない。正規イベントの保持ではない。 -/
+theorem remainingStepsPreserveItems (s : State) (event : Event) :
+    (step s event).1.items = s.items := by
+  cases event with
+  | operation op => cases op; exact (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1
+  | recoveryConfirm expected => exact (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expected).1
+  | reconnectResult attempt success =>
+      cases h : s.active with
+      | none => simp [step, h]
+      | some active => cases active with
+        | send id selection started => simp [step, h]
+        | reconnect id => by_cases hMatch : id = attempt <;> simp [step, h, hMatch]
+  | automaticReconnectAvailability _ _ => rfl
 
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
@@ -628,15 +596,6 @@ theorem activeSendLeasePreserved
           refine ⟨true, ?_⟩
           by_cases hMatch : attempt = callbackAttempt <;>
             simp [step, hLease, hMatch]
-  | discard id =>
-      by_cases hSelected : id ∈ selection.ids
-      · exact ⟨started, by simp [step, hLease, hSelected]⟩
-      · refine ⟨started, ?_⟩
-        cases hItem : s.items id with
-        | none => simp [step, hLease, hSelected, hItem]
-        | some item =>
-            by_cases hPending : item.status == .pending <;>
-              simp [step, hLease, hSelected, hItem, hPending]
 
 /-- 現行の reconnect lease と一致しない結果は reducer state / effect を一切変えない。 -/
 theorem staleReconnectResultIsStutter
@@ -920,253 +879,11 @@ def CoreDispatched (trace : List (Event × List CoreObservation))
 def CorePending (s : State) (id : EventId) (kind : ItemKind) : Prop :=
   s.items id = some ⟨kind, .pending⟩
 
-/-- ある ID を discard しても、別 ID の item lookup は変わらない。 -/
-theorem discardPreservesOtherLookup
-    (s : State) (id discardedId : EventId) (hDifferent : id ≠ discardedId) :
-    (step s (.discard discardedId)).1.items id = s.items id := by
-  cases hActive : s.active with
-  | none =>
-      cases hItem : s.items discardedId with
-      | none =>
-          simp [step, hActive, hItem]
-      | some item =>
-          by_cases hPending : item.status == .pending
-          · simp [step, hActive, hItem, hPending, hDifferent]
-          · simp [step, hActive, hItem, hPending]
-  | some active =>
-      cases active with
-      | reconnect attempt =>
-          cases hItem : s.items discardedId with
-          | none =>
-              simp [step, hActive, hItem]
-          | some item =>
-              by_cases hPending : item.status == .pending
-              · simp [step, hActive, hItem, hPending, hDifferent]
-              · simp [step, hActive, hItem, hPending]
-      | send attempt selection started =>
-          by_cases hSelected : discardedId ∈ selection.ids
-          · simp [step, hActive, hSelected]
-          · cases hItem : s.items discardedId with
-              | none =>
-                  simp [step, hActive, hSelected, hItem]
-              | some item =>
-                  by_cases hPending : item.status == .pending
-                  · simp [step, hActive, hSelected, hItem, hPending, hDifferent]
-                  · simp [step, hActive, hSelected, hItem, hPending]
-
-/-- 人工 lease の selected item は残存旧 event の一段では変更されない。
-正規 event、実行層の進行や lease への到達を意味しない。 -/
-theorem selectedItemPreservedUnderLegacyLease
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (started : Bool) (id : EventId)
-    (hLease : s.active = some (.send attempt selection started))
-    (hSelected : id ∈ selection.ids) :
-    (step s event).1.items id = s.items id := by
-  cases event with
-  | operation op =>
-      cases op with
-      | recoveryContinue =>
-          simpa [step] using congrFun (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
-  | recoveryConfirm expected =>
-      simpa [step] using congrFun (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expected).1 id
-  | reconnectResult _ _ => simp [step, hLease]
-  | automaticReconnectAvailability _ _ => simp [step]
-  | discard discarded =>
-      by_cases hSame : discarded = id
-      · subst discarded
-        simp [step, hLease, hSelected]
-      · exact discardPreservesOtherLookup s id discarded (Ne.symm hSame)
-
-/-- pending item の lookup が変わる一段遷移は、dispatch または discard を観測する。 -/
-theorem pendingChangeHasObservation
-    (s : State) (event : Event) (id : EventId) (kind : ItemKind)
-    (hPending : CorePending s id kind)
-    (hChanged : (step s event).1.items id ≠ s.items id) :
-    (∃ attempt,
-      .flow (.dispatched id attempt) ∈ observations (step s event).2) ∨
-      .flow (.discarded id) ∈ observations (step s event).2 := by
-  cases event with
-  | operation op =>
-      cases op with
-      | recoveryContinue =>
-          have hSame :
-              (step s (.operation .recoveryContinue)).1.items id = s.items id := by
-            simpa [step] using
-              congrFun
-                (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
-          exact (hChanged hSame).elim
-  | recoveryConfirm expectedAttemptId =>
-      have hSame :
-          (step s (.recoveryConfirm expectedAttemptId)).1.items id = s.items id := by
-        simpa [step] using
-          congrFun
-            (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expectedAttemptId).1 id
-      exact (hChanged hSame).elim
-  | reconnectResult attempt success =>
-      cases hActive : s.active with
-      | none =>
-          have hSame :
-              (step s (.reconnectResult attempt success)).1.items id = s.items id := by
-            simp [step, hActive]
-          exact (hChanged hSame).elim
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              by_cases hMatch : activeAttempt = attempt
-              · have hSame :
-                    (step s (.reconnectResult attempt success)).1.items id = s.items id := by
-                  simp [step, hActive, hMatch]
-                exact (hChanged hSame).elim
-              · have hSame :
-                    (step s (.reconnectResult attempt success)).1.items id = s.items id := by
-                  simp [step, hActive, hMatch]
-                exact (hChanged hSame).elim
-          | send activeAttempt selection started =>
-              have hSame :
-                  (step s (.reconnectResult attempt success)).1.items id = s.items id := by
-                simp [step, hActive]
-              exact (hChanged hSame).elim
-  | automaticReconnectAvailability attempt success =>
-      have hSame :
-          (step s (.automaticReconnectAvailability attempt success)).1.items id =
-            s.items id := by simp [step]
-      exact (hChanged hSame).elim
-  | discard discardedId =>
-      by_cases hSame : discardedId = id
-      · subst discardedId
-        change s.items id = some ⟨kind, .pending⟩ at hPending
-        cases hActive : s.active with
-        | none =>
-            right
-            simp [step, hActive, hPending, observations]
-        | some active =>
-            cases active with
-            | reconnect activeAttempt =>
-                right
-                simp [step, hActive, hPending, observations]
-            | send activeAttempt selection started =>
-                by_cases hSelected : id ∈ selection.ids
-                · have hSameItems :
-                      (step s (.discard id)).1.items id = s.items id := by
-                    simp [step, hActive, hSelected]
-                  exact (hChanged hSameItems).elim
-                · right
-                  simp [step, hActive, hSelected, hPending, observations]
-      · exact False.elim
-          (hChanged
-            (discardPreservesOtherLookup s id discardedId (Ne.symm hSame)))
-
-/-- 一段遷移で pending が変わらなければ、その lookup は元の値を保つ。 -/
-theorem pendingPreservedByTransition
-    (s t : State) (event : Event) (obs : List CoreObservation)
-    (id : EventId) (kind : ItemKind)
-    (hstep : transition s event obs t)
-    (hpending : CorePending s id kind)
-    (hNoDispatch : ∀ attempt, .flow (.dispatched id attempt) ∉ obs)
-    (hNoDiscard : .flow (.discarded id) ∉ obs) :
-    CorePending t id kind := by
-  rcases hstep with ⟨rfl, hobs⟩
-  by_cases hAfter : CorePending (step s event).1 id kind
-  · exact hAfter
-  · have hChanged : (step s event).1.items id ≠ s.items id := by
-      intro hSame
-      apply hAfter
-      simpa [CorePending, hSame] using hpending
-    have hNoDispatchStep :
-        ∀ attempt, .flow (.dispatched id attempt) ∉
-          observations (step s event).2 := by
-      intro attempt hObserved
-      apply hNoDispatch attempt
-      rw [hobs]
-      exact hObserved
-    have hNoDiscardStep :
-        .flow (.discarded id) ∉ observations (step s event).2 := by
-      intro hObserved
-      apply hNoDiscard
-      rw [hobs]
-      exact hObserved
-    rcases pendingChangeHasObservation s event id kind hpending hChanged with
-      hDispatched | hDiscarded
-    · obtain ⟨attempt, hObserved⟩ := hDispatched
-      exact False.elim (hNoDispatchStep attempt hObserved)
-    · exact False.elim (hNoDiscardStep hDiscarded)
-
-/-- 有限 core trace の観測は、先頭遷移か残りの trace のどちらかに現れる。 -/
-theorem coreObservedCons
-    (event : Event) (obs : List CoreObservation)
-    (trace : List (Event × List CoreObservation)) (target : CoreObservation) :
-    CoreObserved ((event, obs) :: trace) target ↔
-      target ∈ obs ∨ CoreObserved trace target := by
-  simp [CoreObserved]
-
-/--
-dispatch / discard 観測のない有限 trace では pending item が保持される。
-これは任意の開始 state に成り立ち、到達可能性の不変条件を前提にしない。
--/
-theorem pendingPreservedAlongRun
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (id : EventId) (kind : ItemKind)
-    (hrun : CoreRun transition s trace t)
-    (hpending : CorePending s id kind)
-    (hNoDispatch : ¬ CoreDispatched trace id)
-    (hNoDiscard : ¬ CoreObserved trace (.flow (.discarded id))) :
-    CorePending t id kind := by
-  induction hrun generalizing id kind with
-  | nil =>
-      exact hpending
-  | @cons s mid t event obs trace hstep hrest ih =>
-      have hNoHeadDispatch :
-          ∀ attempt, .flow (.dispatched id attempt) ∉ obs := by
-        intro attempt hObserved
-        apply hNoDispatch
-        exact ⟨attempt, (coreObservedCons event obs trace
-          (.flow (.dispatched id attempt))).2 (Or.inl hObserved)⟩
-      have hNoHeadDiscard : .flow (.discarded id) ∉ obs := by
-        intro hObserved
-        apply hNoDiscard
-        exact (coreObservedCons event obs trace
-          (.flow (.discarded id))).2 (Or.inl hObserved)
-      have hNoTailDispatch : ¬ CoreDispatched trace id := by
-        intro hTail
-        apply hNoDispatch
-        obtain ⟨attempt, hObserved⟩ := hTail
-        exact ⟨attempt, (coreObservedCons event obs trace
-          (.flow (.dispatched id attempt))).2 (Or.inr hObserved)⟩
-      have hNoTailDiscard : ¬ CoreObserved trace (.flow (.discarded id)) := by
-        intro hTail
-        apply hNoDiscard
-        exact (coreObservedCons event obs trace
-          (.flow (.discarded id))).2 (Or.inr hTail)
-      have hMid : CorePending mid id kind :=
-        pendingPreservedByTransition s mid event obs id kind hstep hpending
-          hNoHeadDispatch hNoHeadDiscard
-      exact ih id kind hMid hNoTailDispatch hNoTailDiscard
-
 /-- core state 上の pending は Flow state 射影の pending と同値である。 -/
 theorem pending_iff_projected (s : State) (id : EventId) (kind : ItemKind)
     (comparison : FlowComparison) :
     CorePending s id kind ↔ Ensemble.Flow.Pending (projectState s comparison) id kind := by
   rfl
-
-/--
-core の有限 trace で、受理済み pending 項目は dispatch または明示破棄まで pending に
-残る。`CoreRun` の event domain と観測は core 固有であり、Flow の共通観測は
-`projectObservations` で射影する。これは選択 / sendStarted の全 trace refinement を
-主張せず、core 自身の transition に対する対応する性質を述べる。
--/
-def CoreNoEventLoss (initial : State → Prop) : Prop :=
-  ∀ s trace t id kind,
-    CoreReachable initial transition s →
-    CorePending s id kind →
-    CoreRun transition s trace t →
-    ¬ CoreDispatched trace id →
-    ¬ CoreObserved trace (.flow (.discarded id)) →
-    CorePending t id kind
-
-/-- Flow の NoEventLoss を有限 core trace 上で証明する。 -/
-theorem noEventLoss (initial : State → Prop) : CoreNoEventLoss initial := by
-  intro s trace t id kind _ hPending hrun hNoDispatch hNoDiscard
-  exact pendingPreservedAlongRun s t trace id kind hrun hPending hNoDispatch hNoDiscard
 
 /-- 旧 recoveryContinue の field 独立性。旧 reconnect 操作は退役した。 -/
 def CoreReleaseIndependent : Prop :=
@@ -1298,8 +1015,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease, hPending]
   | automaticReconnectAvailability callbackAttempt success =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | discard discardedId =>
       simp [CoreRecoveryEvent] at hRecovery
 
 /-- 有限な core 回復入力列でも、未開始 lease と pending item は維持される。 -/

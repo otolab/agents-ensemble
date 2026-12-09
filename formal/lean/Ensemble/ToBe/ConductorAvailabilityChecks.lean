@@ -84,25 +84,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
           s.canonical.unrepresentedStarted :=
         congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
       simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s expected
-  | discard id =>
-      cases hActive : s.active with
-      | none =>
-          cases hItem : s.items id with
-          | none => simp [step, hActive, hItem]
-          | some item => cases hStatus : item.status <;> simp [step, hActive, hItem, hStatus]
-      | some active =>
-          cases active with
-          | reconnect attempt =>
-              cases hItem : s.items id with
-              | none => simp [step, hActive, hItem]
-              | some item => cases hStatus : item.status <;> simp [step, hActive, hItem, hStatus]
-          | send attempt selection started =>
-              by_cases hSelected : id ∈ selection.ids
-              · simp [step, hActive, hSelected]
-              · cases hItem : s.items id with
-                | none => simp [step, hActive, hSelected, hItem]
-                | some item =>
-                    cases hStatus : item.status <;> simp [step, hActive, hSelected, hItem, hStatus]
 
 /-- availability 入力以外の旧 event は availability を保持する。 -/
 theorem otherEventsPreserveAvailability (s : State) (event : Event)
@@ -230,7 +211,6 @@ private def unstarted : State :=
 #guard !(step reconnecting (.automaticReconnectAvailability 99 false)).1.available
 #guard (step { unstarted with canonical := unavailable.canonical }
   (.automaticReconnectAvailability 99 true)).1.available
-#guard !(step unavailable (.discard 7)).1.available
 
 /- 旧 marker は実行を生成しない明示 seed。正規受理や到達性は仮定しない。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
@@ -330,10 +310,5 @@ private def canonicalReenabled :=
 #guard match (ConductorTransitionContract.stepConductor canonicalReenabled (.holdSelect 0 false)).actions with
   | [.selectionWithHeldSuppressed] => true | _ => false
 
-/- 合成入力で旧 item writer は正規 held を削除しない。両 owner の整合は主張しない。 -/
-private def heldOwnerProbe : State := { initialState with
-  canonical := canonicalReleased
-  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
-#guard (step heldOwnerProbe (.discard 7)).1.canonical.hold.held == [holdWorker]
 
 end Ensemble.ToBe.ConductorAvailabilityChecks

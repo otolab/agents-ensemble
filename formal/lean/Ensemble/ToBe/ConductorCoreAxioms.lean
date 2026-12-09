@@ -37,13 +37,10 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesActive
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
 #print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
-#print axioms Ensemble.ToBe.ConductorCore.updateItemStatus_at
-#print axioms Ensemble.ToBe.ConductorCore.updateItemStatus_away
 #print axioms Ensemble.ToBe.ConductorCore.observations_observationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectObservations_append
 #print axioms Ensemble.ToBe.ConductorCore.projectFlowObservationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectDispatchedObservationMap
-#print axioms Ensemble.ToBe.ConductorCore.selectedItemPreservedUnderLegacyLease
 #print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
 #print axioms Ensemble.ToBe.ConductorCore.explicitReconnectSuccessCorresponds
@@ -54,6 +51,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectTransitionRestoresAvailability
 #print axioms Ensemble.ToBe.ConductorCore.coreRun_append
 #print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixIsRun
+#print axioms Ensemble.ToBe.ConductorCore.remainingStepsPreserveItems
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreserved
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
@@ -75,13 +73,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms ConductorTransitionContract.Shutdown.observed_preserves
 #print axioms ConductorTransitionContract.Shutdown.observed_gates
 #print axioms ConductorTransitionContract.Shutdown.shutdown_blocks_new_requests
-#print axioms Ensemble.ToBe.ConductorCore.discardPreservesOtherLookup
-#print axioms Ensemble.ToBe.ConductorCore.pendingChangeHasObservation
-#print axioms Ensemble.ToBe.ConductorCore.pendingPreservedByTransition
-#print axioms Ensemble.ToBe.ConductorCore.coreObservedCons
-#print axioms Ensemble.ToBe.ConductorCore.pendingPreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.pending_iff_projected
-#print axioms Ensemble.ToBe.ConductorCore.noEventLoss
 #print axioms Ensemble.ToBe.ConductorCore.activeCoreLeaseExcludesFlowEligibility
 #print axioms Ensemble.ToBe.ConductorCore.batchMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.selectionMembers_map_ids_of_present

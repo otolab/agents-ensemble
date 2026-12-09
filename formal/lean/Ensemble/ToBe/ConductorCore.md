@@ -4,7 +4,7 @@
 
 ## #1127 の移行状況
 
-草案 reducer の正規 step への統合は**未完了**。旧 selection / schedule、sendStarted、result、history writer と保存欄は退役し、正規 `ConductorState.history` が正規受理後の部分履歴・seen attempt ID の唯一 owner になった（inq16 節）。旧 `nextAttempt` と旧 reconnect 要求・独立採番は続けて退役した。inq17 で旧 shutdown / stopped と tick / now も退役し、items / active metadata、confirmation / 旧 reconnect 結果 / discard と before-start 比較はなお残る。旧 lease と正規 lease は接続していない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。**inq16 以外の段階別節はその段階時点の記録**であり、「残る」「保持」の記述は後続退役の有無を inq16 節と [旧名表](../../historical/HistoryInvariant1127.md) で確認する。旧証明を現行下部の保証とは読まない。
+草案 reducer の正規 step への統合は**未完了**。旧 selection / schedule、sendStarted、result、history writer と保存欄は退役し、正規 `ConductorState.history` が正規受理後の部分履歴・seen attempt ID の唯一 owner になった（inq16 節）。旧 `nextAttempt` と旧 reconnect 要求・独立採番は続けて退役した。inq17 で旧 shutdown / stopped と tick / now を退役し、続けて旧 item discard と最後の旧 item status writer を除去した。items / active metadata の比較用途、confirmation / 旧 reconnect 結果と before-start 比較はなお残る。旧 lease と正規 lease は接続していない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。**inq16 以外の段階別節はその段階時点の記録**であり、「残る」「保持」の記述は後続退役の有無を inq16 節と [旧名表](../../historical/HistoryInvariant1127.md) で確認する。旧証明を現行下部の保証とは読まない。
 
 | 旧名 | 移行先・状態 |
 |---|---|
@@ -110,7 +110,7 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 
 `History.start_seen`、`rejected_preserves`、`start_records_request_only`、`result_preserves_ackResults` は局所定理。`HistoryChecks.lean` は blocked / shutdown / lease gate、内側拒否、effect なし unknown / ack / 同一 state restore、duplicate restore、要求と invocation、finished と ack commit、discard 成否、normal early result、同一 ID 再使用を固定検査する。ID は caller の入力のままで再使用を新たに拒否しない。固定例は到達性や一般 refinement ではない。
 
-現行の残存旧 `Event` は 5 constructor: `operation`（recoveryContinue のみ）、`recoveryConfirm`、`reconnectResult`、`automaticReconnectAvailability`、`discard`。旧 reconnect の生成入口が消えたため旧 reconnect metadata は人工入力に限られるが、その結果を受ける旧入口はまだ残る。残存独立 writer は confirmation の attention、旧 reconnect 結果 / callback の availability、discard の item status。before-start 比較は旧 active metadata を更新する。旧 items / metadata / reconnect result の退役、未分類 accept reservation の完了は未解決。
+現行の残存旧 `Event` は 4 constructor: `operation`（recoveryContinue のみ）、`recoveryConfirm`、`reconnectResult`、`automaticReconnectAvailability`。旧 reconnect の生成入口が消えたため旧 reconnect metadata は人工入力に限られるが、その結果を受ける旧入口はまだ残る。残存独立 writer は confirmation の attention と旧 reconnect 結果 / callback の availability。before-start 比較は旧 active metadata を更新する。旧 items / metadata / reconnect result の退役、未分類 accept reservation の完了は未解決。
 
 検証: `formal/lean` の `lake build --wfail` 146 jobs、conductor trace baseline 17 tests、公理監査 `sorryAx` なし。history 段階 `24c3fbed` 比の共通 112 宣言中 110 件不変、`inboxRestoreDuplicateIdsNoop` と `normalMatchingUnknownAttention` は `[propext, Classical.choice, Quot.sound]` から `[propext]` に減少、47 件退役・6 件追加。次の allocator 欄・旧要求退役は `d40ecf1a` 比で共通 117 件すべて公理不変、旧 `stepRecoveryConfirmPreservesCoreAttemptView` を退役し active 保持に限定した `stepRecoveryConfirmPreservesActive` を追加。旧 `CoreReleaseIndependent` は reconnect を失い recoveryContinue のみに限定。公理集合の一致は statement の同一性ではない。
 
@@ -123,6 +123,12 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 旧停止欄と正規 `isShutdown` の完全一致は主張せず、旧人工 lease と旧 matching start の保証、旧停止付き probe・無限 tick run の失う範囲と名前は [ShutdownInvariant1127.md](../../historical/ShutdownInvariant1127.md)。正規 mode 要求の現 session caller 接続は未確認、停止観測 caller は一時 state から action を消費するのみで、共有正規 state の連続動作や provider 停止完了を示さない。TS caller は変更していない。
 
 検証: `formal/lean` から `lake build --wfail` 150 jobs、公理監査 `sorryAx` なし、`14b10517` 比で共通112件すべての公理不変、旧6件退役・正規局所定理5件追加。statement の同一性や runtime 到達性ではない。
+
+### 旧 item discard writer の退役
+
+旧 `Event.discard` は人工旧 item を直接 discarded に変更し即時観測を出していた。実在 batch / reason / phase と結果のない旧 ID から正規 discard の要求や成功を捏造せず、入口と最後の旧 item status writer を削除。正規要求と matching 結果は `inboxEvent` を直接使い、成功前の確定ではない。正規固定経路 `ConductorGateTrace.lean` は失敗・再要求・成功と別 item の保持を検査する。`remainingStepsPreserveItems` は残存旧 4 event が旧 items を全て保持するだけで、正規 event の不変ではない。旧 no-loss・discard・item status helper の保証と退役理由は [DiscardInvariant1127.md](../../historical/DiscardInvariant1127.md)。旧 items は比較用途のみに残るため明示比較入力への分離が必要。
+
+公理監査 `2c89716a` 比: 共通108件中104件不変、4件で `[propext, Classical.choice, Quot.sound]` から `[propext]` に減少。9件退役・限定保持定理1件追加。`lake build --wfail` 150 jobs、`sorryAx` なし。公理集合は statement の同一性を示さない。
 
 ### inq13: 旧 arrival 退役と残る items
 
@@ -281,7 +287,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 |---|---|---|
 | `ReleaseIndependent` | 残存旧 `recoveryContinue` に限定した射影を `CoreReleaseIndependent` として述べる。旧 hold / reconnect 要求は退役し、operator 専用操作も含めない。 | `releaseIndependent` はこの限定 domain を証明。Flow の全解除操作ではない。 |
 | `ScheduledDispatches` | 正規 held selection、inbox select、preflight、start と外部 invocation は別段階。 | 旧 schedule / start 起点の到達・完了 interval・旧一段対応は退役。正規 state の全 trace 対応は未証明。 |
-| `NoEventLoss` / `AcceptedEventRetained` | 旧 core-local 有限 trace の既存 pending に限定。 | `noEventLoss` と `pendingPreservedByTransition` / `pendingPreservedAlongRun` は残存旧 event に限り成立。旧 arrival 後の `acceptedEventRetained` は inq13 で退役。正規 accept / commit や durable restore、最終配信は含めない。 |
+| `NoEventLoss` / `AcceptedEventRetained` | 旧 core-local 有限 trace の既存 pending に限定。 | 旧 arrival 後の `acceptedEventRetained` は inq13、残存旧 `noEventLoss` と pending 保持は最後の item writer の退役時に除去。正規 accept / commit、durable restore、最終配信の一般 no-loss は未代替。 |
 | `ReconnectRestoresAvailability` | 正規 reconnect は caller ID の要求と matching result。旧 `/reconnect` 要求は退役し、旧 reconnect 結果は人工 metadata に限る。 | `projectedReconnectTransition` は残存旧 result の条件付き Flow 射影。正規 history、旧初期 state からの到達、全 trace refinement を示さない。stale 旧結果は no-op、自動 callback は無相関に availability を更新する。 |
 | `ReconnectResumes` / `HoldExemptDelivered` | Flow は無限 execution、継続 eligibility、scheduler 弱公平性を前提とする。 | 旧 selection 弱公平性と `conditionalCoreEventualDispatch` は入口と退役。人工未開始 lease からの tick suffix も inq17 で退役し、正規 fairness・外部配送は示さない。 |
 | `RecoveryPossible` | 全 reachable pending state に許可された recovery event の有限経路を求める。 | 旧仮想 `RestoreRel` と条件付き path は inq14 で退役。before-start は Flow の restart recovery 要件を満たさない局所性質を示すが、正規 restore・全域 `RecoveryPossible` の証明ではない。shutdown / restore の Flow event、外部応答、未選択や他 batch の条件は未接続。 |
