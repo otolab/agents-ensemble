@@ -2,6 +2,7 @@ import Ensemble.ToBe
 import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 import core.src.conductor.«transition-core».formal.AttemptAllocator
 import core.src.conductor.«transition-core».formal.History
+import core.src.conductor.«transition-core».formal.Shutdown
 
 /-!
 # To-Be conductor 定理の公理監査
@@ -42,7 +43,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.projectObservations_append
 #print axioms Ensemble.ToBe.ConductorCore.projectFlowObservationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectDispatchedObservationMap
-#print axioms Ensemble.ToBe.ConductorCore.shutdownPreservesExistingLease
 #print axioms Ensemble.ToBe.ConductorCore.selectedItemPreservedUnderLegacyLease
 #print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
@@ -70,6 +70,11 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms ConductorTransitionContract.History.rejected_preserves
 #print axioms ConductorTransitionContract.History.start_records_request_only
 #print axioms ConductorTransitionContract.History.result_preserves_ackResults
+#print axioms ConductorTransitionContract.Shutdown.requested_preserves
+#print axioms ConductorTransitionContract.Shutdown.requested_gates
+#print axioms ConductorTransitionContract.Shutdown.observed_preserves
+#print axioms ConductorTransitionContract.Shutdown.observed_gates
+#print axioms ConductorTransitionContract.Shutdown.shutdown_blocks_new_requests
 #print axioms Ensemble.ToBe.ConductorCore.discardPreservesOtherLookup
 #print axioms Ensemble.ToBe.ConductorCore.pendingChangeHasObservation
 #print axioms Ensemble.ToBe.ConductorCore.pendingPreservedByTransition
@@ -81,11 +86,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.batchMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.selectionMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.releaseIndependent
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateFacts
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedBeforeSelectionFacts
-#print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_valid
-#print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_neverDispatches
-#print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_keepsPendingLease
 #print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun

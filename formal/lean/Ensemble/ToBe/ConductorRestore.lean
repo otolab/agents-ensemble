@@ -96,7 +96,7 @@ def SelectedUnknownBeforeStartBridge.budget (bridge : SelectedUnknownBeforeStart
 /--
 開始未観測 unknown を別 metadata として保持する旧候補 restore。
 旧 `recordBatchStart` を呼ばず、Flow observation を捏造しないが、
-旧 core の active / stopped を更新する試作であり、純粋情報 helper ではない。
+旧 core の active metadata を更新する比較試作であり、正規実行ではない。
 正規 live budget と計上 key は変更しない。snapshot の永続保存や caller による分類・budget の
 正しさは前提であり、保証しない。
 -/
@@ -106,7 +106,7 @@ def restoreSelectedUnknownBeforeStart
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id)) :
     SelectedUnknownBeforeStartBridge :=
   { generation := snapshot.sourceGeneration + 1
-    core := { snapshot.core with activeMetadata := none, stopped := false }
+    core := { snapshot.core with activeMetadata := none }
     selection := snapshot.selection
     identity := selectedUnknownIdentity snapshot
     selectionBatchMatchesIdentity := rfl
@@ -125,7 +125,7 @@ attempt identity と計上済み key / units は caller が一緒に保存・復
 def snapshotSelectedUnknownBeforeStartBridge
     (bridge : SelectedUnknownBeforeStartBridge) : DurableSnapshot :=
   { sourceGeneration := bridge.generation
-    core := { bridge.core with stopped := true }
+    core := bridge.core
     selection := bridge.selection
     members := bridge.identity.members
     attempt := bridge.identity.attempt

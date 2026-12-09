@@ -99,6 +99,7 @@
 | `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
 | `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
 | `historical/HistoryInvariant1127.md` | 退役した旧 start / history 欄・writer・定理の一覧と隔離再現 | 後 | #1127 |
+| `historical/ShutdownInvariant1127.md` | 退役した旧 shutdown / tick の保証・正規部分代替と隔離再現 | 後 | #1127 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |

@@ -120,8 +120,6 @@ inductive Event where
   /-- 自動 reconnect の availability 入力。attempt は旧 event の互換情報で相関に使わない。 -/
   | automaticReconnectAvailability (attempt : AttemptId) (success : Bool)
   | discard (id : EventId)
-  | tick (time : Time)
-  | shutdown
   deriving DecidableEq
 
 /-- core の状態遷移を記録する観測。 -/
@@ -142,8 +140,6 @@ structure State where
   /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   items : EventId → Option Item
-  now : Time
-  stopped : Bool
 
 /-- 旧 active view は未移行 metadata と正規の局所 marker から作る。
 正規 inbox lease の invoked を優先する `ConductorState.started` とは異なる。 -/
@@ -158,10 +154,8 @@ def State.active (s : State) : Option Active :=
 @[simp] theorem State.active_fields (s : State)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
-    (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
-    ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items,
-       now := now, stopped := stopped } : State).active = s.active := by
+    ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
   | some metadata =>
@@ -175,10 +169,8 @@ def State.active (s : State) : Option Active :=
 @[simp low] theorem State.active_constructed
     (metadata : Option ActiveMetadata)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (items : EventId → Option Item)
-    (now : Time) (stopped : Bool) :
-    ({ activeMetadata := metadata, canonical := canonical, items := items,
-       now := now, stopped := stopped } : State).active =
+    (items : EventId → Option Item) :
+    ({ activeMetadata := metadata, canonical := canonical, items := items } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
         | .reconnect attempt => .reconnect attempt) := rfl
@@ -211,6 +203,8 @@ def State.stopGates (s : State) : List StopGate :=
 
 /-- Flow 比較に必要な履歴は caller が明示する。正規履歴から未知属性を埋めない。 -/
 structure FlowComparison where
+  /-- 外部比較用の時刻。正規実行 clock ではない。 -/
+  now : Time
   lastAttempt : EventId → Option AttemptId
   completed : AttemptId → Bool
   batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
@@ -234,7 +228,7 @@ def projectState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State
   items := s.items
   lastAttempt := comparison.lastAttempt
   completed := fun attempt => comparison.completed attempt
-  now := s.now
+  now := comparison.now
   batchHistory := comparison.batchHistory
 
 /--
@@ -255,7 +249,7 @@ def projectBatchLedgerState (s : State) (comparison : FlowComparison) : Ensemble
   items := s.items
   lastAttempt := comparison.lastAttempt
   completed := fun attempt => comparison.completed attempt
-  now := 0
+  now := comparison.now
   batchHistory := comparison.batchHistory
 
 /-- Flow の reconnect 結果として受理するのは、現行 lease に一致する明示 settle だけ。 -/
@@ -356,18 +350,12 @@ theorem projectedReconnectSuccessHasExplicitLease
       simp [projectReconnectEvent] at hProjection
   | discard id =>
       simp [projectReconnectEvent] at hProjection
-  | tick time =>
-      simp [projectReconnectEvent] at hProjection
-  | shutdown =>
-      simp [projectReconnectEvent] at hProjection
 
 /-- 受理項目を queue、held buffer、lease payload のいずれかに保持する初期状態。 -/
 def initialState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   items := fun _ => none
-  now := 0
-  stopped := false
 
 /--
 TS `recovery.confirm(expectedAttemptId?)` の pure reducer 対応。`none` は引数省略と
@@ -612,13 +600,6 @@ def step (s : State) : Event → State × List Effect
         | none => (s, [])
       else
         (s, [])
-  | .tick time => ({ s with now := time }, [])
-  | .shutdown => ({ s with stopped := true }, [])
-
-/-- 旧 shutdown は既存 lease を保持する。退役した旧開始入力や正規 mode への対応は主張しない。 -/
-theorem shutdownPreservesExistingLease (s : State) :
-    (step s .shutdown).1.stopped = true ∧ (step s .shutdown).1.active = s.active := by
-  simp [step]
 
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
@@ -656,10 +637,6 @@ theorem activeSendLeasePreserved
         | some item =>
             by_cases hPending : item.status == .pending <;>
               simp [step, hLease, hSelected, hItem, hPending]
-  | tick time =>
-      exact ⟨started, by simp [step, hLease]⟩
-  | shutdown =>
-      exact ⟨started, by simp [step, hLease]⟩
 
 /-- 現行の reconnect lease と一致しない結果は reducer state / effect を一切変えない。 -/
 theorem staleReconnectResultIsStutter
@@ -710,9 +687,7 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.attention = s.attention ∧
       next.dispatchHold = s.dispatchHold ∧
       next.canonical.hold.held = s.canonical.hold.held ∧
-      next.items = s.items ∧
-      next.now = s.now ∧
-      next.stopped = s.stopped := by
+      next.items = s.items := by
   simp [step, State.attention, State.attentionAttemptId]
 
 /-- callback は Flow event を生まない一方、availability は成功値へ変わる。 -/
@@ -1001,8 +976,6 @@ theorem selectedItemPreservedUnderLegacyLease
       · subst discarded
         simp [step, hLease, hSelected]
       · exact discardPreservesOtherLookup s id discarded (Ne.symm hSame)
-  | tick _ => simp [step]
-  | shutdown => simp [step]
 
 /-- pending item の lookup が変わる一段遷移は、dispatch または discard を観測する。 -/
 theorem pendingChangeHasObservation
@@ -1082,10 +1055,6 @@ theorem pendingChangeHasObservation
       · exact False.elim
           (hChanged
             (discardPreservesOtherLookup s id discardedId (Ne.symm hSame)))
-  | tick time =>
-      simp [step] at hChanged
-  | shutdown =>
-      simp [step] at hChanged
 
 /-- 一段遷移で pending が変わらなければ、その lookup は元の値を保つ。 -/
 theorem pendingPreservedByTransition
@@ -1287,115 +1256,6 @@ def recoveryPossibleProbeAfterSelection : State :=
     activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
     canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } }
 
-/-- shutdown 後も未開始 lease と pending 通知が残る probe state。 -/
-def recoveryPossibleProbeStoppedState : State :=
-  (step recoveryPossibleProbeAfterSelection .shutdown).1
-
-/-- probe state では通知は pending、lease は未開始のままで Flow eligible ではない。 -/
-theorem recoveryPossibleProbeStoppedStateFacts (comparison : FlowComparison) :
-    recoveryPossibleProbeStoppedState.stopped = true ∧
-      recoveryPossibleProbeStoppedState.active =
-        some (.send 0 recoveryPossibleProbeSelection false) ∧
-      recoveryPossibleProbeStoppedState.items 7 =
-        some ⟨.worker, .pending⟩ ∧
-      ¬ Ensemble.Flow.Eligible (projectState recoveryPossibleProbeStoppedState comparison) 7 := by
-  have hAfterSelection :
-      recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeSeed with
-          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
-  have hStopped :
-      recoveryPossibleProbeStoppedState =
-        { recoveryPossibleProbeSeed with
-          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          stopped := true } := by
-    unfold recoveryPossibleProbeStoppedState
-    rw [hAfterSelection]
-    simp [step]
-  constructor
-  · rw [hStopped]
-  constructor
-  · rw [hStopped]
-    rfl
-  constructor
-  · simp [hStopped, recoveryPossibleProbeSeed, initialState]
-  · intro hEligible
-    rcases hEligible with ⟨kind, _hPending, hReady, _hAllowed, _hWatch⟩
-    have hNoLease := hReady.1
-    rw [hStopped] at hNoLease
-    simp [projectState, recoveryPossibleProbeSeed, initialState] at hNoLease
-
-/-- 人工 pending seed の停止状態。Flow 射影に停止欄はない。 -/
-def recoveryPossibleProbeStoppedBeforeSelection : State :=
-  (step recoveryPossibleProbeSeed .shutdown).1
-
-/--
-未選択 pending item の停止状態は、Flow 射影ではなお eligible に見える。
-これは RecoveryPossible の反例ではなく、Flow に停止状態・停止 event がないため、
-実行可能性を射影が保存していないことを示す局所事実である。
--/
-theorem recoveryPossibleProbeStoppedBeforeSelectionFacts (comparison : FlowComparison) :
-    recoveryPossibleProbeStoppedBeforeSelection.stopped = true ∧
-      recoveryPossibleProbeStoppedBeforeSelection.active = none ∧
-      recoveryPossibleProbeStoppedBeforeSelection.items 7 =
-        some ⟨.worker, .pending⟩ ∧
-      Ensemble.Flow.Eligible
-        (projectState recoveryPossibleProbeStoppedBeforeSelection comparison) 7 := by
-  simp [Ensemble.Flow.Eligible, Ensemble.Flow.Pending,
-    Ensemble.Flow.LifecycleReady, projectState,
-    recoveryPossibleProbeStoppedBeforeSelection,
-    recoveryPossibleProbeSeed, step, initialState, State.attention,
-    State.attentionAttemptId]
-
-/--
-人工未開始 lease から reducer が無変化の tick を無限に受け取る実行。
-旧 selection からの到達や正規実行の公平性は主張しない。
--/
-def selectedThenInfiniteTickRun : CoreInfiniteExecution where
-  state _ := recoveryPossibleProbeAfterSelection
-  event _ := .tick recoveryPossibleProbeAfterSelection.now
-  observations _ := []
-
-/-- selection 後の無限 tick trace は reducer の一段遷移に従う。 -/
-theorem selectedThenInfiniteTickRun_valid :
-    CoreInfiniteExecutionValid selectedThenInfiniteTickRun := by
-  intro n
-  simp [selectedThenInfiniteTickRun, transition, step, observations]
-
-/-- 明示した人工 lease の tick trace では dispatch されない。 -/
-theorem selectedThenInfiniteTickRun_neverDispatches :
-    ∀ n, ¬ CoreFlowDispatchAt selectedThenInfiniteTickRun n 7 := by
-  intro n
-  simp [CoreFlowDispatchAt, selectedThenInfiniteTickRun, projectObservations]
-
-/--
-selection 後の各 state で pending item と未開始 lease が残る。
-この witness は runtime が停止した場合ではなく、core の合法な無限 stutter を示す。
--/
-theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
-    (selectedThenInfiniteTickRun.state (n + 2)).active =
-        some (.send 0 recoveryPossibleProbeSelection false) ∧
-      (selectedThenInfiniteTickRun.state (n + 2)).items 7 =
-        some ⟨.worker, .pending⟩ ∧
-      (selectedThenInfiniteTickRun.state (n + 2)).stopped = false := by
-  have hArrivalState :
-      recoveryPossibleProbeSeed =
-        { initialState with
-          items := fun id =>
-            if id = 7 then some ⟨.worker, .pending⟩ else none } := by
-    simp [recoveryPossibleProbeSeed, initialState]
-  have hSelectionState :
-      recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeSeed with
-          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
-  have hRunIndex : n + 2 = Nat.succ (Nat.succ n) := by omega
-  rw [hRunIndex]
-  simp only [selectedThenInfiniteTickRun]
-  rw [hSelectionState, hArrivalState]
-  simp [initialState, recoveryPossibleProbeSelection]
-
 /--
 自動 callback は lease / attempt との相関なしで availability を更新する。
 旧 `staleAutomaticReconnectAvailabilityIsStutter` は inq-2 により保持しない。
@@ -1409,7 +1269,7 @@ theorem automaticReconnectAvailabilityUpdatesUncorrelated
 
 /-- 旧 core に残る recovery 入力。退役した result は含まず、Flow 全体との対応ではない。 -/
 def CoreRecoveryEvent : Event → Prop
-  | .operation .recoveryContinue | .reconnectResult _ _ | .tick _ => True
+  | .operation .recoveryContinue | .reconnectResult _ _ => True
   | _ => False
 
 /--
@@ -1440,10 +1300,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
   | automaticReconnectAvailability callbackAttempt success =>
       simp [CoreRecoveryEvent] at hRecovery
   | discard discardedId =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | tick time =>
-      simp [step, hLease, hPending]
-  | shutdown =>
       simp [CoreRecoveryEvent] at hRecovery
 
 /-- 有限な core 回復入力列でも、未開始 lease と pending item は維持される。 -/

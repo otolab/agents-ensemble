@@ -103,8 +103,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
                 | none => simp [step, hActive, hSelected, hItem]
                 | some item =>
                     cases hStatus : item.status <;> simp [step, hActive, hSelected, hItem, hStatus]
-  | tick time => simp [step]
-  | shutdown => simp [step]
 
 /-- availability 入力以外の旧 event は availability を保持する。 -/
 theorem otherEventsPreserveAvailability (s : State) (event : Event)
@@ -218,9 +216,8 @@ private def unstarted : State :=
   (step reconnecting (.reconnectResult 1 false)).1.available,
   (step started (.automaticReconnectAvailability 9 false)).1.available,
   (step started (.automaticReconnectAvailability 8 false)).1.available,
-  (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
-  (step unavailable .shutdown).1.available] ==
-  [true, true, false, true, false, false, false, false]
+  (step unstarted (.automaticReconnectAvailability 9 false)).1.available] ==
+  [true, true, false, true, false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
 #guard initialState.canonical.agentAvailable
@@ -231,12 +228,9 @@ private def unstarted : State :=
 #guard !(step unavailable (.reconnectResult 9 true)).1.available
 #guard (step unavailable (.automaticReconnectAvailability 9 true)).1.available
 #guard !(step reconnecting (.automaticReconnectAvailability 99 false)).1.available
-#guard !(step { initialState with stopped := true }
-  (.automaticReconnectAvailability 99 false)).1.available
 #guard (step { unstarted with canonical := unavailable.canonical }
   (.automaticReconnectAvailability 99 true)).1.available
 #guard !(step unavailable (.discard 7)).1.available
-#guard !(step unavailable (.tick 10)).1.available
 
 /- 旧 marker は実行を生成しない明示 seed。正規受理や到達性は仮定しない。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
@@ -302,7 +296,7 @@ private def sharedBudgetContainer : State := { markerStarted with canonical := s
 /- snapshot count と live count が異なる人工入力でも before-start は key 補正を適用しない。
    純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/
 private def legacyBudgetSnapshot : DurableSnapshot :=
-  let core := recoveryPossibleProbeStoppedState
+  let core := recoveryPossibleProbeAfterSelection
   { sourceGeneration := 0
     core := { core with canonical := { core.canonical with inbox := { core.canonical.inbox with
       budget := ConductorTransitionContract.InboxBudget.budgetSet core.canonical.inbox.budget 7 2 } } }

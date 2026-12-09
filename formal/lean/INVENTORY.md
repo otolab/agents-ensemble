@@ -94,6 +94,7 @@
 | 同 `formal/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
 | 同 `formal/History.lean` / `HistoryChecks.lean` | 移行中 | #1127 | 正規受理後の部分履歴 owner と有限 guard。外部永続や全履歴ではない | #1127 |
 | 同 `formal/AttemptAllocator.lean` | 移行中 | #1127 | 渡された bound に対する純粋採番候補。runtime の allocator ではない | #1127 |
+| 同 `formal/Shutdown.lean` / `ShutdownChecks.lean` | 移行中 | #1127 | 正規停止要求 / 観測の gate・既存 lease 等の局所性質と固定検査。実停止ではない | #1127 |
 | 同 `ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
 | `operator-agent/src/watch/ack-transition-core/` | 160 | 12-03 | 1 回の ack 処理の状態機械と、`#guard` 10 個 | [#901](https://github.com/otolab/agents-ensemble/issues/901) の子。PR #1015 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 72 | 12-03 | 2 つの hold gate の OR と、16 通りの遷移表 | 同。PR #1016 |
