@@ -114,8 +114,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
           s.canonical.unrepresentedStarted :=
         congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
       simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s expected
-  | schedule selection =>
-      by_cases h : selectionEligible s selection <;> simp [step, h]
   | sendStarted attempt =>
       cases hActive : s.active with
       | none => simp [step, hActive]
@@ -270,7 +268,6 @@ private def unstarted : State :=
   (.reconnectResult 0 true)).1.available
 #guard !(step unavailable (.operation .recoveryContinue)).1.available
 #guard !(step unavailable (.recoveryConfirm none)).1.available
-#guard !(step unavailable (.schedule mixedRecoverySelection)).1.available
 #guard !(step unavailable (.sendStarted 9)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available
 #guard (step unavailable (.automaticReconnectAvailability 9 true)).1.available
@@ -283,31 +280,27 @@ private def unstarted : State :=
 #guard !(step unavailable (.tick 10)).1.available
 #guard !(recordDispatchCause unavailable [7] .scheduled).available
 
-/- 人工 pending seed から旧 selection と matching start で marker を更新する有限例。 -/
+/- 明示した人工 lease から matching start で marker を更新する局所例。到達は主張しない。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
 private def markerSeed : State := { initialState with
   items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none }
-private def markerScheduled := (step markerSeed (.schedule markerSelection)).1
-private def markerStarted := (step markerScheduled (.sendStarted 0)).1
-private def markerStaleSeed : State :=
-  { markerSeed with canonical := { markerSeed.canonical with unrepresentedStarted := some 0 } }
-private def markerStaleScheduled := (step markerStaleSeed (.schedule markerSelection)).1
-#guard markerStaleSeed.canonical.unrepresentedStarted == some 0
-#guard markerStaleScheduled.canonical.unrepresentedStarted.isNone
-#guard match markerStaleScheduled.active with | some (.send 0 _ false) => true | _ => false
-#guard markerScheduled.canonical.unrepresentedStarted.isNone
-#guard markerScheduled.canonical.lease.isNone
-#guard match markerScheduled.active with | some (.send 0 _ false) => true | _ => false
-#guard match ({ markerScheduled with canonical :=
-    { markerScheduled.canonical with unrepresentedStarted := some 1 } } : State).active with
+private def markerLease : State := { markerSeed with
+  activeMetadata := some (.send 0 markerSelection)
+  nextAttempt := 1 }
+private def markerStarted := (step markerLease (.sendStarted 0)).1
+#guard markerLease.canonical.unrepresentedStarted.isNone
+#guard markerLease.canonical.lease.isNone
+#guard match markerLease.active with | some (.send 0 _ false) => true | _ => false
+#guard match ({ markerLease with canonical :=
+    { markerLease.canonical with unrepresentedStarted := some 1 } } : State).active with
   | some (.send 0 _ false) => true | _ => false
 #guard markerStarted.canonical.unrepresentedStarted == some 0
 #guard markerStarted.canonical.lease.isNone
 #guard match markerStarted.active with | some (.send 0 _ true) => true | _ => false
-#guard projectObservations (observations (step markerScheduled (.sendStarted 0)).2) == [.dispatched 17 0]
-#guard (step markerScheduled (.sendStarted 1)).1.canonical.unrepresentedStarted.isNone
+#guard projectObservations (observations (step markerLease (.sendStarted 0)).2) == [.dispatched 17 0]
+#guard (step markerLease (.sendStarted 1)).1.canonical.unrepresentedStarted.isNone
 #guard (step markerStarted (.sendStarted 0)).2.isEmpty
-#guard (ConductorTransitionContract.stepConductor markerScheduled.canonical
+#guard (ConductorTransitionContract.stepConductor markerLease.canonical
   (.inboxEvent (.invoked 0) false none none)).inboxEffects.isEmpty
 
 /- 実際の正規 inbox lease / invoked を別途入力する。旧 metadata とは同期しない。
@@ -328,7 +321,7 @@ private def markerLeased := (ConductorTransitionContract.stepConductor markerRea
 private def markerInvoked := (ConductorTransitionContract.stepConductor markerLeased
   (.inboxEvent (.invoked 99) false none none)).state
 private def markerContainer : State :=
-  { markerScheduled with canonical := markerInvoked }
+  { markerLease with canonical := markerInvoked }
 private def markerContainerStarted := (step markerContainer (.sendStarted 0)).1
 #guard markerInvoked.started == some 99 && markerInvoked.unrepresentedStarted.isNone
 #guard match markerContainer.active with | some (.send 0 _ false) => true | _ => false
@@ -368,14 +361,11 @@ private def sharedBudgetContainer : State := { markerStarted with canonical := s
 #guard (ConductorTransitionContract.stepConductor sharedBudgetInvoked
   (.inboxEvent (.invoked 99) false none none)).state.inbox.batchUnits == [3]
 
-/- 旧 selector は正規の予算受理ではない。count 3 でも残る旧 schedule は独立閾値で拒否せず、
-   旧 matching start も count を増やさない。正規 select / phase / gate の代替ではない。 -/
-private def legacyHighBudget : State := { markerSeed with canonical :=
-  { markerSeed.canonical with inbox := { markerSeed.canonical.inbox with
-    budget := ConductorTransitionContract.InboxBudget.budgetSet markerSeed.canonical.inbox.budget 7 3 } } }
-private def legacyHighScheduled := (step legacyHighBudget (.schedule markerSelection)).1
-private def legacyHighStarted := (step legacyHighScheduled (.sendStarted 0)).1
-#guard selectionEligible legacyHighBudget markerSelection
+/- 明示した人工 lease の matching start は count を変更しない。正規受理ではない。 -/
+private def legacyHighBudget : State := { markerLease with canonical :=
+  { markerLease.canonical with inbox := { markerLease.canonical.inbox with
+    budget := ConductorTransitionContract.InboxBudget.budgetSet markerLease.canonical.inbox.budget 7 3 } } }
+private def legacyHighStarted := (step legacyHighBudget (.sendStarted 0)).1
 #guard legacyHighStarted.autoSendBudgetUnits 7 == 3
 #guard legacyHighStarted.canonical.inbox.batches.isEmpty
 
@@ -416,13 +406,11 @@ private def canonicalReenabled :=
 #guard match (ConductorTransitionContract.stepConductor canonicalReenabled (.holdSelect 0 false)).actions with
   | [.selectionWithHeldSuppressed] => true | _ => false
 
-/- 合成入力で旧 item writer は正規 held を削除しない。両 owner の整合は主張しない。
-   旧 schedule 判定はまだ別に残り、この ID は release 後も旧経路では選択しない。 -/
+/- 合成入力で旧 item writer は正規 held を削除しない。両 owner の整合は主張しない。 -/
 private def heldOwnerProbe : State := { initialState with
   canonical := canonicalReleased
   items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
 #guard (markDispatched heldOwnerProbe [7] 0).canonical.hold.held == [holdWorker]
 #guard (step heldOwnerProbe (.discard 7)).1.canonical.hold.held == [holdWorker]
-#guard !selectionEligible heldOwnerProbe ⟨[7], .scheduled, 7, none⟩
 
 end Ensemble.ToBe.ConductorAvailabilityChecks

@@ -13,7 +13,7 @@ started 構造移管では旧 active view の局所簡約を監査し、正規 s
 marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
 -/
 
-/-! ConductorCore: 137 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+/-! ConductorCore: 106 監査対象 — 残存 reducer・遷移・CoreRun と局所定理. -/
 #print axioms Ensemble.ToBe.ConductorCore.State.active_fields
 #print axioms Ensemble.ToBe.ConductorCore.State.active_constructed
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.ofGate_toGate
@@ -58,8 +58,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.scheduledBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.recoveryBatchSendStartedCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.operatorResendBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoverySelectionIsEligible
-#print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryScheduleStoresLease
 #print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryCarriesFlowTransition
 #print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
@@ -72,8 +70,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.coreRun_append
 #print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixIsRun
 #print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixHasNoEarlierMatchingStart
-#print axioms Ensemble.ToBe.ConductorCore.selectionEligible_scheduled_batchUnused
-#print axioms Ensemble.ToBe.ConductorCore.selectionEligible_scheduled_shape
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_ofAttemptViewEq
 #print axioms Ensemble.ToBe.ConductorCore.attemptLedgerBelow_mono
 #print axioms Ensemble.ToBe.ConductorCore.attemptLedgerBelow_recordBatchStart
@@ -87,7 +83,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_alongRun
 #print axioms Ensemble.ToBe.ConductorCore.initialState_coreBatchAttemptInvariant
 #print axioms Ensemble.ToBe.ConductorCore.initialState_coreBatchHistoryInvariant
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_afterSchedule
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeaseAttemptFresh
 #print axioms Ensemble.ToBe.ConductorCore.coreAttemptView_preservedBeforeSendStarted
 #print axioms Ensemble.ToBe.ConductorCore.selectedItemPreservedBeforeSendStarted
@@ -99,11 +94,10 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_reachable
 #print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_reachable
-#print axioms Ensemble.ToBe.ConductorCore.reachableActiveSendLeaseAttemptFresh
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_restartRecovery_unknown
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_operatorResend_sourceAllowed
+#print axioms Ensemble.Shared.BatchLedger.membersFromKnownKinds_ids
 #print axioms Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed
-#print axioms Ensemble.ToBe.ConductorCore.selectionEligible_recoveryBatchFacts
 #print axioms Ensemble.ToBe.ConductorCore.unstartedLeaseNoSelectedDispatchOrDiscard_observations
 #print axioms Ensemble.ToBe.ConductorCore.unstartedLeasePrefixHasNoSelectedDispatchOrDiscard
 #print axioms Ensemble.ToBe.ConductorCore.discardPreservesOtherLookup
@@ -113,33 +107,16 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.pendingPreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.pending_iff_projected
 #print axioms Ensemble.ToBe.ConductorCore.noEventLoss
-#print axioms Ensemble.ToBe.ConductorCore.scheduleDoesNotDispatch
-#print axioms Ensemble.ToBe.ConductorCore.singletonSelectionProjectsEligible
-#print axioms Ensemble.ToBe.ConductorCore.selectionMemberProjectsEligible
 #print axioms Ensemble.ToBe.ConductorCore.activeCoreLeaseExcludesFlowEligibility
-#print axioms Ensemble.ToBe.ConductorCore.scheduledBatchMembersRetainedAcrossPrefix
 #print axioms Ensemble.ToBe.ConductorCore.batchMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.selectionMembers_map_ids_of_present
-#print axioms Ensemble.ToBe.ConductorCore.scheduledBatchPremisesAtUnstartedLeaseEnd
-#print axioms Ensemble.ToBe.ConductorCore.reachableScheduledBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.conditionalCoreEventualDispatch
-#print axioms Ensemble.ToBe.ConductorCore.reachableRecoveryBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.reachableOperatorResendBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.completedBatchDispatchCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.completedSingletonDispatchCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.projectedCompletedSingletonDispatchSatisfiesFlowProperty
 #print axioms Ensemble.ToBe.ConductorCore.releaseIndependent
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateReachableFromSeed
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateFacts
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedBeforeSelectionFacts
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionReachableFromSeed
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_valid
-#print axioms Ensemble.ToBe.ConductorCore.noScheduledSelectionAfterProbeSelection
-#print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_selectionWeaklyFair
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_neverDispatches
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_keepsPendingLease
 #print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedAfterShutdown
-#print axioms Ensemble.ToBe.ConductorCore.scheduleRejectedWhileStopped
 #print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun

@@ -97,6 +97,7 @@
 | `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と正規 normal result / restore の局所検査 | 後 | #1127 |
 | `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCore.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
 | `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
+| `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |

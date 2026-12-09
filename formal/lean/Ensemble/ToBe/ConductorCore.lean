@@ -5,16 +5,13 @@ import «core».src.conductor.«transition-core».formal.Send
 /-!
 # conductor の To-Be 遷移コア
 
-selection を受け取る遷移と、実行層から `sendStarted` が返る遷移を分ける。
-selection は lease と `startSend` effect を作るが、dispatch 観測はまだ出さない。
-このモジュールの有限 trace の性質は core 自身の event 列について述べる。
-Flow との対応は明示 reconnect の event 射影、単一 ID の完了 schedule / sendStarted
-区間、一 logical batch の開始、および既存 ledger の結果更新に限る局所対応である。recovery
-選択は ledger に記録された同じ batch ID、ordered membership、source attempt を要求する。
-旧未分類 result 入口は退役済みであり、旧 schedule が作る lease を正規 result へ変換しない。
-これらは process 再起動・durable restore、外部 send の実行や副作用を検証しない。
-trace 全体の Flow refinement、無限実行での
-公平性保存はここでは定義しない。
+旧 selection / schedule と未分類 result の実行入口は退役済み。残存 `sendStarted` は
+明示された旧未開始 lease を前提とし、正規 lease・phase と接続されていない。
+有限 trace の性質は残存旧 event に限る。Flow との対応は明示 reconnect、入力済み lease・
+ordered members・source・freshness 等を前提とする batch start、既存 ledger の結果更新に
+限る局所性質であり、正規実行受理や初期 state からの send lease 到達ではない。
+process 再起動・durable restore、外部 send の実行や副作用、全 trace の refinement と
+公平性保存は検証しない。
 -/
 namespace Ensemble.ToBe.ConductorCore
 
@@ -116,12 +113,11 @@ inductive ActiveMetadata where
   | send (attempt : AttemptId) (selection : Selection)
   | reconnect (attempt : AttemptId)
 
-/-- core への一回の入力。選択、send 開始、結果はそれぞれ別の event とする。 -/
+/-- 残存旧 core の一回の入力。選択と result の旧入口は退役済み。 -/
 inductive Event where
   | operation (op : Operation)
   /-- API の optional attempt ID。`none` は TS の引数省略 / `undefined` に対応する。 -/
   | recoveryConfirm (expectedAttemptId : Option AttemptId)
-  | schedule (selection : Selection)
   | sendStarted (attempt : AttemptId)
   /-- 明示 reconnect lease の settle。 -/
   | reconnectResult (attempt : AttemptId) (success : Bool)
@@ -134,13 +130,11 @@ inductive Event where
 
 /-- 実行層へ依頼する作用。作用の依頼自体は外部処理の開始・成功を意味しない。 -/
 inductive Action where
-  | startSend (attempt : AttemptId) (selection : Selection)
   | startReconnect (attempt : AttemptId)
   deriving DecidableEq
 
-/-- core の状態遷移を記録する観測。schedule と Flow 共通観測を区別する。 -/
+/-- core の状態遷移を記録する観測。 -/
 inductive CoreObservation where
-  | scheduled (selection : Selection)
   | flow (observation : Ensemble.Flow.Observation)
   /-- batch の各 dispatch observation に対応する Flow event tag を記録する。 -/
   | taggedDispatches (entries : List (Ensemble.Flow.Event × Ensemble.Flow.Observation))
@@ -243,15 +237,6 @@ def State.stopGates (s : State) : List StopGate :=
 /-- attention の変更は正規 gate 列を変更しない。 -/
 @[simp] theorem State.stopGates_withAttentionAttempt (s : State) (attempt : Option AttemptId) :
     (s.withAttentionAttempt attempt).stopGates = s.stopGates := rfl
-
-/-- retry gate 単独の batch に限り、明示 operator resend を許す。 -/
-def stopGatesPermitSelection (s : State) (selection : Selection) : Bool :=
-  match selection.cause with
-  | .operatorResend =>
-      !s.stopGates.isEmpty &&
-        s.stopGates.all (fun gate =>
-          gate.batch == selection.batch && gate.kind == .retryExhausted)
-  | .scheduled | .restartRecovery => s.stopGates.isEmpty
 
 /-- 外部処理・operator core の状態を neutral 値に置く Flow state projection。 -/
 def projectState (s : State) : Ensemble.Flow.State where
@@ -359,8 +344,6 @@ theorem projectedReconnectSuccessHasExplicitLease
   | operation op =>
       simp [projectReconnectEvent] at hProjection
   | recoveryConfirm expectedAttemptId =>
-      simp [projectReconnectEvent] at hProjection
-  | schedule selection =>
       simp [projectReconnectEvent] at hProjection
   | sendStarted attempt =>
       simp [projectReconnectEvent] at hProjection
@@ -513,63 +496,9 @@ theorem stepRecoveryConfirmPreservesItemsAndHasNoEffects
   | some active =>
       simp [stepRecoveryConfirm, hActive]
 
-/-- 項目が dispatch hold の対象外かどうか。 -/
-def holdExempt (kind : ItemKind) : Bool :=
-  kind == .operatorInput || kind == .permissionStall
-
-/-- 現在の state で ID を選択できるかを、conductor 側の lifecycle / hold で判定する。 -/
-def itemEligible (s : State) (id : EventId) : Bool :=
-  match s.items id with
-  | none => false
-  | some item =>
-      item.status == .pending &&
-        (holdExempt item.kind || (!s.dispatchHold && !((s.canonical.hold.held.map (·.id)).contains id)))
-
-/--
-単一 item の eligibility は通常の pending selection にだけ使う。
-recovery / resend はこの helper を通さず、batch ledger 全体を検査する。
--/
-def selectionItemEligible (s : State) (cause : DispatchCause) (id : EventId) : Bool :=
-  match cause with
-  | .scheduled => itemEligible s id
-  | .restartRecovery | .operatorResend => false
-
 /-- batch source 判定の互換名。定義は上下に依存しない共有台帳が所有する。 -/
 abbrev batchSourceEligible (cause : DispatchCause) (record : Ensemble.Vocabulary.BatchRecord)
     (source : AttemptId) : Bool := Ensemble.Shared.BatchLedger.sourceEligible cause record source
-
-/-- recovery は ledger に記録した同じ ID / kind / source attempt の全 member を要する。 -/
-def batchRecoverySelectionEligible
-    (s : State) (selection : Selection) (cause : DispatchCause) : Bool :=
-  match selection.sourceAttempt, s.batchHistory selection.batch with
-  | some source, some record =>
-      record.id == selection.batch &&
-        record.members.map (·.id) == selection.ids &&
-        batchSourceEligible cause record source &&
-        record.members.all (fun member =>
-          s.items member.id == some ⟨member.kind, .dispatched⟩ &&
-            s.lastAttempt member.id == some source &&
-            !s.completed source)
-  | _, _ => false
-
-/-- 残存旧 schedule の局所判定。独立 budget 閾値は含まず、正規の batch / phase 受理ではない。
-batch は空でなく、重複 ID を含まず、全項目が同時に選択可能でなければならない。 -/
-def selectionEligible (s : State) (selection : Selection) : Bool :=
-  s.active.isNone &&
-    s.available &&
-    !s.attention &&
-    !s.stopped &&
-    stopGatesPermitSelection s selection &&
-    !s.completed s.nextAttempt &&
-    !selection.ids.isEmpty &&
-    selection.ids.Nodup &&
-    (match selection.cause with
-    | .scheduled =>
-        selection.sourceAttempt.isNone &&
-          s.batchHistory selection.batch == none &&
-          selection.ids.all (selectionItemEligible s .scheduled)
-    | .restartRecovery | .operatorResend =>
-        batchRecoverySelectionEligible s selection selection.cause)
 
 /-- 選択中の ID 列から、現在の項目 kind を含む Flow batch membership を組み立てる。 -/
 def selectionMembers (s : State) (selection : Selection) :
@@ -947,7 +876,6 @@ theorem observations_observationMap (values : List CoreObservation) :
 def projectObservations (observations : List CoreObservation) :
     List Ensemble.Flow.Observation :=
   observations.filterMap fun
-    | .scheduled _ => none
     | .flow observation => some observation
     | .taggedDispatches _ => none
 
@@ -1017,16 +945,6 @@ def step (s : State) : Event → State × List Effect
       stepRecoveryConfirm s none
   | .recoveryConfirm expectedAttemptId =>
       stepRecoveryConfirm s expectedAttemptId
-  | .schedule selection =>
-      if selectionEligible s selection then
-        let attempt := s.nextAttempt
-        ({ s with
-          activeMetadata := some (.send attempt selection)
-          canonical := { s.canonical with unrepresentedStarted := none }
-          nextAttempt := attempt + 1
-        }, [.observation (.scheduled selection), .action (.startSend attempt selection)])
-      else
-        (s, [])
   | .sendStarted attempt =>
       match s.active with
       | some (.send activeAttempt selection false) =>
@@ -1073,15 +991,13 @@ def step (s : State) : Event → State × List Effect
   | .tick time => ({ s with now := time }, [])
   | .shutdown => ({ s with stopped := true }, [])
 
-/- 旧入力だけの有限例: matching start は正規 budget を更新せず batch も作らない。
-   実行時到達性や両 step の対応を述べるものではない。 -/
+/- 人工 lease seed からの局所例。開始入力は明示し、正規受理や到達性は仮定しない。 -/
 private def budgetOwnershipSelection : Selection := ⟨[17], .scheduled, 7, none⟩
 private def budgetOwnershipSeed : State := { initialState with
-  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none }
-private def budgetOwnershipScheduled :=
-  (step budgetOwnershipSeed (.schedule budgetOwnershipSelection)).1
-private def budgetOwnershipStarted := (step budgetOwnershipScheduled (.sendStarted 0)).1
-#guard selectionEligible budgetOwnershipSeed budgetOwnershipSelection
+  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none
+  activeMetadata := some (.send 0 budgetOwnershipSelection)
+  nextAttempt := 1 }
+private def budgetOwnershipStarted := (step budgetOwnershipSeed (.sendStarted 0)).1
 #guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 0
 #guard budgetOwnershipStarted.canonical.inbox.batches.isEmpty
 
@@ -1481,21 +1397,7 @@ def mixedRecoverySelection : Selection where
   batch := 7
   sourceAttempt := some 3
 
-/-- operator input と worker の mixed batch は ledger に記録した順序で再選択できる。 -/
-theorem mixedBatchRecoverySelectionIsEligible :
-    selectionEligible mixedRecoveryReadyState mixedRecoverySelection = true := by
-  decide
-
-/-- 選択後の lease は同一 batch・source attempt を保持して send-start へ渡す。 -/
-theorem mixedBatchRecoveryScheduleStoresLease :
-    (step mixedRecoveryReadyState (.schedule mixedRecoverySelection)).1.active =
-        some (.send 4 mixedRecoverySelection false) ∧
-      (step mixedRecoveryReadyState (.schedule mixedRecoverySelection)).1.nextAttempt = 5 := by
-  simp only [step]
-  rw [mixedBatchRecoverySelectionIsEligible]
-  simp [mixedRecoveryReadyState]
-
-/-- 混在 batch の schedule 後に reducer が保持する active lease。 -/
+/-- 明示的な混在 batch lease の人工 state。正規 selection からの到達は主張しない。 -/
 def mixedRecoveryLeasedState : State :=
   { mixedRecoveryReadyState with
     activeMetadata := some (.send 4 mixedRecoverySelection)
@@ -1609,8 +1511,6 @@ theorem activeSendLeasePreserved
           exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
       exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
-  | schedule nextSelection =>
-      exact ⟨started, by simp [step, selectionEligible, hLease]⟩
   | sendStarted sentAttempt =>
       cases started with
       | false =>
@@ -1739,36 +1639,6 @@ def projectedReconnectTransition : Ensemble.Flow.Transition :=
       projectState coreAfter = after
 
 /--
-対応する attempt で単一 ID の batch を選び、その間に他 event が挟まらず sendStarted まで
-進んだ区間。これは完了した二遷移だけを切り出す局所関係で、未完了 prefix や scheduler
-の公平性を含まない。
--/
-def CompletedSingletonDispatchInterval
-    (s : State) (id : EventId) (attempt : AttemptId) (t : State)
-    (projectedObs : List Ensemble.Flow.Observation) : Prop :=
-  attempt = s.nextAttempt ∧
-    selectionEligible s ⟨[id], .scheduled, 0, none⟩ = true ∧
-    ∃ middle scheduleObs startObs,
-      transition s (.schedule ⟨[id], .scheduled, 0, none⟩) scheduleObs middle ∧
-      transition middle (.sendStarted attempt) startObs t ∧
-      projectedObs = projectObservations (scheduleObs ++ startObs)
-
-/--
-選択可能な一 batch を対応 attempt で選び、間を挟まず sendStarted まで進んだ区間。
-batch は Flow の複数 schedule event には分解せず、開始時に出る一括 observation と比較する。
--/
-def CompletedBatchDispatchInterval
-    (s : State) (selection : Selection) (attempt : AttemptId) (t : State)
-    (projectedObs : List Ensemble.Flow.Observation) : Prop :=
-  attempt = s.nextAttempt ∧
-    selection.cause = .scheduled ∧
-    selectionEligible s selection = true ∧
-    ∃ middle scheduleObs startObs,
-      transition s (.schedule selection) scheduleObs middle ∧
-      transition middle (.sendStarted attempt) startObs t ∧
-      projectedObs = projectObservations (scheduleObs ++ startObs)
-
-/--
 成功した Flow reconnect event に対応する core 遷移は、明示 settle の有効 lease に限られ、
 その後の Flow state では availability が true になる。event 射影の全分岐を場合分けする
 ため、自動 callback や他の core event を同じ Flow event と取り違えない。
@@ -1889,43 +1759,6 @@ theorem coreExecutionPrefixHasNoEarlierMatchingStart
           exact hOriginal
         exact ih (start + 1) hTailNoEarlier entry hTail
 
-/-- 実行 stream 上で指定 ID を含み、guard を通った通常 selection が起きる時点。 -/
-def CoreSelectsScheduledMember
-    (run : CoreInfiniteExecution) (n : Nat) (id : EventId) : Prop :=
-  ∃ selection,
-    run.event n = .schedule selection ∧
-    selection.cause = .scheduled ∧
-    id ∈ selection.ids ∧
-    selectionEligible (run.state n) selection = true
-
-/-- 指定 ID を含み、現在の state で受理可能な通常 batch selection がある。 -/
-def CoreScheduledSelectionEnabled (s : State) (id : EventId) : Prop :=
-  ∃ selection,
-    selection.cause = .scheduled ∧
-    id ∈ selection.ids ∧
-    selectionEligible s selection = true
-
-/--
-対象を含む通常 selection がまだ起きておらず、その間ずっと選択可能 batch が残ること。
-eligibility は selection の前だけを扱う。selection 後は active lease のため Flow projection
-上の `Eligible` が偽になるので、ここでは要件に含めない。
--/
-def CoreSelectionEnabledUntilSelected
-    (run : CoreInfiniteExecution) (n : Nat) (id : EventId) : Prop :=
-  ∀ m, n ≤ m →
-    (∀ k, n ≤ k → k < m → ¬ CoreSelectsScheduledMember run k id) →
-    CoreScheduledSelectionEnabled (run.state m) id
-
-/--
-selection action に対する弱公平性。対象を含む通常 batch が選択可能なまま、
-対象を含む selection がまだ起きていなければ、いつかそのような selection が起きる。
-send 開始 event や dispatch 観測はこの前提に含めない。
--/
-def CoreSelectionWeaklyFair
-    (run : CoreInfiniteExecution) (id : EventId) : Prop :=
-  ∀ n, CoreSelectionEnabledUntilSelected run n id →
-    ∃ m, n ≤ m ∧ CoreSelectsScheduledMember run m id
-
 /--
 非停止中の active 未開始 send lease に対し、shutdown を挟まず実行層が有限個の core
 event の後に matching `sendStarted` を返す条件。途中に同じ attempt の開始 event が
@@ -1978,47 +1811,6 @@ def CoreBatchAttemptInvariant (s : State) : Prop :=
 /-- 各 batch record 内で attempt ID が重複しないこと。 -/
 def CoreBatchHistoryInvariant (s : State) : Prop :=
   Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory
-
-/-- eligible な通常 selection は未使用 batch slot を選んでいる。 -/
-theorem selectionEligible_scheduled_batchUnused
-    (s : State) (selection : Selection)
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled) :
-    s.batchHistory selection.batch = none := by
-  have hParts := hEligible
-  simp only [selectionEligible, Bool.and_eq_true] at hParts
-  rcases hParts with ⟨_, hCauseParts⟩
-  rw [hScheduled] at hCauseParts
-  simp only [Bool.and_eq_true] at hCauseParts
-  simpa using hCauseParts.1.2
-
-/-- eligible な通常 selection は非空・重複なしで、全 ID の item が存在する。 -/
-theorem selectionEligible_scheduled_shape
-    (s : State) (selection : Selection)
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled) :
-    selection.ids ≠ [] ∧ selection.ids.Nodup ∧
-      ∀ id, id ∈ selection.ids → s.items id ≠ none := by
-  have hParts := hEligible
-  simp only [selectionEligible, Bool.and_eq_true] at hParts
-  rcases hParts with ⟨hPrefix, hCauseParts⟩
-  rcases hPrefix with ⟨hPrefix, hNodup⟩
-  rcases hPrefix with ⟨hPrefix, hNonempty⟩
-  have hCauseParts' := hCauseParts
-  rw [hScheduled] at hCauseParts'
-  simp only [Bool.and_eq_true] at hCauseParts'
-  refine ⟨?_, ?_, ?_⟩
-  · simpa using hNonempty
-  · simpa using hNodup
-  · intro id hMember
-    have hItemEligible :
-        selectionItemEligible s .scheduled id = true :=
-      (List.all_eq_true.mp hCauseParts'.2) id hMember
-    cases hItem : s.items id with
-    | none =>
-        simp [selectionItemEligible, itemEligible, hItem] at hItemEligible
-    | some item =>
-        simp
 
 /-- attempt ledger に関係する field が等しい state へ invariant を移す。 -/
 theorem coreBatchAttemptInvariant_ofAttemptViewEq
@@ -2390,14 +2182,6 @@ theorem coreBatchHistoryInvariant_preserved
               s.batchHistory :=
             (stepRecoveryConfirmPreservesCoreAttemptView s none).2.2.1
           exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | schedule selection =>
-      by_cases hEligible : selectionEligible s selection
-      · have hNext : (step s (.schedule selection)).1.batchHistory =
-            s.batchHistory := by simp [step, hEligible]
-        exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      · have hNext : (step s (.schedule selection)).1.batchHistory =
-            s.batchHistory := by simp [step, hEligible]
-        exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | recoveryConfirm expectedAttemptId =>
       have hNext : (step s (.recoveryConfirm expectedAttemptId)).1.batchHistory =
           s.batchHistory :=
@@ -2558,27 +2342,6 @@ theorem coreBatchAttemptInvariant_preserved
         (step s (.recoveryConfirm expectedAttemptId)).1 hInvariant
         (by simpa [step] using hHistory)
         hLast hCompleted hNext hActive
-  | schedule selection =>
-      by_cases hEligible : selectionEligible s selection = true
-      · rcases hInvariant with ⟨hBelow, _hActive⟩
-        have hNext :
-            (step s (.schedule selection)).1 =
-              { s with
-                activeMetadata := some (.send s.nextAttempt selection)
-                canonical := { s.canonical with unrepresentedStarted := none }
-                nextAttempt := s.nextAttempt + 1 } := by
-          simp [step, hEligible]
-        rw [hNext]
-        simp only [CoreBatchAttemptInvariant]
-        refine ⟨?_, ?_⟩
-        · exact attemptLedgerBelow_mono s s.nextAttempt (s.nextAttempt + 1)
-            hBelow (Nat.le_succ _)
-        · refine ⟨?_, ?_⟩
-          · trivial
-          · refine ⟨hBelow, ?_⟩
-            intro hScheduled
-            exact selectionEligible_scheduled_batchUnused s selection hEligible hScheduled
-      · simpa [step, hEligible] using hInvariant
   | sendStarted attempt =>
       cases hActive : s.active with
       | none =>
@@ -2749,36 +2512,6 @@ theorem initialState_coreBatchHistoryInvariant :
     initialState]
 
 /--
-有効な schedule は allocator から未使用 attempt を lease し、その counter 以前の
-batch/item attempt を保つ。scheduled batch の未使用 slot と recovery 元 record も、
-lease が作られた時点で確認される。
--/
-theorem coreBatchAttemptInvariant_afterSchedule
-    (s : State) (selection : Selection)
-    (hInvariant : CoreBatchAttemptInvariant s) :
-    CoreBatchAttemptInvariant (step s (.schedule selection)).1 := by
-  by_cases hEligible : selectionEligible s selection = true
-  · rcases hInvariant with ⟨counterBelow, _⟩
-    have hNext :
-        (step s (.schedule selection)).1 =
-          { s with
-            activeMetadata := some (.send s.nextAttempt selection)
-            canonical := { s.canonical with unrepresentedStarted := none }
-            nextAttempt := s.nextAttempt + 1 } := by
-      simp [step, hEligible]
-    rw [hNext]
-    simp only [CoreBatchAttemptInvariant]
-    refine ⟨?_, ?_⟩
-    · exact attemptLedgerBelow_mono s s.nextAttempt (s.nextAttempt + 1)
-        counterBelow (Nat.le_succ _)
-    · refine ⟨?_, ?_⟩
-      · trivial
-      · refine ⟨counterBelow, ?_⟩
-        intro hScheduled
-        exact selectionEligible_scheduled_batchUnused s selection hEligible hScheduled
-  · simpa [step, hEligible] using hInvariant
-
-/--
 counter invariant があれば、未開始 send lease の attempt は batch history・item の
 lastAttempt・completed のどれとも衝突しない。Flow 対応定理の freshness premise を
 allocator state から導く局所補題である。
@@ -2836,8 +2569,6 @@ theorem coreAttemptView_preservedBeforeSendStarted
           simp [step, stepRecoveryConfirm, hLease]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, hLease]
-  | schedule nextSelection =>
-      simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
       by_cases hMatch : startedAttempt = attempt
       · subst startedAttempt
@@ -2877,8 +2608,6 @@ theorem selectedItemPreservedBeforeSendStarted
       cases op <;> simp [step, stepRecoveryConfirm, hLease]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, hLease]
-  | schedule nextSelection =>
-      simp [step, selectionEligible, hLease]
   | sendStarted startedAttempt =>
       by_cases hMatch : startedAttempt = attempt
       · subst startedAttempt
@@ -3044,17 +2773,6 @@ theorem coreBatchHistoryInvariant_reachable
   exact coreBatchHistoryInvariant_alongRun initialState s trace hRun
     initialState_coreBatchAttemptInvariant initialState_coreBatchHistoryInvariant
 
-/-- reachable な未開始 send lease の attempt は Flow ledger と未完了 ID に対して fresh である。 -/
-theorem reachableActiveSendLeaseAttemptFresh
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (hReachable : CoreReachable (fun state => state = initialState) transition s)
-    (hLease : s.active = some (.send attempt selection false)) :
-    Ensemble.Flow.BatchAttemptFreshInFlowState
-        (projectBatchLedgerState s) attempt ∧
-      ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt :=
-  activeSendLeaseAttemptFresh s attempt selection
-    (coreBatchAttemptInvariant_reachable s hReachable) hLease
-
 /-- restart recovery の eligibility 条件は直近 unknown source を要求する。 -/
 theorem batchSourceEligible_restartRecovery_unknown
     (record : Ensemble.Vocabulary.BatchRecord) (source : AttemptId)
@@ -3109,122 +2827,6 @@ theorem batchSourceEligible_operatorResend_sourceAllowed
       Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source :=
   Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed record source hEligible
 
-/--
-recovery / resend selection の eligible 条件から元 record の identity、全 membership、
-source attempt と全 member の現在状態を取り出す。耐久復元の正しさは述べない。
--/
-theorem selectionEligible_recoveryBatchFacts
-    (s : State) (selection : Selection)
-    (hEligible : selectionEligible s selection = true)
-    (hRecovery :
-      selection.cause = .restartRecovery ∨ selection.cause = .operatorResend) :
-    ∃ source record,
-      selection.sourceAttempt = some source ∧
-      s.batchHistory selection.batch = some record ∧
-      record.id = selection.batch ∧
-      selection.ids = record.members.map (·.id) ∧
-      Ensemble.Shared.BatchLedger.ValidBatchMembers record.members ∧
-      batchSourceEligible selection.cause record source = true ∧
-      ∀ member, member ∈ record.members →
-        s.items member.id = some ⟨member.kind, .dispatched⟩ ∧
-        s.lastAttempt member.id = some source := by
-  have hParts := hEligible
-  simp only [selectionEligible, Bool.and_eq_true] at hParts
-  rcases hParts with ⟨hPrefix, hCausePart⟩
-  have hIdsShape : selection.ids ≠ [] ∧ selection.ids.Nodup := by
-    rcases hPrefix with ⟨hPrefix, hNodup⟩
-    rcases hPrefix with ⟨_, hNonempty⟩
-    exact ⟨by simpa using hNonempty, by simpa using hNodup⟩
-  cases hCause : selection.cause with
-  | scheduled =>
-      have hFalse : False := by
-        rcases hRecovery with hRestart | hResend
-        · simp [hCause] at hRestart
-        · simp [hCause] at hResend
-      exact False.elim hFalse
-  | restartRecovery =>
-      have hBranch :
-          batchRecoverySelectionEligible s selection .restartRecovery = true := by
-        simpa [hCause] using hCausePart
-      unfold batchRecoverySelectionEligible at hBranch
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [hSource] at hBranch
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [hSource, hRecord] at hBranch
-          | some record =>
-              simp only [hSource, hRecord, Bool.and_eq_true] at hBranch
-              rcases hBranch with ⟨hBase, hMembersBool⟩
-              rcases hBase with ⟨hIdentityAndIds, hSourceEligible⟩
-              rcases hIdentityAndIds with ⟨hIdentityBool, hIdsBool⟩
-              have hIdentity : record.id = selection.batch := by
-                simpa using hIdentityBool
-              have hIds : record.members.map (·.id) = selection.ids := by
-                simpa using hIdsBool
-              have hMembersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers record.members := by
-                constructor
-                · intro hEmpty
-                  apply hIdsShape.1
-                  have hSelectionEmpty : selection.ids = [] :=
-                    hIds.symm.trans (by simp [hEmpty])
-                  exact hSelectionEmpty
-                · change (record.members.map (·.id)).Nodup
-                  rw [hIds]
-                  exact hIdsShape.2
-              have hMemberFacts :
-                  ∀ member, member ∈ record.members →
-                    s.items member.id = some ⟨member.kind, .dispatched⟩ ∧
-                    s.lastAttempt member.id = some source := by
-                intro member hMember
-                have hFacts := (List.all_eq_true.mp hMembersBool) member hMember
-                simp only [Bool.and_eq_true] at hFacts
-                exact ⟨by simpa using hFacts.1.1, by simpa using hFacts.1.2⟩
-              refine ⟨source, record, rfl, rfl, hIdentity,
-                hIds.symm, hMembersValid, hSourceEligible, hMemberFacts⟩
-  | operatorResend =>
-      have hBranch :
-          batchRecoverySelectionEligible s selection .operatorResend = true := by
-        simpa [hCause] using hCausePart
-      unfold batchRecoverySelectionEligible at hBranch
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [hSource] at hBranch
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [hSource, hRecord] at hBranch
-          | some record =>
-              simp only [hSource, hRecord, Bool.and_eq_true] at hBranch
-              rcases hBranch with ⟨hBase, hMembersBool⟩
-              rcases hBase with ⟨hIdentityAndIds, hSourceEligible⟩
-              rcases hIdentityAndIds with ⟨hIdentityBool, hIdsBool⟩
-              have hIdentity : record.id = selection.batch := by
-                simpa using hIdentityBool
-              have hIds : record.members.map (·.id) = selection.ids := by
-                simpa using hIdsBool
-              have hMembersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers record.members := by
-                constructor
-                · intro hEmpty
-                  apply hIdsShape.1
-                  have hSelectionEmpty : selection.ids = [] :=
-                    hIds.symm.trans (by simp [hEmpty])
-                  exact hSelectionEmpty
-                · change (record.members.map (·.id)).Nodup
-                  rw [hIds]
-                  exact hIdsShape.2
-              have hMemberFacts :
-                  ∀ member, member ∈ record.members →
-                    s.items member.id = some ⟨member.kind, .dispatched⟩ ∧
-                    s.lastAttempt member.id = some source := by
-                intro member hMember
-                have hFacts := (List.all_eq_true.mp hMembersBool) member hMember
-                simp only [Bool.and_eq_true] at hFacts
-                exact ⟨by simpa using hFacts.1.1, by simpa using hFacts.1.2⟩
-              refine ⟨source, record, rfl, rfl, hIdentity,
-                hIds.symm, hMembersValid, hSourceEligible, hMemberFacts⟩
-
 /-- core trace の観測列に指定 observation が含まれる。 -/
 def CoreObserved (trace : List (Event × List CoreObservation))
     (observation : CoreObservation) : Prop :=
@@ -3252,8 +2854,6 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
       | recoveryContinue => simp [step, stepRecoveryConfirm, observations, hLease]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, observations, hLease]
-  | schedule nextSelection =>
-      simp [step, observations, selectionEligible, hLease]
   | sendStarted startedAttempt =>
       by_cases hMatch : startedAttempt = attempt
       · subst startedAttempt
@@ -3411,14 +3011,6 @@ theorem pendingChangeHasObservation
           congrFun
             (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expectedAttemptId).1 id
       exact (hChanged hSame).elim
-  | schedule selection =>
-      by_cases hEligible : selectionEligible s selection
-      · have hSame : (step s (.schedule selection)).1.items id = s.items id := by
-          simp [step, hEligible]
-        exact (hChanged hSame).elim
-      · have hSame : (step s (.schedule selection)).1.items id = s.items id := by
-          simp [step, hEligible]
-        exact (hChanged hSame).elim
   | sendStarted attempt =>
       cases hActive : s.active with
       | none =>
@@ -3677,102 +3269,6 @@ def CoreReleaseIndependent : Prop :=
       after.dispatchHold = before.dispatchHold ∧
       after.attention = before.attention)
 
-/-- schedule は action を返すだけで、dispatch 観測を出さない。 -/
-theorem scheduleDoesNotDispatch (s : State) (selection : Selection) :
-    ∀ id attempt,
-      .flow (.dispatched id attempt) ∉
-        observations (step s (.schedule selection)).2 := by
-  intro id attempt
-  by_cases hEligible : selectionEligible s selection
-  · simp [step, observations, hEligible]
-  · simp [step, observations, hEligible]
-
-/-- 単一 ID の選択可能 batch は Flow state 上でも dispatch 可能である。 -/
-theorem singletonSelectionProjectsEligible
-    (s : State) (batch : Ensemble.Vocabulary.BatchId) (id : EventId)
-    (hEligible : selectionEligible s ⟨[id], .scheduled, batch, none⟩ = true) :
-    Ensemble.Flow.Eligible (projectState s) id := by
-  have hParts :
-      ((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
-        s.stopped = false) ∧
-        stopGatesPermitSelection s ⟨[id], .scheduled, batch, none⟩ = true) ∧
-        s.completed s.nextAttempt = false) ∧
-        (s.batchHistory batch = none ∧
-          selectionItemEligible s .scheduled id = true)) := by
-    simpa [selectionEligible] using hEligible
-  rcases hParts with ⟨hLifecycleCompleted, hItemEligible⟩
-  rcases hLifecycleCompleted with ⟨hLifecycleGate, hCompleted⟩
-  rcases hLifecycleGate with ⟨hLifecycle, _hGatePermission⟩
-  rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
-  rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
-  rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
-  change s.canonical.agentAvailable = true at hAgentAvailable
-  rcases hItemEligible with ⟨_hBatchUnused, hItemEligible⟩
-  cases hLookup : s.items id with
-  | none =>
-      simp [selectionItemEligible, itemEligible, hLookup] at hItemEligible
-  | some item =>
-      have hItemFacts :
-          item.status = .pending ∧
-            ((item.kind = .operatorInput ∨ item.kind = .permissionStall) ∨
-              (s.dispatchHold = false ∧ id ∉ s.canonical.hold.held.map (·.id))) := by
-        simpa [selectionItemEligible, itemEligible, holdExempt, hLookup] using hItemEligible
-      rcases hItemFacts with ⟨hPending, hAllowed⟩
-      have hAllowedFlow :
-          item.kind = .operatorInput ∨ item.kind = .permissionStall ∨
-            (s.dispatchHold = false ∧ id ∉ s.canonical.hold.held.map (·.id)) := by
-        rcases hAllowed with hCommon | hHeld
-        · rcases hCommon with hOperator | hPermission
-          · exact Or.inl hOperator
-          · exact Or.inr (Or.inl hPermission)
-        · exact Or.inr (Or.inr hHeld)
-      refine ⟨item.kind, ?_, ?_, ?_, ?_⟩
-      · cases item with
-        | mk kind status =>
-            change status = .pending at hPending
-            simp [Ensemble.Flow.Pending, projectState, hLookup, hPending]
-      · simp [Ensemble.Flow.LifecycleReady, projectState,
-          hActive, hAgentAvailable, hAttention]
-      · simpa [projectState] using hAllowedFlow
-      · simp [projectState]
-
-/-- 選択可能な batch に含まれる各 ID は、Flow 射影でも個別に eligible である。 -/
-theorem selectionMemberProjectsEligible
-    (s : State) (selection : Selection) (id : EventId)
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled)
-    (hMember : id ∈ selection.ids) :
-    Ensemble.Flow.Eligible (projectState s) id := by
-  have hParts := hEligible
-  simp only [selectionEligible, Bool.and_eq_true] at hParts
-  rcases hParts with ⟨hPrefix, hCauseParts⟩
-  rcases hPrefix with ⟨hPrefix, _hNodup⟩
-  rcases hPrefix with ⟨hPrefix, _hNonempty⟩
-  rcases hPrefix with ⟨hPrefix, hNotAttention⟩
-  rcases hPrefix with ⟨hLifecycle, hGatePermission⟩
-  rw [hScheduled] at hCauseParts
-  simp only [Bool.and_eq_true] at hCauseParts
-  have hAll : selection.ids.all (selectionItemEligible s .scheduled) = true :=
-    hCauseParts.2
-  have hBatchUnused : s.batchHistory selection.batch = none := by
-    simpa using hCauseParts.1.2
-  have hItem : selectionItemEligible s .scheduled id = true :=
-    (List.all_eq_true.mp hAll) id hMember
-  have hGateEmpty : s.stopGates.isEmpty = true := by
-    simpa [stopGatesPermitSelection, hScheduled] using hGatePermission
-  have hNotCompleted : s.completed s.nextAttempt = false := by
-    simpa using hNotAttention
-  rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
-  rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
-  rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
-  change s.canonical.agentAvailable = true at hAgentAvailable
-  have hSingleton :
-      selectionEligible s ⟨[id], .scheduled, selection.batch, none⟩ = true := by
-    unfold selectionEligible
-    simp [stopGatesPermitSelection, hActive, hAgentAvailable, hAttention, hStopped,
-      hGateEmpty, hNotCompleted, hBatchUnused, hItem]
-  exact singletonSelectionProjectsEligible s selection.batch id hSingleton
-
 /--
 core が lease を持つ間、Flow projection 上の lifecycle は ready ではない。
 従って Flow の `SchedulerFair` が前提にする継続 eligibility から、未完了 lease の
@@ -3790,40 +3286,6 @@ theorem activeCoreLeaseExcludesFlowEligibility
       simp [projectState, hActive] at hNoLease
   | reconnect attempt =>
       simp [projectState, hActive] at hNoLease
-
-/--
-選択後の有限 prefix でまだ dispatch / discard されていない限り、batch の各 item は
-最後の core state に pending として残る。prefix 内の event 種や到達可能不変条件は限定しない。
--/
-theorem scheduledBatchMembersRetainedAcrossPrefix
-    (s t : State) (selection : Selection)
-    (trace : List (Event × List CoreObservation))
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled)
-    (hPrefix : CoreRun transition (step s (.schedule selection)).1 trace t)
-    (hNoDispatch :
-      ∀ id, id ∈ selection.ids → ¬ CoreDispatched trace id)
-    (hNoDiscard :
-      ∀ id, id ∈ selection.ids →
-        ¬ CoreObserved trace (.flow (.discarded id))) :
-    ∀ id, id ∈ selection.ids →
-      ∃ kind, Ensemble.Flow.Pending (projectState t) id kind := by
-  intro id hMember
-  have hEligibleMember :=
-    selectionMemberProjectsEligible s selection id hEligible hScheduled hMember
-  rcases hEligibleMember with ⟨kind, hPending, _hReady, _hAllowed, _hWatch⟩
-  have hPendingCore : CorePending s id kind := by
-    simpa [CorePending, Ensemble.Flow.Pending, projectState] using hPending
-  have hPendingLookup : s.items id = some ⟨kind, .pending⟩ := hPendingCore
-  have hPendingScheduled :
-      CorePending (step s (.schedule selection)).1 id kind := by
-    change (step s (.schedule selection)).1.items id = some ⟨kind, .pending⟩
-    simp [step, hEligible, hPendingLookup]
-  have hPendingEnd :=
-    pendingPreservedAlongRun
-      (step s (.schedule selection)).1 t trace id kind hPrefix
-      hPendingScheduled (hNoDispatch id hMember) (hNoDiscard id hMember)
-  exact ⟨kind, (pending_iff_projected t id kind).mp hPendingEnd⟩
 
 /-- item が全て存在すると、filterMap 後の member ID 列も元 ID 列と一致する。 -/
 theorem batchMembers_map_ids_of_present
@@ -3852,769 +3314,6 @@ theorem selectionMembers_map_ids_of_present
     (selectionMembers s selection).map (·.id) = selection.ids := by
   simpa [selectionMembers] using
     batchMembers_map_ids_of_present s selection.ids hPresent
-
-/--
-eligible な schedule から matching start までの未完了 prefix で、Flow batch membership が
-selection の全 ID を一度ずつ含み、各 member は pending のまま残る。
--/
-theorem scheduledBatchPremisesAtUnstartedLeaseEnd
-    (s t : State) (selection : Selection)
-    (trace : List (Event × List CoreObservation))
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled)
-    (hInvariant : CoreBatchAttemptInvariant s)
-    (hPrefix : CoreRun transition (step s (.schedule selection)).1 trace t)
-    (hNoStart : NoMatchingSendStarted trace s.nextAttempt) :
-    ∃ members,
-      selectionMembers t selection = members ∧
-      selection.ids = members.map (·.id) ∧
-      Ensemble.Shared.BatchLedger.ValidBatchMembers members ∧
-      ∀ member, member ∈ members →
-        t.items member.id = some ⟨member.kind, .pending⟩ := by
-  have hInvariantStart :
-      CoreBatchAttemptInvariant (step s (.schedule selection)).1 :=
-    coreBatchAttemptInvariant_afterSchedule s selection hInvariant
-  have hLease :
-      (step s (.schedule selection)).1.active =
-        some (.send s.nextAttempt selection false) := by
-    simp [step, hEligible]
-  have hNoObservations :=
-    unstartedLeasePrefixHasNoSelectedDispatchOrDiscard
-      (step s (.schedule selection)).1 t trace s.nextAttempt selection
-      hPrefix hInvariantStart hLease hNoStart
-  have hRetained :=
-    scheduledBatchMembersRetainedAcrossPrefix
-      s t selection trace hEligible hScheduled hPrefix
-      (by
-        intro id hMember
-        exact (hNoObservations id hMember).1)
-      (by
-        intro id hMember
-        exact (hNoObservations id hMember).2)
-  have hShape :=
-    selectionEligible_scheduled_shape s selection hEligible hScheduled
-  rcases hShape with ⟨hNonempty, hNodup, _hPresentAtSelection⟩
-  have hPresentAtEnd :
-      ∀ id, id ∈ selection.ids → t.items id ≠ none := by
-    intro id hMember
-    obtain ⟨kind, hPending⟩ := hRetained id hMember
-    have hCorePending :
-        CorePending t id kind :=
-      (pending_iff_projected t id kind).mpr hPending
-    change t.items id = some ⟨kind, .pending⟩ at hCorePending
-    rw [hCorePending]
-    simp
-  let members := selectionMembers t selection
-  have hMembersIds :
-      members.map (·.id) = selection.ids :=
-    selectionMembers_map_ids_of_present t selection hPresentAtEnd
-  have hMembersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers members := by
-    constructor
-    · intro hEmpty
-      apply hNonempty
-      have hEq := hMembersIds
-      rw [hEmpty] at hEq
-      simpa using hEq.symm
-    · change (members.map (·.id)).Nodup
-      rw [hMembersIds]
-      exact hNodup
-  have hMembersPending :
-      ∀ member, member ∈ members →
-        t.items member.id = some ⟨member.kind, .pending⟩ := by
-    intro member hMember
-    unfold members selectionMembers at hMember
-    rcases List.mem_filterMap.mp hMember with ⟨id, hId, hMapped⟩
-    cases hItem : t.items id with
-    | none =>
-        simp [hItem] at hMapped
-    | some item =>
-        have hPending := hRetained id hId
-        rcases hPending with ⟨kind, hFlowPending⟩
-        have hCorePending :
-            t.items id = some ⟨kind, .pending⟩ :=
-          (pending_iff_projected t id kind).mp hFlowPending
-        rw [hItem] at hCorePending
-        injection hCorePending with hItemEq
-        subst item
-        simp [hItem] at hMapped
-        cases hMapped
-        simpa using hItem
-  refine ⟨members, rfl, ?_, hMembersValid, hMembersPending⟩
-  exact hMembersIds.symm
-
-/--
-reachable state で eligible な通常 batch を schedule した後、matching sendStarted 前の任意 prefix
-を通った局所区間は、reachable ledger invariant から Flow batch transition へ対応する。
--/
-theorem reachableScheduledBatchSendStartedCorresponds
-    (s t : State) (selection : Selection)
-    (trace : List (Event × List CoreObservation))
-    (hReachable : CoreReachable (fun state => state = initialState) transition s)
-    (hEligible : selectionEligible s selection = true)
-    (hScheduled : selection.cause = .scheduled)
-    (hPrefix : CoreRun transition (step s (.schedule selection)).1 trace t)
-    (hNoStart : NoMatchingSendStarted trace s.nextAttempt) :
-    ∃ members,
-      flowBatchEvent t selection s.nextAttempt =
-        .batchSendStarted selection.batch members s.nextAttempt ∧
-      projectObservations (observations (step t (.sendStarted s.nextAttempt)).2) =
-        Ensemble.Flow.BatchMemberObservations members s.nextAttempt ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState t)
-        (.batchSendStarted selection.batch members s.nextAttempt)
-        (Ensemble.Flow.BatchMemberObservations members s.nextAttempt)
-        (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState t) selection.batch members s.nextAttempt) ∧
-      (∀ member, member ∈ members →
-        (Ensemble.Flow.batchSendStartedState
-            (projectBatchLedgerState t) selection.batch members s.nextAttempt).items
-            member.id = (step t (.sendStarted s.nextAttempt)).1.items member.id ∧
-          (Ensemble.Flow.batchSendStartedState
-              (projectBatchLedgerState t) selection.batch members s.nextAttempt).lastAttempt
-            member.id = (step t (.sendStarted s.nextAttempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState t) selection.batch members s.nextAttempt).batchHistory =
-        (step t (.sendStarted s.nextAttempt)).1.batchHistory := by
-  have hInvariant := coreBatchAttemptInvariant_reachable s hReachable
-  have hInvariantStart :=
-    coreBatchAttemptInvariant_afterSchedule s selection hInvariant
-  have hLeaseStart :
-      (step s (.schedule selection)).1.active =
-        some (.send s.nextAttempt selection false) := by
-    simp [step, hEligible]
-  have hEnd :=
-    coreBatchAttemptInvariant_alongUnstartedPrefix
-      (step s (.schedule selection)).1 t trace s.nextAttempt selection
-      hPrefix hInvariantStart hLeaseStart hNoStart
-  rcases hEnd with ⟨hInvariantEnd, hLeaseEnd⟩
-  have hReachableEnd : CoreReachable
-      (fun state => state = initialState) transition t := by
-    have hScheduleRun :
-        CoreRun transition s
-          [(.schedule selection,
-            observations (step s (.schedule selection)).2)]
-          (step s (.schedule selection)).1 := by
-      have hSchedule :
-          transition s (.schedule selection)
-            (observations (step s (.schedule selection)).2)
-            (step s (.schedule selection)).1 := by
-        simp [transition]
-      exact CoreRun.cons hSchedule (CoreRun.nil _)
-    have hWholeRun :=
-      coreRun_append hScheduleRun hPrefix
-    exact coreReachable_alongRun
-      (fun state => state = initialState) s t
-      ([ (.schedule selection,
-          observations (step s (.schedule selection)).2) ] ++ trace)
-      hReachable hWholeRun
-  have hHistoryUnique := coreBatchHistoryInvariant_reachable t hReachableEnd
-  have hFresh :=
-    reachableActiveSendLeaseAttemptFresh t s.nextAttempt selection
-      hReachableEnd hLeaseEnd
-  have hMembersPremises :=
-    scheduledBatchPremisesAtUnstartedLeaseEnd
-      s t selection trace hEligible hScheduled hInvariant hPrefix hNoStart
-  obtain ⟨members, hMembers, hIds, hMembersValid, hMembersPending⟩ :=
-    hMembersPremises
-  rcases hInvariantEnd with ⟨_counter, hActiveInvariant⟩
-  rw [hLeaseEnd] at hActiveInvariant
-  rcases hActiveInvariant with
-    ⟨_allocated, _priorLedger, hBatchUnused⟩
-  have hBatchUnused := hBatchUnused hScheduled
-  have hCorrespondence :=
-    scheduledBatchSendStartedCorresponds t s.nextAttempt selection members
-      hLeaseEnd hScheduled hMembers hIds hHistoryUnique hBatchUnused
-      hMembersValid hFresh.2 hFresh.1 hMembersPending
-  exact ⟨members, hCorrespondence.1, hCorrespondence.2.1,
-    hCorrespondence.2.2.1, hCorrespondence.2.2.2.1,
-    hCorrespondence.2.2.2.2⟩
-
-/--
-選択前の継続 eligibility に対する selection 弱公平性と、選択後の active lease に対する
-実行層の matching `sendStarted` 応答を分けて仮定すると、対象 ID の dispatch observation
-が有限時点で得られる。実行層応答は shutdown が入る前の非停止区間に限る前提とし、
-shutdown trace には進行性の結論を当てない。reachable な一段 batch 対応から observation
-を導き、dispatch 自体は前提にしない。停止時の lease・item 保持と、停止後 event の受理可否
-は別の局所安全性として示す。無限 stutter は各進行前提に反する。sendResult は一回の dispatch
-には不要だが、lease 解放後の後続 dispatch の進行には別の前提が要る。provider の受理・
-配送成功や全 trace refinement は主張しない。
--/
-theorem conditionalCoreEventualDispatch
-    (run : CoreInfiniteExecution)
-    (hValid : CoreInfiniteExecutionValid run)
-    (hInitial : run.state 0 = initialState)
-    (id : EventId) (n : Nat)
-    (hFair : CoreSelectionWeaklyFair run id)
-    (hStartResponse : CoreSendStartedEventuallyResponds run)
-    (hEligibleUntilSelection : CoreSelectionEnabledUntilSelected run n id) :
-    ∃ m, n ≤ m ∧ CoreFlowDispatchAt run m id := by
-  obtain ⟨selectedAt, hSelectedAt, selection, hEvent, hCause, hMember,
-    hSelectionEligible⟩ :=
-    hFair n hEligibleUntilSelection
-  have hReachSelected : CoreReachable
-      (fun state => state = initialState) transition (run.state selectedAt) := by
-    have hInitialReach : CoreReachable
-        (fun state => state = initialState) transition (run.state 0) := by
-      rw [hInitial]
-      exact ⟨initialState, [], rfl, CoreRun.nil _⟩
-    have hPrefix :=
-      coreExecutionPrefixIsRun run hValid 0 selectedAt
-    have hReach :=
-      coreReachable_alongRun
-        (fun state => state = initialState)
-        (run.state 0) (run.state selectedAt)
-        (coreExecutionPrefix run 0 selectedAt)
-        hInitialReach (by simpa using hPrefix)
-    simpa using hReach
-  have hScheduleStep :
-      transition (run.state selectedAt) (.schedule selection)
-        (run.observations selectedAt) (run.state (selectedAt + 1)) := by
-    simpa [hEvent] using hValid selectedAt
-  have hScheduleState :
-      run.state (selectedAt + 1) =
-        (step (run.state selectedAt) (.schedule selection)).1 :=
-    (show
-      (run.state (selectedAt + 1) =
-          (step (run.state selectedAt) (.schedule selection)).1) ∧
-        run.observations selectedAt =
-          observations (step (run.state selectedAt) (.schedule selection)).2
-      from by simpa [transition] using hScheduleStep).1
-  have hStartLease :
-      (run.state (selectedAt + 1)).active =
-        some (.send (run.state selectedAt).nextAttempt selection false) := by
-    rw [hScheduleState]
-    simp [step, hSelectionEligible]
-  have hSelectionRunning :
-      (run.state selectedAt).stopped = false := by
-    cases hStopped : (run.state selectedAt).stopped with
-    | false => rfl
-    | true => simp [selectionEligible, hStopped] at hSelectionEligible
-  have hLeaseRunning :
-      (run.state (selectedAt + 1)).stopped = false := by
-    rw [hScheduleState]
-    simp [step, hSelectionEligible, hSelectionRunning]
-  have _hStartAction :
-      Effect.action (.startSend (run.state selectedAt).nextAttempt selection) ∈
-        (step (run.state selectedAt) (.schedule selection)).2 := by
-    simp [step, hSelectionEligible]
-  obtain ⟨delay, hStartedAt, hNoEarlier, _hRunningUntilStart⟩ :=
-    hStartResponse (selectedAt + 1) (run.state selectedAt).nextAttempt
-      selection hStartLease hLeaseRunning
-  let attempt := (run.state selectedAt).nextAttempt
-  let sendStartAt := selectedAt + 1 + delay
-  have hPrefix :=
-    coreExecutionPrefixIsRun run hValid (selectedAt + 1) delay
-  have hPrefixNoStart :
-      NoMatchingSendStarted
-        (coreExecutionPrefix run (selectedAt + 1) delay) attempt := by
-    intro entry hEntry
-    exact coreExecutionPrefixHasNoEarlierMatchingStart
-      run (selectedAt + 1) delay attempt hNoEarlier entry hEntry
-  have hFinalEvent : run.event sendStartAt = .sendStarted attempt := by
-    simpa [sendStartAt, attempt, Nat.add_assoc] using hStartedAt
-  have hFinalStep :
-      transition (run.state sendStartAt) (.sendStarted attempt)
-        (run.observations sendStartAt) (run.state (sendStartAt + 1)) := by
-    simpa [hFinalEvent] using hValid sendStartAt
-  have hPrefixFromScheduled :
-      CoreRun transition (step (run.state selectedAt) (.schedule selection)).1
-        (coreExecutionPrefix run (selectedAt + 1) delay)
-        (run.state sendStartAt) := by
-    rw [← hScheduleState]
-    simpa [sendStartAt] using hPrefix
-  obtain ⟨members, hBatchEvent, hBatchObservations, _hBatchStep,
-    _hMemberState, _hHistory⟩ :=
-    reachableScheduledBatchSendStartedCorresponds
-      (run.state selectedAt) (run.state sendStartAt) selection
-      (coreExecutionPrefix run (selectedAt + 1) delay)
-      hReachSelected hSelectionEligible hCause hPrefixFromScheduled hPrefixNoStart
-  have hShape :=
-    scheduledBatchPremisesAtUnstartedLeaseEnd
-      (run.state selectedAt) (run.state sendStartAt) selection
-      (coreExecutionPrefix run (selectedAt + 1) delay)
-      hSelectionEligible hCause
-      (coreBatchAttemptInvariant_reachable
-        (run.state selectedAt) hReachSelected)
-      hPrefixFromScheduled hPrefixNoStart
-  obtain ⟨shapeMembers, hShapeMembers, hShapeIds, _hValidMembers, _hPending⟩ :=
-    hShape
-  have hBatchMembers : shapeMembers = members := by
-    have hEventShape := hBatchEvent
-    simp [flowBatchEvent, hCause] at hEventShape
-    exact hShapeMembers.symm.trans hEventShape
-  have hBatchIds : selection.ids = members.map (·.id) := by
-    calc
-      selection.ids = shapeMembers.map (·.id) := hShapeIds
-      _ = members.map (·.id) := by rw [hBatchMembers]
-  have hMemberInBatch : id ∈ members.map (·.id) := by
-    rw [← hBatchIds]
-    exact hMember
-  obtain ⟨member, hMemberPresent, hMemberId⟩ :=
-    List.mem_map.mp hMemberInBatch
-  have hBatchObservation :
-      .dispatched id attempt ∈
-        Ensemble.Flow.BatchMemberObservations members attempt := by
-    unfold Ensemble.Flow.BatchMemberObservations
-    exact List.mem_map.mpr ⟨member, hMemberPresent, by simp [hMemberId]⟩
-  have hFinalObservations :
-      run.observations sendStartAt =
-        observations (step (run.state sendStartAt) (.sendStarted attempt)).2 :=
-    (show
-      (run.state (sendStartAt + 1) =
-          (step (run.state sendStartAt) (.sendStarted attempt)).1) ∧
-        run.observations sendStartAt =
-          observations (step (run.state sendStartAt) (.sendStarted attempt)).2
-      from by simpa [transition] using hFinalStep).2
-  have hDispatchAt :
-      .dispatched id attempt ∈
-        projectObservations (run.observations sendStartAt) := by
-    rw [hFinalObservations, hBatchObservations]
-    exact hBatchObservation
-  refine ⟨sendStartAt, ?_, attempt, hDispatchAt⟩
-  dsimp [sendStartAt]
-  omega
-
-/--
-到達可能 state で eligible な recovery selection を行い、matching sendStarted 前に任意の有限
-prefix を通った区間は、同一 record の全 member を Flow recovery batch event に対応させる。
-source attempt・membership・member 状態は selection guard と prefix preservation から導く。
--/
-theorem reachableRecoveryBatchSendStartedCorresponds
-    (s t : State) (selection : Selection)
-    (trace : List (Event × List CoreObservation))
-    (hReachable : CoreReachable (fun state => state = initialState) transition s)
-    (hEligible : selectionEligible s selection = true)
-    (hRestart : selection.cause = .restartRecovery)
-    (hPrefix : CoreRun transition (step s (.schedule selection)).1 trace t)
-    (hNoStart : NoMatchingSendStarted trace s.nextAttempt) :
-    ∃ source record,
-      flowBatchEvent t selection s.nextAttempt =
-        .batchRecoverySendStarted selection.batch source s.nextAttempt
-          .processRestartNotice ∧
-      List.Perm
-        (projectObservations (observations (step t (.sendStarted s.nextAttempt)).2))
-        (Ensemble.Flow.BatchMemberObservations record.members s.nextAttempt) ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState t)
-        (.batchRecoverySendStarted selection.batch source s.nextAttempt
-          .processRestartNotice)
-        (projectObservations (observations (step t (.sendStarted s.nextAttempt)).2))
-        (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState t) selection.batch record s.nextAttempt) ∧
-      (∀ member, member ∈ record.members →
-        (Ensemble.Flow.batchRecoverySendStartedState
-            (projectBatchLedgerState t) selection.batch record s.nextAttempt).items
-            member.id = (step t (.sendStarted s.nextAttempt)).1.items member.id ∧
-          (Ensemble.Flow.batchRecoverySendStartedState
-              (projectBatchLedgerState t) selection.batch record s.nextAttempt).lastAttempt
-            member.id = (step t (.sendStarted s.nextAttempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState t) selection.batch record s.nextAttempt).batchHistory =
-        (step t (.sendStarted s.nextAttempt)).1.batchHistory := by
-  obtain ⟨source, record, hSourceSelection, hRecord, hIdentity, hIds,
-    hMembersValid, hSourceEligible, hMemberFacts⟩ :=
-    selectionEligible_recoveryBatchFacts s selection hEligible
-      (Or.inl hRestart)
-  have hSourceEligibleRestart :
-      batchSourceEligible .restartRecovery record source = true := by
-    simpa [hRestart] using hSourceEligible
-  have hSourceUnknown :
-      Ensemble.Flow.LastUnknownBatchAttemptNotOperatorResend record source :=
-    batchSourceEligible_restartRecovery_unknown record source hSourceEligibleRestart
-  let leased := (step s (.schedule selection)).1
-  have hLeaseStart :
-      leased.active = some (.send s.nextAttempt selection false) := by
-    simp [leased, step, hEligible]
-  have hReachableStart : CoreReachable
-      (fun state => state = initialState) transition leased := by
-    have hSchedule :
-        transition s (.schedule selection)
-          (observations (step s (.schedule selection)).2) leased := by
-      simp [transition, leased]
-    have hScheduleRun :
-        CoreRun transition s
-          [(.schedule selection, observations (step s (.schedule selection)).2)] leased :=
-      CoreRun.cons hSchedule (CoreRun.nil _)
-    exact coreReachable_alongRun
-      (fun state => state = initialState) s leased
-      [(.schedule selection, observations (step s (.schedule selection)).2)]
-      hReachable hScheduleRun
-  have hInvariantStart :=
-    coreBatchAttemptInvariant_reachable leased hReachableStart
-  have hPrefixInvariant :=
-    coreBatchAttemptInvariant_alongUnstartedPrefix
-      leased t trace s.nextAttempt selection hPrefix hInvariantStart
-      hLeaseStart hNoStart
-  have hLeaseEnd :
-      t.active = some (.send s.nextAttempt selection false) :=
-    hPrefixInvariant.2
-  have hReachableEnd : CoreReachable
-      (fun state => state = initialState) transition t := by
-    have hSchedule :
-        transition s (.schedule selection)
-          (observations (step s (.schedule selection)).2) leased := by
-      simp [transition, leased]
-    have hScheduleRun :
-        CoreRun transition s
-          [(.schedule selection, observations (step s (.schedule selection)).2)] leased :=
-      CoreRun.cons hSchedule (CoreRun.nil _)
-    exact coreReachable_alongRun
-      (fun state => state = initialState) s t
-      ([ (.schedule selection, observations (step s (.schedule selection)).2) ] ++ trace)
-      hReachable (coreRun_append hScheduleRun hPrefix)
-  have hHistoryUnique := coreBatchHistoryInvariant_reachable t hReachableEnd
-  have hFresh :=
-    reachableActiveSendLeaseAttemptFresh t s.nextAttempt selection hReachableEnd hLeaseEnd
-  have hRecordEnd : t.batchHistory selection.batch = some record := by
-    have hFirstMemberExists : ∃ member, member ∈ record.members := by
-      cases hMembers : record.members with
-      | nil => exact False.elim (hMembersValid.1 hMembers)
-      | cons first rest => exact ⟨first, by simp⟩
-    obtain ⟨first, hFirst⟩ := hFirstMemberExists
-    have hFirstSelected : first.id ∈ selection.ids := by
-      rw [hIds]
-      exact List.mem_map.mpr ⟨first, hFirst, rfl⟩
-    have hFirstPresent : leased.items first.id ≠ none := by
-      have hItem := (hMemberFacts first hFirst).1
-      simp [leased, step, hEligible, hItem]
-    have hPreserved :=
-      unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-        leased t trace s.nextAttempt selection first.id hPrefix hLeaseStart
-        hNoStart hFirstSelected hFirstPresent
-    have hScheduleHistory : leased.batchHistory = s.batchHistory := by
-      simp [leased, step, hEligible]
-    rw [hPreserved.2.1, hScheduleHistory]
-    exact hRecord
-  have hMemberFactsEnd :
-      ∀ member, member ∈ record.members →
-        t.items member.id = some ⟨member.kind, .dispatched⟩ ∧
-        t.lastAttempt member.id = some source := by
-    intro member hMember
-    have hSelected : member.id ∈ selection.ids := by
-      rw [hIds]
-      exact List.mem_map.mpr ⟨member, hMember, rfl⟩
-    have hItemAtSchedule : leased.items member.id ≠ none := by
-      have hItem := (hMemberFacts member hMember).1
-      simp [leased, step, hEligible, hItem]
-    have hPreserved :=
-      unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-        leased t trace s.nextAttempt selection member.id hPrefix hLeaseStart
-        hNoStart hSelected hItemAtSchedule
-    have hItemAtEnd :
-        t.items member.id = s.items member.id := by
-      rw [hPreserved.1]
-      simp [leased, step, hEligible]
-    have hLastAtEnd : t.lastAttempt = s.lastAttempt := by
-      rw [hPreserved.2.2.1]
-      simp [leased, step, hEligible]
-    rw [hItemAtEnd]
-    exact ⟨(hMemberFacts member hMember).1,
-      by rw [hLastAtEnd]; exact (hMemberFacts member hMember).2⟩
-  have hRecordUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record :=
-    hHistoryUnique selection.batch record hRecordEnd
-  have hCorrespondence :=
-    recoveryBatchSendStartedCorresponds
-      t s.nextAttempt source selection record hLeaseEnd hRestart
-      (by simpa using hSourceSelection) hRecordEnd hIdentity hIds
-      hMembersValid hRecordUnique hSourceUnknown
-      (fun member hMember => (hMemberFactsEnd member hMember).2)
-      (fun member hMember => (hMemberFactsEnd member hMember).1)
-      hHistoryUnique hFresh.2 hFresh.1
-  exact ⟨source, record, hCorrespondence.1, hCorrespondence.2.1,
-    hCorrespondence.2.2.1, hCorrespondence.2.2.2.1,
-    hCorrespondence.2.2.2.2⟩
-
-/--
-到達可能 state で eligible な明示 operator resend も、matching sendStarted 前の任意の有限
-prefix を通して、同じ logical batch 全体の Flow operator-resend event に対応する。
--/
-theorem reachableOperatorResendBatchSendStartedCorresponds
-    (s t : State) (selection : Selection)
-    (trace : List (Event × List CoreObservation))
-    (hReachable : CoreReachable (fun state => state = initialState) transition s)
-    (hEligible : selectionEligible s selection = true)
-    (hResend : selection.cause = .operatorResend)
-    (hPrefix : CoreRun transition (step s (.schedule selection)).1 trace t)
-    (hNoStart : NoMatchingSendStarted trace s.nextAttempt) :
-    ∃ source record,
-      flowBatchEvent t selection s.nextAttempt =
-        .batchOperatorResendStarted selection.batch source s.nextAttempt ∧
-      List.Perm
-        (projectObservations (observations (step t (.sendStarted s.nextAttempt)).2))
-        (Ensemble.Flow.BatchMemberObservations record.members s.nextAttempt) ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState t)
-        (.batchOperatorResendStarted selection.batch source s.nextAttempt)
-        (projectObservations (observations (step t (.sendStarted s.nextAttempt)).2))
-        (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState t) selection.batch record s.nextAttempt) ∧
-      (∀ member, member ∈ record.members →
-        (Ensemble.Flow.batchOperatorResendStartedState
-            (projectBatchLedgerState t) selection.batch record s.nextAttempt).items
-            member.id = (step t (.sendStarted s.nextAttempt)).1.items member.id ∧
-          (Ensemble.Flow.batchOperatorResendStartedState
-              (projectBatchLedgerState t) selection.batch record s.nextAttempt).lastAttempt
-            member.id = (step t (.sendStarted s.nextAttempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState t) selection.batch record s.nextAttempt).batchHistory =
-        (step t (.sendStarted s.nextAttempt)).1.batchHistory := by
-  obtain ⟨source, record, hSourceSelection, hRecord, hIdentity, hIds,
-    hMembersValid, hSourceEligible, hMemberFacts⟩ :=
-    selectionEligible_recoveryBatchFacts s selection hEligible
-      (Or.inr hResend)
-  have hSourceEligibleResend :
-      batchSourceEligible .operatorResend record source = true := by
-    simpa [hResend] using hSourceEligible
-  have hSourceAllowed :
-      Ensemble.Shared.BatchLedger.LastUnknownBatchAttempt record source ∨
-        Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source :=
-    batchSourceEligible_operatorResend_sourceAllowed record source hSourceEligibleResend
-  let leased := (step s (.schedule selection)).1
-  have hLeaseStart :
-      leased.active = some (.send s.nextAttempt selection false) := by
-    simp [leased, step, hEligible]
-  have hReachableStart : CoreReachable
-      (fun state => state = initialState) transition leased := by
-    have hSchedule :
-        transition s (.schedule selection)
-          (observations (step s (.schedule selection)).2) leased := by
-      simp [transition, leased]
-    have hScheduleRun :
-        CoreRun transition s
-          [(.schedule selection, observations (step s (.schedule selection)).2)] leased :=
-      CoreRun.cons hSchedule (CoreRun.nil _)
-    exact coreReachable_alongRun
-      (fun state => state = initialState) s leased
-      [(.schedule selection, observations (step s (.schedule selection)).2)]
-      hReachable hScheduleRun
-  have hInvariantStart :=
-    coreBatchAttemptInvariant_reachable leased hReachableStart
-  have hPrefixInvariant :=
-    coreBatchAttemptInvariant_alongUnstartedPrefix
-      leased t trace s.nextAttempt selection hPrefix hInvariantStart
-      hLeaseStart hNoStart
-  have hLeaseEnd :
-      t.active = some (.send s.nextAttempt selection false) :=
-    hPrefixInvariant.2
-  have hReachableEnd : CoreReachable
-      (fun state => state = initialState) transition t := by
-    have hSchedule :
-        transition s (.schedule selection)
-          (observations (step s (.schedule selection)).2) leased := by
-      simp [transition, leased]
-    have hScheduleRun :
-        CoreRun transition s
-          [(.schedule selection, observations (step s (.schedule selection)).2)] leased :=
-      CoreRun.cons hSchedule (CoreRun.nil _)
-    exact coreReachable_alongRun
-      (fun state => state = initialState) s t
-      ([ (.schedule selection, observations (step s (.schedule selection)).2) ] ++ trace)
-      hReachable (coreRun_append hScheduleRun hPrefix)
-  have hHistoryUnique := coreBatchHistoryInvariant_reachable t hReachableEnd
-  have hFresh :=
-    reachableActiveSendLeaseAttemptFresh t s.nextAttempt selection hReachableEnd hLeaseEnd
-  have hRecordEnd : t.batchHistory selection.batch = some record := by
-    have hFirstMemberExists : ∃ member, member ∈ record.members := by
-      cases hMembers : record.members with
-      | nil => exact False.elim (hMembersValid.1 hMembers)
-      | cons first rest => exact ⟨first, by simp⟩
-    obtain ⟨first, hFirst⟩ := hFirstMemberExists
-    have hFirstSelected : first.id ∈ selection.ids := by
-      rw [hIds]
-      exact List.mem_map.mpr ⟨first, hFirst, rfl⟩
-    have hFirstPresent : leased.items first.id ≠ none := by
-      have hItem := (hMemberFacts first hFirst).1
-      simp [leased, step, hEligible, hItem]
-    have hPreserved :=
-      unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-        leased t trace s.nextAttempt selection first.id hPrefix hLeaseStart
-        hNoStart hFirstSelected hFirstPresent
-    have hScheduleHistory : leased.batchHistory = s.batchHistory := by
-      simp [leased, step, hEligible]
-    rw [hPreserved.2.1, hScheduleHistory]
-    exact hRecord
-  have hMemberFactsEnd :
-      ∀ member, member ∈ record.members →
-        t.items member.id = some ⟨member.kind, .dispatched⟩ ∧
-        t.lastAttempt member.id = some source := by
-    intro member hMember
-    have hSelected : member.id ∈ selection.ids := by
-      rw [hIds]
-      exact List.mem_map.mpr ⟨member, hMember, rfl⟩
-    have hItemAtSchedule : leased.items member.id ≠ none := by
-      have hItem := (hMemberFacts member hMember).1
-      simp [leased, step, hEligible, hItem]
-    have hPreserved :=
-      unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-        leased t trace s.nextAttempt selection member.id hPrefix hLeaseStart
-        hNoStart hSelected hItemAtSchedule
-    have hItemAtEnd :
-        t.items member.id = s.items member.id := by
-      rw [hPreserved.1]
-      simp [leased, step, hEligible]
-    have hLastAtEnd : t.lastAttempt = s.lastAttempt := by
-      rw [hPreserved.2.2.1]
-      simp [leased, step, hEligible]
-    rw [hItemAtEnd]
-    exact ⟨(hMemberFacts member hMember).1,
-      by rw [hLastAtEnd]; exact (hMemberFacts member hMember).2⟩
-  have hRecordUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record :=
-    hHistoryUnique selection.batch record hRecordEnd
-  have hCorrespondence :=
-    operatorResendBatchSendStartedCorresponds
-      t s.nextAttempt source selection record hLeaseEnd hResend
-      (by simpa using hSourceSelection) hRecordEnd hIdentity hIds
-      hMembersValid hRecordUnique hSourceAllowed
-      (fun member hMember => (hMemberFactsEnd member hMember).2)
-      (fun member hMember => (hMemberFactsEnd member hMember).1)
-      hHistoryUnique hFresh.2 hFresh.1
-  exact ⟨source, record, hCorrespondence.1, hCorrespondence.2.1,
-    hCorrespondence.2.2.1, hCorrespondence.2.2.2.1,
-    hCorrespondence.2.2.2.2⟩
-
-/--
-完了した batch 区間では、各構成 ID が開始前に Flow eligible であり、同じ attempt の
-dispatch 観測を受け、終了 state で dispatched と記録される。これは batch 一括の観測・
-状態対応であり、Flow `ScheduledDispatches` の複数遷移分解や trace refinement ではない。
--/
-theorem completedBatchDispatchCorresponds
-    (s t : State) (selection : Selection) (attempt : AttemptId)
-    (projectedObs : List Ensemble.Flow.Observation)
-    (hInterval :
-      CompletedBatchDispatchInterval s selection attempt t projectedObs) :
-    (projectState t).lease = some (.send attempt) ∧
-      projectedObs = (selection.ids.map fun id => .dispatched id attempt) ∧
-      ∀ id, id ∈ selection.ids →
-        ∃ kind,
-          Ensemble.Flow.Eligible (projectState s) id ∧
-          .dispatched id attempt ∈ projectedObs ∧
-          (projectState s).items id = some ⟨kind, .pending⟩ ∧
-          (projectState t).items id = some ⟨kind, .dispatched⟩ ∧
-          (projectState t).lastAttempt id = some attempt := by
-  rcases hInterval with
-    ⟨hAttempt, hScheduled, hSelection, middle, scheduleObs, startObs,
-      hSchedule, hStarted, hProjection⟩
-  have hNodup : selection.ids.Nodup := by
-    have hParts := hSelection
-    simp only [selectionEligible, Bool.and_eq_true] at hParts
-    simpa using hParts.1.2
-  subst attempt
-  simp [transition, step, hSelection] at hSchedule
-  rcases hSchedule with ⟨rfl, hScheduleObs⟩
-  simp [transition, step] at hStarted
-  rcases hStarted with ⟨rfl, hStartedObs⟩
-  have hScheduleProjection :
-      projectObservations scheduleObs = [] := by
-    rw [hScheduleObs]
-    simp [observations, projectObservations]
-  have hStartedProjection :
-      projectObservations startObs =
-        selection.ids.map fun id => .dispatched id s.nextAttempt := by
-    rw [hStartedObs]
-    exact projectSendStartedBatchObservations s selection s.nextAttempt
-  have hProjectedObs :
-      projectedObs =
-        selection.ids.map fun id => .dispatched id s.nextAttempt := by
-    calc
-      projectedObs = projectObservations (scheduleObs ++ startObs) := hProjection
-      _ = projectObservations scheduleObs ++ projectObservations startObs :=
-        projectObservations_append scheduleObs startObs
-      _ = selection.ids.map fun id => .dispatched id s.nextAttempt := by
-        rw [hScheduleProjection, hStartedProjection]
-        rfl
-  refine ⟨?_, hProjectedObs, ?_⟩
-  · simp [projectState]
-  · intro id hMember
-    have hEligibleMember :=
-      selectionMemberProjectsEligible s selection id hSelection hScheduled hMember
-    rcases hEligibleMember with
-      ⟨kind, hPending, hReady, hAllowed, hWatch⟩
-    have hPendingCore : s.items id = some ⟨kind, .pending⟩ := by
-      simpa [Ensemble.Flow.Pending, projectState] using hPending
-    let scheduledState : State :=
-      { s with
-        activeMetadata := some (.send s.nextAttempt selection)
-        canonical := { s.canonical with unrepresentedStarted := none }
-        nextAttempt := s.nextAttempt + 1 }
-    have hPendingScheduled : scheduledState.items id = some ⟨kind, .pending⟩ := by
-      simp [scheduledState, hPendingCore]
-    have hMarked :=
-      markDispatchedMarksListed
-        scheduledState selection.ids s.nextAttempt id kind hNodup hMember
-        hPendingScheduled
-    refine ⟨kind, ?_, ?_, hPending, ?_, ?_⟩
-    · exact ⟨kind, hPending, hReady, hAllowed, hWatch⟩
-    · rw [hProjectedObs]
-      exact List.mem_map.mpr ⟨id, hMember, rfl⟩
-    · simpa [projectState, step, hSelection, hScheduled, scheduledState,
-        recordBatchStart, recordDispatchCausePreservesItems] using hMarked.1
-    · simpa [projectState, step, hSelection, hScheduled, scheduledState,
-        recordBatchStart, recordDispatchCausePreservesLastAttempt] using hMarked.2
-
-/--
-単一 ID の選択から対応 attempt の sendStarted まで完了した隣接区間は、Flow の
-`.schedule id` による dispatch 観測と、lease・item・lastAttempt の対応を持つ。
-前提は選択可能性と attempt の一致だけであり、dispatch 観測や結論の state 値は仮定しない。
-この結果は完了区間に限られ、batch 分解・未完了区間・無限待機・公平性の移送は含まない。
--/
-theorem completedSingletonDispatchCorresponds
-    (s t : State) (id : EventId) (attempt : AttemptId)
-    (projectedObs : List Ensemble.Flow.Observation)
-    (hInterval :
-      CompletedSingletonDispatchInterval s id attempt t projectedObs) :
-    Ensemble.Flow.Eligible (projectState s) id ∧
-      projectedObs = [.dispatched id attempt] ∧
-      (projectState t).lease = some (.send attempt) ∧
-      ∃ kind,
-        (projectState s).items id = some ⟨kind, .pending⟩ ∧
-        (projectState t).items id = some ⟨kind, .dispatched⟩ ∧
-        (projectState t).lastAttempt id = some attempt := by
-  rcases hInterval with
-    ⟨hAttempt, hSelection, middle, scheduleObs, startObs, hSchedule, hStarted,
-      hProjection⟩
-  have hBatch : CompletedBatchDispatchInterval s ⟨[id], .scheduled, 0, none⟩ attempt t projectedObs :=
-    ⟨hAttempt, rfl, hSelection, middle, scheduleObs, startObs, hSchedule, hStarted, hProjection⟩
-  have hCorrespondence :=
-    completedBatchDispatchCorresponds s t ⟨[id], .scheduled, 0, none⟩ attempt projectedObs hBatch
-  rcases hCorrespondence with ⟨hLease, hBatchObs, hMembers⟩
-  have hMember := hMembers id (by simp)
-  rcases hMember with
-    ⟨kind, hEligible, _hObserved, hPending, hDispatched, hLastAttempt⟩
-  refine ⟨hEligible, ?_, hLease, ⟨kind, hPending, hDispatched, hLastAttempt⟩⟩
-  simpa using hBatchObs
-
-/--
-完了した単一 ID 区間だけを Flow 遷移として読む関係。これは core の各 event を個別に
-射影する trace relation ではなく、隣接する schedule / sendStarted の組を一遷移とみなす。
--/
-def projectedCompletedSingletonDispatch : Ensemble.Flow.Transition :=
-  fun before event obs after =>
-    match event with
-    | .schedule id =>
-        ∃ attempt coreBefore coreAfter coreObs,
-          projectState coreBefore = before ∧
-          CompletedSingletonDispatchInterval coreBefore id attempt coreAfter coreObs ∧
-          obs = coreObs ∧
-          projectState coreAfter = after
-    | _ => False
-
-/-- 上記の完了区間射影では Flow `ScheduledDispatches` が成立する。 -/
-theorem projectedCompletedSingletonDispatchSatisfiesFlowProperty :
-    Ensemble.Flow.ScheduledDispatches projectedCompletedSingletonDispatch := by
-  intro before after id obs _hEligible hStep
-  change (∃ attempt coreBefore coreAfter coreObs,
-    projectState coreBefore = before ∧
-    CompletedSingletonDispatchInterval coreBefore id attempt coreAfter coreObs ∧
-    obs = coreObs ∧ projectState coreAfter = after) at hStep
-  obtain ⟨attempt, hStep⟩ := hStep
-  obtain ⟨coreBefore, hStep⟩ := hStep
-  obtain ⟨coreAfter, hStep⟩ := hStep
-  obtain ⟨coreObs, hData⟩ := hStep
-  rcases hData with ⟨_hBefore, hInterval, hObs, _hAfter⟩
-  have hCorrespondence :=
-    completedSingletonDispatchCorresponds coreBefore coreAfter id attempt coreObs hInterval
-  rcases hCorrespondence with ⟨_hCoreEligible, hCoreObs, _hLease, _hItems⟩
-  refine ⟨attempt, ?_⟩
-  simp [hObs, hCoreObs]
 
 /-- 残存旧 recovery / reconnect 操作は対象外 field を保つ。 -/
 theorem releaseIndependent : CoreReleaseIndependent := by
@@ -4649,33 +3348,16 @@ def recoveryPossibleProbeSelection : Selection :=
 def recoveryPossibleProbeSeed : State := { initialState with
   items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
 
-/-- 人工 seed から schedule 後、sendStarted 前の pending lease。 -/
+/-- 明示的な人工未開始 lease。正規または旧 selection からの到達は主張しない。 -/
 def recoveryPossibleProbeAfterSelection : State :=
-  (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).1
+  { recoveryPossibleProbeSeed with
+    activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
+    canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
+    nextAttempt := 1 }
 
 /-- shutdown 後も未開始 lease と pending 通知が残る probe state。 -/
 def recoveryPossibleProbeStoppedState : State :=
   (step recoveryPossibleProbeAfterSelection .shutdown).1
-
-/-- 人工 seed からの旧 schedule / shutdown に限る到達性。 -/
-theorem recoveryPossibleProbeStoppedStateReachableFromSeed :
-    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
-      recoveryPossibleProbeStoppedState := by
-  have hSchedule :
-      transition recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)
-        (observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2)
-        recoveryPossibleProbeAfterSelection := by
-    simp [transition, recoveryPossibleProbeAfterSelection]
-  have hShutdown :
-      transition recoveryPossibleProbeAfterSelection .shutdown
-        (observations (step recoveryPossibleProbeAfterSelection .shutdown).2)
-        recoveryPossibleProbeStoppedState := by
-    simp [transition, recoveryPossibleProbeStoppedState]
-  exact ⟨recoveryPossibleProbeSeed,
-    [(.schedule recoveryPossibleProbeSelection,
-        observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2),
-      (.shutdown, observations (step recoveryPossibleProbeAfterSelection .shutdown).2)],
-    rfl, CoreRun.cons hSchedule (CoreRun.cons hShutdown (CoreRun.nil _))⟩
 
 /-- probe state では通知は pending、lease は未開始のままで Flow eligible ではない。 -/
 theorem recoveryPossibleProbeStoppedStateFacts :
@@ -4685,20 +3367,12 @@ theorem recoveryPossibleProbeStoppedStateFacts :
       recoveryPossibleProbeStoppedState.items 7 =
         some ⟨.worker, .pending⟩ ∧
       ¬ Ensemble.Flow.Eligible (projectState recoveryPossibleProbeStoppedState) 7 := by
-  have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeSeed
-        recoveryPossibleProbeSelection = true := by
-    decide
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
           canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by
-    simp only [recoveryPossibleProbeAfterSelection, step]
-    split
-    · rfl
-    · simp_all
+          nextAttempt := 1 } := by rfl
   have hStopped :
       recoveryPossibleProbeStoppedState =
         { recoveryPossibleProbeSeed with
@@ -4722,7 +3396,7 @@ theorem recoveryPossibleProbeStoppedStateFacts :
     rw [hStopped] at hNoLease
     simp [projectState, recoveryPossibleProbeSeed, initialState] at hNoLease
 
-/-- 選択前に停止した状態。core は停止中の選択を拒むが Flow 射影に停止欄はない。 -/
+/-- 人工 pending seed の停止状態。Flow 射影に停止欄はない。 -/
 def recoveryPossibleProbeStoppedBeforeSelection : State :=
   (step recoveryPossibleProbeSeed .shutdown).1
 
@@ -4745,23 +3419,13 @@ theorem recoveryPossibleProbeStoppedBeforeSelectionFacts :
     State.attentionAttemptId]
 
 /--
-人工 pending seed から selection の後に reducer が無変化の tick を無限に受け取る実行。
-send-start 応答を仮定しないとき、選択弱公平性だけでは進行を導けないことを示す。
+人工未開始 lease から reducer が無変化の tick を無限に受け取る実行。
+旧 selection からの到達や正規実行の公平性は主張しない。
 -/
 def selectedThenInfiniteTickRun : CoreInfiniteExecution where
   state _ := recoveryPossibleProbeAfterSelection
   event _ := .tick recoveryPossibleProbeAfterSelection.now
   observations _ := []
-
-/-- 人工 seed からの旧 selection に限る到達性。 -/
-theorem recoveryPossibleProbeAfterSelectionReachableFromSeed :
-    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
-      recoveryPossibleProbeAfterSelection := by
-  refine ⟨recoveryPossibleProbeSeed,
-    [(.schedule recoveryPossibleProbeSelection,
-      observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2)],
-    rfl, ?_⟩
-  exact CoreRun.cons (by simp [transition, recoveryPossibleProbeAfterSelection]) (CoreRun.nil _)
 
 /-- selection 後の無限 tick trace は reducer の一段遷移に従う。 -/
 theorem selectedThenInfiniteTickRun_valid :
@@ -4769,48 +3433,7 @@ theorem selectedThenInfiniteTickRun_valid :
   intro n
   simp [selectedThenInfiniteTickRun, transition, step, observations]
 
-/-- active lease があるので、selection 後には同じ対象の scheduled selection は有効でない。 -/
-theorem noScheduledSelectionAfterProbeSelection :
-    ¬ CoreScheduledSelectionEnabled recoveryPossibleProbeAfterSelection 7 := by
-  intro hEnabled
-  rcases hEnabled with ⟨selection, _hScheduled, _hMember, hEligible⟩
-  have hEligibleParts := hEligible
-  simp only [selectionEligible, Bool.and_eq_true] at hEligibleParts
-  rcases hEligibleParts with ⟨hPrefix, _hCause⟩
-  rcases hPrefix with ⟨hPrefix, _hNodup⟩
-  rcases hPrefix with ⟨hPrefix, _hNonempty⟩
-  rcases hPrefix with ⟨hPrefix, _hNotStopped⟩
-  rcases hPrefix with ⟨hPrefix, _hNotAttention⟩
-  rcases hPrefix with ⟨hActiveAvailable, _hAvailable⟩
-  rcases hActiveAvailable with ⟨hActiveNone, _hAvailable⟩
-  have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeSeed
-        recoveryPossibleProbeSelection = true := by
-    decide
-  have hNextAttempt :
-      recoveryPossibleProbeSeed.nextAttempt = 0 := by
-    simp [recoveryPossibleProbeSeed, initialState]
-  have hActive :
-      recoveryPossibleProbeAfterSelection.active =
-        some (.send 0 recoveryPossibleProbeSelection false) := by
-    simp [recoveryPossibleProbeAfterSelection, step, hSelectionEligible,
-      hNextAttempt]
-  simp [hActive] at hActiveNone
-
-/--
-この無限実行は通常 selection の弱公平性を満たす。selection 後は active lease により
-次の selection が eligibility を失うため、弱公平性は send-start 応答を要求しない。
--/
-theorem selectedThenInfiniteTickRun_selectionWeaklyFair :
-    CoreSelectionWeaklyFair selectedThenInfiniteTickRun 7 := by
-  intro n hEnabledUntilSelected
-  have hEnabledAtN :=
-    hEnabledUntilSelected n (Nat.le_refl n) (by
-      intro k _hAfterStart hBeforeEnd
-      omega)
-  exact False.elim (noScheduledSelectionAfterProbeSelection hEnabledAtN)
-
-/-- fair selection があっても、send-start 応答を置かない無限 trace では dispatch されない。 -/
+/-- 明示した人工 lease の tick trace では dispatch されない。 -/
 theorem selectedThenInfiniteTickRun_neverDispatches :
     ∀ n, ¬ CoreFlowDispatchAt selectedThenInfiniteTickRun n 7 := by
   intro n
@@ -4826,25 +3449,18 @@ theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
       (selectedThenInfiniteTickRun.state (n + 2)).items 7 =
         some ⟨.worker, .pending⟩ ∧
       (selectedThenInfiniteTickRun.state (n + 2)).stopped = false := by
-  have hEligible :
-      selectionEligible recoveryPossibleProbeSeed
-        recoveryPossibleProbeSelection = true := by
-    decide
   have hArrivalState :
       recoveryPossibleProbeSeed =
         { initialState with
           items := fun id =>
             if id = 7 then some ⟨.worker, .pending⟩ else none } := by
     simp [recoveryPossibleProbeSeed, initialState]
-  have hNextAttempt : recoveryPossibleProbeSeed.nextAttempt = 0 := by
-    simp [hArrivalState, initialState]
   have hSelectionState :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
           canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by
-    simp [recoveryPossibleProbeAfterSelection, step, hEligible, hNextAttempt]
+          nextAttempt := 1 } := by rfl
   have hRunIndex : n + 2 = Nat.succ (Nat.succ n) := by omega
   rw [hRunIndex]
   simp only [selectedThenInfiniteTickRun]
@@ -4888,12 +3504,6 @@ theorem matchingSendStartedAfterShutdown
     exact Nat.beq_refl attempt
   exact congrArg (fun started => some (Active.send attempt selection started)) hEq
 
-/-- stopped gate は、停止後の新しい schedule action を必ず拒む。 -/
-theorem scheduleRejectedWhileStopped
-    (s : State) (selection : Selection) (hStopped : s.stopped = true) :
-    step s (.schedule selection) = (s, []) := by
-  simp [step, selectionEligible, hStopped]
-
 /--
 自動 callback は lease / attempt との相関なしで availability を更新する。
 旧 `staleAutomaticReconnectAvailabilityIsStutter` は inq-2 により保持しない。
@@ -4936,8 +3546,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
       | recoveryContinue =>
           simp [step, stepRecoveryConfirm, hLease, hPending]
   | recoveryConfirm expectedAttemptId =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | schedule scheduled =>
       simp [CoreRecoveryEvent] at hRecovery
   | sendStarted startedAttempt =>
       simp [CoreRecoveryEvent] at hRecovery
@@ -5003,7 +3611,7 @@ theorem pendingUnderUnstartedLeaseCannotBecomeFlowEligible
   simp [projectState, hFinalLease] at hLeaseNone
 
 /--
-初期 state から到達できる schedule 後・sendStarted 前の probe では、Flow 回復入力だけの
+人工未開始 lease の probe では、Flow 回復入力だけの
 どの有限 core trace も pending item を eligible にしない。Flow `RecoveryPossible`
 そのものではなく、現行 core 対応案にある未開始 lease の経路障害を具体化する。
 -/
@@ -5012,20 +3620,12 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
       CoreRun transition recoveryPossibleProbeAfterSelection trace t ∧
       (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
       Ensemble.Flow.Eligible (projectState t) 7 := by
-  have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeSeed
-        recoveryPossibleProbeSelection = true := by
-    decide
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
           canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
-          nextAttempt := 1 } := by
-    simp only [recoveryPossibleProbeAfterSelection, step]
-    split
-    · rfl
-    · simp_all
+          nextAttempt := 1 } := by rfl
   have hLease :
       recoveryPossibleProbeAfterSelection.active =
         some (.send 0 recoveryPossibleProbeSelection false) := by
