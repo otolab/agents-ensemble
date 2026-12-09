@@ -40,7 +40,7 @@
 | `Ensemble/Vocabulary.lean` | 上下で使う ID・項目・結果・batch の型 | #1125 |
 | `Ensemble/Shared/BatchLedger.lean` | batch 台帳の述語・純粋な更新・局所補題 | #1125 |
 
-上部と下部のどちらからも利用できる。既存の下部契約はまだ batch 台帳を使わないため、共有側を import していない。
+上部と下部のどちらからも利用できる。下部は初回 inbox の観測履歴の構築に共有台帳を使う。
 
 ### 上部：`Ensemble/Flow/`
 
@@ -62,6 +62,7 @@
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
 | `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
+| `Ensemble/Bridges/ConductorInboxFlow.lean` / `ConductorInboxFlowChecks.lean` | 初回 inbox の正規 step から Flow 観測への限定射影と有限検査。種類対応は外部仮定 | #1127 |
 | `BoundaryWireRoundTrip.lean` | wire 往復の fixture test 用 | #956 |
 | `fixtures/` | 照合の共有 fixture | #899 |
 

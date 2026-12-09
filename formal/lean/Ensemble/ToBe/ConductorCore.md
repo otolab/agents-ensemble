@@ -14,6 +14,19 @@
 | `batchSourceEligible_operatorResend_sourceAllowed` | `Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed` に証明を移動。旧名は同じ主張の wrapper。 |
 | `batchSourceEligible_restartRecovery_unknown` | Flow の述語に依存し、草案に残存。中間へ移す。 |
 
+### inq-2 / inq-3 で承認された差と定理の行先
+
+旧定理は現時点では草案についてそのまま build されている。下表の新主張は移行先の設計・未証明範囲であり、旧証明を新 step の証明と扱わない。
+
+| 旧名 | 元の主張・失う範囲 | 移行先・現状 |
+|---|---|---|
+| `coreBatchAttemptInvariant_afterSchedule` / `activeSendLeaseAttemptFresh` | eligible な一段 schedule が単調 allocator の次番号を lease し、未使用を導く。現行 inbox は preflight 待ちを挟み、attempt は caller 入力。 | 正規の accepted start 後について caller の鮮度条件を明示する必要がある。一般定理は未移行。 |
+| `scheduledBatchSendStartedCorresponds` | 草案の未開始 lease と freshness 等の仮定から、開始と Flow batch ledger が対応する。 | 中間 `stepWithFlowObservation` は正規 invocation の event / observation のみ射影し、kind の正しさ・Flow state の一致は未証明。 |
+| `reachableScheduledBatchSendStartedCorresponds` | eligible な schedule 一段で lease を作り、任意の未開始 prefix 後に Flow start と対応。 | 外部の preflight 成功と accepted start を別に扱い、inq-2 の開始前 result を除く prefix に限定する必要がある。一般対応定理は未移行。 |
+| `coreAttemptView_preservedBeforeSendStarted` / `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` | 未開始の matching result を含む任意 prefix で lease と選択 item / attempt view を保持。 | matching result による lease 解放を含まない範囲へ限定する必要がある。一般定理は未移行。 |
+| `conditionalCoreEventualDispatch` | selection 弱公平性と lease 後の start 応答から有限 dispatch を得る。 | preflight の成功・応答、および accepted start に至る環境条件を別途要求する必要がある。新しい進行性定理は未移行。 |
+| `sendResultBeforeMatchingStartIsStutter` / `activeSendLeasePreservedOrReleased` / `staleAutomaticReconnectAvailabilityIsStutter` | 開始前 matching result の stutter、または started lease 相関のない自動 availability の stutter を含む。 | inq-2 で現行の matching result 受理・availability 更新を採用。旧 stutter 範囲は維持しない。一般定理は未移行。 |
+
 ## 草案が置くもの
 
 再設計案と性質の証明。ADR 0092 の方針では移行期の資産であり、得られた定義・trace・論点は下部の契約と中間の対応表の材料として使う。`ConductorCore.lean` は #896 と ADR 0088 / 0091 の境界に沿う reducer 草案を置き、selection と `sendStarted` を別 event として扱う。batch ID・ordered membership・source attempt を ledger に保持し、通常送信、process-restart recovery、operator resend、結果記録を Flow の batch transition に局所対応させる。ADR 0091 の budget は logical batch ごとに分け、batch 間で計数を混ぜない。operator input と worker の混在 batch について、初回送信から結果不明、同一 batch の recovery 開始までの有限 trace も示す。明示 reconnect、batch 開始時の観測・状態対応、開始前 prefix の item 保持、中間 event をまたぐ active send lease の有限保持も扱う。`ConductorGateTrace.lean` は lifecycle confirmation attention と inbox 全体に作用する batch-owned stop gate を分け、閾値到達・閾値未満・operator resend・ack・別 gate の有限 trace と gate 専用 state/effect projection を証明する。`ConductorRestore.lean` は選択後・開始前の停止 snapshot を `selectedUnknown` と分類した場合に限る抽象 `RestoreRel` と、復元後の条件付き有限 recovery path を置く。durable store の実装・marker 保存、旧 provider の停止、外部 send や副作用、世代をまたぐ全 trace refinement は主張しない。

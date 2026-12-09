@@ -52,7 +52,9 @@
 
 【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
 
-`ConductorState.observedInboxHistory` は正規 step が初回 inbox invocation と受理結果から構築する観測履歴であり、TS の永続 state と同一ではない。select → preflight 成功 → start 受理では履歴を作らず、matching `invoked` で ordered item ID と初回 attempt を追加し、matching result でその record を更新する。開始前 unknown は履歴を作らない。履歴は ID 再利用を仮定せず現在の lease に結び付いた位置だけを更新し、restore はその相関を破棄する。境界は Flow の `ItemKind` を与えないため member の種類は `Unit` であり、recovery / resend の履歴、通常 send、Flow 対応と全入力の性質は未接続。`ContractChecks.lean` の有限経路と ID 再利用 guard は一般定理や runtime 到達性を意味しない。
+`ConductorState.observedInboxHistory` は正規 step が初回 inbox invocation と受理結果から構築する観測履歴であり、TS の永続 state と同一ではない。select → preflight 成功 → start 受理では履歴を作らず、matching `invoked` で ordered item ID と初回 attempt を追加し、matching result でその record を更新する。開始前 unknown は履歴を作らない。履歴は ID 再利用を仮定せず現在の lease に結び付いた位置だけを更新し、restore はその相関を破棄する。境界は Flow の `ItemKind` を与えないため member の種類は `Unit` であり、recovery / resend の履歴、通常 send と全入力の性質は未接続。`ContractChecks.lean` の有限経路と ID 再利用 guard は一般定理や runtime 到達性を意味しない。
+
+【中間の局所射影】`Ensemble/Bridges/ConductorInboxFlow.lean` の `stepWithFlowObservation` は正規 step の結果をそのまま返し（`stepWithFlowObservation_core`）、初回 invocation / その結果だけを Flow event に写す。種類は外部の部分写像として与え、欠ければ射影しない。`flowMembers_preserves_ids` は写像成功時の member ID 順序の保存を示すが、与えた種類が正しいことは示さない。`ConductorInboxFlowChecks.lean` は正規 select → 外部 preflight → start → invoked → unknown の有限例と、待機・失敗・stale・種類欠落・開始前 unknown を検査する。旧草案の実行受理や旧対応定理はこの射影にまだ置き換わっていない。
 
 ### 状態・入力・観測の責務
 
