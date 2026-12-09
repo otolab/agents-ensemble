@@ -10,7 +10,7 @@ dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/`
 
 `Ensemble/Vocabulary.lean` は上下に依存しない共有の型だけを置く。batch 台帳の純粋な更新・述語・局所補題は `Ensemble/Shared/BatchLedger.lean` に置き、上部と下部の状態や規則を import しない。既存の ID は抽象的な別名であり、別の ID 名前空間や runtime の永続 ID との同一性は仮定しない。
 
-`Ensemble/Bridges/` は上部と下部の両方を import して比較・接続する Lean の置き場である。上部・下部・共有側から中間を import しない。下部は上部を import せず、ソースモジュールごとに実態に合わせた記述を 1 本にする。`Ensemble/Oracle/` の fixture 変換と `BRIDGE.md` の対応表はそれぞれの役割のまま残す。
+`Ensemble/Bridges/` は上部・下部・実装の比較や接続、合成・観測とその検査を置く。接続する対象に応じて必要な契約を import する。上部・下部・共有側から中間を import しない。下部は上部を import せず、ソースモジュールごとに実態に合わせた記述を 1 本にする。`Ensemble/Oracle/` の fixture 変換と `BRIDGE.md` の対応表はそれぞれの役割のまま残す。
 
 ## 下部モジュール
 
@@ -48,13 +48,13 @@ ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \
 
 ## TypeScript との対応
 
-`Ensemble/AsIs/` は現行 TypeScript の状態と遷移を忠実に写すモデルである。仕様に反する場合もモデルを直さず、具体的なイベント列と日本語の説明を `Counterexamples.lean` に記録する。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Ensemble/AsIs/Composition.md) に整理する。
+実装との対応は、利用する下部契約、モデルが補う順序や状態、未接続・抽象化を区別する。複数モジュールや上部の性質に関わる合成・観測・検査は中間に、単一モジュールの局所検査は対応する下部に置く。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Ensemble/Bridges/Composition.md) に記録する。
 
-As-Is の変更には、対象モデルの文書または Issue に次の形式で対応表を残す。パスはリポジトリルートから記し、関数と定義を個別に対応させる。対応しない部分や抽象化も表の近くに説明する。
+実装対応の変更には、対象モデルの文書または Issue に次の形式で対応表を残す。パスはリポジトリルートから記し、関数と定義を個別に対応させる。対応しない部分や抽象化も表の近くに説明する。
 
 | TypeScript のファイル | 関数 | Lean の定義 |
 |---|---|---|
-| `packages/.../example.ts` | `example` | `Ensemble.AsIs.example` |
+| `packages/.../example.ts` | `example` | 対応する Lean 定義 |
 
 ## lean-lsp-mcp
 

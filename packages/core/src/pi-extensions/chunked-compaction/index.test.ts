@@ -17,6 +17,7 @@ vi.mock('./state-update.js', () => ({
 
 import { createForkedWorkStateCompactionExtension } from './index.js';
 import { runCompactionStateUpdate } from './state-update.js';
+import { estimateTextTokens } from '../../token-estimation.js';
 
 function usage(value: number) {
   return {
@@ -64,6 +65,20 @@ function eventWithPreviousFiles(details: unknown, fromHook = true): SessionBefor
 const context = { modelRegistry: {} } as unknown as ExtensionContext;
 
 describe('history-fork work-state compaction file and usage preservation', () => {
+  it('uses the shared tokenizer for the saved state diagnostic', async () => {
+    const callbacks = new Map<string, Function>();
+    const events: any[] = [];
+    const session = { agent: { streamFunction: vi.fn() } } as unknown as AgentSession;
+    createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session, onCompactionEvent: event => events.push(event) })({
+      on: (name, fn) => { callbacks.set(name, fn); return () => {}; },
+    } as unknown as ExtensionAPI);
+    const compact = callbacks.get('session_before_compact')!;
+    const result = await compact(eventWithPreviousFiles({ readFiles: [], modifiedFiles: [] }), context);
+    const summary = result.compaction.summary as string;
+    callbacks.get('session_compact')!({ fromExtension: true, compactionEntry: { summary }, reason: 'threshold' });
+    expect(events.find(event => event.type === 'state')).toMatchObject({ estimatedTokens: estimateTextTokens(summary), targetTokens: 10_000 });
+  });
+
   it.each([true, false])('explains incomplete checkpoints with available recovery tools=%s', async historyToolsAvailable => {
     vi.mocked(runCompactionStateUpdate).mockResolvedValueOnce({ summary: '## Incomplete checkpoint', usages: [], failure: { stage: 'topics', outcome: 'empty' } });
     const manager = SessionManager.inMemory('/tmp');
@@ -89,8 +104,8 @@ describe('history-fork work-state compaction file and usage preservation', () =>
   });
 
   it.each([
-    { config: undefined, expected: [15360, 6144, 4096] },
-    { config: { continuation: 8000 }, expected: [15360, 8000, 4096] },
+    { config: undefined, expected: [15000, 9000, 6000] },
+    { config: { continuation: 8000 }, expected: [15000, 8000, 6000] },
   ])('resolves default and partial stage budgets', async ({ config, expected }) => {
     await handler(config)(eventWithPreviousFiles({ readFiles: [], modifiedFiles: [] }), context);
     const input = vi.mocked(runCompactionStateUpdate).mock.lastCall![0];

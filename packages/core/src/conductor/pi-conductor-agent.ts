@@ -26,7 +26,6 @@ import {
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
-  estimateTokens,
   DefaultResourceLoader,
   ModelRuntime,
   type ModelRuntimeAuthOverrides,
@@ -41,6 +40,7 @@ import {
   type SessionMessageEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { estimateAgentMessageTokens } from '../token-estimation.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
@@ -678,7 +678,7 @@ export class PiConductorAgent implements ConductorAgent {
             this.chunkedCompactionFailureState.errorMessage;
           const stages = this.chunkedCompactionFailureState.stages ?? [];
           const providerUsage = aggregateCompactionProviderUsage(stages);
-          const failedStage = stages.find(stage => stage.outcome !== 'success');
+          const failedStage = stages.find(stage => stage.outcome !== 'success' && stage.outcome !== 'retry');
           delete this.chunkedCompactionFailureState.errorMessage;
           delete this.chunkedCompactionFailureState.stages;
           this.onCompactionEvent?.({
@@ -692,7 +692,7 @@ export class PiConductorAgent implements ConductorAgent {
             ...(elapsedMs !== undefined ? { elapsedMs } : {}),
             ...(providerUsage ? { providerUsage } : {}),
             ...(!event.aborted && event.result && event.errorMessage == null && failedStage
-              ? { incomplete: { stage: failedStage.stage, outcome: failedStage.outcome, ...(failedStage.stopReason ? { stopReason: failedStage.stopReason } : {}) } }
+              ? { incomplete: { stage: failedStage.stage, outcome: failedStage.outcome, ...(failedStage.stopReason ? { stopReason: failedStage.stopReason } : {}), ...(failedStage.candidate ? { candidate: failedStage.candidate } : {}) } }
               : {}),
             ...(event.result?.estimatedTokensAfter !== undefined
               ? { estimatedTokensAfter: event.result.estimatedTokensAfter }
@@ -1599,7 +1599,7 @@ function createPiCompactionTelemetryExtension(
           reason: event.reason,
           messagesToSummarize: preparation.messagesToSummarize.length,
           estimatedTokens: preparation.messagesToSummarize.reduce(
-            (total, message) => total + estimateTokens(message),
+            (total, message) => total + estimateAgentMessageTokens(message),
             0,
           ),
           tokensBefore: preparation.tokensBefore,

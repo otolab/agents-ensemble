@@ -1,14 +1,15 @@
-import Ensemble.AsIs.ObservedHistory
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.ObservedHistory
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # commit 後停止の観測履歴
 
 固定した入力・設定と具体履歴に限る。TS の実行時再現や全遷移の忠実性は仮定しない。
 -/
-namespace Ensemble.AsIs.ObservedLoss
+namespace Ensemble.Bridges.ObservedLoss
+open Ensemble.Bridges
 
-open Ensemble.AsIs.ObservedHistory
-open Ensemble.AsIs.ConcreteTrace
+open Ensemble.Bridges.ObservedHistory
+open Ensemble.Bridges.ConcreteTrace
 open Ensemble.Flow
 
 /-- 初期状態から固定した入力を受理した履歴。 -/
@@ -61,50 +62,10 @@ theorem before_pending : Pending (observe accepted .operator) 7 .operatorInput :
   unfold Pending
   decide +kernel
 
-/-- 停止後の限定観測では入力が保留でない。 -/
-theorem after_not_pending : ¬ Pending (observe stopped .operator) 7 .operatorInput := by
+/-- この固定列では、停止後も入力が保留である。一般的な保持性の証明ではない。 -/
+theorem after_pending : Pending (observe stopped .operator) 7 .operatorInput := by
   unfold Pending
   decide +kernel
-
-/-- この固定列の射影では、受理済み入力は dispatch・明示破棄なしに pending でなくなる。 -/
-theorem no_event_loss_fails : ¬ NoEventLoss (projectedInitial model initial) (projectedStep model) := by
-  intro property
-  have reachable := reachable_projects model initial (show initial {} from rfl) initial_to_accepted
-  have execution := run_projects model accepted_to_stopped
-  have noDispatch : ¬ Dispatched trace 7 := by simp [Dispatched, Observed, trace]
-  have noDiscard : ¬ Observed trace (.discarded 7) := by simp [Observed, trace]
-  exact after_not_pending (property _ trace _ 7 .operatorInput reachable before_pending execution noDispatch noDiscard)
-
-/-- 同じ受理遷移からの履歴は、受理済み項目の保持にも反する。 -/
-theorem accepted_event_retained_fails :
-    ¬ AcceptedEventRetained (projectedInitial model initial) (projectedStep model) := by
-  intro property
-  have reachable : Reachable (projectedInitial model initial) (projectedStep model)
-      (observe ({} : History) .operator) :=
-    reachable_projects model initial (show initial {} from rfl) (ConcreteTrace.Run.nil ({} : History))
-  have acceptedStep : projectedStep model (observe ({} : History) .operator)
-      (.operation (.input 7)) [.accepted 7 .operatorInput] (observe accepted .operator) :=
-    ⟨{}, accepted, rfl, rfl, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
-  have execution := run_projects model accepted_to_stopped
-  have noDispatch : ¬ Dispatched trace 7 := by simp [Dispatched, Observed, trace]
-  have noDiscard : ¬ Observed trace (.discarded 7) := by simp [Observed, trace]
-  exact after_not_pending (property _ _ _ _ _ trace 7 .operatorInput reachable acceptedStep
-    (by simp) execution noDispatch noDiscard)
-
-/-- 同じ限定射影は、観測なしの pending 消失を禁じる観測整合性も満たさない。 -/
-theorem observation_consistent_fails :
-    ¬ ObservationConsistent (projectedStep model) := by
-  intro consistent
-  have concrete : model.step requested (.tick 0) [] stopped :=
-    Or.inr (Or.inr (Or.inr ⟨rfl, rfl, rfl, rfl⟩))
-  have projected : projectedStep model (observe requested .operator) (.tick 0) []
-      (observe stopped .operator) := ⟨requested, stopped, rfl, rfl, concrete⟩
-  have changes := (consistent _ _ _ _ projected).2.2.2.2.2.2.2 7
-  have pre : (observe requested .operator).items 7 = some ⟨.operatorInput, .pending⟩ := by
-    decide +kernel
-  have post : (observe stopped .operator).items 7 = none := by
-    decide +kernel
-  simp [pre, post, Pending] at changes
 
 /-- 固定値の4操作だけで反例の長さを探索する。 -/
 inductive Choice where
@@ -144,11 +105,22 @@ def selectedWithoutDispatch (events : List Choice) : Bool :=
 
 #guard ((choicesUpTo 3).length == 85)
 #guard ((choicesUpTo 3).all (fun events => !missingFromDispatchInput events))
-#guard (missingFromDispatchInput [.input, .select, .stopRequest, .stopCommit])
+#guard (!missingFromDispatchInput [.input, .select, .stopRequest, .stopCommit])
 
 /- 固定操作 alphabet では受理前の選択は起きず、入力受理と次の選択で初めて選択印が残る。 -/
 #guard ((choicesUpTo 1).length == 5)
 #guard ((choicesUpTo 1).all (fun events => !selectedWithoutDispatch events))
 #guard (selectedWithoutDispatch [.input, .select])
 
-end Ensemble.AsIs.ObservedLoss
+
+/-!
+## commit 後・send 前に停止した入力の観測
+
+旧固定列は暫定 user commit の rollback を欠き、入力が消失したと観測していた。
+現行の停止経路では rollback され、`ObservedLoss.after_pending` が同じ固定入力の
+保留を確認する。旧限定射影からの 3 反例は現行に対応しないため廃止した。
+一般的な保持性や TS 全経路の到達性を証明するものではない。
+-/
+
+
+end Ensemble.Bridges.ObservedLoss

@@ -7,6 +7,7 @@ import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 import { runCompactionStateUpdate, type CompactionStageDiagnostic } from '../../src/pi-extensions/chunked-compaction/state-update.js';
+import { estimateContextTokens as estimateSharedContextTokens } from '../../src/token-estimation.js';
 
 afterEach(() => vi.unstubAllGlobals());
 const model = getBuiltinModel('anthropic', 'claude-sonnet-4-5');
@@ -61,7 +62,7 @@ it.each([
   }));
   const options: SimpleStreamOptions = { apiKey: 'fixture-only', reasoning: 'high', maxRetries: 0, disableContinuation: true };
   const run = runCompactionStateUpdate({
-    prefix, model, options, targetTokens: 6_000, scope: 'Synthetic scope: process work-unit entries fixture-a through fixture-b; preserve other work.',
+    prefix, model, options, targetTokens: 11_000, scope: 'Synthetic scope: process work-unit entries fixture-a through fixture-b; preserve other work.',
     stageOptions: { topics: { maxTokens: 2_048 }, continuation: { maxTokens: 2_048 }, instructions: { maxTokens: 2_048 } },
     stream: (m, context, stageOptions) => {
       expect(stageOptions?.reasoning).toBe('high');
@@ -92,7 +93,7 @@ it.each([
     const expanded = Math.min(base + 16_384, model.maxTokens);
     expect(body.max_tokens).toBe(clampMaxTokensToContext(model, contexts[index]!, expanded));
     expect(diagnostics[index]).toMatchObject({
-      estimatedInputTokens: estimates[index],
+      estimatedInputTokens: estimateSharedContextTokens(contexts[index]!),
       request: { capField: 'max_tokens', maxTokens: body.max_tokens, thinkingBudgetTokens: body.thinking!.budget_tokens },
       usage: { inputSemantics: 'noncache', inputTokens: 100, outputTokens: reportedOutput },
     });

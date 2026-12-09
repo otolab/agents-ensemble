@@ -14,6 +14,7 @@ roots = [
   "«core».src.conductor.«transition-core».formal.Base",
   "«core».src.conductor.«transition-core».formal.Send",
   "«core».src.conductor.«transition-core».formal.Hold",
+  "«core».src.conductor.«transition-core».formal.Selection",
   "«core».src.conductor.«transition-core».formal.InboxBudget",
   "«core».src.conductor.«transition-core».formal.InboxPayload",
   "«core».src.conductor.«transition-core».formal.InboxBudgetChecks",

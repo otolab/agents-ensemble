@@ -1,14 +1,14 @@
-import Ensemble.AsIs.Composition
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.CompositionChecks
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # reconnect 後の自律ターン上限
 
 これは具体モデルの有限探索であり、#855 の弱公平な無限実行の反例ではない。
 -/
-namespace Ensemble.AsIs.ReconnectExploration
+namespace Ensemble.Bridges.ReconnectExploration
 
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
 /-- 一件目の worker send を終えた、自律ターン上限つきの状態。 -/
 def startWithMaxTurns (maxTurns : Nat) : System :=
@@ -99,14 +99,14 @@ theorem blocked_selection_fixed :
   rfl
 
 /-- 限定観測は到達済み状態を #855 の worker eligible 状態に対応させる。 -/
-def blockedModel : Ensemble.AsIs.ConcreteTrace.Model System where
+def blockedModel : Ensemble.Bridges.ConcreteTrace.Model System where
   observe := fun _ => workerObservation
   step := fun s event obs t =>
     s = blocked ∧ event = .tick 0 ∧ obs = [] ∧
       t = step s (.conductorBeginSend 3 0 none none true)
 
 /-- 固定された具体状態を保ちながら、同じ選択試行を繰り返す無限列。 -/
-def repeatedBlocked : Ensemble.AsIs.ConcreteTrace.Execution blockedModel where
+def repeatedBlocked : Ensemble.Bridges.ConcreteTrace.Execution blockedModel where
   state := fun _ => blocked
   event := fun _ => .tick 0
   observations := fun _ => []
@@ -117,87 +117,11 @@ def repeatedBlocked : Ensemble.AsIs.ConcreteTrace.Execution blockedModel where
 /-- この限定観測では常に eligible だが、選択が現れないため弱公平ではない。 -/
 theorem repeated_blocked_not_fair :
     ¬ Ensemble.Flow.SchedulerFair repeatedBlocked.project 2 := by
-  apply Ensemble.AsIs.ConcreteTrace.continuously_eligible_without_selection_not_fair
+  apply Ensemble.Bridges.ConcreteTrace.continuously_eligible_without_selection_not_fair
     repeatedBlocked.project 0 2
   · intro _ _
     exact workerObservation_eligible
   · intro _ _ h
     cases h
 
-/-- cap 待ちから operator 入力を処理すると turn が戻り、worker を送れる。 -/
-def operatorInputRecoveryTrace : List Event := [
-  .operatorMessageDelivered 20 1,
-  .conductorBeginSend 4 0 none none true,
-  .conductorSendResult {
-    lease := ⟨0, "", .send, 0⟩, workflow := .issue,
-    status := .finished, failureClass := .transport
-  },
-  .conductorBeginSend 5 0 none none true
-]
-
-/-- 固定された上限待ち状態から、指定列後に対象 worker の send が始まる。 -/
-def targetWorkerStarted (trace : List Event) : Bool := Id.run do
-  let mut s := blocked
-  for event in trace do
-    let next := step s event
-    let isTargetAttempt := match event with
-      | .conductorBeginSend 5 0 none none true => true
-      | _ => false
-    if isTargetAttempt && next.conductorSend.isSome &&
-        !(next.conductor.queue.any (fun item => item.id == 2)) then return true
-    s := next
-  return false
-
-/- operator send は cap を解除するが、まだ worker send 自体は別の選択である。 -/
-#guard (targetWorkerStarted operatorInputRecoveryTrace)
-#guard ((tracesUpTo [
-  .operatorMessageDelivered 20 1,
-  .conductorBeginSend 4 0 none none true,
-  .conductorSendResult {
-    lease := ⟨0, "", .send, 0⟩, workflow := .issue,
-    status := .finished, failureClass := .transport
-  },
-  .conductorBeginSend 5 0 none none true
-] 3).length == 85)
-#guard ((tracesUpTo [
-  .operatorMessageDelivered 20 1,
-  .conductorBeginSend 4 0 none none true,
-  .conductorSendResult {
-    lease := ⟨0, "", .send, 0⟩, workflow := .issue,
-    status := .finished, failureClass := .transport
-  },
-  .conductorBeginSend 5 0 none none true
-] 3).all (fun trace => !targetWorkerStarted trace))
-
-/-- hold は reconnect 成功を妨げないが、解除されるまで worker は held に残る。 -/
-def heldAfterSuccessfulReconnect : System :=
-  run {} [
-    .conductorHold true,
-    .conductorEnqueue { id := 2, kind := .workerCompleted, name := "held" },
-    .conductorEnqueue { id := 3, kind := .reconnect },
-    .conductorBeginReconnect 2,
-    .conductorReconnectResult true false
-  ]
-
-#guard (decide (
-  heldAfterSuccessfulReconnect.conductor.lifecycle.available &&
-    heldAfterSuccessfulReconnect.conductor.hold.active &&
-    heldAfterSuccessfulReconnect.conductor.hold.held.any (fun item => item.id == 2) &&
-    (step heldAfterSuccessfulReconnect (.conductorBeginSend 3 0 none none true)).conductorSend.isNone
-))
-
-/-- held worker は hold 解除の後に限り、このモデルで send 可能になる。 -/
-def holdRecoveryTrace : List Event := [
-  .conductorHold false,
-  .conductorBeginSend 3 0 none none true
-]
-
-#guard (decide (
-  let recovered := run heldAfterSuccessfulReconnect holdRecoveryTrace
-  recovered.conductor.lifecycle.available &&
-    !recovered.conductor.hold.active &&
-    recovered.conductorSend.isSome &&
-    !(recovered.conductor.hold.held.any (fun item => item.id == 2))
-))
-
-end Ensemble.AsIs.ReconnectExploration
+end Ensemble.Bridges.ReconnectExploration

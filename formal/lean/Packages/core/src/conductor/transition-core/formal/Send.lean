@@ -11,7 +11,7 @@ matching lease の開始・結果・confirmation を扱う。開始通知は実 
 result の受理に開始済みを要求しない。失敗と結果不明を区別するが、分類の根拠は
 呼出元から与える。明示 reconnect の受理と相関情報のない availability 更新を区別する。
 後者の正当性や callback の相関、待機中の reconnect queue、実行層、永続化、再送、
-未送信 abort / control transfer は扱わない。成功直後の状態は後続の維持を意味しない。
+control transfer は扱わない。未送信 abort は通常 send lease に限る射影であり、inbox send lease には作用しない。成功直後の状態は後続の維持を意味しない。
 停止要求と実行層の停止観測を分け、現在の lease を保持する。観測後の send / reconnect 要求の
 拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
 mode 付き event の現行 session からの接続、開始履歴、判断の根拠、待機終端・遅延観測、
@@ -21,6 +21,20 @@ reconnect が attention を維持し send を要求しないことは、ADR 0072
 独立性の見直しは Issue #1057 で議論中。
 -/
 namespace ConductorTransitionContract
+
+/-- send を実行する workflow。 -/
+inductive Workflow where
+  | issue | operatorAgent
+  deriving Repr, DecidableEq, BEq
+
+/-- 完了判定に必要な send の status。その他は同じ不完全結果として扱う。 -/
+inductive SendStatus where
+  | finished | completed | running | other
+  deriving Repr, DecidableEq, BEq
+
+/-- workflow に応じて send status が完了を意味するか。 -/
+def isDispatchCompleted (workflow : Workflow) (status : SendStatus) : Bool :=
+  status == .finished || status == .completed || (workflow == .issue && status == .running)
 
 /-- batch の開始経路は上部・下部の中立 vocabulary を共有する。 -/
 abbrev DispatchCause := Ensemble.Vocabulary.DispatchCause
@@ -117,6 +131,7 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
     (Id : Type := Nat) where
   | sendRequested (attempt : Id) (payload : BoundaryPayload Payload isJsonSerializable)
   | sendStarted (attempt : Id) (data : BoundaryPayload Payload isJsonSerializable)
+  | abortUnsent (attempt : Id)
   | sendResult (attempt : Id) (result : SendOutcome)
       (requiresConfirmation : Bool) (available : Option Bool)
       (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
@@ -244,6 +259,13 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
           if active = attempt then
             { state := { state with unrepresentedStarted := some attempt }, actions := [],
               observations := [.dispatched attempt data] }
+          else { state := state, actions := [] }
+      | _ => { state := state, actions := [] }
+  | .abortUnsent attempt =>
+      match state.lease with
+      | some (.send active _) =>
+          if active = attempt then
+            { state := { state with lease := none, unrepresentedStarted := none }, actions := [] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
   | .sendResult attempt outcome requiresConfirmation available failureClass =>

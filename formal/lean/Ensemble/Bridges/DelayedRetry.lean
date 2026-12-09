@@ -1,19 +1,19 @@
-import Ensemble.AsIs.Composition
+import Ensemble.Bridges.CompositionChecks
 
 /-! 限定された到達例に対する operator 側の遅延写像。全遷移への写像ではない。 -/
-namespace Ensemble.AsIs.DelayedRetry
+namespace Ensemble.Bridges.DelayedRetry
 
 open Ensemble.Flow
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
-private def input : Ensemble.AsIs.OperatorDispatch.Event := { id := 2, user := true }
+private def input : Ensemble.Bridges.OperatorDispatch.Event := { id := 2, user := true }
 private def waiting : System := reportAwaitingRetry
 private def inputWaiting : System := step waiting (.operatorInput input true 100)
-private def saved : System := step inputWaiting (.operatorRetryResult (fun _ => 100) true)
+private def saved : System := step inputWaiting (.operatorRetryResult true)
 private def stopped : System := run inputWaiting [.operatorInputEnd, .operatorRetryStopped]
 private def failed : System := step inputWaiting .operatorRetryException
-private def savedDirect : System := step waiting (.operatorRetryResult (fun _ => 100) true)
+private def savedDirect : System := step waiting (.operatorRetryResult true)
 private def stoppedDirect : System := run waiting [.operatorInputEnd, .operatorRetryStopped]
 private def failedDirect : System := step waiting .operatorRetryException
 private def interrupted : System := run reportSending [.operatorRequestStop, .operatorInterruptSend]
@@ -29,7 +29,8 @@ private def interrupted : System := run reportSending [.operatorRequestStop, .op
   failedDirect.operator.stopped &&
   stopped.operatorRetryExit == some .stopped && failed.operatorRetryExit == some .exception &&
   stopped.operator.queue.held.isEmpty && stoppedDirect.operator.queue.pending.isEmpty &&
-  interrupted.operator.stopped && interrupted.operator.lifecycle.activeLease.isSome
+  interrupted.operator.stopped && interrupted.operator.lifecycle.activeLease.isNone &&
+  interrupted.operator.lifecycle.confirmationRequired
 ))
 
 /-- 固定した具体例の二項目と attempt に、任意の異なる抽象 ID を割り当てる。 -/
@@ -96,4 +97,4 @@ theorem fixture_tick_changes_lease :
     decide +kernel
   exact different same
 
-end Ensemble.AsIs.DelayedRetry
+end Ensemble.Bridges.DelayedRetry

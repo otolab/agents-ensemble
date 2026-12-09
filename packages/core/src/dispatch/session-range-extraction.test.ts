@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { estimateTokens } from '@earendil-works/pi-coding-agent';
+import { estimateContextTokens } from '../token-estimation.js';
 import { openPiTranscriptHistorySnapshot } from '../conductor/pi-transcript-history.js';
 import { piConductorSessionDir } from '../conductor/pi-conductor-session-dir.js';
 import { createSessionHistoryTools, HISTORY_RESPONSE_MAX_BYTES } from './session-history-tools.js';
@@ -23,7 +23,7 @@ beforeEach(async () => {
     { type: 'session', version: 3, id: 'history', cwd: root, timestamp: time },
     msg('a', null, { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'report_session_state', arguments: { workUnitStart: true, statusLine: 'start' } }], timestamp: 1, api: 'anthropic-messages', provider: 'anthropic', model: 'fixture', usage: {}, stopReason: 'toolUse' }),
     msg('unit', 'a', { role: 'toolResult', toolCallId: 'call', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 1 }),
-    msg('huge', 'unit', { role: 'user', content: [{ type: 'text', text: '日本語😀\\"\n'.repeat(1200) }], timestamp: 1 }),
+    msg('huge', 'unit', { role: 'user', content: [{ type: 'text', text: '日本語😀\\"\n<|endoftext|>'.repeat(1200) }], timestamp: 1 }),
     msg('end', 'huge', { role: 'user', content: [{ type: 'text', text: 'last' }], timestamp: 1 }),
   ];
   await writeFile(file, entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
@@ -34,7 +34,7 @@ async function acquireSnapshot() { return { snapshotId: 'fixture', snapshot: awa
 function model(response?: (data: any) => unknown, options?: { body?: string; stopReason?: string }): RangeExtractionModel & { calls: ReturnType<typeof vi.fn> } {
   const calls = vi.fn((context: any) => {
     const data = JSON.parse(context.messages[0].content);
-    expect(estimateTokens({ role: 'system', content: context.systemPrompt, timestamp: 0 }) + estimateTokens(context.messages[0]) + 512).toBeLessThanOrEqual(2048);
+    expect(estimateContextTokens(context) + 512).toBeLessThanOrEqual(2048);
     return { result: async () => ({
       stopReason: options?.stopReason ?? 'stop',
       content: [{ type: 'text', text: options?.body ?? JSON.stringify(response ? response(data) : { findings: [{ text: 'evidence ' + '😀'.repeat(1000), refs: [data.fragments[0].ref] }] }) }],

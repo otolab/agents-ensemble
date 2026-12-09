@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSession, CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent';
 import type { Context } from '@earendil-works/pi-ai';
 import { estimateContextTokens, estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { estimateContextTokens as estimateSharedContextTokens } from '../../src/token-estimation.js';
 
 const capture = vi.hoisted(() => ({ sessionOptions: undefined as CreateAgentSessionOptions | undefined, loaderOptions: undefined as any, contexts: [] as Context[] }));
 vi.mock('@earendil-works/pi-coding-agent', async importOriginal => {
@@ -173,13 +174,13 @@ it.each([
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
     expect(events.some(event => event.type === 'state' && event.targetTokens === 10000)).toBe(true);
     expect(bodies).toHaveLength(4);
-    const expectedLimits = configured ? [10000, 5000, partial ? 4096 : 3000] : [15360, 6144, 4096];
+    const expectedLimits = configured ? [10000, 5000, partial ? 6000 : 3000] : [15000, 9000, 6000];
     const stageEvents = events.filter(event => event.type === 'stage');
     expect(stageEvents.map(event => event.requestedMaxTokens)).toEqual(expectedLimits);
     expect(bodies.slice(1).map(body => body.max_tokens)).toEqual(expectedLimits);
     expect(stageEvents.map(event => event.diagnostic.request.maxTokens)).toEqual(expectedLimits);
     for (const [index, target] of [5000, 3000, 2000].entries()) {
-      expect(JSON.stringify(bodies[index + 1].messages.at(-1))).toContain(`Aim for about ${target} tokens`);
+      expect(JSON.stringify(bodies[index + 1].messages.at(-1))).toContain(`Aim for at most ${target} tokens`);
     }
     expect(bodies[1].system).toEqual(bodies[2].system);
     expect(bodies[1].tools).toEqual(bodies[2].tools);
@@ -199,6 +200,66 @@ it.each([
   else expect(end.incomplete).toBeUndefined();
   const startedStages = failedStage || 3;
   expect(end.providerUsage).toMatchObject({ inputSemantics: 'noncache', startedStages, observedStages: startedStages, allStartedStagesReported: true, inputTokens: startedStages * 10, outputTokens: startedStages * 2 });
+});
+
+it.each([false, true])('retries oversized output through the real fork and adapter (later length: %s)', async laterLength => {
+  root = await mkdtemp(join(tmpdir(), 'pi-compaction-rewrite-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
+  const bodies: any[] = []; const events: any[] = [];
+  const topic = (text: string) => JSON.stringify({ topics: [{ text, workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'earlier state', activeInstructions: 'active constraint' });
+  const responses = [
+    ['initial answer', 2], [topic('first draft'), 5001], [topic('smaller draft'), 5000],
+    ['continuation', 3000], ['instructions', 2000],
+  ] as const;
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const item = responses[bodies.length - 1];
+    if (!item) throw new Error('Unexpected request');
+    return new Response(textSse(item[0], laterLength && bodies.length === 4 ? 'max_tokens' : 'end_turn', 10, item[1]), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'off', onCompactionEvent: event => events.push(event) });
+  expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  const timestamp = Date.now();
+  main.sessionManager.appendMessage({ role: 'user', content: 'Earlier source.', timestamp });
+  main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Earlier result.' }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  main.sessionManager.appendMessage({ role: 'user', content: 'Retained source.', timestamp });
+  main.refreshContext();
+  const result = await main.compact();
+  expect(result.summary).toContain('smaller draft');
+  expect(result.summary).not.toContain('first draft');
+  expect(result.usage?.output).toBe(laterLength ? 13001 : 15001);
+  if (laterLength) {
+    expect(result.summary).toContain('Incomplete checkpoint');
+    expect(result.summary).toContain('Continuation (truncated)');
+    expect(result.summary).toContain('active constraint');
+    expect(bodies).toHaveLength(4);
+  }
+  const stripCache = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(stripCache);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'cache_control').map(([key, item]) => [key, stripCache(item)]));
+  };
+  const first = bodies[1]; const retry = bodies[2];
+  expect(stripCache(retry.system)).toEqual(stripCache(first.system));
+  expect(stripCache(retry.messages.slice(0, first.messages.length))).toEqual(stripCache(first.messages));
+  expect(retry.messages.slice(-2).map((m: any) => m.role)).toEqual(['assistant', 'user']);
+  expect(JSON.stringify(retry.messages.at(-2))).toContain('first draft');
+  expect(JSON.stringify(retry.messages.at(-1))).toContain('5001 tokens');
+  expect(JSON.stringify(bodies[3].messages)).not.toContain('first draft');
+  expect(events.filter(e => e.type === 'stage').map(e => [e.diagnostic.stage, e.diagnostic.attempt, e.diagnostic.outcome, e.diagnostic.outputTokensSource])).toEqual([
+    ['topics', 1, 'retry', 'provider'], ['topics', 2, 'success', 'provider'],
+    ['continuation', 1, laterLength ? 'non-stop' : 'success', 'provider'],
+    ...(laterLength ? [] : [['instructions', 1, 'success', 'provider']]),
+  ]);
+  const end = events.find(e => e.type === 'end');
+  expect(end).toMatchObject({ outcome: 'success' });
+  if (laterLength) expect(end.incomplete).toMatchObject({ stage: 'continuation', outcome: 'non-stop', stopReason: 'length' });
+  else expect(end.incomplete).toBeUndefined();
+  expect(end.providerUsage).toMatchObject({ startedStages: laterLength ? 3 : 4, observedStages: laterLength ? 3 : 4, outputTokens: laterLength ? 13001 : 15001 });
 });
 
 it('reports the actual default model selection for auxiliary extraction', async () => {
@@ -326,6 +387,46 @@ it('saves an incomplete checkpoint without retrying on the main model when an au
   expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
   expect(urls.slice(1).every(url => url.includes('aux.example.invalid'))).toBe(true);
   expect(events.some(event => event.type === 'end' && event.outcome === 'success' && event.incomplete?.outcome === 'error')).toBe(true);
+});
+
+it('keeps a validated draft when retry context is exhausted before invoking the adapter', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-compaction-retry-context-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
+    api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key',
+    models: [{ id: 'small', contextWindow: 5000, maxTokens: 15000 }],
+  } } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  const urls: string[] = []; const events: any[] = [];
+  const draft = JSON.stringify({ topics: [{ text: 'first valid topic', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'first cut', activeInstructions: 'FIRST_INSTRUCTION ' + 'x'.repeat(60000) });
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    urls.push(String(url));
+    if (urls.length > 2) throw new Error('Retry must not reach the adapter');
+    return new Response(urls.length === 1 ? textSse('initial') : textSse(draft, 'end_turn', 10, 5001), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }));
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.', piCompaction: { model: 'auxiliary/small' }, onCompactionEvent: event => events.push(event) });
+  const main = (conductor as unknown as { session: AgentSession }).session;
+  expect((await conductor.send('initial')).status).toBe('finished');
+  main.sessionManager.appendMessage({ role: 'user', content: 'Earlier work.', timestamp: Date.now() });
+  main.sessionManager.appendMessage({ role: 'user', content: 'Recent work.', timestamp: Date.now() });
+  main.refreshContext();
+  const before = structuredClone(main.sessionManager.getBranch());
+  const result = await main.compact();
+  expect(result.summary).toContain('Incomplete checkpoint');
+  expect(result.summary).toContain('first valid topic');
+  expect(result.summary).toContain('first cut');
+  expect(result.summary).toContain('FIRST_INSTRUCTION');
+  expect(result.summary).not.toContain('(truncated)');
+  expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+  expect(urls).toHaveLength(2);
+  const stages = events.filter(event => event.type === 'stage').map(event => event.diagnostic);
+  expect(stages.map((d: any) => [d.attempt, d.outcome, d.streamInvoked])).toEqual([[1, 'retry', true], [2, 'context-exhausted', false]]);
+  expect(stages[1]).toMatchObject({ candidate: { attempt: 1, state: 'complete', outputTokens: 5001, outputTokensSource: 'provider' } });
+  expect(stages[1]).not.toHaveProperty('usage');
+  expect(events.find(event => event.type === 'end')).toMatchObject({ outcome: 'success', incomplete: { stage: 'topics', outcome: 'context-exhausted', candidate: { attempt: 1, state: 'complete' } }, providerUsage: { startedStages: 1, observedStages: 1, outputTokens: 5001 } });
+  expect(result.usage?.output).toBe(5001);
 });
 
 it('does not fall back when an auxiliary credential command fails', async () => {
@@ -548,7 +649,7 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     // Selected history invalidates provider usage for the original full prefix.
     const estimate = estimateContextTokens(context);
     expect(estimate.usageTokens).toBe(0);
-    expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimate.tokens);
+    expect(events.filter(event => event.type === 'stage')[index]?.diagnostic.estimatedInputTokens).toBe(estimateSharedContextTokens(context));
   }
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
   const continuationPrefix = JSON.stringify(capture.contexts[1]!.messages.slice(0, -1));

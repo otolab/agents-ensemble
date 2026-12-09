@@ -1,11 +1,11 @@
 import { type Model, type Usage } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
-  estimateTokens,
   type AgentSession,
   type ExtensionFactory,
   type SessionBeforeCompactEvent,
 } from '@earendil-works/pi-coding-agent';
+import { estimateTextTokens } from '../../token-estimation.js';
 import type { CompactionStageMaxTokens } from '../../config/types.js';
 import type { ConductorCompactionEvent } from '../../conductor/conductor-agent.js';
 import { buildCompactionForkContext } from './fork-context.js';
@@ -21,8 +21,8 @@ export interface ChunkedCompactionFailureState {
 
 /** The NextState target is shared across sections, not an output hard limit. */
 export const DEFAULT_WORK_STATE_TARGET_TOKENS = 10_000;
-// Topics also carries the cut-time continuation and instructions to the later stages.
-const WORK_STATE_STAGE_MAX_TOKENS = { topics: 15_360, continuation: 6_144, instructions: 4_096 } as const;
+// Safety ceilings are approximately three times each stage target.
+const WORK_STATE_STAGE_MAX_TOKENS = { topics: 15_000, continuation: 9_000, instructions: 6_000 } as const;
 
 /** New history-fork path. It never falls back to a different summarizer. */
 export function createForkedWorkStateCompactionExtension(options: {
@@ -74,8 +74,8 @@ export function createForkedWorkStateCompactionExtension(options: {
               continuation: { maxTokens: stageMaxTokens.continuation },
               instructions: { maxTokens: stageMaxTokens.instructions },
             },
-            runStage: ({ stage, prompt, options: stageOptions }) => runCompactionSessionStage({
-              session: branchSession, prompt, options: stageOptions,
+            runStage: ({ stage, prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions }) => runCompactionSessionStage({
+              session: branchSession, prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions,
               selection: { originalPrefix: fork.prefix, firstKeptMessageIndex: scope.firstKeptMessageIndex, region: stage === 'topics' ? 'before-cut' : 'retained' },
             }),
             onStage: diagnostic => {
@@ -120,27 +120,6 @@ export function createForkedWorkStateCompactionExtension(options: {
     });
     pi.on('session_compact_failed', () => { pending = undefined; });
   };
-}
-
-function estimateTextTokens(value: string): number {
-  const piEstimate = estimateTokens({
-    role: 'user',
-    content: [{ type: 'text', text: value }],
-    timestamp: 0,
-  });
-  return Math.max(piEstimate, estimateSerializedTokens(value));
-}
-
-function estimateSerializedTokens(value: string): number {
-  let asciiCharacters = 0;
-  let nonAsciiCodePoints = 0;
-  for (const character of value) {
-    if (character.codePointAt(0)! <= 0x7f) asciiCharacters += 1;
-    else nonAsciiCodePoints += 1;
-  }
-  // Pi's chars/4 estimate materially undercounts Japanese text. Count each
-  // non-ASCII code point as at least one token while measuring serialized input.
-  return Math.ceil(asciiCharacters / 4 + nonAsciiCodePoints);
 }
 
 interface FileLists {

@@ -1,13 +1,13 @@
-import Ensemble.AsIs.StoppedRecovery
+import Ensemble.Bridges.StoppedRecovery
 
 /-! # 具体履歴を保持した回復可能性
 
 到達可能な2状態から、`StoppedRecovery.Action` に限定して継続するモデル。
 固定された #855 の抽象 `Transition` による回復可能性との関係を調べる。
 -/
-namespace Ensemble.AsIs.HistoryRecovery
+namespace Ensemble.Bridges.HistoryRecovery
 
-open Ensemble.AsIs.StoppedRecovery
+open Ensemble.Bridges.StoppedRecovery
 open Ensemble.Flow
 
 /-- 両方とも初期状態からの具体列で得られる。 -/
@@ -20,7 +20,7 @@ structure History where
   actions : List Action
 
 /-- 操作列を具体状態に対して順に適用する。 -/
-def History.state (h : History) : Ensemble.AsIs.Composition.System :=
+def History.state (h : History) : Ensemble.Bridges.Composition.System :=
   let start := match h.origin with | .stopped => stoppedExample | .live => liveExample
   runActions start h.actions
 
@@ -77,4 +77,43 @@ theorem no_fixed_transition_exact_correspondence :
     exact abstractLive
   exact stopped_history_not_recoverable ((exactCorrespondence ⟨.stopped, []⟩).1 abstractStopped)
 
-end Ensemble.AsIs.HistoryRecovery
+
+/-!
+## 射影された経路は停止済みの具体状態へ持ち上げられない
+
+上の停止状態と、requestStop なしで同じ user failure / retry 保存成功に至った
+稼働中状態は、`observeExample` では一致する。稼働中の状態では recovery continue
+が confirmation を解除し、input 2 が eligible になる。停止済み状態では同じ具体
+操作が no-op であり、`StoppedRecovery.no_concrete_eligible_recovery` が任意長の
+対象操作列の後も候補観測上の `Eligible` に至らないことを示す。これは transport
+が実際に send を受け付けるかを直接判定する述語ではない。
+`HistoryRecovery.no_fixed_transition_exact_correspondence`
+は、この限定観測と操作集合の下では一つの固定 abstract `Transition` が両履歴の
+具体回復可能性を同時に正確に表せないことを証明する。
+
+これは #855 `RecoveryPossible` の不成立を示さない。#855 の式は指定された abstract
+initial / transition 上での存在量化であり、上記 Lean の「projected recovery」は
+同じ観測を持つ live concrete state から遷移を借りる候補射影である。全履歴を
+保つ abstract transition と TS との関係はまだなく、この経路を stopped history の
+実回復として扱わない。別の状態観測や履歴添字付き関係の不可能性も示していない。
+-/
+example : ∃ trace target,
+    Ensemble.Flow.Run
+      (ConcreteTrace.projectedStep StoppedRecovery.recoveryModel)
+      (StoppedRecovery.observeExample StoppedRecovery.stoppedExample) trace target ∧
+    (∀ entry ∈ trace, Ensemble.Flow.RecoveryEvent entry.1) ∧
+    Ensemble.Flow.Eligible target 2 := StoppedRecovery.projected_recovery_exists
+
+/-!
+この限定観測では、停止済み・稼働中の両履歴を同じ抽象状態に写す。
+履歴を保持した具体回復可能性は両者で異なるため、#855 のように固定された
+抽象遷移と抽象状態だけから回復可能性を判定する方法では、両方の具体履歴と
+同値にはできない。別の観測や別の量化方法の不可能性は示していない。
+-/
+example : ¬ ∃ step : Ensemble.Flow.Transition, ∀ h : HistoryRecovery.History,
+    HistoryRecovery.AbstractRecovery step (StoppedRecovery.observeExample h.state) ↔
+      HistoryRecovery.ConcreteRecovery h :=
+  HistoryRecovery.no_fixed_transition_exact_correspondence
+
+
+end Ensemble.Bridges.HistoryRecovery

@@ -45,9 +45,9 @@
 
 | ファイル | 行数 | 中身 |
 |---|---|---|
-| `ConductorDispatchLifecycle.lean` | 359 | `conductor-dispatch-lifecycle.ts` の写し。冒頭に TypeScript との対応表を持つ |
-| `ConductorQueue.lean` | 360 | conductor の hold と queue の写し。冒頭に対応表を持つ |
-| `OperatorDispatch.lean` | 783 | operator-agent の hold、send、ack、reconnect の写し。対応表は `OperatorDispatch.md` |
+| `ConductorDispatchLifecycle.lean` | — | 下部 send/reconnect の判断と token・inbox 等の実行層を接続。冒頭に対応表を持つ |
+| `ConductorQueue.lean` | — | 下部 hold・batch 選択と driver・queue を接続。冒頭に対応表を持つ |
+| `OperatorDispatch.lean` | — | 下部 hold・selection・ack と operator の queue・runner を接続。対応表は `OperatorDispatch.md` |
 | `Composition.lean` | 988 | conductor と operator を合わせた具体状態。対応と検査範囲は `Composition.md` |
 | `ConcreteTrace.lean` | 206 | 具体状態を保つ実行と、抽象仕様への射影 |
 | `RecoveryProjection.lean` | 67 | 回復操作の射影の限界 |
@@ -87,6 +87,7 @@
 | `core/src/conductor/transition-core/Contract.lean` | 169 | 12-01 17:21 | inbox の受理（`stepInbox`）と operator の開始 marker。入口でもある | パイロット [#955](https://github.com/otolab/agents-ensemble/issues/955)。tombstone と batch membership は [#1046](https://github.com/otolab/agents-ensemble/issues/1046) |
 | 同 `formal/Wire.lean` | 148 | 12-02 | 境界値の JSON の codec | [#956](https://github.com/otolab/agents-ensemble/issues/956)。reducer の契約とは別の目的 |
 | 同 `formal/Base.lean` | 28 | 12-07 | 境界値の型と attempt ID | [#1047](https://github.com/otolab/agents-ensemble/issues/1047) で `Contract.lean` から分離 |
+| 同 `formal/Selection.lean` | — | #1129 | conductor batch 選択・continuation の値域を絞った射影 | AsIs `ConductorQueue.lean` から移動。queue waiter や driver は対象外 |
 | 同 `formal/Send.lean` | 221 | 12-07 | `stepConductor`。send、reconnect、availability、hold、shutdown | #1047、[#1055](https://github.com/otolab/agents-ensemble/issues/1055)、[#1071](https://github.com/otolab/agents-ensemble/issues/1071)、[#1079](https://github.com/otolab/agents-ensemble/issues/1079) |
 | 同 `formal/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
 | 同 `formal/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
