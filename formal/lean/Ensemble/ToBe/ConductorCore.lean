@@ -138,7 +138,6 @@ structure State where
   activeMetadata : Option ActiveMetadata
   /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
-  items : EventId → Option Item
 
 /-- 旧 active view は未移行 metadata と正規の局所 marker から作る。
 正規 inbox lease の invoked を優先する `ConductorState.started` とは異なる。 -/
@@ -152,9 +151,8 @@ def State.active (s : State) : Option Active :=
 /-- active view は metadata と marker 以外の record 更新に依存しない。 -/
 @[simp] theorem State.active_fields (s : State)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (items : EventId → Option Item)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
-    ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items } : State).active = s.active := by
+    ({ activeMetadata := s.activeMetadata, canonical := canonical } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
   | some metadata =>
@@ -167,9 +165,8 @@ def State.active (s : State) : Option Active :=
 /-- 構築された metadata から旧 view を評価する。 -/
 @[simp low] theorem State.active_constructed
     (metadata : Option ActiveMetadata)
-    (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (items : EventId → Option Item) :
-    ({ activeMetadata := metadata, canonical := canonical, items := items } : State).active =
+    (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId) :
+    ({ activeMetadata := metadata, canonical := canonical } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
         | .reconnect attempt => .reconnect attempt) := rfl
@@ -202,8 +199,9 @@ def State.stopGates (s : State) : List StopGate :=
 
 /-- Flow 比較に必要な履歴は caller が明示する。正規履歴から未知属性を埋めない。 -/
 structure FlowComparison where
-  /-- 外部比較用の時刻。正規実行 clock ではない。 -/
+  /-- 外部比較用の時刻と item kind / status。正規実行 state ではない。 -/
   now : Time
+  items : EventId → Option Item
   lastAttempt : EventId → Option AttemptId
   completed : AttemptId → Bool
   batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
@@ -224,7 +222,7 @@ def projectState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State
   pendingReconnects := 0
   retry := .none
   frozen := fun _ => False
-  items := s.items
+  items := comparison.items
   lastAttempt := comparison.lastAttempt
   completed := fun attempt => comparison.completed attempt
   now := comparison.now
@@ -234,7 +232,7 @@ def projectState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State
 batch ledger の局所対応に使う射影。lease・hold・availability など lifecycle 側の欄は
 中立化し、item・attempt・completed・batch history だけを比較する。
 -/
-def projectBatchLedgerState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State where
+def projectBatchLedgerState (comparison : FlowComparison) : Ensemble.Flow.State where
   lease := none
   available := true
   attention := false
@@ -245,7 +243,7 @@ def projectBatchLedgerState (s : State) (comparison : FlowComparison) : Ensemble
   pendingReconnects := 0
   retry := .none
   frozen := fun _ => False
-  items := s.items
+  items := comparison.items
   lastAttempt := comparison.lastAttempt
   completed := fun attempt => comparison.completed attempt
   now := comparison.now
@@ -352,7 +350,6 @@ theorem projectedReconnectSuccessHasExplicitLease
 def initialState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
-  items := fun _ => none
 
 /--
 TS `recovery.confirm(expectedAttemptId?)` の pure reducer 対応。`none` は引数省略と
@@ -429,11 +426,10 @@ theorem stepRecoveryConfirmPreservesActive
   | some active =>
       simp [stepRecoveryConfirm, hActive]
 
-/-- confirmation は inbox item payload と observation effect を変更しない。 -/
-theorem stepRecoveryConfirmPreservesItemsAndHasNoEffects
+/-- 旧 confirmation は observation effect を発行しない。 -/
+theorem stepRecoveryConfirmHasNoEffects
     (s : State) (expectedAttempt : Option AttemptId) :
-    (stepRecoveryConfirm s expectedAttempt).1.items = s.items ∧
-      (stepRecoveryConfirm s expectedAttempt).2 = [] := by
+    (stepRecoveryConfirm s expectedAttempt).2 = [] := by
   cases hActive : s.active with
   | none =>
       cases hAttention : s.attentionAttemptId with
@@ -451,10 +447,10 @@ abbrev batchSourceEligible (cause : DispatchCause) (record : Ensemble.Vocabulary
     (source : AttemptId) : Bool := Ensemble.Shared.BatchLedger.sourceEligible cause record source
 
 /-- 選択中の ID 列から、現在の項目 kind を含む Flow batch membership を組み立てる。 -/
-def selectionMembers (s : State) (selection : Selection) :
+def selectionMembers (items : EventId → Option Item) (selection : Selection) :
     List Ensemble.Vocabulary.BatchMember :=
   selection.ids.filterMap fun id =>
-    (s.items id).map fun item => ⟨id, item.kind⟩
+    (items id).map fun item => ⟨id, item.kind⟩
 
 /--
 旧来の単一 ID event `.restartRecoveryDispatch` は、更新済み Flow でも batch recovery の
@@ -555,20 +551,6 @@ def step (s : State) : Event → State × List Effect
       ({ s with canonical :=
         ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
 
-/-- 残存旧 event は items を読まず更新しない。正規イベントの保持ではない。 -/
-theorem remainingStepsPreserveItems (s : State) (event : Event) :
-    (step s event).1.items = s.items := by
-  cases event with
-  | operation op => cases op; exact (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1
-  | recoveryConfirm expected => exact (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expected).1
-  | reconnectResult attempt success =>
-      cases h : s.active with
-      | none => simp [step, h]
-      | some active => cases active with
-        | send id selection started => simp [step, h]
-        | reconnect id => by_cases hMatch : id = attempt <;> simp [step, h, hMatch]
-  | automaticReconnectAvailability _ _ => rfl
-
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
   ∃ started, s.active = some (.send attempt selection started)
@@ -645,8 +627,7 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.active = s.active ∧
       next.attention = s.attention ∧
       next.dispatchHold = s.dispatchHold ∧
-      next.canonical.hold.held = s.canonical.hold.held ∧
-      next.items = s.items := by
+      next.canonical.hold.held = s.canonical.hold.held := by
   simp [step, State.attention, State.attentionAttemptId]
 
 /-- callback は Flow event を生まない一方、availability は成功値へ変わる。 -/
@@ -875,14 +856,11 @@ def CoreDispatched (trace : List (Event × List CoreObservation))
     (id : EventId) : Prop :=
   ∃ attempt, CoreObserved trace (.flow (.dispatched id attempt))
 
-/-- projected state で、指定 kind の項目が pending である。 -/
-def CorePending (s : State) (id : EventId) (kind : ItemKind) : Prop :=
-  s.items id = some ⟨kind, .pending⟩
-
-/-- core state 上の pending は Flow state 射影の pending と同値である。 -/
-theorem pending_iff_projected (s : State) (id : EventId) (kind : ItemKind)
+/-- 明示比較 item の pending は、その Flow 射影で pending と同値。実受理ではない。 -/
+theorem comparisonPending_iff_projected (s : State) (id : EventId) (kind : ItemKind)
     (comparison : FlowComparison) :
-    CorePending s id kind ↔ Ensemble.Flow.Pending (projectState s comparison) id kind := by
+    comparison.items id = some ⟨kind, .pending⟩ ↔
+      Ensemble.Flow.Pending (projectState s comparison) id kind := by
   rfl
 
 /-- 旧 recoveryContinue の field 独立性。旧 reconnect 操作は退役した。 -/
@@ -921,31 +899,31 @@ theorem activeCoreLeaseExcludesFlowEligibility
 
 /-- item が全て存在すると、filterMap 後の member ID 列も元 ID 列と一致する。 -/
 theorem batchMembers_map_ids_of_present
-    (s : State) (ids : List EventId)
-    (hPresent : ∀ id, id ∈ ids → s.items id ≠ none) :
+    (items : EventId → Option Item) (ids : List EventId)
+    (hPresent : ∀ id, id ∈ ids → items id ≠ none) :
     (ids.filterMap fun id =>
-      (s.items id).map fun item =>
+      (items id).map fun item =>
         (⟨id, item.kind⟩ : Ensemble.Vocabulary.BatchMember)).map (·.id) = ids := by
   induction ids with
   | nil =>
       simp
   | cons id rest ih =>
       have hHead := hPresent id (by simp)
-      have hTail : ∀ candidate, candidate ∈ rest → s.items candidate ≠ none := by
+      have hTail : ∀ candidate, candidate ∈ rest → items candidate ≠ none := by
         intro candidate hMember
         exact hPresent candidate (by simp [hMember])
-      cases hItem : s.items id with
+      cases hItem : items id with
       | none => exact False.elim (hHead hItem)
       | some item =>
           simpa [hItem] using congrArg (List.cons id) (ih hTail)
 
 /-- 選択 ID が全て item として残ると、Flow membership の ID 列も元 selection と一致する。 -/
 theorem selectionMembers_map_ids_of_present
-    (s : State) (selection : Selection)
-    (hPresent : ∀ id, id ∈ selection.ids → s.items id ≠ none) :
-    (selectionMembers s selection).map (·.id) = selection.ids := by
+    (items : EventId → Option Item) (selection : Selection)
+    (hPresent : ∀ id, id ∈ selection.ids → items id ≠ none) :
+    (selectionMembers items selection).map (·.id) = selection.ids := by
   simpa [selectionMembers] using
-    batchMembers_map_ids_of_present s selection.ids hPresent
+    batchMembers_map_ids_of_present items selection.ids hPresent
 
 /-- 残存旧 recoveryContinue は対象外 field を保つ。 -/
 theorem releaseIndependent : CoreReleaseIndependent := by
@@ -963,9 +941,8 @@ theorem releaseIndependent : CoreReleaseIndependent := by
 def recoveryPossibleProbeSelection : Selection :=
   ⟨[7], .scheduled, 7, none⟩
 
-/-- 人工 seed。pending item を明示し、正規 accept / commit や到達性ではない。 -/
-def recoveryPossibleProbeSeed : State := { initialState with
-  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
+/-- 人工 seed。正規 accept / commit や到達性ではない。 -/
+def recoveryPossibleProbeSeed : State := initialState
 
 /-- 明示的な人工未開始 lease。正規または旧 selection からの到達は主張しない。 -/
 def recoveryPossibleProbeAfterSelection : State :=
@@ -989,111 +966,28 @@ def CoreRecoveryEvent : Event → Prop
   | .operation .recoveryContinue | .reconnectResult _ _ => True
   | _ => False
 
-/--
-未開始 send lease がある状態の pending item は、Flow の回復入力に対応する core event では
-lease と pending 状態を保つ。旧 `sendStarted` は退役済みであり、shutdown は回復入力に含まない。
--/
-theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
-    (s t : State) (event : Event) (obs : List CoreObservation)
-    (id : EventId) (sendAttempt : AttemptId)
-    (selection : Selection) (kind : ItemKind)
-    (hStep : transition s event obs t)
-    (hRecovery : CoreRecoveryEvent event)
-    (hLease : s.active = some (.send sendAttempt selection false))
-    (hPending : s.items id = some ⟨kind, .pending⟩) :
-    t.active = some (.send sendAttempt selection false) ∧
-      t.items id = some ⟨kind, .pending⟩ := by
-  simp only [transition] at hStep
-  rcases hStep with ⟨rfl, _⟩
-  cases event with
-  | operation operation =>
-      cases operation with
-      | recoveryContinue =>
-          simp [step, stepRecoveryConfirm, hLease, hPending]
-  | recoveryConfirm expectedAttemptId =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | reconnectResult reconnectAttempt success =>
-      simp [step, hLease, hPending]
-  | automaticReconnectAvailability callbackAttempt success =>
-      simp [CoreRecoveryEvent] at hRecovery
-
-/-- 有限な core 回復入力列でも、未開始 lease と pending item は維持される。 -/
-theorem pendingUnderUnstartedLeasePreservedAlongRecoveryRun
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (sendAttempt : AttemptId) (selection : Selection)
-    (id : EventId) (kind : ItemKind)
-    (hRun : CoreRun transition s trace t)
-    (hRecovery : ∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1)
-    (hLease : s.active = some (.send sendAttempt selection false))
-    (hPending : s.items id = some ⟨kind, .pending⟩) :
-    t.active = some (.send sendAttempt selection false) ∧
-      t.items id = some ⟨kind, .pending⟩ := by
-  induction hRun with
-  | nil =>
-      exact ⟨hLease, hPending⟩
-  | @cons before middle after event obs rest hStep hTail inductionHypothesis =>
-      have hHeadRecovery : CoreRecoveryEvent event :=
-        hRecovery (event, obs) (by simp)
-      have hMiddle :=
-        pendingUnderUnstartedLeasePreservedByRecoveryEvent
-          before middle event obs id sendAttempt selection kind
-          hStep hHeadRecovery hLease hPending
-      have hTailRecovery :
-          ∀ entry, entry ∈ rest → CoreRecoveryEvent entry.1 := by
-        intro entry hEntry
-        exact hRecovery entry (by simp [hEntry])
-      exact inductionHypothesis hTailRecovery hMiddle.1 hMiddle.2
-
-/--
-現行 core では、未開始 lease がある状態の pending item は Flow 回復入力だけの有限経路で
-eligible にならない。これは Flow の `RecoveryPossible` 自体の反例ではなく、停止・
-未開始 lease を含むこの core 射影では recovery path を与えられないことを表す。
--/
-theorem pendingUnderUnstartedLeaseCannotBecomeFlowEligible
+/-- 人工旧 send lease は残存旧 event の有限列で解放されず、対応する Flow view は
+eligible にならない。正規結果、到達性や progress の保証ではない。 -/
+theorem legacySendLeaseCannotBecomeFlowEligible
     (s : State) (sendAttempt : AttemptId) (selection : Selection)
-    (id : EventId) (kind : ItemKind) (comparison : FlowComparison)
-    (hLease : s.active = some (.send sendAttempt selection false))
-    (hPending : s.items id = some ⟨kind, .pending⟩) :
-    ¬ ∃ trace t,
-      CoreRun transition s trace t ∧
-      (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
+    (id : EventId) (comparison : FlowComparison)
+    (started : Bool) (hLease : s.active = some (.send sendAttempt selection started)) :
+    ¬ ∃ trace t, CoreRun transition s trace t ∧
       Ensemble.Flow.Eligible (projectState t comparison) id := by
-  rintro ⟨trace, t, hRun, hRecovery, hEligible⟩
-  obtain ⟨hFinalLease, _hFinalPending⟩ :=
-    pendingUnderUnstartedLeasePreservedAlongRecoveryRun
-      s t trace sendAttempt selection id kind hRun hRecovery
-      hLease hPending
-  rcases hEligible with ⟨_, _, hReady, _, _⟩
-  have hLeaseNone : (projectState t comparison).lease = none := hReady.1
-  simp [projectState, hFinalLease] at hLeaseNone
+  rintro ⟨trace, t, hRun, hEligible⟩
+  obtain ⟨finalStarted, hFinal⟩ :=
+    activeSendLeasePreservedAlongRun s t trace sendAttempt selection hRun ⟨started, hLease⟩
+  exact activeCoreLeaseExcludesFlowEligibility t (.send sendAttempt selection finalStarted)
+    id comparison hFinal hEligible
 
-/--
-人工未開始 lease の probe では、Flow 回復入力だけの
-どの有限 core trace も pending item を eligible にしない。Flow `RecoveryPossible`
-そのものではなく、現行 core 対応案にある未開始 lease の経路障害を具体化する。
--/
+/-- 人工未開始 lease の固定例。比較 item の値や runtime 到達は仮定しない。 -/
 theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath (comparison : FlowComparison) :
     ¬ ∃ trace t,
       CoreRun transition recoveryPossibleProbeAfterSelection trace t ∧
       (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
       Ensemble.Flow.Eligible (projectState t comparison) 7 := by
-  have hAfterSelection :
-      recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeSeed with
-          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none } } := by rfl
-  have hLease :
-      recoveryPossibleProbeAfterSelection.active =
-        some (.send 0 recoveryPossibleProbeSelection false) := by
-    rw [hAfterSelection]
-    rfl
-  have hPending :
-      recoveryPossibleProbeAfterSelection.items 7 =
-        some ⟨.worker, .pending⟩ := by
-    rw [hAfterSelection]
-    simp [recoveryPossibleProbeSeed, initialState]
-  exact pendingUnderUnstartedLeaseCannotBecomeFlowEligible
-    recoveryPossibleProbeAfterSelection 0 recoveryPossibleProbeSelection
-    7 .worker comparison hLease hPending
+  rintro ⟨trace, t, hRun, _, hEligible⟩
+  exact legacySendLeaseCannotBecomeFlowEligible recoveryPossibleProbeAfterSelection
+    0 recoveryPossibleProbeSelection 7 comparison false rfl ⟨trace, t, hRun, hEligible⟩
 
 end Ensemble.ToBe.ConductorCore

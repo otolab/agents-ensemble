@@ -27,6 +27,8 @@ structure DurableSnapshot where
   /-- snapshot を作った generation。 -/
   sourceGeneration : Nat
   core : CoreState
+  /-- caller の比較 item view。正規 inbox からの復元や保存成功を示さない。 -/
+  items : Ensemble.Vocabulary.EventId → Option Item
   selection : Ensemble.ToBe.ConductorCore.Selection
   members : List BatchMember
   attempt : Ensemble.ToBe.ConductorCore.AttemptId
@@ -76,6 +78,7 @@ unknown と判断した分類、`startObservation` は core が実際に観測�
 structure SelectedUnknownBeforeStartBridge where
   generation : Nat
   core : CoreState
+  items : Ensemble.Vocabulary.EventId → Option Item
   selection : Ensemble.ToBe.ConductorCore.Selection
   identity : UnknownStartIdentity
   selectionBatchMatchesIdentity : selection.batch = identity.batch
@@ -107,6 +110,7 @@ def restoreSelectedUnknownBeforeStart
     SelectedUnknownBeforeStartBridge :=
   { generation := snapshot.sourceGeneration + 1
     core := { snapshot.core with activeMetadata := none }
+    items := snapshot.items
     selection := snapshot.selection
     identity := selectedUnknownIdentity snapshot
     selectionBatchMatchesIdentity := rfl
@@ -126,6 +130,7 @@ def snapshotSelectedUnknownBeforeStartBridge
     (bridge : SelectedUnknownBeforeStartBridge) : DurableSnapshot :=
   { sourceGeneration := bridge.generation
     core := bridge.core
+    items := bridge.items
     selection := bridge.selection
     members := bridge.identity.members
     attempt := bridge.identity.attempt
@@ -149,8 +154,8 @@ theorem restoreSelectedUnknownBeforeStartPreservesItem
     (classification : snapshot.classification = .selectedUnknown)
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id))
     (id : Ensemble.ToBe.ConductorCore.EventId) :
-    (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.items id =
-      snapshot.core.items id := by
+    (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).items id =
+      snapshot.items id := by
   simp [restoreSelectedUnknownBeforeStart]
 
 /-- 呼び出し側の selected-unknown 分類は start observation を生成しない。 -/
@@ -182,19 +187,16 @@ theorem restoreSelectedUnknownBeforeStartPreservesIdentity
 batch history がない selected-unknown bridge からは、現行 Flow の restart recovery event を
 開始できない。Flow は直近 unknown attempt の履歴と dispatched member を要求する。
 -/
-theorem selectedUnknownBeforeStartCannotFlowRestartRecovery
-    (snapshot : DurableSnapshot)
-    (classification : snapshot.classification = .selectedUnknown)
-    (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id))
+theorem noBatchHistoryCannotFlowRestartRecovery
+    (selection : Ensemble.ToBe.ConductorCore.Selection)
+    (attempt : Ensemble.ToBe.ConductorCore.AttemptId)
     (comparison : FlowComparison)
-    (noBatchHistory :
-      comparison.batchHistory snapshot.selection.batch = none) :
+    (noBatchHistory : comparison.batchHistory selection.batch = none) :
     ¬ ∃ obs t,
       Ensemble.Flow.BatchRecoveryStep
-        (projectBatchLedgerState
-          (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core comparison)
-        (.batchRecoverySendStarted snapshot.selection.batch snapshot.attempt
-          (snapshot.attempt + 1) .processRestartNotice) obs t := by
+        (projectBatchLedgerState comparison)
+        (.batchRecoverySendStarted selection.batch attempt
+          (attempt + 1) .processRestartNotice) obs t := by
   rintro ⟨obs, t, hStep⟩
   cases hStep with
   | @batchRecoverySendStarted s batch record source recoveryAttempt envelope
@@ -202,8 +204,8 @@ theorem selectedUnknownBeforeStartCannotFlowRestartRecovery
       sourceUnknown membersLastAttempt membersDispatched attemptFresh
       attemptFreshInFlowState coverage noticeRequired =>
       have recordExists :
-          comparison.batchHistory snapshot.selection.batch = some record := by
-        simpa [restoreSelectedUnknownBeforeStart, projectBatchLedgerState] using
+          comparison.batchHistory selection.batch = some record := by
+        simpa [projectBatchLedgerState] using
           recordPresent
       rw [noBatchHistory] at recordExists
       cases recordExists

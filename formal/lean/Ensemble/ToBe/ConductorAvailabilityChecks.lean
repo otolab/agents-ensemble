@@ -280,6 +280,7 @@ private def legacyBudgetSnapshot : DurableSnapshot :=
   { sourceGeneration := 0
     core := { core with canonical := { core.canonical with inbox := { core.canonical.inbox with
       budget := ConductorTransitionContract.InboxBudget.budgetSet core.canonical.inbox.budget 7 2 } } }
+    items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none
     selection := recoveryPossibleProbeSelection
     members := [⟨7, .worker⟩]
     attempt := 0
@@ -292,6 +293,14 @@ private def legacyBudgetBefore := restoreSelectedUnknownBeforeStart legacyBudget
 #guard (restoreRetryBudgetLedger legacyBudgetSnapshot).units == 9
 #guard legacyBudgetBefore.core.autoSendBudgetUnits 7 == 2
 #guard legacyBudgetBefore.chargedUnknownAttempts == []
+#guard match legacyBudgetBefore.items 7 with | some ⟨.worker, .pending⟩ => true | _ => false
+#guard (selectionMembers legacyBudgetSnapshot.items ⟨[7, 99], .scheduled, 7, none⟩).map (·.id) == [7]
+private def itemComparison : FlowComparison := {
+  now := 42, items := legacyBudgetSnapshot.items, lastAttempt := fun _ => none,
+  completed := fun _ => false, batchHistory := fun _ => none }
+#guard match (projectState initialState itemComparison).items 7 with
+  | some ⟨.worker, .pending⟩ => true | _ => false
+#guard (projectState initialState itemComparison).now == 42
 
 /- 正規 hold は明示 HoldItem 入力から開始する。旧 ID から属性を補わない。 -/
 private def holdWorker : ConductorTransitionContract.HoldItem Nat := { id := 7, kind := .worker }

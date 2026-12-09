@@ -35,7 +35,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationWithoutAttentionIsNoop
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesActive
-#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
+#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmHasNoEffects
 #print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
 #print axioms Ensemble.ToBe.ConductorCore.observations_observationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectObservations_append
@@ -51,7 +51,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectTransitionRestoresAvailability
 #print axioms Ensemble.ToBe.ConductorCore.coreRun_append
 #print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixIsRun
-#print axioms Ensemble.ToBe.ConductorCore.remainingStepsPreserveItems
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreserved
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
@@ -73,15 +72,13 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms ConductorTransitionContract.Shutdown.observed_preserves
 #print axioms ConductorTransitionContract.Shutdown.observed_gates
 #print axioms ConductorTransitionContract.Shutdown.shutdown_blocks_new_requests
-#print axioms Ensemble.ToBe.ConductorCore.pending_iff_projected
+#print axioms Ensemble.ToBe.ConductorCore.comparisonPending_iff_projected
 #print axioms Ensemble.ToBe.ConductorCore.activeCoreLeaseExcludesFlowEligibility
 #print axioms Ensemble.ToBe.ConductorCore.batchMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.selectionMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.releaseIndependent
 #print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
-#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
-#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun
-#print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeaseCannotBecomeFlowEligible
+#print axioms Ensemble.ToBe.ConductorCore.legacySendLeaseCannotBecomeFlowEligible
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath
 
 /-! ConductorGateTrace: 1 theorem — 残存旧 event の有限 run. -/
@@ -97,7 +94,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesItem
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartKeepsObservationAbsent
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesIdentity
-#print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartCannotFlowRestartRecovery
+#print axioms Ensemble.ToBe.ConductorRestore.noBatchHistoryCannotFlowRestartRecovery
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
 

@@ -10,6 +10,8 @@
 | `updateItemStatus`, `updateItemStatus_at`, `updateItemStatus_away` | 旧 item status を更新する独立 pure helper とその lookup 等式。旧 start / result / discard の writer が全退役し実行上の利用がなく除去。 |
 | `CoreNoEventLoss` | 旧有限 run 専用仕様。正規 trace を含まず、上記 no-loss 定理とともに除去。 |
 
-`State.items` はこの時点では before-start 候補と Flow 射影等の比較データとして残るが、旧 reducer の全 4 event は読まず書かない。独立 mutable item owner ではなくするため、次の区切りで明示比較入力へ切り離す必要がある。正規 `inbox.items` と旧 item kind / status の同一性は仮定しない。
+続く区切りで `State.items` も実除去。before-start の `DurableSnapshot.items` / bridge と `FlowComparison.items` は caller が明示する比較データで、旧実行 state ではない。`selectionMembers` と `batchMembers_map_ids_of_present` は明示 lookup に対する純粋候補・条件付き定理へ変更。正規 `inbox.items` と旧 item kind / status の同一性は仮定しない。`projectBatchLedgerState` は旧 `State` を受け取らない。
+
+`remainingStepsPreserveItems` と `stepRecoveryConfirmPreservesItemsAndHasNoEffects` の item 保持は item 欄除去とともに退役し、後者の effect 空だけを `stepRecoveryConfirmHasNoEffects` に残した。`pending_iff_projected` は明示比較値についての `comparisonPending_iff_projected` に変更。人工旧 lease と旧 item 両方の有限 run 保持 3 定理は、item を使わない人工 lease の `legacySendLeaseCannotBecomeFlowEligible` に限定・置換した。正規 lease の progress は示さない。`selectedUnknownBeforeStartCannotFlowRestartRecovery` は旧 state 不要な明示 `FlowComparison` と batch history 不在だけの `noBatchHistoryCannotFlowRestartRecovery` に変更。
 
 旧証明の再現は `git archive 2c89716a formal/lean | tar -x -C <temp>`、`formal/lean` で `lake build --wfail` と `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。runtime 到達性、一般 refinement や保存の成功ではない。
