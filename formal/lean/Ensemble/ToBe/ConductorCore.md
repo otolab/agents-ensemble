@@ -55,6 +55,19 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 正規 `HoldState.held` は caller の `HoldItem`（kind / trigger / operator eligibility と順序）であり、旧 `held` は任意の ID 列と旧 `items` を別々に読む。任意旧 state に不足属性を捏造せず、旧 arrival / dispatch / discard を正規 hold event と二重実行しないため、旧 ID 列と正規 held payload は未移行の別表現として扱い、同期しない。有限例では正規の実入力による held worker は解除後 `holdSelect` で選択され、再 hold 後は held 選択が抑止される一方、旧 selector は解除後もその held ID を除外する。これは同値や一般 refinement を示さない。別の `DispatchRecoveryExamples.lean` は提案 ADR 0098 / 0099 用の独立した上部有限例であり、この旧 `step` の writer ではない。
 
+### items / held の次の移管境界（未裁定）
+
+旧 `State.items` / `State.held` とその writer はまだ残る。arrival / commit の意味を裁定せず、正規 owner だけに移す安全な最小変更は確定できなかった。正規型の拡張自体を否定するものではない。保存欄を単に移すだけでは、同じ項目を旧・正規で二重に所有する問題を解消しない。
+
+| 具体的な旧宣言・局所保証 | 正規で実際に持つ情報／一本化に必要な判断 |
+|---|---|
+| `step` の `arrival` / `acceptedObservationLeavesPending` / `acceptedEventRetained` | 旧 arrival は停止中でなく ID が未登録なら同じ一段で kind と pending を保存し `accepted` を出す。その後、旧有限 trace で dispatch / discard 観測がなければ pending を保持する。正規 `inboxAccept` は caller の payload と exempt を受け、重複を検査し persist 要求を出すだけ。matching `inboxAcceptResult ... true` の入力後に `inbox.items` と payload を保存し `inboxAccepted` を出す。失敗入力では保留中の acceptance を除く。旧 accepted は commit 成功ではないため、この旧無条件保証をそのまま正規受理に移せない。 |
+| `State.items` / `markDispatched` / `discardPreservesOtherLookup` | 旧 lookup は任意 ID の kind と pending / dispatched / discarded を保持し、matching 旧 start または非選択 pending ID の旧 discard で更新する。正規 `inbox.items` は ID / exempt、payload は別 table、membership / phase / invoked は batch 側、discarded ID は tombstone 側にある。正規 ack / committed discard は batch と item を除去しうる。kind、旧 dispatched / discarded の履歴、旧 total function の全任意状態はこれらから一般には復元できない。既存情報の出所・保持期間を決めずに生成しない。 |
+| `State.held` / `itemEligible` / `holdUsesCanonicalSetter` | 旧 held は任意の ID 列で、hold 中 arrival は非免除 ID を先頭に追加し、開始・discard はその ID を除く。正規 `hold.held` は caller が指定した `HoldItem`（kind、trigger、operator eligibility）の列で、`bufferHold` は対象を末尾に追加する。解除後の旧 selector は held ID を除外するが、正規 `holdSelect` は条件付きで解除済み held を選択できる。情報不足を捏造せず共有するには未分類 entry 等の設計に加え、順序・選択・両入口の相互作用を決める必要がある。 |
+| `markDispatchedPreservesCanonical` / `recordBatchStartPreservesCanonical` / `otherEventsPreserveHold` / `restoreCandidatesPreserveHold` | 旧 held writer を単純に正規 held へ向ける試行では、これらの正規 hold 全体の保持は成立しない。特に未承認の `restoreSelectedUnknown` は実際の開始観測なしで `recordBatchStart` を呼ぶため、同じ変更は仮想開始によって正規 held を除去する。これを実開始扱いしないため、restore 候補の扱いと失う旧保証の判断が必要。試行は破棄し、実装には残していない。 |
+
+既存の局所観測として、`ConductorAvailabilityChecks.lean` の `heldArrival` / `holdReleased` は旧 worker 7 の pending と解除後の選択拒否を、別の caller 実入力 `holdWorker` / `canonicalBuffered` / `canonicalReleased` は正規解除後の held 選択を示す。`ContractChecks.lean` の `payloadAccept` / `payloadCommit` は明示 payload と `true` の結果入力により正規 item と `inboxAccepted` が生じる例である。これらは各々実際に指定した入力に限る部分観測であり、旧 arrival から payload・commit や hold 属性を合成する対応定理、runtime 到達性、一般 refinement ではない。旧入口の退役時には上記保証を保持したと表示せず、部分対応と未代替範囲を明記する。
+
 ### inq-8: attention 一欄化と旧保証の限定
 
 `State.attention` / `attentionAttemptId` の旧保存欄を除去し、`canonical.attentionAttempt` のみを所有する。初期化、旧 confirmation、restore 試作はこの Option を更新し、record helper は正規欄を保持する。inq-8 移管時は旧 matching started result も更新したが、その後 [inq-9](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538826109) で旧 result 入口ごと除去した。正規 result step を旧 step から重ねて実行しない。
