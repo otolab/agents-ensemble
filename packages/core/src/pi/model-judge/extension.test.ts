@@ -71,11 +71,36 @@ describe('model judge extension input admission', () => {
     expect(mocks.judge).toHaveBeenCalledTimes(2);
   });
 
+  it('judges the pre-call dispatch across compaction and defers unmatched evidence', async () => {
+    const f = fixture();
+    const input = { path: 'marker' };
+    const user = { type: 'message', message: { role: 'user', content: 'dispatch before call' } };
+    const call = { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'compacted', name: 'write', arguments: input }] } };
+    const steer = { type: 'message', message: { role: 'user', content: 'steer after call' } };
+    const branch = [user, { type: 'compaction' }, call, steer];
+    const ctx = { sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {} };
+    await f.handlers.get('tool_call')!({ toolCallId: 'compacted', toolName: 'write', input }, ctx);
+    expect(await f.authorize({ toolCallId: 'compacted' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge).toHaveBeenCalledOnce();
+    expect(mocks.judge.mock.calls[0]![0].dispatch.content).toBe('dispatch before call');
+    await f.handlers.get('tool_call')!({ toolCallId: 'missing-after-compaction', toolName: 'write', input }, ctx);
+    expect(await f.authorize({ toolCallId: 'missing-after-compaction' })).toEqual({ kind: 'defer' });
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.observation_unavailable', expect.anything());
+    expect(mocks.judge).toHaveBeenCalledOnce();
+  });
+
   it('matches parallel children to immutable inputs and rejects mismatched asks', async () => {
     const f = fixture(); const signal = new AbortController().signal;
-    const branch = [{ type: 'message', message: { role: 'user', content: 'dispatch' } }];
+    const parentInput = { code: 'x'.repeat(33000) };
+    const branch = [
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: parentInput }] } },
+      { type: 'compaction' },
+      { type: 'message', message: { role: 'user', content: 'steer after parent' } },
+      { type: 'compaction' },
+    ];
     const ctx = { sessionManager: { getBranch: () => branch }, cwd: '/work', signal, modelRegistry: {} };
-    await f.handlers.get('tool_call')!({ toolCallId: 'parent', toolName: 'codemode', input: { code: 'x'.repeat(33000) } }, ctx);
+    await f.handlers.get('tool_call')!({ toolCallId: 'parent', toolName: 'codemode', input: parentInput }, ctx);
     const first = { path: 'first', content: 'one' }; const second = { path: 'second', content: 'two' };
     await f.handlers.get('tool_call')!({ toolCallId: 'parent/1', parentToolCallId: 'parent', toolName: 'write', input: first }, ctx);
     await f.handlers.get('tool_call')!({ toolCallId: 'parent/2', parentToolCallId: 'parent', toolName: 'write', input: second }, ctx);
@@ -87,6 +112,7 @@ describe('model judge extension input admission', () => {
     const a = f.authorize({ toolCallId: 'parent/1' }); const b = f.authorize({ toolCallId: 'parent/2' });
     resolveSecond({ outcome: 'deny' }); resolveFirst({ outcome: 'allow' });
     expect(await a).toEqual({ kind: 'allow' }); expect(await b).toEqual({ kind: 'deny' });
+    expect(mocks.judge.mock.calls[0]![0].dispatch.content).toBe('steer after parent');
     expect(mocks.judge.mock.calls[0]![0].operation.input).toEqual({ path: 'first', content: 'one' });
     expect(mocks.judge.mock.calls[1]![0].operation.input).toEqual({ path: 'second', content: 'two' });
     mocks.judge.mockResolvedValue({ outcome: 'allow' });

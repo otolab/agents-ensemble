@@ -19,6 +19,28 @@ describe('builtin judge context', () => {
     expect(project([user, call], { ...args, omitted: undefined })).toBeUndefined();
     expect(project([user, call], { ...args, large: 'x'.repeat(40_000) })).toBeUndefined();
   });
+  it('crosses compactions and selects the last user before the call, not a later steer', () => {
+    const previous = entry({ role: 'user', content: 'Earlier instruction' });
+    const steer = entry({ role: 'user', content: 'Later steer' });
+    const compaction = { type: 'compaction' };
+    expect(project([previous, compaction, user, compaction, call, compaction, steer])?.dispatch.content).toBe('Write marker.');
+    expect(project([previous, call, steer])?.dispatch.content).toBe('Earlier instruction');
+    expect(project([call, steer])).toBeUndefined();
+  });
+  it('checks call uniqueness and arguments across the entire branch', () => {
+    const later = entry({ role: 'user', content: 'Later instruction' });
+    expect(project([user, call, later, call])).toBeUndefined();
+    expect(project([call, later, call])).toBeUndefined();
+    expect(project([user, call, later, { type: 'compaction' }], { path: 'different' })).toBeUndefined();
+    expect(project([user, { type: 'compaction' }, later])).toBeUndefined();
+  });
+  it('keeps the existing dispatch serialization limit without truncating', () => {
+    // JSON string quotes also count towards the existing 32 KiB serialization limit.
+    expect(project([entry({ role: 'user', content: 'x'.repeat(32 * 1024 - 2) }), call])?.dispatch.content.length).toBe(32 * 1024 - 2);
+    expect(project([entry({ role: 'user', content: 'x'.repeat(32 * 1024 - 1) }), call])).toBeUndefined();
+    expect(project([entry({ role: 'user', content: 'x'.repeat(32 * 1024 + 1) }), call])).toBeUndefined();
+    expect(project([entry({ role: 'user', content: 'あ'.repeat(11_000) }), call])).toBeUndefined();
+  });
   it('ignores historical results and nested records without reading payloads', () => {
     const result = { type: 'message', message: { role: 'toolResult', get content() { throw new Error('must not read'); }, nestedCalls: { complete: false } } };
     expect(project([user, result, call])).toBeDefined();
@@ -26,10 +48,19 @@ describe('builtin judge context', () => {
   });
   it('rejects ambiguous dispatch and a bad current call', () => {
     expect(project([entry({ role: 'user', content: [{ type: 'text', text: 'fixture' }, { type: 'image', data: 'abc' }] }), call])).toBeUndefined();
-    for (const type of ['custom_message', 'branch_summary', 'compaction', 'context_edit']) expect(project([user, { type }, call])).toBeUndefined();
+    for (const type of ['custom_message', 'branch_summary', 'context_edit']) {
+      expect(project([user, { type }, call])).toBeUndefined();
+      expect(project([user, call, { type }, entry({ role: 'user', content: 'steer' })])).toBeUndefined();
+      expect(project([user, { type }, call], args, true)).toBeUndefined();
+    }
     expect(project([call])).toBeUndefined();
     expect(project([user, entry({ role: 'assistant', stopReason: 'error', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: args }] })])).toBeUndefined();
     expect(project([user, entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'id-1', name: 'write', arguments: args, argumentsError: 'bad' }] })])).toBeUndefined();
+  });
+  it('uses the latest user for a nested call, even after the parent call', () => {
+    const parent = entry({ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: '...' } }] });
+    const steer = entry({ role: 'user', content: 'Steer after parent' });
+    expect(project([user, parent, { type: 'compaction' }, steer, { type: 'compaction' }], args, true)?.dispatch.content).toBe('Steer after parent');
   });
   it('uses the live child input without inventing a transcript call and copies it', () => {
     const input = { path: 'a', content: 'before', metadata: { value: 'original' } };

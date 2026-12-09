@@ -88,7 +88,11 @@ judge が追加する行には固定の理由・診断種別、上記数値・ID
 
 builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
 
-通常の builtin ACP と信頼済み拡張での運用を前提に、branch の最新 user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。直接呼出しと親 `codemode` は `tool_call` hook 時点の入力を最新 user 以降の assistant call の ID・tool 名・引数と一意に照合する。`codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+通常の builtin ACP と信頼済み拡張での運用を前提に、branch の user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。直接呼出しと親 `codemode` は、branch 全体で今回の ID を持つ assistant call がちょうど一つであることを確認し、`tool_call` hook 時点の tool 名・引数と照合する。その call より前の直近 user message を dispatch とし、call より後の steer 等は根拠にしない。
+
+`codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。子の dispatch は親 call を辿らず、子の `tool_call` hook 時点の branch の最新 user message とする。このため、親 call より後に届いた user message が子の根拠になる場合がある。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+
+いずれも dispatch の探索では compaction を越えて branch 上の原文を使う。一方、探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合は defer する。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
 
 builtin 接続の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
 
