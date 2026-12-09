@@ -1,13 +1,13 @@
-import Ensemble.AsIs.Composition
+import Ensemble.Bridges.CompositionChecks
 
 /-! 限定された到達例に対する operator 側の遅延写像。全遷移への写像ではない。 -/
-namespace Ensemble.AsIs.DelayedRetry
+namespace Ensemble.Bridges.DelayedRetry
 
 open Ensemble.Flow
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
-private def input : Ensemble.AsIs.OperatorDispatch.Event := { id := 2, user := true }
+private def input : Ensemble.Bridges.OperatorDispatch.Event := { id := 2, user := true }
 private def waiting : System := reportAwaitingRetry
 private def inputWaiting : System := step waiting (.operatorInput input true 100)
 private def saved : System := step inputWaiting (.operatorRetryResult true)
@@ -97,4 +97,4 @@ theorem fixture_tick_changes_lease :
     decide +kernel
   exact different same
 
-end Ensemble.AsIs.DelayedRetry
+end Ensemble.Bridges.DelayedRetry

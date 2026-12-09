@@ -1,5 +1,5 @@
-import Ensemble.AsIs.Composition
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.CompositionChecks
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # 限定実行における公平性条件の点検
 
@@ -9,8 +9,9 @@ eligible のまま、外部から与えた hold tool 操作を二回受けた後
 の「以後ずっと eligible」という前提がこの witness で成立しないことも証明する。
 全操作や TS driver の自律進行を含む合成モデルではない。
 -/
-namespace Ensemble.AsIs.FairExecution
-open Ensemble.AsIs.Composition Ensemble.AsIs.ConcreteTrace Ensemble.AsIs.ConductorDispatchLifecycle Ensemble.Flow
+namespace Ensemble.Bridges.FairExecution
+open Ensemble.Bridges
+open Ensemble.Bridges.Composition Ensemble.Bridges.ConcreteTrace Ensemble.Bridges.ConductorDispatchLifecycle Ensemble.Flow
 
 structure ConcreteState where
   system : System
@@ -73,7 +74,7 @@ theorem hold_true_noop (s : System) (active : s.conductor.hold.active = true) :
     | mk hold queue batchState lifecycle =>
       cases hold with
       | mk wasActive held =>
-        simp_all [step, Ensemble.AsIs.ConductorQueue.setHold, ConductorTransitionContract.setHold]
+        simp_all [step, Ensemble.Bridges.ConductorQueue.setHold, ConductorTransitionContract.setHold]
 
 def model : Model ConcreteState where
   observe := observeConcrete
@@ -247,65 +248,4 @@ theorem delayed_while_eligible :
 theorem delivered : DispatchAt execution.project 2 4 := by
   exact ⟨1, by simp [Execution.project, execution, model]⟩
 
-/--
-公平な選択だけでは配信に至らない反例モデル。対象は全状態で eligible で、scheduler
-は毎回選択するが、選択と dispatch を結ぶ遷移を置いていない。このモデルは
-`Composition.step` や TS の runner の経路ではなく、`ScheduledDispatches` がない場合に
-公平性だけから `HoldExemptDelivered` を導けないことを示すための抽象的な対照例。
--/
-def unlinkedSchedulerModel : Model ConcreteState where
-  observe := observeConcrete
-  step := fun s e obs t =>
-    s = initial ∧ e = .schedule 4 ∧ obs = [] ∧ t = initial
-
-def unlinkedSchedulerExecution : Execution unlinkedSchedulerModel where
-  state _ := initial
-  event _ := .schedule 4
-  observations _ := []
-  valid := by
-    intro n
-    exact ⟨rfl, rfl, rfl, rfl⟩
-
-theorem unlinked_scheduler_eligible (n : Nat) :
-    Eligible (unlinkedSchedulerExecution.project.state n) 4 := by
-  simpa [Execution.project, unlinkedSchedulerExecution, unlinkedSchedulerModel] using before_eligible
-
-/-- この対照実行では scheduler fairness の前提が実際に常時成立する。 -/
-theorem unlinked_scheduler_fair : SchedulerFair unlinkedSchedulerExecution.project 4 := by
-  intro n _
-  exact ⟨n, Nat.le_refl n, rfl⟩
-
-theorem unlinked_scheduler_eligible_until :
-    EligibleUntilDispatch unlinkedSchedulerExecution.project 0 4 := by
-  intro n _ _
-  exact unlinked_scheduler_eligible n
-
-theorem unlinked_scheduler_never_dispatches (n : Nat) :
-    ¬ DispatchAt unlinkedSchedulerExecution.project n 4 := by
-  rintro ⟨attempt, observed⟩
-  simp [Execution.project, unlinkedSchedulerExecution] at observed
-
-/--
-`SchedulerFair` が有効でも選択後進行がなければ hold 対象外通知は配信されない。
-この対照モデルは `ScheduledDispatches` を満たさず、TS の到達可能性は主張しない。
--/
-theorem fair_selection_without_progress_not_delivered :
-    ¬ HoldExemptDelivered (projectedStep unlinkedSchedulerModel) := by
-  intro delivered
-  have pending : Pending (unlinkedSchedulerExecution.project.state 0) 4 .permissionStall := by
-    change Pending (observeConcrete initial) 4 .permissionStall
-    unfold Pending observeConcrete initial
-    decide +kernel
-  have hold : (unlinkedSchedulerExecution.project.state 0).dispatchHold = true := by
-    decide +kernel
-  obtain ⟨n, _, dispatch⟩ := delivered
-    unlinkedSchedulerExecution.project
-    0 4
-    unlinkedSchedulerExecution.project_valid
-    hold
-    pending
-    unlinked_scheduler_eligible_until
-    unlinked_scheduler_fair
-  exact unlinked_scheduler_never_dispatches n dispatch
-
-end Ensemble.AsIs.FairExecution
+end Ensemble.Bridges.FairExecution

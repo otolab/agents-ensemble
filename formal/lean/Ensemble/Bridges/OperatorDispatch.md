@@ -1,6 +1,6 @@
-# operator-agent の As-Is モデル
+# operator-agent の限定実行モデル
 
-`OperatorDispatch.lean` は、一つの operator-agent process の dispatch 状態と、外部操作の結果を受けた遷移を実行可能にする。共有 lifecycle と recovery inbox は `ConductorDispatchLifecycle.lean` を使う。hold の gate 更新と OR edge の判定は、下部の `operator-agent/src/dispatch/hold-transition-core/Contract.lean` を使う。report の移動と順序は下部の対象外であり、このモデルに残す。
+[`OperatorDispatch.lean`](OperatorDispatch.lean) は、一つの operator-agent process の dispatch 状態と、外部操作の結果を受けた遷移を実行可能にする。共有 lifecycle と recovery inbox は [`ConductorDispatchLifecycle.lean`](ConductorDispatchLifecycle.lean) を使う。hold の gate 更新と OR edge の判定は、下部の `operator-agent/src/dispatch/hold-transition-core/Contract.lean` を使う。report の移動と順序は下部の対象外であり、このモデルに残す。
 
 ## 対応表
 
@@ -25,7 +25,7 @@
 | `packages/operator-agent/src/watch/operator-watch-ack.ts` | `retryOperatorWatchAcknowledgement` | `AckState`, `Runner.ackResult`, `Runner.advanceAck` |
 | `packages/operator-agent/src/tools/operator-control-tools.ts`, `packages/operator-agent/src/run-operator-agent.ts` | `set_report_hold` の登録と実行 | `Queue.setHold` |
 
-特記した下部契約の名前を除き、Lean 名は `Ensemble.AsIs.OperatorDispatch` の配下。共有 settle と lease の対応は `ConductorDispatchLifecycle.lean` の対応表にある。
+特記した下部契約の名前を除き、Lean 名は `Ensemble.Bridges.OperatorDispatch` の配下。共有 settle と lease の対応は `ConductorDispatchLifecycle.lean` の対応表にある。
 
 ## 抽象化と入力の前提
 

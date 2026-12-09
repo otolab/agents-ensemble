@@ -1,14 +1,15 @@
-import Ensemble.AsIs.ObservedHistory
-import Ensemble.AsIs.ConcreteTrace
+import Ensemble.Bridges.ObservedHistory
+import Ensemble.Bridges.ConcreteTrace
 
 /-! # commit 後停止の観測履歴
 
 固定した入力・設定と具体履歴に限る。TS の実行時再現や全遷移の忠実性は仮定しない。
 -/
-namespace Ensemble.AsIs.ObservedLoss
+namespace Ensemble.Bridges.ObservedLoss
+open Ensemble.Bridges
 
-open Ensemble.AsIs.ObservedHistory
-open Ensemble.AsIs.ConcreteTrace
+open Ensemble.Bridges.ObservedHistory
+open Ensemble.Bridges.ConcreteTrace
 open Ensemble.Flow
 
 /-- 初期状態から固定した入力を受理した履歴。 -/
@@ -111,4 +112,15 @@ def selectedWithoutDispatch (events : List Choice) : Bool :=
 #guard ((choicesUpTo 1).all (fun events => !selectedWithoutDispatch events))
 #guard (selectedWithoutDispatch [.input, .select])
 
-end Ensemble.AsIs.ObservedLoss
+
+/-!
+## commit 後・send 前に停止した入力の観測
+
+旧固定列は暫定 user commit の rollback を欠き、入力が消失したと観測していた。
+現行の停止経路では rollback され、`ObservedLoss.after_pending` が同じ固定入力の
+保留を確認する。旧限定射影からの 3 反例は現行に対応しないため廃止した。
+一般的な保持性や TS 全経路の到達性を証明するものではない。
+-/
+
+
+end Ensemble.Bridges.ObservedLoss

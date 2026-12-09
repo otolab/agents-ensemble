@@ -1,13 +1,13 @@
-import Ensemble.AsIs.Composition
+import Ensemble.Bridges.CompositionChecks
 
 /-! # 停止した operator の具体回復経路
 
 同一の具体状態を維持する任意長の列を検査する。抽象遷移の逆方向の持ち上げは仮定しない。
 -/
-namespace Ensemble.AsIs.StoppedRecovery
+namespace Ensemble.Bridges.StoppedRecovery
 
-open Ensemble.AsIs.Composition
-open Ensemble.AsIs.ConductorDispatchLifecycle
+open Ensemble.Bridges.Composition
+open Ensemble.Bridges.ConductorDispatchLifecycle
 
 /-- #855 の回復操作のうち operator に関わる操作、conductor hold 解除、内部待機。 -/
 inductive Action where
@@ -33,10 +33,10 @@ def apply (s : System) : Action → System
 theorem action_preserves_stopped_operator (s : System) (h : s.operator.stopped = true)
     (event : Action) : (apply s event).operator = s.operator := by
   cases event <;> simp [apply, step, h,
-    Ensemble.AsIs.OperatorDispatch.Runner.recoveryContinue,
-    Ensemble.AsIs.OperatorDispatch.Runner.requestReconnect,
-    Ensemble.AsIs.OperatorDispatch.Runner.beginReconnect,
-    Ensemble.AsIs.OperatorDispatch.Runner.finishRetryRecord]
+    Ensemble.Bridges.OperatorDispatch.Runner.recoveryContinue,
+    Ensemble.Bridges.OperatorDispatch.Runner.requestReconnect,
+    Ensemble.Bridges.OperatorDispatch.Runner.beginReconnect,
+    Ensemble.Bridges.OperatorDispatch.Runner.finishRetryRecord]
   case sendResult =>
     split <;> simp
 
@@ -56,7 +56,7 @@ theorem actions_preserve_stopped_operator (s : System) (h : s.operator.stopped =
 
 /-- 初期状態から user 送信失敗後、確認待ちのまま停止する具体状態に至る。 -/
 def stoppedExample : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
@@ -83,7 +83,7 @@ theorem example_request_stop :
     stoppedExample.operatorInputEnded = false := by decide +kernel
 
 /-- 入力終了後は新たな通常入力を受理しない。 -/
-theorem stopped_example_rejects_input (event : Ensemble.AsIs.OperatorDispatch.Event)
+theorem stopped_example_rejects_input (event : Ensemble.Bridges.OperatorDispatch.Event)
     (nonblank : Bool) (limit : Nat) :
     step stoppedExample (.operatorInput event nonblank limit) = stoppedExample := by
   simp [step, example_request_stop, example_stopped]
@@ -99,7 +99,7 @@ theorem example_pending :
 
 /-- report send が未完了になり、retry 保存を待つ具体状態。 -/
 def reportRetryWaitingStart : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let failure : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
@@ -160,7 +160,7 @@ theorem no_attention_free_recovery :
 /-- 限定例の attention と入力 2 を具体 operator から読む観測。
     他の項目や任意の send 履歴の一般的な観測ではない。 -/
 def observeExample (s : System) : Ensemble.Flow.State :=
-  { Ensemble.AsIs.RecoveryProjection.observe s.operator with
+  { Ensemble.Bridges.RecoveryProjection.observe s.operator with
     items := fun id => if id = 2 &&
       s.operator.queue.pending.any (fun e => e.user && e.id == 2)
       then some ⟨.operatorInput, .pending⟩ else none }
@@ -182,7 +182,7 @@ theorem no_concrete_eligible_recovery :
 
 /-- 同じ観測を持つ稼働中状態。retry 保存が成功した具体列で得る。 -/
 def liveExample : System :=
-  let config : Ensemble.AsIs.OperatorDispatch.Scheduling :=
+  let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
@@ -200,7 +200,7 @@ def liveExample : System :=
 
 /-- 限定観測では稼働中と停止後が同じ状態に写る。 -/
 theorem same_example_observation : observeExample liveExample = observeExample stoppedExample := by
-  unfold observeExample Ensemble.AsIs.RecoveryProjection.observe
+  unfold observeExample Ensemble.Bridges.RecoveryProjection.observe
   dsimp only
   congr 1
   all_goals
@@ -211,14 +211,14 @@ theorem same_example_observation : observeExample liveExample = observeExample s
   simp [livePending, example_pending]
 
 /-- 存在による単一遷移射影に、稼働中状態の解除を含める。 -/
-def recoveryModel : Ensemble.AsIs.ConcreteTrace.Model System where
+def recoveryModel : Ensemble.Bridges.ConcreteTrace.Model System where
   observe := observeExample
   step := fun s e obs t =>
     e = .operation .recoveryContinue ∧ obs = [] ∧ t = step s .operatorRecoveryContinue
 
 /-- 異なる具体状態を経由する射影遷移が存在する。 -/
 theorem spliced_abstract_step :
-    Ensemble.AsIs.ConcreteTrace.projectedStep recoveryModel (observeExample stoppedExample)
+    Ensemble.Bridges.ConcreteTrace.projectedStep recoveryModel (observeExample stoppedExample)
       (.operation .recoveryContinue) [] (observeExample (step liveExample .operatorRecoveryContinue)) := by
   exact ⟨liveExample, step liveExample .operatorRecoveryContinue, same_example_observation, rfl,
     rfl, rfl, rfl⟩
@@ -236,7 +236,7 @@ theorem spliced_target_eligible :
 /-- 射影遷移には元の回復命題が求める形の抽象経路がある。 -/
 theorem projected_recovery_exists :
     ∃ trace target,
-      Ensemble.Flow.Run (Ensemble.AsIs.ConcreteTrace.projectedStep recoveryModel)
+      Ensemble.Flow.Run (Ensemble.Bridges.ConcreteTrace.projectedStep recoveryModel)
         (observeExample stoppedExample) trace target ∧
       (∀ entry ∈ trace, Ensemble.Flow.RecoveryEvent entry.1) ∧
       Ensemble.Flow.Eligible target 2 := by
@@ -245,4 +245,51 @@ theorem projected_recovery_exists :
   · exact .cons spliced_abstract_step (.nil _)
   · simp [Ensemble.Flow.RecoveryEvent]
 
-end Ensemble.AsIs.StoppedRecovery
+
+/-!
+## 停止済み operator は限定した回復操作では戻れない
+
+利用者から見ると、input 1 の送信失敗後に confirmation が必要となり、
+その間に受けた input 2 が保留されたまま runner が終了する。終了した同じ
+runner では confirmation を解除できず、対象操作をいくら続けても input 2 を
+eligible にできない。
+
+`StoppedRecovery.stoppedExample` は、初期状態から input 1 を選択・送信し、
+未完了結果を settle して confirmation を残し、user-only retry 処理を通った後に
+input 2 を受理する。
+user-only batch の `recordRetry` は TS で report がない場合に即時 return するため、
+この列では retry 保存待ちに EOF が割り込むとは仮定しない。その後 `canDispatch`
+が false の待機に入り、SIGINT 等の `requestStop` が `stopping` を解決して
+runner を return させる。Lean の `operatorWaitStopped` はこの wait 終了境界を表す。
+
+対応する TS は `packages/operator-agent/src/run/run-operator-conversation.ts` の
+`handleSubmittedInput`、send 結果後の `settleConductorDispatch`、`!canDispatch` の
+`waitForChange` / `stopping` race と `requestStop`、および
+`packages/operator-agent/src/watch/operator-watch-dispatch.ts` の `recordRetry`。
+既存 test `packages/operator-agent/src/run/run-operator-agent-recovery.test.ts` の
+`keeps only authored input after a failed first Cursor send and waits for confirmation`
+は失敗後の confirmation と後続入力を個別に確認する。停止までを同じ test で
+通す実行確認はなく、ここは静的な呼び出し経路を Lean に接続した結果と区別する。
+
+任意長の no-path 定理は `StoppedRecovery.Action` の10種類を対象とし、停止後の
+recovery continue、resume-watch、hold 解除、reconnect とその結果、send / retry
+結果および内部待機を同じ concrete state に適用する。再起動・process teardown・
+プロセス間競合は含まない。停止へ至る trace の全値域に対する最小性も未検査。
+
+別の有限列 `reportRetryWaitingStart` は report send の未完了後、retry lock 待機中に
+input 2、EOF、retry 停止を続ける。既存 test
+`packages/operator-agent/src/run/run-operator-agent-watch.test.ts` の
+`stops after retry lock acquisition races with eof` は report retry lock 中の EOF と
+runner 終了を実行確認するが、input 2 を追加してはいない。追加 input が retry
+wait 中に受理されて queue に残る点は実装経路に基づくモデル結果である。この固定
+待機状態・操作集合・値では長さ2以下の13列を探索し、提示した3操作が最短。
+どちらの concrete no-path も、#855 `RecoveryPossible` 自体の反例とは呼ばない。
+-/
+example : ¬ ∃ events,
+    Ensemble.Flow.Eligible
+      (StoppedRecovery.observeExample
+        (StoppedRecovery.runActions StoppedRecovery.stoppedExample events)) 2 :=
+  StoppedRecovery.no_concrete_eligible_recovery
+
+
+end Ensemble.Bridges.StoppedRecovery
