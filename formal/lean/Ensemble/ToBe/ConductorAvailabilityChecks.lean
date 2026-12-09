@@ -117,8 +117,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
           s.canonical.unrepresentedStarted :=
         congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
       simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s expected
-  | arrival kind id =>
-      by_cases h : s.stopped = false ∧ s.items id = none <;> simp [step, h]
   | schedule selection =>
       by_cases h : selectionEligible s selection <;> simp [step, h]
   | sendStarted attempt =>
@@ -294,12 +292,11 @@ private def unstarted : State :=
   (step started (.automaticReconnectAvailability 8 false)).1.available,
   (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
   (step unavailable .shutdown).1.available,
-  (step unavailable (.arrival .worker 7)).1.available,
   (recordBatchStart unavailable mixedRecoverySelection 9).available,
   (recordBatchResult unavailable 7 9 .unknown).available,
   (markDispatched unavailable [7] 9).available] ==
   [true, true, false, true, false, false, false, false, false,
-    false, false, false]
+    false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
 #guard initialState.canonical.agentAvailable
@@ -321,15 +318,16 @@ private def unstarted : State :=
 #guard !(step unavailable (.tick 10)).1.available
 #guard !(recordDispatchCause unavailable [7] .scheduled).available
 
-/- 旧 selection と実際の matching start だけで marker を更新する有限例。 -/
+/- 人工 pending seed から旧 selection と matching start で marker を更新する有限例。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
-private def markerArrival := (step initialState (.arrival .worker 17)).1
-private def markerScheduled := (step markerArrival (.schedule markerSelection)).1
+private def markerSeed : State := { initialState with
+  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none }
+private def markerScheduled := (step markerSeed (.schedule markerSelection)).1
 private def markerStarted := (step markerScheduled (.sendStarted 0)).1
-private def markerStaleArrival : State :=
-  { markerArrival with canonical := { markerArrival.canonical with unrepresentedStarted := some 0 } }
-private def markerStaleScheduled := (step markerStaleArrival (.schedule markerSelection)).1
-#guard markerStaleArrival.canonical.unrepresentedStarted == some 0
+private def markerStaleSeed : State :=
+  { markerSeed with canonical := { markerSeed.canonical with unrepresentedStarted := some 0 } }
+private def markerStaleScheduled := (step markerStaleSeed (.schedule markerSelection)).1
+#guard markerStaleSeed.canonical.unrepresentedStarted == some 0
 #guard markerStaleScheduled.canonical.unrepresentedStarted.isNone
 #guard match markerStaleScheduled.active with | some (.send 0 _ false) => true | _ => false
 #guard markerScheduled.canonical.unrepresentedStarted.isNone
@@ -407,9 +405,9 @@ private def sharedBudgetContainer : State := { markerStarted with canonical := s
 
 /- 旧 selector は正規の予算受理ではない。count 3 でも残る旧 schedule は独立閾値で拒否せず、
    旧 matching start も count を増やさない。正規 select / phase / gate の代替ではない。 -/
-private def legacyHighBudget : State := { markerArrival with canonical :=
-  { markerArrival.canonical with inbox := { markerArrival.canonical.inbox with
-    budget := ConductorTransitionContract.InboxBudget.budgetSet markerArrival.canonical.inbox.budget 7 3 } } }
+private def legacyHighBudget : State := { markerSeed with canonical :=
+  { markerSeed.canonical with inbox := { markerSeed.canonical.inbox with
+    budget := ConductorTransitionContract.InboxBudget.budgetSet markerSeed.canonical.inbox.budget 7 3 } } }
 private def legacyHighScheduled := (step legacyHighBudget (.schedule markerSelection)).1
 private def legacyHighStarted := (step legacyHighScheduled (.sendStarted 0)).1
 #guard selectionEligible legacyHighBudget markerSelection
@@ -436,14 +434,16 @@ private def legacyOperatorSnapshot : DurableSnapshot := { legacyBudgetSnapshot w
   selection := { legacyBudgetSnapshot.selection with cause := .operatorResend } }
 #guard (restoreSelectedUnknown legacyOperatorSnapshot).core.stopGates == [⟨7, .retryExhausted⟩]
 
-/- 旧 item / held の有限例。解除しても held が残り、旧 selector はその ID を選ばない。 -/
+/- 旧 item / held の人工 seed。解除しても held が残り、旧 selector はその ID を選ばない。 -/
 private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1
-private def heldArrival : State := (step holdEnabled (.arrival .worker 7)).1
-private def holdReleased : State := (step heldArrival (.operation (.setDispatchHold false))).1
+private def heldSeed : State := { holdEnabled with
+  held := [7]
+  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
+private def holdReleased : State := (step heldSeed (.operation (.setDispatchHold false))).1
 private def holdReenabled : State := (step holdReleased (.operation (.setDispatchHold true))).1
 private def heldSelection : Selection := ⟨[7], .scheduled, 7, none⟩
 
-#guard holdEnabled.dispatchHold && heldArrival.held == [7]
+#guard holdEnabled.dispatchHold && heldSeed.held == [7]
 #guard !holdReleased.dispatchHold && holdReleased.held == [7]
 #guard holdReleased.items 7 == some ⟨.worker, .pending⟩
 #guard !itemEligible holdReleased 7 && !selectionEligible holdReleased heldSelection
@@ -451,8 +451,10 @@ private def heldSelection : Selection := ⟨[7], .scheduled, 7, none⟩
 #guard !itemEligible holdReenabled 7 && !selectionEligible holdReenabled heldSelection
 #guard (step holdReleased (.schedule heldSelection)).2 == []
 #guard (step holdReenabled (.schedule heldSelection)).2 == []
-#guard (step holdEnabled (.arrival .operatorInput 8)).1.held == []
-#guard itemEligible (step holdEnabled (.arrival .operatorInput 8)).1 8
+private def holdOperatorSeed : State := { holdEnabled with
+  items := fun id => if id = 8 then some ⟨.operatorInput, .pending⟩ else none }
+#guard holdOperatorSeed.held == []
+#guard itemEligible holdOperatorSeed 8
 
 /- 正規 hold は別の実入力から開始する。旧 held を正規 payload に変換しない。 -/
 private def holdWorker : ConductorTransitionContract.HoldItem Nat := { id := 7, kind := .worker }

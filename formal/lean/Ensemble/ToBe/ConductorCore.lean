@@ -119,7 +119,6 @@ inductive ActiveMetadata where
 
 /-- core への一回の入力。選択、send 開始、結果はそれぞれ別の event とする。 -/
 inductive Event where
-  | arrival (kind : ItemKind) (id : EventId)
   | operation (op : Operation)
   /-- API の optional attempt ID。`none` は TS の引数省略 / `undefined` に対応する。 -/
   | recoveryConfirm (expectedAttemptId : Option AttemptId)
@@ -360,8 +359,6 @@ theorem projectedReconnectSuccessHasExplicitLease
     ∃ attempt, event = .reconnectResult attempt true ∧
       s.active = some (.reconnect attempt) := by
   cases event with
-  | arrival kind id =>
-      simp [projectReconnectEvent] at hProjection
   | operation op =>
       simp [projectReconnectEvent] at hProjection
   | recoveryConfirm expectedAttemptId =>
@@ -1020,17 +1017,6 @@ theorem projectSendStartedBatchObservations
 
 /-- pure reducer。外部 I/O は action effect として返し、結果は別 event で受け取る。 -/
 def step (s : State) : Event → State × List Effect
-  | .arrival kind id =>
-      if !s.stopped && s.items id == none then
-        let held :=
-          if s.dispatchHold && !holdExempt kind then id :: s.held else s.held
-        ({ s with
-          held := held
-          items := fun query =>
-            if query = id then some ⟨kind, .pending⟩ else s.items query
-        }, [.observation (.flow (.accepted id kind))])
-      else
-        (s, [])
   | .operation .reconnect =>
       if !s.stopped && s.active.isNone then
         let attempt := s.nextAttempt
@@ -1105,11 +1091,12 @@ def step (s : State) : Event → State × List Effect
 /- 旧入力だけの有限例: matching start は正規 budget を更新せず batch も作らない。
    実行時到達性や両 step の対応を述べるものではない。 -/
 private def budgetOwnershipSelection : Selection := ⟨[17], .scheduled, 7, none⟩
-private def budgetOwnershipAccepted := (step initialState (.arrival .worker 17)).1
+private def budgetOwnershipSeed : State := { initialState with
+  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none }
 private def budgetOwnershipScheduled :=
-  (step budgetOwnershipAccepted (.schedule budgetOwnershipSelection)).1
+  (step budgetOwnershipSeed (.schedule budgetOwnershipSelection)).1
 private def budgetOwnershipStarted := (step budgetOwnershipScheduled (.sendStarted 0)).1
-#guard selectionEligible budgetOwnershipAccepted budgetOwnershipSelection
+#guard selectionEligible budgetOwnershipSeed budgetOwnershipSelection
 #guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 0
 #guard budgetOwnershipStarted.canonical.inbox.batches.isEmpty
 
@@ -1619,36 +1606,6 @@ theorem mixedBatchRecoveryCarriesFlowTransition :
     hHistoryUnique hAttemptFresh hAttemptFreshInFlowState
   exact ⟨hCorrespondence.1, hCorrespondence.2.1, hCorrespondence.2.2.1⟩
 
-/-- mixed batch の初回 dispatch に使う selection。 -/
-def mixedInitialSelection : Selection where
-  ids := [101, 202]
-  cause := .scheduled
-  batch := 7
-  sourceAttempt := none
-
-/-- mixed batch の再開通知後に同じ membership を使う recovery selection。 -/
-def mixedTraceRecoverySelection : Selection where
-  ids := [101, 202]
-  cause := .restartRecovery
-  batch := 7
-  sourceAttempt := some 0
-
-/-- operator input の到着後の core state。 -/
-def mixedTraceAfterInput : State :=
-  (step initialState (.arrival .operatorInput 101)).1
-
-/-- worker 通知の到着後の core state。 -/
-def mixedTraceAfterWorker : State :=
-  (step mixedTraceAfterInput (.arrival .worker 202)).1
-
-/-- 初回 batch を選択し、lease を持つ core state。 -/
-def mixedTraceAfterInitialSchedule : State :=
-  (step mixedTraceAfterWorker (.schedule mixedInitialSelection)).1
-
-/-- 初回 batch send が開始した core state。 -/
-def mixedTraceAfterInitialStart : State :=
-  (step mixedTraceAfterInitialSchedule (.sendStarted 0)).1
-
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
   ∃ started, s.active = some (.send attempt selection started)
@@ -1660,10 +1617,6 @@ theorem activeSendLeasePreserved
     (hLease : s.active = some (.send attempt selection started)) :
     OwnsSendLease (step s event).1 attempt selection := by
   cases event with
-  | arrival kind id =>
-      refine ⟨started, ?_⟩
-      simp only [step]
-      split <;> simp [hLease]
   | operation op =>
       cases op with
       | reconnect =>
@@ -2440,11 +2393,6 @@ theorem coreBatchHistoryInvariant_preserved
     (hAttempt : CoreBatchAttemptInvariant s) :
     CoreBatchHistoryInvariant (step s event).1 := by
   cases event with
-  | arrival kind id =>
-      have hNext : (step s (.arrival kind id)).1.batchHistory = s.batchHistory := by
-        simp only [step]
-        split <;> rfl
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | operation op =>
       cases op with
       | reconnect =>
@@ -2600,9 +2548,6 @@ theorem coreBatchAttemptInvariant_preserved
     (hInvariant : CoreBatchAttemptInvariant s) :
     CoreBatchAttemptInvariant (step s event).1 := by
   cases event with
-  | arrival kind id =>
-      simp only [step]
-      split <;> simpa [CoreBatchAttemptInvariant, AttemptLedgerBelow] using hInvariant
   | operation op =>
       cases op with
       | reconnect =>
@@ -2907,9 +2852,6 @@ theorem coreAttemptView_preservedBeforeSendStarted
       (step s event).1.nextAttempt = s.nextAttempt ∧
       (step s event).1.active = s.active := by
   cases event with
-  | arrival kind id =>
-      simp only [step]
-      split <;> simp
   | operation op =>
       cases op with
       | reconnect =>
@@ -2954,16 +2896,9 @@ theorem selectedItemPreservedBeforeSendStarted
     (hLease : s.active = some (.send attempt selection false))
     (hNoStart : event ≠ .sendStarted attempt)
     (hMember : id ∈ selection.ids)
-    (hPresent : s.items id ≠ none) :
+    (_hPresent : s.items id ≠ none) :
     (step s event).1.items id = s.items id := by
   cases event with
-  | arrival kind arrivedId =>
-      by_cases hSame : arrivedId = id
-      · subst arrivedId
-        simp [step, hPresent]
-      · have hDifferent : id ≠ arrivedId := Ne.symm hSame
-        simp only [step]
-        split <;> simp [hDifferent]
   | operation op =>
       cases op <;> simp [step, stepRecoveryConfirm, hLease]
   | recoveryConfirm expectedAttemptId =>
@@ -3059,7 +2994,7 @@ theorem coreBatchAttemptInvariant_preservedBeforeSendStarted
 
 /--
 schedule 後から matching sendStarted 前までの任意の有限 prefix で、lease attempt は
-batch history・lastAttempt・completed と衝突しない。arrival、hold、discard、reconnect、
+batch history・lastAttempt・completed と衝突しない。hold、discard、reconnect、
 tick、shutdown を prefix から除外しない。
 -/
 theorem coreBatchAttemptInvariant_alongUnstartedPrefix
@@ -3337,9 +3272,6 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
       .flow (.dispatched id sentAttempt) ∉ observations (step s event).2) ∧
       .flow (.discarded id) ∉ observations (step s event).2 := by
   cases event with
-  | arrival kind arrivedId =>
-      simp only [step]
-      split <;> simp [observations]
   | operation op =>
       cases op with
       | reconnect => simp [step, observations, hLease]
@@ -3482,24 +3414,6 @@ theorem pendingChangeHasObservation
       .flow (.dispatched id attempt) ∈ observations (step s event).2) ∨
       .flow (.discarded id) ∈ observations (step s event).2 := by
   cases event with
-  | arrival arrivedKind arrivedId =>
-      by_cases hSame : arrivedId = id
-      · subst arrivedId
-        change s.items id = some ⟨kind, .pending⟩ at hPending
-        have hNotNone : (s.items id == none) = false := by
-          rw [hPending]
-          rfl
-        have hFalse : False := by
-          simp [step, hNotNone] at hChanged
-        exact hFalse.elim
-      · have hSameItems : (step s (.arrival arrivedKind arrivedId)).1.items id =
-            s.items id := by
-          by_cases hStopped : s.stopped
-          · simp [step, hStopped]
-          · by_cases hEmpty : s.items arrivedId == none
-            · simp [step, hStopped, hEmpty, Ne.symm hSame]
-            · simp [step, hStopped, hEmpty]
-        exact False.elim (hChanged hSameItems)
   | operation op =>
       cases op with
       | reconnect =>
@@ -3744,156 +3658,6 @@ theorem pendingPreservedAlongRun
           hNoHeadDispatch hNoHeadDiscard
       exact ih id kind hMid hNoTailDispatch hNoTailDiscard
 
-/-- accepted 観測を出す一段遷移の直後には、同じ kind の item が pending である。 -/
-theorem acceptedObservationLeavesPending
-    (s t : State) (event : Event) (obs : List CoreObservation)
-    (id : EventId) (kind : ItemKind)
-    (hstep : transition s event obs t)
-    (hAccepted : .flow (.accepted id kind) ∈ obs) :
-    CorePending t id kind := by
-  cases event with
-  | arrival arrivedKind arrivedId =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      by_cases hAccept : !s.stopped && s.items arrivedId == none
-      · have hAcceptCondition : s.stopped = false ∧ s.items arrivedId = none := by
-          simpa using hAccept
-        have hIdentity : id = arrivedId ∧ kind = arrivedKind := by
-          simpa [step, hAcceptCondition, observations] using hAccepted
-        rcases hIdentity with ⟨hKind, hId⟩
-        subst arrivedId
-        subst arrivedKind
-        simp [CorePending, step, hAcceptCondition]
-      · have hNotAccept : ¬ (s.stopped = false ∧ s.items arrivedId = none) := by
-          simpa using hAccept
-        simp [step, hNotAccept, observations] at hAccepted
-  | operation op =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases op with
-      | reconnect =>
-          by_cases hCanStart : !s.stopped && s.active.isNone <;>
-            simp [step, observations, hCanStart] at hAccepted
-      | recoveryContinue =>
-          have hEffects :
-              (step s (.operation .recoveryContinue)).2 = [] := by
-            simpa [step] using
-              (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).2
-          rw [hEffects] at hAccepted
-          simp [observations] at hAccepted
-      | setDispatchHold enabled =>
-          simp [step, observations] at hAccepted
-  | recoveryConfirm expectedAttemptId =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      have hEffects :
-          (step s (.recoveryConfirm expectedAttemptId)).2 = [] := by
-        simpa [step] using
-          (stepRecoveryConfirmPreservesItemsAndHasNoEffects
-            s expectedAttemptId).2
-      rw [hEffects] at hAccepted
-      simp [observations] at hAccepted
-  | schedule selection =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      by_cases hEligible : selectionEligible s selection <;>
-        simp [step, observations, hEligible] at hAccepted
-  | sendStarted attempt =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases hActive : s.active with
-      | none =>
-          simp [step, observations, hActive] at hAccepted
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simp [step, observations, hActive] at hAccepted
-          | send activeAttempt selection started =>
-              cases started with
-              | true =>
-                  simp [step, observations, hActive] at hAccepted
-              | false =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    have hNoAccepted :
-                        .flow (.accepted id kind) ∉
-                          observations (dispatchStartedEffects s selection activeAttempt) := by
-                      change .flow (.accepted id kind) ∉
-                        observations
-                          ((dispatchStartedObservations s selection activeAttempt).map
-                            Effect.observation)
-                      rw [observations_observationMap]
-                      simp [dispatchStartedObservations]
-                    have hAccepted' := by
-                      simpa [step, hActive] using hAccepted
-                    exact False.elim (hNoAccepted hAccepted')
-                  · simp [step, observations, hActive, hMatch] at hAccepted
-  | reconnectResult attempt success =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases hActive : s.active with
-      | none =>
-          simp [step, observations, hActive] at hAccepted
-      | some active =>
-          cases active with
-          | send activeAttempt selection started =>
-              simp [step, observations, hActive] at hAccepted
-          | reconnect activeAttempt =>
-              by_cases hMatch : activeAttempt = attempt <;>
-                simp [step, observations, hActive, hMatch] at hAccepted
-  | automaticReconnectAvailability attempt success =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      simp [step, observations] at hAccepted
-  | discard discardedId =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      cases hActive : s.active with
-      | none =>
-          cases hItem : s.items discardedId with
-          | none =>
-              simp [step, observations, hActive, hItem] at hAccepted
-          | some item =>
-              by_cases hPending : item.status == .pending <;>
-                simp [step, observations, hActive, hItem, hPending] at hAccepted
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              cases hItem : s.items discardedId with
-              | none =>
-                  simp [step, observations, hActive, hItem] at hAccepted
-              | some item =>
-                  by_cases hPending : item.status == .pending <;>
-                    simp [step, observations, hActive, hItem, hPending] at hAccepted
-          | send activeAttempt selection started =>
-              by_cases hSelected : discardedId ∈ selection.ids
-              · simp [step, observations, hActive, hSelected] at hAccepted
-              · cases hItem : s.items discardedId with
-                | none =>
-                    simp [step, observations, hActive, hSelected, hItem] at hAccepted
-                | some item =>
-                    by_cases hPending : item.status == .pending <;>
-                      simp [step, observations, hActive, hSelected, hItem, hPending]
-                        at hAccepted
-  | tick time =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      simp [step, observations] at hAccepted
-  | shutdown =>
-      simp only [transition] at hstep
-      rcases hstep with ⟨rfl, hobs⟩
-      subst obs
-      simp [step, observations] at hAccepted
-
 /-- core state 上の pending は Flow state 射影の pending と同値である。 -/
 theorem pending_iff_projected (s : State) (id : EventId) (kind : ItemKind) :
     CorePending s id kind ↔ Ensemble.Flow.Pending (projectState s) id kind := by
@@ -3913,29 +3677,6 @@ def CoreNoEventLoss (initial : State → Prop) : Prop :=
     ¬ CoreDispatched trace id →
     ¬ CoreObserved trace (.flow (.discarded id)) →
     CorePending t id kind
-
-/--
-受理観測後から dispatch または明示破棄まで、同じ kind の項目が core state に残る。
-item status と観測の対応は `Flow.Spec.AcceptedEventRetained` と同じだが、抽象 Flow event
-trace への完全な射影は別途の論点として残す。
--/
-def CoreAcceptedEventRetained (initial : State → Prop) : Prop :=
-  ∀ s t u event obs trace id kind,
-    CoreReachable initial transition s →
-    transition s event obs t →
-    .flow (.accepted id kind) ∈ obs →
-    CoreRun transition t trace u →
-    ¬ CoreDispatched trace id →
-    ¬ CoreObserved trace (.flow (.discarded id)) →
-    CorePending u id kind
-
-/-- Flow の AcceptedEventRetained を core trace 上の状態保持として証明する。 -/
-theorem acceptedEventRetained (initial : State → Prop) :
-    CoreAcceptedEventRetained initial := by
-  intro s t u event obs trace id kind _ hstep hAccepted hrun hNoDispatch hNoDiscard
-  have hPending : CorePending t id kind :=
-    acceptedObservationLeavesPending s t event obs id kind hstep hAccepted
-  exact pendingPreservedAlongRun t u trace id kind hrun hPending hNoDispatch hNoDiscard
 
 /-- Flow の NoEventLoss を有限 core trace 上で証明する。 -/
 theorem noEventLoss (initial : State → Prop) : CoreNoEventLoss initial := by
@@ -4951,38 +4692,25 @@ theorem releaseIndependent : CoreReleaseIndependent := by
 def recoveryPossibleProbeSelection : Selection :=
   ⟨[7], .scheduled, 7, none⟩
 
-/-- arrival 後、選択前に通知 7 が pending の probe state。 -/
-def recoveryPossibleProbeAfterArrival : State :=
-  (step initialState (.arrival .worker 7)).1
+/-- 人工 seed。pending item を明示し、正規 accept / commit や到達性ではない。 -/
+def recoveryPossibleProbeSeed : State := { initialState with
+  items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
 
-/-- schedule 後、sendStarted 前に通知 7 が pending lease に載った probe state。 -/
+/-- 人工 seed から schedule 後、sendStarted 前の pending lease。 -/
 def recoveryPossibleProbeAfterSelection : State :=
-  (step recoveryPossibleProbeAfterArrival
-    (.schedule recoveryPossibleProbeSelection)).1
+  (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).1
 
 /-- shutdown 後も未開始 lease と pending 通知が残る probe state。 -/
 def recoveryPossibleProbeStoppedState : State :=
   (step recoveryPossibleProbeAfterSelection .shutdown).1
 
-/-- shutdown 後の pending lease probe は初期 state から到達可能である。 -/
-theorem recoveryPossibleProbeStoppedStateReachable :
-    CoreReachable (fun state => state = initialState) transition
+/-- 人工 seed からの旧 schedule / shutdown に限る到達性。 -/
+theorem recoveryPossibleProbeStoppedStateReachableFromSeed :
+    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
       recoveryPossibleProbeStoppedState := by
-  have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeAfterArrival
-        recoveryPossibleProbeSelection = true := by
-    decide
-  have hArrival :
-      transition initialState (.arrival .worker 7)
-        (observations (step initialState (.arrival .worker 7)).2)
-        recoveryPossibleProbeAfterArrival := by
-    simp [transition, recoveryPossibleProbeAfterArrival]
   have hSchedule :
-      transition recoveryPossibleProbeAfterArrival
-        (.schedule recoveryPossibleProbeSelection)
-        (observations
-          (step recoveryPossibleProbeAfterArrival
-            (.schedule recoveryPossibleProbeSelection)).2)
+      transition recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)
+        (observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2)
         recoveryPossibleProbeAfterSelection := by
     simp [transition, recoveryPossibleProbeAfterSelection]
   have hShutdown :
@@ -4990,18 +4718,11 @@ theorem recoveryPossibleProbeStoppedStateReachable :
         (observations (step recoveryPossibleProbeAfterSelection .shutdown).2)
         recoveryPossibleProbeStoppedState := by
     simp [transition, recoveryPossibleProbeStoppedState]
-  exact ⟨initialState,
-    [(.arrival .worker 7,
-        observations (step initialState (.arrival .worker 7)).2),
-      (.schedule recoveryPossibleProbeSelection,
-        observations
-          (step recoveryPossibleProbeAfterArrival
-            (.schedule recoveryPossibleProbeSelection)).2),
-      (.shutdown,
-        observations (step recoveryPossibleProbeAfterSelection .shutdown).2)],
-    rfl,
-    CoreRun.cons hArrival (CoreRun.cons hSchedule
-      (CoreRun.cons hShutdown (CoreRun.nil _)))⟩
+  exact ⟨recoveryPossibleProbeSeed,
+    [(.schedule recoveryPossibleProbeSelection,
+        observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2),
+      (.shutdown, observations (step recoveryPossibleProbeAfterSelection .shutdown).2)],
+    rfl, CoreRun.cons hSchedule (CoreRun.cons hShutdown (CoreRun.nil _))⟩
 
 /-- probe state では通知は pending、lease は未開始のままで Flow eligible ではない。 -/
 theorem recoveryPossibleProbeStoppedStateFacts :
@@ -5012,14 +4733,14 @@ theorem recoveryPossibleProbeStoppedStateFacts :
         some ⟨.worker, .pending⟩ ∧
       ¬ Ensemble.Flow.Eligible (projectState recoveryPossibleProbeStoppedState) 7 := by
   have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeAfterArrival
+      selectionEligible recoveryPossibleProbeSeed
         recoveryPossibleProbeSelection = true := by
     decide
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeAfterArrival with
+        { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [recoveryPossibleProbeAfterSelection, step]
     split
@@ -5027,9 +4748,9 @@ theorem recoveryPossibleProbeStoppedStateFacts :
     · simp_all
   have hStopped :
       recoveryPossibleProbeStoppedState =
-        { recoveryPossibleProbeAfterArrival with
+        { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
           nextAttempt := 1
           stopped := true } := by
     unfold recoveryPossibleProbeStoppedState
@@ -5041,16 +4762,16 @@ theorem recoveryPossibleProbeStoppedStateFacts :
   · rw [hStopped]
     rfl
   constructor
-  · simp [hStopped, recoveryPossibleProbeAfterArrival, initialState, step]
+  · simp [hStopped, recoveryPossibleProbeSeed, initialState]
   · intro hEligible
     rcases hEligible with ⟨kind, _hPending, hReady, _hAllowed, _hWatch⟩
     have hNoLease := hReady.1
     rw [hStopped] at hNoLease
-    simp [projectState, recoveryPossibleProbeAfterArrival, initialState] at hNoLease
+    simp [projectState, recoveryPossibleProbeSeed, initialState] at hNoLease
 
 /-- 選択前に停止した状態。core は停止中の選択を拒むが Flow 射影に停止欄はない。 -/
 def recoveryPossibleProbeStoppedBeforeSelection : State :=
-  (step recoveryPossibleProbeAfterArrival .shutdown).1
+  (step recoveryPossibleProbeSeed .shutdown).1
 
 /--
 未選択 pending item の停止状態は、Flow 射影ではなお eligible に見える。
@@ -5067,11 +4788,11 @@ theorem recoveryPossibleProbeStoppedBeforeSelectionFacts :
   simp [Ensemble.Flow.Eligible, Ensemble.Flow.Pending,
     Ensemble.Flow.LifecycleReady, projectState,
     recoveryPossibleProbeStoppedBeforeSelection,
-    recoveryPossibleProbeAfterArrival, step, initialState, State.attention,
+    recoveryPossibleProbeSeed, step, initialState, State.attention,
     State.attentionAttemptId]
 
 /--
-arrival と selection の後に reducer が無変化の tick を無限に受け取る実行。
+人工 pending seed から selection の後に reducer が無変化の tick を無限に受け取る実行。
 send-start 応答を仮定しないとき、選択弱公平性だけでは進行を導けないことを示す。
 -/
 def selectedThenInfiniteTickRun : CoreInfiniteExecution where
@@ -5079,31 +4800,15 @@ def selectedThenInfiniteTickRun : CoreInfiniteExecution where
   event _ := .tick recoveryPossibleProbeAfterSelection.now
   observations _ := []
 
-/-- arrival → selection までの concrete core prefix は初期 state から到達可能。 -/
-theorem recoveryPossibleProbeAfterSelectionReachable :
-    CoreReachable (fun state => state = initialState) transition
+/-- 人工 seed からの旧 selection に限る到達性。 -/
+theorem recoveryPossibleProbeAfterSelectionReachableFromSeed :
+    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
       recoveryPossibleProbeAfterSelection := by
-  have hArrival :
-      transition initialState (.arrival .worker 7)
-        (observations (step initialState (.arrival .worker 7)).2)
-        recoveryPossibleProbeAfterArrival := by
-    simp [transition, recoveryPossibleProbeAfterArrival]
-  have hSchedule :
-      transition recoveryPossibleProbeAfterArrival
-        (.schedule recoveryPossibleProbeSelection)
-        (observations
-          (step recoveryPossibleProbeAfterArrival
-            (.schedule recoveryPossibleProbeSelection)).2)
-        recoveryPossibleProbeAfterSelection := by
-    simp [transition, recoveryPossibleProbeAfterSelection]
-  exact ⟨initialState,
-    [(.arrival .worker 7,
-        observations (step initialState (.arrival .worker 7)).2),
-      (.schedule recoveryPossibleProbeSelection,
-        observations
-          (step recoveryPossibleProbeAfterArrival
-            (.schedule recoveryPossibleProbeSelection)).2)],
-    rfl, CoreRun.cons hArrival (CoreRun.cons hSchedule (CoreRun.nil _))⟩
+  refine ⟨recoveryPossibleProbeSeed,
+    [(.schedule recoveryPossibleProbeSelection,
+      observations (step recoveryPossibleProbeSeed (.schedule recoveryPossibleProbeSelection)).2)],
+    rfl, ?_⟩
+  exact CoreRun.cons (by simp [transition, recoveryPossibleProbeAfterSelection]) (CoreRun.nil _)
 
 /-- selection 後の無限 tick trace は reducer の一段遷移に従う。 -/
 theorem selectedThenInfiniteTickRun_valid :
@@ -5126,12 +4831,12 @@ theorem noScheduledSelectionAfterProbeSelection :
   rcases hPrefix with ⟨hActiveAvailable, _hAvailable⟩
   rcases hActiveAvailable with ⟨hActiveNone, _hAvailable⟩
   have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeAfterArrival
+      selectionEligible recoveryPossibleProbeSeed
         recoveryPossibleProbeSelection = true := by
     decide
   have hNextAttempt :
-      recoveryPossibleProbeAfterArrival.nextAttempt = 0 := by
-    simp [recoveryPossibleProbeAfterArrival, initialState, step]
+      recoveryPossibleProbeSeed.nextAttempt = 0 := by
+    simp [recoveryPossibleProbeSeed, initialState]
   have hActive :
       recoveryPossibleProbeAfterSelection.active =
         some (.send 0 recoveryPossibleProbeSelection false) := by
@@ -5169,22 +4874,22 @@ theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
         some ⟨.worker, .pending⟩ ∧
       (selectedThenInfiniteTickRun.state (n + 2)).stopped = false := by
   have hEligible :
-      selectionEligible recoveryPossibleProbeAfterArrival
+      selectionEligible recoveryPossibleProbeSeed
         recoveryPossibleProbeSelection = true := by
     decide
   have hArrivalState :
-      recoveryPossibleProbeAfterArrival =
+      recoveryPossibleProbeSeed =
         { initialState with
           items := fun id =>
             if id = 7 then some ⟨.worker, .pending⟩ else none } := by
-    simp [recoveryPossibleProbeAfterArrival, initialState, step]
-  have hNextAttempt : recoveryPossibleProbeAfterArrival.nextAttempt = 0 := by
+    simp [recoveryPossibleProbeSeed, initialState]
+  have hNextAttempt : recoveryPossibleProbeSeed.nextAttempt = 0 := by
     simp [hArrivalState, initialState]
   have hSelectionState :
       recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeAfterArrival with
+        { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp [recoveryPossibleProbeAfterSelection, step, hEligible, hNextAttempt]
   have hRunIndex : n + 2 = Nat.succ (Nat.succ n) := by omega
@@ -5272,8 +4977,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
   simp only [transition] at hStep
   rcases hStep with ⟨rfl, _⟩
   cases event with
-  | arrival arrivedKind arrivedId =>
-      simp [CoreRecoveryEvent] at hRecovery
   | operation operation =>
       cases operation with
       | reconnect =>
@@ -5364,14 +5067,14 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
       (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
       Ensemble.Flow.Eligible (projectState t) 7 := by
   have hSelectionEligible :
-      selectionEligible recoveryPossibleProbeAfterArrival
+      selectionEligible recoveryPossibleProbeSeed
         recoveryPossibleProbeSelection = true := by
     decide
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
-        { recoveryPossibleProbeAfterArrival with
+        { recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
-          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
+          canonical := { recoveryPossibleProbeSeed.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [recoveryPossibleProbeAfterSelection, step]
     split
@@ -5386,7 +5089,7 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
       recoveryPossibleProbeAfterSelection.items 7 =
         some ⟨.worker, .pending⟩ := by
     rw [hAfterSelection]
-    simp [recoveryPossibleProbeAfterArrival, initialState, step]
+    simp [recoveryPossibleProbeSeed, initialState]
   exact pendingUnderUnstartedLeaseCannotBecomeFlowEligible
     recoveryPossibleProbeAfterSelection 0 recoveryPossibleProbeSelection
     7 .worker hLease hPending

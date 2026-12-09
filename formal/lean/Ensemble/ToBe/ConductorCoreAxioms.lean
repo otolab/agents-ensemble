@@ -111,9 +111,7 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.pendingPreservedByTransition
 #print axioms Ensemble.ToBe.ConductorCore.coreObservedCons
 #print axioms Ensemble.ToBe.ConductorCore.pendingPreservedAlongRun
-#print axioms Ensemble.ToBe.ConductorCore.acceptedObservationLeavesPending
 #print axioms Ensemble.ToBe.ConductorCore.pending_iff_projected
-#print axioms Ensemble.ToBe.ConductorCore.acceptedEventRetained
 #print axioms Ensemble.ToBe.ConductorCore.noEventLoss
 #print axioms Ensemble.ToBe.ConductorCore.scheduleDoesNotDispatch
 #print axioms Ensemble.ToBe.ConductorCore.singletonSelectionProjectsEligible
@@ -131,10 +129,10 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.completedSingletonDispatchCorresponds
 #print axioms Ensemble.ToBe.ConductorCore.projectedCompletedSingletonDispatchSatisfiesFlowProperty
 #print axioms Ensemble.ToBe.ConductorCore.releaseIndependent
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateReachable
+#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateReachableFromSeed
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedStateFacts
 #print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedBeforeSelectionFacts
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionReachable
+#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionReachableFromSeed
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_valid
 #print axioms Ensemble.ToBe.ConductorCore.noScheduledSelectionAfterProbeSelection
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_selectionWeaklyFair
@@ -182,8 +180,8 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownHasNonemptyRestoreRel
-#print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonempty
-#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
+#print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonemptyFromSeed
+#print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTraceFromSeed
 
 /-! ConductorAvailabilityChecks: availability / hold / budget と旧 reader の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability

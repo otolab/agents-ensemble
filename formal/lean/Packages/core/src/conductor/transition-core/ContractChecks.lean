@@ -337,13 +337,13 @@ def operatorSelected := stepConductor operatorState (.holdSelect 5 true)
   | _ => false
 
 /--
-空の inbox state に新規 ID 11 を渡したときの受理と payload pass-through。
-この例だけでは TypeScript の重複判定との一致を示さない。
+空の inbox state に新規 ID 11 を渡したときの未分類 persist 要求と payload pass-through。
+commit された受入ではなく、この例だけでは TypeScript の重複判定との一致を示さない。
 -/
 def inboxItem : InboxItem Nat Nat fixtureAssumption :=
   { id := 11, payload := fixturePayload 23 }
 
-/-- item 受理の遷移結果。 -/
+/-- 未分類の persist 要求結果。item の commit ではない。 -/
 def acceptedInboxItem := stepConductor readyConductor (.inboxAcceptUnclassified inboxItem)
 
 /-- item 列から payload の値を取り出す。 -/
@@ -591,6 +591,19 @@ def payloadSized := stepConductor payloadSelect.state
 def payloadStart := stepConductor payloadSized.state
   (.inboxEvent (.start 1 20 .initial) false none none)
 #guard persistedPayloads payloadAccept.inboxPayloadActions == [23]
+#guard payloadAccept.inboxAccepted.isEmpty && payloadAccept.state.inbox.items.isEmpty
+#guard payloadAccept.state.inboxPayloads.isEmpty
+private def payloadFailed := stepConductor payloadAccept.state (.inboxAcceptResult 11 false)
+private def payloadWrong := stepConductor payloadAccept.state (.inboxAcceptResult 12 true)
+#guard payloadFailed.inboxAccepted.isEmpty && payloadFailed.state.inbox.items.isEmpty
+#guard payloadFailed.state.inboxAcceptances.isEmpty
+#guard payloadWrong.inboxAccepted.isEmpty && payloadWrong.state.inbox.items.isEmpty
+#guard payloadWrong.state.inboxAcceptances.length == 1
+#guard (stepConductor payloadCommit.state (.inboxAcceptResult 11 true)).inboxAccepted.isEmpty
+/- 未分類の別入力は persist 要求だけであり、同 ID の結果も classified commit にはならない。 -/
+#guard acceptedInboxItem.inboxAccepted.isEmpty && acceptedInboxItem.state.inbox.items.isEmpty
+#guard (stepConductor acceptedInboxItem.state (.inboxAcceptResult 11 true)).inboxAccepted.isEmpty
+#guard (stepConductor acceptedInboxItem.state (.inboxAccept ⟨inboxItem, false⟩)).inboxPayloadActions.isEmpty
 #guard payloadCommit.state.inbox.items.map (·.id) == [11]
 #guard itemPayloads payloadCommit.state.inboxPayloads == [23]
 #guard itemPayloads payloadCommit.inboxAccepted == [23]

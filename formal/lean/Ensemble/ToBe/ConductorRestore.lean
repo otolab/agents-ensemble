@@ -750,7 +750,7 @@ theorem restoreRelMembersAreNotPending
   rw [Ensemble.Flow.Pending, hFlowItem] at hPending
   cases hPending
 
-/-- arrival → schedule → shutdown の concrete reducer state。 -/
+/-- pending item を明示した人工 seed → schedule → shutdown の旧 state。 -/
 def stoppedSelectionWitness : CoreState :=
   Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState
 
@@ -800,21 +800,21 @@ def selectedUnknownWitnessKey : UnknownAttemptKey :=
 def restoredWitness : RestoredGeneration :=
   restoreSelectedUnknown selectedUnknownWitness
 
-/-- 既存 core から到達する停止 prefix に対し、unknown 分類を明示すれば RestoreRel は非空。 -/
+/-- 人工 seed からの停止 prefix に unknown 分類を明示すれば旧 RestoreRel は非空。 -/
 theorem selectedShutdownHasNonemptyRestoreRel :
     RestoreRel selectedUnknownWitness restoredWitness ∧
       selectedUnknownWitness.oldProviderMayContinue = true := by
   have hSelectionEligible :
       Ensemble.ToBe.ConductorCore.selectionEligible
-        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival
+        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection = true := by
     decide
   have hAfterSelection :
       Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelection =
-        { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival with
+        { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0
             Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection)
-          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival.canonical with
+          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed.canonical with
             unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelection,
@@ -824,10 +824,10 @@ theorem selectedShutdownHasNonemptyRestoreRel :
     · simp_all
   have hStoppedShape :
       Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState =
-        { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival with
+        { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed with
           activeMetadata := some (.send 0
             Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection)
-          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival.canonical with
+          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed.canonical with
             unrepresentedStarted := none }
           nextAttempt := 1
           stopped := true } := by
@@ -854,9 +854,8 @@ theorem selectedShutdownHasNonemptyRestoreRel :
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.batchHistory 7 = none
       rw [hStoppedShape]
       simp [
-        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival,
-        Ensemble.ToBe.ConductorCore.initialState,
-        Ensemble.ToBe.ConductorCore.step]
+        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed,
+        Ensemble.ToBe.ConductorCore.initialState]
     · decide
     · constructor
       · decide
@@ -871,9 +870,8 @@ theorem selectedShutdownHasNonemptyRestoreRel :
       simp [
         Ensemble.ToBe.ConductorCore.selectionMembers,
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection,
-        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival,
-        Ensemble.ToBe.ConductorCore.initialState,
-        Ensemble.ToBe.ConductorCore.step]
+        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed,
+        Ensemble.ToBe.ConductorCore.initialState]
     · intro member hMember
       simp only [selectedUnknownWitness, List.mem_singleton] at hMember
       subst member
@@ -884,16 +882,14 @@ theorem selectedShutdownHasNonemptyRestoreRel :
     · change
         ¬ Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.completed 0
       rw [hStoppedShape]
-      simp [Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival,
-        Ensemble.ToBe.ConductorCore.initialState,
-        Ensemble.ToBe.ConductorCore.step]
+      simp [Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed,
+        Ensemble.ToBe.ConductorCore.initialState]
     · change
         ¬ Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.completed 1
       rw [hStoppedShape]
       simp [
-        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival,
-        Ensemble.ToBe.ConductorCore.initialState,
-        Ensemble.ToBe.ConductorCore.step]
+        Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSeed,
+        Ensemble.ToBe.ConductorCore.initialState]
     · change
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState.nextAttempt = 1
       rw [hStoppedShape]
@@ -911,11 +907,11 @@ def selectedUnknownBeforeStartBridgeWitness : SelectedUnknownBeforeStartBridge :
   restoreSelectedUnknownBeforeStart selectedUnknownWitness rfl (by decide)
 
 /--
-既存 reducer の arrival → schedule → shutdown 到達 witness は、同じ batch/member の
-開始未観測 bridge に写せる。budget と key は入力のまま、dispatched / unknown ledger は作らない。
+人工 seed → schedule → shutdown の旧 witness は、同じ batch/member の
+開始未観測 bridge に写せる。正規 accept / commit からの到達ではない。budget と key は入力のまま、dispatched / unknown ledger は作らない。
 -/
-theorem selectedUnknownBeforeStartBridgeNonempty :
-    CoreReachable (fun state => state = initialState) transition stoppedSelectionWitness ∧
+theorem selectedUnknownBeforeStartBridgeNonemptyFromSeed :
+    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition stoppedSelectionWitness ∧
       selectedUnknownBeforeStartBridgeWitness.core.items 7 =
         some ⟨.worker, .pending⟩ ∧
       selectedUnknownBeforeStartBridgeWitness.core.batchHistory 7 = none ∧
@@ -926,8 +922,8 @@ theorem selectedUnknownBeforeStartBridgeNonempty :
       selectedUnknownBeforeStartBridgeWitness.budget.KeysConsistent ∧
       selectedUnknownBeforeStartBridgeWitness.oldProviderMayContinue = true := by
   have reachable :
-      CoreReachable (fun state => state = initialState) transition stoppedSelectionWitness := by
-    simpa [stoppedSelectionWitness] using recoveryPossibleProbeStoppedStateReachable
+      CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition stoppedSelectionWitness := by
+    simpa [stoppedSelectionWitness] using recoveryPossibleProbeStoppedStateReachableFromSeed
   have restoreFacts := selectedShutdownHasNonemptyRestoreRel.1
   have memberPending :
       selectedUnknownWitness.core.items 7 = some ⟨.worker, .pending⟩ := by
@@ -964,9 +960,9 @@ def witnessAfterRecoverySchedule : CoreState :=
   (step witnessAfterRecoveryContinue
     (.schedule witnessRecoverySelection)).1
 
-/-- arrival → schedule → crash → snapshot → restore → batch recovery start の非空 witness。 -/
-theorem selectedShutdownRestoreAndRecoveryTrace :
-    CoreReachable (fun state => state = initialState) transition
+/-- 人工 seed → schedule → crash → 仮想 restore → recovery start の旧 witness。 -/
+theorem selectedShutdownRestoreAndRecoveryTraceFromSeed :
+    CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
         stoppedSelectionWitness ∧
       RestoreRel selectedUnknownWitness restoredWitness ∧
       CoreRun transition restoredWitness.core
@@ -1032,10 +1028,10 @@ theorem selectedShutdownRestoreAndRecoveryTrace :
       · refine CoreRun.cons ?_ (CoreRun.nil _)
         simp [transition]
   have hStoppedReachable :
-      CoreReachable (fun state => state = initialState) transition
+      CoreReachable (fun state => state = recoveryPossibleProbeSeed) transition
         stoppedSelectionWitness := by
     simpa [stoppedSelectionWitness] using
-      recoveryPossibleProbeStoppedStateReachable
+      recoveryPossibleProbeStoppedStateReachableFromSeed
   refine ⟨hStoppedReachable, hRestore, hRun, ?_, ?_⟩
   · simp [flowBatchEvent, witnessRecoverySelection, recoverySelection,
       selectedUnknownWitness,
