@@ -41,7 +41,7 @@
 | `Ensemble/Vocabulary.lean` | 上下で使う ID・項目・結果・batch の型 | #1125 |
 | `Ensemble/Shared/BatchLedger.lean` | batch 台帳の述語・純粋な更新・局所補題 | #1125 |
 
-上部と下部のどちらからも利用できる。既存の下部契約はまだ batch 台帳を使わないため、共有側を import していない。
+上部と草案から共有 vocabulary / 台帳 helper を利用する。
 
 ### 上部：`Ensemble/Flow/`
 
@@ -89,7 +89,7 @@
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `ToBe/ConductorCore.lean` | conductor reducer の草案 | 前 | #897 |
+| `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
 | `ToBe/ConductorRestore.lean` | 停止 snapshot からの復元の草案 | 前 | #897 |
 | `ToBe/ConductorGateTrace.lean` | stop gate の有限 trace | 前 | #897 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |

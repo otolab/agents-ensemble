@@ -1,5 +1,6 @@
 import Ensemble.Flow.BatchRecovery
 import Ensemble.Shared.BatchLedger
+import «core».src.conductor.«transition-core».formal.Send
 
 /-!
 # conductor の To-Be 遷移コア
@@ -37,12 +38,8 @@ inductive Operation where
   | setDispatchHold (enabled : Bool)
   deriving DecidableEq
 
-/-- send の由来。replay tag は呼び出し元が与える区分で、外部事実を検証しない。 -/
-inductive DispatchCause where
-  | scheduled
-  | restartRecovery
-  | operatorResend
-  deriving DecidableEq
+/-- send の由来は下部の共有する分類を参照する。 -/
+abbrev DispatchCause := ConductorTransitionContract.DispatchCause
 
 /-- durable inbox 全体の dispatch を止める gate の理由。 -/
 inductive StopGateKind where
@@ -79,13 +76,8 @@ inductive InboxGateEvent where
       (ids : List EventId) (committed : Bool)
   deriving DecidableEq
 
-/-- scheduler が選んだ一 batch。ADR 0088 の logical batch 単位で cause を共有する。 -/
-structure Selection where
-  ids : List EventId
-  cause : DispatchCause
-  batch : Ensemble.Vocabulary.BatchId := 0
-  sourceAttempt : Option AttemptId := none
-  deriving DecidableEq
+/-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
+abbrev Selection := ConductorTransitionContract.Selection
 
 /-- 実行中 lease が所有する send または reconnect。 -/
 inductive Active where
@@ -588,20 +580,9 @@ def selectionItemEligible (s : State) (cause : DispatchCause) (id : EventId) : B
   | .scheduled => itemEligible s id
   | .restartRecovery | .operatorResend => false
 
-/-- 記録済み batch の直近結果が cause に対応する recovery source かを判定する。 -/
-def batchSourceEligible
-    (cause : DispatchCause) (record : Ensemble.Vocabulary.BatchRecord)
-    (source : AttemptId) : Bool :=
-  match record.attempts.getLast? with
-  | some last =>
-      last.attempt == source &&
-        match cause, last.origin, last.result with
-        | .restartRecovery, .operatorResend, _ => false
-        | .restartRecovery, _, some .unknown => true
-        | .operatorResend, _, some .unknown => true
-        | .operatorResend, .operatorResend, some .failed => true
-        | _, _, _ => false
-  | none => false
+/-- batch source 判定の互換名。定義は上下に依存しない共有台帳が所有する。 -/
+abbrev batchSourceEligible (cause : DispatchCause) (record : Ensemble.Vocabulary.BatchRecord)
+    (source : AttemptId) : Bool := Ensemble.Shared.BatchLedger.sourceEligible cause record source
 
 /-- recovery は ledger に記録した同じ ID / kind / source attempt の全 member を要する。 -/
 def batchRecoverySelectionEligible
@@ -879,8 +860,8 @@ def recordBatchStart (s : State) (selection : Selection) (attempt : AttemptId) :
       let dispatched := markDispatched s selection.ids attempt
       let causeRecorded := recordDispatchCause dispatched selection.ids .scheduled
       let initialRecord : Ensemble.Vocabulary.BatchRecord :=
-        ⟨selection.batch, selectionMembers s selection,
-          [{ attempt := attempt, origin := .initialSend, result := none }]⟩
+        Ensemble.Shared.BatchLedger.initialBatchRecord
+          selection.batch (selectionMembers s selection) attempt
       let nextHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory selection.batch
         (some initialRecord)
       { causeRecorded with batchHistory := nextHistory }
@@ -3668,7 +3649,7 @@ theorem batchSourceEligible_restartRecovery_unknown
     (record : Ensemble.Vocabulary.BatchRecord) (source : AttemptId)
     (hEligible : batchSourceEligible .restartRecovery record source = true) :
     Ensemble.Flow.LastUnknownBatchAttemptNotOperatorResend record source := by
-  unfold batchSourceEligible at hEligible
+  unfold batchSourceEligible Ensemble.Shared.BatchLedger.sourceEligible at hEligible
   cases hLast : record.attempts.getLast? with
   | none =>
       simp [hLast] at hEligible
@@ -3709,64 +3690,13 @@ theorem batchSourceEligible_restartRecovery_unknown
               | failed => simp [hLast] at hEligible
               | unknown => simp [hLast] at hEligible
 
-/-- operator resend eligibility は unknown または失敗した operator resend を source にする。 -/
+/-- 共有台帳の局所定理を旧名から参照する。 -/
 theorem batchSourceEligible_operatorResend_sourceAllowed
     (record : Ensemble.Vocabulary.BatchRecord) (source : AttemptId)
     (hEligible : batchSourceEligible .operatorResend record source = true) :
     Ensemble.Shared.BatchLedger.LastUnknownBatchAttempt record source ∨
-      Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source := by
-  unfold batchSourceEligible at hEligible
-  cases hLast : record.attempts.getLast? with
-  | none =>
-      simp [hLast] at hEligible
-  | some entry =>
-      rcases List.getLast?_eq_some_iff.mp hLast with ⟨prior, hAttempts⟩
-      rcases entry with ⟨entryAttempt, origin, result⟩
-      cases origin with
-      | initialSend =>
-          cases result with
-          | none => simp [hLast] at hEligible
-          | some result =>
-              cases result with
-              | completed => simp [hLast] at hEligible
-              | failed => simp [hLast] at hEligible
-              | unknown =>
-                  have hAttempt : entryAttempt = source := by
-                    simpa [hLast] using hEligible
-                  left
-                  refine ⟨prior, .initialSend, ?_⟩
-                  simpa [hAttempt] using hAttempts
-      | processRestartRecovery =>
-          cases result with
-          | none => simp [hLast] at hEligible
-          | some result =>
-              cases result with
-              | completed => simp [hLast] at hEligible
-              | failed => simp [hLast] at hEligible
-              | unknown =>
-                  have hAttempt : entryAttempt = source := by
-                    simpa [hLast] using hEligible
-                  left
-                  refine ⟨prior, .processRestartRecovery, ?_⟩
-                  simpa [hAttempt] using hAttempts
-      | operatorResend =>
-          cases result with
-          | none => simp [hLast] at hEligible
-          | some result =>
-              cases result with
-              | completed => simp [hLast] at hEligible
-              | failed =>
-                  have hAttempt : entryAttempt = source := by
-                    simpa [hLast] using hEligible
-                  right
-                  refine ⟨prior, ?_⟩
-                  simpa [hAttempt] using hAttempts
-              | unknown =>
-                  have hAttempt : entryAttempt = source := by
-                    simpa [hLast] using hEligible
-                  left
-                  refine ⟨prior, .operatorResend, ?_⟩
-                  simpa [hAttempt] using hAttempts
+      Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source :=
+  Ensemble.Shared.BatchLedger.batchSourceEligible_operatorResend_sourceAllowed record source hEligible
 
 /--
 recovery / resend selection の eligible 条件から元 record の identity、全 membership、

@@ -64,8 +64,7 @@ def Lifecycle.coreState (s : Lifecycle) : ConductorTransitionContract.ConductorS
       | .send => .send l.attemptId ⟨(), trivial⟩
       | .reconnect => .reconnect l.attemptId
     agentAvailable := s.available
-    attentionAttempt := s.pendingAttemptId
-    inboxBlocked := false }
+    attentionAttempt := s.pendingAttemptId }
 
 /-- 公開 state の優先順位を適用する。 -/
 def Lifecycle.state (s : Lifecycle) : DispatchState :=
@@ -120,7 +119,8 @@ structure SendOutcome where
 /-- send lease を解放し、結果と確認 gate を反映する。 -/
 def Lifecycle.settleSend (s : Lifecycle) (lease : Lease) (outcome : SendOutcome) : Except LeaseError Lifecycle :=
   if !s.matches lease .send then .error .inactiveSend else
-    let result := if outcome.completed then ConductorTransitionContract.SendOutcome.completed else .failed
+    let result : ConductorTransitionContract.SendOutcome :=
+      if outcome.completed then .completed else .failed
     let next := (ConductorTransitionContract.stepConductor s.coreState
       (.sendResult lease.attemptId result (outcome.requiresConfirmation != some false)
         outcome.agentAvailable none)).state

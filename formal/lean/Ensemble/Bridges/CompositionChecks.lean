@@ -217,7 +217,8 @@ theorem reconnect_core_success_available (s : Lifecycle) (lease : Lease)
       simp [Lifecycle.matches, active, kind, impossible] at h
     | reconnect =>
       simp only [Lifecycle.matches, active, kind, Bool.and_eq_true, beq_iff_eq] at h
-      simp [Lifecycle.coreState, active, kind, ConductorTransitionContract.stepConductor, h]
+      simp [Lifecycle.coreState, active, kind, ConductorTransitionContract.stepConductor,
+        ConductorTransitionContract.stepConductorWithBlocked, h]
 
 /-- 一致する reconnect lease の成功結果は availability を true にする。 -/
 theorem reconnect_success_available

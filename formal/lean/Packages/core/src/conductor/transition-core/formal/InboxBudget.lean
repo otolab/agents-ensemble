@@ -14,13 +14,13 @@ inductive Reason where
   | budget | size | ack
   deriving Repr, BEq, DecidableEq
 
-structure Gate where
-  batch : Nat
+structure Gate (Id : Type := Nat) where
+  batch : Id
   reason : Reason
   deriving Repr, BEq, DecidableEq
 
-structure Item where
-  id : Nat
+structure Item (Id : Type := Nat) where
+  id : Id
   exempt : Bool
   deriving Repr, BEq, DecidableEq
 
@@ -32,38 +32,57 @@ inductive Origin where
   | initial | recovery | explicit
   deriving Repr, BEq, DecidableEq
 
-structure Attempt where
-  id : Nat
+structure Attempt (Id : Type := Nat) where
+  id : Id
   origin : Origin
   invoked : Bool
   deriving Repr, BEq, DecidableEq
 
-structure Batch where
-  id : Nat
-  items : List Nat
+structure Batch (Id : Type := Nat) where
+  id : Id
+  items : List Id
   exempt : Bool
   phase : Phase
   units : Nat
   recovery : Bool := false
-  attempt : Option Attempt := none
+  attempt : Option (Attempt Id) := none
   deriving Repr, BEq, DecidableEq
 
-structure State where
-  items : List Item := []
-  batches : List Batch := []
-  gates : List Gate := []
-  hold : Bool := false
-  discard : Option Gate := none
+/-- inbox が所有する状態。hold は外側の conductor が所有する。 -/
+structure Core (Id : Type := Nat) where
+  items : List (Item Id) := []
+  batches : List (Batch Id) := []
+  gates : List (Gate Id) := []
+  discard : Option (Gate Id) := none
   deriving Repr, BEq, DecidableEq
+
+/-- 内側 reducer の呼出し時の局所 view。hold は外側から与える。 -/
+structure State (Id : Type := Nat) where
+  items : List (Item Id) := []
+  batches : List (Batch Id) := []
+  gates : List (Gate Id) := []
+  hold : Bool := false
+  discard : Option (Gate Id) := none
+  deriving Repr, BEq, DecidableEq
+
+/-- 外側が所有する hold と inbox state から一時的な view を作る。 -/
+def Core.view {Id : Type} (core : Core Id) (hold : Bool) : State Id :=
+  { items := core.items, batches := core.batches, gates := core.gates,
+    discard := core.discard, hold := hold }
+
+/-- 一時 view から inbox が所有する欄だけを取り出す。 -/
+def State.core {Id : Type} (state : State Id) : Core Id :=
+  { items := state.items, batches := state.batches, gates := state.gates,
+    discard := state.discard }
 
 inductive RestoreKind where
   | unknown | size
   deriving Repr, BEq, DecidableEq
 
 /-- restore 入力の値。gate や status は入力の count / kind から下部で決める。 -/
-structure Restored where
-  id : Nat
-  items : List Nat
+structure Restored (Id : Type := Nat) where
+  id : Id
+  items : List Id
   units : Nat
   kind : RestoreKind
   exempt : Bool
@@ -73,29 +92,29 @@ inductive Outcome where
   | finished | unknown | explicitFailure
   deriving Repr, BEq, DecidableEq
 
-inductive Event where
-  | restore (items : List Item) (batches : List Restored) (hold : Bool)
-  | select (batch : Nat) (items : List Nat)
-  | start (batch attempt : Nat) (origin : Origin)
-  | invoked (attempt : Nat)
-  | preTransient (attempt : Nat)
-  | result (attempt : Nat) (outcome : Outcome)
-  | sizeResult (batch : Nat) (within : Bool)
-  | ackResult (batch : Nat) (committed : Bool)
-  | discard (batch : Nat) (reason : Reason)
-  | discardResult (batch : Nat) (reason : Reason) (committed : Bool)
+inductive Event (Id : Type := Nat) where
+  | restore (items : List (Item Id)) (batches : List (Restored Id)) (hold : Bool)
+  | select (batch : Id) (items : List Id)
+  | start (batch attempt : Id) (origin : Origin)
+  | invoked (attempt : Id)
+  | preTransient (attempt : Id)
+  | result (attempt : Id) (outcome : Outcome)
+  | sizeResult (batch : Id) (within : Bool)
+  | ackResult (batch : Id) (committed : Bool)
+  | discard (batch : Id) (reason : Reason)
+  | discardResult (batch : Id) (reason : Reason) (committed : Bool)
   deriving Repr, BEq, DecidableEq
 
 /-- 比較する action / observation の共通形。空欄は捏造しない。 -/
-structure Effect where
+structure Effect (Id : Type := Nat) where
   kind : String
-  batch : Nat
-  items : List Nat := []
-  attempt : Option Nat := none
+  batch : Id
+  items : List Id := []
+  attempt : Option Id := none
   reason : Option String := none
   deriving Repr, BEq, DecidableEq
 
-abbrev Transition := State × List Effect
+abbrev Transition (Id : Type := Nat) := State Id × List (Effect Id)
 
 def originName : Origin → String
   | .initial => "initial" | .recovery => "restartRecovery" | .explicit => "operatorResend"
@@ -103,54 +122,54 @@ def originName : Origin → String
 def reasonName : Reason → String
   | .budget => "retryExhausted" | .size => "sizeBlocked" | .ack => "ackPending"
 
-def findBatch (s : State) (id : Nat) : Option Batch := s.batches.find? (·.id == id)
+def findBatch {Id : Type} [BEq Id] (s : State Id) (id : Id) : Option (Batch Id) := s.batches.find? (·.id == id)
 
-def findAttempt (s : State) (id : Nat) : Option Batch :=
+def findAttempt {Id : Type} [BEq Id] (s : State Id) (id : Id) : Option (Batch Id) :=
   s.batches.find? fun b => b.attempt.any (·.id == id)
 
-def replaceBatch (s : State) (b : Batch) : State :=
+def replaceBatch {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) : State Id :=
   { s with batches := s.batches.map fun old => if old.id == b.id then b else old }
 
-def addGate (gates : List Gate) (g : Gate) : List Gate :=
+def addGate {Id : Type} [BEq Id] (gates : List (Gate Id)) (g : Gate Id) : List (Gate Id) :=
   if gates.contains g then gates else gates ++ [g]
 
-def removeGate (gates : List Gate) (g : Gate) : List Gate := gates.filter (· != g)
+def removeGate {Id : Type} [BEq Id] (gates : List (Gate Id)) (g : Gate Id) : List (Gate Id) := gates.filter (· != g)
 
-def removeBatchAndItems (s : State) (b : Batch) : State :=
+def removeBatchAndItems {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) : State Id :=
   { s with batches := s.batches.filter (·.id != b.id),
            items := s.items.filter (fun i => !b.items.contains i.id) }
 
-def distinct (ids : List Nat) : Bool := ids.eraseDups.length == ids.length
+def distinct {Id : Type} [BEq Id] (ids : List Id) : Bool := ids.eraseDups.length == ids.length
 
-def selectEligible (s : State) (id : Nat) (items : List Nat) : Bool :=
+def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : Id) (items : List Id) : Bool :=
   s.gates.isEmpty && (findBatch s id).isNone && !items.isEmpty && distinct items &&
   items.all (fun id => s.items.any (·.id == id)) &&
   items.all (fun id => !s.batches.any (fun b => b.items.contains id)) &&
   (!s.hold || items.all (fun id => (s.items.find? (·.id == id)).any (·.exempt)))
 
-def startEligible (s : State) (b : Batch) (origin : Origin) : Bool :=
-  let gate : Gate := ⟨b.id, .budget⟩
+def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
+  let gate : Gate Id := ⟨b.id, .budget⟩
   let allowed := if origin == .explicit then
       b.phase == .exhausted && s.gates.contains gate && s.gates.all (· == gate)
     else s.gates.isEmpty &&
       (if origin == .initial then b.phase == .ready else b.phase == .unknown && b.recovery)
   allowed && b.attempt.isNone && (!s.hold || b.exempt)
 
-def restoredBatch (limit : Nat) (r : Restored) : Batch :=
+def restoredBatch {Id : Type} (limit : Nat) (r : Restored Id) : Batch Id :=
   let exhausted := decide (limit ≤ r.units)
   { id := r.id, items := r.items, exempt := if r.kind == .unknown then true else r.exempt,
     phase := if r.kind == .size then .oversized else if exhausted then .exhausted else .unknown,
     units := r.units, recovery := r.kind == .unknown && !exhausted }
 
-def restoredGates (batches : List Batch) : List Gate :=
+def restoredGates {Id : Type} (batches : List (Batch Id)) : List (Gate Id) :=
   batches.flatMap fun b => match b.phase with
     | .exhausted => [⟨b.id, .budget⟩]
     | .oversized => [⟨b.id, .size⟩]
     | _ => []
 
 /-- 局所遷移。未対応の event はこの型に入れず、adapter が連続性を打ち切る。 -/
-def step (limit : { n : Nat // 0 < n }) (s : State) (e : Event) : Transition :=
-  let unchanged : Transition := (s, [])
+def step {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State Id) (e : Event Id) : Transition Id :=
+  let unchanged : Transition Id := (s, [])
   match e with
   | .restore items restored hold =>
       let batches := restored.map (restoredBatch limit.val)
@@ -159,7 +178,7 @@ def step (limit : { n : Nat // 0 < n }) (s : State) (e : Event) : Transition :=
   | .select id items =>
       if !selectEligible s id items then unchanged else
       let exempt := items.all fun id => (s.items.find? (·.id == id)).any (·.exempt)
-      let b : Batch := { id := id, items := items, exempt := exempt, phase := .checking, units := 0 }
+      let b : Batch Id := { id := id, items := items, exempt := exempt, phase := .checking, units := 0 }
       ({ s with batches := s.batches ++ [b] },
         [{ kind := "preflight", batch := id, items := items },
          { kind := "scheduled", batch := id, items := items }])
@@ -239,7 +258,7 @@ def step (limit : { n : Nat // 0 < n }) (s : State) (e : Event) : Transition :=
       match findBatch s id with
       | none => unchanged
       | some b =>
-        let g : Gate := ⟨id, reason⟩
+        let g : Gate Id := ⟨id, reason⟩
         if (reason != .budget && reason != .size) || !s.gates.contains g ||
             (b.phase != .exhausted && b.phase != .oversized) || s.discard.isSome then unchanged
         else ({ s with discard := some g }, [{ kind := "persistDiscard", batch := id,
@@ -248,7 +267,7 @@ def step (limit : { n : Nat // 0 < n }) (s : State) (e : Event) : Transition :=
       match findBatch s id with
       | none => unchanged
       | some b =>
-        let g : Gate := ⟨id, reason⟩
+        let g : Gate Id := ⟨id, reason⟩
         if s.discard != some g then unchanged
         else if !committed then ({ s with discard := none },
           [{ kind := "notify", batch := id, reason := some "discardFailed" }])

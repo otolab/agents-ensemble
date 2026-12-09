@@ -51,10 +51,11 @@ def parseShutdownMode : String → Except String ShutdownMode
 
 /-- 分類を除く conductor 状態の射影。 -/
 def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : Option Json)
-    (includeHold : Bool) : Json :=
+    (includeHold blocked : Bool) : Json :=
   Json.mkObj ([
     ("lease", optionalJson (fun lease => match lease with
       | .send a p => Json.mkObj [("attempt", toJson a), ("payload", p.value)]
+      | .inboxSend a => Json.mkObj [("kind", toJson "durableInbox"), ("attempt", toJson a)]
       | .reconnect a => Json.mkObj [("kind", toJson "reconnect"), ("attempt", toJson a)]) s.lease),
     ("agentAvailable", toJson s.agentAvailable),
     ("attentionAttempt", optionalJson toJson s.attentionAttempt),
@@ -63,7 +64,7 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
     ("shutdown", toJson (isShutdown s)),
     ("shutdownMode", optionalJson shutdownModeJson s.shutdownMode),
     ("executionShutdownObserved", toJson s.executionShutdownObserved),
-    ("inboxBlocked", toJson s.inboxBlocked)] ++
+    ("inboxBlocked", toJson blocked)] ++
     if includeHold then [("dispatchHold", toJson s.hold.enabled),
       ("queue", toJson (s.hold.queue.map (·.id))),
       ("held", toJson (s.hold.held.map (·.id))),
@@ -123,20 +124,25 @@ def nextFailureClass (previous : Option Json)
 def inboxItemJson (item : InboxItem Nat Json jsonAssumption) : Json :=
   Json.mkObj [("id", toJson item.id), ("payload", item.payload.value)]
 
+/-- inbox accept は正規 state、notice は局所構築の入力射影を保持する。 -/
+structure InboxCandidate where
+  core : ConductorState Json jsonAssumption
+  notice : Option (InboxBatch Nat Json jsonAssumption) := none
+
 /-- inbox の accept 射影を JSON にする。 -/
-def inboxStateJson (s : InboxState Nat Nat Json jsonAssumption) : Json :=
+def inboxStateJson (s : ConductorState Json jsonAssumption) : Json :=
   Json.mkObj [
-    ("pendingAcceptances", toJson (s.pendingAcceptances.map inboxItemJson)),
-    ("pendingItems", toJson (s.pendingItems.map inboxItemJson)),
-    ("discardedItemIds", toJson s.discardedItemIds),
-    ("batches", toJson (s.batches.map fun batch => toJson batch.itemIds))]
+    ("pendingAcceptances", toJson ((s.inboxUnclassifiedAcceptances ++ s.inboxAcceptances.map (·.item)).map inboxItemJson)),
+    ("pendingItems", toJson ((s.inboxUnclassified ++ s.inboxPayloads).map inboxItemJson)),
+    ("discardedItemIds", toJson s.inboxDiscarded),
+    ("batches", toJson ((s.inbox.batches.map (·.items) ++ s.inboxAnonymousMemberships).map toJson))]
 
 /-- 復元 batch の ID と通知だけを照合する。item・status・budget は射影外。 -/
-def inboxRecoveryStateJson (s : InboxState Nat Nat Json jsonAssumption) : Json :=
+def inboxRecoveryStateJson (notice : Option (InboxBatch Nat Json jsonAssumption)) : Json :=
   Json.mkObj [("deliveryUnknownBatch", optionalJson (fun (batch : InboxBatch Nat Json jsonAssumption) =>
     Json.mkObj [("id", toJson batch.id),
       ("notice", optionalJson (fun (p : BoundaryPayload Json jsonAssumption) => p.value)
-        batch.processResumeNotice)]) s.deliveryUnknownBatch)]
+        batch.processResumeNotice)]) notice)]
 
 /-- inbox action の順序を保つ。 -/
 def inboxActionsJson (actions : List (InboxAction Nat Nat Json jsonAssumption)) : Json :=
@@ -200,7 +206,8 @@ def holdItems (refs values : Json) : Except String (List (HoldItem Nat)) := do
   (ids.zip items).mapM fun (id, item) => holdItem id item
 
 /-- fixture の部分初期状態を conductor 契約の初期射影に変換する。 -/
-def initialConductor (ids initial : Json) (mapping : Option Json) : Except String (ConductorState Json jsonAssumption) := do
+def initialConductor (ids initial : Json) (mapping : Option Json) :
+    Except String (ConductorState Json jsonAssumption × Bool) := do
   let available ← match initial.getObjVal? "agentAvailable" with
     | .ok v => fromJson? v
     | .error _ => pure true
@@ -237,14 +244,16 @@ def initialConductor (ids initial : Json) (mapping : Option Json) : Except Strin
         | .ok value => fromJson? value
         | .error _ => pure 0
       pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
-  return { lease := none, agentAvailable := available, attentionAttempt := attention,
-           shutdownMode := shutdownMode, executionShutdownObserved := executionStopped, inboxBlocked := inboxBlocked,
-           hold := hold }
+  return ({ lease := none, agentAvailable := available, attentionAttempt := attention,
+            shutdownMode := shutdownMode, executionShutdownObserved := executionStopped,
+            hold := hold }, inboxBlocked)
 
 /-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
 def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
-    (state : ConductorState Json jsonAssumption) :
+    (state : ConductorState Json jsonAssumption) (blocked : Bool) :
     Except String (Option (List (ConductorTransition Json jsonAssumption))) := do
+  -- This mode never maps inbox events; the initial opaque gate projection remains unchanged.
+  let stepConductor := fun s e => ConductorTransitionContract.stepConductorWithBlocked s blocked e
   let kind ← event.getObjValAs? String "type"
   if kind == "dispatchHold.set" && mapping.isSome then
     return some [stepConductor state (.holdSet (← event.getObjValAs? Bool "enabled"))]
@@ -264,7 +273,7 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
       | .error _ => true
       | .ok _ => false
     let operatorDomain := defaultByteLimit && singleOperatorDomain state.hold
-    if !isShutdown state && !state.inboxBlocked &&
+    if !isShutdown state && !blocked &&
         (allHeldDomain state.hold maxTurns || singleStallDomain state.hold || operatorDomain) then
       return some [stepConductor state (.holdSelect maxTurns defaultByteLimit)]
     else return none
@@ -322,8 +331,8 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
 比較の可否は adapter が候補から決める。未対応後は連続性を仮定しない。
 -/
 def replayConductor (ids : Json) (events : List Json) (mapping : Option Json)
-    (initial : ConductorState Json jsonAssumption) (initialFailureClass : Option Json) :
-    Except String (List Json) := do
+    (initial : ConductorState Json jsonAssumption) (initialBlocked : Bool)
+    (initialFailureClass : Option Json) : Except String (List Json) := do
   let mut candidates : List Candidate := [{ id := 0, state := initial, lastFailureClass := initialFailureClass }]
   let mut nextId := 1
   let mut connected := true
@@ -337,7 +346,7 @@ def replayConductor (ids : Json) (events : List Json) (mapping : Option Json)
       let mut projections : List Json := []
       let mut supported := true
       for candidate in candidates do
-        match ← conductorStep ids event mapping (index + 1) candidate.state with
+        match ← conductorStep ids event mapping (index + 1) candidate.state initialBlocked with
         | none => supported := false
         | some transitions =>
           for transition in transitions do
@@ -349,7 +358,7 @@ def replayConductor (ids : Json) (events : List Json) (mapping : Option Json)
             projections := projections ++ [Json.mkObj [
               ("id", toJson child.id), ("parent", toJson candidate.id),
               ("lastResult", lastResultJson child.state),
-              ("state", conductorStateJson child.state child.lastFailureClass mapping.isSome),
+              ("state", conductorStateJson child.state child.lastFailureClass mapping.isSome initialBlocked),
               ("effects", conductorEffectsJson transition)]]
             next := next ++ [child]
             nextId := nextId + 1
@@ -383,56 +392,54 @@ def initialItemIds (ids values : Json) : Except String (List Nat) := do
     identifier ids (← fromJson? value)
 
 /-- fixture が与えた inbox の初期射影。実際の復元経路や保存を主張しない。 -/
-def initialInbox (ids initial : Json) : Except String (InboxState Nat Nat Json jsonAssumption) := do
+def initialInbox (ids initial : Json) : Except String InboxCandidate := do
+  let core : ConductorState Json jsonAssumption :=
+    { lease := none, agentAvailable := true, attentionAttempt := none }
   match initial.getObjVal? "durableInbox" with
-  | .error _ =>
-      return { pendingAcceptances := []
-               pendingItems := []
-               discardedItemIds := []
-               batches := []
-               deliveryUnknownBatch := none }
+  | .error _ => return { core := core }
   | .ok inbox =>
       let acceptances ← (← (← field inbox "pendingAcceptances").getArr?).toList.mapM (initialInboxItem ids)
       let pending ← (← (← field inbox "pendingItems").getArr?).toList.mapM (initialInboxItem ids)
       let discarded ← initialItemIds ids (← field inbox "discardedItemIds")
       let batches ← (← (← field inbox "batches").getArr?).toList.mapM fun batch => do
-        let itemIds ← initialItemIds ids (← field batch "itemIds")
-        pure ({ itemIds := itemIds } : InboxBatchMembership Nat)
-      return { pendingAcceptances := acceptances
-               pendingItems := pending
-               discardedItemIds := discarded
-               batches := batches
-               deliveryUnknownBatch := none }
+        initialItemIds ids (← field batch "itemIds")
+      let updated := { core with
+        inboxUnclassifiedAcceptances := acceptances
+        inboxUnclassified := pending
+        inboxDiscarded := discarded
+        inboxAnonymousMemberships := batches }
+      return { core := updated }
 
 /-- fixture の制約内で accept、単一 batch 復元、再開通知を計算する。 -/
-def inboxStep (ids event : Json) (state : InboxState Nat Nat Json jsonAssumption) :
-    Except String (Option (InboxState Nat Nat Json jsonAssumption × Json)) := do
+def inboxStep (ids event : Json) (state : InboxCandidate) :
+    Except String (Option (InboxCandidate × Json)) := do
   let kind ← event.getObjValAs? String "type"
   if kind == "inbox.accept" then
     let item ← field event "item"
     let id ← item.getObjValAs? String "id"
     let mapped ← identifier ids id
     let value ← field item "payload"
-    let result := stepInbox state (.accept { id := mapped, payload := payload value })
-    return some (result.state, calculated (inboxStateJson result.state)
-      (inboxActionsJson result.actions))
+    let result := stepConductor state.core (.inboxAcceptUnclassified { id := mapped, payload := payload value })
+    return some ({ state with core := result.state }, calculated (inboxStateJson result.state)
+      (inboxActionsJson result.inboxPayloadActions))
   else if kind == "inbox.restore" then
     let batches ← (← field event "deliveryUnknownBatches").getArr?
     if batches.size != 1 then throw "recovery projection requires exactly one batch"
     let batch := batches[0]!
     let batchId ← identifier ids (← batch.getObjValAs? String "id")
     let notice ← field batch "processResumeNotice"
-    let result := stepInbox state (.restoreDeliveryUnknown batchId (some (payload notice)))
-    return some (result.state, calculated (inboxRecoveryStateJson result.state)
-      (inboxActionsJson result.actions))
+    let restored : InboxBatch Nat Json jsonAssumption := ⟨batchId, some (payload notice)⟩
+    return some ({ state with notice := some restored }, calculated (inboxRecoveryStateJson (some restored))
+      (inboxActionsJson []))
   else if kind == "inbox.batch.start" then
     let reason ← event.getObjValAs? String "reason"
     if reason != "restartRecovery" then return none
     let batch ← identifier ids (← event.getObjValAs? String "batchId")
     let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
-    let result := stepInbox state (.startRestartRecovery batch attempt)
-    return some (result.state, calculated (inboxRecoveryStateJson result.state)
-      (inboxActionsJson result.actions))
+    let actions : List (InboxAction Nat Nat Json jsonAssumption) := match state.notice with
+      | some notice => if notice.id == batch then [recoveryStartCandidate notice attempt] else []
+      | none => []
+    return some (state, calculated (inboxRecoveryStateJson state.notice) (inboxActionsJson actions))
   else return none
 
 /-- 一度未対応が現れた後は、残りの段を比較不能とする。 -/
@@ -488,7 +495,8 @@ def runCase (c : Json) : Except String Json := do
           | .ok values => pure ((← values.getArr?).toList.all holdKindSupported)
         pure (turns && values.all (fun value => value))
       if initialHoldMappable then
-        replayConductor ids events mapping (← initialConductor ids initial mapping) failureClass
+        let (state, blocked) ← initialConductor ids initial mapping
+        replayConductor ids events mapping state blocked failureClass
       else pure (events.map fun _ => unavailable "unmapped" "初期 hold 項目または turn 数を写せない")
     else if mode == "inbox" then do
       if present initial "durableInbox" then

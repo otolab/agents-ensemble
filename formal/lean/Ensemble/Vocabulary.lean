@@ -15,13 +15,17 @@ inductive ItemKind where
 /-- send の終了結果。失敗と結果不明を分ける。 -/
 inductive SendResult where
   | completed | failed | unknown
-  deriving DecidableEq
+  deriving DecidableEq, Repr
 /-- 一つの論理 batch を識別する抽象 ID。runtime の永続 ID との同一性は主張しない。 -/
 abbrev BatchId := Nat
-/-- batch を構成する項目の ID と種類。member の列挙順は初回 request の記録に使う。 -/
-structure BatchMember where
-  id : EventId
-  kind : ItemKind
+/-- batch の開始経路。caller が与える分類であり、外部事実は検証しない。 -/
+inductive DispatchCause where
+  | scheduled | restartRecovery | operatorResend
+  deriving DecidableEq
+/-- batch member の ID と付帯情報。Flow は ItemKind、種類を知らない下部は Unit を使う。 -/
+structure BatchMember (Id : Type := Nat) (Kind : Type := ItemKind) where
+  id : Id
+  kind : Kind
   deriving DecidableEq
 /-- attempt を開始した経路。後続の recovery / resend 可否を区別する。 -/
 inductive BatchAttemptOrigin where
@@ -30,15 +34,15 @@ inductive BatchAttemptOrigin where
   | operatorResend
   deriving DecidableEq
 /-- batch 内の一回の send-start と、その後に確定した結果。`none` は結果待ち。 -/
-structure BatchAttempt where
-  attempt : AttemptId
+structure BatchAttempt (Id : Type := Nat) where
+  attempt : Id
   origin : BatchAttemptOrigin
   result : Option SendResult
   deriving DecidableEq
-/-- batch ID、初回に固定した ordered membership、上書きしない attempt / result 履歴。 -/
-structure BatchRecord where
-  id : BatchId
-  members : List BatchMember
-  attempts : List BatchAttempt
+/-- batch ID、初回に固定した ordered membership と attempt / result 履歴。 -/
+structure BatchRecord (Id : Type := Nat) (Kind : Type := ItemKind) where
+  id : Id
+  members : List (BatchMember Id Kind)
+  attempts : List (BatchAttempt Id)
   deriving DecidableEq
 end Ensemble.Vocabulary

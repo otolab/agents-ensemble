@@ -1,4 +1,7 @@
 import «core».src.conductor.«transition-core».formal.Hold
+import «core».src.conductor.«transition-core».formal.InboxBudget
+import «core».src.conductor.«transition-core».formal.InboxPayload
+import Ensemble.Vocabulary
 
 /-!
 # send の局所契約
@@ -7,7 +10,7 @@ matching lease の開始・結果・confirmation を扱う。開始通知は実 
 result の受理に開始済みを要求しない。失敗と結果不明を区別するが、分類の根拠は
 呼出元から与える。明示 reconnect の受理と相関情報のない availability 更新を区別する。
 後者の正当性や callback の相関、待機中の reconnect queue、実行層、永続化、再送、
-control transfer は扱わない。未送信 abort は通常 send lease に限る射影であり、durable inbox lease の区別は含まない。成功直後の状態は後続の維持を意味しない。
+control transfer は扱わない。未送信 abort は通常 send lease に限る射影であり、inbox send lease には作用しない。成功直後の状態は後続の維持を意味しない。
 停止要求と実行層の停止観測を分け、現在の lease を保持する。観測後の send / reconnect 要求の
 拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
 mode 付き event の現行 session からの接続、開始履歴、判断の根拠、待機終端・遅延観測、
@@ -32,14 +35,24 @@ inductive SendStatus where
 def isDispatchCompleted (workflow : Workflow) (status : SendStatus) : Bool :=
   status == .finished || status == .completed || (workflow == .issue && status == .running)
 
-/-- 結果の意味。非完了を失敗確定と結果不明に分ける。 -/
-inductive SendOutcome where
-  | completed | failed | unknown
-  deriving DecidableEq, Repr
+/-- batch の開始経路は上部・下部の中立 vocabulary を共有する。 -/
+abbrev DispatchCause := Ensemble.Vocabulary.DispatchCause
+
+/-- 同一 batch の ordered item ID と元 attempt を保つ selection。 -/
+structure Selection (Id : Type := Nat) where
+  ids : List Id
+  cause : DispatchCause
+  batch : Id
+  sourceAttempt : Option Id := none
+  deriving DecidableEq
+
+/-- 結果の意味。非完了を失敗確定と結果不明に分ける共有語彙。 -/
+abbrev SendOutcome := Ensemble.Vocabulary.SendResult
 
 /-- send と明示 reconnect が排他的に所有する局所 lease。 -/
 inductive ConductorLease (Payload : Type) (isJsonSerializable : Payload → Prop) (Id : Type) where
   | send (attempt : Id) (payload : BoundaryPayload Payload isJsonSerializable)
+  | inboxSend (attempt : Id)
   | reconnect (attempt : Id)
 
 /-- 要求で指定された停止理由。実行層が停止を観測した理由とは限らない。 -/
@@ -60,14 +73,53 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   shutdownMode : Option ShutdownMode := none
   /-- 実行層が停止 signal を観測したこと。要求の原因を意味しない。 -/
   executionShutdownObserved : Bool := false
-  /-- durable inbox が dispatch を止めているか。 -/
-  inboxBlocked : Bool
-  /-- 現在の lease について通知された開始。 -/
-  started : Option Id := none
+  /-- durable inbox が所有する item、batch と gate。 -/
+  inbox : InboxBudget.Core Id := {}
+  /-- 永続化前の item。commit 後は inbox.items と payload table に移す。 -/
+  inboxAcceptances : List (InboxPending Id Payload isJsonSerializable) := []
+  /-- hold 属性が与えられない局所射影の受理待ち。commit は未対応。 -/
+  inboxUnclassifiedAcceptances : List (InboxItem Id Payload isJsonSerializable) := []
+  /-- hold 属性が与えられない局所射影の pending item。select には使わない。 -/
+  inboxUnclassified : List (InboxItem Id Payload isJsonSerializable) := []
+  /-- item の payload。存在・membership の正本は inbox.items / batches である。 -/
+  inboxPayloads : List (InboxItem Id Payload isJsonSerializable) := []
+  /-- batch の notice。存在・membership の正本は inbox.batches である。 -/
+  inboxNotices : List (InboxBatch Id Payload isJsonSerializable) := []
+  /-- discard が commit した item ID。 -/
+  inboxDiscarded : List Id := []
+  /-- batch ID を知らない局所入力に含まれる membership。ID を捏造しない。 -/
+  inboxAnonymousMemberships : List (List Id) := []
+  /-- 局所検査の閾値。TS 比較では3であり、runtime の設定可能性を意味しない。 -/
+  inboxLimit : { n : Nat // 0 < n } := ⟨3, by decide⟩
+  /-- inbox attempt に表現されていない開始 marker（通常 send や restore 後）。 -/
+  unrepresentedStarted : Option Id := none
   /-- 最後に受理した結果。分類は caller が与える。 -/
   lastResult : Option (Id × SendOutcome) := none
   /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
   hold : HoldState Id := {}
+
+/-- 完全 restore 以外の inbox 入力。restore は `inboxRestore` を使う。 -/
+inductive InboxCoreInput (Id : Type) where
+  | select (batch : Id) (items : List Id)
+  | start (batch attempt : Id) (origin : InboxBudget.Origin)
+  | invoked (attempt : Id)
+  | preTransient (attempt : Id)
+  | result (attempt : Id) (outcome : InboxBudget.Outcome)
+  | sizeResult (batch : Id) (within : Bool)
+  | ackResult (batch : Id) (committed : Bool)
+  | discard (batch : Id) (reason : InboxBudget.Reason)
+  | discardResult (batch : Id) (reason : InboxBudget.Reason) (committed : Bool)
+
+def InboxCoreInput.toBudget {Id : Type} : InboxCoreInput Id → InboxBudget.Event Id
+  | .select batch items => .select batch items
+  | .start batch attempt origin => .start batch attempt origin
+  | .invoked attempt => .invoked attempt
+  | .preTransient attempt => .preTransient attempt
+  | .result attempt outcome => .result attempt outcome
+  | .sizeResult batch within => .sizeResult batch within
+  | .ackResult batch committed => .ackResult batch committed
+  | .discard batch reason => .discard batch reason
+  | .discardResult batch reason committed => .discardResult batch reason committed
 
 /-- send 局所契約への入力。ID の意味と一意性は呼び出し側の前提。 -/
 inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop)
@@ -82,6 +134,18 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | reconnectRequested (attempt : Id)
   | reconnectResult (attempt : Id) (success : Bool)
   | availabilityUpdated (available : Bool)
+  | inboxAccept (pending : InboxPending Id Payload isJsonSerializable)
+  /-- 属性を知らない局所射影。存在は追うが commit / 選択を捏造しない。 -/
+  | inboxAcceptUnclassified (item : InboxItem Id Payload isJsonSerializable)
+  | inboxAcceptResult (item : Id) (committed : Bool)
+  /-- 完全 restore 入力。notice は batch と紐付くが、membership を置き換えない。 -/
+  | inboxRestore (items : List (InboxPending Id Payload isJsonSerializable))
+      (batches : List (InboxBudget.Restored Id × Option (BoundaryPayload Payload isJsonSerializable)))
+      (discarded : List Id) (hold : Bool)
+  /-- inbox の入力と、result 時に lifecycle が受け取る分類。 -/
+  | inboxEvent (event : InboxCoreInput Id) (requiresConfirmation : Bool)
+      (available : Option Bool)
+      (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
   | holdSet (enabled : Bool)
   | holdBuffer (queue : List (HoldItem Id))
   | holdRemove (ids : List Id)
@@ -124,17 +188,42 @@ structure ConductorTransition (Payload : Type) (isJsonSerializable : Payload →
   state : ConductorState Payload isJsonSerializable Id
   actions : List (ConductorAction Payload isJsonSerializable Id)
   observations : List (ConductorObservation Payload isJsonSerializable Id) := []
+  /-- inbox helper が返す順序付きの局所作用・観測。 -/
+  inboxEffects : List (InboxBudget.Effect Id) := []
+  /-- 受理された payload action と commit 観測。 -/
+  inboxPayloadActions : List (InboxAction Id Id Payload isJsonSerializable Id) := []
+  inboxAccepted : List (InboxItem Id Payload isJsonSerializable) := []
+
+/-- inbox gate の空 / 非空は独立した可変 flag にせず、所有状態から導く。 -/
+def ConductorState.inboxBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) : Bool :=
+  !state.inbox.gates.isEmpty
+
+/-- inbox の開始はその attempt の invoked から導き、二重に書き込まない。 -/
+def ConductorState.started {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type} [BEq Id]
+    (state : ConductorState Payload isJsonSerializable Id) : Option Id :=
+  match state.lease with
+  | some (.inboxSend attempt) =>
+      match InboxBudget.findAttempt (state.inbox.view state.hold.enabled) attempt with
+      | some batch => if batch.attempt.any (·.invoked) then some attempt else state.unrepresentedStarted
+      | none => state.unrepresentedStarted
+  | _ => state.unrepresentedStarted
 
 /-- 二つの異なる入力が共有する、現行の局所的な停止 gate。 -/
 def isShutdown {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
     (state : ConductorState Payload isJsonSerializable Id) : Bool :=
   state.shutdownMode.isSome || state.executionShutdownObserved
 
-/-- send 要求を受け付ける局所 gate。 -/
+/-- send 要求の gate。空 / 非空だけが与えられる射影でも同じ判定を利用する。 -/
+def canDispatchWithBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) (blocked : Bool) : Bool :=
+  state.lease.isNone && state.agentAvailable && state.attentionAttempt.isNone &&
+    !isShutdown state && !blocked
+
+/-- 正規 state の gate 列から判定する。 -/
 def canDispatch {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
     (state : ConductorState Payload isJsonSerializable Id) : Bool :=
-  state.lease.isNone && state.agentAvailable && state.attentionAttempt.isNone &&
-    !isShutdown state && !state.inboxBlocked
+  canDispatchWithBlocked state state.inboxBlocked
 
 /--
 matching send lease の start は観測を出す。matching send result は開始前でも lease を解放し、
@@ -145,14 +234,17 @@ matching send lease の start は観測を出す。matching send result は開�
 停止要求は最初の mode を記録し、実行停止の観測は毎回 stopExecution action を返す。
 これらのイベントは現在の lease・started・lastResult を維持する。
 I/O の順序、三値の分類根拠、全入力に対する TS / Flow との対応は含まない。
+
+外側 gate の空 / 非空射影を受ける実装部分。opaque 射影では inbox event を再生しない。
+正規入口 `stepConductor` は必ず正規 state の gate を渡す。
 -/
-def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
-    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id)
+def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id) (blocked : Bool)
     (event : ConductorEvent Payload isJsonSerializable Id) :
     ConductorTransition Payload isJsonSerializable Id :=
   match event with
   | .sendRequested attempt payload =>
-      if canDispatch state then
+      if canDispatchWithBlocked state blocked then
         { state := { state with lease := some (.send attempt payload) }
           actions := [.startSend attempt payload] }
       else { state := state, actions := [] }
@@ -160,7 +252,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            { state := { state with started := some attempt }, actions := [],
+            { state := { state with unrepresentedStarted := some attempt }, actions := [],
               observations := [.dispatched attempt data] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
@@ -168,7 +260,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            { state := { state with lease := none, started := none }, actions := [] }
+            { state := { state with lease := none, unrepresentedStarted := none }, actions := [] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
   | .sendResult attempt outcome requiresConfirmation available failureClass =>
@@ -177,7 +269,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
           if active = attempt then
             let next := { state with
               lease := none
-              started := none
+              unrepresentedStarted := none
               agentAvailable := available.getD state.agentAvailable
               attentionAttempt := if outcome == .completed then none
                 else if requiresConfirmation then some attempt else state.attentionAttempt
@@ -204,6 +296,127 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       | _ => { state := state, actions := [] }
   | .availabilityUpdated available =>
       { state := { state with agentAvailable := available }, actions := [] }
+  | .inboxAcceptUnclassified item =>
+      let alreadyKnown := knownInboxItemId
+        (state.inboxAcceptances.map (fun pending => pending.item.id) ++
+          state.inboxUnclassifiedAcceptances.map (·.id))
+        (state.inbox.items.map (·.id) ++ state.inboxUnclassified.map (·.id)) state.inboxDiscarded
+        (state.inbox.batches.map (·.items) ++ state.inboxAnonymousMemberships) item.id
+      if alreadyKnown then { state := state, actions := [] }
+      else
+        { state := { state with inboxUnclassifiedAcceptances := state.inboxUnclassifiedAcceptances ++ [item] }
+          actions := []
+          inboxPayloadActions := [.persistInboxItem item] }
+  | .inboxAccept pending =>
+      let id := pending.item.id
+      let alreadyKnown := knownInboxItemId
+        (state.inboxAcceptances.map (fun pending => pending.item.id) ++
+          state.inboxUnclassifiedAcceptances.map (·.id))
+        (state.inbox.items.map (·.id) ++ state.inboxUnclassified.map (·.id)) state.inboxDiscarded
+        (state.inbox.batches.map (·.items) ++ state.inboxAnonymousMemberships) id
+      if alreadyKnown then { state := state, actions := [] }
+      else
+        { state := { state with inboxAcceptances := state.inboxAcceptances ++ [pending] }
+          actions := []
+          inboxPayloadActions := [.persistInboxItem pending.item] }
+  | .inboxAcceptResult id committed =>
+      match state.inboxAcceptances.find? (fun pending => pending.item.id == id) with
+      | none => { state := state, actions := [] }
+      | some pending =>
+        let remaining := state.inboxAcceptances.filter (fun item => item.item.id != id)
+        if !committed then { state := { state with inboxAcceptances := remaining }, actions := [] }
+        else
+          let inbox := { state.inbox with items := state.inbox.items ++ [⟨id, pending.exempt⟩] }
+          let updated := { state with
+            inboxAcceptances := remaining
+            inbox := inbox
+            inboxPayloads := state.inboxPayloads ++ [pending.item] }
+          { state := updated, actions := [], inboxAccepted := [pending.item] }
+  | .inboxRestore items batches discarded hold =>
+      let view := state.inbox.view state.hold.enabled
+      let input : InboxBudget.Event Id := .restore
+        (items.map fun pending => ⟨pending.item.id, pending.exempt⟩) (batches.map Prod.fst) hold
+      let (next, effects) := InboxBudget.step state.inboxLimit view input
+      let afterInbox := { state with inbox := next.core }
+      let base := if afterInbox.started == state.started then afterInbox
+        else { afterInbox with unrepresentedStarted := state.started }
+      let updated := { base with
+        hold := setHold base.hold hold
+        inboxAcceptances := []
+        inboxUnclassifiedAcceptances := []
+        inboxUnclassified := []
+        inboxPayloads := items.map (·.item)
+        inboxNotices := batches.map fun (batch, notice) => ⟨batch.id, notice⟩
+        inboxDiscarded := discarded
+        inboxAnonymousMemberships := [] }
+      { state := updated, actions := [], inboxEffects := effects }
+  | .inboxEvent input requiresConfirmation available failureClass =>
+      let view := state.inbox.view state.hold.enabled
+      let allowed := match input with
+        | .select _ ids => canDispatchWithBlocked state blocked &&
+            ids.all (fun id => !state.inboxAnonymousMemberships.any (fun members => members.contains id))
+        | .start _ _ origin =>
+            if origin == .explicit then
+              !isShutdown state && state.lease.isNone && state.agentAvailable &&
+                state.attentionAttempt.isNone
+            else canDispatchWithBlocked state blocked
+        | .invoked attempt | .preTransient attempt | .result attempt _ =>
+            match state.lease with
+            | some (.inboxSend active) => active == attempt
+            | _ => false
+        | _ => true
+      if !allowed then { state := state, actions := [] }
+      else
+        let (next, effects) := InboxBudget.step state.inboxLimit view input.toBudget
+        let afterInbox := { state with
+          inbox := next.core
+          inboxPayloads := state.inboxPayloads.filter (fun item => next.items.any (fun i => i.id == item.id))
+          inboxNotices := state.inboxNotices.filter (fun notice => next.batches.any (fun b => b.id == notice.id)) }
+        -- restore / ack / discard may remove the batch while the outer start marker remains.
+        let base := if afterInbox.started == state.started then afterInbox
+          else { afterInbox with unrepresentedStarted := state.started }
+        match input with
+        | .start batch attempt origin =>
+            if effects.any (fun effect => effect.kind == "start") then
+              let notice := if origin == .recovery then
+                (state.inboxNotices.find? (fun item => item.id == batch)).bind (·.processResumeNotice)
+                else none
+              let candidate : InboxBatch Id Payload isJsonSerializable := ⟨batch, notice⟩
+              { state := { base with lease := some (.inboxSend attempt) }, actions := [],
+                inboxEffects := effects, inboxPayloadActions := [recoveryStartCandidate candidate attempt] }
+            else { state := state, actions := [], inboxEffects := effects }
+        | .discardResult id _ true =>
+            let removed := state.inbox.batches.find? (fun batch => batch.id == id)
+            let discarded := match removed with
+              | some batch => if next.batches.any (fun b => b.id == id) then state.inboxDiscarded
+                else (state.inboxDiscarded ++ batch.items).eraseDups
+              | none => state.inboxDiscarded
+            { state := { base with inboxDiscarded := discarded }, actions := [], inboxEffects := effects }
+        | .invoked _ =>
+            if next == view then { state := state, actions := [] }
+            else { state := { base with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
+        | .preTransient _ =>
+            if next == view then { state := state, actions := [] }
+            else { state := { base with
+              lease := none
+              unrepresentedStarted := none }, actions := [], inboxEffects := effects }
+        | .result attempt outcome =>
+            if next == view then { state := state, actions := [] }
+            else
+              let result : SendOutcome := match outcome with
+                | .finished => .completed
+                | .unknown => .unknown
+                | .explicitFailure => .failed
+              let final := { base with
+                lease := none
+                unrepresentedStarted := none
+                agentAvailable := available.getD state.agentAvailable
+                attentionAttempt := if result == .completed then none
+                  else if requiresConfirmation then some attempt else state.attentionAttempt
+                lastResult := some (attempt, result) }
+              { state := final, actions := [],
+                observations := [.result attempt result failureClass], inboxEffects := effects }
+        | _ => { state := base, actions := [], inboxEffects := effects }
   | .holdSet enabled =>
       let status := if enabled then (if state.hold.enabled then "updated" else "enabled") else "released"
       { state := { state with hold := setHold state.hold enabled },
@@ -222,7 +435,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
         { state := { state with hold := next },
           actions := [.holdChanged "updated" next.enabled next.held.length none] }
   | .holdSelect maxTurns operatorEligible =>
-      if isShutdown state || state.inboxBlocked then { state := state, actions := [.selectionBlocked] }
+      if isShutdown state || blocked then { state := state, actions := [.selectionBlocked] }
       else if operatorEligible && singleOperatorDomain state.hold then
         match state.hold.queue with
         | [item] => { state := state, actions := [.operatorSelected item.id],
@@ -239,5 +452,12 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
       { state := { state with shutdownMode := state.shutdownMode.orElse (fun _ => some mode) }, actions := [] }
   | .executionShutdownObserved =>
       { state := { state with executionShutdownObserved := true }, actions := [.stopExecution] }
+
+/-- 正規の一段遷移。gate 判定は必ず正規 inbox state から取る。 -/
+def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id)
+    (event : ConductorEvent Payload isJsonSerializable Id) :
+    ConductorTransition Payload isJsonSerializable Id :=
+  stepConductorWithBlocked state state.inboxBlocked event
 
 end ConductorTransitionContract
