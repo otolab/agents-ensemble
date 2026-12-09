@@ -1,12 +1,12 @@
-import Ensemble.AsIs.StoppedRecovery
+import Ensemble.Bridges.StoppedRecovery
 
 /-! # 停止状態の観測候補の照合
 
 対象は停止・保存成功で分岐する2つの到達例であり、全状態の観測の完全性は示さない。
 -/
-namespace Ensemble.AsIs.ObservationAudit
+namespace Ensemble.Bridges.ObservationAudit
 
-open Ensemble.AsIs.StoppedRecovery
+open Ensemble.Bridges.StoppedRecovery
 
 /- operator のすべてのフィールドは stopped を除き一致する。
    System 側の retry 出口理由は意図的に一致しない。 -/
@@ -24,4 +24,4 @@ def readinessEncodedAvailability (s : Ensemble.Bridges.Composition.System) : Boo
   !(readinessEncodedAvailability stoppedExample) &&
   readinessEncodedAvailability liveExample)
 
-end Ensemble.AsIs.ObservationAudit
+end Ensemble.Bridges.ObservationAudit

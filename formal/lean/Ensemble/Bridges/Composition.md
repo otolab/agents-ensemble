@@ -6,7 +6,7 @@
 
 ## TS の関数と Lean 定義の対応
 
-パスはリポジトリルートから記す。Lean の名前は名前空間を省略する。`Composition`・`ConcreteTrace`・`RecoveryProjection` と主体別モデルは `Ensemble.Bridges`、未移行の履歴・観測・検査は `Ensemble.AsIs` の配下にある。
+パスはリポジトリルートから記す。Lean の名前は `Ensemble.Bridges` を省略する。
 `Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
 `ObservedHistory` の列は具体状態を保持する観測接続の試作であり、全遷移の写像ではない。
 
@@ -308,7 +308,7 @@ operator の具体履歴は batch の選択と send 開始を別々に保持す�
 
 `ConcreteTrace.concrete_fair_eventually_dispatched` は、具体実行において対象が dispatch まで可能であり続け、具体選択が弱公平で、可能な状態での選択が後の dispatch に至るなら、最終的に dispatch されることを直接証明する。最後の進行条件は公平性とは独立の仮定であり、合成モデルで成立することは未証明である。上記の停止例は選択から send への無条件の進行を否定するが、dispatch まで可能であり続けるという命題の前提まで満たす反例ではない。`ReconnectExploration` の上限待機を繰り返す到達済み無限実行は、限定観測では連続 eligible にもかかわらず対象選択がなく、#855 の弱公平性を満たさない。全体モデルの具体公平性と抽象公平性との対応は未構成である。
 
-`Counterexamples.lean` に限定範囲の反例を記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
+限定範囲の反例は `StoppedRecovery.lean`、`HistoryRecovery.lean` と `ReconnectRecoveryChecks.lean` に記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
 
 ## 全体判定までの未解決点
 
@@ -327,7 +327,7 @@ operator の具体履歴は batch の選択と send 開始を別々に保持す�
 | --- | --- |
 | As-Is 合成モデルを作成し、#855 との対応を示す | **部分達成**。conductor / operator と主体別履歴は合成。TS 対応表・受容済みモデル経路・外部 event を記載したが、全履歴の観測接続と全遷移の refinement は未達。 |
 | #855 の全性質を合成モデル上で検査 | **未達**。11 性質を個別分類した。局所定理・固定値有限探索・候補射影での不一致はあるが、全体遷移での判定がない性質、公平な infinite execution を直接判定できていない性質を残す。 |
-| 破れる性質ごとの最小反例を `Counterexamples.lean` に記録し build で検査 | **部分達成**。候補射影 / 固定 alphabet 上の検査例と no-path theorem は build 済み。TS 到達性を根拠付きで主張できる全体反例、各性質に対応した全域最小反例は確定していない。min search は各固定 alphabet / 初期状態 / 値域に限る。 |
+| 破れる性質ごとの限定反例を対応するモデル・検査に記録し build で検査 | **部分達成**。候補射影 / 固定 alphabet 上の検査例と no-path theorem は build 済み。TS 到達性を根拠付きで主張できる全体反例、各性質に対応した全域最小反例は確定していない。min search は各固定 alphabet / 初期状態 / 値域に限る。 |
 | 反例ごとの日本語説明（利用者影響・event 意味・TS path / function・性質） | **部分達成**。commit 後停止候補、confirmation 待ち停止、reconnect 上限・hold の列を分けて説明した。確認待ち停止は関連既存 test と静的 driver 経路を分けて記載し、複合 runtime test は未実施。候補射影を実障害と断定しない。 |
 | reconnect 後に再開しない系を再現、または探索範囲と限界を記録 | **範囲付きで達成**。上限・hold の no-resume と解除後 resume を個別具体列・範囲内の有限最小性とともに記録。いずれも継続 eligible な公平反例ではなく、全 TS / 弱公平性の判定は未達。 |
 | 探索範囲外と抽象化の限界を一覧化 | **部分達成**。ADR §7 の driver / lock / process race、非同期終了、refresh・session retry、外部結果の実行可能性、全保存先、候補観測・公平性の限界を記載。未対応の全列挙ではない。 |

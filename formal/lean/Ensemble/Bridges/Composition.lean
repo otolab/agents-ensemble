@@ -9,7 +9,7 @@ import Ensemble.Flow.Spec
 operator 自身の agent send が conductor への message を自動生成するとは仮定しない。
 watch report の到着も外部入力であり、poll、永続化、通信の成否は表さない。
 このファイルは操作の接続を作る途中段階であり、全イベントや抽象仕様をまだ網羅しない。
-TS との対応状況と各性質の検査範囲は `../AsIs/Composition.md` を参照する。
+TS との対応状況と各性質の検査範囲は `Composition.md` を参照する。
 -/
 /-! 各 step がまとめる順序はこの限定モデルの遷移粒度であり、TS の全 callback・例外に対する原子性保証ではない。 -/
 

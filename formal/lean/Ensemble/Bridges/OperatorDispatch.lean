@@ -6,7 +6,7 @@ import «operator-agent».src.dispatch.«selection-transition-core».Contract
 /-!
 # operator-agent の hold と send・ack・reconnect
 
-対応表と抽象化の境界は `../AsIs/OperatorDispatch.md` を参照する。
+対応表と抽象化の境界は `OperatorDispatch.md` を参照する。
 -/
 
 /-! 下部の hold・selection・ack 判断を利用し、候補生成と queue / runner 状態は限定モデルが補う。

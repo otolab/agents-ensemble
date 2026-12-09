@@ -1,6 +1,6 @@
 # operator-agent の限定実行モデル
 
-[`OperatorDispatch.lean`](../Bridges/OperatorDispatch.lean) は、一つの operator-agent process の dispatch 状態と、外部操作の結果を受けた遷移を実行可能にする。共有 lifecycle と recovery inbox は [`ConductorDispatchLifecycle.lean`](../Bridges/ConductorDispatchLifecycle.lean) を使う。hold の gate 更新と OR edge の判定は、下部の `operator-agent/src/dispatch/hold-transition-core/Contract.lean` を使う。report の移動と順序は下部の対象外であり、このモデルに残す。
+[`OperatorDispatch.lean`](OperatorDispatch.lean) は、一つの operator-agent process の dispatch 状態と、外部操作の結果を受けた遷移を実行可能にする。共有 lifecycle と recovery inbox は [`ConductorDispatchLifecycle.lean`](ConductorDispatchLifecycle.lean) を使う。hold の gate 更新と OR edge の判定は、下部の `operator-agent/src/dispatch/hold-transition-core/Contract.lean` を使う。report の移動と順序は下部の対象外であり、このモデルに残す。
 
 ## 対応表
 

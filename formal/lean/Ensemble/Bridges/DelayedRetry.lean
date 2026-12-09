@@ -1,7 +1,7 @@
 import Ensemble.Bridges.CompositionChecks
 
 /-! 限定された到達例に対する operator 側の遅延写像。全遷移への写像ではない。 -/
-namespace Ensemble.AsIs.DelayedRetry
+namespace Ensemble.Bridges.DelayedRetry
 
 open Ensemble.Flow
 open Ensemble.Bridges.Composition
@@ -97,4 +97,4 @@ theorem fixture_tick_changes_lease :
     decide +kernel
   exact different same
 
-end Ensemble.AsIs.DelayedRetry
+end Ensemble.Bridges.DelayedRetry

@@ -180,7 +180,7 @@
 
 ### 配置と命名
 
-下部はソースモジュールごとに 1 つ書きます。Lean は 1 か所にまとめて置き、下部用にソースと同じディレクトリ構造を作ります。`packages/xxx/src/yyy/index.ts` に対する下部は、`formal/lean/Packages/xxx/src/yyy/` の下に置きます（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md））。
+下部はソースモジュールごとに 1 つ書きます。Lean は 1 か所にまとめて置き、下部用にソースと同じディレクトリ構造を作ります。`packages/xxx/src/yyy/index.ts` に対する下部は、`formal/lean/Packages/xxx/src/yyy/` の下に置きます（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md)）。
 
 - **まとめて置く理由**: Lean がソースツリーに散っていると、下部がどこに、いくつあるのかを一覧できません。一般的でない配置は、作業する agent を迷わせます。また、Lean の project root をリポジトリルートにすると、Lean の道具が関係のないファイルまで対象にします。
 - **同じ構造にする理由**: どのソースモジュールの下部かを、path だけで対応づけられるようにするためです。
@@ -521,7 +521,7 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 | モデルが写すもの | 現行 TS の忠実な写し（As-Is）。仕様に反してもモデルを直さず、反例として記録する | 下部は「保証しようとしている意図」を書く。実装との差はズレとして分類し、直す先を決める |
 | 進め方 | Phase を直列に進める（As-Is → To-Be の設計と証明 → Oracle → テストのテスト） | 上下を並行させ、1 関心事・1 モジュールの小さな循環を回す。上から下へ落とす流れは一旦止める |
 | Lean の置き場 | `formal/lean/` に集約 | すべて `formal/lean/` に置く。下部は `formal/lean/Packages/` に、ソースと同じディレクトリ構造で置き、こちらを正本にする。いったん `index.ts` と同居させたが（ADR 0092）、agent が迷うため改めた（ADR 0100） |
-| 集約モデル（`Ensemble/AsIs/`） | 中心の成果物 | 移行期の資産。全面移行の完了は条件にしない |
+| 旧集約モデル（`Ensemble/AsIs/`） | 中心の成果物 | 移行期の資産。#1130 で責務ごとに中間へ移し、旧入口を除去した。配置だけで中間の接続を証明したことにはならない |
 | 合成の試作（`Composition` など） | 上下をつなぐ本線 | 中間への早い試作。中間の正本とはみなさない |
 | 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` を、モジュールの下部のディレクトリに置く。3 本目以降は必要に応じて `formal/` を設けられる |
 | 設計カタログ | モジュール設計書を先に揃える（#942） | 採らない（トップダウンになるため） |
@@ -540,9 +540,9 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 
 - **Lake のビルド構成**: 上部と下部を 1 つの Lake パッケージでビルドします。root は `formal/lean/` です（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md)）。この配置で、`lake build --wfail` が通ることと、lean-lsp-mcp で下部のファイルの診断が取れることを確かめました（2026-12-09）。
 - **パイロットモジュールの選定**: 作業の Issue で決めます。巨大な `index.ts` を持つモジュールは、契約化の前に export の分割が要ります。
-- **既存の対応表との関係**: `formal/lean/Ensemble/AsIs/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と、新設する `BRIDGE.md` の役割分担は未整理です。
+- **既存の対応表との関係**: `formal/lean/Ensemble/Bridges/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と `BRIDGE.md` の役割分担は未整理です。
 - **既存の作業・資産との再整理**: 次の 2 点は、いま進めている Lean の作業が終わった時点でまとめて整理し直します。それまでは個別に手を入れません。
-  - 集約モデルに残っている反例の記録を、どこへ移すか。下部が意図を書くようになると、「現行がどう動くか」の記録は TS 側のテストと実行トレースが担うことになります。
+  - #1130 では既存の限定反例を対応する中間モデルに移した（[移行記録](../formal/lean/Ensemble/Bridges/DispatchMigration.md)）。「現行がどう動くか」の確認には引き続き TS 側のテストと実行トレースが必要です。
   - プライベート関数のユニットテストを足場として扱う方針と、[testing-strategy.md](testing-strategy.md) との整合。
 - **事例の追検証**: 8章の 4 例は、runner 全体をつなぐ runtime のテストやトレースでの確認が残っています。retry 期限の方針は決定済みですが、実装と検証は [#1043](https://github.com/otolab/agents-ensemble/issues/1043) で行います。
 
