@@ -45,12 +45,6 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
     (recordBatchResult s batch attempt result).canonical = s.canonical := by
   cases h : s.batchHistory batch <;> simp [recordBatchResult, h]
 
-@[simp] theorem recordAutomaticBudgetUnitPreservesCanonicalExceptBudget (s : State) (selection : Selection) :
-    { (recordAutomaticBudgetUnit s selection).canonical with
-      inbox := { (recordAutomaticBudgetUnit s selection).canonical.inbox with
-        budget := s.canonical.inbox.budget } } = s.canonical := by
-  cases h : selection.cause <;> simp [recordAutomaticBudgetUnit, h]
-
 /-- 旧の二つの restore 候補は availability を再初期化せず snapshot の正規欄を保持する。 -/
 theorem restoreCandidatesPreserveAvailability (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
@@ -90,8 +84,8 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
 /-- 残存する旧 event に限り、availability と hold の更新入力以外では
-attention / gates / discard / started marker / budget 以外を保つ。正規 inbox event はこの型に含まれない。 -/
-theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget (s : State) (event : Event)
+attention / gates / discard / started marker 以外を保つ。正規 inbox event はこの型に含まれない。 -/
+theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
     (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
@@ -100,8 +94,7 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget (
       unrepresentedStarted := s.canonical.unrepresentedStarted
       inbox := { (step s event).1.canonical.inbox with
         gates := s.canonical.inbox.gates
-        discard := s.canonical.inbox.discard
-        budget := s.canonical.inbox.budget } } = s.canonical := by
+        discard := s.canonical.inbox.discard } } = s.canonical := by
   cases event with
   | reconnectResult attempt success => exact False.elim (hReconnect attempt success rfl)
   | automaticReconnectAvailability attempt success => exact False.elim (hAutomatic attempt success rfl)
@@ -135,8 +128,7 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget (
           cases active with
           | reconnect id => simp [step, hActive]
           | send id selection started =>
-              cases started <;> by_cases h : id = attempt <;>
-                cases hc : selection.cause <;> simp [step, hActive, h, recordAutomaticBudgetUnit, hc]
+              cases started <;> by_cases h : id = attempt <;> simp [step, hActive, h]
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -172,7 +164,46 @@ theorem otherEventsPreserveAvailability (s : State) (event : Event)
     intro enabled
     cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+
+/-- 旧 event は共有 budget ledger を変更しない。正規 event の受理保証ではない。 -/
+theorem legacyStepPreservesBudget (s : State) (event : Event) :
+    (step s event).1.canonical.inbox.budget = s.canonical.inbox.budget := by
+  by_cases hr : ∃ attempt success, event = .reconnectResult attempt success
+  · obtain ⟨attempt, success, rfl⟩ := hr
+    cases hActive : s.active with
+    | none => simp [step, hActive]
+    | some active =>
+        cases active with
+        | send id selection started => simp [step, hActive]
+        | reconnect id => by_cases h : id = attempt <;> simp [step, hActive, h]
+  by_cases ha : ∃ attempt success, event = .automaticReconnectAvailability attempt success
+  · obtain ⟨attempt, success, rfl⟩ := ha
+    simp [step]
+  by_cases hh : ∃ enabled, event = .operation (.setDispatchHold enabled)
+  · obtain ⟨enabled, rfl⟩ := hh
+    rfl
+  have hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success := by
+    intro attempt success heq
+    exact hr ⟨attempt, success, heq⟩
+  have hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success := by
+    intro attempt success heq
+    exact ha ⟨attempt, success, heq⟩
+  have hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled) := by
+    intro enabled heq
+    exact hh ⟨enabled, heq⟩
+  exact congrArg (fun c => c.inbox.budget)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+
+/-- 旧 restore 両試作も live budget を更新せず、実入力による正規 restore とは別である。 -/
+theorem legacyRestoreCandidatesPreserveBudget (snapshot : DurableSnapshot)
+    (hClass : snapshot.classification = .selectedUnknown)
+    (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
+    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).core.canonical.inbox.budget =
+        snapshot.core.canonical.inbox.budget ∧
+      (restoreSelectedUnknown snapshot).core.canonical.inbox.budget =
+        snapshot.core.canonical.inbox.budget := by
+  simp [restoreSelectedUnknownBeforeStart, restoreSelectedUnknown]
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -210,7 +241,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
 /-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
 theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)
@@ -264,12 +295,11 @@ private def unstarted : State :=
   (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
   (step unavailable .shutdown).1.available,
   (step unavailable (.arrival .worker 7)).1.available,
-  (recordAutomaticBudgetUnit unavailable mixedRecoverySelection).available,
   (recordBatchStart unavailable mixedRecoverySelection 9).available,
   (recordBatchResult unavailable 7 9 .unknown).available,
   (markDispatched unavailable [7] 9).available] ==
   [true, true, false, true, false, false, false, false, false,
-    false, false, false, false]
+    false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
 #guard initialState.canonical.agentAvailable
@@ -342,20 +372,23 @@ private def markerContainerStarted := (step markerContainer (.sendStarted 0)).1
 #guard markerContainerStarted.canonical.unrepresentedStarted == some 0
 #guard match markerContainerStarted.active with | some (.send 0 _ true) => true | _ => false
 #guard markerContainerStarted.canonical.started == some 99
-#guard { markerContainerStarted.canonical.inbox with budget := markerInvoked.inbox.budget } == markerInvoked.inbox
-#guard markerContainerStarted.autoSendBudgetUnits 7 == 1
+#guard markerContainerStarted.canonical.inbox == markerInvoked.inbox
+#guard markerContainerStarted.autoSendBudgetUnits 7 == 0
 #guard ConductorTransitionContract.InboxBudget.budgetLookup markerContainerStarted.canonical.inbox.budget 21 == 1
 
-/- 同じ ID の共有 count は両 reader から見える。以下は二入口を組み合わせた合成容器であり、
+/- 合成容器に明示した既存 count は正規 select で 0 に初期化される。以下は二入口を組み合わせた合成容器であり、
    lease の整合や runtime 到達性ではない。restore の明示 count と invoked の +1 を一度ずつ適用。 -/
-private def sharedBudgetAccepted := (ConductorTransitionContract.stepConductor markerStarted.canonical
+private def sharedBudgetSeed : State := { markerStarted with canonical :=
+  { markerStarted.canonical with inbox := { markerStarted.canonical.inbox with
+    budget := ConductorTransitionContract.InboxBudget.budgetSet markerStarted.canonical.inbox.budget 7 1 } } }
+private def sharedBudgetAccepted := (ConductorTransitionContract.stepConductor sharedBudgetSeed.canonical
   (.inboxAccept markerPending)).state
 private def sharedBudgetCommitted := (ConductorTransitionContract.stepConductor sharedBudgetAccepted
   (.inboxAcceptResult 41 true)).state
 private def sharedBudgetSelected := (ConductorTransitionContract.stepConductor sharedBudgetCommitted
   (.inboxEvent (.select 7 [41]) false none none)).state
 private def sharedBudgetAfterSelect : State := { markerStarted with canonical := sharedBudgetSelected }
-#guard markerStarted.autoSendBudgetUnits 7 == 1 && sharedBudgetAfterSelect.autoSendBudgetUnits 7 == 0
+#guard sharedBudgetSeed.autoSendBudgetUnits 7 == 1 && sharedBudgetAfterSelect.autoSendBudgetUnits 7 == 0
 #guard sharedBudgetSelected.inbox.batchUnits == [0]
 
 private def sharedBudgetRestored := (ConductorTransitionContract.stepConductor markerStarted.canonical
@@ -365,12 +398,43 @@ private def sharedBudgetStarted := (ConductorTransitionContract.stepConductor sh
 private def sharedBudgetInvoked := (ConductorTransitionContract.stepConductor sharedBudgetStarted
   (.inboxEvent (.invoked 99) false none none)).state
 private def sharedBudgetContainer : State := { markerStarted with canonical := sharedBudgetInvoked }
-#guard markerStarted.autoSendBudgetUnits 7 == 1 && markerStarted.canonical.inbox.batches.isEmpty
+#guard sharedBudgetSeed.autoSendBudgetUnits 7 == 1 && sharedBudgetSeed.canonical.inbox.batches.isEmpty
 #guard ConductorTransitionContract.InboxBudget.budgetLookup sharedBudgetRestored.inbox.budget 7 == 2
 #guard sharedBudgetStarted.inbox.batchUnits == [2]
 #guard sharedBudgetInvoked.inbox.batchUnits == [3] && sharedBudgetContainer.autoSendBudgetUnits 7 == 3
 #guard (ConductorTransitionContract.stepConductor sharedBudgetInvoked
   (.inboxEvent (.invoked 99) false none none)).state.inbox.batchUnits == [3]
+
+/- 旧 selector は正規の予算受理ではない。count 3 でも残る旧 schedule は独立閾値で拒否せず、
+   旧 matching start も count を増やさない。正規 select / phase / gate の代替ではない。 -/
+private def legacyHighBudget : State := { markerArrival with canonical :=
+  { markerArrival.canonical with inbox := { markerArrival.canonical.inbox with
+    budget := ConductorTransitionContract.InboxBudget.budgetSet markerArrival.canonical.inbox.budget 7 3 } } }
+private def legacyHighScheduled := (step legacyHighBudget (.schedule markerSelection)).1
+private def legacyHighStarted := (step legacyHighScheduled (.sendStarted 0)).1
+#guard selectionEligible legacyHighBudget markerSelection
+#guard legacyHighStarted.autoSendBudgetUnits 7 == 3
+#guard legacyHighStarted.canonical.inbox.batches.isEmpty
+
+/- snapshot count と live count が一致しない合成入力でも、旧候補は key 補正を適用しない。
+   純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/
+private def legacyBudgetSnapshot : DurableSnapshot := { selectedUnknownWitness with
+  core := { selectedUnknownWitness.core with canonical := { selectedUnknownWitness.core.canonical with
+    inbox := { selectedUnknownWitness.core.canonical.inbox with
+      budget := ConductorTransitionContract.InboxBudget.budgetSet
+        selectedUnknownWitness.core.canonical.inbox.budget 7 2 } } }
+  automaticBudgetUnits := 8 }
+private def legacyBudgetBefore := restoreSelectedUnknownBeforeStart legacyBudgetSnapshot rfl (by decide)
+private def legacyBudgetVirtual := restoreSelectedUnknown legacyBudgetSnapshot
+#guard (restoreRetryBudgetLedger legacyBudgetSnapshot).units == 9
+#guard legacyBudgetBefore.core.autoSendBudgetUnits 7 == 2
+#guard legacyBudgetVirtual.core.autoSendBudgetUnits 7 == 2
+#guard legacyBudgetBefore.chargedUnknownAttempts == [] && legacyBudgetVirtual.chargedUnknownAttempts == []
+#guard legacyBudgetVirtual.core.stopGates == []
+/- inq14 保留の仮想 operator-resend gate は旧保証を維持し、正規実行とは扱わない。 -/
+private def legacyOperatorSnapshot : DurableSnapshot := { legacyBudgetSnapshot with
+  selection := { legacyBudgetSnapshot.selection with cause := .operatorResend } }
+#guard (restoreSelectedUnknown legacyOperatorSnapshot).core.stopGates == [⟨7, .retryExhausted⟩]
 
 /- 旧 item / held の有限例。解除しても held が残り、旧 selector はその ID を選ばない。 -/
 private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1

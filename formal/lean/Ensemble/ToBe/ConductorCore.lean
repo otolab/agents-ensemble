@@ -559,7 +559,8 @@ def batchRecoverySelectionEligible
             !s.completed source)
   | _, _ => false
 
-/-- batch は空でなく、重複 ID を含まず、全項目が同時に選択可能でなければならない。 -/
+/-- 残存旧 schedule の局所判定。独立 budget 閾値は含まず、正規の batch / phase 受理ではない。
+batch は空でなく、重複 ID を含まず、全項目が同時に選択可能でなければならない。 -/
 def selectionEligible (s : State) (selection : Selection) : Bool :=
   s.active.isNone &&
     s.available &&
@@ -567,8 +568,6 @@ def selectionEligible (s : State) (selection : Selection) : Bool :=
     !s.stopped &&
     stopGatesPermitSelection s selection &&
     !s.completed s.nextAttempt &&
-    (selection.cause == .operatorResend ||
-      s.autoSendBudgetUnits selection.batch < 3) &&
     !selection.ids.isEmpty &&
     selection.ids.Nodup &&
     (match selection.cause with
@@ -578,69 +577,6 @@ def selectionEligible (s : State) (selection : Selection) : Bool :=
           selection.ids.all (selectionItemEligible s .scheduled)
     | .restartRecovery | .operatorResend =>
         batchRecoverySelectionEligible s selection selection.cause)
-
-/-- 自動 retry budget 閾値到達後、新しい自動 send selection は guard を通らない。 -/
-theorem automaticSelectionRejectedAtBudgetThreshold
-    (s : State) (selection : Selection)
-    (hAutomatic : selection.cause ≠ .operatorResend)
-    (hThreshold : 3 ≤ s.autoSendBudgetUnits selection.batch) :
-    selectionEligible s selection = false := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp [selectionEligible, hCause, Nat.not_lt_of_ge hThreshold]
-  | restartRecovery =>
-      simp [selectionEligible, hCause, Nat.not_lt_of_ge hThreshold]
-  | operatorResend =>
-      exact False.elim (hAutomatic hCause)
-
-/-- 自動 send-start だけを保守的 budget に一単位加算する。明示 resend は別扱い。 -/
-def recordAutomaticBudgetUnit (s : State) (selection : Selection) : State :=
-  match selection.cause with
-  | .scheduled | .restartRecovery =>
-      { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
-          budget := ConductorTransitionContract.InboxBudget.budgetIncrement
-            s.canonical.inbox.budget selection.batch } } }
-  | .operatorResend => s
-
-/-- 自動 send の計上は対象 logical batch の単位だけを一つ進める。 -/
-theorem recordAutomaticBudgetUnit_incrementsSelectedBatch
-    (s : State) (selection : Selection)
-    (hAutomatic : selection.cause ≠ .operatorResend) :
-    (recordAutomaticBudgetUnit s selection).autoSendBudgetUnits selection.batch =
-      s.autoSendBudgetUnits selection.batch + 1 := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause,
-        ConductorTransitionContract.InboxBudget.budgetIncrement]
-  | restartRecovery =>
-      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause,
-        ConductorTransitionContract.InboxBudget.budgetIncrement]
-  | operatorResend =>
-      exact False.elim (hAutomatic hCause)
-
-/-- 別 logical batch の budget は対象 attempt の計上で変化しない。 -/
-theorem recordAutomaticBudgetUnit_preservesOtherBatch
-    (s : State) (selection : Selection) (batch : Ensemble.Vocabulary.BatchId)
-    (hAutomatic : selection.cause ≠ .operatorResend)
-    (hOther : batch ≠ selection.batch) :
-    (recordAutomaticBudgetUnit s selection).autoSendBudgetUnits batch =
-      s.autoSendBudgetUnits batch := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause, hOther,
-        ConductorTransitionContract.InboxBudget.budgetIncrement]
-  | restartRecovery =>
-      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause, hOther,
-        ConductorTransitionContract.InboxBudget.budgetIncrement]
-  | operatorResend =>
-      exact False.elim (hAutomatic hCause)
-
-/-- budget 記録は attempt allocator を変えない。 -/
-theorem recordAutomaticBudgetUnitPreservesNextAttempt
-    (s : State) (selection : Selection) :
-    (recordAutomaticBudgetUnit s selection).nextAttempt = s.nextAttempt := by
-  cases hCause : selection.cause <;>
-    simp [recordAutomaticBudgetUnit, hCause]
 
 /-- 選択中の ID 列から、現在の項目 kind を含む Flow batch membership を組み立てる。 -/
 def selectionMembers (s : State) (selection : Selection) :
@@ -1123,9 +1059,7 @@ def step (s : State) : Event → State × List Effect
       match s.active with
       | some (.send activeAttempt selection false) =>
           if activeAttempt = attempt then
-            let next :=
-              recordAutomaticBudgetUnit
-                (recordBatchStart s selection attempt) selection
+            let next := recordBatchStart s selection attempt
             ({ next with
                 activeMetadata := some (.send attempt selection)
                 canonical := { next.canonical with unrepresentedStarted := some attempt } },
@@ -1168,7 +1102,7 @@ def step (s : State) : Event → State × List Effect
   | .tick time => ({ s with now := time }, [])
   | .shutdown => ({ s with stopped := true }, [])
 
-/- 旧入力だけの有限例: 旧予算は正規 batch がないまま 1 単位になりうる。
+/- 旧入力だけの有限例: matching start は正規 budget を更新せず batch も作らない。
    実行時到達性や両 step の対応を述べるものではない。 -/
 private def budgetOwnershipSelection : Selection := ⟨[17], .scheduled, 7, none⟩
 private def budgetOwnershipAccepted := (step initialState (.arrival .worker 17)).1
@@ -1176,7 +1110,7 @@ private def budgetOwnershipScheduled :=
   (step budgetOwnershipAccepted (.schedule budgetOwnershipSelection)).1
 private def budgetOwnershipStarted := (step budgetOwnershipScheduled (.sendStarted 0)).1
 #guard selectionEligible budgetOwnershipAccepted budgetOwnershipSelection
-#guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 1
+#guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 0
 #guard budgetOwnershipStarted.canonical.inbox.batches.isEmpty
 
 /--
@@ -1285,14 +1219,14 @@ theorem scheduledBatchSendStartedCorresponds
     have hCoreItem :
         (step s (.sendStarted attempt)).1.items member.id =
           some ⟨member.kind, .dispatched⟩ := by
-      simpa [step, hLease, hCause, recordBatchStart, recordAutomaticBudgetUnit,
+      simpa [step, hLease, hCause, recordBatchStart,
         recordDispatchCausePreservesItems] using hMarked.1
     have hCoreAttempt :
         (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simpa [step, hLease, hCause, recordBatchStart, recordAutomaticBudgetUnit,
+      simpa [step, hLease, hCause, recordBatchStart,
         recordDispatchCausePreservesLastAttempt] using hMarked.2
     exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
-  · simp [step, hLease, hCause, recordBatchStart, recordAutomaticBudgetUnit,
+  · simp [step, hLease, hCause, recordBatchStart,
       Ensemble.Flow.batchSendStartedState, projectBatchLedgerState, hMembers]
 
 /--
@@ -1386,18 +1320,15 @@ theorem recoveryBatchSendStartedCorresponds
         (step s (.sendStarted attempt)).1.items member.id =
           some ⟨member.kind, .dispatched⟩ := by
       simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordAutomaticBudgetUnit,
         recordDispatchCausePreservesItems]
       exact membersDispatched member memberPresent
     have hCoreAttempt :
         (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordAutomaticBudgetUnit]
+      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord]
       exact Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members
         attempt member memberPresent
     exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
   · simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-      recordAutomaticBudgetUnit,
       Ensemble.Flow.batchRecoverySendStartedState, projectBatchLedgerState]
 
 /-- 明示 operator resend も同じ logical batch の全 member を一段で開始する。 -/
@@ -1487,18 +1418,15 @@ theorem operatorResendBatchSendStartedCorresponds
         (step s (.sendStarted attempt)).1.items member.id =
           some ⟨member.kind, .dispatched⟩ := by
       simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordAutomaticBudgetUnit,
         recordDispatchCausePreservesItems]
       exact membersDispatched member memberPresent
     have hCoreAttempt :
         (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordAutomaticBudgetUnit]
+      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord]
       exact Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members
         attempt member memberPresent
     exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
   · simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-      recordAutomaticBudgetUnit,
       Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState]
 
 /--
@@ -2586,8 +2514,7 @@ theorem coreBatchHistoryInvariant_preserved
                     have hNext :
                         (step s (.sendStarted activeAttempt)).1.batchHistory =
                           (recordBatchStart s selection activeAttempt).batchHistory := by
-                      cases hCause : selection.cause <;>
-                        simp [step, hActive, recordAutomaticBudgetUnit, hCause]
+                      simp [step, hActive]
                     simp only [CoreBatchHistoryInvariant]
                     rw [hNext]
                     exact recordBatchStart_preserves_historyUnique
@@ -2757,11 +2684,9 @@ theorem coreBatchAttemptInvariant_preserved
                       exact Nat.lt_succ_self _
                     have hNext :
                         (step s (.sendStarted activeAttempt)).1 =
-                          { recordAutomaticBudgetUnit
-                              (recordBatchStart s selection activeAttempt) selection with
+                          { recordBatchStart s selection activeAttempt with
                             activeMetadata := some (.send activeAttempt selection)
-                            canonical := { (recordAutomaticBudgetUnit
-                              (recordBatchStart s selection activeAttempt) selection).canonical with
+                            canonical := { (recordBatchStart s selection activeAttempt).canonical with
                               unrepresentedStarted := some activeAttempt } } := by
                       simp [step, hActive]
                     have hBatchCounter :
@@ -2784,20 +2709,11 @@ theorem coreBatchAttemptInvariant_preserved
                               recordDispatchCausePreservesNextAttempt]
                     rw [hNext]
                     simp only [CoreBatchAttemptInvariant]
-                    rw [recordAutomaticBudgetUnitPreservesNextAttempt]
                     rw [hBatchCounter]
                     have hBelowAfterStart :=
                       attemptLedgerBelow_recordBatchStart s selection activeAttempt
                         s.nextAttempt hBelow hAttemptLt
-                    have hBelowAfterBudget :
-                        AttemptLedgerBelow
-                          (recordAutomaticBudgetUnit
-                            (recordBatchStart s selection activeAttempt) selection)
-                          s.nextAttempt := by
-                      cases hCause : selection.cause <;>
-                        simpa [AttemptLedgerBelow, recordAutomaticBudgetUnit, hCause] using
-                          hBelowAfterStart
-                    refine ⟨hBelowAfterBudget, ?_⟩
+                    refine ⟨hBelowAfterStart, ?_⟩
                     simpa [State.active] using hAttemptLt
                   · simpa [step, hActive, hMatch] using hInvariant
   | reconnectResult attempt success =>
@@ -3641,7 +3557,6 @@ theorem pendingChangeHasObservation
                             (markDispatched s selection.ids activeAttempt).items id ≠
                               s.items id := by
                           simpa [step, hActive, hCause, recordBatchStart,
-                            recordAutomaticBudgetUnit,
                             recordDispatchCausePreservesItems] using hChanged
                         have hListed :
                             id ∈ selection.ids :=
@@ -3672,8 +3587,7 @@ theorem pendingChangeHasObservation
                           cases hSource : selection.sourceAttempt <;>
                             cases hRecord : s.batchHistory selection.batch <;>
                             simp [step, hActive, hCause, recordBatchStart,
-                              recordAutomaticBudgetUnit,
-                              recordDispatchCausePreservesItems, hSource, hRecord]
+                                recordDispatchCausePreservesItems, hSource, hRecord]
                         exact (hChanged hSame).elim
                     | operatorResend =>
                         have hSame :
@@ -3681,8 +3595,7 @@ theorem pendingChangeHasObservation
                           cases hSource : selection.sourceAttempt <;>
                             cases hRecord : s.batchHistory selection.batch <;>
                             simp [step, hActive, hCause, recordBatchStart,
-                              recordAutomaticBudgetUnit,
-                              recordDispatchCausePreservesItems, hSource, hRecord]
+                                recordDispatchCausePreservesItems, hSource, hRecord]
                         exact (hChanged hSame).elim
                   · simp [step, hActive, hMatch] at hChanged
           | reconnect activeAttempt =>
@@ -4078,16 +3991,14 @@ theorem singletonSelectionProjectsEligible
     (hEligible : selectionEligible s ⟨[id], .scheduled, batch, none⟩ = true) :
     Ensemble.Flow.Eligible (projectState s) id := by
   have hParts :
-      (((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
+      ((((((s.active = none ∧ s.available = true) ∧ s.attention = false) ∧
         s.stopped = false) ∧
         stopGatesPermitSelection s ⟨[id], .scheduled, batch, none⟩ = true) ∧
         s.completed s.nextAttempt = false) ∧
-        s.autoSendBudgetUnits batch < 3) ∧
         (s.batchHistory batch = none ∧
           selectionItemEligible s .scheduled id = true)) := by
     simpa [selectionEligible] using hEligible
-  rcases hParts with ⟨hLifecycleBudget, hItemEligible⟩
-  rcases hLifecycleBudget with ⟨hLifecycleCompleted, hBudget⟩
+  rcases hParts with ⟨hLifecycleCompleted, hItemEligible⟩
   rcases hLifecycleCompleted with ⟨hLifecycleGate, hCompleted⟩
   rcases hLifecycleGate with ⟨hLifecycle, _hGatePermission⟩
   rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
@@ -4135,7 +4046,6 @@ theorem selectionMemberProjectsEligible
   rcases hParts with ⟨hPrefix, hCauseParts⟩
   rcases hPrefix with ⟨hPrefix, _hNodup⟩
   rcases hPrefix with ⟨hPrefix, _hNonempty⟩
-  rcases hPrefix with ⟨hPrefix, hNotStopped⟩
   rcases hPrefix with ⟨hPrefix, hNotAttention⟩
   rcases hPrefix with ⟨hLifecycle, hGatePermission⟩
   rw [hScheduled] at hCauseParts
@@ -4146,8 +4056,6 @@ theorem selectionMemberProjectsEligible
     simpa using hCauseParts.1.2
   have hItem : selectionItemEligible s .scheduled id = true :=
     (List.all_eq_true.mp hAll) id hMember
-  have hBudget : s.autoSendBudgetUnits selection.batch < 3 := by
-    simpa [hScheduled] using hNotStopped
   have hGateEmpty : s.stopGates.isEmpty = true := by
     simpa [stopGatesPermitSelection, hScheduled] using hGatePermission
   have hNotCompleted : s.completed s.nextAttempt = false := by
@@ -4160,7 +4068,7 @@ theorem selectionMemberProjectsEligible
       selectionEligible s ⟨[id], .scheduled, selection.batch, none⟩ = true := by
     unfold selectionEligible
     simp [stopGatesPermitSelection, hActive, hAgentAvailable, hAttention, hStopped,
-      hGateEmpty, hNotCompleted, hBudget, hBatchUnused, hItem]
+      hGateEmpty, hNotCompleted, hBatchUnused, hItem]
   exact singletonSelectionProjectsEligible s selection.batch id hSingleton
 
 /--
@@ -4936,10 +4844,8 @@ theorem completedBatchDispatchCorresponds
     · rw [hProjectedObs]
       exact List.mem_map.mpr ⟨id, hMember, rfl⟩
     · simpa [projectState, step, hSelection, hScheduled, scheduledState,
-        recordAutomaticBudgetUnit,
         recordBatchStart, recordDispatchCausePreservesItems] using hMarked.1
     · simpa [projectState, step, hSelection, hScheduled, scheduledState,
-        recordAutomaticBudgetUnit,
         recordBatchStart, recordDispatchCausePreservesLastAttempt] using hMarked.2
 
 /--

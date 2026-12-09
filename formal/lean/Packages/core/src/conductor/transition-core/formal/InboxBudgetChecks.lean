@@ -70,6 +70,17 @@ def selected := (step limit fresh (.select 2 [10])).1
 #guard (step limit { unknown with gates := unknown.gates ++ [⟨2, .size⟩] } (.start 1 21 .explicit)).2 == []
 def explicit := (step limit unknown (.start 1 21 .explicit)).1
 #guard (step limit explicit (.invoked 21)).1.batchUnits == [3]
+#guard (step limit explicit (.result 21 .unknown)).1.batchUnits == [3]
+#guard (step limit (step limit explicit (.invoked 21)).1 (.result 21 .unknown)).1.batchUnits == [3]
+
+-- 正規 initial の start は非計上、invoked と未 invoked unknown は各々一回だけ計上。
+def initialReady := (step limit selected (.sizeResult 2 true)).1
+def initialStarted := (step limit initialReady (.start 2 30 .initial)).1
+def initialInvoked := (step limit initialStarted (.invoked 30)).1
+#guard initialStarted.batchUnits == [0]
+#guard initialInvoked.batchUnits == [1]
+#guard (step limit initialStarted (.result 30 .unknown)).1.batchUnits == [1]
+#guard (step limit initialInvoked (.result 30 .unknown)).1.batchUnits == [1]
 
 -- ack 確定では同一 batch の ack / budget のみを解除し、size と他 batch を保持。
 def ackState : State := {
