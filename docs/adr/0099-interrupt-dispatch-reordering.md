@@ -24,6 +24,14 @@ operator の意図は、失敗した指示を自動的に再実行すること�
 
 例えば、batch A の処理中に interrupt B が入り、B の処理中に interrupt C が入った場合、C を先に扱う。A と B は保留し、hold の明示解除後は **A → B → 通常の後続**の順に戻す。これは C が A や B を取り消すという意味ではない。この順序は保留 batch と hold 対象の後続についてのものであり、hold 中に新着する通常の `next` を含む operator message は既存の例外として hold を通る。一方、すでに中断・保留した operator message batch は明示解除まで待つ。
 
+#### 先行解除と短い整合更新（Issue #1117）
+
+[短時間の interrupt 禁止期間の許容](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535414084)を踏まえた [conductor の設計判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535436109)として、順番入替の開始時の対象相関・hold・順序責務の登録を一つの整合した論理更新とする。対応確認後の結果確定・処遇・lease の更新も別の整合した論理更新とする。cancel の結果を待つ間全体を禁止期間にしない。具体的な lock 方式や時間値は定めない。
+
+cancel 待ち中に既存の明示手段で hold が解除された場合、その解除は有効であり、後から中断を確認したことを理由に hold を再設定・再解除しない。hold の状態と B を A より先に扱う順序責務は別に保持する。既に解除済みの中断 batch と後から確認された中断 batch は、双方を保持して元順に統合し、通常後続より先に戻す。順序責務は対応する interrupt 入力の開始など、根拠ある処理で解消する。これらは具体的な race trace への operator の個別承認を意味しない。
+
+短い整合区間中の interrupt 受付と、保存済み interrupt 保留の restart は別の境界であり、[Issue の後続判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173)・[restart の判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)を本節の同一 process view の証明とは混同しない。
+
 ### 保留 batch の再 dispatch
 
 - 再 dispatch は元の batch の identity、全 item の identity・kind・membership・内容・順序を保ち、新しい send attempt として履歴に残す。reconnect は要求しない。

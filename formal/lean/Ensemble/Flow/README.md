@@ -6,14 +6,14 @@
 
 [`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した観測 view と一段の性質で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
 
-[`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`reinterruptPreservesOrder` と `ackRejectsEarlyB` は再中断時の順序と ack 中の負例。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
+[`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`earlyReleaseReinterruptTrace` は先行解除・再中断・元順の統合、`queuedInterruptCanPrecedeA` は interrupt 入力も ready 列にある場合の優先、`bothArriveWhileCancelWaiting` は待機中に B/C が到着し同一 operator batch にまとめられる一例。`earlyBarrierBlocksA`、`earlyBarrierCannotVanish`、`earlyConfirmationCannotResetHold` 等は上部述語の負例である。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
 
 レビュー R1〜R4 への対応は以下の上部条件と局所例で確認する。例が上部全条件を同時に満たす一般証明ではない。
 
 | 指摘 | 上部条件 | 例 |
 |---|---|---|
-| R1: 保留消失・解除後の順序入替 | `PendingInterruptRetained`、`ReleaseHeldInOrder`、`HistoryPreserved`、`ReleasedHeldPriority` | `heldCannotVanish`、`releasedOrderCannotSwap`、`releaseRetainsInterrupt`、3連続経路・再中断 |
-| R2: reconnect 要求と結果の kind 相関 | `ReconnectOperationCorrelation`、`ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset`、`ReconnectIsolation`。抽象操作 ID はこの process view 内で再利用しない。send 結果が先でも進行中の自動 reconnect に single lease を引き継ぐ。 | `reconnectKindMatched`、`reconnectKindMismatchViolatesRule`、`automaticReconnectDoesNotReset`、`automaticResultAfterSendFailure`、`reconnectStepResetsOnlyTarget` |
+| R1: 保留消失・解除後の順序入替 | `PendingInterruptRetained`、`RestoreReady`、`ReleaseHeldInOrder`、`InterruptOrderRecorded` / `InterruptOrderPreserved` / `InterruptPrecedesRedispatch`、`HistoryPreserved`、`ReleasedHeldPriority`。hold と割込み入力の先行責務は別。解除済み・後から確認された保留を元順で統合する。列の通常後続より保留を優先しつつ、先行責務の対象となる入力の開始は妨げない。 | `heldCannotVanish`、`releasedOrderCannotSwap`、`earlyConfirmationRetainsBatch`、`earlyBarrierCannotVanish`、`earlyBarrierBlocksA`、`earlyReleasedOrderCannotSwap`、3連続経路・再中断 |
+| R2: reconnect 要求と結果の kind 相関 | `ReconnectOperationCorrelation`、`ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset`、`ReconnectIsolation`。抽象操作 ID はこの process view 内で再利用しない。send 結果や interrupt 確認が先でも進行中の自動 reconnect に single lease を引き継ぐ。操作の決着は interrupted / finished / running の再送根拠ではない。 | `reconnectKindMatched`、`reconnectKindMismatchViolatesRule`、`automaticReconnectDoesNotReset`、`automaticResultAfterSendFailure`、`automaticResultAfterInterrupt`、`reconnectStepResetsOnlyTarget` |
 | R3: gate の解除根拠と非干渉 | `GateRemovalEvidence`、`FinishedAndAck`、`ReconnectIsolation`、`DiscardAfterCommit`。別関心事の gate はその管理側の解除確定を独立事象で表す。明示 resend 成功後の ack は対象 budget gate を解除できるが budget の値を reset しない。 | `holdReleasePreservesOtherGate`、`externalGateMayClear`、`manualResendAckClearsOnlyOwnGate`、`manualAckGateRemovalHasEvidence` |
 | R4: 新しい接続・送信観測の根拠 | `NewObservationsSupported` / `ObservationEvidence`、`OneShotObservationsSupported` / `OneShotObservationEvidence`。初期 view の過去観測が正しいことは別の前提。 | `contradictoryResultRejected`、`fabricatedReconnectRejected`、`connectionIsNotSendSuccess`、`oneShotExampleObservations` |
 
@@ -33,7 +33,11 @@
 | Cursor bootstrap / one-shot | `BootstrapDecisionOnly`、`BootstrapRequest`、`NoBatchReconnect`、`NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity`。条件付きの機会は時間内進行や成功を保証せず、one-shot view と batch view の接続は未証明。 |
 | 未選択 item の保持、restart の通常 unknown recovery | 旧 `NoEventLoss` / `AcceptedEventRetained` と ADR 0088 / `BatchRecovery.lean` の対象範囲に残る。新 view は選択済み batch に注目し、受理・crash 後の保存・射影を証明しない。 |
 
-先行 hold 解除と保存済み interrupt 保留の restart は未決であり、前者について `InterruptedHeld` の hold 中条件を、それ以外の振る舞いの確定と読まない。これら、現行 runtime / 下部との適合、記載した異なる上部 view の trace 接続は未証明。
+先行 hold 解除は [Issue #1117 の conductor 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535436109)に従い、結果確認時に再設定せず、別の順序責務を保つ。開始時の相関・hold・順序登録と、確認時の結果・処遇・lease はそれぞれ一つの論理更新であり、その間の cancel 待ちは短い更新区間に含めない。具体的な lock・時間値は指定せず、具体 trace の operator 承認も主張しない。
+
+cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、従来の選択に委ねる。現行 TS の `selectDispatchBatchCore` は operator source を優先し、選択された同 source の queue 順を保って byte 上限までまとめるが、これは将来契約との適合証明ではない。`bothArriveWhileCancelWaiting` は同一 batch になった一例であり、すべての到着順・サイズ・選択の証明ではない。
+
+短い更新区間中の受付挙動と、保存済み interrupt 保留の restart はこの同一 process view に未反映。それぞれの [Issue 後続判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173) / [restart 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981)と本作業指示の調整が必要である。現行 runtime / 下部との適合、異なる上部 view の trace 接続は未証明。
 
 ## SessionResume（#1031）
 
