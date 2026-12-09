@@ -564,9 +564,9 @@ it.each([
     const stages = capture.contexts.map((context, index) => {
       const last = context.messages.at(-1)!;
       const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
-      const metadata = prompt.split('\n').find(line => line.startsWith('{"version":1,')) ?? '';
+      const metadata = prompt.split('\n').find(line => line.startsWith('{"logicalPrefixMessages":')) ?? '';
       const metadataValue = metadata ? JSON.parse(metadata) : {};
-      return { stage: events.filter(event => event.type === 'stage')[index]?.diagnostic, prefixEstimate: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), fullEstimate: estimateContextTokens(context), promptChars: prompt.length, promptEstimatedTokens: estimateTextTokens(prompt), metadataChars: metadata.length, metadataEstimatedTokens: estimateTextTokens(metadata), retained: metadataValue.retained, logicalPrefixMessages: metadataValue.logicalPrefixMessages };
+      return { stage: events.filter(event => event.type === 'stage')[index]?.diagnostic, prefixEstimate: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), fullEstimate: estimateContextTokens(context), promptChars: prompt.length, promptEstimatedTokens: estimateTextTokens(prompt), metadataChars: metadata.length, metadataEstimatedTokens: estimateTextTokens(metadata), logicalPrefixMessages: metadataValue.logicalPrefixMessages };
     });
     console.log('Synthetic budget trace:', JSON.stringify({ input, output, succeeds, model: { contextWindow: main.model?.contextWindow, maxTokens: main.model?.maxTokens }, beforeCompletionUsage, beforeUsage, compactionSettings, stages }));
   }
@@ -651,8 +651,8 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
   if (trace) console.log('Synthetic auto budget trace:', JSON.stringify({ mode, trailingUsage, requests, stages: capture.contexts.map((context, index) => {
     const last = context.messages.at(-1)!;
     const prompt = typeof last.content === 'string' ? last.content : last.content.map(block => block.type === 'text' ? block.text : '').join('');
-    const line = prompt.split('\n').find(value => value.startsWith('{"version":1,'));
-    return { prefix: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), full: estimateContextTokens(context), retained: line && JSON.parse(line).retained, diagnostic: events.filter(event => event.type === 'stage')[index]?.diagnostic };
+    const line = prompt.split('\n').find(value => value.startsWith('{"logicalPrefixMessages":'));
+    return { prefix: estimateContextTokens({ ...context, messages: context.messages.slice(0, -1) }), full: estimateContextTokens(context), logicalPrefixMessages: line && JSON.parse(line).logicalPrefixMessages, diagnostic: events.filter(event => event.type === 'stage')[index]?.diagnostic };
   }) }));
 });
 
