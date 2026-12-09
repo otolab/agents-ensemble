@@ -1,55 +1,47 @@
 import { buildSessionProjection, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { createPiTranscriptHistorySnapshot, PiTranscriptAmbiguousToolCallError, type PiTranscriptWorkUnit } from '../../conductor/pi-transcript-history.js';
 
-export interface CompactionWorkUnits {
-  /** Units overlapping the newly summarized part of the active projection. */
-  newlySummarized: PiTranscriptWorkUnit[];
-  /** The newest recorded unit, including one which crosses the retained cut. */
-  latest?: PiTranscriptWorkUnit;
-  /** False when the transcript has ambiguous call IDs, so references cannot be inferred safely. */
-  referencesAvailable: boolean;
-}
+export const DEFAULT_MAX_WORK_REFERENCES = 5;
 
-/**
- * Select #987 boundaries from the same immutable active branch used by #988.
- * Projection order, not raw branch order, decides which entries are still
- * uncompressed: a compaction can retain entries preceding its own record.
- */
-export function selectCompactionWorkUnits(branch: SessionEntry[], firstKeptEntryId: string): CompactionWorkUnits {
+export type WorkReferences =
+  | { outcome: 'disabled' | 'empty' | 'unavailable'; entries: [] }
+  | { outcome: 'included'; entries: { startEntryId: string; statusLine: string }[] };
+
+/** Select recorded start markers, never later status updates or unit end details. */
+export function selectWorkReferences(branch: SessionEntry[], firstKeptEntryId: string, limit = DEFAULT_MAX_WORK_REFERENCES): WorkReferences {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Work reference limit must be a non-negative safe integer.');
+  if (limit === 0) return { outcome: 'disabled', entries: [] };
   const projection = buildSessionProjection(branch).entries;
-  const cut = projection.findIndex(entry => entry.sourceEntry.id === firstKeptEntryId);
-  if (cut < 0) throw new Error('The first retained entry is not in the active session projection.');
-  const previous = projection.findIndex(entry => entry.sourceEntry.type === 'compaction' && entry.messages.length > 0);
-  const start = previous < 0 ? 0 : previous + 1;
-  if (cut < start) throw new Error('The retained entry precedes the current compaction boundary.');
+  if (!projection.some(entry => entry.sourceEntry.id === firstKeptEntryId)) {
+    throw new Error('The first retained entry is not in the active session projection.');
+  }
   const indices = new Map(branch.map((entry, index) => [entry.id, index]));
-  const summarized = projection.slice(start, cut)
-    .filter(entry => entry.messages.length > 0 && entry.sourceEntry.type !== 'compaction')
-    .map(entry => indices.get(entry.sourceEntry.id))
-    .filter((index): index is number => index !== undefined)
-    .sort((a, b) => a - b);
+  if (indices.size !== branch.length) throw new Error('Duplicate branch entry ID.');
+  const cut = indices.get(firstKeptEntryId);
+  if (cut === undefined) throw new Error('The first retained entry is not in the active branch.');
   let units: PiTranscriptWorkUnit[];
   try {
     units = createPiTranscriptHistorySnapshot(branch).listWorkUnits();
   } catch (error) {
     if (!(error instanceof PiTranscriptAmbiguousToolCallError)) throw error;
-    // Do not fabricate references or make a legacy ambiguous transcript
-    // permanently uncompacted; callers can describe it as unindexed history.
-    return { newlySummarized: [], referencesAvailable: false };
+    return { outcome: 'unavailable', entries: [] };
   }
-  const newlySummarized = units.filter(unit => {
-    const first = indices.get(unit.startEntryId);
-    const last = indices.get(unit.endEntryId);
-    if (first === undefined || last === undefined) return false;
-    let low = 0;
-    let high = summarized.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (summarized[middle]! < first) low = middle + 1;
-      else high = middle;
-    }
-    return low < summarized.length && summarized[low]! <= last;
+  const eligible = units.filter(unit => {
+    const start = indices.get(unit.startEntryId);
+    if (start === undefined) throw new Error('Work-unit start is not in the active branch.');
+    return start < cut;
   });
-  const latest = units[units.length - 1];
-  return { newlySummarized, ...(latest ? { latest } : {}), referencesAvailable: true };
+  const entries = eligible.slice(-limit).reverse().map(({ startEntryId, statusLine }) => ({ startEntryId, statusLine }));
+  return entries.length ? { outcome: 'included', entries } : { outcome: 'empty', entries: [] };
+}
+
+/** Render only source values; neither status text nor IDs may create markup. */
+export function formatWorkReferences(references: WorkReferences): string | undefined {
+  if (references.outcome === 'disabled') return undefined;
+  if (references.outcome === 'empty') return '(none)';
+  if (references.outcome === 'unavailable') return '(unavailable: ambiguous tool calls)';
+  const escape = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/[\\`*_{}\[\]()#+.!|~-]/g, '\\$&');
+  return references.entries.map(({ startEntryId, statusLine }) => `- ${escape(startEntryId)}: ${escape(statusLine)}`).join('\n');
 }

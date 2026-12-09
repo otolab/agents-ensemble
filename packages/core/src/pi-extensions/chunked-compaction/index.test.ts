@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('./fork-context.js', () => ({ buildCompactionForkContext: vi.fn(async () => ({ prefix: { messages: [] }, model: {} })) }));
 vi.mock('./scope.js', () => ({
   assertCompactionBranch: vi.fn(),
-  buildWorkStateScope: vi.fn(async () => ({ text: 'fixture', topicsText: 'fixture topics', firstKeptMessageIndex: 0, references: {} })),
+  buildWorkStateScope: vi.fn(async () => ({ text: 'fixture', firstKeptMessageIndex: 0 })),
   WorkStateScopeError: class WorkStateScopeError extends Error {},
 }));
 vi.mock('./branch-session.js', () => ({ disposeCompactionBranchSession: vi.fn(async () => {}) }));
@@ -18,6 +18,7 @@ vi.mock('./state-update.js', () => ({
 import { createForkedWorkStateCompactionExtension } from './index.js';
 import { runCompactionStateUpdate } from './state-update.js';
 import { estimateTextTokens } from '../../token-estimation.js';
+import * as history from '../../conductor/pi-transcript-history.js';
 
 function usage(value: number) {
   return {
@@ -57,7 +58,7 @@ function eventWithPreviousFiles(details: unknown, fromHook = true): SessionBefor
   const kept = manager.appendMessage(userMessage('kept'));
   manager.appendCompaction('previous summary', kept, 100, details, fromHook);
   manager.appendMessage(userMessage('new history'));
-  const e = event({ messagesToSummarize: [userMessage('new history')], previousSummary: 'previous summary' });
+  const e = event({ firstKeptEntryId: kept, messagesToSummarize: [userMessage('new history')], previousSummary: 'previous summary' });
   e.branchEntries = manager.getBranch();
   return e;
 }
@@ -77,6 +78,18 @@ describe('history-fork work-state compaction file and usage preservation', () =>
     const summary = result.compaction.summary as string;
     callbacks.get('session_compact')!({ fromExtension: true, compactionEntry: { summary }, reason: 'threshold' });
     expect(events.find(event => event.type === 'state')).toMatchObject({ estimatedTokens: estimateTextTokens(summary), targetTokens: 10_000 });
+  });
+
+  it('cancels on an unexpected work-reference failure rather than reporting success', async () => {
+    const snapshot = vi.spyOn(history, 'createPiTranscriptHistorySnapshot').mockImplementation(() => { throw new Error('unexpected'); });
+    const callbacks = new Map<string, Function>();
+    const failureState: { errorMessage?: string } = {};
+    const session = { agent: { streamFunction: vi.fn() } } as unknown as AgentSession;
+    try {
+      createForkedWorkStateCompactionExtension({ getSession: () => session, createSession: async () => session, failureState })({ on: (name, fn) => { callbacks.set(name, fn); return () => {}; } } as unknown as ExtensionAPI);
+      expect(await callbacks.get('session_before_compact')!(eventWithPreviousFiles({ readFiles: [], modifiedFiles: [] }), context)).toEqual({ cancel: true });
+      expect(failureState.errorMessage).toBe('Work-state compaction preparation failed.');
+    } finally { snapshot.mockRestore(); }
   });
 
   it.each([true, false])('explains incomplete checkpoints with available recovery tools=%s', async historyToolsAvailable => {
@@ -118,7 +131,7 @@ describe('history-fork work-state compaction file and usage preservation', () =>
     e.preparation.fileOps = { read: new Set(['a.ts', 'b.ts']), written: new Set(['z.ts']), edited: new Set(['changed.ts']) };
     const result = await handler()(e, context);
     expect(result?.compaction?.details).toEqual({ readFiles: ['a.ts', 'old.ts'], modifiedFiles: ['b.ts', 'changed.ts', 'z.ts'] });
-    expect(result?.compaction?.summary).toBe('summary\n\n<read-files>\na.ts\nold.ts\n</read-files>\n\n<modified-files>\nb.ts\nchanged.ts\nz.ts\n</modified-files>');
+    expect(result?.compaction?.summary).toBe('summary\n\n### Files\n\n<read-files>\na.ts\nold.ts\n</read-files>\n\n<modified-files>\nb.ts\nchanged.ts\nz.ts\n</modified-files>');
     expect(result?.compaction?.usage).toEqual({ input: 6, output: 9, cacheRead: 12, cacheWrite: 15, totalTokens: 42, cost: { input: 6, output: 9, cacheRead: 12, cacheWrite: 15, total: 42, totalFromProvider: true } });
     expect([...e.preparation.fileOps.read]).toEqual(['a.ts', 'b.ts']);
     expect([...e.preparation.fileOps.written]).toEqual(['z.ts']);
@@ -157,7 +170,7 @@ describe('history-fork work-state compaction file and usage preservation', () =>
     manager.appendMessage(userMessage('right'));
     manager.appendCompaction('right summary', kept, 100, { readFiles: ['right.ts'], modifiedFiles: [] }, true);
     manager.appendMessage(userMessage('new history'));
-    const e = event({ messagesToSummarize: [userMessage('new history')], previousSummary: 'right summary' });
+    const e = event({ firstKeptEntryId: kept, messagesToSummarize: [userMessage('new history')], previousSummary: 'right summary' });
     e.branchEntries = manager.getBranch();
     const result = await handler()(e, context);
     expect(result?.compaction?.details).toEqual({ readFiles: ['right.ts'], modifiedFiles: [] });

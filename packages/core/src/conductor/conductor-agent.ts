@@ -16,6 +16,8 @@ export interface ConductorPiCompactionOptions {
   model?: string;
   /** Requested output budgets for the work-state stages. */
   stageMaxTokens?: CompactionStageMaxTokens;
+  /** Maximum recent work-unit references; zero disables them. */
+  maxWorkReferences?: number;
 }
 
 /** Pi retry lifecycle events. Summarization completion does not report an outcome. */
@@ -27,7 +29,7 @@ export type ConductorRetryEvent =
   | { type: 'summarization_retry_finished' };
 export type ConductorCompactionEvent =
   | { type: 'stage'; reason: 'manual' | 'threshold' | 'overflow'; requestedMaxTokens: number; diagnostic: import('../pi-extensions/chunked-compaction/state-update.js').CompactionStageDiagnostic }
-  | { type: 'state'; reason: 'manual' | 'threshold' | 'overflow'; estimatedTokens: number; targetTokens: number; targetRatio: number }
+  | { type: 'state'; reason: 'manual' | 'threshold' | 'overflow'; estimatedTokens: number; targetTokens: number; targetRatio: number; workReferences?: { outcome: 'disabled' | 'empty' | 'unavailable' | 'included'; count: number } }
   | { type: 'start'; reason: 'manual' | 'threshold' | 'overflow' }
   | {
       type: 'input';

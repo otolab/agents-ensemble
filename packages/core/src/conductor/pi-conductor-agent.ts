@@ -1333,6 +1333,7 @@ async function createPiConductorSessionLocked(
               failureState: chunkedCompactionFailureState,
               historyToolsAvailable: Boolean(options.customTools?.list_work_units && options.customTools?.read_session_range),
               stageMaxTokens: options.piCompaction?.stageMaxTokens,
+              maxWorkReferences: options.piCompaction?.maxWorkReferences,
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),

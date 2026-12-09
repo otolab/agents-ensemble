@@ -213,6 +213,15 @@ describe('parseEnsembleConfig', () => {
     expect(parseEnsembleConfig({ conductor: { pi: { compaction: { stageMaxTokens: { [stage]: 1234 } } } } })).toMatchObject({ conductor: { pi: { compaction: { stageMaxTokens: { [stage]: 1234 } } } } });
   });
 
+  it('validates the conductor work reference limit', () => {
+    for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { maxWorkReferences: value } } } })).toThrow(/maxWorkReferences/);
+    }
+    for (const value of [0, 5, Number.MAX_SAFE_INTEGER]) {
+      expect(parseEnsembleConfig({ conductor: { pi: { compaction: { maxWorkReferences: value } } } })).toMatchObject({ conductor: { pi: { compaction: { maxWorkReferences: value } } } });
+    }
+  });
+
   it('rejects invalid conductor stage maps and unknown stage names', () => {
     for (const stageMaxTokens of [null, [], 1, 'invalid', { typo: 42 }]) {
       expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { stageMaxTokens } } } })).toThrow(/stageMaxTokens/);

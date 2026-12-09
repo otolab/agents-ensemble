@@ -165,7 +165,7 @@ export function formatHarnessLogBody(
         return `conductor.compaction stage ${fields.join(' ')}`;
       }
       if (compaction.type === 'state') {
-        return `conductor.compaction state reason=${compaction.reason} estimatedTokens=${compaction.estimatedTokens} targetTokens=${compaction.targetTokens} targetRatio=${compaction.targetRatio.toFixed(3)}`;
+        return `conductor.compaction state reason=${compaction.reason} estimatedTokens=${compaction.estimatedTokens} targetTokens=${compaction.targetTokens} targetRatio=${compaction.targetRatio.toFixed(3)}${compaction.workReferences ? ` workReferences=${compaction.workReferences.outcome} workReferencesCount=${compaction.workReferences.count}` : ''}`;
       }
       if (compaction.type !== 'end') return undefined;
       const observed: string[] = [];

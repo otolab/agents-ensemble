@@ -2,7 +2,6 @@ import { contentText, normalizeContext, type AssistantMessage, type Context, typ
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { estimateContextTokens } from '../../token-estimation.js';
 import { createCompactionProviderUsageObserver, type CompactionProviderUsage } from './provider-usage.js';
-import { validateTopicReferences, type TopicReferenceContract } from './topic-references.js';
 import { WorkStateScopeError } from './scope.js';
 
 export type CompactionStage = 'topics' | 'continuation' | 'instructions';
@@ -15,7 +14,7 @@ export interface CompactionCandidateDiagnostic {
 export interface CompactionStageDiagnostic {
   stage: CompactionStage;
   elapsedMs: number;
-  outcome: 'success' | 'retry' | 'oversize' | 'context-exhausted' | 'aborted' | 'error' | 'non-stop' | 'tool-call' | 'empty' | 'request-constraint' | 'invalid-reference' | 'invalid-state';
+  outcome: 'success' | 'retry' | 'oversize' | 'context-exhausted' | 'aborted' | 'error' | 'non-stop' | 'tool-call' | 'empty' | 'request-constraint';
   attempt?: number;
   /** Whether the provider stream function was invoked, not proof of a network request. */
   streamInvoked?: boolean;
@@ -72,6 +71,18 @@ function estimateOutputTokens(text: string): number {
   return Math.ceil(ascii / 4 + nonAscii);
 }
 
+// Quoting bounds model-written Markdown to its section, even if it contains an
+// unclosed fence. Escape headings inside the quote so they cannot become peers
+// of the mechanically generated Work References heading.
+function boundedSection(text: string): string {
+  return text.replace(/\r\n?/g, '\n').split('\n').map(line => {
+    const safe = line.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/^(\s*)(#{1,6})(?=\s|$)/, '$1\\$2')
+      .replace(/^(\s*)(=+|-+)(\s*)$/, '$1\\$2$3');
+    return `> ${safe}`;
+  }).join('\n');
+}
+
 function safeStopReason(value: unknown): AssistantMessage['stopReason'] | undefined {
   return value === 'pending' || value === 'stop' || value === 'length' || value === 'toolUse' || value === 'error' || value === 'aborted' || value === 'deferred'
     ? value : undefined;
@@ -79,7 +90,7 @@ function safeStopReason(value: unknown): AssistantMessage['stopReason'] | undefi
 
 /**
  * Execute independent forks. A generation failure ends the sequence, but the
- * validated results so far remain available for a partial checkpoint.
+ * usable results so far remain available for a partial checkpoint.
  * Diagnostic callbacks receive no model text.
  */
 export async function runCompactionStateUpdate(input: {
@@ -92,19 +103,16 @@ export async function runCompactionStateUpdate(input: {
   stageOptions: Record<CompactionStage, Pick<SimpleStreamOptions, 'maxTokens' | 'thinkingBudgets'>>;
   targetTokens: number;
   scope: string;
-  /** When present, Topics reads only the cut prefix and carries state to later stages. */
-  selectedTopicsScope?: string;
   additionalInstructions?: string;
-  /** Omitted only for isolated synthetic runner tests. */
-  topicReferences?: TopicReferenceContract;
+  /** Mechanical work-reference body, omitted when disabled. */
+  workReferences?: string;
+  /** Optional start IDs and start-time status lines as non-exhaustive topic clues. */
+  topicReferenceClues?: string;
   onStage?: (diagnostic: CompactionStageDiagnostic) => void;
 }): Promise<{ summary: string; usages: Usage[]; failure?: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason']; candidate?: CompactionCandidateDiagnostic } }> {
-  if (input.selectedTopicsScope && !input.topicReferences) throw new Error('Selected compaction requires a topic reference contract.');
   const stages: CompactionStage[] = ['topics', 'continuation', 'instructions'];
   const outputs: Partial<Record<CompactionStage, string>> = {};
   const usages: Usage[] = [];
-  let cutState: string | undefined;
-  let cutFields: { cutContinuation: string; activeInstructions: string } | undefined;
   let failure: { stage: CompactionStage; outcome: CompactionStageDiagnostic['outcome']; stopReason?: AssistantMessage['stopReason']; candidate?: CompactionCandidateDiagnostic } | undefined;
   for (const stage of stages) {
     if (input.options.signal?.aborted) {
@@ -113,31 +121,20 @@ export async function runCompactionStateUpdate(input: {
     }
     const sectionTarget = Math.round(input.targetTokens * (stage === 'topics' ? 0.5 : stage === 'continuation' ? 0.3 : 0.2));
     const instructions = stage === 'topics'
-      ? `Update the topic state using the previous checkpoint and the newly summarized work specified below. Merge related topics across work units. Preserve decisions and rationale. Reference real work-unit start entry IDs when available; never invent IDs. Old inactive topics may be greatly shortened or omitted. The whole checkpoint has a target of ${input.targetTokens} tokens; this is a goal, not a guarantee.${input.selectedTopicsScope ? ' Also carry forward the latest continuation as of the cut and every still-active explicit user instruction and cancellation from the previous checkpoint and newly summarized work. This intermediate state is the only information from the omitted earlier work available to later stages.' : ''}`
+      ? 'Summarize the topics, decisions, and rationale from the previous checkpoint and newly summarized work. Merge related topics; preserve useful prior topics. Where useful, include work-unit start IDs as clues for finding details; do not invent IDs. Write free-form prose or Markdown. Do not add a section heading.'
       : stage === 'continuation'
-        ? `Rebuild continuation information for the latest work only: current goal, progress, blockers, next steps, and exact paths or errors needed to continue. ${input.selectedTopicsScope ? 'Use the updated cut state and retained suffix.' : 'Use the previous checkpoint and subsequent work in the shared context where needed.'} Do not accumulate obsolete continuations.`
-        : `Extract explicit user instructions, constraints and preferences needed to continue. Preserve precise wording where important; do not infer instructions. Resolve superseded instructions using the latest explicit user direction. ${input.selectedTopicsScope ? 'Preserve still-active user instructions in the updated cut state and apply later explicit changes in the retained suffix.' : 'Preserve still-active user instructions recorded in the previous checkpoint, but do not treat other checkpoint prose as a new user instruction.'}`;
-    const referenceInstructions = input.topicReferences
-      ? stage === 'topics'
-        ? `Output only a JSON object of the form {"topics":[{"text":"topic summary","workUnitStartEntryIds":["real-start-id"],"unindexed":false}]${input.selectedTopicsScope ? ',"cutContinuation":"continuation at the cut","activeInstructions":"active user instructions and cancellations at the cut"' : ''}}. Each topic must contain text and workUnitStartEntryIds; use only IDs from referenceableWorkUnitStartEntryIds. For an unindexed topic, use an empty array and unindexed:true only when unindexedTopicsAllowed is true. If newlySummarizedWorkUnitStartEntryIds is nonempty, at least one topic must reference an ID from that list. Never include end IDs, entry ranges, additional fields, Markdown fences, or [work-unit:...] text.${input.selectedTopicsScope ? ' Both state strings are required; use "(none)" when there is no relevant information.' : ''}`
-        : 'Do not emit work-unit reference syntax or workUnitStartEntryIds; topic references are stored in the Topics section.'
-      : undefined;
+        ? 'Describe the goal, progress, blockers, next steps, and exact paths or errors as of the cut. Carry forward useful context from the previous checkpoint and account for subsequent changes before the cut. Do not add a section heading.'
+        : 'Extract explicit user instructions, constraints and preferences active as of the cut. Preserve still-active instructions in the previous checkpoint and resolve superseded instructions and cancellations using later explicit user direction before the cut. Do not infer instructions or add a section heading.';
     const prompt = [
       'This is a checkpointing task, not a continuation of the conversation. Do not use tools. Output only the requested section.',
-      input.selectedTopicsScope
-        ? stage === 'topics' ? input.selectedTopicsScope : 'The conversation contains the retained suffix only. The earlier work is available solely in the updated state below; use the suffix for the current continuation and latest explicit instructions, including completions, cancellations and policy changes.'
-        : input.scope,
-      ...(stage !== 'topics' && cutState ? [`Updated state at the cut (source history before the cut is not present):\n${cutState}`] : []),
+      input.scope,
       ...(input.additionalInstructions ? [`Additional compaction instructions:\n${input.additionalInstructions}`] : []),
+      ...(stage === 'topics' && input.topicReferenceClues ? [`Available work-unit start IDs and start-time status lines (not necessarily current):\n${input.topicReferenceClues}`] : []),
       instructions,
-      input.selectedTopicsScope && stage === 'topics'
-        ? `Aim for at most ${sectionTarget} tokens for the entire output, including topics, cutContinuation and activeInstructions. Preserve the most important information within this goal.`
-        : `Aim for at most ${sectionTarget} tokens for this section within the ${input.targetTokens}-token total checkpoint goal. Preserve the most important information within this goal.`,
-      ...(referenceInstructions ? [referenceInstructions] : []),
+      `Aim for at most ${sectionTarget} tokens for this section within the ${input.targetTokens}-token total checkpoint goal. Preserve the most important information within this goal.`,
     ].join('\n\n');
     const followUps: Message[] = [];
-    // A Topics candidate and both cut-time carriers must come from the same attempt.
-    let candidate: { text: string; diagnostic: CompactionCandidateDiagnostic; cutState?: string; cutFields?: typeof cutFields } | undefined;
+    let candidate: { text: string; diagnostic: CompactionCandidateDiagnostic } | undefined;
     const initialPrompt: Message = { role: 'user', content: prompt, timestamp: Date.now() };
     for (let attempt = 1; attempt <= 3; attempt++) {
       const context = normalizeContext({ messages: [...input.prefix.messages, initialPrompt, ...followUps] });
@@ -212,44 +209,16 @@ export async function runCompactionStateUpdate(input: {
         else if (response.stopReason !== 'stop' && response.stopReason !== 'length') outcome = 'non-stop';
         else if (!text.trim()) outcome = response.stopReason === 'length' ? 'non-stop' : 'empty';
         else {
-          let topics = text;
-          let nextCutState: string | undefined;
-          let nextCutFields: typeof cutFields;
-          let invalidCutState = false;
-          if (stage === 'topics' && input.topicReferences && input.selectedTopicsScope) {
-            try {
-              const state = JSON.parse(text) as Record<string, unknown>;
-              if (!state || typeof state !== 'object' || Array.isArray(state) || Object.keys(state).sort().join(',') !== 'activeInstructions,cutContinuation,topics' ||
-                  typeof state.cutContinuation !== 'string' || !state.cutContinuation.trim() || typeof state.activeInstructions !== 'string' || !state.activeInstructions.trim()) throw new Error('Invalid cut state.');
-              topics = JSON.stringify({ topics: state.topics });
-              nextCutState = JSON.stringify({ topics: state.topics, cutContinuation: state.cutContinuation, activeInstructions: state.activeInstructions });
-              nextCutFields = { cutContinuation: state.cutContinuation, activeInstructions: state.activeInstructions };
-            } catch { invalidCutState = true; }
-          }
-          if (invalidCutState) outcome = 'invalid-state';
-          else if (input.topicReferences && (stage === 'topics'
-            ? !validateTopicReferences(topics, input.topicReferences)
-            : /\[work-unit\s*:|"workUnitStartEntryIds"\s*:/i.test(text))) outcome = 'invalid-reference';
-          else {
-            // Keep the latest usable result, not necessarily the smallest one.
-            // Unvalidated length-stopped Topics are never eligible.
-            if (stage !== 'topics' || input.topicReferences || response.stopReason !== 'length') {
-              candidate = {
-                text: stage === 'topics' && input.topicReferences ? JSON.stringify(JSON.parse(topics)) : text,
-                diagnostic: { attempt, state: response.stopReason === 'length' ? 'truncated' : 'complete', ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}) },
-                ...(nextCutState ? { cutState: nextCutState } : {}),
-                ...(nextCutFields ? { cutFields: nextCutFields } : {}),
-              };
+          // Keep the latest usable result, including a length-truncated one.
+          candidate = { text, diagnostic: { attempt, state: response.stopReason === 'length' ? 'truncated' : 'complete', ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}) } };
+          if (response.stopReason === 'length') outcome = 'non-stop';
+          else if (outputTokens! > sectionTarget) {
+            outcome = attempt < 3 ? 'retry' : 'oversize';
+            if (outcome === 'retry') {
+              const measurement = outputTokensSource === 'provider' ? 'provider-reported output tokens, which may include reasoning' : 'estimated visible-text tokens';
+              followUps.push(response, { role: 'user', content: `The previous attempt measured ${outputTokens} tokens (${measurement}); it exceeds the ${sectionTarget}-token goal. Rewrite it more concisely, preserving the most important information.`, timestamp: Date.now() });
             }
-            if (response.stopReason === 'length') outcome = 'non-stop';
-            else if (outputTokens! > sectionTarget) {
-              outcome = attempt < 3 ? 'retry' : 'oversize';
-              if (outcome === 'retry') {
-                const measurement = outputTokensSource === 'provider' ? 'provider-reported output tokens, which may include reasoning' : 'estimated visible-text tokens';
-                followUps.push(response, { role: 'user', content: `The previous attempt measured ${outputTokens} tokens (${measurement}); it exceeds the ${sectionTarget}-token goal. Rewrite it more concisely, preserving the most important information, all required state fields and the required output format.`, timestamp: Date.now() });
-              }
-            } else outcome = 'success';
-          }
+          } else outcome = 'success';
         }
       } catch (error) {
         if (error instanceof WorkStateScopeError) { integrityError = true; throw error; }
@@ -262,8 +231,6 @@ export async function runCompactionStateUpdate(input: {
       if (outcome !== 'retry') {
         if (candidate) {
           outputs[stage] = candidate.text;
-          if (candidate.cutState) cutState = candidate.cutState;
-          if (candidate.cutFields) cutFields = candidate.cutFields;
         }
         if (outcome !== 'success') failure = { stage, outcome, ...(stopReason ? { stopReason } : {}), ...(candidate ? { candidate: candidate.diagnostic } : {}) };
         break;
@@ -271,21 +238,12 @@ export async function runCompactionStateUpdate(input: {
     }
     if (failure) break;
   }
-  if (!failure) return { summary: `## Topics\n${outputs.topics}\n\n## Continuation\n${outputs.continuation}\n\n## Explicit Instructions\n${outputs.instructions}`, usages };
   const sections = [
-    `## Incomplete checkpoint\nCompaction completed, but the ${failure.stage} stage failed (${failure.outcome}${failure.stopReason ? `; stop reason: ${failure.stopReason}` : ''}). Some earlier context is not summarized. Later stages were not run. Treat any truncated text as incomplete.${failure.candidate ? ` The ${failure.stage} candidate is from attempt ${failure.candidate.attempt} and is ${failure.candidate.state}.` : ''}`,
-    // Keep the canonical Topics heading for reference recovery on the next compaction.
-    ...(outputs.topics ? [`## Topics\n${outputs.topics}`] : []),
-    ...(outputs.continuation ? [`## Continuation${failure.stage === 'continuation' && failure.candidate?.state === 'truncated' ? ' (truncated)' : ''}\n${outputs.continuation}`] : []),
-    ...(outputs.instructions ? [`## Explicit Instructions${failure.stage === 'instructions' && failure.candidate?.state === 'truncated' ? ' (truncated)' : ''}\n${outputs.instructions}`] : []),
+    ...(failure ? [`**Incomplete checkpoint:** The ${failure.stage} stage failed (${failure.outcome}${failure.stopReason ? `; stop reason: ${failure.stopReason}` : ''}). Some earlier context is not summarized. Later stages were not run. Treat truncated text as incomplete.${failure.candidate ? ` The ${failure.stage} candidate is from attempt ${failure.candidate.attempt} and is ${failure.candidate.state}.` : ''}`] : []),
+    `## Topics\n${outputs.topics ? boundedSection(outputs.topics) : '(unavailable)'}`,
+    `## Continuation\n${outputs.continuation ? boundedSection(outputs.continuation) : '(unavailable)'}`,
+    ...(input.workReferences !== undefined ? [`### Work References\n${input.workReferences}`] : []),
+    `### Explicit Instructions\n${outputs.instructions ? boundedSection(outputs.instructions) : '(unavailable)'}`,
   ];
-  // These cut-time carriers are the only known source of earlier continuation
-  // and instructions when their later stage never produced a complete result.
-  if (cutFields) {
-    const missing: string[] = [];
-    if (cutFields.cutContinuation !== '(none)') missing.push(`Continuation at the cut:\n${cutFields.cutContinuation}`);
-    if (cutFields.activeInstructions !== '(none)') missing.push(`Instructions at the cut:\n${cutFields.activeInstructions}`);
-    if (missing.length) sections.push(`## Earlier state at the cut\nThese are from the Topics stage at the cut, not necessarily current; check the retained conversation for later changes.\n${missing.join('\n\n')}`);
-  }
-  return { summary: sections.join('\n\n'), usages, failure };
+  return { summary: sections.join('\n\n'), usages, ...(failure ? { failure } : {}) };
 }
