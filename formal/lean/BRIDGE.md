@@ -58,12 +58,14 @@
 
 ### 状態・入力・観測の責務
 
+inq11 の承認により、旧 total budget 欄と正規 batch 内 count を除去し、正規 inbox の有限 ledger を唯一の live owner とした。snapshot / restore 入力の count は境界値である。旧 start / 旧 restore 候補と正規 invoked / unknown / restore はそれぞれの条件を保ち、意味を同一視しない。正規 select の既存 count 0 初期化、正規 restore の count set、旧 increment はいずれも共有 ledger に見えるため、移行前に同 ID で独立していた異なる値・観測は保持できない。特に batch 不在の旧 count がある ID を正規 select すると 0 に初期化される。これらは移行容器の範囲の説明であり、最終 eligibility / 計上規則の統一や runtime 到達性の証明ではない。詳細と旧保証の対応は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#inq11-finite-budget-ledger-の単一-owner)。
+
 次の表は `InboxBudget` helper の局所 view を説明する。正規 `stepConductor` は別途、同じ state で accept / payload / tombstone と外側 lease / attention を扱うが、その runtime 接続や永続性は保証しない。
 
 | 下部の情報 | 判断・観測に必要な理由、初期根拠、更新 | 落とす区別 |
 |---|---|---|
 | 全 pending item の ID / hold 免除 | 初期 fixture または restore 入力から受け、選択は指定 ID の存在・非空・重複なしを自ら判定。ack / discard 成功で対象 member を除く。 | helper の view は item 本文・producer・pending acceptance・tombstone を持たない。正規 step は payload / accept / tombstone を別欄で保持するが、永続性は含まない。 |
-| 全 batch の ID / ordered member / phase / units | 初期 fixture または restore 入力、select / size / start / result / ack / discard から独立更新。所有 batch ごとの count と selection の member 競合を区別する。 | 物理保存、ID の生成・履歴、一意性の runtime 保証。fixture の ID 表は string → Nat の一対一対応という仮定。 |
+| batch の ID / ordered member / phase と batch 独立の有限 budget ledger | restore 入力は一意 ID を検証し count を ledger に設定。batch の count は ledger から読む。未登録は 0、batch 不在 ID も保持する。 | 物理保存、ID の生成・履歴、一意性の runtime 保証。任意の初期 Core 自体の batch ID 一意性は型で強制しない。fixture の ID 表は string → Nat の一対一対応という仮定。 |
 | batch の hold 免除・recovery 可否・active attempt の ID / origin / invoked | restore / selection 入力からの分類、start・invoked・pre-call・result で更新。matching と同一 active attempt の再加算を区別する。 | holdClass の免除種別間の差、既終了 attempt の ledger、実 invocation の証拠。restore の units から過去の attempt を導かない。 |
 | 全 gate の `(batch, reason)` 順序付き list | restore 入力と size / result / ack / discard から更新。全 gate が通常 selection を止め、明示 resend は対象 budget gate 以外の gate があれば止まる。 | gate の永続保存、外側の attention / lease。順序・重複は射影で落とさない。 |
 | 局所 hold と pending discard | hold は初期 fixture または restore 入力、pending は discard 要求 / result。discard の相関は `(batch, reason)`。 | holdClass の分類の真実性、外側 hold・実 send の停止、要求固有 ID と保存成功の真実性。 |
@@ -75,7 +77,7 @@
 
 | TS 入力 | 下部が扱う部分 | 残る部分 |
 |---|---|---|
-| `inbox.restore` | 複数 batch・units・recovery 可否・全 gate と局所 hold の再構築 | 過去 attempt の ledger、永続 snapshot の妥当性・tombstone |
+| `inbox.restore` | 一意 ID の複数 batch・入力 count・recovery 可否・全 gate と局所 hold の再構築。重複 ID は全 state no-op | 過去 attempt の ledger、永続 snapshot の妥当性・tombstone。入力外 ID の budget は保持 |
 | `inbox.batch.select` | gate・局所 hold・member 所在と競合に基づく要求の受理 | 候補生成・一般 scheduler・全 membership 契約 |
 | `inbox.batch.start` | helper は reason 別の gate / hold・active attempt。正規 step は lease / availability / attention も確認する。 | 明示 selection ID の実行層との対応 |
 | `inbox.send.invoked` | matching active attempt の一回の計上・observation | 実呼出し根拠、全履歴の attempt identity |

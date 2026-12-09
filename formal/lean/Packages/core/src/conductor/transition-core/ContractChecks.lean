@@ -108,7 +108,7 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard verticalReady.inbox.batches.map (·.phase) == [.ready]
 #guard match verticalLeased.lease with | some (.inboxSend 31) => true | _ => false
 #guard verticalLeased.started.isNone && verticalLeased.inbox.batches.map (·.phase) == [.sending]
-#guard verticalInvoked.started == some 31 && verticalInvoked.inbox.batches.map (·.units) == [1]
+#guard verticalInvoked.started == some 31 && verticalInvoked.inbox.batchUnits == [1]
 #guard verticalStaleInvoked.started.isNone && verticalStaleInvoked.inbox == verticalLeased.inbox
 #guard verticalRepeatedInvoked.started == some 31 && verticalRepeatedInvoked.inbox == verticalInvoked.inbox
 #guard verticalUnknown.lease.isNone && verticalUnknown.started.isNone
@@ -120,10 +120,10 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard (stepConductor verticalInvoked
   (.inboxEvent (.result 32 .unknown) false (some false) none)).state.agentAvailable
 #guard verticalUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard verticalUnknown.inbox.batches.map (·.units) == [1] && verticalUnknown.inbox.gates.isEmpty
+#guard verticalUnknown.inbox.batchUnits == [1] && verticalUnknown.inbox.gates.isEmpty
 #guard verticalEarlyUnknown.lease.isNone && verticalEarlyUnknown.started.isNone
 #guard verticalEarlyUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard verticalEarlyUnknown.inbox.batches.map (·.units) == [1]
+#guard verticalEarlyUnknown.inbox.batchUnits == [1]
 #guard verticalOversized.inbox.gates == [⟨21, .size⟩]
 #guard verticalRejectedStart.lease.isNone && verticalRejectedStart.inbox.batches.map (·.phase) == [.oversized]
 #guard verticalCompleted.lease.isNone && verticalCompleted.started.isNone
@@ -172,18 +172,18 @@ def resendFailed := (stepConductor resendInvoked
 
 #guard recoveryRestored.inbox.batches.map (·.phase) == [.unknown]
 #guard match recoveryLeased.lease with | some (.inboxSend 41) => recoveryLeased.started.isNone | _ => false
-#guard recoveryInvoked.started == some 41 && recoveryInvoked.inbox.batches.map (·.units) == [2]
+#guard recoveryInvoked.started == some 41 && recoveryInvoked.inbox.batchUnits == [2]
 #guard recoveryUnknown.lease.isNone && recoveryUnknown.started.isNone
 #guard recoveryUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard recoveryUnknown.inbox.batches.map (·.units) == [2] && recoveryUnknown.inbox.gates.isEmpty
+#guard recoveryUnknown.inbox.batchUnits == [2] && recoveryUnknown.inbox.gates.isEmpty
 #guard recoveryEarlyUnknown.lease.isNone && recoveryEarlyUnknown.started.isNone
-#guard recoveryEarlyUnknown.inbox.batches.map (·.units) == [2]
+#guard recoveryEarlyUnknown.inbox.batchUnits == [2]
 #guard resendRestored.inbox.gates == [⟨21, .budget⟩]
 #guard match resendLeased.lease with | some (.inboxSend 51) => resendLeased.started.isNone | _ => false
-#guard resendInvoked.started == some 51 && resendInvoked.inbox.batches.map (·.units) == [3]
+#guard resendInvoked.started == some 51 && resendInvoked.inbox.batchUnits == [3]
 #guard resendFailed.lease.isNone && resendFailed.started.isNone
 #guard resendFailed.inbox.batches.map (·.phase) == [.exhausted]
-#guard resendFailed.inbox.batches.map (·.units) == [3] && resendFailed.inbox.gates == [⟨21, .budget⟩]
+#guard resendFailed.inbox.batchUnits == [3] && resendFailed.inbox.gates == [⟨21, .budget⟩]
 
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
 def sendRequestResult :=
@@ -539,21 +539,33 @@ def inboxAcked := stepConductor inboxFinished.state
   | _ => false
 #guard inboxStarted.inboxEffects.map (·.kind) == ["start"]
 #guard inboxExhaustedStart.inboxEffects == [] && inboxExhaustedStart.state.lease.isNone
-#guard inboxInvoked.state.inbox.batches.map (·.units) == [3]
+#guard inboxInvoked.state.inbox.batchUnits == [3]
 #guard inboxInvoked.state.inbox.gates == []
 #guard inboxInvoked.state.started == some 20
 #guard inboxInvoked.inboxEffects.map (·.kind) == ["dispatched"]
 #guard inboxUnknown.state.inboxBlocked && inboxUnknown.state.lease.isNone
 #guard inboxUnknown.state.attentionAttempt == some 20
 #guard inboxUnknown.state.inbox.gates == [⟨1, .budget⟩]
-#guard inboxEarlyUnknown.state.inbox.batches.map (·.units) == [3]
+#guard inboxEarlyUnknown.state.inbox.batchUnits == [3]
 #guard inboxEarlyUnknown.state.started.isNone && inboxEarlyUnknown.state.lease.isNone
 #guard inboxEarlyUnknown.inboxEffects.map (·.kind) == ["notify"]
-#guard inboxPreTransient.state.inbox.batches.map (·.units) == [2]
+#guard inboxPreTransient.state.inbox.batchUnits == [2]
 #guard inboxPreTransient.state.lease.isNone && inboxPreTransient.state.attentionAttempt.isNone
 #guard inboxRestoredDuringSend.state.hold.enabled
 #guard inboxRestoredDuringSend.state.inbox.batches.isEmpty
 #guard inboxRestoredDuringSend.state.started == some 20
+
+-- 外側の完全 restore も重複 ID では state、payload、hold、effects を更新しない。
+def invalidInboxRestore := stepConductor inboxInvoked.state
+  (.inboxRestore [⟨{ id := 99, payload := fixturePayload 99 }, false⟩]
+    [(⟨1, [10], 1, .unknown, true⟩, none), (⟨1, [99], 3, .size, false⟩, none)] [99] true)
+#guard invalidInboxRestore.state.inbox == inboxInvoked.state.inbox
+#guard invalidInboxRestore.state.hold == inboxInvoked.state.hold
+#guard itemPayloads invalidInboxRestore.state.inboxPayloads == itemPayloads inboxInvoked.state.inboxPayloads
+#guard invalidInboxRestore.state.started == inboxInvoked.state.started
+#guard invalidInboxRestore.state.inboxDiscarded == inboxInvoked.state.inboxDiscarded
+#guard invalidInboxRestore.inboxEffects.isEmpty && invalidInboxRestore.inboxPayloadActions.isEmpty
+#guard invalidInboxRestore.actions.isEmpty
 #guard inboxSelected.inboxEffects.map (·.kind) == ["preflight", "scheduled"]
 #guard inboxOversized.state.inboxBlocked
 #guard inboxDiscard.inboxEffects.map (·.kind) == ["persistDiscard"]

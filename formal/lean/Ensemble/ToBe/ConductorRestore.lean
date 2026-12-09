@@ -76,10 +76,14 @@ structure RestoredGeneration where
   core : CoreState
   /-- 同じ未確定 attempt を再 restore する間、caller が保持すべき起点 generation。 -/
   attemptOriginGeneration : Nat
-  /-- 選択中 logical batch の予算単位数。 -/
-  automaticBudgetUnits : Nat
+  /-- budget reader が参照する選択中 logical batch。 -/
+  selectedBatch : BatchId
   /-- restore 後にも引き継ぐ計上済み attempt key。永続保持を保証しない。 -/
   chargedUnknownAttempts : List UnknownAttemptKey
+
+/-- live count は core の有限台帳にのみある。 -/
+def RestoredGeneration.automaticBudgetUnits (restored : RestoredGeneration) : Nat :=
+  restored.core.autoSendBudgetUnits restored.selectedBatch
 
 /-- 不確定 attempt の計上済み key を併せて持つ、restore 候補の budget ledger。 -/
 structure RetryBudgetLedger where
@@ -221,8 +225,14 @@ structure SelectedUnknownBeforeStartBridge where
   classificationIsSelectedUnknown : classification = .selectedUnknown
   startObservation : RestoreStartObservation
   startWasUnobserved : startObservation = .unobserved
-  budget : RetryBudgetLedger
+  chargedUnknownAttempts : List UnknownAttemptKey
   oldProviderMayContinue : Bool
+
+/-- count は core から、key は外側 metadata から作る一時的な view。 -/
+def SelectedUnknownBeforeStartBridge.budget (bridge : SelectedUnknownBeforeStartBridge) : RetryBudgetLedger :=
+  { batch := bridge.selection.batch
+    units := bridge.core.autoSendBudgetUnits bridge.selection.batch
+    charged := bridge.chargedUnknownAttempts }
 
 /--
 開始未観測 unknown を別 metadata として保持する候補 restore。
@@ -240,9 +250,9 @@ def restoreSelectedUnknownBeforeStart
       { snapshot.core with
         activeMetadata := none
         stopped := false
-        autoSendBudgetUnits := fun batch =>
-          if batch = snapshot.selection.batch then budget.units
-          else snapshot.core.autoSendBudgetUnits batch }
+        canonical := { snapshot.core.canonical with inbox := { snapshot.core.canonical.inbox with
+          budget := ConductorTransitionContract.InboxBudget.budgetSet
+            snapshot.core.canonical.inbox.budget snapshot.selection.batch budget.units } } }
     selection := snapshot.selection
     identity :=
       { originGeneration := snapshot.attemptOriginGeneration
@@ -255,7 +265,7 @@ def restoreSelectedUnknownBeforeStart
     classificationIsSelectedUnknown := rfl
     startObservation := .unobserved
     startWasUnobserved := rfl
-    budget := budget
+    chargedUnknownAttempts := budget.charged
     oldProviderMayContinue := snapshot.oldProviderMayContinue }
 
 /--
@@ -338,9 +348,17 @@ theorem restoreSelectedUnknownBeforeStartPreservesBudgetKeysConsistent
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id))
     (budgetInputConsistent : (selectedUnknownBudgetInput snapshot).KeysConsistent) :
     (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).budget.KeysConsistent := by
-  exact chargeUnknownAttemptOnce_preservesKeysConsistent
-    (selectedUnknownBudgetInput snapshot) (selectedUnknownKey snapshot)
-    budgetInputConsistent (by rfl)
+  have hBatch : (restoreRetryBudgetLedger snapshot).batch = snapshot.selection.batch := by
+    by_cases h : selectedUnknownKey snapshot ∈ snapshot.chargedUnknownAttempts <;>
+      simp [restoreRetryBudgetLedger, chargeUnknownAttemptOnce, selectedUnknownBudgetInput,
+        selectedUnknownKey] at h ⊢ <;> simp [h]
+  have h := chargeUnknownAttemptOnce_preservesKeysConsistent
+      (selectedUnknownBudgetInput snapshot) (selectedUnknownKey snapshot)
+      budgetInputConsistent (by rfl)
+  change (restoreRetryBudgetLedger snapshot).KeysConsistent at h
+  simpa [restoreSelectedUnknownBeforeStart, SelectedUnknownBeforeStartBridge.budget,
+    Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits, RetryBudgetLedger.KeysConsistent,
+    hBatch] using h
 
 /-- bridge の unknown attempt key は batch count とともに保持する候補 ledger に入る。 -/
 theorem restoreSelectedUnknownBeforeStartMarksBudgetKey
@@ -406,16 +424,17 @@ def restoreSelectedUnknown
     core :=
       { gated with
         activeMetadata := none
-        canonical := { gated.canonical with attentionAttempt := some snapshot.attempt }
+        canonical := { gated.canonical with
+          attentionAttempt := some snapshot.attempt
+          inbox := { gated.canonical.inbox with
+            budget := ConductorTransitionContract.InboxBudget.budgetSet
+              snapshot.core.canonical.inbox.budget snapshot.selection.batch budget.units } }
         stopped := false
-        autoSendBudgetUnits := fun batch =>
-          if batch = snapshot.selection.batch then budget.units
-          else snapshot.core.autoSendBudgetUnits batch
         sendResults := fun query =>
           if query = snapshot.attempt then some .unknown
           else unknown.sendResults query }
     attemptOriginGeneration := snapshot.attemptOriginGeneration
-    automaticBudgetUnits := budget.units
+    selectedBatch := snapshot.selection.batch
     chargedUnknownAttempts := budget.charged }
 
 /-- restore の budget counter は選択中 logical batch に対する ledger 値を使う。 -/
@@ -424,7 +443,7 @@ theorem restoreSelectedUnknownUsesBatchBudget
     (restoreSelectedUnknown snapshot).core.autoSendBudgetUnits
         snapshot.selection.batch =
       (restoreRetryBudgetLedger snapshot).units := by
-  simp [restoreSelectedUnknown]
+  simp [restoreSelectedUnknown, Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits]
 
 /-- 明示 operator resend の結果不明は budget 閾値未満でも retry gate を残す。 -/
 theorem restoreSelectedUnknownOperatorResendKeepsRetryGate
@@ -454,7 +473,7 @@ theorem restoreSelectedUnknownPreservesOtherBatchBudget
     (hOther : batch ≠ snapshot.selection.batch) :
     (restoreSelectedUnknown snapshot).core.autoSendBudgetUnits batch =
       snapshot.core.autoSendBudgetUnits batch := by
-  simp [restoreSelectedUnknown, hOther]
+  simp [restoreSelectedUnknown, Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits, hOther]
 
 /-- ledger の記録・unknown 化は新 generation の attempt allocator を進めない。 -/
 theorem recordBatchStartPreservesNextAttempt
@@ -656,7 +675,7 @@ theorem restoreRelUsesOncePerAttemptBudget
       restored.chargedUnknownAttempts =
         (restoreRetryBudgetLedger snapshot).charged := by
   rw [hRestore.restoredState]
-  simp [restoreSelectedUnknown, restoreRetryBudgetLedger]
+  exact ⟨restoreSelectedUnknownUsesBatchBudget snapshot, rfl⟩
 
 /--
 restore は元の batch ID / ordered member list / attempt を保持し、明示された
@@ -791,8 +810,10 @@ theorem restoreRelRecoverySelectionEligible
   have hGateMap :
       (restoreSelectedUnknown snapshot).core.canonical.inbox.gates.map
         Ensemble.ToBe.ConductorCore.StopGate.ofGate = [] := hNoStopGates
+  simp only [Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits] at hBelowThreshold
   simp [
     recoverySelection,
+    Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits,
     selectionEligible,
     Ensemble.ToBe.ConductorCore.stopGatesPermitSelection,
     batchRecoverySelectionEligible,
@@ -986,10 +1007,9 @@ theorem restoreSelectedUnknownBeforeStartAgainPreservesBudget
       snapshotSelectedUnknownBeforeStartBridge, UnknownStartIdentity.budgetKey,
       bridge.selectionBatchMatchesIdentity]
   constructor
-  · change
-      (restoreRetryBudgetLedger (snapshotSelectedUnknownBeforeStartBridge bridge)).units =
-        bridge.budget.units
-    rw [ledgerRestored]
+  · simp [restoreSelectedUnknownBeforeStartAgain, restoreSelectedUnknownBeforeStart,
+      SelectedUnknownBeforeStartBridge.budget, Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits,
+      ledgerRestored]
   constructor
   · change
       (restoreRetryBudgetLedger (snapshotSelectedUnknownBeforeStartBridge bridge)).charged =
@@ -1005,9 +1025,9 @@ def selectedUnknownWitnessKey : UnknownAttemptKey :=
 /-- 同じ logical batch の別 item 予算を持つ snapshot。 -/
 def selectedUnknownWitnessWithBudgetOne : DurableSnapshot :=
   { selectedUnknownWitness with
-    core := { selectedUnknownWitness.core with
-      autoSendBudgetUnits := fun batch =>
-        if batch = 7 then 1 else if batch = 8 then 2 else 0 }
+    core := { selectedUnknownWitness.core with canonical :=
+      { selectedUnknownWitness.core.canonical with inbox :=
+        { selectedUnknownWitness.core.canonical.inbox with budget := [(7, 1), (8, 2)] } } }
     automaticBudgetUnits := 1
     chargedUnknownAttempts := [selectedUnknownWitnessKey] }
 
@@ -1025,11 +1045,7 @@ theorem restoreSelectedUnknownDoesNotDoubleChargeMarkedAttempt :
       restoredSelectedUnknownWitnessWithBudgetOne.core.autoSendBudgetUnits 8 = 2 ∧
       selectedUnknownWitnessKey ∈
         restoredSelectedUnknownWitnessWithBudgetOne.chargedUnknownAttempts := by
-  simp [restoreSelectedUnknown, restoreRetryBudgetLedger, selectedUnknownKey,
-    restoredSelectedUnknownWitnessWithBudgetOne,
-    selectedUnknownWitnessKey, selectedUnknownWitnessWithBudgetOne, selectedUnknownWitness,
-    Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection,
-    selectedUnknownBudgetInput, chargeUnknownAttemptOnce]
+  decide
 
 /-- 未計上の unknown attempt は対象 batch に一単位だけ加え、別 batch を保持する。 -/
 theorem restoreSelectedUnknownChargesOnlyItsBatch :
@@ -1167,6 +1183,7 @@ theorem selectedShutdownHasNonemptyRestoreRel :
     · rfl
     · rfl
     · simp [restoredWitness, restoreSelectedUnknown, restoreRetryBudgetLedger,
+        RestoredGeneration.automaticBudgetUnits, Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits,
         selectedUnknownKey, chargeUnknownAttemptOnce, selectedUnknownWitness,
         Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection]
     · simp [restoredWitness, restoreSelectedUnknown, restoreRetryBudgetLedger,
@@ -1228,6 +1245,7 @@ theorem selectedUnknownBeforeStartBridgeNonempty :
   · rfl
   · rfl
   · simp [selectedUnknownBeforeStartBridgeWitness, restoreSelectedUnknownBeforeStart,
+      SelectedUnknownBeforeStartBridge.budget, Ensemble.ToBe.ConductorCore.State.autoSendBudgetUnits,
       restoreRetryBudgetLedger, selectedUnknownKey, selectedUnknownWitness,
       Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection,
       selectedUnknownBudgetInput, chargeUnknownAttemptOnce]

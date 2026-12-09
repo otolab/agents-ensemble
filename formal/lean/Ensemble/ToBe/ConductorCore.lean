@@ -157,7 +157,7 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   activeMetadata : Option ActiveMetadata
-  /-- availability・hold flag・attention・gate・discard・旧 started marker の所在。lease や batch / phase の整合は仮定しない。 -/
+  /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
@@ -169,8 +169,6 @@ structure State where
   /-- process 内で保持する logical batch 履歴。durable restore は表さない。 -/
   batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
   nextAttempt : AttemptId
-  /-- ADR 0091 の自動送信 budget。logical batch ごとに保持し、provider invocation 数とは同一視しない。 -/
-  autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat
   now : Time
   stopped : Bool
 
@@ -190,13 +188,13 @@ def State.active (s : State) : Option Active :=
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
     (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
-    (nextAttempt : AttemptId) (autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat)
+    (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
     ({ activeMetadata := s.activeMetadata, canonical := canonical, held := held, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
        sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
-       autoSendBudgetUnits := autoSendBudgetUnits, now := now, stopped := stopped } : State).active = s.active := by
+       now := now, stopped := stopped } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
   | some metadata =>
@@ -214,15 +212,19 @@ def State.active (s : State) : Option Active :=
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
     (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
-    (nextAttempt : AttemptId) (autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat)
+    (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool) :
     ({ activeMetadata := metadata, canonical := canonical, held := held, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
        sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
-       autoSendBudgetUnits := autoSendBudgetUnits, now := now, stopped := stopped } : State).active =
+       now := now, stopped := stopped } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
         | .reconnect attempt => .reconnect attempt) := rfl
+
+/-- 旧 budget reader は正規の有限 ledger を参照する。batch の存在は要求しない。 -/
+def State.autoSendBudgetUnits (s : State) (batch : Ensemble.Vocabulary.BatchId) : Nat :=
+  ConductorTransitionContract.InboxBudget.budgetLookup s.canonical.inbox.budget batch
 
 /-- 旧名による読み取り。値の所在は正規 conductor state のみ。 -/
 @[simp] def State.available (s : State) : Bool := s.canonical.agentAvailable
@@ -419,7 +421,6 @@ def initialState : State where
   sendResults := fun _ => none
   batchHistory := fun _ => none
   nextAttempt := 0
-  autoSendBudgetUnits := fun _ => 0
   now := 0
   stopped := false
 
@@ -596,11 +597,9 @@ theorem automaticSelectionRejectedAtBudgetThreshold
 def recordAutomaticBudgetUnit (s : State) (selection : Selection) : State :=
   match selection.cause with
   | .scheduled | .restartRecovery =>
-      { s with autoSendBudgetUnits := fun batch =>
-          if batch = selection.batch then
-            s.autoSendBudgetUnits batch + 1
-          else
-            s.autoSendBudgetUnits batch }
+      { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
+          budget := ConductorTransitionContract.InboxBudget.budgetIncrement
+            s.canonical.inbox.budget selection.batch } } }
   | .operatorResend => s
 
 /-- 自動 send の計上は対象 logical batch の単位だけを一つ進める。 -/
@@ -611,9 +610,11 @@ theorem recordAutomaticBudgetUnit_incrementsSelectedBatch
       s.autoSendBudgetUnits selection.batch + 1 := by
   cases hCause : selection.cause with
   | scheduled =>
-      simp [recordAutomaticBudgetUnit, hCause]
+      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause,
+        ConductorTransitionContract.InboxBudget.budgetIncrement]
   | restartRecovery =>
-      simp [recordAutomaticBudgetUnit, hCause]
+      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause,
+        ConductorTransitionContract.InboxBudget.budgetIncrement]
   | operatorResend =>
       exact False.elim (hAutomatic hCause)
 
@@ -626,9 +627,11 @@ theorem recordAutomaticBudgetUnit_preservesOtherBatch
       s.autoSendBudgetUnits batch := by
   cases hCause : selection.cause with
   | scheduled =>
-      simp [recordAutomaticBudgetUnit, hCause, hOther]
+      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause, hOther,
+        ConductorTransitionContract.InboxBudget.budgetIncrement]
   | restartRecovery =>
-      simp [recordAutomaticBudgetUnit, hCause, hOther]
+      simp [recordAutomaticBudgetUnit, State.autoSendBudgetUnits, hCause, hOther,
+        ConductorTransitionContract.InboxBudget.budgetIncrement]
   | operatorResend =>
       exact False.elim (hAutomatic hCause)
 
@@ -1555,7 +1558,8 @@ batch 全 member が同じ unknown attempt のまま残る core state。
 -/
 def mixedRecoveryReadyState : State where
   activeMetadata := none
-  canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
+  canonical := { lease := none, agentAvailable := true, attentionAttempt := none,
+                 inbox := { budget := [(7, 1)] } }
   held := []
   items := fun id =>
     if id = 101 then some ⟨.operatorInput, .dispatched⟩
@@ -1568,7 +1572,6 @@ def mixedRecoveryReadyState : State where
   sendResults := fun _ => none
   batchHistory := fun batch => if batch = 7 then some mixedUnknownRecord else none
   nextAttempt := 4
-  autoSendBudgetUnits := fun batch => if batch = 7 then 1 else 0
   now := 0
   stopped := false
 

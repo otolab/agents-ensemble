@@ -1,4 +1,5 @@
 import Ensemble.ToBe
+import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 
 /-!
 # To-Be conductor 定理の公理監査
@@ -9,7 +10,7 @@ import Ensemble.ToBe
 inq10 で旧 gate step 自体とその局所等式・非変更定理を退役したため監査対象外。
 残存 CoreRun / 非変更定理は正規 inbox event を含まない旧 Event に限る。
 started 構造移管では旧 active view の局所簡約を監査し、正規 state の保持は
-marker を除いて述べる。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
+marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
 -/
 
 /-! ConductorCore: 137 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
@@ -201,12 +202,12 @@ marker を除いて述べる。旧名と未代替 trace は ConductorCore.md の
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchStartPreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchResultPreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordAutomaticBudgetUnitPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordAutomaticBudgetUnitPreservesCanonicalExceptBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
@@ -227,3 +228,12 @@ marker を除いて述べる。旧名と未代替 trace は ConductorCore.md の
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.restoreCandidateAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.normalMatchingUnknownAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingConfirmationAttention
+
+/-! inq11: 単一 finite ledger と重複 restore の局所保証. -/
+#print axioms ConductorTransitionContract.InboxBudget.budgetLookup_set_self
+#print axioms ConductorTransitionContract.InboxBudget.budgetLookup_set_other
+#print axioms ConductorTransitionContract.InboxBudget.budgetLookup_unregistered
+#print axioms ConductorTransitionContract.InboxBudget.budgetLookup_of_finite_support
+#print axioms ConductorTransitionContract.InboxBudgetChecks.finiteUpdateCorrespondence
+#print axioms ConductorTransitionContract.InboxBudget.restoreDuplicateIdsNoop
+#print axioms ConductorTransitionContract.inboxRestoreDuplicateIdsNoop

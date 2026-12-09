@@ -30,7 +30,7 @@ def upperGate (g : Gate) : U.Gate := ⟨g.batch, upperReason g.reason⟩
 def view (s : State) (charged : List Nat) (notices : List U.Gate)
     (options resend retry : Bool) (selections : List Nat := []) : U.View :=
   { batch := 1
-    units := ((findBatch s 1).map (·.units)).getD 0
+    units := if (findBatch s 1).isSome then budgetLookup s.budget 1 else 0
     charged := charged
     gates := s.gates.map upperGate
     hold := s.hold

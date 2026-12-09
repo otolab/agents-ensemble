@@ -45,8 +45,10 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
     (recordBatchResult s batch attempt result).canonical = s.canonical := by
   cases h : s.batchHistory batch <;> simp [recordBatchResult, h]
 
-@[simp] theorem recordAutomaticBudgetUnitPreservesCanonical (s : State) (selection : Selection) :
-    (recordAutomaticBudgetUnit s selection).canonical = s.canonical := by
+@[simp] theorem recordAutomaticBudgetUnitPreservesCanonicalExceptBudget (s : State) (selection : Selection) :
+    { (recordAutomaticBudgetUnit s selection).canonical with
+      inbox := { (recordAutomaticBudgetUnit s selection).canonical.inbox with
+        budget := s.canonical.inbox.budget } } = s.canonical := by
   cases h : selection.cause <;> simp [recordAutomaticBudgetUnit, h]
 
 /-- 旧の二つの restore 候補は availability を再初期化せず snapshot の正規欄を保持する。 -/
@@ -88,8 +90,8 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
 /-- 残存する旧 event に限り、availability と hold の更新入力以外では
-attention / gates / discard / started marker 以外を保つ。正規 inbox event はこの型に含まれない。 -/
-theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : State) (event : Event)
+attention / gates / discard / started marker / budget 以外を保つ。正規 inbox event はこの型に含まれない。 -/
+theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
     (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
@@ -98,7 +100,8 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
       unrepresentedStarted := s.canonical.unrepresentedStarted
       inbox := { (step s event).1.canonical.inbox with
         gates := s.canonical.inbox.gates
-        discard := s.canonical.inbox.discard } } = s.canonical := by
+        discard := s.canonical.inbox.discard
+        budget := s.canonical.inbox.budget } } = s.canonical := by
   cases event with
   | reconnectResult attempt success => exact False.elim (hReconnect attempt success rfl)
   | automaticReconnectAvailability attempt success => exact False.elim (hAutomatic attempt success rfl)
@@ -132,7 +135,8 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
           cases active with
           | reconnect id => simp [step, hActive]
           | send id selection started =>
-              cases started <;> by_cases h : id = attempt <;> simp [step, hActive, h]
+              cases started <;> by_cases h : id = attempt <;>
+                cases hc : selection.cause <;> simp [step, hActive, h, recordAutomaticBudgetUnit, hc]
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -168,7 +172,7 @@ theorem otherEventsPreserveAvailability (s : State) (event : Event)
     intro enabled
     cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget s event hReconnect hAutomatic hHold)
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -206,7 +210,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardMarkerAndBudget s event hReconnect hAutomatic hHold)
 
 /-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
 theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)
@@ -338,7 +342,35 @@ private def markerContainerStarted := (step markerContainer (.sendStarted 0)).1
 #guard markerContainerStarted.canonical.unrepresentedStarted == some 0
 #guard match markerContainerStarted.active with | some (.send 0 _ true) => true | _ => false
 #guard markerContainerStarted.canonical.started == some 99
-#guard markerContainerStarted.canonical.inbox == markerInvoked.inbox
+#guard { markerContainerStarted.canonical.inbox with budget := markerInvoked.inbox.budget } == markerInvoked.inbox
+#guard markerContainerStarted.autoSendBudgetUnits 7 == 1
+#guard ConductorTransitionContract.InboxBudget.budgetLookup markerContainerStarted.canonical.inbox.budget 21 == 1
+
+/- 同じ ID の共有 count は両 reader から見える。以下は二入口を組み合わせた合成容器であり、
+   lease の整合や runtime 到達性ではない。restore の明示 count と invoked の +1 を一度ずつ適用。 -/
+private def sharedBudgetAccepted := (ConductorTransitionContract.stepConductor markerStarted.canonical
+  (.inboxAccept markerPending)).state
+private def sharedBudgetCommitted := (ConductorTransitionContract.stepConductor sharedBudgetAccepted
+  (.inboxAcceptResult 41 true)).state
+private def sharedBudgetSelected := (ConductorTransitionContract.stepConductor sharedBudgetCommitted
+  (.inboxEvent (.select 7 [41]) false none none)).state
+private def sharedBudgetAfterSelect : State := { markerStarted with canonical := sharedBudgetSelected }
+#guard markerStarted.autoSendBudgetUnits 7 == 1 && sharedBudgetAfterSelect.autoSendBudgetUnits 7 == 0
+#guard sharedBudgetSelected.inbox.batchUnits == [0]
+
+private def sharedBudgetRestored := (ConductorTransitionContract.stepConductor markerStarted.canonical
+  (.inboxRestore [markerPending] [(⟨7, [41], 2, .unknown, true⟩, none)] [] false)).state
+private def sharedBudgetStarted := (ConductorTransitionContract.stepConductor sharedBudgetRestored
+  (.inboxEvent (.start 7 99 .recovery) false none none)).state
+private def sharedBudgetInvoked := (ConductorTransitionContract.stepConductor sharedBudgetStarted
+  (.inboxEvent (.invoked 99) false none none)).state
+private def sharedBudgetContainer : State := { markerStarted with canonical := sharedBudgetInvoked }
+#guard markerStarted.autoSendBudgetUnits 7 == 1 && markerStarted.canonical.inbox.batches.isEmpty
+#guard ConductorTransitionContract.InboxBudget.budgetLookup sharedBudgetRestored.inbox.budget 7 == 2
+#guard sharedBudgetStarted.inbox.batchUnits == [2]
+#guard sharedBudgetInvoked.inbox.batchUnits == [3] && sharedBudgetContainer.autoSendBudgetUnits 7 == 3
+#guard (ConductorTransitionContract.stepConductor sharedBudgetInvoked
+  (.inboxEvent (.invoked 99) false none none)).state.inbox.batchUnits == [3]
 
 /- 旧 item / held の有限例。解除しても held が残り、旧 selector はその ID を選ばない。 -/
 private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1

@@ -338,6 +338,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             inboxPayloads := state.inboxPayloads ++ [pending.item] }
           { state := updated, actions := [], inboxAccepted := [pending.item] }
   | .inboxRestore items batches discarded hold =>
+      if !InboxBudget.distinct (batches.map (fun entry => entry.1.id)) then
+        { state := state, actions := [] }
+      else
       let view := state.inbox.view state.hold.enabled
       let input : InboxBudget.Event Id := .restore
         (items.map fun pending => ⟨pending.item.id, pending.exempt⟩) (batches.map Prod.fst) hold
@@ -463,5 +466,16 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
     (event : ConductorEvent Payload isJsonSerializable Id) :
     ConductorTransition Payload isJsonSerializable Id :=
   stepConductorWithBlocked state state.inboxBlocked event
+
+/-- 不適合 restore は payload / notice / hold 等も含めた外側 state と effect を変更しない。 -/
+theorem inboxRestoreDuplicateIdsNoop {Payload : Type} {serializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload serializable Id)
+    (items : List (InboxPending Id Payload serializable))
+    (batches : List (InboxBudget.Restored Id × Option (BoundaryPayload Payload serializable)))
+    (discarded : List Id) (hold : Bool)
+    (h : InboxBudget.distinct (batches.map (fun entry => entry.1.id)) = false) :
+    stepConductor state (.inboxRestore items batches discarded hold) =
+      { state := state, actions := [] } := by
+  simp [stepConductor, stepConductorWithBlocked, h]
 
 end ConductorTransitionContract
