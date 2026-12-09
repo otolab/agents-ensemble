@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { normalizeContext, type AssistantMessage, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { normalizeContext, type AssistantMessage, type Context, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { clampEstimatedMaxTokens, estimateContextTokens } from '../../token-estimation.js';
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
 import { WorkStateScopeError } from './scope.js';
@@ -9,6 +9,9 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 export async function runCompactionSessionStage(input: {
   session: AgentSession;
   prompt: string;
+  followUps?: Message[];
+  onStreamInvoked?: () => void;
+  onContextExhausted?: (estimatedInputTokens: number) => void;
   options: SimpleStreamOptions;
   selection?: { originalPrefix: Context; firstKeptMessageIndex: number; region: 'before-cut' | 'retained' };
 }): Promise<{ response: AssistantMessage; estimatedInputTokens?: number }> {
@@ -70,12 +73,24 @@ export async function runCompactionSessionStage(input: {
           : message);
         context = { ...context, messages };
       }
-      // Count the actual selected fork context, retaining Pi's usage-anchor semantics.
-      // Apply the SDK's existing margin and clamp; its adapter may further adjust
-      // the cap for thinking and apply its own internal context estimate.
+      // Keep the selected source and initial prompt unchanged; only append the
+      // previous drafts and rewrite instructions for this stage.
+      if (input.followUps?.length) {
+        const followUps = input.followUps.map(message => message.role === 'assistant'
+          ? { ...message, usage: { ...message.usage, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } }
+          : message);
+        context = normalizeContext({ ...context, messages: [...context.messages, ...followUps] });
+      }
+      // Estimate the complete selected context, then retain Pi's margin and clamp.
+      // The adapter may further adjust the cap for thinking.
       estimatedInputTokens = estimateContextTokens(context);
+      if (input.followUps?.length && model.contextWindow > 0 && estimatedInputTokens >= model.contextWindow) {
+        input.onContextExhausted?.(estimatedInputTokens);
+        throw new Error('Compaction retry context is exhausted.');
+      }
       const requested = Math.min(input.options.maxTokens ?? model.maxTokens, model.maxTokens);
       const maxTokens = clampEstimatedMaxTokens(model, estimatedInputTokens, requested);
+      input.onStreamInvoked?.();
       const next = await stream(model, context, {
         ...options,
         maxTokens,

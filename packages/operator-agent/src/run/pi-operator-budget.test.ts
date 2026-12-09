@@ -100,11 +100,12 @@ describe('operator compaction budgets from configuration to provider request', (
       await vi.waitFor(() => expect(output.capturedText()).toContain('user>'));
       input.write('/exit\r');
       await run;
-      expect(bodies.slice(1).map(body => body.max_tokens)).toEqual(length ? [10000, 5000] : [10000, 5000, partial ? 4096 : 3000]);
+      expect(bodies.slice(1).map(body => body.max_tokens)).toEqual(length ? [10000, 5000] : [10000, 5000, partial ? 6000 : 3000]);
       expect(output.capturedText()).toContain(`stopReason=${length ? 'length' : 'stop'}`);
       if (length) {
         expect(output.capturedText()).toContain('compaction 完了。ただし continuation 段が失敗し checkpoint');
-        expect(output.capturedText()).toContain('は不完全です（non-stop, length）');
+        expect(output.capturedText()).toContain('は不完全です（non-stop, length, candidateAttempt=1, candidateState=truncated,');
+        expect(output.capturedText()).toContain('candidateOutputTokens=2, candidateOutputTokensSource=provider');
       }
     } finally {
       input.destroy();

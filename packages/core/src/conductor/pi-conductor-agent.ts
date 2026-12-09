@@ -678,7 +678,7 @@ export class PiConductorAgent implements ConductorAgent {
             this.chunkedCompactionFailureState.errorMessage;
           const stages = this.chunkedCompactionFailureState.stages ?? [];
           const providerUsage = aggregateCompactionProviderUsage(stages);
-          const failedStage = stages.find(stage => stage.outcome !== 'success');
+          const failedStage = stages.find(stage => stage.outcome !== 'success' && stage.outcome !== 'retry');
           delete this.chunkedCompactionFailureState.errorMessage;
           delete this.chunkedCompactionFailureState.stages;
           this.onCompactionEvent?.({
@@ -692,7 +692,7 @@ export class PiConductorAgent implements ConductorAgent {
             ...(elapsedMs !== undefined ? { elapsedMs } : {}),
             ...(providerUsage ? { providerUsage } : {}),
             ...(!event.aborted && event.result && event.errorMessage == null && failedStage
-              ? { incomplete: { stage: failedStage.stage, outcome: failedStage.outcome, ...(failedStage.stopReason ? { stopReason: failedStage.stopReason } : {}) } }
+              ? { incomplete: { stage: failedStage.stage, outcome: failedStage.outcome, ...(failedStage.stopReason ? { stopReason: failedStage.stopReason } : {}), ...(failedStage.candidate ? { candidate: failedStage.candidate } : {}) } }
               : {}),
             ...(event.result?.estimatedTokensAfter !== undefined
               ? { estimatedTokensAfter: event.result.estimatedTokensAfter }

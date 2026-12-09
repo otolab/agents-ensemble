@@ -104,8 +104,8 @@ describe('history-fork work-state compaction file and usage preservation', () =>
   });
 
   it.each([
-    { config: undefined, expected: [15360, 6144, 4096] },
-    { config: { continuation: 8000 }, expected: [15360, 8000, 4096] },
+    { config: undefined, expected: [15000, 9000, 6000] },
+    { config: { continuation: 8000 }, expected: [15000, 8000, 6000] },
   ])('resolves default and partial stage budgets', async ({ config, expected }) => {
     await handler(config)(eventWithPreviousFiles({ readFiles: [], modifiedFiles: [] }), context);
     const input = vi.mocked(runCompactionStateUpdate).mock.lastCall![0];

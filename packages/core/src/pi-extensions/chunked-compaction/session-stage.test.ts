@@ -44,6 +44,22 @@ describe('compaction fork selected context', () => {
     expect(f.refreshContext).toHaveBeenCalledOnce();
   });
 
+  it('stops an exhausted retry before invoking the stream', async () => {
+    const f = fixture('recorded', 5_000);
+    const onContextExhausted = vi.fn();
+    const onStreamInvoked = vi.fn();
+    await expect(runCompactionSessionStage({
+      session: f.session, prompt: 'stage prompt', options: { maxTokens: 100 },
+      followUps: [{ role: 'user', content: 'x'.repeat(60_000), timestamp: 5 }],
+      onContextExhausted, onStreamInvoked,
+      selection: { originalPrefix: { messages: f.source }, firstKeptMessageIndex: 1, region: 'before-cut' },
+    })).rejects.toThrow('context is exhausted');
+    expect(onContextExhausted).toHaveBeenCalledOnce();
+    expect(onStreamInvoked).not.toHaveBeenCalled();
+    expect(f.stream).not.toHaveBeenCalled();
+    expect(f.branch).toHaveBeenCalledWith('leaf');
+  });
+
   it('applies the shared selected-context estimate to the existing SDK output clamp', async () => {
     const f = fixture('recorded', 5_000);
     f.source[0].content = '日本語の作業内容。'.repeat(100);

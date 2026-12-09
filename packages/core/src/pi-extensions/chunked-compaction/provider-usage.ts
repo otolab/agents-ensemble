@@ -11,11 +11,12 @@ export interface CompactionProviderUsage {
 }
 
 /** Sum only observed fields; completeness explicitly distinguishes partial runs. */
-export function aggregateCompactionProviderUsage(stages: readonly { usage?: CompactionProviderUsage }[]): (CompactionProviderUsage & { startedStages: number; observedStages: number; allStartedStagesReported: boolean }) | undefined {
-  const observed = stages.flatMap(stage => stage.usage ? [stage.usage] : []);
+export function aggregateCompactionProviderUsage(stages: readonly { usage?: CompactionProviderUsage; streamInvoked?: boolean }[]): (CompactionProviderUsage & { startedStages: number; observedStages: number; allStartedStagesReported: boolean }) | undefined {
+  const started = stages.filter(stage => stage.streamInvoked !== false);
+  const observed = started.flatMap(stage => stage.usage ? [stage.usage] : []);
   if (!observed.length || observed.some(item => item.inputSemantics !== observed[0]!.inputSemantics)) return undefined;
   const result: CompactionProviderUsage & { startedStages: number; observedStages: number; allStartedStagesReported: boolean } = {
-    inputSemantics: observed[0]!.inputSemantics, startedStages: stages.length, observedStages: observed.length, allStartedStagesReported: observed.length === stages.length,
+    inputSemantics: observed[0]!.inputSemantics, startedStages: started.length, observedStages: observed.length, allStartedStagesReported: observed.length === started.length,
   };
   for (const key of ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
     if (observed.every(item => item[key] !== undefined)) result[key] = observed.reduce((total, item) => total + item[key]!, 0);
@@ -64,10 +65,19 @@ export function createCompactionProviderUsageObserver(): {
       } else if (model.api === 'anthropic-messages') {
         const data = raw.type === 'message_start' ? record(record(raw.message)?.usage)
           : raw.type === 'message_delta' ? record(raw.usage) : undefined;
-        if (!data) return;
+        if (!data) {
+          if (raw.type === 'message_delta' && record(raw.delta)?.stop_reason && usage) delete usage.outputTokens;
+          return;
+        }
         const next = usage ?? { inputSemantics: 'noncache' as const };
         set(next, 'inputTokens', data.input_tokens);
-        set(next, 'outputTokens', data.output_tokens);
+        // message_start output is an initial count, not a completed output.
+        if (raw.type === 'message_delta') {
+          set(next, 'outputTokens', data.output_tokens);
+          set(next, 'reasoningTokens', record(data.output_tokens_details)?.thinking_tokens);
+          const delta = record(raw.delta);
+          if (delta?.stop_reason && count(data.output_tokens) === undefined) delete next.outputTokens;
+        }
         set(next, 'cacheReadTokens', data.cache_read_input_tokens);
         set(next, 'cacheWriteTokens', data.cache_creation_input_tokens);
         usage = next;
