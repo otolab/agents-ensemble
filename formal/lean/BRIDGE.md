@@ -16,6 +16,8 @@
 
 `AuthorityRequiresDecision` は未許可から許可への変化に独立の判断を求める上部条件である。`exampleSafety` はこれを含む上部条件を例示 `Step` の更新から示す。任意 relation では `unauthorizedAcrossRun` / `noStartWithoutDecision` が上部条件を前提に判断なしの開始を排除し、`observationGrantViolatesSafety` / `lateGrantViolatesSafety` が指摘された権限獲得を含む relation の不適合を示す。`decisionEnablesResumeWitness` は別の判断を含む開始経路を示す。判断の実行主体・妥当性と runtime への接続は **unmapped**。`retainedUntilInbox` は任意 relation が保持条件を満たすという前提の下で有限実行を扱う。`unknownAcrossRun` は例示 relation の根拠なし有限実行に限る。`exampleOutcomeRecoveryPossible` は受理 event を選べる例示 relation の可能性であり、環境の進行保証ではない。有限 witness は commit 前後の停止、観測欠落、旧 send 応答、再停止、handoff 拒否後の受理、別途与えた権限を示すが、特定の ID の生成・保存、provider の生死、live authority の妥当性を証明しない。
 
+`Bridges/ConductorRestoreComparison.lean` の before-start 候補は、caller が渡した identity と ledger の view を再 snapshot する局所性質を示す。実際に世代をまたいで unknown attempt の同一性と budget を保存・復元する仕組み、正規 restore と Flow への接続は **unmapped**。候補の値の保持を、永続保存や実復元の成功とは読まない。
+
 `outbox` は inbox commit 前の回収責務を表す一件の意味上の view であり、物理 outbox の削除・ack は意味しない。`inbox` も commit の view である。これらの実状態からの射影は未定義。`logicalSession` / `AttemptKey` / `Outcome.origin` は対象を区別する抽象名で、実 ID の一意性や開始時から全 child を識別できる前提ではない。論理 Issue session の名前を復元時に得て照合できること自体は **unmapped**。旧 worker outcome と旧 conductor send result は別で、例示 relation の旧 send 観測 stutter は committed outcome の破棄を許すものではない。inbox commit 後の ack / 明示 discard、観測した send success の未 ack crash、複数 outcome の同時進行、provider 停止 / 継続自体はこの view では扱わない。保存順序や不明時の全体停止も選んでいない。counter の不一致は[既報](https://github.com/otolab/agents-ensemble/issues/1031#issuecomment-7407640364)の別問題として残す。
 
 ## shutdown と conductor 下部（#1079）

@@ -2,7 +2,7 @@
 
 ## 対象と読み方
 
-基準は `31dfadc8` の `formal/lean/Ensemble/ToBe/ConductorRestore.lean`（R）と `ConductorGateTrace.lean`（G）。HEAD は #1127 merge `8617d17e`。行番号は基準 revision のもの。各表はソースに明示された最上位の `abbrev` / `inductive` / `structure` / `def` / `theorem` を列挙する。構造体 field や deriving による自動生成宣言は数えない。定理のうち任意入力を対象とするものを「一般」、固定 seed / trace のものを「例」と表す。定義も固定例を組み立てるものは「例の定義」とした。
+基準は `31dfadc8` の `formal/lean/Ensemble/ToBe/ConductorRestore.lean`（R）と `ConductorGateTrace.lean`（G）。現行配置の調査基点は #1127 merge `8617d17e`。行番号は基準 revision のもの。各表はソースに明示された最上位の `abbrev` / `inductive` / `structure` / `def` / `theorem` を列挙する。構造体 field や deriving による自動生成宣言は数えない。定理のうち任意入力を対象とするものを「一般」、固定 seed / trace のものを「例」と表す。定義も固定例を組み立てるものは「例の定義」とした。
 
 分類は **保持**（同じ対象・性質の純粋候補）、**限定・変更**（同名・類似名でも入力や対象が変わったもの）、**退役**（旧対象自体がなく、元の主張は現行にない）。「限定・変更」は旧 statement の同値や代替を意味しない。定義の補助的な再構成も対象変更として数える。
 
@@ -119,7 +119,7 @@ git show 31dfadc8:formal/lean/Ensemble/ToBe/ConductorGateTrace.lean
 
 ### 歴史記録の「現行」4定理
 
-`RestoreInvariant1127.md` の表にある「現行」の4定理は、inq14 当時の旧 helper に関する記述であり、HEAD の現行ではない。4件とも旧 state / writer を対象とする。result の2件は `24c3fbed` で旧 result writer とともに削除され、start の2件は `d40ecf1a` で旧 start writer とともに削除された。start の2件は H の個別表にあり、result の2件も同じ H の旧 result writer 退役に含まれる。正規 result が `nextAttempt` / `completed` を保つという別の性質に読み替えない。基準 source の statement と proof は R 456–549 行で確認できる。最終状態と整合するよう、同文書の表現を修正する必要がある。
+`RestoreInvariant1127.md` の表にある「現行」の4定理は、inq14 当時の旧 helper に関する記述であり、HEAD の現行ではない。4件とも旧 state / writer を対象とする。result の2件は `24c3fbed` で旧 result writer とともに削除され、start の2件は `d40ecf1a` で旧 start writer とともに削除された。start の2件は H の個別表にあり、result の2件も同じ H の旧 result writer 退役に含まれる。正規 result が `nextAttempt` / `completed` を保つという別の性質に読み替えない。基準 source の statement と proof は R 456–549 行で確認できる。同文書の表現は、この後の退役を反映するよう訂正した。
 
 ## G: 退役 — V / G / S / L（63件）
 
@@ -193,4 +193,4 @@ git show 31dfadc8:formal/lean/Ensemble/ToBe/ConductorGateTrace.lean
 
 ## 調査の限界
 
-この表は旧 Lean の宣言・statement と #1127 の承認済み退役方針・現行ソースの静的照合であり、旧と正規の一般同値、runtime 到達、実 durable 保存や provider 停止を証明しない。実際の世代間復元は未接続。`RestoreInvariant1127.md` の「現行」表現は別途追随が必要で、この表はそれ自体を修正しない。
+この表は旧 Lean の宣言・statement と #1127 の承認済み退役方針・現行ソースの静的照合であり、旧と正規の一般同値、runtime 到達、実 durable 保存や provider 停止を証明しない。実際の世代間復元は未接続。
