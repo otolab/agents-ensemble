@@ -182,8 +182,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.legacyStepPreservesBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreBeforeStartAgainPreservesHold

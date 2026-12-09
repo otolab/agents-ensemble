@@ -82,12 +82,11 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hMatch : expected.isNone || expected == some id <;>
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
-/-- 残存する旧 event に限り、availability と hold の更新入力以外では
+/-- 残存する旧 event に限り、availability の更新入力以外では
 attention / gates / discard / started marker 以外を保つ。正規 inbox event はこの型に含まれない。 -/
 theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
-    (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
-    (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
+    (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success) :
     { (step s event).1.canonical with
       attentionAttempt := s.canonical.attentionAttempt
       unrepresentedStarted := s.canonical.unrepresentedStarted
@@ -108,7 +107,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
               s.canonical.unrepresentedStarted :=
             congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s none)
           simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s none
-      | setDispatchHold enabled => exact False.elim (hHold enabled rfl)
   | recoveryConfirm expected =>
       have hi : (stepRecoveryConfirm s expected).1.canonical.inbox = s.canonical.inbox :=
         congrArg (fun c => c.inbox) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
@@ -148,20 +146,13 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
   | tick time => simp [step]
   | shutdown => simp [step]
 
-/-- hold 操作も availability を保持し、他の非 availability 入力と同じである。 -/
+/-- availability 入力以外の旧 event は availability を保持する。 -/
 theorem otherEventsPreserveAvailability (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success) :
     (step s event).1.available = s.available := by
-  by_cases ht : event = .operation (.setDispatchHold true)
-  · subst event; simp [step]
-  by_cases hf : event = .operation (.setDispatchHold false)
-  · subst event; simp [step]
-  have hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled) := by
-    intro enabled
-    cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic)
 
 /-- 旧 event は共有 budget ledger を変更しない。正規 event の受理保証ではない。 -/
 theorem legacyStepPreservesBudget (s : State) (event : Event) :
@@ -177,20 +168,14 @@ theorem legacyStepPreservesBudget (s : State) (event : Event) :
   by_cases ha : ∃ attempt success, event = .automaticReconnectAvailability attempt success
   · obtain ⟨attempt, success, rfl⟩ := ha
     simp [step]
-  by_cases hh : ∃ enabled, event = .operation (.setDispatchHold enabled)
-  · obtain ⟨enabled, rfl⟩ := hh
-    rfl
   have hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success := by
     intro attempt success heq
     exact hr ⟨attempt, success, heq⟩
   have hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success := by
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
-  have hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled) := by
-    intro enabled heq
-    exact hh ⟨enabled, heq⟩
   exact congrArg (fun c => c.inbox.budget)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic)
 
 /-- before-start 試作は live budget を更新せず、正規 restore とは別。 -/
 theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
@@ -200,24 +185,8 @@ theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
       snapshot.core.canonical.inbox.budget := by
   rfl
 
-/-- 旧 hold 入口は正規 setter を使い、正規 held を変更しない。 -/
-theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
-    (step s (.operation (.setDispatchHold enabled))).1.canonical =
-        { s.canonical with hold := ConductorTransitionContract.setHold s.canonical.hold enabled } ∧
-      (step s (.operation (.setDispatchHold enabled))).1.canonical.hold.held =
-        s.canonical.hold.held ∧
-      (step s (.operation (.setDispatchHold enabled))).2 = [] := by
-  simp [step, ConductorTransitionContract.setHold]
-
-/-- 同じ setter の state だけの等式。正規 event の action を旧 effect と同一視しない。 -/
-theorem holdSetterStateAgrees (s : State) (enabled : Bool) :
-    (step s (.operation (.setDispatchHold enabled))).1.canonical =
-      (ConductorTransitionContract.stepConductor s.canonical (.holdSet enabled)).state := by
-  rfl
-
-/-- hold 操作以外は正規 hold 全体を変更しない。 -/
-theorem otherEventsPreserveHold (s : State) (event : Event)
-    (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
+/-- 残存旧 event は正規 hold 全体を変更しない。 -/
+theorem otherEventsPreserveHold (s : State) (event : Event) :
     (step s event).1.canonical.hold = s.canonical.hold := by
   by_cases hr : ∃ attempt success, event = .reconnectResult attempt success
   · obtain ⟨attempt, success, rfl⟩ := hr
@@ -237,7 +206,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic)
 
 /-- before-start 試作は正規 hold を保持する。 -/
 theorem beforeStartPreservesHold (snapshot : DurableSnapshot)
@@ -301,7 +270,6 @@ private def unstarted : State :=
   (.reconnectResult 0 true)).1.available
 #guard !(step unavailable (.operation .recoveryContinue)).1.available
 #guard !(step unavailable (.recoveryConfirm none)).1.available
-#guard !(step unavailable (.operation (.setDispatchHold true))).1.available
 #guard !(step unavailable (.schedule mixedRecoverySelection)).1.available
 #guard !(step unavailable (.sendStarted 9)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available

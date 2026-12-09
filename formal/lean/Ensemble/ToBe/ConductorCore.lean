@@ -34,7 +34,6 @@ abbrev Time := Ensemble.Flow.Time
 inductive Operation where
   | reconnect
   | recoveryContinue
-  | setDispatchHold (enabled : Bool)
   deriving DecidableEq
 
 /-- send の由来は下部の共有する分類を参照する。 -/
@@ -1018,9 +1017,6 @@ def step (s : State) : Event → State × List Effect
       stepRecoveryConfirm s none
   | .recoveryConfirm expectedAttemptId =>
       stepRecoveryConfirm s expectedAttemptId
-  | .operation (.setDispatchHold enabled) =>
-      ({ s with canonical := { s.canonical with
-          hold := ConductorTransitionContract.setHold s.canonical.hold enabled } }, [])
   | .schedule selection =>
       if selectionEligible s selection then
         let attempt := s.nextAttempt
@@ -1611,8 +1607,6 @@ theorem activeSendLeasePreserved
           exact ⟨started, by simp [step, hLease]⟩
       | recoveryContinue =>
           exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
-      | setDispatchHold enabled =>
-          exact ⟨started, by simp [step, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
       exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
   | schedule nextSelection =>
@@ -2396,10 +2390,6 @@ theorem coreBatchHistoryInvariant_preserved
               s.batchHistory :=
             (stepRecoveryConfirmPreservesCoreAttemptView s none).2.2.1
           exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | setDispatchHold enabled =>
-          have hNext : (step s (.operation (.setDispatchHold enabled))).1.batchHistory =
-              s.batchHistory := by simp [step]
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
   | schedule selection =>
       by_cases hEligible : selectionEligible s selection
       · have hNext : (step s (.schedule selection)).1.batchHistory =
@@ -2561,8 +2551,6 @@ theorem coreBatchAttemptInvariant_preserved
             (step s (.operation .recoveryContinue)).1 hInvariant
             (by simpa [step] using hHistory)
             hLast hCompleted hNext hActive
-      | setDispatchHold enabled =>
-          simpa [step, CoreBatchAttemptInvariant, AttemptLedgerBelow] using hInvariant
   | recoveryConfirm expectedAttemptId =>
       rcases stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId with
         ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
@@ -2846,8 +2834,6 @@ theorem coreAttemptView_preservedBeforeSendStarted
           simp [step, hLease]
       | recoveryContinue =>
           simp [step, stepRecoveryConfirm, hLease]
-      | setDispatchHold enabled =>
-          simp [step]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, hLease]
   | schedule nextSelection =>
@@ -3264,7 +3250,6 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
       cases op with
       | reconnect => simp [step, observations, hLease]
       | recoveryContinue => simp [step, stepRecoveryConfirm, observations, hLease]
-      | setDispatchHold enabled => simp [step, observations]
   | recoveryConfirm expectedAttemptId =>
       simp [step, stepRecoveryConfirm, observations, hLease]
   | schedule nextSelection =>
@@ -3418,12 +3403,6 @@ theorem pendingChangeHasObservation
             simpa [step] using
               congrFun
                 (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
-          exact (hChanged hSame).elim
-      | setDispatchHold enabled =>
-          have hSame :
-              (step s (.operation (.setDispatchHold enabled))).1.items id =
-                s.items id := by
-            simp [step]
           exact (hChanged hSame).elim
   | recoveryConfirm expectedAttemptId =>
       have hSame :
@@ -3672,19 +3651,18 @@ theorem noEventLoss (initial : State → Prop) : CoreNoEventLoss initial := by
   exact pendingPreservedAlongRun s t trace id kind hrun hPending hNoDispatch hNoDiscard
 
 /--
-conductor の recovery / dispatch-hold / reconnect 操作について、Flow の
-`CoreReleaseIndependent` が要求する該当 field の独立性を検査する。operator 専用操作は
-別 core の対象なので、この述語には含めない。
+残存旧 recovery / reconnect 操作の field 独立性を検査する。旧 hold 入口は退役したため、
+Flow の hold 解除や operator 専用操作はこの述語に含めない。
 -/
 def CoreReleaseIndependent : Prop :=
   ∀ s t obs op,
     transition s (.operation op) obs t →
-    (op = .recoveryContinue ∨ op = .reconnect ∨ op = .setDispatchHold false) →
+    (op = .recoveryContinue ∨ op = .reconnect) →
     let before := projectState s
     let after := projectState t
     after.retry = before.retry ∧
     after.frozen = before.frozen ∧
-    (op ≠ .setDispatchHold false → after.held = before.held) ∧
+    after.held = before.held ∧
     (op ≠ .reconnect →
       after.lease = before.lease ∧
       after.pendingReconnects = before.pendingReconnects) ∧
@@ -3693,11 +3671,6 @@ def CoreReleaseIndependent : Prop :=
       after.conversationHold = before.conversationHold ∧
       after.dispatchHold = before.dispatchHold ∧
       after.available = before.available) ∧
-    (op = .setDispatchHold false →
-      after.reportHold = before.reportHold ∧
-      after.conversationHold = before.conversationHold ∧
-      after.available = before.available ∧
-      after.attention = before.attention) ∧
     (op = .reconnect →
       after.reportHold = before.reportHold ∧
       after.conversationHold = before.conversationHold ∧
@@ -4643,7 +4616,7 @@ theorem projectedCompletedSingletonDispatchSatisfiesFlowProperty :
   refine ⟨attempt, ?_⟩
   simp [hObs, hCoreObs]
 
-/-- conductor の recovery / dispatch-hold / reconnect 操作は対象外 field を保つ。 -/
+/-- 残存旧 recovery / reconnect 操作は対象外 field を保つ。 -/
 theorem releaseIndependent : CoreReleaseIndependent := by
   intro s t obs op hstep hop
   cases op with
@@ -4668,14 +4641,6 @@ theorem releaseIndependent : CoreReleaseIndependent := by
             simp [projectState, stepRecoveryConfirm, hActive, hAttention]
       | some active =>
           simp [projectState, stepRecoveryConfirm, hActive]
-  | setDispatchHold enabled =>
-      have hfalse : enabled = false := by
-        simpa using hop
-      subst enabled
-      simp [transition, step] at hstep
-      rcases hstep with ⟨rfl, _⟩
-      simp [projectState, State.attention, State.attentionAttemptId]
-
 /-- RecoveryPossible の境界調査に使う通常 batch 選択。 -/
 def recoveryPossibleProbeSelection : Selection :=
   ⟨[7], .scheduled, 7, none⟩
@@ -4943,7 +4908,6 @@ theorem automaticReconnectAvailabilityUpdatesUncorrelated
 /-- 旧 core に残る recovery 入力。退役した result は含まず、Flow 全体との対応ではない。 -/
 def CoreRecoveryEvent : Event → Prop
   | .operation .reconnect | .operation .recoveryContinue
-  | .operation (.setDispatchHold false)
   | .reconnectResult _ _ | .tick _ => True
   | _ => False
 
@@ -4971,12 +4935,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
           simp [step, hLease, hPending]
       | recoveryContinue =>
           simp [step, stepRecoveryConfirm, hLease, hPending]
-      | setDispatchHold enabled =>
-          cases enabled with
-          | false =>
-              simp [step, hLease, hPending]
-          | true =>
-              simp [CoreRecoveryEvent] at hRecovery
   | recoveryConfirm expectedAttemptId =>
       simp [CoreRecoveryEvent] at hRecovery
   | schedule scheduled =>
