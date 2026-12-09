@@ -2,6 +2,8 @@
 
 この文書と `BatchRecovery.lean` は、delivery-unknown となった logical batch を同じ ID・member で再送開始する抽象契約を記述する。根拠は Issue #918、accepted ADR 0088 §4、#855 の Flow property である。
 
+> **旧 relation の範囲:** 本文の unknown-only source や通常 failed 後の no-replay は ADR 0098 / 0099 を含まない。#1117 の reconnect / interrupt の照合では [`DispatchRecovery.lean`](DispatchRecovery.lean) を入口とし、この旧禁止を同じ新経路に同時に課さない。維持する既存条件と未接続は [上部スライスの対応表](README.md) を参照。本文は旧 relation の説明として残す。
+
 ## 抽象 send-start と既存 schedule
 
 既存の `Event.schedule`、`ScheduledDispatches`、`SchedulerFair`、`HoldExemptDelivered`、`ReconnectResumes` は変更していない。これらはこれまでどおり schedule と dispatch observation の関係を表す。ADR 0087 が候補とする concrete selection / send-start への refinement も、この変更では証明しない。
