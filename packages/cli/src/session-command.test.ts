@@ -454,50 +454,7 @@ describe('ensemble session commands', () => {
   });
 
   it('shows the Issue 650 reconnect gap without inventing a transcript pair', async () => {
-    const fixturePath = fileURLToPath(
-      new URL('../test/fixtures/session-650-reconnect-gap.json', import.meta.url),
-    );
-    const fixture = JSON.parse(await readFile(fixturePath, 'utf8')) as {
-      summary: {
-        agentId: string;
-        issueUrl: string;
-        repoRoot: string;
-        startedAt: number;
-        durationMs: number;
-        sendCount: number;
-        lastRunStatus: string;
-        lastError: { message: string };
-      };
-      providerHistory: Array<{
-        sendCount: number;
-        dispatchSource: string;
-        completedAt: number;
-        inbound: string;
-        response: string;
-      }>;
-      harnessLog: string[];
-    };
-    const backendStatus = 'error\u202e\u2066';
-    fixture.summary.lastRunStatus = backendStatus;
-    fixture.harnessLog = fixture.harnessLog.map((line) =>
-      line.replace('status=error', `status=${backendStatus}`),
-    );
-    conductorAgentId = fixture.summary.agentId;
-    await writeResumeStore({ issueUrl: fixture.summary.issueUrl });
-    await writePiHistory(fixture.providerHistory);
-
-    const summaryPath = join(tempRoot, 'session-summary.json');
-    const harnessLogPath = join(tempRoot, 'harness.log');
-    await writeFile(
-      summaryPath,
-      `${JSON.stringify(
-        { ...fixture.summary, repoRoot },
-        null,
-        2,
-      )}\n`,
-      'utf8',
-    );
-    await writeFile(harnessLogPath, `${fixture.harnessLog.join('\n')}\n`, 'utf8');
+    const { summaryPath, harnessLogPath } = await writeReconnectGapFixture();
 
     const result = runCli([
       'session',
@@ -629,6 +586,10 @@ describe('ensemble session commands', () => {
     );
     expect(text.stdout).toContain('sendCount=99');
     expect(text.stdout).toContain('raw transcript に未対応 entry があるか');
+  });
+
+  it('shows the Issue 650 reconnect gap without optional summary sources', async () => {
+    const { harnessLogPath } = await writeReconnectGapFixture();
 
     const withoutOptionalSources = runCli([
       'session',
@@ -638,6 +599,7 @@ describe('ensemble session commands', () => {
       repoRoot,
       '--json',
     ]);
+    expect(withoutOptionalSources.status).toBe(0);
     const withoutSummary = JSON.parse(withoutOptionalSources.stdout);
     expect(withoutSummary.sources).toMatchObject({
       sessionSummary: { status: 'not-provided' },
@@ -661,6 +623,7 @@ describe('ensemble session commands', () => {
       harnessLogPath,
       '--json',
     ]);
+    expect(logWithoutSummary.status).toBe(0);
     const unboundedLog = JSON.parse(logWithoutSummary.stdout);
     expect(unboundedLog.sendTimeline).toMatchObject([
       {
@@ -948,21 +911,35 @@ describe('ensemble session commands', () => {
         run.clone === 'A'
           ? exportedSummaryPath
           : summaryPaths.get(run.clone)!;
-      const result = runCli([
-        'session',
-        'timeline',
-        conductorAgentId,
-        '--repo-root',
-        cloneBRoot,
-        '--issue-url',
-        fixture.issueUrl,
-        '--summary',
-        summaryPath,
-        '--json',
-      ]);
-
-      expect(result.status).toBe(0);
-      const output = JSON.parse(result.stdout);
+      let stdout: string;
+      if (run.clone === 'A') {
+        const result = runCli([
+          'session',
+          'timeline',
+          conductorAgentId,
+          '--repo-root',
+          cloneBRoot,
+          '--issue-url',
+          fixture.issueUrl,
+          '--summary',
+          summaryPath,
+          '--json',
+        ]);
+        expect(result.status).toBe(0);
+        stdout = result.stdout;
+      } else {
+        const result = await runTimelineInProcess(conductorAgentId, {
+          repoRoot: cloneBRoot,
+          issueUrl: fixture.issueUrl,
+          summary: summaryPath,
+          json: true,
+        });
+        expect(result.didExit).toBe(false);
+        expect(result.errors).toEqual([]);
+        expect(result.output).toHaveLength(1);
+        stdout = result.output[0];
+      }
+      const output = JSON.parse(stdout);
       expect(output.session.repoRoot).toBe(cloneBRoot);
       expect(output.sources.sessionSummary).toMatchObject({
         status: 'available',
@@ -3104,6 +3081,54 @@ describe('ensemble session commands', () => {
       sendCount: 1,
       dispatchSource: 'operator',
     });
+  }
+
+  async function writeReconnectGapFixture() {
+    const fixturePath = fileURLToPath(
+      new URL('../test/fixtures/session-650-reconnect-gap.json', import.meta.url),
+    );
+    const fixture = JSON.parse(await readFile(fixturePath, 'utf8')) as {
+      summary: {
+        agentId: string;
+        issueUrl: string;
+        repoRoot: string;
+        startedAt: number;
+        durationMs: number;
+        sendCount: number;
+        lastRunStatus: string;
+        lastError: { message: string };
+      };
+      providerHistory: Array<{
+        sendCount: number;
+        dispatchSource: string;
+        completedAt: number;
+        inbound: string;
+        response: string;
+      }>;
+      harnessLog: string[];
+    };
+    const backendStatus = 'error\u202e\u2066';
+    fixture.summary.lastRunStatus = backendStatus;
+    fixture.harnessLog = fixture.harnessLog.map((line) =>
+      line.replace('status=error', `status=${backendStatus}`),
+    );
+    conductorAgentId = fixture.summary.agentId;
+    await writeResumeStore({ issueUrl: fixture.summary.issueUrl });
+    await writePiHistory(fixture.providerHistory);
+
+    const summaryPath = join(tempRoot, 'session-summary.json');
+    const harnessLogPath = join(tempRoot, 'harness.log');
+    await writeFile(
+      summaryPath,
+      `${JSON.stringify(
+        { ...fixture.summary, repoRoot },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+    await writeFile(harnessLogPath, `${fixture.harnessLog.join('\n')}\n`, 'utf8');
+    return { summaryPath, harnessLogPath };
   }
 
   async function runTimelineInProcess(
