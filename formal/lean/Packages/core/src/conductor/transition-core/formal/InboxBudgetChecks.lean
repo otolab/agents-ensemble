@@ -139,4 +139,25 @@ def priorIdBudget : State := { fresh with budget := [(1, 3), (99, 4)] }
 def selectedPriorId := (step limit priorIdBudget (.select 1 [10])).1
 #guard budgetLookup selectedPriorId.budget 1 == 0 && budgetLookup selectedPriorId.budget 99 == 4
 
+-- 一時受理情報は同じ分岐で返す。空 effect や同一 state を拒否と混同しない。
+def detailedUnknown := stepDetailed limit initialStarted (.result 30 .unknown)
+#guard detailedUnknown.effects.isEmpty
+#guard detailedUnknown.accepted.isSome
+#guard match detailedUnknown.accepted with
+  | some (.result batch attempt .unknown) => batch.id == 2 && attempt.id == 30 && !attempt.invoked
+  | _ => false
+#guard (stepDetailed limit initialStarted (.result 30 .finished)).accepted.isNone
+def emptyState : State := {}
+def detailedRestore := stepDetailed limit emptyState (.restore [] [] false)
+#guard detailedRestore.state == emptyState && detailedRestore.effects.isEmpty
+#guard match detailedRestore.accepted with | some (.restore [] [] false) => true | _ => false
+#guard (stepDetailed limit budgetRestored (.restore [itemB] duplicateSame true)).accepted.isNone
+def detailedAck := stepDetailed limit ackState (.ackResult 1 true)
+#guard detailedAck.effects.isEmpty
+#guard match detailedAck.accepted with
+  | some (.ack batch true) => batch.id == 1 && batch.items == [10]
+  | _ => false
+#guard (stepDetailed limit ackState (.ackResult 99 true)).accepted.isNone
+#guard step limit ackState (.ackResult 1 true) == (detailedAck.state, detailedAck.effects)
+
 end ConductorTransitionContract.InboxBudgetChecks

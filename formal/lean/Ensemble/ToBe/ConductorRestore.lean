@@ -95,7 +95,7 @@ def SelectedUnknownBeforeStartBridge.budget (bridge : SelectedUnknownBeforeStart
 
 /--
 開始未観測 unknown を別 metadata として保持する旧候補 restore。
-`recordBatchStart` / `recordBatchResult` を呼ばず、Flow observation を捏造しないが、
+旧 `recordBatchStart` を呼ばず、Flow observation を捏造しないが、
 旧 core の active / stopped を更新する試作であり、純粋情報 helper ではない。
 正規 live budget と計上 key は変更しない。snapshot の永続保存や caller による分類・budget の
 正しさは前提であり、保証しない。
@@ -153,15 +153,13 @@ theorem restoreSelectedUnknownBeforeStartPreservesItem
       snapshot.core.items id := by
   simp [restoreSelectedUnknownBeforeStart]
 
-/-- 開始未観測 bridge は既存 batch history と send result を書き換えない。 -/
+/-- 開始未観測 bridge は既存 batch history と last attempt を書き換えない。 -/
 theorem restoreSelectedUnknownBeforeStartPreservesBatchLedger
     (snapshot : DurableSnapshot)
     (classification : snapshot.classification = .selectedUnknown)
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id)) :
     (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.batchHistory =
         snapshot.core.batchHistory ∧
-      (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.sendResults =
-        snapshot.core.sendResults ∧
       (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.lastAttempt =
         snapshot.core.lastAttempt := by
   simp [restoreSelectedUnknownBeforeStart]
@@ -257,24 +255,6 @@ theorem recordBatchStartPreservesNextAttempt
               simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
                 hCause, hSource, hRecord,
                 Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt]
-
-/-- batch result の ledger 更新は次の attempt ID を進めない。 -/
-theorem recordBatchResultPreservesNextAttempt
-    (s : CoreState) (batch : BatchId)
-    (attempt : Ensemble.ToBe.ConductorCore.AttemptId) (result : SendResult) :
-    (Ensemble.ToBe.ConductorCore.recordBatchResult s batch attempt result).nextAttempt =
-      s.nextAttempt := by
-  cases hRecord : s.batchHistory batch <;>
-    simp [Ensemble.ToBe.ConductorCore.recordBatchResult, hRecord]
-
-/-- unknown 結果の記録は completed attempt 集合を変えない。 -/
-theorem recordBatchResultUnknownPreservesCompleted
-    (s : CoreState) (batch : BatchId)
-    (attempt : Ensemble.ToBe.ConductorCore.AttemptId) :
-    (Ensemble.ToBe.ConductorCore.recordBatchResult s batch attempt .unknown).completed =
-      s.completed := by
-  cases hRecord : s.batchHistory batch <;>
-    simp [Ensemble.ToBe.ConductorCore.recordBatchResult, hRecord]
 
 /-- batch start の ledger 更新は completed attempt 集合を変えない。 -/
 theorem recordBatchStartPreservesCompleted

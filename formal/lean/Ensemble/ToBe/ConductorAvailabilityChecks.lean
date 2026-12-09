@@ -40,11 +40,6 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
       recordDispatchCausePreservesCanonical]
   all_goals split <;> simp_all
 
-@[simp] theorem recordBatchResultPreservesCanonical (s : State) (batch attempt : Nat)
-    (result : Ensemble.Vocabulary.SendResult) :
-    (recordBatchResult s batch attempt result).canonical = s.canonical := by
-  cases h : s.batchHistory batch <;> simp [recordBatchResult, h]
-
 /-- before-start 試作は snapshot の availability を保つ。 -/
 theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
@@ -257,10 +252,8 @@ private def unstarted : State :=
   (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
   (step unavailable .shutdown).1.available,
   (recordBatchStart unavailable mixedRecoverySelection 9).available,
-  (recordBatchResult unavailable 7 9 .unknown).available,
   (markDispatched unavailable [7] 9).available] ==
-  [true, true, false, true, false, false, false, false, false,
-    false, false]
+  [true, true, false, true, false, false, false, false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
 #guard initialState.canonical.agentAvailable

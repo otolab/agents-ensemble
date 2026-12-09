@@ -7,9 +7,9 @@ import «core».src.conductor.«transition-core».formal.Send
 
 旧 selection / schedule と未分類 result の実行入口は退役済み。残存 `sendStarted` は
 明示された旧未開始 lease を前提とし、正規 lease・phase と接続されていない。
-有限 trace の性質は残存旧 event に限る。Flow との対応は明示 reconnect、入力済み lease・
-ordered members・source・freshness 等を前提とする batch start、既存 ledger の結果更新に
-限る局所性質であり、正規実行受理や初期 state からの send lease 到達ではない。
+有限 trace の性質は残存旧 event に限る。Flow との対応は明示 reconnect と、入力済み
+lease・ordered members・source・freshness 等を前提とする batch start に限る局所性質であり、
+正規実行受理や初期 state からの send lease 到達ではない。旧 state の結果 writer は退役済み。
 process 再起動・durable restore、外部 send の実行や副作用、全 trace の refinement と
 公平性保存は検証しない。
 -/
@@ -155,7 +155,6 @@ structure State where
   lastAttempt : EventId → Option AttemptId
   lastDispatchCause : EventId → Option DispatchCause
   completed : AttemptId → Bool
-  sendResults : AttemptId → Option SendResult
   /-- process 内で保持する logical batch 履歴。durable restore は表さない。 -/
   batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
   nextAttempt : AttemptId
@@ -176,14 +175,14 @@ def State.active (s : State) : Option Active :=
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
-    (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
+    (completed : AttemptId → Bool)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
     ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
-       sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
+       batchHistory := batchHistory, nextAttempt := nextAttempt,
        now := now, stopped := stopped } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
@@ -200,13 +199,13 @@ def State.active (s : State) : Option Active :=
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
     (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
-    (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
+    (completed : AttemptId → Bool)
     (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool) :
     ({ activeMetadata := metadata, canonical := canonical, items := items,
        lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
-       sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
+       batchHistory := batchHistory, nextAttempt := nextAttempt,
        now := now, stopped := stopped } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
@@ -394,7 +393,6 @@ def initialState : State where
   lastAttempt := fun _ => none
   lastDispatchCause := fun _ => none
   completed := fun _ => false
-  sendResults := fun _ => none
   batchHistory := fun _ => none
   nextAttempt := 0
   now := 0
@@ -608,18 +606,6 @@ def markDispatched (s : State) (ids : List EventId) (attempt : AttemptId) : Stat
         lastAttempt := fun query => if query = id then some attempt else s.lastAttempt query
       }
       markDispatched next rest attempt
-
-/-- 完了した batch send の結果を Flow ledger に追記する。 -/
-def recordBatchResult (s : State) (batch : Ensemble.Vocabulary.BatchId)
-    (attempt : AttemptId) (result : SendResult) : State :=
-  match s.batchHistory batch with
-  | some record =>
-      { s with
-        batchHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory batch
-          (some (Ensemble.Shared.BatchLedger.recordBatchResult record attempt result))
-        completed := fun prior =>
-          s.completed prior || (prior = attempt && result = .completed) }
-  | none => s
 
 /-- batch 開始時に、各構成 item の dispatch cause を記録する。 -/
 def recordDispatchCause (s : State) (ids : List EventId) (cause : DispatchCause) : State :=
@@ -1317,48 +1303,6 @@ theorem operatorResendBatchSendStartedCorresponds
   · simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
       Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState]
 
-/--
-既存 logical ledger の結果更新と Flow の局所対応。record・全 member の状態・attempt
-履歴は明示的な入力条件であり、旧 result event や正規 inbox の全履歴を仮定しない。
-この等式は result の受理・実行・runtime 到達性を示さない。
--/
-theorem batchResultLedgerUpdateCorresponds
-    (s : State) (attempt : AttemptId) (result : SendResult)
-    (selection : Selection) (record : Ensemble.Vocabulary.BatchRecord)
-    (hRecord : s.batchHistory selection.batch = some record)
-    (hRecordId : record.id = selection.batch)
-    (recordAttemptsUnique : Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record)
-    (attemptLatest : Ensemble.Shared.BatchLedger.LastStartedBatchAttempt record attempt)
-    (membersLastAttempt : ∀ member, member ∈ record.members →
-      s.lastAttempt member.id = some attempt)
-    (membersDispatched : ∀ member, member ∈ record.members →
-      s.items member.id = some ⟨member.kind, .dispatched⟩)
-    (attemptNotCompleted : ¬ s.completed attempt)
-    (historyUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory) :
-    Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState s)
-      (.batchSendResult selection.batch attempt result) []
-      (Ensemble.Flow.batchSendResultState
-        (projectBatchLedgerState s) selection.batch record attempt result) ∧
-    projectBatchLedgerState (recordBatchResult s selection.batch attempt result) =
-      Ensemble.Flow.batchSendResultState
-        (projectBatchLedgerState s) selection.batch record attempt result := by
-  constructor
-  · apply Ensemble.Flow.BatchRecoveryStep.batchSendResult
-    · simpa [projectBatchLedgerState] using historyUnique
-    · exact hRecord
-    · exact hRecordId
-    · exact recordAttemptsUnique
-    · exact attemptLatest
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersLastAttempt member memberPresent
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersDispatched member memberPresent
-    · simpa [projectBatchLedgerState] using attemptNotCompleted
-  · cases result <;>
-      simp [projectBatchLedgerState, recordBatchResult, hRecord,
-        Ensemble.Flow.batchSendResultState]
-
 /-- operator input と worker を含む、結果不明後の同一 logical batch の例。 -/
 def mixedRecoveryMembers : List Ensemble.Vocabulary.BatchMember :=
   [⟨101, .operatorInput⟩, ⟨202, .worker⟩]
@@ -1384,7 +1328,6 @@ def mixedRecoveryReadyState : State where
     if id = 101 ∨ id = 202 then some 3 else none
   lastDispatchCause := fun _ => some .scheduled
   completed := fun _ => false
-  sendResults := fun _ => none
   batchHistory := fun batch => if batch = 7 then some mixedUnknownRecord else none
   nextAttempt := 4
   now := 0
@@ -2022,63 +1965,6 @@ theorem attemptLedgerBelow_recordBatchStart
     rw [hCompleted] at present
     exact Nat.lt_trans (completedBelow completed present) hAttemptLt
 
-/-- send result は attempt ID を保ち、成功 completion だけ既存 lease attempt を追加する。 -/
-theorem attemptLedgerBelow_recordBatchResult
-    (s : State) (batch : Ensemble.Vocabulary.BatchId) (attempt bound : AttemptId)
-    (result : SendResult) (hBelow : AttemptLedgerBelow s bound)
-    (hAttemptLt : attempt < bound) :
-    AttemptLedgerBelow (recordBatchResult s batch attempt result) bound := by
-  rcases hBelow with ⟨historyBelow, lastBelow, completedBelow⟩
-  refine ⟨?_, ?_, ?_⟩
-  · intro other found present entry entryPresent
-    by_cases hSame : other = batch
-    · subst other
-      cases hRecord : s.batchHistory batch with
-      | none =>
-          simp [recordBatchResult, hRecord] at present
-      | some record =>
-          simp [recordBatchResult, hRecord,
-            Ensemble.Shared.BatchLedger.setBatchRecord] at present
-          subst found
-          obtain ⟨previous, previousPresent, hAttempt, _hOrigin⟩ :=
-            Ensemble.Shared.BatchLedger.recordBatchResult_attempt_preimage
-              record attempt result entry entryPresent
-          have hPrevious := historyBelow batch record hRecord previous previousPresent
-          rw [hAttempt] at hPrevious
-          exact hPrevious
-    · cases hRecord : s.batchHistory batch with
-      | none =>
-          exact historyBelow other found (by simpa [recordBatchResult, hRecord] using present)
-            entry entryPresent
-      | some record =>
-          have oldPresent : s.batchHistory other = some found := by
-            simpa [recordBatchResult, hRecord,
-              Ensemble.Shared.BatchLedger.setBatchRecord, hSame] using present
-          exact historyBelow other found oldPresent entry entryPresent
-  · intro id recorded present
-    have hLast :
-        (recordBatchResult s batch attempt result).lastAttempt id =
-          s.lastAttempt id := by
-      cases hRecord : s.batchHistory batch <;>
-        simp [recordBatchResult, hRecord]
-    rw [hLast] at present
-    exact lastBelow id recorded present
-  · intro completed present
-    cases hRecord : s.batchHistory batch with
-    | none =>
-        exact completedBelow completed (by simpa [recordBatchResult, hRecord] using present)
-    | some record =>
-        have hOr :
-            s.completed completed = true ∨
-              (completed = attempt ∧ result = .completed) := by
-          simpa [recordBatchResult, hRecord, Bool.or_eq_true] using present
-        rcases hOr with hOld | ⟨rfl, hCompletedResult⟩
-        · exact completedBelow completed hOld
-        · cases result with
-          | completed => exact hAttemptLt
-          | failed => cases hCompletedResult
-          | unknown => cases hCompletedResult
-
 /-- start 記録が更新する各 batch record で attempt ID の一意性を保つ。 -/
 theorem recordBatchStart_preserves_historyUnique
     (s : State) (selection : Selection) (attempt : AttemptId)
@@ -2133,23 +2019,6 @@ theorem recordBatchStart_preserves_historyUnique
                   List.mem_map.mp hPresent
                 exact hFresh ⟨selection.batch, record, entry,
                   hRecord, hEntry, hAttempt⟩
-
-/-- result 記録は attempt ID を変えず、batch history の一意性を保つ。 -/
-theorem recordBatchResult_preserves_historyUnique
-    (s : State) (batch : Ensemble.Vocabulary.BatchId) (attempt : AttemptId)
-    (result : SendResult)
-    (hUnique : Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory) :
-    Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique
-      (recordBatchResult s batch attempt result).batchHistory := by
-  cases hRecord : s.batchHistory batch with
-  | none =>
-      simpa [recordBatchResult, hRecord] using hUnique
-  | some record =>
-      simp only [recordBatchResult, hRecord]
-      apply Ensemble.Shared.BatchLedger.setBatchRecord_preserves_unique
-      · exact hUnique
-      · exact Ensemble.Shared.BatchLedger.recordBatchResult_preserves_unique_attempt_ids
-          record attempt result (hUnique batch record hRecord)
 
 /-- batch history が同じなら、record 内 attempt 一意性も移る。 -/
 theorem coreBatchHistoryInvariant_ofHistoryEq
