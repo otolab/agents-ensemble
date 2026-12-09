@@ -1294,6 +1294,17 @@ def step (s : State) : Event → State × List Effect
   | .tick time => ({ s with now := time }, [])
   | .shutdown => ({ s with stopped := true }, [])
 
+/- 旧入力だけの有限例: 旧予算は正規 batch がないまま 1 単位になりうる。
+   実行時到達性や両 step の対応を述べるものではない。 -/
+private def budgetOwnershipSelection : Selection := ⟨[17], .scheduled, 7, none⟩
+private def budgetOwnershipAccepted := (step initialState (.arrival .worker 17)).1
+private def budgetOwnershipScheduled :=
+  (step budgetOwnershipAccepted (.schedule budgetOwnershipSelection)).1
+private def budgetOwnershipStarted := (step budgetOwnershipScheduled (.sendStarted 0)).1
+#guard selectionEligible budgetOwnershipAccepted budgetOwnershipSelection
+#guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 1
+#guard budgetOwnershipStarted.canonical.inbox.batches.isEmpty
+
 /--
 matching sendStarted の先頭観測に selection の全 tag を残し、個別 Flow observation は
 同じ ID / attempt の順で射影される。

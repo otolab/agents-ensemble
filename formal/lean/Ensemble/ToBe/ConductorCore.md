@@ -13,6 +13,7 @@
 | `State.attention` / `State.attentionAttemptId` | 両旧保存欄・writer を削除。正規 `canonical.attentionAttempt` が唯一の所在で、旧名は `isSome` と Option の読み取り accessor。旧 result 入口は inq-9 で退役済み（下記）。 |
 | `State.pendingDiscard` | 旧保存欄・直接 writer を削除。正規 `canonical.inbox.discard` が唯一の所在で、旧名は batch / reason を旧語彙に写す reader。gate / batch の整合や受理一致は未主張（下記）。 |
 | `State.stopGates` | 旧保存欄・直接 writer を削除。正規 `canonical.inbox.gates` が唯一の所在で、旧名は順序・重複を保持する reader。gate event の受理は未統合（下記）。 |
+| `State.autoSendBudgetUnits` / `recordAutomaticBudgetUnit` | **未移管**。旧 total 関数と正規 batch 内 `units` の表現域が異なり、restore writer も残る（下記）。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
@@ -110,7 +111,15 @@ git archive c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b formal/lean | tar -x -C "$t
 
 ### stop gate 列の所有移管（実行受理は未統合）
 
-旧 `State.stopGates` 保存欄と旧 gate / restore 試作内の直接 record writer を削除し、`canonical.inbox.gates` を唯一の保存先とした。旧名は正規列を `StopGate.ofGate` で読む reader、`withStopGates` は既存の旧純粋更新結果を正規欄へ写す。batch と理由は可逆であり、`State.stopGates_withStopGates` / `stopGates_readBack` は任意列の順序と重複を含む往復を証明する。旧 gate の add / ack / discard と restore の分岐条件、旧 action・観測は変えていない。正規 step は重ねて実行せず、batch・phase・membership・外部成功を生成しない。旧局所更新 helper の結果は正規欄にだけ保存する。\n\n移管前の旧初期 state → `sizePreflightBlocked 8` では旧 gate は `[⟨8, sizeBlocked⟩]`、正規 gate は空だった。移管後は正規 gate に `[⟨8, size⟩]` が設定される。移管前は両欄が任意に異なりえたが、その組を一欄化後は表せない。この旧 Lean モデルの有限到達例は runtime 到達性ではない。旧の gate local observation と guards の保持と、移行容器に対する「正規 gate は不変」補助保証の喪失を区別する。`inboxGatePreservesCanonicalExceptGatesAndDiscard` / `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` はそれぞれ残る正規欄の保持を述べる。\n\n旧と正規の batch / phase / membership による受理規則は**未統合**。`inq10` は確認中であり、この欄の移管は新受理の承認や実装ではない。上記 `.ready` の size / discard の合成反例は引き続き成立する。正規 gate 列に旧入力が書き込まれても正規 batch・phase・pending との整合を主張しない。availability / hold 個別保持と旧 gate の局所定理を維持し、一般 TS / Lean 同値や Flow refinement は未証明。\n\n### 残る移行（#1127 は継続）
+旧 `State.stopGates` 保存欄と旧 gate / restore 試作内の直接 record writer を削除し、`canonical.inbox.gates` を唯一の保存先とした。旧名は正規列を `StopGate.ofGate` で読む reader、`withStopGates` は既存の旧純粋更新結果を正規欄へ写す。batch と理由は可逆であり、`State.stopGates_withStopGates` / `stopGates_readBack` は任意列の順序と重複を含む往復を証明する。旧 gate の add / ack / discard と restore の分岐条件、旧 action・観測は変えていない。正規 step は重ねて実行せず、batch・phase・membership・外部成功を生成しない。旧局所更新 helper の結果は正規欄にだけ保存する。\n\n移管前の旧初期 state → `sizePreflightBlocked 8` では旧 gate は `[⟨8, sizeBlocked⟩]`、正規 gate は空だった。移管後は正規 gate に `[⟨8, size⟩]` が設定される。移管前は両欄が任意に異なりえたが、その組を一欄化後は表せない。この旧 Lean モデルの有限到達例は runtime 到達性ではない。旧の gate local observation と guards の保持と、移行容器に対する「正規 gate は不変」補助保証の喪失を区別する。`inboxGatePreservesCanonicalExceptGatesAndDiscard` / `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` はそれぞれ残る正規欄の保持を述べる。\n\n旧と正規の batch / phase / membership による受理規則は**未統合**。`inq10` は確認中であり、この欄の移管は新受理の承認や実装ではない。上記 `.ready` の size / discard の合成反例は引き続き成立する。正規 gate 列に旧入力が書き込まれても正規 batch・phase・pending との整合を主張しない。availability / hold 個別保持と旧 gate の局所定理を維持し、一般 TS / Lean 同値や Flow refinement は未証明。\n\n### budget 保存欄の調査（移管未完了）
+
+旧 `autoSendBudgetUnits : BatchId → Nat` は正規 batch の存在に関わらず任意 ID を読め、旧 `recordAutomaticBudgetUnit` は scheduled / restartRecovery の matching `sendStarted` で対象 ID に 1 を加える。明示 resend は加算しない。旧 selection は自動経路で `units < 3` を要求する。一方、正規 `InboxBudget.Core.batches` は順序付き有限列で `units` は各 `Batch` の内側にあり、`findBatch` は最初の一致を選び、`replaceBatch` は同じ ID の全要素を置換する。任意 state では同 ID の複数 batch が異なる `units` を持てる。単一の旧 ID 別 total 関数との可逆対応はない。正規 start / invoked / result の guard、正の `inboxLimit`、unknown の開始前計上は旧の selection / start と同一視しない。
+
+旧 initial → `arrival worker 17` → `schedule ⟨[17], scheduled, 7, none⟩` → `sendStarted 0` の固定 Lean 例は、旧 budget の batch 7 が 1 で正規 batches が空である（`ConductorCore.lean` の `budgetOwnershipStarted`）。これは旧モデルの観測であって runtime 到達性ではない。存在しない正規 batch に units を格納するため、phase / members 等を捏造してはならない。また重複 ID を潰したり、二つの独立 budget 欄を同期したりして差を隠さない。`restoreSelectedUnknownBeforeStart` / `restoreSelectedUnknown` は別途、caller 提供 count と generation / batch / members / attempt の計上済み key から算出した値を旧関数の対象 ID に書き戻す。正規 restore は与えられた batch 列から構成し、上記 key の永続性を保証しない。この差を解決せず旧欄・writer を削除していない。旧未分類 result 入口も復活させていない。
+
+次候補の started も旧 `Active.send` の Bool と正規 `unrepresentedStarted` / inbox attempt の `invoked` が独立している。例えば任意旧 state では旧 send の started が false でも正規 marker が同じ attempt を指せる。一欄化はその組を表せなくし、既存 marker を消去する場合がある。旧 selection / source と正規 lease の整合は未確立であり、この調査では started の保存欄・受理も変更していない。
+
+### 残る移行（#1127 は継続）
 
 更新責務ごとに旧 writer・保存欄・reader・依存証明を一緒に退役し、別の未移行情報は必要な間だけ残す。同じ情報を二重保存・同期しない。以下は依存関係の一覧であり、三段階をそれぞれ一括で切り替える指示ではない。
 
