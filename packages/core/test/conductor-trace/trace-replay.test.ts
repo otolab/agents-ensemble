@@ -56,6 +56,33 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it.skipIf(Boolean(lakeMissing))('compares a composed inbox and conductor trace', () => {
+    const lean = JSON.parse(run('lake', ['env', 'lean', 'Ensemble/Oracle/ComposedInboxExample.lean']));
+    const fixture = readFixture();
+    const budget = fixture.cases.find(c => c.id === 'budget-threshold-prefix-and-resend')!;
+    const send = fixture.cases.find(c => c.id === 'send-lease-and-rejected-second-send')!;
+    const events = [budget.steps[0]!.event, budget.steps[1]!.event, budget.steps[2]!.event,
+      budget.steps[5]!.event, send.steps[0]!.event];
+    let state = createConductorCoreState({});
+    const actual = events.map(event => {
+      const transition = stepConductorCore(state, event);
+      state = transition.state;
+      const start = transition.effects.find(effect => effect.kind === 'action' && effect.action.type === 'startInboxBatchSend');
+      return {
+        lease: state.lease !== undefined,
+        started: state.sendStartedAttemptId !== undefined,
+        attention: state.attentionAttemptId !== undefined,
+        blocked: state.durableInbox.stopGates.length > 0,
+        hold: state.dispatchHold,
+        units: state.durableInbox.batches.map(batch => batch.automaticRetryBudgetUnits),
+        notice: start?.kind === 'action' && start.action.type === 'startInboxBatchSend'
+          ? start.action.processResumeNotice ?? null : null,
+        normalStart: transition.effects.some(effect => effect.kind === 'action' && effect.action.type === 'startSend'),
+      };
+    });
+    expect(actual).toEqual(lean);
+  });
+
   it('compares complete snapshots in boundary wire form', () => {
     const c = structuredClone(readFixture().cases[0]!);
     const event = c.steps[0]!.event;

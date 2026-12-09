@@ -187,30 +187,25 @@ def inboxItem : InboxItem Nat Nat fixtureAssumption :=
   { id := 11, payload := fixturePayload 23 }
 
 /-- item 受理の遷移結果。 -/
-def acceptedInboxItem :=
-  let empty : InboxState Nat Nat Nat fixtureAssumption :=
-    { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
-      deliveryUnknownBatch := none }
-  stepInbox empty (.accept inboxItem)
+def acceptedInboxItem := stepConductor readyConductor (.inboxAcceptUnclassified inboxItem)
 
 /-- item 列から payload の値を取り出す。 -/
 def itemPayloads {ItemId : Type} (items : List (InboxItem ItemId Nat fixtureAssumption)) : List Nat :=
   items.map fun item => item.payload.value
 
 /-- 永続化 action 列から item payload の値を取り出す。 -/
-def persistedPayloads {ItemId BatchId : Type}
-    (actions : List (InboxAction ItemId BatchId Nat fixtureAssumption)) : List Nat :=
+def persistedPayloads {ItemId BatchId Attempt : Type}
+    (actions : List (InboxAction ItemId BatchId Nat fixtureAssumption Attempt)) : List Nat :=
   actions.filterMap fun
     | .persistInboxItem item => some item.payload.value
     | .startInboxBatchSend _ _ _ => none
 
-#guard itemPayloads acceptedInboxItem.state.pendingAcceptances == [23]
-#guard persistedPayloads acceptedInboxItem.actions == [23]
+#guard itemPayloads acceptedInboxItem.state.inboxUnclassifiedAcceptances == [23]
+#guard persistedPayloads acceptedInboxItem.inboxPayloadActions == [23]
 
 /-- String ID を使った、tombstone と membership のない基本状態。 -/
-def stringInbox : InboxState String String Nat fixtureAssumption :=
-  { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
-    deliveryUnknownBatch := none }
+def stringInbox : ConductorState Nat fixtureAssumption String :=
+  { lease := none, agentAvailable := true, attentionAttempt := none }
 
 /-- 同じ payload を異なる ID で受理する例。 -/
 def stringItem (id : String) : InboxItem String Nat fixtureAssumption :=
@@ -218,33 +213,33 @@ def stringItem (id : String) : InboxItem String Nat fixtureAssumption :=
 
 /-- tombstone にある ID の受理要求。 -/
 def tombstoneRejected :=
-  stepInbox { stringInbox with discardedItemIds := ["old"] } (.accept (stringItem "old"))
+  stepConductor { stringInbox with inboxDiscarded := ["old"] } (.inboxAcceptUnclassified (stringItem "old"))
 
 /-- tombstone があっても別の fresh ID は受理する。 -/
 def tombstoneFreshAccepted :=
-  stepInbox { stringInbox with discardedItemIds := ["old"] } (.accept (stringItem "new"))
+  stepConductor { stringInbox with inboxDiscarded := ["old"] } (.inboxAcceptUnclassified (stringItem "new"))
 
-#guard tombstoneRejected.state.pendingAcceptances.isEmpty
-#guard tombstoneRejected.state.discardedItemIds == ["old"]
-#guard tombstoneRejected.actions.isEmpty
-#guard (tombstoneFreshAccepted.state.pendingAcceptances.map (·.id)) == ["new"]
-#guard persistedPayloads tombstoneFreshAccepted.actions == [23]
+#guard tombstoneRejected.state.inboxUnclassifiedAcceptances.isEmpty
+#guard tombstoneRejected.state.inboxDiscarded == ["old"]
+#guard tombstoneRejected.inboxPayloadActions.isEmpty
+#guard (tombstoneFreshAccepted.state.inboxUnclassifiedAcceptances.map (·.id)) == ["new"]
+#guard persistedPayloads tombstoneFreshAccepted.inboxPayloadActions == [23]
 
 /-- 他の三箇所にないが、batch の member にある ID の受理要求。 -/
 def batchMemberRejected :=
-  stepInbox { stringInbox with batches := [{ itemIds := ["member"] }] }
-    (.accept (stringItem "member"))
+  stepConductor { stringInbox with inboxAnonymousMemberships := [["member"]] }
+    (.inboxAcceptUnclassified (stringItem "member"))
 
 /-- batch があっても別の fresh ID は受理する。 -/
 def batchFreshAccepted :=
-  stepInbox { stringInbox with batches := [{ itemIds := ["member"] }] }
-    (.accept (stringItem "new"))
+  stepConductor { stringInbox with inboxAnonymousMemberships := [["member"]] }
+    (.inboxAcceptUnclassified (stringItem "new"))
 
-#guard batchMemberRejected.state.pendingAcceptances.isEmpty
-#guard (batchMemberRejected.state.batches.map (·.itemIds)) == [["member"]]
-#guard batchMemberRejected.actions.isEmpty
-#guard (batchFreshAccepted.state.pendingAcceptances.map (·.id)) == ["new"]
-#guard persistedPayloads batchFreshAccepted.actions == [23]
+#guard batchMemberRejected.state.inboxUnclassifiedAcceptances.isEmpty
+#guard batchMemberRejected.state.inboxAnonymousMemberships == [["member"]]
+#guard batchMemberRejected.inboxPayloadActions.isEmpty
+#guard (batchFreshAccepted.state.inboxUnclassifiedAcceptances.map (·.id)) == ["new"]
+#guard persistedPayloads batchFreshAccepted.inboxPayloadActions == [23]
 
 /-- restart recovery action 列から process resume notice の値を取り出す。 -/
 def resumedNotices (actions : List (InboxAction Nat Nat Nat fixtureAssumption)) : List Nat :=
@@ -253,14 +248,10 @@ def resumedNotices (actions : List (InboxAction Nat Nat Nat fixtureAssumption)) 
     | .startInboxBatchSend _ _ notice => notice.map fun payload => payload.value
 
 /-- 復元時に受け取った opaque notice は restart recovery action に保たれる。 -/
-def recoveryNoticeResult :=
-  let initial : InboxState Nat Nat Nat fixtureAssumption :=
-    { pendingAcceptances := [], pendingItems := [], discardedItemIds := [], batches := [],
-      deliveryUnknownBatch := none }
-  let restored := stepInbox initial (.restoreDeliveryUnknown 19 (some (fixturePayload 31)))
-  stepInbox restored.state (.startRestartRecovery 19 9)
+def recoveryNoticeResult : List (InboxAction Nat Nat Nat fixtureAssumption) :=
+  [recoveryStartCandidate ⟨19, some (fixturePayload 31)⟩ 9]
 
-#guard resumedNotices recoveryNoticeResult.actions == [31]
+#guard resumedNotices recoveryNoticeResult == [31]
 
 /-- 孤立 surrogate の key、undefined と負のゼロを含む fixture。 -/
 def wireFixture : Wire.Table :=
@@ -347,19 +338,18 @@ def coreHoldReleased := stepConductor coreHoldBuffered.state (.holdSet false)
   | [.stallSelected 2] => true
   | _ => false
 
-/-- 外側 step と inbox helper の有限例。旧 notice 射影には budget / phase / gate が含まれない。 -/
-def legacyNoticeView : InboxState Nat Nat Nat fixtureAssumption :=
-  { pendingAcceptances := [], pendingItems := [{ id := 10, payload := fixturePayload 23 }],
-    discardedItemIds := [], batches := [{ itemIds := [10] }],
-    deliveryUnknownBatch := some { id := 1, processResumeNotice := some (fixturePayload 31) } }
-#guard resumedNotices (stepInbox legacyNoticeView (.startRestartRecovery 1 20)).actions == [31]
+/- 旧 notice 構築は budget / phase / gate を判断しない。 -/
+#guard resumedNotices ([recoveryStartCandidate ⟨1, some (fixturePayload 31)⟩ 20] :
+  List (InboxAction Nat Nat Nat fixtureAssumption)) == [31]
 
 def inboxRestored := stepConductor readyConductor
-  (.inboxEvent (.restore [⟨10, true⟩] [⟨1, [10], 2, .unknown, true⟩] false) false none none)
+  (.inboxRestore [⟨{ id := 10, payload := fixturePayload 23 }, true⟩]
+    [(⟨1, [10], 2, .unknown, true⟩, none)] [] false)
 def inboxStarted := stepConductor inboxRestored.state
   (.inboxEvent (.start 1 20 .recovery) false none none)
 def inboxRestoredExhausted := stepConductor readyConductor
-  (.inboxEvent (.restore [⟨10, true⟩] [⟨1, [10], 3, .unknown, true⟩] false) false none none)
+  (.inboxRestore [⟨{ id := 10, payload := fixturePayload 23 }, true⟩]
+    [(⟨1, [10], 3, .unknown, true⟩, none)] [] false)
 def inboxExhaustedStart := stepConductor inboxRestoredExhausted.state
   (.inboxEvent (.start 1 20 .recovery) false none none)
 def inboxInvoked := stepConductor inboxStarted.state
@@ -371,9 +361,9 @@ def inboxEarlyUnknown := stepConductor inboxStarted.state
 def inboxPreTransient := stepConductor inboxStarted.state
   (.inboxEvent (.preTransient 20) false none none)
 def inboxRestoredDuringSend := stepConductor inboxInvoked.state
-  (.inboxEvent (.restore [] [] true) false none none)
+  (.inboxRestore [] [] [] true)
 def inboxFresh := stepConductor readyConductor
-  (.inboxEvent (.restore [⟨10, false⟩] [] false) false none none)
+  (.inboxRestore [⟨{ id := 10, payload := fixturePayload 23 }, false⟩] [] [] false)
 def inboxSelected := stepConductor inboxFresh.state
   (.inboxEvent (.select 1 [10]) false none none)
 def inboxOversized := stepConductor inboxSelected.state
@@ -421,5 +411,39 @@ def inboxAcked := stepConductor inboxFinished.state
   (.sendRequested 30 (fixturePayload 3))).actions.isEmpty
 #guard (stepConductor inboxStarted.state
   (.inboxEvent (.result 20 .finished) false none none)).state.lease.isSome
+
+/-- 受理、commit、選択、size、実際の lease と payload が一つの state を通る。 -/
+def payloadAccept := stepConductor readyConductor (.inboxAccept ⟨inboxItem, false⟩)
+def payloadCommit := stepConductor payloadAccept.state (.inboxAcceptResult 11 true)
+def payloadSelect := stepConductor payloadCommit.state
+  (.inboxEvent (.select 1 [11]) false none none)
+def payloadSized := stepConductor payloadSelect.state
+  (.inboxEvent (.sizeResult 1 true) false none none)
+def payloadStart := stepConductor payloadSized.state
+  (.inboxEvent (.start 1 20 .initial) false none none)
+#guard persistedPayloads payloadAccept.inboxPayloadActions == [23]
+#guard payloadCommit.state.inbox.items.map (·.id) == [11]
+#guard itemPayloads payloadCommit.state.inboxPayloads == [23]
+#guard itemPayloads payloadCommit.inboxAccepted == [23]
+#guard payloadStart.inboxEffects.map (·.kind) == ["start"]
+#guard payloadStart.inboxPayloadActions.length == 1
+#guard (stepConductor payloadCommit.state (.inboxAccept ⟨inboxItem, false⟩)).inboxPayloadActions.isEmpty
+#guard (stepConductor { readyConductor with inboxAnonymousMemberships := [[11]] }
+  (.inboxAccept ⟨inboxItem, false⟩)).inboxPayloadActions.isEmpty
+#guard inboxDiscarded.state.inboxDiscarded == [10]
+#guard (stepConductor inboxDiscarded.state
+  (.inboxAccept ⟨{ id := 10, payload := fixturePayload 23 }, false⟩)).inboxPayloadActions.isEmpty
+
+/-- restore の notice は候補構築で保持し、gate と lease は正規 step が決める。 -/
+def noticeRestore := stepConductor readyConductor
+  (.inboxRestore [⟨{ id := 10, payload := fixturePayload 23 }, true⟩]
+    [(⟨1, [10], 2, .unknown, true⟩, some (fixturePayload 31))] [] false)
+def noticeStart := stepConductor noticeRestore.state
+  (.inboxEvent (.start 1 20 .recovery) false none none)
+def noticeBlocked := stepConductor { noticeRestore.state with agentAvailable := false }
+  (.inboxEvent (.start 1 20 .recovery) false none none)
+#guard resumedNotices noticeStart.inboxPayloadActions == [31]
+#guard noticeBlocked.inboxPayloadActions.isEmpty && noticeBlocked.state.lease.isNone
+#guard itemPayloads noticeRestore.state.inboxPayloads == [23]
 
 end ConductorTransitionContractChecks
