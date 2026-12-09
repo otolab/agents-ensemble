@@ -153,17 +153,6 @@ theorem restoreSelectedUnknownBeforeStartPreservesItem
       snapshot.core.items id := by
   simp [restoreSelectedUnknownBeforeStart]
 
-/-- 開始未観測 bridge は既存 batch history と last attempt を書き換えない。 -/
-theorem restoreSelectedUnknownBeforeStartPreservesBatchLedger
-    (snapshot : DurableSnapshot)
-    (classification : snapshot.classification = .selectedUnknown)
-    (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.batchHistory =
-        snapshot.core.batchHistory ∧
-      (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core.lastAttempt =
-        snapshot.core.lastAttempt := by
-  simp [restoreSelectedUnknownBeforeStart]
-
 /-- 呼び出し側の selected-unknown 分類は start observation を生成しない。 -/
 theorem restoreSelectedUnknownBeforeStartKeepsObservationAbsent
     (snapshot : DurableSnapshot)
@@ -197,12 +186,13 @@ theorem selectedUnknownBeforeStartCannotFlowRestartRecovery
     (snapshot : DurableSnapshot)
     (classification : snapshot.classification = .selectedUnknown)
     (membersMatch : snapshot.selection.ids = snapshot.members.map (·.id))
+    (comparison : FlowComparison)
     (noBatchHistory :
-      snapshot.core.batchHistory snapshot.selection.batch = none) :
+      comparison.batchHistory snapshot.selection.batch = none) :
     ¬ ∃ obs t,
       Ensemble.Flow.BatchRecoveryStep
         (projectBatchLedgerState
-          (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core)
+          (restoreSelectedUnknownBeforeStart snapshot classification membersMatch).core comparison)
         (.batchRecoverySendStarted snapshot.selection.batch snapshot.attempt
           (snapshot.attempt + 1) .processRestartNotice) obs t := by
   rintro ⟨obs, t, hStep⟩
@@ -212,87 +202,11 @@ theorem selectedUnknownBeforeStartCannotFlowRestartRecovery
       sourceUnknown membersLastAttempt membersDispatched attemptFresh
       attemptFreshInFlowState coverage noticeRequired =>
       have recordExists :
-          snapshot.core.batchHistory snapshot.selection.batch = some record := by
+          comparison.batchHistory snapshot.selection.batch = some record := by
         simpa [restoreSelectedUnknownBeforeStart, projectBatchLedgerState] using
           recordPresent
       rw [noBatchHistory] at recordExists
       cases recordExists
-
-/-- ledger の記録・unknown 化は新 generation の attempt allocator を進めない。 -/
-theorem recordBatchStartPreservesNextAttempt
-    (s : CoreState) (selection : Selection)
-    (attempt : Ensemble.ToBe.ConductorCore.AttemptId) :
-    (Ensemble.ToBe.ConductorCore.recordBatchStart s selection attempt).nextAttempt =
-      s.nextAttempt := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause,
-        Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt,
-        Ensemble.ToBe.ConductorCore.markDispatched_preserves_nextAttempt]
-  | restartRecovery =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause, hSource]
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord]
-          | some record =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord,
-                Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt]
-  | operatorResend =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause, hSource]
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord]
-          | some record =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord,
-                Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt]
-
-/-- batch start の ledger 更新は completed attempt 集合を変えない。 -/
-theorem recordBatchStartPreservesCompleted
-    (s : CoreState) (selection : Selection)
-    (attempt : Ensemble.ToBe.ConductorCore.AttemptId) :
-    (Ensemble.ToBe.ConductorCore.recordBatchStart s selection attempt).completed =
-      s.completed := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause,
-        Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesCompleted,
-        Ensemble.ToBe.ConductorCore.markDispatched_preserves_completed]
-  | restartRecovery =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause, hSource]
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord]
-          | some record =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord,
-                Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesCompleted]
-  | operatorResend =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simp [Ensemble.ToBe.ConductorCore.recordBatchStart, hCause, hSource]
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord]
-          | some record =>
-              simp [Ensemble.ToBe.ConductorCore.recordBatchStart,
-                hCause, hSource, hRecord,
-                Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesCompleted]
 
 /--
 bridge を次の crash snapshot に写しても origin generation 由来の計上 key は変わらない。

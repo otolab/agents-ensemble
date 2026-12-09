@@ -1,6 +1,7 @@
 import Ensemble.ToBe
 import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 import core.src.conductor.«transition-core».formal.AttemptAllocator
+import core.src.conductor.«transition-core».formal.History
 
 /-!
 # To-Be conductor 定理の公理監査
@@ -14,7 +15,7 @@ started 構造移管では旧 active view の局所簡約を監査し、正規 s
 marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
 -/
 
-/-! ConductorCore: 103 監査対象 — 残存 reducer・遷移・CoreRun と局所定理. -/
+/-! ConductorCore と共有台帳: 残存 reducer・遷移・CoreRun と局所定理. -/
 #print axioms Ensemble.ToBe.ConductorCore.State.active_fields
 #print axioms Ensemble.ToBe.ConductorCore.State.active_constructed
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.ofGate_toGate
@@ -34,31 +35,15 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesCoreAttemptView
 #print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesItemsAndHasNoEffects
-#print axioms Ensemble.ToBe.ConductorCore.dispatchTagsContainSelectedMember
 #print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
 #print axioms Ensemble.ToBe.ConductorCore.updateItemStatus_at
 #print axioms Ensemble.ToBe.ConductorCore.updateItemStatus_away
-#print axioms Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesItems
-#print axioms Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesLastAttempt
-#print axioms Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesCompleted
-#print axioms Ensemble.ToBe.ConductorCore.recordDispatchCausePreservesNextAttempt
-#print axioms Ensemble.ToBe.ConductorCore.markDispatchedPreservesUnlisted
-#print axioms Ensemble.ToBe.ConductorCore.markDispatchedChangedIsListed
-#print axioms Ensemble.ToBe.ConductorCore.markDispatchedPreservesUnlistedLastAttempt
-#print axioms Ensemble.ToBe.ConductorCore.markDispatched_lastAttempt_eq
-#print axioms Ensemble.ToBe.ConductorCore.markDispatched_preserves_completed
-#print axioms Ensemble.ToBe.ConductorCore.markDispatched_preserves_nextAttempt
-#print axioms Ensemble.ToBe.ConductorCore.markDispatchedMarksListed
 #print axioms Ensemble.ToBe.ConductorCore.observations_observationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectObservations_append
 #print axioms Ensemble.ToBe.ConductorCore.projectFlowObservationMap
 #print axioms Ensemble.ToBe.ConductorCore.projectDispatchedObservationMap
-#print axioms Ensemble.ToBe.ConductorCore.projectSendStartedBatchObservations
-#print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedCarriesSelectionTags
-#print axioms Ensemble.ToBe.ConductorCore.scheduledBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.recoveryBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.operatorResendBatchSendStartedCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.mixedBatchRecoveryCarriesFlowTransition
+#print axioms Ensemble.ToBe.ConductorCore.shutdownPreservesExistingLease
+#print axioms Ensemble.ToBe.ConductorCore.selectedItemPreservedUnderLegacyLease
 #print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
 #print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
 #print axioms Ensemble.ToBe.ConductorCore.explicitReconnectSuccessCorresponds
@@ -69,29 +54,9 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.projectedReconnectTransitionRestoresAvailability
 #print axioms Ensemble.ToBe.ConductorCore.coreRun_append
 #print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixIsRun
-#print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixHasNoEarlierMatchingStart
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_ofAttemptViewEq
-#print axioms Ensemble.ToBe.ConductorCore.attemptLedgerBelow_mono
-#print axioms Ensemble.ToBe.ConductorCore.attemptLedgerBelow_recordBatchStart
-#print axioms Ensemble.ToBe.ConductorCore.recordBatchStart_preserves_historyUnique
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_ofHistoryEq
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_preserved
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_preserved
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_alongRun
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_alongRun
-#print axioms Ensemble.ToBe.ConductorCore.initialState_coreBatchAttemptInvariant
-#print axioms Ensemble.ToBe.ConductorCore.initialState_coreBatchHistoryInvariant
-#print axioms Ensemble.ToBe.ConductorCore.activeSendLeaseAttemptFresh
-#print axioms Ensemble.ToBe.ConductorCore.coreAttemptView_preservedBeforeSendStarted
-#print axioms Ensemble.ToBe.ConductorCore.selectedItemPreservedBeforeSendStarted
-#print axioms Ensemble.ToBe.ConductorCore.unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_preservedBeforeSendStarted
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_alongUnstartedPrefix
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreserved
 #print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedAlongRun
 #print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchAttemptInvariant_reachable
-#print axioms Ensemble.ToBe.ConductorCore.coreBatchHistoryInvariant_reachable
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_restartRecovery_unknown
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_operatorResend_sourceAllowed
 #print axioms Ensemble.Shared.BatchLedger.membersFromKnownKinds_ids
@@ -101,8 +66,10 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms ConductorTransitionContract.InboxBudget.step_eq_projection
 #print axioms ConductorTransitionContract.AttemptAllocator.allocate_next
 #print axioms ConductorTransitionContract.AttemptAllocator.allocate_fresh_below
-#print axioms Ensemble.ToBe.ConductorCore.unstartedLeaseNoSelectedDispatchOrDiscard_observations
-#print axioms Ensemble.ToBe.ConductorCore.unstartedLeasePrefixHasNoSelectedDispatchOrDiscard
+#print axioms ConductorTransitionContract.History.start_seen
+#print axioms ConductorTransitionContract.History.rejected_preserves
+#print axioms ConductorTransitionContract.History.start_records_request_only
+#print axioms ConductorTransitionContract.History.result_preserves_ackResults
 #print axioms Ensemble.ToBe.ConductorCore.discardPreservesOtherLookup
 #print axioms Ensemble.ToBe.ConductorCore.pendingChangeHasObservation
 #print axioms Ensemble.ToBe.ConductorCore.pendingPreservedByTransition
@@ -119,7 +86,6 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_valid
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_neverDispatches
 #print axioms Ensemble.ToBe.ConductorCore.selectedThenInfiniteTickRun_keepsPendingLease
-#print axioms Ensemble.ToBe.ConductorCore.matchingSendStartedAfterShutdown
 #print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedByRecoveryEvent
 #print axioms Ensemble.ToBe.ConductorCore.pendingUnderUnstartedLeasePreservedAlongRecoveryRun
@@ -137,20 +103,14 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_preservesKeysConsistent
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownKeyStableAcrossSnapshotGeneration
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesItem
-#print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesBatchLedger
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartKeepsObservationAbsent
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartPreservesIdentity
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartCannotFlowRestartRecovery
-#print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesNextAttempt
-#print axioms Ensemble.ToBe.ConductorRestore.recordBatchStartPreservesCompleted
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
 
 /-! ConductorAvailabilityChecks: availability / hold / budget と旧 reader の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.markDispatchedPreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchStartPreservesCanonical
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability

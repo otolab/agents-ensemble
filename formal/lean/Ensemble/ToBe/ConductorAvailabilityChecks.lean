@@ -17,29 +17,6 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
     ConductorTransitionContract.updateAgentAvailability s value =
       { s with agentAvailable := value.getD s.agentAvailable } := rfl
 
-@[simp] theorem markDispatchedPreservesCanonical (s : State) (ids : List EventId)
-    (attempt : AttemptId) : (markDispatched s ids attempt).canonical = s.canonical := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [markDispatched]
-      rw [ih]
-
-@[simp] theorem recordDispatchCausePreservesCanonical (s : State) (ids : List EventId)
-    (cause : DispatchCause) : (recordDispatchCause s ids cause).canonical = s.canonical := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [recordDispatchCause]
-      rw [ih]
-
-@[simp] theorem recordBatchStartPreservesCanonical (s : State) (selection : Selection)
-    (attempt : AttemptId) : (recordBatchStart s selection attempt).canonical = s.canonical := by
-  cases hCause : selection.cause <;>
-    simp [recordBatchStart, hCause, markDispatchedPreservesCanonical,
-      recordDispatchCausePreservesCanonical]
-  all_goals split <;> simp_all
-
 /-- before-start 試作は snapshot の availability を保つ。 -/
 theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)
     (hClass : snapshot.classification = .selectedUnknown)
@@ -109,14 +86,6 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : St
           s.canonical.unrepresentedStarted :=
         congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
       simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s expected
-  | sendStarted attempt =>
-      cases hActive : s.active with
-      | none => simp [step, hActive]
-      | some active =>
-          cases active with
-          | reconnect id => simp [step, hActive]
-          | send id selection started =>
-              cases started <;> by_cases h : id = attempt <;> simp [step, hActive, h]
   | discard id =>
       cases hActive : s.active with
       | none =>
@@ -234,6 +203,7 @@ private def unavailable : State :=
       ConductorTransitionContract.updateAgentAvailability initialState.canonical (some false) }
 
 private def reconnecting : State := (step initialState (.operation .reconnect)).1
+private def mixedRecoverySelection : Selection := ⟨[101, 202], .restartRecovery, 7, some 3⟩
 private def started : State :=
   { initialState with
     activeMetadata := some (.send 9 mixedRecoverySelection)
@@ -250,10 +220,8 @@ private def unstarted : State :=
   (step started (.automaticReconnectAvailability 9 false)).1.available,
   (step started (.automaticReconnectAvailability 8 false)).1.available,
   (step unstarted (.automaticReconnectAvailability 9 false)).1.available,
-  (step unavailable .shutdown).1.available,
-  (recordBatchStart unavailable mixedRecoverySelection 9).available,
-  (markDispatched unavailable [7] 9).available] ==
-  [true, true, false, true, false, false, false, false, false, false]
+  (step unavailable .shutdown).1.available] ==
+  [true, true, false, true, false, false, false, false]
 
 /- 初期化、reconnect 成功、各旧 event と helper の false 保持を検査する。 -/
 #guard initialState.canonical.agentAvailable
@@ -261,7 +229,6 @@ private def unstarted : State :=
   (.reconnectResult 0 true)).1.available
 #guard !(step unavailable (.operation .recoveryContinue)).1.available
 #guard !(step unavailable (.recoveryConfirm none)).1.available
-#guard !(step unavailable (.sendStarted 9)).1.available
 #guard !(step unavailable (.reconnectResult 9 true)).1.available
 #guard (step unavailable (.automaticReconnectAvailability 9 true)).1.available
 #guard !(step reconnecting (.automaticReconnectAvailability 99 false)).1.available
@@ -271,34 +238,17 @@ private def unstarted : State :=
   (.automaticReconnectAvailability 99 true)).1.available
 #guard !(step unavailable (.discard 7)).1.available
 #guard !(step unavailable (.tick 10)).1.available
-#guard !(recordDispatchCause unavailable [7] .scheduled).available
 
-/- 明示した人工 lease から matching start で marker を更新する局所例。到達は主張しない。 -/
+/- 旧 marker は実行を生成しない明示 seed。正規受理や到達性は仮定しない。 -/
 private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
-private def markerSeed : State := { initialState with
-  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none }
-private def markerLease : State := { markerSeed with
-  activeMetadata := some (.send 0 markerSelection)
-  nextAttempt := 1 }
-private def markerStarted := (step markerLease (.sendStarted 0)).1
-#guard markerLease.canonical.unrepresentedStarted.isNone
-#guard markerLease.canonical.lease.isNone
-#guard match markerLease.active with | some (.send 0 _ false) => true | _ => false
-#guard match ({ markerLease with canonical :=
-    { markerLease.canonical with unrepresentedStarted := some 1 } } : State).active with
-  | some (.send 0 _ false) => true | _ => false
-#guard markerStarted.canonical.unrepresentedStarted == some 0
-#guard markerStarted.canonical.lease.isNone
-#guard match markerStarted.active with | some (.send 0 _ true) => true | _ => false
-#guard projectObservations (observations (step markerLease (.sendStarted 0)).2) == [.dispatched 17 0]
-#guard (step markerLease (.sendStarted 1)).1.canonical.unrepresentedStarted.isNone
-#guard (step markerStarted (.sendStarted 0)).2.isEmpty
-#guard (ConductorTransitionContract.stepConductor markerLease.canonical
-  (.inboxEvent (.invoked 0) false none none)).inboxEffects.isEmpty
+private def markerLease : State := { initialState with
+  activeMetadata := some (.send 0 markerSelection), nextAttempt := 1 }
+private def markerStarted : State := { markerLease with
+  canonical := { markerLease.canonical with unrepresentedStarted := some 0 } }
 
 /- 実際の正規 inbox lease / invoked を別途入力する。旧 metadata とは同期しない。
    両経路を合成した移行容器の例であり、runtime trace ではない。
-   正規 `started` は invoked 99 を優先し、旧 active は局所 marker 0 のみを見る。 -/
+   正規 `started` は invoked 99 を優先し、旧 active は局所 marker のみを見る。 -/
 private def markerPending : ConductorTransitionContract.InboxPending Nat Unit (fun _ => True) :=
   ⟨⟨41, ⟨(), True.intro⟩⟩, true⟩
 private def markerAccepted := (ConductorTransitionContract.stepConductor initialState.canonical
@@ -315,15 +265,11 @@ private def markerInvoked := (ConductorTransitionContract.stepConductor markerLe
   (.inboxEvent (.invoked 99) false none none)).state
 private def markerContainer : State :=
   { markerLease with canonical := markerInvoked }
-private def markerContainerStarted := (step markerContainer (.sendStarted 0)).1
 #guard markerInvoked.started == some 99 && markerInvoked.unrepresentedStarted.isNone
 #guard match markerContainer.active with | some (.send 0 _ false) => true | _ => false
-#guard markerContainerStarted.canonical.unrepresentedStarted == some 0
-#guard match markerContainerStarted.active with | some (.send 0 _ true) => true | _ => false
-#guard markerContainerStarted.canonical.started == some 99
-#guard markerContainerStarted.canonical.inbox == markerInvoked.inbox
-#guard markerContainerStarted.autoSendBudgetUnits 7 == 0
-#guard ConductorTransitionContract.InboxBudget.budgetLookup markerContainerStarted.canonical.inbox.budget 21 == 1
+#guard markerContainer.canonical.started == some 99
+#guard markerContainer.autoSendBudgetUnits 7 == 0
+#guard ConductorTransitionContract.InboxBudget.budgetLookup markerContainer.canonical.inbox.budget 21 == 1
 
 /- 合成容器に明示した既存 count は正規 select で 0 に初期化される。以下は二入口を組み合わせた合成容器であり、
    lease の整合や runtime 到達性ではない。restore の明示 count と invoked の +1 を一度ずつ適用。 -/
@@ -353,14 +299,6 @@ private def sharedBudgetContainer : State := { markerStarted with canonical := s
 #guard sharedBudgetInvoked.inbox.batchUnits == [3] && sharedBudgetContainer.autoSendBudgetUnits 7 == 3
 #guard (ConductorTransitionContract.stepConductor sharedBudgetInvoked
   (.inboxEvent (.invoked 99) false none none)).state.inbox.batchUnits == [3]
-
-/- 明示した人工 lease の matching start は count を変更しない。正規受理ではない。 -/
-private def legacyHighBudget : State := { markerLease with canonical :=
-  { markerLease.canonical with inbox := { markerLease.canonical.inbox with
-    budget := ConductorTransitionContract.InboxBudget.budgetSet markerLease.canonical.inbox.budget 7 3 } } }
-private def legacyHighStarted := (step legacyHighBudget (.sendStarted 0)).1
-#guard legacyHighStarted.autoSendBudgetUnits 7 == 3
-#guard legacyHighStarted.canonical.inbox.batches.isEmpty
 
 /- snapshot count と live count が異なる人工入力でも before-start は key 補正を適用しない。
    純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/
@@ -403,7 +341,6 @@ private def canonicalReenabled :=
 private def heldOwnerProbe : State := { initialState with
   canonical := canonicalReleased
   items := fun id => if id = 7 then some ⟨.worker, .pending⟩ else none }
-#guard (markDispatched heldOwnerProbe [7] 0).canonical.hold.held == [holdWorker]
 #guard (step heldOwnerProbe (.discard 7)).1.canonical.hold.held == [holdWorker]
 
 end Ensemble.ToBe.ConductorAvailabilityChecks

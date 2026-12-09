@@ -5,11 +5,9 @@ import «core».src.conductor.«transition-core».formal.Send
 /-!
 # conductor の To-Be 遷移コア
 
-旧 selection / schedule と未分類 result の実行入口は退役済み。残存 `sendStarted` は
-明示された旧未開始 lease を前提とし、正規 lease・phase と接続されていない。
-有限 trace の性質は残存旧 event に限る。Flow との対応は明示 reconnect と、入力済み
-lease・ordered members・source・freshness 等を前提とする batch start に限る局所性質であり、
-正規実行受理や初期 state からの send lease 到達ではない。旧 state の結果 writer は退役済み。
+旧 selection / schedule / sendStarted / result と旧 history writer・保存欄は退役済み。
+有限 trace の性質は残存旧 event に限る。Flow 射影に必要な履歴は明示的な比較入力であり、
+正規 history と比較入力の整合、初期 state からの send lease 到達は示さない。
 process 再起動・durable restore、外部 send の実行や副作用、全 trace の refinement と
 公平性保存は検証しない。
 -/
@@ -118,7 +116,6 @@ inductive Event where
   | operation (op : Operation)
   /-- API の optional attempt ID。`none` は TS の引数省略 / `undefined` に対応する。 -/
   | recoveryConfirm (expectedAttemptId : Option AttemptId)
-  | sendStarted (attempt : AttemptId)
   /-- 明示 reconnect lease の settle。 -/
   | reconnectResult (attempt : AttemptId) (success : Bool)
   /-- 自動 reconnect の availability 入力。attempt は旧 event の互換情報で相関に使わない。 -/
@@ -152,11 +149,6 @@ structure State where
   /-- availability・hold・attention・gate・discard・started marker・budget の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   items : EventId → Option Item
-  lastAttempt : EventId → Option AttemptId
-  lastDispatchCause : EventId → Option DispatchCause
-  completed : AttemptId → Bool
-  /-- process 内で保持する logical batch 履歴。durable restore は表さない。 -/
-  batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
   nextAttempt : AttemptId
   now : Time
   stopped : Bool
@@ -174,16 +166,11 @@ def State.active (s : State) : Option Active :=
 @[simp] theorem State.active_fields (s : State)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
-    (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
-    (completed : AttemptId → Bool)
-    (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool)
     (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
     ({ activeMetadata := s.activeMetadata, canonical := canonical, items := items,
-       lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
-       batchHistory := batchHistory, nextAttempt := nextAttempt,
-       now := now, stopped := stopped } : State).active = s.active := by
+       nextAttempt := nextAttempt, now := now, stopped := stopped } : State).active = s.active := by
   cases hMetadata : s.activeMetadata with
   | none => simp only [State.active, hMetadata, Option.map_none]
   | some metadata =>
@@ -198,15 +185,10 @@ def State.active (s : State) : Option Active :=
     (metadata : Option ActiveMetadata)
     (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
     (items : EventId → Option Item)
-    (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
-    (completed : AttemptId → Bool)
-    (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
     (nextAttempt : AttemptId)
     (now : Time) (stopped : Bool) :
     ({ activeMetadata := metadata, canonical := canonical, items := items,
-       lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
-       batchHistory := batchHistory, nextAttempt := nextAttempt,
-       now := now, stopped := stopped } : State).active =
+       nextAttempt := nextAttempt, now := now, stopped := stopped } : State).active =
       metadata.map (fun m => match m with
         | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
         | .reconnect attempt => .reconnect attempt) := rfl
@@ -237,8 +219,14 @@ def State.stopGates (s : State) : List StopGate :=
 @[simp] theorem State.stopGates_withAttentionAttempt (s : State) (attempt : Option AttemptId) :
     (s.withAttentionAttempt attempt).stopGates = s.stopGates := rfl
 
-/-- 外部処理・operator core の状態を neutral 値に置く Flow state projection。 -/
-def projectState (s : State) : Ensemble.Flow.State where
+/-- Flow 比較に必要な履歴は caller が明示する。正規履歴から未知属性を埋めない。 -/
+structure FlowComparison where
+  lastAttempt : EventId → Option AttemptId
+  completed : AttemptId → Bool
+  batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord
+
+/-- 外部処理・operator core の状態を neutral 値に置く条件付き Flow state projection。 -/
+def projectState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State where
   lease :=
     match s.active with
     | none => none
@@ -254,16 +242,16 @@ def projectState (s : State) : Ensemble.Flow.State where
   retry := .none
   frozen := fun _ => False
   items := s.items
-  lastAttempt := s.lastAttempt
-  completed := fun attempt => s.completed attempt
+  lastAttempt := comparison.lastAttempt
+  completed := fun attempt => comparison.completed attempt
   now := s.now
-  batchHistory := s.batchHistory
+  batchHistory := comparison.batchHistory
 
 /--
 batch ledger の局所対応に使う射影。lease・hold・availability など lifecycle 側の欄は
 中立化し、item・attempt・completed・batch history だけを比較する。
 -/
-def projectBatchLedgerState (s : State) : Ensemble.Flow.State where
+def projectBatchLedgerState (s : State) (comparison : FlowComparison) : Ensemble.Flow.State where
   lease := none
   available := true
   attention := false
@@ -275,10 +263,10 @@ def projectBatchLedgerState (s : State) : Ensemble.Flow.State where
   retry := .none
   frozen := fun _ => False
   items := s.items
-  lastAttempt := s.lastAttempt
-  completed := fun attempt => s.completed attempt
+  lastAttempt := comparison.lastAttempt
+  completed := fun attempt => comparison.completed attempt
   now := 0
-  batchHistory := s.batchHistory
+  batchHistory := comparison.batchHistory
 
 /-- Flow の reconnect 結果として受理するのは、現行 lease に一致する明示 settle だけ。 -/
 def projectReconnectResult
@@ -344,8 +332,6 @@ theorem projectedReconnectSuccessHasExplicitLease
       simp [projectReconnectEvent] at hProjection
   | recoveryConfirm expectedAttemptId =>
       simp [projectReconnectEvent] at hProjection
-  | sendStarted attempt =>
-      simp [projectReconnectEvent] at hProjection
   | reconnectResult attempt success =>
       cases success with
       | false =>
@@ -390,10 +376,6 @@ def initialState : State where
   activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   items := fun _ => none
-  lastAttempt := fun _ => none
-  lastDispatchCause := fun _ => none
-  completed := fun _ => false
-  batchHistory := fun _ => none
   nextAttempt := 0
   now := 0
   stopped := false
@@ -457,14 +439,11 @@ theorem recoveryConfirmationDuringActiveLeaseIsNoop
     stepRecoveryConfirm s expectedAttempt = (s, []) := by
   simp [stepRecoveryConfirm, hActive]
 
-/-- confirmation は attempt allocator と batch ledger を変更しない。 -/
+/-- confirmation は active view と旧 attempt allocator を変更しない。 -/
 theorem stepRecoveryConfirmPreservesCoreAttemptView
     (s : State) (expectedAttempt : Option AttemptId) :
     (stepRecoveryConfirm s expectedAttempt).1.active = s.active ∧
-      (stepRecoveryConfirm s expectedAttempt).1.nextAttempt = s.nextAttempt ∧
-      (stepRecoveryConfirm s expectedAttempt).1.batchHistory = s.batchHistory ∧
-      (stepRecoveryConfirm s expectedAttempt).1.lastAttempt = s.lastAttempt ∧
-      (stepRecoveryConfirm s expectedAttempt).1.completed = s.completed := by
+      (stepRecoveryConfirm s expectedAttempt).1.nextAttempt = s.nextAttempt := by
   cases hActive : s.active with
   | none =>
       cases hAttention : s.attentionAttemptId with
@@ -504,31 +483,6 @@ def selectionMembers (s : State) (selection : Selection) :
   selection.ids.filterMap fun id =>
     (s.items id).map fun item => ⟨id, item.kind⟩
 
-/-- 一つの selection が Flow に対応する batch transition event。 -/
-def flowBatchEvent (s : State) (selection : Selection) (attempt : AttemptId) :
-    Ensemble.Flow.Event :=
-  match selection.cause with
-  | .scheduled => .batchSendStarted selection.batch (selectionMembers s selection) attempt
-  | .restartRecovery =>
-      .batchRecoverySendStarted selection.batch (selection.sourceAttempt.getD 0) attempt
-        .processRestartNotice
-  | .operatorResend =>
-      .batchOperatorResendStarted selection.batch (selection.sourceAttempt.getD 0) attempt
-
-/-- batch の各 observation に、共通する Flow batch event を対応付ける。 -/
-def dispatchTags (s : State) (selection : Selection) (attempt : AttemptId) :
-    List (Ensemble.Flow.Event × Ensemble.Flow.Observation) :=
-  selection.ids.map fun id =>
-    (flowBatchEvent s selection attempt, .dispatched id attempt)
-
-/-- 選択された各 ID の tag は、同じ attempt の Flow dispatch event に結び付く。 -/
-theorem dispatchTagsContainSelectedMember
-    (s : State) (selection : Selection) (attempt id : EventId)
-    (hMember : id ∈ selection.ids) :
-    (flowBatchEvent s selection attempt, .dispatched id attempt) ∈
-      dispatchTags s selection attempt :=
-  List.mem_map.mpr ⟨id, hMember, rfl⟩
-
 /--
 旧来の単一 ID event `.restartRecoveryDispatch` は、更新済み Flow でも batch recovery の
 event domain ではない。worker の復旧は batch event の枝で扱い、この補題は旧 event を
@@ -560,17 +514,6 @@ theorem observationConsistentForbidsLegacyWorkerRecoveryDispatch
   · cases hBatchEvent
   · cases hBatchEvent
 
-/-- sendStarted で tag 対応と個々の Flow observation を同時に返す。 -/
-def dispatchStartedObservations (s : State) (selection : Selection) (attempt : AttemptId) :
-    List CoreObservation :=
-  .taggedDispatches (dispatchTags s selection attempt) ::
-    selection.ids.map fun id => .flow (.dispatched id attempt)
-
-/-- start observation を reducer effect として返す。 -/
-def dispatchStartedEffects (s : State) (selection : Selection) (attempt : AttemptId) :
-    List Effect :=
-  (dispatchStartedObservations s selection attempt).map Effect.observation
-
 /-- batch 内の既存項目の状態を更新する。 -/
 def updateItemStatus
     (items : EventId → Option Item) (id : EventId) (status : ItemStatus) :
@@ -594,254 +537,6 @@ theorem updateItemStatus_away
     (status : ItemStatus) (hAway : query ≠ updatedId) :
     updateItemStatus items updatedId status query = items query := by
   simp [updateItemStatus, hAway]
-
-/-- 実 send 開始時に batch を dispatch 済みにし、attempt の対応を記録する。 -/
-def markDispatched (s : State) (ids : List EventId) (attempt : AttemptId) : State :=
-  match ids with
-  | [] => s
-  | id :: rest =>
-      let next := {
-        s with
-        items := updateItemStatus s.items id .dispatched
-        lastAttempt := fun query => if query = id then some attempt else s.lastAttempt query
-      }
-      markDispatched next rest attempt
-
-/-- batch 開始時に、各構成 item の dispatch cause を記録する。 -/
-def recordDispatchCause (s : State) (ids : List EventId) (cause : DispatchCause) : State :=
-  match ids with
-  | [] => s
-  | id :: rest =>
-      let next := {
-        s with
-        lastDispatchCause :=
-          fun query => if query = id then some cause else s.lastDispatchCause query
-      }
-      recordDispatchCause next rest cause
-
-/-- cause の記録は項目状態を変えない。 -/
-theorem recordDispatchCausePreservesItems
-    (s : State) (ids : List EventId) (cause : DispatchCause) :
-    (recordDispatchCause s ids cause).items = s.items := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [recordDispatchCause]
-      rw [ih]
-
-/-- cause の記録は lastAttempt 対応を変えない。 -/
-theorem recordDispatchCausePreservesLastAttempt
-    (s : State) (ids : List EventId) (cause : DispatchCause) :
-    (recordDispatchCause s ids cause).lastAttempt = s.lastAttempt := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [recordDispatchCause]
-      rw [ih]
-
-/-- cause の記録は completed attempt ledger を変更しない。 -/
-theorem recordDispatchCausePreservesCompleted
-    (s : State) (ids : List EventId) (cause : DispatchCause) :
-    (recordDispatchCause s ids cause).completed = s.completed := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [recordDispatchCause]
-      rw [ih]
-
-/-- cause の記録は allocator counter を変更しない。 -/
-theorem recordDispatchCausePreservesNextAttempt
-    (s : State) (ids : List EventId) (cause : DispatchCause) :
-    (recordDispatchCause s ids cause).nextAttempt = s.nextAttempt := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [recordDispatchCause]
-      rw [ih]
-
-/-- sendStarted 時に cause ごとの Flow ledger 更新を core state に反映する。 -/
-def recordBatchStart (s : State) (selection : Selection) (attempt : AttemptId) : State :=
-  match selection.cause with
-  | .scheduled =>
-      let dispatched := markDispatched s selection.ids attempt
-      let causeRecorded := recordDispatchCause dispatched selection.ids .scheduled
-      let initialRecord : Ensemble.Vocabulary.BatchRecord :=
-        Ensemble.Shared.BatchLedger.initialBatchRecord
-          selection.batch (selectionMembers s selection) attempt
-      let nextHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory selection.batch
-        (some initialRecord)
-      { causeRecorded with batchHistory := nextHistory }
-  | .restartRecovery =>
-      match selection.sourceAttempt, s.batchHistory selection.batch with
-      | some _, some record =>
-          let causeRecorded := recordDispatchCause s selection.ids .restartRecovery
-          let nextRecord : Ensemble.Vocabulary.BatchRecord :=
-            { record with attempts := record.attempts ++
-              [{ attempt := attempt, origin := .processRestartRecovery, result := none }] }
-          let nextHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory selection.batch
-            (some nextRecord)
-          { causeRecorded with
-            lastAttempt := Ensemble.Shared.BatchLedger.setBatchMemberAttempts s.lastAttempt
-              record.members attempt
-            batchHistory := nextHistory }
-      | _, _ => s
-  | .operatorResend =>
-      match selection.sourceAttempt, s.batchHistory selection.batch with
-      | some _, some record =>
-          let causeRecorded := recordDispatchCause s selection.ids .operatorResend
-          let nextRecord : Ensemble.Vocabulary.BatchRecord :=
-            { record with attempts := record.attempts ++
-              [{ attempt := attempt, origin := .operatorResend, result := none }] }
-          let nextHistory := Ensemble.Shared.BatchLedger.setBatchRecord s.batchHistory selection.batch
-            (some nextRecord)
-          { causeRecorded with
-            lastAttempt := Ensemble.Shared.BatchLedger.setBatchMemberAttempts s.lastAttempt
-              record.members attempt
-            batchHistory := nextHistory }
-      | _, _ => s
-
-/-- batch 更新が触れない項目の lookup は batch 適用後も同じ値を返す。 -/
-theorem markDispatchedPreservesUnlisted
-    (s : State) (ids : List EventId) (attempt id : EventId)
-    (hUnlisted : id ∉ ids) :
-    (markDispatched s ids attempt).items id = s.items id := by
-  induction ids generalizing s with
-  | nil =>
-      rfl
-  | cons head rest ih =>
-      simp only [List.mem_cons, not_or] at hUnlisted
-      simp only [markDispatched]
-      rw [ih _ hUnlisted.2]
-      simp [updateItemStatus, hUnlisted.1]
-
-/-- batch 適用で項目 lookup が変わった ID は batch に含まれている。 -/
-theorem markDispatchedChangedIsListed
-    (s : State) (ids : List EventId) (attempt id : EventId)
-    (hChanged : (markDispatched s ids attempt).items id ≠ s.items id) :
-    id ∈ ids := by
-  by_cases hListed : id ∈ ids
-  · exact hListed
-  · exact False.elim
-      (hChanged (markDispatchedPreservesUnlisted s ids attempt id hListed))
-
-/-- batch 適用で対象外 ID の attempt lookup は変わらない。 -/
-theorem markDispatchedPreservesUnlistedLastAttempt
-    (s : State) (ids : List EventId) (attempt id : EventId)
-    (hUnlisted : id ∉ ids) :
-    (markDispatched s ids attempt).lastAttempt id = s.lastAttempt id := by
-  induction ids generalizing s with
-  | nil =>
-      rfl
-  | cons head rest ih =>
-      simp only [List.mem_cons, not_or] at hUnlisted
-      simp only [markDispatched]
-      rw [ih _ hUnlisted.2]
-      simp [hUnlisted.1]
-
-/-- markDispatched 後の ID attempt lookup は、batch membership で一意に決まる。 -/
-theorem markDispatched_lastAttempt_eq
-    (s : State) (ids : List EventId) (attempt id : EventId) :
-    (markDispatched s ids attempt).lastAttempt id =
-      if id ∈ ids then some attempt else s.lastAttempt id := by
-  induction ids generalizing s with
-  | nil =>
-      simp [markDispatched]
-  | cons head rest ih =>
-      by_cases hHead : id = head
-      · subst id
-        simp only [markDispatched]
-        rw [ih]
-        simp
-      · have hIh := ih
-        simp only [markDispatched] at hIh ⊢
-        rw [hIh]
-        simp [hHead]
-
-/-- markDispatched は completed attempt ledger を変更しない。 -/
-theorem markDispatched_preserves_completed
-    (s : State) (ids : List EventId) (attempt : AttemptId) :
-    (markDispatched s ids attempt).completed = s.completed := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [markDispatched]
-      rw [ih]
-
-/-- markDispatched は allocator counter を変更しない。 -/
-theorem markDispatched_preserves_nextAttempt
-    (s : State) (ids : List EventId) (attempt : AttemptId) :
-    (markDispatched s ids attempt).nextAttempt = s.nextAttempt := by
-  induction ids generalizing s with
-  | nil => rfl
-  | cons id rest ih =>
-      simp only [markDispatched]
-      rw [ih]
-
-/-- 重複のない batch に含まれる pending item は、開始時に同じ attempt で dispatch 済みになる。 -/
-theorem markDispatchedMarksListed
-    (s : State) (ids : List EventId) (attempt id : EventId) (kind : ItemKind)
-    (hNodup : ids.Nodup) (hListed : id ∈ ids)
-    (hPending : s.items id = some ⟨kind, .pending⟩) :
-    (markDispatched s ids attempt).items id =
-        some ⟨kind, .dispatched⟩ ∧
-      (markDispatched s ids attempt).lastAttempt id = some attempt := by
-  induction ids generalizing s with
-  | nil =>
-      simp at hListed
-  | cons head rest ih =>
-      simp only [List.nodup_cons] at hNodup
-      rcases hNodup with ⟨hHeadNotTail, hTailNodup⟩
-      simp only [List.mem_cons] at hListed
-      by_cases hHead : id = head
-      · subst id
-        have hItemAway :
-            (markDispatched
-              { s with
-                items := updateItemStatus s.items head .dispatched
-                lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query }
-              rest attempt).items head =
-              (updateItemStatus s.items head .dispatched) head :=
-          markDispatchedPreservesUnlisted
-            { s with
-              items := updateItemStatus s.items head .dispatched
-              lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query }
-            rest attempt head hHeadNotTail
-        have hAttemptAway :
-            (markDispatched
-              { s with
-                items := updateItemStatus s.items head .dispatched
-                lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query }
-              rest attempt).lastAttempt head =
-              (if head = head then some attempt else s.lastAttempt head) :=
-          markDispatchedPreservesUnlistedLastAttempt
-            { s with
-              items := updateItemStatus s.items head .dispatched
-              lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query }
-            rest attempt head hHeadNotTail
-        constructor
-        · simpa [markDispatched, updateItemStatus, hPending] using hItemAway
-        · simpa [markDispatched] using hAttemptAway
-      · have hIdNotHead : id ≠ head := hHead
-        have hTailListed : id ∈ rest := hListed.resolve_left hHead
-        have hTailPending :
-            ({ s with
-                items := updateItemStatus s.items head .dispatched
-                lastAttempt := fun query =>
-                  if query = head then some attempt else s.lastAttempt query }).items id =
-              some ⟨kind, .pending⟩ := by
-          simp [updateItemStatus, hIdNotHead, hPending]
-        have hTailResult :=
-          ih
-            { s with
-              items := updateItemStatus s.items head .dispatched
-              lastAttempt := fun query =>
-                if query = head then some attempt else s.lastAttempt query }
-            hTailNodup hTailListed hTailPending
-        simpa [markDispatched, hIdNotHead, updateItemStatus, hPending] using hTailResult
 
 /-- effect 列から状態遷移の観測を取り出す。 -/
 def observations (effects : List Effect) : List CoreObservation :=
@@ -893,31 +588,6 @@ theorem projectDispatchedObservationMap (ids : List EventId) (attempt : AttemptI
         .dispatched id attempt :: rest.map fun id => .dispatched id attempt
       rw [ih]
 
-/-- sendStarted がまとめて返す batch observation を Flow の同じ順序へ射影する。 -/
-theorem projectSendStartedBatchObservations
-    (s : State) (selection : Selection) (attempt : AttemptId) :
-    projectObservations
-        (observations (dispatchStartedEffects s selection attempt)) =
-      selection.ids.map fun id => .dispatched id attempt := by
-  change projectObservations
-    (observations ((dispatchStartedObservations s selection attempt).map Effect.observation)) =
-      selection.ids.map fun id => .dispatched id attempt
-  rw [observations_observationMap]
-  calc
-    projectObservations
-        ([.taggedDispatches (dispatchTags s selection attempt)] ++
-          selection.ids.map fun id => .flow (.dispatched id attempt)) =
-      projectObservations [.taggedDispatches (dispatchTags s selection attempt)] ++
-        projectObservations
-          (selection.ids.map fun id => .flow (.dispatched id attempt)) := by
-        rw [projectObservations_append]
-    _ = [] ++ selection.ids.map fun id => .dispatched id attempt := by
-      have hTag :
-          projectObservations
-            [.taggedDispatches (dispatchTags s selection attempt)] = [] := rfl
-      rw [hTag, projectDispatchedObservationMap]
-    _ = selection.ids.map fun id => .dispatched id attempt := by rfl
-
 /-- pure reducer。外部 I/O は action effect として返し、結果は別 event で受け取る。 -/
 def step (s : State) : Event → State × List Effect
   | .operation .reconnect =>
@@ -931,18 +601,6 @@ def step (s : State) : Event → State × List Effect
       stepRecoveryConfirm s none
   | .recoveryConfirm expectedAttemptId =>
       stepRecoveryConfirm s expectedAttemptId
-  | .sendStarted attempt =>
-      match s.active with
-      | some (.send activeAttempt selection false) =>
-          if activeAttempt = attempt then
-            let next := recordBatchStart s selection attempt
-            ({ next with
-                activeMetadata := some (.send attempt selection)
-                canonical := { next.canonical with unrepresentedStarted := some attempt } },
-              dispatchStartedEffects s selection attempt)
-          else
-            (s, [])
-      | _ => (s, [])
   | .reconnectResult attempt success =>
       match s.active with
       | some (.reconnect activeAttempt) =>
@@ -977,463 +635,10 @@ def step (s : State) : Event → State × List Effect
   | .tick time => ({ s with now := time }, [])
   | .shutdown => ({ s with stopped := true }, [])
 
-/- 人工 lease seed からの局所例。開始入力は明示し、正規受理や到達性は仮定しない。 -/
-private def budgetOwnershipSelection : Selection := ⟨[17], .scheduled, 7, none⟩
-private def budgetOwnershipSeed : State := { initialState with
-  items := fun id => if id = 17 then some ⟨.worker, .pending⟩ else none
-  activeMetadata := some (.send 0 budgetOwnershipSelection)
-  nextAttempt := 1 }
-private def budgetOwnershipStarted := (step budgetOwnershipSeed (.sendStarted 0)).1
-#guard budgetOwnershipStarted.autoSendBudgetUnits 7 == 0
-#guard budgetOwnershipStarted.canonical.inbox.batches.isEmpty
-
-/--
-matching sendStarted の先頭観測に selection の全 tag を残し、個別 Flow observation は
-同じ ID / attempt の順で射影される。
--/
-theorem matchingSendStartedCarriesSelectionTags
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (hLease : s.active = some (.send attempt selection false)) :
-    (observations (step s (.sendStarted attempt)).2).head? =
-        some (.taggedDispatches (dispatchTags s selection attempt)) ∧
-      projectObservations (observations (step s (.sendStarted attempt)).2) =
-        selection.ids.map fun id => .dispatched id attempt := by
-  constructor
-  · have hEffects :
-        (step s (.sendStarted attempt)).2 =
-          (dispatchStartedObservations s selection attempt).map Effect.observation := by
-      simp [step, hLease, dispatchStartedEffects]
-    rw [hEffects, observations_observationMap]
-    rfl
-  · simpa [step, hLease] using
-      projectSendStartedBatchObservations s selection attempt
-
-/--
-一回の通常 send start は、同じ batch ID・membership・attempt の Flow transition として
-記録できる。Flow の batch ledger と各 member の item / lastAttempt を照合するが、
-lifecycle / held 欄や実際の provider 呼び出しはこの局所定理の対象にしない。
--/
-theorem scheduledBatchSendStartedCorresponds
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (members : List Ensemble.Vocabulary.BatchMember)
-    (hLease : s.active = some (.send attempt selection false))
-    (hCause : selection.cause = .scheduled)
-    (hMembers : selectionMembers s selection = members)
-    (hIds : selection.ids = members.map (·.id))
-    (historyUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory)
-    (batchUnused : s.batchHistory selection.batch = none)
-    (membersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers members)
-    (attemptFresh : ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt)
-    (attemptFreshInFlowState :
-      Ensemble.Flow.BatchAttemptFreshInFlowState (projectBatchLedgerState s) attempt)
-    (membersPending : ∀ member, member ∈ members →
-      s.items member.id = some ⟨member.kind, .pending⟩) :
-    flowBatchEvent s selection attempt =
-        .batchSendStarted selection.batch members attempt ∧
-      projectObservations (observations (step s (.sendStarted attempt)).2) =
-        Ensemble.Flow.BatchMemberObservations members attempt ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState s)
-        (.batchSendStarted selection.batch members attempt)
-        (Ensemble.Flow.BatchMemberObservations members attempt)
-        (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState s) selection.batch members attempt) ∧
-      (∀ member, member ∈ members →
-        (Ensemble.Flow.batchSendStartedState
-            (projectBatchLedgerState s) selection.batch members attempt).items member.id =
-            (step s (.sendStarted attempt)).1.items member.id ∧
-          (Ensemble.Flow.batchSendStartedState
-            (projectBatchLedgerState s) selection.batch members attempt).lastAttempt member.id =
-            (step s (.sendStarted attempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState s) selection.batch members attempt).batchHistory =
-        (step s (.sendStarted attempt)).1.batchHistory := by
-  have idsNodup : selection.ids.Nodup := by
-    rw [hIds]
-    exact membersValid.2
-  constructor
-  · simp [flowBatchEvent, hCause, hMembers]
-  constructor
-  · have hObserved :=
-      (matchingSendStartedCarriesSelectionTags s attempt selection hLease).2
-    simpa [Ensemble.Flow.BatchMemberObservations, List.map_map, Function.comp_def,
-      hIds] using hObserved
-  constructor
-  · apply Ensemble.Flow.BatchRecoveryStep.batchSendStarted
-    · simpa [projectBatchLedgerState] using historyUnique
-    · exact batchUnused
-    · exact membersValid
-    · exact attemptFresh
-    · simpa [projectBatchLedgerState] using attemptFreshInFlowState
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersPending member memberPresent
-    · exact List.Perm.refl _
-  constructor
-  · intro member memberPresent
-    have idListed : member.id ∈ selection.ids := by
-      rw [hIds]
-      exact List.mem_map.mpr ⟨member, memberPresent, rfl⟩
-    have hMarked :=
-      markDispatchedMarksListed s selection.ids attempt member.id member.kind
-        idsNodup idListed (membersPending member memberPresent)
-    have hFlowItem :
-        (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState s) selection.batch members attempt).items member.id =
-            some ⟨member.kind, .dispatched⟩ := by
-      simpa [Ensemble.Flow.batchSendStartedState, projectBatchLedgerState] using
-        Ensemble.Flow.dispatchBatchItems_of_member s.items members member
-          memberPresent (membersPending member memberPresent)
-    have hFlowAttempt :
-        (Ensemble.Flow.batchSendStartedState
-          (projectBatchLedgerState s) selection.batch members attempt).lastAttempt member.id =
-            some attempt := by
-      simpa [Ensemble.Flow.batchSendStartedState, projectBatchLedgerState] using
-        Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt members attempt
-          member memberPresent
-    have hCoreItem :
-        (step s (.sendStarted attempt)).1.items member.id =
-          some ⟨member.kind, .dispatched⟩ := by
-      simpa [step, hLease, hCause, recordBatchStart,
-        recordDispatchCausePreservesItems] using hMarked.1
-    have hCoreAttempt :
-        (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simpa [step, hLease, hCause, recordBatchStart,
-        recordDispatchCausePreservesLastAttempt] using hMarked.2
-    exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
-  · simp [step, hLease, hCause, recordBatchStart,
-      Ensemble.Flow.batchSendStartedState, projectBatchLedgerState, hMembers]
-
-/--
-結果不明 batch の recovery send start を Flow の一段 batch transition に対応付ける。
-membership は初回 record の列をそのまま使い、全 member の kind・status・source attempt と
-新 attempt の ledger 更新を照合する。process restart 自体や durable restore は前提の外にある。
--/
-theorem recoveryBatchSendStartedCorresponds
-    (s : State) (attempt source : AttemptId) (selection : Selection)
-    (record : Ensemble.Vocabulary.BatchRecord)
-    (hLease : s.active = some (.send attempt selection false))
-    (hCause : selection.cause = .restartRecovery)
-    (hSource : selection.sourceAttempt = some source)
-    (hRecord : s.batchHistory selection.batch = some record)
-    (hRecordId : record.id = selection.batch)
-    (hIds : selection.ids = record.members.map (·.id))
-    (membersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers record.members)
-    (recordAttemptsUnique : Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record)
-    (sourceUnknown :
-      Ensemble.Flow.LastUnknownBatchAttemptNotOperatorResend record source)
-    (membersLastAttempt : ∀ member, member ∈ record.members →
-      s.lastAttempt member.id = some source)
-    (membersDispatched : ∀ member, member ∈ record.members →
-      s.items member.id = some ⟨member.kind, .dispatched⟩)
-    (historyUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory)
-    (attemptFresh : ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt)
-    (attemptFreshInFlowState :
-      Ensemble.Flow.BatchAttemptFreshInFlowState (projectBatchLedgerState s) attempt) :
-    flowBatchEvent s selection attempt =
-        .batchRecoverySendStarted selection.batch source attempt .processRestartNotice ∧
-      List.Perm
-        (projectObservations (observations (step s (.sendStarted attempt)).2))
-        (Ensemble.Flow.BatchMemberObservations record.members attempt) ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState s)
-        (.batchRecoverySendStarted selection.batch source attempt .processRestartNotice)
-        (projectObservations (observations (step s (.sendStarted attempt)).2))
-        (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt) ∧
-      (∀ member, member ∈ record.members →
-        (Ensemble.Flow.batchRecoverySendStartedState
-            (projectBatchLedgerState s) selection.batch record attempt).items member.id =
-            (step s (.sendStarted attempt)).1.items member.id ∧
-          (Ensemble.Flow.batchRecoverySendStartedState
-            (projectBatchLedgerState s) selection.batch record attempt).lastAttempt member.id =
-            (step s (.sendStarted attempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).batchHistory =
-        (step s (.sendStarted attempt)).1.batchHistory := by
-  constructor
-  · simp [flowBatchEvent, hCause, hSource]
-  constructor
-  · have hObserved :=
-      (matchingSendStartedCarriesSelectionTags s attempt selection hLease).2
-    rw [hObserved, hIds]
-    simp [Ensemble.Flow.BatchMemberObservations, List.map_map, Function.comp_def]
-  constructor
-  · apply Ensemble.Flow.BatchRecoveryStep.batchRecoverySendStarted
-    · simpa [projectBatchLedgerState] using historyUnique
-    · exact hRecord
-    · exact hRecordId
-    · exact membersValid
-    · exact recordAttemptsUnique
-    · exact sourceUnknown
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersLastAttempt member memberPresent
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersDispatched member memberPresent
-    · exact attemptFresh
-    · simpa [projectBatchLedgerState] using attemptFreshInFlowState
-    · rw [(matchingSendStartedCarriesSelectionTags s attempt selection hLease).2, hIds]
-      simp [Ensemble.Flow.BatchMemberObservations, List.map_map, Function.comp_def]
-    · rfl
-  constructor
-  · intro member memberPresent
-    have hFlowItem :
-        (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).items member.id =
-            some ⟨member.kind, .dispatched⟩ := by
-      simp [Ensemble.Flow.batchRecoverySendStartedState, projectBatchLedgerState,
-        hRecordId]
-      exact membersDispatched member memberPresent
-    have hFlowAttempt :
-        (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).lastAttempt member.id =
-            some attempt := by
-      simpa [Ensemble.Flow.batchRecoverySendStartedState, projectBatchLedgerState] using
-        Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members attempt
-          member memberPresent
-    have hCoreItem :
-        (step s (.sendStarted attempt)).1.items member.id =
-          some ⟨member.kind, .dispatched⟩ := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordDispatchCausePreservesItems]
-      exact membersDispatched member memberPresent
-    have hCoreAttempt :
-        (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord]
-      exact Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members
-        attempt member memberPresent
-    exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
-  · simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-      Ensemble.Flow.batchRecoverySendStartedState, projectBatchLedgerState]
-
-/-- 明示 operator resend も同じ logical batch の全 member を一段で開始する。 -/
-theorem operatorResendBatchSendStartedCorresponds
-    (s : State) (attempt source : AttemptId) (selection : Selection)
-    (record : Ensemble.Vocabulary.BatchRecord)
-    (hLease : s.active = some (.send attempt selection false))
-    (hCause : selection.cause = .operatorResend)
-    (hSource : selection.sourceAttempt = some source)
-    (hRecord : s.batchHistory selection.batch = some record)
-    (hRecordId : record.id = selection.batch)
-    (hIds : selection.ids = record.members.map (·.id))
-    (membersValid : Ensemble.Shared.BatchLedger.ValidBatchMembers record.members)
-    (recordAttemptsUnique : Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique record)
-    (sourceAllowed :
-      Ensemble.Shared.BatchLedger.LastUnknownBatchAttempt record source ∨
-        Ensemble.Shared.BatchLedger.LastFailedOperatorResendBatchAttempt record source)
-    (membersLastAttempt : ∀ member, member ∈ record.members →
-      s.lastAttempt member.id = some source)
-    (membersDispatched : ∀ member, member ∈ record.members →
-      s.items member.id = some ⟨member.kind, .dispatched⟩)
-    (historyUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory)
-    (attemptFresh : ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt)
-    (attemptFreshInFlowState :
-      Ensemble.Flow.BatchAttemptFreshInFlowState (projectBatchLedgerState s) attempt) :
-    flowBatchEvent s selection attempt =
-        .batchOperatorResendStarted selection.batch source attempt ∧
-      List.Perm
-        (projectObservations (observations (step s (.sendStarted attempt)).2))
-        (Ensemble.Flow.BatchMemberObservations record.members attempt) ∧
-      Ensemble.Flow.BatchRecoveryStep (projectBatchLedgerState s)
-        (.batchOperatorResendStarted selection.batch source attempt)
-        (projectObservations (observations (step s (.sendStarted attempt)).2))
-        (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt) ∧
-      (∀ member, member ∈ record.members →
-        (Ensemble.Flow.batchOperatorResendStartedState
-            (projectBatchLedgerState s) selection.batch record attempt).items member.id =
-            (step s (.sendStarted attempt)).1.items member.id ∧
-          (Ensemble.Flow.batchOperatorResendStartedState
-            (projectBatchLedgerState s) selection.batch record attempt).lastAttempt member.id =
-            (step s (.sendStarted attempt)).1.lastAttempt member.id) ∧
-      (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).batchHistory =
-        (step s (.sendStarted attempt)).1.batchHistory := by
-  constructor
-  · simp [flowBatchEvent, hCause, hSource]
-  constructor
-  · have hObserved :=
-      (matchingSendStartedCarriesSelectionTags s attempt selection hLease).2
-    rw [hObserved, hIds]
-    simp [Ensemble.Flow.BatchMemberObservations, List.map_map, Function.comp_def]
-  constructor
-  · apply Ensemble.Flow.BatchRecoveryStep.batchOperatorResendStarted
-    · simpa [projectBatchLedgerState] using historyUnique
-    · exact hRecord
-    · exact hRecordId
-    · exact membersValid
-    · exact recordAttemptsUnique
-    · exact sourceAllowed
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersLastAttempt member memberPresent
-    · intro member memberPresent
-      simpa [projectBatchLedgerState] using membersDispatched member memberPresent
-    · exact attemptFresh
-    · simpa [projectBatchLedgerState] using attemptFreshInFlowState
-    · rw [(matchingSendStartedCarriesSelectionTags s attempt selection hLease).2, hIds]
-      simp [Ensemble.Flow.BatchMemberObservations, List.map_map, Function.comp_def]
-  constructor
-  · intro member memberPresent
-    have hFlowItem :
-        (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).items member.id =
-            some ⟨member.kind, .dispatched⟩ := by
-      simp [Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState,
-        hRecordId]
-      exact membersDispatched member memberPresent
-    have hFlowAttempt :
-        (Ensemble.Flow.batchOperatorResendStartedState
-          (projectBatchLedgerState s) selection.batch record attempt).lastAttempt member.id =
-            some attempt := by
-      simpa [Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState] using
-        Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members attempt
-          member memberPresent
-    have hCoreItem :
-        (step s (.sendStarted attempt)).1.items member.id =
-          some ⟨member.kind, .dispatched⟩ := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-        recordDispatchCausePreservesItems]
-      exact membersDispatched member memberPresent
-    have hCoreAttempt :
-        (step s (.sendStarted attempt)).1.lastAttempt member.id = some attempt := by
-      simp [step, hLease, hCause, recordBatchStart, hSource, hRecord]
-      exact Ensemble.Shared.BatchLedger.setBatchMemberAttempts_of_mem s.lastAttempt record.members
-        attempt member memberPresent
-    exact ⟨hFlowItem.trans hCoreItem.symm, hFlowAttempt.trans hCoreAttempt.symm⟩
-  · simp [step, hLease, hCause, recordBatchStart, hSource, hRecord,
-      Ensemble.Flow.batchOperatorResendStartedState, projectBatchLedgerState]
-
-/-- operator input と worker を含む、結果不明後の同一 logical batch の例。 -/
-def mixedRecoveryMembers : List Ensemble.Vocabulary.BatchMember :=
-  [⟨101, .operatorInput⟩, ⟨202, .worker⟩]
-
-/-- 初回 attempt が結果不明として記録された mixed batch。 -/
-def mixedUnknownRecord : Ensemble.Vocabulary.BatchRecord :=
-  ⟨7, mixedRecoveryMembers,
-    [{ attempt := 3, origin := .initialSend, result := some .unknown }]⟩
-
-/--
-batch 全 member が同じ unknown attempt のまま残る core state。
-この状態の具体 ID は例示用で、runtime ID や process restart の実行を表さない。
--/
-def mixedRecoveryReadyState : State where
-  activeMetadata := none
-  canonical := { lease := none, agentAvailable := true, attentionAttempt := none,
-                 inbox := { budget := [(7, 1)] } }
-  items := fun id =>
-    if id = 101 then some ⟨.operatorInput, .dispatched⟩
-    else if id = 202 then some ⟨.worker, .dispatched⟩
-    else none
-  lastAttempt := fun id =>
-    if id = 101 ∨ id = 202 then some 3 else none
-  lastDispatchCause := fun _ => some .scheduled
-  completed := fun _ => false
-  batchHistory := fun batch => if batch = 7 then some mixedUnknownRecord else none
-  nextAttempt := 4
-  now := 0
-  stopped := false
-
-/-- 元 record と同じ ordered membership を持つ mixed batch recovery selection。 -/
-def mixedRecoverySelection : Selection where
-  ids := [101, 202]
-  cause := .restartRecovery
-  batch := 7
-  sourceAttempt := some 3
-
-/-- 明示的な混在 batch lease の人工 state。正規 selection からの到達は主張しない。 -/
-def mixedRecoveryLeasedState : State :=
-  { mixedRecoveryReadyState with
-    activeMetadata := some (.send 4 mixedRecoverySelection)
-    canonical := { mixedRecoveryReadyState.canonical with unrepresentedStarted := none }
-    nextAttempt := 5 }
-
-/--
-operator input と worker の mixed recovery は Flow の一つの batch event を生成し、
-元 record の ordered membership に対応する全 member 観測を出す。Flow への coverage は
-順序非依存の `List.Perm` で示す。これは既知の unknown ledger からの局所例で、durability や
-process restart の実行可能性を主張しない。
--/
-theorem mixedBatchRecoveryCarriesFlowTransition :
-    flowBatchEvent mixedRecoveryLeasedState mixedRecoverySelection 4 =
-        .batchRecoverySendStarted 7 3 4 .processRestartNotice ∧
-      List.Perm
-        (projectObservations
-          (observations (step mixedRecoveryLeasedState (.sendStarted 4)).2))
-        (Ensemble.Flow.BatchMemberObservations mixedRecoveryMembers 4) ∧
-      Ensemble.Flow.BatchRecoveryStep
-        (projectBatchLedgerState mixedRecoveryLeasedState)
-        (.batchRecoverySendStarted 7 3 4 .processRestartNotice)
-        (projectObservations
-          (observations (step mixedRecoveryLeasedState (.sendStarted 4)).2))
-        (Ensemble.Flow.batchRecoverySendStartedState
-          (projectBatchLedgerState mixedRecoveryLeasedState) 7 mixedUnknownRecord 4) := by
-  have hLease :
-      mixedRecoveryLeasedState.active =
-        some (.send 4 mixedRecoverySelection false) := by
-    rfl
-  have hRecord :
-      mixedRecoveryLeasedState.batchHistory 7 = some mixedUnknownRecord := by
-    rfl
-  have hSourceUnknown :
-      Ensemble.Flow.LastUnknownBatchAttemptNotOperatorResend mixedUnknownRecord 3 := by
-    exact ⟨[], .initialSend, by decide, rfl⟩
-  have hMembersValid :
-      Ensemble.Shared.BatchLedger.ValidBatchMembers mixedRecoveryMembers := by
-    unfold Ensemble.Shared.BatchLedger.ValidBatchMembers mixedRecoveryMembers
-    decide
-  have hRecordAttemptsUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique mixedUnknownRecord := by
-    unfold Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique mixedUnknownRecord
-    decide
-  have hMembersLastAttempt :
-      ∀ member, member ∈ mixedRecoveryMembers →
-        mixedRecoveryLeasedState.lastAttempt member.id = some 3 := by
-    intro member memberPresent
-    simp [mixedRecoveryMembers] at memberPresent
-    rcases memberPresent with memberPresent | memberPresent
-    · cases memberPresent
-      rfl
-    · cases memberPresent
-      rfl
-  have hMembersDispatched :
-      ∀ member, member ∈ mixedRecoveryMembers →
-        mixedRecoveryLeasedState.items member.id =
-          some ⟨member.kind, .dispatched⟩ := by
-    intro member memberPresent
-    simp [mixedRecoveryMembers] at memberPresent
-    rcases memberPresent with memberPresent | memberPresent
-    · cases memberPresent
-      rfl
-    · cases memberPresent
-      rfl
-  have hHistoryUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique mixedRecoveryLeasedState.batchHistory := by
-    intro batch record recordPresent
-    by_cases hBatch : batch = 7
-    · subst batch
-      change some mixedUnknownRecord = some record at recordPresent
-      cases recordPresent
-      simp [Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique, mixedUnknownRecord]
-    · simp [mixedRecoveryLeasedState, mixedRecoveryReadyState, hBatch] at recordPresent
-  have hAttemptFresh :
-      ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded mixedRecoveryLeasedState.batchHistory 4 := by
-    simp [Ensemble.Shared.BatchLedger.BatchAttemptRecorded, mixedRecoveryLeasedState,
-      mixedRecoveryReadyState, mixedUnknownRecord, mixedRecoveryMembers]
-  have hAttemptFreshInFlowState :
-      Ensemble.Flow.BatchAttemptFreshInFlowState
-        (projectBatchLedgerState mixedRecoveryLeasedState) 4 := by
-    constructor
-    · simp [projectBatchLedgerState,
-        mixedRecoveryLeasedState, mixedRecoveryReadyState]
-    · intro id
-      simp [projectBatchLedgerState,
-        mixedRecoveryLeasedState, mixedRecoveryReadyState]
-  have hCorrespondence := recoveryBatchSendStartedCorresponds
-    mixedRecoveryLeasedState 4 3 mixedRecoverySelection mixedUnknownRecord
-    hLease rfl rfl hRecord rfl rfl hMembersValid
-    hRecordAttemptsUnique hSourceUnknown hMembersLastAttempt hMembersDispatched
-    hHistoryUnique hAttemptFresh hAttemptFreshInFlowState
-  exact ⟨hCorrespondence.1, hCorrespondence.2.1, hCorrespondence.2.2.1⟩
+/-- 旧 shutdown は既存 lease を保持する。退役した旧開始入力や正規 mode への対応は主張しない。 -/
+theorem shutdownPreservesExistingLease (s : State) :
+    (step s .shutdown).1.stopped = true ∧ (step s .shutdown).1.active = s.active := by
+  simp [step]
 
 /-- active send lease の attempt と batch payload が一致していること。 -/
 def OwnsSendLease (s : State) (attempt : AttemptId) (selection : Selection) : Prop :=
@@ -1454,15 +659,6 @@ theorem activeSendLeasePreserved
           exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
   | recoveryConfirm expectedAttemptId =>
       exact ⟨started, by simp [step, stepRecoveryConfirm, hLease]⟩
-  | sendStarted sentAttempt =>
-      cases started with
-      | false =>
-          by_cases hMatch : attempt = sentAttempt
-          · subst sentAttempt
-            exact ⟨true, by simp [step, hLease]⟩
-          · exact ⟨false, by simp [step, hLease, hMatch]⟩
-      | true =>
-          exact ⟨true, by simp [step, hLease]⟩
   | reconnectResult reconnectAttempt success =>
       exact ⟨started, by simp [step, hLease]⟩
   | automaticReconnectAvailability callbackAttempt success =>
@@ -1516,11 +712,11 @@ theorem validReconnectSuccessSettles
 
 /-- 有効な明示 reconnect 成功は Flow event と成功後の state の両方へ対応する。 -/
 theorem explicitReconnectSuccessCorresponds
-    (s : State) (attempt : AttemptId)
+    (s : State) (attempt : AttemptId) (comparison : FlowComparison)
     (hLease : s.active = some (.reconnect attempt)) :
     projectReconnectEvent s (.reconnectResult attempt true) =
         some (.reconnectResult true) ∧
-      (projectState (step s (.reconnectResult attempt true)).1).available = true := by
+      (projectState (step s (.reconnectResult attempt true)).1 comparison).available = true := by
   simp [projectReconnectEvent, projectReconnectResult, step, hLease, projectState]
 
 /--
@@ -1537,8 +733,6 @@ theorem automaticReconnectCallbackPreservesOtherCoreState
       next.dispatchHold = s.dispatchHold ∧
       next.canonical.hold.held = s.canonical.hold.held ∧
       next.items = s.items ∧
-      next.lastAttempt = s.lastAttempt ∧
-      next.completed = s.completed ∧
       next.nextAttempt = s.nextAttempt ∧
       next.now = s.now ∧
       next.stopped = s.stopped := by
@@ -1574,12 +768,12 @@ theorem transitionOfReducerStep (s : State) (event : Event) :
 -/
 def projectedReconnectTransition : Ensemble.Flow.Transition :=
   fun before event obs after =>
-    ∃ coreBefore coreEvent coreObs coreAfter,
-      projectState coreBefore = before ∧
+    ∃ coreBefore coreEvent coreObs coreAfter comparison,
+      projectState coreBefore comparison = before ∧
       projectReconnectEvent coreBefore coreEvent = some event ∧
       transition coreBefore coreEvent coreObs coreAfter ∧
       obs = projectObservations coreObs ∧
-      projectState coreAfter = after
+      projectState coreAfter comparison = after
 
 /--
 成功した Flow reconnect event に対応する core 遷移は、明示 settle の有効 lease に限られ、
@@ -1587,12 +781,12 @@ def projectedReconnectTransition : Ensemble.Flow.Transition :=
 ため、自動 callback や他の core event を同じ Flow event と取り違えない。
 -/
 theorem projectedReconnectSuccessRestoresAvailability
-    (s t : State) (event : Event) (obs : List CoreObservation)
+    (s t : State) (event : Event) (obs : List CoreObservation) (comparison : FlowComparison)
     (hStep : transition s event obs t)
     (hProjection :
       projectReconnectEvent s event =
         some (.reconnectResult true)) :
-    (projectState t).available = true := by
+    (projectState t comparison).available = true := by
   obtain ⟨attempt, rfl, hLease⟩ :=
     projectedReconnectSuccessHasExplicitLease s event hProjection
   simp only [transition] at hStep
@@ -1604,11 +798,11 @@ theorem projectedReconnectTransitionRestoresAvailability :
     Ensemble.Flow.ReconnectRestoresAvailability projectedReconnectTransition := by
   intro before after obs hStep
   rcases hStep with
-    ⟨coreBefore, coreEvent, coreObs, coreAfter, _hBefore, hProjection, hCoreStep,
+    ⟨coreBefore, coreEvent, coreObs, coreAfter, comparison, _hBefore, hProjection, hCoreStep,
       _hObs, hAfter⟩
   have hCoreAvailable :=
     projectedReconnectSuccessRestoresAvailability
-      coreBefore coreAfter coreEvent coreObs hCoreStep hProjection
+      coreBefore coreAfter coreEvent coreObs comparison hCoreStep hProjection
   simpa [hAfter] using hCoreAvailable
 
 /-- core の有限実行。中間 state と各 event の観測を保つ。 -/
@@ -1653,13 +847,6 @@ def coreExecutionPrefix (run : CoreInfiniteExecution) (start : Nat) :
       (run.event start, run.observations start) ::
         coreExecutionPrefix run (start + 1) length
 
-/-- 指定 attempt の `sendStarted` より前に一致する開始 event がない有限 trace。 -/
-def NoEarlierMatchingSendStarted
-    (run : CoreInfiniteExecution) (start length : Nat)
-    (attempt : AttemptId) : Prop :=
-  ∀ offset, offset < length →
-    run.event (start + offset) ≠ .sendStarted attempt
-
 /-- valid な無限実行の有限 prefix は、同じ state 列を結ぶ `CoreRun` になる。 -/
 theorem coreExecutionPrefixIsRun
     (run : CoreInfiniteExecution) (hValid : CoreInfiniteExecutionValid run)
@@ -1677,922 +864,11 @@ theorem coreExecutionPrefixIsRun
       rw [hEnd] at hTail
       exact CoreRun.cons (hValid start) hTail
 
-/-- stream 上で matching start より前の event に限った有限 prefix には start がない。 -/
-theorem coreExecutionPrefixHasNoEarlierMatchingStart
-    (run : CoreInfiniteExecution) (start length : Nat) (attempt : AttemptId)
-    (hNoEarlier : NoEarlierMatchingSendStarted run start length attempt) :
-    ∀ entry, entry ∈ coreExecutionPrefix run start length →
-      entry.1 ≠ .sendStarted attempt := by
-  induction length generalizing start with
-  | zero =>
-      intro entry hEntry
-      simp [coreExecutionPrefix] at hEntry
-  | succ length ih =>
-      intro entry hEntry
-      simp only [coreExecutionPrefix, List.mem_cons] at hEntry
-      rcases hEntry with hHead | hTail
-      · cases hHead
-        exact hNoEarlier 0 (by omega)
-      · have hTailNoEarlier :
-            NoEarlierMatchingSendStarted run (start + 1) length attempt := by
-          intro offset hOffset
-          have hOriginal := hNoEarlier (offset + 1) (by omega)
-          have hIndex : start + 1 + offset = start + (offset + 1) := by omega
-          rw [hIndex]
-          exact hOriginal
-        exact ih (start + 1) hTailNoEarlier entry hTail
-
-/--
-非停止中の active 未開始 send lease に対し、shutdown を挟まず実行層が有限個の core
-event の後に matching `sendStarted` を返す条件。途中に同じ attempt の開始 event が
-ないことも明示する。これは条件付き進行性 theorem の環境前提で、現行 runtime の
-shutdown 後の応答保証ではない。dispatch observation、send result、provider の受理・
-配送成功は前提にしない。
--/
-def CoreSendStartedEventuallyResponds
-    (run : CoreInfiniteExecution) : Prop :=
-  ∀ n attempt selection,
-    (run.state n).active = some (.send attempt selection false) →
-    (run.state n).stopped = false →
-    ∃ delay,
-      run.event (n + delay) = .sendStarted attempt ∧
-      NoEarlierMatchingSendStarted run n delay attempt ∧
-      (∀ offset, offset ≤ delay →
-        (run.state (n + offset)).stopped = false)
-
 /-- 指定時点の core observations を Flow observation へ射影した列に dispatch がある。 -/
 def CoreFlowDispatchAt
     (run : CoreInfiniteExecution) (n : Nat) (id : EventId) : Prop :=
   ∃ attempt,
     .dispatched id attempt ∈ projectObservations (run.observations n)
-
-/-- counter 未満にある batch attempt・item attempt・completed attempt をまとめる。 -/
-def AttemptLedgerBelow (s : State) (bound : AttemptId) : Prop :=
-  (∀ batch record, s.batchHistory batch = some record →
-    ∀ entry, entry ∈ record.attempts → entry.attempt < bound) ∧
-  (∀ id attempt, s.lastAttempt id = some attempt → attempt < bound) ∧
-  (∀ attempt, s.completed attempt → attempt < bound)
-
-/--
-到達可能 core state での batch attempt 整合性。履歴は record ごとに一意で、
-記録済み attempt は allocator counter より小さい。未開始 lease は予約時の counter を
-保持し、その lease attempt より古い履歴・item attempt・completed だけを持つ。
-schedule 時に確認した batch slot が未使用であること、recovery lease が参照する record
-も記録する。これは process 内 reducer の性質で、永続 restore は含まない。
--/
-def CoreBatchAttemptInvariant (s : State) : Prop :=
-  AttemptLedgerBelow s s.nextAttempt ∧
-    match s.active with
-    | none => True
-    | some (.reconnect attempt) => attempt < s.nextAttempt
-    | some (.send attempt _ true) => attempt < s.nextAttempt
-    | some (.send attempt selection false) =>
-        attempt + 1 = s.nextAttempt ∧ AttemptLedgerBelow s attempt ∧
-          (selection.cause = .scheduled →
-            s.batchHistory selection.batch = none)
-
-/-- 各 batch record 内で attempt ID が重複しないこと。 -/
-def CoreBatchHistoryInvariant (s : State) : Prop :=
-  Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory
-
-/-- attempt ledger に関係する field が等しい state へ invariant を移す。 -/
-theorem coreBatchAttemptInvariant_ofAttemptViewEq
-    (s t : State) (hInvariant : CoreBatchAttemptInvariant s)
-    (hHistory : t.batchHistory = s.batchHistory)
-    (hLastAttempt : t.lastAttempt = s.lastAttempt)
-    (hCompleted : t.completed = s.completed)
-    (hNextAttempt : t.nextAttempt = s.nextAttempt)
-    (hActive : t.active = s.active) :
-    CoreBatchAttemptInvariant t := by
-  simpa [CoreBatchAttemptInvariant, AttemptLedgerBelow,
-    hHistory, hLastAttempt, hCompleted, hNextAttempt, hActive] using hInvariant
-
-/-- attempt counter の増加は、既存 ledger の下界を保つ。 -/
-theorem attemptLedgerBelow_mono
-    (s : State) (lower upper : AttemptId)
-    (hBelow : AttemptLedgerBelow s lower) (hLe : lower ≤ upper) :
-    AttemptLedgerBelow s upper := by
-  rcases hBelow with ⟨historyBelow, lastBelow, completedBelow⟩
-  refine ⟨?_, ?_, ?_⟩
-  · intro batch record present entry entryPresent
-    exact Nat.lt_of_lt_of_le
-      (historyBelow batch record present entry entryPresent) hLe
-  · intro id attempt present
-    exact Nat.lt_of_lt_of_le (lastBelow id attempt present) hLe
-  · intro attempt present
-    exact Nat.lt_of_lt_of_le (completedBelow attempt present) hLe
-
-/-- sendStarted は、予約 attempt より古い記録を保ち新 attempt を counter 未満に記録する。 -/
-theorem attemptLedgerBelow_recordBatchStart
-    (s : State) (selection : Selection) (attempt bound : AttemptId)
-    (hBelow : AttemptLedgerBelow s attempt) (hAttemptLt : attempt < bound) :
-    AttemptLedgerBelow (recordBatchStart s selection attempt) bound := by
-  rcases hBelow with ⟨historyBelow, lastBelow, completedBelow⟩
-  refine ⟨?_, ?_, ?_⟩
-  · intro batch found present entry entryPresent
-    cases hCause : selection.cause with
-    | scheduled =>
-        by_cases hSame : batch = selection.batch
-        · subst batch
-          simp [recordBatchStart, hCause, Ensemble.Shared.BatchLedger.setBatchRecord] at present
-          subst found
-          simp only [List.mem_singleton] at entryPresent
-          rcases entryPresent with rfl
-          exact hAttemptLt
-        · have oldPresent : s.batchHistory batch = some found := by
-            simpa [recordBatchStart, hCause, Ensemble.Shared.BatchLedger.setBatchRecord, hSame]
-              using present
-          exact Nat.lt_trans
-            (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-    | restartRecovery =>
-        cases hSource : selection.sourceAttempt with
-        | none =>
-            have oldPresent : s.batchHistory batch = some found := by
-              simpa [recordBatchStart, hCause, hSource] using present
-            exact Nat.lt_trans
-              (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-        | some source =>
-            cases hRecord : s.batchHistory selection.batch with
-            | none =>
-                have oldPresent : s.batchHistory batch = some found := by
-                  simpa [recordBatchStart, hCause, hSource, hRecord] using present
-                exact Nat.lt_trans
-                  (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-            | some record =>
-                by_cases hSame : batch = selection.batch
-                · subst batch
-                  simp [recordBatchStart, hCause, hSource, hRecord,
-                    Ensemble.Shared.BatchLedger.setBatchRecord] at present
-                  subst found
-                  rcases List.mem_append.mp entryPresent with hOld | hNew
-                  · exact Nat.lt_trans
-                      (historyBelow selection.batch record hRecord entry hOld) hAttemptLt
-                  · simp only [List.mem_singleton] at hNew
-                    rcases hNew with rfl
-                    exact hAttemptLt
-                · have oldPresent : s.batchHistory batch = some found := by
-                    simpa [recordBatchStart, hCause, hSource, hRecord,
-                      Ensemble.Shared.BatchLedger.setBatchRecord, hSame] using present
-                  exact Nat.lt_trans
-                    (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-    | operatorResend =>
-        cases hSource : selection.sourceAttempt with
-        | none =>
-            have oldPresent : s.batchHistory batch = some found := by
-              simpa [recordBatchStart, hCause, hSource] using present
-            exact Nat.lt_trans
-              (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-        | some source =>
-            cases hRecord : s.batchHistory selection.batch with
-            | none =>
-                have oldPresent : s.batchHistory batch = some found := by
-                  simpa [recordBatchStart, hCause, hSource, hRecord] using present
-                exact Nat.lt_trans
-                  (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-            | some record =>
-                by_cases hSame : batch = selection.batch
-                · subst batch
-                  simp [recordBatchStart, hCause, hSource, hRecord,
-                    Ensemble.Shared.BatchLedger.setBatchRecord] at present
-                  subst found
-                  rcases List.mem_append.mp entryPresent with hOld | hNew
-                  · exact Nat.lt_trans
-                      (historyBelow selection.batch record hRecord entry hOld) hAttemptLt
-                  · simp only [List.mem_singleton] at hNew
-                    rcases hNew with rfl
-                    exact hAttemptLt
-                · have oldPresent : s.batchHistory batch = some found := by
-                    simpa [recordBatchStart, hCause, hSource, hRecord,
-                      Ensemble.Shared.BatchLedger.setBatchRecord, hSame] using present
-                  exact Nat.lt_trans
-                    (historyBelow batch found oldPresent entry entryPresent) hAttemptLt
-  · intro id recorded present
-    cases hCause : selection.cause with
-    | scheduled =>
-        have hFormula :
-            (recordBatchStart s selection attempt).lastAttempt id =
-              if id ∈ selection.ids then some attempt else s.lastAttempt id := by
-          simp only [recordBatchStart, hCause]
-          rw [recordDispatchCausePreservesLastAttempt]
-          exact markDispatched_lastAttempt_eq s selection.ids attempt id
-        rw [hFormula] at present
-        by_cases hMember : id ∈ selection.ids
-        · simp [hMember] at present
-          cases present
-          exact hAttemptLt
-        · simp [hMember] at present
-          exact Nat.lt_trans (lastBelow id recorded present) hAttemptLt
-    | restartRecovery =>
-        cases hSource : selection.sourceAttempt with
-        | none =>
-            exact Nat.lt_trans (lastBelow id recorded (by simpa [recordBatchStart, hCause, hSource] using present))
-              hAttemptLt
-        | some source =>
-            cases hRecord : s.batchHistory selection.batch with
-            | none =>
-                exact Nat.lt_trans
-                  (lastBelow id recorded
-                    (by simpa [recordBatchStart, hCause, hSource, hRecord] using present))
-                  hAttemptLt
-            | some record =>
-                have hFormula :
-                    (recordBatchStart s selection attempt).lastAttempt id =
-                      Ensemble.Shared.BatchLedger.setBatchMemberAttempts s.lastAttempt
-                        record.members attempt id := by
-                  simp only [recordBatchStart, hCause, hSource, hRecord]
-                rw [hFormula] at present
-                by_cases hMember :
-                    record.members.any (fun member => member.id == id) = true
-                · simp [Ensemble.Shared.BatchLedger.setBatchMemberAttempts, hMember] at present
-                  cases present
-                  exact hAttemptLt
-                · have oldPresent : s.lastAttempt id = some recorded := by
-                    simpa [Ensemble.Shared.BatchLedger.setBatchMemberAttempts, hMember] using present
-                  exact Nat.lt_trans (lastBelow id recorded oldPresent) hAttemptLt
-    | operatorResend =>
-        cases hSource : selection.sourceAttempt with
-        | none =>
-            exact Nat.lt_trans (lastBelow id recorded (by simpa [recordBatchStart, hCause, hSource] using present))
-              hAttemptLt
-        | some source =>
-            cases hRecord : s.batchHistory selection.batch with
-            | none =>
-                exact Nat.lt_trans
-                  (lastBelow id recorded
-                    (by simpa [recordBatchStart, hCause, hSource, hRecord] using present))
-                  hAttemptLt
-            | some record =>
-                have hFormula :
-                    (recordBatchStart s selection attempt).lastAttempt id =
-                      Ensemble.Shared.BatchLedger.setBatchMemberAttempts s.lastAttempt
-                        record.members attempt id := by
-                  simp only [recordBatchStart, hCause, hSource, hRecord]
-                rw [hFormula] at present
-                by_cases hMember :
-                    record.members.any (fun member => member.id == id) = true
-                · simp [Ensemble.Shared.BatchLedger.setBatchMemberAttempts, hMember] at present
-                  cases present
-                  exact hAttemptLt
-                · have oldPresent : s.lastAttempt id = some recorded := by
-                    simpa [Ensemble.Shared.BatchLedger.setBatchMemberAttempts, hMember] using present
-                  exact Nat.lt_trans (lastBelow id recorded oldPresent) hAttemptLt
-  · intro completed present
-    have hCompleted :
-        (recordBatchStart s selection attempt).completed = s.completed := by
-      cases hCause : selection.cause with
-      | scheduled =>
-          simp only [recordBatchStart, hCause]
-          rw [recordDispatchCausePreservesCompleted,
-            markDispatched_preserves_completed]
-      | restartRecovery =>
-          cases hSource : selection.sourceAttempt with
-          | none => simp [recordBatchStart, hCause, hSource]
-          | some source =>
-              cases hRecord : s.batchHistory selection.batch with
-              | none => simp [recordBatchStart, hCause, hSource, hRecord]
-              | some record =>
-                  simp only [recordBatchStart, hCause, hSource, hRecord]
-                  rw [recordDispatchCausePreservesCompleted]
-      | operatorResend =>
-          cases hSource : selection.sourceAttempt with
-          | none => simp [recordBatchStart, hCause, hSource]
-          | some source =>
-              cases hRecord : s.batchHistory selection.batch with
-              | none => simp [recordBatchStart, hCause, hSource, hRecord]
-              | some record =>
-                  simp only [recordBatchStart, hCause, hSource, hRecord]
-                  rw [recordDispatchCausePreservesCompleted]
-    rw [hCompleted] at present
-    exact Nat.lt_trans (completedBelow completed present) hAttemptLt
-
-/-- start 記録が更新する各 batch record で attempt ID の一意性を保つ。 -/
-theorem recordBatchStart_preserves_historyUnique
-    (s : State) (selection : Selection) (attempt : AttemptId)
-    (hUnique :
-      Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique s.batchHistory)
-    (hFresh : ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt) :
-    Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique
-      (recordBatchStart s selection attempt).batchHistory := by
-  cases hCause : selection.cause with
-  | scheduled =>
-      simp only [recordBatchStart, hCause]
-      apply Ensemble.Shared.BatchLedger.setBatchRecord_preserves_unique
-      · exact hUnique
-      · simp [Ensemble.Shared.BatchLedger.BatchAttemptIdsUnique]
-  | restartRecovery =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simpa [recordBatchStart, hCause, hSource] using hUnique
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simpa [recordBatchStart, hCause, hSource, hRecord] using hUnique
-          | some record =>
-              simp only [recordBatchStart, hCause, hSource, hRecord]
-              apply Ensemble.Shared.BatchLedger.setBatchRecord_preserves_unique
-              · exact hUnique
-              · apply Ensemble.Shared.BatchLedger.appendBatchAttempt_preserves_unique
-                    record attempt .processRestartRecovery
-                    (hUnique selection.batch record hRecord)
-                intro hPresent
-                obtain ⟨entry, hEntry, hAttempt⟩ :=
-                  List.mem_map.mp hPresent
-                exact hFresh ⟨selection.batch, record, entry,
-                  hRecord, hEntry, hAttempt⟩
-  | operatorResend =>
-      cases hSource : selection.sourceAttempt with
-      | none =>
-          simpa [recordBatchStart, hCause, hSource] using hUnique
-      | some source =>
-          cases hRecord : s.batchHistory selection.batch with
-          | none =>
-              simpa [recordBatchStart, hCause, hSource, hRecord] using hUnique
-          | some record =>
-              simp only [recordBatchStart, hCause, hSource, hRecord]
-              apply Ensemble.Shared.BatchLedger.setBatchRecord_preserves_unique
-              · exact hUnique
-              · apply Ensemble.Shared.BatchLedger.appendBatchAttempt_preserves_unique
-                    record attempt .operatorResend
-                    (hUnique selection.batch record hRecord)
-                intro hPresent
-                obtain ⟨entry, hEntry, hAttempt⟩ :=
-                  List.mem_map.mp hPresent
-                exact hFresh ⟨selection.batch, record, entry,
-                  hRecord, hEntry, hAttempt⟩
-
-/-- batch history が同じなら、record 内 attempt 一意性も移る。 -/
-theorem coreBatchHistoryInvariant_ofHistoryEq
-    (s t : State) (hInvariant : CoreBatchHistoryInvariant s)
-    (hHistory : t.batchHistory = s.batchHistory) :
-    CoreBatchHistoryInvariant t := by
-  intro batch record present
-  apply hInvariant batch record
-  simpa [CoreBatchHistoryInvariant, hHistory] using present
-
-/-- 任意の core event は reachable batch history の record 内 attempt 一意性を保つ。 -/
-theorem coreBatchHistoryInvariant_preserved
-    (s : State) (event : Event)
-    (hHistory : CoreBatchHistoryInvariant s)
-    (hAttempt : CoreBatchAttemptInvariant s) :
-    CoreBatchHistoryInvariant (step s event).1 := by
-  cases event with
-  | operation op =>
-      cases op with
-      | reconnect =>
-          by_cases hCanStart : !s.stopped && s.active.isNone
-          · have hNext : (step s (.operation .reconnect)).1.batchHistory =
-                s.batchHistory := by simp [step, hCanStart]
-            exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          · have hNext : (step s (.operation .reconnect)).1.batchHistory =
-                s.batchHistory := by simp [step, hCanStart]
-            exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | recoveryContinue =>
-          have hNext : (step s (.operation .recoveryContinue)).1.batchHistory =
-              s.batchHistory :=
-            (stepRecoveryConfirmPreservesCoreAttemptView s none).2.2.1
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | recoveryConfirm expectedAttemptId =>
-      have hNext : (step s (.recoveryConfirm expectedAttemptId)).1.batchHistory =
-          s.batchHistory :=
-        (stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId).2.2.1
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | sendStarted attempt =>
-      cases hActive : s.active with
-      | none =>
-          have hNext : (step s (.sendStarted attempt)).1.batchHistory =
-              s.batchHistory := by simp [step, hActive]
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              have hNext : (step s (.sendStarted attempt)).1.batchHistory =
-                  s.batchHistory := by simp [step, hActive]
-              exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | send activeAttempt selection started =>
-              cases started with
-              | true =>
-                  have hNext : (step s (.sendStarted attempt)).1.batchHistory =
-                      s.batchHistory := by simp [step, hActive]
-                  exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              | false =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    rcases hAttempt with ⟨_counterBelow, hActiveInvariant⟩
-                    rw [hActive] at hActiveInvariant
-                    rcases hActiveInvariant with ⟨_allocated, hBelow, _scheduledUnused⟩
-                    rcases hBelow with ⟨historyBelow, _lastBelow, _completedBelow⟩
-                    have hFresh :
-                        ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory activeAttempt := by
-                      intro hRecorded
-                      obtain ⟨batch, record, entry, hRecord, hEntry, hAttemptEq⟩ :=
-                        hRecorded
-                      have hLess :=
-                        historyBelow batch record hRecord entry hEntry
-                      rw [hAttemptEq] at hLess
-                      exact Nat.lt_irrefl activeAttempt hLess
-                    have hNext :
-                        (step s (.sendStarted activeAttempt)).1.batchHistory =
-                          (recordBatchStart s selection activeAttempt).batchHistory := by
-                      simp [step, hActive]
-                    simp only [CoreBatchHistoryInvariant]
-                    rw [hNext]
-                    exact recordBatchStart_preserves_historyUnique
-                      s selection activeAttempt hHistory hFresh
-                  · have hNext : (step s (.sendStarted attempt)).1.batchHistory =
-                        s.batchHistory := by simp [step, hActive, hMatch]
-                    exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | reconnectResult attempt success =>
-      cases hActive : s.active with
-      | none =>
-          have hNext : (step s (.reconnectResult attempt success)).1.batchHistory =
-              s.batchHistory := by simp [step, hActive]
-          exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | some active =>
-          cases active with
-          | send activeAttempt selection started =>
-              have hNext : (step s (.reconnectResult attempt success)).1.batchHistory =
-                  s.batchHistory := by simp [step, hActive]
-              exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | reconnect activeAttempt =>
-              by_cases hMatch : activeAttempt = attempt
-              · have hNext : (step s (.reconnectResult attempt success)).1.batchHistory =
-                    s.batchHistory := by simp [step, hActive, hMatch]
-                exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              · have hNext : (step s (.reconnectResult attempt success)).1.batchHistory =
-                    s.batchHistory := by simp [step, hActive, hMatch]
-                exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | automaticReconnectAvailability attempt success =>
-      have hNext : (step s (.automaticReconnectAvailability attempt success)).1.batchHistory =
-          s.batchHistory := by simp [step]
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | discard id =>
-      cases hActive : s.active with
-      | none =>
-          cases hItem : s.items id with
-          | none =>
-              have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                simp [step, hActive, hItem]
-              exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | some item =>
-              by_cases hPending : item.status == .pending <;>
-                have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                  simp [step, hActive, hItem, hPending]
-              all_goals exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              cases hItem : s.items id with
-              | none =>
-                  have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                    simp [step, hActive, hItem]
-                  exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              | some item =>
-                  by_cases hPending : item.status == .pending <;>
-                    have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                      simp [step, hActive, hItem, hPending]
-                  all_goals exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-          | send activeAttempt selection started =>
-              by_cases hSelected : id ∈ selection.ids
-              · have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                  simp [step, hActive, hSelected]
-                exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-              · cases hItem : s.items id with
-                | none =>
-                    have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                      simp [step, hActive, hSelected, hItem]
-                    exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-                | some item =>
-                    by_cases hPending : item.status == .pending <;>
-                      have hNext : (step s (.discard id)).1.batchHistory = s.batchHistory := by
-                        simp [step, hActive, hSelected, hItem, hPending]
-                    all_goals exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | tick time =>
-      have hNext : (step s (.tick time)).1.batchHistory = s.batchHistory := by simp [step]
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-  | shutdown =>
-      have hNext : (step s .shutdown).1.batchHistory = s.batchHistory := by simp [step]
-      exact coreBatchHistoryInvariant_ofHistoryEq s _ hHistory hNext
-
-/-- 任意の core event は attempt allocator invariant を保つ。 -/
-theorem coreBatchAttemptInvariant_preserved
-    (s : State) (event : Event)
-    (hInvariant : CoreBatchAttemptInvariant s) :
-    CoreBatchAttemptInvariant (step s event).1 := by
-  cases event with
-  | operation op =>
-      cases op with
-      | reconnect =>
-          by_cases hCanStart : !s.stopped && s.active.isNone
-          · rcases hInvariant with ⟨hBelow, _hActive⟩
-            have hNext :
-                (step s (.operation .reconnect)).1 =
-                  { s with
-                    activeMetadata := some (.reconnect s.nextAttempt)
-                    nextAttempt := s.nextAttempt + 1 } := by
-              simp [step, hCanStart]
-            rw [hNext]
-            simp only [CoreBatchAttemptInvariant]
-            exact ⟨
-              attemptLedgerBelow_mono s s.nextAttempt (s.nextAttempt + 1)
-                hBelow (Nat.le_succ _),
-              Nat.lt_succ_self _⟩
-          · simpa [step, hCanStart] using hInvariant
-      | recoveryContinue =>
-          rcases stepRecoveryConfirmPreservesCoreAttemptView s none with
-            ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
-          exact coreBatchAttemptInvariant_ofAttemptViewEq s
-            (step s (.operation .recoveryContinue)).1 hInvariant
-            (by simpa [step] using hHistory)
-            hLast hCompleted hNext hActive
-  | recoveryConfirm expectedAttemptId =>
-      rcases stepRecoveryConfirmPreservesCoreAttemptView s expectedAttemptId with
-        ⟨hActive, hNext, hHistory, hLast, hCompleted⟩
-      exact coreBatchAttemptInvariant_ofAttemptViewEq s
-        (step s (.recoveryConfirm expectedAttemptId)).1 hInvariant
-        (by simpa [step] using hHistory)
-        hLast hCompleted hNext hActive
-  | sendStarted attempt =>
-      cases hActive : s.active with
-      | none =>
-          simpa [step, hActive] using hInvariant
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simpa [step, hActive] using hInvariant
-          | send activeAttempt selection started =>
-              cases started with
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · simpa [step, hActive, hMatch] using hInvariant
-                  · simpa [step, hActive, hMatch] using hInvariant
-              | false =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    rcases hInvariant with ⟨_counterBelow, hActiveInvariant⟩
-                    rw [hActive] at hActiveInvariant
-                    rcases hActiveInvariant with
-                      ⟨hAllocated, hBelow, _scheduledBatchUnused⟩
-                    have hAttemptLt : activeAttempt < s.nextAttempt := by
-                      rw [← hAllocated]
-                      exact Nat.lt_succ_self _
-                    have hNext :
-                        (step s (.sendStarted activeAttempt)).1 =
-                          { recordBatchStart s selection activeAttempt with
-                            activeMetadata := some (.send activeAttempt selection)
-                            canonical := { (recordBatchStart s selection activeAttempt).canonical with
-                              unrepresentedStarted := some activeAttempt } } := by
-                      simp [step, hActive]
-                    have hBatchCounter :
-                        (recordBatchStart s selection activeAttempt).nextAttempt =
-                          s.nextAttempt := by
-                      cases hCause : selection.cause with
-                      | scheduled =>
-                          simp [recordBatchStart, hCause,
-                            markDispatched_preserves_nextAttempt,
-                            recordDispatchCausePreservesNextAttempt]
-                      | restartRecovery =>
-                          cases hSource : selection.sourceAttempt <;>
-                            cases hRecord : s.batchHistory selection.batch <;>
-                            simp [recordBatchStart, hCause, hSource, hRecord,
-                              recordDispatchCausePreservesNextAttempt]
-                      | operatorResend =>
-                          cases hSource : selection.sourceAttempt <;>
-                            cases hRecord : s.batchHistory selection.batch <;>
-                            simp [recordBatchStart, hCause, hSource, hRecord,
-                              recordDispatchCausePreservesNextAttempt]
-                    rw [hNext]
-                    simp only [CoreBatchAttemptInvariant]
-                    rw [hBatchCounter]
-                    have hBelowAfterStart :=
-                      attemptLedgerBelow_recordBatchStart s selection activeAttempt
-                        s.nextAttempt hBelow hAttemptLt
-                    refine ⟨hBelowAfterStart, ?_⟩
-                    simpa [State.active] using hAttemptLt
-                  · simpa [step, hActive, hMatch] using hInvariant
-  | reconnectResult attempt success =>
-      cases hActive : s.active with
-      | none =>
-          simpa [step, hActive] using hInvariant
-      | some active =>
-          cases active with
-          | send activeAttempt selection started =>
-              simpa [step, hActive] using hInvariant
-          | reconnect activeAttempt =>
-              by_cases hMatch : activeAttempt = attempt
-              · rcases hInvariant with ⟨hBelow, _hActiveInvariant⟩
-                have hNext :
-                    (step s (.reconnectResult attempt success)).1 =
-                      { s with activeMetadata := none, canonical :=
-                        ConductorTransitionContract.updateAgentAvailability s.canonical (some success) } := by
-                  simp [step, hActive, hMatch]
-                rw [hNext]
-                simp only [CoreBatchAttemptInvariant]
-                exact ⟨by simpa [AttemptLedgerBelow] using hBelow, trivial⟩
-              · simpa [step, hActive, hMatch] using hInvariant
-  | automaticReconnectAvailability attempt success =>
-      refine coreBatchAttemptInvariant_ofAttemptViewEq
-        s (step s (.automaticReconnectAvailability attempt success)).1
-        hInvariant ?_ ?_ ?_ ?_ ?_
-      all_goals simp [step]
-  | discard id =>
-      cases hActive : s.active with
-      | none =>
-          cases hItem : s.items id with
-          | none =>
-              refine coreBatchAttemptInvariant_ofAttemptViewEq
-                s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-              all_goals simp [step, hActive, hItem]
-          | some item =>
-              by_cases hPending : item.status == .pending <;>
-                (refine coreBatchAttemptInvariant_ofAttemptViewEq
-                  s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_ <;>
-                  simp [step, hActive, hItem, hPending])
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              cases hItem : s.items id with
-              | none =>
-                  refine coreBatchAttemptInvariant_ofAttemptViewEq
-                    s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-                  all_goals simp [step, hActive, hItem]
-              | some item =>
-                  by_cases hPending : item.status == .pending <;>
-                    (refine coreBatchAttemptInvariant_ofAttemptViewEq
-                      s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_ <;>
-                      simp [step, hActive, hItem, hPending])
-          | send activeAttempt selection started =>
-              by_cases hSelected : id ∈ selection.ids
-              · refine coreBatchAttemptInvariant_ofAttemptViewEq
-                  s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-                all_goals simp [step, hActive, hSelected]
-              · cases hItem : s.items id with
-                | none =>
-                    refine coreBatchAttemptInvariant_ofAttemptViewEq
-                      s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_
-                    all_goals simp [step, hActive, hSelected, hItem]
-                | some item =>
-                    by_cases hPending : item.status == .pending <;>
-                      (refine coreBatchAttemptInvariant_ofAttemptViewEq
-                        s (step s (.discard id)).1 hInvariant ?_ ?_ ?_ ?_ ?_ <;>
-                        simp [step, hActive, hSelected, hItem, hPending])
-  | tick time =>
-      simpa [step, CoreBatchAttemptInvariant, AttemptLedgerBelow] using hInvariant
-  | shutdown =>
-      simpa [step, CoreBatchAttemptInvariant, AttemptLedgerBelow] using hInvariant
-
-/-- core の有限実行全体で allocator invariant を保つ。 -/
-theorem coreBatchAttemptInvariant_alongRun
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (hRun : CoreRun transition s trace t)
-    (hInvariant : CoreBatchAttemptInvariant s) :
-    CoreBatchAttemptInvariant t := by
-  induction hRun with
-  | nil => exact hInvariant
-  | @cons s middle t event obs rest hStep hRest ih =>
-      simp only [transition] at hStep
-      rcases hStep with ⟨rfl, _hObs⟩
-      exact ih (coreBatchAttemptInvariant_preserved s event hInvariant)
-
-/-- 初期 state からの有限実行全体で record 内 attempt 一意性を保つ。 -/
-theorem coreBatchHistoryInvariant_alongRun
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (hRun : CoreRun transition s trace t)
-    (hAttempt : CoreBatchAttemptInvariant s)
-    (hHistory : CoreBatchHistoryInvariant s) :
-    CoreBatchHistoryInvariant t := by
-  induction hRun with
-  | nil => exact hHistory
-  | @cons s middle t event obs rest hStep hRest ih =>
-      simp only [transition] at hStep
-      rcases hStep with ⟨rfl, _hObs⟩
-      exact ih
-        (coreBatchAttemptInvariant_preserved s event hAttempt)
-        (coreBatchHistoryInvariant_preserved s event hHistory hAttempt)
-
-/-- 初期 core state の batch attempt ledger は空で、counter invariant を満たす。 -/
-theorem initialState_coreBatchAttemptInvariant :
-    CoreBatchAttemptInvariant initialState := by
-  simp [CoreBatchAttemptInvariant, AttemptLedgerBelow, initialState]
-
-/-- 初期 batch history は record 内 attempt ID が一意である。 -/
-theorem initialState_coreBatchHistoryInvariant :
-    CoreBatchHistoryInvariant initialState := by
-  simp [CoreBatchHistoryInvariant, Ensemble.Shared.BatchLedger.BatchAttemptHistoryIdsUnique,
-    initialState]
-
-/--
-counter invariant があれば、未開始 send lease の attempt は batch history・item の
-lastAttempt・completed のどれとも衝突しない。Flow 対応定理の freshness premise を
-allocator state から導く局所補題である。
--/
-theorem activeSendLeaseAttemptFresh
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (hInvariant : CoreBatchAttemptInvariant s)
-    (hLease : s.active = some (.send attempt selection false)) :
-    Ensemble.Flow.BatchAttemptFreshInFlowState
-        (projectBatchLedgerState s) attempt ∧
-      ¬ Ensemble.Shared.BatchLedger.BatchAttemptRecorded s.batchHistory attempt := by
-  rcases hInvariant with ⟨_counterBelow, hActive⟩
-  rw [hLease] at hActive
-  rcases hActive with ⟨_allocatedAtCounter, hBelow, _scheduledBatchUnused⟩
-  rcases hBelow with ⟨historyBelow, lastBelow, completedBelow⟩
-  constructor
-  · constructor
-    · intro hCompleted
-      exact (Nat.lt_irrefl attempt)
-        (completedBelow attempt hCompleted)
-    · intro id hLast
-      exact (Nat.lt_irrefl attempt)
-        (lastBelow id attempt hLast)
-  · intro hRecorded
-    obtain ⟨batch, record, entry, hRecord, hEntry, hAttempt⟩ := hRecorded
-    have hLess := historyBelow batch record hRecord entry hEntry
-    rw [hAttempt] at hLess
-    exact (Nat.lt_irrefl attempt) hLess
-
-/-- finite prefix に、対象 send lease の matching sendStarted が含まれない。 -/
-def NoMatchingSendStarted
-    (trace : List (Event × List CoreObservation)) (attempt : AttemptId) : Prop :=
-  ∀ entry, entry ∈ trace → entry.1 ≠ .sendStarted attempt
-
-/--
-未開始 send lease の間、matching sendStarted 以外の event は batch attempt ledger と
-allocator invariant を変えない。schedule / reconnect は active lease により受理されず、
-sendResult は未開始 phase では作用しない。
--/
-theorem coreAttemptView_preservedBeforeSendStarted
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : event ≠ .sendStarted attempt) :
-    (step s event).1.batchHistory = s.batchHistory ∧
-      (step s event).1.lastAttempt = s.lastAttempt ∧
-      (step s event).1.completed = s.completed ∧
-      (step s event).1.nextAttempt = s.nextAttempt ∧
-      (step s event).1.active = s.active := by
-  cases event with
-  | operation op =>
-      cases op with
-      | reconnect =>
-          simp [step, hLease]
-      | recoveryContinue =>
-          simp [step, stepRecoveryConfirm, hLease]
-  | recoveryConfirm expectedAttemptId =>
-      simp [step, stepRecoveryConfirm, hLease]
-  | sendStarted startedAttempt =>
-      by_cases hMatch : startedAttempt = attempt
-      · subst startedAttempt
-        exact False.elim (hNoStart rfl)
-      · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
-        simp [step, hLease, hNe]
-  | reconnectResult reconnectAttempt success =>
-      simp [step, hLease]
-  | automaticReconnectAvailability callbackAttempt success =>
-      simp [step, hLease]
-  | discard id =>
-      simp only [step, hLease]
-      split
-      · cases hItem : s.items id with
-        | none => simp [hLease]
-        | some item =>
-            by_cases hPending : item.status == .pending
-            · simp [hPending, hLease]
-            · simp [hPending, hLease]
-      · simp [hLease]
-  | tick time =>
-      simp [step]
-  | shutdown =>
-      simp [step]
-
-/-- 未開始 lease の間、選択済みの既存 item は matching start 前に置き換わらない。 -/
-theorem selectedItemPreservedBeforeSendStarted
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (id : EventId)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : event ≠ .sendStarted attempt)
-    (hMember : id ∈ selection.ids)
-    (_hPresent : s.items id ≠ none) :
-    (step s event).1.items id = s.items id := by
-  cases event with
-  | operation op =>
-      cases op <;> simp [step, stepRecoveryConfirm, hLease]
-  | recoveryConfirm expectedAttemptId =>
-      simp [step, stepRecoveryConfirm, hLease]
-  | sendStarted startedAttempt =>
-      by_cases hMatch : startedAttempt = attempt
-      · subst startedAttempt
-        exact False.elim (hNoStart rfl)
-      · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
-        simp [step, hLease, hNe]
-  | reconnectResult reconnectAttempt success =>
-      simp [step, hLease]
-  | automaticReconnectAvailability callbackAttempt success =>
-      simp [step]
-  | discard discardedId =>
-      by_cases hDiscardMember : discardedId ∈ selection.ids
-      · simp [step, hLease, hDiscardMember]
-      · have hDifferent : id ≠ discardedId := by
-          intro hEqual
-          subst discardedId
-          exact hDiscardMember hMember
-        cases hItem : s.items discardedId with
-        | none =>
-            simp [step, hLease, hDiscardMember, hItem]
-        | some item =>
-            by_cases hPending : item.status == .pending <;>
-              simp [step, hLease, hDiscardMember, hItem, hPending, hDifferent]
-  | tick time =>
-      simp [step]
-  | shutdown =>
-      simp [step]
-
-/--
-matching sendStarted 前の有限 prefix は、未開始 lease の選択 item と batch attempt view を
-保つ。イベント種は制限せず、選択項目の item が存在する条件だけを置く。
--/
-theorem unstartedLeasePrefixPreservesSelectedItemAndAttemptView
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (attempt : AttemptId) (selection : Selection) (id : EventId)
-    (hRun : CoreRun transition s trace t)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : NoMatchingSendStarted trace attempt)
-    (hMember : id ∈ selection.ids)
-    (hPresent : s.items id ≠ none) :
-    t.items id = s.items id ∧
-      t.batchHistory = s.batchHistory ∧
-      t.lastAttempt = s.lastAttempt ∧
-      t.completed = s.completed ∧
-      t.nextAttempt = s.nextAttempt ∧
-      t.active = s.active := by
-  induction hRun generalizing attempt selection id with
-  | nil =>
-      simp
-  | @cons s middle t event obs rest hStep hRest ih =>
-      simp only [transition] at hStep
-      rcases hStep with ⟨rfl, _hObs⟩
-      have hNoHead : event ≠ .sendStarted attempt := by
-        apply hNoStart (event, obs)
-        simp
-      have hNoTail : NoMatchingSendStarted rest attempt := by
-        intro entry hEntry
-        exact hNoStart entry (List.mem_cons_of_mem _ hEntry)
-      have hView := coreAttemptView_preservedBeforeSendStarted
-        s event attempt selection hLease hNoHead
-      have hItem := selectedItemPreservedBeforeSendStarted
-        s event attempt selection id hLease hNoHead hMember hPresent
-      have hTail :=
-        ih attempt selection id (hView.2.2.2.2.trans hLease) hNoTail hMember
-          (by rw [hItem]; exact hPresent)
-      exact ⟨hTail.1.trans hItem, hTail.2.1.trans hView.1,
-        hTail.2.2.1.trans hView.2.1,
-        hTail.2.2.2.1.trans hView.2.2.1,
-        hTail.2.2.2.2.1.trans hView.2.2.2.1,
-        hTail.2.2.2.2.2.trans hView.2.2.2.2⟩
-
-/-- 関連 field が同じなら allocator invariant も同じ state から移せる。 -/
-theorem coreBatchAttemptInvariant_preservedBeforeSendStarted
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (hInvariant : CoreBatchAttemptInvariant s)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : event ≠ .sendStarted attempt) :
-    CoreBatchAttemptInvariant (step s event).1 ∧
-      (step s event).1.active = some (.send attempt selection false) := by
-  have hView := coreAttemptView_preservedBeforeSendStarted
-    s event attempt selection hLease hNoStart
-  rcases hView with ⟨hHistory, hLast, hCompleted, hNext, hActive⟩
-  constructor
-  · simpa [CoreBatchAttemptInvariant, AttemptLedgerBelow,
-      hHistory, hLast, hCompleted, hNext, hActive] using hInvariant
-  · exact hActive.trans hLease
-
-/--
-schedule 後から matching sendStarted 前までの任意の有限 prefix で、lease attempt は
-batch history・lastAttempt・completed と衝突しない。hold、discard、reconnect、
-tick、shutdown を prefix から除外しない。
--/
-theorem coreBatchAttemptInvariant_alongUnstartedPrefix
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (attempt : AttemptId) (selection : Selection)
-    (hrun : CoreRun transition s trace t)
-    (hInvariant : CoreBatchAttemptInvariant s)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : NoMatchingSendStarted trace attempt) :
-    CoreBatchAttemptInvariant t ∧
-      t.active = some (.send attempt selection false) := by
-  induction hrun with
-  | nil =>
-      exact ⟨hInvariant, hLease⟩
-  | @cons s middle t event obs rest hStep hRest ih =>
-      have hNoHead : event ≠ .sendStarted attempt :=
-        hNoStart (event, obs) (by simp)
-      simp only [transition] at hStep
-      rcases hStep with ⟨rfl, _⟩
-      obtain ⟨hMiddleInvariant, hMiddleLease⟩ :=
-        coreBatchAttemptInvariant_preservedBeforeSendStarted
-          s event attempt selection hInvariant hLease hNoHead
-      have hNoTail : NoMatchingSendStarted rest attempt := by
-        intro entry entryInRest
-        exact hNoStart entry (List.mem_cons_of_mem _ entryInRest)
-      exact ih hMiddleInvariant hMiddleLease hNoTail
 
 /-- 旧 reducer の有限 run では旧 send lease が残る。正規 result の性質ではない。 -/
 theorem activeSendLeasePreservedAlongRun
@@ -2623,24 +899,6 @@ theorem coreReachable_alongRun
   rcases hReachable with ⟨start, previous, hInitial, hPrefix⟩
   exact ⟨start, previous ++ trace, hInitial,
     coreRun_append hPrefix hRun⟩
-
-/-- 初期 core state から到達できる全 state で attempt allocator invariant が成り立つ。 -/
-theorem coreBatchAttemptInvariant_reachable
-    (s : State)
-    (hReachable : CoreReachable (fun state => state = initialState) transition s) :
-    CoreBatchAttemptInvariant s := by
-  rcases hReachable with ⟨start, trace, rfl, hRun⟩
-  exact coreBatchAttemptInvariant_alongRun initialState s trace hRun
-    initialState_coreBatchAttemptInvariant
-
-/-- 初期 core state から到達できる全 batch history で各 record の attempt ID が一意である。 -/
-theorem coreBatchHistoryInvariant_reachable
-    (s : State)
-    (hReachable : CoreReachable (fun state => state = initialState) transition s) :
-    CoreBatchHistoryInvariant s := by
-  rcases hReachable with ⟨start, trace, rfl, hRun⟩
-  exact coreBatchHistoryInvariant_alongRun initialState s trace hRun
-    initialState_coreBatchAttemptInvariant initialState_coreBatchHistoryInvariant
 
 /-- restart recovery の eligibility 条件は直近 unknown source を要求する。 -/
 theorem batchSourceEligible_restartRecovery_unknown
@@ -2706,109 +964,6 @@ def CoreDispatched (trace : List (Event × List CoreObservation))
     (id : EventId) : Prop :=
   ∃ attempt, CoreObserved trace (.flow (.dispatched id attempt))
 
-/-- 未開始 lease 中、matching sendStarted より前に選択 member の dispatch/discard 観測は出ない。 -/
-theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
-    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
-    (id : EventId)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : event ≠ .sendStarted attempt)
-    (hMember : id ∈ selection.ids) :
-    (∀ sentAttempt,
-      .flow (.dispatched id sentAttempt) ∉ observations (step s event).2) ∧
-      .flow (.discarded id) ∉ observations (step s event).2 := by
-  cases event with
-  | operation op =>
-      cases op with
-      | reconnect => simp [step, observations, hLease]
-      | recoveryContinue => simp [step, stepRecoveryConfirm, observations, hLease]
-  | recoveryConfirm expectedAttemptId =>
-      simp [step, stepRecoveryConfirm, observations, hLease]
-  | sendStarted startedAttempt =>
-      by_cases hMatch : startedAttempt = attempt
-      · subst startedAttempt
-        exact False.elim (hNoStart rfl)
-      · have hNe : attempt ≠ startedAttempt := Ne.symm hMatch
-        simp [step, observations, hLease, hNe]
-  | reconnectResult reconnectAttempt success =>
-      simp [step, observations, hLease]
-  | automaticReconnectAvailability callbackAttempt success =>
-      simp [step, observations]
-  | discard discardedId =>
-      by_cases hSame : discardedId = id
-      · subst discardedId
-        simp [step, observations, hLease, hMember]
-      · by_cases hSelected : discardedId ∈ selection.ids
-        · simp [step, observations, hLease, hSelected]
-        · have hDifferent : id ≠ discardedId := Ne.symm hSame
-          cases hItem : s.items discardedId with
-          | none =>
-              simp [step, observations, hLease, hSelected, hItem]
-          | some item =>
-              by_cases hPending : item.status == .pending <;>
-                simp [step, observations, hLease, hSelected, hItem, hPending, hDifferent]
-  | tick time =>
-      simp [step, observations]
-  | shutdown =>
-      simp [step, observations]
-
-/-- matching sendStarted 前の有限 prefix では selected ID の dispatch/discard 観測がない。 -/
-theorem unstartedLeasePrefixHasNoSelectedDispatchOrDiscard
-    (s t : State) (trace : List (Event × List CoreObservation))
-    (attempt : AttemptId) (selection : Selection)
-    (hRun : CoreRun transition s trace t)
-    (hInvariant : CoreBatchAttemptInvariant s)
-    (hLease : s.active = some (.send attempt selection false))
-    (hNoStart : NoMatchingSendStarted trace attempt) :
-    ∀ id, id ∈ selection.ids →
-      ¬ CoreDispatched trace id ∧
-        ¬ CoreObserved trace (.flow (.discarded id)) := by
-  induction hRun generalizing attempt selection with
-  | nil =>
-      simp [CoreDispatched, CoreObserved]
-  | @cons s middle t event obs rest hStep hRest ih =>
-      simp only [transition] at hStep
-      rcases hStep with ⟨rfl, hObs⟩
-      have hNoHead : event ≠ .sendStarted attempt := by
-        apply hNoStart (event, obs)
-        simp
-      have hNoTail : NoMatchingSendStarted rest attempt := by
-        intro entry hEntry
-        exact hNoStart entry (List.mem_cons_of_mem _ hEntry)
-      obtain ⟨hMiddleInvariant, hMiddleLease⟩ :=
-        coreBatchAttemptInvariant_preservedBeforeSendStarted
-          s event attempt selection hInvariant hLease hNoHead
-      have hTail :=
-        ih attempt selection hMiddleInvariant hMiddleLease hNoTail
-      intro id hMember
-      have hHeadObservations :=
-        unstartedLeaseNoSelectedDispatchOrDiscard_observations
-          s event attempt selection id hLease hNoHead hMember
-      constructor
-      · intro hDispatched
-        obtain ⟨sentAttempt, hObserved⟩ := hDispatched
-        rcases hObserved with ⟨entry, hEntry, hObservation⟩
-        simp only [List.mem_cons] at hEntry
-        rcases hEntry with hHead | hRest
-        · subst entry
-          have hAtStep :
-              .flow (.dispatched id sentAttempt) ∈
-                observations (step s event).2 := by
-            simpa [hObs] using hObservation
-          exact hHeadObservations.1 sentAttempt hAtStep
-        · exact (hTail id hMember).1
-            ⟨sentAttempt, ⟨entry, hRest, hObservation⟩⟩
-      · intro hDiscarded
-        rcases hDiscarded with ⟨entry, hEntry, hObservation⟩
-        simp only [List.mem_cons] at hEntry
-        rcases hEntry with hHead | hRest
-        · subst entry
-          have hAtStep :
-              .flow (.discarded id) ∈ observations (step s event).2 := by
-            simpa [hObs] using hObservation
-          exact hHeadObservations.2 hAtStep
-        · exact (hTail id hMember).2
-            ⟨entry, hRest, hObservation⟩
-
 /-- projected state で、指定 kind の項目が pending である。 -/
 def CorePending (s : State) (id : EventId) (kind : ItemKind) : Prop :=
   s.items id = some ⟨kind, .pending⟩
@@ -2847,6 +1002,32 @@ theorem discardPreservesOtherLookup
                   · simp [step, hActive, hSelected, hItem, hPending, hDifferent]
                   · simp [step, hActive, hSelected, hItem, hPending]
 
+/-- 人工 lease の selected item は残存旧 event の一段では変更されない。
+正規 event、実行層の進行や lease への到達を意味しない。 -/
+theorem selectedItemPreservedUnderLegacyLease
+    (s : State) (event : Event) (attempt : AttemptId) (selection : Selection)
+    (started : Bool) (id : EventId)
+    (hLease : s.active = some (.send attempt selection started))
+    (hSelected : id ∈ selection.ids) :
+    (step s event).1.items id = s.items id := by
+  cases event with
+  | operation op =>
+      cases op with
+      | reconnect => simp [step, hLease]
+      | recoveryContinue =>
+          simpa [step] using congrFun (stepRecoveryConfirmPreservesItemsAndHasNoEffects s none).1 id
+  | recoveryConfirm expected =>
+      simpa [step] using congrFun (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expected).1 id
+  | reconnectResult _ _ => simp [step, hLease]
+  | automaticReconnectAvailability _ _ => simp [step]
+  | discard discarded =>
+      by_cases hSame : discarded = id
+      · subst discarded
+        simp [step, hLease, hSelected]
+      · exact discardPreservesOtherLookup s id discarded (Ne.symm hSame)
+  | tick _ => simp [step]
+  | shutdown => simp [step]
+
 /-- pending item の lookup が変わる一段遷移は、dispatch または discard を観測する。 -/
 theorem pendingChangeHasObservation
     (s : State) (event : Event) (id : EventId) (kind : ItemKind)
@@ -2880,68 +1061,6 @@ theorem pendingChangeHasObservation
           congrFun
             (stepRecoveryConfirmPreservesItemsAndHasNoEffects s expectedAttemptId).1 id
       exact (hChanged hSame).elim
-  | sendStarted attempt =>
-      cases hActive : s.active with
-      | none =>
-          simp [step, hActive] at hChanged
-      | some active =>
-          cases active with
-          | send activeAttempt selection started =>
-              cases started with
-              | true =>
-                  simp [step, hActive] at hChanged
-              | false =>
-                  by_cases hMatch : activeAttempt = attempt
-                  · subst attempt
-                    cases hCause : selection.cause with
-                    | scheduled =>
-                        have hBatchChanged :
-                            (markDispatched s selection.ids activeAttempt).items id ≠
-                              s.items id := by
-                          simpa [step, hActive, hCause, recordBatchStart,
-                            recordDispatchCausePreservesItems] using hChanged
-                        have hListed :
-                            id ∈ selection.ids :=
-                          markDispatchedChangedIsListed
-                            s selection.ids activeAttempt id hBatchChanged
-                        left
-                        refine ⟨activeAttempt, ?_⟩
-                        have hStepObs :
-                            observations (step s (.sendStarted activeAttempt)).2 =
-                              observations
-                                (dispatchStartedEffects s selection activeAttempt) := by
-                          simp [step, hActive]
-                        rw [hStepObs]
-                        change .flow (.dispatched id activeAttempt) ∈
-                          observations
-                            ((dispatchStartedObservations s selection activeAttempt).map
-                              Effect.observation)
-                        rw [observations_observationMap]
-                        have hObservation :
-                            .flow (.dispatched id activeAttempt) ∈
-                              dispatchStartedObservations s selection activeAttempt := by
-                          apply List.mem_cons_of_mem
-                          exact List.mem_map.mpr ⟨id, hListed, rfl⟩
-                        exact hObservation
-                    | restartRecovery =>
-                        have hSame :
-                            (step s (.sendStarted activeAttempt)).1.items id = s.items id := by
-                          cases hSource : selection.sourceAttempt <;>
-                            cases hRecord : s.batchHistory selection.batch <;>
-                            simp [step, hActive, hCause, recordBatchStart,
-                                recordDispatchCausePreservesItems, hSource, hRecord]
-                        exact (hChanged hSame).elim
-                    | operatorResend =>
-                        have hSame :
-                            (step s (.sendStarted activeAttempt)).1.items id = s.items id := by
-                          cases hSource : selection.sourceAttempt <;>
-                            cases hRecord : s.batchHistory selection.batch <;>
-                            simp [step, hActive, hCause, recordBatchStart,
-                                recordDispatchCausePreservesItems, hSource, hRecord]
-                        exact (hChanged hSame).elim
-                  · simp [step, hActive, hMatch] at hChanged
-          | reconnect activeAttempt =>
-              simp [step, hActive] at hChanged
   | reconnectResult attempt success =>
       cases hActive : s.active with
       | none =>
@@ -3087,8 +1206,9 @@ theorem pendingPreservedAlongRun
       exact ih id kind hMid hNoTailDispatch hNoTailDiscard
 
 /-- core state 上の pending は Flow state 射影の pending と同値である。 -/
-theorem pending_iff_projected (s : State) (id : EventId) (kind : ItemKind) :
-    CorePending s id kind ↔ Ensemble.Flow.Pending (projectState s) id kind := by
+theorem pending_iff_projected (s : State) (id : EventId) (kind : ItemKind)
+    (comparison : FlowComparison) :
+    CorePending s id kind ↔ Ensemble.Flow.Pending (projectState s comparison) id kind := by
   rfl
 
 /--
@@ -3116,11 +1236,11 @@ theorem noEventLoss (initial : State → Prop) : CoreNoEventLoss initial := by
 Flow の hold 解除や operator 専用操作はこの述語に含めない。
 -/
 def CoreReleaseIndependent : Prop :=
-  ∀ s t obs op,
+  ∀ s t obs op (comparison : FlowComparison),
     transition s (.operation op) obs t →
     (op = .recoveryContinue ∨ op = .reconnect) →
-    let before := projectState s
-    let after := projectState t
+    let before := projectState s comparison
+    let after := projectState t comparison
     after.retry = before.retry ∧
     after.frozen = before.frozen ∧
     after.held = before.held ∧
@@ -3144,12 +1264,12 @@ core が lease を持つ間、Flow projection 上の lifecycle は ready では�
 `sendStarted` 応答を導くことはできない。
 -/
 theorem activeCoreLeaseExcludesFlowEligibility
-    (s : State) (active : Active) (id : EventId)
+    (s : State) (active : Active) (id : EventId) (comparison : FlowComparison)
     (hActive : s.active = some active) :
-    ¬ Ensemble.Flow.Eligible (projectState s) id := by
+    ¬ Ensemble.Flow.Eligible (projectState s comparison) id := by
   intro hEligible
   rcases hEligible with ⟨_, _, hReady, _, _⟩
-  have hNoLease : (projectState s).lease = none := hReady.1
+  have hNoLease : (projectState s comparison).lease = none := hReady.1
   cases active with
   | send attempt selection started =>
       simp [projectState, hActive] at hNoLease
@@ -3186,7 +1306,7 @@ theorem selectionMembers_map_ids_of_present
 
 /-- 残存旧 recovery / reconnect 操作は対象外 field を保つ。 -/
 theorem releaseIndependent : CoreReleaseIndependent := by
-  intro s t obs op hstep hop
+  intro s t obs op comparison hstep hop
   cases op with
   | reconnect =>
       simp [transition, step] at hstep
@@ -3229,13 +1349,13 @@ def recoveryPossibleProbeStoppedState : State :=
   (step recoveryPossibleProbeAfterSelection .shutdown).1
 
 /-- probe state では通知は pending、lease は未開始のままで Flow eligible ではない。 -/
-theorem recoveryPossibleProbeStoppedStateFacts :
+theorem recoveryPossibleProbeStoppedStateFacts (comparison : FlowComparison) :
     recoveryPossibleProbeStoppedState.stopped = true ∧
       recoveryPossibleProbeStoppedState.active =
         some (.send 0 recoveryPossibleProbeSelection false) ∧
       recoveryPossibleProbeStoppedState.items 7 =
         some ⟨.worker, .pending⟩ ∧
-      ¬ Ensemble.Flow.Eligible (projectState recoveryPossibleProbeStoppedState) 7 := by
+      ¬ Ensemble.Flow.Eligible (projectState recoveryPossibleProbeStoppedState comparison) 7 := by
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
@@ -3274,13 +1394,13 @@ def recoveryPossibleProbeStoppedBeforeSelection : State :=
 これは RecoveryPossible の反例ではなく、Flow に停止状態・停止 event がないため、
 実行可能性を射影が保存していないことを示す局所事実である。
 -/
-theorem recoveryPossibleProbeStoppedBeforeSelectionFacts :
+theorem recoveryPossibleProbeStoppedBeforeSelectionFacts (comparison : FlowComparison) :
     recoveryPossibleProbeStoppedBeforeSelection.stopped = true ∧
       recoveryPossibleProbeStoppedBeforeSelection.active = none ∧
       recoveryPossibleProbeStoppedBeforeSelection.items 7 =
         some ⟨.worker, .pending⟩ ∧
       Ensemble.Flow.Eligible
-        (projectState recoveryPossibleProbeStoppedBeforeSelection) 7 := by
+        (projectState recoveryPossibleProbeStoppedBeforeSelection comparison) 7 := by
   simp [Ensemble.Flow.Eligible, Ensemble.Flow.Pending,
     Ensemble.Flow.LifecycleReady, projectState,
     recoveryPossibleProbeStoppedBeforeSelection,
@@ -3337,43 +1457,6 @@ theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
   simp [initialState, recoveryPossibleProbeSelection]
 
 /--
-shutdown は未開始 send lease を保持し、matching `sendStarted` は stopped state でも
-受理されて dispatch observation を出す。これは core の遷移規則だけの性質であり、
-停止後に実行層が send を開始・応答する保証ではない。
--/
-theorem matchingSendStartedAfterShutdown
-    (s : State) (attempt : AttemptId) (selection : Selection)
-    (hLease : s.active = some (.send attempt selection false)) :
-    let stopped := (step s .shutdown).1
-    stopped.stopped = true ∧
-      stopped.active = some (.send attempt selection false) ∧
-      (step stopped (.sendStarted attempt)).1.active =
-        some (.send attempt selection true) ∧
-      projectObservations
-        (observations (step stopped (.sendStarted attempt)).2) =
-          selection.ids.map fun id => .dispatched id attempt := by
-  let stopped : State := (step s .shutdown).1
-  have hStopped : stopped.stopped = true := by
-    simp [stopped, step]
-  have hStoppedLease :
-      stopped.active = some (.send attempt selection false) := by
-    simp [stopped, step, hLease]
-  have hStarted := matchingSendStartedCarriesSelectionTags
-    stopped attempt selection hStoppedLease
-  refine ⟨hStopped, hStoppedLease, ?_, hStarted.2⟩
-  change (step stopped (.sendStarted attempt)).1.active =
-    some (.send attempt selection true)
-  unfold step
-  rw [hStoppedLease]
-  simp only [ite_true]
-  change some (Active.send attempt selection (some attempt == some attempt)) =
-    some (Active.send attempt selection true)
-  have hEq : (some attempt == some attempt) = true := by
-    change (attempt == attempt) = true
-    exact Nat.beq_refl attempt
-  exact congrArg (fun started => some (Active.send attempt selection started)) hEq
-
-/--
 自動 callback は lease / attempt との相関なしで availability を更新する。
 旧 `staleAutomaticReconnectAvailabilityIsStutter` は inq-2 により保持しない。
 -/
@@ -3392,8 +1475,7 @@ def CoreRecoveryEvent : Event → Prop
 
 /--
 未開始 send lease がある状態の pending item は、Flow の回復入力に対応する core event では
-lease と pending 状態を保つ。ここでは `sendStarted` や `shutdown` を回復入力に
-含めない。前者は pending を dispatched にし、後者は停止状態を作る。
+lease と pending 状態を保つ。旧 `sendStarted` は退役済みであり、shutdown は回復入力に含まない。
 -/
 theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
     (s t : State) (event : Event) (obs : List CoreObservation)
@@ -3415,8 +1497,6 @@ theorem pendingUnderUnstartedLeasePreservedByRecoveryEvent
       | recoveryContinue =>
           simp [step, stepRecoveryConfirm, hLease, hPending]
   | recoveryConfirm expectedAttemptId =>
-      simp [CoreRecoveryEvent] at hRecovery
-  | sendStarted startedAttempt =>
       simp [CoreRecoveryEvent] at hRecovery
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease, hPending]
@@ -3463,20 +1543,20 @@ eligible にならない。これは Flow の `RecoveryPossible` 自体の反例
 -/
 theorem pendingUnderUnstartedLeaseCannotBecomeFlowEligible
     (s : State) (sendAttempt : AttemptId) (selection : Selection)
-    (id : EventId) (kind : ItemKind)
+    (id : EventId) (kind : ItemKind) (comparison : FlowComparison)
     (hLease : s.active = some (.send sendAttempt selection false))
     (hPending : s.items id = some ⟨kind, .pending⟩) :
     ¬ ∃ trace t,
       CoreRun transition s trace t ∧
       (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
-      Ensemble.Flow.Eligible (projectState t) id := by
+      Ensemble.Flow.Eligible (projectState t comparison) id := by
   rintro ⟨trace, t, hRun, hRecovery, hEligible⟩
   obtain ⟨hFinalLease, _hFinalPending⟩ :=
     pendingUnderUnstartedLeasePreservedAlongRecoveryRun
       s t trace sendAttempt selection id kind hRun hRecovery
       hLease hPending
   rcases hEligible with ⟨_, _, hReady, _, _⟩
-  have hLeaseNone : (projectState t).lease = none := hReady.1
+  have hLeaseNone : (projectState t comparison).lease = none := hReady.1
   simp [projectState, hFinalLease] at hLeaseNone
 
 /--
@@ -3484,11 +1564,11 @@ theorem pendingUnderUnstartedLeaseCannotBecomeFlowEligible
 どの有限 core trace も pending item を eligible にしない。Flow `RecoveryPossible`
 そのものではなく、現行 core 対応案にある未開始 lease の経路障害を具体化する。
 -/
-theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
+theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath (comparison : FlowComparison) :
     ¬ ∃ trace t,
       CoreRun transition recoveryPossibleProbeAfterSelection trace t ∧
       (∀ entry, entry ∈ trace → CoreRecoveryEvent entry.1) ∧
-      Ensemble.Flow.Eligible (projectState t) 7 := by
+      Ensemble.Flow.Eligible (projectState t comparison) 7 := by
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeSeed with
@@ -3507,6 +1587,6 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
     simp [recoveryPossibleProbeSeed, initialState]
   exact pendingUnderUnstartedLeaseCannotBecomeFlowEligible
     recoveryPossibleProbeAfterSelection 0 recoveryPossibleProbeSelection
-    7 .worker hLease hPending
+    7 .worker comparison hLease hPending
 
 end Ensemble.ToBe.ConductorCore

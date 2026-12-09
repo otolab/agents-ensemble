@@ -1,0 +1,182 @@
+import «core».src.conductor.«transition-core».formal.InboxBudget
+import Ensemble.Vocabulary
+
+/-! # 正規受理から得た部分的な履歴
+
+未知の属性は空や「なし」と区別する。初期化以前の履歴、durability、restart 越しの
+freshness、ID 再使用の拒否は含まない。`current` はこの owner が受理した局所 lease の
+位置であり generation ではない。 -/
+namespace ConductorTransitionContract.History
+open ConductorTransitionContract.InboxBudget
+
+inductive Knowledge (α : Type) where
+  | unknown | known (value : α)
+  deriving BEq, DecidableEq
+
+inductive Result where
+  | normal (value : Ensemble.Vocabulary.SendResult)
+  | inbox (value : Outcome)
+  deriving BEq, DecidableEq
+
+structure AttemptFact (Id : Type) where
+  id : Id
+  batch : Knowledge Id := .unknown
+  members : Knowledge (List Id) := .unknown
+  kinds : Knowledge (List Ensemble.Vocabulary.ItemKind) := .unknown
+  origin : Knowledge Origin := .unknown
+  source : Knowledge (Option Id) := .unknown
+  leaseAccepted : Bool := false
+  invocationObserved : Bool := false
+  preTransientObserved : Bool := false
+  deriving BEq, DecidableEq
+
+structure ResultFact (Id : Type) where
+  id : Id
+  attemptIndex : Option Nat
+  result : Result
+  deriving BEq, DecidableEq
+
+structure RestoreFact (Id : Type) where
+  items : List (Item Id)
+  batches : List (Restored Id)
+  hold : Bool
+  deriving BEq, DecidableEq
+
+structure ReconnectFact (Id : Type) where
+  id : Id
+  requestAccepted : Bool := false
+  result : Knowledge Bool := .unknown
+  deriving BEq, DecidableEq
+
+structure State (Id : Type) where
+  attempts : List (AttemptFact Id) := []
+  results : List (ResultFact Id) := []
+  current : Option Nat := none
+  reconnects : List (ReconnectFact Id) := []
+  currentReconnect : Option Nat := none
+  seen : List Id := []
+  selected : List (Id × List Id) := []
+  restored : Option (RestoreFact Id) := none
+  ackResults : List (Id × List Id × Bool) := []
+  discardRequests : List (Id × List Id × Reason) := []
+  discardResults : List (Id × List Id × Reason × Bool) := []
+  availabilityUpdates : List Bool := []
+  deriving BEq, DecidableEq
+
+def remember {Id : Type} [BEq Id] (xs : List Id) (id : Id) : List Id :=
+  if xs.contains id then xs else xs ++ [id]
+
+def start {Id : Type} [BEq Id] (s : State Id) (fact : AttemptFact Id) : State Id :=
+  { s with
+    attempts := s.attempts ++ [fact]
+    current := some s.attempts.length
+    seen := remember s.seen fact.id }
+
+def modifyAt {α : Type} (xs : List α) (n : Nat) (f : α → α) : List α :=
+  match xs, n with
+  | [], _ => []
+  | x :: xs, 0 => f x :: xs
+  | x :: xs, n + 1 => x :: modifyAt xs n f
+
+def matchesCurrent {Id : Type} [BEq Id] (s : State Id) (id : Id) (batch : Knowledge Id) : Bool :=
+  s.current.any fun n => (s.attempts[n]?).any fun fact => fact.id == id && fact.batch == batch
+
+def updateCurrent {Id : Type} (s : State Id) (f : AttemptFact Id → AttemptFact Id) : State Id :=
+  match s.current with
+  | none => s
+  | some n => { s with attempts := modifyAt s.attempts n f }
+
+/-- 与えられた旧 state 等に履歴の対応がない場合、受理前 view の事実だけ記録する。 -/
+def ensureInbox {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (a : Attempt Id) : State Id :=
+  if matchesCurrent s a.id (.known b.id) then s else
+    start s { id := a.id, batch := .known b.id, members := .known b.items, origin := .known a.origin }
+
+def ensureNormal {Id : Type} [BEq Id] (s : State Id) (id : Id) : State Id :=
+  if matchesCurrent s id .unknown then s else start s { id := id }
+
+def normalInvoked {Id : Type} [BEq Id] (s : State Id) (id : Id) : State Id :=
+  updateCurrent (ensureNormal s id) fun a => { a with invocationObserved := true }
+
+def normalResult {Id : Type} [BEq Id] (s : State Id) (id : Id)
+    (result : Ensemble.Vocabulary.SendResult) : State Id :=
+  let next := ensureNormal s id
+  { next with results := next.results ++ [⟨id, next.current, .normal result⟩], current := none }
+
+/-- 直近結果は唯一の result 列から導出する。 -/
+def lastResult {Id : Type} (s : State Id) : Option (Id × Ensemble.Vocabulary.SendResult) :=
+  s.results.getLast?.map fun fact =>
+    (fact.id, match fact.result with
+      | .normal result => result
+      | .inbox .finished => .completed
+      | .inbox .unknown => .unknown
+      | .inbox .explicitFailure => .failed)
+
+def reconnect {Id : Type} [BEq Id] (s : State Id) (id : Id) : State Id :=
+  { s with
+    seen := remember s.seen id
+    reconnects := s.reconnects ++ [{ id := id, requestAccepted := true }]
+    currentReconnect := some s.reconnects.length }
+
+def reconnectResult {Id : Type} [BEq Id] (s : State Id) (id : Id) (success : Bool) : State Id :=
+  let isMatch := s.currentReconnect.any fun n => (s.reconnects[n]?).any fun fact => fact.id == id
+  let entries := if isMatch then
+      match s.currentReconnect with
+      | some n => modifyAt s.reconnects n fun fact => { fact with result := .known success }
+      | none => s.reconnects
+    else s.reconnects ++ [{ id := id, result := .known success }]
+  { s with seen := remember s.seen id, reconnects := entries, currentReconnect := none }
+
+/-- 外側 gate 後の内側 receipt だけを渡す。request や candidate から外部成功を作らない。 -/
+def applyInbox {Id : Type} [BEq Id] (s : State Id) (receipt : Option (Accepted Id)) : State Id :=
+  match receipt with
+  | none | some (.size _ _) => s
+  | some (.select id ids) => { s with selected := s.selected ++ [(id, ids)] }
+  | some (.restore items batches hold) =>
+      { s with restored := some ⟨items, batches, hold⟩, current := none }
+  | some (.start b id origin) =>
+      start s { id := id, batch := .known b.id, members := .known b.items,
+                origin := .known origin, leaseAccepted := true }
+  | some (.invoked b a) =>
+      updateCurrent (ensureInbox s b a) fun entry => { entry with invocationObserved := true }
+  | some (.preTransient b a) =>
+      let next := updateCurrent (ensureInbox s b a) fun entry => { entry with preTransientObserved := true }
+      { next with current := none }
+  | some (.result b a result) =>
+      let next := ensureInbox s b a
+      { next with results := next.results ++ [⟨a.id, next.current, .inbox result⟩], current := none }
+  | some (.ack b committed) =>
+      { s with ackResults := s.ackResults ++ [(b.id, b.items, committed)] }
+  | some (.discardRequested b reason) =>
+      { s with discardRequests := s.discardRequests ++ [(b.id, b.items, reason)] }
+  | some (.discard b reason committed) =>
+      { s with discardResults := s.discardResults ++ [(b.id, b.items, reason, committed)] }
+
+/-- 受理された lease の caller ID は局所 seen に入る。全履歴 freshness ではない。 -/
+theorem start_seen {Id : Type} [BEq Id] [LawfulBEq Id] (s : State Id) (fact : AttemptFact Id) :
+    fact.id ∈ (start s fact).seen := by
+  simp only [start, remember]
+  split
+  · rename_i h
+    exact List.contains_iff_mem.mp h
+  · simp
+
+/-- 一時 receipt の拒否は履歴を変えない。 -/
+theorem rejected_preserves {Id : Type} [BEq Id] (s : State Id) :
+    applyInbox s none = s := rfl
+
+/-- 要求受理だけでは invocation も result も生じない。 -/
+theorem start_records_request_only {Id : Type} [BEq Id] (s : State Id)
+    (id : Id) (b : Batch Id) (origin : Origin) :
+    applyInbox s (some (.start b id origin)) =
+      start s { id := id, batch := .known b.id, members := .known b.items,
+                origin := .known origin, leaseAccepted := true } := rfl
+
+/-- accepted result は ack commit ではない。 -/
+theorem result_preserves_ackResults {Id : Type} [BEq Id] (s : State Id)
+    (b : Batch Id) (a : Attempt Id) (outcome : Outcome) :
+    (applyInbox s (some (.result b a outcome))).ackResults = s.ackResults := by
+  simp only [applyInbox]
+  unfold ensureInbox
+  split <;> rfl
+
+end ConductorTransitionContract.History

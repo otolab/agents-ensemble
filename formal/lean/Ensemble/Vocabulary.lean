@@ -11,7 +11,7 @@ abbrev AttemptId := Nat
 /-- 受理された項目の種類。stall は dispatch hold 対象外の通知。 -/
 inductive ItemKind where
   | operatorInput | worker | watchReport | permissionStall
-  deriving DecidableEq
+  deriving DecidableEq, BEq
 /-- send の終了結果。失敗と結果不明を分ける。 -/
 inductive SendResult where
   | completed | failed | unknown

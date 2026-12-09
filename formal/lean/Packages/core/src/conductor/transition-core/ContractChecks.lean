@@ -207,7 +207,9 @@ def staleResult := stepConductor sendStarted.state (.sendResult 8 .failed true n
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lease.isNone
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.started.isNone
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lastResult == sendStarted.state.lastResult
-#guard (stepConductor { sendStarted.state with lastResult := some (5, .failed) } (.abortUnsent 7)).state.lastResult == some (5, .failed)
+#guard (stepConductor { sendStarted.state with
+  history := { sendStarted.state.history with results := [⟨5, none, .normal .failed⟩] } }
+  (.abortUnsent 7)).state.lastResult == some (5, .failed)
 #guard (stepConductor sendStarted.state (.abortUnsent 8)).state.lease.isSome
 def staleConfirm := stepConductor failed.state (.recoveryConfirm 8)
 def matchingConfirm := stepConductor failed.state (.recoveryConfirm 7)

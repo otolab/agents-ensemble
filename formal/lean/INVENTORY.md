@@ -34,7 +34,7 @@
 | `Ensemble/AsIs/`（15 本） | 約 5,400 | 11-24〜11-27 | 現行実装の書き起こし、反例、有限探索 | 現行 TypeScript の状態と遷移を写し、仕様に反する経路を反例として記録する |
 | `Ensemble/Flow/BatchRecovery.lean` | 3,990 | 11-29 | 証明つきのモデル | ADR 0088 の batch 復旧の契約を Flow に書き戻す。全域証明が受け入れ条件（[#918](https://github.com/otolab/agents-ensemble/issues/918)）。ToBe の証明の土台 |
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
-| `Ensemble/ToBe/ConductorCore.lean` | 移行中 | #1127 | 証明つき草案 | 旧 selection / result 等を退役した残存 reducer と、明示 metadata に対する局所定理。正規 step への統合は未完了 |
+| `Ensemble/ToBe/ConductorCore.lean` | 移行中 | #1127 | 証明つき草案 | 旧 selection / start / result と history writer を退役した残存 reducer。Flow 履歴比較は明示入力。正規 step への統合は未完了 |
 | `Ensemble/ToBe/ConductorRestore.lean` | 移行中 | #1127 | 証明つきの比較試作 | 開始未観測 snapshot の before-start 局所性質。仮想 restore は退役し、歴史資料を参照 |
 | `Ensemble/ToBe/ConductorGateTrace.lean` | — | #1127 | 有限検査・旧 run の定理 | 正規 inbox gate の固定例。旧 gate reducer は退役済み |
 | `Ensemble/ToBe/ConductorCoreAxioms.lean` | 208 | 12-01 午前 | 道具 | ToBe の定理の公理の監査 |
@@ -92,6 +92,8 @@
 | 同 `formal/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
 | 同 `formal/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
 | 同 `formal/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
+| 同 `formal/History.lean` / `HistoryChecks.lean` | 移行中 | #1127 | 正規受理後の部分履歴 owner と有限 guard。外部永続や全履歴ではない | #1127 |
+| 同 `formal/AttemptAllocator.lean` | 移行中 | #1127 | 渡された bound に対する純粋採番候補。runtime の allocator ではない | #1127 |
 | 同 `ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
 | `operator-agent/src/watch/ack-transition-core/` | 160 | 12-03 | 1 回の ack 処理の状態機械と、`#guard` 10 個 | [#901](https://github.com/otolab/agents-ensemble/issues/901) の子。PR #1015 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 72 | 12-03 | 2 つの hold gate の OR と、16 通りの遷移表 | 同。PR #1016 |
