@@ -1,4 +1,4 @@
-import Ensemble.ToBe.ConductorRestore
+import Ensemble.Bridges.ConductorRestoreComparison
 import «core».src.conductor.«transition-core».formal.Recovery
 
 /-! # 正規 attention と純粋候補の局所性質
@@ -20,17 +20,5 @@ theorem beforeStartAgainPreservesAttention (bridge : SelectedUnknownBeforeStartB
     (restoreSelectedUnknownBeforeStartAgain bridge).canonical.attentionAttempt =
       bridge.canonical.attentionAttempt := by
   rfl
-
-/-- 正規 normal の matching unknown は確認が必要な場合に attention を設定し lease を解放する。 -/
-theorem normalMatchingUnknownAttention
-    (s : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
-    (attempt : AttemptId)
-    (payload : ConductorTransitionContract.BoundaryPayload Unit (fun _ => True))
-    (hLease : s.lease = some (.send attempt payload)) :
-    let next := (ConductorTransitionContract.stepConductor s
-      (.sendResult attempt .unknown true none none)).state
-    next.attentionAttempt = some attempt ∧ next.lease = none := by
-  simp [ConductorTransitionContract.stepConductor,
-    ConductorTransitionContract.stepConductorWithBlocked, hLease]
 
 end Ensemble.ToBe.ConductorAttentionChecks

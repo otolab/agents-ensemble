@@ -1,5 +1,5 @@
-import Ensemble.ToBe.ConductorCore
-import Ensemble.ToBe.ConductorRestoreCandidates
+import Ensemble.Bridges.ConductorComparison
+import Ensemble.Bridges.ConductorRestoreCandidates
 
 /-!
 # 開始未観測 snapshot の局所候補
@@ -7,6 +7,7 @@ import Ensemble.ToBe.ConductorRestoreCandidates
 旧仮想 start / result / gate を生成する restore は inq14 で退役した。ここには caller の
 明示 snapshot と比較値から作る純粋候補だけを残す。正規 state は変更しない。正規 restore の
 受理、永続成功、実際の開始・結果、旧 provider の停止は保証しない。
+旧名追跡のため namespace は `Ensemble.ToBe.ConductorRestore` のまま保つ。
 -/
 
 namespace Ensemble.ToBe.ConductorRestore

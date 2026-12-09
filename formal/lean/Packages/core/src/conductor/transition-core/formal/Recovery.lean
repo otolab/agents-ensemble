@@ -55,4 +55,19 @@ theorem availabilityUncorrelated {Payload : Type} {serializable : Payload → Pr
       t.attentionAttempt = s.attentionAttempt := by
   exact ⟨rfl, rfl, rfl⟩
 
+/-- 局所更新は availability 以外を変更せず、none は値を保持する。 -/
+theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop} {Id : Type}
+    (s : ConductorState Payload serializable Id) (value : Option Bool) :
+    updateAgentAvailability s value = { s with agentAvailable := value.getD s.agentAvailable } := rfl
+
+/-- matching normal unknown は確認を要する場合に attention を設定し lease を解放する。 -/
+theorem normalMatchingUnknownAttention
+    (s : ConductorState Unit (fun _ => True) Ensemble.Vocabulary.AttemptId)
+    (attempt : Ensemble.Vocabulary.AttemptId)
+    (payload : BoundaryPayload Unit (fun _ => True))
+    (hLease : s.lease = some (.send attempt payload)) :
+    let next := (stepConductor s (.sendResult attempt .unknown true none none)).state
+    next.attentionAttempt = some attempt ∧ next.lease = none := by
+  simp [stepConductor, stepConductorWithBlocked, hLease]
+
 end ConductorTransitionContract.Recovery

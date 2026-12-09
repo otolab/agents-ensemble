@@ -5,7 +5,8 @@ import «core».src.conductor.«transition-core».formal.Send
 /-! # conductor の純粋比較語彙と局所候補
 
 旧独立 State / Event / step は退役。ここには明示比較入力、共有台帳の候補・局所対応だけを残す。
-正規 state との整合、実行受理、runtime 到達性、一般 trace refinement は示さない。 -/
+正規 state との整合、実行受理、runtime 到達性、一般 trace refinement は示さない。
+旧定理名を追跡できるよう namespace は `Ensemble.ToBe.ConductorCore` のまま保つ。 -/
 namespace Ensemble.ToBe.ConductorCore
 open Ensemble.Flow
 open Ensemble.Vocabulary Ensemble.Shared.BatchLedger
@@ -85,6 +86,7 @@ theorem StopGate.canonicalList_roundtrip
 abbrev Selection := ConductorTransitionContract.Selection
 
 
+/-- caller の明示値による Flow 比較入力。正規 inbox との整合は仮定しない。 -/
 structure FlowComparison where
   /-- 外部比較用の時刻と item kind / status。正規実行 state ではない。 -/
   now : Time

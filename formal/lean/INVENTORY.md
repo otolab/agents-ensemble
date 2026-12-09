@@ -4,7 +4,7 @@
 
 ファイルの一覧は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
 
-以下は調査時点の行数と依存関係を残した記録である。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
+以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) と [旧宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 
 ## 要点
 
@@ -34,10 +34,9 @@
 | `Ensemble/AsIs/`（15 本） | 約 5,400 | 11-24〜11-27 | 現行実装の書き起こし、反例、有限探索 | 現行 TypeScript の状態と遷移を写し、仕様に反する経路を反例として記録する |
 | `Ensemble/Flow/BatchRecovery.lean` | 3,990 | 11-29 | 証明つきのモデル | ADR 0088 の batch 復旧の契約を Flow に書き戻す。全域証明が受け入れ条件（[#918](https://github.com/otolab/agents-ensemble/issues/918)）。ToBe の証明の土台 |
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
-| `Ensemble/ToBe/ConductorCore.lean` | 移行中 | #1127 | 純粋比較・局所定理 | 旧 state / event / reducer は全退役。明示 Flow 比較入力、旧語彙と純粋候補のみ。正規 state との一般整合は未証明 |
-| `Ensemble/ToBe/ConductorRestore.lean` | 移行中 | #1127 | 純粋比較候補 | 開始未観測 snapshot の明示入力・局所性質。旧 State 依存・仮想 restore は退役 |
-| `Ensemble/ToBe/ConductorGateTrace.lean` | — | #1127 | 有限検査 | 正規 inbox gate の固定例。旧 reducer / run は退役済み |
-| `Ensemble/ToBe/ConductorCoreAxioms.lean` | 62 | #1127 | 道具 | 残存する純粋比較・正規局所定理の公理監査 |
+| `Ensemble/Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | — | #1127 | 純粋比較・局所定理 | 旧 State / reducer・仮想 restore は退役。正規 state との一般整合は未証明 |
+| `Packages/core/src/conductor/transition-core/formal/GateTraceChecks.lean` | — | #1127 | 有限検査 | 正規 inbox gate の固定例 |
+| `Ensemble/Bridges/ConductorComparisonAxioms.lean` | 62 | #1127 | 道具 | 比較・正規局所定理の公理監査 |
 
 ### `Ensemble/AsIs/` の内訳
 
@@ -135,7 +134,7 @@ Flow/RetryBudget   ← ToBe/RetryBudgetExamples、Flow/RetryBudgetBridgeChecks
 
 ## 下部と ToBe の関係
 
-#1030 / #1032 の旧草案との差分調査を経て、#1127 で旧独立 reducer は退役した。下部は引き続き `Ensemble/` を import せず、ToBe の純粋比較は下部の型を参照する。旧 ID 省略 confirmation や hold 解除時の消去等を正規保証に読み替えない。未代替と旧名は `historical/LegacyReducerInvariant1127.md` と `Ensemble/ToBe/ConductorCore.md` を参照。
+#1030 / #1032 の旧草案との差分調査を経て、#1127 で旧独立 reducer は退役した。下部は上部を import せず共有 Vocabulary / BatchLedger を利用する。純粋比較は中間にあり下部の型を参照する。旧 ID 省略 confirmation や hold 解除時の消去等を正規保証に読み替えない。未代替と旧名は `historical/LegacyReducerInvariant1127.md` と `Ensemble/ToBe/ConductorCore.md` を参照。
 
 ## いま進めている作業との関係
 

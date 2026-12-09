@@ -5,6 +5,8 @@ import Ensemble.ToBe.DispatchRecoveryExamples
 import Ensemble.Flow.SessionResume
 import Ensemble.Flow.Shutdown
 import Ensemble.Flow.RetryBudget
+import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
+import Ensemble.Bridges.ConductorAttentionComparisonChecks
 import Ensemble.Bridges.RetryBudgetBridgeChecks
 import Ensemble.Flow.RetryBudgetExamples
 import Ensemble.Flow.ShutdownExamples

@@ -70,6 +70,9 @@
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
 | `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
+| `Ensemble/Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | 明示入力による Flow 比較と旧 snapshot 純粋候補。正規実行や外部成功ではない | #1127 |
+| `Ensemble/Bridges/Conductor{Availability,Attention}ComparisonChecks.lean` | 正規値を渡す比較候補の保持と固定例 | #1127 |
+| `Ensemble/Bridges/ConductorComparisonAxioms.lean` | 比較・正規局所定理の公理監査。通常 import はしない | #1127 |
 | `Ensemble/Bridges/{ConductorDispatchLifecycle,ConductorQueue,OperatorDispatch}.lean` と各 `Checks` | 下部の局所判断を使う限定実行モデルと検査 | #1130 |
 | `Ensemble/Bridges/{Composition,CompositionChecks,ConcreteTrace,RecoveryProjection}.lean` | 主体の合成・具体実行と射影・限定検査 | #1130 |
 | `Ensemble/Bridges/ObservedHistory*.lean`、`ObservedLoss.lean` | 履歴、観測と保持・retry の限定検査 | #1130 |
@@ -91,24 +94,19 @@
 
 ### 三層の外：`Ensemble/ToBe/`
 
-三層を決める前の再設計案と、上部スライスの例。
+将来上部案の例と、移行過程の歴史資料。歴史資料は現行モデルへ import しない。
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | 明示比較・純粋候補と旧 reducer の退役記録 | 前 | #897 #1127 |
-| `ToBe/ConductorRestore.lean` | 開始未観測 snapshot の純粋比較候補。旧 State / 仮想 restore は退役、正規復元ではない | 前 | #897 #1127 |
-| `ToBe/ConductorRestoreCandidates.lean` | 旧 snapshot の identity・count・selection の純粋候補。実行受理・正規計上の保証ではない | 前 | #1127 |
-| `ToBe/ConductorGateTrace.lean` | 正規 inbox gate の固定例 | 前 | #897 |
-| `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability / hold と旧 step / restore の保持検査 | 後 | #1127 |
-| `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と正規 normal result / restore の局所検査 | 後 | #1127 |
-| `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCore.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
+| [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) / [段階記録](Ensemble/ToBe/ConductorCoreStages1127.md) | 現行構成・承認済み変更／旧段階の履歴 | 前 | #897 #1127 |
+| [historical/ConductorCoreOriginal1127.md](historical/ConductorCoreOriginal1127.md) | 元 6,119 行の132定理の旧名・行番号・現行／退役索引 | 後 | #1127 |
+| `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCoreStages1127.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
 | `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
 | `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
 | `historical/HistoryInvariant1127.md` | 退役した旧 start / history 欄・writer・定理の一覧と隔離再現 | 後 | #1127 |
 | `historical/ShutdownInvariant1127.md` | 退役した旧 shutdown / tick の保証・正規部分代替と隔離再現 | 後 | #1127 |
 | `historical/DiscardInvariant1127.md` | 旧 item discard と items の退役・比較入力 | 後 | #1127 |
 | `historical/LegacyReducerInvariant1127.md` | 最後の旧 reducer・入力・writer と依存定理の退役・正規部分代替 | 後 | #1127 |
-| `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/DispatchRecoveryExamples.lean` | reconnect / interrupt の例 | 後 | #1117 |
 
 ### 入口と設定

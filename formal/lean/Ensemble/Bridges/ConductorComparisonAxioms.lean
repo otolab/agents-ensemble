@@ -1,4 +1,5 @@
-import Ensemble.ToBe
+import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
+import Ensemble.Bridges.ConductorAttentionComparisonChecks
 import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 import core.src.conductor.«transition-core».formal.AttemptAllocator
 import core.src.conductor.«transition-core».formal.History
@@ -6,11 +7,10 @@ import core.src.conductor.«transition-core».formal.Shutdown
 import core.src.conductor.«transition-core».formal.Recovery
 
 /-!
-# To-Be conductor 定理の公理監査
+# conductor 比較と正規局所定理の公理監査
 
-このファイルは README の規約に従い、To-Be conductor の証明済み theorem を
-モジュール別にすべて `#print axioms` する。対象 declaration 数も section ごとに記す。
-実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
+このファイルは移行後の比較と正規局所 theorem を監査する。
+実行: `lake env lean Ensemble/Bridges/ConductorComparisonAxioms.lean`。
 旧 `ConductorCore.State` / `Event` / `step` と CoreRun は退役済み。
 ここでは明示比較・純粋候補と正規部分性質を監査する。旧名と未代替 trace は
 `historical/LegacyReducerInvariant1127.md` と `ConductorCore.md` を参照する。
@@ -68,7 +68,7 @@ import core.src.conductor.«transition-core».formal.Recovery
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
 
 /-! ConductorAvailabilityChecks: 正規入力を保持する純粋候補の監査. -/
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
+#print axioms ConductorTransitionContract.Recovery.updateOnlyAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesHold
@@ -77,7 +77,7 @@ import core.src.conductor.«transition-core».formal.Recovery
 /-! ConductorAttentionChecks: 正規 attention と純粋候補の局所確認. -/
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.normalMatchingUnknownAttention
+#print axioms ConductorTransitionContract.Recovery.normalMatchingUnknownAttention
 
 /-! inq11: 単一 finite ledger と重複 restore の局所保証. -/
 #print axioms ConductorTransitionContract.InboxBudget.budgetLookup_set_self

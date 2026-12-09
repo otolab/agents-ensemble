@@ -1,4 +1,4 @@
-import Ensemble.ToBe.ConductorCore
+import «core».src.conductor.«transition-core».formal.Send
 
 /-!
 # 正規 inbox gate の固定経路
@@ -7,9 +7,9 @@ size / ack / discard は正規 inbox event のみを使う。入力された pre
 persistence の結果は外部から与えられ、実際の I/O の成功を証明しない。
 旧 gate trace や一般 TS / Lean 同値の代替ではない。
 -/
-namespace Ensemble.ToBe.ConductorGateTrace
+namespace ConductorTransitionContract.GateTraceChecks
 
-open Ensemble.ToBe.ConductorCore ConductorTransitionContract
+open ConductorTransitionContract
 
 /-- 正規 inbox に受理する具体的な item。payload の内容は検査しない。 -/
 private def pending : InboxPending Nat Unit (fun _ => True) :=
@@ -85,4 +85,4 @@ private def committedAck := stepConductor retryAck.state
 #guard committedAck.state.inbox.gates.isEmpty && committedAck.state.inbox.batches.isEmpty
 #guard committedAck.state.inbox.items.map (·.id) == [9]
 
-end Ensemble.ToBe.ConductorGateTrace
+end ConductorTransitionContract.GateTraceChecks

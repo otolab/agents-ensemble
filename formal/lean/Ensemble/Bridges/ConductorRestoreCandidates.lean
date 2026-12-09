@@ -5,6 +5,7 @@ import «core».src.conductor.«transition-core».formal.Send
 入力として与えられた snapshot の成分だけを読む。ここに live state、lease、gate、
 開始・結果の writer はない。候補は実行受理・永続化・復元成功を意味しない。
 count は旧 key 補正の候補であり、正規 live ledger への適用や inq12 の判断ではない。
+caller が提供する旧比較情報であり下部の現在の実行契約ではない。旧名追跡のため namespace は維持。
 -/
 namespace Ensemble.ToBe.ConductorRestore
 
@@ -22,7 +23,7 @@ inductive SnapshotClass where
 
 /--
 logical batch を構成する同じ member と同じ attempt の予算計上 key。
-core の attempt allocator が restore をまたいで identity を保つ抽象条件の下で使う。
+caller が restore をまたいで identity を保つ明示条件の下で使う。正規 allocator の保証ではない。
 -/
 structure UnknownAttemptKey where
   /-- attempt が最初に選ばれた generation。restore 後も同じ attempt なら値を維持する。 -/

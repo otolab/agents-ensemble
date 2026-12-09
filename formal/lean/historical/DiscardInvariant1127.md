@@ -12,6 +12,8 @@
 
 続く区切りで `State.items` も実除去。before-start の `DurableSnapshot.items` / bridge と `FlowComparison.items` は caller が明示する比較データで、旧実行 state ではない。`selectionMembers` と `batchMembers_map_ids_of_present` は明示 lookup に対する純粋候補・条件付き定理へ変更。正規 `inbox.items` と旧 item kind / status の同一性は仮定しない。`projectBatchLedgerState` は旧 `State` を受け取らない。
 
+元 6,119 行版 `5abc693d` の `pendingUnderUnstartedLeasePreservedByRecoveryEvent` は、旧 recovery event の一段で人工未開始 send lease と pending item が保たれる主張、`pendingUnderUnstartedLeasePreservedAlongRecoveryRun` は同じ旧条件での有限列保持だった。inq-2 で開始前 matching result も lease を解放するため正規入力へそのまま移せず、後続で旧 item / lease / run 自体も退役。正規有限 trace の無条件保持は未代替。旧 statement は `git archive 5abc693d formal/lean` から確認できる。
+
 `remainingStepsPreserveItems` と `stepRecoveryConfirmPreservesItemsAndHasNoEffects` の item 保持は item 欄除去とともに退役し、後者の effect 空だけを当時 `stepRecoveryConfirmHasNoEffects` に残したが、最後の旧 reducer 退役時にこれも除去。`pending_iff_projected` は明示比較値についての `comparisonPending_iff_projected` に変更。人工旧 lease と旧 item 両方の有限 run 保持 3 定理は当時 `legacySendLeaseCannotBecomeFlowEligible` に限定・置換したが、この人工旧 lease 定理も最後の旧 reducer とともに退役。正規 lease の progress は示さない。`selectedUnknownBeforeStartCannotFlowRestartRecovery` は旧 state 不要な明示 `FlowComparison` と batch history 不在だけの `noBatchHistoryCannotFlowRestartRecovery` に変更。
 
 旧証明の再現は `git archive 2c89716a formal/lean | tar -x -C <temp>`、`formal/lean` で `lake build --wfail` と `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。runtime 到達性、一般 refinement や保存の成功ではない。

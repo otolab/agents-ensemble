@@ -10,7 +10,7 @@
 | 対応先 | 対応と未接続 |
 |---|---|
 | ADR 0088 §§2–3 | `CommittedOutcomeRetained` は outbox commit 後から inbox commit まで同じ結果を保持する**必要条件**、`HandoffPreservesOrigin` は受理時の同一性と拒否時の outbox 保持。`OutcomeRecoveryPossible` は環境の受理を含む経路の存在。実 outbox の durable commit、再提示元へのアクセス、handoff ack、inbox commit の protocol・実装対応は **unmapped**。最終配送、電源断、outbox commit 前の損失は保証しない。 |
-| ADR 0091 / `ToBe/ConductorRestore.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
+| ADR 0091 / `Bridges/ConductorRestoreComparison.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
 | `Flow/Spec.lean` / `Flow/BatchRecovery.lean` | 一件 view は batch・全 member・pending・ack / discard を表さず、restore を跨ぐ trace relation と `BatchRecoveryStep` の接続は **unmapped**。`OutcomeRecoveryPossible` と例示有限経路は #855 の全 reachable pending `RecoveryPossible` を代替しない。 |
 | 現行 runtime | `WorkerSession` / `openWorkerAcpSession` の保存 ID と `session/load`、`WorkerRuntime` → `ConductorInbox` → `SessionEventQueue`、conductor factory の resume は静的な関連箇所。現行の completed stale filter、保存結果不明、旧 producer からの再提示と相関、permissions / authority の判断に関する上部 trace refinement は **unmapped**。現行 runtime に commit 後回収を実装済みとは主張しない。 |
 
@@ -54,13 +54,13 @@
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
-#1127 では旧草案の独立 `State` / `Event` / `step` と全 writer / 保存欄を実除去し、`ConductorState` / `stepConductor` を正規実行境界とした。旧 item kind / status・lease metadata・history / source を正規入力から捏造せず、旧 state / event の adapter や二重実行はない。正規 inbox の accept と明示 commit、select / preflight / start / invocation、result / ack / discard を区別する。旧比較は明示入力と純粋候補に限定し、実行受理や Flow 全体対応とはしない。既存 `inboxAcceptUnclassified` は persist 要求のみで、classified commit 結果から item や accepted を生成しない未接続の予約として残る。詳細・旧名は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#1127-の移行状況) と [最終旧名表](historical/LegacyReducerInvariant1127.md)。
+#1127 では旧草案の独立 `State` / `Event` / `step` と全 writer / 保存欄を実除去し、`ConductorState` / `stepConductor` を正規実行境界とした。旧 item kind / status・lease metadata・history / source を正規入力から捏造せず、旧 state / event の adapter や二重実行はない。正規 inbox の accept と明示 commit、select / preflight / start / invocation、result / ack / discard を区別する。旧比較は明示入力と純粋候補に限定し、実行受理や Flow 全体対応とはしない。既存 `inboxAcceptUnclassified` は persist 要求のみで、classified commit 結果から item や accepted を生成しない未接続の予約として残る。詳細・旧名は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#現行構成) と [最終旧名表](historical/LegacyReducerInvariant1127.md)。
 
 ### 状態・入力・観測の責務
 
 inq16 では正規 `ConductorState.history` に、外側 gate 成功後の一回の typed inbox receipt と通常 send / reconnect の既存 guard から部分履歴・seen attempt ID を記録し、`lastResult` は同じ履歴から導出する。旧履歴・allocator・reconnect・confirmation・item status writer は全て退役。caller ID を維持し、省略 ID や source / kind / global freshness を補わない。restore / ack / discard 成功は明示入力・受理に限り、runtime 到達や Flow 全体対応は主張しない。旧 shutdown / stopped と tick / now も inq17 で退役し、明示 mode の正規要求と別の停止観測を境界とする。停止 action は完了ではなく、session mode caller の接続と停止観測の一時 state 利用は未検証範囲。旧名と未代替は [history](historical/HistoryInvariant1127.md)、[shutdown](historical/ShutdownInvariant1127.md)、[最終旧 reducer](historical/LegacyReducerInvariant1127.md) を参照。
 
-inq11 により旧 total budget 欄と正規 batch 内 count を除去し、正規 inbox の有限 ledger を唯一の live owner とした。inq12 により旧 start と旧 restore 試作の budget writer・旧単独閾値を除去し、正規 select / invoked / unknown / 実入力 count を使う restore と phase / gate 受理を最終基準に採用した。正規 select が batch 不在の既存 ID を選ぶと count は 0 に初期化される。旧 reader は後続区切りで退役した。旧 schedule / selector は退役し、仮想 restore も inq14 で退役した。これらは runtime 到達性や旧・正規の一般同値の証明ではない。詳細と旧保証の対応は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#inq11--inq12-finite-ledger-と計上受理境界)。
+inq11 により旧 total budget 欄と正規 batch 内 count を除去し、正規 inbox の有限 ledger を唯一の live owner とした。inq12 により旧 start と旧 restore 試作の budget writer・旧単独閾値を除去し、正規 select / invoked / unknown / 実入力 count を使う restore と phase / gate 受理を最終基準に採用した。正規 select が batch 不在の既存 ID を選ぶと count は 0 に初期化される。旧 reader は後続区切りで退役した。旧 schedule / selector は退役し、仮想 restore も inq14 で退役した。これらは runtime 到達性や旧・正規の一般同値の証明ではない。詳細と旧保証の対応は [ConductorCore.md](Ensemble/ToBe/ConductorCoreStages1127.md#inq11--inq12-finite-ledger-と計上受理境界)。
 
 次の表は `InboxBudget` helper の局所 view を説明する。正規 `stepConductor` は別途、同じ state で accept / payload / tombstone と外側 lease / attention を扱うが、その runtime 接続や永続性は保証しない。
 

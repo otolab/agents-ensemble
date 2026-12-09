@@ -1,4 +1,4 @@
-import Ensemble.ToBe.ConductorRestore
+import Ensemble.Bridges.ConductorRestoreComparison
 import «core».src.conductor.«transition-core».formal.Recovery
 
 /-! # 正規 availability / hold と純粋 before-start 候補の局所検査
@@ -6,12 +6,6 @@ import «core».src.conductor.«transition-core».formal.Recovery
 namespace Ensemble.ToBe.ConductorAvailabilityChecks
 open Ensemble.ToBe.ConductorCore
 open Ensemble.ToBe.ConductorRestore
-
-/-- 局所更新は availability 以外を変更せず、none は値を保持する。 -/
-theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop} {Id : Type}
-    (s : ConductorTransitionContract.ConductorState Payload serializable Id) (value : Option Bool) :
-    ConductorTransitionContract.updateAgentAvailability s value =
-      { s with agentAvailable := value.getD s.agentAvailable } := rfl
 
 /-- before-start 試作は snapshot の availability を保つ。 -/
 theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)

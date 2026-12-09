@@ -19,6 +19,7 @@ roots = [
   "«core».src.conductor.«transition-core».formal.AttemptAllocator",
   "«core».src.conductor.«transition-core».formal.History",
   "«core».src.conductor.«transition-core».formal.HistoryChecks",
+  "«core».src.conductor.«transition-core».formal.GateTraceChecks",
   "«core».src.conductor.«transition-core».formal.Shutdown",
   "«core».src.conductor.«transition-core».formal.ShutdownChecks",
   "«core».src.conductor.«transition-core».formal.Recovery",
