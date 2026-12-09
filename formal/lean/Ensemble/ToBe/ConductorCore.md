@@ -4,7 +4,7 @@
 
 ## #1127 の移行状況
 
-草案 reducer の正規 step への統合は**未完了**。旧 selection / schedule、sendStarted、result、history writer と保存欄は退役し、正規 `ConductorState.history` が正規受理後の部分履歴・seen attempt ID の唯一 owner になった（inq16 節）。旧 `nextAttempt` と旧 reconnect 要求・独立採番は続けて退役した。inq17 で旧 shutdown / stopped と tick / now を退役し、続けて旧 item discard と最後の旧 item status writer を除去した。旧 `State.items` も明示比較入力へ切り出した。active metadata、confirmation / 旧 reconnect 結果と before-start 比較はなお残る。旧 lease と正規 lease は接続していない。境界と有限検査は [BRIDGE.md](../../BRIDGE.md) を参照する。**inq16 以外の段階別節はその段階時点の記録**であり、「残る」「保持」の記述は後続退役の有無を inq16 節と [旧名表](../../historical/HistoryInvariant1127.md) で確認する。旧証明を現行下部の保証とは読まない。
+旧 `ConductorCore.State` / `Event` / `step` と全旧 writer・保存欄を実除去し、正規 `ConductorState` / `stepConductor` を実行境界とした。旧 selection / start / result / history・allocator / shutdown / clock / discard と最後の旧 confirmation / reconnect 結果 / availability 入口は退役。`ConductorState.history` は正規受理後の部分履歴・seen attempt ID の唯一 owner。旧情報を推測する adapter や同期コピーはない。`ConductorCore.lean` には明示比較 data と純粋候補のみ残る。一般 TS / Lean 同値、完全履歴、外部成功や Flow refinement は未検証。境界は [BRIDGE.md](../../BRIDGE.md)、最終の旧名・喪失・正規部分性質は [LegacyReducerInvariant1127.md](../../historical/LegacyReducerInvariant1127.md)。**下の段階別節は各段階時点の記録**であり、その「残る」「保持」は後続退役前の状態を表し得る。旧証明を現行下部の保証とは読まない。
 
 | 旧名 | 移行先・状態 |
 |---|---|
@@ -110,7 +110,7 @@ inq15 時点の残存入口から、後続 inq16 で旧 `sendStarted` と histor
 
 `History.start_seen`、`rejected_preserves`、`start_records_request_only`、`result_preserves_ackResults` は局所定理。`HistoryChecks.lean` は blocked / shutdown / lease gate、内側拒否、effect なし unknown / ack / 同一 state restore、duplicate restore、要求と invocation、finished と ack commit、discard 成否、normal early result、同一 ID 再使用を固定検査する。ID は caller の入力のままで再使用を新たに拒否しない。固定例は到達性や一般 refinement ではない。
 
-現行の残存旧 `Event` は 4 constructor: `operation`（recoveryContinue のみ）、`recoveryConfirm`、`reconnectResult`、`automaticReconnectAvailability`。旧 reconnect の生成入口が消えたため旧 reconnect metadata は人工入力に限られるが、その結果を受ける旧入口はまだ残る。残存独立 writer は confirmation の attention と旧 reconnect 結果 / callback の availability。before-start 候補は旧 `State` を受けず、明示された正規値を変更しない。旧 active metadata / reconnect result の退役、未分類 accept reservation の完了は未解決。
+この時点で残った旧 4 event と active metadata / attention / availability writer は、最終区切りで全て退役した。before-start 候補は旧 `State` を受けず、明示された正規値を変更しない。未分類 accept reservation の完了は未解決。
 
 検証: `formal/lean` の `lake build --wfail` 146 jobs、conductor trace baseline 17 tests、公理監査 `sorryAx` なし。history 段階 `24c3fbed` 比の共通 112 宣言中 110 件不変、`inboxRestoreDuplicateIdsNoop` と `normalMatchingUnknownAttention` は `[propext, Classical.choice, Quot.sound]` から `[propext]` に減少、47 件退役・6 件追加。次の allocator 欄・旧要求退役は `d40ecf1a` 比で共通 117 件すべて公理不変、旧 `stepRecoveryConfirmPreservesCoreAttemptView` を退役し active 保持に限定した `stepRecoveryConfirmPreservesActive` を追加。旧 `CoreReleaseIndependent` は reconnect を失い recoveryContinue のみに限定。公理集合の一致は statement の同一性ではない。
 
@@ -259,11 +259,17 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 | 旧 schedule / matching `sendStarted` | 両入口は退役。旧 lease から正規 invocation / logical record / dispatch を生成しない。 |
 | `matchingSendStartedCarriesSelectionTags`、関連 prefix / Flow 局所定理 | 旧 matching start 入口とともに退役。正規 lease / invoked と Flow の一般対応や runtime 到達性は未証明。 |
 | `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` | 段階的移管時に `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に限定。availability / hold の個別保持は継続。旧 matching start は現在退役済み。 |
-| `restoreSelectedUnknownBeforeStart` / `restoreSelectedUnknown` | before-start は旧 metadata を `none` にし marker を保持。仮想 `recordBatchStart` を呼ぶ後者は inq14 で退役し、正規 lease / phase と未接続。 |
+| `restoreSelectedUnknownBeforeStart` / `restoreSelectedUnknown` | 当時 before-start は旧 metadata を `none` にしていたが、後続区切りで旧 State 依存・更新を除去。仮想 `recordBatchStart` を呼ぶ後者は inq14 で退役し、正規 lease / phase と未接続。 |
 
 `ConductorAvailabilityChecks.lean` は正規 accept → select → preflight → start → invoked と、正規 state と旧 metadata を組み合わせた人工容器を検査する。正規 `started = some 99` は inbox invoked を優先し、旧 marker が `none` なら旧 send 0 は未開始と読む。旧 matching start の検査は入口と退役。この合成例は runtime trace や旧・正規 lease / phase の整合を示さない。
 
-### 残る移行（#1127 は継続）
+### 最終旧 reducer の退役
+
+旧 `State`、`Event`、`Operation`、`ActiveMetadata`、`stepRecoveryConfirm`、`step`、旧 transition / run / projection と最後の 4 event・writer を実除去。旧 event / mutable owner は 0。正規 explicit ID confirmation、matching / stale reconnect result、無相関 availability は `formal/Recovery.lean` の局所定理と `RecoveryChecks.lean` の固定例で扱う。旧 ID 省略 confirmation は正規 ID を捏造せず退役。旧 Flow reconnect 射影や人工 lease run は一般対応として移さず、旧名・前提・結論・喪失と部分代替は [LegacyReducerInvariant1127.md](../../historical/LegacyReducerInvariant1127.md)。
+
+`bd3b24f7` 比、公理監査は共通56件すべて不変、51件退役・6件追加（共通名 `comparisonPending_iff_projected` の statement は明示比較 data 用に変化）。`formal/lean` から `lake build --wfail` 154 jobs、conductor trace 17 tests、公理監査 `sorryAx` なし。比較元は隔離 build / 監査済み。公理集合は statement 同一性、固定例は一般同値・runtime 到達性ではない。
+
+### 移行前の計画（旧 state / reducer は上記のとおり退役済み）
 
 更新責務ごとに旧 writer・保存欄・reader・依存証明を一緒に退役し、別の未移行情報は必要な間だけ残す。同じ情報を二重保存・同期しない。以下は依存関係の一覧であり、三段階をそれぞれ一括で切り替える指示ではない。
 
@@ -281,20 +287,20 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 [独立 review の R1](https://github.com/otolab/agents-ensemble/pull/1138#issuecomment-7537499082) と [採用判断](https://github.com/otolab/agents-ensemble/pull/1138#issuecomment-7537508808) に従い、旧 logical batch 履歴・対応定理の置換につながる見込みの薄い観測 episode と初回 Flow 射影は checkpoint から除去した。#1128 は #1127 の統合完了まで待機する。
 
-## 草案が置くもの
+## 現在置くもの
 
-再設計案と性質の証明。`ConductorCore.lean` は旧 selection / start / result と history writer の退役後に残る reducer・有限 run と局所性質を置く。Flow 履歴比較は明示 `FlowComparison` を必要とし、正規履歴からその整合を導かない。正規 budget は batch 別の有限 ledger、正規部分 history は実受理事実のみを記録する。`ConductorGateTrace.lean` は正規 inbox 固定 gate 経路と残存旧 event の有限 run を扱う。`ConductorRestore.lean` は開始未観測 snapshot の比較試作であり、仮想 restore は退役済み。durable store・旧 provider の停止・外部 send・世代間全 trace refinement は主張しない。
+`ConductorCore.lean` は明示 `FlowComparison` と純粋な語彙・候補・局所定理であり旧 reducer を持たない。正規 budget は batch 別有限 ledger、正規部分 history は実受理事実のみを記録する。`ConductorGateTrace.lean` は正規 inbox 固定 gate 経路、`ConductorRestore.lean` は開始未観測 snapshot の純粋比較候補を扱う。正規履歴との整合、durable store・旧 provider の停止・外部 send・世代間全 trace refinement は主張しない。
 
 ## conductor core と Flow 性質の対応
 
-`ConductorCore.State` は process 内の reducer state であり、ADR 0088 の durable inbox、process restart / restore、保存成功や fsync をモデル化しない。有限 `CoreRun` 上の保持性は process 再起動後の保持を意味しない。実行層が action を実行し、その結果 event を core に返すことも Lean core の保証範囲外である。
+旧 `ConductorCore.State` / `CoreRun` は退役。正規 state / step も ADR 0088 の durable 保存成功や fsync、実行層による action の実施、process 再起動後の保持を保証しない。
 
 | `Flow.Spec` の性質 | conductor core との関係 | 現在の状態 |
 |---|---|---|
-| `ReleaseIndependent` | 残存旧 `recoveryContinue` に限定した射影を `CoreReleaseIndependent` として述べる。旧 hold / reconnect 要求は退役し、operator 専用操作も含めない。 | `releaseIndependent` はこの限定 domain を証明。Flow の全解除操作ではない。 |
+| `ReleaseIndependent` | 旧 `recoveryContinue` 限定の `CoreReleaseIndependent` は旧入口と退役。 | 正規 `Recovery.matchingConfirmation` の明示 ID・正規 lease 条件つき更新等式は部分性質であり、Flow 全解除操作ではない。 |
 | `ScheduledDispatches` | 正規 held selection、inbox select、preflight、start と外部 invocation は別段階。 | 旧 schedule / start 起点の到達・完了 interval・旧一段対応は退役。正規 state の全 trace 対応は未証明。 |
 | `NoEventLoss` / `AcceptedEventRetained` | 旧 core-local 有限 trace の既存 pending に限定。 | 旧 arrival 後の `acceptedEventRetained` は inq13、残存旧 `noEventLoss` と pending 保持は最後の item writer の退役時に除去。正規 accept / commit、durable restore、最終配信の一般 no-loss は未代替。 |
-| `ReconnectRestoresAvailability` | 正規 reconnect は caller ID の要求と matching result。旧 `/reconnect` 要求は退役し、旧 reconnect 結果は人工 metadata に限る。 | `projectedReconnectTransition` は残存旧 result の条件付き Flow 射影。正規 history、旧初期 state からの到達、全 trace refinement を示さない。stale 旧結果は no-op、自動 callback は無相関に availability を更新する。 |
+| `ReconnectRestoresAvailability` | 正規 reconnect は caller ID の要求と matching result。旧要求・結果と Flow 射影は退役。 | `Recovery.matchingReconnectResult` / `staleReconnectResult` は正規 lease の条件付き一段性質。正規 history、runtime 到達、全 trace refinement は示さない。 |
 | `ReconnectResumes` / `HoldExemptDelivered` | Flow は無限 execution、継続 eligibility、scheduler 弱公平性を前提とする。 | 旧 selection 弱公平性と `conditionalCoreEventualDispatch` は入口と退役。人工未開始 lease からの tick suffix も inq17 で退役し、正規 fairness・外部配送は示さない。 |
 | `RecoveryPossible` | 全 reachable pending state に許可された recovery event の有限経路を求める。 | 旧仮想 `RestoreRel` と条件付き path は inq14 で退役。before-start は Flow の restart recovery 要件を満たさない局所性質を示すが、正規 restore・全域 `RecoveryPossible` の証明ではない。shutdown / restore の Flow event、外部応答、未選択や他 batch の条件は未接続。 |
 | `NoAutomaticInputReplay` / `ObservationConsistent` / `BatchRecoveryObservationConsistent` | process-restart recovery と operator resend の全 member・source に関する性質。 | 旧 selector guard と旧 start 一段対応は退役。正規部分履歴から旧 source / kind / freshness を導く接続、一般 trace refinement は未証明。 |
@@ -304,7 +310,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 ADR 0091 は accepted であり、結果不明の自動 invocation を保守的に一単位として数え、同じ logical batch の3単位を hard cap ではなく自動 retry を抑える閾値とする。Lean の counter は有限な batch ID 別 ledger であり、別 batch の計数は共有しない。閾値の停止は counter とは別の共有 gate の判断である。Lean の `DispatchCause` / tag は呼び出し元が与える分類で、budget の到達が実際に確認されたこと、durable marker、provider invocation や外部副作用を証明しない。process 再起動後に旧 provider 処理が残っている可能性も、この core から排除しない。
 
-旧 shutdown は inq17 で入口・`stopped` とも退役した。正規 shutdown の mode / 観測を別の入力として扱い、旧停止との完全対応は主張しない。明示された人工旧 send lease について、残存旧 event の有限列では lease が解放されず Flow `Eligible` に届かない（`legacySendLeaseCannotBecomeFlowEligible`）。旧 item 保持は state 欄とともに退役し、比較 item は明示入力である。`recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath` は人工 lease seed の局所例であり、初期状態・正規 accept / select / start からの到達を示さない。Flow `RecoveryPossible` 自体の反例ではない。
+旧 shutdown は inq17 で入口・`stopped` とも退役した。正規 shutdown の mode / 観測を別の入力として扱い、旧停止との完全対応は主張しない。人工旧 lease と旧 event run に基づく `legacySendLeaseCannotBecomeFlowEligible` / probe は最終旧 reducer とともに退役。`flowLeaseExcludesEligibility` は明示 Flow state の純粋な lease 非空条件のみで、正規 state との対応や Flow `RecoveryPossible` の反例ではない。
 
 旧 `RestoreRel` が扱っていた selected-unknown の仮想復元と条件付き recovery path は inq14 で退役した。前提・結論・未代替範囲は [歴史資料](../../historical/RestoreInvariant1127.md) を参照。before-start の実在情報だけからは現行 Flow の restart recovery に必要な dispatched 状態と unknown history が得られず、正規 restore / 全域 `RecoveryPossible` は未接続である。
 
@@ -316,7 +322,7 @@ ADR 0091 は accepted であり、結果不明の自動 invocation を保守的�
 |---|---|---|
 | 状態の置き場 | core reducer 自体に未知状態や遷移を追加する案は未実装。Lean には別 wrapper の `SelectedUnknownBeforeStartBridge` を試作し、元 generation・batch・ordered members・attempt identity と分類／観測／budget metadata を分けて置いた。 | `restoreSelectedUnknownBeforeStart` として試作した。core reducer event / Flow event を作らず、世代間 metadata に同じ identity と unknown 分類を保持する。runtime owner・保存方式は未決。 |
 | item / batch ledger | `pending` を保つなら dispatched へは変えず、実開始・unknown result を捏造できない。 | 試作は item を維持する。旧 history / `lastAttempt` / `sendResults` 欄は退役し、比較には明示入力を要する。実際の開始・unknown result は生成しない。 |
-| Flow state / observation | `projectState` では active send lease を解除すると lease が変わる。restore は Flow event ではないため、その変化を表す event / observation がなく、完全な state 対応にならない。 | bridge も完全な Flow state を一段で対応できない。item / attempt / batch-history の内容だけを射影すれば保てるが、その部分射影は lifecycle `Eligible` を含む state relation ではない。 |
+| Flow state / observation | 旧 `projectState` では active send lease を解除すると lease が変わった。restore は Flow event ではなく、その変化を表す event / observation がないため完全な state 対応にならなかった。旧 `projectState` と active 更新は後に退役。 | 純粋な `projectBatchLedgerState` は明示 item / attempt / batch-history の比較だけで、lifecycle `Eligible` を含む state relation ではない。 |
 | 次の retry tag | 既存 `.restartRecovery` eligibility は batch ledger の `LastUnknownBatchAttempt` と dispatched member を要求する。どちらもないので tag をそのまま使えない。`.scheduled` を使えば初回 send と区別できず、restart notice と元 batch recovery の Flow 契約を保てない。 | core 外に不確定情報を置いても同じ Flow blocker が残る。新しい recovery event / ledger 規則か、既存の意味を選び直す必要がある。 |
 | budget / 再 restore | 純粋な `chargeUnknownAttemptOnce` は与えられた count / key に対して重複加算しない候補を計算する。 | 旧 bridge と再 snapshot は core の count / 入力 keys を変更しない。候補の計算は正規 restore の count や再計上防止の実行保証ではない。`RetryBudgetLedger.KeysConsistent` は一意性・batch 所属・count coverage の局所条件。永続化や TS caller の保証ではない。 |
 
@@ -356,7 +362,7 @@ Flow の `.batchRecoverySendStarted` は直近 unknown batch attempt と、全 m
 
 `BatchRecoveryStep` は `Transition` の parameterized relation であり、通常 / recovery batch event の一段遷移を持つ一方、`.schedule id` の constructor はない。その relation を直接渡した `ScheduledDispatches` は schedule step が存在しないため空虚になり得る。これは実際の conductor batch が同性質を満たす証明ではない。`projectBatchInputEvent` も operator input 一 ID ごとの局所射影で、worker を含む batch 全体の trace relation ではない。
 
-旧 `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` は旧 history 欄と start 入口に依存するため退役した。`selectedItemPreservedUnderLegacyLease` は人工 lease に対する旧一段の item 保持だけを示す。旧 schedule 起点の `scheduledBatchMembersRetainedAcrossPrefix`、`scheduleDoesNotDispatch`、`completedBatchDispatchCorresponds` は入口と退役した。正規 preflight / lease への対応や macro expansion の存在は未証明。
+旧 `unstartedLeasePrefixPreservesSelectedItemAndAttemptView` は旧 history 欄と start 入口に依存するため退役した。`selectedItemPreservedUnderLegacyLease` は旧 discard とともに退役した。旧 schedule 起点の `scheduledBatchMembersRetainedAcrossPrefix`、`scheduleDoesNotDispatch`、`completedBatchDispatchCorresponds` は入口と退役した。正規 preflight / lease への対応や macro expansion の存在は未証明。
 
 人工未開始 lease の無限 tick suffix とその定理は旧 tick 入口と退役した。旧 selection 起点の到達・弱公平性定理と `conditionalCoreEventualDispatch` も退役し、正規 fairness や runtime 到達を示さない。
 

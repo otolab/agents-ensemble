@@ -1,38 +1,11 @@
 import Ensemble.ToBe.ConductorRestore
+import «core».src.conductor.«transition-core».formal.Recovery
 
-/-!
-# 正規 attention owner の局所検査
-
-二欄の旧到達可能 invariant は `historical/AttentionInvariant1127.lean` を旧 revision で
-検査する。ここでは旧 reader を正規 Option から導出した後の型上の性質だけを述べる。
-旧任意 snapshot の整合性や runtime の到達性は主張しない。
--/
+/-! # 正規 attention と純粋候補の局所性質
+実 session の到達性や optional ID 省略時の対応ではない。 -/
 namespace Ensemble.ToBe.ConductorAttentionChecks
-
 open Ensemble.ToBe.ConductorCore
 open Ensemble.ToBe.ConductorRestore
-
-/-- 新 state は不整合な Bool / Option の組を表現しない。 -/
-def AttentionConsistent (s : State) : Prop := s.attention = s.attentionAttemptId.isSome
-
-/-- 新 state の任意値は attention の型上の整合性を満たす。 -/
-theorem attentionConsistent (s : State) : AttentionConsistent s := rfl
-
-/-- 初期 state も型上の整合性を満たす。 -/
-theorem initialConsistent : AttentionConsistent initialState := attentionConsistent _
-
-/-- 任意の旧 event 後も型上の整合性を満たす。 -/
-theorem stepConsistent (s : State) (event : Event) :
-    AttentionConsistent (step s event).1 := attentionConsistent _
-
-/-- 有限実行の終点も型上の整合性を満たす。 -/
-theorem runConsistent (s t : State) (trace : List (Event × List CoreObservation))
-    (_run : CoreRun transition s trace t) : AttentionConsistent t := attentionConsistent _
-
-/-- 旧 initial からの到達先も型上の整合性を満たす。 -/
-theorem reachableConsistent (s : State)
-    (_reachable : CoreReachable (fun state => state = initialState) transition s) :
-    AttentionConsistent s := attentionConsistent _
 
 /-- before-start は snapshot の正規 attention をそのまま使う。 -/
 theorem beforeStartRestorePreservesAttention (snapshot : DurableSnapshot)
@@ -59,12 +32,5 @@ theorem normalMatchingUnknownAttention
     next.attentionAttempt = some attempt ∧ next.lease = none := by
   simp [ConductorTransitionContract.stepConductor,
     ConductorTransitionContract.stepConductorWithBlocked, hLease]
-
-/-- matching confirmation は対象だけを解除し、旧 event の guard を維持する。 -/
-theorem matchingConfirmationAttention (s : State) (attempt : AttemptId)
-    (hNoActive : s.active = none) (hAttention : s.attentionAttemptId = some attempt) :
-    (stepRecoveryConfirm s (some attempt)).1.attentionAttemptId = none := by
-  simp [matchingRecoveryConfirmationClearsAttention s attempt hNoActive hAttention,
-    State.withAttentionAttempt, State.attentionAttemptId]
 
 end Ensemble.ToBe.ConductorAttentionChecks

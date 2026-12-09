@@ -21,6 +21,8 @@ roots = [
   "«core».src.conductor.«transition-core».formal.HistoryChecks",
   "«core».src.conductor.«transition-core».formal.Shutdown",
   "«core».src.conductor.«transition-core».formal.ShutdownChecks",
+  "«core».src.conductor.«transition-core».formal.Recovery",
+  "«core».src.conductor.«transition-core».formal.RecoveryChecks",
   "«core».src.conductor.«transition-core».formal.InboxPayload",
   "«core».src.conductor.«transition-core».formal.InboxBudgetChecks",
   "«core».src.conductor.«transition-core».Contract",

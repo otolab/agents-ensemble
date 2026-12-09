@@ -1,7 +1,7 @@
 import Ensemble.ToBe.ConductorCore
 
 /-!
-# 正規 inbox gate の固定経路と旧 reducer の有限 run
+# 正規 inbox gate の固定経路
 
 size / ack / discard は正規 inbox event のみを使う。入力された preflight や
 persistence の結果は外部から与えられ、実際の I/O の成功を証明しない。
@@ -18,7 +18,9 @@ private def pending : InboxPending Nat Unit (fun _ => True) :=
 private def otherPending : InboxPending Nat Unit (fun _ => True) :=
   ⟨⟨9, ⟨(), True.intro⟩⟩, true⟩
 
-private def accepted := (stepConductor initialState.canonical (.inboxAccept pending)).state
+private def seed : ConductorState Unit (fun _ => True) Nat :=
+  { lease := none, agentAvailable := true, attentionAttempt := none }
+private def accepted := (stepConductor seed (.inboxAccept pending)).state
 private def firstCommitted := (stepConductor accepted (.inboxAcceptResult 8 true)).state
 private def otherAccepted := (stepConductor firstCommitted (.inboxAccept otherPending)).state
 private def committed := (stepConductor otherAccepted (.inboxAcceptResult 9 true)).state
@@ -82,32 +84,5 @@ private def committedAck := stepConductor retryAck.state
 #guard retryAck.state.inbox.gates == [⟨21, .ack⟩]
 #guard committedAck.state.inbox.gates.isEmpty && committedAck.state.inbox.batches.isEmpty
 #guard committedAck.state.inbox.items.map (·.id) == [9]
-
-/-- gate event を含まない残存旧 reducer の一段とその観測列。 -/
-def reducerTraceEntry (s : State) (event : Event) :
-    Event × List CoreObservation :=
-  (event, observations (step s event).2)
-
-/-- 残存旧 event 列を順に与えた終端 state。 -/
-def reducerRunState (s : State) : List Event → State
-  | [] => s
-  | event :: rest => reducerRunState (step s event).1 rest
-
-/-- 残存旧 event 列と各時点の observation。 -/
-def reducerRunTrace (s : State) : List Event → List (Event × List CoreObservation)
-  | [] => []
-  | event :: rest =>
-      reducerTraceEntry s event :: reducerRunTrace (step s event).1 rest
-
-/-- 残存旧 event 列だけの有限 run。正規 inbox event は含まない。 -/
-theorem reducerRunTraceIsCoreRun (s : State) (events : List Event) :
-    CoreRun transition s (reducerRunTrace s events) (reducerRunState s events) := by
-  induction events generalizing s with
-  | nil =>
-      exact CoreRun.nil s
-  | cons event rest ih =>
-      simp only [reducerRunTrace, reducerRunState]
-      exact CoreRun.cons (transitionOfReducerStep s event)
-        (ih (step s event).1)
 
 end Ensemble.ToBe.ConductorGateTrace

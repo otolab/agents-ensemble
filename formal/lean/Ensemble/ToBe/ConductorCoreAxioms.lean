@@ -3,6 +3,7 @@ import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 import core.src.conductor.«transition-core».formal.AttemptAllocator
 import core.src.conductor.«transition-core».formal.History
 import core.src.conductor.«transition-core».formal.Shutdown
+import core.src.conductor.«transition-core».formal.Recovery
 
 /-!
 # To-Be conductor 定理の公理監査
@@ -10,50 +11,21 @@ import core.src.conductor.«transition-core».formal.Shutdown
 このファイルは README の規約に従い、To-Be conductor の証明済み theorem を
 モジュール別にすべて `#print axioms` する。対象 declaration 数も section ごとに記す。
 実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
-inq10 で旧 gate step 自体とその局所等式・非変更定理を退役したため監査対象外。
-残存 CoreRun / 非変更定理は正規 inbox event を含まない旧 Event に限る。
-started 構造移管では旧 active view の局所簡約を監査し、正規 state の保持は
-marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
+旧 `ConductorCore.State` / `Event` / `step` と CoreRun は退役済み。
+ここでは明示比較・純粋候補と正規部分性質を監査する。旧名と未代替 trace は
+`historical/LegacyReducerInvariant1127.md` と `ConductorCore.md` を参照する。
 -/
 
-/-! ConductorCore と共有台帳: 残存 reducer・遷移・CoreRun と局所定理. -/
-#print axioms Ensemble.ToBe.ConductorCore.State.active_fields
-#print axioms Ensemble.ToBe.ConductorCore.State.active_constructed
+/-! ConductorCore と共有台帳: 明示比較と純粋候補の局所定理. -/
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.ofGate_toGate
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.toGate_ofGate
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.list_roundtrip
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.canonicalList_roundtrip
-#print axioms Ensemble.ToBe.ConductorCore.State.stopGates_withAttentionAttempt
 #print axioms Ensemble.ToBe.ConductorCore.StopGateKind.ofReason_toReason
 #print axioms Ensemble.ToBe.ConductorCore.StopGateKind.toReason_ofReason
-#print axioms Ensemble.ToBe.ConductorCore.projectValidReconnectResult
-#print axioms Ensemble.ToBe.ConductorCore.projectStaleReconnectResult
-#print axioms Ensemble.ToBe.ConductorCore.projectedReconnectSuccessHasExplicitLease
-#print axioms Ensemble.ToBe.ConductorCore.staleRecoveryConfirmationIsNoop
-#print axioms Ensemble.ToBe.ConductorCore.omittedRecoveryConfirmationClearsAttention
-#print axioms Ensemble.ToBe.ConductorCore.matchingRecoveryConfirmationClearsAttention
-#print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationWithoutAttentionIsNoop
-#print axioms Ensemble.ToBe.ConductorCore.recoveryConfirmationDuringActiveLeaseIsNoop
-#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmPreservesActive
-#print axioms Ensemble.ToBe.ConductorCore.stepRecoveryConfirmHasNoEffects
+#print axioms Ensemble.ToBe.ConductorCore.comparisonPending_iff_projected
+#print axioms Ensemble.ToBe.ConductorCore.flowLeaseExcludesEligibility
 #print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
-#print axioms Ensemble.ToBe.ConductorCore.observations_observationMap
-#print axioms Ensemble.ToBe.ConductorCore.projectObservations_append
-#print axioms Ensemble.ToBe.ConductorCore.projectFlowObservationMap
-#print axioms Ensemble.ToBe.ConductorCore.projectDispatchedObservationMap
-#print axioms Ensemble.ToBe.ConductorCore.staleReconnectResultIsStutter
-#print axioms Ensemble.ToBe.ConductorCore.validReconnectSuccessSettles
-#print axioms Ensemble.ToBe.ConductorCore.explicitReconnectSuccessCorresponds
-#print axioms Ensemble.ToBe.ConductorCore.automaticReconnectCallbackPreservesOtherCoreState
-#print axioms Ensemble.ToBe.ConductorCore.automaticReconnectCallbackIsLocal
-#print axioms Ensemble.ToBe.ConductorCore.transitionOfReducerStep
-#print axioms Ensemble.ToBe.ConductorCore.projectedReconnectSuccessRestoresAvailability
-#print axioms Ensemble.ToBe.ConductorCore.projectedReconnectTransitionRestoresAvailability
-#print axioms Ensemble.ToBe.ConductorCore.coreRun_append
-#print axioms Ensemble.ToBe.ConductorCore.coreExecutionPrefixIsRun
-#print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreserved
-#print axioms Ensemble.ToBe.ConductorCore.activeSendLeasePreservedAlongRun
-#print axioms Ensemble.ToBe.ConductorCore.coreReachable_alongRun
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_restartRecovery_unknown
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_operatorResend_sourceAllowed
 #print axioms Ensemble.Shared.BatchLedger.membersFromKnownKinds_ids
@@ -72,17 +44,13 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms ConductorTransitionContract.Shutdown.observed_preserves
 #print axioms ConductorTransitionContract.Shutdown.observed_gates
 #print axioms ConductorTransitionContract.Shutdown.shutdown_blocks_new_requests
-#print axioms Ensemble.ToBe.ConductorCore.comparisonPending_iff_projected
-#print axioms Ensemble.ToBe.ConductorCore.activeCoreLeaseExcludesFlowEligibility
+#print axioms ConductorTransitionContract.Recovery.matchingConfirmation
+#print axioms ConductorTransitionContract.Recovery.confirmationBlockedByLease
+#print axioms ConductorTransitionContract.Recovery.matchingReconnectResult
+#print axioms ConductorTransitionContract.Recovery.staleReconnectResult
+#print axioms ConductorTransitionContract.Recovery.availabilityUncorrelated
 #print axioms Ensemble.ToBe.ConductorCore.batchMembers_map_ids_of_present
 #print axioms Ensemble.ToBe.ConductorCore.selectionMembers_map_ids_of_present
-#print axioms Ensemble.ToBe.ConductorCore.releaseIndependent
-#print axioms Ensemble.ToBe.ConductorCore.automaticReconnectAvailabilityUpdatesUncorrelated
-#print axioms Ensemble.ToBe.ConductorCore.legacySendLeaseCannotBecomeFlowEligible
-#print axioms Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath
-
-/-! ConductorGateTrace: 1 theorem — 残存旧 event の有限 run. -/
-#print axioms Ensemble.ToBe.ConductorGateTrace.reducerRunTraceIsCoreRun
 
 /-! ConductorRestore: 純粋候補・before-start 試作・record helper の監査. -/
 #print axioms Ensemble.ToBe.ConductorRestore.chargeUnknownAttemptOnce_idempotent
@@ -99,32 +67,17 @@ marker を除いて述べ、inq11 後は budget も除く。旧名と未代替 t
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartKeyStableAcrossRecrash
 #print axioms Ensemble.ToBe.ConductorRestore.restoreSelectedUnknownBeforeStartAgainPreservesLedgerView
 
-/-! ConductorAvailabilityChecks: availability / hold / budget と旧 reader の監査. -/
+/-! ConductorAvailabilityChecks: 正規入力を保持する純粋候補の監査. -/
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.legacyStepPreservesBudget
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesBudget
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreBeforeStartAgainPreservesHold
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectUsesCanonicalUpdate
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticUsesCanonicalUpdate
 
-/-! ConductorAttentionChecks: 10 theorem — 一欄化後の型上の整合性と局所確認. -/
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.attentionConsistent
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.initialConsistent
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.stepConsistent
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.runConsistent
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.reachableConsistent
+/-! ConductorAttentionChecks: 正規 attention と純粋候補の局所確認. -/
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
 #print axioms Ensemble.ToBe.ConductorAttentionChecks.normalMatchingUnknownAttention
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.matchingConfirmationAttention
 
 /-! inq11: 単一 finite ledger と重複 restore の局所保証. -/
 #print axioms ConductorTransitionContract.InboxBudget.budgetLookup_set_self

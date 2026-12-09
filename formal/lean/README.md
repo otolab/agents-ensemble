@@ -89,10 +89,10 @@
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor reducer の草案と正規 step への未完了移行 | 前 | #897 #1127 |
-| `ToBe/ConductorRestore.lean` | 開始未観測 snapshot の旧 before-start 比較試作。仮想 start / result / gate は退役、正規復元ではない | 前 | #897 #1127 |
+| `ToBe/ConductorCore.lean` / [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | 明示比較・純粋候補と旧 reducer の退役記録 | 前 | #897 #1127 |
+| `ToBe/ConductorRestore.lean` | 開始未観測 snapshot の純粋比較候補。旧 State / 仮想 restore は退役、正規復元ではない | 前 | #897 #1127 |
 | `ToBe/ConductorRestoreCandidates.lean` | 旧 snapshot の identity・count・selection の純粋候補。実行受理・正規計上の保証ではない | 前 | #1127 |
-| `ToBe/ConductorGateTrace.lean` | 正規 inbox gate の固定例と残存旧 event の有限 run | 前 | #897 |
+| `ToBe/ConductorGateTrace.lean` | 正規 inbox gate の固定例 | 前 | #897 |
 | `ToBe/ConductorAvailabilityChecks.lean` | 移行中の availability / hold と旧 step / restore の保持検査 | 後 | #1127 |
 | `ToBe/ConductorAttentionChecks.lean` | 一欄化後の attention と正規 normal result / restore の局所検査 | 後 | #1127 |
 | `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCore.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
@@ -100,6 +100,8 @@
 | `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
 | `historical/HistoryInvariant1127.md` | 退役した旧 start / history 欄・writer・定理の一覧と隔離再現 | 後 | #1127 |
 | `historical/ShutdownInvariant1127.md` | 退役した旧 shutdown / tick の保証・正規部分代替と隔離再現 | 後 | #1127 |
+| `historical/DiscardInvariant1127.md` | 旧 item discard と items の退役・比較入力 | 後 | #1127 |
+| `historical/LegacyReducerInvariant1127.md` | 最後の旧 reducer・入力・writer と依存定理の退役・正規部分代替 | 後 | #1127 |
 | `ToBe/ConductorCoreAxioms.lean` | 上の公理確認 | 前 | #897 |
 | `ToBe/SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `ToBe/ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |
