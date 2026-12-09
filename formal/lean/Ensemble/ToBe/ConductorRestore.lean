@@ -238,7 +238,7 @@ def restoreSelectedUnknownBeforeStart
   { generation := snapshot.sourceGeneration + 1
     core :=
       { snapshot.core with
-        active := none
+        activeMetadata := none
         stopped := false
         autoSendBudgetUnits := fun batch =>
           if batch = snapshot.selection.batch then budget.units
@@ -405,7 +405,7 @@ def restoreSelectedUnknown
   { generation := snapshot.sourceGeneration + 1
     core :=
       { gated with
-        active := none
+        activeMetadata := none
         canonical := { gated.canonical with attentionAttempt := some snapshot.attempt }
         stopped := false
         autoSendBudgetUnits := fun batch =>
@@ -1077,8 +1077,10 @@ theorem selectedShutdownHasNonemptyRestoreRel :
   have hAfterSelection :
       Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelection =
         { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival with
-          active := some (.send 0
-            Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0
+            Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection)
+          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival.canonical with
+            unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterSelection,
       Ensemble.ToBe.ConductorCore.step]
@@ -1088,8 +1090,10 @@ theorem selectedShutdownHasNonemptyRestoreRel :
   have hStoppedShape :
       Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState =
         { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival with
-          active := some (.send 0
-            Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0
+            Ensemble.ToBe.ConductorCore.recoveryPossibleProbeSelection)
+          canonical := { Ensemble.ToBe.ConductorCore.recoveryPossibleProbeAfterArrival.canonical with
+            unrepresentedStarted := none }
           nextAttempt := 1
           stopped := true } := by
     unfold Ensemble.ToBe.ConductorCore.recoveryPossibleProbeStoppedState

@@ -88,13 +88,14 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
 /-- 残存する旧 event に限り、availability と hold の更新入力以外では
-attention / gates / discard 以外を保つ。正規 inbox event はこの型に含まれない。 -/
-theorem otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard (s : State) (event : Event)
+attention / gates / discard / started marker 以外を保つ。正規 inbox event はこの型に含まれない。 -/
+theorem otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
     (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
     { (step s event).1.canonical with
       attentionAttempt := s.canonical.attentionAttempt
+      unrepresentedStarted := s.canonical.unrepresentedStarted
       inbox := { (step s event).1.canonical.inbox with
         gates := s.canonical.inbox.gates
         discard := s.canonical.inbox.discard } } = s.canonical := by
@@ -108,12 +109,18 @@ theorem otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard (s : State) (
       | recoveryContinue =>
           have hi : (stepRecoveryConfirm s none).1.canonical.inbox = s.canonical.inbox :=
             congrArg (fun c => c.inbox) (recoveryConfirmPreservesCanonicalExceptAttention s none)
-          simpa only [step, hi] using recoveryConfirmPreservesCanonicalExceptAttention s none
+          have hm : (stepRecoveryConfirm s none).1.canonical.unrepresentedStarted =
+              s.canonical.unrepresentedStarted :=
+            congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s none)
+          simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s none
       | setDispatchHold enabled => exact False.elim (hHold enabled rfl)
   | recoveryConfirm expected =>
       have hi : (stepRecoveryConfirm s expected).1.canonical.inbox = s.canonical.inbox :=
         congrArg (fun c => c.inbox) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
-      simpa only [step, hi] using recoveryConfirmPreservesCanonicalExceptAttention s expected
+      have hm : (stepRecoveryConfirm s expected).1.canonical.unrepresentedStarted =
+          s.canonical.unrepresentedStarted :=
+        congrArg (fun c => c.unrepresentedStarted) (recoveryConfirmPreservesCanonicalExceptAttention s expected)
+      simpa only [step, hi, hm] using recoveryConfirmPreservesCanonicalExceptAttention s expected
   | arrival kind id =>
       by_cases h : s.stopped = false ∧ s.items id = none <;> simp [step, h]
   | schedule selection =>
@@ -161,7 +168,7 @@ theorem otherEventsPreserveAvailability (s : State) (event : Event)
     intro enabled
     cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -199,7 +206,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker s event hReconnect hAutomatic hHold)
 
 /-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
 theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)
@@ -236,9 +243,13 @@ private def unavailable : State :=
 
 private def reconnecting : State := (step initialState (.operation .reconnect)).1
 private def started : State :=
-  { initialState with active := some (.send 9 mixedRecoverySelection true) }
+  { initialState with
+    activeMetadata := some (.send 9 mixedRecoverySelection)
+    canonical := { initialState.canonical with unrepresentedStarted := some 9 } }
 private def unstarted : State :=
-  { initialState with active := some (.send 9 mixedRecoverySelection false) }
+  { initialState with
+    activeMetadata := some (.send 9 mixedRecoverySelection)
+    canonical := { initialState.canonical with unrepresentedStarted := none } }
 
 /- inq-2 適用後の availability の有限観測。stale・未開始 callback も値を更新する。 -/
 #guard [initialState.available, reconnecting.available,
@@ -275,6 +286,59 @@ private def unstarted : State :=
 #guard !(step unavailable (.discard 7)).1.available
 #guard !(step unavailable (.tick 10)).1.available
 #guard !(recordDispatchCause unavailable [7] .scheduled).available
+
+/- 旧 selection と実際の matching start だけで marker を更新する有限例。 -/
+private def markerSelection : Selection := ⟨[17], .scheduled, 7, none⟩
+private def markerArrival := (step initialState (.arrival .worker 17)).1
+private def markerScheduled := (step markerArrival (.schedule markerSelection)).1
+private def markerStarted := (step markerScheduled (.sendStarted 0)).1
+private def markerStaleArrival : State :=
+  { markerArrival with canonical := { markerArrival.canonical with unrepresentedStarted := some 0 } }
+private def markerStaleScheduled := (step markerStaleArrival (.schedule markerSelection)).1
+#guard markerStaleArrival.canonical.unrepresentedStarted == some 0
+#guard markerStaleScheduled.canonical.unrepresentedStarted.isNone
+#guard match markerStaleScheduled.active with | some (.send 0 _ false) => true | _ => false
+#guard markerScheduled.canonical.unrepresentedStarted.isNone
+#guard markerScheduled.canonical.lease.isNone
+#guard match markerScheduled.active with | some (.send 0 _ false) => true | _ => false
+#guard match ({ markerScheduled with canonical :=
+    { markerScheduled.canonical with unrepresentedStarted := some 1 } } : State).active with
+  | some (.send 0 _ false) => true | _ => false
+#guard markerStarted.canonical.unrepresentedStarted == some 0
+#guard markerStarted.canonical.lease.isNone
+#guard match markerStarted.active with | some (.send 0 _ true) => true | _ => false
+#guard projectObservations (observations (step markerScheduled (.sendStarted 0)).2) == [.dispatched 17 0]
+#guard (step markerScheduled (.sendStarted 1)).1.canonical.unrepresentedStarted.isNone
+#guard (step markerStarted (.sendStarted 0)).2.isEmpty
+#guard (ConductorTransitionContract.stepConductor markerScheduled.canonical
+  (.inboxEvent (.invoked 0) false none none)).inboxEffects.isEmpty
+
+/- 実際の正規 inbox lease / invoked を別途入力する。旧 metadata とは同期しない。
+   両経路を合成した移行容器の例であり、runtime trace ではない。
+   正規 `started` は invoked 99 を優先し、旧 active は局所 marker 0 のみを見る。 -/
+private def markerPending : ConductorTransitionContract.InboxPending Nat Unit (fun _ => True) :=
+  ⟨⟨41, ⟨(), True.intro⟩⟩, true⟩
+private def markerAccepted := (ConductorTransitionContract.stepConductor initialState.canonical
+  (.inboxAccept markerPending)).state
+private def markerCommitted := (ConductorTransitionContract.stepConductor markerAccepted
+  (.inboxAcceptResult 41 true)).state
+private def markerSelected := (ConductorTransitionContract.stepConductor markerCommitted
+  (.inboxEvent (.select 21 [41]) false none none)).state
+private def markerReady := (ConductorTransitionContract.stepConductor markerSelected
+  (.inboxEvent (.sizeResult 21 true) false none none)).state
+private def markerLeased := (ConductorTransitionContract.stepConductor markerReady
+  (.inboxEvent (.start 21 99 .initial) false none none)).state
+private def markerInvoked := (ConductorTransitionContract.stepConductor markerLeased
+  (.inboxEvent (.invoked 99) false none none)).state
+private def markerContainer : State :=
+  { markerScheduled with canonical := markerInvoked }
+private def markerContainerStarted := (step markerContainer (.sendStarted 0)).1
+#guard markerInvoked.started == some 99 && markerInvoked.unrepresentedStarted.isNone
+#guard match markerContainer.active with | some (.send 0 _ false) => true | _ => false
+#guard markerContainerStarted.canonical.unrepresentedStarted == some 0
+#guard match markerContainerStarted.active with | some (.send 0 _ true) => true | _ => false
+#guard markerContainerStarted.canonical.started == some 99
+#guard markerContainerStarted.canonical.inbox == markerInvoked.inbox
 
 /- 旧 item / held の有限例。解除しても held が残り、旧 selector はその ID を選ばない。 -/
 private def holdEnabled : State := (step initialState (.operation (.setDispatchHold true))).1

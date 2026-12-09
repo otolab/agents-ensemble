@@ -13,6 +13,7 @@
 | `State.attention` / `State.attentionAttemptId` | 両旧保存欄・writer を削除。正規 `canonical.attentionAttempt` が唯一の所在で、旧名は `isSome` と Option の読み取り accessor。旧 result 入口は inq-9 で退役済み（下記）。 |
 | `State.pendingDiscard` | 旧保存欄・reader・writer を削除。正規 `canonical.inbox.discard` を使用（下記）。 |
 | `State.stopGates` | 旧保存欄・gate event writer を削除。正規 `canonical.inbox.gates` が唯一の所在で、旧名は順序・重複を保持する selector 用 reader（下記）。 |
+| `State.active` / `Active.send ... started` | 旧 Bool 保存・writer を削除。`activeMetadata` の attempt / selection と `canonical.unrepresentedStarted` から旧 view を構成。正規 `started` や inbox invoked への実行受理統合ではない（下記）。 |
 | `State.autoSendBudgetUnits` / `recordAutomaticBudgetUnit` | **未移管**。旧 total 関数と正規 batch 内 `units` の表現域が異なり、restore writer も残る（下記）。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
@@ -41,7 +42,7 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 
 ### inq-7: hold flag の所有移管と解除時の意味変更
 
-所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` に限定した。旧 confirmation は正規 attention を更新する。旧 gate 入口の退役後、この定理は正規 inbox event を含まない残存旧 event のみを扱う。正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
+所有移管と意味変更は別である。flag は `canonical.hold.enabled` に集約し、旧 `dispatchHold` 欄・直接 writer を削除した。**inq-7 承認済みの意味変更**として旧 `setDispatchHold false` でも旧 `held` を保持する。正規 `setHold` と同じ更新だが、旧入口では旧 effect のまま。`ConductorAvailabilityChecks.lean` は setter の state 等式、他の旧 event・restore による正規 hold の保持、availability への非干渉を証明する。旧 `otherEventsPreserveCanonical` は inq-7 で hold 入力を除外し、inq-8 により `otherEventsPreserveCanonicalExceptAttention` に変更した。その後 discard / gate 保存欄の移管により `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` に限定し、started marker の移管で `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に再限定した。旧 confirmation は正規 attention を更新し、旧 schedule / matching start は marker を更新する。旧 gate 入口の退役後、この定理は正規 inbox event を含まない残存旧 event のみを扱う。正規全体の不変は主張しない。全非 availability 入力の availability 保持は `otherEventsPreserveAvailability` に残す。
 
 | 旧名 | 旧範囲・変更／維持 |
 |---|---|
@@ -66,7 +67,7 @@ availability は正規 `ConductorState.agentAvailable` が唯一の保存先。�
 | `staleRecoveryConfirmationIsNoop` / `recoveryConfirmationDuringActiveLeaseIsNoop` | 不整合 state を除いた新 state に対して、旧 no-op の主張を保持。 |
 | `selectionEligible` / `singletonSelectionProjectsEligible` / `selectionMemberProjectsEligible` | attention Bool の独立した旧不整合入力が消える。新 state に対する selector と条件付き射影の主張は保持し、未裁定 gate / hold / arrival への新たな条件は追加しない。 |
 | `CoreReleaseIndependent` / `releaseIndependent` | 不整合旧 state の観測範囲は消える。新 state について旧結論を保持し、全正規 lifecycle や Flow refinement を主張しない。 |
-| `recoveryConfirmPreservesCanonical` / `otherEventsPreserveCanonical` | attention が正規欄に移ったため正規 state 全体の不変は失う。`recoveryConfirmPreservesCanonicalExceptAttention` は正規 attention を除く欄、後続の `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` は attention / gate / discard を除く欄を保持し、availability・hold の個別保持は継続。 |
+| `recoveryConfirmPreservesCanonical` / `otherEventsPreserveCanonical` | attention が正規欄に移ったため正規 state 全体の不変は失う。`recoveryConfirmPreservesCanonicalExceptAttention` は正規 attention を除く欄、後続の `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` は attention / gate / discard / marker を除く欄を保持し、availability・hold の個別保持は継続。 |
 
 旧二欄の証明本体は [`historical/AttentionInvariant1127.lean`](../../historical/AttentionInvariant1127.lean) に保存した。このファイルは旧二欄の不整合例も含むため、現行 state でなく移管前 `c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b` に対して実行する。`initialConsistent` / `stepConsistent` は旧 initial / 全 event、`runConsistent` / `reachableConsistent` は有限実行を証明する。before-start restore と再 restore は **入力 snapshot / bridge の整合性を前提**に保存し、`restoreCandidateConsistent` は別の restore 試作が両欄を設定する事実。任意の永続 snapshot の整合性や runtime における保存・復元の正しさは導かない。現行 `ConductorAttentionChecks.lean` の定理は一欄化後の型上の事実であり、歴史的な独立二欄の保存証明の代替ではない。
 
@@ -108,7 +109,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 | `stepInboxGatePreservesCoreAttemptView` / `stepInboxGatePreservesItems` / `inboxGateStepPreservesCorePayload` / `inboxGatePreservesCanonicalExceptGatesAndDiscard` | 旧 gate step に対する全域非変更性は退役。旧 queue items・logical history は正規 inbox と未接続で、正規 step についての非変更性や同期を主張しない。 |
 | `State.pendingDiscard` / `withPendingDiscard` とその往復定理 | 旧 reader / setter を除去。正規 `inbox.discard` のみを使う。理由の純粋な語彙往復 `StopGateKind.ofReason_toReason` / `toReason_ofReason` は維持する。 |
 | `State.withStopGates` とその往復定理 | 共通の旧 setter を除去。`StopGate.list_roundtrip` / `canonicalList_roundtrip` は任意列の順序・重複を含む可逆変換を維持。`State.stopGates` は未移行の旧 selector 用読取りとして残る。 |
-| `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` と旧 `CoreRun` 定理 | gate event を含まない残存旧 `Event` のみの定理として保持。正規 `inboxEvent` が batch / item / gate を変える場合の非更新性ではない。 |
+| `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` と旧 `CoreRun` 定理 | gate event を含まない残存旧 `Event` のみの定理。started 移管で前者は `otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に限定。正規 `inboxEvent` が batch / item / gate を変える場合の非更新性ではない。 |
 | `reachableAckCommitReleasesOnlyOwnedGates`、`ackCommitThenSchedulesBIsMainCoreRun`、`anotherGateBlocksResendUntilCommittedDiscard`、`reachableDiscardCommitReleasesOnlyOwnedGate` 等 | inq-9 で除去した旧 result → gate → schedule の到達 trace は引き続き未代替。今回の固定正規例は旧 schedule への接続や一般 refinement の証明ではない。 |
 
 `ConductorGateTrace.lean` と `ContractChecks.lean` の固定例は、明示的な accept 結果 → select → 外部 preflight 結果から size gate、正規 membership を使う discard と結果、別経路の start → invoked → completed → 外部 ack 失敗 / 成功を検査する。欠けた batch・不適切 phase・不一致 discard 結果の拒否も検査する。これらは入力した外部結果を Lean が消費する有限例で、外部 I/O の実成功、runtime 到達性や一般 TS / Lean 同値ではない。
@@ -121,7 +122,19 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 旧 initial → `arrival worker 17` → `schedule ⟨[17], scheduled, 7, none⟩` → `sendStarted 0` の固定 Lean 例は、旧 budget の batch 7 が 1 で正規 batches が空である（`ConductorCore.lean` の `budgetOwnershipStarted`）。これは旧モデルの観測であって runtime 到達性ではない。存在しない正規 batch に units を格納するため、phase / members 等を捏造してはならない。また重複 ID を潰したり、二つの独立 budget 欄を同期したりして差を隠さない。`restoreSelectedUnknownBeforeStart` / `restoreSelectedUnknown` は別途、caller 提供 count と generation / batch / members / attempt の計上済み key から算出した値を旧関数の対象 ID に書き戻す。正規 restore は与えられた batch 列から構成し、上記 key の永続性を保証しない。この差を解決せず旧欄・writer を削除していない。旧未分類 result 入口も復活させていない。
 
-次候補の started も旧 `Active.send` の Bool と正規 `unrepresentedStarted` / inbox attempt の `invoked` が独立している。例えば任意旧 state では旧 send の started が false でも正規 marker が同じ attempt を指せる。一欄化はその組を表せなくし、既存 marker を消去する場合がある。旧 selection / source と正規 lease の整合は未確立であり、この調査では started の保存欄・受理も変更していない。
+### started marker の構造移管（実行受理は未統合）
+
+旧 `State.active` の保存欄を `activeMetadata` に置換し、send の attempt / selection または reconnect attempt だけを残す。旧 `Active` は読み取り view であって保存欄ではない。send view の started Bool は `canonical.unrepresentedStarted == some attempt` で導出する。旧 reconnect は元から started Bool を持たない。正規 `ConductorState.started` は実在する inbox lease と invoked attempt を優先するため、旧 view はそれを直接読まない。
+
+| 旧名・保証 | 移管・残る範囲 |
+|---|---|
+| `State.active` / 旧 `.send attempt selection started` | metadata と正規 marker から旧 view を構成。`State.active_fields` / `active_constructed` は局所的な reader の簡約を支える。selection の順序・batch・cause・source は未移行 metadata に保持し、正規 lease と同期しない。 |
+| 旧 schedule / matching `sendStarted` | schedule は send metadata を保存し marker を `none` にする。matching 未開始 start は従来の guard / budget / logical record / ordered dispatch・tag を保ち、marker を `some attempt` にする。stale / 二重 start は変更しない。正規 inbox invoked を実行せず、lease・batch・phase・外部成功は生成しない。 |
+| `matchingSendStartedCarriesSelectionTags`、関連 prefix / Flow 局所定理 | 前提と原草案側の結論を維持。ただし正規 inbox invoked との同値、一般 refinement、runtime 到達性は証明していない。旧 schedule の正規 lease は `none` のまま、正規 invoked は no-op になりうる。 |
+| `otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard` | 旧 schedule と matching start が正規 marker を更新するので、`otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker` に限定。availability / hold の個別保持は継続。移行容器で独立していた旧 Bool と marker の組は表せないが、これは原草案や runtime の反例ではない。 |
+| `restoreSelectedUnknownBeforeStart` / `restoreSelectedUnknown` | 旧 active を消す操作は metadata を `none` にし、marker は保持。後者の仮想 `recordBatchStart` は実 start 観測や marker 設定ではない。restore / budget 規則と正規 lease / phase の整合は未移行。 |
+
+`ConductorAvailabilityChecks.lean` は旧 arrival → schedule → matching start の marker・dispatch と stale / 重複 start、別に正規 accept → select → preflight → start → invoked した lease を検査する。後者の正規 state と前者の旧 metadata を組み合わせた移行容器では、正規 `started = some 99` が inbox invoked を優先しても、旧 marker が `none` なら旧 send 0 は未開始、旧 matching start 後の marker `some 0` なら開始済みとなり、正規 `started` は引き続き `some 99` で inbox 自体は変わらない。この合成例は runtime trace ではなく、旧・正規の lease / phase 整合を示さない。
 
 ### 残る移行（#1127 は継続）
 
@@ -129,7 +142,7 @@ inq10 の承認により旧 `InboxGateEvent`・`Event.inboxGate`・`stepInboxGat
 
 | 順 | 対象宣言・ファイルと除去する重複 | 決まっていること・次に確認すること |
 |---|---|---|
-| 1 | `ToBe/ConductorCore.lean` の `active` / held 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result / gate 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
+| 1 | `ToBe/ConductorCore.lean` の `activeMetadata` / held 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability / hold flag / attention / gate / pending discard の保存と旧 result / gate 入口は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
 | 2 | 草案の `items` / `lastAttempt` / `completed` / `batchHistory` / `autoSendBudgetUnits` / `nextAttempt`、`selectionEligible`・`recordBatchStart`・`recordBatchResult` と allocator / ledger invariant を統合する。対象は `formal/InboxBudget.lean`・`formal/Send.lean`・`Ensemble/Shared/BatchLedger.lean`。 | 正規 state は完全台帳を持たない。後述の kind / source / 採番の根拠を評価し、正規 state を正本にして導出できる値・外部前提を分ける。旧定理の保証範囲が inq-2 / 3 を超えて失われる場合は黙って前提を追加せず判断を求める。 |
 | 3 | Flow 射影と対応・prefix・reachable・progress 定理を `Ensemble/Bridges/` へ移し、`ConductorRestore.lean`・`ConductorGateTrace.lean` の参照と `ConductorCoreAxioms.lean` を更新する。 | 下部は Flow を import しない。未観測開始や #1128 を先取りしない。旧名・旧主張・限定理由・新定理の公理を照合し、trace / fixture / 文書・索引を再検査する。 |
 

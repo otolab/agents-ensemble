@@ -112,6 +112,11 @@ inductive Active where
   | send (attempt : AttemptId) (selection : Selection) (started : Bool)
   | reconnect (attempt : AttemptId)
 
+/-- 未移行の旧 lease metadata。started の Bool は保存しない。 -/
+inductive ActiveMetadata where
+  | send (attempt : AttemptId) (selection : Selection)
+  | reconnect (attempt : AttemptId)
+
 /-- core への一回の入力。選択、send 開始、結果はそれぞれ別の event とする。 -/
 inductive Event where
   | arrival (kind : ItemKind) (id : EventId)
@@ -151,8 +156,8 @@ inductive Effect where
 
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
-  active : Option Active
-  /-- availability・hold flag・attention・gate・discard の所在。lease や batch / phase の整合は仮定しない。 -/
+  activeMetadata : Option ActiveMetadata
+  /-- availability・hold flag・attention・gate・discard・旧 started marker の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
@@ -168,6 +173,56 @@ structure State where
   autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat
   now : Time
   stopped : Bool
+
+/-- 旧 active view は未移行 metadata と正規の局所 marker から作る。
+正規 inbox lease の invoked を優先する `ConductorState.started` とは異なる。 -/
+def State.active (s : State) : Option Active :=
+  s.activeMetadata.map fun metadata =>
+    match metadata with
+    | .send attempt selection =>
+        .send attempt selection (s.canonical.unrepresentedStarted == some attempt)
+    | .reconnect attempt => .reconnect attempt
+
+/-- active view は metadata と marker 以外の record 更新に依存しない。 -/
+@[simp] theorem State.active_fields (s : State)
+    (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
+    (held : List EventId) (items : EventId → Option Item)
+    (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
+    (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
+    (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
+    (nextAttempt : AttemptId) (autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat)
+    (now : Time) (stopped : Bool)
+    (hMarker : canonical.unrepresentedStarted = s.canonical.unrepresentedStarted) :
+    ({ activeMetadata := s.activeMetadata, canonical := canonical, held := held, items := items,
+       lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
+       sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
+       autoSendBudgetUnits := autoSendBudgetUnits, now := now, stopped := stopped } : State).active = s.active := by
+  cases hMetadata : s.activeMetadata with
+  | none => simp only [State.active, hMetadata, Option.map_none]
+  | some metadata =>
+      cases metadata with
+      | reconnect attempt => simp only [State.active, hMetadata, Option.map_some]
+      | send attempt selection =>
+          simp only [State.active, hMetadata, Option.map_some]
+          rw [hMarker]
+
+/-- 構築された metadata から旧 view を評価する。 -/
+@[simp low] theorem State.active_constructed
+    (metadata : Option ActiveMetadata)
+    (canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId)
+    (held : List EventId) (items : EventId → Option Item)
+    (lastAttempt : EventId → Option AttemptId) (lastDispatchCause : EventId → Option DispatchCause)
+    (completed : AttemptId → Bool) (sendResults : AttemptId → Option SendResult)
+    (batchHistory : Ensemble.Vocabulary.BatchId → Option Ensemble.Vocabulary.BatchRecord)
+    (nextAttempt : AttemptId) (autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat)
+    (now : Time) (stopped : Bool) :
+    ({ activeMetadata := metadata, canonical := canonical, held := held, items := items,
+       lastAttempt := lastAttempt, lastDispatchCause := lastDispatchCause, completed := completed,
+       sendResults := sendResults, batchHistory := batchHistory, nextAttempt := nextAttempt,
+       autoSendBudgetUnits := autoSendBudgetUnits, now := now, stopped := stopped } : State).active =
+      metadata.map (fun m => match m with
+        | .send attempt selection => .send attempt selection (canonical.unrepresentedStarted == some attempt)
+        | .reconnect attempt => .reconnect attempt) := rfl
 
 /-- 旧名による読み取り。値の所在は正規 conductor state のみ。 -/
 @[simp] def State.available (s : State) : Bool := s.canonical.agentAvailable
@@ -354,7 +409,7 @@ theorem projectedReconnectSuccessHasExplicitLease
 
 /-- 受理項目を queue、held buffer、lease payload のいずれかに保持する初期状態。 -/
 def initialState : State where
-  active := none
+  activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   held := []
   items := fun _ => none
@@ -1040,7 +1095,7 @@ def step (s : State) : Event → State × List Effect
   | .operation .reconnect =>
       if !s.stopped && s.active.isNone then
         let attempt := s.nextAttempt
-        ({ s with active := some (.reconnect attempt), nextAttempt := attempt + 1 },
+        ({ s with activeMetadata := some (.reconnect attempt), nextAttempt := attempt + 1 },
           [.action (.startReconnect attempt)])
       else
         (s, [])
@@ -1055,7 +1110,8 @@ def step (s : State) : Event → State × List Effect
       if selectionEligible s selection then
         let attempt := s.nextAttempt
         ({ s with
-          active := some (.send attempt selection false)
+          activeMetadata := some (.send attempt selection)
+          canonical := { s.canonical with unrepresentedStarted := none }
           nextAttempt := attempt + 1
         }, [.observation (.scheduled selection), .action (.startSend attempt selection)])
       else
@@ -1067,7 +1123,9 @@ def step (s : State) : Event → State × List Effect
             let next :=
               recordAutomaticBudgetUnit
                 (recordBatchStart s selection attempt) selection
-            ({ next with active := some (.send attempt selection true) },
+            ({ next with
+                activeMetadata := some (.send attempt selection)
+                canonical := { next.canonical with unrepresentedStarted := some attempt } },
               dispatchStartedEffects s selection attempt)
           else
             (s, [])
@@ -1076,7 +1134,7 @@ def step (s : State) : Event → State × List Effect
       match s.active with
       | some (.reconnect activeAttempt) =>
           if activeAttempt = attempt then
-            ({ s with active := none, canonical :=
+            ({ s with activeMetadata := none, canonical :=
               ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
           else
             (s, [])
@@ -1496,7 +1554,7 @@ batch 全 member が同じ unknown attempt のまま残る core state。
 この状態の具体 ID は例示用で、runtime ID や process restart の実行を表さない。
 -/
 def mixedRecoveryReadyState : State where
-  active := none
+  activeMetadata := none
   canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   held := []
   items := fun id =>
@@ -1538,7 +1596,8 @@ theorem mixedBatchRecoveryScheduleStoresLease :
 /-- 混在 batch の schedule 後に reducer が保持する active lease。 -/
 def mixedRecoveryLeasedState : State :=
   { mixedRecoveryReadyState with
-    active := some (.send 4 mixedRecoverySelection false)
+    activeMetadata := some (.send 4 mixedRecoverySelection)
+    canonical := { mixedRecoveryReadyState.canonical with unrepresentedStarted := none }
     nextAttempt := 5 }
 
 /--
@@ -2622,7 +2681,7 @@ theorem coreBatchAttemptInvariant_preserved
             have hNext :
                 (step s (.operation .reconnect)).1 =
                   { s with
-                    active := some (.reconnect s.nextAttempt)
+                    activeMetadata := some (.reconnect s.nextAttempt)
                     nextAttempt := s.nextAttempt + 1 } := by
               simp [step, hCanStart]
             rw [hNext]
@@ -2654,7 +2713,8 @@ theorem coreBatchAttemptInvariant_preserved
         have hNext :
             (step s (.schedule selection)).1 =
               { s with
-                active := some (.send s.nextAttempt selection false)
+                activeMetadata := some (.send s.nextAttempt selection)
+                canonical := { s.canonical with unrepresentedStarted := none }
                 nextAttempt := s.nextAttempt + 1 } := by
           simp [step, hEligible]
         rw [hNext]
@@ -2696,7 +2756,10 @@ theorem coreBatchAttemptInvariant_preserved
                         (step s (.sendStarted activeAttempt)).1 =
                           { recordAutomaticBudgetUnit
                               (recordBatchStart s selection activeAttempt) selection with
-                            active := some (.send activeAttempt selection true) } := by
+                            activeMetadata := some (.send activeAttempt selection)
+                            canonical := { (recordAutomaticBudgetUnit
+                              (recordBatchStart s selection activeAttempt) selection).canonical with
+                              unrepresentedStarted := some activeAttempt } } := by
                       simp [step, hActive]
                     have hBatchCounter :
                         (recordBatchStart s selection activeAttempt).nextAttempt =
@@ -2731,7 +2794,8 @@ theorem coreBatchAttemptInvariant_preserved
                       cases hCause : selection.cause <;>
                         simpa [AttemptLedgerBelow, recordAutomaticBudgetUnit, hCause] using
                           hBelowAfterStart
-                    exact ⟨hBelowAfterBudget, hAttemptLt⟩
+                    refine ⟨hBelowAfterBudget, ?_⟩
+                    simpa [State.active] using hAttemptLt
                   · simpa [step, hActive, hMatch] using hInvariant
   | reconnectResult attempt success =>
       cases hActive : s.active with
@@ -2746,7 +2810,7 @@ theorem coreBatchAttemptInvariant_preserved
               · rcases hInvariant with ⟨hBelow, _hActiveInvariant⟩
                 have hNext :
                     (step s (.reconnectResult attempt success)).1 =
-                      { s with active := none, canonical :=
+                      { s with activeMetadata := none, canonical :=
                         ConductorTransitionContract.updateAgentAvailability s.canonical (some success) } := by
                   simp [step, hActive, hMatch]
                 rw [hNext]
@@ -2858,7 +2922,8 @@ theorem coreBatchAttemptInvariant_afterSchedule
     have hNext :
         (step s (.schedule selection)).1 =
           { s with
-            active := some (.send s.nextAttempt selection false)
+            activeMetadata := some (.send s.nextAttempt selection)
+            canonical := { s.canonical with unrepresentedStarted := none }
             nextAttempt := s.nextAttempt + 1 } := by
       simp [step, hEligible]
     rw [hNext]
@@ -2955,7 +3020,7 @@ theorem coreAttemptView_preservedBeforeSendStarted
         | none => simp [hLease]
         | some item =>
             by_cases hPending : item.status == .pending
-            · simp [hPending]
+            · simp [hPending, hLease]
             · simp [hPending, hLease]
       · simp [hLease]
   | tick time =>
@@ -2995,7 +3060,7 @@ theorem selectedItemPreservedBeforeSendStarted
   | reconnectResult reconnectAttempt success =>
       simp [step, hLease]
   | automaticReconnectAvailability callbackAttempt success =>
-      simp [step, hLease]
+      simp [step]
   | discard discardedId =>
       by_cases hDiscardMember : discardedId ∈ selection.ids
       · simp [step, hLease, hDiscardMember]
@@ -3374,7 +3439,7 @@ theorem unstartedLeaseNoSelectedDispatchOrDiscard_observations
   | reconnectResult reconnectAttempt success =>
       simp [step, observations, hLease]
   | automaticReconnectAvailability callbackAttempt success =>
-      simp [step, observations, hLease]
+      simp [step, observations]
   | discard discardedId =>
       by_cases hSame : discardedId = id
       · subst discardedId
@@ -3646,21 +3711,7 @@ theorem pendingChangeHasObservation
   | automaticReconnectAvailability attempt success =>
       have hSame :
           (step s (.automaticReconnectAvailability attempt success)).1.items id =
-            s.items id := by
-        cases hActive : s.active with
-        | none =>
-            simp [step, hActive]
-        | some active =>
-            cases active with
-            | reconnect activeAttempt =>
-                simp [step, hActive]
-            | send activeAttempt selection started =>
-                cases started with
-                | false =>
-                    simp [step, hActive]
-                | true =>
-                    by_cases hMatch : activeAttempt = attempt <;>
-                      simp [step, hActive, hMatch]
+            s.items id := by simp [step]
       exact (hChanged hSame).elim
   | discard discardedId =>
       by_cases hSame : discardedId = id
@@ -3884,20 +3935,7 @@ theorem acceptedObservationLeavesPending
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
       subst obs
-      cases hActive : s.active with
-      | none =>
-          simp [step, observations, hActive] at hAccepted
-      | some active =>
-          cases active with
-          | reconnect activeAttempt =>
-              simp [step, observations, hActive] at hAccepted
-          | send activeAttempt selection started =>
-              cases started with
-              | false =>
-                  simp [step, observations, hActive] at hAccepted
-              | true =>
-                  by_cases hMatch : activeAttempt = attempt <;>
-                    simp [step, observations, hActive, hMatch] at hAccepted
+      simp [step, observations] at hAccepted
   | discard discardedId =>
       simp only [transition] at hstep
       rcases hstep with ⟨rfl, hobs⟩
@@ -4881,7 +4919,8 @@ theorem completedBatchDispatchCorresponds
       simpa [Ensemble.Flow.Pending, projectState] using hPending
     let scheduledState : State :=
       { s with
-        active := some (.send s.nextAttempt selection false)
+        activeMetadata := some (.send s.nextAttempt selection)
+        canonical := { s.canonical with unrepresentedStarted := none }
         nextAttempt := s.nextAttempt + 1 }
     have hPendingScheduled : scheduledState.items id = some ⟨kind, .pending⟩ := by
       simp [scheduledState, hPendingCore]
@@ -5070,7 +5109,8 @@ theorem recoveryPossibleProbeStoppedStateFacts :
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeAfterArrival with
-          active := some (.send 0 recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
+          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [recoveryPossibleProbeAfterSelection, step]
     split
@@ -5079,7 +5119,8 @@ theorem recoveryPossibleProbeStoppedStateFacts :
   have hStopped :
       recoveryPossibleProbeStoppedState =
         { recoveryPossibleProbeAfterArrival with
-          active := some (.send 0 recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
+          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
           nextAttempt := 1
           stopped := true } := by
     unfold recoveryPossibleProbeStoppedState
@@ -5089,6 +5130,7 @@ theorem recoveryPossibleProbeStoppedStateFacts :
   · rw [hStopped]
   constructor
   · rw [hStopped]
+    rfl
   constructor
   · simp [hStopped, recoveryPossibleProbeAfterArrival, initialState, step]
   · intro hEligible
@@ -5232,7 +5274,8 @@ theorem selectedThenInfiniteTickRun_keepsPendingLease (n : Nat) :
   have hSelectionState :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeAfterArrival with
-          active := some (.send 0 recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
+          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp [recoveryPossibleProbeAfterSelection, step, hEligible, hNextAttempt]
   have hRunIndex : n + 2 = Nat.succ (Nat.succ n) := by omega
@@ -5268,7 +5311,15 @@ theorem matchingSendStartedAfterShutdown
   refine ⟨hStopped, hStoppedLease, ?_, hStarted.2⟩
   change (step stopped (.sendStarted attempt)).1.active =
     some (.send attempt selection true)
-  simp [step, hStoppedLease]
+  unfold step
+  rw [hStoppedLease]
+  simp only [ite_true]
+  change some (Active.send attempt selection (some attempt == some attempt)) =
+    some (Active.send attempt selection true)
+  have hEq : (some attempt == some attempt) = true := by
+    change (attempt == attempt) = true
+    exact Nat.beq_refl attempt
+  exact congrArg (fun started => some (Active.send attempt selection started)) hEq
 
 /-- stopped gate は、停止後の新しい schedule action を必ず拒む。 -/
 theorem scheduleRejectedWhileStopped
@@ -5410,7 +5461,8 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
   have hAfterSelection :
       recoveryPossibleProbeAfterSelection =
         { recoveryPossibleProbeAfterArrival with
-          active := some (.send 0 recoveryPossibleProbeSelection false)
+          activeMetadata := some (.send 0 recoveryPossibleProbeSelection)
+          canonical := { recoveryPossibleProbeAfterArrival.canonical with unrepresentedStarted := none }
           nextAttempt := 1 } := by
     simp only [recoveryPossibleProbeAfterSelection, step]
     split
@@ -5420,6 +5472,7 @@ theorem recoveryPossibleProbeAfterSelectionHasNoCoreRecoveryPath :
       recoveryPossibleProbeAfterSelection.active =
         some (.send 0 recoveryPossibleProbeSelection false) := by
     rw [hAfterSelection]
+    rfl
   have hPending :
       recoveryPossibleProbeAfterSelection.items 7 =
         some ⟨.worker, .pending⟩ := by

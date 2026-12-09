@@ -8,10 +8,13 @@ import Ensemble.ToBe
 実行: `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。
 inq10 で旧 gate step 自体とその局所等式・非変更定理を退役したため監査対象外。
 残存 CoreRun / 非変更定理は正規 inbox event を含まない旧 Event に限る。
-旧名と未代替 trace は ConductorCore.md の対応表を参照する。
+started 構造移管では旧 active view の局所簡約を監査し、正規 state の保持は
+marker を除いて述べる。旧名と未代替 trace は ConductorCore.md の対応表を参照する。
 -/
 
-/-! ConductorCore: 135 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+/-! ConductorCore: 137 theorem — 主 reducer・遷移・CoreRun の全 theorem. -/
+#print axioms Ensemble.ToBe.ConductorCore.State.active_fields
+#print axioms Ensemble.ToBe.ConductorCore.State.active_constructed
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.ofGate_toGate
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.toGate_ofGate
 #print axioms Ensemble.ToBe.ConductorCore.StopGate.list_roundtrip
@@ -203,7 +206,7 @@ inq10 で旧 gate step 自体とその局所等式・非変更定理を退役し
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonicalExceptAttention
-#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonicalExceptAttentionGatesDiscardAndMarker
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveAvailability
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdUsesCanonicalSetter
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.holdSetterStateAgrees
