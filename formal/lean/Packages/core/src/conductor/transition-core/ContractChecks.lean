@@ -112,6 +112,13 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard verticalStaleInvoked.started.isNone && verticalStaleInvoked.inbox == verticalLeased.inbox
 #guard verticalRepeatedInvoked.started == some 31 && verticalRepeatedInvoked.inbox == verticalInvoked.inbox
 #guard verticalUnknown.lease.isNone && verticalUnknown.started.isNone
+#guard verticalUnknown.agentAvailable
+#guard !(stepConductor verticalInvoked
+  (.inboxEvent (.result 31 .unknown) false (some false) none)).state.agentAvailable
+#guard !(stepConductor { verticalInvoked with agentAvailable := false }
+  (.inboxEvent (.result 31 .unknown) false none none)).state.agentAvailable
+#guard (stepConductor verticalInvoked
+  (.inboxEvent (.result 32 .unknown) false (some false) none)).state.agentAvailable
 #guard verticalUnknown.inbox.batches.map (·.phase) == [.unknown]
 #guard verticalUnknown.inbox.batches.map (·.units) == [1] && verticalUnknown.inbox.gates.isEmpty
 #guard verticalEarlyUnknown.lease.isNone && verticalEarlyUnknown.started.isNone
@@ -208,6 +215,10 @@ def activeConfirm := stepConductor { sendStarted.state with attentionAttempt := 
   | [.result attempt .unknown none] => attempt == 7
   | _ => false
 #guard staleResult.state.lease.isSome && staleResult.observations.isEmpty
+#guard !(stepConductor sendStarted.state (.sendResult 7 .failed true (some false) none)).state.agentAvailable
+#guard !(stepConductor { sendStarted.state with agentAvailable := false }
+  (.sendResult 7 .failed true none none)).state.agentAvailable
+#guard (stepConductor sendStarted.state (.sendResult 8 .failed true (some false) none)).state.agentAvailable
 #guard staleConfirm.state.attentionAttempt == some 7
 #guard matchingConfirm.state.attentionAttempt.isNone
 #guard activeConfirm.state.attentionAttempt == some 7

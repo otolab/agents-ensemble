@@ -748,6 +748,7 @@ theorem restoreRelRecoverySelectionEligible
     rw [← hRestore.restoredState]
     exact hRestore
   rw [hRestore.restoredState] at hAvailable hBelowThreshold hNoStopGates ⊢
+  change (restoreSelectedUnknown snapshot).core.canonical.agentAvailable = true at hAvailable
   have hAttemptFresh :
       ¬ (restoreSelectedUnknown snapshot).core.completed
         (restoreSelectedUnknown snapshot).core.nextAttempt := by

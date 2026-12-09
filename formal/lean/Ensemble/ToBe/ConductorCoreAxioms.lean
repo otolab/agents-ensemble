@@ -207,3 +207,19 @@ import Ensemble.ToBe
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownHasNonemptyRestoreRel
 #print axioms Ensemble.ToBe.ConductorRestore.selectedUnknownBeforeStartBridgeNonempty
 #print axioms Ensemble.ToBe.ConductorRestore.selectedShutdownRestoreAndRecoveryTrace
+
+/-! ConductorAvailabilityChecks: 14 theorem — availability の局所更新と旧 reader の監査. -/
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.updateOnlyAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.markDispatchedPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordDispatchCausePreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchStartPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordBatchResultPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recordAutomaticBudgetUnitPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreCandidatesPreserveAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticAvailability
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.recoveryConfirmPreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.inboxGatePreservesCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.otherEventsPreserveCanonical
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.reconnectUsesCanonicalUpdate
+#print axioms Ensemble.ToBe.ConductorAvailabilityChecks.automaticUsesCanonicalUpdate

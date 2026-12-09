@@ -8,6 +8,7 @@
 
 | 旧名 | 移行先・状態 |
 |---|---|
+| `State.available` | 旧保存欄を削除。旧名は `State.canonical.agentAvailable` の読み取り accessor。明示 reconnect / 自動 callback の旧条件で正規 `updateAgentAvailability` を呼ぶ。旧 state / step の他の欄と受理分岐は未移行。 |
 | `DispatchCause` | `Ensemble.Vocabulary.DispatchCause`。旧名は alias、意味は同一。 |
 | `Selection` / `BatchMember` / `BatchAttempt` / `BatchRecord` | ID を型引数化。既存の `Nat` は既定値のまま。`Selection.batch` は型一般化により明示指定が必要。草案の完全台帳と正規 step の統合は未着手。 |
 | `batchSourceEligible` | `Ensemble.Shared.BatchLedger.sourceEligible`。旧名は alias、意味は同一。 |
@@ -31,11 +32,15 @@
 | `staleAutomaticReconnectAvailabilityIsStutter` | started lease との相関がない callback は state / effect を変えない。 | **inq-2 承認済みの喪失**: 現行の availability 更新は started lease 相関を要求しない。旧定理は草案に残存し、正規 step へ未移行。 |
 | `reachableRecoveryBatchSendStartedCorresponds` / `reachableOperatorResendBatchSendStartedCorresponds` | 既存 source と全 member・ledger の条件が未開始 prefix を通じて保たれ、Flow start に対応する。 | **inq-2 による波及**: matching result を含む旧任意 prefix は保てない。加えて source / kind の出所は下記の未解決事項。旧定理は草案に残存し、正規 step へ未移行。 |
 
-### 次の作業単位（checkpoint 後、#1127 は継続）
+availability は正規 `ConductorState.agentAvailable` が唯一の保存先。旧初期状態・fixture・restore を含め独立コピーはなく、正規結果処理と旧入口は同じ純粋 `updateAgentAvailability` を使う。`ConductorAvailabilityChecks.lean` は二つの更新イベントの旧条件、他の全旧 event・record helper・restore 候補による保持を検査する。旧 `active` 等は残っており、内側の正規 lease / phase / gate はそれらと整合しているとは仮定しない。旧 started lease 相関の callback は inq-2 による無相関 callback と異なり、**採用済みだがこの小単位では未移行**。開始前 result も同様。旧証明はその条件のまま存続し、正規 step の受理一本化を示さない。
+
+### 残る移行（#1127 は継続）
+
+更新責務ごとに旧 writer・保存欄・reader・依存証明を一緒に退役し、別の未移行情報は必要な間だけ残す。同じ情報を二重保存・同期しない。以下は依存関係の一覧であり、三段階をそれぞれ一括で切り替える指示ではない。
 
 | 順 | 対象宣言・ファイルと除去する重複 | 決まっていること・次に確認すること |
 |---|---|---|
-| 1 | `ToBe/ConductorCore.lean` の `State` の `active` / `available` / `attention` / `stopGates` / hold と `step` の各更新枝を、`formal/Send.lean` の `ConductorState` / `stepConductor` に統合する。arrival・schedule・start・result・reconnect・gate・discard・shutdown が同じ欄を共有するので、初回枝だけの fallback を残さない。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect を含む全 writer を確認し、旧 state / reducer を削除する。 |
+| 1 | `ToBe/ConductorCore.lean` の `active` / `attention` / `stopGates` / hold 等と、それらの旧 writer・reader を `formal/Send.lean` の正規 state / step へ統合する。availability 保存は上記のとおり移行済み。 | inq-2 / inq-3 を適用し、select → **外部** preflight → start → invoked → result とする。各単位の不可分な writer を確認し、正規 state の gate・lease と旧 hold の射影、非 inbox / reconnect も含めて最終的に旧 state / reducer を削除する。 |
 | 2 | 草案の `items` / `lastAttempt` / `completed` / `batchHistory` / `autoSendBudgetUnits` / `nextAttempt`、`selectionEligible`・`recordBatchStart`・`recordBatchResult` と allocator / ledger invariant を統合する。対象は `formal/InboxBudget.lean`・`formal/Send.lean`・`Ensemble/Shared/BatchLedger.lean`。 | 正規 state は完全台帳を持たない。後述の kind / source / 採番の根拠を評価し、正規 state を正本にして導出できる値・外部前提を分ける。旧定理の保証範囲が inq-2 / 3 を超えて失われる場合は黙って前提を追加せず判断を求める。 |
 | 3 | Flow 射影と対応・prefix・reachable・progress 定理を `Ensemble/Bridges/` へ移し、`ConductorRestore.lean`・`ConductorGateTrace.lean` の参照と `ConductorCoreAxioms.lean` を更新する。 | 下部は Flow を import しない。未観測開始や #1128 を先取りしない。旧名・旧主張・限定理由・新定理の公理を照合し、trace / fixture / 文書・索引を再検査する。 |
 

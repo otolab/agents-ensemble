@@ -134,7 +134,8 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   active : Option Active
-  available : Bool
+  /-- 移行中は availability のみを使用する。lease 等と旧欄の整合は仮定しない。 -/
+  canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   attention : Bool
   /-- confirmation が解除できる attention の attempt。TS の optional ID に対応する。 -/
   attentionAttemptId : Option AttemptId := none
@@ -156,6 +157,9 @@ structure State where
   pendingDiscard : Option (Ensemble.Vocabulary.BatchId × StopGateKind) := none
   now : Time
   stopped : Bool
+
+/-- 旧名による読み取り。値の所在は正規 conductor state のみ。 -/
+@[simp] def State.available (s : State) : Bool := s.canonical.agentAvailable
 
 /-- stop gate を重複なく加える。 -/
 def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
@@ -341,7 +345,7 @@ theorem projectedReconnectSuccessHasExplicitLease
 /-- 受理項目を queue、held buffer、lease payload のいずれかに保持する初期状態。 -/
 def initialState : State where
   active := none
-  available := true
+  canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   attention := false
   dispatchHold := false
   held := []
@@ -1214,14 +1218,17 @@ def step (s : State) : Event → State × List Effect
       match s.active with
       | some (.reconnect activeAttempt) =>
           if activeAttempt = attempt then
-            ({ s with active := none, available := success }, [])
+            ({ s with active := none, canonical :=
+              ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
           else
             (s, [])
       | _ => (s, [])
   | .automaticReconnectAvailability attempt success =>
       match s.active with
       | some (.send activeAttempt _ true) =>
-          if activeAttempt = attempt then ({ s with available := success }, [])
+          if activeAttempt = attempt then
+            ({ s with canonical :=
+              ConductorTransitionContract.updateAgentAvailability s.canonical (some success) }, [])
           else (s, [])
       | _ => (s, [])
   | .discard id =>
@@ -1626,7 +1633,7 @@ batch 全 member が同じ unknown attempt のまま残る core state。
 -/
 def mixedRecoveryReadyState : State where
   active := none
-  available := true
+  canonical := { lease := none, agentAvailable := true, attentionAttempt := none }
   attention := false
   dispatchHold := false
   held := []
@@ -3062,7 +3069,8 @@ theorem coreBatchAttemptInvariant_preserved
               · rcases hInvariant with ⟨hBelow, _hActiveInvariant⟩
                 have hNext :
                     (step s (.reconnectResult attempt success)).1 =
-                      { s with active := none, available := success } := by
+                      { s with active := none, canonical :=
+                        ConductorTransitionContract.updateAgentAvailability s.canonical (some success) } := by
                   simp [step, hActive, hMatch]
                 rw [hNext]
                 simp only [CoreBatchAttemptInvariant]
@@ -4647,6 +4655,7 @@ theorem singletonSelectionProjectsEligible
   rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
   rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
   rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
+  change s.canonical.agentAvailable = true at hAgentAvailable
   rcases hItemEligible with ⟨_hBatchUnused, hItemEligible⟩
   cases hLookup : s.items id with
   | none =>
@@ -4708,6 +4717,7 @@ theorem selectionMemberProjectsEligible
   rcases hLifecycle with ⟨hBeforeStopped, hStopped⟩
   rcases hBeforeStopped with ⟨hBeforeAttention, hAttention⟩
   rcases hBeforeAttention with ⟨hActive, hAgentAvailable⟩
+  change s.canonical.agentAvailable = true at hAgentAvailable
   have hSingleton :
       selectionEligible s ⟨[id], .scheduled, selection.batch, none⟩ = true := by
     unfold selectionEligible

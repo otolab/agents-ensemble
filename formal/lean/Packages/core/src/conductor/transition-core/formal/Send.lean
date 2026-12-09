@@ -98,6 +98,12 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
   hold : HoldState Id := {}
 
+/-- availability だけを更新する。`none` は既存値の保持を意味する。受理判定は行わない。 -/
+@[simp] def updateAgentAvailability {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) (available : Option Bool) :
+    ConductorState Payload isJsonSerializable Id :=
+  { state with agentAvailable := available.getD state.agentAvailable }
+
 /-- 完全 restore 以外の inbox 入力。restore は `inboxRestore` を使う。 -/
 inductive InboxCoreInput (Id : Type) where
   | select (batch : Id) (items : List Id)
@@ -267,10 +273,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            let next := { state with
+            let next := { updateAgentAvailability state available with
               lease := none
               unrepresentedStarted := none
-              agentAvailable := available.getD state.agentAvailable
               attentionAttempt := if outcome == .completed then none
                 else if requiresConfirmation then some attempt else state.attentionAttempt
               lastResult := some (attempt, outcome) }
@@ -290,12 +295,12 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
       match state.lease with
       | some (.reconnect active) =>
           if active = attempt then
-            { state := { state with lease := none, agentAvailable := success }, actions := [],
+            { state := { updateAgentAvailability state (some success) with lease := none }, actions := [],
               observations := [.reconnectResult attempt success] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
   | .availabilityUpdated available =>
-      { state := { state with agentAvailable := available }, actions := [] }
+      { state := updateAgentAvailability state (some available), actions := [] }
   | .inboxAcceptUnclassified item =>
       let alreadyKnown := knownInboxItemId
         (state.inboxAcceptances.map (fun pending => pending.item.id) ++
@@ -407,10 +412,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 | .finished => .completed
                 | .unknown => .unknown
                 | .explicitFailure => .failed
-              let final := { base with
+              let final := { updateAgentAvailability base available with
                 lease := none
                 unrepresentedStarted := none
-                agentAvailable := available.getD state.agentAvailable
                 attentionAttempt := if result == .completed then none
                   else if requiresConfirmation then some attempt else state.attentionAttempt
                 lastResult := some (attempt, result) }
