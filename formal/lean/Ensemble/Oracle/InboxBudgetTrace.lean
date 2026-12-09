@@ -68,14 +68,14 @@ def attempt (ids j : Json) : Except String Attempt := do
   return { id := ← idField ids j "attemptId", origin := ← origin (← j.getObjValAs? String "reason"),
            invoked := ← j.getObjValAs? Bool "invoked" }
 
-def batch (ids j : Json) : Except String Batch := do
+def batch (ids j : Json) : Except String (Batch × Nat) := do
   let a ← match j.getObjVal? "sendAttempt" with
     | .error _ | .ok .null => pure none
     | .ok value => some <$> attempt ids value
-  return { id := ← idField ids j "id", items := ← idsField ids j "itemIds",
-           exempt := ← exempt j, phase := ← phase (← j.getObjValAs? String "status"),
-           units := ← natField j "automaticRetryBudgetUnits",
-           recovery := ← boolDefault j "restartRecoveryAvailable", attempt := a }
+  return ({ id := ← idField ids j "id", items := ← idsField ids j "itemIds",
+            exempt := ← exempt j, phase := ← phase (← j.getObjValAs? String "status"),
+            recovery := ← boolDefault j "restartRecoveryAvailable", attempt := a },
+          ← natField j "automaticRetryBudgetUnits")
 
 def initial (ids j : Json) : Except String State := do
   let hold ← boolDefault j "dispatchHold"
@@ -83,13 +83,16 @@ def initial (ids j : Json) : Except String State := do
   | .error _ => pure { hold := hold }
   | .ok inbox =>
     let items ← (← arrayField inbox "pendingItems").mapM (item ids)
-    let batches ← (← arrayField inbox "batches").mapM (batch ids)
+    let entries ← (← arrayField inbox "batches").mapM (batch ids)
+    if !distinct (entries.map (fun entry => entry.1.id)) then throw "duplicate batch id"
+    let batches := entries.map Prod.fst
+    let budget := entries.map (fun entry => (entry.1.id, entry.2))
     let gates ← (← arrayField inbox "stopGates").mapM (gate ids)
     let discard ← match inbox.getObjVal? "pendingDiscard" with
       | .error _ | .ok .null => pure none
       | .ok v => some <$> (do
           return { batch := ← idField ids v "batchId", reason := ← reason (← v.getObjValAs? String "gateKind") })
-    pure { items := items, batches := batches, gates := gates, hold := hold, discard := discard }
+    pure { items := items, batches := batches, budget := budget, gates := gates, hold := hold, discard := discard }
 
 def restored (ids j : Json) (kind : RestoreKind) : Except String Restored := do
   let isExempt ← if kind == .unknown then pure true else exempt j
@@ -136,14 +139,14 @@ def gateJson (g : Gate) : Json := Json.mkObj [("batch", toJson g.batch), ("reaso
 def attemptJson (a : Attempt) : Json := Json.mkObj [("id", toJson a.id), ("origin", toJson (originName a.origin)),
   ("invoked", toJson a.invoked)]
 
-def batchJson (b : Batch) : Json := Json.mkObj [
+def batchJson (budget : BudgetLedger Nat) (b : Batch) : Json := Json.mkObj [
   ("id", toJson b.id), ("items", toJson b.items), ("exempt", toJson b.exempt),
-  ("phase", toJson (phaseName b.phase)), ("units", toJson b.units), ("recovery", toJson b.recovery),
+  ("phase", toJson (phaseName b.phase)), ("units", toJson (budgetLookup budget b.id)), ("recovery", toJson b.recovery),
   ("attempt", opt attemptJson b.attempt)]
 
 def stateJson (s : State) : Json := Json.mkObj [
   ("items", toJson (s.items.map fun i => Json.mkObj [("id", toJson i.id), ("exempt", toJson i.exempt)])),
-  ("batches", toJson (s.batches.map batchJson)), ("gates", toJson (s.gates.map gateJson)),
+  ("batches", toJson (s.batches.map (batchJson s.budget))), ("gates", toJson (s.gates.map gateJson)),
   ("hold", toJson s.hold), ("discard", opt gateJson s.discard)]
 
 def effectJson (e : Effect) : Json := Json.mkObj [

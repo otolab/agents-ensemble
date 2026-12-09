@@ -33,7 +33,7 @@ def snapshot (t : ConductorTransition Json allowed) : Json :=
     ("attention", toJson t.state.attentionAttempt.isSome),
     ("blocked", toJson t.state.inboxBlocked),
     ("hold", toJson t.state.hold.enabled),
-    ("units", toJson (t.state.inbox.batches.map (·.units))),
+    ("units", toJson t.state.inbox.batchUnits),
     ("notice", notice t),
     ("normalStart", toJson (!t.actions.isEmpty))]
 

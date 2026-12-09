@@ -4,7 +4,7 @@
 
 ファイルの一覧は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
 
-以下は調査時点の行数と依存関係を残した記録である。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
+以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) と [旧宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 
 ## 要点
 
@@ -34,10 +34,9 @@
 | `Ensemble/AsIs/`（15 本） | 約 5,400 | 11-24〜11-27 | 現行実装の書き起こし、反例、有限探索 | 現行 TypeScript の状態と遷移を写し、仕様に反する経路を反例として記録する |
 | `Ensemble/Flow/BatchRecovery.lean` | 3,990 | 11-29 | 証明つきのモデル | ADR 0088 の batch 復旧の契約を Flow に書き戻す。全域証明が受け入れ条件（[#918](https://github.com/otolab/agents-ensemble/issues/918)）。ToBe の証明の土台 |
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
-| `Ensemble/ToBe/ConductorCore.lean` | 6,119 | 12-01 午前 | 証明つきのモデル | 再設計した reducer の草案を書き、性質を全域証明する（[#897](https://github.com/otolab/agents-ensemble/issues/897)） |
-| `Ensemble/ToBe/ConductorRestore.lean` | 1,332 | 12-01 午前 | 証明つきのモデル | 停止時の snapshot からの復元を抽象化して証明する |
-| `Ensemble/ToBe/ConductorGateTrace.lean` | 797 | 12-01 13 時 | 証明つきのモデル | inbox の gate と batch の budget を conductor の core に射影する |
-| `Ensemble/ToBe/ConductorCoreAxioms.lean` | 208 | 12-01 午前 | 道具 | ToBe の定理の公理の監査 |
+| `Ensemble/Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | — | #1127 | 純粋比較・局所定理 | 旧 State / reducer・仮想 restore は退役。正規 state との一般整合は未証明 |
+| `Packages/core/src/conductor/transition-core/formal/GateTraceChecks.lean` | — | #1127 | 有限検査 | 正規 inbox gate の固定例 |
+| `Ensemble/Bridges/ConductorComparisonAxioms.lean` | 62 | #1127 | 道具 | 比較・正規局所定理の公理監査 |
 
 ### `Ensemble/AsIs/` の内訳
 
@@ -92,6 +91,10 @@
 | 同 `formal/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
 | 同 `formal/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
 | 同 `formal/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
+| 同 `formal/History.lean` / `HistoryChecks.lean` | 移行中 | #1127 | 正規受理後の部分履歴 owner と有限 guard。外部永続や全履歴ではない | #1127 |
+| 同 `formal/AttemptAllocator.lean` | 移行中 | #1127 | 渡された bound に対する純粋採番候補。runtime の allocator ではない | #1127 |
+| 同 `formal/Shutdown.lean` / `ShutdownChecks.lean` | 移行中 | #1127 | 正規停止要求 / 観測の gate・既存 lease 等の局所性質と固定検査。実停止ではない | #1127 |
+| 同 `formal/Recovery.lean` / `RecoveryChecks.lean` | 移行中 | #1127 | 正規明示 confirmation / reconnect 結果 / 無相関 availability の一段性質と固定検査 | #1127 |
 | 同 `ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
 | `operator-agent/src/watch/ack-transition-core/` | 160 | 12-03 | 1 回の ack 処理の状態機械と、`#guard` 10 個 | [#901](https://github.com/otolab/agents-ensemble/issues/901) の子。PR #1015 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 72 | 12-03 | 2 つの hold gate の OR と、16 通りの遷移表 | 同。PR #1016 |
@@ -129,14 +132,9 @@ Flow/RetryBudget   ← ToBe/RetryBudgetExamples、Flow/RetryBudgetBridgeChecks
 - `Flow/` は、`RetryBudgetBridgeChecks.lean` を除き、下部にも `AsIs/`・`ToBe/` にも依存しない。
 - `Oracle/` と `BatchRecoveryAxioms.lean` は、`Ensemble.lean` から import されていない。`Oracle/` は実行ファイル `conductorTrace` の root としてビルドされる。
 
-## 下部と ToBe の草案の関係
+## 下部と ToBe の関係
 
-#1030 は、ToBe の草案を「参照するだけにし、import しない」と決めた。参照した箇所と、草案との差は、周ごとに #1032 のコメントに記録してある。
-
-- 下部の定義名（`stepConductor`、`ConductorState`、`HoldItem`、`stepInbox` など）は、`ToBe/ConductorCore.lean` に出てこない。
-- 挙動も違えてある。草案は ID を省いた `recoveryConfirm` で確認待ちを解くが、下部は ID の一致を要求する。草案の `holdExempt` は 2 種類を免除し、下部は reconnect を加えた 3 種類を免除する。草案は hold の解除で保留を空にするが、下部は現行の TypeScript に合わせて保留を残す。
-
-設計を考えた記述は草案の側にあり、下部には移っていない。
+#1030 / #1032 の旧草案との差分調査を経て、#1127 で旧独立 reducer は退役した。下部は上部を import せず共有 Vocabulary / BatchLedger を利用する。純粋比較は中間にあり下部の型を参照する。旧 ID 省略 confirmation や hold 解除時の消去等を正規保証に読み替えない。未代替と旧名は `historical/LegacyReducerInvariant1127.md` と `Ensemble/ToBe/ConductorCore.md` を参照。
 
 ## いま進めている作業との関係
 

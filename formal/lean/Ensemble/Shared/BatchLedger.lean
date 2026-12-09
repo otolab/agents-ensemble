@@ -13,6 +13,34 @@ variable {Kind : Type}
 /-- member の ID が重複せず、空でもない batch membership。 -/
 def ValidBatchMembers {Id : Type} (members : List (BatchMember Id Kind)) : Prop :=
   members ≠ [] ∧ (members.map (·.id)).Nodup
+
+/-- 明示された順序と既知の kind から member 候補を作る。未知の kind は補わない。
+選択受理・state 更新・入力の実在性は表さない。 -/
+def membersFromKnownKinds {Id : Type} (ids : List Id) (kind : Id → Option Kind) :
+    List (BatchMember Id Kind) :=
+  ids.filterMap fun id => (kind id).map fun value => ⟨id, value⟩
+
+/-- 全 kind が入力にある場合、候補の ID は元の順序を保つ。 -/
+theorem membersFromKnownKinds_ids {Id : Type} (ids : List Id) (kind : Id → Option Kind)
+    (hPresent : ∀ id, id ∈ ids → kind id ≠ none) :
+    (membersFromKnownKinds ids kind).map (·.id) = ids := by
+  induction ids with
+  | nil => rfl
+  | cons id rest ih =>
+      have hHead := hPresent id (by simp)
+      have hTail : ∀ candidate, candidate ∈ rest → kind candidate ≠ none := by
+        intro candidate hMember
+        exact hPresent candidate (by simp [hMember])
+      cases hKind : kind id with
+      | none => exact False.elim (hHead hKind)
+      | some value =>
+          simpa [membersFromKnownKinds, hKind] using congrArg (List.cons id) (ih hTail)
+
+-- 固定入力: 順序と重複を保ち、未知の kind を捏造しない。
+example : membersFromKnownKinds [2, 1, 2, 3]
+    (fun id => if id = 3 then none else some ItemKind.worker) =
+    [⟨2, .worker⟩, ⟨1, .worker⟩, ⟨2, .worker⟩] := by decide
+
 /-- 直近 attempt が未確定である。 -/
 def LastStartedBatchAttempt {Id : Type} (record : BatchRecord Id Kind) (attempt : Id) : Prop :=
   ∃ priorAttempts origin, record.attempts = priorAttempts ++

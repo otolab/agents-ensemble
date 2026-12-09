@@ -10,7 +10,7 @@
 | 対応先 | 対応と未接続 |
 |---|---|
 | ADR 0088 §§2–3 | `CommittedOutcomeRetained` は outbox commit 後から inbox commit まで同じ結果を保持する**必要条件**、`HandoffPreservesOrigin` は受理時の同一性と拒否時の outbox 保持。`OutcomeRecoveryPossible` は環境の受理を含む経路の存在。実 outbox の durable commit、再提示元へのアクセス、handoff ack、inbox commit の protocol・実装対応は **unmapped**。最終配送、電源断、outbox commit 前の損失は保証しない。 |
-| ADR 0091 / `ToBe/ConductorRestore.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
+| ADR 0091 / `Bridges/ConductorRestoreComparison.lean` | `UnknownNeedsEvidence` は同一 attempt について根拠なしに unknown を確定へ変えない条件。`NoLateSendMisattribution` は旧 send 応答を別 attempt に付けない条件。根拠の実取得・永続化、budget / marker、`selectedUnknown` の具体 relation からこの view への射影は **unmapped**。結果 unknown の一律再送禁止ではなく、既承認の条件付き recovery を変更しない。 |
 | `Flow/Spec.lean` / `Flow/BatchRecovery.lean` | 一件 view は batch・全 member・pending・ack / discard を表さず、restore を跨ぐ trace relation と `BatchRecoveryStep` の接続は **unmapped**。`OutcomeRecoveryPossible` と例示有限経路は #855 の全 reachable pending `RecoveryPossible` を代替しない。 |
 | 現行 runtime | `WorkerSession` / `openWorkerAcpSession` の保存 ID と `session/load`、`WorkerRuntime` → `ConductorInbox` → `SessionEventQueue`、conductor factory の resume は静的な関連箇所。現行の completed stale filter、保存結果不明、旧 producer からの再提示と相関、permissions / authority の判断に関する上部 trace refinement は **unmapped**。現行 runtime に commit 後回収を実装済みとは主張しない。 |
 
@@ -54,14 +54,20 @@
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
+#1127 では旧草案の独立 `State` / `Event` / `step` と全 writer / 保存欄を実除去し、`ConductorState` / `stepConductor` を正規実行境界とした。旧 item kind / status・lease metadata・history / source を正規入力から捏造せず、旧 state / event の adapter や二重実行はない。正規 inbox の accept と明示 commit、select / preflight / start / invocation、result / ack / discard を区別する。旧比較は明示入力と純粋候補に限定し、実行受理や Flow 全体対応とはしない。既存 `inboxAcceptUnclassified` は persist 要求のみで、classified commit 結果から item や accepted を生成しない未接続の予約として残る。詳細・旧名は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md#現行構成) と [最終旧名表](historical/LegacyReducerInvariant1127.md)。
+
 ### 状態・入力・観測の責務
+
+inq16 では正規 `ConductorState.history` に、外側 gate 成功後の一回の typed inbox receipt と通常 send / reconnect の既存 guard から部分履歴・seen attempt ID を記録し、`lastResult` は同じ履歴から導出する。旧履歴・allocator・reconnect・confirmation・item status writer は全て退役。caller ID を維持し、省略 ID や source / kind / global freshness を補わない。restore / ack / discard 成功は明示入力・受理に限り、runtime 到達や Flow 全体対応は主張しない。旧 shutdown / stopped と tick / now も inq17 で退役し、明示 mode の正規要求と別の停止観測を境界とする。停止 action は完了ではなく、session mode caller の接続と停止観測の一時 state 利用は未検証範囲。旧名と未代替は [history](historical/HistoryInvariant1127.md)、[shutdown](historical/ShutdownInvariant1127.md)、[最終旧 reducer](historical/LegacyReducerInvariant1127.md) を参照。
+
+inq11 により旧 total budget 欄と正規 batch 内 count を除去し、正規 inbox の有限 ledger を唯一の live owner とした。inq12 により旧 start と旧 restore 試作の budget writer・旧単独閾値を除去し、正規 select / invoked / unknown / 実入力 count を使う restore と phase / gate 受理を最終基準に採用した。正規 select が batch 不在の既存 ID を選ぶと count は 0 に初期化される。旧 reader は後続区切りで退役した。旧 schedule / selector は退役し、仮想 restore も inq14 で退役した。これらは runtime 到達性や旧・正規の一般同値の証明ではない。詳細と旧保証の対応は [ConductorCore.md](Ensemble/ToBe/ConductorCoreStages1127.md#inq11--inq12-finite-ledger-と計上受理境界)。
 
 次の表は `InboxBudget` helper の局所 view を説明する。正規 `stepConductor` は別途、同じ state で accept / payload / tombstone と外側 lease / attention を扱うが、その runtime 接続や永続性は保証しない。
 
 | 下部の情報 | 判断・観測に必要な理由、初期根拠、更新 | 落とす区別 |
 |---|---|---|
 | 全 pending item の ID / hold 免除 | 初期 fixture または restore 入力から受け、選択は指定 ID の存在・非空・重複なしを自ら判定。ack / discard 成功で対象 member を除く。 | helper の view は item 本文・producer・pending acceptance・tombstone を持たない。正規 step は payload / accept / tombstone を別欄で保持するが、永続性は含まない。 |
-| 全 batch の ID / ordered member / phase / units | 初期 fixture または restore 入力、select / size / start / result / ack / discard から独立更新。所有 batch ごとの count と selection の member 競合を区別する。 | 物理保存、ID の生成・履歴、一意性の runtime 保証。fixture の ID 表は string → Nat の一対一対応という仮定。 |
+| batch の ID / ordered member / phase と batch 独立の有限 budget ledger | restore 入力は一意 ID を検証し count を ledger に設定。batch の count は ledger から読む。未登録は 0、batch 不在 ID も保持する。 | 物理保存、ID の生成・履歴、一意性の runtime 保証。任意の初期 Core 自体の batch ID 一意性は型で強制しない。fixture の ID 表は string → Nat の一対一対応という仮定。 |
 | batch の hold 免除・recovery 可否・active attempt の ID / origin / invoked | restore / selection 入力からの分類、start・invoked・pre-call・result で更新。matching と同一 active attempt の再加算を区別する。 | holdClass の免除種別間の差、既終了 attempt の ledger、実 invocation の証拠。restore の units から過去の attempt を導かない。 |
 | 全 gate の `(batch, reason)` 順序付き list | restore 入力と size / result / ack / discard から更新。全 gate が通常 selection を止め、明示 resend は対象 budget gate 以外の gate があれば止まる。 | gate の永続保存、外側の attention / lease。順序・重複は射影で落とさない。 |
 | 局所 hold と pending discard | hold は初期 fixture または restore 入力、pending は discard 要求 / result。discard の相関は `(batch, reason)`。 | holdClass の分類の真実性、外側 hold・実 send の停止、要求固有 ID と保存成功の真実性。 |
@@ -73,7 +79,7 @@
 
 | TS 入力 | 下部が扱う部分 | 残る部分 |
 |---|---|---|
-| `inbox.restore` | 複数 batch・units・recovery 可否・全 gate と局所 hold の再構築 | 過去 attempt の ledger、永続 snapshot の妥当性・tombstone |
+| `inbox.restore` | 一意 ID の複数 batch・入力 count・recovery 可否・全 gate と局所 hold の再構築。重複 ID は全 state no-op | 過去 attempt の ledger、永続 snapshot の妥当性・tombstone。入力外 ID の budget は保持 |
 | `inbox.batch.select` | gate・局所 hold・member 所在と競合に基づく要求の受理 | 候補生成・一般 scheduler・全 membership 契約 |
 | `inbox.batch.start` | helper は reason 別の gate / hold・active attempt。正規 step は lease / availability / attention も確認する。 | 明示 selection ID の実行層との対応 |
 | `inbox.send.invoked` | matching active attempt の一回の計上・observation | 実呼出し根拠、全履歴の attempt identity |
@@ -175,7 +181,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 照らす規則は、【上部仕様】選択と開始は別で、dispatch 観測は開始に対応すること、失敗確定後の通常 input 自動再送を禁じ unknown には承認済みの例外を区別すること、到達可能な pending ごとに回復可能な有限経路が存在すること、状態と観測を整合させること。下部は send 要求と開始の別、matching result・確認と lease の局所状態を表す。#1071 の後は hold 関連の狭い選択も表すが、上部命題の合成証明ではない。再送、終了後の再選択、provider、永続化や停止からの復元はこの局所状態の外にある。
 
-【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。ToBe の `step` と `sendResultBeforeMatchingStartIsStutter` は開始済みを要求する別の草案であり、その差を上部仕様や runtime 到達性の判定に読み替えない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
+【静的対応】matching lease の result は started 前でも受理・解放し、開始観測を補わない。旧 ToBe `step` の開始済み guard と `sendResultBeforeMatchingStartIsStutter` は旧入口とともに除去した。正規入口の結果を旧 schedule から導けるという意味ではない。ID を指定した confirmation は matching かつ lease なしの場合だけ解除する。TS の `recovery.confirm` は ID 省略でも解除するため、A/B 未裁定の差として残す。非完了で `requiresConfirmation = false` の場合は既存 attention を維持する。三値分類と availability は caller の入力であり、その正しさは保証しない。result に付随する failureClass は内容を判定しない opaque な observation として渡し、三値の根拠にはしない。
 
 【上部仕様と静的対応】`NoAutomaticInputReplay` が必要とする同一 item・attempt と結果履歴、通常送信／operator resend／restart recovery の origin は局所契約にない。確認は再送ではないが、それだけで自動再送禁止は示せない。`ObservationConsistent` の item 状態と dispatch 観測の対応も未接続。`RecoveryPossible` の lease・availability・attention は局所状態で別々に表すが、pending item、他 gate と環境を含む有限回復経路は未接続。これらは上部性質の証明ではない。
 
@@ -214,7 +220,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 | 自動経路などの外部 availability 更新 | 結果値だけを反映し lease・attention・send 開始や直近結果を維持、send action も返さない。TS は attempt 相関なしで更新する。callback の相関や正当性の**引き受け手は未確認**であり caller が保証済みとはしない。Flow の明示 reconnect event との対応は **unmapped**。後続の明示結果と外部更新の順序で最後の値は変わりうる。 |
 | confirmation | 既存契約は matching ID かつ全 lease なしで attention のみ解除。reconnect 自体は attention を解除しない。TS の ID 省略時受理は #1047 の A/B 未裁定を維持する。confirmation の成立から availability・hold・送信成功を導かない。 |
 
-【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は後述する hold 用の queue 射影を持つが、Flow の queue や `pendingReconnects` との対応は表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影と自動 callback の started-send / attempt 前提は材料であり、後者を現行 TS の保証としない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032)）。
+【静的対応】`beginReconnect` / `settleReconnect` と `agent.availability` の reducer を対応箇所として読む。`setAgentAvailable` は availability 以外の state（lease、attention、queue 等）を維持するが、Lean は後述する hold 用の queue 射影を持つが、Flow の queue や `pendingReconnects` との対応は表さない。実際の通知・call の順序、transport、認証、process crash、callback の寿命・相関、TS / Lean の全入力同値は未検証。ToBe の明示 matching 射影は局所材料であり、自動 callback は #1127 inq-2 に従い started-send / attempt に相関せず更新する。
 
 【進行性】下部は availability、lease と attention の一部を表すだけで、対象 item の継続 eligibility、scheduler の公平性、selection 後の実開始応答を引き受けない。有限例は `ReconnectResumes` の証明ではない。履歴・再送 origin がないため、reconnect の局所 action に send がないことも `NoAutomaticInputReplay` 全体の証明ではない。
 
@@ -237,7 +243,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 **全 held 領域 D:** 選択前に hold OFF、通常 queue 空、held 非空・全件 worker、turn 上限未達（`maxTurns = 0` は無制限）、shutdown / inbox gate が開いている場合。D は事前状態だけから判定し、選択の結果を入力に与えない。領域内では held 全件を順序どおり選択し、選択と scheduled observation を比較する。TS の通常 queue と held 間の競合は queue 空の条件により発生しない。held が部分的に送信可能な場合、他種 held、競合や continuation を含む一般選択は **まだ**であり、対象外と決めたものではない。下部の領域外は `selectionUnmodelled` 印で表す。hold 中は held を選ばない局所条件を `selectionWithHeldSuppressed` 印に残し、通常 queue の結果は未記述とする。これらは TS の action や選択なしとは解釈しない。shutdown / inbox gate では結果のない選択 action を表すが、今回の trace adapter はその gate を比較領域に含めない。別に hold ON・通常 queue が単独の trigger permission stall・shutdown / inbox gate が開いている狭い領域を扱う。stall の選択は held を解除・消費しない。`maxTurns` は非負整数として写せる場合に限る。
 
-【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。解除時に held を空にする ToBe 草案との差は記録済みだが、`ReleaseIndependent` 違反や上部仕様の修正とは判定しない（[#1032](https://github.com/otolab/agents-ensemble/issues/1032#issuecomment-7507083631)）。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
+【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。旧 ToBe 草案は解除時に held を空にしていたが、[#1127 inq-7](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538795083) の承認により保持へ変更した。inq15 で旧 held 欄・writer と、解除後も held ID を除外する旧 selector / schedule を退役した。正規の条件付き held 選択と Flow `Eligible` の接続は未証明。`ReleaseIndependent` は解除時の held 消去を要求しない。詳細と旧保証の範囲は [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) を参照。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
 
 #### 有限 guard と既存 TS test の対応
 

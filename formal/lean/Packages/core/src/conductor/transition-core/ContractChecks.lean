@@ -108,20 +108,38 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard verticalReady.inbox.batches.map (·.phase) == [.ready]
 #guard match verticalLeased.lease with | some (.inboxSend 31) => true | _ => false
 #guard verticalLeased.started.isNone && verticalLeased.inbox.batches.map (·.phase) == [.sending]
-#guard verticalInvoked.started == some 31 && verticalInvoked.inbox.batches.map (·.units) == [1]
+#guard verticalInvoked.started == some 31 && verticalInvoked.inbox.batchUnits == [1]
 #guard verticalStaleInvoked.started.isNone && verticalStaleInvoked.inbox == verticalLeased.inbox
 #guard verticalRepeatedInvoked.started == some 31 && verticalRepeatedInvoked.inbox == verticalInvoked.inbox
 #guard verticalUnknown.lease.isNone && verticalUnknown.started.isNone
+#guard verticalUnknown.agentAvailable
+#guard !(stepConductor verticalInvoked
+  (.inboxEvent (.result 31 .unknown) false (some false) none)).state.agentAvailable
+#guard !(stepConductor { verticalInvoked with agentAvailable := false }
+  (.inboxEvent (.result 31 .unknown) false none none)).state.agentAvailable
+#guard (stepConductor verticalInvoked
+  (.inboxEvent (.result 32 .unknown) false (some false) none)).state.agentAvailable
 #guard verticalUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard verticalUnknown.inbox.batches.map (·.units) == [1] && verticalUnknown.inbox.gates.isEmpty
+#guard verticalUnknown.inbox.batchUnits == [1] && verticalUnknown.inbox.gates.isEmpty
 #guard verticalEarlyUnknown.lease.isNone && verticalEarlyUnknown.started.isNone
 #guard verticalEarlyUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard verticalEarlyUnknown.inbox.batches.map (·.units) == [1]
+#guard verticalEarlyUnknown.inbox.batchUnits == [1]
 #guard verticalOversized.inbox.gates == [⟨21, .size⟩]
 #guard verticalRejectedStart.lease.isNone && verticalRejectedStart.inbox.batches.map (·.phase) == [.oversized]
 #guard verticalCompleted.lease.isNone && verticalCompleted.started.isNone
 #guard verticalCompleted.inbox.batches.map (·.phase) == [.acknowledging]
 #guard verticalCompleted.inbox.gates == [⟨21, .ack⟩]
+
+/-- 外部 ack の失敗と成功を明示入力し、同じ正規 state の経路で処理する。 -/
+def verticalAckRetry := (stepConductor verticalCompleted
+  (.inboxEvent (.ackResult 21 false) false none none)).state
+/-- 失敗後に外部から成功を受け取り、対象 batch を確定する例。 -/
+def verticalAckCommitted := (stepConductor verticalAckRetry
+  (.inboxEvent (.ackResult 21 true) false none none)).state
+#guard verticalAckRetry.inbox.gates == [⟨21, .ack⟩]
+#guard verticalAckRetry.inbox.batches.map (·.phase) == [.acknowledging]
+#guard verticalAckCommitted.inbox.gates.isEmpty && verticalAckCommitted.inbox.batches.isEmpty
+#guard verticalAckCommitted.inbox.items.isEmpty
 
 /-- 復元した unknown batch の recovery 受理と結果。 -/
 def recoveryRestored := (stepConductor readyConductor
@@ -154,18 +172,18 @@ def resendFailed := (stepConductor resendInvoked
 
 #guard recoveryRestored.inbox.batches.map (·.phase) == [.unknown]
 #guard match recoveryLeased.lease with | some (.inboxSend 41) => recoveryLeased.started.isNone | _ => false
-#guard recoveryInvoked.started == some 41 && recoveryInvoked.inbox.batches.map (·.units) == [2]
+#guard recoveryInvoked.started == some 41 && recoveryInvoked.inbox.batchUnits == [2]
 #guard recoveryUnknown.lease.isNone && recoveryUnknown.started.isNone
 #guard recoveryUnknown.inbox.batches.map (·.phase) == [.unknown]
-#guard recoveryUnknown.inbox.batches.map (·.units) == [2] && recoveryUnknown.inbox.gates.isEmpty
+#guard recoveryUnknown.inbox.batchUnits == [2] && recoveryUnknown.inbox.gates.isEmpty
 #guard recoveryEarlyUnknown.lease.isNone && recoveryEarlyUnknown.started.isNone
-#guard recoveryEarlyUnknown.inbox.batches.map (·.units) == [2]
+#guard recoveryEarlyUnknown.inbox.batchUnits == [2]
 #guard resendRestored.inbox.gates == [⟨21, .budget⟩]
 #guard match resendLeased.lease with | some (.inboxSend 51) => resendLeased.started.isNone | _ => false
-#guard resendInvoked.started == some 51 && resendInvoked.inbox.batches.map (·.units) == [3]
+#guard resendInvoked.started == some 51 && resendInvoked.inbox.batchUnits == [3]
 #guard resendFailed.lease.isNone && resendFailed.started.isNone
 #guard resendFailed.inbox.batches.map (·.phase) == [.exhausted]
-#guard resendFailed.inbox.batches.map (·.units) == [3] && resendFailed.inbox.gates == [⟨21, .budget⟩]
+#guard resendFailed.inbox.batchUnits == [3] && resendFailed.inbox.gates == [⟨21, .budget⟩]
 
 /-- send 要求の opaque payload は lease と action の両方に保たれる。 -/
 def sendRequestResult :=
@@ -189,7 +207,9 @@ def staleResult := stepConductor sendStarted.state (.sendResult 8 .failed true n
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lease.isNone
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.started.isNone
 #guard (stepConductor sendStarted.state (.abortUnsent 7)).state.lastResult == sendStarted.state.lastResult
-#guard (stepConductor { sendStarted.state with lastResult := some (5, .failed) } (.abortUnsent 7)).state.lastResult == some (5, .failed)
+#guard (stepConductor { sendStarted.state with
+  history := { sendStarted.state.history with results := [⟨5, none, .normal .failed⟩] } }
+  (.abortUnsent 7)).state.lastResult == some (5, .failed)
 #guard (stepConductor sendStarted.state (.abortUnsent 8)).state.lease.isSome
 def staleConfirm := stepConductor failed.state (.recoveryConfirm 8)
 def matchingConfirm := stepConductor failed.state (.recoveryConfirm 7)
@@ -208,6 +228,10 @@ def activeConfirm := stepConductor { sendStarted.state with attentionAttempt := 
   | [.result attempt .unknown none] => attempt == 7
   | _ => false
 #guard staleResult.state.lease.isSome && staleResult.observations.isEmpty
+#guard !(stepConductor sendStarted.state (.sendResult 7 .failed true (some false) none)).state.agentAvailable
+#guard !(stepConductor { sendStarted.state with agentAvailable := false }
+  (.sendResult 7 .failed true none none)).state.agentAvailable
+#guard (stepConductor sendStarted.state (.sendResult 8 .failed true (some false) none)).state.agentAvailable
 #guard staleConfirm.state.attentionAttempt == some 7
 #guard matchingConfirm.state.attentionAttempt.isNone
 #guard activeConfirm.state.attentionAttempt == some 7
@@ -315,13 +339,13 @@ def operatorSelected := stepConductor operatorState (.holdSelect 5 true)
   | _ => false
 
 /--
-空の inbox state に新規 ID 11 を渡したときの受理と payload pass-through。
-この例だけでは TypeScript の重複判定との一致を示さない。
+空の inbox state に新規 ID 11 を渡したときの未分類 persist 要求と payload pass-through。
+commit された受入ではなく、この例だけでは TypeScript の重複判定との一致を示さない。
 -/
 def inboxItem : InboxItem Nat Nat fixtureAssumption :=
   { id := 11, payload := fixturePayload 23 }
 
-/-- item 受理の遷移結果。 -/
+/-- 未分類の persist 要求結果。item の commit ではない。 -/
 def acceptedInboxItem := stepConductor readyConductor (.inboxAcceptUnclassified inboxItem)
 
 /-- item 列から payload の値を取り出す。 -/
@@ -450,6 +474,21 @@ def holdReleased := setHold holdBuffered false
 #guard (removeHeld holdReleased [1]).held == []
 #guard (removeHeld holdReleased [2]).held == [holdWorker]
 
+/- 新しい実入力だけを後から buffer する。末尾順、免除、trigger と保持を検査する。
+   入力が実 queue であることは caller の責務であり、重複 ID の検証ではない。 -/
+def holdWorker2 : HoldItem Nat := { id := 5, kind := .worker }
+def holdNonTrigger : HoldItem Nat := { id := 6, kind := .worker, trigger := false }
+def holdAppended := bufferHold holdBuffered [holdWorker2, holdNonTrigger, holdOperator]
+def holdAppendReleased := setHold holdAppended false
+#guard holdAppended.held == [holdWorker, holdWorker2]
+#guard holdAppended.queue == [holdNonTrigger, holdOperator]
+#guard selectAllHeld holdAppendReleased 0 == none
+#guard selectAllHeld { holdAppendReleased with queue := [] } 0 == some [1, 5]
+#guard selectAllHeld { holdAppendReleased with queue := [], autonomousTurns := 5 } 5 == none
+#guard selectAllHeld { holdAppendReleased with queue := [], held := [holdOperator] } 0 == none
+#guard (setHold holdAppendReleased true).held == [holdWorker, holdWorker2]
+#guard selectAllHeld { (setHold holdAppendReleased true) with queue := [] } 0 == none
+
 /-- hold と send が同じ conductor state を受け渡す有限例。 -/
 def holdCore := { concreteReady with hold := { holdEmpty with queue := [holdWorker] } }
 def coreHoldOn := stepConductor holdCore (.holdSet true)
@@ -517,21 +556,33 @@ def inboxAcked := stepConductor inboxFinished.state
   | _ => false
 #guard inboxStarted.inboxEffects.map (·.kind) == ["start"]
 #guard inboxExhaustedStart.inboxEffects == [] && inboxExhaustedStart.state.lease.isNone
-#guard inboxInvoked.state.inbox.batches.map (·.units) == [3]
+#guard inboxInvoked.state.inbox.batchUnits == [3]
 #guard inboxInvoked.state.inbox.gates == []
 #guard inboxInvoked.state.started == some 20
 #guard inboxInvoked.inboxEffects.map (·.kind) == ["dispatched"]
 #guard inboxUnknown.state.inboxBlocked && inboxUnknown.state.lease.isNone
 #guard inboxUnknown.state.attentionAttempt == some 20
 #guard inboxUnknown.state.inbox.gates == [⟨1, .budget⟩]
-#guard inboxEarlyUnknown.state.inbox.batches.map (·.units) == [3]
+#guard inboxEarlyUnknown.state.inbox.batchUnits == [3]
 #guard inboxEarlyUnknown.state.started.isNone && inboxEarlyUnknown.state.lease.isNone
 #guard inboxEarlyUnknown.inboxEffects.map (·.kind) == ["notify"]
-#guard inboxPreTransient.state.inbox.batches.map (·.units) == [2]
+#guard inboxPreTransient.state.inbox.batchUnits == [2]
 #guard inboxPreTransient.state.lease.isNone && inboxPreTransient.state.attentionAttempt.isNone
 #guard inboxRestoredDuringSend.state.hold.enabled
 #guard inboxRestoredDuringSend.state.inbox.batches.isEmpty
 #guard inboxRestoredDuringSend.state.started == some 20
+
+-- 外側の完全 restore も重複 ID では state、payload、hold、effects を更新しない。
+def invalidInboxRestore := stepConductor inboxInvoked.state
+  (.inboxRestore [⟨{ id := 99, payload := fixturePayload 99 }, false⟩]
+    [(⟨1, [10], 1, .unknown, true⟩, none), (⟨1, [99], 3, .size, false⟩, none)] [99] true)
+#guard invalidInboxRestore.state.inbox == inboxInvoked.state.inbox
+#guard invalidInboxRestore.state.hold == inboxInvoked.state.hold
+#guard itemPayloads invalidInboxRestore.state.inboxPayloads == itemPayloads inboxInvoked.state.inboxPayloads
+#guard invalidInboxRestore.state.started == inboxInvoked.state.started
+#guard invalidInboxRestore.state.inboxDiscarded == inboxInvoked.state.inboxDiscarded
+#guard invalidInboxRestore.inboxEffects.isEmpty && invalidInboxRestore.inboxPayloadActions.isEmpty
+#guard invalidInboxRestore.actions.isEmpty
 #guard inboxSelected.inboxEffects.map (·.kind) == ["preflight", "scheduled"]
 #guard inboxOversized.state.inboxBlocked
 #guard inboxDiscard.inboxEffects.map (·.kind) == ["persistDiscard"]
@@ -557,6 +608,19 @@ def payloadSized := stepConductor payloadSelect.state
 def payloadStart := stepConductor payloadSized.state
   (.inboxEvent (.start 1 20 .initial) false none none)
 #guard persistedPayloads payloadAccept.inboxPayloadActions == [23]
+#guard payloadAccept.inboxAccepted.isEmpty && payloadAccept.state.inbox.items.isEmpty
+#guard payloadAccept.state.inboxPayloads.isEmpty
+private def payloadFailed := stepConductor payloadAccept.state (.inboxAcceptResult 11 false)
+private def payloadWrong := stepConductor payloadAccept.state (.inboxAcceptResult 12 true)
+#guard payloadFailed.inboxAccepted.isEmpty && payloadFailed.state.inbox.items.isEmpty
+#guard payloadFailed.state.inboxAcceptances.isEmpty
+#guard payloadWrong.inboxAccepted.isEmpty && payloadWrong.state.inbox.items.isEmpty
+#guard payloadWrong.state.inboxAcceptances.length == 1
+#guard (stepConductor payloadCommit.state (.inboxAcceptResult 11 true)).inboxAccepted.isEmpty
+/- 未分類の別入力は persist 要求だけであり、同 ID の結果も classified commit にはならない。 -/
+#guard acceptedInboxItem.inboxAccepted.isEmpty && acceptedInboxItem.state.inbox.items.isEmpty
+#guard (stepConductor acceptedInboxItem.state (.inboxAcceptResult 11 true)).inboxAccepted.isEmpty
+#guard (stepConductor acceptedInboxItem.state (.inboxAccept ⟨inboxItem, false⟩)).inboxPayloadActions.isEmpty
 #guard payloadCommit.state.inbox.items.map (·.id) == [11]
 #guard itemPayloads payloadCommit.state.inboxPayloads == [23]
 #guard itemPayloads payloadCommit.inboxAccepted == [23]

@@ -1,5 +1,6 @@
 import «core».src.conductor.«transition-core».formal.Hold
 import «core».src.conductor.«transition-core».formal.InboxBudget
+import «core».src.conductor.«transition-core».formal.History
 import «core».src.conductor.«transition-core».formal.InboxPayload
 import Ensemble.Vocabulary
 
@@ -93,10 +94,21 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   inboxLimit : { n : Nat // 0 < n } := ⟨3, by decide⟩
   /-- inbox attempt に表現されていない開始 marker（通常 send や restore 後）。 -/
   unrepresentedStarted : Option Id := none
-  /-- 最後に受理した結果。分類は caller が与える。 -/
-  lastResult : Option (Id × SendOutcome) := none
+  /-- 正規受理以後の部分履歴と観測した ID。 -/
+  history : History.State Id := {}
   /-- hold と項目の所在。send / reconnect と同じ状態で受け渡す。 -/
   hold : HoldState Id := {}
+
+/-- 最後の結果は正規履歴の result 列から導出する。 -/
+def ConductorState.lastResult {Payload : Type} {serializable : Payload → Prop} {Id : Type}
+    (s : ConductorState Payload serializable Id) : Option (Id × SendOutcome) :=
+  History.lastResult s.history
+
+/-- availability だけを更新する。`none` は既存値の保持を意味する。受理判定は行わない。 -/
+@[simp] def updateAgentAvailability {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
+    (state : ConductorState Payload isJsonSerializable Id) (available : Option Bool) :
+    ConductorState Payload isJsonSerializable Id :=
+  { state with agentAvailable := available.getD state.agentAvailable }
 
 /-- 完全 restore 以外の inbox 入力。restore は `inboxRestore` を使う。 -/
 inductive InboxCoreInput (Id : Type) where
@@ -245,14 +257,18 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
   match event with
   | .sendRequested attempt payload =>
       if canDispatchWithBlocked state blocked then
-        { state := { state with lease := some (.send attempt payload) }
+        { state := { state with
+            lease := some (.send attempt payload)
+            history := History.start state.history { id := attempt, leaseAccepted := true } }
           actions := [.startSend attempt payload] }
       else { state := state, actions := [] }
   | .sendStarted attempt data =>
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            { state := { state with unrepresentedStarted := some attempt }, actions := [],
+            { state := { state with
+                unrepresentedStarted := some attempt
+                history := History.normalInvoked state.history attempt }, actions := [],
               observations := [.dispatched attempt data] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
@@ -260,20 +276,22 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            { state := { state with lease := none, unrepresentedStarted := none }, actions := [] }
+            { state := { state with
+                lease := none
+                unrepresentedStarted := none
+                history := { state.history with current := none } }, actions := [] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
   | .sendResult attempt outcome requiresConfirmation available failureClass =>
       match state.lease with
       | some (.send active _) =>
           if active = attempt then
-            let next := { state with
+            let next := { updateAgentAvailability state available with
               lease := none
               unrepresentedStarted := none
-              agentAvailable := available.getD state.agentAvailable
               attentionAttempt := if outcome == .completed then none
                 else if requiresConfirmation then some attempt else state.attentionAttempt
-              lastResult := some (attempt, outcome) }
+              history := History.normalResult state.history attempt outcome }
             { state := next, actions := [], observations := [.result attempt outcome failureClass] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
@@ -283,19 +301,25 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
       else { state := state, actions := [] }
   | .reconnectRequested attempt =>
       if !isShutdown state && state.lease.isNone then
-        { state := { state with lease := some (.reconnect attempt) },
+        { state := { state with
+            lease := some (.reconnect attempt)
+            history := History.reconnect state.history attempt },
           actions := [.startReconnect attempt] }
       else { state := state, actions := [] }
   | .reconnectResult attempt success =>
       match state.lease with
       | some (.reconnect active) =>
           if active = attempt then
-            { state := { state with lease := none, agentAvailable := success }, actions := [],
+            { state := { updateAgentAvailability state (some success) with
+                lease := none
+                history := History.reconnectResult state.history attempt success }, actions := [],
               observations := [.reconnectResult attempt success] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
   | .availabilityUpdated available =>
-      { state := { state with agentAvailable := available }, actions := [] }
+      { state := { updateAgentAvailability state (some available) with
+          history := { state.history with
+            availabilityUpdates := state.history.availabilityUpdates ++ [available] } }, actions := [] }
   | .inboxAcceptUnclassified item =>
       let alreadyKnown := knownInboxItemId
         (state.inboxAcceptances.map (fun pending => pending.item.id) ++
@@ -333,11 +357,18 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             inboxPayloads := state.inboxPayloads ++ [pending.item] }
           { state := updated, actions := [], inboxAccepted := [pending.item] }
   | .inboxRestore items batches discarded hold =>
+      if !InboxBudget.distinct (batches.map (fun entry => entry.1.id)) then
+        { state := state, actions := [] }
+      else
       let view := state.inbox.view state.hold.enabled
       let input : InboxBudget.Event Id := .restore
         (items.map fun pending => ⟨pending.item.id, pending.exempt⟩) (batches.map Prod.fst) hold
-      let (next, effects) := InboxBudget.step state.inboxLimit view input
-      let afterInbox := { state with inbox := next.core }
+      let receipt := InboxBudget.stepDetailed state.inboxLimit view input
+      let next := receipt.state
+      let effects := receipt.effects
+      let afterInbox := { state with
+        inbox := next.core
+        history := History.applyInbox state.history receipt.accepted }
       let base := if afterInbox.started == state.started then afterInbox
         else { afterInbox with unrepresentedStarted := state.started }
       let updated := { base with
@@ -367,9 +398,12 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         | _ => true
       if !allowed then { state := state, actions := [] }
       else
-        let (next, effects) := InboxBudget.step state.inboxLimit view input.toBudget
+        let receipt := InboxBudget.stepDetailed state.inboxLimit view input.toBudget
+        let next := receipt.state
+        let effects := receipt.effects
         let afterInbox := { state with
           inbox := next.core
+          history := History.applyInbox state.history receipt.accepted
           inboxPayloads := state.inboxPayloads.filter (fun item => next.items.any (fun i => i.id == item.id))
           inboxNotices := state.inboxNotices.filter (fun notice => next.batches.any (fun b => b.id == notice.id)) }
         -- restore / ack / discard may remove the batch while the outer start marker remains.
@@ -377,7 +411,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
           else { afterInbox with unrepresentedStarted := state.started }
         match input with
         | .start batch attempt origin =>
-            if effects.any (fun effect => effect.kind == "start") then
+            if receipt.accepted.isSome then
               let notice := if origin == .recovery then
                 (state.inboxNotices.find? (fun item => item.id == batch)).bind (·.processResumeNotice)
                 else none
@@ -393,27 +427,25 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
               | none => state.inboxDiscarded
             { state := { base with inboxDiscarded := discarded }, actions := [], inboxEffects := effects }
         | .invoked _ =>
-            if next == view then { state := state, actions := [] }
+            if receipt.accepted.isNone then { state := state, actions := [] }
             else { state := { base with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
         | .preTransient _ =>
-            if next == view then { state := state, actions := [] }
+            if receipt.accepted.isNone then { state := state, actions := [] }
             else { state := { base with
               lease := none
               unrepresentedStarted := none }, actions := [], inboxEffects := effects }
         | .result attempt outcome =>
-            if next == view then { state := state, actions := [] }
+            if receipt.accepted.isNone then { state := state, actions := [] }
             else
               let result : SendOutcome := match outcome with
                 | .finished => .completed
                 | .unknown => .unknown
                 | .explicitFailure => .failed
-              let final := { base with
+              let final := { updateAgentAvailability base available with
                 lease := none
                 unrepresentedStarted := none
-                agentAvailable := available.getD state.agentAvailable
                 attentionAttempt := if result == .completed then none
-                  else if requiresConfirmation then some attempt else state.attentionAttempt
-                lastResult := some (attempt, result) }
+                  else if requiresConfirmation then some attempt else state.attentionAttempt }
               { state := final, actions := [],
                 observations := [.result attempt result failureClass], inboxEffects := effects }
         | _ => { state := base, actions := [], inboxEffects := effects }
@@ -459,5 +491,16 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
     (event : ConductorEvent Payload isJsonSerializable Id) :
     ConductorTransition Payload isJsonSerializable Id :=
   stepConductorWithBlocked state state.inboxBlocked event
+
+/-- 不適合 restore は payload / notice / hold 等も含めた外側 state と effect を変更しない。 -/
+theorem inboxRestoreDuplicateIdsNoop {Payload : Type} {serializable : Payload → Prop} {Id : Type}
+    [DecidableEq Id] (state : ConductorState Payload serializable Id)
+    (items : List (InboxPending Id Payload serializable))
+    (batches : List (InboxBudget.Restored Id × Option (BoundaryPayload Payload serializable)))
+    (discarded : List Id) (hold : Bool)
+    (h : InboxBudget.distinct (batches.map (fun entry => entry.1.id)) = false) :
+    stepConductor state (.inboxRestore items batches discarded hold) =
+      { state := state, actions := [] } := by
+  simp [stepConductor, stepConductorWithBlocked, h]
 
 end ConductorTransitionContract
