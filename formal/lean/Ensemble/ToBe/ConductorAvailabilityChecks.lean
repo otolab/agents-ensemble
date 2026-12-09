@@ -87,10 +87,11 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hMatch : expected.isNone || expected == some id <;>
           simp [stepRecoveryConfirm, hActive, hAttention, hMatch]
 
-/-- 旧 gate 入力は正規 discard 欄以外を保持する。 -/
-@[simp] theorem inboxGatePreservesCanonicalExceptDiscard (s : State) (event : InboxGateEvent) :
+/-- 旧 gate 入力は正規 gate と discard 欄以外を保持する。 -/
+@[simp] theorem inboxGatePreservesCanonicalExceptGatesAndDiscard (s : State) (event : InboxGateEvent) :
     { (stepInboxGate s event).1.canonical with
       inbox := { (stepInboxGate s event).1.canonical.inbox with
+        gates := s.canonical.inbox.gates
         discard := s.canonical.inbox.discard } } = s.canonical := by
   cases event with
   | sizePreflightBlocked batch => simp [stepInboxGate]
@@ -106,14 +107,15 @@ theorem automaticAvailability (s : State) (attempt : AttemptId) (success : Bool)
         by_cases hg : (⟨batch, kind⟩ : StopGate) ∈ s.stopGates <;>
         cases committed <;> simp [stepInboxGate, hp, hg]
 
-/-- availability と hold の更新入力以外では、attention / discard 以外の正規欄を保つ。 -/
-theorem otherEventsPreserveCanonicalExceptAttentionAndDiscard (s : State) (event : Event)
+/-- availability と hold の更新入力以外では、attention / gates / discard 以外を保つ。 -/
+theorem otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard (s : State) (event : Event)
     (hReconnect : ∀ attempt success, event ≠ .reconnectResult attempt success)
     (hAutomatic : ∀ attempt success, event ≠ .automaticReconnectAvailability attempt success)
     (hHold : ∀ enabled, event ≠ .operation (.setDispatchHold enabled)) :
     { (step s event).1.canonical with
       attentionAttempt := s.canonical.attentionAttempt
       inbox := { (step s event).1.canonical.inbox with
+        gates := s.canonical.inbox.gates
         discard := s.canonical.inbox.discard } } = s.canonical := by
   cases event with
   | reconnectResult attempt success => exact False.elim (hReconnect attempt success rfl)
@@ -133,8 +135,8 @@ theorem otherEventsPreserveCanonicalExceptAttentionAndDiscard (s : State) (event
       simpa only [step, hi] using recoveryConfirmPreservesCanonicalExceptAttention s expected
   | inboxGate gate =>
       have ha : (stepInboxGate s gate).1.canonical.attentionAttempt = s.canonical.attentionAttempt :=
-        congrArg (fun c => c.attentionAttempt) (inboxGatePreservesCanonicalExceptDiscard s gate)
-      simpa only [step, ha] using inboxGatePreservesCanonicalExceptDiscard s gate
+        congrArg (fun c => c.attentionAttempt) (inboxGatePreservesCanonicalExceptGatesAndDiscard s gate)
+      simpa only [step, ha] using inboxGatePreservesCanonicalExceptGatesAndDiscard s gate
   | arrival kind id =>
       by_cases h : s.stopped = false ∧ s.items id = none <;> simp [step, h]
   | schedule selection =>
@@ -182,7 +184,7 @@ theorem otherEventsPreserveAvailability (s : State) (event : Event)
     intro enabled
     cases enabled <;> assumption
   exact congrArg (fun canonical => canonical.agentAvailable)
-    (otherEventsPreserveCanonicalExceptAttentionAndDiscard s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard s event hReconnect hAutomatic hHold)
 
 /-- 旧 hold 入口は正規の純粋 setter のみを使い、旧 held を変更しない。 -/
 theorem holdUsesCanonicalSetter (s : State) (enabled : Bool) :
@@ -220,7 +222,7 @@ theorem otherEventsPreserveHold (s : State) (event : Event)
     intro attempt success heq
     exact ha ⟨attempt, success, heq⟩
   exact congrArg (fun canonical => canonical.hold)
-    (otherEventsPreserveCanonicalExceptAttentionAndDiscard s event hReconnect hAutomatic hHold)
+    (otherEventsPreserveCanonicalExceptAttentionGatesAndDiscard s event hReconnect hAutomatic hHold)
 
 /-- restore は実在の正規 hold を保持し、旧 held との同期を作らない。 -/
 theorem restoreCandidatesPreserveHold (snapshot : DurableSnapshot)

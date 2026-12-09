@@ -74,6 +74,25 @@ structure StopGate where
   kind : StopGateKind
   deriving DecidableEq
 
+/-- batch と理由を正規 inbox gate へ写す。 -/
+def StopGate.toGate (gate : StopGate) : ConductorTransitionContract.InboxBudget.Gate AttemptId :=
+  ⟨gate.batch, gate.kind.toReason⟩
+
+/-- 正規 inbox gate を旧語彙で読む。 -/
+def StopGate.ofGate (gate : ConductorTransitionContract.InboxBudget.Gate AttemptId) : StopGate :=
+  ⟨gate.batch, StopGateKind.ofReason gate.reason⟩
+
+/-- 旧 gate の batch と理由を往復で保持する。 -/
+@[simp] theorem StopGate.ofGate_toGate (gate : StopGate) :
+    StopGate.ofGate gate.toGate = gate := by
+  cases gate with | mk batch kind => cases kind <;> rfl
+
+/-- 正規 gate の batch と理由を往復で保持する。 -/
+@[simp] theorem StopGate.toGate_ofGate
+    (gate : ConductorTransitionContract.InboxBudget.Gate AttemptId) :
+    (StopGate.ofGate gate).toGate = gate := by
+  cases gate with | mk batch reason => cases reason <;> rfl
+
 /-- operator への通知理由。discard 失敗は gate そのものではない。 -/
 inductive OperatorNotice where
   | ackPending
@@ -152,7 +171,7 @@ inductive Effect where
 /-- lifecycle、受理項目、selector に渡される選択を支える conductor 側の状態。 -/
 structure State where
   active : Option Active
-  /-- availability・hold flag・attention・discard の所在。lease や gate 等の整合は仮定しない。 -/
+  /-- availability・hold flag・attention・gate・discard の所在。lease や batch / phase の整合は仮定しない。 -/
   canonical : ConductorTransitionContract.ConductorState Unit (fun _ => True) AttemptId
   /-- 旧 item 状態と組で使う未移行の ID 列。正規 hold の payload とは同一視しない。 -/
   held : List EventId
@@ -166,8 +185,6 @@ structure State where
   nextAttempt : AttemptId
   /-- ADR 0091 の自動送信 budget。logical batch ごとに保持し、provider invocation 数とは同一視しない。 -/
   autoSendBudgetUnits : Ensemble.Vocabulary.BatchId → Nat
-  /-- inbox 全体にかかる停止 gate。batch ごとの retry count とは別状態。 -/
-  stopGates : List StopGate := []
   now : Time
   stopped : Bool
 
@@ -180,6 +197,25 @@ structure State where
 /-- 旧 attention 名は正規 attempt を読むだけであり、Bool の独立保存はない。 -/
 def State.attentionAttemptId (s : State) : Option AttemptId := s.canonical.attentionAttempt
 def State.attention (s : State) : Bool := s.attentionAttemptId.isSome
+
+/-- 旧 gate 列は正規 inbox の唯一の gate 列を語彙変換して読む。 -/
+def State.stopGates (s : State) : List StopGate :=
+  s.canonical.inbox.gates.map StopGate.ofGate
+
+/-- 正規 inbox gate 列だけを更新する。順序・重複を変更せず受理判定もしない。 -/
+@[simp] def State.withStopGates (s : State) (gates : List StopGate) : State :=
+  { s with canonical := { s.canonical with inbox := { s.canonical.inbox with
+      gates := gates.map StopGate.toGate } } }
+
+/-- 旧語彙の任意列を正規欄から順序・重複ごと読み戻す。 -/
+@[simp] theorem State.stopGates_withStopGates (s : State) (gates : List StopGate) :
+    (s.withStopGates gates).stopGates = gates := by
+  simp [State.stopGates, State.withStopGates, List.map_map, Function.comp_def]
+
+/-- 正規 gate の任意列も旧語彙を経て損失なく読み戻せる。 -/
+theorem State.stopGates_readBack (s : State) :
+    (s.withStopGates s.stopGates).canonical.inbox.gates = s.canonical.inbox.gates := by
+  simp [State.stopGates, State.withStopGates, List.map_map, Function.comp_def]
 
 /-- discard の旧名は正規 inbox の保存欄を語彙変換して読む。 -/
 def State.pendingDiscard (s : State) : Option (Ensemble.Vocabulary.BatchId × StopGateKind) :=
@@ -214,6 +250,10 @@ theorem State.pendingDiscard_readBack (s : State) :
 /-- 他の正規欄を保持し、観測済みの attempt または解除を設定する。 -/
 @[simp] def State.withAttentionAttempt (s : State) (attempt : Option AttemptId) : State :=
   { s with canonical := { s.canonical with attentionAttempt := attempt } }
+
+/-- attention の変更は正規 gate 列を変更しない。 -/
+@[simp] theorem State.stopGates_withAttentionAttempt (s : State) (attempt : Option AttemptId) :
+    (s.withAttentionAttempt attempt).stopGates = s.stopGates := rfl
 
 /-- stop gate を重複なく加える。 -/
 def addStopGate (gates : List StopGate) (gate : StopGate) : List StopGate :=
@@ -407,7 +447,6 @@ def initialState : State where
   batchHistory := fun _ => none
   nextAttempt := 0
   autoSendBudgetUnits := fun _ => 0
-  stopGates := []
   now := 0
   stopped := false
 
@@ -418,12 +457,12 @@ discard tombstone、provider / persistence の実行はこの射影の外に置�
 def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
   | .sizePreflightBlocked batch =>
       let gate : StopGate := ⟨batch, .sizeBlocked⟩
-      ({ s with stopGates := addStopGate s.stopGates gate },
+      (s.withStopGates (addStopGate s.stopGates gate),
         [.action (.notifyOperator .sizeBlocked batch)])
   | .deliveryAckResult batch committed =>
       if ⟨batch, .ackPending⟩ ∈ s.stopGates then
         if committed then
-          ({ s with stopGates := removeAcknowledgedBatchGates s.stopGates batch },
+          (s.withStopGates (removeAcknowledgedBatchGates s.stopGates batch),
             [])
         else
           (s,
@@ -445,9 +484,8 @@ def stepInboxGate (s : State) : InboxGateEvent → State × List Effect
           ⟨batch, kind⟩ ∉ s.stopGates then
         (s, [])
       else if committed then
-        ({ s.withPendingDiscard none with
-          stopGates := removeStopGate s.stopGates batch kind
-        }, [.observation (.inboxDiscarded batch ids)])
+        ((s.withPendingDiscard none).withStopGates
+          (removeStopGate s.stopGates batch kind), [.observation (.inboxDiscarded batch ids)])
       else
         (s.withPendingDiscard none,
           [.action (.notifyOperator .discardFailed batch)])

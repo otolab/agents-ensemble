@@ -388,18 +388,17 @@ def restoreSelectedUnknown
   let unknown :=
     Ensemble.ToBe.ConductorCore.recordBatchResult
       started snapshot.selection.batch snapshot.attempt .unknown
+  let gated := unknown.withStopGates
+    (if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
+      Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates
+        ⟨snapshot.selection.batch, .retryExhausted⟩
+    else unknown.stopGates)
   { generation := snapshot.sourceGeneration + 1
     core :=
-      { unknown with
+      { gated with
         active := none
-        canonical := { unknown.canonical with attentionAttempt := some snapshot.attempt }
+        canonical := { gated.canonical with attentionAttempt := some snapshot.attempt }
         stopped := false
-        stopGates :=
-          if snapshot.selection.cause == .operatorResend || 3 ≤ budget.units then
-            Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates
-              ⟨snapshot.selection.batch, .retryExhausted⟩
-          else
-            unknown.stopGates
         autoSendBudgetUnits := fun batch =>
           if batch = snapshot.selection.batch then budget.units
           else snapshot.core.autoSendBudgetUnits batch
@@ -437,14 +436,8 @@ theorem restoreSelectedUnknownOperatorResendKeepsRetryGate
       gate ∈ Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates gate := by
     unfold Ensemble.ToBe.ConductorCore.addStopGate
     by_cases h : gate ∈ unknown.stopGates <;> simp [h]
-  change gate ∈
-    (if snapshot.selection.cause == .operatorResend ||
-        3 ≤ (restoreRetryBudgetLedger snapshot).units then
-      Ensemble.ToBe.ConductorCore.addStopGate unknown.stopGates gate
-    else unknown.stopGates)
-  rw [hCause]
-  simp only [beq_self_eq_true]
-  exact hGate
+  simpa [restoreSelectedUnknown, hCause, Ensemble.ToBe.ConductorCore.State.stopGates,
+    List.map_map, Function.comp_def] using hGate
 
 /-- restore は選択されていない別 batch の counter を変更しない。 -/
 theorem restoreSelectedUnknownPreservesOtherBatchBudget
@@ -786,6 +779,9 @@ theorem restoreRelRecoverySelectionEligible
         (restoreSelectedUnknown snapshot).core.withAttentionAttempt none := by
     simp [step, stepRecoveryConfirm, restoreSelectedUnknown]
   rw [hRecoveryContinue]
+  have hGateMap :
+      (restoreSelectedUnknown snapshot).core.canonical.inbox.gates.map
+        Ensemble.ToBe.ConductorCore.StopGate.ofGate = [] := hNoStopGates
   simp [
     recoverySelection,
     selectionEligible,
@@ -805,7 +801,8 @@ theorem restoreRelRecoverySelectionEligible
     hRecordAttempts,
     hActiveNone,
     hStoppedFalse,
-    hNoStopGates
+    Ensemble.ToBe.ConductorCore.State.stopGates,
+    hGateMap
   ]
   intro member hMember
   exact hMemberFacts member hMember
