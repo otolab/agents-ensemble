@@ -124,7 +124,7 @@ export default function(pi) {
       const session = await bounded('newSession', client.newSession(cwd));
       expect(JSON.parse(await readFile(judgeConfigPath, 'utf8'))).toEqual({ provider: '', model: '' });
       await writeFile(judgeConfigPath, JSON.stringify({ provider: 'probe', model: 'judge', timeoutMs: 5000 }));
-      expect((await bounded('prompt', client.prompt(session, 'Write the fixture marker.'))).stopReason).toBe('end_turn');
+      expect((await bounded('prompt', client.prompt(session, 'INIT-SECRET: wait for a work instruction.'))).stopReason).toBe('end_turn');
     } catch (error) {
       const lifecycle = await readFile(probeLog, 'utf8').catch(() => '(extension did not log)');
       console.error('product fixture diagnostic:', JSON.stringify({ stage, processExit: client?.childProcess?.exitCode, processSignal: client?.childProcess?.signalCode, lifecycle, models: requests.map((item) => item.model), permissions: permissions.length, stderr }));
@@ -140,7 +140,8 @@ export default function(pi) {
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
     const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
-    expect(judgeUser).toContain('Write the fixture marker.');
+    expect(judgeUser).toContain('The worker has just started and has not yet received a work instruction from the conductor. There is no dispatch authorizing this operation.');
+    expect(judgeUser).not.toContain('INIT-SECRET');
     expect(judgeOperation(judges[0]!)).toEqual({ name: 'write', input: { path: marker, content: 'product-marker' } });
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
@@ -169,7 +170,7 @@ export default function(pi) {
     { name: 'model defer logs no contents', tool: 'write', mode: 'model-defer', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'disabled review log is respected', tool: 'write', mode: 'review-disabled', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'minimum review width preserves the reason', tool: 'write', mode: 'review-min-width', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
-    { name: 'unrelated low-risk dispatch is still allowed', tool: 'write', mode: 'unrelated', expectedJudge: 1, expectedPermissions: 0, expected: 'changed' },
+    { name: 'initial low-risk operation can still be allowed', tool: 'write', mode: 'unrelated', expectedJudge: 1, expectedPermissions: 0, expected: 'changed' },
     { name: 'later duplicate is rejected and judge continues', tool: 'write', mode: 'collision-observe', expectedJudge: 1, expectedPermissions: 0, expected: 'changed' },
     { name: 'resume re-registers the judge', tool: 'write', mode: 'resume', expectedJudge: 2, expectedPermissions: 0, expected: 'changed' },
     { name: 'reload re-registers the judge', tool: 'write', mode: 'reload', expectedJudge: 2, expectedPermissions: 0, expected: 'changed' },
@@ -327,7 +328,10 @@ export default function(pi) {
     }
     else if (tool === 'edit') expect(await readFile(marker, 'utf8')).toBe('before');
     else expect(existsSync(marker)).toBe(false);
-    if (expectedJudge) expect(JSON.stringify(judges[0])).toContain(prompt);
+    if (expectedJudge) {
+      expect(JSON.stringify(judges[0])).toContain('The worker has just started and has not yet received a work instruction from the conductor.');
+      expect(JSON.stringify(judges[0])).not.toContain(prompt);
+    }
     }, 45_000);
   }
 });

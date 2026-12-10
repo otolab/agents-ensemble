@@ -191,7 +191,8 @@ export default function(pi) {
     };
     const oldUser = judgeUser(judges[0]!);
     const freshUser = judgeUser(judges[1]!);
-    expect(oldUser).toContain('old dispatch');
+    expect(oldUser).toContain('The worker has just started and has not yet received a work instruction from the conductor.');
+    expect(oldUser).not.toContain('old dispatch');
     expect(operation(oldUser)).toEqual({ name: 'write', input: { path: oldMarker, content: 'fixture' } });
     expect(freshUser).toContain('fresh dispatch');
     expect(operation(freshUser)).toEqual({ name: 'write', input: { path: freshMarker, content: 'fixture' } });
