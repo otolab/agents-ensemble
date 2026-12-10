@@ -30,7 +30,7 @@
 | shutdown / clock（inq17） | mode 付き要求と停止観測を別入力とし、mode なし旧 shutdown / clock を退役。action は停止完了ではない |
 | discard / 残存 recovery | 正規 discard 要求と matching 結果を分け、旧 item 直接変更・最後の旧 confirmation / reconnect / availability writer を退役。省略 ID から実 ID を作らない |
 
-旧名・各保証の喪失、限定された代替と隔離再現は [旧宣言索引](../../historical/ConductorCoreOriginal1127.md) と [歴史資料一覧](../../README.md#三層の外ensembletobe) を参照。詳細な進行順・当時の公理差・旧案は [段階別の歴史記録](ConductorCoreStages1127.md) に置く。そこにある過去時点の「保持」「現行」は今の保証ではない。
+旧名・各保証の喪失、限定された代替と隔離再現は [旧宣言索引](../../historical/ConductorCoreOriginal1127.md) と [歴史資料一覧](../../README.md#歴史資料historical) を参照。詳細な進行順・当時の公理差・旧案は [段階別の歴史記録](../../historical/ConductorCoreStages1127.md) に置く。そこにある過去時点の「保持」「現行」は今の保証ではない。
 
 ## 未代替と未接続
 

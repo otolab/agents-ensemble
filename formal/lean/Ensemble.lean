@@ -1,7 +1,7 @@
 import Ensemble.Flow.Properties
 import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.Flow.DispatchRecovery
-import Ensemble.ToBe.DispatchRecoveryExamples
+import Ensemble.Flow.DispatchRecoveryExamples
 import Ensemble.Flow.SessionResume
 import Ensemble.Flow.Shutdown
 import Ensemble.Flow.RetryBudget
@@ -24,6 +24,5 @@ import Ensemble.Bridges.ObservedLoss
 import Ensemble.Bridges.DelayedRetry
 import Ensemble.Bridges.FairExecutionChecks
 import Ensemble.Bridges.ReconnectRecoveryChecks
-import Ensemble.ToBe
 
 /-! # Ensemble の形式モデル -/

@@ -1,7 +1,8 @@
 /-
 Historical proof for issue #1127, against commit c6ecfa0cbbb4b68d5553fe4484d2be61df416c9b.
 This file intentionally requires the old independent fields, not the migrated State.
-See Ensemble/ToBe/ConductorCore.md for reproducible isolated build instructions.
+See historical/ConductorCoreStages1127.md (inq-8) for isolated build instructions.
+The old import below is required by that revision; this file is not a current build target.
 -/
 import Ensemble.ToBe
 
