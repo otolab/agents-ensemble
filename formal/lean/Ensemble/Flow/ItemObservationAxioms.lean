@@ -1,0 +1,24 @@
+import Ensemble.Flow.ItemObservationExamples
+
+/-! # 項目観測の例で使った公理の確認 -/
+
+#print axioms Ensemble.Flow.ItemObservationExamples.acceptanceWitness
+#print axioms Ensemble.Flow.ItemObservationExamples.acceptanceWithoutStateRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.acceptanceWithoutObservationRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.discardWitness
+#print axioms Ensemble.Flow.ItemObservationExamples.discardWithoutStateRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.discardWithoutObservationRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.retryWitness
+#print axioms Ensemble.Flow.ItemObservationExamples.retryWithoutObservationRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.retryWithoutStateRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.retryWrongKindRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.retryOutsideScope
+#print axioms Ensemble.Flow.ItemObservationExamples.completionWitness
+#print axioms Ensemble.Flow.ItemObservationExamples.acceptedCompletionWithoutRecordRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.batchCompletionCorrelation
+#print axioms Ensemble.Flow.ItemObservationExamples.batchCompletionWitness
+#print axioms Ensemble.Flow.ItemObservationExamples.completionPreserved
+#print axioms Ensemble.Flow.ItemObservationExamples.unacceptedMatchingCompletionMayStutter
+#print axioms Ensemble.Flow.ItemObservationExamples.staleCompletionMayStutter
+#print axioms Ensemble.Flow.ItemObservationExamples.uncorrelatedCompletionRejected
+#print axioms Ensemble.Flow.ItemObservationExamples.completionLossRejected

@@ -11,11 +11,23 @@
 | [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。新 view の共通型ではない。 |
 | [`RecoveryEligibility.lean`](RecoveryEligibility.lean) | 旧 view の回復 event、選択可能性と公平性の前提。 |
 | [`Properties.lean`](Properties.lean) | 旧 view における保持、解除の独立性、条件付き進行などの性質。 |
+| [`ItemObservations.lean`](ItemObservations.lean) / [`ItemObservationExamples.lean`](ItemObservationExamples.lean) | 項目の受理・破棄・watch report 再投入と attempt 完了記録の一段条件と例。 |
 | [`BatchRecovery.lean`](BatchRecovery.lean) / [`BatchRecoveryExamples.lean`](BatchRecoveryExamples.lean) | 再起動後の unknown batch を同じ ID・member で再送する relation、coverage の証明と例。[BatchRecovery.md](BatchRecovery.md) に範囲を記す。 |
 
 旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。`BatchRecoveryStep` の unknown-only source を reconnect / interrupt の経路へ重ねて課さない。
 
-削除した `ObservationConsistent` は、dispatched 節のほかに受理・破棄・再投入の観測と状態の対応も述べていた。これらの節に代わる上部の文面は、いまは無い。
+### 項目の観測と完了記録（#1163）
+
+`ItemObservations.lean` は削除した `ObservationConsistent` の dispatch 節や包括的な枠を戻さず、以下の一段の条件を独立して述べる。`Observation` は遷移の出力であり履歴ではない。完了観測は新設していない。
+
+| 性質 | 対象と限界 |
+|---|---|
+| `AcceptanceConsistent` | 新規 ID の同じ kind の pending 化と accepted が双方向に対応する。process-local な抽象 view の条件であり、inbox の保存 commit・handoff は含まない。 |
+| `PendingDiscardConsistent` | pending item の同じ kind の discarded 化と discarded が双方向に対応する。破棄の許可条件や選択済み batch 全体の破棄を規定しない。 |
+| `WatchRetryConsistent` | `WatchRetryScope` が指定する watch report の再待機と requeued が双方向に対応する。scope は事前状態・event・ID から与え、観測や事後状態から作らない。対象外には何も課さず、常に偽なら空虚に成立する。分類の根拠・網羅性と retry の経路条件は別の未検証責務であり、旧来の「同じ遷移の非 completed result」を全 workflow に課さない。 |
+| `CompletionRecordConsistent` | 既存の attempt 完了を保持し、新規記録と受理済み・相関済み completed result event を対応させる。`ResultAcceptance` は事前状態と event による外部の受理分類で、誤分類・常時偽を防ぐ実装との接続は未検証。`CorrelatedCompletedResult` は単独 send では同じ send lease、batch では同じ batch record と直近未確定 attempt を要求する。未受理や相関しない event の no-op は許す。delivery ack や provider の完了ではない。 |
+
+`ItemObservationExamples.lean` は人工的な一段 relation について、両方向の欠落、scope 外、kind 違い、相関・受理・完了保持を確かめる。これは runtime の到達性や一般的な適合証明ではない。`ItemObservationAxioms.lean` は例の公理確認用。batch 全体の保存確定と破棄は `DispatchRecovery.DiscardAfterCommit`、interrupted batch の保持・元順は同 view の `InterruptedHeld` / `ReleaseHeldInOrder` 等が扱うが、新旧 view の射影は未接続。複数の具体段を一段に写す方法、ID、受理地点、保存・実行層も未接続である。
 
 ## DispatchRecovery（#1117）
 

@@ -178,7 +178,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 出力は入力ごとの補助情報として、特に判断材料になる action / observation を挙げる。`A:` は action、`O:` は observation、`—` はその入力で effect がないことを示す。出力が条件付きであることや、実行層で実際に実行・観測されることは別問題。出力全体の独立した網羅表ではなく、同名の `send.result` なども入力とは別に数える。
 
-表中の S `ObservationConsistent` と S `NoAutomaticInputReplay` は調査時点の候補である。この 2 つは ADR 0098 / 0099 と衝突する旧規則として後に削除した。該当する行に照らせる上部の文面は、reconnect / interrupt については [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean) にあり、受理・破棄・再投入の観測についてはいまは無い。
+表中の S `ObservationConsistent` と S `NoAutomaticInputReplay` は調査時点の候補であり、後に削除した旧規則の歴史的な記録である。現在の候補は reconnect / interrupt が [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean)、項目の受理・破棄・watch report 再投入と attempt 完了記録が [`Flow/ItemObservations.lean`](Ensemble/Flow/ItemObservations.lean)。後者は旧 dispatch 節や包括枠を復活させず、batch 破棄・保存・interrupt 順序も扱わない。各候補は状態・観測・ID の射影や実行層との接続を示さない。詳細は [BRIDGE.md](BRIDGE.md#conductor-transition-core) を参照。
 
 順序欄の `2`〜`6` は親の順序との対応、`7` は上記の gate / budget 部分、`7?` は関連するが担当未確定、`外` は上記の意味での空白。複数の記号は部分ごとに異なる対応を持つことを示す。順序1は凍結と固定点であり、個々の遷移の契約化ではない。
 
@@ -186,8 +186,8 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 | 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
 |---|---|---|---|
-| `queue.arrival` | まだ: waiter との一致、queue 格納と `O: accepted`。inbox accept とは別 | S `ObservationConsistent` の受理は候補だが、受理地点が異なり射影未接続 | 外 |
-| `queue.remove` | まだ: 参照に基づく queue 除去。出力 — | S `ObservationConsistent` の項目状態は候補、除去との対応未接続 | 外 |
+| `queue.arrival` | まだ: waiter との一致、queue 格納と `O: accepted`。inbox accept とは別 | 現在の候補 `AcceptanceConsistent`。waiter 直渡しと pending 化の射影は未接続 | 外 |
+| `queue.remove` | まだ: 参照に基づく queue 除去。出力 — | `PendingDiscardConsistent` の破棄とは限らず、選択済み項目の除去にも使う。射影未接続 | 外 |
 | `tick` | 対象外と決めた: reminder の時刻・通知。まだ: `currentTime` の保持と `heldEventCount` の検証。詳細は [#1094](https://github.com/otolab/agents-ensemble/issues/1094#issuecomment-7514555254) | S `HoldExemptDelivered` は公平性を条件とする配送の規則で、時刻・通知は扱わない | 外 |
 | `session.shutdown` | 入: `shutdownRequested` の最初の mode と lease 等の保持。まだ: 現行 session からの mode 入力、上部の開始履歴・判断との対応。出力 — | H `RequestPreservesFacts`、`StartFactPreserved` | 6 |
 | `session.executionShutdownObserved` | 入: 別 flag と `A: stopExecution`。まだ: 観測と上部 view / 実行層の接続、停止完了 | H `StartFactPreserved` は関連するが、要求と実行停止観測は別 | 6 |
@@ -197,7 +197,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 | `send.abortUnsent` | まだ: matching non-inbox lease の解除。出力 — | H `StartExcludesNotInvoked` / `JudgmentNeedsEvidence` は関連するが、abort の意味・根拠との対応未接続 | 外 |
 | `send.started` | 入: `sendStarted` の matching lease、started と `O: dispatched` の data 射影。まだ: 実開始との接続・開始履歴、参照と ID | H `StartNeedsStartEvent` / `StartFactPreserved`、S `ObservationConsistent` | 3・6 |
 | `operator.send.started` | 入: `stepOperatorMarker` の non-inbox lease guard と marker 射影。これは operator の別の局所契約であり、順序3・6で追加された conductor send そのものではない。まだ: 実 agent 呼出し、Flow の実開始との接続。`O: operator.send.startMarker` は外部 receipt ではない | H `StartNeedsStartEvent`、S `ObservationConsistent` は実開始との対応未接続 | 外 |
-| `send.result` | 入: `sendResult` の matching lease 解放、結果・availability・attention、`O: send.result` の局所射影。まだ: failed / unknown の分類根拠、開始履歴・遅延結果 | H `JudgmentNeedsEvidence` / `LateObservationPreservesJudgment`、S `ObservationConsistent` | 3・6 |
+| `send.result` | 入: `sendResult` の matching lease 解放、結果・availability・attention、`O: send.result` の局所射影。まだ: failed / unknown の分類根拠、開始履歴・遅延結果 | H `JudgmentNeedsEvidence` / `LateObservationPreservesJudgment`、完了記録の候補 `CompletionRecordConsistent`。受理分類・相関・状態の射影未接続 | 3・6 |
 | `reconnect.requested` | 入: `reconnectRequested` の停止 / lease guard と `A: startReconnect`。まだ: 待機 reconnect queue・実行層 | S `ReconnectRestoresAvailability` / `ReconnectResumes` は結果・進行まで含む | 4・6 |
 | `reconnect.result` | 入: `reconnectResult` の matching lease、availability と `O: reconnect.result`。まだ: callback 相関・実行層、後続の進行 | S `ReconnectRestoresAvailability` / `ReconnectResumes` | 4 |
 | `agent.availability` | 入: `availabilityUpdated` の値更新と lease / attention 保持。まだ: 外部入力の相関・正当性と後続の進行。出力 — | S `ReconnectRestoresAvailability` / `ReconnectResumes` との射影は未接続 | 4 |
@@ -214,7 +214,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 | `dispatch.idleOperatorMessageGate` | まだ: idle message の判定と `A: idleOperatorMessageGate` | S `Eligible` は関連、idle 判定との対応未接続 | 外 |
 | `cursorBootstrap.status` | まだ: backend 固有の status 更新。出力 — | 確認範囲に直接規則なし | 外 |
 | `cursorBootstrap.check` | まだ: bootstrap 判断・pending の `A: cursorBootstrapDecision` | 確認範囲に直接規則なし | 外 |
-| `cursorBootstrap.dispatchResult` | まだ: bootstrap を含む完了結果の反映。出力 — | S `ObservationConsistent` は関連、bootstrap 判定との対応未接続 | 外 |
+| `cursorBootstrap.dispatchResult` | まだ: bootstrap を含む完了結果の反映。出力 — | `CompletionRecordConsistent` は attempt の完了記録を扱い、bootstrap 判定との対応は未接続 | 外 |
 | `issueLoop.stopCheck` | まだ: loop stop 判定と `A: issueLoopStop` | 確認範囲に loop 停止判定の直接規則なし。H は process 終了を扱わない | 外 |
 | `issueLoop.confirmationGate` | まだ: operator の確認可否による `A: issueLoopConfirmationGate` | S `RecoveryPossible` は関連、loop 停止との対応未接続 | 外 |
 | `issueLoop.driverStopCheck` | まだ: 停止・継続・worker inbox drain の `A: issueLoopDecision` | S `RecoveryPossible` / `HoldExemptDelivered` は関連、driver の判断順・進行との対応未接続 | 外 |
@@ -227,18 +227,18 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 | 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
 |---|---|---|---|
-| `inbox.accept` | 入: `stepConductor` の4集合での重複拒否と `A: persistInboxItem`。まだ: 実保存、ID の一般対応 | S `ObservationConsistent`、A88 §3。受理前要求と commit 後の観測は別 | 2 |
-| `inbox.accept.result` | 入: 分類済み item の commit 成否、pending 移動と `O: inbox.accepted`。属性不明の局所射影では commit を再生しない | S `ObservationConsistent`、A88 §3、R `HandoffPreservesOrigin`。永続化・producer との接続未済 | 外 |
+| `inbox.accept` | 入: `stepConductor` の4集合での重複拒否と `A: persistInboxItem`。まだ: 実保存、ID の一般対応 | `AcceptanceConsistent` は受理観測の候補、A88 §3。受理前要求と commit 後の観測は別 | 2 |
+| `inbox.accept.result` | 入: 分類済み item の commit 成否、pending 移動と `O: inbox.accepted`。属性不明の局所射影では commit を再生しない | `AcceptanceConsistent` は候補、A88 §3、R `HandoffPreservesOrigin`。ID・観測・永続化・producer との接続未済 | 外 |
 | `inbox.restore` | 入: 以前からある `restoreDeliveryUnknown` の単一 batch ID と notice 射影。まだ: pending・membership・tombstone・複数 batch、budget による gate 復元、外側 hold 更新。出力 — | A88 §§3–5、A91 retry budget、S `BatchRecoveryObservationConsistent` | 7・外 |
 | `inbox.batch.select` | まだ: 外側共通 gate、内側の stop gate / hold、membership と size check 開始。`A: preflightInboxBatchSize`、`O: inbox.scheduled` | A88 §§4–5 の batch / gate、S `Eligible` | 7・外 |
 | `inbox.batch.start` | 入: 以前からある `startRestartRecovery` の batch ID・attempt・notice 受け渡し。まだ: initial / operator resend、内外 gate・hold・lease、membership・budget。`A: startInboxBatchSend` | A88 §§4–5、A91 retry / 明示 resend、S `BatchRecoveryObservationConsistent` | 7・外 |
 | `inbox.send.invoked` | まだ: 外側 matching lease と started、内側 invocation / budget 更新、`O: inbox.dispatched` | A91 の保守的 budget、S `BatchRecoveryObservationConsistent`。入力と実 invocation の接続未済 | 7・外 |
 | `inbox.send.preInvocationTransientFailure` | まだ: 外側 lease 解放、内側の未 invocation guard / budget 非消費と `A: retryInboxSendBeforeInvocation` | A91 の根拠ある send 前一時失敗。根拠の取得・実 retry は未接続 | 7・外 |
-| `inbox.send.result` | まだ: 外側 matching lease・lifecycle と `O: send.result`、内側の結果不明・budget / gate・ack 要求・通知 | A91 の結果不明と budget、A88 §§3–4 の ack / recovery、H `JudgmentNeedsEvidence` | 7・外 |
+| `inbox.send.result` | まだ: 外側 matching lease・lifecycle と `O: send.result`、内側の結果不明・budget / gate・ack 要求・通知 | A91 の結果不明と budget、A88 §§3–4 の ack / recovery、H `JudgmentNeedsEvidence`、`CompletionRecordConsistent` は相関・記録の射影未接続 | 7・外 |
 | `inbox.sizePreflight.result` | まだ: size gate の設定と `A: notifyInboxOperator`。外側は内側へ委譲 | A88 §§4–5 の size preflight と停止 | 7・外 |
 | `inbox.deliveryAck.result` | まだ: ack 失敗の retry / 通知、commit 後の batch・item 除去と gate 更新。外側は内側へ委譲 | A88 §3 の delivery ack・ack-only retry | 7・外 |
 | `inbox.batch.discard` | まだ: 対象 gate / batch の検査、pending discard と `A: persistInboxBatchDiscard`。外側は内側へ委譲 | A88 §§4–5 の明示 discard と gate | 7・外 |
-| `inbox.batch.discard.result` | まだ: 保存結果、tombstone 生成・gate 解除と `O: inbox.discarded`。外側は内側へ委譲 | A88 §§4–5 の永続確定後の破棄・再取込抑止 | 7・外 |
+| `inbox.batch.discard.result` | まだ: 保存結果、tombstone 生成・gate 解除と `O: inbox.discarded`。外側は内側へ委譲 | A88 §§4–5、`DiscardAfterCommit` は batch 全体、`PendingDiscardConsistent` は pending item に限定。状態・観測の射影は未接続 | 7・外 |
 
 ### 対象外の候補（未承認）
 
