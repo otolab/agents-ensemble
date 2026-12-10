@@ -89,7 +89,7 @@ exec "$ENSEMBLE_PI_CLI_NODE" "$ENSEMBLE_PI_CLI_EXECUTABLE" -e "$ENSEMBLE_PI_SAND
         const target = user.includes('ORIGINAL FIXTURE TASK') ? original : user.includes('NEXT FIXTURE TASK') ? next : user.includes('OTHER FIXTURE TASK') ? other : undefined;
         const call = parsed.model === 'worker' && target && !finishedTool;
         const delta = parsed.model === 'judge'
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }
+          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
           : call ? { tool_calls: [{ index: 0, id: `call-${target === original ? 'original' : target === next ? 'next' : 'other'}`, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: target, content: 'fixture-marker' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: call ? null : 'stop' }] };

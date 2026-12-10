@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
 import { judgeBuiltinOperation, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
-import { JUDGE_CONFIG_MAX_BYTES, parseJudgeConfiguration } from './configuration.js';
+import { JUDGE_CONFIG_MAX_BYTES, parseJudgeConfiguration, type JudgeConfiguration } from './configuration.js';
 import { createObservationTracker } from './observation.js';
 import { projectJudgeContext } from './session-context.js';
 
@@ -47,7 +47,7 @@ function defer(log: { review(event: string, details?: Record<string, unknown>): 
 }
 
 type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
-function configuration(): { provider: string; model: string; timeoutMs: number; maxTokens: number } | undefined {
+function configuration(): JudgeConfiguration | undefined {
   try {
     const path = join(getAgentDir(), 'extensions', NAME, 'config.json');
     if (statSync(path).size > JUDGE_CONFIG_MAX_BYTES) return undefined;

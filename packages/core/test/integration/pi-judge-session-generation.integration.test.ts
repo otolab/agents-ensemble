@@ -83,7 +83,7 @@ export default function(pi) {
             : dispatch.includes('fresh dispatch') ? { id: 'fresh-id', path: freshMarker } : undefined;
         const call = !isJudge && !hasToolResult && operation;
         const delta = isJudge
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }
+          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
           : call ? { tool_calls: [{ index: 0, id: operation.id, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: operation.path, content: 'fixture' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: call ? null : 'stop' }] };
@@ -183,9 +183,9 @@ export default function(pi) {
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(2);
     const judgeUser = (request: Record<string, unknown>) =>
-      (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+      (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
     const operation = (content: string) => {
-      const match = /^### Proposed operation\n\n(.+)$/mu.exec(content);
+      const match = /^### Proposed operation\n\n```json\n(.+)\n```$/mu.exec(content);
       expect(match).not.toBeNull();
       return JSON.parse(match![1]!);
     };

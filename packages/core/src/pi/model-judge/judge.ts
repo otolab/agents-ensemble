@@ -30,6 +30,8 @@ export interface ModelJudgeOptions {
   timeoutMs?: number;
   /** Requested output token limit; provider adapters may adjust it. */
   maxTokens?: number;
+  /** Thinking level requested from Pi; omitted when unset. */
+  reasoning?: JudgeReasoning;
   signal?: AbortSignal;
   /** Trusted, caller-supplied policy additions. */
   policy?: PromptModule<JudgeContext>;
@@ -45,6 +47,12 @@ export type InvalidResponseDiagnostic =
   | { kind: 'non_stop'; stopReason: 'pending' | 'length' | 'toolUse' | 'aborted' | 'deferred' | 'unknown' }
   | { kind: 'tool_call'; stopReason: 'stop' }
   | { kind: 'invalid_verdict'; stopReason: 'stop'; failure: VerdictFailure };
+
+export const JUDGE_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type JudgeReasoning = typeof JUDGE_REASONING_LEVELS[number];
+export function validJudgeReasoning(value: unknown): value is JudgeReasoning | undefined {
+  return value === undefined || (JUDGE_REASONING_LEVELS as readonly unknown[]).includes(value);
+}
 
 export const DEFAULT_JUDGE_MAX_TOKENS = 1024;
 export const MAX_JUDGE_MAX_TOKENS = 32768;
@@ -167,7 +175,7 @@ async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptio
   }
   const timeoutMs = options.timeoutMs ?? 15_000;
   const maxTokens = options.maxTokens === undefined ? DEFAULT_JUDGE_MAX_TOKENS : options.maxTokens;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || !validJudgeMaxTokens(maxTokens)) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 || !validJudgeMaxTokens(maxTokens) || !validJudgeReasoning(options.reasoning)) {
     return { outcome: 'defer', reason: 'invalid_configuration' };
   }
   if (options.signal?.aborted) return { outcome: 'defer', reason: 'aborted' };
@@ -194,7 +202,7 @@ async function runPreparedJudge(prepared: JudgeContext, options: ModelJudgeOptio
         const message = await options.registry.streamSimple(model, {
           systemPrompt: system,
           messages: [{ role: 'user', content: user, timestamp: Date.now() }],
-        }, { signal: controller.signal, maxTokens, maxRetries: 0 }).result();
+        }, { signal: controller.signal, maxTokens, maxRetries: 0, ...(options.reasoning ? { reasoning: options.reasoning } : {}) }).result();
         if (controller.signal.aborted) return { outcome: 'defer', reason: cancelReason };
         try { onUsage?.(safeUsage(message.usage)); } catch { /* Diagnostics are best-effort. */ }
         if (message.stopReason === 'error') return { outcome: 'defer', reason: 'model_failure' };

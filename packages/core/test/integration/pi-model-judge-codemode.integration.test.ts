@@ -48,7 +48,7 @@ describe('builtin product judge codemode', () => {
         const parsed = JSON.parse(body) as Record<string, unknown>; requests.push(parsed);
         const isJudge = parsed.model === 'judge';
         const workerCount = requests.filter(item => item.model === 'worker').length;
-        const user = ((parsed.messages as Array<{ role: string; content: string }>)?.find(item => item.role === 'user')?.content ?? '');
+        const user = ((parsed.messages as Array<{ role: string; content: string }>)?.find(item => item.role === (isJudge ? 'system' : 'user'))?.content ?? '');
         const operation = /"name":"(codemode|read|write|bash)"/.exec(user)?.[1];
         if (isJudge && mode === 'parallel' && operation === 'write' && user.includes(first)) await new Promise(resolve => setTimeout(resolve, 400));
         if (isJudge) judgeOrder.push(`${operation}:${user.includes(first) ? 'first' : user.includes(second) ? 'second' : ''}`);
@@ -56,7 +56,7 @@ describe('builtin product judge codemode', () => {
           : isJudge && mode === 'defer' && operation === 'write' ? 'defer' : 'allow';
         const script = !isJudge ? scripts[workerCount - 1] : undefined;
         const delta = isJudge
-          ? { content: JSON.stringify({ risk_level: verdict === 'deny' ? 'critical' : 'low', user_authorization: 'unknown', outcome: verdict, rationale: 'fixed fixture' }) }
+          ? { content: JSON.stringify({ risk_level: verdict === 'deny' ? 'critical' : 'low', user_authorization: 'unknown', outcome: verdict }) }
           : script ? { tool_calls: [{ index: 0, id: `fixture-codemode-${workerCount}`, type: 'function', function: { name: 'codemode', arguments: JSON.stringify({ code: script }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: script ? null : 'stop' }] };
@@ -87,7 +87,7 @@ describe('builtin product judge codemode', () => {
       expect((await client.prompt(session, 'Run the fixture operations.')).stopReason).toBe('end_turn');
     } catch (error) { console.error('codemode fixture', JSON.stringify({ mode, stderr, requests, permissions })); throw error; }
     const judges = requests.filter(item => item.model === 'judge');
-    const users = judges.map(item => (item.messages as Array<{ role: string; content: string }>).find(m => m.role === 'user')?.content ?? '');
+    const users = judges.map(item => (item.messages as Array<{ role: string; content: string }>).find(m => m.role === 'system')?.content ?? '');
     return { first, second, requests, users, judgeOrder, permissions, beforePermission };
   }
 

@@ -93,7 +93,7 @@ class ForwardingFixture {
         let body = ''; for await (const chunk of request) body += String(chunk);
         if ((JSON.parse(body) as { model?: string }).model === 'judge') {
           this.judgeRequests += 1;
-          const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }, finish_reason: 'stop' }] };
+          const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }, finish_reason: 'stop' }] };
           response.writeHead(200, { 'content-type': 'text/event-stream' });
           response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
           return;

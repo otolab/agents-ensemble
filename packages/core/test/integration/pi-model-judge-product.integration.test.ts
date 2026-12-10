@@ -15,8 +15,8 @@ import type { EnsembleConfig } from '../../src/config/types.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 
 function judgeOperation(request: Record<string, unknown>): { name: string; input: Record<string, unknown> } {
-  const user = (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
-  const match = /^### Proposed operation\n\n(.+)$/mu.exec(user);
+  const user = (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
+  const match = /^### Proposed operation\n\n```json\n(.+)\n```$/mu.exec(user);
   expect(match).not.toBeNull();
   return JSON.parse(match![1]!);
 }
@@ -68,7 +68,7 @@ describe('builtin Pi model judge product wrapper', () => {
         const judge = parsed.model === 'judge';
         const first = !judge && requests.filter((item) => item.model === 'worker').length === 1;
         const delta = judge
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }
+          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
           : first ? { tool_calls: [{ index: 0, id: 'fixture-write', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: marker, content: 'product-marker' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: first ? null : 'stop' }] };
@@ -139,9 +139,9 @@ export default function(pi) {
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
-    const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
-    expect(judgeUser).toContain('The worker has just started and has not yet received a work instruction from the conductor. There is no dispatch authorizing this operation.');
-    expect(judgeUser).not.toContain('INIT-SECRET');
+    const judgeSystem = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
+    expect(judgeSystem).toContain('The worker has just started and has not yet received a work instruction from the conductor. There is no dispatch authorizing this operation.');
+    expect(judgeSystem).not.toContain('INIT-SECRET');
     expect(judgeOperation(judges[0]!)).toEqual({ name: 'write', input: { path: marker, content: 'product-marker' } });
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
@@ -236,7 +236,7 @@ export default function(pi) {
         const verdict = mode === 'deny' ? 'deny' : ['model-defer', 'review-disabled', 'review-min-width'].includes(mode) ? 'defer' : 'allow';
         const delta = judge
           ? mode === 'invalid-tool' ? { tool_calls: [{ index: 0, id: 'private-model-tool', type: 'function', function: { name: 'private-tool', arguments: '{}' } }] }
-            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', outcome: verdict, rationale: 'private-model-rationale' }) }
+            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', outcome: verdict }) }
           : first ? { tool_calls: [{ index: 0, id: mode === 'reload' || mode === 'resume' ? `fixture-${tool}-${workerCalls}` : `fixture-${tool}`, type: 'function', function: { name: tool, arguments: JSON.stringify(input) } }] }
             : { content: 'fixture complete' };
         const finishReason = first ? null : judge && (mode === 'invalid-length' || mode === 'invalid-length-min-width' || mode === 'invalid-length-disabled') ? 'length' : 'stop';
@@ -314,7 +314,7 @@ export default function(pi) {
         expect(lines.some((line) => line.event === 'permission_request.denied' && line.requestId === judgeLines[0]?.requestId)).toBe(true);
       }
       const line = JSON.stringify(judgeLines);
-      for (const secret of [prompt, marker, 'private-model-rationale', 'private-invalid-model-response', 'private-model-tool', 'fixture-write']) expect(line).not.toContain(secret);
+      for (const secret of [prompt, marker, 'private-invalid-model-response', 'private-model-tool', 'fixture-write']) expect(line).not.toContain(secret);
     }
     if (mode === 'reload' || mode === 'resume') {
       expect(judgeOperation(judges[0]!).input.path).toBe(marker);
