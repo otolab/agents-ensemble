@@ -16,7 +16,7 @@
 | [Ensemble/Bridges/Composition.md](Ensemble/Bridges/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
 | [Ensemble/Bridges/OperatorDispatch.md](Ensemble/Bridges/OperatorDispatch.md) | operator-agent の限定実行モデル |
 | [Ensemble/Bridges/DispatchMigration.md](Ensemble/Bridges/DispatchMigration.md) | dispatch モデルの移行記録と未接続 |
-| [Ensemble/ToBe/ConductorCore.md](Ensemble/ToBe/ConductorCore.md) | conductor core の草案と Flow 性質の対応 |
+| [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の草案と Flow 性質の対応 |
 
 リポジトリ側の文書：
 
@@ -52,6 +52,7 @@
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
 | `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
+| `DispatchRecoveryExamples.lean` | reconnect / interrupt の有限例・負例 | 後 | #1117 #1149 |
 | `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |
 | `SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `Shutdown.lean` | shutdown と dispatch の性質 | 後 | #1073 |
@@ -65,6 +66,7 @@
 |---|---|---|
 | [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 | #955 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
+| [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の現行構成・承認済み変更 | #897 #1127 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
 | `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
@@ -90,29 +92,28 @@
 
 ファイルの内訳は [Packages/README.md](Packages/README.md)、保証の範囲は [BRIDGE.md](BRIDGE.md)。
 
-### 三層の外：`Ensemble/ToBe/`
+### 歴史資料：`historical/`
 
-将来上部案の例と、移行過程の歴史資料。歴史資料は現行モデルへ import しない。
+移行過程の歴史資料。現行モデルへ import しない。
 
 | 置き場 | 役割 | 時期 | Issue |
 |---|---|---|---|
-| [ConductorCore.md](Ensemble/ToBe/ConductorCore.md) / [段階記録](Ensemble/ToBe/ConductorCoreStages1127.md) | 現行構成・承認済み変更／旧段階の履歴 | 前 | #897 #1127 |
+| [historical/ConductorCoreStages1127.md](historical/ConductorCoreStages1127.md) | conductor core の旧段階の履歴 | 前 | #897 #1127 |
 | [historical/ConductorCoreOriginal1127.md](historical/ConductorCoreOriginal1127.md) | 元 6,119 行の132定理の旧名・行番号・現行／退役索引 | 後 | #1127 |
 | [historical/ConductorRestoreGateTrace1128.md](historical/ConductorRestoreGateTrace1128.md) | 旧 restore / gate trace の134宣言と、現行配置・変更・退役の対応 | 後 | #1128 |
-| `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](Ensemble/ToBe/ConductorCoreStages1127.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
+| `historical/AttentionInvariant1127.lean` | 旧二欄の到達可能整合性。移管前 revision で検査（[再現方法](historical/ConductorCoreStages1127.md#inq-8-attention-一欄化と旧保証の限定)） | 後 | #1127 |
 | `historical/RestoreInvariant1127.md` | 退役した仮想 restore の保証・範囲と隔離再現。現行実行モデルではない | 後 | #1127 |
 | `historical/SelectionInvariant1127.md` | 退役した旧 schedule / selector の保証・保持部分と隔離再現 | 後 | #1127 |
 | `historical/HistoryInvariant1127.md` | 退役した旧 start / history 欄・writer・定理の一覧と隔離再現 | 後 | #1127 |
 | `historical/ShutdownInvariant1127.md` | 退役した旧 shutdown / tick の保証・正規部分代替と隔離再現 | 後 | #1127 |
 | `historical/DiscardInvariant1127.md` | 旧 item discard と items の退役・比較入力 | 後 | #1127 |
 | `historical/LegacyReducerInvariant1127.md` | 最後の旧 reducer・入力・writer と依存定理の退役・正規部分代替 | 後 | #1127 |
-| `ToBe/DispatchRecoveryExamples.lean` | reconnect / interrupt の例 | 後 | #1117 |
 
 ### 入口と設定
 
 | ファイル | 役割 |
 |---|---|
-| `Ensemble.lean`、`Ensemble/ToBe.lean` | 入口 |
+| `Ensemble.lean` | 入口 |
 | `lakefile.toml`、`lean-toolchain` | Lake 設定と版の固定 |
 
 ## よく使うもの

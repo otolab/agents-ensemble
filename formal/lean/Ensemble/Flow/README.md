@@ -21,7 +21,9 @@
 
 [`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した稼働中 view の性質と、保存済み状態を前提とする restart 関係で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。保存成功、電源断耐久性、根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
 
-[`../ToBe/DispatchRecoveryExamples.lean`](../ToBe/DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`earlyReleaseReinterruptTrace` は先行解除・再中断・元順の統合、`queuedInterruptCanPrecedeA` は interrupt 入力も ready 列にある場合の優先、`bothArriveWhileCancelWaiting` は待機中に B/C が到着し同一 operator batch にまとめられる一例。`earlyBarrierBlocksA`、`earlyBarrierCannotVanish`、`earlyConfirmationCannotResetHold` 等は上部述語の負例である。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
+[`DispatchRecoveryExamples.lean`](DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`earlyReleaseReinterruptTrace` は先行解除・再中断・元順の統合、`queuedInterruptCanPrecedeA` は interrupt 入力も ready 列にある場合の優先、`bothArriveWhileCancelWaiting` は待機中に B/C が到着し同一 operator batch にまとめられる一例。`earlyBarrierBlocksA`、`earlyBarrierCannotVanish`、`earlyConfirmationCannotResetHold` 等は上部述語の負例である。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
+
+`DispatchRecoveryExamples.lean` は定理の完全修飾名との互換性を保つため、移動前の `Ensemble.ToBe.DispatchRecoveryExamples` 名前空間を維持している。
 
 レビュー R1〜R4 への対応は以下の上部条件と局所例で確認する。例が上部全条件を同時に満たす一般証明ではない。
 

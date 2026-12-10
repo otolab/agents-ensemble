@@ -18,6 +18,6 @@
 
 比較 `comparisonPending_iff_projected` は引数を明示 `FlowComparison` のみに変更し、`projectBatchLedgerState` に対する純粋等式として残す。`StopGate` 語彙往復、明示 item lookup の `selectionMembers` / ID 定理、明示 `BatchRecord` と source に関する Shared / Flow 局所定理、before-start identity / count / key 候補は保持。未知 kind は補わず、実受理・source・freshness・全履歴・保存成功を導かない。
 
-旧 history / allocator / arrival / selection / restore / shutdown / discard 等の別段階の旧名は `HistoryInvariant1127.md`、`SelectionInvariant1127.md`、`RestoreInvariant1127.md`、`ShutdownInvariant1127.md`、`DiscardInvariant1127.md` と `Ensemble/ToBe/ConductorCore.md` に記録。正規の mode 付き停止要求と execution 停止観測は別であり、session caller 接続、停止完了、未分類 accept reservation 完了、正規履歴の完全性・restart 越し freshness、TS / Lean の一般同値は未検証。
+旧 history / allocator / arrival / selection / restore / shutdown / discard 等の別段階の旧名は `HistoryInvariant1127.md`、`SelectionInvariant1127.md`、`RestoreInvariant1127.md`、`ShutdownInvariant1127.md`、`DiscardInvariant1127.md` と `Ensemble/Bridges/ConductorCore.md` に記録。正規の mode 付き停止要求と execution 停止観測は別であり、session caller 接続、停止完了、未分類 accept reservation 完了、正規履歴の完全性・restart 越し freshness、TS / Lean の一般同値は未検証。
 
 旧 revision の再現: repository root で `git archive bd3b24f7 formal/lean | tar -x -C <temp>`、その `formal/lean` で `lake build --wfail` と `lake env lean Ensemble/ToBe/ConductorCoreAxioms.lean`。これは旧 Lean の再現であり runtime 到達ではない。
