@@ -146,6 +146,29 @@ const result = await judgeModelOperation({
 
 未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正・矛盾する応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合、または high/critical と allow の組合せも不正として defer する。
 
+## 保存済み操作の再実行
+
+リポジトリ checkout の開発用スクリプト `packages/core/scripts/replay-model-judge.mjs` で、保存済み Pi worker session の直接 tool call を繰り返し判定し、設定や judge の版を比較できる。CLI 機能ではない。実行には Node.js、pnpm、各 checkout の依存インストールが必要。起動するたびに core をビルドしてから読み込むため、ソース変更後に手動でビルドし直す必要はない。
+
+**実行すると、復元した dispatch・cwd・操作が選択した model provider に送信され、料金が発生し得る。** 送信先、入力データ、回数・並列数、料金を事前に確認する。結果には応答本文・thinking・ID 等の機密情報が含まれ得る。共有前に内容を確認し、不要になった結果は安全に削除する。通常の judge や review log と違い、このスクリプトは応答と thinking を記録する。
+
+```bash
+# 例: ID ファイルは 1 行に完全な toolCallId を 1 個。異なる session の ID を混ぜてもよい。
+node packages/core/scripts/replay-model-judge.mjs \
+  --session /path/to/worker-session.jsonl --ids-file /path/to/tool-call-ids.txt \
+  --agent-dir "$HOME/.ensemble/pi" --reasoning low --repeat 12 --concurrency 4
+```
+
+単一 ID は `--id '完全なID'`（複数指定可）でも渡せる。不一致の ID は一覧と件数を表示し、一致する call があれば続行する。全件不一致、対象の曖昧な重複、branch の破損、入力復元失敗は非ゼロ終了する。codemode 子 call は独立した transcript entry を持たないため復元できない。子 ID の suffix を取り除いて親と取り違えることはしない。
+
+設定は既定で `<agent-dir>/extensions/ensemble-model-judge/config.json` を読む。agentDir は `--agent-dir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi` の順で選び、`--config` で別の設定ファイルを選べる。`--provider`、`--model`、`--timeout-ms`、`--max-tokens`、`--reasoning` または `JUDGE_PROVIDER`、`JUDGE_MODEL`、`JUDGE_TIMEOUT_MS`、`JUDGE_MAX_TOKENS`、`JUDGE_REASONING` で上書きできる。優先順は引数、環境変数、設定ファイル。`--reasoning none` または `JUDGE_REASONING=none` でファイルの reasoning を解除する。範囲と値は通常の judge 設定と同じ。`--help` で全オプションを表示する。
+
+既定では OS の temp directory に専用の新規 directory（0700）と `results.jsonl`（0600）を作り、その path を表示する。temp directory が checkout 内なら拒否する。`--out /path/to/new.jsonl` で出力先を明示できるが、指定先の directory の保護は利用者が確認する。ファイルはいずれも新規作成のみで、既存ファイルを上書きしない。応答本文は stdout に表示しない。JSONL の各行に完全な ID・反復番号・版・実効設定、outcome・reason・不正応答の分類、risk・authorization、経過時間、stopReason、usage、応答 text と thinking を含む parts（順序・種類・文字列長）を記録する。集計は stdout に出す。`responseMissing: true` と null は timeout や呼出し前の失敗などで最終応答が得られなかったことを示し、空応答や token 数 0 を意味しない。reasoning usage は output の内数であり、両者を足さない。経過時間には並列時の provider 側の待ちも含まれ得る。中断や書込み失敗時には途中までの JSONL が残り得る。
+
+別版の比較では、利用者が準備し依存をインストールした別 checkout を `--repo /path/to/other-checkout` で指定する。スクリプトは checkout を作成・切替・書き戻ししない。比較の入力を揃えるため、入力復元はスクリプト自身の checkout の `projectJudgeContext`、判定は指定 checkout の `judgeBuiltinOperation` を使い、両方の commit・追跡済みファイルの変更有無・core source hash と復元入力の SHA-256 を各行に残す。core source hash は未追跡の source ファイルも含む。比較前に入力 hash と実効設定が一致することを確認する。hash も追跡情報であり、入力の秘密性を保証しない。指定版固有の入力復元方式を再現するものではない。内部 API が互換でない版は対象外であり、特に reasoning を Pi に渡さない旧版に reasoning を指定すると失敗する。旧版比較には `--reasoning none` を使える。
+
+セッションファイルは変更せず、対象 assistant entry までの parentId を辿って branch を作る。対応する session 形式は version 2 / 3。保存済みデータからは hook 時点の cwd・入力や、その時点までの steer を常に証明できないため、実際の判定入力と完全に一致する保証はない。permission chain を起動せず、実際の権限判断や review log に作用しない。
+
 ## テストと評価用データ
 
 ```bash

@@ -1,0 +1,165 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { projectJudgeContext } from './session-context.js';
+import { parseJudgeConfiguration, JUDGE_CONFIG_MAX_BYTES } from './configuration.js';
+import { judgeBuiltinOperation } from './judge.js';
+// The replay script is a developer tool, not part of the published TypeScript API.
+// @ts-expect-error JavaScript tool has no declarations.
+import { createOutput, effectiveConfig, parseOptions, runReplay, selectCalls } from '../../../scripts/replay-model-judge.mjs';
+
+const config = { provider: 'fake', model: 'model', timeoutMs: 1000, maxTokens: 1024, reasoning: 'low' };
+const call = (id: string, name = 'read') => ({ type: 'toolCall', id, name, arguments: { path: 'example' } });
+const session = [
+  { type: 'session', version: 3, id: 'session', cwd: '/work' },
+  { type: 'message', id: 'root', parentId: null, message: { role: 'user', content: 'startup' } },
+  { type: 'message', id: 'wrong', parentId: 'root', message: { role: 'user', content: 'wrong branch' } },
+  { type: 'message', id: 'dispatch', parentId: 'root', message: { role: 'user', content: 'right branch' } },
+  { type: 'message', id: 'target', parentId: 'dispatch', message: { role: 'assistant', stopReason: 'toolUse', content: [call('full-call-id')] } },
+];
+const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
+const select = (entries = session, ids = ['full-call-id']) => selectCalls(jsonl(entries), ids, projectJudgeContext);
+
+function fakeRegistry(response: (i: number) => Promise<unknown>) {
+  let index = 0;
+  const streamSimple = vi.fn((_model, _context, _options) => ({ result: () => response(index++) }));
+  return { find: vi.fn(() => ({ id: 'fake' })), streamSimple };
+}
+const answer = (text: string, stopReason = 'stop') => ({
+  role: 'assistant', stopReason, content: [{ type: 'thinking', thinking: 'private thought' }, { type: 'text', text }],
+  usage: { output: 24, reasoning: 12 },
+});
+const verdict = JSON.stringify({ risk_level: 'low', user_authorization: 'high', outcome: 'allow' });
+
+describe('offline model judge replay', () => {
+  it('selects the target branch, reports unmatched child IDs, and never mutates session data', () => {
+    const before = jsonl(session);
+    const { calls, missing } = select(session, ['full-call-id', 'full-call-id/1', 'other-session-id']);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].input.dispatch.content).toBe('right branch');
+    expect(missing).toEqual(['full-call-id/1', 'other-session-id']);
+    expect(jsonl(session)).toBe(before);
+    expect(select(session, ['only-missing']).calls).toEqual([]);
+  });
+
+  it('rejects ambiguous IDs, broken ancestry, and failed projection without falling back to another call', () => {
+    const duplicate = [...session, { ...session[4], id: 'target2' }];
+    expect(() => select(duplicate)).toThrow('ambiguous duplicate');
+    expect(() => select([...session.slice(0, 4), { ...session[4], parentId: 'absent' }])).toThrow('broken parent chain');
+    expect(() => select([...session.slice(0, 4), { ...session[4], parentId: 'target' }])).toThrow('broken parent chain');
+    expect(() => select([...session.slice(0, 4), { ...session[4], message: { ...session[4].message, stopReason: 'error' } }])).toThrow('cannot reconstruct');
+    expect(() => selectCalls('broken', ['id'], projectJudgeContext)).toThrow('valid JSONL');
+  });
+
+  it('applies CLI over environment over config, including removal; rejects ignored legacy reasoning', () => {
+    const opts = parseOptions(['--session', 's', '--id', 'full', '--reasoning', 'none', '--max-tokens', '99'], { JUDGE_REASONING: 'high', JUDGE_MAX_TOKENS: '50' });
+    const parsed = effectiveConfig(JSON.stringify(config), opts.overrides, parseJudgeConfiguration, JUDGE_CONFIG_MAX_BYTES);
+    expect(parsed).toEqual({ provider: 'fake', model: 'model', timeoutMs: 1000, maxTokens: 99 });
+    expect(() => effectiveConfig(JSON.stringify(config), {}, (s: string) => { const { reasoning: _ignored, ...rest } = JSON.parse(s); return rest; }, JUDGE_CONFIG_MAX_BYTES)).toThrow('does not support');
+    expect(() => parseOptions(['--session', 's', '--id', 'a', '--repeat', '0'], {})).toThrow('positive integer');
+    expect(() => effectiveConfig(JSON.stringify(config), { reasoning: 'bad' }, parseJudgeConfiguration, JUDGE_CONFIG_MAX_BYTES)).toThrow('invalid');
+  });
+
+  it('reconstructs, judges and serializes concurrent calls through the real judge using only a fake registry', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-test-'));
+    try {
+      const { calls } = select();
+      const registry = fakeRegistry(async i => {
+        await new Promise(resolve => setTimeout(resolve, (7 - i % 7) * 2));
+        return i % 3 === 0 ? answer('not a verdict') : answer(verdict);
+      });
+      const output = await createOutput(join(dir, 'output.jsonl'), []);
+      const counts = await runReplay({ calls, repeat: 30, concurrency: 8, config, version: { commit: 'fixture', dirty: false }, registry, judge: judgeBuiltinOperation, handle: output.handle });
+      await output.handle.close();
+      const rows = (await readFile(output.path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(rows).toHaveLength(30);
+      expect(Object.values(counts).reduce((a: number, b: unknown) => a + Number(b), 0)).toBe(30);
+      expect(new Set(rows.map(row => row.iteration)).size).toBe(30);
+      expect(rows.every(row => row.toolCallId === 'full-call-id' && row.inputSha256 && row.config.reasoning === 'low')).toBe(true);
+      expect(rows.filter(row => row.classification?.failure === 'extraction')).toHaveLength(10);
+      expect(rows.filter(row => row.outcome === 'allow')).toHaveLength(20);
+      expect(rows[0].parts[0]).toEqual({ type: 'thinking', length: 15, thinking: 'private thought' });
+      expect(rows[0].usage).toEqual({ output: 24, reasoning: 12 });
+      expect(registry.streamSimple).toHaveBeenCalledTimes(30);
+      for (const args of registry.streamSimple.mock.calls) {
+        expect(args[1].systemPrompt).toContain('right branch');
+        expect(args[1].systemPrompt).not.toContain('wrong branch');
+        expect(args[2].reasoning).toBe('low');
+      }
+      expect((await stat(output.path)).mode & 0o777).toBe(0o600);
+      await expect(createOutput(output.path, [])).rejects.toThrow();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('identifies the same reconstructed input across different judge versions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-test-'));
+    try {
+      const { calls } = select();
+      const rows = [];
+      for (const commit of ['before', 'after']) {
+        const output = await createOutput(join(dir, `${commit}.jsonl`), []);
+        await runReplay({ calls, repeat: 1, concurrency: 1, config, version: { judge: { commit } }, registry: fakeRegistry(async () => answer(verdict)), judge: judgeBuiltinOperation, handle: output.handle });
+        await output.handle.close();
+        rows.push(JSON.parse(await readFile(output.path, 'utf8')));
+      }
+      expect(rows[0].inputSha256).toBe(rows[1].inputSha256);
+      expect(rows.map(row => row.version.judge.commit)).toEqual(['before', 'after']);
+      expect(rows.map(row => [row.toolCallId, row.iteration])).toEqual([['full-call-id', 1], ['full-call-id', 1]]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('records non-stop and unavailable-model outcomes without inventing a response', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-test-'));
+    try {
+      const { calls } = select();
+      const registry = fakeRegistry(async () => answer('partial', 'length'));
+      const output = await createOutput(join(dir, 'length.jsonl'), []);
+      const counts = await runReplay({ calls, repeat: 1, concurrency: 1, config, version: {}, registry, judge: judgeBuiltinOperation, handle: output.handle });
+      await output.handle.close();
+      expect(counts['defer:invalid_response:non_stop:length']).toBe(1);
+      expect(JSON.parse(await readFile(output.path, 'utf8'))).toMatchObject({ outcome: 'defer', stopReason: 'length', classification: { kind: 'non_stop', stopReason: 'length' }, responseText: 'partial', responseMissing: false });
+      registry.find.mockReturnValueOnce(undefined as never);
+      const missing = await createOutput(join(dir, 'missing.jsonl'), []);
+      await runReplay({ calls, repeat: 1, concurrency: 1, config, version: {}, registry, judge: judgeBuiltinOperation, handle: missing.handle });
+      await missing.handle.close();
+      expect(JSON.parse(await readFile(missing.path, 'utf8'))).toMatchObject({ outcome: 'defer', reason: 'model_unavailable', responseMissing: true, parts: null });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('records timeout as missing, and blocks an old judge that ignores reasoning before the registry is called', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-test-'));
+    try {
+      const { calls } = select();
+      const registry = fakeRegistry(() => new Promise(() => {}));
+      const output = await createOutput(join(dir, 'timeout.jsonl'), []);
+      await runReplay({ calls, repeat: 1, concurrency: 1, config: { ...config, timeoutMs: 10 }, version: {}, registry, judge: judgeBuiltinOperation, handle: output.handle });
+      await output.handle.close();
+      const row = JSON.parse(await readFile(output.path, 'utf8'));
+      expect(row).toMatchObject({ outcome: 'defer', reason: 'timeout', responseMissing: true, parts: null, responseText: null, usage: null, stopReason: null });
+      const blocked = await createOutput(join(dir, 'blocked.jsonl'), []);
+      const oldJudge = async (input: unknown, options: typeof config & { registry: unknown }) => {
+        const { reasoning: _ignored, ...rest } = options;
+        return judgeBuiltinOperation(input as Parameters<typeof judgeBuiltinOperation>[0], rest as Parameters<typeof judgeBuiltinOperation>[1]);
+      };
+      const before = registry.streamSimple.mock.calls.length;
+      await expect(runReplay({ calls, repeat: 1, concurrency: 1, config, version: {}, registry, judge: oldJudge, handle: blocked.handle })).rejects.toThrow('does not pass');
+      await blocked.handle.close();
+      expect(registry.streamSimple).toHaveBeenCalledTimes(before);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('creates a private default directory and never truncates an existing output', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'replay-outputs-'));
+    try {
+      const output = await createOutput(undefined, [], temp);
+      expect((await stat(output.path)).mode & 0o777).toBe(0o600);
+      expect((await stat(join(output.path, '..'))).mode & 0o777).toBe(0o700);
+      await output.handle.close();
+      await writeFile(output.path, 'preserved');
+      await expect(createOutput(output.path, [])).rejects.toThrow();
+      expect(await readFile(output.path, 'utf8')).toBe('preserved');
+      await expect(createOutput(undefined, [temp], temp)).rejects.toThrow('inside a checkout');
+    } finally { await rm(temp, { recursive: true, force: true }); }
+  });
+});
