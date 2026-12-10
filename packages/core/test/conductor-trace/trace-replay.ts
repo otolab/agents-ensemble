@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { createConductorCoreState, stepConductorCore, createConductorInboxCoreState, stepConductorInboxCore, encodeBoundaryValue, decodeBoundaryValue } from '../../src/conductor/transition-core/index.js';
 import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition, ConductorInboxCoreEvent } from '../../src/conductor/transition-core/index.js';
 import { projectInboxBudget } from './trace-inbox-budget.js';
+import { IdentityMap, attemptId, itemId, batchId, holdRefId, holdRefNat, validateIdentityTable, validateInputIdentityStrings, type HoldRef } from './trace-identities.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
 export const ROOT = resolve(import.meta.dirname, '../../../../');
@@ -74,15 +75,14 @@ export function readFixture(path = FIXTURE): Fixture {
     if (c.projection !== 'conductor' && c.projection !== 'inbox' && c.projection !== 'inboxBudget') throw new Error(`${c.id}: invalid projection`);
     object(c.initial, `${c.id}.initial`);
     object(c.ids, `${c.id}.ids`);
-    const values = Object.values(c.ids);
-    if (values.some(v => !Number.isSafeInteger(v) || (v as number) < 0) || new Set(values).size !== values.length) {
-      throw new Error(`${c.id}: ID mapping must be injective natural numbers`);
-    }
+    try { validateIdentityTable(c.ids); validateInputIdentityStrings(c.initial); }
+    catch (error) { throw new Error(`${c.id}: ${error instanceof Error ? error.message : String(error)}`); }
     array(c.steps, `${c.id}.steps`);
     if (!c.steps.length) throw new Error(`${c.id}: empty trace`);
     for (const step of c.steps) {
       object(step, 'step'); object(step.event, 'event');
       if (typeof step.event.type !== 'string' || !step.event.type) throw new Error('missing event type');
+      validateInputIdentityStrings(step.event);
       const expected = decodeBoundaryValue(step.expected);
       object(expected, 'expected');
       object(expected.state, 'expected.state');
@@ -112,22 +112,16 @@ export function checkManifest(path = MANIFEST): void {
   }
 }
 
-function id(ids: Record<string, number>, key: string): number {
-  if (!Object.hasOwn(ids, key)) throw new Error(`missing fixture ID mapping for ${key}`);
-  return ids[key]!;
-}
-
 /** Reference IDs are fixture-local; equal values are not treated as identical objects. */
-function holdReferenceMap(c: TraceCase): WeakMap<object, number> | undefined {
+function holdReferenceMap(c: TraceCase): WeakMap<object, HoldRef> | undefined {
   if (!c.holdRefs) return undefined;
   const refs = c.holdRefs;
-  const byObject = new WeakMap<object, number>();
-  const byId = new Map<number, object>();
+  const byObject = new WeakMap<object, HoldRef>();
+  const byId = new Map<HoldRef, object>();
   const register = (items: readonly object[], ids: number[]) => {
     if (items.length !== ids.length) throw new Error('hold reference count mismatch');
     items.forEach((item, i) => {
-      const value = ids[i]!;
-      nat(value, 'hold reference');
+      const value = holdRefId(ids[i]!);
       if ((byObject.has(item) && byObject.get(item) !== value) || (byId.has(value) && byId.get(value) !== item)) {
         throw new Error('hold reference correspondence is not injective');
       }
@@ -157,10 +151,10 @@ function holdInitialMappable(c: TraceCase): boolean {
     [...(c.initial.queue ?? []), ...(c.initial.heldEvents ?? [])].every(item => supportedHoldKinds.has(item.type));
 }
 
-function holdRef(refs: WeakMap<object, number>, item: object): number {
+function holdRef(refs: WeakMap<object, HoldRef>, item: object): number {
   const value = refs.get(item);
   if (value === undefined) throw new Error('unmapped hold object reference');
-  return value;
+  return holdRefNat(value);
 }
 
 /** D is computed from input state, never from the TS selection result. */
@@ -187,25 +181,26 @@ function allHeldDomain(state: ConductorCoreState, event: ConductorCoreEvent): bo
 
 /** Project only fields represented by the current lower contract. */
 export function project(c: TraceCase, event: ConductorCoreEvent, result: ConductorCoreTransition,
-  refs?: WeakMap<object, number>): { state: Json; effects: Json } | undefined {
+  refs?: WeakMap<object, HoldRef>): { state: Json; effects: Json } | undefined {
   const state = result.state;
+  const ids = new IdentityMap(c.ids);
   if (c.projection === 'conductor') {
     if (state.lease?.kind === 'send' && !('payload' in state.lease)) return undefined;
     const effects: Json[] = [];
     for (const effect of result.effects) {
       if (effect.kind === 'action' && effect.action.type === 'startSend') {
-        effects.push({ type: 'startSend', attempt: id(c.ids, effect.action.attemptId), payload: json(effect.action.payload) });
+        effects.push({ type: 'startSend', attempt: ids.attempt(attemptId(effect.action.attemptId)), payload: json(effect.action.payload) });
       } else if (effect.kind === 'action' && effect.action.type === 'startReconnect') {
-        effects.push({ type: 'startReconnect', attempt: id(c.ids, effect.action.attemptId) });
+        effects.push({ type: 'startReconnect', attempt: ids.attempt(attemptId(effect.action.attemptId)) });
       } else if (effect.kind === 'action' && effect.action.type === 'stopExecution') {
         effects.push({ type: 'stopExecution' });
       } else if (effect.kind === 'observation' && effect.observation.type === 'reconnect.result') {
-        effects.push({ type: 'reconnect.result', attempt: id(c.ids, effect.observation.attemptId), succeeded: effect.observation.succeeded });
+        effects.push({ type: 'reconnect.result', attempt: ids.attempt(attemptId(effect.observation.attemptId)), succeeded: effect.observation.succeeded });
       } else if (effect.kind === 'observation' && effect.observation.type === 'dispatched') {
-        effects.push({ type: 'dispatched', attempt: id(c.ids, effect.observation.attemptId),
+        effects.push({ type: 'dispatched', attempt: ids.attempt(attemptId(effect.observation.attemptId)),
           data: json({ sourceKey: effect.observation.sourceKey, events: effect.observation.events }) });
       } else if (effect.kind === 'observation' && effect.observation.type === 'send.result') {
-        effects.push({ type: 'send.result', attempt: id(c.ids, effect.observation.attemptId),
+        effects.push({ type: 'send.result', attempt: ids.attempt(attemptId(effect.observation.attemptId)),
           completed: effect.observation.completed, failureClass: effect.observation.failureClass ?? null });
       } else if (refs && effect.kind === 'action' && effect.action.type === 'dispatchHoldChanged') {
         effects.push({ type: 'holdChanged', status: effect.action.status, enabled: effect.action.hold,
@@ -223,11 +218,11 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
     return {
       state: {
         lease: !state.lease ? null : state.lease.kind === 'reconnect'
-          ? { kind: 'reconnect', attempt: id(c.ids, state.lease.attemptId) }
-          : { attempt: id(c.ids, state.lease.attemptId), payload: json(state.lease.payload) },
+          ? { kind: 'reconnect', attempt: ids.attempt(attemptId(state.lease.attemptId)) }
+          : { attempt: ids.attempt(attemptId(state.lease.attemptId)), payload: json(state.lease.payload) },
         agentAvailable: state.agentAvailable,
-        attentionAttempt: state.attentionAttemptId === undefined ? null : id(c.ids, state.attentionAttemptId),
-        started: state.sendStartedAttemptId === undefined ? null : id(c.ids, state.sendStartedAttemptId),
+        attentionAttempt: state.attentionAttemptId === undefined ? null : ids.attempt(attemptId(state.attentionAttemptId)),
+        started: state.sendStartedAttemptId === undefined ? null : ids.attempt(attemptId(state.sendStartedAttemptId)),
         lastFailureClass: state.lastFailureClass ?? null,
         shutdown: state.shutdownMode !== undefined || state.executionShutdownObserved === true,
         shutdownMode: state.shutdownMode ?? null,
@@ -249,22 +244,22 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
     const effects: Json[] = [];
     for (const effect of result.effects) {
       if (effect.kind !== 'action' || effect.action.type !== 'startInboxBatchSend') return undefined;
-      effects.push({ type: 'startInboxBatchSend', batch: id(c.ids, effect.action.batchId),
-        attempt: id(c.ids, effect.action.attemptId), notice: effect.action.processResumeNotice === undefined ? null : json(effect.action.processResumeNotice) });
+      effects.push({ type: 'startInboxBatchSend', batch: ids.batch(batchId(effect.action.batchId)),
+        attempt: ids.attempt(attemptId(effect.action.attemptId)), notice: effect.action.processResumeNotice === undefined ? null : json(effect.action.processResumeNotice) });
     }
-    return { state: { deliveryUnknownBatch: { id: id(c.ids, batch.id),
+    return { state: { deliveryUnknownBatch: { id: ids.batch(batchId(batch.id)),
       notice: batch.processResumeNotice === undefined ? null : json(batch.processResumeNotice) } }, effects };
   }
   // Compare the four ID sources, not just the resulting accept actions.
-  const item = (i: (typeof inbox.pendingItems)[number]): Json => ({ id: id(c.ids, i.id), payload: json(i.payload) });
+  const item = (i: (typeof inbox.pendingItems)[number]): Json => ({ id: ids.item(itemId(i.id)), payload: json(i.payload) });
   const effects: Json[] = [];
   for (const effect of result.effects) {
     if (effect.kind !== 'action' || effect.action.type !== 'persistInboxItem') return undefined;
     effects.push({ type: 'persistInboxItem', item: item(effect.action.item) });
   }
   return { state: { pendingAcceptances: inbox.pendingAcceptances.map(item), pendingItems: inbox.pendingItems.map(item),
-    discardedItemIds: inbox.discardedItemIds.map(itemId => id(c.ids, itemId)),
-    batches: inbox.batches.map(batch => batch.itemIds.map(itemId => id(c.ids, itemId))) }, effects };
+    discardedItemIds: inbox.discardedItemIds.map(value => ids.item(itemId(value))),
+    batches: inbox.batches.map(batch => batch.itemIds.map(value => ids.item(itemId(value)))) }, effects };
 }
 
 function keys(value: Record<string, unknown>, required: string[], context: string): void {
@@ -529,6 +524,7 @@ export function observe(fixture: Fixture, lean?: LeanResult,
       continue;
     }
     const refs = holdReferenceMap(c);
+    const ids = new IdentityMap(c.ids);
     let state = createConductorCoreState(c.initial);
     const initialProjectionLost = !holdInitialMappable(c);
     let projectionLost = initialProjectionLost;
@@ -559,7 +555,7 @@ export function observe(fixture: Fixture, lean?: LeanResult,
       // Use emitted observations, not a second implementation of reducer guards.
       for (const effect of transition.effects) {
         if (effect.kind === 'observation' && effect.observation.type === 'send.result' && c.projection === 'conductor') {
-          lastObservedResult = { attempt: id(c.ids, effect.observation.attemptId), completed: effect.observation.completed };
+          lastObservedResult = { attempt: ids.attempt(attemptId(effect.observation.attemptId)), completed: effect.observation.completed };
         }
       }
       const actual = json(encodeBoundaryValue(transition));

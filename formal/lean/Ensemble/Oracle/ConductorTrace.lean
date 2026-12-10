@@ -1,6 +1,7 @@
 import Lean
 import core.src.conductor.«transition-core».Contract
 import Ensemble.Oracle.InboxBudgetTrace
+import Ensemble.Oracle.TraceIdentity
 
 /-!
 既存下部契約だけを呼ぶ、有限 fixture 用の局所射影。対象外イベント後は
@@ -21,9 +22,17 @@ def payload (value : Json) : BoundaryPayload Json jsonAssumption :=
 /-- 必須 field を取り出す。 -/
 def field (j : Json) (name : String) : Except String Json := j.getObjVal? name
 
-/-- fixture 内だけで定義された ID 対応を参照する。 -/
-def identifier (ids : Json) (id : String) : Except String Nat :=
-  ids.getObjValAs? Nat id
+/-- fixture 内の attempt を型付き境界からモデルへ写す。 -/
+def attemptId (ids : Json) (name : String) : Except String Nat :=
+  TraceIdentity.attempt ids ⟨name⟩
+
+/-- fixture 内の item を型付き境界からモデルへ写す。 -/
+def itemId (ids : Json) (name : String) : Except String Nat :=
+  TraceIdentity.item ids ⟨name⟩
+
+/-- fixture 内の batch を型付き境界からモデルへ写す。 -/
+def batchId (ids : Json) (name : String) : Except String Nat :=
+  TraceIdentity.batch ids ⟨name⟩
 
 /-- Option を JSON null または値にする。 -/
 def optionalJson {α : Type} (f : α → Json) : Option α → Json
@@ -176,7 +185,7 @@ def holdKindSupported (event : Json) : Bool :=
   | .error _ => false
 
 /-- fixture で指定された参照 ID と項目の種類を写す。 -/
-def holdItem (id : Nat) (event : Json) : Except String (HoldItem Nat) := do
+def holdItem (id : TraceIdentity.HoldRef) (event : Json) : Except String (HoldItem Nat) := do
   let kind ← event.getObjValAs? String "type"
   let kind ← match kind with
     | "worker.completed" | "worker.failed" | "worker.session.recovered" => pure HoldKind.worker
@@ -196,14 +205,14 @@ def holdItem (id : Nat) (event : Json) : Except String (HoldItem Nat) := do
     | some text => nonIdle && text.toList.all (fun c => c.toNat < 128) && text.length ≤ 1048576
     | none => false
     else false
-  return { id := id, kind := kind, trigger := trigger, operatorEligible := operatorEligible }
+  return { id := TraceIdentity.hold id, kind := kind, trigger := trigger, operatorEligible := operatorEligible }
 
 /-- 入力位置ごとに与えた参照 ID を使う。内容の等しさから同一性を推測しない。 -/
 def holdItems (refs values : Json) : Except String (List (HoldItem Nat)) := do
   let ids ← (← refs.getArr?).toList.mapM (fromJson? · : Json → Except String Nat)
   let items := (← values.getArr?).toList
   if ids.length != items.length then throw "hold reference count mismatch"
-  (ids.zip items).mapM fun (id, item) => holdItem id item
+  (ids.zip items).mapM fun (id, item) => holdItem ⟨id⟩ item
 
 /-- fixture の部分初期状態を conductor 契約の初期射影に変換する。 -/
 def initialConductor (ids initial : Json) (mapping : Option Json) :
@@ -213,7 +222,7 @@ def initialConductor (ids initial : Json) (mapping : Option Json) :
     | .error _ => pure true
   if present initial "lease" then throw "initial lease is not supported"
   let attention ← match initial.getObjVal? "attentionAttemptId" with
-    | .ok (.str id) => some <$> identifier ids id
+    | .ok (.str id) => some <$> attemptId ids id
     | .ok .null | .error _ => pure none
     | .ok _ => throw "invalid initial attention"
   let inboxBlocked ← match initial.getObjVal? "durableInbox" with
@@ -283,15 +292,15 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
   else if kind == "session.executionShutdownObserved" then
     return some [stepConductor state .executionShutdownObserved]
   else if kind == "send.requested" then
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let value ← field event "payload"
     return some [stepConductor state (.sendRequested attempt (payload value))]
   else if kind == "send.started" then
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let data := Json.mkObj [("sourceKey", ← field event "sourceKey"), ("events", ← field event "events")]
     return some [stepConductor state (.sendStarted attempt (payload data))]
   else if kind == "send.result" then
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let completed ← event.getObjValAs? Bool "completed"
     let confirm ← match event.getObjVal? "requiresConfirmation" with
       | .ok value => fromJson? value
@@ -309,10 +318,10 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
     let unknown := stepConductor state (.sendResult attempt .unknown confirm available failureClass)
     return some [failed, unknown]
   else if kind == "reconnect.requested" then
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     return some [stepConductor state (.reconnectRequested attempt)]
   else if kind == "reconnect.result" then
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let success ← event.getObjValAs? Bool "succeeded"
     return some [stepConductor state (.reconnectResult attempt success)]
   else if kind == "agent.availability" then
@@ -321,7 +330,7 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
   else if kind == "recovery.confirm" then
     match event.getObjVal? "expectedAttemptId" with
     | .ok (.str id) =>
-        let attempt ← identifier ids id
+        let attempt ← attemptId ids id
         return some [stepConductor state (.recoveryConfirm attempt)]
     | _ => return none
   else return none
@@ -383,13 +392,13 @@ def replayConductor (ids : Json) (events : List Json) (mapping : Option Json)
 
 /-- fixture 中の item を ID 対応表を使って inbox 契約に写す。 -/
 def initialInboxItem (ids item : Json) : Except String (InboxItem Nat Json jsonAssumption) := do
-  let id ← identifier ids (← item.getObjValAs? String "id")
+  let id ← itemId ids (← item.getObjValAs? String "id")
   return { id := id, payload := payload (← field item "payload") }
 
 /-- 文字列 ID の配列を fixture 固有の一対一表で変換する。 -/
 def initialItemIds (ids values : Json) : Except String (List Nat) := do
   (← values.getArr?).toList.mapM fun value => do
-    identifier ids (← fromJson? value)
+    itemId ids (← fromJson? value)
 
 /-- fixture が与えた inbox の初期射影。実際の復元経路や保存を主張しない。 -/
 def initialInbox (ids initial : Json) : Except String InboxCandidate := do
@@ -417,7 +426,7 @@ def inboxStep (ids event : Json) (state : InboxCandidate) :
   if kind == "inbox.accept" then
     let item ← field event "item"
     let id ← item.getObjValAs? String "id"
-    let mapped ← identifier ids id
+    let mapped ← itemId ids id
     let value ← field item "payload"
     let result := stepConductor state.core (.inboxAcceptUnclassified { id := mapped, payload := payload value })
     return some ({ state with core := result.state }, calculated (inboxStateJson result.state)
@@ -426,16 +435,16 @@ def inboxStep (ids event : Json) (state : InboxCandidate) :
     let batches ← (← field event "deliveryUnknownBatches").getArr?
     if batches.size != 1 then throw "recovery projection requires exactly one batch"
     let batch := batches[0]!
-    let batchId ← identifier ids (← batch.getObjValAs? String "id")
+    let mappedBatch ← batchId ids (← batch.getObjValAs? String "id")
     let notice ← field batch "processResumeNotice"
-    let restored : InboxBatch Nat Json jsonAssumption := ⟨batchId, some (payload notice)⟩
+    let restored : InboxBatch Nat Json jsonAssumption := ⟨mappedBatch, some (payload notice)⟩
     return some ({ state with notice := some restored }, calculated (inboxRecoveryStateJson (some restored))
       (inboxActionsJson []))
   else if kind == "inbox.batch.start" then
     let reason ← event.getObjValAs? String "reason"
     if reason != "restartRecovery" then return none
-    let batch ← identifier ids (← event.getObjValAs? String "batchId")
-    let attempt ← identifier ids (← event.getObjValAs? String "attemptId")
+    let batch ← batchId ids (← event.getObjValAs? String "batchId")
+    let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let actions : List (InboxAction Nat Nat Json jsonAssumption) := match state.notice with
       | some notice => if notice.id == batch then [recoveryStartCandidate notice attempt] else []
       | none => []
