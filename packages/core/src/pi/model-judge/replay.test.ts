@@ -1,13 +1,16 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { projectJudgeContext } from './session-context.js';
 import { parseJudgeConfiguration, JUDGE_CONFIG_MAX_BYTES } from './configuration.js';
 import { judgeBuiltinOperation } from './judge.js';
+import { setWindowsOwnerOnlyAcl } from '../../acp/pi-session-map.js';
 // The replay script is a developer tool, not part of the published TypeScript API.
 // @ts-expect-error JavaScript tool has no declarations.
-import { createOutput, effectiveConfig, parseOptions, runReplay, selectCalls } from '../../../scripts/replay-model-judge.mjs';
+import { buildCore, createOutput, effectiveConfig, parseOptions, runReplay, selectCalls } from '../../../scripts/replay-model-judge.mjs';
 
 const config = { provider: 'fake', model: 'model', timeoutMs: 1000, maxTokens: 1024, reasoning: 'low' };
 const call = (id: string, name = 'read') => ({ type: 'toolCall', id, name, arguments: { path: 'example' } });
@@ -87,7 +90,7 @@ describe('offline model judge replay', () => {
         expect(args[1].systemPrompt).not.toContain('wrong branch');
         expect(args[2].reasoning).toBe('low');
       }
-      expect((await stat(output.path)).mode & 0o777).toBe(0o600);
+      if (process.platform !== 'win32') expect((await stat(output.path)).mode & 0o777).toBe(0o600);
       await expect(createOutput(output.path, [])).rejects.toThrow();
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
@@ -149,17 +152,60 @@ describe('offline model judge replay', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it('forces TypeScript to regenerate tampered output even with an up-to-date build cache', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'replay-build-'));
+    try {
+      const core = join(repo, 'packages/core');
+      await mkdir(join(core, 'src'), { recursive: true });
+      await writeFile(join(core, 'tsconfig.json'), JSON.stringify({ compilerOptions: { composite: true, rootDir: 'src', outDir: 'dist', types: [] }, include: ['src/**/*.ts'] }));
+      await writeFile(join(core, 'src/example.ts'), 'export const value = "original";\n');
+      const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+      const compile = (...args: string[]) => spawnSync(process.execPath, [tsc, ...args], { cwd: core, encoding: 'utf8' });
+      const initial = compile('--build');
+      expect(initial.status, initial.stderr + initial.stdout).toBe(0);
+      const output = join(core, 'dist/example.js');
+      const original = await readFile(output, 'utf8');
+      await writeFile(output, 'tampered output');
+      const incremental = compile('--build');
+      expect(incremental.status, incremental.stderr + incremental.stdout).toBe(0);
+      expect(await readFile(output, 'utf8')).toBe('tampered output');
+      buildCore(repo);
+      expect(await readFile(output, 'utf8')).toBe(original);
+      await writeFile(output, 'tampered again');
+      await writeFile(join(core, 'tsconfig.tsbuildinfo'), 'corrupt cache');
+      buildCore(repo);
+      expect(await readFile(output, 'utf8')).toBe(original);
+      const windows = vi.fn(() => ({ status: 0 }));
+      buildCore(repo, 'win32', windows);
+      expect(windows.mock.calls[0][1]).toEqual(['/d', '/s', '/c', 'pnpm exec tsc --build --force']);
+    } finally { await rm(repo, { recursive: true, force: true }); }
+  }, 30_000);
+
+  it('fails closed before opening a result when Windows ACL setup fails', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'replay-acl-failure-'));
+    try {
+      const applyAcl = vi.fn(() => { throw new Error('ACL failure'); });
+      await expect(createOutput(undefined, [], temp, applyAcl, 'win32')).rejects.toThrow('ACL failure');
+      expect(applyAcl).toHaveBeenCalledOnce();
+      expect(await readdir(temp)).toEqual([]);
+      await expect(createOutput(undefined, [], temp, undefined, 'win32')).rejects.toThrow('ACL setup is unavailable');
+      expect(await readdir(temp)).toEqual([]);
+    } finally { await rm(temp, { recursive: true, force: true }); }
+  });
+
   it('creates a private default directory and never truncates an existing output', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'replay-outputs-'));
     try {
-      const output = await createOutput(undefined, [], temp);
-      expect((await stat(output.path)).mode & 0o777).toBe(0o600);
-      expect((await stat(join(output.path, '..'))).mode & 0o777).toBe(0o700);
+      const output = await createOutput(undefined, [], temp, setWindowsOwnerOnlyAcl);
+      if (process.platform !== 'win32') {
+        expect((await stat(output.path)).mode & 0o777).toBe(0o600);
+        expect((await stat(join(output.path, '..'))).mode & 0o777).toBe(0o700);
+      }
       await output.handle.close();
       await writeFile(output.path, 'preserved');
       await expect(createOutput(output.path, [])).rejects.toThrow();
       expect(await readFile(output.path, 'utf8')).toBe('preserved');
       await expect(createOutput(undefined, [temp], temp)).rejects.toThrow('inside a checkout');
     } finally { await rm(temp, { recursive: true, force: true }); }
-  });
+  }, 30_000);
 });

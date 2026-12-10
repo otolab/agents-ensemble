@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Developer-only replay: no permission-system extension or session writer is loaded.
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -122,7 +121,7 @@ function inside(root, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel));
 }
 
-export async function createOutput(out, roots, tempRoot = tmpdir()) {
+export async function createOutput(out, roots, tempRoot = tmpdir(), secureWindowsDirectory, platform = process.platform) {
   let directory;
   if (!out) {
     const realTemp = await realpath(tempRoot);
@@ -131,6 +130,11 @@ export async function createOutput(out, roots, tempRoot = tmpdir()) {
     out = join(directory, 'results.jsonl');
   }
   try {
+    // Windows ignores POSIX mode bits. Secure the empty directory before creating a file.
+    if (directory && platform === 'win32') {
+      if (typeof secureWindowsDirectory !== 'function') throw new Error('Windows output ACL setup is unavailable');
+      secureWindowsDirectory([directory]);
+    }
     const handle = await open(out, 'wx', 0o600);
     return { path: out, handle };
   } catch (error) {
@@ -224,9 +228,16 @@ async function sourceHash(core) {
   return hash.digest('hex');
 }
 
-async function loadCheckout(repo) {
-  const build = spawnSync('pnpm', ['--filter', '@agents-ensemble/core', 'build'], { cwd: repo, stdio: 'inherit' });
+export function buildCore(repo, platform = process.platform, run = spawnSync) {
+  // pnpm is a .cmd shim on Windows; the command line is fixed and has no user input.
+  const command = platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'pnpm';
+  const args = platform === 'win32' ? ['/d', '/s', '/c', 'pnpm exec tsc --build --force'] : ['exec', 'tsc', '--build', '--force'];
+  const build = run(command, args, { cwd: join(repo, 'packages/core'), stdio: 'inherit' });
   if (build.error || build.status !== 0) throw new Error(`core build failed: ${build.error?.message ?? build.status}`);
+}
+
+async function loadCheckout(repo) {
+  buildCore(repo);
   const core = join(repo, 'packages/core');
   const load = path => import(pathToFileURL(path).href);
   const [judge, context, config, pi] = await Promise.all([
@@ -252,7 +263,10 @@ async function main() {
   const { calls, missing } = selectCalls(await readFile(options.session, 'utf8'), ids, projector.context.projectJudgeContext);
   if (missing.length) console.error(`Unmatched IDs (${missing.length}; codemode child IDs are not transcript calls):\n${missing.join('\n')}`);
   if (!calls.length) throw new Error('no matching replayable tool calls');
-  const output = await createOutput(options.out, [options.repo, scriptRoot]);
+  const secureWindowsDirectory = process.platform === 'win32' && !options.out
+    ? (await import(pathToFileURL(join(scriptRoot, 'packages/core/dist/acp/pi-session-map.js')).href)).setWindowsOwnerOnlyAcl
+    : undefined;
+  const output = await createOutput(options.out, [options.repo, scriptRoot], undefined, secureWindowsDirectory);
   console.log(`Output: ${output.path}\nMatched: ${calls.length}; unmatched: ${missing.length}; calls: ${calls.length * options.repeat}`);
   try {
     const runtime = await checkout.pi.ModelRuntime.create({ authPath: join(options.agentDir, 'auth.json'), modelsPath: join(options.agentDir, 'models.json'), allowModelNetwork: false, refreshOnCreate: false });
