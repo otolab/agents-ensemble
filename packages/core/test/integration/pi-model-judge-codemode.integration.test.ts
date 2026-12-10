@@ -56,7 +56,7 @@ describe('builtin product judge codemode', () => {
           : isJudge && mode === 'defer' && operation === 'write' ? 'defer' : 'allow';
         const script = !isJudge ? scripts[workerCount - 1] : undefined;
         const delta = isJudge
-          ? { content: JSON.stringify({ risk_level: verdict === 'deny' ? 'critical' : 'low', user_authorization: 'unknown', outcome: verdict, rationale: 'fixed fixture' }) }
+          ? { content: JSON.stringify({ risk_level: verdict === 'deny' ? 'critical' : 'low', user_authorization: 'unknown', outcome: verdict }) }
           : script ? { tool_calls: [{ index: 0, id: `fixture-codemode-${workerCount}`, type: 'function', function: { name: 'codemode', arguments: JSON.stringify({ code: script }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: script ? null : 'stop' }] };

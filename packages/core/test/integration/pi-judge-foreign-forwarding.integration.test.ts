@@ -90,7 +90,7 @@ exec "$ENSEMBLE_PI_CLI_NODE" "$ENSEMBLE_PI_CLI_EXECUTABLE" -e "$ENSEMBLE_PI_SAND
         if (isChild) childRequests++;
         else if (parsed.model === 'worker') await parentHeld;
         const tool = parsed.model === 'worker' && isChild && !hasResult;
-        const delta = parsed.model === 'judge' ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }
+        const delta = parsed.model === 'judge' ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
           : tool ? { tool_calls: [{ index: 0, id: 'child-write', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: marker, content: 'child-marker' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: tool ? null : 'stop' }] };

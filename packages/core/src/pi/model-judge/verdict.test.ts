@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { extractJudgeVerdict, extractJudgeVerdictDetailed } from './verdict.js';
 
-const valid = { risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'Low risk' };
+const valid = { risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' };
 describe('extractJudgeVerdict', () => {
   it.each([
     ['x'.repeat(65537), 'too_large'],
@@ -11,6 +11,7 @@ describe('extractJudgeVerdict', () => {
     ['{bad}', 'json_or_duplicate'],
     ['{"outcome":1,"outcome":2}', 'json_or_duplicate'],
     ['{}', 'schema'],
+    [JSON.stringify({ ...valid, rationale: 'Low risk' }), 'schema'],
     [JSON.stringify({ ...valid, risk_level: 'high' }), 'risk_conflict'],
     [JSON.stringify({ ...valid, risk_level: 'high', extra: 1 }), 'schema'],
     [`{bad} ${JSON.stringify(valid)}`, 'json_or_duplicate'],
@@ -29,7 +30,7 @@ describe('extractJudgeVerdict', () => {
   it.each(['high', 'critical'])('does not accept allow for %s', (risk_level) => {
     expect(extractJudgeVerdict(JSON.stringify({ ...valid, risk_level }))).toBeUndefined();
   });
-  it('accepts model-classified exception outcomes without parsing rationale', () => {
+  it('accepts model-classified exception outcomes', () => {
     expect(extractJudgeVerdict(JSON.stringify({ ...valid, outcome: 'defer' }))?.outcome).toBe('defer');
     expect(extractJudgeVerdict(JSON.stringify({ ...valid, outcome: 'deny' }))?.outcome).toBe('deny');
   });
@@ -38,8 +39,8 @@ describe('extractJudgeVerdict', () => {
     JSON.stringify({ ...valid, risk_level: ['low'] }),
     JSON.stringify({ ...valid, extra: true }),
     JSON.stringify({ ...valid, rationale: '' }),
-    '{"risk_level":"low","user_authorization":"unknown","outcome":"deny","outcome":"allow","rationale":"x"}',
-    '{"risk_level":"low","user_authorization":"unknown","outcome":"deny","\\u006futcome":"allow","rationale":"x"}',
+    '{"risk_level":"low","user_authorization":"unknown","outcome":"deny","outcome":"allow"}',
+    '{"risk_level":"low","user_authorization":"unknown","outcome":"deny","\\u006futcome":"allow"}',
   ])('rejects invalid or ambiguous output', (output) => {
     expect(extractJudgeVerdict(output)).toBeUndefined();
   });

@@ -68,7 +68,7 @@ describe('builtin Pi model judge product wrapper', () => {
         const judge = parsed.model === 'judge';
         const first = !judge && requests.filter((item) => item.model === 'worker').length === 1;
         const delta = judge
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }
+          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
           : first ? { tool_calls: [{ index: 0, id: 'fixture-write', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: marker, content: 'product-marker' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: first ? null : 'stop' }] };
@@ -235,7 +235,7 @@ export default function(pi) {
         const verdict = mode === 'deny' ? 'deny' : ['model-defer', 'review-disabled', 'review-min-width'].includes(mode) ? 'defer' : 'allow';
         const delta = judge
           ? mode === 'invalid-tool' ? { tool_calls: [{ index: 0, id: 'private-model-tool', type: 'function', function: { name: 'private-tool', arguments: '{}' } }] }
-            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', outcome: verdict, rationale: 'private-model-rationale' }) }
+            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', outcome: verdict }) }
           : first ? { tool_calls: [{ index: 0, id: mode === 'reload' || mode === 'resume' ? `fixture-${tool}-${workerCalls}` : `fixture-${tool}`, type: 'function', function: { name: tool, arguments: JSON.stringify(input) } }] }
             : { content: 'fixture complete' };
         const finishReason = first ? null : judge && (mode === 'invalid-length' || mode === 'invalid-length-min-width' || mode === 'invalid-length-disabled') ? 'length' : 'stop';
@@ -313,7 +313,7 @@ export default function(pi) {
         expect(lines.some((line) => line.event === 'permission_request.denied' && line.requestId === judgeLines[0]?.requestId)).toBe(true);
       }
       const line = JSON.stringify(judgeLines);
-      for (const secret of [prompt, marker, 'private-model-rationale', 'private-invalid-model-response', 'private-model-tool', 'fixture-write']) expect(line).not.toContain(secret);
+      for (const secret of [prompt, marker, 'private-invalid-model-response', 'private-model-tool', 'fixture-write']) expect(line).not.toContain(secret);
     }
     if (mode === 'reload' || mode === 'resume') {
       expect(judgeOperation(judges[0]!).input.path).toBe(marker);

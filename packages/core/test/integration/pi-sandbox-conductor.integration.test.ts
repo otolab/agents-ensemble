@@ -118,7 +118,7 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
             if ((JSON.parse(body) as { model?: string }).model === 'sandbox-judge') {
               judgeCalls++;
               judgePhases.push(calls);
-              const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow', rationale: 'fixture' }) }, finish_reason: 'stop' }] };
+              const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }, finish_reason: 'stop' }] };
               response.writeHead(200, { 'content-type': 'text/event-stream' });
               response.write(`data: ${JSON.stringify(chunk)}\n\n`);
               response.end('data: [DONE]\n\n');

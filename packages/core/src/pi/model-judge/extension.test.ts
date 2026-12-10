@@ -197,9 +197,9 @@ describe('model judge extension input admission', () => {
     expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }]]);
   });
 
-  it('logs model defer without its rationale and replaces unknown API reasons', async () => {
+  it('logs model defer and replaces unknown API reasons', async () => {
     const f = fixture(); observe(f);
-    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', rationale: 'rationale-secret', risk_level: 'high', user_authorization: 'low' })
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', risk_level: 'high', user_authorization: 'low' })
       .mockResolvedValueOnce({ outcome: 'defer', reason: 'untrusted-secret' });
     expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
     expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
@@ -230,6 +230,27 @@ describe('model judge extension input admission', () => {
     });
     expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
     expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.invalid_response.non_stop.length', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) });
+  });
+
+  it.each(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])('passes configured reasoning %s to the builtin judge', async (reasoning) => {
+    await writeFile(join(root, 'extensions/ensemble-model-judge/config.json'), JSON.stringify({ provider: 'fixture', model: 'fixture', reasoning }));
+    const f = fixture(); observe(f);
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls[0][1]).toMatchObject({ reasoning });
+  });
+
+  it('omits reasoning from builtin judge options when not configured', async () => {
+    const f = fixture(); observe(f);
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls[0][1]).not.toHaveProperty('reasoning');
+  });
+
+  it.each([null, '', 'off', 'LOW', 0, true, {}, []])('rejects invalid configured reasoning %s as configuration_unavailable', async (reasoning) => {
+    await writeFile(join(root, 'extensions/ensemble-model-judge/config.json'), JSON.stringify({ provider: 'fixture', model: 'fixture', reasoning }));
+    const f = fixture(); observe(f);
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(mocks.judge).not.toHaveBeenCalled();
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.configuration_unavailable', {});
   });
 
   it.each([1, 32768])('accepts configured maxTokens %s', async (maxTokens) => {

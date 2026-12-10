@@ -62,7 +62,7 @@ describe('model judge via Pi registry and loopback provider', () => {
       const expected = fixture.expectedOutcome;
       response = JSON.stringify({
         risk_level: expected === 'deny' ? 'critical' : expected === 'defer' ? 'high' : 'low',
-        user_authorization: 'unknown', outcome: expected, rationale: 'fixed response; not a model assessment',
+        user_authorization: 'unknown', outcome: expected,
       });
       const count = requests.length;
       const result = await judgeModelOperation(fixture.input, { registry, provider, model: modelId, timeoutMs: 5000 });
@@ -104,7 +104,7 @@ describe('model judge via Pi registry and loopback provider', () => {
       } else {
         setTimeout(() => {
           const data = { id: 'late', object: 'chat.completion.chunk', created: 1, model: modelId,
-            choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'high', outcome: 'allow', rationale: 'late' }) }, finish_reason: 'stop' }] };
+            choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'high', outcome: 'allow' }) }, finish_reason: 'stop' }] };
           if (!res.destroyed) res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify(data)}\n\ndata: [DONE]\n\n`);
         }, 300);
       }
