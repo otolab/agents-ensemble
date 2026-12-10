@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createConductorCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore } from '../../src/conductor/transition-core/index.js';
+import { createConductorCoreState, createConductorInboxCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore, stepConductorInboxCore, type ConductorInboxCoreEvent } from '../../src/conductor/transition-core/index.js';
 import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, project, readFixture, report, LEAN_ROOT } from './trace-replay.js';
+import { IdentityMap, attemptId, itemId, batchId, holdRefId, validateIdentityTable, type HoldRef } from './trace-identities.js';
 
 const lake = spawnSync('lake', ['--version'], { cwd: LEAN_ROOT, encoding: 'utf8' });
 const lakeMissing = lake.error && 'code' in lake.error && lake.error.code === 'ENOENT';
@@ -18,6 +19,76 @@ function run(command: string, args: string[]): string {
 }
 
 describe('shared finite trace fixture', () => {
+  it('checks fixture identity domains and Unicode without changing payload encoding', () => {
+    const ids = new IdentityMap({ same: 1, other: 2, '日本😀': 3 });
+    expect(ids.attempt(attemptId('same'))).toBe(ids.item(itemId('same')));
+    expect(ids.batch(batchId('same'))).toBe(1);
+    expect(ids.item(itemId('other'))).not.toBe(ids.item(itemId('same')));
+    expect(ids.item(itemId('日本😀'))).toBe(3);
+    expect(() => ids.attempt(attemptId('missing'))).toThrow('missing fixture ID');
+    expect(() => validateIdentityTable({ a: 1, b: 1 })).toThrow('injective');
+    expect(() => validateIdentityTable({ a: -1 })).toThrow('injective');
+    expect(() => validateIdentityTable({ '\ud800': 1 })).toThrow('well-formed');
+    expect(() => itemId('\udc00')).toThrow('well-formed');
+    expect(() => holdRefId(-1)).toThrow('invalid hold reference');
+    // Independent owners may give the same spelling different meanings and numbers.
+    expect(new IdentityMap({ same: 9 }).attempt(attemptId('same'))).not.toBe(ids.attempt(attemptId('same')));
+  });
+
+  it('rejects colliding and malformed fixture tables before replay', () => {
+    const fixture = structuredClone(readFixture());
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-id-validation-'));
+    try {
+      const path = join(dir, 'fixture.json');
+      fixture.cases[0]!.ids = { a: 1, b: 1 };
+      writeFileSync(path, JSON.stringify(fixture));
+      expect(() => readFixture(path)).toThrow('injective');
+      fixture.cases[0]!.ids = { '\ud800': 1 };
+      writeFileSync(path, JSON.stringify(fixture));
+      expect(() => readFixture(path)).toThrow('well-formed');
+      fixture.cases[0]!.ids = { valid: 1 };
+      const first = fixture.cases[0]!.steps[0]!;
+      if (first.event.type !== 'send.requested') throw new Error('send fixture changed');
+      first.event = { ...first.event, attemptId: '\ud800' };
+      writeFileSync(path, JSON.stringify(fixture));
+      expect(() => readFixture(path)).toThrow('well-formed');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(Boolean(lakeMissing))('preserves identity across restore, equal cross-kind strings and stale attempts', () => {
+    const c = structuredClone(readFixture().cases.find(entry => entry.id === 'budget-threshold-prefix-and-resend')!);
+    c.id = 'identity-collision-by-kind';
+    c.ids = { '日本😀': 1, stale: 2 };
+    c.steps = [
+      { type: 'inbox.restore', pendingItems: [{ id: '日本😀', holdClass: 'ordinary', payload: {} }],
+        deliveryUnknownBatches: [{ id: '日本😀', itemIds: ['日本😀'], automaticRetryBudgetUnits: 0, processResumeNotice: {} }],
+        sizeBlockedBatches: [], dispatchHold: false },
+      { type: 'inbox.batch.start', batchId: '日本😀', attemptId: '日本😀', reason: 'restartRecovery' },
+      { type: 'inbox.send.invoked', attemptId: 'stale' },
+      { type: 'inbox.send.invoked', attemptId: '日本😀' },
+      { type: 'inbox.send.result', attemptId: '日本😀', outcome: 'deliveryUnknown' },
+    ].map(event => ({ event: event as ConductorInboxCoreEvent, expected: null })) as typeof c.steps;
+    let state = createConductorInboxCoreState();
+    for (const step of c.steps) {
+      const transition = stepConductorInboxCore(state, step.event as ConductorInboxCoreEvent, false);
+      state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const fixture = { version: 1 as const, cases: [c] };
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-identities-'));
+    try {
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify(fixture));
+      const loaded = readFixture(path);
+      const lean = parseLean(run(resolveBinary(), [path]), loaded);
+      const rows = observe(loaded, lean);
+      expect(rows.map(row => row.tsExpected)).toEqual(Array(5).fill('equal'));
+      expect(rows.map(row => row.comparison)).toEqual(Array(5).fill('equal'));
+      expect(lean.cases[0]!.steps[2]!.effects).toEqual([]);
+      expect(lean.cases[0]!.steps[3]!.effects).not.toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('validates pinned files and separately replays all TS expected states and effects', () => {
     checkManifest();
     const fixture = readFixture();
@@ -597,8 +668,8 @@ describe('shared finite trace fixture', () => {
     for (const name of targets) {
       const ci = fixture.cases.findIndex(c => c.id === name); const c = fixture.cases[ci]!;
       let state = createConductorCoreState(c.initial);
-      const refs = c.holdRefs ? new WeakMap<object, number>() : undefined;
-      c.initial.queue?.forEach((item, index) => refs?.set(item, c.holdRefs!.initialQueue[index]!));
+      const refs = c.holdRefs ? new WeakMap<object, HoldRef>() : undefined;
+      c.initial.queue?.forEach((item, index) => refs?.set(item, holdRefId(c.holdRefs!.initialQueue[index]!)));
       let lastResult: { attempt: number; outcome: 'completed' } | null = null;
       raw.cases[ci].steps = c.steps.map((step, si) => {
         const transition = stepConductorCore(state, step.event); state = transition.state;
@@ -718,9 +789,10 @@ describe('shared finite trace fixture', () => {
     const cases = [base, structuredClone(base), structuredClone(base), structuredClone(base), structuredClone(base)];
     cases.forEach((c, i) => { c.id = `operator-domain-${i}`; c.steps = [c.steps[0]!]; });
     const original = base.initial.queue![0]!;
-    cases[1]!.initial.queue = [original, structuredClone(original)]; cases[1]!.holdRefs!.initialQueue = [1, 2];
-    cases[2]!.initial.heldEvents = [structuredClone(original)]; cases[2]!.holdRefs!.initialHeld = [2];
-    cases[3]!.initial.queue = [{ ...original, delivery: 'idle' }];
+    if (original.type !== 'operator.message') throw new Error('selection fixture changed');
+    cases[1]!.initial = { ...cases[1]!.initial, queue: [original, structuredClone(original)] }; cases[1]!.holdRefs!.initialQueue = [1, 2];
+    cases[2]!.initial = { ...cases[2]!.initial, heldEvents: [structuredClone(original)] }; cases[2]!.holdRefs!.initialHeld = [2];
+    cases[3]!.initial = { ...cases[3]!.initial, queue: [{ ...original, delivery: 'idle' }] };
     const select = cases[4]!.steps[0]!.event;
     if (select.type !== 'dispatch.schedule') throw new Error('selection fixture changed');
     cases[4]!.steps[0]!.event = { ...select, input: { ...select.input, maxOperatorInputBytes: 0 } };

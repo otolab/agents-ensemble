@@ -165,7 +165,24 @@ wire は `version`、`root` と平坦な node table からなる tagged JSON。�
 
 #955 時点では payload / notice が `unknown` で、JSON への変換可能性も実行時に検証されなかった。#956 では上記の型・runtime・codec を追加したが、TypeScript と Lean の対応はテストとレビューによるもので、機械的な全入力同値性は未証明。一般化 Lean 契約の任意 predicate は concrete wire の保証ではない。実際に production producer が非許容値を出したと確認したわけではない。
 
-ID 表現にも C の未接続がある。TS の conductor attempt・inbox item・batch ID は `string`。send attempt と inbox item / batch の ID は型引数で、send の `stepConductor` は `DecidableEq Id` と Lean の等値で同じ型内の厳密一致を判定する。inbox guard は `String` も使う。型の一般化や同型内の等値は、TS と Lean の state / event 間の ID 同一性・一意性を証明しない。trace fixture は各 fixture 内の string → Nat 一対一表を前提とし、send guard は Nat に限る。共有の `AttemptId` と operator marker は Nat のまま。一般の ID 対応は #1152 で扱う（#1032 から切り出した）。
+ID 表現の C は下記の **fixture 境界に限定して**明示する。一般の runtime 接続は未接続のまま。TS の conductor attempt・inbox item・batch ID は `string`。下部は複数種別に一つの `Id` 型引数を使い、oracle は `Nat` を選ぶ。共有 Vocabulary の `EventId` / `AttemptId` / `BatchId` も `Nat` の abbrev で、モデル内の種別分離ではない。型一般化や Lean の等値だけでは TS の同一性・一意性を証明しない。
+
+#### fixture ID の対応と条件（#1152）
+
+【静的対応】[`TraceIdentity.lean`](Ensemble/Oracle/TraceIdentity.lean) と [`trace-identities.ts`](../../packages/core/test/conductor-trace/trace-identities.ts) は異なる境界型を用い、実際の oracle 入力と TS 観測射影の各 lookup を通す。TS reducer への入力文字列そのものは変えず、Lean 側で初期状態と入力 event を写す。TS の state / action / observation は比較射影で写す。fixture と expected wire の形式は不変。
+
+| 種別 / scope | 対象 field（現在の対応射影に限る） | 対応 |
+|---|---|---|
+| attempt / 同一 lifecycle owner | send・inbox send・reconnect の要求、started / invoked / result / confirm、初期 attention、状態・action・observation の lease / attempt（初期 lease は未対応） | 同じ `ids` 表。send・inbox send・reconnect は別表にしない。 |
+| inbox item / 同一 inbox | pending acceptance / item、discarded IDs、batch members、accept / restore / select、関連 state / action / observation | 同じ表の item lookup。Flow `EventId` への射影ではない。 |
+| batch / 同一 inbox | 初期・restore batch、members の所属、gate / pending discard、select・start・size・ack・discard と状態・action・observation | 同じ表の batch lookup。conductor mode が空 / 非空だけを見る gate は ID を写さない。 |
+| hold 参照 / fixture 内の object | 初期 queue / held、buffer queue、選択と state / effect の参照 | `holdRefs` の別対応。object 参照同一性を番号に写し、文字列 ID 表とは独立。番号は下部への境界で Nat に消去する。 |
+
+【仮定と有限検査】各 fixture の `ids` は比較に使う定義域の全 ID を含む固定写像で、異なる文字列に異なる非負 safe integer を割り当てる。TS `readFixture` は表全体の値・単射性と key、および対応する初期状態・入力 event の ID field の well-formed UTF-16 を検査し、使用時 lookup は欠落を拒否する。比較途中の ID も well-formed UTF-16 を要求する。通常 JSON を経由するため、入力 ID と表 key が TS / Lean 間で同一文字列に復元されることが前提（孤立 surrogate は許さない）。これは #956 の payload 用 tagged wire の保証とは別であり、任意 JSON や文字列の往復定理ではない。直接 Lean executable を呼ぶ場合は TS 検査が走らないため、呼出側が表全体の単射性・定義域・well-formed な文字列と JSON 復元の一致を保証する。Lean lookup は使用時の欠落・Nat・safe integer 上限を検査するが、表全体を検証しない。hold も TS 側の参照と番号の一対一検査が必要。
+
+固定写像は同種内で等値・非等値を保存する。Lean `equality_iff_of_injective` は**単射を仮定した一般関数**のこの事実の証明であり、実 JSON 表が前提を満たす証明ではない。共通表は同じ文字列を異種で使うと同じ Nat にする。型は Nat に消去されるので異種間の不等性を保証しない。現行対象の ID 比較は各種内だが、異種を直接比較する処理の追加時は再検討が必要。hold の Nat も他種と衝突し得る。型付き lookup のコンパイル検査と trace 実行は、field の意味付け・全 runtime 入力を証明しない。
+
+写像の単射は ID の**生成時 freshness**、全履歴の一意性、`AttemptAllocator` の算術、上部の coverage 等の他の前提を導かない。restore 前後に同じ論理 item / batch を扱うなら両側で同じ固定写像と同一性根拠が必要。別 owner は独立した scope であり、同一文字列から同一 attempt と判断しない。process restart 後には同じ文字列の別 attempt があり得るため、generation 等の外部根拠なしに接続しない。operator-agent の selection 位置・ack 回数・hold gate はこの ID 対応の対象ではない。operator marker や Flow `EventId` への具体的射影、restart を跨ぐ identity / freshness、任意 runtime trace の refinement は未接続。有限比較の結果は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照。
 
 #### Inbox の重複 ID 判定 — B（Lean 契約側の見落とし）
 
