@@ -25,6 +25,52 @@ function ownData(value: object, key: string): { present: false } | { present: tr
   return 'value' in descriptor ? { present: true, value: descriptor.value } : undefined;
 }
 
+const INITIAL_DISPATCH = 'The worker has just started and has not yet received a work instruction from the conductor. There is no dispatch authorizing this operation.';
+
+// Check the accepted text-only shape without serializing an arbitrarily large startup prompt.
+function validInitialContent(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (!Array.isArray(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const keys = Reflect.ownKeys(value);
+  const length = Object.getOwnPropertyDescriptor(value, 'length');
+  const item = Object.getOwnPropertyDescriptor(value, '0');
+  if (keys.length !== 2 || !length || length.value !== 1 || !item?.enumerable || !('value' in item)) return false;
+  const block: unknown = item.value;
+  if (!block || typeof block !== 'object' || types.isProxy(block)) return false;
+  const prototype = Object.getPrototypeOf(block);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const blockKeys = Reflect.ownKeys(block);
+  if (blockKeys.length !== 2 || !blockKeys.includes('type') || !blockKeys.includes('text')) return false;
+  const type = Object.getOwnPropertyDescriptor(block, 'type');
+  const text = Object.getOwnPropertyDescriptor(block, 'text');
+  return !!type?.enumerable && 'value' in type && type.value === 'text'
+    && !!text?.enumerable && 'value' in text && typeof text.value === 'string' && text.value.trim().length > 0;
+}
+
+// Check only entry type and message role; never read previous message bodies.
+function isFirstUser(branch: readonly SessionEntry[], userIndex: number): boolean | undefined {
+  for (let i = userIndex - 1; i >= 0; i--) {
+    const entry: unknown = branch[i];
+    if (!entry || typeof entry !== 'object') return undefined;
+    const type = ownData(entry, 'type');
+    if (!type?.present || typeof type.value !== 'string') return undefined;
+    if (type.value !== 'message') {
+      if (!['thinking_level_change', 'model_change', 'usage', 'compaction', 'branch_summary', 'custom', 'custom_message', 'context_edit', 'label', 'session_info'].includes(type.value)) return undefined;
+      continue;
+    }
+    const message = ownData(entry, 'message');
+    if (!message?.present || !message.value || typeof message.value !== 'object') return undefined;
+    const role = ownData(message.value, 'role');
+    if (!role?.present || typeof role.value !== 'string') return undefined;
+    if (role.value === 'user') return false;
+    if (!['system', 'assistant', 'toolResult', 'bashExecution', 'custom'].includes(role.value)) return undefined;
+  }
+  const root: unknown = branch[0];
+  if (!root || typeof root !== 'object') return undefined;
+  const parent = ownData(root, 'parentId');
+  return parent?.present && parent.value === null ? true : undefined;
+}
+
 /** Select the dispatch and current operation without reading historical result payloads. */
 export function projectJudgeContext(
   branch: readonly SessionEntry[], cwd: string, toolCallId: string, name: string, rawInput: unknown,
@@ -77,6 +123,14 @@ export function projectJudgeContext(
     if (userEntry.type !== 'message' || userEntry.message.role !== 'user') return undefined;
     const userField = ownData(userEntry.message, 'content');
     if (!userField?.present) return undefined;
+    const first = isFirstUser(branch, userIndex);
+    if (first === undefined) return undefined;
+    if (first) {
+      if (!validInitialContent(userField.value)) return undefined;
+      // Recovery is planned for removal; its first instruction is intentionally treated alike.
+      freezeJson(input);
+      return Object.freeze({ dispatch: Object.freeze({ content: INITIAL_DISPATCH }), cwd, operation: Object.freeze({ name, input }), nested });
+    }
     const userJson = serializeLosslessJson(userField.value, JUDGE_INPUT_LIMITS.dispatchBytes);
     if (userJson === undefined) return undefined;
     const userContent: unknown = JSON.parse(userJson);

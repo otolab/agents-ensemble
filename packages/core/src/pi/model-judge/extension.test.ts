@@ -27,7 +27,7 @@ function fixture() {
 function observe(f: ReturnType<typeof fixture>, id = 'observed') {
   const input = { path: 'operation-secret' };
   const branch = [
-    { type: 'message', message: { role: 'user', content: 'dispatch-secret' } },
+    { type: 'message', parentId: null, message: { role: 'user', content: 'dispatch-secret' } },
     { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'write', arguments: input }] } },
   ];
   f.handlers.get('tool_call')!({ toolCallId: id, toolName: 'write', input }, {
@@ -53,7 +53,7 @@ describe('model judge extension input admission', () => {
     const f = fixture();
     const toJSON = vi.fn(() => ({ safe: true }));
     const branch = [
-      { type: 'message', message: { role: 'user', content: 'fixture' } },
+      { type: 'message', parentId: null, message: { role: 'user', content: 'fixture' } },
       { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'call', name: 'write', arguments: { path: 'marker' } }] } },
       { type: 'message', message: { role: 'toolResult', toolName: 'read', toolCallId: 'previous', content: [{ type: 'text', text: 'untrusted result' }], details: { toJSON } } },
     ];
@@ -77,7 +77,7 @@ describe('model judge extension input admission', () => {
     const user = { type: 'message', message: { role: 'user', content: 'dispatch before call' } };
     const call = { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'compacted', name: 'write', arguments: input }] } };
     const steer = { type: 'message', message: { role: 'user', content: 'steer after call' } };
-    const branch = [user, { type: 'compaction' }, call, steer];
+    const branch = [{ type: 'message', parentId: null, message: { role: 'user', content: 'initial' } }, user, { type: 'compaction' }, call, steer];
     const ctx = { sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {} };
     await f.handlers.get('tool_call')!({ toolCallId: 'compacted', toolName: 'write', input }, ctx);
     expect(await f.authorize({ toolCallId: 'compacted' })).toEqual({ kind: 'allow' });
@@ -89,11 +89,27 @@ describe('model judge extension input admission', () => {
     expect(mocks.judge).toHaveBeenCalledOnce();
   });
 
+  it('sends a short initial dispatch to the mock judge without the oversized startup body', async () => {
+    const f = fixture();
+    const input = { path: 'marker' };
+    const secret = 'INITIAL-SECRET-' + 'x'.repeat(40_000);
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: [{ type: 'text', text: secret }] } },
+      { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'initial', name: 'write', arguments: input }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {} };
+    await f.handlers.get('tool_call')!({ toolCallId: 'initial', toolName: 'write', input }, ctx);
+    expect(await f.authorize({ toolCallId: 'initial' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls[0]![0].dispatch.content).toBe('The worker has just started and has not yet received a work instruction from the conductor. There is no dispatch authorizing this operation.');
+    expect(JSON.stringify(mocks.judge.mock.calls[0]![0])).not.toContain('INITIAL-SECRET-');
+  });
+
   it('matches parallel children to immutable inputs and rejects mismatched asks', async () => {
     const f = fixture(); const signal = new AbortController().signal;
     const parentInput = { code: 'x'.repeat(33000) };
     const branch = [
-      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', parentId: null, message: { role: 'user', content: 'dispatch' } },
       { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: parentInput }] } },
       { type: 'compaction' },
       { type: 'message', message: { role: 'user', content: 'steer after parent' } },

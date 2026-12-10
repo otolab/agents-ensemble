@@ -99,6 +99,10 @@ describe('builtin product judge codemode', () => {
     expect(r.users.filter(user => user.includes('"name":"codemode"'))).toHaveLength(2);
     expect(r.users.filter(user => user.includes('"name":"read"'))).toHaveLength(1);
     expect(r.users.filter(user => user.includes('"name":"write"'))).toHaveLength(2);
+    for (const user of r.users) {
+      expect(user).toContain('The worker has just started and has not yet received a work instruction from the conductor.');
+      expect(user).not.toContain('Run the fixture operations.');
+    }
     const worker = r.requests.filter(item => item.model === 'worker');
     expect(JSON.stringify(worker[1])).toContain('read-result-marker');
     expect(JSON.stringify(worker[1])).toContain('truncated output');
