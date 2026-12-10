@@ -1,7 +1,11 @@
-import Ensemble.Flow.Legacy.Batch.ReplayCore
-import Ensemble.Flow.Legacy.Batch.Observation
+import Ensemble.Flow.BatchRecovery
 
-/-! # 旧 batch recovery の Examples。unknown-only の旧 relation と旧射影の範囲に限り、新経路の保証ではない。 -/
+/-! # batch の再起動復旧の具体例
+
+operator input と worker が混在する batch で、初回 send、unknown result、再起動復旧、
+operator resend が到達できること、および member の欠落・追加・差し替えや source の
+取り違えを relation が拒否することを示す。
+-/
 
 namespace Ensemble.Flow
 
@@ -74,36 +78,6 @@ def mixedInitial : State :=
     completed := fun _ => False
     now := 0
     batchHistory := fun _ => none }
-
-/-- operator input をこれから受理する前の、worker item を含む初期状態。 -/
-def mixedReplayInitialState : State :=
-  { mixedInitial with
-    items := fun id =>
-      if id = 20 then some ⟨.worker, .pending⟩ else none }
-
-/-- replay 射影の受理後は既存の混在 witness 初期状態になる。 -/
-def mixedReplayAcceptedState : State :=
-  acceptBatchMemberState mixedReplayInitialState 10 .operatorInput
-
-/-- input ID をまだ含まない混在初期状態は trace 射影の初期条件を満たす。 -/
-theorem mixedReplayInitial_valid : BatchReplayInitial 10 mixedReplayInitialState := by
-  constructor
-  · intro batch
-    rfl
-  · constructor
-    · simp [mixedReplayInitialState, mixedInitial]
-    · constructor
-      · intro id
-        rfl
-      · intro attempt
-        simp [mixedReplayInitialState, mixedInitial]
-
-/-- 受理 trace の状態は既存の batch witness と一致する。 -/
-theorem mixedReplayAccepted_eq_mixedInitial :
-    mixedReplayAcceptedState = mixedInitial := by
-  unfold mixedReplayAcceptedState acceptBatchMemberState
-    mixedReplayInitialState mixedInitial
-  simp only
 
 /-- 混在 witness の初回抽象 send-start 後。 -/
 def mixedAfterStart : State :=
@@ -366,16 +340,6 @@ theorem mixed_batch_operator_resend_started :
         batchSendStartedState, setBatchMemberAttempts, mixedMembers, mixedInitial]
   · simp [mixedMembers, mixedUnknownRecord, BatchMemberObservations]
 
-/-- operator resend も input ID・attempt・observation をそのまま専用 trace に射影する。 -/
-theorem mixed_replay_operator_resend_started :
-    BatchInputReplayStep 10 mixedAfterUnknown
-      (.operatorResend 10 3) [.dispatched 10 3]
-      mixedAfterOperatorResend := by
-  right
-  refine ⟨.batchOperatorResendStarted 7 1 3,
-    BatchMemberObservations mixedMembers 3, mixed_batch_operator_resend_started, ?_⟩
-  simp [projectBatchInputEvent, mixedUnknownHistory, mixedMembers]
-
 /-- input 射影と batch transition は、同じ unknown source から既存 restart 例外へつながる。 -/
 theorem mixed_input_recovery_is_valid_existing_exception :
     BatchRecoveryStep mixedAfterUnknown
@@ -398,75 +362,6 @@ theorem mixed_batch_recovery_reachable :
   apply Run.cons mixed_batch_send_started
   apply Run.cons mixed_batch_result_unknown
   apply Run.cons mixed_batch_recovery_started
-  exact Run.nil _
-
-/-- input 受理は operator input の既存 accepted observation に射影される。 -/
-theorem mixed_replay_accept :
-    BatchInputReplayStep 10 mixedReplayInitialState
-      (.operation (.input 10)) [.accepted 10 .operatorInput]
-      mixedReplayAcceptedState := by
-  left
-  simp [mixedReplayAcceptedState, acceptBatchMemberState,
-    mixedReplayInitialState, mixedInitial]
-
-/-- accepted 後の混在 batch send-start は schedule / input dispatch に射影される。 -/
-theorem mixed_replay_send_started :
-    BatchInputReplayStep 10 mixedReplayAcceptedState (.schedule 10)
-      [.dispatched 10 1] mixedAfterStart := by
-  rw [mixedReplayAccepted_eq_mixedInitial]
-  right
-  refine ⟨.batchSendStarted 7 mixedMembers 1,
-    BatchMemberObservations mixedMembers 1, mixed_batch_send_started, ?_⟩
-  simp [projectBatchInputEvent, mixedMembers, BatchMemberObservations]
-
-/-- batch result は同じ attempt / result の既存 Flow event に射影される。 -/
-theorem mixed_replay_unknown_result :
-    BatchInputReplayStep 10 mixedAfterStart
-      (.sendResult 1 .unknown) [] mixedAfterUnknown := by
-  right
-  refine ⟨.batchSendResult 7 1 .unknown, [],
-    mixed_batch_result_unknown, ?_⟩
-  simp [projectBatchInputEvent, mixedAfterStart, batchSendStartedState,
-    setBatchRecord, mixedInitial, mixedMembers]
-
-/-- recovery の input 射影は既存 restart recovery 例外の event / observation になる。 -/
-theorem mixed_replay_recovery_started :
-    BatchInputReplayStep 10 mixedAfterUnknown
-      (.restartRecoveryDispatch 10 2) [.dispatched 10 2]
-      mixedAfterRecovery := by
-  right
-  refine ⟨.batchRecoverySendStarted 7 1 2 .processRestartNotice,
-    BatchMemberObservations mixedMembers 2, mixed_batch_recovery_started, ?_⟩
-  simp [projectBatchInputEvent, mixedAfterUnknown, mixedAfterStart,
-    batchSendResultState, batchSendStartedState, setBatchRecord,
-    recordBatchResult, updateBatchAttemptResult, mixedInitial, mixedMembers]
-
-/-- accepted → initial send-start → unknown result → recovery が一つの input trace として到達可能。 -/
-theorem mixed_input_replay_trace_reachable :
-    Run (BatchInputReplayStep 10) mixedReplayInitialState
-      [((.operation (.input 10)), [.accepted 10 .operatorInput]),
-       (.schedule 10, [.dispatched 10 1]),
-       (.sendResult 1 .unknown, []),
-       (.restartRecoveryDispatch 10 2, [.dispatched 10 2])]
-      mixedAfterRecovery := by
-  apply Run.cons mixed_replay_accept
-  apply Run.cons mixed_replay_send_started
-  apply Run.cons mixed_replay_unknown_result
-  apply Run.cons mixed_replay_recovery_started
-  exact Run.nil _
-
-/-- accepted batch から restart 例外と operator 選択を含む input trace を構成する。 -/
-theorem mixed_input_restart_and_operator_resend_trace_reachable :
-    Run (BatchInputReplayStep 10) mixedReplayInitialState
-      [((.operation (.input 10)), [.accepted 10 .operatorInput]),
-       (.schedule 10, [.dispatched 10 1]),
-       (.sendResult 1 .unknown, []),
-       (.operatorResend 10 3, [.dispatched 10 3])]
-      mixedAfterOperatorResend := by
-  apply Run.cons mixed_replay_accept
-  apply Run.cons mixed_replay_send_started
-  apply Run.cons mixed_replay_unknown_result
-  apply Run.cons mixed_replay_operator_resend_started
   exact Run.nil _
 
 /-- positive witness は非空で、operator input と worker の両方を含む。 -/
@@ -760,5 +655,6 @@ theorem prefix_before_recovery_is_incomplete :
   rcases entryInPrefix with entryIsStart | entryIsResult
   · simp [entryIsStart] at eventIsRecovery
   · simp [entryIsResult] at eventIsRecovery
+
 
 end Ensemble.Flow

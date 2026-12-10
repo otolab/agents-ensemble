@@ -2,7 +2,7 @@
 
 > **正本:** Issue workflow の conductor dispatch における状態の所在、遷移、利用者に説明できる契約。send failure と recovery inbox の詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md)、入力操作は [operator-input.md](operator-input.md)、観測イベントの型と出力先は [harness-events.md](harness-events.md) を参照する。
 
-この文書は現行 TypeScript の transition core と実行層の責務・接続を記録する。Lean の下部契約は [Contract.lean](../formal/lean/Packages/core/src/conductor/transition-core/Contract.lean) の局所射影であり、TypeScript との機械的同値性、追加遷移の検証、上部への trace refinement や外部 provider まで届く性質の証明は主張しない。現行の限定モデル分析は [Composition.md](../formal/lean/Ensemble/Bridges/Composition.md)、共通の抽象的な性質は [Flow/Spec.lean](../formal/lean/Ensemble/Flow/Spec.lean) を参照する。
+この文書は現行 TypeScript の transition core と実行層の責務・接続を記録する。Lean の下部契約は [Contract.lean](../formal/lean/Packages/core/src/conductor/transition-core/Contract.lean) の局所射影であり、TypeScript との機械的同値性、追加遷移の検証、上部への trace refinement や外部 provider まで届く性質の証明は主張しない。現行の限定モデル分析は [Composition.md](../formal/lean/Ensemble/Bridges/Composition.md)、共通の抽象的な性質は [Ensemble/Flow/](../formal/lean/Ensemble/Flow/README.md) を参照する。
 
 ## 将来契約の参照
 
@@ -150,11 +150,11 @@ marker 自体が失敗した場合は agent を呼ばず、finish 済み user �
 | dispatch hold / 待機 | hold と各 gate は独立している。permission stall は hold 中も回復判断の契機になりうる | hold の自動解除、即時 dispatch、固定時間内の解除は保証しない |
 | #855 の回復可能性 | `RecoveryPossible` は回復操作に加えて send / reconnect の環境結果や時刻を含む有限経路の**存在**を述べる | 環境が成功すること、その経路を実行すること、配信または有限時間内の回復を保証しない |
 | #855 の進行性 | `SchedulerFair` は対象が以後ずっと eligible な無限実行を前提に、scheduler がいつか選ぶ条件付き性質。`ReconnectResumes` / `HoldExemptDelivered` にも他の停止要因が介入しない条件がある | 実時間期限、無条件の公平性、有限実行での進行、send 完了や tool effect 成功は保証しない。有限実行だけでは無限実行の性質が空虚になりうる |
-| #855 の重複・保持性 | `NoAutomaticInputReplay` は失敗確定後の同一 abstract ID の再 dispatch を禁じる。結果不明後は、process 再開時の `restartRecoveryDispatch` と、自動 retry budget が3単位相当の閾値に達したときに TTY operator が選ぶ `operatorResend` を別 event として同じ ID の例外に表す。明示 resend が失敗確定した後、operator が改めて選ぶ場合も同じ tag を使う。両経路とも Issue #909 で承認された To-Be であり、現行 runtime は未実装 | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・budget 閾値への到達・TTY 操作を検証しない。形式性質は batch identity・永続化・実 invocation 数の上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない |
+| #855 の重複・保持性 | 再 dispatch は、最新の結果に対応した明示的な経路に限る（`Flow/DispatchRecovery.lean` の `NoUnjustifiedReplay`）。結果不明後の、process 再開時の `restartRecoveryDispatch` と、自動 retry budget が3単位相当の閾値に達したときに TTY operator が選ぶ `operatorResend` は、同じ ID を使う別 event として `Flow/BatchRecovery.lean` の `BatchRecoveryStep` に表す。明示 resend が失敗確定した後、operator が改めて選ぶ場合も同じ tag を使う。両経路とも Issue #909 で承認された To-Be であり、現行 runtime は未実装。失敗確定後の同一 abstract ID の再 dispatch を一律に禁じていた `NoAutomaticInputReplay` は、reconnect 成功時に失敗 batch を再送する ADR 0098 / 0099 と衝突するため、上部から削除した | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・budget 閾値への到達・TTY 操作を検証しない。形式性質は batch identity・永続化・実 invocation 数の上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない。`BatchRecovery.lean` と `DispatchRecovery.lean` の接続は未証明 |
 
 上表の reconnect と confirmation の独立・非再送は現行の決定であり、見直しを [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で議論している。オペレータの方向は reconnect 成功時に失敗 batch を再送し、二重操作をなくすことだが、現行実装や上表の保証がすでに変わったわけではない。
 
-Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Spec.lean` の docstring にある「3回上限到達後」は、ADR 0091 に沿った3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
+Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。この性質は ADR 0098 / 0099 と衝突するため、その後 Lean から削除した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Core.lean` の `Event` の docstring にある「3回上限到達後」は、ADR 0091 に沿った3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
 
 ## Transition core と実行層
 

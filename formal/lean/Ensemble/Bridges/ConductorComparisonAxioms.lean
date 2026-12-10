@@ -25,7 +25,6 @@ import core.src.conductor.«transition-core».formal.Recovery
 #print axioms Ensemble.ToBe.ConductorCore.StopGateKind.toReason_ofReason
 #print axioms Ensemble.ToBe.ConductorCore.comparisonPending_iff_projected
 #print axioms Ensemble.ToBe.ConductorCore.flowLeaseExcludesEligibility
-#print axioms Ensemble.ToBe.ConductorCore.observationConsistentForbidsLegacyWorkerRecoveryDispatch
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_restartRecovery_unknown
 #print axioms Ensemble.ToBe.ConductorCore.batchSourceEligible_operatorResend_sourceAllowed
 #print axioms Ensemble.Shared.BatchLedger.membersFromKnownKinds_ids

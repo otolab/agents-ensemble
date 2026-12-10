@@ -1,4 +1,4 @@
-import Ensemble.Flow.Spec
+import Ensemble.Flow.Properties
 
 /-! # 具体状態を保持する実行と抽象仕様への射影
 
@@ -90,49 +90,6 @@ theorem acceptedEventRetained_concrete {σ : Type} (model : Model σ) (initial :
   exact property (model.observe s) (model.observe t) (model.observe u) event obs trace id kind
     (reachable_projects model initial hstart hpast)
     ⟨s, t, rfl, rfl, hstep⟩ haccepted (run_projects model hrun) hdispatch hdiscard
-
-/--
-通常の failed result 後の非再送、結果不明の restart recovery、明示 resend 失敗後の operator
-再選択という例外は、受理からの具体履歴を保った実行に抽象命題から引き継がれる。
-この補題は具体モデルがその抽象性質を満たすこと自体は示さない。
--/
-theorem noAutomaticInputReplay_concrete {σ : Type} (model : Model σ) (initial : σ → Prop)
-    (property : NoAutomaticInputReplay (projectedInitial model initial) (projectedStep model))
-    {start s t u : σ} {before after : List (Event × List Observation)}
-    {attempt : AttemptId} {result : SendResult} {id : EventId} {obs : List Observation}
-    (hstart : initial start) (hbefore : Run model start before s)
-    (haccepted : Observed before (.accepted id .operatorInput))
-    (hdispatched : Observed before (.dispatched id attempt)) (hincomplete : result ≠ .completed)
-    (hstep : model.step s (.sendResult attempt result) obs t) (hafter : Run model t after u) :
-    (∀ next, .dispatched id next ∉ obs) ∧
-    (result = .failed →
-      (OperatorResendDispatchRecorded before id attempt →
-        ExplicitOperatorResendDispatchOnly after id) ∧
-      (¬ OperatorResendDispatchRecorded before id attempt → ¬ Dispatched after id)) ∧
-    (result = .unknown → ExplicitUnknownReplayDispatchOnly after id) := by
-  exact property (model.observe start) before (model.observe s) (model.observe t) (model.observe u)
-    attempt result id obs after ⟨start, hstart, rfl⟩ (run_projects model hbefore)
-    haccepted hdispatched hincomplete ⟨s, t, rfl, rfl, hstep⟩ (run_projects model hafter)
-
-/-- 再投入を tick と同じ遷移で観測すると、元仕様の観測整合性には反する。 -/
-theorem requeueOnTick_inconsistent (step : Transition) (s t : State) (id : EventId) (time : Time)
-    (hstep : step s (.tick time) [.requeued id] t) : ¬ ObservationConsistent step := by
-  intro h
-  have hcons := h s (.tick time) [.requeued id] t hstep
-  rcases hcons with ⟨_, _, _, _, hrequeue, _⟩
-  have hmem : Observation.requeued id ∈ [Observation.requeued id] := by simp
-  obtain ⟨attempt, result, hevent, _, _, _⟩ := hrequeue id hmem
-  cases hevent
-
-/-- 再投入の観測には、同じ遷移の未完了 send 結果が必要である。 -/
-theorem requeue_requires_incomplete_result (step : Transition) (s t : State)
-    (event : Event) (obs : List Observation) (id : EventId)
-    (hstep : step s event obs t) (hconsistent : ObservationConsistent step)
-    (hobserved : .requeued id ∈ obs) :
-    ∃ attempt result, event = .sendResult attempt result ∧ result ≠ .completed := by
-  rcases hconsistent s event obs t hstep with ⟨_, _, _, _, hrequeue, _⟩
-  obtain ⟨attempt, result, hevent, hincomplete, _, _⟩ := hrequeue id hobserved
-  exact ⟨attempt, result, hevent, hincomplete⟩
 
 /-- lease の異なる二つの抽象状態を、状態不変の stutter としては扱えない。 -/
 theorem different_lease_not_stutter (s t : State) (h : s.lease ≠ t.lease) : s ≠ t := by

@@ -63,24 +63,6 @@ private def relation (reportId inputId attempt : Nat) : Transition := fun s e o 
   (s = view waiting reportId inputId attempt false false ∧ e = .sendResult attempt .failed ∧ o = [] ∧ t = view failedDirect reportId inputId attempt false false) ∨
   (s = view reportSending reportId inputId attempt false false ∧ e = .tick 0 ∧ o = [] ∧ t = view interrupted reportId inputId attempt false false)
 
-/-- 観測整合性だけの検査であり、tick の意味・他の性質の保存は含まない。 -/
-theorem fixture_observation_consistent (reportId inputId attempt : Nat)
-    (distinct : reportId ≠ inputId) : ObservationConsistent (relation reportId inputId attempt) := by
-  classical
-  intro s e obs t h
-  rcases h with h | h | h | h | h | h | h | h | h <;> rcases h with ⟨rfl, rfl, rfl, rfl⟩
-  all_goals
-    simp only [view, Pending, List.mem_cons, List.not_mem_nil, or_false, false_or]
-    repeat' constructor
-    all_goals
-      intros
-      try simp_all
-      try split at * <;> simp_all
-      try omega
-      try simp_all [eq_comm]
-      try exact (Classical.em _).symm
-      try exact ⟨attempt, .failed, by simp⟩
-
 /--
 この試作では tick に写した未完了 settle が lease を変える。
 tick が時刻以外を変えないという追加条件を課す場合、この接続は使えない。

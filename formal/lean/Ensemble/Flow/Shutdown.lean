@@ -8,7 +8,7 @@ shutdown 要求、判断の根拠、遅延結果の観測を区別する。実�
 進行は保証しない。process 終了や owned resource teardown は対象外で、ADR 0030 の `/close` の
 保証を否定しない。ADR 0013 の loop 停止と process 終了も別である。
 
-既存 `Flow/Spec.lean` の定義を変更せず関心事を分けるため別スライスに置く。#855 の
+既存の旧 Flow の定義を変更せず関心事を分けるため別スライスに置く。#855 の
 `Observation.dispatched` は実 send 開始の意味のままであり、この view と既存 Flow の遷移、
 `RecoveryPossible`、下部契約、runtime の接続は未検証である。
 -/

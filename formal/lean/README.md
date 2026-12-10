@@ -12,7 +12,7 @@
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部契約の有限 trace 照合。手順、範囲、ズレ |
 | [Packages/README.md](Packages/README.md) | 下部の索引。ソースモジュールとの対応 |
 | [Ensemble/Flow/README.md](Ensemble/Flow/README.md) | 上部スライスの読み方 |
-| [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | batch recovery の抽象契約 |
+| [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 再起動後の batch recovery の抽象契約 |
 | [Ensemble/Bridges/Composition.md](Ensemble/Bridges/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
 | [Ensemble/Bridges/OperatorDispatch.md](Ensemble/Bridges/OperatorDispatch.md) | operator-agent の限定実行モデル |
 | [Ensemble/Bridges/DispatchMigration.md](Ensemble/Bridges/DispatchMigration.md) | dispatch モデルの移行記録と未接続 |
@@ -47,11 +47,9 @@
 
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `Spec.lean` | 旧 Flow 仕様の互換入口。旧規則も読み込む | 前 | #854 #855 #1126 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
-| `Legacy/Spec.lean` | 旧 replay・観測条件 | 前 | #855 #1126 |
-| `BatchRecovery.lean` | 旧 batch recovery の互換入口 | 前 | #918 #1126 |
-| `Legacy/Batch/` | 旧 batch relation・射影・証明・例。読み順は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
+| `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
+| `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
 | `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
 | `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |

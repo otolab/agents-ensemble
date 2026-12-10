@@ -2,6 +2,8 @@
 
 基準は `f26304c6`。この記録と [宣言・匿名検査の対応台帳](DeclarationLedger.tsv) は移行対象を追跡するもので、TS と Lean の同値や全定義の意味保存の証明ではない。旧 `AsIs` 入口はなく、既定入口は移行した検査も含む。
 
+**移行後の削除:** ADR 0098 / 0099 と衝突する旧規則 `NoAutomaticInputReplay` / `ObservationConsistent` を上部から削除したのに合わせ、それらを前提または結論に持つ 4 定理（`ConcreteTrace` の `noAutomaticInputReplay_concrete`・`requeueOnTick_inconsistent`・`requeue_requires_incomplete_result`、`DelayedRetry` の `fixture_observation_consistent`）を削除した。台帳の該当 4 行は移行時点の記録であり、移行先の宣言はいまは無い。以下の件数も移行時点のものである。
+
 ## 土台の対応
 
 旧ファイルは `Ensemble/AsIs/`、移行先は `Ensemble/Bridges/`。各宣言の名前空間も `Ensemble.AsIs.<旧名>` から `Ensemble.Bridges.<旧名>` に変更し、末尾の宣言名は保つ。旧 module / 名前空間の互換入口は設けていない。
@@ -27,7 +29,7 @@
 - `ConductorQueue`: 下部 `Selection` の event・batch 型を使い、hold の射影と選択を下部に委ねる。queue / held の移動、idle 判定と lease 取得後の除去はモデル側。waiter・通知・予約の内部は未接続。
 - `OperatorDispatch`: hold、候補の優先選択、ack の局所遷移はそれぞれ既存下部へ委譲。候補生成・期限・queue 移動・commit・runner 状態はモデル側。ack の phase と回数を写すが、下部が返す effect は実行しない。clock・lock・永続化・再起動と全 callback 順序は未接続。
 - `Composition`: 二つの独立した主体と外部結果を合成する。`operatorBeginCommit` は選択・予約可否・lease 取得を一遷移とし、user / frozen batch の commit もその中で行う。非 frozen report の `operatorCommitApply` は別遷移。これは TS の全 await・例外に対する原子性保証ではない。
-- `ConcreteTrace`: 具体状態を保つ実行を射影する。`projectedStep` の各端点の存在だけから、抽象実行を同一の具体履歴に逆向きに持ち上げられるとは限らない。`noAutomaticInputReplay_concrete` は `NoAutomaticInputReplay` を明示的に仮定する条件付き定理で、具体モデルでの仮定成立は未証明。
+- `ConcreteTrace`: 具体状態を保つ実行を射影する。`projectedStep` の各端点の存在だけから、抽象実行を同一の具体履歴に逆向きに持ち上げられるとは限らない。旧規則を仮定していた条件付き定理 `noAutomaticInputReplay_concrete` は、旧規則とともに削除した。
 - `RecoveryProjection`: `observe` は lease を `none`、項目・held・履歴を空などに固定し、runner の停止を落とす。`same_observation` と `no_lift` はこの射影と recovery continue に限る。
 
 ## 代表経路と有限探索
@@ -69,4 +71,4 @@ reconnect の最短性は、`start`（turn 上限 1）と `alphabet` の固定4�
 - 既定入口から全 Bridges module に到達し、`Packages/` の推移的 import に `Ensemble`、`Ensemble.Flow` の推移的 import に下部 module はない。旧 namespace / import は Lean source から除去し、`Composition.md` の TUI `.tsx` 2 パスの存在を確認した。
 - 92 定理の `#print axioms` は公理なし、または `propext`・`Classical.choice`・`Quot.sound` のみ。`#eval` は出力であり assertion ではない。
 - `pnpm build`、operator の conversation / dispatch test、指定の recovery・watch test、core policy / selection test と conductor の有限 trace 照合が成功した。個々のテスト範囲は上記のとおりで、TS 全経路との同値ではない。
-- 具体モデルが `ConcreteTrace.noAutomaticInputReplay_concrete` の明示的前提を満たすことは未証明（#1126）。TS runtime 到達性、全遷移の refinement、無限実行の公平性は引き続き未検証。
+- TS runtime 到達性、全遷移の refinement、無限実行の公平性は引き続き未検証。
