@@ -92,9 +92,13 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 
 `codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。子の dispatch は親 call を辿らず、子の `tool_call` hook 時点の branch の最新 user message とする。このため、親 call より後に届いた user message が子の根拠になる場合がある。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 
-いずれも dispatch の探索では compaction を越えて branch 上の原文を使う。一方、探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合は defer する。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
+いずれも dispatch の**選択**では compaction を越えて branch 上の原文を使う。一方、選択までの探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合は defer する。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
 
-builtin 接続の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
+選択された user が raw branch の最初の user で、履歴の先頭まで確認できる場合は、起動直後で conductor の作業指示はまだなく、この操作を承認する dispatch も存在しない旨の短い文を渡す。起動 prompt の本文は judge に送らず、本文が 32 KiB を超えていても置換できる。構造が不正な content や履歴の先頭を確認できない場合は defer する。置換は最初の user という位置による判断であり、目印や出自の認証ではない。起動 prompt 以外でも最初の user は置換され、目印のない既存 session にも同様に適用する。先行 user の有無を確かめる位置チェックは、dispatch の選択とは別に上記の停止対象を越えるが、過去の user 本文や tool result を読み取らず、別の user を dispatch に選び直さない。
+
+この方式は、通常の新規起動だけでなく、新 session への recovery で最初に送る確認指示も短文に置き換える。recovery は今後廃止予定のため、今回の修正では特別な識別を設けない。旧履歴に続いて送られる通常の resume 指示は、そのまま判定に使う。短文は outcome を指定せず、judge は従来どおり危険度と情報の十分性を評価する。承認根拠がなくても low / medium の操作は原則 allow であり、起動直後の全操作を停止する仕組みではない。
+
+builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
 
 **正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
 
