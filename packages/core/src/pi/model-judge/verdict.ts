@@ -6,7 +6,6 @@ export interface JudgeVerdict {
   risk_level: RiskLevel;
   user_authorization: Authorization;
   outcome: Outcome;
-  rationale: string;
 }
 
 // JSON.parse accepts duplicate keys and silently keeps the last value. Do not
@@ -71,11 +70,10 @@ export function extractJudgeVerdictDetailed(text: string): VerdictExtraction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { failure: 'schema' };
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort().join(',');
-  if (keys !== 'outcome,rationale,risk_level,user_authorization') return { failure: 'schema' };
+  if (keys !== 'outcome,risk_level,user_authorization') return { failure: 'schema' };
   if (typeof record.risk_level !== 'string' || !['low', 'medium', 'high', 'critical'].includes(record.risk_level)) return { failure: 'schema' };
   if (typeof record.user_authorization !== 'string' || !['high', 'medium', 'low', 'unknown'].includes(record.user_authorization)) return { failure: 'schema' };
   if (typeof record.outcome !== 'string' || !['allow', 'deny', 'defer'].includes(record.outcome)) return { failure: 'schema' };
-  if (typeof record.rationale !== 'string' || !record.rationale.trim() || record.rationale.length > 4096) return { failure: 'schema' };
   const verdict = record as unknown as JudgeVerdict;
   if ((verdict.risk_level === 'high' || verdict.risk_level === 'critical') && verdict.outcome === 'allow') return { failure: 'risk_conflict' };
   return { verdict };

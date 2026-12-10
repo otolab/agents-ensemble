@@ -27,7 +27,7 @@ judge は限定的な文脈で一操作を自動判定し、未解決の確認�
 
 worker にとっての user は conductor であり、現行 judge が承認度の根拠とするのは **dispatch** である。assistant の発言や tool の出力は非信頼データで、ユーザの承認の根拠にはしない。これらにはプロンプトインジェクションが含まれ得る。[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は dispatch に加えて `AGENTS.md` を信頼できる根拠に挙げているが、現行接続は `AGENTS.md` を独立した承認根拠として取得・検証していない。dispatch に含まれた内容と、それ以外の `AGENTS.md` を同一視しない。
 
-judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の形式と一部の矛盾は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。モデル由来の `rationale` も非信頼テキストであり、機密情報を含む可能性がある。
+judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の形式と一部の矛盾は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。応答に判断理由の項目はなく、judge は理由を保持しない。
 
 ## 判定に必要な入力と現行仕様
 
@@ -56,7 +56,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 1. builtin worker の Pi user root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > `HOME/.ensemble/pi`）と、送信先・料金を確認する。旧保存先からの移行は [config.md](config.md#pi-worker-runtime) を参照する。dispatch、操作、履歴は judge の model provider に送信され得る。
 2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
-3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
+3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。`reasoning` は Pi に渡す thinking level で、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか。省略時は指定しない。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
 
    ```json
    {
@@ -68,6 +68,8 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
    ```
 
    `maxTokens` は Pi に渡す出力上限の要求値であり、context による clamp や adapter による変更・省略があるため最終 payload やモデルの対応上限を保証しない。32768 は設定ミスによる過大要求を抑える運用上限で、費用・時間の保証ではない。増加は生成時間・費用を増やし得て、15 秒の既定 timeout 内に完了する保証もない。観測と provider の仕様・料金を確認して調整する。
+
+   `reasoning` を指定すると、モデルは判定の前に thinking を出力する。thinking は出力トークンと所要時間を増やし、`maxTokens` の要求値にも含まれ得る。指定した level がそのモデルで使えるかどうかは Pi の model 定義と provider adapter による。thinking の内容は判定に使わず、記録もしない。
 
 4. permission 設定を確認する。**新規 agentDir** には全 tool を `ask` とし、`authorizerChain` に `ensemble-model-judge` を含む設定が配置される。**既存 agentDir** では既存設定を上書きしないため、`<agentDir>/extensions/pi-permission-system/config.json` の `authorizerChain` に `ensemble-model-judge` がなければ、既存の chain とポリシーを維持して手で追加する。ほかの設定層に優先される場合もあるため、実効設定を確認する。
 
@@ -132,11 +134,11 @@ const result = await judgeModelOperation({
 
 `complete: true` は、呼出し側が dispatch、操作、履歴を欠落・切り詰めなく渡し、操作固有の必須フィールドも確認したという**明示的な申告**である。API はその申告の真偽や任意の tool のスキーマを検証できない。未知・欠落・切り詰めがある場合は `false` とする。空の dispatch/cwd/operation 名・空の操作オブジェクト、不正な JSON 値も defer する。dispatch は 32 KiB、操作 JSON は 32 KiB、履歴 JSON は 48 KiB が上限で、超過時は切り詰めず defer する。
 
-設定は関数引数のみで、既定 provider/model はない。`registry` のモデル一覧・認証と provider 設定は呼出し側が所有する。認証情報をこの API に渡す必要はなく、Pi registry が解決する。送信する dispatch、操作、履歴には機密情報が含まれ得るため、送信先とデータを事前に確認する。API は内容やモデル所見を記録しない。`maxTokens` は既定 1024、1〜32768 の安全な整数で、上記 builtin 設定と同じ要求値・制約である。`timeoutMs` は既定 15,000 ms、1〜120,000 ms。`signal` で呼出し側から中断でき、timeout/abort では provider に中断を通知し、遅い結果を捨てる。任意の `policy` は信頼済みの呼出し側だけが指定する追加 modular-prompt module である。
+設定は関数引数のみで、既定 provider/model はない。`registry` のモデル一覧・認証と provider 設定は呼出し側が所有する。認証情報をこの API に渡す必要はなく、Pi registry が解決する。送信する dispatch、操作、履歴には機密情報が含まれ得るため、送信先とデータを事前に確認する。API は内容やモデル所見を記録しない。`maxTokens` は既定 1024、1〜32768 の安全な整数で、上記 builtin 設定と同じ要求値・制約である。`reasoning` も builtin 設定と同じ値を受け付け、省略時は指定しない。`timeoutMs` は既定 15,000 ms、1〜120,000 ms。`signal` で呼出し側から中断でき、timeout/abort では provider に中断を通知し、遅い結果を捨てる。任意の `policy` は信頼済みの呼出し側だけが指定する追加 modular-prompt module である。
 
 ## 結果の検証
 
-モデルの有効な応答は `{ risk_level, user_authorization, outcome, rationale }`。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
+モデルの有効な応答は `{ risk_level, user_authorization, outcome }` で、キーはこの 3 つちょうどである。それ以外のキーを含む応答は不正として defer する。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
 
 未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正・矛盾する応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合、または high/critical と allow の組合せも不正として defer する。
 
