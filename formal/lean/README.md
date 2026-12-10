@@ -48,6 +48,8 @@
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
+| `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
+| `ItemObservationAxioms.lean` | 上の例の公理確認。`Ensemble.lean` から読まない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |

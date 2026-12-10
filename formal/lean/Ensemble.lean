@@ -1,4 +1,5 @@
 import Ensemble.Flow.Properties
+import Ensemble.Flow.ItemObservationExamples
 import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.Flow.DispatchRecovery
 import Ensemble.Flow.DispatchRecoveryExamples
