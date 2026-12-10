@@ -14,7 +14,12 @@ export function createGetToolCallTool(
     get_tool_call: {
       name: 'get_tool_call',
       description:
-        'Return accumulated tool call data and its worker / ACP session scope for a toolCallId.',
+        [
+          'Return accumulated tool call data and its worker / ACP session scope for a toolCallId.',
+          'The data is only a snapshot accumulated in the registry. found: false means no snapshot is registered for that ID; do not infer the operation from the ID alone.',
+          'Use the snapshot only when its workerId and sessionId match the pending request; if they differ or the request has no session ID, do not base the decision on it.',
+          'When ambiguous: true, use only the candidates matching the workerId and request.sessionId.',
+        ].join(' '),
       inputSchema: {
         type: 'object',
         properties: {
