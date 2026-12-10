@@ -157,6 +157,9 @@ describe('offline model judge replay', () => {
     try {
       const core = join(repo, 'packages/core');
       await mkdir(join(core, 'src'), { recursive: true });
+      await writeFile(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'replay-build-fixture', private: true }));
+      await writeFile(join(core, 'package.json'), JSON.stringify({ name: '@agents-ensemble/core', private: true }));
       await writeFile(join(core, 'tsconfig.json'), JSON.stringify({ compilerOptions: { composite: true, rootDir: 'src', outDir: 'dist', types: [] }, include: ['src/**/*.ts'] }));
       await writeFile(join(core, 'src/example.ts'), 'export const value = "original";\n');
       const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
