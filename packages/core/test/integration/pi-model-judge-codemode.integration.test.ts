@@ -48,7 +48,7 @@ describe('builtin product judge codemode', () => {
         const parsed = JSON.parse(body) as Record<string, unknown>; requests.push(parsed);
         const isJudge = parsed.model === 'judge';
         const workerCount = requests.filter(item => item.model === 'worker').length;
-        const user = ((parsed.messages as Array<{ role: string; content: string }>)?.find(item => item.role === 'user')?.content ?? '');
+        const user = ((parsed.messages as Array<{ role: string; content: string }>)?.find(item => item.role === (isJudge ? 'system' : 'user'))?.content ?? '');
         const operation = /"name":"(codemode|read|write|bash)"/.exec(user)?.[1];
         if (isJudge && mode === 'parallel' && operation === 'write' && user.includes(first)) await new Promise(resolve => setTimeout(resolve, 400));
         if (isJudge) judgeOrder.push(`${operation}:${user.includes(first) ? 'first' : user.includes(second) ? 'second' : ''}`);
@@ -87,7 +87,7 @@ describe('builtin product judge codemode', () => {
       expect((await client.prompt(session, 'Run the fixture operations.')).stopReason).toBe('end_turn');
     } catch (error) { console.error('codemode fixture', JSON.stringify({ mode, stderr, requests, permissions })); throw error; }
     const judges = requests.filter(item => item.model === 'judge');
-    const users = judges.map(item => (item.messages as Array<{ role: string; content: string }>).find(m => m.role === 'user')?.content ?? '');
+    const users = judges.map(item => (item.messages as Array<{ role: string; content: string }>).find(m => m.role === 'system')?.content ?? '');
     return { first, second, requests, users, judgeOrder, permissions, beforePermission };
   }
 

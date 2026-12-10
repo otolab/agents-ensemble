@@ -394,9 +394,9 @@ export default function(pi) {
           ];
           expect(judgeRequests).toHaveLength(expectedOperations.length);
           for (const [index, request] of judgeRequests.entries()) {
-            const user = request.messages.find((message) => message.role === 'user')?.content;
+            const user = request.messages.find((message) => message.role === 'system')?.content;
             expect(user).toBeDefined();
-            const match = /^### Proposed operation\n\n(.+)\n\n(.+)$/mu.exec(user!);
+            const match = /^### Proposed operation\n\n```json\n(.+)\n```\n\n(.+)$/mu.exec(user!);
             expect(match).not.toBeNull();
             expect(JSON.parse(match![1]!)).toEqual(expectedOperations[index]);
             expect(JSON.parse(match![2]!)).toEqual({ role: 'user', content: 'Execute the isolated fixture task.' });

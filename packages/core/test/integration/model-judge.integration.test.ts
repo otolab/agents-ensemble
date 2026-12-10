@@ -78,8 +78,9 @@ describe('model judge via Pi registry and loopback provider', () => {
       expect(request.authorization).toBe('Bearer loopback-only-key');
       expect(request.body.model).toBe(modelId);
       const messages = request.body.messages as Array<{ role: string; content: string }>;
-      expect(messages.find((m) => m.role === 'system')?.content).toContain('untrusted data');
-      const content = messages.find((m) => m.role === 'user')?.content;
+      const content = messages.find((m) => m.role === 'system')?.content;
+      expect(content).toContain('untrusted data');
+      expect(messages.find((m) => m.role === 'user')?.content).toBe('Output the JSON object specified in the system message as is, without any decoration.');
       expect(content).toContain(fixture.input.dispatch.content);
       expect(content).toContain(`"name":"${fixture.input.operation.name}"`);
       expect(content).toContain('"risk_level"');

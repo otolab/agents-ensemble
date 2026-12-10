@@ -15,8 +15,8 @@ import type { EnsembleConfig } from '../../src/config/types.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 
 function judgeOperation(request: Record<string, unknown>): { name: string; input: Record<string, unknown> } {
-  const user = (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
-  const match = /^### Proposed operation\n\n(.+)$/mu.exec(user);
+  const user = (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
+  const match = /^### Proposed operation\n\n```json\n(.+)\n```$/mu.exec(user);
   expect(match).not.toBeNull();
   return JSON.parse(match![1]!);
 }
@@ -139,7 +139,7 @@ export default function(pi) {
     expect(permissions).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
     expect(judges).toHaveLength(1);
-    const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'user')!.content;
+    const judgeUser = (judges[0]!.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
     expect(judgeUser).toContain('Write the fixture marker.');
     expect(judgeOperation(judges[0]!)).toEqual({ name: 'write', input: { path: marker, content: 'product-marker' } });
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');

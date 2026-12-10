@@ -128,7 +128,7 @@ const result = await judgeModelOperation({
 }, { registry, provider: 'configured-provider', model: 'configured-model', timeoutMs: 15_000 });
 ```
 
-`dispatch` は最後の user 発言、`operation` は名称と完全な JSON オブジェクト、`history` は dispatch 以降の assistant と tool のメッセージである。tool は `name` と `toolCallId` が必要。assistant/tool は非信頼データであり、ユーザの承認根拠にはしない。role/name はプロンプトのデータとして保持し、判定規則は別の system メッセージに入れる。入力を実際のセッションから取得する仕組みはこの API にはない。
+`dispatch` は最後の user 発言、`operation` は名称と完全な JSON オブジェクト、`history` は dispatch 以降の assistant と tool のメッセージである。tool は `name` と `toolCallId` が必要。assistant/tool は非信頼データであり、ユーザの承認根拠にはしない。role/name はプロンプトのデータとして保持する。判定規則と入力データ（会話、操作、作業ディレクトリ）、出力 schema は 1 つの system メッセージにまとめ、規則、データ、schema の順に並べる。操作の JSON は `json` のコードフェンスで囲み、フェンスは内容に含まれるバッククォートの並びより長くする。user メッセージは「system メッセージで指定した JSON オブジェクトを装飾なしでそのまま出力する」という固定の一文だけである。入力データは system メッセージに入るが、データであって judge への指示ではないことは判定規則に明記している。入力を実際のセッションから取得する仕組みはこの API にはない。
 
 `complete: true` は、呼出し側が dispatch、操作、履歴を欠落・切り詰めなく渡し、操作固有の必須フィールドも確認したという**明示的な申告**である。API はその申告の真偽や任意の tool のスキーマを検証できない。未知・欠落・切り詰めがある場合は `false` とする。空の dispatch/cwd/operation 名・空の操作オブジェクト、不正な JSON 値も defer する。dispatch は 32 KiB、操作 JSON は 32 KiB、履歴 JSON は 48 KiB が上限で、超過時は切り詰めず defer する。
 
