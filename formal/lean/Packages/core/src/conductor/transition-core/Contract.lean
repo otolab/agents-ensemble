@@ -6,8 +6,18 @@ import «core».src.conductor.«transition-core».formal.InboxBudget
 /-!
 # conductor transition core の下部契約
 
-この入口は send・reconnect、dispatch hold の局所契約と、inbox payload の受け渡しに関わる局所射影を公開する。実装との機械的な同値性や、上部 `Ensemble/Flow/` との
-trace refinement は示さない。
+この入口は、現行 reducer の停止・解除の構造を一つの `ConductorState` / `stepConductor` に置く。
+詳細な読み方と TS の対応は `formal/lean/BRIDGE.md` の「現行の停止と解除 (#1119)」を参照する。
+
+send 要求は shutdown・inbox gate・lease・availability・attention のすべてを見る。
+`dispatchSchedule` は shutdown と inbox gate の後、queue / held の選択を行い、send 要求と
+同じ gate ではない。reconnect 成功は availability を更新するが、attention、hold、inbox gate を
+解除せず再送もしない。confirmation は attention を、hold 操作は hold を、ack / discard 等は
+該当する inbox 状態をそれぞれ更新する。残る gate があるかどうかを別に読む。
+
+interrupt の cancel・因果判定と実行順は driver 側にあり、ここに架空の interrupt 遷移や
+中断 batch の保持を置かない。queue / held の一般選択は必要な event 属性を caller が渡す範囲に
+限る。実装との機械的な同値性や、上部 `Ensemble/Flow/` との trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。
 この reducer の一般化された `BoundaryPayload` は引き続き呼び出し側の述語と証拠を
