@@ -3,6 +3,39 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## 現行の停止と解除 (#1119)
+
+【静的対応】下部の入口は [`Contract.lean`](Packages/core/src/conductor/transition-core/Contract.lean)。`ConductorState` の lease、availability、attention、shutdown、hold と inbox を `stepConductor` で更新する。これは ADR 0098 / 0099 に変える**前**の記述であり、将来の上部 [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean) に適合するという意味ではない。
+
+| 現行の停止要因 | 止める判断 | 更新・解除と残るもの |
+|---|---|---|
+| shutdown 要求または実行停止の観測 | send・reconnect 要求と schedule | それぞれ別の入力で設定する。発行済み lease は取り消さない。この下部に解除入力はない。 |
+| inbox の任意の stop gate | 通常 send と schedule | ack 成功は対象 batch の ack / budget、discard 成功は対象の一理由を解除する。失敗時は残る。明示 resend には別の受理条件がある。詳細は下の #1105。 |
+| lease | send・reconnect 要求、confirmation | matching result や未送信 abort 等で解放する。古い result は無操作。 |
+| availability / attention | send 要求 | availability 更新または reconnect 結果と confirmation は別の入力。成功した reconnect は attention、hold、inbox gate を解除せず、再送 action を出さない。 |
+| dispatch hold | 保留対象の移動と held からの選択 | 明示解除後も held 自体は残る。通常 queue の immediate source が先、次に eligible な held、最後に通常 queue。hold は `canDispatch` の条件ではない。 |
+| turn・idle・source・byte 制限 | 選択する batch | `dispatchSchedule` は caller の option と state の turn / continuation から決める。選択、queue / held からの除去、開始は別入力。 |
+
+schedule は send 要求と違い、lease・availability・attention を直接見ない。`dispatchSelection` は action と、選択時の scheduled 観測をまとめた射影であり、外側の `none` は未記述または別入力、`some none` は選択なし。`queueAccepted` と `turnsUpdated` も観測・action の別欄である。選択は配送や開始を意味しない。
+
+### TS と下部の対応
+
+| TypeScript のファイル | 関数・入力 | Lean の定義 |
+|---|---|---|
+| `packages/core/src/conductor/transition-core/conductor-transition-core.ts` | `stepConductorCore`：`send.requested` / `send.started` / `send.result`、`applySendResultLifecycle` | `stepConductor` の `sendRequested` / `sendStarted` / `sendResult`、`canDispatch` |
+| 同上 | `reconnect.requested` / `reconnect.result` / `agent.availability` / `recovery.confirm` | `reconnectRequested` / `reconnectResult` / `availabilityUpdated` / `recoveryConfirm` / `recoveryConfirmUnspecified` |
+| 同上 | `queue.arrival` / `queue.remove` / `dispatchHold.set` / `dispatchHold.buffer` / `dispatchHold.remove`、`isHoldableDispatchEvent` | `queueArrival` / `queueRemove` / `holdSet` / `holdBuffer` / `holdRemove`、`isHoldable` |
+| 同上 | `dispatch.schedule`、`selectConductorDispatchBatchCore`、`selectDispatchBatchCore` | `dispatchSchedule`、`selectDispatch`、`Selection.selectBatch` |
+| 同上 | `dispatch.continuationConsumed` / `dispatch.batchSettled` / `dispatch.turnsAfterBatch` / `dispatch.turnsAfterSend` | `continuationConsumed` / `batchSettled` / `turnsAfterBatch` / `turnsAfterSend` |
+| 同上と `packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts` | inbox restore / select / start / invoked / result / size / ack / discard | `stepConductor` の `inboxRestore` / `inboxEvent` と `InboxBudget.stepDetailed`。詳細は #1105 の表 |
+| `packages/core/src/conductor/conductor-session-driver.ts` | cancelled と queue 上の interrupt による confirmation 要否・次の dispatch の判断 | reducer 外。入力に現れる結果と queue のみを扱い、cancel の因果や中断 batch の保持は未接続 |
+
+【現行の非対称】`isHoldableDispatchEvent` は `harness.connectivity.recovered` を非 trigger でも保留する。`selectDispatchBatchCore` は通常 queue の選択主体を trigger に限る一方、`selectConductorDispatchBatchCore` は解除済み held の**全件**が `canDispatchConductorSendCore` を満たせば mode を確認せず全件を選ぶ。そのため inform の connectivity だけでも、held と turn 条件が揃えば選ばれる。部分選択では通常 selector を使い、idle は許可、byte 上限は既定値になる。これは静的読解であり、runtime 到達性や不具合の判定ではない。
+
+【指定範囲のモデル内例】`ContractChecks.lean` の `stopSend`〜`stopDiscarded` は、失敗・reconnect・confirmation と inbox gate・hold を別々に追う人工入力列。既存 TS test `applies send results only to the active attempt and preserves confirmation rules`、`models reconnect as a start effect and result event only`、`keeps a retry-exhausted stop until discard commits, then resumes other batches` に部分対応するが、同一 trace の実行はしていない。`informOrdinary` / `informSelected` は上記非対称のモデル内例で、単独 inform の runtime 到達性は未確認。`choiceOperator` / `choiceContinuation` は byte 制限と continuation を検査し、既存 TS test `arbitrates a released hold in the existing immediate/held/queue order` は選択順に部分対応する。これらは全域同値ではない。
+
+【抽象化・未接続】caller が event の ID を TS object identity に対応づけ、kind / mode・source 名・idle・UTF-8 byte 数と、旧 hold 射影の kind / trigger を矛盾なく渡す。一般選択に必要な属性がない場合は未記述とし、選択なしと区別する。負の max turns は 0、負の byte 上限は `none`、未指定の上限は 1048576 に対応づける。異常な JS number、本文、stale permission の prune、idle option の決定、外側の waiter・予約・非同期順序、provider、永続化と再送は扱わない。TS の `lastFailureClass` の state は射影せず、failure class を結果観測に保持する。TS は completed の bool と任意の failure class を受け、下部の failed / unknown の区別は caller が与える。confirmation の attempt 省略は別 constructor で表し、いずれも lease 中は解除しない。bootstrap・issue loop 全体・reminder の時刻と通知はこの Issue の範囲外であり、#1030 の対象外決定や #1094 の bootstrap 保留解除ではない。旧 narrow `holdSelect` は限定射影として残し、一般選択を別の理想契約にしない。
+
 ## Issue session の停止と再開 (#1031)
 
 上部の文面は [`Flow/SessionResume.lean`](Ensemble/Flow/SessionResume.lean)、証明と有限例は [`Flow/SessionResumeProof.lean`](Ensemble/Flow/SessionResumeProof.lean)。一件に注目する view と例示 relation は、方式や実際の保存を表すものではない。
@@ -254,13 +287,15 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### dispatch hold と狭い選択領域（#1071）
 
+この節の D と `holdSelect` は #1071 の狭い射影・既存 trace 照合の記録である。#1119 の一般選択は[現行の停止と解除](#現行の停止と解除-1119)を参照。trace adapter の比較領域は広げていない。
+
 【上部仕様】`Eligible` は各 item ID に pending と lifecycle ready を要求し、operator input / permission stall を hold の対象外とする。それ以外は hold OFF かつ当該 ID が held 外である必要がある。`HoldExemptDelivered` は、任意の有効な**無限実行**・時点・pending stall ID について、dispatch まで eligibility が継続し scheduler が弱公平なら、いつか dispatch されるという条件付き性質である。有限の選択例は公平性、進行性、send 完了や配送を示さない。`ReleaseIndependent` は各解除操作について対象外の停止要因を保持する。dispatch hold 解除時には held の変更を許すが、変更を要求しない。
 
 【現行コアと caller の境界】`dispatch.schedule` 自体は通常 queue の hold 対象を hold だけで除外しない。driver の `waitForDispatchBatch` が hold 中の選択に先立ち `bufferDispatchHoldEvents` を呼ぶ。下部契約はその順序を自動化せず、buffer 入力が来た場合の局所遷移を記述する。したがって同期 core 単独で通常 queue の対象を必ず阻害するとは主張しない。これと別に、現行 selector は hold 中の **held 再選択**を抑止する。driver の呼出し順序の合成は中間の未接続であり、上部との合成・全到達状態も未検証。公開入出力型の不足は具体化していないため C とせず、driver が存在するため D とも断定しない。A / B の裁定や runtime 不具合とも判定しない（[#1030 の元の分類案](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507083184)、[訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。
 
 `HoldState Id` は hold flag、通常 queue、held の ID・種類・trigger、autonomous turn を表し、`ConductorState` の同じ状態に組み込む。hold の設定、外部から渡された queue の buffer、held の明示除去、および狭い選択は `stepConductor` の event。buffer は現行 TS と同様、holdable がなければ state を変更せず、あれば渡された queue を対象に held に追加する。解除も選択も held を消さず、明示除去は選択とは別。send、reconnect、availability は同じ hold 状態を引き継ぐが、送信の完了、消費、保存・復元と driver は接続していない。
 
-**全 held 領域 D:** 選択前に hold OFF、通常 queue 空、held 非空・全件 worker、turn 上限未達（`maxTurns = 0` は無制限）、shutdown / inbox gate が開いている場合。D は事前状態だけから判定し、選択の結果を入力に与えない。領域内では held 全件を順序どおり選択し、選択と scheduled observation を比較する。TS の通常 queue と held 間の競合は queue 空の条件により発生しない。held が部分的に送信可能な場合、他種 held、競合や continuation を含む一般選択は **まだ**であり、対象外と決めたものではない。下部の領域外は `selectionUnmodelled` 印で表す。hold 中は held を選ばない局所条件を `selectionWithHeldSuppressed` 印に残し、通常 queue の結果は未記述とする。これらは TS の action や選択なしとは解釈しない。shutdown / inbox gate では結果のない選択 action を表すが、今回の trace adapter はその gate を比較領域に含めない。別に hold ON・通常 queue が単独の trigger permission stall・shutdown / inbox gate が開いている狭い領域を扱う。stall の選択は held を解除・消費しない。`maxTurns` は非負整数として写せる場合に限る。
+**全 held 領域 D:** 選択前に hold OFF、通常 queue 空、held 非空・全件 worker、turn 上限未達（`maxTurns = 0` は無制限）、shutdown / inbox gate が開いている場合。D は事前状態だけから判定し、選択の結果を入力に与えない。領域内では held 全件を順序どおり選択し、選択と scheduled observation を比較する。TS の通常 queue と held 間の競合は queue 空の条件により発生しない。#1071 の `holdSelect` 射影では、held が部分的に送信可能な場合、他種 held、競合や continuation を含む一般選択は領域外であり、`selectionUnmodelled` 印で表す。#1119 の一般選択は別の入力 `dispatchSchedule` として同じ状態へ接続した。hold 中は held を選ばない局所条件を `selectionWithHeldSuppressed` 印に残し、通常 queue の結果は未記述とする。これらは TS の action や選択なしとは解釈しない。shutdown / inbox gate では結果のない選択 action を表すが、今回の trace adapter はその gate を比較領域に含めない。別に hold ON・通常 queue が単独の trigger permission stall・shutdown / inbox gate が開いている狭い領域を扱う。stall の選択は held を解除・消費しない。`maxTurns` は非負整数として写せる場合に限る。
 
 【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。旧 ToBe 草案は解除時に held を空にしていたが、[#1127 inq-7](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538795083) の承認により保持へ変更した。inq15 で旧 held 欄・writer と、解除後も held ID を除外する旧 selector / schedule を退役した。正規の条件付き held 選択と Flow `Eligible` の接続は未証明。`ReleaseIndependent` は解除時の held 消去を要求しない。詳細と旧保証の範囲は [ConductorCore.md](Ensemble/Bridges/ConductorCore.md) を参照。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
 
@@ -275,7 +310,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### 下部 Lean が扱わないもの
 
-- `ConductorTransitionContract.stepConductor` は send 要求、dispatch gate、開始・結果・確認、明示 reconnect、外部 availability 更新、および上記の hold 操作と狭い選択、inbox budget の10入力を同じ外側 state で扱う。inbox accept / payload の既存射影も同じ state に接続する。未送信 abort は通常 send lease に限る。一般の queue / 部分選択、transfer、待機 reconnect、全状態・全 event はまだモデル化しない。
+- `ConductorTransitionContract.stepConductor` は send、reconnect、hold、inbox budget に加え、必要属性が揃った queue / held の一般選択を同じ state で扱う。詳細と未接続は [#1119 の表](#現行の停止と解除-1119)。未送信 abort は通常 send lease に限り、transfer、待機 reconnect、全状態・全 event はまだモデル化しない。
 - 旧 `stepInbox` の item 重複検査は `knownInboxItemId`、notice 構築は `recoveryStartCandidate` に残し、正規 `stepConductor` が呼ぶ。完全 restore は item / batch / notice / tombstone を入力から置換する。匿名 membership は ID を捏造しない局所重複検査に限る。durable persistence と実行層はモデル化しない。
 - TS reducer と Lean 定義の同値、production producer から reducer までの接続、外部 action の実行、上部 Flow の trace property は証明していない。
 - codec の全入力往復定理、TS runtime 検証と Lean parser の同値、production 値の実流通は証明・確認していない。

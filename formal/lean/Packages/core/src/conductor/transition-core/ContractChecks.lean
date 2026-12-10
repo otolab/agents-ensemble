@@ -678,4 +678,83 @@ open ConductorTransitionContract.Selection
 
 end SelectionChecks
 
+/- 停止理由は独立して残る。reconnect は confirmation や inbox gate を解除しない。 -/
+private def stopSend := stepConductor readyConductor (.sendRequested 70 (fixturePayload 1))
+private def stopFailed := stepConductor stopSend.state (.sendResult 70 .failed true (some false) none)
+private def stopRestored := stepConductor stopFailed.state
+  (.inboxRestore [] [(⟨80, [], 3, .unknown, true⟩, none)] [] true)
+private def stopReconnect := stepConductor stopRestored.state (.reconnectRequested 71)
+private def stopConnected := stepConductor stopReconnect.state (.reconnectResult 71 true)
+private def stopConfirmed := stepConductor stopConnected.state .recoveryConfirmUnspecified
+private def stopDiscard := stepConductor stopConfirmed.state
+  (.inboxEvent (.discard 80 .budget) false none none)
+private def stopDiscarded := stepConductor stopDiscard.state
+  (.inboxEvent (.discardResult 80 .budget true) false none none)
+#guard stopConnected.state.agentAvailable && stopConnected.state.attentionAttempt == some 70
+#guard stopConnected.state.hold.enabled && stopConnected.state.inboxBlocked
+#guard stopConfirmed.state.attentionAttempt.isNone && stopConfirmed.state.inboxBlocked
+#guard (stepConductor stopConfirmed.state (.sendRequested 72 (fixturePayload 2))).actions.isEmpty
+#guard (stepConductor stopConfirmed.state (.dispatchSchedule 0 true (some 1048576))).dispatchSelection == some none
+#guard !stopDiscarded.state.inboxBlocked && stopDiscarded.state.hold.enabled
+#guard canDispatch stopDiscarded.state
+
+/- 通常 queue の inform は選択主体にならないが、解除済み held の全件選択は mode を見ない。 -/
+private def informConnectivity : HoldItem Nat :=
+  { id := 81, kind := .holdable, trigger := false,
+    selection := some { kind := .connectivity, mode := .inform } }
+private def informQueued := (stepConductor readyConductor (.queueArrival informConnectivity false)).state
+private def informOrdinary := stepConductor informQueued (.dispatchSchedule 0 true (some 1048576))
+private def informHeld := (stepConductor { informQueued with hold := { informQueued.hold with enabled := true } }
+  (.holdBuffer [informConnectivity])).state
+private def informReleased := (stepConductor informHeld (.holdSet false)).state
+private def informSelected := stepConductor informReleased (.dispatchSchedule 0 true (some 1048576))
+#guard informOrdinary.dispatchSelection == some none
+#guard informHeld.hold.held.map (·.id) == [81]
+#guard match informSelected.dispatchSelection with
+  | some (some selected) => selected.fromHeld && selected.result.batch.source == .held &&
+      selected.result.batch.events.map (·.id) == [81]
+  | _ => false
+#guard informSelected.state.hold.held.map (·.id) == [81]
+#guard (stepConductor informSelected.state (.holdRemove [81])).state.hold.held.isEmpty
+
+/- 一般選択は即時 source、continuation、byte 制限を state 上で使う。 -/
+private def choiceWorker : HoldItem Nat :=
+  { id := 82, kind := .worker, selection := some { kind := .workerCompleted, name := "worker" } }
+private def choiceFailed : HoldItem Nat :=
+  { id := 83, kind := .worker, selection := some { kind := .workerFailed, name := "other" } }
+private def choiceOperator1 : HoldItem Nat :=
+  { id := 84, kind := .operatorInput, selection := some { kind := .operator, bytes := 3 } }
+private def choiceOperator2 : HoldItem Nat :=
+  { id := 85, kind := .operatorInput, selection := some { kind := .operator, bytes := 3 } }
+private def choiceState := { readyConductor with hold :=
+  { queue := [choiceFailed, choiceWorker, choiceOperator1, choiceOperator2],
+    batchState := Selection.afterSend (.worker "worker") } }
+private def choiceOperator := stepConductor choiceState (.dispatchSchedule 0 true (some 5))
+private def choiceAfterRemoval := (stepConductor choiceState (.queueRemove [84, 85])).state
+private def choiceContinuation := stepConductor choiceAfterRemoval (.dispatchSchedule 0 true (some 5))
+#guard match choiceOperator.dispatchSelection with
+  | some (some selected) => !selected.fromHeld && selected.result.batch.events.map (·.id) == [84]
+  | _ => false
+#guard match choiceContinuation.dispatchSelection with
+  | some (some selected) => selected.result.batch.source == .worker "worker"
+  | _ => false
+
+/- schedule は send と違い availability / attention / lease を直接 gate にしない。 -/
+private def choiceWithLease := { choiceState with
+  agentAvailable := false, attentionAttempt := some 70, lease := some (.reconnect 71) }
+#guard !canDispatch choiceWithLease
+#guard match (stepConductor choiceWithLease (.dispatchSchedule 0 true (some 5))).dispatchSelection with
+  | some (some selected) => selected.result.batch.source == .operator
+  | _ => false
+
+/- turn 上限で held 全件を選べない場合は通常 selector で部分選択する。 -/
+private def choiceStall : HoldItem Nat :=
+  { id := 86, kind := .permissionStall, selection := some { kind := .stall } }
+private def partialHeld := { readyConductor with hold :=
+  { held := [choiceWorker, choiceStall], autonomousTurns := 1 } }
+#guard match (stepConductor partialHeld (.dispatchSchedule 1 false (some 2))).dispatchSelection with
+  | some (some selected) => selected.fromHeld && selected.result.batch.events.map (·.id) == [86] &&
+      selected.result.remaining.map (·.id) == [82]
+  | _ => false
+
 end ConductorTransitionContractChecks

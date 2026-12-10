@@ -184,6 +184,8 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 ### conductor 固有の入力（32種）
 
+この表は #1094 時点の仕分けである。#1119 で一般選択や queue 等を下部に追加した範囲と残りは [現行の停止と解除](BRIDGE.md#現行の停止と解除-1119) を参照する。既存 trace adapter の比較範囲は変更していない。
+
 | 入力 | 入った部分／まだ残る部分と主要出力 | 照らす先 | 順序 |
 |---|---|---|---|
 | `queue.arrival` | まだ: waiter との一致、queue 格納と `O: accepted`。inbox accept とは別 | S `ObservationConsistent` の受理は候補だが、受理地点が異なり射影未接続 | 外 |

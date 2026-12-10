@@ -5,7 +5,12 @@ import «core».src.conductor.«transition-core».formal.InboxPayload
 import Ensemble.Vocabulary
 
 /-!
-# send の局所契約
+# send と停止・解除の局所契約
+
+一般選択の action と scheduled 観測は `ConductorTransition.dispatchSelection` にまとめた
+射影であり、`none` は選択なしではなく未記述・他の入力、`some none` は選択なしを意味する。
+選択があった場合は action と scheduled 観測が両方出る。queue 到着と turn 更新の観測・action も
+別欄で返し、旧来の action / observation 列には重複して入れない。
 
 matching lease の開始・結果・confirmation を扱う。開始通知は実 provider 受理ではなく、
 result の受理に開始済みを要求しない。失敗と結果不明を区別するが、分類の根拠は
@@ -18,7 +23,8 @@ mode 付き event の現行 session からの接続、開始履歴、判断の�
 実行層と provider の振る舞いは未接続である。
 reconnect が attention を維持し send を要求しないことは、ADR 0072 と上部
 `ReleaseIndependent` に照らした現行の決定の記録である。将来の意図を固定しない。
-独立性の見直しは Issue #1057 で議論中。
+ADR 0098 / 0099 による変更は #1118 でこの記述を見直す。TS の `lastFailureClass` の state は
+未射影で、結果の failure class は observation にのみ残る。
 -/
 namespace ConductorTransitionContract
 
@@ -143,6 +149,8 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
       (requiresConfirmation : Bool) (available : Option Bool)
       (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
   | recoveryConfirm (attempt : Id)
+  /-- attempt の指定を省略した confirmation。 -/
+  | recoveryConfirmUnspecified
   | reconnectRequested (attempt : Id)
   | reconnectResult (attempt : Id) (success : Bool)
   | availabilityUpdated (available : Bool)
@@ -158,6 +166,15 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | inboxEvent (event : InboxCoreInput Id) (requiresConfirmation : Bool)
       (available : Option Bool)
       (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
+  /-- waiter が受け取った場合、queue には格納しない。 -/
+  | queueArrival (item : HoldItem Id) (waiterMatched : Bool)
+  | queueRemove (ids : List Id)
+  /-- 一般選択の入力。idle と byte 上限は caller が渡す。 -/
+  | dispatchSchedule (maxTurns : Nat) (idleAllowed : Bool) (byteLimit : Option Nat)
+  | continuationConsumed (batch : Selection.Batch Id)
+  | batchSettled (source : Selection.Source)
+  | turnsAfterBatch (events : List (Selection.Event Id))
+  | turnsAfterSend (event : Selection.Event Id)
   | holdSet (enabled : Bool)
   | holdBuffer (queue : List (HoldItem Id))
   | holdRemove (ids : List Id)
@@ -205,6 +222,12 @@ structure ConductorTransition (Payload : Type) (isJsonSerializable : Payload →
   /-- 受理された payload action と commit 観測。 -/
   inboxPayloadActions : List (InboxAction Id Id Payload isJsonSerializable Id) := []
   inboxAccepted : List (InboxItem Id Payload isJsonSerializable) := []
+  /-- 一般選択の action と scheduled 観測。外側の none は未記述・他の入力。 -/
+  dispatchSelection : Option (Option (DispatchSelection Id)) := none
+  /-- queue 到着の accepted 観測と格納の有無。 -/
+  queueAccepted : Option (Id × Bool) := none
+  /-- turn 更新 action。 -/
+  turnsUpdated : Option Nat := none
 
 /-- inbox gate の空 / 非空は独立した可変 flag にせず、所有状態から導く。 -/
 def ConductorState.inboxBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
@@ -297,6 +320,10 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
       | _ => { state := state, actions := [] }
   | .recoveryConfirm attempt =>
       if state.lease.isNone && decide (state.attentionAttempt = some attempt) then
+        { state := { state with attentionAttempt := none }, actions := [] }
+      else { state := state, actions := [] }
+  | .recoveryConfirmUnspecified =>
+      if state.lease.isNone && state.attentionAttempt.isSome then
         { state := { state with attentionAttempt := none }, actions := [] }
       else { state := state, actions := [] }
   | .reconnectRequested attempt =>
@@ -449,6 +476,32 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
               { state := final, actions := [],
                 observations := [.result attempt result failureClass], inboxEffects := effects }
         | _ => { state := base, actions := [], inboxEffects := effects }
+  | .queueArrival item waiterMatched =>
+      let hold := if waiterMatched then state.hold else
+        { state.hold with queue := state.hold.queue ++ [item] }
+      { state := { state with hold := hold }, actions := [], queueAccepted := some (item.id, !waiterMatched) }
+  | .queueRemove ids =>
+      let hold := { state.hold with queue := state.hold.queue.filter (fun item => !ids.contains item.id) }
+      { state := { state with hold := hold }, actions := [] }
+  | .dispatchSchedule maxTurns idleAllowed byteLimit =>
+      if isShutdown state || blocked then { state := state, actions := [], dispatchSelection := some none }
+      else match selectDispatch state.hold maxTurns idleAllowed byteLimit with
+        | none => { state := state, actions := [.selectionUnmodelled] }
+        | some result => { state := state, actions := [], dispatchSelection := some result }
+  | .continuationConsumed batch =>
+      { state := { state with hold := { state.hold with
+          batchState := Selection.consumeContinuation state.hold.batchState batch } }, actions := [] }
+  | .batchSettled source =>
+      { state := { state with hold := { state.hold with batchState := Selection.afterSend source } }, actions := [] }
+  | .turnsAfterBatch events =>
+      let turns := if events.all (fun event => event.kind == .reconnect || event.kind == .recoveryReport) then
+          state.hold.autonomousTurns
+        else if events.any (fun event => event.kind == .operator) then 0
+        else state.hold.autonomousTurns + 1
+      { state := { state with hold := { state.hold with autonomousTurns := turns } }, actions := [], turnsUpdated := some turns }
+  | .turnsAfterSend event =>
+      let turns := if event.kind == .operator then 0 else state.hold.autonomousTurns + 1
+      { state := { state with hold := { state.hold with autonomousTurns := turns } }, actions := [], turnsUpdated := some turns }
   | .holdSet enabled =>
       let status := if enabled then (if state.hold.enabled then "updated" else "enabled") else "released"
       { state := { state with hold := setHold state.hold enabled },
