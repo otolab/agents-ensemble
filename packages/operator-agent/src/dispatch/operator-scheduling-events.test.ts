@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { createOperatorDispatchQueue, DEFAULT_OPERATOR_DISPATCH_SCHEDULING } from './operator-dispatch.js';
+import { createOperatorDispatchQueue, DEFAULT_OPERATOR_DISPATCH_SCHEDULING, type OperatorDispatchBatch, type OperatorDispatchQueue } from './operator-dispatch.js';
 import { createOperatorWatchPool } from '../watch/operator-watch-pool.js';
 import { resolveEnsemblePaths } from '@agents-ensemble/core';
 import { retryOperatorWatchAcknowledgement } from '../watch/operator-watch-ack.js';
@@ -16,8 +16,26 @@ type LifecycleDiagnostic = {
   waiting: string;
   lastCompleted: string;
   testEventLockHeld: boolean;
+  queueCommit: 'not-reached' | 'entered' | 'returned-true' | 'returned-false' | 'threw';
   lastSchedulingEventWarning?: string;
 };
+
+function observeQueueCommit(queue: OperatorDispatchQueue, diagnostic: LifecycleDiagnostic, target: () => OperatorDispatchBatch | undefined) {
+  const original = queue.commitBatch;
+  return vi.spyOn(queue, 'commitBatch').mockImplementation(function (this: OperatorDispatchQueue, batch, finalize) {
+    if (batch !== target()) return original.call(this, batch, finalize);
+    diagnostic.queueCommit = 'entered';
+    try {
+      const result = original.call(this, batch, finalize);
+      // Returning before the timer callback does not rule out delay in this synchronous call.
+      diagnostic.queueCommit = result ? 'returned-true' : 'returned-false';
+      return result;
+    } catch (error) {
+      diagnostic.queueCommit = 'threw';
+      throw error;
+    }
+  });
+}
 
 function recordSchedulingWarning(diagnostic: LifecycleDiagnostic, message: string) {
   if (message.startsWith('scheduling event ')) {
@@ -32,7 +50,7 @@ function createLifecycleWatchdog(diagnostic: LifecycleDiagnostic) {
     timer = setTimeout(() => {
       const elapsed = Math.round(performance.now() - started);
       // No notification received does not establish that the writer is alive or healthy.
-      reject(new Error(`state lifecycle did not complete before 400ms watchdog; diagnostic: elapsed=${elapsed}ms, waiting=${diagnostic.waiting}, lastCompleted=${diagnostic.lastCompleted}, testEventLock=${diagnostic.testEventLockHeld ? 'held' : 'not held'}, lastSchedulingEventWarning=${diagnostic.lastSchedulingEventWarning ?? 'none received'}`));
+      reject(new Error(`state lifecycle did not complete before 400ms watchdog; diagnostic: elapsed=${elapsed}ms, waiting=${diagnostic.waiting}, lastCompleted=${diagnostic.lastCompleted}, testEventLock=${diagnostic.testEventLockHeld ? 'held' : 'not held'}, queueCommit=${diagnostic.queueCommit}, lastSchedulingEventWarning=${diagnostic.lastSchedulingEventWarning ?? 'none received'}`));
     }, 400);
   });
   return { timeout, clear: () => clearTimeout(timer) };
@@ -40,7 +58,7 @@ function createLifecycleWatchdog(diagnostic: LifecycleDiagnostic) {
 
 describe('scheduling event persistence', () => {
   it('captures watchdog diagnostics at timeout and clears its timer', async () => {
-    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: true };
+    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: true, queueCommit: 'not-reached' };
     const setTimer = vi.spyOn(globalThis, 'setTimeout');
     const clearTimer = vi.spyOn(globalThis, 'clearTimeout');
     const log = vi.spyOn(console, 'log');
@@ -67,9 +85,10 @@ describe('scheduling event persistence', () => {
       const failure = await timeout.catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       const message = (failure as Error).message;
-      expect(message).toMatch(/elapsed=\d+ms, waiting=commit, lastCompleted=select, testEventLock=held/);
+      expect(message).toMatch(/elapsed=\d+ms, waiting=commit, lastCompleted=select, testEventLock=held, queueCommit=not-reached/);
       expect(message).toContain('lastSchedulingEventWarning=none received');
       expect(clearTimer).toHaveBeenCalledWith(timeoutTimer);
+      diagnostic.queueCommit = 'returned-true';
       diagnostic.waiting = 'none';
       diagnostic.testEventLockHeld = false;
       recordSchedulingWarning(diagnostic, 'scheduling event writer failed: old');
@@ -80,6 +99,7 @@ describe('scheduling event persistence', () => {
       const warningTimer = setTimer.mock.results.at(-1)?.value;
       const warningFailure = await warningTimeout.catch((error: unknown) => error);
       expect(warningFailure).toBeInstanceOf(Error);
+      expect((warningFailure as Error).message).toContain('queueCommit=returned-true');
       expect((warningFailure as Error).message).toContain('lastSchedulingEventWarning=scheduling event writer failed: new ');
       expect((warningFailure as Error).message).not.toContain('old');
       expect((warningFailure as Error).message).not.toContain('\n');
@@ -90,6 +110,63 @@ describe('scheduling event persistence', () => {
       await pending;
       setTimer.mockRestore(); clearTimer.mockRestore(); log.mockRestore(); errorLog.mockRestore();
     }
+  });
+  it('observes only the selected batch without changing queue calls', () => {
+    const diagnostic: LifecycleDiagnostic = { waiting: 'commit', lastCompleted: 'select', testEventLockHeld: true, queueCommit: 'not-reached' };
+    const fixture = createOperatorDispatchQueue();
+    fixture.enqueueUser('target');
+    const target = fixture.selectBatch({ continuationConsumed: false })!;
+    const other = { ...target };
+    const finalize = vi.fn();
+    let result = true;
+    let failure: Error | undefined;
+    const calls: { context: OperatorDispatchQueue; batch: OperatorDispatchBatch; callback?: () => void }[] = [];
+    const original = function (this: OperatorDispatchQueue, batch: OperatorDispatchBatch, callback?: () => void) {
+      calls.push({ context: this, batch, callback });
+      if (failure) throw failure;
+      callback?.();
+      return result;
+    };
+    const queue = { commitBatch: original } as unknown as OperatorDispatchQueue;
+    const spy = observeQueueCommit(queue, diagnostic, () => target);
+    try {
+      expect(queue.commitBatch(other, finalize)).toBe(true);
+      expect(diagnostic.queueCommit).toBe('not-reached');
+      expect(queue.commitBatch(target, finalize)).toBe(true);
+      expect(diagnostic.queueCommit).toBe('returned-true');
+      result = false;
+      expect(queue.commitBatch(target, finalize)).toBe(false);
+      expect(diagnostic.queueCommit).toBe('returned-false');
+      failure = new Error('original failure');
+      let caught: unknown;
+      try { queue.commitBatch(target, finalize); } catch (error) { caught = error; }
+      expect(caught).toBe(failure);
+      expect(diagnostic.queueCommit).toBe('threw');
+      expect(spy).toHaveBeenCalledTimes(4);
+      expect(calls.map((call) => call.context)).toEqual([queue, queue, queue, queue]);
+      expect(calls[0]!.batch).toBe(other);
+      for (const call of calls.slice(1)) expect(call.batch).toBe(target);
+      for (const call of calls) expect(call.callback).toBe(finalize);
+      expect(finalize).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(queue.commitBatch).toBe(original);
+    failure = undefined;
+    diagnostic.queueCommit = 'not-reached';
+    expect(queue.commitBatch(target, finalize)).toBe(false);
+    expect(diagnostic.queueCommit).toBe('not-reached');
+
+    const realOriginal = fixture.commitBatch;
+    const realSpy = observeQueueCommit(fixture, diagnostic, () => target);
+    try {
+      expect(fixture.commitBatch(target)).toBe(true);
+      expect(diagnostic.queueCommit).toBe('returned-true');
+      expect(realSpy).toHaveBeenCalledTimes(1);
+    } finally { realSpy.mockRestore(); }
+    expect(fixture.commitBatch).toBe(realOriginal);
+    fixture.enqueueUser('after restore');
+    expect(fixture.commitBatch(fixture.selectBatch({ continuationConsumed: false })!)).toBe(true);
   });
   it('writes the same profile to separate config event and lock files', async () => {
     const root = await mkdtemp(join(tmpdir(), 'scheduling-config-scope-'));
@@ -191,7 +268,9 @@ describe('scheduling event persistence', () => {
     const root = await mkdtemp(join(tmpdir(), 'scheduling-event-stall-'));
     let pool: Awaited<ReturnType<typeof createOperatorWatchPool>> | undefined;
     let database: DatabaseSync | undefined;
-    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: false };
+    const diagnostic: LifecycleDiagnostic = { waiting: 'enqueue', lastCompleted: 'none', testEventLockHeld: false, queueCommit: 'not-reached' };
+    let targetBatch: OperatorDispatchBatch | undefined;
+    let restoreCommitSpy: (() => void) | undefined;
     try {
       const issueUrl = 'https://github.com/example/repo/issues/1';
       const path = resolveEnsemblePaths({ repoRoot: root, userEnsembleRoot: root }).canonicalSessionResumeStorePath(issueUrl, 'one');
@@ -203,11 +282,14 @@ describe('scheduling event persistence', () => {
       database.exec('BEGIN IMMEDIATE');
       diagnostic.testEventLockHeld = true;
       const queue = createOperatorDispatchQueue();
+      const commitSpy = observeQueueCommit(queue, diagnostic, () => targetBatch);
+      restoreCommitSpy = () => commitSpy.mockRestore();
       pool = await createOperatorWatchPool({ userEnsembleRoot: root, profile: 'default', autoDiscoverSessions: false, dispatchQueue: queue, onError: (message) => recordSchedulingWarning(diagnostic, message) });
       const lifecycle = (async () => {
         await pool!.enqueueIdleCandidate!({ conductorAgentId: 'one', text: 'candidate', kind: 'idle_phase', fingerprint: 'fp', eligibleAt: Date.now() });
         diagnostic.lastCompleted = 'enqueue'; diagnostic.waiting = 'select';
         const batch = queue.selectBatch({ continuationConsumed: false })!;
+        targetBatch = batch;
         diagnostic.lastCompleted = 'select'; diagnostic.waiting = 'commit';
         expect(await pool!.commitBatch(batch, { continuationConsumed: false })).toBe(true);
         diagnostic.lastCompleted = 'commit'; diagnostic.waiting = 'ack';
@@ -217,11 +299,12 @@ describe('scheduling event persistence', () => {
       const watchdog = createLifecycleWatchdog(diagnostic);
       try { await Promise.race([lifecycle, watchdog.timeout]); }
       finally { watchdog.clear(); }
+      expect(diagnostic.queueCommit).toBe('returned-true');
       pool.close();
       const start = Date.now();
       await pool.flushSchedulingEvents?.();
       expect(Date.now() - start).toBeLessThan(1200);
-    } finally { database?.exec('ROLLBACK'); diagnostic.testEventLockHeld = false; database?.close(); pool?.close(); await pool?.flushSchedulingEvents?.(); await rm(root, { recursive: true, force: true }); }
+    } finally { restoreCommitSpy?.(); database?.exec('ROLLBACK'); diagnostic.testEventLockHeld = false; database?.close(); pool?.close(); await pool?.flushSchedulingEvents?.(); await rm(root, { recursive: true, force: true }); }
   });
 
   it('uses one fresh scheduling instance ID per pool for focus and send events', async () => {
