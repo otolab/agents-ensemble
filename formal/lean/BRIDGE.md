@@ -25,6 +25,7 @@ queue 到着は選択属性と opaque 内容を保存する。`dispatchCommit` �
 |---|---|---|
 | 同一 batch の復旧、明示 reset / 自動非 reset | `dispatchCommit`、`batchReconnectRequested` / `reconnectResult`、`normalCommitted`〜`autoRetry` | 外側が operation / batch / prior / generation を供給する保証 |
 | stale、他の停止と durable ack | `batchAvailabilityUpdated`、`multipleStops`、`durableRecoveryStart`〜`durableRecoveryAck` | 全状態の証明、driver callback の相関供給 |
+| B1: 3 単位目の通常成功と停止の局所解除 | `InboxBudget.stepDetailed` の normal finished、`b1Start100`〜`b1NextInvoked`、`b1FinishedWithOtherStops` | 後者の他 gate / stop は注入状態での有限例。全 trace や runtime 到達性は未証明。履歴・計上は維持 |
 | 入れ子順序、解除先行、cancel fallback | `interruptBegin` / `interruptConfirmed` / `interruptCancelFailed`、`nested*` / `early*` / `cancelFailed` | 真の因果確認、保存 / restart と deferred application、一般 trace の証明 |
 | member / 内容の保持 | `InboxBudget.Batch` と `queuedContents` / `inboxPayloads`、`collidingDurableAck` | opaque payload と正規化 table の一般不変条件 |
 | worker failure 通知 | `workerFailuresDelivered`、`nestedAConfirmed` / `nestedAReplayFinished` | 完了分類の caller、実際の通知整理、durable restore の種別情報は未接続 |

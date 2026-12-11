@@ -7,13 +7,14 @@ import «core».src.conductor.«transition-core».formal.InboxBudget
 # conductor transition core の下部契約
 
 この入口は、現行 reducer の停止・解除の構造を一つの `ConductorState` / `stepConductor` に置く。
-詳細な読み方と TS の対応は `formal/lean/BRIDGE.md` を参照する。#1118 は作業途中。
+詳細な読み方、未接続の境界と TS の対応は `formal/lean/BRIDGE.md` を参照する。
 共通 batch の相関付き中断・順序責務と reconnect reset を正規遷移に接続した。
 
 send 要求は shutdown・inbox gate・lease・availability・attention のすべてを見る。
 `dispatchSchedule` は shutdown と inbox gate の後、queue / held の選択を行い、send 要求と
 同じ gate ではない。旧 reconnect は availability のみを更新し、batch 相関付き明示成功は
 対象 budget と batch recovery 停止を解除する。再送には別の batch send 要求が必要。
+通常 batch の完了は当該 batch の budget gate だけを解除し、履歴と他の停止を保持する。
 確認停止は attempt、復旧停止は batch を対象とし、hold は順序責務と独立して保持する。
 
 send attempt と reconnect operation はそれぞれ同種の受理済み ID の再利用を拒否する。

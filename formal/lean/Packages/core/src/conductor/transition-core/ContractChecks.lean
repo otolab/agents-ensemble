@@ -1006,6 +1006,63 @@ private def multipleRetry := stepConductor multipleConnected.state (.batchSendRe
 #guard (stepConductor multipleStops .recoveryConfirmUnspecified).state.stops == multipleStops.stops
 #guard (stepConductor multipleStops (.recoveryConfirm 999)).state.stops == [.batchRecovery normalKey]
 
+/- B1: 3 単位目の成功で対象 budget gate を除き、通常後続へ進む。 -/
+private def b1Start100 := stepConductor normalCommitted.state (.batchSendRequested normalKey 100)
+private def b1Invoked100 := stepConductor b1Start100.state (.sendStarted 100 (fixturePayload 1))
+private def b1Failed100 := stepConductor b1Invoked100.state (.sendResult 100 .failed true none none)
+private def b1Reconnect100 := stepConductor b1Failed100.state (.batchReconnectRequested 200 normalKey 100 1 false)
+private def b1Connected100 := stepConductor b1Reconnect100.state (.reconnectResult 200 true)
+private def b1Start101 := stepConductor b1Connected100.state (.batchSendRequested normalKey 101)
+private def b1Invoked101 := stepConductor b1Start101.state (.sendStarted 101 (fixturePayload 2))
+private def b1Failed101 := stepConductor b1Invoked101.state (.sendResult 101 .failed true none none)
+private def b1Reconnect101 := stepConductor b1Failed101.state (.batchReconnectRequested 201 normalKey 101 1 false)
+private def b1Connected101 := stepConductor b1Reconnect101.state (.reconnectResult 201 true)
+private def b1Start102 := stepConductor b1Connected101.state (.batchSendRequested normalKey 102)
+private def b1Invoked102 := stepConductor b1Start102.state (.sendStarted 102 (fixturePayload 3))
+private def b1WrongResult := stepConductor b1Invoked102.state (.sendResult 999 .completed false none none)
+private def b1Failed102 := stepConductor b1Invoked102.state (.sendResult 102 .failed true none none)
+private def b1Finished102 := stepConductor b1Invoked102.state (.sendResult 102 .completed false none none)
+private def b1NextItem : HoldItem Nat :=
+  { id := 93, kind := .worker, selection := some { kind := .workerCompleted, name := "b" } }
+private def b1NextQueued := stepConductor b1Finished102.state (.queueArrival b1NextItem (fixturePayload 103) false)
+private def b1NextCommitted := stepConductor b1NextQueued.state (.dispatchCommit 2 0 true none)
+private def b1NextStarted := stepConductor b1NextCommitted.state (.batchSendRequested ⟨.normal, 2⟩ 103)
+private def b1NextInvoked := stepConductor b1NextStarted.state (.sendStarted 103 (fixturePayload 4))
+#guard InboxBudget.budgetLookup b1Connected100.state.inbox.budget normalKey == 1
+#guard InboxBudget.budgetLookup b1Connected101.state.inbox.budget normalKey == 2
+#guard InboxBudget.budgetLookup b1Invoked102.state.inbox.budget normalKey == 3
+#guard b1Invoked102.state.inbox.gates == [⟨normalKey, .budget⟩]
+#guard b1WrongResult.state.inbox.gates == [⟨normalKey, .budget⟩]
+#guard b1Failed102.state.inbox.gates == [⟨normalKey, .budget⟩]
+#guard b1Finished102.state.inbox.gates.isEmpty && canDispatch b1Finished102.state
+#guard (b1Finished102.state.inbox.batches.find? (fun b => b.id == normalKey)).isNone
+#guard InboxBudget.budgetLookup b1Finished102.state.inbox.budget normalKey == 3
+#guard b1Finished102.state.inbox.generations == b1Invoked102.state.inbox.generations
+#guard b1Finished102.state.inbox.charges == b1Invoked102.state.inbox.charges
+#guard b1Finished102.state.history.attempts.map (·.id) == [100, 101, 102]
+#guard b1Finished102.state.history.results.map (·.result) == [.normal .failed, .normal .failed, .normal .completed]
+#guard match b1NextStarted.state.lease with
+  | some (.batchSend key 103) => key == ⟨.normal, 2⟩
+  | _ => false
+#guard b1NextInvoked.state.history.attempts.any (fun fact => fact.id == 103 && fact.invocationObserved)
+
+/- 他 gate と stop を注入した状態でも、正規完了は対象の budget 理由だけを除く。 -/
+private def b1OtherGates : List (InboxBudget.Gate Nat) :=
+  [⟨normalKey, .budget⟩, ⟨normalKey, .size⟩, ⟨normalKey, .ack⟩,
+   ⟨durableSameKey, .budget⟩, ⟨durableSameKey, .size⟩, ⟨durableSameKey, .ack⟩]
+private def b1OtherStops : ConductorState Nat fixtureAssumption := { b1Invoked102.state with
+  inbox := { b1Invoked102.state.inbox with gates := b1OtherGates }
+  stops := [.attention 999, .batchRecovery durableSameKey] }
+private def b1Held := stepConductor b1OtherStops (.holdSet true)
+private def b1Shutdown := stepConductor b1Held.state (.shutdownRequested .close)
+private def b1FinishedWithOtherStops := stepConductor b1Shutdown.state (.sendResult 102 .completed false none none)
+#guard b1FinishedWithOtherStops.state.inbox.gates == b1OtherGates.drop 1
+#guard b1FinishedWithOtherStops.state.stops == [.attention 999, .batchRecovery durableSameKey]
+#guard b1FinishedWithOtherStops.state.hold.enabled
+#guard b1FinishedWithOtherStops.state.shutdownMode == some .close
+#guard !canDispatch b1FinishedWithOtherStops.state
+#guard b1FinishedWithOtherStops.state.history.results.map (·.result) == [.normal .failed, .normal .failed, .normal .completed]
+
 /- A を B が、B を C が中断する。batch / 内容を再選択せず順に再開する。 -/
 private def nestedWorker : HoldItem Nat :=
   { id := 501, kind := .worker, selection := some { kind := .workerFailed, name := "a" } }

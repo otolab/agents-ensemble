@@ -494,7 +494,8 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
               (outcome == .explicitFailure && a.origin != .explicit) then unchanged
           else if outcome == .finished then
             if b.id.scope == .normal then
-              ⟨removeBatchAndItems s b, [], some (.result b a outcome)⟩
+              let next := removeBatchAndItems s b
+              ⟨{ next with gates := removeGate next.gates ⟨b.id, .budget⟩ }, [], some (.result b a outcome)⟩
             else
               let next := replaceBatch s { b with phase := .acknowledging, attempt := none }
               ⟨{ next with gates := addGate next.gates ⟨b.id, .ack⟩ },
