@@ -716,6 +716,36 @@ theorem restoredHoldBlocksStart {saved restored after : View} {step : Transition
   rw [restoredFields.1, hold] at disabled
   cases disabled
 
+/-- 確認済み中断の鎖。中間 trigger の実開始と次の対象 attempt を照合し、循環を拒む。
+    request / observation の真正性、時間順および generation の供給は別の責務。 -/
+inductive ConfirmedTriggerChain (s : View) (target : BatchId) : EventId → BatchId → List EventId → Prop where
+  | direct (attempt trigger : Nat) (before : Batch)
+      (requested : (target, attempt, trigger) ∈ s.interruptRequests)
+      (found : findBatch s target = some before)
+      (held : before.disposition = .interruptHeld ∨ before.disposition = .ready)
+      (interrupted : LastResult before attempt .interrupted) :
+      ConfirmedTriggerChain s target trigger target [trigger]
+  | next (previous trigger priorBatch batch attempt : Nat) (path : List EventId) (before : Batch) (member : Member)
+      (prior : ConfirmedTriggerChain s target previous priorBatch path)
+      (fresh : trigger ∉ path)
+      (found : findBatch s batch = some before)
+      (normal : before.scope = .normal)
+      (members : before.members = [member]) (memberMatches : member.id = previous)
+      (started : .sendStarted batch attempt ∈ s.observations)
+      (requested : (batch, attempt, trigger) ∈ s.interruptRequests)
+      (held : before.disposition = .interruptHeld ∨ before.disposition = .ready)
+      (interrupted : LastResult before attempt .interrupted) :
+      ConfirmedTriggerChain s target trigger batch (trigger :: path)
+
+/-- recovery 停止の開始対象制約だけに対する例外。最後の trigger は未消費の順序責務を持つ。
+    上部の有限履歴は下部 generation や因果の真正性を保証しない。 -/
+def RecoveryTrigger (s : View) (request : Request) (target : BatchId) : Prop :=
+  s.dispatchHold = false ∧ s.activeReconnect = none ∧ request.batch ≠ target ∧ request.notice = .normal ∧
+  ∃ member endpoint path triggerBatch, request.members = [member] ∧ member.kind = .operatorInput ∧
+    findBatch s request.batch = some triggerBatch ∧ triggerBatch.scope = .normal ∧
+    (endpoint, member.id) ∈ s.orderBarriers ∧
+    ConfirmedTriggerChain s target member.id endpoint path
+
 /-- 開始には空き lease と gate 等を満たす資格が必要で、新 attempt を末尾に追加する。 -/
 def StartCorrelation (step : Transition) : Prop :=
   ∀ s t request source attempt, step s (.start request source attempt) t →
@@ -724,7 +754,8 @@ def StartCorrelation (step : Transition) : Prop :=
     (∀ batch, .ack batch ∉ s.gates) ∧
     (∀ batch, .budget batch ∈ s.gates →
       ∃ op, request.batch = batch ∧ request.notice = .operatorResend source op) ∧
-    (∀ batch, .recoveryExclusive batch ∈ s.gates → request.batch = batch) ∧
+    (∀ batch, .recoveryExclusive batch ∈ s.gates →
+      request.batch = batch ∨ RecoveryTrigger s request batch) ∧
     ∃ before after, findBatch s request.batch = some before ∧
       findBatch t request.batch = some after ∧ SameRequest before request ∧
       before.disposition ≠ .completed ∧ before.disposition ≠ .discarded ∧
@@ -1062,7 +1093,7 @@ def ReconnectIsolation (step : Transition) : Prop :=
       (∃ b, findBatch s batch = some b ∧ b.scope = .durable) →
       .recoveryExclusive batch ∈ t.gates)
 
-/-- budget 停止からの対象限定復旧では、ack 確定まで他 batch の送信を停止する。 -/
+/-- 対象限定復旧停止の保持。開始対象の条件と trigger 例外は StartCorrelation に置く。 -/
 def ExclusiveUntilAck (step : Transition) : Prop :=
   ∀ s e t batch, step s e t → .recoveryExclusive batch ∈ s.gates →
     (match e with

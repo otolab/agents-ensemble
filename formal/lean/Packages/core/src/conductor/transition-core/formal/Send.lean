@@ -387,6 +387,44 @@ def interruptAllowsBatch {Id : Type} [BEq Id] (order : List (InterruptOrder Id))
           batch.selectedMembers.any (fun members => !members.isEmpty && members.all (fun e => e.kind == .stall))
       | none => true
 
+/-- 確認済み中断と実開始済みの中間 trigger を逆向きに辿る。各辺は現世代、
+    interrupted attempt、履歴の確認と一意な entry を要求する。fuel は有限台帳の長さで、
+    policy の鎖長上限ではない。循環・不明・曖昧な参照は拒否する。 -/
+def confirmedTriggerChain {Payload : Type} {serializable : Payload → Prop} {Id : Type} [BEq Id]
+    (state : ConductorState Payload serializable Id) : Nat → List Id → InboxBudget.BatchKey Id → Id → Bool → Bool
+  | 0, _, _, _, _ => false
+  | fuel + 1, visited, target, trigger, started =>
+    if visited.contains trigger then false else
+    match state.interruptOrder.filter (fun e => e.trigger == trigger) with
+    | [entry] =>
+      if entry.triggerStarted != started || entry.disposition != .parked ||
+          InboxBudget.budgetLookup state.inbox.generations entry.batch != entry.generation ||
+          !state.history.interruptions.contains (entry.batch, entry.attempt, entry.generation) then false else
+      match state.inbox.batches.filter (fun b => b.id == entry.batch) with
+      | [b] =>
+        if b.phase != .interrupted || !(b.interruptedAttempt.any (fun a =>
+            a.id == entry.attempt && a.generation == some entry.generation)) then false
+        else if entry.batch == target then true
+        else match b.items with
+          | [previous] =>
+            let facts := state.history.attempts.filter (fun a => a.id == entry.attempt)
+            let invoked := match facts with
+              | [a] => a.batch == .known entry.batch && a.members == .known [previous] &&
+                  a.leaseAccepted && a.invocationObserved
+              | _ => false
+            b.id.scope == .normal && invoked &&
+              confirmedTriggerChain state fuel (trigger :: visited) target previous true
+          | _ => false
+      | _ => false
+    | _ => false
+
+/-- 各 recovery gate を独立照合する。台帳の生成・保存・caller の真正性は別の責務。 -/
+def recoveryTriggerGates {Payload : Type} {serializable : Payload → Prop} {Id : Type} [BEq Id]
+    (state : ConductorState Payload serializable Id) (trigger : Id) : Bool :=
+  !state.hold.enabled && state.activeReconnect.isNone && !state.inbox.gates.isEmpty &&
+  state.inbox.gates.all (fun gate => gate.reason == .recovery &&
+    confirmedTriggerChain state state.interruptOrder.length [] gate.batch trigger false)
+
 /-- trigger の実開始で先行責務だけを解消する。parked の所在は維持する。 -/
 def interruptStarted {Id : Type} [BEq Id] (order : List (InterruptOrder Id))
     (members : List Id) : List (InterruptOrder Id) :=
@@ -489,11 +527,12 @@ batch reconnect は対象と世代を照合し、成功時は対象 recovery を
 I/O の順序、三値の分類根拠、全入力に対する TS / Flow との対応は含まない。
 
 外側 gate の空 / 非空射影を受ける実装部分。opaque 射影では inbox event を再生しない。
-正規入口 `stepConductor` は必ず正規 state の gate を渡す。
+`recoveryGatesComplete` は gate 列が停止の正本である場合だけ caller が指定する。
+正規入口 `stepConductor` は正規 state の gate を渡す。opaque 射影の既定値は false。
 -/
 def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
     [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id) (blocked : Bool)
-    (event : ConductorEvent Payload isJsonSerializable Id) :
+    (event : ConductorEvent Payload isJsonSerializable Id) (recoveryGatesComplete : Bool := false) :
     ConductorTransition Payload isJsonSerializable Id :=
   match event with
   | .sendRequested attempt payload =>
@@ -599,8 +638,12 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
           let ownRecoveryGate := !state.inbox.gates.isEmpty &&
             (b.phase == .interrupted || (b.phase == .unknown && b.recovery)) &&
             state.inbox.gates.all (fun gate => gate.batch == batch && gate.reason == .recovery)
+          let triggerRecovery := match state.interruptOrder.find? (fun entry => !entry.triggerStarted) with
+            | some due => recoveryGatesComplete && b.id.scope == .normal && b.phase == .ready &&
+                b.items == [due.trigger] && recoveryTriggerGates state due.trigger
+            | none => false
           let allowed := state.lease.isNone && state.agentAvailable && state.stops.isEmpty &&
-            !isShutdown state && (!blocked || ownBudgetGate || ownRecoveryGate)
+            !isShutdown state && (!blocked || ownBudgetGate || ownRecoveryGate || triggerRecovery)
           if !allowed || !interruptAllowsBatch state.interruptOrder state.hold.enabled b then { state := state, actions := [] }
           else
             let origin := if b.phase == .ready then InboxBudget.Origin.initial
@@ -609,7 +652,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 b.interruptedAttempt.map (fun previous => ReplayNotice.mk previous.id .interrupted)
               else if origin == .reconnect then b.lastAttempt.bind (reconnectNotice state.history)
               else none
-            let receipt := InboxBudget.stepDetailed state.inboxLimit view (.start batch attempt origin)
+            let allowedRecovery := if triggerRecovery then state.inbox.gates.map (·.batch) else []
+            let receipt := InboxBudget.stepDetailedWithRecovery state.inboxLimit view
+              (.start batch attempt origin) allowedRecovery
             if receipt.accepted.isNone || ((origin == .interrupt || origin == .reconnect) && notice.isNone)
             then { state := state, actions := [] }
             else
@@ -940,10 +985,13 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         { state := { state with hold := hold }, actions := [] }
   | .dispatchCommit id maxTurns idleAllowed byteLimit =>
       let key : InboxBudget.BatchKey Id := ⟨.normal, id⟩
-      if !canDispatchWithBlocked state blocked || state.inbox.batches.any (fun batch => batch.id == key) then
+      let due : Option (InterruptOrder Id) := state.interruptOrder.find? (fun entry => !entry.triggerStarted)
+      let triggerRecovery := recoveryGatesComplete && due.any (fun entry => recoveryTriggerGates state entry.trigger)
+      let eligible := state.lease.isNone && state.agentAvailable && state.stops.isEmpty &&
+        !isShutdown state && (!blocked || triggerRecovery)
+      if !eligible || state.inbox.batches.any (fun batch => batch.id == key) then
         { state := state, actions := [] }
       else
-        let due : Option (InterruptOrder Id) := state.interruptOrder.find? (fun entry => !entry.triggerStarted)
         let selection : Option (Option (DispatchSelection Id)) := match due with
           | some entry =>
             if entry.disposition == InterruptDisposition.waiting then none else
@@ -1047,7 +1095,7 @@ def stepConductor {Payload : Type} {isJsonSerializable : Payload → Prop} {Id :
     [DecidableEq Id] (state : ConductorState Payload isJsonSerializable Id)
     (event : ConductorEvent Payload isJsonSerializable Id) :
     ConductorTransition Payload isJsonSerializable Id :=
-  stepConductorWithBlocked state state.inboxBlocked event
+  stepConductorWithBlocked state state.inboxBlocked event true
 
 /-- 不適合 restore は payload / notice / hold 等も含めた外側 state と effect を変更しない。 -/
 theorem inboxRestoreDuplicateIdsNoop {Payload : Type} {serializable : Payload → Prop} {Id : Type}

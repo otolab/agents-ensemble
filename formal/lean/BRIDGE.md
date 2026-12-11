@@ -9,7 +9,7 @@
 
 ### 対象の棚卸し
 
-`Flow/DispatchRecovery.lean` の `: Prop` を持つ `def` は74宣言。そのうち `Transition` に対する性質は39、別の view / relation に対する規則は10（deferred 3、restart 1、hold eligibility 1、batch なし bootstrap 2、one-shot 3）。残る25は個々の内容・相関・前提・観測根拠等を定義する補助述語で、対応する規則の検討時に読む。`Flow/ItemObservations.lean` は4規則と補助述語 `CorrelatedCompletedResult` の計5宣言。元の52規則と inq-3 で追加した１規則を、下記の4行と49行で個別に照合する。見出し分類は範囲付き支持18、不支持1、判定不能26、実行層責務8。混在する行は有限例の支持を見出しにしている。以前の兼用 gate の 1→0 不一致は inq-7 の理由分離後の限定射影と対比し、runtime 未接続を後述する。判定不能は未接続の明示であり、適合を意味しない。定理は上部モデル内の結果として根拠を確認し、規則の宣言数には重ねて数えない。`DeferredInterruptStep` は規則に数えた性質を支える関係の定義、`Run` は実行列の定義として別に読む。
+`Flow/DispatchRecovery.lean` の `: Prop` を持つ `def` は75宣言。そのうち `Transition` に対する性質は39、別の view / relation に対する規則は10（deferred 3、restart 1、hold eligibility 1、batch なし bootstrap 2、one-shot 3）。残る26は個々の内容・相関・前提・観測根拠等を定義する補助述語で、対応する規則の検討時に読む。`Flow/ItemObservations.lean` は4規則と補助述語 `CorrelatedCompletedResult` の計5宣言。元の52規則と inq-3 で追加した１規則を、下記の4行と49行で個別に照合する。見出し分類は範囲付き支持18、不支持1、判定不能26、実行層責務8。混在する行は有限例の支持を見出しにしている。以前の兼用 gate の 1→0 不一致は inq-7 の理由分離後の限定射影と対比し、runtime 未接続を後述する。判定不能は未接続の明示であり、適合を意味しない。定理は上部モデル内の結果として根拠を確認し、規則の宣言数には重ねて数えない。`DeferredInterruptStep` は規則に数えた性質を支える関係の定義、`Run` は実行列の定義として別に読む。
 
 漏れを確認するための規則一覧:
 
@@ -44,7 +44,7 @@
 | `InterruptPrecedesRedispatch` | 支えている（先行 trigger が未開始の batch start 制限） | 【静的対応】`interruptAllowsBatch` は未開始 entry が waiting なら拒否、それ以外も当該 trigger を含む batch のみ許す。 | 上部 `orderBarriers` 全件との等価性、例外選択と実 start の対応は未接続。 |
 | `HoldPersists` | 支えている（通常遷移での hold 維持） | 【静的対応】`Send` の通常入口は `interruptBegin` で true、`holdSet` で明示更新し、queue 操作等は enabled を保持する。`holdSet false` を上部 release に対応させる。 | `inboxRestore ... hold` は supplied hold に変更できるため通常遷移から除外し、restart 関係として扱う前提。caller が restore と明示解除を正しく区別する配線は未接続。 |
 | `HeldDoesNotBypass` | 判定できない | batch 選択と hold の制約が局所材料。 | 上部 held batch と下部 queue / interrupted batch の射影がなく、同じ対象での排除を判定できない。 |
-| `StartCorrelation` | 判定できない | `dispatchCommit`、lease、attempt ID、`Batch` が局所材料。 | 上部 eligibility、各 gate、`SameRequest`、start 観測に対応する入力・所有先が揃っていない。durable 復旧停止の限定射影はあるが、eligibility 全体への接続は未検証。 |
+| `StartCorrelation` | 判定できない | `RecoveryTrigger` と下部 `confirmedTriggerChain` / `recoveryTriggerGates` は、各 recovery gate に直接または確認済み中間実開始を介して対応する未開始 trigger に限る例外を記述。単一・二重中断の有限列を検査。 | 上部 eligibility・`SameRequest`、因果・generation と実開始観測の全射影は未接続。上部に generation はなく、下部の有限台帳にも欠落し得る。有限例は全遷移の一致でない。 |
 | `BatchObservationCoverage` | 判定できない | `dispatchCommit` は ordered member を固定する。 | member ごとの dispatch 観測履歴の一回性・同一 attempt への射影は未接続。 |
 | `NoUnjustifiedReplay` | 支えている（interrupt / reconnect の notice 理由） | 【静的対応】`batchSendRequested` は interrupt 時に `interruptedAttempt`、reconnect 時に `reconnectNotice` の履歴上 failed / unknown を要求する。 | normal / explicit / restart を含む上部 `LastResult` と全 notice の射影、および状態初期値は未接続。 |
 | `ExplicitResendOnce` | 判定できない | 明示 origin は自動計上しない局所材料。 | 上部 resend operation ID の一回性・履歴と有効消費への射影は未接続。 |
@@ -66,7 +66,7 @@
 | `ReconnectOpportunity` | 判定できない | batch reconnect 後の再試行には有限例がある。 | 上部 eligible と下部 gate / phase の対応、fresh ID の供給前提が未接続。scheduler の公平性は上部も要求しない。 |
 | `ExplicitReconnectReset` | 支えている（受理済み新規 operation の明示成功） | 【静的対応】`batchReconnectRequested` / `reconnectResult` は対象と世代を照合し、`InboxBudget.resetBatchBudget` は対象を0・世代更新、他 batch の読値を維持する。既出 operation は開始を拒否。 | 上部 `resetOperations` と有効消費 ledger の射影、実 ID 供給は未接続。 |
 | `ReconnectIsolation` | 支えている（matching batch reconnect の局所性） | 【静的対応・有限検査】明示成功の対象 budget reset、durable 復旧停止と他 gate / hold 保持。上部で復旧停止の生成を durable に限定。 | 上部全 gate / exclusive の寿命と実行層状態は未接続。有限射影は全 trace を示さない。 |
-| `ExclusiveUntilAck` | 判定できない | 同一 inbox owner の `.recovery` を上部 `.recoveryExclusive` に写す有限候補と対象 ack / discard の例がある。 | 全入口・restore / 保存・上部 View への接続は未検証。未開始 interrupt trigger との進行衝突を下記に記録。 |
+| `ExclusiveUntilAck` | 判定できない | 同一 inbox owner の `.recovery` を上部 `.recoveryExclusive` に写す有限候補と対象 ack / discard の例がある。確認済み因果鎖の trigger 先行も停止を保持する。 | 全入口・restore / 保存・上部 View への接続は未検証。相関不足や無関係 gate の場合は拒否する。 |
 | `DiscardAfterCommit` | 判定できない | 対象 discard action / gate の局所遷移がある。 | batch 全体の墓標と再取込抑止の保存確定は reducer 外で、結果の真正性と他 gate 保持の射影は未接続。 |
 | `BootstrapDecisionOnly` | 下部の範囲外（実行層の責務） | 旧 Store の unknown 判断・保存は bootstrap / store owner。 | 下部は同じ判断保存関係を持たず、実行層の保存結果と射影は未接続。 |
 | `DeferredPresentationHonest` | 下部の範囲外（実行層の責務） | UI / session 表示 owner が受理・保留・相関済み中断を区別する必要がある。 | 下部は表示 view を持たず、因果付き表示は未接続。 |
@@ -105,7 +105,11 @@
 
 【閾値と寿命】`excludeInterruptedCharge` は訂正前以上かつ訂正後未満の場合だけ budget gate を除き、通知済み charge の訂正を要求する。3→2・4→3・未計上と、人工的な閾値未満の stale budget 1→0 を検査。durable の matching ack 成功または対象 discard 保存成功は recovery を除き、失敗は保持する。別 gate / hold / 順序は維持。既存 restore は recovery の保存済み情報を受けないため、実行時の復元・dispatch 抑止は #1174 の責務で、保存成功を仮定しない。旧 `RetryBudget` 比較語彙には recovery がないため未射影とし、budget と誤認しない。現行 TS は未変更でこの理由分離を実装していない（承認済み方針に対する実装側の差、配線は #1173 / #1174）。
 
-【進行上の未解決】上記の正規列で interrupt trigger 90 が未開始のまま1→0を確認した後、hold を明示解除しても、別 batch の trigger dispatch は recovery 停止に、対象 replay は先行順序にそれぞれ阻まれる有限例がある。この状態は interrupted で ack 待ちでも exhausted / oversized でもないため、既存 ack / discard 入口は直ちに適用できない。両責務を黙って弱めたり例外を捏造したりせず、対象 ack / discard 等に至る進行・運用を #1173 / #1174 で検討し、政策上の例外が必要ならオペレータに諮る。これは有限入力例であり一般的進行不能や runtime 到達性の証明ではない。
+【合意済み trigger 先行と残る局所停止】[オペレータ意図・手段](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7611921635)に従い、上記の正規列で hold 明示解除後、対象 8 / attempt 46 / generation 2 に対応する trigger 90 の singleton normal batch の選択・要求・実開始を許し、recovery 8 を維持する。要求だけでは順序を消費せず、matching `sendStarted` が消費する。trigger 正常完了・他停止なしの場合のみ 8 の replay を受理する有限例である。budget / size / ack、別 recovery、hold、lease、別 stop、未完了 operation、世代不一致・相関不足は越えない。inq-2 の閾値跨ぎ解除は別であり、trigger は ack / discard / reset / 除外でない。
+
+直接１段だけの旧案では、trigger 90 自身が trigger 91 に中断されると 91 を拒否し、8 の replay も順序に阻まれた。これは**旧案の歴史的材料**であり、直接１段限定はオペレータの政策ではない。[最新の整理](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7611945925)に従い、現行 Lean は既存台帳を逆向きに辿り、8/46/世代2 の確認済み中断→90 の matching 実開始→90 を含む batch 40/48/世代1 の確認済み中断→91 実開始を有限検査する。実行済み90は再開始権限でなく履歴根拠として扱う。各辺で order entry・対象 batch / attempt・現世代と `History.interruptions` を照合し、中間は一意な attempt の batch・singleton member・lease 受理・invocation 観測を要求する。循環、欠落、stale、異対象・重複は拒否。有限台帳長の探索 fuel は政策上の固定鎖長ではない。
+
+`stepDetailedWithRecovery` の許可情報は外側 `Send` が各 gate・台帳・現世代・履歴を検査して供給する局所境界で、型だけで真正性を保証しない。上部 `ConfirmedTriggerChain` は中断要求・結果・開始観測から候補を記述するが、世代・時間順・下部の受理根拠との全射影は未接続。restore 後の過去鎖の供給、実開始の観測・因果・保存・配送は実行層責務。有限例は任意長や runtime 到達性・全経路の進行保証ではない。
 
 ### 裁定材料の補足
 

@@ -119,8 +119,162 @@ private def retainedReleased := stepConductor retainedConfirmed.state (.holdSet 
 private def retainedTrigger := stepConductor retainedReleased.state (.dispatchCommit 40 0 true none)
 private def retainedReplay := stepConductor retainedReleased.state (.batchSendRequested 8 47)
 #guard !retainedReleased.state.hold.enabled
-#guard retainedTrigger.actions.isEmpty && retainedTrigger.state.inbox == retainedReleased.state.inbox
+#guard retainedTrigger.dispatchSelection.isSome
+#guard (stepConductorWithBlocked retainedReleased.state true (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard retainedTrigger.state.inbox.gates == retainedReleased.state.inbox.gates
+#guard retainedTrigger.state.interruptOrder == retainedReleased.state.interruptOrder
 #guard retainedReplay.actions.isEmpty && retainedReplay.state.inbox == retainedReleased.state.inbox
+
+/- 選択・要求では順序を消さず、正規 sendStarted で初めて triggerStarted にする。
+   trigger 完了後、hold と lease が空で他の停止がなければ対象を replay できる。 -/
+private def triggerKey : InboxBudget.BatchKey Nat := ⟨.normal, 40⟩
+private def triggerRequested := stepConductor retainedTrigger.state (.batchSendRequested triggerKey 48)
+private def triggerInvoked := stepConductor triggerRequested.state (.sendStarted 48 (fixturePayload 90))
+private def triggerFinished := stepConductor triggerInvoked.state (.sendResult 48 .completed false none none)
+private def replayAfterTrigger := stepConductor triggerFinished.state (.batchSendRequested 8 49)
+#guard triggerRequested.actions.length == 1
+#guard triggerRequested.state.interruptOrder == retainedReleased.state.interruptOrder
+#guard triggerRequested.state.inbox.gates == retainedReleased.state.inbox.gates
+#guard triggerInvoked.state.interruptOrder.any (fun e => e.batch == 8 && e.trigger == 90 && e.triggerStarted)
+#guard triggerInvoked.state.inbox.gates == retainedReleased.state.inbox.gates
+#guard (triggerInvoked.state.inbox.batches.find? (·.id == 8)) ==
+  (retainedReleased.state.inbox.batches.find? (·.id == 8))
+#guard InboxBudget.budgetLookup triggerInvoked.state.inbox.generations 8 ==
+  InboxBudget.budgetLookup retainedReleased.state.inbox.generations 8
+#guard (triggerInvoked.state.inbox.charges.filter (·.batch == 8)) ==
+  (retainedReleased.state.inbox.charges.filter (·.batch == 8))
+#guard chargedUnits triggerInvoked.state 8 == 0
+#guard (stepConductor triggerInvoked.state (.batchSendRequested 8 49)).actions.isEmpty
+#guard triggerFinished.state.inbox.gates == retainedReleased.state.inbox.gates
+#guard replayAfterTrigger.actions.length == 1
+#guard replayAfterTrigger.state.inbox.gates == retainedReleased.state.inbox.gates
+#guard replayAfterTrigger.state.history.interruptions == retainedReleased.state.history.interruptions
+
+/- 異なる停止・hold・lease・世代・相関の不足は bypass しない。注入例であり到達性は主張しない。 -/
+private def withBudget := { retainedReleased.state with inbox := { retainedReleased.state.inbox with
+  gates := retainedReleased.state.inbox.gates ++ [(⟨8, .budget⟩ : InboxBudget.Gate Nat)] } }
+private def withSize := { retainedReleased.state with inbox := { retainedReleased.state.inbox with
+  gates := retainedReleased.state.inbox.gates ++ [(⟨9, .size⟩ : InboxBudget.Gate Nat)] } }
+private def withOtherRecovery := { retainedReleased.state with inbox := { retainedReleased.state.inbox with
+  gates := retainedReleased.state.inbox.gates ++ [(⟨9, .recovery⟩ : InboxBudget.Gate Nat)] } }
+private def withStaleGeneration := { retainedReleased.state with inbox := { retainedReleased.state.inbox with
+  generations := InboxBudget.budgetIncrement retainedReleased.state.inbox.generations 8 } }
+#guard (stepConductor withBudget (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor withSize (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor withOtherRecovery (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor withStaleGeneration (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { retainedReleased.state with stops := [.batchRecovery 9] }
+  (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { retainedReleased.state with activeReconnect := some ⟨99, 9, 98, 1, none⟩ }
+  (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor retainedConfirmed.state (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor retainedHeld.state (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { retainedReleased.state with interruptOrder := [] }
+  (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+private def selectedWithOtherRecovery := { retainedTrigger.state with inbox := { retainedTrigger.state.inbox with
+  gates := retainedTrigger.state.inbox.gates ++ [(⟨9, .recovery⟩ : InboxBudget.Gate Nat)] } }
+private def selectedWithAck := { retainedTrigger.state with inbox := { retainedTrigger.state.inbox with
+  gates := retainedTrigger.state.inbox.gates ++ [(⟨9, .ack⟩ : InboxBudget.Gate Nat)] } }
+#guard (stepConductor selectedWithOtherRecovery (.batchSendRequested triggerKey 48)).actions.isEmpty
+#guard (stepConductor selectedWithAck (.batchSendRequested triggerKey 48)).actions.isEmpty
+#guard (stepConductor { retainedTrigger.state with hold := { retainedTrigger.state.hold with enabled := true } }
+  (.batchSendRequested triggerKey 48)).actions.isEmpty
+#guard (stepConductor { retainedTrigger.state with interruptOrder := [] }
+  (.batchSendRequested triggerKey 48)).actions.isEmpty
+
+/- trigger が失敗したらその batch の既存停止が残り、対象 replay は保証しない。 -/
+private def triggerFailed := stepConductor triggerInvoked.state (.sendResult 48 .failed false none none)
+#guard triggerFailed.state.stops.contains (.batchRecovery triggerKey)
+#guard triggerFailed.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard (stepConductor triggerFailed.state (.batchSendRequested 8 49)).actions.isEmpty
+
+/- trigger 90 自身の再中断。90 の消費済み entry は履歴として参照し、91 の実開始を許す。
+   90 の再開始権限ではなく、各辺の確認・世代・中間 attempt の実開始を要求する。 -/
+private def triggerQueuedAgain := stepConductor triggerInvoked.state
+  (.queueArrival { interruptTrigger with id := 91 } (fixturePayload 91) false)
+private def triggerInterrupted := stepConductor triggerQueuedAgain.state (.interruptBegin triggerKey 48 1 91)
+private def triggerInterruptedConfirmed := stepConductor triggerInterrupted.state
+  (.interruptConfirmed triggerKey 48 1 91)
+private def triggerInterruptedReleased := stepConductor triggerInterruptedConfirmed.state (.holdSet false)
+#guard triggerInterruptedConfirmed.state.history.interruptions.contains (triggerKey, 48, 1)
+#guard triggerInterruptedConfirmed.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard triggerInterruptedConfirmed.state.interruptOrder.any (fun e =>
+  e.batch == triggerKey && e.trigger == 91 && !e.triggerStarted && e.disposition == .parked)
+#guard (stepConductor triggerInterruptedReleased.state (.batchSendRequested 8 49)).actions.isEmpty
+#guard (stepConductor triggerInterruptedReleased.state (.batchSendRequested triggerKey 51)).actions.isEmpty
+private def chainedSelected := stepConductor triggerInterruptedReleased.state (.dispatchCommit 41 0 true none)
+private def chainedKey : InboxBudget.BatchKey Nat := ⟨.normal, 41⟩
+private def chainedRequested := stepConductor chainedSelected.state (.batchSendRequested chainedKey 50)
+private def chainedInvoked := stepConductor chainedRequested.state (.sendStarted 50 (fixturePayload 91))
+private def chainedFinished := stepConductor chainedInvoked.state (.sendResult 50 .completed false none none)
+private def chainedReplay := stepConductor chainedFinished.state (.batchSendRequested 8 49)
+#guard chainedSelected.dispatchSelection.isSome
+#guard chainedSelected.state.interruptOrder == triggerInterruptedReleased.state.interruptOrder
+#guard chainedRequested.actions.length == 1
+#guard chainedRequested.state.interruptOrder == triggerInterruptedReleased.state.interruptOrder
+#guard chainedInvoked.state.interruptOrder.any (fun e => e.batch == triggerKey && e.trigger == 91 && e.triggerStarted)
+#guard chainedInvoked.state.inbox.gates == triggerInterruptedReleased.state.inbox.gates
+#guard (chainedInvoked.state.inbox.batches.find? (·.id == 8)) ==
+  (triggerInterruptedReleased.state.inbox.batches.find? (·.id == 8))
+#guard chargedUnits chainedInvoked.state 8 == 0
+#guard (stepConductor chainedFinished.state (.batchSendRequested triggerKey 51)).actions.isEmpty
+#guard chainedReplay.actions.length == 1
+#guard chainedReplay.state.inbox.gates == triggerInterruptedReleased.state.inbox.gates
+
+/- 履歴・実開始・世代・対象が欠けるか曖昧なら鎖を認めない。注入例は到達性を意味しない。 -/
+private def noRootConfirmation := { triggerInterruptedReleased.state with history :=
+  { triggerInterruptedReleased.state.history with interruptions := [(triggerKey, 48, 1)] } }
+private def noIntermediateConfirmation := { triggerInterruptedReleased.state with history :=
+  { triggerInterruptedReleased.state.history with interruptions := [(8, 46, 2)] } }
+private def noIntermediateInvocation :=
+  let attempts := triggerInterruptedReleased.state.history.attempts.map fun a =>
+    if a.id == 48 then { a with invocationObserved := false } else a
+  { triggerInterruptedReleased.state with history := { triggerInterruptedReleased.state.history with attempts := attempts } }
+private def staleChain :=
+  let generations := InboxBudget.budgetIncrement triggerInterruptedReleased.state.inbox.generations triggerKey
+  { triggerInterruptedReleased.state with inbox := { triggerInterruptedReleased.state.inbox with generations := generations } }
+private def unrelatedChainGate := { triggerInterruptedReleased.state with inbox :=
+  { triggerInterruptedReleased.state.inbox with gates := triggerInterruptedReleased.state.inbox.gates ++
+    [(⟨9, .recovery⟩ : InboxBudget.Gate Nat)] } }
+private def wrongChainAttempt :=
+  let entries := triggerInterruptedReleased.state.interruptOrder.map fun e =>
+    if e.trigger == 91 then { e with attempt := 49 } else e
+  { triggerInterruptedReleased.state with interruptOrder := entries }
+private def wrongIntermediateBatch :=
+  let attempts := triggerInterruptedReleased.state.history.attempts.map fun a =>
+    if a.id == 48 then { a with batch := .known (⟨.normal, 42⟩ : InboxBudget.BatchKey Nat) } else a
+  { triggerInterruptedReleased.state with history := { triggerInterruptedReleased.state.history with attempts := attempts } }
+private def cycleChain :=
+  let batches := triggerInterruptedReleased.state.inbox.batches.map fun b =>
+    if b.id == triggerKey then { b with items := [91] } else b
+  let attempts := triggerInterruptedReleased.state.history.attempts.map fun a =>
+    if a.id == 48 then { a with members := .known [91] } else a
+  { triggerInterruptedReleased.state with
+    inbox := { triggerInterruptedReleased.state.inbox with batches := batches }
+    history := { triggerInterruptedReleased.state.history with attempts := attempts } }
+#guard !(recoveryTriggerGates noRootConfirmation 91)
+#guard !(recoveryTriggerGates noIntermediateConfirmation 91)
+#guard !(recoveryTriggerGates noIntermediateInvocation 91)
+#guard !(recoveryTriggerGates staleChain 91)
+#guard !(recoveryTriggerGates unrelatedChainGate 91)
+#guard !(recoveryTriggerGates wrongChainAttempt 91)
+#guard !(recoveryTriggerGates wrongIntermediateBatch 91)
+#guard !(recoveryTriggerGates cycleChain 91)
+#guard !(recoveryTriggerGates triggerInterruptedReleased.state 90)
+#guard (stepConductor noRootConfirmation (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+#guard (stepConductor unrelatedChainGate (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { triggerInterruptedReleased.state with lease := triggerInvoked.state.lease }
+  (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { triggerInterruptedReleased.state with hold := { triggerInterruptedReleased.state.hold with enabled := true } }
+  (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+#guard (stepConductor { triggerInterruptedReleased.state with stops := [.batchRecovery 9] }
+  (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+private def chainedBudget := { triggerInterruptedReleased.state with inbox := { triggerInterruptedReleased.state.inbox with
+  gates := triggerInterruptedReleased.state.inbox.gates ++ [(⟨8, .budget⟩ : InboxBudget.Gate Nat)] } }
+private def chainedSize := { triggerInterruptedReleased.state with inbox := { triggerInterruptedReleased.state.inbox with
+  gates := triggerInterruptedReleased.state.inbox.gates ++ [(⟨9, .size⟩ : InboxBudget.Gate Nat)] } }
+#guard (stepConductor chainedBudget (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
+#guard (stepConductor chainedSize (.dispatchCommit 41 0 true none)).dispatchSelection.isNone
 #guard retainedReleased.state.inbox.gates.contains ⟨8, .recovery⟩
 #guard (stepConductor retainedReleased.state (.inboxEvent (.ackResult 8 true) false none none)).state.inbox ==
   retainedReleased.state.inbox

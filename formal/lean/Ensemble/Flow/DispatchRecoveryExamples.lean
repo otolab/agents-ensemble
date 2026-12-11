@@ -32,6 +32,47 @@ private def b2 : Batch := { bReady with attempts := [⟨201, some .interrupted�
 private def interruptedRequest : Request := ⟨1, "A body", [workerFailure], .interrupted 101, false⟩
 private def reconnectRequest : Request := ⟨1, "A body", [workerFailure], .reconnect 102 .failed, false⟩
 private def emptyView : View := ⟨[], none, false, [], [], none, [], [], [], none, [], [], [], [], [], [], [], [], []⟩
+private def triggerBatch : Batch := ⟨2, "B body", [operatorInput], 2, .issue, .normal, [], .ready⟩
+private def triggerRequest : Request := ⟨2, "B body", [operatorInput], .normal, false⟩
+private def recoveryTriggerView : View := { emptyView with
+  batches := [a1, triggerBatch], gates := [.recoveryExclusive 1],
+  interruptRequests := [(1, 101, 20)], orderBarriers := [(1, 20)] }
+
+/-- 限定例: 因果と未消費の順序がある trigger のみ。hold・相関違いは別。 -/
+theorem recoveryTriggerExample : RecoveryTrigger recoveryTriggerView triggerRequest 1 := by
+  refine ⟨rfl, rfl, by decide, rfl, operatorInput, 1, [20], triggerBatch, rfl, rfl, ?_, rfl, ?_, ?_⟩
+  · simp [recoveryTriggerView, emptyView, findBatch, a1, a0, triggerBatch, triggerRequest]
+  · simp [recoveryTriggerView, emptyView, operatorInput]
+  · apply ConfirmedTriggerChain.direct 101 20 a1
+    all_goals simp [recoveryTriggerView, emptyView, findBatch, a1, a0, LastResult]
+
+theorem recoveryTriggerRespectsHold :
+    ¬ RecoveryTrigger { recoveryTriggerView with dispatchHold := true } triggerRequest 1 := by
+  simp [RecoveryTrigger]
+
+private def nextInput : Member := ⟨30, .operatorInput, "C instruction"⟩
+private def intermediateInterrupted : Batch := { triggerBatch with
+  attempts := [⟨201, some .interrupted⟩], disposition := .ready }
+private def nextBatch : Batch := ⟨3, "C body", [nextInput], 3, .issue, .normal, [], .ready⟩
+private def nextRequest : Request := ⟨3, "C body", [nextInput], .normal, false⟩
+private def chainedView : View := { emptyView with
+  batches := [a1, intermediateInterrupted, nextBatch]
+  gates := [.recoveryExclusive 1]
+  interruptRequests := [(1, 101, 20), (2, 201, 30)]
+  orderBarriers := [(2, 30)]
+  observations := [.sendStarted 2 201] }
+
+/-- 上部の二段例。観測・確認された履歴を前提とし runtime 配線は意味しない。 -/
+theorem chainedRecoveryTriggerExample : RecoveryTrigger chainedView nextRequest 1 := by
+  refine ⟨rfl, rfl, by decide, rfl, nextInput, 2, [30, 20], nextBatch, rfl, rfl, ?_, rfl, ?_, ?_⟩
+  · simp [chainedView, emptyView, findBatch, a1, a0, intermediateInterrupted, triggerBatch, nextBatch, nextRequest]
+  · simp [chainedView, emptyView, nextInput]
+  · apply ConfirmedTriggerChain.next 20 30 1 2 201 [20] intermediateInterrupted operatorInput
+    · apply ConfirmedTriggerChain.direct 101 20 a1
+      all_goals simp [chainedView, emptyView, findBatch, a1, a0, LastResult]
+    all_goals simp [chainedView, emptyView, findBatch, a1, a0, intermediateInterrupted, triggerBatch,
+      operatorInput, LastResult]
+
 private def heldAB : View := { emptyView with batches := [a1, b1], dispatchHold := true, held := [1, 2] }
 private def heldAgain : View := { heldAB with batches := [a2Interrupted, b1] }
 private def releasedAB : View := { emptyView with batches := [aReady, bReady], ready := [1, 2, 3] }

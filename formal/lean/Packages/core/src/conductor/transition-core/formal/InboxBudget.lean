@@ -382,18 +382,25 @@ def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) (items
   items.all (fun id => !s.batches.any (fun b => b.id.scope == .durable && b.items.contains id)) &&
   (!s.hold || items.all (fun id => (s.items.find? (·.id == id)).any (·.exempt)))
 
-def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
+/-- 例外は外側 owner が gate ごとに検証した recovery のみ。根拠の真正性は caller の責務。 -/
+def startEligibleWithRecovery {Id : Type} [BEq Id] (s : State Id) (b : Batch Id)
+    (origin : Origin) (allowedRecovery : List (BatchKey Id)) : Bool :=
   let gate : Gate Id := ⟨b.id, .budget⟩
   let ownRecovery := !s.gates.isEmpty && s.gates.all (fun g => g.batch == b.id && g.reason == .recovery)
   let allowed := if origin == .explicit then
       b.phase == .exhausted && s.gates.contains gate &&
         s.gates.all (fun g => g == gate || (g.batch == b.id && g.reason == .recovery))
     else (s.gates.isEmpty || (origin == .reconnect && s.gates.all (· == gate)) ||
-      ((origin == .reconnect || origin == .interrupt) && ownRecovery)) &&
+      ((origin == .reconnect || origin == .interrupt) && ownRecovery) ||
+      (origin == .initial && b.id.scope == .normal && !s.gates.isEmpty &&
+        s.gates.all (fun g => g.reason == .recovery && allowedRecovery.contains g.batch))) &&
       (if origin == .initial then b.phase == .ready
        else if origin == .interrupt then b.phase == .interrupted && !s.hold
        else b.phase == .unknown && b.recovery)
   allowed && b.attempt.isNone && (!s.hold || b.exempt)
+
+def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
+  startEligibleWithRecovery s b origin []
 
 def restoredBatch {Id : Type} (limit : Nat) (r : Restored Id) : Batch Id :=
   let exhausted := decide (limit ≤ r.units)
@@ -407,8 +414,9 @@ def restoredGates {Id : Type} (batches : List (Batch Id)) : List (Gate Id) :=
     | .oversized => [⟨b.id, .size⟩]
     | _ => []
 
-/-- 局所遷移と同じ分岐から一時的な受理事実を返す。 -/
-def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State Id) (e : Event Id) : StepResult Id :=
+/-- recovery 例外の根拠は外側 owner から渡す。gate は除去せず、他の理由は越えない。 -/
+def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
+    (s : State Id) (e : Event Id) (allowedRecovery : List (BatchKey Id)) : StepResult Id :=
   let unchanged : StepResult Id := ⟨s, [], none⟩
   match e with
   | .restore items restored hold =>
@@ -434,7 +442,7 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
       match findBatch s id with
       | none => unchanged
       | some b =>
-        if !startEligible s b origin || s.seenAttempts.contains attempt then unchanged else
+        if !startEligibleWithRecovery s b origin allowedRecovery || s.seenAttempts.contains attempt then unchanged else
         let next := { b with phase := .sending,
                              attempt := some ⟨attempt, origin, false, some (budgetLookup s.generations id)⟩,
                              recovery := if origin == .recovery || origin == .reconnect then false else b.recovery }
@@ -568,6 +576,11 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
           ⟨{ next with discard := none, gates := gates },
             [{ kind := "discarded", batch := id, items := b.items }], some (.discard b reason true)⟩
 
+/-- 通常入口は recovery 例外の根拠を持たない。 -/
+def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
+    (s : State Id) (e : Event Id) : StepResult Id :=
+  stepDetailedWithRecovery limit s e []
+
 /-- 従来の state / effects は同じ一段結果から射影する。 -/
 def step {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State Id) (e : Event Id) : Transition Id :=
   let result := stepDetailed limit s e
@@ -583,6 +596,6 @@ theorem restoreDuplicateIdsNoop (limit : { n : Nat // 0 < n }) (s : State)
     (items : List Item) (restored : List Restored) (hold : Bool)
     (h : distinct (restored.map (·.id)) = false) :
     step limit s (.restore items restored hold) = (s, []) := by
-  simp [step, stepDetailed, h]
+  simp [step, stepDetailed, stepDetailedWithRecovery, h]
 
 end ConductorTransitionContract.InboxBudget
