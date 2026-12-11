@@ -5,7 +5,7 @@ namespace ConductorTransitionContract.HistoryChecks
 open ConductorTransitionContract
 abbrev S := ConductorState Unit (fun _ => True) Nat
 
-def ready : S := { lease := none, agentAvailable := true, attentionAttempt := none,
+def ready : S := { lease := none, agentAvailable := true, stops := [],
                    inbox := { items := [⟨5, false⟩] } }
 def selected := stepConductor ready (.inboxEvent (.select 7 [5]) false none none)
 def sized := stepConductor selected.state (.inboxEvent (.sizeResult 7 true) false none none)
@@ -58,7 +58,7 @@ def acknowledged := stepConductor finished.state (.inboxEvent (.ackResult 7 true
 #guard (stepConductor finished.state (.inboxEvent (.ackResult 7 false) false none none)).state.history.ackResults == [(7, [5], false)]
 #guard (stepConductor finished.state (.inboxEvent (.ackResult 99 true) false none none)).state.history == finished.state.history
 
-def empty : S := { lease := none, agentAvailable := true, attentionAttempt := none }
+def empty : S := { lease := none, agentAvailable := true, stops := [] }
 def restored := stepConductor empty (.inboxRestore [] [] [] false)
 #guard restored.inboxEffects.isEmpty && restored.state.inbox == empty.inbox
 #guard restored.state.history.restored.isSome
@@ -78,7 +78,9 @@ def discardDone := stepConductor discardRetry.state (.inboxEvent (.discardResult
 
 def transient := stepConductor started.state (.inboxEvent (.preTransient 11) false none none)
 def reused := stepConductor transient.state (.inboxEvent (.start 7 11 .initial) false none none)
-#guard reused.state.history.seen == [11] && reused.state.history.attempts.length == 2
+-- inbox では過去に受理した attempt ID を再利用せず、古い結果との混同を防ぐ。
+#guard reused.state.history.seen == [11] && reused.state.history.attempts.length == 1
+#guard reused.state.lease.isNone && reused.inboxEffects.isEmpty
 
 def reconnect := stepConductor ready (.reconnectRequested 12)
 def reconnectDone := stepConductor reconnect.state (.reconnectResult 12 true)
@@ -87,9 +89,9 @@ def reconnectDone := stepConductor reconnect.state (.reconnectResult 12 true)
 #guard (stepConductor reconnect.state (.reconnectResult 13 true)).state.history == reconnect.state.history
 #guard (stepConductor reconnect.state (.reconnectRequested 13)).state.history == reconnect.state.history
 #guard (stepConductor { ready with shutdownMode := some .close } (.reconnectRequested 12)).state.history == ready.history
-#guard (stepConductor reconnectDone.state (.reconnectRequested 12)).state.history.reconnects.length == 2
+#guard (stepConductor reconnectDone.state (.reconnectRequested 12)).state.history.reconnects.length == 1
 #guard (stepConductor reconnectDone.state (.reconnectRequested 12)).state.history.seen == [12]
-#guard (stepConductor ready (.availabilityUpdated false)).state.history.availabilityUpdates == [false]
+#guard (stepConductor ready (.availabilityUpdated false)).state.history.availabilityUpdates.isEmpty
 
 def normal := stepConductor ready (.sendRequested 44 ⟨(), True.intro⟩)
 def normalEarly := stepConductor normal.state (.sendResult 44 .unknown false none none)
@@ -102,8 +104,7 @@ def normalEarly := stepConductor normal.state (.sendResult 44 .unknown false non
 def normalAgain := stepConductor normalEarly.state (.sendRequested 44 ⟨(), True.intro⟩)
 def normalAgainResult := stepConductor normalAgain.state (.sendResult 44 .failed false none none)
 #guard normalAgainResult.state.history.seen == [44]
-#guard normalAgainResult.state.history.results ==
-  [⟨44, some 0, .normal .unknown⟩, ⟨44, some 1, .normal .failed⟩]
-#guard normalAgainResult.state.lastResult == some (44, .failed)
+#guard normalAgainResult.state.history.results == [⟨44, some 0, .normal .unknown⟩]
+#guard normalAgainResult.state.lastResult == some (44, .unknown)
 
 end ConductorTransitionContract.HistoryChecks

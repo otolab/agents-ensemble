@@ -45,16 +45,33 @@ def unknown := (step limit invoked (.result 20 .unknown)).1
 #guard selectEligible { fresh with hold := true } 1 [10]
 #guard !selectEligible { fresh with hold := true } 1 [11]
 
--- invoked はそれ自体で gate を作らない。重複や事後 pre-call は変化させない。
+-- invoked の閾値到達段で gate と通知を出し、後続 result や重複では再通知しない。
 #guard invoked.batchUnits == [3]
-#guard invoked.gates == []
+#guard invoked.gates == [⟨1, .budget⟩]
+#guard (step limit started (.invoked 20)).2 ==
+  [{ kind := "dispatched", batch := 1, items := [10], attempt := some 20 },
+   { kind := "notify", batch := 1, reason := some "retryExhausted" }]
 #guard step limit invoked (.invoked 20) == (invoked, [])
 #guard step limit invoked (.preTransient 20) == (invoked, [])
 #guard unknown.batchUnits == [3]
 #guard unknown.gates == [⟨1, .budget⟩]
-#guard (step limit invoked (.result 20 .unknown)).2 ==
-  [{ kind := "notify", batch := 1, reason := some "retryExhausted" }]
+#guard (step limit invoked (.result 20 .unknown)).2 == []
 #guard step limit unknown (.result 20 .unknown) == (unknown, [])
+
+-- 対応確認後の局所補正。lease や中断の因果の受理は外側の責務。
+def interruptedWithOtherStops : State :=
+  { invoked with gates := invoked.gates ++ [⟨1, .size⟩, ⟨2, .budget⟩], hold := true }
+def corrected := excludeInterruptedCharge limit.val interruptedWithOtherStops 1 20
+#guard corrected.1.batchUnits == [2]
+#guard corrected.1.gates == [⟨1, .size⟩, ⟨2, .budget⟩] && corrected.1.hold
+#guard corrected.2 == [{ kind := "correctRetryExhausted", batch := 1, attempt := some 20 }]
+#guard excludeInterruptedCharge limit.val corrected.1 1 20 == (corrected.1, [])
+#guard excludeInterruptedCharge limit.val interruptedWithOtherStops 1 99 == (interruptedWithOtherStops, [])
+#guard excludeInterruptedCharge limit.val interruptedWithOtherStops 2 20 == (interruptedWithOtherStops, [])
+def nextBudgetGeneration := resetBatchBudget interruptedWithOtherStops 1
+#guard budgetLookup nextBudgetGeneration.budget 1 == 0
+#guard nextBudgetGeneration.gates == interruptedWithOtherStops.gates
+#guard excludeInterruptedCharge limit.val nextBudgetGeneration 1 20 == (nextBudgetGeneration, [])
 
 -- 未呼出しの failure と unknown を区別する。
 #guard (step limit started (.preTransient 20)).1.batchUnits == [2]
@@ -87,7 +104,7 @@ def ackState : State := {
   items := [itemA, itemB]
   batches := [{ id := 1, items := [10], exempt := true, phase := .acknowledging },
               { id := 2, items := [11], exempt := false, phase := .sending,
-                attempt := some ⟨30, .initial, true⟩ }]
+                attempt := some ⟨30, .initial, true, none⟩ }]
   budget := [(1, 3), (2, 1)]
   gates := [⟨1, .ack⟩, ⟨1, .budget⟩, ⟨1, .size⟩, ⟨2, .budget⟩]
   hold := true }

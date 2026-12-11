@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Base
+import «core».src.conductor.«transition-core».formal.Selection
 
 /-!
 # inbox の gate と自動 retry budget の局所契約
@@ -10,12 +10,25 @@ lease / lifecycle、完全な membership / tombstone 契約を意味しない。
 -/
 namespace ConductorTransitionContract.InboxBudget
 
+inductive BatchScope where
+  | durable | normal
+  deriving Repr, BEq, ReflBEq, LawfulBEq, DecidableEq
+
+/-- 内部 batch key は workflow を含み、同じ外部 ID を混同しない。 -/
+structure BatchKey (Id : Type := Nat) where
+  scope : BatchScope
+  id : Id
+  deriving Repr, BEq, ReflBEq, LawfulBEq, DecidableEq
+
+instance {Id : Type} : Coe Id (BatchKey Id) := ⟨fun id => ⟨.durable, id⟩⟩
+instance {Id : Type} {n : Nat} [OfNat Id n] : OfNat (BatchKey Id) n := ⟨⟨.durable, OfNat.ofNat n⟩⟩
+
 inductive Reason where
   | budget | size | ack
   deriving Repr, BEq, DecidableEq
 
 structure Gate (Id : Type := Nat) where
-  batch : Id
+  batch : BatchKey Id
   reason : Reason
   deriving Repr, BEq, DecidableEq
 
@@ -25,26 +38,34 @@ structure Item (Id : Type := Nat) where
   deriving Repr, BEq, DecidableEq
 
 inductive Phase where
-  | selected | checking | ready | sending | unknown | exhausted | oversized | acknowledging
+  | selected | checking | ready | sending | interrupted | unknown | exhausted | oversized | acknowledging
   deriving Repr, BEq, DecidableEq
 
 inductive Origin where
-  | initial | recovery | explicit
+  | initial | recovery | reconnect | interrupt | explicit
   deriving Repr, BEq, DecidableEq
 
 structure Attempt (Id : Type := Nat) where
   id : Id
   origin : Origin
   invoked : Bool
+  /-- start 時に固定した budget 世代。旧 snapshot からは不明。 -/
+  generation : Option Nat := none
   deriving Repr, BEq, DecidableEq
 
 structure Batch (Id : Type := Nat) where
-  id : Id
+  id : BatchKey Id
   items : List Id
+  /-- queue から固定された属性。durable restore では不明。 -/
+  selectedMembers : Option (List (ConductorTransitionContract.Selection.Event Id)) := none
   exempt : Bool
   phase : Phase
   recovery : Bool := false
   attempt : Option (Attempt Id) := none
+  /-- 中断された直近 attempt の事実。再 dispatch の経緯として保持する。 -/
+  interruptedAttempt : Option (Attempt Id) := none
+  /-- 直近結果と結び付ける attempt の参照。結果そのものは history が所有する。 -/
+  lastAttempt : Option Id := none
   deriving Repr, BEq, DecidableEq
 
 /-- batch の有無に依存しない有限 budget 台帳。未登録 ID は 0。 -/
@@ -154,11 +175,28 @@ theorem budgetLookup_of_finite_support (f : Nat → Nat) (support : List Nat)
     have notIn : id ∉ (support.map (fun k => (k, f k))).map Prod.fst := by simpa using member
     rw [budgetLookup_unregistered _ _ notIn, z]
 
+/-- 自動 attempt の計上と、その時点の batch ごとの budget 世代。
+除外済みの記録も残し、同じ計上を二度除外しないために使う。 -/
+structure Charge (Id : Type := Nat) where
+  batch : BatchKey Id
+  attempt : Id
+  generation : Nat
+  excluded : Bool := false
+  /-- この計上が閾値通知を出した場合、後の訂正対象を識別する。 -/
+  notified : Bool := false
+  deriving Repr, BEq, DecidableEq
+
 /-- inbox が所有する状態。hold は外側の conductor が所有する。 -/
 structure Core (Id : Type := Nat) where
   items : List (Item Id) := []
   batches : List (Batch Id) := []
-  budget : BudgetLedger Id := []
+  budget : BudgetLedger (BatchKey Id) := []
+  /-- budget の置き換えを区別する batch ごとの世代。 -/
+  generations : BudgetLedger (BatchKey Id) := []
+  /-- この実行で確認した自動 attempt の計上。復元 count の内訳は捏造しない。 -/
+  charges : List (Charge Id) := []
+  /-- この状態が受理した attempt ID。再利用を拒否して遅延結果との混同を防ぐ。 -/
+  seenAttempts : List Id := []
   gates : List (Gate Id) := []
   discard : Option (Gate Id) := none
   deriving Repr, BEq, DecidableEq
@@ -167,7 +205,10 @@ structure Core (Id : Type := Nat) where
 structure State (Id : Type := Nat) where
   items : List (Item Id) := []
   batches : List (Batch Id) := []
-  budget : BudgetLedger Id := []
+  budget : BudgetLedger (BatchKey Id) := []
+  generations : BudgetLedger (BatchKey Id) := []
+  charges : List (Charge Id) := []
+  seenAttempts : List Id := []
   gates : List (Gate Id) := []
   hold : Bool := false
   discard : Option (Gate Id) := none
@@ -183,13 +224,27 @@ def State.batchUnits {Id : Type} [BEq Id] (state : State Id) : List Nat :=
 
 /-- 外側が所有する hold と inbox state から一時的な view を作る。 -/
 def Core.view {Id : Type} (core : Core Id) (hold : Bool) : State Id :=
-  { items := core.items, batches := core.batches, budget := core.budget, gates := core.gates,
-    discard := core.discard, hold := hold }
+  { items := core.items, batches := core.batches, budget := core.budget,
+    generations := core.generations, charges := core.charges, seenAttempts := core.seenAttempts,
+    gates := core.gates, discard := core.discard, hold := hold }
 
 /-- 一時 view から inbox が所有する欄だけを取り出す。 -/
 def State.core {Id : Type} (state : State Id) : Core Id :=
-  { items := state.items, batches := state.batches, budget := state.budget, gates := state.gates,
-    discard := state.discard }
+  { items := state.items, batches := state.batches, budget := state.budget,
+    generations := state.generations, charges := state.charges, seenAttempts := state.seenAttempts,
+    gates := state.gates, discard := state.discard }
+
+/-- 新たに加算した attempt と現在の budget 世代を対応づける。 -/
+def recordCharge {Id : Type} [BEq Id] (s : State Id) (batch : BatchKey Id) (attempt : Id) (notified : Bool) : State Id :=
+  { s with charges := s.charges ++ [⟨batch, attempt, budgetLookup s.generations batch, false, notified⟩] }
+
+/--
+対象 batch の budget だけを新世代の 0 にする。明示 reconnect の成功と対象の一意性、
+操作の重複防止は呼出し側で確認する。gate や他 batch の budget は変更しない。
+-/
+def resetBatchBudget {Id : Type} [BEq Id] (s : State Id) (batch : BatchKey Id) : State Id :=
+  { s with budget := budgetSet s.budget batch 0,
+           generations := budgetIncrement s.generations batch }
 
 inductive RestoreKind where
   | unknown | size
@@ -205,26 +260,28 @@ structure Restored (Id : Type := Nat) where
   deriving Repr, BEq, DecidableEq
 
 inductive Outcome where
-  | finished | unknown | explicitFailure
+  | finished | failed | unknown | explicitFailure
   deriving Repr, BEq, DecidableEq
 
 inductive Event (Id : Type := Nat) where
   | restore (items : List (Item Id)) (batches : List (Restored Id)) (hold : Bool)
-  | select (batch : Id) (items : List Id)
-  | start (batch attempt : Id) (origin : Origin)
+  | select (batch : BatchKey Id) (items : List Id)
+  | start (batch : BatchKey Id) (attempt : Id) (origin : Origin)
   | invoked (attempt : Id)
   | preTransient (attempt : Id)
   | result (attempt : Id) (outcome : Outcome)
-  | sizeResult (batch : Id) (within : Bool)
-  | ackResult (batch : Id) (committed : Bool)
-  | discard (batch : Id) (reason : Reason)
-  | discardResult (batch : Id) (reason : Reason) (committed : Bool)
+  /-- 因果を確認済みの中断結果。batch・attempt・世代の一致は reducer が検査する。 -/
+  | interruptConfirmed (batch : BatchKey Id) (attempt : Id) (generation : Nat)
+  | sizeResult (batch : BatchKey Id) (within : Bool)
+  | ackResult (batch : BatchKey Id) (committed : Bool)
+  | discard (batch : BatchKey Id) (reason : Reason)
+  | discardResult (batch : BatchKey Id) (reason : Reason) (committed : Bool)
   deriving Repr, BEq, DecidableEq
 
 /-- 比較する action / observation の共通形。空欄は捏造しない。 -/
 structure Effect (Id : Type := Nat) where
   kind : String
-  batch : Id
+  batch : BatchKey Id
   items : List Id := []
   attempt : Option Id := none
   reason : Option String := none
@@ -236,11 +293,12 @@ abbrev Transition (Id : Type := Nat) := State Id × List (Effect Id)
 履歴ではなく、内側拒否には付かない。外側 conductor gate の受理は含まない。 -/
 inductive Accepted (Id : Type := Nat) where
   | restore (items : List (Item Id)) (batches : List (Restored Id)) (hold : Bool)
-  | select (batch : Id) (items : List Id)
+  | select (batch : BatchKey Id) (items : List Id)
   | start (batch : Batch Id) (attempt : Id) (origin : Origin)
   | invoked (batch : Batch Id) (attempt : Attempt Id)
   | preTransient (batch : Batch Id) (attempt : Attempt Id)
   | result (batch : Batch Id) (attempt : Attempt Id) (outcome : Outcome)
+  | interruptConfirmed (batch : Batch Id) (attempt : Attempt Id) (generation : Nat)
   | size (batch : Batch Id) (within : Bool)
   | ack (batch : Batch Id) (committed : Bool)
   | discardRequested (batch : Batch Id) (reason : Reason)
@@ -255,12 +313,13 @@ structure StepResult (Id : Type := Nat) where
   deriving Repr, BEq, DecidableEq
 
 def originName : Origin → String
-  | .initial => "initial" | .recovery => "restartRecovery" | .explicit => "operatorResend"
+  | .initial => "initial" | .recovery => "restartRecovery"
+  | .reconnect => "reconnectRecovery" | .interrupt => "interruptReplay" | .explicit => "operatorResend"
 
 def reasonName : Reason → String
   | .budget => "retryExhausted" | .size => "sizeBlocked" | .ack => "ackPending"
 
-def findBatch {Id : Type} [BEq Id] (s : State Id) (id : Id) : Option (Batch Id) := s.batches.find? (·.id == id)
+def findBatch {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) : Option (Batch Id) := s.batches.find? (·.id == id)
 
 def findAttempt {Id : Type} [BEq Id] (s : State Id) (id : Id) : Option (Batch Id) :=
   s.batches.find? fun b => b.attempt.any (·.id == id)
@@ -273,24 +332,63 @@ def addGate {Id : Type} [BEq Id] (gates : List (Gate Id)) (g : Gate Id) : List (
 
 def removeGate {Id : Type} [BEq Id] (gates : List (Gate Id)) (g : Gate Id) : List (Gate Id) := gates.filter (· != g)
 
+/-- 自動 attempt を一度計上し、閾値に達した段で対象 gate と通知要求を出す。 -/
+def chargeAttempt {Id : Type} [BEq Id] (limit : Nat) (s : State Id)
+    (batch : BatchKey Id) (attempt : Id) : State Id × List (Effect Id) :=
+  let budget := budgetIncrement s.budget batch
+  let gate : Gate Id := ⟨batch, .budget⟩
+  let reached := decide (limit ≤ budgetLookup budget batch) && !s.gates.contains gate
+  let charged := recordCharge s batch attempt reached
+  ({ charged with budget := budget, gates := if reached then addGate s.gates gate else s.gates },
+    if reached then [{ kind := "notify", batch := batch, reason := some "retryExhausted" }] else [])
+
+/--
+対応する中断が確認された後、現世代の一意な計上だけを除外する。
+古い世代、重複または欠落した記録、既に除外した記録は変更しない。
+これは budget の局所更新であり、中断の因果や lease の受理は呼出し側で確認する。
+-/
+def excludeInterruptedCharge {Id : Type} [BEq Id] (limit : Nat) (s : State Id)
+    (batch : BatchKey Id) (attempt : Id) : State Id × List (Effect Id) :=
+  let generation := budgetLookup s.generations batch
+  let matchingCharges := s.charges.filter fun charge =>
+    charge.batch == batch && charge.attempt == attempt && charge.generation == generation
+  match matchingCharges with
+  | [charge] =>
+    let units := budgetLookup s.budget batch
+    if charge.excluded || units == 0 then (s, []) else
+      let remaining := units - 1
+      let below := remaining < limit
+      let gate : Gate Id := ⟨batch, .budget⟩
+      let correct := charge.notified && below
+      let charges := s.charges.map fun item =>
+        if item.batch == batch && item.attempt == attempt && item.generation == generation then
+          { item with excluded := true }
+        else item
+      ({ s with budget := budgetSet s.budget batch remaining, charges := charges,
+                gates := if below then removeGate s.gates gate else s.gates },
+        if correct then [{ kind := "correctRetryExhausted", batch := batch, attempt := some attempt }] else [])
+  | _ => (s, [])
+
 def removeBatchAndItems {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) : State Id :=
   { s with batches := s.batches.filter (·.id != b.id),
-           items := s.items.filter (fun i => !b.items.contains i.id) }
+           items := if b.id.scope == .durable then s.items.filter (fun i => !b.items.contains i.id) else s.items }
 
 def distinct {Id : Type} [BEq Id] (ids : List Id) : Bool := ids.eraseDups.length == ids.length
 
-def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : Id) (items : List Id) : Bool :=
+def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) (items : List Id) : Bool :=
   s.gates.isEmpty && (findBatch s id).isNone && !items.isEmpty && distinct items &&
   items.all (fun id => s.items.any (·.id == id)) &&
-  items.all (fun id => !s.batches.any (fun b => b.items.contains id)) &&
+  items.all (fun id => !s.batches.any (fun b => b.id.scope == .durable && b.items.contains id)) &&
   (!s.hold || items.all (fun id => (s.items.find? (·.id == id)).any (·.exempt)))
 
 def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
   let gate : Gate Id := ⟨b.id, .budget⟩
   let allowed := if origin == .explicit then
       b.phase == .exhausted && s.gates.contains gate && s.gates.all (· == gate)
-    else s.gates.isEmpty &&
-      (if origin == .initial then b.phase == .ready else b.phase == .unknown && b.recovery)
+    else (s.gates.isEmpty || (origin == .reconnect && s.gates.all (· == gate))) &&
+      (if origin == .initial then b.phase == .ready
+       else if origin == .interrupt then b.phase == .interrupted && !s.hold
+       else b.phase == .unknown && b.recovery)
   allowed && b.attempt.isNone && (!s.hold || b.exempt)
 
 def restoredBatch {Id : Type} (limit : Nat) (r : Restored Id) : Batch Id :=
@@ -311,26 +409,34 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
   match e with
   | .restore items restored hold =>
       if !distinct (restored.map (·.id)) then unchanged else
-      let batches := restored.map (restoredBatch limit.val)
+      let restoredBatches := restored.map (restoredBatch limit.val)
+      let normalBatches := s.batches.filter (fun batch => batch.id.scope == .normal)
       let budget := restored.foldl (fun ledger r => budgetSet ledger r.id r.units) s.budget
-      ⟨{ items := items, batches := batches, budget := budget, gates := restoredGates batches,
-         hold := hold, discard := none }, [], some (.restore items restored hold)⟩
+      let generations := restored.foldl (fun ledger r => budgetIncrement ledger r.id) s.generations
+      let normalGates := s.gates.filter (fun gate => gate.batch.scope == .normal)
+      ⟨{ items := items, batches := normalBatches ++ restoredBatches, budget := budget, generations := generations,
+         charges := s.charges, seenAttempts := s.seenAttempts, gates := normalGates ++ restoredGates restoredBatches,
+         hold := hold, discard := none },
+        [], some (.restore items restored hold)⟩
   | .select id items =>
-      if !selectEligible s id items then unchanged else
+      if id.scope != .durable || !selectEligible s id items then unchanged else
       let exempt := items.all fun id => (s.items.find? (·.id == id)).any (·.exempt)
       let b : Batch Id := { id := id, items := items, exempt := exempt, phase := .checking }
-      ⟨{ s with batches := s.batches ++ [b], budget := budgetSet s.budget id 0 },
+      ⟨{ s with batches := s.batches ++ [b], budget := budgetSet s.budget id 0,
+                generations := budgetIncrement s.generations id },
         [{ kind := "preflight", batch := id, items := items },
          { kind := "scheduled", batch := id, items := items }], some (.select id items)⟩
   | .start id attempt origin =>
       match findBatch s id with
       | none => unchanged
       | some b =>
-        if !startEligible s b origin then unchanged else
-        let next := { b with phase := .sending, attempt := some ⟨attempt, origin, false⟩,
-                             recovery := if origin == .recovery then false else b.recovery }
-        ⟨replaceBatch s next, [{ kind := "start", batch := id, items := b.items,
-                                 attempt := some attempt, reason := some (originName origin) }],
+        if !startEligible s b origin || s.seenAttempts.contains attempt then unchanged else
+        let next := { b with phase := .sending,
+                             attempt := some ⟨attempt, origin, false, some (budgetLookup s.generations id)⟩,
+                             recovery := if origin == .recovery || origin == .reconnect then false else b.recovery }
+        let started := { s with seenAttempts := s.seenAttempts ++ [attempt] }
+        ⟨replaceBatch started next, [{ kind := "start", batch := id, items := b.items,
+                                       attempt := some attempt, reason := some (originName origin) }],
           some (.start b attempt origin)⟩
   | .invoked id =>
       match findAttempt s id with
@@ -338,12 +444,31 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
       | some b => match b.attempt with
         | none => unchanged
         | some a =>
-          if a.invoked then unchanged else
+          if a.invoked || a.generation != some (budgetLookup s.generations b.id) then unchanged else
           let next := { b with attempt := some { a with invoked := true } }
-          let budget := if a.origin == .explicit then s.budget else budgetIncrement s.budget b.id
-          ⟨{ replaceBatch s next with budget := budget },
-            [{ kind := "dispatched", batch := b.id, items := b.items, attempt := some id }],
+          let (charged, notices) := if a.origin == .explicit then (s, [])
+            else chargeAttempt limit.val s b.id id
+          ⟨replaceBatch charged next,
+            [{ kind := "dispatched", batch := b.id, items := b.items, attempt := some id }] ++ notices,
             some (.invoked b a)⟩
+  | .interruptConfirmed batch attempt generation =>
+      match findBatch s batch with
+      | none => unchanged
+      | some b => match b.attempt with
+        | none => unchanged
+        | some a =>
+          let charges := s.charges.filter fun c =>
+            c.batch == batch && c.attempt == attempt && c.generation == generation
+          let charged := a.invoked && a.origin != .explicit
+          if b.phase != .sending || a.id != attempt ||
+              a.generation != some generation || budgetLookup s.generations batch != generation ||
+              (charged && (budgetLookup s.budget batch == 0 || charges.length != 1 ||
+                charges.any (·.excluded))) then unchanged else
+          let (corrected, notices) := if charged then excludeInterruptedCharge limit.val s batch attempt else (s, [])
+          let next := replaceBatch corrected { b with phase := .interrupted, attempt := none,
+                                                       interruptedAttempt := some a }
+          ⟨next, [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt }] ++ notices,
+            some (.interruptConfirmed b a generation)⟩
   | .preTransient id =>
       match findAttempt s id with
       | none => unchanged
@@ -352,9 +477,10 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
         | some a =>
           if a.invoked then unchanged else
           let phase := match a.origin with
-            | .initial => Phase.ready | .recovery => Phase.unknown | .explicit => Phase.exhausted
+            | .initial => Phase.ready | .recovery | .reconnect => Phase.unknown
+            | .interrupt => Phase.interrupted | .explicit => Phase.exhausted
           let next := { b with phase := phase, attempt := none,
-                               recovery := if a.origin == .recovery then true else b.recovery }
+                               recovery := if a.origin == .recovery || a.origin == .reconnect then true else b.recovery }
           ⟨replaceBatch s next, [{ kind := "retryPreCall", batch := b.id, items := b.items,
                                    reason := some (originName a.origin) }], some (.preTransient b a)⟩
   | .result id outcome =>
@@ -363,19 +489,31 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
       | some b => match b.attempt with
         | none => unchanged
         | some a =>
-          if (!a.invoked && outcome != .unknown) ||
+          if a.generation != some (budgetLookup s.generations b.id) ||
+              (!a.invoked && outcome != .unknown) ||
               (outcome == .explicitFailure && a.origin != .explicit) then unchanged
           else if outcome == .finished then
-            let next := replaceBatch s { b with phase := .acknowledging, attempt := none }
-            ⟨{ next with gates := addGate next.gates ⟨b.id, .ack⟩ },
-              [{ kind := "persistAck", batch := b.id, items := b.items }], some (.result b a outcome)⟩
+            if b.id.scope == .normal then
+              let next := removeBatchAndItems s b
+              ⟨{ next with gates := removeGate next.gates ⟨b.id, .budget⟩ }, [], some (.result b a outcome)⟩
+            else
+              let next := replaceBatch s { b with phase := .acknowledging, attempt := none }
+              ⟨{ next with gates := addGate next.gates ⟨b.id, .ack⟩ },
+                [{ kind := "persistAck", batch := b.id, items := b.items }], some (.result b a outcome)⟩
           else
-            let budget := if a.origin != .explicit && !a.invoked then budgetIncrement s.budget b.id else s.budget
-            let units := budgetLookup budget b.id
+            let needsCharge := a.origin != .explicit && !a.invoked
+            let (charged, notices) := if needsCharge then chargeAttempt limit.val s b.id id else (s, [])
+            let units := budgetLookup charged.budget b.id
             let exhausted := a.origin == .explicit || decide (limit.val ≤ units)
-            let next := replaceBatch s { b with attempt := none, phase := if exhausted then .exhausted else .unknown }
-            ⟨{ next with budget := budget, gates := if exhausted then addGate next.gates ⟨b.id, .budget⟩ else next.gates },
-              if exhausted then [{ kind := "notify", batch := b.id, reason := some "retryExhausted" }] else [],
+            let gate : Gate Id := ⟨b.id, .budget⟩
+            let notifyExplicit := a.origin == .explicit && exhausted
+            let nextBatch := { b with
+              attempt := none
+              lastAttempt := some a.id
+              phase := if exhausted then .exhausted else .unknown }
+            let next := replaceBatch charged nextBatch
+            ⟨{ next with gates := if exhausted then addGate next.gates gate else next.gates },
+              notices ++ if notifyExplicit then [{ kind := "notify", batch := b.id, reason := some "retryExhausted" }] else [],
               some (.result b a outcome)⟩
   | .sizeResult id within =>
       match findBatch s id with
@@ -388,6 +526,7 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
           ⟨{ next with gates := addGate next.gates ⟨id, .size⟩ },
             [{ kind := "notify", batch := id, reason := some "sizeBlocked" }], some (.size b false)⟩
   | .ackResult id committed =>
+      if id.scope != .durable then unchanged else
       match findBatch s id with
       | none => unchanged
       | some b =>
@@ -400,6 +539,7 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
           ⟨{ next with gates := next.gates.filter (fun g => g.batch != id ||
               (g.reason != .ack && g.reason != .budget)) }, [], some (.ack b true)⟩
   | .discard id reason =>
+      if id.scope != .durable then unchanged else
       match findBatch s id with
       | none => unchanged
       | some b =>
@@ -410,6 +550,7 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
                                                  items := b.items, reason := some (reasonName reason) }],
                                                  some (.discardRequested b reason)⟩
   | .discardResult id reason committed =>
+      if id.scope != .durable then unchanged else
       match findBatch s id with
       | none => unchanged
       | some b =>

@@ -9,8 +9,8 @@ namespace ConductorTransitionContract.Recovery
 /-- 明示 attempt が一致し、正規 lease が空なら attention を解除する。 -/
 theorem matchingConfirmation {Payload : Type} {serializable : Payload → Prop} {Id : Type}
     [DecidableEq Id] (s : ConductorState Payload serializable Id) (attempt : Id)
-    (hLease : s.lease = none) (hAttention : s.attentionAttempt = some attempt) :
-    (stepConductor s (.recoveryConfirm attempt)).state = { s with attentionAttempt := none } ∧
+    (hLease : s.lease = none) (hAttention : .attention attempt ∈ s.stops) :
+    (stepConductor s (.recoveryConfirm attempt)).state = { s with stops := clearAttention s.stops attempt } ∧
     (stepConductor s (.recoveryConfirm attempt)).actions = [] := by
   simp [stepConductor, stepConductorWithBlocked, hLease, hAttention]
 
@@ -32,28 +32,33 @@ theorem matchingReconnectResult {Payload : Type} {serializable : Payload → Pro
       t.observations = [.reconnectResult attempt success] := by
   simp [stepConductor, stepConductorWithBlocked, hLease]
 
-/-- lease が一致しない reconnect 結果は state / effects を変更しない。 -/
+/-- 旧 lease と batch reconnect lease のいずれにも一致しない結果は変更しない。 -/
 theorem staleReconnectResult {Payload : Type} {serializable : Payload → Prop} {Id : Type}
     [DecidableEq Id] (s : ConductorState Payload serializable Id) (attempt : Id) (success : Bool)
-    (hStale : s.lease ≠ some (.reconnect attempt)) :
+    (hStale : s.lease ≠ some (.reconnect attempt))
+    (hBatchStale : ∀ batch prior generation explicit,
+      s.lease ≠ some (.batchReconnect attempt batch prior generation explicit)) :
     stepConductor s (.reconnectResult attempt success) = { state := s, actions := [] } := by
   cases h : s.lease with
   | none => simp [stepConductor, stepConductorWithBlocked, h]
   | some lease => cases lease with
     | send id payload => simp [stepConductor, stepConductorWithBlocked, h]
     | inboxSend id => simp [stepConductor, stepConductorWithBlocked, h]
+    | batchSend batch id => simp [stepConductor, stepConductorWithBlocked, h]
+    | batchReconnect op batch prior generation explicit =>
+        have hNe : op ≠ attempt := by
+          intro hEq; subst op; exact hBatchStale batch prior generation explicit h
+        cases hb : InboxBudget.findBatch (s.inbox.view s.hold.enabled) batch <;>
+          simp [stepConductor, stepConductorWithBlocked, h, hNe, hb]
     | reconnect id =>
         have hNe : id ≠ attempt := by
           intro hEq; subst id; exact hStale h
         simp [stepConductor, stepConductorWithBlocked, h, hNe]
 
-/-- 自動 availability は attempt に相関せず、既存 lease / attention を保持する。 -/
+/-- 相関のない旧 availability 入力は状態を変更しない。 -/
 theorem availabilityUncorrelated {Payload : Type} {serializable : Payload → Prop} {Id : Type}
     [DecidableEq Id] (s : ConductorState Payload serializable Id) (available : Bool) :
-    let t := (stepConductor s (.availabilityUpdated available)).state
-    t.agentAvailable = available ∧ t.lease = s.lease ∧
-      t.attentionAttempt = s.attentionAttempt := by
-  exact ⟨rfl, rfl, rfl⟩
+    (stepConductor s (.availabilityUpdated available)).state = s := rfl
 
 /-- 局所更新は availability 以外を変更せず、none は値を保持する。 -/
 theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop} {Id : Type}
@@ -67,7 +72,8 @@ theorem normalMatchingUnknownAttention
     (payload : BoundaryPayload Unit (fun _ => True))
     (hLease : s.lease = some (.send attempt payload)) :
     let next := (stepConductor s (.sendResult attempt .unknown true none none)).state
-    next.attentionAttempt = some attempt ∧ next.lease = none := by
-  simp [stepConductor, stepConductorWithBlocked, hLease]
+    next.stops.contains (.attention attempt) = true ∧ next.lease = none := by
+  by_cases h : .attention attempt ∈ s.stops <;>
+    simp [stepConductor, stepConductorWithBlocked, hLease, addAttention, h]
 
 end ConductorTransitionContract.Recovery

@@ -39,7 +39,7 @@ theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStar
     restoreSelectedUnknownBeforeStart]
 
 private def seed : ConductorTransitionContract.ConductorState Unit (fun _ => True) Nat :=
-  { lease := none, agentAvailable := true, attentionAttempt := none }
+  { lease := none, agentAvailable := true, stops := [] }
 private def probeSelection : Selection := ⟨[7], .scheduled, 7, none⟩
 
 /- 正規入力だけの固定例。復元結果は実永続保存や runtime 到達を示さない。 -/
@@ -95,10 +95,12 @@ private def itemComparison : FlowComparison := {
 
 /- 正規 hold は明示 HoldItem 入力から開始する。旧 ID から属性を補わない。 -/
 private def holdWorker : ConductorTransitionContract.HoldItem Nat := { id := 7, kind := .worker }
+private def canonicalQueued := (ConductorTransitionContract.stepConductor seed
+  (.queueArrival holdWorker ⟨(), True.intro⟩ false)).state
 private def canonicalEnabled :=
-  (ConductorTransitionContract.stepConductor seed (.holdSet true)).state
+  (ConductorTransitionContract.stepConductor canonicalQueued (.holdSet true)).state
 private def canonicalBuffered :=
-  (ConductorTransitionContract.stepConductor canonicalEnabled (.holdBuffer [holdWorker])).state
+  (ConductorTransitionContract.stepConductor canonicalEnabled .holdBuffer).state
 private def canonicalReleased :=
   (ConductorTransitionContract.stepConductor canonicalBuffered (.holdSet false)).state
 private def canonicalReenabled :=

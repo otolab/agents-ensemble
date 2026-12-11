@@ -57,31 +57,42 @@ structure StopGate where
 def StopGate.toGate (gate : StopGate) : ConductorTransitionContract.InboxBudget.Gate AttemptId :=
   ⟨gate.batch, gate.kind.toReason⟩
 
-/-- 正規 inbox gate を旧語彙で読む。 -/
+/-- durable gate の局所射影。旧語彙は normal と durable を区別できない。 -/
 def StopGate.ofGate (gate : ConductorTransitionContract.InboxBudget.Gate AttemptId) : StopGate :=
-  ⟨gate.batch, StopGateKind.ofReason gate.reason⟩
+  ⟨gate.batch.id, StopGateKind.ofReason gate.reason⟩
 
 /-- 旧 gate の batch と理由を往復で保持する。 -/
 @[simp] theorem StopGate.ofGate_toGate (gate : StopGate) :
     StopGate.ofGate gate.toGate = gate := by
   cases gate with | mk batch kind => cases kind <;> rfl
 
-/-- 正規 gate の batch と理由を往復で保持する。 -/
+/-- 旧語彙への往復は durable gate に限る。normal scope は失われる。 -/
 @[simp] theorem StopGate.toGate_ofGate
-    (gate : ConductorTransitionContract.InboxBudget.Gate AttemptId) :
+    (gate : ConductorTransitionContract.InboxBudget.Gate AttemptId)
+    (h : gate.batch.scope = .durable) :
     (StopGate.ofGate gate).toGate = gate := by
-  cases gate with | mk batch reason => cases reason <;> rfl
+  cases gate with
+  | mk key reason =>
+    cases key with
+    | mk scope id => cases scope <;> cases reason <;> simp_all [StopGate.ofGate, StopGate.toGate]
 
 /-- 旧 gate 列の変換は順序と重複を保って往復する。 -/
 theorem StopGate.list_roundtrip (gates : List StopGate) :
     (gates.map StopGate.toGate).map StopGate.ofGate = gates := by
   simp [List.map_map, Function.comp_def]
 
-/-- 正規 gate 列も旧語彙との往復で変化しない。 -/
+/-- 全要素が durable の場合だけ旧語彙との往復が成立する。 -/
 theorem StopGate.canonicalList_roundtrip
-    (gates : List (ConductorTransitionContract.InboxBudget.Gate AttemptId)) :
+    (gates : List (ConductorTransitionContract.InboxBudget.Gate AttemptId))
+    (h : ∀ gate ∈ gates, gate.batch.scope = .durable) :
     (gates.map StopGate.ofGate).map StopGate.toGate = gates := by
-  simp [List.map_map, Function.comp_def]
+  induction gates with
+  | nil => rfl
+  | cons gate rest ih =>
+    have head : gate.batch.scope = .durable := h gate (by simp)
+    have tail : ∀ g ∈ rest, g.batch.scope = .durable := by
+      intro g hg; exact h g (by simp [hg])
+    simp [StopGate.toGate_ofGate gate head, ih tail]
 
 /-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
 abbrev Selection := ConductorTransitionContract.Selection

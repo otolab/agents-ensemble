@@ -64,7 +64,7 @@ def Lifecycle.coreState (s : Lifecycle) : ConductorTransitionContract.ConductorS
       | .send => .send l.attemptId ⟨(), trivial⟩
       | .reconnect => .reconnect l.attemptId
     agentAvailable := s.available
-    attentionAttempt := s.pendingAttemptId }
+    stops := s.pendingAttemptId.toList.map ConductorTransitionContract.ConductorStop.attention }
 
 /-- 公開 state の優先順位を適用する。 -/
 def Lifecycle.state (s : Lifecycle) : DispatchState :=
