@@ -71,6 +71,7 @@ export interface WorkerSessionHistoryReaderInput {
   workspaceSlugKey?: string;
   /** Exact builtin Pi worker HOME recorded with this session generation. */
   piWorkerHome?: string;
+  includePiToolCalls?: boolean;
 }
 
 /** Adapter contract for reading a provider's local worker transcript. */
@@ -90,6 +91,8 @@ export interface WorkerSessionHistoryResult
   messages: WorkerSessionHistoryMessage[];
   /** Absolute source transcript paths, returned only when explicitly requested. */
   sourceFiles?: string[];
+  /** Opt-in identifiers from the verified Pi active branch, not operation inputs. */
+  piToolCalls?: { ids: string[]; incomplete: boolean };
 }
 
 interface WorkerSessionHistoryReaderWithSources
@@ -99,6 +102,7 @@ interface WorkerSessionHistoryReaderWithSources
   ): Promise<{
     messages: WorkerSessionHistoryMessage[];
     sourceFiles: string[];
+    piToolCalls?: { ids: string[]; incomplete: boolean };
   }>;
 }
 
@@ -181,6 +185,8 @@ export async function readWorkerSessionHistory(input: {
   githubRepo?: string;
   issueUrl?: string;
   includeSourceFiles?: boolean;
+  /** Include identifiers from a verified Pi branch; never starts a worker. */
+  includePiToolCalls?: boolean;
   /** One-based index into known generations, oldest first. Omit for current. */
   generation?: number;
 }): Promise<WorkerSessionHistoryResult> {
@@ -326,8 +332,9 @@ export async function readWorkerSessionHistory(input: {
       ...(issueNumber !== undefined ? { issueNumber } : {}),
       ...(workspaceSlugKey ? { workspaceSlugKey } : {}),
       ...(piWorkerHome ? { piWorkerHome } : {}),
+      ...(input.includePiToolCalls ? { includePiToolCalls: true } : {}),
     };
-    const result = input.includeSourceFiles
+    const result = input.includeSourceFiles || input.includePiToolCalls
       ? await reader.readWithSources(readerInput)
       : {
           messages: await reader.read(readerInput),
@@ -339,6 +346,9 @@ export async function readWorkerSessionHistory(input: {
       messages: result.messages,
       ...(input.includeSourceFiles
         ? { sourceFiles: result.sourceFiles }
+        : {}),
+      ...(input.includePiToolCalls && 'piToolCalls' in result && result.piToolCalls
+        ? { piToolCalls: result.piToolCalls }
         : {}),
     };
   } catch (error) {
@@ -416,6 +426,7 @@ async function readPiAcpSessionHistoryWithSources(
 ): Promise<{
   messages: WorkerSessionHistoryMessage[];
   sourceFiles: string[];
+  piToolCalls?: { ids: string[]; incomplete: boolean };
 }> {
   const paths =
     input.piRuntime === 'builtin'
@@ -638,7 +649,44 @@ async function readPiAcpSessionHistoryWithSources(
     );
   }
 
+  let piToolCalls: { ids: string[]; incomplete: boolean } | undefined;
+  if (input.includePiToolCalls) {
+    const ids: string[] = [];
+    const pendingCodemode = new Set<string>();
+    let incomplete = transcript.split('\n').some((line) => {
+      if (!line.trim()) return false;
+      try { JSON.parse(line); return false; } catch { return true; }
+    });
+    for (const entry of branch) {
+      if (!isSessionMessageEntry(entry)) continue;
+      const message = entry.message;
+      if (message.role === 'assistant' && Array.isArray(message.content)) {
+        for (const block of message.content) {
+          if (!isRecord(block)) { incomplete = true; continue; }
+          if (block.type === 'toolCall') {
+            if (typeof block.id !== 'string' || !block.id) { incomplete = true; continue; }
+            ids.push(block.id);
+            if (block.name === 'codemode') pendingCodemode.add(block.id);
+          }
+        }
+      }
+      if (message.role === 'toolResult') {
+        pendingCodemode.delete(message.toolCallId);
+        const nested = message.nestedCalls;
+        if (nested !== undefined) {
+          if (!isRecord(nested) || nested.complete !== true || !Array.isArray(nested.calls)) incomplete = true;
+          if (isRecord(nested) && Array.isArray(nested.calls)) for (const call of nested.calls) {
+            if (!isRecord(call) || typeof call.id !== 'string' || !call.id) incomplete = true;
+            else ids.push(call.id);
+          }
+        }
+      }
+    }
+    if (pendingCodemode.size) incomplete = true;
+    piToolCalls = { ids, incomplete };
+  }
   return {
+    ...(piToolCalls ? { piToolCalls } : {}),
     messages: branch.flatMap((entry): WorkerSessionHistoryMessage[] => {
       if (!isSessionMessageEntry(entry)) return [];
       const role = entry.message.role;

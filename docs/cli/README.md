@@ -348,6 +348,10 @@ ensemble session workers generations <conductorAgentId> \
 ensemble session workers messages <conductorAgentId> \
   --github-repo OWNER/REPOSITORY --worker implementer
 
+# 保存済み model judge 実績を、指定した review log から調べる
+ensemble session workers judge <conductorAgentId> \
+  --github-repo OWNER/REPOSITORY --review-log /path/to/pi-permission-system-permission-review.jsonl
+
 # 保存データ・終了サマリ・captured stderr を send 番号で照合する
 ensemble session timeline <conductorAgentId> \
   --github-repo OWNER/REPOSITORY \
@@ -355,7 +359,7 @@ ensemble session timeline <conductorAgentId> \
   --harness-log harness.log
 ```
 
-`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `work-units` / `compactions` / `transcript` / `workers generations` / `workers messages` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる scope を指す場合はエラーになります。
+`session list` は省略時に全てのローカル canonical GitHub slug group を対象にし、GitHub API で repository を探索しません。`--github-repo <owner/repo>`、`--issue-url <url>`、`--conductor-agent-id <id>` で絞り込めます。`--limit <n>`（1〜500）と返された `nextCursor` を使ってページを取得できます。session ID を受け取る `show` / `export` / `messages` / `work-units` / `compactions` / `transcript` / `workers generations` / `workers messages` / `workers judge` / `timeline` は、`--github-repo` または `--issue-url` が必須です。ID だけから repository を推測しません。両方を指定でき、異なる scope を指す場合はエラーになります。
 
 ### run の保存 session を読む
 
@@ -417,6 +421,14 @@ raw copy では symlink と通常 file 以外の source を追いません。任
 text・JSON とも本文、thinking、tool 引数・結果、画像や metadata を含む生の記録を出力し、自動 redaction は行いません。秘密値や非公開情報が含まれ得るため、pipe / 保存先も含めて適切に保護し、共有前にサニタイズしてください。境界の詳細、曖昧な toolCall ID のエラー、context_edit と診断の扱いは [session logging](../session-logging.md#pi-conductor-の作業単位と記録区間を-core-api-で読む)を参照してください。
 
 `workers generations` は保存済みの世代を古い順に JSON で表示します。番号は 1 から始まり、最後が現在の session です。`workers messages --generation <番号>` で表示された世代を指定でき、省略時は現在の session を読みます。旧形式の store に記録がない過去世代は推測できません。選択した世代の provider データが欠落している場合や reader が非対応の場合は理由を表示します。世代と参照先の詳細は [session logging](../session-logging.md) を参照してください。
+
+`workers judge` は保存済み Pi worker transcript と、`--review-log` で指定した permission-system review log を読みます。worker の起動やモデル呼出しはしません。省略時は保存済み profile と worker 情報にある worker 群の current 世代を対象とし、`--worker <name>` で絞れます。`--generation <番号>` は `--worker` と併用します。log は通常 `<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` にありますが、resume 時に agentDir が変わっていても worker HOME は引き継がれるため、保存済み HOME からログの実際の場所は確定できません。対象の記録があるファイルを指定してください。指定外のログは読みません。
+
+集計は **permission request 単位の識別できた記録**であり、実際の judge 呼出し総数ではありません。同じ request で defer と allow が観測されれば両方に数えます。defer 分類と不正応答の内訳は request ごとに集計し、決着経路は judge outcome と分けます。`user/select` は確認経路であり、conductor 本人の判断とは限りません。判定理由の本文は記録されません。所要時間・出力トークン等の欠落は text の `not-recorded` / JSON の `null` とし、0 と区別します。reasoning は output の内数で、加算しません。
+
+対象は active branch に残った tool call と `nestedCalls` の子です。record の上限や未完了の親、ログの無効化・書込失敗、異なるログへの保存、切詰めや旧形式の ID によって記録が欠け得ます。ID は複数 session で再利用されないという保証もなく、完全な実績や監査証跡ではありません。曖昧な一致は時刻や行順で補わず、診断します。読めない log は集計 `null`、読めない worker や不完全な transcript は個別状態を示し、終了コード 1 を返します。一部のみ読めた場合も集計はその部分の識別済み記録に限られます。log の不正行や ID 未照合 judge 行は件数を表示しますが、共有ログ全体の診断であり、対象 session の件数とは限りません。稼働中のファイル間の同時点性は保証しません。
+
+入力要約や ID は機密情報を含み得ます。text と `--json` は自動 redaction せず、共有前に利用者が確認・サニタイズしてください。詳細は [モデル判定](../model-judge.md#動作確認と-defer-の調査)を参照してください。
 
 `workers messages` は保存済み ACP session を `--worker <name>` で指定します。現在オフラインで読めるのは Pi ACP（`pi`）、Codex ACP（`codex`）、Cursor Agent CLI（`cursor`）です。Pi は保存 session ID に対応する JSONL transcript を runtime に応じた session map から解決し、active branch の user / assistant 本文を出します。
 

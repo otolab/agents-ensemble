@@ -222,6 +222,7 @@ export {
   type WorkerSessionHistoryReaderSupport,
   type WorkerSessionHistoryResult,
 } from './session/worker-session-history.js';
+export { readWorkerJudgeHistory, type JudgeRecord } from './session/worker-judge-history.js';
 export {
   exportSessionBundle,
   type ExportSessionBundleInput,

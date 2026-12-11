@@ -17,6 +17,7 @@ import {
 } from '@agents-ensemble/core';
 import {
   exportSessionBundle,
+  readWorkerJudgeHistory,
   type ExportSessionBundleResult,
 } from '@agents-ensemble/core/operator-runtime';
 import { readCliPackageVersion } from './cli-version.js';
@@ -516,6 +517,55 @@ sessionWorkers
         githubRepo: options.githubRepo, issueUrl: options.issueUrl,
       });
       console.log(JSON.stringify(result, null, 2));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    }
+  });
+
+sessionWorkers
+  .command('judge')
+  .description('Inspect saved model judge records (input previews may contain secrets)')
+  .argument('<conductorAgentId>', 'Conductor session id')
+  .requiredOption('--review-log <path>', 'Permission-system review log to read')
+  .option('--worker <name>', 'Limit to one worker')
+  .option('--generation <number>', 'Known worker generation; requires --worker')
+  .option('--repo-root <path>', 'Current clone', process.cwd())
+  .option('--github-repo <owner/repo>', 'Repository scope')
+  .option('--issue-url <url>', 'GitHub Issue URL or workspace://<slug> scope')
+  .option('--json', 'Output JSON')
+  .action(async (conductorAgentId: string, options: {
+    reviewLog: string; worker?: string; generation?: string; repoRoot: string;
+    githubRepo?: string; issueUrl?: string; json?: boolean;
+  }) => {
+    try {
+      const result = await readWorkerJudgeHistory({
+        conductorAgentId, repoRoot: options.repoRoot, githubRepo: options.githubRepo,
+        issueUrl: options.issueUrl, workerName: options.worker,
+        generation: options.generation === undefined ? undefined : Number(options.generation),
+        reviewLog: resolve(options.reviewLog),
+      });
+      if (options.json) console.log(JSON.stringify(result, null, 2));
+      else {
+        const safe = (value: unknown) => escapeTerminalControlCharacters(String(value ?? 'not-recorded'));
+        const lines = [
+          '単位: permission request。識別できた保存記録のみ（完全な実績ではありません）。',
+          `review log: ${safe(result.log.status)} ${safe(result.log.path)}${result.log.error ? ` (${safe(result.log.error)})` : ''}`,
+          `診断: 不正行=${result.log.malformedLines} ID未照合judge行=${result.log.unlinkedJudgeLines} 曖昧request=${result.log.ambiguousRequests}`,
+          ...result.workers.map((worker) => `worker ${safe(worker.worker)}: ${safe(worker.status)}${worker.incomplete ? ' (transcript 不完全)' : ''}${worker.reason ? ` (${safe(worker.reason)})` : ''}`),
+          result.totals ? `request=${result.totals.requests} allow=${result.totals.allow} defer=${result.totals.defer} deny=${result.totals.deny}（同一 request が複数 outcome を持ち得ます）` : '集計: unavailable',
+          ...(result.totals ? [`defer 分類: ${safe(JSON.stringify(result.totals.deferReasons))}`, `不正応答の内訳: ${safe(JSON.stringify(result.totals.diagnostics))}`, `defer 後の決着経路: ${safe(JSON.stringify(result.totals.deferredResolutions))}`, `全決着経路: ${safe(JSON.stringify(result.totals.resolutions))}`] : []),
+          ...result.records.map((record) => [
+            `${safe(record.worker)} ${safe(record.requestId)} ${safe(record.toolName)} ${safe(record.inputPreview)}`,
+            `  toolCallId=${safe(record.toolCallId)} outcome=${record.outcomes.join(',')} defer=${safe(record.deferReasons.join(','))} diagnostic=${safe(record.diagnostics.join(','))} resolution=${safe(record.resolution)} ambiguous=${record.ambiguous}`,
+            `  elapsedMs=${safe(record.elapsedMs)} usageOutput=${safe(record.usageOutput)} usageReasoning=${safe(record.usageReasoning)} requestedOutputLimit=${safe(record.requestedOutputLimit)}`,
+            `  history=${safe(JSON.stringify(record.history))}`,
+          ].join('\n')),
+          'user/select は確認経路であり conductor 本人の判断とは限りません。',
+        ];
+        console.log(lines.join('\n'));
+      }
+      if (result.log.status !== 'available' || result.workers.some((worker) => worker.status !== 'available' || worker.incomplete)) process.exitCode = 1;
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
