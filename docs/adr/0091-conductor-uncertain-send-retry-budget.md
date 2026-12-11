@@ -4,7 +4,7 @@
 - Date: 2026-11-30
 - Related: [Issue #855](https://github.com/otolab/agents-ensemble/issues/855), [Issue #896](https://github.com/otolab/agents-ensemble/issues/896), [Issue #897](https://github.com/otolab/agents-ensemble/issues/897), [Issue #918](https://github.com/otolab/agents-ensemble/issues/918), [Issue #932](https://github.com/otolab/agents-ensemble/issues/932), [#897 ADR work instruction](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7271359222), [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md), [ADR 0087](0087-conductor-dispatch-transition-core.md), [ADR 0072](0072-conductor-dispatch-lifecycle-and-recovery-boundary.md), [#897 operator agreement: unknown invocation](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270322561), [#897 operator agreement: marker and crash boundary](https://github.com/otolab/agents-ensemble/issues/897#issuecomment-7270462264)
 - Supersedes in part: [ADR 0088](0088-conductor-durable-inbox-recovery-contract.md) の自動 send 回数を実 invocation 数で数える判断と、3 invocation を物理的な上限とする記述に限る
-- 後続判断: [ADR 0098](0098-reconnect-batch-recovery.md) は明示 reconnect 成功時の対象 batch の budget reset と reconnect 後復旧を定める。[ADR 0099](0099-interrupt-dispatch-reordering.md) は interrupt 中断と順番入替の再 dispatch の計上を定める。保守的計上・停止目安と明示 resend 自体の非 reset は維持する。
+- 後続判断: [ADR 0098](0098-reconnect-batch-recovery.md) は明示 reconnect 成功時の対象 batch の budget reset と reconnect 後復旧を定める。[ADR 0099](0099-interrupt-dispatch-reordering.md) は対象 attempt と照合できた interrupt の取り消しを計上しないと定める。保守的計上・停止目安と明示 resend 自体の非 reset は維持する。
 
 ## Context
 
