@@ -39,7 +39,7 @@ def sentPayloads
     (actions : List (ConductorAction Nat fixtureAssumption)) : List Nat :=
   actions.filterMap fun
     | .startSend _ payload => some payload.value
-    | .startReconnect _ | .startBatchSend _ _ _ | .cancelForInterrupt _ _ _ | .interruptWarningNext _ _ _
+    | .startReconnect _ | .startBatchSend _ _ _ | .cancelForInterrupt _ _ _ | .interruptWarningNext _ _ _ _ _
     | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
     | .operatorSelected _ | .stopExecution | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
@@ -49,7 +49,7 @@ def sentAttempts
   actions.filterMap fun
     | .startSend attempt _ => some attempt
     | .startBatchSend _ attempt _ => some attempt
-    | .startReconnect _ | .cancelForInterrupt _ _ _ | .interruptWarningNext _ _ _
+    | .startReconnect _ | .cancelForInterrupt _ _ _ | .interruptWarningNext _ _ _ _ _
     | .holdChanged _ _ _ _ | .heldSelected _ | .stallSelected _
     | .operatorSelected _ | .stopExecution | .selectionBlocked | .selectionWithHeldSuppressed | .selectionUnmodelled => none
 
@@ -697,7 +697,7 @@ private def durableReplay := stepConductor durableReleased.state (.batchSendRequ
 #guard (durableReplay.state.inbox.batches.find? (fun b => b.id == (1 : InboxBudget.BatchKey Nat))).any fun b =>
   b.items == [10] && b.attempt.any (fun a => a.id == 42 && a.origin == .interrupt)
 
-/- durable の budget gate は reconnect 後も ack まで保持し、対象 batch だけが再送できる。 -/
+/- durable の明示 reset で budget と ack までの対象限定復旧停止を分離する。 -/
 private def durableExhausted := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 80, payload := fixturePayload 80 }, true⟩]
     [(⟨8, [80], 3, .unknown, true⟩, none)] [] false)
@@ -710,10 +710,36 @@ private def durableRecoveryStart := stepConductor durableReconnected.state (.bat
 private def durableRecoveryInvoked := stepConductor durableRecoveryStart.state (.sendStarted 46 (fixturePayload 80))
 private def durableRecoveryDone := stepConductor durableRecoveryInvoked.state (.sendResult 46 .completed false none none)
 private def durableRecoveryAck := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 true) false none none)
-#guard durableReconnected.state.inbox.gates == [⟨8, .budget⟩]
+#guard durableReconnected.state.inbox.gates == [⟨8, .recovery⟩]
 #guard durableRecoveryStart.actions.length == 1
-#guard durableRecoveryDone.state.inbox.gates == [⟨8, .budget⟩, ⟨8, .ack⟩]
+#guard durableRecoveryDone.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
+private def durableAckFailed := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 false) false none none)
+#guard durableAckFailed.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
+#guard durableAckFailed.inboxEffects.map (·.kind) == ["retryAck", "notify"]
 #guard durableRecoveryAck.state.inbox.gates.isEmpty
+private def durableAckOtherInbox := { durableRecoveryDone.state.inbox with
+  gates := durableRecoveryDone.state.inbox.gates ++ [(⟨9, .size⟩ : InboxBudget.Gate Nat)] }
+private def durableAckOther := { durableRecoveryDone.state with
+  inbox := durableAckOtherInbox
+  hold := { durableRecoveryDone.state.hold with enabled := true } }
+private def durableAckOtherDone := stepConductor durableAckOther (.inboxEvent (.ackResult 8 true) false none none)
+#guard durableAckOtherDone.state.inbox.gates == [⟨9, .size⟩]
+#guard durableAckOtherDone.state.hold.enabled
+
+/- discard の保存失敗は復旧停止を保ち、対象の確定のみ対象 recovery を除く。
+   追加の recovery と他 gate は局所条件を分ける注入状態。 -/
+private def discardRecoveryState := { durableExplicitFailed.state with inbox := { durableExplicitFailed.state.inbox with
+  gates := durableExplicitFailed.state.inbox.gates ++
+    [(⟨8, .recovery⟩ : InboxBudget.Gate Nat), (⟨9, .size⟩ : InboxBudget.Gate Nat)] } }
+private def discardRecoveryRequested := stepConductor discardRecoveryState (.inboxEvent (.discard 8 .budget) false none none)
+private def discardRecoveryFailed := stepConductor discardRecoveryRequested.state (.inboxEvent (.discardResult 8 .budget false) false none none)
+private def discardRecoveryCommitted := stepConductor discardRecoveryRequested.state (.inboxEvent (.discardResult 8 .budget true) false none none)
+#guard discardRecoveryRequested.state.inbox.discard == some ⟨8, .budget⟩
+#guard discardRecoveryFailed.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard discardRecoveryFailed.state.inbox.gates.contains ⟨8, .budget⟩
+#guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .recovery⟩)
+#guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .budget⟩)
+#guard discardRecoveryCommitted.state.inbox.gates.contains ⟨9, .size⟩
 
 /-- 受理、commit、選択、size、実際の lease と payload が一つの state を通る。 -/
 def payloadAccept := stepConductor readyConductor (.inboxAccept ⟨inboxItem, false⟩)
@@ -1186,7 +1212,7 @@ private def fallbackBStart := stepConductor fallbackBCommit.state (.batchSendReq
 private def fallbackBInvoked := stepConductor fallbackBStart.state (.sendStarted 1021 (fixturePayload 2))
 private def unknownDuringCancel := stepConductor nestedABegin.state (.sendResult 1000 .unknown false none none)
 #guard match cancelFailed.actions with
-  | [.interruptWarningNext key 1000 502] => key == keyA
+  | [.interruptWarningNext key 1000 1 502 .apiFailure] => key == keyA
   | _ => false
 #guard cancelFailed.state.lease.isSome
 #guard falseConfirmation.state.inbox == cancelFailed.state.inbox
@@ -1195,6 +1221,38 @@ private def unknownDuringCancel := stepConductor nestedABegin.state (.sendResult
 #guard fallbackBInvoked.state.started == some 1021 && fallbackBInvoked.state.interruptOrder.isEmpty
 #guard (unknownDuringCancel.state.inbox.batches.find? (fun b => b.id == keyA)).any (fun b => b.phase == .unknown)
 #guard unknownDuringCancel.state.interruptOrder.map (·.disposition) == [.fallback]
+
+/- inq-6: 成功 return だけでは因果を確認せず、結果を別に待つ。 -/
+private def cancelUncertain := stepConductor nestedABegin.state (.interruptCausalityUnknown keyA 1000 1 502)
+private def cancelUncertainReleased := stepConductor earlyReleased.state (.interruptCausalityUnknown keyA 1000 1 502)
+private def uncertainFalseConfirmation := stepConductor cancelUncertain.state (.interruptConfirmed keyA 1000 1 502)
+private def uncertainUnknown := stepConductor cancelUncertain.state (.sendResult 1000 .unknown false none none)
+private def uncertainFinished := stepConductor cancelUncertain.state (.sendResult 1000 .completed false none none)
+private def uncertainLate := stepConductor uncertainFinished.state (.interruptCausalityUnknown keyA 1000 1 502)
+private def unknownLate := stepConductor unknownDuringCancel.state (.interruptCancelFailed keyA 1000 1 502)
+private def uncertainWrong := stepConductor nestedABegin.state (.interruptCausalityUnknown keyA 1000 2 502)
+private def uncertainStaleState := { nestedABegin.state with inbox :=
+  (InboxBudget.resetBatchBudget (nestedABegin.state.inbox.view true) keyA).core }
+private def uncertainStale := stepConductor uncertainStaleState (.interruptCausalityUnknown keyA 1000 1 502)
+#guard match cancelUncertain.actions with
+  | [.interruptWarningNext key 1000 1 502 .causalUnknown] => key == keyA
+  | _ => false
+#guard cancelUncertain.state.lease.isSome && cancelUncertain.state.inbox == nestedABegin.state.inbox
+#guard cancelUncertain.state.history.interruptions == nestedABegin.state.history.interruptions
+#guard cancelUncertain.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard !cancelUncertainReleased.state.hold.enabled && cancelUncertainReleased.state.lease.isSome
+#guard cancelUncertainReleased.state.interruptOrder.map (·.trigger) == [502]
+#guard uncertainFalseConfirmation.state.inbox == cancelUncertain.state.inbox
+#guard uncertainUnknown.state.history.interruptions.isEmpty && uncertainUnknown.state.stops.contains (.batchRecovery keyA)
+#guard InboxBudget.budgetLookup uncertainUnknown.state.inbox.budget keyA == 1
+#guard uncertainUnknown.state.inbox.charges.any (fun charge => charge.batch == keyA && charge.attempt == 1000 && !charge.excluded)
+#guard uncertainUnknown.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard (stepConductor uncertainUnknown.state (.batchSendRequested keyA 1022)).actions.isEmpty
+#guard uncertainFinished.state.history.results.any (fun result => result.id == 1000 && result.result == .normal .completed)
+#guard uncertainLate.actions.isEmpty && uncertainLate.state.history.results == uncertainFinished.state.history.results
+#guard unknownLate.actions.isEmpty && unknownLate.state.history.results == unknownDuringCancel.state.history.results
+#guard uncertainWrong.actions.isEmpty && uncertainWrong.state.interruptOrder.map (·.disposition) == [.waiting]
+#guard uncertainStale.actions.isEmpty && uncertainStale.state.interruptOrder.map (·.disposition) == [.waiting]
 
 /- 一般選択は即時 source、continuation、byte 制限を state 上で使う。 -/
 private def choiceWorker : HoldItem Nat :=
@@ -1235,5 +1293,112 @@ private def partialHeld := { readyConductor with hold :=
   | some (some selected) => selected.fromHeld && selected.result.batch.events.map (·.id) == [86] &&
       selected.result.remaining.map (·.id) == [82]
   | _ => false
+
+/- inq-4: 開始済み自動 operation は send と重なり、未完了なら lease を継ぐ。 -/
+private def activeStarted := stepConductor normalFirstInvoked.state
+  (.automaticReconnectStarted 800 normalKey 301 1)
+private def activeDuplicate := stepConductor activeStarted.state
+  (.automaticReconnectStarted 800 normalKey 301 1)
+private def activeWrongStart := stepConductor normalFirstInvoked.state
+  (.automaticReconnectStarted 801 durableSameKey 301 1)
+private def activeWrongAttempt := stepConductor activeStarted.state
+  (.automaticReconnectResult 800 normalKey 999 1 true)
+private def activeWrongBatch := stepConductor activeStarted.state
+  (.automaticReconnectResult 800 durableSameKey 301 1 true)
+private def activeWrongGeneration := stepConductor activeStarted.state
+  (.automaticReconnectResult 800 normalKey 301 2 true)
+private def activeWrongOperation := stepConductor activeStarted.state
+  (.automaticReconnectResult 801 normalKey 301 1 true)
+private def activeSendFirst := stepConductor activeStarted.state (.sendResult 301 .failed true none none)
+private def activeLegacyResult := stepConductor activeSendFirst.state (.reconnectResult 800 true)
+private def activeSendFirstDone := stepConductor activeSendFirst.state
+  (.automaticReconnectResult 800 normalKey 301 1 true)
+private def activeDuplicateResult := stepConductor activeSendFirstDone.state
+  (.automaticReconnectResult 800 normalKey 301 1 true)
+private def activeReconnectFirst := stepConductor activeStarted.state
+  (.automaticReconnectResult 800 normalKey 301 1 true)
+private def activeReconnectFirstDuplicate := stepConductor activeReconnectFirst.state
+  (.automaticReconnectResult 800 normalKey 301 1 false)
+private def activeReconnectFirstDone := stepConductor activeReconnectFirst.state
+  (.sendResult 301 .failed true none none)
+private def activeFailure := stepConductor activeSendFirst.state
+  (.automaticReconnectResult 800 normalKey 301 1 false)
+private def activeFinishedFirst := stepConductor activeStarted.state (.sendResult 301 .completed false none none)
+private def activeAfterFinished := stepConductor activeFinishedFirst.state
+  (.automaticReconnectResult 800 normalKey 301 1 true)
+private def activeStaleSeed := { activeSendFirst.state with inbox :=
+  { activeSendFirst.state.inbox with generations := [(normalKey, 2)] } }
+private def activeStale := stepConductor activeStaleSeed (.automaticReconnectResult 800 normalKey 301 1 true)
+/- 消失した対象と lease だけが残る人工状態では結果を推測しない。 -/
+private def activeMissingTarget := { activeStarted.state with inbox :=
+  { activeStarted.state.inbox with batches := [] } }
+private def activeMissingResult := stepConductor activeMissingTarget (.automaticReconnectResult 800 normalKey 301 1 true)
+private def activeNextSend := stepConductor activeReconnectFirstDone.state (.batchSendRequested normalKey 802)
+private def activeReused := stepConductor activeNextSend.state
+  (.automaticReconnectStarted 800 normalKey 802 1)
+#guard activeStarted.actions.isEmpty && activeStarted.state.activeReconnect.isSome
+#guard activeStarted.state.history.reconnects.map (·.id) == [800]
+#guard activeDuplicate.state.history.reconnects.length == 1 && activeDuplicate.actions.isEmpty
+#guard activeWrongStart.state.activeReconnect.isNone
+#guard activeWrongAttempt.observations.isEmpty && activeWrongBatch.observations.isEmpty &&
+  activeWrongGeneration.observations.isEmpty && activeWrongOperation.observations.isEmpty
+#guard match activeSendFirst.state.lease with
+  | some (.batchReconnect 800 key 301 1 false) => key == normalKey
+  | _ => false
+#guard activeLegacyResult.observations.isEmpty && activeLegacyResult.state.activeReconnect.isSome
+#guard activeSendFirstDone.state.lease.isNone && activeSendFirstDone.state.activeReconnect.isNone
+#guard activeDuplicateResult.observations.isEmpty
+#guard activeStale.observations.isEmpty && activeStale.state.activeReconnect.isSome
+#guard activeMissingResult.observations.isEmpty && activeMissingResult.state.activeReconnect.isSome
+#guard activeNextSend.actions.length == 1
+#guard activeReused.actions.isEmpty && activeReused.state.activeReconnect.isNone
+#guard match activeReconnectFirst.state.lease with
+  | some (.batchSend key 301) => key == normalKey
+  | _ => false
+#guard activeReconnectFirstDuplicate.observations.isEmpty
+#guard activeReconnectFirstDone.state.lease.isNone && activeReconnectFirstDone.state.activeReconnect.isNone
+#guard activeSendFirstDone.state.inbox == activeReconnectFirstDone.state.inbox
+#guard activeSendFirstDone.state.stops == activeReconnectFirstDone.state.stops
+#guard InboxBudget.budgetLookup activeSendFirstDone.state.inbox.budget normalKey == 1
+#guard InboxBudget.budgetLookup activeSendFirstDone.state.inbox.generations normalKey == 1
+#guard activeFailure.state.stops.contains (.batchRecovery normalKey)
+#guard activeAfterFinished.state.lease.isNone && activeAfterFinished.state.activeReconnect.isNone
+#guard activeAfterFinished.state.history.results.map (·.result) == [.normal .completed]
+
+/- 別 gate と、cancel の waiting / confirmed は自動成功で消えない。 -/
+private def activeOtherGateSeed := { normalFirstInvoked.state with
+  inbox := { normalFirstInvoked.state.inbox with gates := [⟨durableSameKey, .size⟩] } }
+private def activeOtherGateStart := stepConductor activeOtherGateSeed (.automaticReconnectStarted 810 normalKey 301 1)
+private def activeOtherGateSend := stepConductor activeOtherGateStart.state (.sendResult 301 .unknown false none none)
+private def activeOtherGateDone := stepConductor activeOtherGateSend.state (.automaticReconnectResult 810 normalKey 301 1 true)
+#guard activeOtherGateDone.state.inbox.gates == [⟨durableSameKey, .size⟩]
+#guard (stepConductor activeOtherGateDone.state (.batchSendRequested normalKey 811)).actions.isEmpty
+private def activeCancelStart := stepConductor nestedABegin.state (.automaticReconnectStarted 820 keyA 1000 1)
+private def activeCancelConfirmed := stepConductor activeCancelStart.state (.interruptConfirmed keyA 1000 1 502)
+private def activeCancelDone := stepConductor activeCancelConfirmed.state (.automaticReconnectResult 820 keyA 1000 1 true)
+#guard match activeCancelConfirmed.state.lease with
+  | some (.batchReconnect 820 key 1000 1 false) => key == keyA
+  | _ => false
+#guard activeCancelDone.state.hold.enabled && activeCancelDone.state.interruptOrder.map (·.disposition) == [.parked]
+#guard activeCancelDone.state.history.interruptions == [(keyA, 1000, 1)]
+#guard activeCancelDone.state.lease.isNone
+private def activeCancelFallback := stepConductor activeCancelStart.state (.interruptCancelFailed keyA 1000 1 502)
+#guard activeCancelFallback.state.activeReconnect.isSome && activeCancelFallback.state.interruptOrder.map (·.disposition) == [.fallback]
+private def activeCancelFirstResult := stepConductor activeCancelStart.state (.automaticReconnectResult 820 keyA 1000 1 true)
+private def activeCancelThenConfirmed := stepConductor activeCancelFirstResult.state (.interruptConfirmed keyA 1000 1 502)
+#guard activeCancelThenConfirmed.state.lease.isNone && activeCancelThenConfirmed.state.activeReconnect.isNone
+#guard activeCancelThenConfirmed.state.hold.enabled && activeCancelThenConfirmed.state.interruptOrder.map (·.disposition) == [.parked]
+
+/- 旧 durable inboxSend 入口でも同じ相関・引継ぎを行う。 -/
+private def activeDurableStart := stepConductor durableExplicitInvoked.state (.automaticReconnectStarted 830 8 44 1)
+private def activeDurableSend := stepConductor activeDurableStart.state (.inboxEvent (.result 44 .explicitFailure) false none none)
+private def activeDurableDone := stepConductor activeDurableSend.state (.automaticReconnectResult 830 8 44 1 true)
+#guard activeDurableStart.state.activeReconnect.isSome
+#guard match activeDurableSend.state.lease with
+  | some (.batchReconnect 830 key 44 1 false) => key == (8 : InboxBudget.BatchKey Nat)
+  | _ => false
+#guard activeDurableDone.state.lease.isNone && activeDurableDone.state.inbox.gates == [⟨8, .budget⟩]
+#guard InboxBudget.budgetLookup activeDurableDone.state.inbox.budget 8 == 3
+#guard InboxBudget.budgetLookup activeDurableDone.state.inbox.generations 8 == 1
 
 end ConductorTransitionContractChecks

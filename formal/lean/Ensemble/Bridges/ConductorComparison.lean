@@ -23,19 +23,22 @@ abbrev DispatchCause := ConductorTransitionContract.DispatchCause
 inductive StopGateKind where
   | ackPending
   | retryExhausted
+  | recoveryExclusive
   | sizeBlocked
   deriving DecidableEq
 
-/-- 旧理由を正規 inbox が保持する同じ理由へ写す。受理条件は判定しない。 -/
+/-- 比較語彙を正規 inbox の理由へ写す。recovery は旧 runtime の gate ではない。 -/
 def StopGateKind.toReason : StopGateKind → ConductorTransitionContract.InboxBudget.Reason
   | .ackPending => .ack
   | .retryExhausted => .budget
+  | .recoveryExclusive => .recovery
   | .sizeBlocked => .size
 
 /-- 正規 inbox の理由を旧 gate 語彙として読む。 -/
 def StopGateKind.ofReason : ConductorTransitionContract.InboxBudget.Reason → StopGateKind
   | .ack => .ackPending
   | .budget => .retryExhausted
+  | .recovery => .recoveryExclusive
   | .size => .sizeBlocked
 
 /-- 旧理由からの往復は全 constructor について同一。 -/

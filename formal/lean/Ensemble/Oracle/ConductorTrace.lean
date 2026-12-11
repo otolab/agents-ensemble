@@ -88,7 +88,7 @@ def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
       ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]]
     | .startBatchSend _ attempt _ => [Json.mkObj [
       ("type", toJson "unsupportedBatchSend"), ("attempt", toJson attempt)]]
-    | .cancelForInterrupt _ attempt _ | .interruptWarningNext _ attempt _ => [Json.mkObj [
+    | .cancelForInterrupt _ attempt _ | .interruptWarningNext _ attempt _ _ _ => [Json.mkObj [
       ("type", toJson "unsupportedInterrupt"), ("attempt", toJson attempt)]]
     | .startReconnect attempt => [Json.mkObj [
       ("type", toJson "startReconnect"), ("attempt", toJson attempt)]]

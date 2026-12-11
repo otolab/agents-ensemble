@@ -9,9 +9,13 @@ namespace Ensemble.ToBe.DispatchRecoveryExamples
 
 open Ensemble.Vocabulary Ensemble.Flow.DispatchRecovery
 
+/-- 既存順序例は未計上根拠を仮定する。owner からの供給は別途検査する。 -/
+private def exampleEvidence (batch : BatchId) (attempt : AttemptId) : ChargeEvidence :=
+  ⟨batch, attempt, 0, .uncharged, 3, false⟩
+
 private def workerFailure : Member := ⟨10, .worker, "failure notification"⟩
 private def operatorInput : Member := ⟨20, .operatorInput, "B instruction"⟩
-private def a0 : Batch := ⟨1, "A body", [workerFailure], 1, .issue,
+private def a0 : Batch := ⟨1, "A body", [workerFailure], 1, .issue, .durable,
   [⟨101, none⟩], .sending⟩
 private def a1 : Batch := { a0 with attempts := [⟨101, some .interrupted⟩], disposition := .interruptHeld }
 private def aReady : Batch := { a1 with disposition := .ready }
@@ -20,7 +24,7 @@ private def a2Interrupted : Batch := { a2 with attempts := [⟨101, some .interr
 private def a2Failed : Batch := { a2 with attempts := [⟨101, some .interrupted⟩, ⟨102, some .failed⟩], disposition := .recoveryWaiting }
 private def a3 : Batch := { a2Failed with attempts := [⟨101, some .interrupted⟩, ⟨102, some .failed⟩, ⟨103, none⟩], disposition := .sending }
 private def a3Finished : Batch := { a3 with attempts := [⟨101, some .interrupted⟩, ⟨102, some .failed⟩, ⟨103, some .finished⟩], disposition := .ackWaiting }
-private def b0 : Batch := ⟨2, "B body", [operatorInput], 2, .issue,
+private def b0 : Batch := ⟨2, "B body", [operatorInput], 2, .issue, .durable,
   [⟨201, none⟩], .sending⟩
 private def b1 : Batch := { b0 with attempts := [⟨201, some .interrupted⟩], disposition := .interruptHeld }
 private def bReady : Batch := { b1 with disposition := .ready }
@@ -28,6 +32,47 @@ private def b2 : Batch := { bReady with attempts := [⟨201, some .interrupted�
 private def interruptedRequest : Request := ⟨1, "A body", [workerFailure], .interrupted 101, false⟩
 private def reconnectRequest : Request := ⟨1, "A body", [workerFailure], .reconnect 102 .failed, false⟩
 private def emptyView : View := ⟨[], none, false, [], [], none, [], [], [], none, [], [], [], [], [], [], [], [], []⟩
+private def triggerBatch : Batch := ⟨2, "B body", [operatorInput], 2, .issue, .normal, [], .ready⟩
+private def triggerRequest : Request := ⟨2, "B body", [operatorInput], .normal, false⟩
+private def recoveryTriggerView : View := { emptyView with
+  batches := [a1, triggerBatch], gates := [.recoveryExclusive 1],
+  interruptRequests := [(1, 101, 20)], orderBarriers := [(1, 20)] }
+
+/-- 限定例: 因果と未消費の順序がある trigger のみ。hold・相関違いは別。 -/
+theorem recoveryTriggerExample : RecoveryTrigger recoveryTriggerView triggerRequest 1 := by
+  refine ⟨rfl, rfl, by decide, rfl, operatorInput, 1, [20], triggerBatch, rfl, rfl, ?_, rfl, ?_, ?_⟩
+  · simp [recoveryTriggerView, emptyView, findBatch, a1, a0, triggerBatch, triggerRequest]
+  · simp [recoveryTriggerView, emptyView, operatorInput]
+  · apply ConfirmedTriggerChain.direct 101 20 a1
+    all_goals simp [recoveryTriggerView, emptyView, findBatch, a1, a0, LastResult]
+
+theorem recoveryTriggerRespectsHold :
+    ¬ RecoveryTrigger { recoveryTriggerView with dispatchHold := true } triggerRequest 1 := by
+  simp [RecoveryTrigger]
+
+private def nextInput : Member := ⟨30, .operatorInput, "C instruction"⟩
+private def intermediateInterrupted : Batch := { triggerBatch with
+  attempts := [⟨201, some .interrupted⟩], disposition := .ready }
+private def nextBatch : Batch := ⟨3, "C body", [nextInput], 3, .issue, .normal, [], .ready⟩
+private def nextRequest : Request := ⟨3, "C body", [nextInput], .normal, false⟩
+private def chainedView : View := { emptyView with
+  batches := [a1, intermediateInterrupted, nextBatch]
+  gates := [.recoveryExclusive 1]
+  interruptRequests := [(1, 101, 20), (2, 201, 30)]
+  orderBarriers := [(2, 30)]
+  observations := [.sendStarted 2 201] }
+
+/-- 上部の二段例。観測・確認された履歴を前提とし runtime 配線は意味しない。 -/
+theorem chainedRecoveryTriggerExample : RecoveryTrigger chainedView nextRequest 1 := by
+  refine ⟨rfl, rfl, by decide, rfl, nextInput, 2, [30, 20], nextBatch, rfl, rfl, ?_, rfl, ?_, ?_⟩
+  · simp [chainedView, emptyView, findBatch, a1, a0, intermediateInterrupted, triggerBatch, nextBatch, nextRequest]
+  · simp [chainedView, emptyView, nextInput]
+  · apply ConfirmedTriggerChain.next 20 30 1 2 201 [20] intermediateInterrupted operatorInput
+    · apply ConfirmedTriggerChain.direct 101 20 a1
+      all_goals simp [chainedView, emptyView, findBatch, a1, a0, LastResult]
+    all_goals simp [chainedView, emptyView, findBatch, a1, a0, intermediateInterrupted, triggerBatch,
+      operatorInput, LastResult]
+
 private def heldAB : View := { emptyView with batches := [a1, b1], dispatchHold := true, held := [1, 2] }
 private def heldAgain : View := { heldAB with batches := [a2Interrupted, b1] }
 private def releasedAB : View := { emptyView with batches := [aReady, bReady], ready := [1, 2, 3] }
@@ -40,8 +85,8 @@ theorem orderedInterruptExamples :
     HeldInOriginalOrder heldAB ∧ HeldInOriginalOrder heldAgain ∧
     releasedAB.ready = heldAB.held ++ [3] := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
   · simp [RecordsStart, SameContents, aReady, a1, a0, a2]
   · simp [RecordsStart, SameContents, bReady, b1, b0, b2]
   · exact ⟨rfl, rfl, rfl⟩
@@ -54,16 +99,16 @@ theorem failedAfterInterruptExamples :
     SameRequest a2Failed reconnectRequest ∧ RecordsStart a2Failed a3 103 ∧
     RecordsResult a3 a3Finished 103 .finished := by
   refine ⟨?_, ?_, ⟨rfl, rfl, rfl⟩, ?_, ?_⟩
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [⟨101, some .interrupted⟩], rfl, rfl⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [⟨101, some .interrupted⟩], rfl, rfl⟩
   · exact ⟨[⟨101, some .interrupted⟩], rfl⟩
   · simp [RecordsStart, SameContents, a2Failed, a2, aReady, a1, a0, a3]
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩,
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
       [⟨101, some .interrupted⟩, ⟨102, some .failed⟩], rfl, rfl⟩
 
 /-- cancel 要求に続き finished が確定した場合の履歴。確定済み結果は中断に書き換えられない。 -/
 private def aFinished : Batch := { a0 with attempts := [⟨101, some .finished⟩], disposition := .ackWaiting }
 theorem finishedWinsExample : RecordsResult a0 aFinished 101 .finished := by
-  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
 
 theorem cannotReplaceFinishedWithInterrupt : ¬ PendingAttempt aFinished 101 := by
   intro ⟨prior, h⟩
@@ -109,10 +154,10 @@ private def afterInterrupt : View := { beforeInterrupt with
   batches := [a1], lease := none, held := [1],
   observations := [.sendResult 1 101 .interrupted] }
 private def confirmStep : Transition :=
-  single beforeInterrupt (.interruptConfirmed 1 101 20) afterInterrupt
+  single beforeInterrupt (.interruptConfirmed 1 101 20 (exampleEvidence 1 101)) afterInterrupt
 
 theorem interruptStepIsNonempty :
-    confirmStep beforeInterrupt (.interruptConfirmed 1 101 20) afterInterrupt := by
+    confirmStep beforeInterrupt (.interruptConfirmed 1 101 20 (exampleEvidence 1 101)) afterInterrupt := by
   exact ⟨rfl, rfl, rfl⟩
 
 theorem interruptStepCorrelated : ResultCorrelation confirmStep := by
@@ -120,7 +165,7 @@ theorem interruptStepCorrelated : ResultCorrelation confirmStep := by
   · intro s t batch attempt result h
     rcases h with ⟨_, impossible, _⟩
     cases impossible
-  · intro s t batch attempt interrupt h
+  · intro s t batch attempt interrupt ev h
     rcases h with ⟨rfl, he, rfl⟩
     cases he
     refine ⟨?_, ?_, rfl, Or.inl ⟨rfl, ?_⟩, a0, a1, rfl, rfl, rfl, ?_, ?_⟩
@@ -128,14 +173,14 @@ theorem interruptStepCorrelated : ResultCorrelation confirmStep := by
     · decide
     · intro op impossible
       cases impossible
-    · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+    · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
     · decide
 
 theorem interruptStepRetainsBatch : InterruptedHeld confirmStep := by
-  intro s t batch attempt interrupt h
+  intro s t batch attempt interrupt ev h
   rcases h with ⟨rfl, he, rfl⟩
   cases he
-  refine ⟨rfl, rfl, a0, a1, rfl, rfl, ⟨[], rfl⟩, rfl, ?_⟩
+  refine ⟨by simp [InterruptBudgetCorrection, CrossedThreshold, CorrectedBelow, exampleEvidence, beforeInterrupt, afterInterrupt], rfl, a0, a1, rfl, rfl, ⟨[], rfl⟩, rfl, ?_⟩
   simp [beforeInterrupt, afterInterrupt, emptyView, HeldInOriginalOrder, a1]
 
 /-- a2 failed を対象とする明示 reconnect 成功の非空の一段。 -/
@@ -201,9 +246,9 @@ theorem raceResultCorrelated : ResultCorrelation raceStep := by
       refine ⟨by decide, rfl, Or.inl ⟨rfl, ?_⟩, a0, aFinished, rfl, rfl, ?_, ?_⟩
       · intro op impossible
         cases impossible
-      · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+      · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
       · decide
-  · intro s t batch attempt interrupt h
+  · intro s t batch attempt interrupt ev h
     rcases h with ⟨_, impossible, _⟩ | ⟨_, impossible, _⟩ <;> cases impossible
 
 theorem raceRequestKeepsLease : CancelDoesNotSettle raceStep := by
@@ -213,13 +258,37 @@ theorem raceRequestKeepsLease : CancelDoesNotSettle raceStep := by
     · cases he
       exact ⟨rfl, by decide, rfl, rfl, rfl, rfl, rfl⟩
     · cases impossible
-  · intro s t batch attempt interrupt h _
+  · intro s t batch attempt generation interrupt reason h
     rcases h with ⟨_, impossible, _⟩ | ⟨_, impossible, _⟩ <;> cases impossible
 
 theorem raceAckWaits :
     .ack 1 ∈ raceFinished.gates ∧ raceFinished.lease = none ∧
     findBatch raceFinished 1 = some aFinished := by
   exact ⟨by decide, rfl, rfl⟩
+
+/- 先行 release 後の因果不明でも hold を戻さず、対象の barrier と lease を保つ。 -/
+private def conservativeBefore : View := { raceRequested with
+  dispatchHold := false, orderBarriers := [(1, 20)] }
+private def conservativeAfter : View := { conservativeBefore with
+  fallbackNext := [20], observations := [.cancelWarning 1 101 7 20 .causalUnknown] }
+private def conservativeStep : Transition :=
+  single conservativeBefore (.cancelFallback 1 101 7 20 .causalUnknown) conservativeAfter
+
+theorem conservativeFallbackRule : CancelDoesNotSettle conservativeStep := by
+  constructor
+  · intro s t batch attempt interrupt h _
+    rcases h with ⟨_, impossible, _⟩
+    cases impossible
+  · intro s t batch attempt generation interrupt reason h
+    rcases h with ⟨rfl, he, rfl⟩
+    cases he
+    decide
+
+theorem conservativeFallbackKeepsBarrier :
+    (1, 20) ∈ conservativeAfter.orderBarriers ∧ conservativeAfter.dispatchHold = false ∧
+    ¬ BarrierConsumed conservativeBefore (.cancelFallback 1 101 7 20 .causalUnknown) 1 20 ∧
+    ¬ BarrierConsumed conservativeBefore (.result 1 101 .unknown) 1 20 := by
+  simp [conservativeAfter, conservativeBefore, raceRequested, BarrierConsumed]
 
 /-! ### 連続 trace の局所検査
 
@@ -231,7 +300,7 @@ private def putBatch (s : View) (b : Batch) : View :=
 private def has (s : View) (o : Observation) : Bool := s.observations.contains o
 private def sameContents (a b : Batch) : Bool :=
   decide (a.id = b.id ∧ a.body = b.body ∧ a.members = b.members ∧
-    a.order = b.order ∧ a.workflow = b.workflow)
+    a.order = b.order ∧ a.workflow = b.workflow ∧ a.scope = b.scope)
 private def recordResultOK (a b : Batch) (attempt : AttemptId) (result : Result) : Bool :=
   sameContents a b &&
     decide (a.attempts.getLast? = some ⟨attempt, none⟩) &&
@@ -300,13 +369,13 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
         t.held = s.held ∧ t.dispatchHold = true ∧ t.pendingFailures = s.pendingFailures ∧
         (batch, attempt, interrupt) ∈ t.interruptRequests ∧ t.budget = s.budget ∧
         t.resetOperations = s.resetOperations)
-  | .interruptConfirmed batch attempt interrupt =>
+  | .interruptConfirmed batch attempt interrupt ev =>
       match findBatch s batch, findBatch t batch with
       | some before, some after =>
           decide (s.lease = some (.send batch attempt) ∧
             (batch, attempt, interrupt) ∈ s.interruptRequests ∧
             interrupt ∉ s.fallbackNext ∧ t.dispatchHold = s.dispatchHold ∧
-            before.workflow = .issue ∧ t.budget = s.budget ∧
+            before.workflow = .issue ∧ InterruptBudgetCorrection s t batch attempt ev ∧
             t.resetOperations = s.resetOperations) &&
           (match s.activeReconnect with
            | some (.automatic, op, b, a) =>
@@ -366,7 +435,13 @@ private def edgeSpecific (s : View) (e : Event) (t : View) : Bool :=
           recordResultOK before after attempt result &&
           otherHistoryOK s t (some batch) && has t (.sendResult batch attempt result) &&
           (match result with
-           | .finished => decide (after.disposition = .ackWaiting ∧ .ack batch ∈ t.gates) &&
+           | .finished =>
+               (if before.scope = .normal then
+                 decide (after.disposition = .completed ∧ batch ∉ s.held ∧
+                   t.gates = s.gates.filter (fun gate => decide (gate ≠ .budget batch)) ∧
+                   t.budget = s.budget ∧ t.resetOperations = s.resetOperations ∧
+                   t.dispatchHold = s.dispatchHold ∧ t.held = s.held)
+                else decide (after.disposition = .ackWaiting ∧ .ack batch ∈ t.gates)) &&
                failuresCleared s t before attempt
            | .failed | .unknown => decide (after.disposition = .recoveryWaiting) && failuresRetained s t before
            | .running => failuresCleared s t before attempt
@@ -424,7 +499,7 @@ private def pendingOrderOK (s : View) (e : Event) (t : View) : Bool :=
     | _ => s.ready
   (if release then restoreReadyOK s t s.held else
     match e with
-    | .interruptConfirmed batch _ _ =>
+    | .interruptConfirmed batch _ _ _ =>
         if !s.dispatchHold then restoreReadyOK s t [batch]
         else decide (t.ready.take retained.length = retained)
     | _ => decide (t.ready.take retained.length = retained)) &&
@@ -438,7 +513,7 @@ private def pendingOrderOK (s : View) (e : Event) (t : View) : Bool :=
       | some b => b.disposition == .interruptHeld
       | none => false)) &&
   t.held.all (fun id => s.held.contains id || match e with
-    | .interruptConfirmed target _ _ => id == target
+    | .interruptConfirmed target _ _ _ => id == target
     | _ => false) &&
   s.ready.all (fun id => match findBatch s id with
     | some b => if b.disposition == .ready &&
@@ -472,21 +547,27 @@ private def observationEvidenceOK (s : View) (e : Event) (t : View) (obs : Obser
   | .sendResult b a result, .result b' a' result' =>
       decide (b = b' ∧ a = a' ∧ result = result') &&
         (match findBatch t b with | some batch => lastIs batch a result | none => false)
-  | .sendResult b a result, .interruptConfirmed b' a' _ =>
+  | .sendResult b a result, .interruptConfirmed b' a' _ _ =>
       decide (b = b' ∧ a = a' ∧ result = .interrupted) &&
         (match findBatch t b with | some batch => lastIs batch a result | none => false)
+  | .retryCorrectionRequested b a generation, .interruptConfirmed b' a' _ ev =>
+      decide (b = b' ∧ a = a' ∧ generation = ev.generation ∧ ev.batch = b ∧
+        ev.attempt = a ∧ ev.notified = true ∧ CrossedThreshold s b ev)
+  | .cancelWarning b a generation interrupt reason, .cancelFallback b' a' generation' interrupt' reason' =>
+      decide (b = b' ∧ a = a' ∧ generation = generation' ∧ interrupt = interrupt' ∧ reason = reason' ∧
+        s.lease = some (.send b a) ∧ (b, a, interrupt) ∈ s.interruptRequests)
   | .notificationCleared _ _, _ | .warning, _ => true
   | _, _ => false
 
-private def barrierConsumedOK (e : Event) (batch : BatchId) (interrupt : EventId) : Bool :=
+private def barrierConsumedOK (s : View) (e : Event) (batch : BatchId) (interrupt : EventId) : Bool :=
   match e with
   | .start request _ _ => request.members.any (fun member => member.id == interrupt)
-  | .result target _ _ | .discardCommitted target => target == batch
-  | .cancelFallback target _ input => target == batch && input == interrupt
+  | .result target attempt _ => target == batch && !(s.interruptRequests.contains (target, attempt, interrupt))
+  | .discardCommitted target => target == batch
   | _ => false
 private def barrierOK (s : View) (e : Event) (t : View) : Bool :=
   s.orderBarriers.all (fun (batch, interrupt) =>
-    t.orderBarriers.contains (batch, interrupt) != barrierConsumedOK e batch interrupt) &&
+    t.orderBarriers.contains (batch, interrupt) != barrierConsumedOK s e batch interrupt) &&
   t.orderBarriers.all (fun (batch, interrupt) =>
     s.orderBarriers.contains (batch, interrupt) || match e with
       | .cancelRequested target _ input => input == interrupt &&
@@ -506,13 +587,13 @@ private def barrierOK (s : View) (e : Event) (t : View) : Bool :=
 private def edgeOK (s : View) (e : Event) (t : View) : Bool :=
   let target := match e with
     | .start request _ _ => some request.batch
-    | .result batch _ _ | .interruptConfirmed batch _ _ => some batch
+    | .result batch _ _ | .interruptConfirmed batch _ _ _ => some batch
     | _ => none
   edgeSpecific s e t && otherHistoryOK s t target &&
   (match s.lease, t.lease with
    | some (.send batch attempt), _ => if t.lease = s.lease then true else
        match e with
-       | .result b a _ | .interruptConfirmed b a _ => batch == b && attempt == a
+       | .result b a _ | .interruptConfirmed b a _ _ => batch == b && attempt == a
        | _ => false
    | some (.reconnect op batch source), _ => if t.lease = s.lease then true else
        match e with
@@ -537,6 +618,10 @@ private def edgeOK (s : View) (e : Event) (t : View) : Bool :=
   s.gates.all (fun gate => t.gates.contains gate ||
     match e, gate with
     | .reconnectResult .explicit _ batch _ true, .budget target => batch == target
+    | .interruptConfirmed batch attempt _ ev, .budget target =>
+        decide (batch = target ∧ ev.batch = batch ∧ ev.attempt = attempt ∧ CrossedThreshold s batch ev)
+    | .result batch _ .finished, .budget target =>
+        batch == target && (findBatch s batch).any (fun b => decide (b.scope = .normal))
     | .ackCommitted batch, .ack target | .ackCommitted batch, .budget target
     | .ackCommitted batch, .recoveryExclusive target => batch == target
     | .discardCommitted batch, .budget target | .discardCommitted batch, .recoveryExclusive target => batch == target
@@ -557,7 +642,7 @@ private def traceOK : View → List (Event × View) → Bool
 
 private def bInitial : Batch := { b0 with attempts := [], disposition := .ready }
 private def cInitial : Batch := ⟨3, "C body", [⟨30, .operatorInput, "C instruction"⟩],
-  3, .issue, [], .ready⟩
+  3, .issue, .durable, [], .ready⟩
 private def c0 : Batch := { cInitial with attempts := [⟨301, none⟩], disposition := .sending }
 private def cFinished : Batch := { c0 with attempts := [⟨301, some .finished⟩], disposition := .ackWaiting }
 private def cDone : Batch := { cFinished with disposition := .completed }
@@ -609,9 +694,9 @@ private def o13 : View := { (putBatch o12 b2) with
 
 /-- 同一 view を継いだ A/B/C の全辺を検査する。 -/
 theorem orderedInterruptTrace : traceOK o0 [
-  (.cancelRequested 1 101 20, o1), (.interruptConfirmed 1 101 20, o2),
+  (.cancelRequested 1 101 20, o1), (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), o2),
   (.start bNormal 0 201, o3), (.cancelRequested 2 201 30, o4),
-  (.interruptConfirmed 2 201 30, o5), (.start cNormal 0 301, o6),
+  (.interruptConfirmed 2 201 30 (exampleEvidence 2 201), o5), (.start cNormal 0 301, o6),
   (.result 3 301 .finished, o7), (.ackCommitted 3, o8), (.releaseHold, o9),
   (.start interruptedRequest 101 102, o10), (.result 1 102 .finished, o11),
   (.ackCommitted 1, o12), (.start bInterrupted 201 202, o13)] = true := by decide
@@ -660,6 +745,76 @@ theorem externalGateMayClear :
   subst gate
   rfl
 
+/-- normal の完了 record は観測上の履歴であり、active inbox の残存ではない。 -/
+private def normalSending : Batch := { a0 with
+  scope := .normal, attempts := [⟨101, some .failed⟩, ⟨102, none⟩] }
+private def normalCompleted : Batch := { normalSending with
+  disposition := .completed, attempts := [⟨101, some .failed⟩, ⟨102, some .finished⟩] }
+private def normalBefore : View := { emptyView with
+  batches := [normalSending], lease := some (.send 1 102), budget := [(1, 3), (2, 1)],
+  gates := [.budget 1, .ack 1, .other 9, .budget 2] }
+private def normalAfter : View := { (putBatch normalBefore normalCompleted) with
+  lease := none, gates := [.ack 1, .other 9, .budget 2],
+  observations := [.sendResult 1 102 .finished] }
+private def normalFailureBatch : Batch := { normalSending with
+  disposition := .recoveryWaiting, attempts := [⟨101, some .failed⟩, ⟨102, some .failed⟩] }
+private def normalFailed : View := { (putBatch normalBefore normalFailureBatch) with
+  lease := none, observations := [.sendResult 1 102 .failed] }
+private def normalUnknownBatch : Batch := { normalSending with
+  disposition := .recoveryWaiting, attempts := [⟨101, some .failed⟩, ⟨102, some .unknown⟩] }
+private def normalUnknown : View := { (putBatch normalBefore normalUnknownBatch) with
+  lease := none, observations := [.sendResult 1 102 .unknown] }
+private def durableBefore : View := { normalBefore with
+  batches := [{ normalSending with scope := .durable }], gates := [.budget 1, .other 9, .budget 2] }
+private def durableAfter : View := { durableBefore with
+  lease := none, batches := [{ normalCompleted with scope := .durable, disposition := .ackWaiting }],
+  gates := [.budget 1, .ack 1, .other 9, .budget 2], observations := [.sendResult 1 102 .finished] }
+private def normalHeldBefore : View := { normalBefore with
+  batches := [{ normalSending with disposition := .interruptHeld }], held := [1] }
+
+theorem normalFinishMatchesResult : NormalFinishEvidence normalBefore normalAfter 1 102 := by
+  refine ⟨rfl, normalSending, normalCompleted, rfl, rfl, rfl, by decide, rfl, rfl, ?_⟩
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, [⟨101, some .failed⟩], rfl, rfl⟩
+
+theorem normalFinishReleaseRule : NormalFinishRelease (single normalBefore (.result 1 102 .finished) normalAfter) := by
+  intro s t batch attempt h before found _
+  rcases h with ⟨rfl, he, rfl⟩
+  cases he
+  have lookup : findBatch normalBefore 1 = some normalSending := rfl
+  rw [lookup] at found
+  have equal : before = normalSending := (Option.some.inj found).symm
+  subst before
+  exact ⟨normalFinishMatchesResult, by decide, rfl, rfl, rfl, rfl⟩
+
+theorem normalFinishIsGateEvidence :
+    GateRemovalEvidence (single normalBefore (.result 1 102 .finished) normalAfter) := by
+  intro s e t gate step present missing
+  rcases step with ⟨rfl, rfl, rfl⟩
+  have only : gate = .budget 1 := by
+    simp [normalBefore, normalAfter, putBatch, emptyView] at present missing
+    rcases present with h | h | h | h <;> simp_all
+  subst gate
+  exact Or.inr (Or.inr (Or.inr (Or.inr ⟨102, rfl, normalFinishMatchesResult⟩)))
+
+/-- 現在の lease と attempt に相関する正常完了だけが対象 gate を除く。 -/
+theorem normalFinishLimitedExamples :
+    edgeOK normalBefore (.result 1 102 .finished) normalAfter = true ∧
+    edgeOK normalBefore (.result 1 999 .finished) normalAfter = false ∧
+    edgeOK normalBefore (.result 1 102 .failed) normalFailed = true ∧
+    edgeOK normalBefore (.result 1 102 .failed) { normalFailed with gates := normalAfter.gates } = false ∧
+    edgeOK normalBefore (.result 1 102 .unknown) normalUnknown = true ∧
+    edgeOK normalBefore (.result 1 102 .unknown) { normalUnknown with gates := normalAfter.gates } = false ∧
+    edgeOK durableBefore (.result 1 102 .finished) durableAfter = true ∧
+    edgeOK durableBefore (.result 1 102 .finished) { durableAfter with gates := normalAfter.gates } = false ∧
+    edgeOK normalHeldBefore (.result 1 102 .finished) normalAfter = false ∧
+    edgeOK normalBefore (.result 1 102 .finished) { normalAfter with gates := [] } = false := by
+  decide
+
+theorem normalFinishPreservesBudgetAndOtherGates :
+    normalAfter.budget = normalBefore.budget ∧ normalAfter.resetOperations = normalBefore.resetOperations ∧
+    normalAfter.gates = [.ack 1, .other 9, .budget 2] ∧
+    normalAfter.dispatchHold = normalBefore.dispatchHold := by decide
+
 /-- A/a2 が再中断された場合も B の前に A を戻す。 -/
 private def repeatRequested : View := { o10 with
   dispatchHold := true, interruptRequests := o10.interruptRequests ++ [(1, 102, 99)],
@@ -672,7 +827,7 @@ private def repeatReleased : View := { (putBatch repeatHeld { a2Interrupted with
 
 theorem reinterruptPreservesOrder : traceOK o10 [
   (.cancelRequested 1 102 99, repeatRequested),
-  (.interruptConfirmed 1 102 99, repeatHeld), (.releaseHold, repeatReleased)] = true := by decide
+  (.interruptConfirmed 1 102 99 (exampleEvidence 1 102), repeatHeld), (.releaseHold, repeatReleased)] = true := by decide
 
 /- A の cancel 待機中に hold を先に解除し、確認後も B の先行責務を保持する。 -/
 private def early2 : View := { o1 with dispatchHold := false }
@@ -721,18 +876,18 @@ theorem earlyReleaseKeepsLease : early2.lease = o1.lease := rfl
 
 /-- 先行解除後の確認も、上部の中断処遇規則を満たす。 -/
 theorem earlyConfirmationRetainsBatch :
-    InterruptedHeld (single early2 (.interruptConfirmed 1 101 20) early3) := by
-  intro s t batch attempt interrupt h
+    InterruptedHeld (single early2 (.interruptConfirmed 1 101 20 (exampleEvidence 1 101)) early3) := by
+  intro s t batch attempt interrupt ev h
   rcases h with ⟨rfl, he, rfl⟩
   cases he
-  refine ⟨rfl, rfl, a0, aReady, rfl, rfl, ⟨[], rfl⟩, rfl, ?_⟩
+  refine ⟨by simp [InterruptBudgetCorrection, CrossedThreshold, CorrectedBelow, exampleEvidence, early2, early3, putBatch], rfl, a0, aReady, rfl, rfl, ⟨[], rfl⟩, rfl, ?_⟩
   simp [early2, early3, o1, o0, emptyView, putBatch, aReady, a1, a0, bInitial, b0, cInitial,
     RestoreReady, ReadyInterruptOrder, findBatch]
 
 theorem earlyReleaseReinterruptTrace : traceOK o0 [
   (.cancelRequested 1 101 20, o1), (.releaseHold, early2),
-  (.interruptConfirmed 1 101 20, early3), (.start bNormal 0 201, early4),
-  (.cancelRequested 2 201 30, early5), (.interruptConfirmed 2 201 30, early6),
+  (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), early3), (.start bNormal 0 201, early4),
+  (.cancelRequested 2 201 30, early5), (.interruptConfirmed 2 201 30 (exampleEvidence 2 201), early6),
   (.releaseHold, early7), (.start cNormal 0 301, early8),
   (.result 3 301 .finished, early9), (.ackCommitted 3, early10),
   (.start interruptedRequest 101 102, early11)] = true := by decide
@@ -759,9 +914,9 @@ theorem earlyBarrierCannotVanish : ¬ InterruptOrderPreserved (single early2 .ot
 
 private def earlyResetHold : View := { early3 with dispatchHold := true }
 theorem earlyConfirmationCannotResetHold :
-    ¬ InterruptedHeld (single early2 (.interruptConfirmed 1 101 20) earlyResetHold) := by
+    ¬ InterruptedHeld (single early2 (.interruptConfirmed 1 101 20 (exampleEvidence 1 101)) earlyResetHold) := by
   intro h
-  rcases h early2 earlyResetHold 1 101 20 ⟨rfl, rfl, rfl⟩ with
+  rcases h early2 earlyResetHold 1 101 20 (exampleEvidence 1 101) ⟨rfl, rfl, rfl⟩ with
     ⟨_, _, _, _, _, _, _, hold, _⟩
   cases hold
 
@@ -782,7 +937,7 @@ private def queued4 : View := { (putBatch queued3 b0) with
 
 theorem queuedInterruptCanPrecedeA : traceOK queued0 [
   (.cancelRequested 1 101 20, queued1), (.releaseHold, queued2),
-  (.interruptConfirmed 1 101 20, queued3), (.start bNormal 0 201, queued4)] = true := by decide
+  (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), queued3), (.start bNormal 0 201, queued4)] = true := by decide
 
 theorem queuedInterruptHasPriority :
     ReleasedHeldPriority (single queued3 (.start bNormal 0 201) queued4) := by
@@ -796,7 +951,7 @@ theorem queuedInterruptHasPriority :
 
 /-- B/C が結果待ちに到着し、既存選択が同じ operator batch にまとめる有限例。 -/
 private def bcInitial : Batch := ⟨5, "BC body", [operatorInput, ⟨30, .operatorInput, "C instruction"⟩],
-  5, .issue, [], .ready⟩
+  5, .issue, .durable, [], .ready⟩
 private def bcSending : Batch := { bcInitial with attempts := [⟨501, none⟩], disposition := .sending }
 private def bcFinished : Batch := { bcSending with attempts := [⟨501, some .finished⟩], disposition := .ackWaiting }
 private def bcDone : Batch := { bcFinished with disposition := .completed }
@@ -821,7 +976,7 @@ private def both8 : View := { (putBatch both7 a2) with
 
 theorem bothArriveWhileCancelWaiting : traceOK both0 [
   (.cancelRequested 1 101 20, both1), (.cancelRequested 1 101 30, both2),
-  (.interruptConfirmed 1 101 20, both3), (.start bcRequest 0 501, both4),
+  (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), both3), (.start bcRequest 0 501, both4),
   (.result 5 501 .finished, both5), (.ackCommitted 5, both6), (.releaseHold, both7),
   (.start interruptedRequest 101 102, both8)] = true := by decide
 
@@ -931,7 +1086,7 @@ private def deferredOnB : DeferredInterruptView := { deferredCurrent with
 
 theorem deferAfterSettlingWithoutSend :
     DeferredInterruptStep checkedDispatch deferred0 (.arrive 30) deferred1 ∧
-    DeferredInterruptStep checkedDispatch deferred1 (.commit (.interruptConfirmed 1 101 20)) deferred2 ∧
+    DeferredInterruptStep checkedDispatch deferred1 (.commit (.interruptConfirmed 1 101 20 (exampleEvidence 1 101))) deferred2 ∧
     DeferredInterruptStep checkedDispatch deferred2 (.apply 30 none) deferredNoSend ∧
     deferred1.dispatch = deferred0.dispatch ∧ deferred1.applied = [] := by
   simp only [DeferredInterruptStep, checkedDispatch, deferred0, deferred1, deferred2,
@@ -1000,7 +1155,7 @@ private def autoInterrupt5 : View := { (putBatch autoInterrupt4 b0) with
 theorem automaticResultAfterInterrupt : traceOK o0 [
   (.reconnectStarted .automatic 77 1 101, autoInterrupt1),
   (.cancelRequested 1 101 20, autoInterrupt2),
-  (.interruptConfirmed 1 101 20, autoInterrupt3),
+  (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), autoInterrupt3),
   (.reconnectResult .automatic 77 1 101 true, autoInterrupt4),
   (.start bNormal 0 201, autoInterrupt5)] = true := by decide
 
@@ -1058,7 +1213,7 @@ private def r8 : View := { (putBatch r7 a3Finished) with
 private def r9 : View := { (putBatch r8 a3Done) with gates := [] }
 
 theorem reconnectRecoveryTrace : traceOK r0 [
-  (.interruptConfirmed 1 101 20, r1), (.start bNormal 0 201, r1b),
+  (.interruptConfirmed 1 101 20 (exampleEvidence 1 101), r1), (.start bNormal 0 201, r1b),
   (.result 2 201 .finished, r1c), (.ackCommitted 2, r1d), (.releaseHold, r2),
   (.start interruptedRequest 101 102, r3), (.result 1 102 .failed, r4),
   (.reconnectStarted .explicit 55 1 102, r5),
@@ -1080,11 +1235,11 @@ private def q0 : View := { emptyView with
 private def q1 : View := { q0 with
   dispatchHold := true, interruptRequests := [(1, 101, 20)], orderBarriers := [(1, 20)] }
 private def q2 : View := { (putBatch q1 aFinished) with
-  lease := none, gates := [.ack 1], pendingFailures := [], orderBarriers := [],
+  lease := none, gates := [.ack 1], pendingFailures := [],
   observations := [.sendResult 1 101 .finished, .notificationCleared 1 101] }
 private def q3 : View := { (putBatch q2 aDone) with gates := [] }
 private def q4 : View := { (putBatch q3 b0) with
-  lease := some (.send 2 201), ready := [],
+  lease := some (.send 2 201), ready := [], orderBarriers := [],
   observations := q3.observations ++ [.sendStarted 2 201, .memberDispatched 2 201 20] }
 private def qBad : View := { (putBatch q2 b0) with
   lease := some (.send 2 201),
@@ -1099,7 +1254,7 @@ theorem ackRejectsEarlyB : edgeOK q2 (.start bNormal 0 201) qBad = false := by d
 /-- 保留と再 dispatch の開始だけでは failure の未処理状態を整理しない。 -/
 private def badInterruptCleared : View := { r1 with pendingFailures := [] }
 theorem interruptedCannotClearNotification :
-    edgeOK r0 (.interruptConfirmed 1 101 20) badInterruptCleared = false := by decide
+    edgeOK r0 (.interruptConfirmed 1 101 20 (exampleEvidence 1 101)) badInterruptCleared = false := by decide
 
 /-- running の通知整理例。処遇を変更しないのはこの fixture の選択で、一般規則ではない。 -/
 private def runningBatch : Batch := { a0 with attempts := [⟨101, some .running⟩] }

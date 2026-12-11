@@ -3,6 +3,173 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## #1172 の静的照合
+
+この節は #1172 の静的照合である。全規則を列挙しているが、未接続・未判定を含み、全体証明ではない。reviewer の独立検証を受け、静的に支える範囲・具体的不一致・未接続を分ける。inq-1 の有効消費と inq-2 の閾値条件を失った gate の限定解除を計上 owner の根拠付き event を前提として、inq-3 `finish_release` を normal 完了の独立根拠として上部に反映した。inq-4 `active_operation`、inq-5 `typed_restore`、inq-6 `conservative`、inq-7 `separate_recovery` を含む7問と B は裁定済み。閾値未満の durable 復旧停止を budget と分ける限定射影を追加したが、runtime への接続は未検証。
+
+### 対象の棚卸し
+
+`Flow/DispatchRecovery.lean` の `: Prop` を持つ `def` は75宣言。そのうち `Transition` に対する性質は39、別の view / relation に対する規則は10（deferred 3、restart 1、hold eligibility 1、batch なし bootstrap 2、one-shot 3）。残る26は個々の内容・相関・前提・観測根拠等を定義する補助述語で、対応する規則の検討時に読む。`Flow/ItemObservations.lean` は4規則と補助述語 `CorrelatedCompletedResult` の計5宣言。元の52規則と inq-3 で追加した１規則を、下記の4行と49行で個別に照合する。見出し分類は範囲付き支持18、不支持1、判定不能26、実行層責務8。混在する行は有限例の支持を見出しにしている。以前の兼用 gate の 1→0 不一致は inq-7 の理由分離後の限定射影と対比し、runtime 未接続を後述する。判定不能は未接続の明示であり、適合を意味しない。定理は上部モデル内の結果として根拠を確認し、規則の宣言数には重ねて数えない。`DeferredInterruptStep` は規則に数えた性質を支える関係の定義、`Run` は実行列の定義として別に読む。
+
+漏れを確認するための規則一覧:
+
+- 39の `Transition` 性質: `NormalFinishRelease`, `WellFormedPreserved`, `ResultCorrelation`, `HistoryPreserved`, `CancelDoesNotSettle`, `InterruptedHeld`, `ReleaseHeldInOrder`, `PendingInterruptRetained`, `InterruptOrderRecorded`, `InterruptOrderPreserved`, `InterruptPrecedesRedispatch`, `HoldPersists`, `HeldDoesNotBypass`, `StartCorrelation`, `BatchObservationCoverage`, `NoUnjustifiedReplay`, `ExplicitResendOnce`, `ReleasedHeldPriority`, `InterruptedRedispatch`, `ReconnectRedispatch`, `FailureWaitsForRecovery`, `FinishedAndAck`, `NewObservationsSupported`, `ObservationsPreserved`, `WorkerFailureNotification`, `FailureRemovalEvidence`, `NotificationCorrelation`, `ReconnectStarted`, `ReconnectOperationCorrelation`, `ReconnectCorrelation`, `LeaseChangesOnlyOnEvidence`, `UnmatchedReconnectStops`, `ReconnectOpportunity`, `ExplicitReconnectReset`, `GateRemovalEvidence`, `ReconnectIsolation`, `ExclusiveUntilAck`, `DiscardAfterCommit`, `BootstrapDecisionOnly`。
+- 別の view / relation の10規則: `DeferredPresentationHonest`, `DeferredApplyOpportunity`, `DeferredAppliedAfterWindow`, `RestartRestoresSavedInterrupts`, `HoldExemptEligibility`, `NoBatchReconnect`, `NoBatchNextRequest`, `OneShotSafety`, `OneShotObservationsSupported`, `OneShotOpportunity`。
+- #1163 の4規則: `AcceptanceConsistent`, `PendingDiscardConsistent`, `WatchRetryConsistent`, `CompletionRecordConsistent`。`WatchRetryConsistent` は Issue interrupt ではなく分類された watch report が対象。
+
+
+### 具体化した対応と未接続
+
+| 上部の規則 | 暫定判定 | 下部の対応と根拠 | 残る判断・未接続 |
+|---|---|---|---|
+| `InterruptedHeld` | 支えている（同一 durable key の有限 budget 訂正例） | 【有限検査】owner の受理情報から生成した局所根拠で3→2、未計上3→3。除外済み記録と再操作2→2を別途検査。 | 上部全 View・owner event 配線・因果確認・process 間の一回性は未接続。既存 hold・順序もこの部分検査では証明しない。 |
+| `GateRemovalEvidence` | 支えている（中断訂正と normal 完了の有限例） | 【有限検査】3→2 は budget のみ除去・訂正要求、3→3 / 4→3 は保持。inq-7 の reset 後1→0 は recovery を保持。normal 完了は `b1Finished102` と上部 `normalFinishIsGateEvidence`。 | 対象・世代・閾値・通知の正本と上部への全配線は未接続。要求は受領でない。旧兼用 gate との不一致は後述の履歴。 |
+| `NormalFinishRelease` | 支えている（matching normal batch の完了） | 【静的対応・有限検査】`Send.sendResult` は lease と attempt を照合、`InboxBudget.stepDetailed` の normal finished は batch と対象 budget gate を除き、budget・世代・charge は保持。`b1Finished102` は結果履歴を追加し、`b1FinishedWithOtherStops` は別 gate・stop・hold を維持。上部 `normalFinishReleaseRule` と否定例を検査。 | 上部の completed record は履歴 view、下部 active inbox は対象を除去する。workflow / scope と ID の射影・実行層の結果相関・他の全状態の一般 refinement は未接続。他 gate / stop の例は注入状態であり runtime 到達性を意味しない。 |
+| `RestartRestoresSavedInterrupts` | 支えていない（現行 restore）；部分候補を追加 | 【静的対応】既存 `Restored` / `inboxRestore` は interrupted attempt・履歴・barrier を受け取らない。【有限検査】inq-5 の `TypedRestore.prepare` は確認済み中断 subset の型付き owner 部分入力、held / ready・barrier と freshness を組立てる。 | 実 owner への commit、barrier の消費・dispatch 抑止、保存確認・他の状態・上部 View 射影は未接続。候補組立は上部規則の充足や保存成功を意味しない。 |
+
+### 残る49規則の静的対応
+
+【分類方法】「支えている」は必ず各行に書いた条件・入力範囲に限る静的支持であり、行全体・runtime への適合を意味しない。「支えていない」は明記した直接対応の下の具体的不一致、「判定できない」は必要な状態・観測・入口の対応が欠ける場合。「下部の範囲外」は実行層の引受先と前提を記載する。一般証明がないことだけは判定不能の理由にしない。下部の `Send` / `InboxBudget` / `History` / `Hold` は `Packages/core/src/conductor/transition-core/formal/` 配下。共通の未接続は caller の入力妥当性、非同期順序、初期状態と実行層への配線であり、右欄に行固有の不足を記す。
+
+| 上部規則 | 暫定分類 | 対象範囲・静的根拠 | 未接続・前提 |
+|---|---|---|---|
+| `WellFormedPreserved` | 判定できない | `dispatchCommit`、seen ID、順序台帳は局所材料。 | batch の元順や上部 ID / member 一意性を復元・維持する owner と初期条件が未接続。inq-5 型付き候補からの接続は未検証。 |
+| `ResultCorrelation` | 支えている（matching batch send の結果受理） | 【静的対応】`Send.sendResult` は lease / attempt を照合し結果履歴を追加、未完了の自動操作があれば reconnect lease に引き継ぐ。 | 上部 `RecordsResult` / `SendSettledLease` の全射影・driver の結果分類と中断因果は未接続。 |
+| `HistoryPreserved` | 支えている（受理後の result 履歴の追加） | 【静的対応】`History.normalResult` / `applyInbox` の result 受理は既存 results に追加する。attempt は invocation 等で既存 entry を更新する。 | 初期以前、全未解決 batch の `SameContents`・attempt 全履歴と restart の再構成は別途必要。 |
+| `CancelDoesNotSettle` | 支えている（相関済み begin / conservative fallback の有限例） | 【静的対応・有限検査】`interruptBegin` は lease・budget を保ち、API failure / 因果不明は対象と世代を照合して異なる warning 要求を返す。解除済み hold、charge、順序と lease を維持する。上部 fallback は直前 hold を維持し、対象と理由付き warning を要求する。 | action は実 warning 受領でなく、cancel 因果と terminal 結果分類、pendingFailures / resetOperations の射影は未接続。hold=false の由来が先行明示解除であることは上部の `HoldPersists` と正しい初期状態・trace の前提。 |
+| `ReleaseHeldInOrder` | 判定できない | `Hold` と `interruptOrder`、`early*` / `nested*` は局所材料。 | 上部 `RestoreReady` の ready 列と下部 interrupt order / held の対応、inq-5 型付き候補からの restart 復元が未接続。 |
+| `PendingInterruptRetained` | 判定できない | `interruptOrder` と `nested*` は保持・後続を例示。 | 上部 ready / held の所在と discard・重複排除を表す対応が不足。inq-5 型付き候補の実 owner への接続は未検証。 |
+| `InterruptOrderRecorded` | 支えている（対象 batch の開始記録） | 【静的対応】`interruptBegin` は matching lease・sending attempt・世代・到着 trigger を条件に対象の waiting entry と hold を同時登録する。 | 上部 `PendingAttempt`、既存 held / ready 全件の `orderBarriers` 射影と driver 相関は未接続。 |
+| `InterruptOrderPreserved` | 判定できない | `interruptOrder` と `nested*` / `early*` は局所例。 | 上部 `BarrierConsumed` と複数 batch の barrier に対応する情報・消費の射影が不足。inq-5 の barrier 候補は消費へ未接続。 |
+| `InterruptPrecedesRedispatch` | 支えている（先行 trigger が未開始の batch start 制限） | 【静的対応】`interruptAllowsBatch` は未開始 entry が waiting なら拒否、それ以外も当該 trigger を含む batch のみ許す。 | 上部 `orderBarriers` 全件との等価性、例外選択と実 start の対応は未接続。 |
+| `HoldPersists` | 支えている（通常遷移での hold 維持） | 【静的対応】`Send` の通常入口は `interruptBegin` で true、`holdSet` で明示更新し、queue 操作等は enabled を保持する。`holdSet false` を上部 release に対応させる。 | `inboxRestore ... hold` は supplied hold に変更できるため通常遷移から除外し、restart 関係として扱う前提。caller が restore と明示解除を正しく区別する配線は未接続。 |
+| `HeldDoesNotBypass` | 判定できない | batch 選択と hold の制約が局所材料。 | 上部 held batch と下部 queue / interrupted batch の射影がなく、同じ対象での排除を判定できない。 |
+| `StartCorrelation` | 判定できない | `RecoveryTrigger` と下部 `confirmedTriggerChain` / `recoveryTriggerGates` は、各 recovery gate に直接または確認済み中間実開始を介して対応する未開始 trigger に限る例外を記述。単一・二重中断の有限列を検査。 | 上部 eligibility・`SameRequest`、因果・generation と実開始観測の全射影は未接続。上部に generation はなく、下部の有限台帳にも欠落し得る。有限例は全遷移の一致でない。 |
+| `BatchObservationCoverage` | 判定できない | `dispatchCommit` は ordered member を固定する。 | member ごとの dispatch 観測履歴の一回性・同一 attempt への射影は未接続。 |
+| `NoUnjustifiedReplay` | 支えている（interrupt / reconnect の notice 理由） | 【静的対応】`batchSendRequested` は interrupt 時に `interruptedAttempt`、reconnect 時に `reconnectNotice` の履歴上 failed / unknown を要求する。 | normal / explicit / restart を含む上部 `LastResult` と全 notice の射影、および状態初期値は未接続。 |
+| `ExplicitResendOnce` | 判定できない | 明示 origin は自動計上しない局所材料。 | 上部 resend operation ID の一回性・履歴と有効消費への射影は未接続。 |
+| `ReleasedHeldPriority` | 判定できない | `interruptOrder`、`nested*` / `early*` は先行と元順の有限例。 | 上部 ready の head と lower order / 例外 priority の対応が未接続。 |
+| `InterruptedRedispatch` | 判定できない | `replayNotice`、`nestedAReplay` は保持・経緯の局所例。 | 元 request、head、履歴、再 dispatch 時の budget 不変と実再送の対応は未接続（inq-5 の実行時復元も未接続）。 |
+| `ReconnectRedispatch` | 判定できない | `batchReconnectRequested` / `reconnectResult` と `normalCommitted`〜`autoRetry` が局所材料。 | 上部成功観測、直近結果、同一 request と runtime callback の相関は未接続。 |
+| `FailureWaitsForRecovery` | 支えている（matching batch の failed / unknown 受理） | 【静的対応】`InboxBudget.stepDetailed` の result は先行 attempt を記録し phase を unknown / exhausted とし、`Send.sendResult` は対象 batch の recovery stop と history を記録する。 | 上部 `LastResult` / `recoveryWaiting` との対応と caller の結果分類は未接続。 |
+| `FinishedAndAck` | 判定できない | durable Issue の finished は ack gate を要求し、`History.ackResults` が局所材料。normal の完了は別の `NormalFinishRelease`。 | durable の上部の全 send 停止、他 gate と completed record の対応が未接続。scope / workflow の射影も未接続。 |
+| `NewObservationsSupported` | 判定できない | accepted receipt / history は局所事実を記録。 | 上部 observation 全種と発生 event の射影、caller の結果分類は未接続。 |
+| `ObservationsPreserved` | 判定できない | `History` は結果等を追加するが上部 observation 列そのものではない。 | 上部観測列の owner と初期観測の対応がない。 |
+| `WorkerFailureNotification` | 支えている（normal batch の matching completed と非完了） | 【静的対応】`Send.sendResult` は completed 時のみ対象 selectedMembers の workerFailed ID を `workerFailuresDelivered` に出し、それ以外は出さない。`nestedAConfirmed` / `nestedAReplayFinished` は有限例。 | これは整理要求であり pendingFailures の実整理・上部 running を含む全結果分類・通知受領ではない。 |
+| `FailureRemovalEvidence` | 判定できない | 完了時 action と discard が局所材料。 | 未処理集合の正本・実整理・全除去経路の根拠は未接続。 |
+| `NotificationCorrelation` | 判定できない | `workerFailuresDelivered` は batch に対応する要求。 | 上部 notificationCleared と attempt / result の同一性、実受領ではなく要求という差は未接続。 |
+| `ReconnectStarted` | 支えている（独立と送信中 automatic の局所受理） | 【静的対応・有限検査】独立 `batchReconnectRequested` と、send lease を保つ `automaticReconnectStarted` は対象・世代・未使用 operation を照合し budget を変えない。後者は開始済みの登録で action を再発行しない。 | start の実行と登録の整合、ID の供給と上部 PendingAttempt の射影は未接続。 |
+| `ReconnectOperationCorrelation` | 支えている（独立と送信中 automatic の局所相関） | 【静的対応】automatic は operation / batch / attempt / generation と結果状態を保持し、重複・異対象を拒否。 | 上部 activeReconnect へは `result = none` のみ射影する候補。結果先着後の下部記録は send 決着待ちであり、上部の active 操作ではない。全 view と driver ID は未接続。 |
+| `ReconnectCorrelation` | 支えている（局所 automatic 結果・非 reset） | 【有限検査】両結果順、lease 引継ぎ、異 operation / batch / attempt / generation、重複と成功時 budget / generation 不変。独立経路も維持。 | 実際の開始・結果と観測の接続、completed history と除去済み active batch の射影は未接続。 |
+| `LeaseChangesOnlyOnEvidence` | 支えている（有限の send / reconnect 引継ぎ例） | 【有限検査】send 結果または中断確認は未完了 operation に lease を渡し、その結果が解放。結果先着では send lease を保持する。 | legacy inbox の preTransient と上部 event の対応、restore / discard との競合、全状態射影は未接続。 |
+| `UnmatchedReconnectStops` | 判定できない | stale / 異対象の拒否は有限例。 | 上部の unmatched による全 eligible 停止・warning と外側の誤帰属防止は未接続。 |
+| `ReconnectOpportunity` | 判定できない | batch reconnect 後の再試行には有限例がある。 | 上部 eligible と下部 gate / phase の対応、fresh ID の供給前提が未接続。scheduler の公平性は上部も要求しない。 |
+| `ExplicitReconnectReset` | 支えている（受理済み新規 operation の明示成功） | 【静的対応】`batchReconnectRequested` / `reconnectResult` は対象と世代を照合し、`InboxBudget.resetBatchBudget` は対象を0・世代更新、他 batch の読値を維持する。既出 operation は開始を拒否。 | 上部 `resetOperations` と有効消費 ledger の射影、実 ID 供給は未接続。 |
+| `ReconnectIsolation` | 支えている（matching batch reconnect の局所性） | 【静的対応・有限検査】明示成功の対象 budget reset、durable 復旧停止と他 gate / hold 保持。上部で復旧停止の生成を durable に限定。 | 上部全 gate / exclusive の寿命と実行層状態は未接続。有限射影は全 trace を示さない。 |
+| `ExclusiveUntilAck` | 判定できない | 同一 inbox owner の `.recovery` を上部 `.recoveryExclusive` に写す有限候補と対象 ack / discard の例がある。確認済み因果鎖の trigger 先行も停止を保持する。 | 全入口・restore / 保存・上部 View への接続は未検証。相関不足や無関係 gate の場合は拒否する。 |
+| `DiscardAfterCommit` | 判定できない | 対象 discard action / gate の局所遷移がある。 | batch 全体の墓標と再取込抑止の保存確定は reducer 外で、結果の真正性と他 gate 保持の射影は未接続。 |
+| `BootstrapDecisionOnly` | 下部の範囲外（実行層の責務） | 旧 Store の unknown 判断・保存は bootstrap / store owner。 | 下部は同じ判断保存関係を持たず、実行層の保存結果と射影は未接続。 |
+| `DeferredPresentationHonest` | 下部の範囲外（実行層の責務） | UI / session 表示 owner が受理・保留・相関済み中断を区別する必要がある。 | 下部は表示 view を持たず、因果付き表示は未接続。 |
+| `DeferredApplyOpportunity` | 下部の範囲外（実行層の責務） | 整合更新区間と deferred 適用は session / driver owner。 | 上部 `deferredApplicationAvailable` は前提付きのモデル内存在証明で、runtime 接続ではない。 |
+| `DeferredAppliedAfterWindow` | 下部の範囲外（実行層の責務） | 同一 process で区間終了後に適用する進行は session / driver scheduler owner。 | 公平性・wake-up・終了しない区間は未検証。 |
+| `HoldExemptEligibility` | 判定できない | `Hold` / `Selection` の例外選択が局所材料。 | 上部 singleton batch の otherwiseEligible と `eligible` の射影は未接続。 |
+| `NoBatchReconnect` | 判定できない | 独立 reconnect の lease / 結果は局所材料。 | bootstrap、confirmation、送信数と no-batch 観測を合わせた view は未接続。 |
+| `NoBatchNextRequest` | 下部の範囲外（実行層の責務） | 初回 prompt と eligible event の選択・request 構築は session / driver owner。 | bootstrap decision と同一 request の対応は未検証。 |
+| `OneShotSafety` | 下部の範囲外（実行層の責務） | 非 TTY one-shot の admission、shutdown 前の復旧、error 表示は session / CLI owner。 | 下部の停止・budget は部分材料だが全 view は未接続。 |
+| `OneShotObservationsSupported` | 下部の範囲外（実行層の責務） | session / CLI が reconnect・send・error 観測と実結果を区別する必要がある。 | 観測正本と初期履歴は未接続。 |
+| `OneShotOpportunity` | 下部の範囲外（実行層の責務） | session / CLI が前提成立時の各操作経路を提供する必要がある。 | 存在性は未検証であり成功・時間・公平性を意味しない。 |
+| `AcceptanceConsistent` | 判定できない | 下部 `queueArrival` は選択属性と内容を保存。 | 旧 Flow item 状態と accepted 観測の iff / 同一 kind は未接続。保存 commit の保証ではない。 |
+| `PendingDiscardConsistent` | 判定できない | 下部は batch discard を持つが旧 Flow の pending item → discarded 観測とは異なる。 | 対象・同一 kind と iff の射影は未接続。 |
+| `WatchRetryConsistent` | 判定できない | watch report の外部 scope と requeued 観測を要する。 | 下部と runtime に scope の独立した根拠と item 状態の iff は未接続。Issue interrupt と混同しない。 |
+| `CompletionRecordConsistent` | 判定できない | matching lease / history は局所材料。 | 旧 Flow の completed 集合、外部 accepted 分類、相関済み結果との iff と既存記録保持は未接続。 |
+
+### inq-1 決定と B の上部表現
+
+**決定**：上部 budget は対象 attempt の除外後の有効消費。因果対応を確認した対象 attempt について、現行世代で未訂正の１計上があれば１単位だけ訂正し、未計上なら減らさない。先行消費・他 batch / attempt、hold と順序責務を維持し、二重除外しない。これは gate 解除、再接続、restart、fallback の決定ではない。
+
+【上部・条件付き限定訂正】architect の助言を受け conductor は B（計上 owner の根拠付き確認 event）を選択。A の完全な attempt 台帳と reset / restore 等の整合追加は今回不要な広がりとして採らない。政策の再裁定ではない。`ChargeEvidence` は batch / attempt / 世代に加え `charged`（未訂正１計上）/ `uncharged` / `corrected` と正の閾値・通知要求済み事実を表す。`InterruptedHeld` は同一対象・正の閾値を要求し、charged のみ対象の正の値を１減、それ以外は不変とする。別 batch、reset、hold、先行解除と順序を維持する。因果確認は計上分類と別の前提。型名は真正性を証明しない。
+
+【owner 側の責務と仮定】`InboxBudget` の受理は同じ batch・attempt・開始時世代・現行世代を照合し、呼出し済み自動 attempt は正の count と一意な未除外 charge を要求して訂正、`excluded` を残す。明示または未呼出しは減額しない。`Send` はさらに lease と waiting trigger を照合し、caller は別途 interrupt 因果を確認する。訂正後は attempt が終了し再確認を受理せず、`excludeInterruptedCharge` も除外済みを再除外しない。`seenAttempts` は同一 owner state 内の再利用を拒否する。上部の `ResultCorrelation` も同じ結果の再確定を禁じるが、owner state の真正性・更新済み状態の使用・event の一回の送出は外側の責務。
+
+【有限検査と未接続】`DispatchRecoveryBudgetChecks.ownerEvidence` は下部 `stepDetailed` の受理事実と事前 charge から durable key 限定の根拠を作る**検査用候補**。未計上から charged を生成せず、異 batch / attempt / 世代を拒否する。訂正後の `ownerCorrectedEvidence` は除外済み記録の読み取りであり二回目の確認受理ではない。3→2、3→3、再除外2→2 と上部局所条件の対応を検査したが一般証明・上部全 View 射影・実行配線ではない。事前状態から receipt と証拠を計算するだけでは外側 lease / trigger / 因果を保証しない。古い状態の再使用や証拠の再送を防ぐには、owner が訂正と送出を整合させ、driver が accepted receipt と同じ結果を一回だけ上部に反映する接続が必要。reset / restore は世代を進め古い charge を現行世代と区別するが、restore count の内訳は生成せず、ID・世代・訂正状態の process 越し保存や復元は未保証。restart 政策は広げない。
+
+### inq-2 決定と限定的な gate 表現
+
+**決定**：因果確認済み対象 attempt の未訂正１単位を除外し、その訂正によって閾値を下回った場合だけ対象 budget gate を解除し、必要な通知訂正を要求する。確認のみの解除は許さず、閾値以上なら保持する。他 batch の gate、size / ack などの別停止、hold と先行順序責務は保持する。通知の**要求**は実訂正完了ではない。通常 batch 完了は inq-3 の別根拠であり、reconnect、restart、cancel はそれぞれ inq-4〜6 の別の裁定に従う。
+
+【下部有限検査】`DispatchRecoveryBudgetChecks` は（閾値3）3→2 で対象 gate 除去と `correctRetryExhausted` 要求、未計上3→3で対象 gate 維持・訂正要求なし、人工状態4→3で対象 gate 維持・訂正要求なし、size / ack / 他 batch 維持を検査する。要求 action は通知先の実訂正を意味しない。人工状態と下部遷移の有限例であり、runtime 到達性・一般証明ではない。
+
+【上部・条件付き限定解除】`ChargeEvidence` の正の閾値・通知要求済み事実を owner から得る前提で、`InterruptBudgetCorrection` と `GateRemovalEvidence` は対象の有効な１訂正により閾値以上から未満になった場合だけ対象 budget gate を除き、他 gate を維持する。閾値を跨がない訂正だけでは gate を除かない。閾値跨ぎで通知要求済みなら `retryCorrectionRequested` を求める。`NewObservationsSupported` は新しい訂正要求を対象・世代・通知要否・閾値跨ぎに結び付ける。既存 `notificationCleared` は worker failure 用のまま。要求と実完了は別である。
+
+【旧 1→0 不一致と inq-7】変更前は `retainedRestored` の durable count 3 → 明示 resend 失敗 → reconnect reset 0 の後も兼用 `.budget 8` が残り、再送 invocation 0→1・matching interrupt 1→0 で閾値を跨がずに除去された。これは gate 注入でなくモデル内の正規列だが runtime 到達性・因果供給は未検証だった。inq-7 `separate_recovery` は既存 inbox owner の gate 理由を分ける。現在の同じ列は reset で `.budget 8` を除き `.recovery 8` を置き、1→0 はそれを保持する。`projectGate` は前者を上部 `.budget 8`、後者を `.recoveryExclusive 8` と読む局所候補。`.ack` とは別であり、全 View や runtime の射影ではない。
+
+【閾値と寿命】`excludeInterruptedCharge` は訂正前以上かつ訂正後未満の場合だけ budget gate を除き、通知済み charge の訂正を要求する。3→2・4→3・未計上と、人工的な閾値未満の stale budget 1→0 を検査。durable の matching ack 成功または対象 discard 保存成功は recovery を除き、失敗は保持する。別 gate / hold / 順序は維持。既存 restore は recovery の保存済み情報を受けないため、実行時の復元・dispatch 抑止は #1174 の責務で、保存成功を仮定しない。旧 `RetryBudget` 比較語彙には recovery がないため未射影とし、budget と誤認しない。現行 TS は未変更でこの理由分離を実装していない（承認済み方針に対する実装側の差、配線は #1173 / #1174）。
+
+【合意済み trigger 先行と残る局所停止】[オペレータ意図・手段](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7611921635)に従い、上記の正規列で hold 明示解除後、対象 8 / attempt 46 / generation 2 に対応する trigger 90 の singleton normal batch の選択・要求・実開始を許し、recovery 8 を維持する。要求だけでは順序を消費せず、matching `sendStarted` が消費する。trigger 正常完了・他停止なしの場合のみ 8 の replay を受理する有限例である。budget / size / ack、別 recovery、hold、lease、別 stop、未完了 operation、世代不一致・相関不足は越えない。inq-2 の閾値跨ぎ解除は別であり、trigger は ack / discard / reset / 除外でない。
+
+直接１段だけの旧案では、trigger 90 自身が trigger 91 に中断されると 91 を拒否し、8 の replay も順序に阻まれた。これは**旧案の歴史的材料**であり、直接１段限定はオペレータの政策ではない。[最新の整理](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7611945925)に従い、現行 Lean は既存台帳を逆向きに辿り、8/46/世代2 の確認済み中断→90 の matching 実開始→90 を含む batch 40/48/世代1 の確認済み中断→91 実開始を有限検査する。実行済み90は再開始権限でなく履歴根拠として扱う。各辺で order entry・対象 batch / attempt・現世代と `History.interruptions` を照合し、中間は一意な attempt の batch・singleton member・lease 受理・invocation 観測を要求する。循環、欠落、stale、異対象・重複は拒否。有限台帳長の探索 fuel は政策上の固定鎖長ではない。
+
+`stepDetailedWithRecovery` の許可情報は外側 `Send` が各 gate・台帳・現世代・履歴を検査して供給する局所境界で、型だけで真正性を保証しない。上部 `ConfirmedTriggerChain` は中断要求・結果・開始観測から候補を記述するが、世代・時間順・下部の受理根拠との全射影は未接続。restore 後の過去鎖の供給、実開始の観測・因果・保存・配送は実行層責務。有限例は任意長や runtime 到達性・全経路の進行保証ではない。
+
+### 裁定材料の補足
+
+- **inq-3 `finish_release` と中断補正は別根拠**。【上部】`Batch.scope` は workflow や request の `.normal` notice と別。`NormalFinishEvidence` は normal、sending、held 外、対象 lease / pending attempt、同一履歴の finished と completed を要求し、`NormalFinishRelease` は対象 budget gate だけ除き budget・reset・hold・他 gate を保持する。上部 completed record は active inbox の物理残存ではなく結果履歴の view。従来の `FinishedAndAck` は全 Issue batch に ack を要求していたが、inq-3 の normal / durable 区別に合わせ durable Issue に限定した。ADR 0098 の Issue workflow 全般に関する ack 記述と、この scope の具体的な対応は未接続であり、normal Issue が実際に存在することや durable ack を省略できることを推定しない。【有限検査】normal `b1Invoked102` → `b1Finished102` では count 3 のまま対象 batch / gate を終了し、generation・charges・先行結果を維持して正常結果を追加する。`normalFinishLimitedExamples` は別 gate、異 attempt、failed / unknown、durable ack 待ち、中断保持を検査。durable 中断の3→2 訂正とは異なり、完了を reset / exclude と扱わない。上部・下部の個別有限例であり、一般 refinement・runtime 到達性ではない。
+- **保存済み情報の owner 別不足と既存経路**。【上部前提】`RestartRestoresSavedInterrupts` は保存済みと確認できた held / 解除済み ready、hold、本文・ordered members・workflow・元順、attempt 全履歴と interrupted 結果、該当 barrier を要求し、保存成功は仮定しない。【静的対応】`History.RestoreFact` / `InboxBudget.Restored` は unknown / size の復元入力と hold で、これら interrupted 履歴・barrier を受けない。`ConductorRecoveryInbox` は process 内 Map / TTL で、driver は restart で復元しない旨を通知する。これを永続 snapshot と見なさない。必要な owner は (1) 保存 owner: 一貫した対象情報の保存成功を確認、(2) restore owner: 確認済み情報だけを検証・移譲し held / ready と barrier を再構成、(3) driver: ID / 世代と再開後の選択を接続。いずれも未接続。inq-5 は型付き owner 入力を選択したが、保存情報を現行 `inboxRestore` に渡すだけでは足りない。実行層への接続は未実装。
+- **cancel API の限界**。【実装静的対応】Pi 1.6.1 の `AgentSession.abort()` は現在操作の abort を要求して idle を待つ `Promise<void>`、`Agent.abort()` は active run がなければ no-op。Pi wrapper は active send がない場合呼ばない。Cursor SDK 1.0.27 `Run` は `id`、`wait(): Promise<RunResult>`、`cancel(): Promise<void>`、`supports('cancel')` を持つが、型には cancel の受理・原因・競合時の勝者の保証がない。wrapper は pending を待って active を取り直し、なければ no-op、非対応は throw。どちらも成功 return だけでは当該 trigger が結果を生んだ証拠でない。通常完了と cancel、他の取消、非対応 / rejection、active 消失は競合し得る。session は失敗を warning にするが対象付き receipt を reducer に渡さない。
+- **inq-5 `typed_restore`**：調整役が保存 I/O・保存済み確認・一貫性検証・各 owner への組立順と commit・完了までの dispatch 抑止を担う。既存 owner には必要な型付き部分情報を渡す。未知と既知の空を区別し、不足を空・unknown 結果・過去 charge と推測しない。下記の限定境界を追加したが、実行層の確認・commit と復元失敗時の回復は未接続。保存成功を仮定しない。
+- **inq-7 `separate_recovery`**：budget 停止と durable の ack / discard までの復旧停止を既存 inbox の別理由とし、閾値未満の復旧停止を budget と呼ばない。上記の限定射影・進行衝突・復元不足を併せて読む。
+- **inq-6 `conservative`**：cancel 成功 return は因果証拠でない。因果不明なら確認済み中断・１単位除外を作らず、対象 batch / attempt / generation / trigger・charge・順序責務・send lease を保ち、対象付き warning を要求して terminal 結果を待つ。API 不在 / rejection と因果不明の警告理由は区別。正常完了は受理し、因果不明の cancelled は driver が `.unknown` に分類し対象 recovery / stop を維持する。先に受理した結果を遅い fallback で上書きせず、先行する明示 hold 解除を戻さない。結果が来ない場合や unknown は停止し得る。即時再送・除外を保証せず、新 timeout を定めない。SDK / provider が因果証拠を供給不能と断定しない。
+
+### inq-6: conservative cancel の境界
+
+【上部】`CancelDoesNotSettle` の fallback は matching send lease / interrupt request と未処理を要求し、lease・budget・hold・barrier・interrupt request を保ち、batch / attempt / generation / trigger / 理由付き `cancelWarning` を要求する。hold は直前値を保つため、解除済みなら false のまま。先行解除の由来は `HoldPersists` と正しい trace の前提であり、false 自体を解除の証明とはしない。`BarrierConsumed` は当該 pending cancel の terminal 結果や fallback を trigger の開始根拠としない。結果先行でも trigger の責務は保持し、対応する start または discard 等で消費する。
+
+【下部・有限検査】`interruptCancelFailed` は `.apiFailure`、`interruptCausalityUnknown` は `.causalUnknown` として `interruptWarningNext` に対象と世代を渡す。matching waiting / lease 以外や重複・遅い fallback は no-op。`cancelUncertain` は既存 charge・budget・lease を保ち、後続 `interruptConfirmed` を拒否。`uncertainUnknown` は既存 charge を除外せず対象の unknown / recovery stop と先行責務を維持し、即時再送を拒否する。`uncertainFinished` は正常結果を記録し、遅い fallback は結果を変えない。明示 hold 解除後も false を維持。上部 `conservativeFallbackRule` と `cancelFinishedAckTrace`、下部 `ContractChecks` の有限例であり、全 trace / 実因果の証明ではない。
+
+【実行層】session / backend adapter が API failure と因果不明を分類し、driver が対象・世代・trigger と別々の terminal 結果を相関する。cancelled が因果不明なら unknown として渡す。対象付き warning action は通知要求であり、観測正本・実受領は未接続。終端が届かない場合の進行、backend の証拠能力、既受理結果の runtime 排他は保証しない。新 timeout は設けない。
+
+### inq-5: 確認済み中断の型付き復元境界
+
+【範囲】`Packages/core/src/conductor/transition-core/formal/TypedRestore.lean` は、**確認済み interrupted batch subset** の純粋な組立候補であり、`stepConductor` / `inboxRestore` の実復元入口ではない。`InboxFragment` は batch key・ordered members / 選択属性・中断 attempt・直近結果参照・budget / generation / excluded / notified・seen ID・gate を inbox owner に渡す。履歴 owner は attempt / 結果 / interruption と別途確認した seen を受け、内容 owner は item ごとの参照を受ける。workflow は scope と別の request owner 情報。hold owner は queue / held・enabled・選択状態を、順序 owner は interrupt order・held / ready の順序・barrier を受け取る。normal member は durable inbox item に二重登録しない。入力と結果は部分情報であり、未記述の discard、残りの history 等を空にして既存 owner 全体を置き換えない。
+
+【条件と有限検査】`Input` の各 owner 欄と freshness は `Option` で、`none` は未知、`some []` は確認済みの空。外側 `validated` は**調整役が保存済み・同一 snapshot・完全性と意味を確認したという入力**で、これ自体は保存の証拠ではない。`prepare` は加えて重複・内容参照・結果 index・対象 / 世代・中断訂正と seen、held / ready の分割を局所照合し、入力不足・不一致・再適用・revision / generation の stale を拒否する。`TypedRestoreChecks` は二つの batch の順序・hold / 解除済み ready・barrier・旧失敗と中断・excluded charge・内容参照の保持、未知と空、未確認・不足・不一致・再適用・stale の有限例。組立前と commit 未確認では `mayResume` は false。`allOwnersCommitted = true` は他の必要 owner を含む実 commit を調整役が確認したという外側前提であり、Lean は真実性を検証しない。
+
+【実行層と残る不足】`Coordinator.installed` と更新済み freshness は組立**候補**であり、owner の実 commit や永続済み journal ではない。調整役は確認済み保存から snapshot ID / revision・各 batch の最新確認済み generation floor・適用済み ID を供給し、commit と freshness 確定の整合、部分失敗後の回復を管理する。これを行わなければ process を跨ぐ再適用 / stale 拒否は保証できない。revision 比較は確認済み単調順序を caller が供給する限定モデル。`ConductorRecoveryInbox` の process 内 Map / TTL はその正本ではない。
+
+既存 `ConductorState` には upper の任意 barrier / held-ready 列の正本や消費入口がなく、ここでは owner 別の型付き候補を保持するだけで dispatch 制約に接続していない。さらに別 phase の batch、ack / size / discard、他の停止・未完了 I/O、reconnect 履歴、content 実体の検証、全体の保存順・原子性は未モデル化。これらを未知から空にせず、必要な全 owner の確認・反映ができるまで通常再開を認めないことが調整役の責務。上部 `RestartRestoresSavedInterrupts` の全射影・一般証明や runtime 到達性は未検証である。
+
+【inq-9 `scope_restore`】[承認された引渡し範囲](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7612548107)により、「後続が設計を探らず TS を書き換えられる」という #1172 の目標は復元の接続設計・保存元確認に限って調整する。#1174 は既存保存元の完全性・revision / generation・適用済み確認、owner の実 commit と freshness 確定順、部分失敗からの再試行・回復、barrier / held-ready の正本・消費と dispatch 制約の**設計・確認**を引き受ける。配線だけで済むことや保存・復元成功の保証を意味しない。inq-5 の型付き入力、未知と既知の空の区別、不足 / stale / 再適用の拒否と反映確認までの dispatch 抑止は維持する。
+
+### inq-4: automatic reconnect の `active_operation`
+
+【実装の静的対応】`sendConductorWithReconnect` は backend send の結果を得てから reconnect するが、driver に send 結果を返す前であり lifecycle の send lease は active。`Send.batchReconnectRequested` は空 lease・対象の lastAttempt / unknown または exhausted / generation を要求する。上部 `ReconnectStarted` / `ReconnectCorrelation` は独立操作と send lease 中 automatic の両方を許し、`SendSettledLease` は後者の決着前に send が終わった場合の lease 引継ぎを表す。
+
+【選択】以下の比較の B を `active_operation` として採用。A は不採用で、send 結果を先に返す順序へ runtime を変更する決定ではない。
+
+| 案 | lease・結果と観測の順序 | gate・cancel 競合と上部への影響 |
+|---|---|---|
+| A: send 結果を先に reducer へ | backend send terminal → matching sendResult を受理・send lease 解放 → batch / prior / 世代等の適格性を判定 → reconnect lease / action → reconnectResult。接続成功を send 成功としない。 | 現行 helper の実行順変更が必要。下部が要求する phase・fresh ID、shutdown や他 gate、次の send を確認し、cancel は先に受理した terminal result を上書きしない。上部は独立 reconnect を許すので、選択した経路について**上部規則の変更なしで表現する候補**だが、全規則の適合は未証明。送信中 automatic の経路は提供しない。 |
+| B: active send 中の automatic を下部へ追加 | send lease 中に operation / 対象を登録し実 reconnect 開始 → 結果が先なら send lease を保持して結果記録、send 結果が先なら reconnect lease へ引継ぎ → 残る結果を受理・解除。 | 下部の状態・入力・lease 遷移の契約変更が必要。他 gate と hold を勝手に解除せず、cancel / send result 競合でも operation と attempt を取り違えない調停が必要。上部には両順序の規則があるため**上部規則の変更なしで表現する候補**だが、下部と実行層の接続は未証明。 |
+
+【下部の境界】`automaticReconnectStarted` は send lease 上の同一 batch / attempt / generation と未使用 operation を照合し、開始済み操作を記録する。**action は出さない**。send 結果と reconnect 結果は別入力で、先に reconnect 結果を受理したら send lease を維持し結果を記録、後に send が決着した時に対象 recovery を必要な場合だけ更新する。send が先なら未完了操作に lease を引き継ぎ、matching reconnect 結果で解放する。自動成功は budget / generation を reset せず、他 gate / hold を保持する。中断確認も同じ引継ぎを行い、parked を成功で上書きしない。既存の独立・明示 reconnect 経路は維持する。
+
+【検査と境界】`ContractChecks` の `active*` は両順序、異 operation / batch / attempt / generation、重複、旧 result 入口の混入、正常完了、別 gate、中断確認・失敗、durable `inboxSend` を有限検査。実行時 trace・一般証明ではない。上部は reconnect 結果で active を消すため、結果先着後の下部 `result = some _` を完了済みの内部記録に射影する候補が必要である。normal 完了後の history view、legacy `preTransient`、restore / discard が介在した stale 世代の扱いは未接続。stale 結果を拒否しても operation の後始末や進行を保証しない。unmatched の全 eligible 停止・warning も別途必要。
+
+【実行層責務】session / driver と backend adapter は単一 owner として実開始に対応する一意 operation と batch / send attempt / generation を固定し、実際の開始と登録を競合なく整合させ、２結果をそれぞれ同じ組で一回ずつ reducer に届ける。結果先着・中断・停止・他 gate との競合を直列化し、開始登録の拒否を実操作の未開始と推測しない。開始 callback を後付け buffer して新規 start action として再実行しない。供給・callback の真正性、process 越し ID と配送の一回性は未実装・未証明。inq-5 の実行時復元と inq-6 の実行層配線は未接続。
+
+### driver の6情報：供給と候補 owner
+
+【実装の静的対応】現行の供給可能範囲と、採用前の候補を区別する。下部の受理と実行層の供給保証は別。
+
+| 情報 | 現行の供給可否 | 候補 owner・必要な入力 / 未接続 |
+|---|---|---|
+| batch | 部分可：`waitForDispatchBatch` は選択 event・reservation と内容を得るが、復旧まで持つ正規 batch ID はない。 | reducer の `dispatchCommit` / inbox batch を唯一の membership owner とし、driver が workflow 付き key を選択確定から結果・再送へ渡す候補。restart 越しの ID と内容保存は別途必要。 |
+| 先行 attempt | 部分可：`ConductorDispatchLifecycle.beginSend` は lease の attemptId を発行し、settlement は同じ token を照合する。 | driver が batch key と attempt を紐づけ、受理した結果を `sendResult` / `History` に渡し、reconnect に prior を渡す候補。結果の保持・restart 時の回収と世代間 freshness は未接続。 |
+| budget 世代 | 現行 driver には供給を確認できない。下部は既に batch ごとの世代・charge と照合を持つ。 | **候補**：inbox を budget / generation / charge の唯一 owner とし、select・reset・restore で世代を更新、開始時に generation を attempt context に固定。driver が batch / attempt / generation を interrupt・reconnect 入力に返す。復元 count の charge 内訳や process 跨ぎの一意性を推測しない。inq-5 は確認済み freshness の受渡しを要求するが、process を跨ぐ保存と正本は未接続。 |
+| reconnect operation ID | 明示 lifecycle lease はあるが、自動 callback は agent ID / source で operation ID・batch / prior を渡さない。 | lifecycle / driver が fresh operation ID を発行し、開始から結果まで batch / prior / generation と共に保持・入力する候補。send 中は上の `active_operation` に従う。実行時配線は未接続。 |
+| interrupt の因果 | 対象の十分な因果証拠は現行 `cancel(): Promise<void>` / driver の cancelled と queue の照合からは確認できない。 | session / backend adapter が trigger と active attempt を固定し、driver に相関と根拠付き結果を渡す候補。根拠が確認できた場合のみ `interruptConfirmed`。相関 ID だけでは因果にならず、backend が証拠を供給不能と断定しない。 |
+| cancel 失敗・因果不明 | API 不在 / rejection は session が warning、対象付き結果は reducer に未伝搬。成功 return の no-op / 競合も区別できない。 | session / backend adapter・driver は対象と因果根拠を固定し、`interruptCancelFailed` と `interruptCausalityUnknown` を区別して供給する。因果不明 cancelled は unknown に分類し terminal 結果を相関して渡す。warning は要求であり実受領ではない。結果未着・unknown で停止し得て、timeout や即時再送は保証しない。 |
+
 ## #1118 の下部形状と未接続
 
 下の #1119 の記述は変更前の静的対応であり、ここに記す新しい下部形状と一部異なる。inbox の自動 attempt は閾値への計上時に budget gate と通知要求を出す。旧 Bridge の「invoked 直後に gate が欠ける」という定理は成り立たない。送信 attempt と reconnect operation は、それぞれ同種の受理済み ID の再利用を拒否する。実行層が新しい ID を供給できることや process を跨ぐ一意性は未確認。
@@ -30,6 +197,10 @@ queue 到着は選択属性と opaque 内容を保存する。`dispatchCommit` �
 | member / 内容の保持 | `InboxBudget.Batch` と `queuedContents` / `inboxPayloads`、`collidingDurableAck` | opaque payload と正規化 table の一般不変条件 |
 | worker failure 通知 | `workerFailuresDelivered`、`nestedAConfirmed` / `nestedAReplayFinished` | 完了分類の caller、実際の通知整理、durable restore の種別情報は未接続 |
 | 起動 prompt、非 TTY、永続 commit | 下部に投影しない | 各実行層で別途接続・確認が必要 |
+
+### 追加の責務割当（未接続）
+
+reviewer の補足に従い、`UnmatchedReconnectStops` の全 eligible 停止・warning、`ExplicitResendOnce` の operation ID 一回性、観測・通知の正本と実受領は既存契約を実装するための引受先が未接続として保持する。inq-1 により裁定済み・支持済みにはならず、引受先を割り当てられなければ別途諮る。
 
 ### #1119 からの変更と TS 書き換え箇所
 

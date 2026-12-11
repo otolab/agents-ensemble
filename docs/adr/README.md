@@ -172,6 +172,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0098](0098-reconnect-batch-recovery.md) | reconnect 後の batch 復旧と再開 | proposed（[#1057](https://github.com/otolab/agents-ensemble/issues/1057)。[#1117](https://github.com/otolab/agents-ensemble/issues/1117) では旧判断と衝突する範囲で本 ADR を優先） |
 | [0099](0099-interrupt-dispatch-reordering.md) | interrupt を dispatch の順番入替として扱う | proposed（[#1066](https://github.com/otolab/agents-ensemble/issues/1066)。[#1117](https://github.com/otolab/agents-ensemble/issues/1117) では旧判断と衝突する範囲で本 ADR を優先） |
 | [0100](0100-lean-lower-contracts-under-formal-lean.md) | 下部の Lean を `formal/lean/` にまとめ、Lake の root を `formal/lean/` に戻す | accepted（ADR 0092 §5 の配置と root の判断のみを部分 supersede） |
+| [0101](0101-dispatch-budget-gate-boundaries.md) | dispatch budget 訂正と gate の終了境界 | proposed（[#1172](https://github.com/otolab/agents-ensemble/issues/1172) の inq-1/2/3） |
 
 ## 追加するとき
 
