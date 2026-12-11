@@ -2128,7 +2128,7 @@ describe('ensemble session commands', () => {
     await writeFile(log, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n{broken\n`);
     const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
     const json = runCli([...args, '--json']);
-    expect(json.status).toBe(0);
+    expect(json.status).toBe(1);
     const output = JSON.parse(json.stdout);
     expect(output).toMatchObject({ unit: 'permission-request', coverage: 'identified-records-only', complete: false,
       log: { status: 'available', malformedLines: 1, unlinkedJudgeLines: 1, ambiguousRequests: 1 },
@@ -2148,7 +2148,7 @@ describe('ensemble session commands', () => {
       { event: 'permission_request.approved', decidedBy: 'authorizer/ensemble-model-judge' },
     ]);
     const text = runCli(args);
-    expect(text.status).toBe(0);
+    expect(text.status).toBe(1);
     expect(text.stdout).toContain('usageOutput=0');
     expect(text.stdout).toContain('usageReasoning=not-recorded');
     expect(text.stdout).toContain('user/select:denied');
@@ -2156,6 +2156,33 @@ describe('ensemble session commands', () => {
     const absent = runCli([...args.slice(0, -1), join(tempRoot, 'absent'), '--json']);
     expect(absent.status).toBe(1);
     expect(JSON.parse(absent.stdout)).toMatchObject({ log: { status: 'unavailable' }, totals: null });
+  }, 60_000);
+
+  it('diagnoses unattributable judge evidence without assigning it to the selected session', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const request = (n: number) => `perm-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+    const log = join(tempRoot, 'unlinked-review.jsonl');
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
+    const cases = [
+      { rows: [], withoutWaiting: 0, withoutToolCallId: 0 },
+      { rows: [{ event: 'ensemble_model_judge.defer.timeout', requestId: request(1) }], withoutWaiting: 1, withoutToolCallId: 0 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(2) }, { event: 'ensemble_model_judge.defer.timeout', requestId: request(2) }], withoutWaiting: 0, withoutToolCallId: 1 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(3), toolCallId: 'call…' }, { event: 'permission_request.approved', requestId: request(3), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'allow' } }], withoutWaiting: 0, withoutToolCallId: 1 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(4), toolCallId: 'other-session' }, { event: 'ensemble_model_judge.defer.timeout', requestId: request(4) }], withoutWaiting: 0, withoutToolCallId: 0 },
+    ];
+    for (const sample of cases) {
+      await writeFile(log, sample.rows.map((row) => JSON.stringify(row)).join('\n'));
+      const json = runCli([...args, '--json']);
+      expect(json.status).toBe(0);
+      expect(JSON.parse(json.stdout)).toMatchObject({ complete: false, totals: { requests: 0 }, records: [], log: {
+        status: 'available', judgeLinesWithoutWaiting: sample.withoutWaiting, judgeLinesWithoutToolCallId: sample.withoutToolCallId,
+      } });
+      const text = runCli(args);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain(`waiting不在judge行=${sample.withoutWaiting}`);
+      expect(text.stdout).toContain(`toolCallId欠落judge行=${sample.withoutToolCallId}`);
+    }
   }, 60_000);
 
   it('keeps distinct workers separate and reports colliding transcript IDs', async () => {
@@ -2189,6 +2216,7 @@ describe('ensemble session commands', () => {
     expect(JSON.parse(filtered.stdout)).toMatchObject({ totals: { requests: 1 }, records: [{ worker: 'reviewer' }] });
     await writeFile(secondPath, first.replaceAll(WORKER_PI_SESSION_ID, 'reviewer-session'));
     const collision = runCli(args);
+    expect(collision.status).toBe(1);
     expect(JSON.parse(collision.stdout)).toMatchObject({ totals: { requests: 0 }, log: { ambiguousRequests: 1 }, records: [] });
   }, 60_000);
 

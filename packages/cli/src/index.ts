@@ -551,7 +551,8 @@ sessionWorkers
         const lines = [
           '単位: permission request。識別できた保存記録のみ（完全な実績ではありません）。',
           `review log: ${safe(result.log.status)} ${safe(result.log.path)}${result.log.error ? ` (${safe(result.log.error)})` : ''}`,
-          `診断: 不正行=${result.log.malformedLines} ID未照合judge行=${result.log.unlinkedJudgeLines} 曖昧request=${result.log.ambiguousRequests}`,
+          `共有ログ診断: 不正行=${result.log.malformedLines} requestId欠落judge行=${result.log.unlinkedJudgeLines} waiting不在judge行=${result.log.judgeLinesWithoutWaiting} toolCallId欠落judge行=${result.log.judgeLinesWithoutToolCallId}`,
+          `対象に関わる曖昧request=${result.log.ambiguousRequests}`,
           ...result.workers.map((worker) => `worker ${safe(worker.worker)}: ${safe(worker.status)}${worker.incomplete ? ' (transcript 不完全)' : ''}${worker.reason ? ` (${safe(worker.reason)})` : ''}`),
           result.totals ? `request=${result.totals.requests} allow=${result.totals.allow} defer=${result.totals.defer} deny=${result.totals.deny}（同一 request が複数 outcome を持ち得ます）` : '集計: unavailable',
           ...(result.totals ? [`defer 分類: ${safe(JSON.stringify(result.totals.deferReasons))}`, `不正応答の内訳: ${safe(JSON.stringify(result.totals.diagnostics))}`, `defer 後の決着経路: ${safe(JSON.stringify(result.totals.deferredResolutions))}`, `全決着経路: ${safe(JSON.stringify(result.totals.resolutions))}`] : []),
@@ -565,7 +566,7 @@ sessionWorkers
         ];
         console.log(lines.join('\n'));
       }
-      if (result.log.status !== 'available' || result.workers.some((worker) => worker.status !== 'available' || worker.incomplete)) process.exitCode = 1;
+      if (result.log.status !== 'available' || result.workers.some((worker) => worker.status !== 'available' || worker.incomplete) || result.log.ambiguousRequests > 0 || result.records.some((record) => record.ambiguous)) process.exitCode = 1;
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;

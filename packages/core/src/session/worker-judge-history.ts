@@ -9,6 +9,12 @@ type RecordValue = Record<string, unknown>;
 const object = (value: unknown): value is RecordValue => !!value && typeof value === 'object' && !Array.isArray(value);
 const string = (value: unknown): string | null => typeof value === 'string' && value.length > 0 ? value : null;
 const numeric = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const isJudgeEvidence = (row: RecordValue): boolean =>
+  (typeof row.event === 'string' && row.event.startsWith('ensemble_model_judge.')) ||
+  ((row.event === 'permission_request.approved' || row.event === 'permission_request.denied') &&
+    object(row.decidedBy) && row.decidedBy.kind === 'authorizer' && row.decidedBy.name === JUDGE);
+const usableToolCallId = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && !value.endsWith('…');
 
 export interface JudgeRecord {
   worker: string;
@@ -86,7 +92,7 @@ export async function readWorkerJudgeHistory(input: {
       if (!object(item) || typeof item.event !== 'string') { malformedLines++; continue; }
       const id = item.requestId;
       if (typeof id !== 'string' || !REQUEST_ID.test(id)) {
-        if (item.event.startsWith('ensemble_model_judge.')) unlinkedJudgeLines++;
+        if (isJudgeEvidence(item)) unlinkedJudgeLines++;
         continue;
       }
       const group = groups.get(id) ?? [];
@@ -96,10 +102,18 @@ export async function readWorkerJudgeHistory(input: {
 
   const records: JudgeRecord[] = [];
   let ambiguousRequests = 0;
+  let judgeLinesWithoutWaiting = 0;
+  let judgeLinesWithoutToolCallId = 0;
   if (!logError) for (const [requestId, group] of groups) {
     const waiting = group.filter((r) => r.event === 'permission_request.waiting');
-    const candidates = waiting.filter((r) => typeof r.toolCallId === 'string' && owners.has(r.toolCallId));
-    if (candidates.length === 0) continue;
+    const candidates = waiting.filter((r) => usableToolCallId(r.toolCallId) && owners.has(r.toolCallId));
+    if (candidates.length === 0) {
+      // These are shared-log diagnostics, not evidence about the selected session.
+      const judgeLines = group.filter(isJudgeEvidence).length;
+      if (waiting.length === 0) judgeLinesWithoutWaiting += judgeLines;
+      else if (waiting.some((r) => !usableToolCallId(r.toolCallId))) judgeLinesWithoutToolCallId += judgeLines;
+      continue;
+    }
     const first = candidates[0]!;
     const toolCallId = first.toolCallId as string;
     const matches = owners.get(toolCallId)!;
@@ -153,5 +167,5 @@ export async function readWorkerJudgeHistory(input: {
     if (record.outcomes.includes('defer')) totals.deferredResolutions[record.resolution] = (totals.deferredResolutions[record.resolution] ?? 0) + 1;
   }
   return { conductorAgentId: input.conductorAgentId, unit: 'permission-request', coverage: 'identified-records-only',
-    complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, ambiguousRequests }, totals: logError ? null : totals, records };
+    complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, judgeLinesWithoutWaiting, judgeLinesWithoutToolCallId, ambiguousRequests }, totals: logError ? null : totals, records };
 }
