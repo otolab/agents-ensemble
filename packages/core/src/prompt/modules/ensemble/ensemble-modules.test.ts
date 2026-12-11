@@ -52,12 +52,11 @@ describe('ensemble prompt modules', () => {
     expect(prompt).toContain('prompt_worker');
     expect(prompt).toContain('resolve_permission');
     expect(prompt).toContain('set_dispatch_hold');
-    expect(prompt).toContain('compaction は通常の会話とは独立した処理です。compaction の際は、その処理に対する最新の指示を優先してください。元の文章はセッションログで参照できるため、要約に細部をすべて書き残す必要はありません。');
+    expect(prompt).toContain('compaction は通常の会話とは独立した処理です。compaction の際は、その処理に対する最新の指示を優先する');
     expect(prompt).toContain('report_session_state');
-    expect(prompt).toContain('report_session_state({ statusLine: "レビューと修正を開始", workUnitStart: true })');
     expect(prompt).toContain('他のツールと同じ応答で呼び');
-    expect(prompt).toContain('review → fix は一単位');
-    expect(prompt).toContain('再提出要求など予定外の進行では statusLine を更新するが、フラグは立てない');
+    expect(prompt).toContain('**作業単位（work unit）**');
+    expect(prompt).toContain('次の場面でstateの更新、また新しい作業単位を始める');
     expect(prompt).toContain('operator.message');
     expect(prompt).toContain('permission.stall');
     expect(prompt).toContain('hold 中も届く');

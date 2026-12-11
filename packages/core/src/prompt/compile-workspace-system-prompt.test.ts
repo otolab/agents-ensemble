@@ -8,11 +8,9 @@ describe('compileWorkspaceConductorSystemPrompt', () => {
       workspaceSlugKey: 'research', profile: TEST_PROFILE, briefText: '調査する',
     });
     expect(prompt).toContain('resolve_permission');
-    expect(prompt).toContain('明らかなミスか攻撃に類する操作に限ります');
-    expect(prompt).toContain('拒否に相当する直接選択');
-    expect(prompt).toContain('`ask_human` と `relatedPermissionId`');
+    expect(prompt).toContain('自分の判断で拒否するのはこの場合に限る');
+    expect(prompt).toContain('`relatedPermissionId` で pending と紐付ける');
     expect(prompt).toContain('`rawIsFiltered: true`');
-    expect(prompt).toContain('list_open_questions');
     expect(prompt).toContain('create_note');
     expect(prompt).toContain('調査する');
     expect(prompt).not.toMatch(/register_github_watch|github\.update|operator\.githubLogin|Issue #\d|Issue \/ PR を source of truth/);

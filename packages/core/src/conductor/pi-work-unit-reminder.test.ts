@@ -25,7 +25,7 @@ describe('work-unit reminder', () => {
     expect(workUnitReminderMeasure(f.manager.getBranch()).count).toBe(100);
     expect(f.request()).toBeUndefined();
     f.messages(1);
-    expect(f.request().messages[0].content).toContain('開始宣言のない履歴');
+    expect(f.request().messages[0].content).toBe('【harness からの案内】開始宣言のない履歴の記録が増えています。後から原文を読み戻せるよう、作業の流れを見直し、まとまりの切れ目を見つけて次の work unit の開始を report_session_state の workUnitStart: true で記録してください。件数だけを理由に作業を中断したり、機械的に分割したりする必要はありません。');
     expect(f.manager.getBranch()).toHaveLength(101); // The notice is request-only.
     f.response();
     expect(f.request()).toBeUndefined();
@@ -43,7 +43,7 @@ describe('work-unit reminder', () => {
     expect(f.request()).toBeUndefined();
     f.response(); // no old pending notice is acknowledged
     f.messages(100); // includes the successful result: 101
-    expect(f.request().messages[0].content).toContain('前の作業単位');
+    expect(f.request().messages[0].content).toBe('【harness からの案内】前の work unit の開始から記録が増えています。後から原文を読み戻せるよう、作業の流れを見直し、まとまりの切れ目を見つけて次の work unit の開始を report_session_state の workUnitStart: true で記録してください。件数だけを理由に作業を中断したり、機械的に分割したりする必要はありません。');
     f.response();
     expect(f.request()).toBeUndefined();
     f.call('next'); f.result('next');

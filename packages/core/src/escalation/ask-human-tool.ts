@@ -57,7 +57,7 @@ export function createAskHumanTool(
           relatedPermissionId: {
             type: 'string',
             description:
-              'Optional pending permission id when this question is about a worker permission',
+              'Optional pending permission id (permission.id) when this question is about a worker permission; links the answer to the pending so it can be resolved with resolve_permission afterwards',
           },
         },
         required: ['question'],

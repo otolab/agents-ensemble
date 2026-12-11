@@ -28,8 +28,8 @@ export function workUnitReminderMeasure(branch: SessionEntry[]): { boundary: Bou
   };
 }
 
-const MESSAGE_WITH_BOUNDARY = '【harness からの案内】前の作業単位の開始から記録が増えています。作業単位は後で原文を読み戻すための区切りです。今の作業を中断せず、周期の切り替わりなど自然な次の開始時に report_session_state の workUnitStart: true で区切ることを検討してください。review → fix のように一続きの作業を無理に分断する必要はありません。';
-const MESSAGE_WITHOUT_BOUNDARY = '【harness からの案内】開始宣言のない履歴の記録が増えています。作業単位は後で原文を読み戻すための区切りです。今の作業を中断せず、周期の切り替わりなど自然な次の開始時に report_session_state の workUnitStart: true で区切ることを検討してください。review → fix のように一続きの作業を無理に分断する必要はありません。';
+const MESSAGE_WITH_BOUNDARY = '【harness からの案内】前の work unit の開始から記録が増えています。後から原文を読み戻せるよう、作業の流れを見直し、まとまりの切れ目を見つけて次の work unit の開始を report_session_state の workUnitStart: true で記録してください。件数だけを理由に作業を中断したり、機械的に分割したりする必要はありません。';
+const MESSAGE_WITHOUT_BOUNDARY = '【harness からの案内】開始宣言のない履歴の記録が増えています。後から原文を読み戻せるよう、作業の流れを見直し、まとまりの切れ目を見つけて次の work unit の開始を report_session_state の workUnitStart: true で記録してください。件数だけを理由に作業を中断したり、機械的に分割したりする必要はありません。';
 
 /**
  * Adds context only to a request that Pi was already going to make. The message
