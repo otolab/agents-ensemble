@@ -2185,6 +2185,44 @@ describe('ensemble session commands', () => {
     }
   }, 60_000);
 
+  it('reports contradictory judge decision rows without counting them as allow or deny', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const request = (n: number) => `perm-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+    const log = join(tempRoot, 'contradictory-review.jsonl');
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
+    const judge = (verdict: string) => ({ kind: 'authorizer', name: 'ensemble-model-judge', verdict });
+    const rows = [
+      { event: 'permission_request.waiting', requestId: request(1), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'permission_request.approved', requestId: request(1), decidedBy: judge('deny') },
+      { event: 'permission_request.waiting', requestId: request(2), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'permission_request.denied', requestId: request(2), decidedBy: judge('allow') },
+    ];
+    await writeFile(log, rows.map((row) => JSON.stringify(row)).join('\n'));
+    const json = runCli([...args, '--json']);
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({ totals: { requests: 0, allow: 0, defer: 0, deny: 0 }, log: { contradictoryRequests: 2 }, records: [
+      { outcomes: [], resolution: 'contradictory', ambiguous: true, decisionConflicts: [{ event: 'permission_request.approved', verdict: 'deny' }], history: [{ event: 'permission_request.approved', judgeVerdict: 'deny' }] },
+      { outcomes: [], resolution: 'contradictory', ambiguous: true, decisionConflicts: [{ event: 'permission_request.denied', verdict: 'allow' }], history: [{ event: 'permission_request.denied', judgeVerdict: 'allow' }] },
+    ] });
+    const text = runCli(args);
+    expect(text.status).toBe(1);
+    expect(text.stdout).toContain('決定行が矛盾するrequest=2');
+    expect(text.stdout).toContain('resolution=contradictory');
+    expect(text.stdout).toContain('"verdict":"deny"');
+    expect(text.stdout).toContain('"verdict":"allow"');
+    await writeFile(log, [...rows,
+      { event: 'permission_request.waiting', requestId: request(3), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(3) },
+      { event: 'permission_request.approved', requestId: request(3), decidedBy: judge('deny') },
+    ].map((row) => JSON.stringify(row)).join('\n'));
+    const withDefer = runCli([...args, '--json']);
+    expect(withDefer.status).toBe(1);
+    expect(JSON.parse(withDefer.stdout)).toMatchObject({ totals: { requests: 1, allow: 0, defer: 1, deny: 0, deferredResolutions: { contradictory: 1 } }, log: { contradictoryRequests: 3 }, records: [
+      {}, {}, { outcomes: ['defer'], resolution: 'contradictory', ambiguous: true },
+    ] });
+  }, 60_000);
+
   it('keeps distinct workers separate and reports colliding transcript IDs', async () => {
     await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
     await writePiAcpWorkerHistory();

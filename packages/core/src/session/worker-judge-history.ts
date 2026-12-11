@@ -27,7 +27,8 @@ export interface JudgeRecord {
   deferReasons: string[];
   diagnostics: string[];
   /** Review-log order, not a guarantee of causal order across concurrent writers. */
-  history: Array<{ event: string; decidedBy: string | null; elapsedMs: number | null; usageOutput: number | null; usageReasoning: number | null; requestedOutputLimit: number | null }>;
+  history: Array<{ event: string; decidedBy: string | null; judgeVerdict: string | null; elapsedMs: number | null; usageOutput: number | null; usageReasoning: number | null; requestedOutputLimit: number | null }>;
+  decisionConflicts: Array<{ event: string; verdict: string }>;
   elapsedMs: number | null;
   usageOutput: number | null;
   usageReasoning: number | null;
@@ -122,17 +123,22 @@ export async function readWorkerJudgeHistory(input: {
     const diagnosticRows = group.filter((r) => typeof r.event === 'string' && (r.event.startsWith('ensemble_model_judge.invalid_response.') || r.event.startsWith('ensemble_model_judge.invalid_verdict.stop.')));
     const decisions = group.filter((r) => r.event === 'permission_request.approved' || r.event === 'permission_request.denied');
     const judgeDecisions = decisions.filter((r) => object(r.decidedBy) && r.decidedBy.kind === 'authorizer' && r.decidedBy.name === JUDGE && (r.decidedBy.verdict === 'allow' || r.decidedBy.verdict === 'deny'));
+    const conflictingDecisions = judgeDecisions.filter((r) => object(r.decidedBy) &&
+      ((r.event === 'permission_request.approved' && r.decidedBy.verdict === 'deny') ||
+       (r.event === 'permission_request.denied' && r.decidedBy.verdict === 'allow')));
+    const consistentDecisions = judgeDecisions.filter((r) => !conflictingDecisions.includes(r));
     if (defers.length === 0 && judgeDecisions.length === 0) continue;
     const outcomes: JudgeRecord['outcomes'] = [];
     if (defers.length) outcomes.push('defer');
-    if (judgeDecisions.some((r) => object(r.decidedBy) && r.decidedBy.verdict === 'allow')) outcomes.push('allow');
-    if (judgeDecisions.some((r) => object(r.decidedBy) && r.decidedBy.verdict === 'deny')) outcomes.push('deny');
+    if (consistentDecisions.some((r) => object(r.decidedBy) && r.decidedBy.verdict === 'allow')) outcomes.push('allow');
+    if (consistentDecisions.some((r) => object(r.decidedBy) && r.decidedBy.verdict === 'deny')) outcomes.push('deny');
     const metric = (key: string): number | null => {
       const values = defers.map((r) => numeric(r[key]));
       return values.length === 1 ? values[0]! : null;
     };
     let resolution = 'not-recorded';
-    if (decisions.length > 1) resolution = 'ambiguous';
+    if (conflictingDecisions.length > 0) resolution = 'contradictory';
+    else if (decisions.length > 1) resolution = 'ambiguous';
     else if (decisions.length === 1) {
       const decision = decisions[0]!;
       const source = object(decision.decidedBy) ? decision.decidedBy : {};
@@ -143,18 +149,20 @@ export async function readWorkerJudgeHistory(input: {
       toolName: string(first.toolName), inputPreview: string(first.toolInputPreview) ?? string(first.command) ?? string(first.path) ?? string(first.target),
       outcomes, deferReasons: [...new Set(defers.map((r) => (r.event as string).slice('ensemble_model_judge.defer.'.length)))],
       diagnostics: [...new Set(diagnosticRows.map((r) => r.event as string))],
+      decisionConflicts: conflictingDecisions.map((r) => ({ event: r.event as string, verdict: (r.decidedBy as RecordValue).verdict as string })),
       history: group.filter((r) => defers.includes(r) || diagnosticRows.includes(r) || decisions.includes(r)).map((r) => {
         const source = object(r.decidedBy) ? r.decidedBy : {};
         return { event: r.event as string,
           decidedBy: source.kind ? `${string(source.kind) ?? 'unknown'}${source.name ? `/${string(source.name)}` : ''}${source.via ? `/${string(source.via)}` : ''}` : null,
+          judgeVerdict: source.kind === 'authorizer' && source.name === JUDGE ? string(source.verdict) : null,
           elapsedMs: numeric(r.elapsedMs), usageOutput: numeric(r.usageOutput),
           usageReasoning: numeric(r.usageReasoning), requestedOutputLimit: numeric(r.requestedOutputLimit) };
       }),
       elapsedMs: metric('elapsedMs'), usageOutput: metric('usageOutput'), usageReasoning: metric('usageReasoning'), requestedOutputLimit: metric('requestedOutputLimit'),
-      resolution, ambiguous: defers.length > 1 || decisions.length > 1,
+      resolution, ambiguous: conflictingDecisions.length > 0 || defers.length > 1 || decisions.length > 1,
     });
   }
-  const totals = { requests: records.length, allow: 0, defer: 0, deny: 0,
+  const totals = { requests: records.filter((record) => record.outcomes.length > 0).length, allow: 0, defer: 0, deny: 0,
     deferReasons: Object.create(null) as Record<string, number>,
     diagnostics: Object.create(null) as Record<string, number>,
     resolutions: Object.create(null) as Record<string, number>,
@@ -163,9 +171,10 @@ export async function readWorkerJudgeHistory(input: {
     for (const outcome of record.outcomes) totals[outcome]++;
     for (const reason of record.deferReasons) totals.deferReasons[reason] = (totals.deferReasons[reason] ?? 0) + 1;
     for (const diagnostic of record.diagnostics) totals.diagnostics[diagnostic] = (totals.diagnostics[diagnostic] ?? 0) + 1;
-    totals.resolutions[record.resolution] = (totals.resolutions[record.resolution] ?? 0) + 1;
+    if (record.outcomes.length > 0) totals.resolutions[record.resolution] = (totals.resolutions[record.resolution] ?? 0) + 1;
     if (record.outcomes.includes('defer')) totals.deferredResolutions[record.resolution] = (totals.deferredResolutions[record.resolution] ?? 0) + 1;
   }
+  const contradictoryRequests = records.filter((record) => record.decisionConflicts.length > 0).length;
   return { conductorAgentId: input.conductorAgentId, unit: 'permission-request', coverage: 'identified-records-only',
-    complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, judgeLinesWithoutWaiting, judgeLinesWithoutToolCallId, ambiguousRequests }, totals: logError ? null : totals, records };
+    complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, judgeLinesWithoutWaiting, judgeLinesWithoutToolCallId, ambiguousRequests, contradictoryRequests }, totals: logError ? null : totals, records };
 }
