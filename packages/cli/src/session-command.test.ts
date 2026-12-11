@@ -2086,6 +2086,226 @@ describe('ensemble session commands', () => {
     },
   );
 
+  it('inspects saved judge evidence without starting a worker or model', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const transcript = join(homeRoot, '.pi', 'agent', 'sessions', 'pi-acp-worker-session.jsonl');
+    const entries = (await readFile(transcript, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    const toolResult = entries.find((entry) => entry.id === 'tool-result');
+    toolResult.message.nestedCalls = { complete: true, calls: [
+      { id: 'fixture-tool-call/1', name: 'bash', status: 'ok' },
+      { id: 'fixture-tool-call/2', name: 'bash', status: 'ok' },
+      { id: 'fixture-tool-call/3', name: 'bash', status: 'ok' },
+      { id: 'fixture-tool-call/4', name: 'bash', status: 'ok' },
+      { id: 'fixture-tool-call/5', name: 'bash', status: 'ok' },
+    ] };
+    await writeFile(transcript, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+    const request = (n: number) => `perm-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+    const lines = [
+      { event: 'permission_request.waiting', requestId: request(1), toolCallId: 'fixture-tool-call', toolName: 'read', toolInputPreview: 'fixture input' },
+      { event: 'ensemble_model_judge.defer.invalid_response', requestId: request(1), elapsedMs: 0, usageOutput: 0 },
+      { event: 'ensemble_model_judge.invalid_response.non_stop.length', requestId: request(1), elapsedMs: 0, usageOutput: 0 },
+      { event: 'permission_request.approved', requestId: request(1), decidedBy: { kind: 'user', via: 'select' } },
+      { event: 'permission_request.waiting', requestId: request(2), toolCallId: 'fixture-tool-call/1', toolName: 'bash' },
+      { event: 'ensemble_model_judge.defer.model_deferred', requestId: request(2) },
+      { event: 'permission_request.denied', requestId: request(2), decidedBy: { kind: 'user', via: 'select' } },
+      { event: 'permission_request.waiting', requestId: request(3), toolCallId: 'fixture-tool-call/2', toolName: 'bash' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(3), elapsedMs: 10 },
+      { event: 'permission_request.approved', requestId: request(3), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'allow' } },
+      { event: 'permission_request.waiting', requestId: request(4), toolCallId: 'other-session', toolName: 'write' },
+      { event: 'permission_request.approved', requestId: request(4), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'allow' } },
+      { event: 'permission_request.waiting', requestId: request(5), toolCallId: 'fixture-tool-call/3', toolName: 'bash' },
+      { event: 'permission_request.waiting', requestId: request(5), toolCallId: 'fixture-tool-call/3', toolName: 'bash' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(5) },
+      { event: 'permission_request.waiting', requestId: request(6), toolCallId: 'fixture-tool-call/4', toolName: 'bash' },
+      { event: 'permission_request.denied', requestId: request(6), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'deny' } },
+      { event: 'permission_request.waiting', requestId: request(7), toolCallId: 'fixture-tool-call/5', toolName: 'bash' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(7), elapsedMs: 2 },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(7), elapsedMs: 3 },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: 'p…' },
+    ];
+    const log = join(tempRoot, 'fixture-review.jsonl');
+    await writeFile(log, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n{broken\n`);
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
+    const json = runCli([...args, '--json']);
+    expect(json.status).toBe(1);
+    const output = JSON.parse(json.stdout);
+    expect(output).toMatchObject({ unit: 'permission-request', coverage: 'identified-records-only', complete: false,
+      log: { status: 'available', malformedLines: 1, unlinkedJudgeLines: 1, ambiguousRequests: 1 },
+      totals: { requests: 5, allow: 1, defer: 4, deny: 1,
+        deferredResolutions: { 'user/select:approved': 1, 'user/select:denied': 1, 'authorizer:approved': 1, 'not-recorded': 1 },
+        diagnostics: { 'ensemble_model_judge.invalid_response.non_stop.length': 1 } }, workers: [{ worker: 'implementer', status: 'available' }] });
+    expect(output.records).toMatchObject([
+      { outcomes: ['defer'], deferReasons: ['invalid_response'], elapsedMs: 0, usageOutput: 0, usageReasoning: null, resolution: 'user/select:approved' },
+      { outcomes: ['defer'], resolution: 'user/select:denied', elapsedMs: null },
+      { outcomes: ['defer', 'allow'], resolution: 'authorizer:approved', elapsedMs: 10 },
+      { outcomes: ['deny'], resolution: 'authorizer:denied', elapsedMs: null },
+      { outcomes: ['defer'], resolution: 'not-recorded', elapsedMs: null, ambiguous: true },
+    ]);
+    expect(output.records[4].history).toMatchObject([{ elapsedMs: 2 }, { elapsedMs: 3 }]);
+    expect(output.records[2].history).toMatchObject([
+      { event: 'ensemble_model_judge.defer.timeout', elapsedMs: 10 },
+      { event: 'permission_request.approved', decidedBy: 'authorizer/ensemble-model-judge' },
+    ]);
+    const text = runCli(args);
+    expect(text.status).toBe(1);
+    expect(text.stdout).toContain('usageOutput=0');
+    expect(text.stdout).toContain('usageReasoning=not-recorded');
+    expect(text.stdout).toContain('user/select:denied');
+    expect(text.stdout).not.toContain('other-session');
+    const absent = runCli([...args.slice(0, -1), join(tempRoot, 'absent'), '--json']);
+    expect(absent.status).toBe(1);
+    expect(JSON.parse(absent.stdout)).toMatchObject({ log: { status: 'unavailable' }, totals: null });
+  }, 60_000);
+
+  it('diagnoses unattributable judge evidence without assigning it to the selected session', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const request = (n: number) => `perm-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+    const log = join(tempRoot, 'unlinked-review.jsonl');
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
+    const cases = [
+      { rows: [], withoutWaiting: 0, withoutToolCallId: 0 },
+      { rows: [{ event: 'ensemble_model_judge.defer.timeout', requestId: request(1) }], withoutWaiting: 1, withoutToolCallId: 0 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(2) }, { event: 'ensemble_model_judge.defer.timeout', requestId: request(2) }], withoutWaiting: 0, withoutToolCallId: 1 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(3), toolCallId: 'call…' }, { event: 'permission_request.approved', requestId: request(3), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'allow' } }], withoutWaiting: 0, withoutToolCallId: 1 },
+      { rows: [{ event: 'permission_request.waiting', requestId: request(4), toolCallId: 'other-session' }, { event: 'ensemble_model_judge.defer.timeout', requestId: request(4) }], withoutWaiting: 0, withoutToolCallId: 0 },
+    ];
+    for (const sample of cases) {
+      await writeFile(log, sample.rows.map((row) => JSON.stringify(row)).join('\n'));
+      const json = runCli([...args, '--json']);
+      expect(json.status).toBe(0);
+      expect(JSON.parse(json.stdout)).toMatchObject({ complete: false, totals: { requests: 0 }, records: [], log: {
+        status: 'available', judgeLinesWithoutWaiting: sample.withoutWaiting, judgeLinesWithoutToolCallId: sample.withoutToolCallId,
+      } });
+      const text = runCli(args);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain(`waiting不在judge行=${sample.withoutWaiting}`);
+      expect(text.stdout).toContain(`toolCallId欠落judge行=${sample.withoutToolCallId}`);
+    }
+  }, 60_000);
+
+  it('reports contradictory judge decision rows without counting them as allow or deny', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const request = (n: number) => `perm-00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+    const log = join(tempRoot, 'contradictory-review.jsonl');
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log];
+    const judge = (verdict: string) => ({ kind: 'authorizer', name: 'ensemble-model-judge', verdict });
+    const rows = [
+      { event: 'permission_request.waiting', requestId: request(1), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'permission_request.approved', requestId: request(1), decidedBy: judge('deny') },
+      { event: 'permission_request.waiting', requestId: request(2), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'permission_request.denied', requestId: request(2), decidedBy: judge('allow') },
+    ];
+    await writeFile(log, rows.map((row) => JSON.stringify(row)).join('\n'));
+    const json = runCli([...args, '--json']);
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({ totals: { requests: 0, allow: 0, defer: 0, deny: 0 }, log: { contradictoryRequests: 2 }, records: [
+      { outcomes: [], resolution: 'contradictory', ambiguous: true, decisionConflicts: [{ event: 'permission_request.approved', verdict: 'deny' }], history: [{ event: 'permission_request.approved', judgeVerdict: 'deny' }] },
+      { outcomes: [], resolution: 'contradictory', ambiguous: true, decisionConflicts: [{ event: 'permission_request.denied', verdict: 'allow' }], history: [{ event: 'permission_request.denied', judgeVerdict: 'allow' }] },
+    ] });
+    const text = runCli(args);
+    expect(text.status).toBe(1);
+    expect(text.stdout).toContain('決定行が矛盾するrequest=2');
+    expect(text.stdout).toContain('resolution=contradictory');
+    expect(text.stdout).toContain('"verdict":"deny"');
+    expect(text.stdout).toContain('"verdict":"allow"');
+    await writeFile(log, [...rows,
+      { event: 'permission_request.waiting', requestId: request(3), toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: request(3) },
+      { event: 'permission_request.approved', requestId: request(3), decidedBy: judge('deny') },
+    ].map((row) => JSON.stringify(row)).join('\n'));
+    const withDefer = runCli([...args, '--json']);
+    expect(withDefer.status).toBe(1);
+    expect(JSON.parse(withDefer.stdout)).toMatchObject({ totals: { requests: 1, allow: 0, defer: 1, deny: 0, deferredResolutions: { contradictory: 1 } }, log: { contradictoryRequests: 3 }, records: [
+      {}, {}, { outcomes: ['defer'], resolution: 'contradictory', ambiguous: true },
+    ] });
+  }, 60_000);
+
+  it('keeps distinct workers separate and reports colliding transcript IDs', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID });
+    await writePiAcpWorkerHistory();
+    const storePath = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot }).canonicalSessionResumeStorePath(ISSUE_URL, conductorAgentId);
+    const store = JSON.parse(await readFile(storePath, 'utf8'));
+    store.workers.reviewer = { ...store.workers.implementer, acpSessionId: 'reviewer-session' };
+    await writeFile(storePath, JSON.stringify(store));
+    const dir = join(homeRoot, '.pi', 'agent', 'sessions');
+    const first = await readFile(join(dir, 'pi-acp-worker-session.jsonl'), 'utf8');
+    const secondPath = join(dir, 'reviewer.jsonl');
+    await writeFile(secondPath, first.replaceAll(WORKER_PI_SESSION_ID, 'reviewer-session').replaceAll('fixture-tool-call', 'reviewer-call'));
+    const mapPath = join(homeRoot, '.pi', 'pi-acp', 'session-map.json');
+    const map = JSON.parse(await readFile(mapPath, 'utf8'));
+    map.sessions['reviewer-session'] = { sessionId: 'reviewer-session', cwd: WORKER_PI_CWD, sessionFile: secondPath };
+    await writeFile(mapPath, JSON.stringify(map));
+    const log = join(tempRoot, 'reviews.jsonl');
+    const rows = [
+      { event: 'permission_request.waiting', requestId: 'perm-00000000-0000-0000-0000-000000000011', toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: 'perm-00000000-0000-0000-0000-000000000011' },
+      { event: 'permission_request.waiting', requestId: 'perm-00000000-0000-0000-0000-000000000012', toolCallId: 'reviewer-call', toolName: 'read' },
+      { event: 'permission_request.approved', requestId: 'perm-00000000-0000-0000-0000-000000000012', decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'allow' } },
+    ];
+    await writeFile(log, rows.map((row) => JSON.stringify(row)).join('\n'));
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log, '--json'];
+    const result = runCli(args);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ totals: { requests: 2 }, records: [{ worker: 'implementer' }, { worker: 'reviewer' }] });
+    const filtered = runCli([...args, '--worker', 'reviewer']);
+    expect(JSON.parse(filtered.stdout)).toMatchObject({ totals: { requests: 1 }, records: [{ worker: 'reviewer' }] });
+    await writeFile(secondPath, first.replaceAll(WORKER_PI_SESSION_ID, 'reviewer-session'));
+    const collision = runCli(args);
+    expect(collision.status).toBe(1);
+    expect(JSON.parse(collision.stdout)).toMatchObject({ totals: { requests: 0 }, log: { ambiguousRequests: 1 }, records: [] });
+  }, 60_000);
+
+  it('distinguishes empty, incomplete, unsupported, and explicitly selected worker generations', async () => {
+    await writeResumeStore({ preset: 'pi', acpCwd: WORKER_PI_CWD, acpSessionId: WORKER_PI_SESSION_ID,
+      generations: [{ acpSessionId: 'old-session', acpCwd: WORKER_PI_CWD, acpSpawn: { preset: 'pi', command: 'pi-acp', args: [] }, repoRoot, issueUrl: ISSUE_URL, replacedAt: 1, reason: 'explicit', nextSessionId: WORKER_PI_SESSION_ID }] });
+    await writePiAcpWorkerHistory();
+    const transcriptDir = join(homeRoot, '.pi', 'agent', 'sessions');
+    const current = await readFile(join(transcriptDir, 'pi-acp-worker-session.jsonl'), 'utf8');
+    const oldPath = join(transcriptDir, 'old.jsonl');
+    await writeFile(oldPath, current.replaceAll(WORKER_PI_SESSION_ID, 'old-session').replaceAll('fixture-tool-call', 'old-call'));
+    const mapPath = join(homeRoot, '.pi', 'pi-acp', 'session-map.json');
+    const map = JSON.parse(await readFile(mapPath, 'utf8'));
+    map.sessions['old-session'] = { sessionId: 'old-session', cwd: WORKER_PI_CWD, sessionFile: oldPath };
+    await writeFile(mapPath, JSON.stringify(map));
+    const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
+    const storePath = paths.canonicalSessionResumeStorePath(ISSUE_URL, conductorAgentId);
+    const store = JSON.parse(await readFile(storePath, 'utf8'));
+    store.workers.other = { acpSessionId: 'other-session', acpCwd: WORKER_PI_CWD, acpSpawn: { preset: 'custom', command: 'fixture', args: [] } };
+    store.profile.workers.push({ name: 'sleeping', kind: 'reviewer' });
+    await writeFile(storePath, JSON.stringify(store));
+    const log = join(tempRoot, 'empty-review.jsonl');
+    await writeFile(log, '');
+    const args = ['session', 'workers', 'judge', conductorAgentId, '--repo-root', repoRoot, '--review-log', log, '--json'];
+    const all = runCli(args);
+    expect(all.status).toBe(1);
+    expect(JSON.parse(all.stdout)).toMatchObject({ complete: false, totals: { requests: 0 }, workers: [
+      { worker: 'implementer', status: 'available' }, { worker: 'other', status: 'unsupported' }, { worker: 'sleeping', status: 'unavailable' },
+    ] });
+    const selected = runCli([...args, '--worker', 'implementer', '--generation', '1']);
+    expect(selected.status).toBe(0);
+    expect(JSON.parse(selected.stdout)).toMatchObject({ totals: { requests: 0 }, workers: [{ worker: 'implementer', status: 'available' }] });
+    const oldRequest = 'perm-00000000-0000-0000-0000-000000000010';
+    await writeFile(log, [
+      { event: 'permission_request.waiting', requestId: oldRequest, toolCallId: 'old-call', toolName: 'read' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId: oldRequest },
+    ].map((line) => JSON.stringify(line)).join('\n'));
+    expect(JSON.parse(runCli([...args, '--worker', 'implementer', '--generation', '1']).stdout)).toMatchObject({ totals: { requests: 1 } });
+    expect(JSON.parse(runCli([...args, '--worker', 'implementer']).stdout)).toMatchObject({ totals: { requests: 0 } });
+    const invalid = runCli([...args, '--generation', '1']);
+    expect(invalid.status).toBe(1);
+    expect(invalid.stderr).toContain('--generation requires --worker');
+    const transcript = join(homeRoot, '.pi', 'agent', 'sessions', 'pi-acp-worker-session.jsonl');
+    const entries = (await readFile(transcript, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    entries.find((entry) => entry.id === 'tool-result').message.nestedCalls = { complete: false, calls: [] };
+    await writeFile(transcript, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+    const incomplete = runCli([...args, '--worker', 'implementer']);
+    expect(incomplete.status).toBe(1);
+    expect(JSON.parse(incomplete.stdout)).toMatchObject({ workers: [{ status: 'available', incomplete: true }] });
+  }, 60_000);
+
   it('reads Pi ACP worker messages from the fixture in JSON and text', async () => {
     await writeResumeStore({
       preset: 'pi',
@@ -3179,7 +3399,7 @@ describe('ensemble session commands', () => {
     const idRead =
       args[0] === 'session' &&
       (['export', 'show', 'messages', 'timeline', 'work-units', 'compactions', 'transcript'].includes(args[1] ?? '') ||
-        (args[1] === 'workers' && ['messages', 'generations'].includes(args[2] ?? '')));
+        (args[1] === 'workers' && ['messages', 'generations', 'judge'].includes(args[2] ?? '')));
     const hasScope =
       args.includes('--github-repo') || args.includes('--issue-url');
     const argsWithScope =
