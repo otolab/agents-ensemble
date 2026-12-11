@@ -596,8 +596,11 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         | some b =>
           let ownBudgetGate := !state.inbox.gates.isEmpty && b.phase == .unknown && b.recovery &&
             state.inbox.gates.all (fun gate => gate.batch == batch && gate.reason == .budget)
+          let ownRecoveryGate := !state.inbox.gates.isEmpty &&
+            (b.phase == .interrupted || (b.phase == .unknown && b.recovery)) &&
+            state.inbox.gates.all (fun gate => gate.batch == batch && gate.reason == .recovery)
           let allowed := state.lease.isNone && state.agentAvailable && state.stops.isEmpty &&
-            !isShutdown state && (!blocked || ownBudgetGate)
+            !isShutdown state && (!blocked || ownBudgetGate || ownRecoveryGate)
           if !allowed || !interruptAllowsBatch state.interruptOrder state.hold.enabled b then { state := state, actions := [] }
           else
             let origin := if b.phase == .ready then InboxBudget.Origin.initial
@@ -734,8 +737,12 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             else
               let afterReset := if success && explicit then InboxBudget.resetBatchBudget view key else view
               let below := InboxBudget.budgetLookup afterReset.budget key < state.inboxLimit.val
-              let cleared := if success && explicit && key.scope == .normal && below then
-                { afterReset with gates := InboxBudget.removeGate afterReset.gates ⟨key, .budget⟩ }
+              let cleared := if success && explicit && below then
+                let hadBudget := view.gates.contains ⟨key, .budget⟩
+                let gates := InboxBudget.removeGate afterReset.gates ⟨key, .budget⟩
+                let gates := if key.scope == .durable && hadBudget then
+                  InboxBudget.addGate gates ⟨key, .recovery⟩ else gates
+                { afterReset with gates := gates }
                 else afterReset
               let nextBatch := if success && below then { b with phase := .unknown, recovery := true } else b
               let next := InboxBudget.replaceBatch cleared nextBatch

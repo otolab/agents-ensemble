@@ -70,8 +70,8 @@ private def unchargedConfirmed := stepConductor unchargedHeld.state (.interruptC
 #guard (stepConductor unchargedConfirmed.state (.interruptConfirmed 1 20 1 90)).state.inbox ==
   unchargedConfirmed.state.inbox
 
-/- 注入 gate ではない下部有限入力列。restore count 3 が budget gate を作り、durable の
-   明示 reconnect reset 後も同じ .budget gate が残る。これは .ack gate ではない。
+/- 注入 gate ではない下部有限入力列。restore count 3 は budget gate を作り、durable の
+   明示 reconnect reset はそれを recovery 停止に分離する。1→0 の訂正では復旧停止を保つ。
    runtime 到達性・因果確認の実供給は別であり、この列だけでは証明しない。 -/
 private def retainedRestored := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 80, payload := fixturePayload 80 }, true⟩]
@@ -97,23 +97,91 @@ private def retainedConfirmed := stepConductor retainedHeld.state (.interruptCon
 #guard retainedFailed.state.inbox.gates == [⟨8, .budget⟩]
 #guard chargedUnits retainedConnected.state 8 == 0
 #guard InboxBudget.budgetLookup retainedConnected.state.inbox.generations 8 == 2
-#guard retainedConnected.state.inbox.gates == [⟨8, .budget⟩]
+#guard retainedConnected.state.inbox.gates == [⟨8, .recovery⟩]
 #guard !(retainedConnected.state.inbox.gates.contains ⟨8, .ack⟩)
 #guard retainedStarted.state.lease.isSome && retainedHeld.state.lease.isSome
 #guard chargedUnits retainedInvoked.state 8 == 1
-#guard retainedInvoked.state.inbox.gates == [⟨8, .budget⟩]
+#guard retainedInvoked.state.inbox.gates == [⟨8, .recovery⟩]
 #guard retainedInvoked.state.inbox.charges.any (fun c =>
   c.batch == 8 && c.attempt == 46 && c.generation == 2 && !c.excluded && !c.notified)
 #guard chargedUnits retainedHeld.state 8 == 1
-#guard retainedHeld.state.inbox.gates.contains ⟨8, .budget⟩
+#guard retainedHeld.state.inbox.gates.contains ⟨8, .recovery⟩
 #guard chargedUnits retainedConfirmed.state 8 == 0
-#guard !(retainedConfirmed.state.inbox.gates.contains ⟨8, .budget⟩)
+#guard retainedConfirmed.state.inbox.gates == [⟨8, .recovery⟩]
 #guard retainedConfirmed.inboxEffects.map (·.kind) == ["interrupted"]
 #guard retainedConfirmed.state.lease.isNone && retainedConfirmed.state.hold.enabled
+#guard retainedConfirmed.state.interruptOrder.any (fun entry =>
+  entry.batch == 8 && entry.attempt == 46 && entry.generation == 2 &&
+    entry.trigger == 90 && !entry.triggerStarted && entry.disposition == .parked)
+#guard !(canDispatch retainedConfirmed.state)
+/- 先行 trigger と対象限定復旧の衝突は暗黙に例外を作らない。解除後も両方は進まない。 -/
+private def retainedReleased := stepConductor retainedConfirmed.state (.holdSet false)
+private def retainedTrigger := stepConductor retainedReleased.state (.dispatchCommit 40 0 true none)
+private def retainedReplay := stepConductor retainedReleased.state (.batchSendRequested 8 47)
+#guard !retainedReleased.state.hold.enabled
+#guard retainedTrigger.actions.isEmpty && retainedTrigger.state.inbox == retainedReleased.state.inbox
+#guard retainedReplay.actions.isEmpty && retainedReplay.state.inbox == retainedReleased.state.inbox
+#guard retainedReleased.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard (stepConductor retainedReleased.state (.inboxEvent (.ackResult 8 true) false none none)).state.inbox ==
+  retainedReleased.state.inbox
+#guard (stepConductor retainedReleased.state (.inboxEvent (.discard 8 .budget) false none none)).state.inbox ==
+  retainedReleased.state.inbox
+
+/- 閾値跨ぎの訂正は予算停止だけを解除し、同対象 recovery と他の停止を保つ。
+   ここは条件を切り分けるための注入状態であり、runtime 到達性を示さない。 -/
+private def bothHeld := { interruptHeld.state with inbox := { interruptHeld.state.inbox with
+  gates := interruptHeld.state.inbox.gates ++
+    [(⟨1, .recovery⟩ : InboxBudget.Gate Nat), (⟨4, .ack⟩ : InboxBudget.Gate Nat)] } }
+private def bothConfirmed := stepConductor bothHeld (.interruptConfirmed 1 20 1 90)
+#guard chargedUnits bothConfirmed.state 1 == 2
+#guard !(bothConfirmed.state.inbox.gates.contains ⟨1, .budget⟩)
+#guard bothConfirmed.state.inbox.gates.contains ⟨1, .recovery⟩
+#guard bothConfirmed.state.inbox.gates.contains ⟨2, .size⟩
+#guard bothConfirmed.state.inbox.gates.contains ⟨4, .ack⟩
+#guard bothConfirmed.state.hold.enabled && bothConfirmed.state.interruptOrder.length == bothHeld.interruptOrder.length
+#guard bothConfirmed.inboxEffects.any (fun e => e.kind == "correctRetryExhausted")
+
+/- 閾値未満の人工的な stale budget gate も 1→0 という訂正だけでは解除しない。
+   正規 reset が作る停止は recovery であり、この人工 gate を正当化しない。 -/
+private def staleBudgetHeld := { retainedHeld.state with inbox := { retainedHeld.state.inbox with
+  gates := retainedHeld.state.inbox.gates ++ [(⟨8, .budget⟩ : InboxBudget.Gate Nat)] } }
+private def staleBudgetConfirmed := stepConductor staleBudgetHeld (.interruptConfirmed 8 46 2 90)
+#guard chargedUnits staleBudgetConfirmed.state 8 == 0
+#guard staleBudgetConfirmed.state.inbox.gates.contains ⟨8, .budget⟩
+#guard staleBudgetConfirmed.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard staleBudgetConfirmed.inboxEffects.map (·.kind) == ["interrupted"]
+
+/- reset 前からの他 gate と hold は保持する。別 gate があれば対象再送も許さない。 -/
+private def retainedOtherInbox := { retainedReconnect.state.inbox with
+  gates := retainedReconnect.state.inbox.gates ++
+    [(⟨9, .size⟩ : InboxBudget.Gate Nat), (⟨10, .ack⟩ : InboxBudget.Gate Nat)] }
+private def retainedOther := { retainedReconnect.state with
+  inbox := retainedOtherInbox
+  hold := { retainedReconnect.state.hold with enabled := true } }
+private def retainedOtherReset := stepConductor retainedOther (.reconnectResult 45 true)
+#guard retainedOtherReset.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard !(retainedOtherReset.state.inbox.gates.contains ⟨8, .budget⟩)
+#guard retainedOtherReset.state.inbox.gates.contains ⟨9, .size⟩
+#guard retainedOtherReset.state.inbox.gates.contains ⟨10, .ack⟩
+#guard retainedOtherReset.state.hold.enabled
+#guard (stepConductor retainedOtherReset.state (.batchSendRequested 8 46)).actions.isEmpty
 
 /- 以下は既存 owner の受理情報から上部根拠を作る局所的な候補で、実行層の配線ではない。
    durable key に限定する部分射影であり、他 workflow との ID 対応は別途必要。 -/
 open Ensemble.Flow.DispatchRecovery
+
+/-- durable gate の理由だけを上部に写す有限例。全 View の射影ではない。 -/
+private def projectGate (g : InboxBudget.Gate Nat) : Option Ensemble.Flow.DispatchRecovery.Gate :=
+  if g.batch.scope != .durable then none else
+  match g.reason with
+  | .budget => some (.budget g.batch.id)
+  | .recovery => some (.recoveryExclusive g.batch.id)
+  | .ack => some (.ack g.batch.id)
+  | .size => none
+
+#guard retainedRestored.state.inbox.gates.filterMap projectGate == [.budget 8]
+#guard retainedConnected.state.inbox.gates.filterMap projectGate == [.recoveryExclusive 8]
+#guard retainedConfirmed.state.inbox.gates.filterMap projectGate == [.recoveryExclusive 8]
 
 private def ownerEvidence (s : ConductorState Nat fixtureAssumption)
     (batch : InboxBudget.BatchKey Nat) (attempt generation : Nat) : Option ChargeEvidence :=

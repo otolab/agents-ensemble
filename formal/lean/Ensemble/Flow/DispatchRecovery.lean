@@ -1059,6 +1059,7 @@ def ReconnectIsolation (step : Transition) : Prop :=
     (∀ gate, gate ∈ s.gates →
       (kind = .explicit ∧ success = true ∧ gate = .budget batch) ∨ gate ∈ t.gates) ∧
     (kind = .explicit → success = true → .budget batch ∈ s.gates →
+      (∃ b, findBatch s batch = some b ∧ b.scope = .durable) →
       .recoveryExclusive batch ∈ t.gates)
 
 /-- budget 停止からの対象限定復旧では、ack 確定まで他 batch の送信を停止する。 -/

@@ -24,7 +24,7 @@ instance {Id : Type} : Coe Id (BatchKey Id) := ⟨fun id => ⟨.durable, id⟩�
 instance {Id : Type} {n : Nat} [OfNat Id n] : OfNat (BatchKey Id) n := ⟨⟨.durable, OfNat.ofNat n⟩⟩
 
 inductive Reason where
-  | budget | size | ack
+  | budget | recovery | size | ack
   deriving Repr, BEq, DecidableEq
 
 structure Gate (Id : Type := Nat) where
@@ -317,7 +317,8 @@ def originName : Origin → String
   | .reconnect => "reconnectRecovery" | .interrupt => "interruptReplay" | .explicit => "operatorResend"
 
 def reasonName : Reason → String
-  | .budget => "retryExhausted" | .size => "sizeBlocked" | .ack => "ackPending"
+  | .budget => "retryExhausted" | .recovery => "recoveryExclusive"
+  | .size => "sizeBlocked" | .ack => "ackPending"
 
 def findBatch {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) : Option (Batch Id) := s.batches.find? (·.id == id)
 
@@ -357,15 +358,15 @@ def excludeInterruptedCharge {Id : Type} [BEq Id] (limit : Nat) (s : State Id)
     let units := budgetLookup s.budget batch
     if charge.excluded || units == 0 then (s, []) else
       let remaining := units - 1
-      let below := remaining < limit
+      let crossed := decide (limit ≤ units) && decide (remaining < limit)
       let gate : Gate Id := ⟨batch, .budget⟩
-      let correct := charge.notified && below
+      let correct := charge.notified && crossed
       let charges := s.charges.map fun item =>
         if item.batch == batch && item.attempt == attempt && item.generation == generation then
           { item with excluded := true }
         else item
       ({ s with budget := budgetSet s.budget batch remaining, charges := charges,
-                gates := if below then removeGate s.gates gate else s.gates },
+                gates := if crossed then removeGate s.gates gate else s.gates },
         if correct then [{ kind := "correctRetryExhausted", batch := batch, attempt := some attempt }] else [])
   | _ => (s, [])
 
@@ -383,9 +384,12 @@ def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) (items
 
 def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
   let gate : Gate Id := ⟨b.id, .budget⟩
+  let ownRecovery := !s.gates.isEmpty && s.gates.all (fun g => g.batch == b.id && g.reason == .recovery)
   let allowed := if origin == .explicit then
-      b.phase == .exhausted && s.gates.contains gate && s.gates.all (· == gate)
-    else (s.gates.isEmpty || (origin == .reconnect && s.gates.all (· == gate))) &&
+      b.phase == .exhausted && s.gates.contains gate &&
+        s.gates.all (fun g => g == gate || (g.batch == b.id && g.reason == .recovery))
+    else (s.gates.isEmpty || (origin == .reconnect && s.gates.all (· == gate)) ||
+      ((origin == .reconnect || origin == .interrupt) && ownRecovery)) &&
       (if origin == .initial then b.phase == .ready
        else if origin == .interrupt then b.phase == .interrupted && !s.hold
        else b.phase == .unknown && b.recovery)
@@ -537,7 +541,7 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
         else
           let next := removeBatchAndItems s b
           ⟨{ next with gates := next.gates.filter (fun g => g.batch != id ||
-              (g.reason != .ack && g.reason != .budget)) }, [], some (.ack b true)⟩
+              (g.reason != .ack && g.reason != .budget && g.reason != .recovery)) }, [], some (.ack b true)⟩
   | .discard id reason =>
       if id.scope != .durable then unchanged else
       match findBatch s id with
@@ -560,7 +564,8 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State 
           [{ kind := "notify", batch := id, reason := some "discardFailed" }], some (.discard b reason false)⟩
         else
           let next := removeBatchAndItems s b
-          ⟨{ next with discard := none, gates := removeGate next.gates g },
+          let gates := removeGate (removeGate next.gates g) ⟨id, .recovery⟩
+          ⟨{ next with discard := none, gates := gates },
             [{ kind := "discarded", batch := id, items := b.items }], some (.discard b reason true)⟩
 
 /-- 従来の state / effects は同じ一段結果から射影する。 -/

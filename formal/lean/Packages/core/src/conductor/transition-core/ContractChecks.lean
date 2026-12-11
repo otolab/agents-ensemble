@@ -697,7 +697,7 @@ private def durableReplay := stepConductor durableReleased.state (.batchSendRequ
 #guard (durableReplay.state.inbox.batches.find? (fun b => b.id == (1 : InboxBudget.BatchKey Nat))).any fun b =>
   b.items == [10] && b.attempt.any (fun a => a.id == 42 && a.origin == .interrupt)
 
-/- durable の budget gate は reconnect 後も ack まで保持し、対象 batch だけが再送できる。 -/
+/- durable の明示 reset で budget と ack までの対象限定復旧停止を分離する。 -/
 private def durableExhausted := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 80, payload := fixturePayload 80 }, true⟩]
     [(⟨8, [80], 3, .unknown, true⟩, none)] [] false)
@@ -710,10 +710,36 @@ private def durableRecoveryStart := stepConductor durableReconnected.state (.bat
 private def durableRecoveryInvoked := stepConductor durableRecoveryStart.state (.sendStarted 46 (fixturePayload 80))
 private def durableRecoveryDone := stepConductor durableRecoveryInvoked.state (.sendResult 46 .completed false none none)
 private def durableRecoveryAck := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 true) false none none)
-#guard durableReconnected.state.inbox.gates == [⟨8, .budget⟩]
+#guard durableReconnected.state.inbox.gates == [⟨8, .recovery⟩]
 #guard durableRecoveryStart.actions.length == 1
-#guard durableRecoveryDone.state.inbox.gates == [⟨8, .budget⟩, ⟨8, .ack⟩]
+#guard durableRecoveryDone.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
+private def durableAckFailed := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 false) false none none)
+#guard durableAckFailed.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
+#guard durableAckFailed.inboxEffects.map (·.kind) == ["retryAck", "notify"]
 #guard durableRecoveryAck.state.inbox.gates.isEmpty
+private def durableAckOtherInbox := { durableRecoveryDone.state.inbox with
+  gates := durableRecoveryDone.state.inbox.gates ++ [(⟨9, .size⟩ : InboxBudget.Gate Nat)] }
+private def durableAckOther := { durableRecoveryDone.state with
+  inbox := durableAckOtherInbox
+  hold := { durableRecoveryDone.state.hold with enabled := true } }
+private def durableAckOtherDone := stepConductor durableAckOther (.inboxEvent (.ackResult 8 true) false none none)
+#guard durableAckOtherDone.state.inbox.gates == [⟨9, .size⟩]
+#guard durableAckOtherDone.state.hold.enabled
+
+/- discard の保存失敗は復旧停止を保ち、対象の確定のみ対象 recovery を除く。
+   追加の recovery と他 gate は局所条件を分ける注入状態。 -/
+private def discardRecoveryState := { durableExplicitFailed.state with inbox := { durableExplicitFailed.state.inbox with
+  gates := durableExplicitFailed.state.inbox.gates ++
+    [(⟨8, .recovery⟩ : InboxBudget.Gate Nat), (⟨9, .size⟩ : InboxBudget.Gate Nat)] } }
+private def discardRecoveryRequested := stepConductor discardRecoveryState (.inboxEvent (.discard 8 .budget) false none none)
+private def discardRecoveryFailed := stepConductor discardRecoveryRequested.state (.inboxEvent (.discardResult 8 .budget false) false none none)
+private def discardRecoveryCommitted := stepConductor discardRecoveryRequested.state (.inboxEvent (.discardResult 8 .budget true) false none none)
+#guard discardRecoveryRequested.state.inbox.discard == some ⟨8, .budget⟩
+#guard discardRecoveryFailed.state.inbox.gates.contains ⟨8, .recovery⟩
+#guard discardRecoveryFailed.state.inbox.gates.contains ⟨8, .budget⟩
+#guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .recovery⟩)
+#guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .budget⟩)
+#guard discardRecoveryCommitted.state.inbox.gates.contains ⟨9, .size⟩
 
 /-- 受理、commit、選択、size、実際の lease と payload が一つの state を通る。 -/
 def payloadAccept := stepConductor readyConductor (.inboxAccept ⟨inboxItem, false⟩)
