@@ -138,6 +138,8 @@
 
 既存 `ConductorState` には upper の任意 barrier / held-ready 列の正本や消費入口がなく、ここでは owner 別の型付き候補を保持するだけで dispatch 制約に接続していない。さらに別 phase の batch、ack / size / discard、他の停止・未完了 I/O、reconnect 履歴、content 実体の検証、全体の保存順・原子性は未モデル化。これらを未知から空にせず、必要な全 owner の確認・反映ができるまで通常再開を認めないことが調整役の責務。上部 `RestartRestoresSavedInterrupts` の全射影・一般証明や runtime 到達性は未検証である。
 
+【inq-9 `scope_restore`】[承認された引渡し範囲](https://github.com/otolab/agents-ensemble/issues/1172#issuecomment-7612548107)により、「後続が設計を探らず TS を書き換えられる」という #1172 の目標は復元の接続設計・保存元確認に限って調整する。#1174 は既存保存元の完全性・revision / generation・適用済み確認、owner の実 commit と freshness 確定順、部分失敗からの再試行・回復、barrier / held-ready の正本・消費と dispatch 制約の**設計・確認**を引き受ける。配線だけで済むことや保存・復元成功の保証を意味しない。inq-5 の型付き入力、未知と既知の空の区別、不足 / stale / 再適用の拒否と反映確認までの dispatch 抑止は維持する。
+
 ### inq-4: automatic reconnect の `active_operation`
 
 【実装の静的対応】`sendConductorWithReconnect` は backend send の結果を得てから reconnect するが、driver に send 結果を返す前であり lifecycle の send lease は active。`Send.batchReconnectRequested` は空 lease・対象の lastAttempt / unknown または exhausted / generation を要求する。上部 `ReconnectStarted` / `ReconnectCorrelation` は独立操作と send lease 中 automatic の両方を許し、`SendSettledLease` は後者の決着前に send が終わった場合の lease 引継ぎを表す。
