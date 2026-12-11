@@ -554,7 +554,8 @@ function collectExistingTree(path: string, paths: string[]): void {
   }
 }
 
-function setWindowsOwnerOnlyAcl(paths: readonly string[]): void {
+/** Restrict new private storage paths to the current Windows account. */
+export function setWindowsOwnerOnlyAcl(paths: readonly string[]): void {
   if (paths.length === 0) return;
   execFileSync(
     'powershell.exe',
