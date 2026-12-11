@@ -9,6 +9,8 @@ import Ensemble.Flow.RetryBudget
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
 import Ensemble.Bridges.ConductorAttentionComparisonChecks
 import Ensemble.Bridges.RetryBudgetBridgeChecks
+import Ensemble.Bridges.DispatchRecoveryBudgetChecks
+import Ensemble.Bridges.TypedRestoreChecks
 import Ensemble.Flow.RetryBudgetExamples
 import Ensemble.Flow.ShutdownExamples
 import Ensemble.Flow.SessionResumeProof

@@ -2,6 +2,7 @@ import «core».src.conductor.«transition-core».formal.Send
 import «core».src.conductor.«transition-core».formal.Hold
 import «core».src.conductor.«transition-core».formal.Selection
 import «core».src.conductor.«transition-core».formal.InboxBudget
+import «core».src.conductor.«transition-core».formal.TypedRestore
 
 /-!
 # conductor transition core の下部契約
@@ -25,7 +26,9 @@ send attempt と reconnect operation はそれぞれ同種の受理済み ID の
 明示解除後の順序は hold と独立して維持する。確認の根拠自体、実 driver と保存は未接続。
 選択確定時に共通 batch へ membership を移し、内容 table は共有する。
 queue / held の一般選択は必要な event 属性を caller が
-渡す範囲に限る。実装との機械的な同値性や上部 `Ensemble/Flow/` との trace refinement は示さない。
+渡す範囲に限る。`TypedRestore` は確認済み中断 subset の owner 別組立候補で、既存
+`stepConductor` への commit、barrier 適用、保存確認や dispatch 抑止を実装しない。
+実装との機械的な同値性や上部 `Ensemble/Flow/` との trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。
 この reducer の一般化された `BoundaryPayload` は引き続き呼び出し側の述語と証拠を

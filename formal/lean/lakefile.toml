@@ -18,6 +18,7 @@ roots = [
   "«core».src.conductor.«transition-core».formal.InboxBudget",
   "«core».src.conductor.«transition-core».formal.AttemptAllocator",
   "«core».src.conductor.«transition-core».formal.History",
+  "«core».src.conductor.«transition-core».formal.TypedRestore",
   "«core».src.conductor.«transition-core».formal.HistoryChecks",
   "«core».src.conductor.«transition-core».formal.GateTraceChecks",
   "«core».src.conductor.«transition-core».formal.Shutdown",

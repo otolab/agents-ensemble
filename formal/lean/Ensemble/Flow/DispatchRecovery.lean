@@ -38,6 +38,11 @@ inductive Workflow where
   | issue | operatorAgent
   deriving DecidableEq, Repr
 
+/-- batch の寿命境界。workflow や request の normal notice とは別。 -/
+inductive BatchScope where
+  | normal | durable
+  deriving DecidableEq, Repr
+
 /-- batch の現在の処遇。結果履歴や lease と同一視しない。 -/
 inductive Disposition where
   | sending | interruptHeld | ready | recoveryWaiting | ackWaiting | completed | discarded
@@ -50,6 +55,7 @@ structure Batch where
   members : List Member
   order : Nat
   workflow : Workflow
+  scope : BatchScope
   attempts : List Attempt
   disposition : Disposition
   deriving DecidableEq
@@ -100,6 +106,11 @@ def BootstrapRequest (state : Bootstrap) (request : Request) : Prop :=
   state ≠ .unknown ∧ (state = .incomplete → request.bootstrap = true) ∧
   (state = .complete → request.bootstrap = false)
 
+/-- cancel API の不在 / rejection と、成功 return 後の因果不明は別。 -/
+inductive CancelWarningReason where
+  | apiFailure | causalUnknown
+  deriving DecidableEq, Repr
+
 /-- operator に見せる接続と送信の観測。接続成功は送信成功ではない。 -/
 inductive Observation where
   | reconnectSucceeded (op : Nat) (batch : BatchId) (source : AttemptId)
@@ -108,6 +119,10 @@ inductive Observation where
   | memberDispatched (batch : BatchId) (attempt : AttemptId) (member : EventId)
   | sendResult (batch : BatchId) (attempt : AttemptId) (result : Result)
   | notificationCleared (batch : BatchId) (attempt : AttemptId)
+  /-- retry-exhausted の訂正要求。通知先での訂正完了ではない。 -/
+  | retryCorrectionRequested (batch : BatchId) (attempt : AttemptId) (generation : Nat)
+  | cancelWarning (batch : BatchId) (attempt : AttemptId) (generation : Nat)
+      (interrupt : EventId) (reason : CancelWarningReason)
   | warning
   deriving DecidableEq, Repr
 
@@ -142,14 +157,31 @@ structure View where
   observations : List Observation
   deriving DecidableEq
 
+/-- 計上 owner による分類。因果確認とは別の事実であり、値だけでは真正性を保証しない。 -/
+inductive ChargeStatus where
+  | charged | uncharged | corrected
+  deriving DecidableEq, BEq, Repr
+
+/-- 同じ対象・世代の計上根拠。limit と notified も owner の正本から供給する。 -/
+structure ChargeEvidence where
+  batch : BatchId
+  attempt : AttemptId
+  generation : Nat
+  status : ChargeStatus
+  limit : Nat
+  notified : Bool
+  deriving DecidableEq, Repr
+
 /-- 結果と操作の対象を明示した事象。入力の根拠の取得方法は指定しない。 -/
 inductive Event where
   /-- `cancelRequested` / `cancelFallback` は ADR 0099 の Issue interrupt を表す。 -/
   | cancelRequested (batch : BatchId) (attempt : AttemptId) (interrupt : EventId)
-  | cancelFallback (batch : BatchId) (attempt : AttemptId) (interrupt : EventId)
+  | cancelFallback (batch : BatchId) (attempt : AttemptId) (generation : Nat)
+      (interrupt : EventId) (reason : CancelWarningReason)
   | result (batch : BatchId) (attempt : AttemptId) (result : Result)
-  /-- interrupt と対象 attempt の対応確認を含む証拠。queue にあるだけではない。 -/
+  /-- 因果確認と計上根拠は別。両者の正しさは入力側の責務である。 -/
   | interruptConfirmed (batch : BatchId) (attempt : AttemptId) (interrupt : EventId)
+      (charge : ChargeEvidence)
   | releaseHold
   | start (request : Request) (source : AttemptId) (attempt : AttemptId)
   | reconnectStarted (kind : ReconnectKind) (op : Nat) (batch : BatchId) (source : AttemptId)
@@ -178,7 +210,7 @@ def findBatch (s : View) (id : BatchId) : Option Batch :=
 /-- batch の本文・ordered membership・元順序の一致。 -/
 def SameContents (a b : Batch) : Prop :=
   a.id = b.id ∧ a.body = b.body ∧ a.members = b.members ∧ a.order = b.order ∧
-    a.workflow = b.workflow
+    a.workflow = b.workflow ∧ a.scope = b.scope
 
 /-- 最新 attempt が指定した未確定 attempt である。 -/
 def PendingAttempt (b : Batch) (id : AttemptId) : Prop :=
@@ -243,7 +275,7 @@ def ResultCorrelation (step : Transition) : Prop :=
     SendSettledLease s t batch attempt ∧ ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
       RecordsResult before after attempt result ∧
       .sendResult batch attempt result ∈ t.observations) ∧
-  (∀ s t batch attempt interrupt, step s (.interruptConfirmed batch attempt interrupt) t →
+  (∀ s t batch attempt interrupt ev, step s (.interruptConfirmed batch attempt interrupt ev) t →
     (batch, attempt, interrupt) ∈ s.interruptRequests ∧ interrupt ∉ s.fallbackNext ∧
     s.lease = some (.send batch attempt) ∧ SendSettledLease s t batch attempt ∧
     ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
@@ -257,7 +289,7 @@ def HistoryPreserved (step : Transition) : Prop :=
     ∃ after, findBatch t before.id = some after ∧ SameContents before after ∧
       (match e with
        | .result batch _ _ => batch ≠ before.id → after.attempts = before.attempts
-       | .interruptConfirmed batch _ _ => batch ≠ before.id → after.attempts = before.attempts
+       | .interruptConfirmed batch _ _ _ => batch ≠ before.id → after.attempts = before.attempts
        | .start request _ _ => request.batch ≠ before.id → after.attempts = before.attempts
        | _ => after.attempts = before.attempts)
 
@@ -268,11 +300,15 @@ def CancelDoesNotSettle (step : Transition) : Prop :=
       (batch, attempt, interrupt) ∈ t.interruptRequests ∧
       t.dispatchHold = true ∧ t.held = s.held ∧ t.pendingFailures = s.pendingFailures ∧
       t.budget = s.budget ∧ t.resetOperations = s.resetOperations) ∧
-  (∀ s t batch attempt interrupt, step s (.cancelFallback batch attempt interrupt) t →
-    s.lease = some (.send batch attempt) → t.lease = s.lease ∧
-      interrupt ∈ t.fallbackNext ∧ t.held = s.held ∧ t.dispatchHold = true ∧
+  (∀ s t batch attempt generation interrupt reason,
+    step s (.cancelFallback batch attempt generation interrupt reason) t →
+    s.lease = some (.send batch attempt) ∧ (batch, attempt, interrupt) ∈ s.interruptRequests ∧
+      interrupt ∉ s.fallbackNext ∧ t.lease = s.lease ∧
+      interrupt ∈ t.fallbackNext ∧ t.held = s.held ∧ t.dispatchHold = s.dispatchHold ∧
+      t.orderBarriers = s.orderBarriers ∧ t.interruptRequests = s.interruptRequests ∧
       t.pendingFailures = s.pendingFailures ∧ t.budget = s.budget ∧
-      t.resetOperations = s.resetOperations ∧ .warning ∈ t.observations)
+      t.resetOperations = s.resetOperations ∧
+      .cancelWarning batch attempt generation interrupt reason ∈ t.observations)
 
 /-- ready 内の中断 batch は元順で、通常後続より前に置く。hold 例外は列の外。 -/
 def ReadyInterruptOrder (s : View) : Prop :=
@@ -287,10 +323,52 @@ def RestoreReady (s t : View) (added : List BatchId) : Prop :=
   t.ready.Perm (added ++ s.ready) ∧ s.ready.Sublist t.ready ∧
     added.Sublist t.ready ∧ ReadyInterruptOrder t
 
+/-- 未登録 batch の消費は 0。台帳の一意性は ViewWellFormed の前提。 -/
+def budgetUnits (s : View) (batch : BatchId) : Nat :=
+  ((s.budget.find? (fun entry => entry.1 == batch)).map Prod.snd).getD 0
+
+/-- １単位の訂正が成立し、訂正後の有効消費が閾値未満である。 -/
+def CorrectedBelow (s : View) (batch : BatchId) (ev : ChargeEvidence) : Prop :=
+  ev.status = .charged ∧ 0 < budgetUnits s batch ∧ budgetUnits s batch - 1 < ev.limit
+
+instance (s : View) (batch : BatchId) (ev : ChargeEvidence) : Decidable (CorrectedBelow s batch ev) := by
+  unfold CorrectedBelow
+  infer_instance
+
+/-- 訂正前は閾値以上で、訂正後に閾値を下回る。 -/
+def CrossedThreshold (s : View) (batch : BatchId) (ev : ChargeEvidence) : Prop :=
+  CorrectedBelow s batch ev ∧ ev.limit ≤ budgetUnits s batch
+
+instance (s : View) (batch : BatchId) (ev : ChargeEvidence) : Decidable (CrossedThreshold s batch ev) := by
+  unfold CrossedThreshold
+  infer_instance
+
+/-- 計上 owner の根拠を前提とする局所更新。根拠の生成・一回性はここでは証明しない。
+閾値を跨がない訂正だけでは gate を解除しない。別の停止理由の射影は別途必要。 -/
+def InterruptBudgetCorrection (s t : View) (batch : BatchId) (attempt : AttemptId)
+    (ev : ChargeEvidence) : Prop :=
+  ev.batch = batch ∧ ev.attempt = attempt ∧ 0 < ev.limit ∧
+  (if ev.status = .charged then
+    0 < budgetUnits s batch ∧
+      t.budget = s.budget.map (fun entry =>
+        if entry.1 = batch then (batch, entry.2 - 1) else entry)
+   else t.budget = s.budget) ∧
+  (if CrossedThreshold s batch ev then
+    t.gates = s.gates.filter (fun gate => decide (gate ≠ .budget batch))
+   else t.gates = s.gates) ∧
+  (CrossedThreshold s batch ev → ev.notified = true →
+    .retryCorrectionRequested batch attempt ev.generation ∉ s.observations ∧
+    .retryCorrectionRequested batch attempt ev.generation ∈ t.observations)
+
+instance (s t : View) (batch : BatchId) (attempt : AttemptId) (ev : ChargeEvidence) :
+    Decidable (InterruptBudgetCorrection s t batch attempt ev) := by
+  unfold InterruptBudgetCorrection
+  infer_instance
+
 /-- 結果確定・処遇・lease の整合した更新。先行解除があれば hold を再設定しない。 -/
 def InterruptedHeld (step : Transition) : Prop :=
-  ∀ s t batch attempt interrupt, step s (.interruptConfirmed batch attempt interrupt) t →
-    t.budget = s.budget ∧ t.resetOperations = s.resetOperations ∧
+  ∀ s t batch attempt interrupt ev, step s (.interruptConfirmed batch attempt interrupt ev) t →
+    InterruptBudgetCorrection s t batch attempt ev ∧ t.resetOperations = s.resetOperations ∧
     ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
       PendingAttempt before attempt ∧ t.dispatchHold = s.dispatchHold ∧
       (if s.dispatchHold = true then
@@ -318,12 +396,12 @@ def PendingInterruptRetained (step : Transition) : Prop :=
       e = .discardCommitted id ∨
       (id ∈ t.held ∧ ∃ b, findBatch t id = some b ∧ b.disposition = .interruptHeld)) ∧
     (∀ id, id ∈ t.held → id ∉ s.held →
-      ∃ attempt interrupt, e = .interruptConfirmed id attempt interrupt) ∧
+      ∃ attempt interrupt ev, e = .interruptConfirmed id attempt interrupt ev) ∧
     HeldInOriginalOrder t ∧
     (if e = .releaseHold ∧ s.dispatchHold = true then
        RestoreReady s t s.held
      else match e with
-       | .interruptConfirmed batch _ _ => if s.dispatchHold = false then
+       | .interruptConfirmed batch _ _ _ => if s.dispatchHold = false then
            RestoreReady s t [batch]
          else ∃ suffix, t.ready = s.ready ++ suffix
        | _ => ∃ suffix, t.ready = (match e with
@@ -358,21 +436,21 @@ def InterruptOrderRecorded (step : Transition) : Prop :=
       b.disposition = .ready → LastResult b previous .interrupted →
       (id, interrupt) ∈ t.orderBarriers)
 
-/-- 順序責務を解消する根拠。通常結果や破棄は当該 batch の中断経路を終える。 -/
-def BarrierConsumed (e : Event) (batch : BatchId) (interrupt : EventId) : Prop :=
+/-- 順序責務を解消する根拠。cancel 対象の結果だけでは未開始 trigger の責務を消さない。 -/
+def BarrierConsumed (s : View) (e : Event) (batch : BatchId) (interrupt : EventId) : Prop :=
   match e with
   | .start request _ _ => ∃ member, member ∈ request.members ∧ member.id = interrupt
-  | .result target _ _ | .discardCommitted target => target = batch
-  | .cancelFallback target _ input => target = batch ∧ input = interrupt
+  | .result target attempt _ => target = batch ∧ (target, attempt, interrupt) ∉ s.interruptRequests
+  | .discardCommitted target => target = batch
   | _ => False
 
 /-- 順序責務は hold と独立に残る。対応する入力が実際に開始された場合などにだけ消費する。 -/
 def InterruptOrderPreserved (step : Transition) : Prop :=
   ∀ s e t, step s e t →
     (∀ batch interrupt, (batch, interrupt) ∈ s.orderBarriers →
-      BarrierConsumed e batch interrupt ∨ (batch, interrupt) ∈ t.orderBarriers) ∧
+      BarrierConsumed s e batch interrupt ∨ (batch, interrupt) ∈ t.orderBarriers) ∧
     (∀ batch interrupt, (batch, interrupt) ∈ s.orderBarriers →
-      BarrierConsumed e batch interrupt → (batch, interrupt) ∉ t.orderBarriers) ∧
+      BarrierConsumed s e batch interrupt → (batch, interrupt) ∉ t.orderBarriers) ∧
     (∀ batch interrupt, (batch, interrupt) ∈ t.orderBarriers →
       (batch, interrupt) ∈ s.orderBarriers ∨ ∃ target attempt,
         e = .cancelRequested target attempt interrupt ∧
@@ -437,7 +515,7 @@ def DeferredInterruptStep (dispatchStep : Transition) : DeferredInterruptTransit
   | .commit event =>
       (match s.updating, event with
        | some .starting, .cancelRequested _ _ _ => True
-       | some .settling, .interruptConfirmed _ _ _ => True
+       | some .settling, .interruptConfirmed _ _ _ _ => True
        | _, _ => False) ∧
       dispatchStep s.dispatch event t.dispatch ∧
       t = { s with dispatch := t.dispatch, updating := none }
@@ -573,7 +651,7 @@ theorem savedInterruptIdentityRestore {saved : View} (lease : saved.lease = none
   intro valid
   refine ⟨rfl, rfl, valid.1, List.filter_sublist, valid.2.1, ?_, ?_, ?_⟩
   · intro id _ before found
-    exact ⟨before, found, ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+    exact ⟨before, found, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
   · intro id held
     refine ⟨(valid.2.2.2 id held).1, ?_⟩
     intro attempt
@@ -728,6 +806,23 @@ def ReconnectRedispatch (step : Transition) : Prop :=
       SameRequest before request ∧ RecordsStart before after attempt ∧
       t.lease = some (.send request.batch attempt)
 
+/-- 相関済み normal 完了。completed record は履歴 view であり、active inbox の残存を意味しない。 -/
+def NormalFinishEvidence (s t : View) (batch : BatchId) (attempt : AttemptId) : Prop :=
+  s.lease = some (.send batch attempt) ∧
+  ∃ before after, findBatch s batch = some before ∧ before.scope = .normal ∧
+    before.disposition = .sending ∧ batch ∉ s.held ∧
+    findBatch t batch = some after ∧ after.disposition = .completed ∧
+    RecordsResult before after attempt .finished
+
+/-- normal 完了で対象 budget gate を除く。count の訂正や reset ではない。 -/
+def NormalFinishRelease (step : Transition) : Prop :=
+  ∀ s t batch attempt, step s (.result batch attempt .finished) t →
+    ∀ before, findBatch s batch = some before → before.scope = .normal →
+      NormalFinishEvidence s t batch attempt ∧
+      t.gates = s.gates.filter (fun gate => decide (gate ≠ .budget batch)) ∧
+      t.budget = s.budget ∧ t.resetOperations = s.resetOperations ∧
+      t.dispatchHold = s.dispatchHold ∧ t.held = s.held
+
 /-- failed / unknown は最新 attempt の結果を保持し、通常の reconnect 対象となる。 -/
 def FailureWaitsForRecovery (step : Transition) : Prop :=
   ∀ s t batch attempt result, step s (.result batch attempt result) t →
@@ -735,10 +830,10 @@ def FailureWaitsForRecovery (step : Transition) : Prop :=
     ∃ b, findBatch t batch = some b ∧ LastResult b attempt result ∧
       b.disposition = .recoveryWaiting
 
-/-- finished は再送ではなく ack を待ち、ack 未確定では再送・破棄せず ack のみを retry する。 -/
+/-- durable Issue batch の finished は ack を待ち、未確定では ack のみを retry する。 -/
 def FinishedAndAck (step : Transition) : Prop :=
   (∀ s t batch attempt, step s (.result batch attempt .finished) t →
-    ∀ before, findBatch s batch = some before → before.workflow = .issue →
+    ∀ before, findBatch s batch = some before → before.workflow = .issue → before.scope = .durable →
       ∃ b, findBatch t batch = some b ∧ b.disposition = .ackWaiting ∧
         .ack batch ∈ t.gates) ∧
   (∀ s e t batch, step s e t → .ack batch ∈ s.gates →
@@ -780,9 +875,18 @@ def ObservationEvidence (s : View) (e : Event) (t : View) (observation : Observa
   | .sendResult batch attempt result, .result batch' attempt' result' =>
       batch = batch' ∧ attempt = attempt' ∧ result = result' ∧
         ∃ b, findBatch t batch = some b ∧ LastResult b attempt result
-  | .sendResult batch attempt result, .interruptConfirmed batch' attempt' _ =>
+  | .sendResult batch attempt result, .interruptConfirmed batch' attempt' _ _ =>
       batch = batch' ∧ attempt = attempt' ∧ result = .interrupted ∧
         ∃ b, findBatch t batch = some b ∧ LastResult b attempt result
+  | .retryCorrectionRequested batch attempt generation,
+      .interruptConfirmed batch' attempt' _ ev =>
+      batch = batch' ∧ attempt = attempt' ∧ generation = ev.generation ∧
+        ev.batch = batch ∧ ev.attempt = attempt ∧ ev.notified = true ∧ CrossedThreshold s batch ev
+  | .cancelWarning batch attempt generation interrupt reason,
+      .cancelFallback batch' attempt' generation' interrupt' reason' =>
+      batch = batch' ∧ attempt = attempt' ∧ generation = generation' ∧ interrupt = interrupt' ∧
+        reason = reason' ∧ s.lease = some (.send batch attempt) ∧
+        (batch, attempt, interrupt) ∈ s.interruptRequests
   | .notificationCleared _ _, _ | .warning, _ => True
   | _, _ => False
 
@@ -811,7 +915,7 @@ def WorkerFailureNotification (step : Transition) : Prop :=
       (result = .failed ∨ result = .unknown →
         ∀ member, member ∈ b.members → member.id ∈ s.pendingFailures →
           member.id ∈ t.pendingFailures)) ∧
-  (∀ s t batch attempt interrupt, step s (.interruptConfirmed batch attempt interrupt) t →
+  (∀ s t batch attempt interrupt ev, step s (.interruptConfirmed batch attempt interrupt ev) t →
     ∀ b member, findBatch s batch = some b → member ∈ b.members →
       member.id ∈ s.pendingFailures → member.id ∈ t.pendingFailures) ∧
   (∀ s t request source attempt, step s (.start request source attempt) t →
@@ -891,7 +995,7 @@ def LeaseChangesOnlyOnEvidence (step : Transition) : Prop :=
   (∀ s e t batch attempt, step s e t → s.lease = some (.send batch attempt) →
     t.lease ≠ s.lease →
     (∃ result, e = .result batch attempt result) ∨
-      (∃ interrupt, e = .interruptConfirmed batch attempt interrupt)) ∧
+      (∃ interrupt ev, e = .interruptConfirmed batch attempt interrupt ev)) ∧
   (∀ s e t op batch source, step s e t → s.lease = some (.reconnect op batch source) →
     t.lease ≠ s.lease →
     (∃ kind success, e = .reconnectResult kind op batch source success) ∨
@@ -939,7 +1043,10 @@ def GateRemovalEvidence (step : Transition) : Prop :=
   ∀ s e t gate, step s e t → gate ∈ s.gates → gate ∉ t.gates →
     match gate with
     | .budget batch => (∃ op source, e = .reconnectResult .explicit op batch source true) ∨
-        e = .ackCommitted batch ∨ e = .discardCommitted batch
+        e = .ackCommitted batch ∨ e = .discardCommitted batch ∨
+        (∃ attempt interrupt ev, e = .interruptConfirmed batch attempt interrupt ev ∧
+          ev.batch = batch ∧ ev.attempt = attempt ∧ CrossedThreshold s batch ev) ∨
+        (∃ attempt, e = .result batch attempt .finished ∧ NormalFinishEvidence s t batch attempt)
     | .recoveryExclusive batch => e = .ackCommitted batch ∨ e = .discardCommitted batch
     | .ack batch => e = .ackCommitted batch
     | .other key => e = .externalGateCleared key
@@ -1128,11 +1235,11 @@ inductive Run (step : Transition) : View → List Event → View → Prop where
 /-- 一度結果を確定した直後、その同じ lease に相反する中断結果を確定できない。 -/
 theorem resultThenInterruptRequiresNewLease {step : Transition}
     (h : ResultCorrelation step) {s t u : View} {batch : BatchId}
-    {attempt : AttemptId} {result : Result} {interrupt : EventId}
+    {attempt : AttemptId} {result : Result} {interrupt : EventId} {ev : ChargeEvidence}
     (first : step s (.result batch attempt result) t)
-    (second : step t (.interruptConfirmed batch attempt interrupt) u) : False := by
+    (second : step t (.interruptConfirmed batch attempt interrupt ev) u) : False := by
   have settled := (h.1 s t batch attempt result first).2.2.1
-  have owned := (h.2 t u batch attempt interrupt second).2.2.1
+  have owned := (h.2 t u batch attempt interrupt ev second).2.2.1
   rcases settled with ⟨ended, _⟩ | ⟨_, _, ended⟩ <;>
     rw [ended] at owned <;> cases owned
 
