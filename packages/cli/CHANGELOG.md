@@ -1,5 +1,15 @@
 # @agents-ensemble/cli
 
+## 0.29.4
+
+### Patch Changes
+
+- 2816230: 保存済み Pi worker の model judge 実績を `ensemble session workers judge` で調べられるようにする。
+- Updated dependencies [85bb54a]
+- Updated dependencies [2816230]
+  - @agents-ensemble/core@0.29.4
+  - @agents-ensemble/operator-agent@0.9.4
+
 ## 0.29.3
 
 ### Patch Changes
