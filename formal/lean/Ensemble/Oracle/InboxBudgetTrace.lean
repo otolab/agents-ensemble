@@ -138,26 +138,28 @@ def opt {α : Type} (f : α → Json) : Option α → Json
 
 def phaseName : Phase → String
   | .selected => "selected" | .checking => "sizeChecking" | .ready => "ready"
-  | .sending => "sending" | .unknown => "deliveryUnknown" | .exhausted => "retryExhausted"
+  | .sending => "sending" | .interrupted => "unmapped-interrupted"
+  | .unknown => "deliveryUnknown" | .exhausted => "retryExhausted"
   | .oversized => "sizeBlocked" | .acknowledging => "ackPending"
 
-def gateJson (g : Gate) : Json := Json.mkObj [("batch", toJson g.batch), ("reason", toJson (reasonName g.reason))]
+def gateJson (g : Gate) : Json := Json.mkObj [("batch", toJson g.batch.id), ("reason", toJson (reasonName g.reason))]
 
 def attemptJson (a : Attempt) : Json := Json.mkObj [("id", toJson a.id), ("origin", toJson (originName a.origin)),
   ("invoked", toJson a.invoked)]
 
-def batchJson (budget : BudgetLedger Nat) (b : Batch) : Json := Json.mkObj [
-  ("id", toJson b.id), ("items", toJson b.items), ("exempt", toJson b.exempt),
+def batchJson (budget : BudgetLedger (BatchKey Nat)) (b : Batch) : Json := Json.mkObj [
+  ("id", toJson b.id.id), ("items", toJson b.items), ("exempt", toJson b.exempt),
   ("phase", toJson (phaseName b.phase)), ("units", toJson (budgetLookup budget b.id)), ("recovery", toJson b.recovery),
   ("attempt", opt attemptJson b.attempt)]
 
 def stateJson (s : State) : Json := Json.mkObj [
   ("items", toJson (s.items.map fun i => Json.mkObj [("id", toJson i.id), ("exempt", toJson i.exempt)])),
-  ("batches", toJson (s.batches.map (batchJson s.budget))), ("gates", toJson (s.gates.map gateJson)),
+  ("batches", toJson ((s.batches.filter (fun b => b.id.scope == .durable)).map (batchJson s.budget))),
+  ("gates", toJson ((s.gates.filter (fun g => g.batch.scope == .durable)).map gateJson)),
   ("hold", toJson s.hold), ("discard", opt gateJson s.discard)]
 
 def effectJson (e : Effect) : Json := Json.mkObj [
-  ("kind", toJson e.kind), ("batch", toJson e.batch), ("items", toJson e.items),
+  ("kind", toJson e.kind), ("batch", toJson e.batch.id), ("items", toJson e.items),
   ("attempt", opt toJson e.attempt), ("reason", opt toJson e.reason)]
 
 def effectsJson (es : List Effect) : Json := toJson (es.map effectJson)

@@ -4,7 +4,7 @@ import «core».src.conductor.«transition-core».formal.Shutdown
 namespace ConductorTransitionContract.ShutdownChecks
 open ConductorTransitionContract
 abbrev S := ConductorState Unit (fun _ => True) Nat
-private def seed : S := { lease := none, agentAvailable := true, attentionAttempt := none }
+private def seed : S := { lease := none, agentAvailable := true, stops := [] }
 private def leased := (stepConductor seed (.sendRequested 7 ⟨(), True.intro⟩)).state
 private def started := (stepConductor leased (.sendStarted 7 ⟨(), True.intro⟩)).state
 private def requested (mode : ShutdownMode) := stepConductor started (.shutdownRequested mode)

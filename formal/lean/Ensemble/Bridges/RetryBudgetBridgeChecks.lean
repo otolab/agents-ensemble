@@ -24,7 +24,7 @@ end U
 def upperReason : Reason → U.Reason
   | .budget => .budget | .size => .size | .ack => .ack
 
-def upperGate (g : Gate) : U.Gate := ⟨g.batch, upperReason g.reason⟩
+def upperGate (g : Gate) : U.Gate := ⟨g.batch.id, upperReason g.reason⟩
 
 /-- 対象 batch / item に関する局所的な保持。charged / notices 等は独立の比較仮定。 -/
 def view (s : State) (charged : List Nat) (notices : List U.Gate)
@@ -32,7 +32,7 @@ def view (s : State) (charged : List Nat) (notices : List U.Gate)
   { batch := 1
     units := if (findBatch s 1).isSome then budgetLookup s.budget 1 else 0
     charged := charged
-    gates := s.gates.map upperGate
+    gates := (s.gates.filter (fun g => g.batch.scope == .durable)).map upperGate
     hold := s.hold
     retained := (findBatch s 1).isSome && s.items.any (·.id == 10)
     notices := notices
@@ -47,12 +47,9 @@ def before : U.View := view started [90, 91] [] false false false
 def after (notices : List U.Gate) (options : Bool) : U.View :=
   view invoked [20, 90, 91] notices options false false
 
--- invoked の結果は future result から取得しない。全 result に対して gate 欠落は残る。
-theorem exhaustedInvocationWithoutGate (result : U.Result) (notices : List U.Gate) (options : Bool) :
-    U.ExhaustionStops 3 before (.invoked 20 result) (after notices options) = false := by
-  cases result <;> cases options <;> rfl
-
-#print axioms exhaustedInvocationWithoutGate
+-- #1105 の旧定理は invoked 直後の gate 欠落を示した。新しい下部では同段で gate を出す。
+-- 通知の本文・選択肢・受領と上部への対応は引き続き未接続である。
+#guard invoked.gates == [⟨1, .budget⟩]
 
 /--
 TS の committed result を上部の保存確定 / 再取込防止を含む event に写す場合の有限差。

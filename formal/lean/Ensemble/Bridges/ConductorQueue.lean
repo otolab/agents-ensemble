@@ -144,7 +144,7 @@ def chooseDispatch (d : Driver) (turns maxTurns running : Nat) (pending : Option
   let holdState : ConductorTransitionContract.HoldState Event :=
     { enabled := h.active, queue := q.map holdItem, held := h.held.map holdItem, autonomousTurns := turns }
   let core : ConductorTransitionContract.ConductorState Unit (fun _ => True) Event :=
-    { lease := none, agentAvailable := true, attentionAttempt := none, hold := holdState }
+    { lease := none, agentAvailable := true, stops := [], hold := holdState }
   let operatorEligible := match q with
     | [e] => e.bytes <= 1048576 && byteLimit.all (fun limit => e.bytes <= limit)
     | _ => false

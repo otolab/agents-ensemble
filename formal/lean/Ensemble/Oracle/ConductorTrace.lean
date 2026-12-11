@@ -65,6 +65,8 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
     ("lease", optionalJson (fun lease => match lease with
       | .send a p => Json.mkObj [("attempt", toJson a), ("payload", p.value)]
       | .inboxSend a => Json.mkObj [("kind", toJson "durableInbox"), ("attempt", toJson a)]
+      | .batchSend _ a => Json.mkObj [("kind", toJson "unsupportedBatchSend"), ("attempt", toJson a)]
+      | .batchReconnect a _ _ _ _ => Json.mkObj [("kind", toJson "unsupportedBatchReconnect"), ("attempt", toJson a)]
       | .reconnect a => Json.mkObj [("kind", toJson "reconnect"), ("attempt", toJson a)]) s.lease),
     ("agentAvailable", toJson s.agentAvailable),
     ("attentionAttempt", optionalJson toJson s.attentionAttempt),
@@ -84,6 +86,10 @@ def conductorEffectsJson (t : ConductorTransition Json jsonAssumption) : Json :=
   toJson ((t.actions.flatMap fun
     | .startSend attempt p => [Json.mkObj [
       ("type", toJson "startSend"), ("attempt", toJson attempt), ("payload", p.value)]]
+    | .startBatchSend _ attempt _ => [Json.mkObj [
+      ("type", toJson "unsupportedBatchSend"), ("attempt", toJson attempt)]]
+    | .cancelForInterrupt _ attempt _ | .interruptWarningNext _ attempt _ => [Json.mkObj [
+      ("type", toJson "unsupportedInterrupt"), ("attempt", toJson attempt)]]
     | .startReconnect attempt => [Json.mkObj [
       ("type", toJson "startReconnect"), ("attempt", toJson attempt)]]
     | .holdChanged status enabled count flushed => [Json.mkObj [
@@ -253,12 +259,12 @@ def initialConductor (ids initial : Json) (mapping : Option Json) :
         | .ok value => fromJson? value
         | .error _ => pure 0
       pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
-  return ({ lease := none, agentAvailable := available, attentionAttempt := attention,
+  return ({ lease := none, agentAvailable := available, stops := attention.toList.map ConductorStop.attention,
             shutdownMode := shutdownMode, executionShutdownObserved := executionStopped,
             hold := hold }, inboxBlocked)
 
 /-- 1 候補の次状態。未受理の結果は分岐せず、受理した非完了だけ二分する。 -/
-def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
+def conductorStep (ids event : Json) (mapping : Option Json) (_index : Nat)
     (state : ConductorState Json jsonAssumption) (blocked : Bool) :
     Except String (Option (List (ConductorTransition Json jsonAssumption))) := do
   -- This mode never maps inbox events; the initial opaque gate projection remains unchanged.
@@ -267,11 +273,8 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
   if kind == "dispatchHold.set" && mapping.isSome then
     return some [stepConductor state (.holdSet (← event.getObjValAs? Bool "enabled"))]
   else if kind == "dispatchHold.buffer" && mapping.isSome then
-    let values ← field event "queue"
-    if !(← values.getArr?).toList.all holdKindSupported then return none
-    let refs ← field (← field mapping.get! "eventQueues") (toString index)
-    let items ← holdItems refs values
-    return some [stepConductor state (.holdBuffer items)]
+    -- 旧入力は外部の queue 写しであり、正規 queue の内容所有を確立しない。
+    return none
   else if kind == "dispatch.schedule" && mapping.isSome then
     let input ← field event "input"
     let maxTurns ← match input.getObjValAs? Nat "maxTurns" with
@@ -325,8 +328,8 @@ def conductorStep (ids event : Json) (mapping : Option Json) (index : Nat)
     let success ← event.getObjValAs? Bool "succeeded"
     return some [stepConductor state (.reconnectResult attempt success)]
   else if kind == "agent.availability" then
-    let available ← event.getObjValAs? Bool "available"
-    return some [stepConductor state (.availabilityUpdated available)]
+    -- 旧 fixture に batch / attempt / generation がなく、相関を捏造しない。
+    return none
   else if kind == "recovery.confirm" then
     match event.getObjVal? "expectedAttemptId" with
     | .ok (.str id) =>
@@ -403,7 +406,7 @@ def initialItemIds (ids values : Json) : Except String (List Nat) := do
 /-- fixture が与えた inbox の初期射影。実際の復元経路や保存を主張しない。 -/
 def initialInbox (ids initial : Json) : Except String InboxCandidate := do
   let core : ConductorState Json jsonAssumption :=
-    { lease := none, agentAvailable := true, attentionAttempt := none }
+    { lease := none, agentAvailable := true, stops := [] }
   match initial.getObjVal? "durableInbox" with
   | .error _ => return { core := core }
   | .ok inbox =>
@@ -476,8 +479,15 @@ def inboxBudgetStep (ids event : Json) (state : ConductorTransitionContract.Inbo
   match ← InboxBudgetTrace.event ids event with
   | none => pure none
   | some input =>
-    let (next, effects) := ConductorTransitionContract.InboxBudget.step ⟨3, by decide⟩ state input
-    pure (some (next, calculated (InboxBudgetTrace.stateJson next) (InboxBudgetTrace.effectsJson effects)))
+    -- 旧 snapshot の active attempt には start 時の世代がない。推測せず未対応にする。
+    let missingGeneration : Bool := match input with
+      | .invoked id | .result id _ =>
+          (ConductorTransitionContract.InboxBudget.findAttempt state id).any fun batch =>
+            batch.attempt.any fun attempt => attempt.generation.isNone
+      | _ => false
+    if missingGeneration then pure none else
+      let (next, effects) := ConductorTransitionContract.InboxBudget.step ⟨3, by decide⟩ state input
+      pure (some (next, calculated (InboxBudgetTrace.stateJson next) (InboxBudgetTrace.effectsJson effects)))
 
 /-- 共有 fixture の一つの trace を下部契約に限定して再生する。 -/
 def runCase (c : Json) : Except String Json := do

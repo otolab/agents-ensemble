@@ -3,6 +3,40 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## #1118 の下部形状と未接続
+
+下の #1119 の記述は変更前の静的対応であり、ここに記す新しい下部形状と一部異なる。inbox の自動 attempt は閾値への計上時に budget gate と通知要求を出す。旧 Bridge の「invoked 直後に gate が欠ける」という定理は成り立たない。送信 attempt と reconnect operation は、それぞれ同種の受理済み ID の再利用を拒否する。実行層が新しい ID を供給できることや process を跨ぐ一意性は未確認。
+
+`interruptBegin` は共通 batch / attempt / generation と到着済み trigger を照合し、hold と順序責務を一段で登録する。`interruptConfirmed` は同じ相関・lease と caller の因果確認を受け、batch を保持し、該当する invocation の一計上だけを除外する。通知要求済みの場合は必要なら訂正要求を出す。明示 resend や未計上の場合は既存消費を減らさない。旧 trigger なし `inboxEvent (.interruptConfirmed …)` は拒否する。因果確認の根拠や driver の相関供給は未検証。
+
+queue 到着は選択属性と opaque 内容を保存する。`dispatchCommit` は選択結果の ordered member を共通 batch に登録し、queue / held から同一遷移で除去する。内容 table はコピーせず保持し、所在・membership の正本は queue / held または batch である。workflow を含む `BatchKey` で normal / durable の同じ外部 batch ID を区別し、durable restore / ack は normal batch を置換しない。既存の payload を持たない初期射影から内容を推測しない。所有の一般不変条件は未証明。
+
+`ContractChecks.lean` の `normalCommitted`〜`normalDuplicateSuccess` は、選択確定時には計上せず、invocation → failed → 相関付き明示 reconnect → 対象だけ reset → 同じ batch の新 attempt を有限入力で検査する。同じ外部 ID の durable budget と failed 履歴も保持する。`autoReconnect` 以下の有限例は自動成功の非 reset、明示失敗・別 batch / prior / 世代・重複 / 遅延結果、他の size gate の保持を検査する。結果完了時に別 attempt の attention を解除しない有限例もある。これは全 stale 状態の証明ではない。reset は成功結果一回に限り、通知受領や実送信を意味しない。driver が operation / batch / prior attempt / generation を供給できることは未検証。
+
+`interruptOrder` は順序付きの batch 参照・先行 trigger・相関・処遇を一箇所に持ち、payload / budget を重複所有しない。`nestedAQueued`〜`nestedLaterCommit` は A→B→C 中断、C 完了、明示解除、元 batch A→B→通常後続を正規遷移で検査する。再中断や再送失敗後も A の順序を保持する。`earlyReleased`〜`earlyAReplay` は cancel 待ち中の解除を後着確認が覆さず先行責務を維持する例。`cancelFailed` 以下は warning 付き next、対象を保留しないこと、unknown を中断としないことを検査する。`durableReplay` は durable batch を同じ owner で再送する。`replayNotice` は中断 / reconnect と prior result を member 外の前置情報として返す。worker failure member の整理要求は対象 send の完了時のみ返し、実整理を意味しない。有限例は一般 trace の順序証明や provider の副作用の一回性ではない。
+
+停止は `stops` の attempt 別 attention / batch 別 recovery、inbox の batch 別 budget・size・ack gate、hold と shutdown を独立に保持する。相関付き batch reconnect が対象 recovery のみを解除し、他の停止を消さない。durable budget gate は ack まで残し、対象再送のみ通す。`attentionAttempt` は旧比較用の最初の attention の導出射影であり正本ではない。`batchAvailabilityUpdated` は active batch lease・attempt・世代を照合する。旧無相関 `availabilityUpdated` は no-op で、旧 oracle は unsupported → 後続 unmapped とする。旧 gate 語彙は scope を持たないため `StopGate.toGate_ofGate` の往復は durable に限定する。
+
+旧 oracle の active attempt snapshot に世代は存在しないため、その attempt の invoked / result は unsupported → 後続 unmapped とし、世代を推測しない。旧 hold buffer の queue 写しも正規の内容所有を表さないため unsupported とする。TS 実装・fixture の変更や trace 比較は行っていない。
+
+### 条件別の材料と境界
+
+| 条件 | 正規定義 / 有限例 | 未接続・仮定 |
+|---|---|---|
+| 同一 batch の復旧、明示 reset / 自動非 reset | `dispatchCommit`、`batchReconnectRequested` / `reconnectResult`、`normalCommitted`〜`autoRetry` | 外側が operation / batch / prior / generation を供給する保証 |
+| stale、他の停止と durable ack | `batchAvailabilityUpdated`、`multipleStops`、`durableRecoveryStart`〜`durableRecoveryAck` | 全状態の証明、driver callback の相関供給 |
+| 入れ子順序、解除先行、cancel fallback | `interruptBegin` / `interruptConfirmed` / `interruptCancelFailed`、`nested*` / `early*` / `cancelFailed` | 真の因果確認、保存 / restart と deferred application、一般 trace の証明 |
+| member / 内容の保持 | `InboxBudget.Batch` と `queuedContents` / `inboxPayloads`、`collidingDurableAck` | opaque payload と正規化 table の一般不変条件 |
+| worker failure 通知 | `workerFailuresDelivered`、`nestedAConfirmed` / `nestedAReplayFinished` | 完了分類の caller、実際の通知整理、durable restore の種別情報は未接続 |
+| 起動 prompt、非 TTY、永続 commit | 下部に投影しない | 各実行層で別途接続・確認が必要 |
+
+### #1119 からの変更と TS 書き換え箇所
+
+- `packages/core/src/conductor/transition-core/conductor-transition-core.ts` の `stepConductorCore` と `selectConductorDispatchBatchCore`: 選択確定の batch 所有、対象別停止、相関付き availability / reconnect、interrupt の順序責務と一段確定。旧単一 attention と無相関 `agent.availability` はそのまま対応しない。
+- `packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts` の inbox 遷移: workflow 付き key、共通 budget 世代、invocation 時の閾値 gate / 通知、対象計上の除外、durable-only ack / restore。
+- `packages/core/src/conductor/conductor-session-driver.ts` の `waitForDispatchBatch` / `runEventConductorSend` と interrupt / reconnect 分岐: 原因確認と ID の供給、cancel warning fallback、同じ batch の新 attempt、経緯を同一 request に含める実配線。実配線できることは未確認。
+- `packages/core/src/conductor/conductor-send-reconnect.ts` と lifecycle caller: 自動・明示 operation の相関、接続結果と send 結果の別表示、他 gate の尊重。bootstrap / 非 TTY / 保存と worker failure 通知の後処理は別途確認する。
+
 ## 現行の停止と解除 (#1119)
 
 【静的対応】下部の入口は [`Contract.lean`](Packages/core/src/conductor/transition-core/Contract.lean)。`ConductorState` の lease、availability、attention、shutdown、hold と inbox を `stepConductor` で更新する。これは ADR 0098 / 0099 に変える**前**の記述であり、将来の上部 [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean) に適合するという意味ではない。

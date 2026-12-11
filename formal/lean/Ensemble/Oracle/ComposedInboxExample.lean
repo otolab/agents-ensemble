@@ -11,7 +11,7 @@ def allowed (_ : Json) : Prop := True
 def p (value : Json) : BoundaryPayload Json allowed := ⟨value, True.intro⟩
 
 def initial : ConductorState Json allowed :=
-  { lease := none, agentAvailable := true, attentionAttempt := none }
+  { lease := none, agentAvailable := true, stops := [] }
 
 def restored := stepConductor initial
   (.inboxRestore [⟨{ id := 1, payload := p (toJson "payload") }, false⟩]

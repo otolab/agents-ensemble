@@ -23,7 +23,7 @@ inductive Result where
 /-- 一つの attempt について正規受理から分かる部分事実。未知の属性を補わない。 -/
 structure AttemptFact (Id : Type) where
   id : Id
-  batch : Knowledge Id := .unknown
+  batch : Knowledge (BatchKey Id) := .unknown
   members : Knowledge (List Id) := .unknown
   kinds : Knowledge (List Ensemble.Vocabulary.ItemKind) := .unknown
   origin : Knowledge Origin := .unknown
@@ -58,15 +58,17 @@ structure ReconnectFact (Id : Type) where
 structure State (Id : Type) where
   attempts : List (AttemptFact Id) := []
   results : List (ResultFact Id) := []
+  /-- 因果確認済みの中断は failed / unknown の結果に読み替えない。 -/
+  interruptions : List (BatchKey Id × Id × Nat) := []
   current : Option Nat := none
   reconnects : List (ReconnectFact Id) := []
   currentReconnect : Option Nat := none
   seen : List Id := []
-  selected : List (Id × List Id) := []
+  selected : List (BatchKey Id × List Id) := []
   restored : Option (RestoreFact Id) := none
-  ackResults : List (Id × List Id × Bool) := []
-  discardRequests : List (Id × List Id × Reason) := []
-  discardResults : List (Id × List Id × Reason × Bool) := []
+  ackResults : List (BatchKey Id × List Id × Bool) := []
+  discardRequests : List (BatchKey Id × List Id × Reason) := []
+  discardResults : List (BatchKey Id × List Id × Reason × Bool) := []
   availabilityUpdates : List Bool := []
   deriving BEq, DecidableEq
 
@@ -89,7 +91,7 @@ def modifyAt {α : Type} (xs : List α) (n : Nat) (f : α → α) : List α :=
   | x :: xs, n + 1 => x :: modifyAt xs n f
 
 /-- current が指す entry の ID と batch 知識が指定値に一致するかを調べる。 -/
-def matchesCurrent {Id : Type} [BEq Id] (s : State Id) (id : Id) (batch : Knowledge Id) : Bool :=
+def matchesCurrent {Id : Type} [BEq Id] (s : State Id) (id : Id) (batch : Knowledge (BatchKey Id)) : Bool :=
   s.current.any fun n => (s.attempts[n]?).any fun fact => fact.id == id && fact.batch == batch
 
 /-- current の attempt entry があれば更新し、なければ state を保つ。 -/
@@ -126,6 +128,7 @@ def lastResult {Id : Type} (s : State Id) : Option (Id × Ensemble.Vocabulary.Se
     (fact.id, match fact.result with
       | .normal result => result
       | .inbox .finished => .completed
+      | .inbox .failed => .failed
       | .inbox .unknown => .unknown
       | .inbox .explicitFailure => .failed)
 
@@ -163,7 +166,13 @@ def applyInbox {Id : Type} [BEq Id] (s : State Id) (receipt : Option (Accepted I
       { next with current := none }
   | some (.result b a result) =>
       let next := ensureInbox s b a
-      { next with results := next.results ++ [⟨a.id, next.current, .inbox result⟩], current := none }
+      let fact := if b.id.scope == .normal then Result.normal (match result with
+        | .finished => .completed | .failed | .explicitFailure => .failed | .unknown => .unknown)
+        else Result.inbox result
+      { next with results := next.results ++ [⟨a.id, next.current, fact⟩], current := none }
+  | some (.interruptConfirmed b a generation) =>
+      let next := ensureInbox s b a
+      { next with interruptions := next.interruptions ++ [(b.id, a.id, generation)], current := none }
   | some (.ack b committed) =>
       { s with ackResults := s.ackResults ++ [(b.id, b.items, committed)] }
   | some (.discardRequested b reason) =>

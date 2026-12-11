@@ -19,7 +19,7 @@ private def otherPending : InboxPending Nat Unit (fun _ => True) :=
   ⟨⟨9, ⟨(), True.intro⟩⟩, true⟩
 
 private def seed : ConductorState Unit (fun _ => True) Nat :=
-  { lease := none, agentAvailable := true, attentionAttempt := none }
+  { lease := none, agentAvailable := true, stops := [] }
 private def accepted := (stepConductor seed (.inboxAccept pending)).state
 private def firstCommitted := (stepConductor accepted (.inboxAcceptResult 8 true)).state
 private def otherAccepted := (stepConductor firstCommitted (.inboxAccept otherPending)).state
