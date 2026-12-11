@@ -3,7 +3,7 @@
 - Status: superseded in part by [0088](0088-conductor-durable-inbox-recovery-contract.md) (Issue workflow の durable inbox・restart recovery・batch delivery 境界のみ)
 - Date: 2026-11-12
 - Related: [Issue #668](https://github.com/otolab/agents-ensemble/issues/668), supersedes [ADR 0059](0059-pi-recovery-report-after-manual-reconnect.md) and [ADR 0060](0060-pi-recovery-operator-inbox.md)
-- 後続判断: 通常 batch の no-replay と reconnect / confirmation の二段操作は [ADR 0098](0098-reconnect-batch-recovery.md)、Issue workflow の interrupt による中断 batch の非再送と通知の後日確認は [ADR 0099](0099-interrupt-dispatch-reordering.md) が置き換える。ほかの範囲は各 ADR の影響表を参照。
+- 後続判断: 通常 batch の no-replay と reconnect / confirmation の二段操作は [ADR 0098](0098-reconnect-batch-recovery.md)、Issue workflow の interrupt による中断 batch の通知の後日確認は [ADR 0099](0099-interrupt-dispatch-reordering.md) が置き換える（中断 batch を再送しない判断は維持）。ほかの範囲は各 ADR の影響表を参照。
 
 ## Context
 
