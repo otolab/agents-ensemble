@@ -9,7 +9,7 @@ import «core».src.conductor.«transition-core».formal.TypedRestore
 
 この入口は、現行 reducer の停止・解除の構造を一つの `ConductorState` / `stepConductor` に置く。
 詳細な読み方、未接続の境界と TS の対応は `formal/lean/BRIDGE.md` を参照する。
-共通 batch の相関付き中断・順序責務と reconnect reset を正規遷移に接続した。
+共通 batch の相関付き取消と reconnect reset を正規遷移に接続する。
 
 send 要求は shutdown・inbox gate・lease・availability・attention のすべてを見る。
 `dispatchSchedule` は shutdown と inbox gate の後、queue / held の選択を行い、send 要求と
@@ -21,13 +21,14 @@ send 要求は shutdown・inbox gate・lease・availability・attention のす�
 send attempt と reconnect operation はそれぞれ同種の受理済み ID の再利用を拒否する。
 実行層が ID を供給できることや、process を跨いだ一意性は保証しない。
 
-`interruptBegin` は batch / attempt / 世代 / trigger の相関と hold・先行責務を登録し、
-`interruptConfirmed` は caller の因果確認と正規 lease を照合して共通 batch を保留する。
-明示解除後の順序は hold と独立して維持する。確認の根拠自体、実 driver と保存は未接続。
-選択確定時に共通 batch へ membership を移し、内容 table は共有する。
-queue / held の一般選択は必要な event 属性を caller が
-渡す範囲に限る。`TypedRestore` は確認済み中断 subset の owner 別組立候補で、既存
-`stepConductor` への commit、barrier 適用、保存確認や dispatch 抑止を実装しない。
+`interruptBegin` は batch / attempt / 世代 / trigger の未決着相関のみを登録し、
+`interruptConfirmed` は caller の因果確認と正規 lease を照合して batch を終える。
+durable は ack 保存を要求し、保存確定まで gate と対象停止を保持する。normal には
+取消自体を budget gate の新たな解除根拠としていない。通常 hold は独立に維持する。
+確認の根拠自体、実 driver と保存は未接続。選択確定時に共通 batch へ membership を移し、
+内容 table は共有する。queue / held の一般選択は caller が属性を渡す範囲に限る。
+`TypedRestore` は unknown batch と各 owner の部分入力の組立候補であり、全 phase の復元は扱わない。
+既存 `stepConductor` への commit、保存確認や dispatch 抑止を実装しない。
 実装との機械的な同値性や上部 `Ensemble/Flow/` との trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。

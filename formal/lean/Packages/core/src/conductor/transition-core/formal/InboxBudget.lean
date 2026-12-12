@@ -38,11 +38,11 @@ structure Item (Id : Type := Nat) where
   deriving Repr, BEq, DecidableEq
 
 inductive Phase where
-  | selected | checking | ready | sending | interrupted | unknown | exhausted | oversized | acknowledging
+  | selected | checking | ready | sending | unknown | exhausted | oversized | acknowledging
   deriving Repr, BEq, DecidableEq
 
 inductive Origin where
-  | initial | recovery | reconnect | interrupt | explicit
+  | initial | recovery | reconnect | explicit
   deriving Repr, BEq, DecidableEq
 
 structure Attempt (Id : Type := Nat) where
@@ -62,8 +62,6 @@ structure Batch (Id : Type := Nat) where
   phase : Phase
   recovery : Bool := false
   attempt : Option (Attempt Id) := none
-  /-- 中断された直近 attempt の事実。再 dispatch の経緯として保持する。 -/
-  interruptedAttempt : Option (Attempt Id) := none
   /-- 直近結果と結び付ける attempt の参照。結果そのものは history が所有する。 -/
   lastAttempt : Option Id := none
   deriving Repr, BEq, DecidableEq
@@ -314,7 +312,7 @@ structure StepResult (Id : Type := Nat) where
 
 def originName : Origin → String
   | .initial => "initial" | .recovery => "restartRecovery"
-  | .reconnect => "reconnectRecovery" | .interrupt => "interruptReplay" | .explicit => "operatorResend"
+  | .reconnect => "reconnectRecovery" | .explicit => "operatorResend"
 
 def reasonName : Reason → String
   | .budget => "retryExhausted" | .recovery => "recoveryExclusive"
@@ -382,25 +380,18 @@ def selectEligible {Id : Type} [BEq Id] (s : State Id) (id : BatchKey Id) (items
   items.all (fun id => !s.batches.any (fun b => b.id.scope == .durable && b.items.contains id)) &&
   (!s.hold || items.all (fun id => (s.items.find? (·.id == id)).any (·.exempt)))
 
-/-- 例外は外側 owner が gate ごとに検証した recovery のみ。根拠の真正性は caller の責務。 -/
-def startEligibleWithRecovery {Id : Type} [BEq Id] (s : State Id) (b : Batch Id)
-    (origin : Origin) (allowedRecovery : List (BatchKey Id)) : Bool :=
+/-- 開始可能性。reconnect の対象 batch に対する既存 gate 例外だけを維持する。 -/
+def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id)
+    (origin : Origin) : Bool :=
   let gate : Gate Id := ⟨b.id, .budget⟩
   let ownRecovery := !s.gates.isEmpty && s.gates.all (fun g => g.batch == b.id && g.reason == .recovery)
   let allowed := if origin == .explicit then
       b.phase == .exhausted && s.gates.contains gate &&
         s.gates.all (fun g => g == gate || (g.batch == b.id && g.reason == .recovery))
     else (s.gates.isEmpty || (origin == .reconnect && s.gates.all (· == gate)) ||
-      ((origin == .reconnect || origin == .interrupt) && ownRecovery) ||
-      (origin == .initial && b.id.scope == .normal && !s.gates.isEmpty &&
-        s.gates.all (fun g => g.reason == .recovery && allowedRecovery.contains g.batch))) &&
-      (if origin == .initial then b.phase == .ready
-       else if origin == .interrupt then b.phase == .interrupted && !s.hold
-       else b.phase == .unknown && b.recovery)
+        (origin == .reconnect && ownRecovery)) &&
+      (if origin == .initial then b.phase == .ready else b.phase == .unknown && b.recovery)
   allowed && b.attempt.isNone && (!s.hold || b.exempt)
-
-def startEligible {Id : Type} [BEq Id] (s : State Id) (b : Batch Id) (origin : Origin) : Bool :=
-  startEligibleWithRecovery s b origin []
 
 def restoredBatch {Id : Type} (limit : Nat) (r : Restored Id) : Batch Id :=
   let exhausted := decide (limit ≤ r.units)
@@ -414,9 +405,9 @@ def restoredGates {Id : Type} (batches : List (Batch Id)) : List (Gate Id) :=
     | .oversized => [⟨b.id, .size⟩]
     | _ => []
 
-/-- recovery 例外の根拠は外側 owner から渡す。gate は除去せず、他の理由は越えない。 -/
-def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
-    (s : State Id) (e : Event Id) (allowedRecovery : List (BatchKey Id)) : StepResult Id :=
+/-- 受理情報と state / effects を同じ一段から返す。 -/
+def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
+    (s : State Id) (e : Event Id) : StepResult Id :=
   let unchanged : StepResult Id := ⟨s, [], none⟩
   match e with
   | .restore items restored hold =>
@@ -442,7 +433,7 @@ def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
       match findBatch s id with
       | none => unchanged
       | some b =>
-        if !startEligibleWithRecovery s b origin allowedRecovery || s.seenAttempts.contains attempt then unchanged else
+        if !startEligible s b origin || s.seenAttempts.contains attempt then unchanged else
         let next := { b with phase := .sending,
                              attempt := some ⟨attempt, origin, false, some (budgetLookup s.generations id)⟩,
                              recovery := if origin == .recovery || origin == .reconnect then false else b.recovery }
@@ -477,10 +468,16 @@ def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
               (charged && (budgetLookup s.budget batch == 0 || charges.length != 1 ||
                 charges.any (·.excluded))) then unchanged else
           let (corrected, notices) := if charged then excludeInterruptedCharge limit.val s batch attempt else (s, [])
-          let next := replaceBatch corrected { b with phase := .interrupted, attempt := none,
-                                                       interruptedAttempt := some a }
-          ⟨next, [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt }] ++ notices,
-            some (.interruptConfirmed b a generation)⟩
+          if batch.scope == .durable then
+            let next := replaceBatch corrected { b with phase := .acknowledging, attempt := none }
+            ⟨{ next with gates := addGate next.gates ⟨batch, .ack⟩ },
+              [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt },
+               { kind := "persistAck", batch := batch, items := b.items }] ++ notices,
+              some (.interruptConfirmed b a generation)⟩
+          else
+            let next := removeBatchAndItems corrected b
+            ⟨next, [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt }] ++ notices,
+              some (.interruptConfirmed b a generation)⟩
   | .preTransient id =>
       match findAttempt s id with
       | none => unchanged
@@ -490,7 +487,7 @@ def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
           if a.invoked then unchanged else
           let phase := match a.origin with
             | .initial => Phase.ready | .recovery | .reconnect => Phase.unknown
-            | .interrupt => Phase.interrupted | .explicit => Phase.exhausted
+            | .explicit => Phase.exhausted
           let next := { b with phase := phase, attempt := none,
                                recovery := if a.origin == .recovery || a.origin == .reconnect then true else b.recovery }
           ⟨replaceBatch s next, [{ kind := "retryPreCall", batch := b.id, items := b.items,
@@ -576,11 +573,6 @@ def stepDetailedWithRecovery {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
           ⟨{ next with discard := none, gates := gates },
             [{ kind := "discarded", batch := id, items := b.items }], some (.discard b reason true)⟩
 
-/-- 通常入口は recovery 例外の根拠を持たない。 -/
-def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
-    (s : State Id) (e : Event Id) : StepResult Id :=
-  stepDetailedWithRecovery limit s e []
-
 /-- 従来の state / effects は同じ一段結果から射影する。 -/
 def step {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n }) (s : State Id) (e : Event Id) : Transition Id :=
   let result := stepDetailed limit s e
@@ -596,6 +588,6 @@ theorem restoreDuplicateIdsNoop (limit : { n : Nat // 0 < n }) (s : State)
     (items : List Item) (restored : List Restored) (hold : Bool)
     (h : distinct (restored.map (·.id)) = false) :
     step limit s (.restore items restored hold) = (s, []) := by
-  simp [step, stepDetailed, stepDetailedWithRecovery, h]
+  simp [step, stepDetailed, h]
 
 end ConductorTransitionContract.InboxBudget
