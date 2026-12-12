@@ -59,6 +59,8 @@ conductor backend について、ensemble は次の規則を前提とする。ba
 - cancel が成功して返ったことだけを、取り消しの根拠にしない。根拠は send の終わり方と対象 attempt の照合である。
 - この照合は、どの batch を終えるかと、budget に数えるかを決めるためのものである。provider 内の処理や tool の副作用がなかったことは確かめない。
 
+照合済みの durable batch の取消は、LLM の正常完了ではない独立した終結として、既存の delivery ack の保存へ進む。入力の session log 記録と delivery ack の保存確定は別である。ack の保存が確定するまで対象の停止（存在する復旧停止を含む）を維持し、保存失敗時は既存の ack retry に従う（[判断記録](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7616382782)）。
+
 ### 副作用と経緯の伝達
 
 - cancel の結果だけでは、provider 内の処理や tool の副作用がなかったとは分からない。ensemble は他モジュールの動作を制御しない前提に立ち、途中までの副作用を許容する。
@@ -91,7 +93,7 @@ operator-agent と run はこの ADR では扱わない。初回 `initialPrompt`
 
 ### 上部の規則への影響
 
-上部の `Ensemble/Flow/DispatchRecovery.lean` は初版に沿って、中断 batch の保留、元順序の台帳、interrupt 先行の因果鎖、restart 時の保留の復元を形式化している。書き直し後は、保留・順序台帳・因果鎖・保留の復元を外し、「対象 attempt と照合できた `cancelled` を取り消しとして終える」「budget に数えない」「照合できない終わりは通常の復旧に従う」を表す形に縮める必要がある。下部（`transition-core`）の interrupt の順序に関わる部分も同様である。
+上部 `Ensemble/Flow/DispatchRecovery.lean` と下部 `transition-core` は、interrupt 専用の保留・順序台帳・先行因果鎖・restart 復元を外し、対象 attempt と照合した `cancelled` の終結と budget 訂正を表す。通常 hold、failed / unknown の復旧、独立した gate と durable ack は別に維持する。有限例や局所対応は上下の一般適合、runtime の対象照合、保存・通知成功を証明しない。三状態の正規下部への接続は未完了であり、詳細は [Lean の対応表](../../formal/lean/BRIDGE.md) を参照する。
 
 ## Consequences
 

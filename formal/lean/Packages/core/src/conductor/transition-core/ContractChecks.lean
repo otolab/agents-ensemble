@@ -11,6 +11,18 @@ namespace ConductorTransitionContractChecks
 
 open ConductorTransitionContract
 
+/- ADR 0099 の三状態の局所候補。現行 stepConductor への接続はまだ行っていない。 -/
+#guard initialAgentStatus == .unknown
+#guard agentMaySend .succeeded && agentMaySend .unknown && !agentMaySend .failed
+#guard agentAfterSend .completed == .succeeded
+#guard agentAfterSend .failed == .failed && agentAfterSend .unknown == .failed
+#guard agentAfterCancellation .succeeded == .succeeded &&
+  agentAfterCancellation .failed == .failed && agentAfterCancellation .unknown == .unknown
+#guard agentAfterReconnect .failed true == some .unknown &&
+  agentAfterReconnect .failed false == some .failed
+#guard (agentAfterReconnect .succeeded true).isNone &&
+  (agentAfterReconnect .unknown false).isNone
+
 /-- 文字列 ID でも共有台帳と selection は同じ ID を保持する。 -/
 def stringSelection : Selection String :=
   ⟨["item-a"], .restartRecovery, "batch-a", some "attempt-a"⟩
@@ -630,17 +642,16 @@ def interruptCorrected := stepConductor interruptHeld.state (.interruptConfirmed
 #guard interruptInvoked.inboxEffects.map (·.kind) == ["dispatched", "notify"]
 #guard interruptCorrected.state.lease.isNone && interruptCorrected.state.started.isNone
 #guard interruptCorrected.state.agentAvailable && interruptCorrected.state.attentionAttempt.isNone
-#guard interruptCorrected.state.hold.enabled
+#guard !interruptCorrected.state.hold.enabled && interruptCorrected.state.pendingCancel.isNone
 #guard InboxBudget.budgetLookup interruptCorrected.state.inbox.budget 1 == 2
 #guard InboxBudget.budgetLookup interruptCorrected.state.inbox.budget 3 == 1
-#guard interruptCorrected.state.inbox.gates == [⟨2, .size⟩]
-#guard interruptCorrected.inboxEffects.map (·.kind) == ["interrupted", "correctRetryExhausted"]
-#guard interruptCorrected.inboxEffects[1]? ==
+#guard interruptCorrected.state.inbox.gates == [⟨2, .size⟩, ⟨1, .ack⟩]
+#guard interruptCorrected.inboxEffects.map (·.kind) == ["interrupted", "persistAck", "correctRetryExhausted"]
+#guard interruptCorrected.inboxEffects[2]? ==
   some { kind := "correctRetryExhausted", batch := 1, attempt := some 20 }
 #guard itemPayloads interruptCorrected.state.inboxPayloads == [10, 11, 12, 13]
 #guard (interruptCorrected.state.inbox.batches.find? (·.id == 1)).any fun b =>
-  b.items == [10, 11] && b.phase == .interrupted && b.attempt.isNone &&
-    b.interruptedAttempt.any (fun a => a.id == 20 && a.generation == some 1)
+  b.items == [10, 11] && b.phase == .acknowledging && b.attempt.isNone
 #guard interruptCorrected.state.history.interruptions == [(1, 20, 1)]
 #guard interruptCorrected.state.history.results.isEmpty && interruptCorrected.state.lastResult.isNone
 #guard (stepConductor interruptStarted.state
@@ -683,19 +694,24 @@ def interruptBelowQueued := stepConductor interruptBelowInvoked.state (.queueArr
 def interruptBelowHeld := stepConductor interruptBelowQueued.state (.interruptBegin 1 22 1 90)
 def interruptBelowCorrected := stepConductor interruptBelowHeld.state (.interruptConfirmed 1 22 1 90)
 #guard interruptBelowInvoked.inboxEffects.map (·.kind) == ["dispatched"]
-#guard interruptBelowCorrected.inboxEffects.map (·.kind) == ["interrupted"]
+#guard interruptBelowCorrected.inboxEffects.map (·.kind) == ["interrupted", "persistAck"]
 #guard InboxBudget.budgetLookup interruptBelowCorrected.state.inbox.budget 1 == 1
-#guard interruptBelowCorrected.state.inbox.gates.isEmpty
-private def durableTriggerCommitted := stepConductor interruptBelowCorrected.state (.dispatchCommit 40 0 true none)
-private def durableTriggerStarted := stepConductor durableTriggerCommitted.state (.batchSendRequested ⟨.normal, 40⟩ 41)
-private def durableTriggerInvoked := stepConductor durableTriggerStarted.state (.sendStarted 41 (fixturePayload 90))
-private def durableTriggerFinished := stepConductor durableTriggerInvoked.state (.sendResult 41 .completed false none none)
-private def durableReleased := stepConductor durableTriggerFinished.state (.holdSet false)
-private def durableReplay := stepConductor durableReleased.state (.batchSendRequested 1 42)
-#guard durableReplay.actions.length == 1
-#guard itemPayloads durableReplay.state.inboxPayloads == [10]
-#guard (durableReplay.state.inbox.batches.find? (fun b => b.id == (1 : InboxBudget.BatchKey Nat))).any fun b =>
-  b.items == [10] && b.attempt.any (fun a => a.id == 42 && a.origin == .interrupt)
+#guard interruptBelowCorrected.state.inbox.gates == [⟨1, .ack⟩]
+private def cancelledAckFailed := stepConductor interruptBelowCorrected.state (.inboxEvent (.ackResult 1 false) false none none)
+private def cancelledAckSaved := stepConductor cancelledAckFailed.state (.inboxEvent (.ackResult 1 true) false none none)
+#guard cancelledAckFailed.inboxEffects.map (·.kind) == ["retryAck", "notify"]
+#guard cancelledAckFailed.state.inbox.gates == [⟨1, .ack⟩]
+#guard (stepConductor cancelledAckFailed.state (.batchSendRequested 1 42)).actions.isEmpty
+#guard (stepConductor cancelledAckFailed.state (.dispatchCommit 40 0 true none)).dispatchSelection.isNone
+#guard cancelledAckSaved.state.inbox.gates.isEmpty && cancelledAckSaved.state.inbox.items.isEmpty
+#guard cancelledAckSaved.state.history.interruptions == [(1, 22, 1)]
+#guard cancelledAckSaved.state.history.ackResults == [(1, [10], false), (1, [10], true)]
+private def cancelledWithStops := stepConductor
+  { interruptBelowHeld.state with stops := [.batchRecovery 1, .attention 99] }
+  (.interruptConfirmed 1 22 1 90)
+private def cancelledStopsAck := stepConductor cancelledWithStops.state (.inboxEvent (.ackResult 1 true) false none none)
+#guard cancelledWithStops.state.stops == [.batchRecovery 1, .attention 99]
+#guard cancelledStopsAck.state.stops == [.attention 99]
 
 /- durable の明示 reset で budget と ack までの対象限定復旧停止を分離する。 -/
 private def durableExhausted := stepConductor readyConductor
@@ -1089,7 +1105,7 @@ private def b1FinishedWithOtherStops := stepConductor b1Shutdown.state (.sendRes
 #guard !canDispatch b1FinishedWithOtherStops.state
 #guard b1FinishedWithOtherStops.state.history.results.map (·.result) == [.normal .failed, .normal .failed, .normal .completed]
 
-/- A を B が、B を C が中断する。batch / 内容を再選択せず順に再開する。 -/
+/- A を B が、B を C が取り消し、それぞれ送り直さない。 -/
 private def nestedWorker : HoldItem Nat :=
   { id := 501, kind := .worker, selection := some { kind := .workerFailed, name := "a" } }
 private def nestedB : HoldItem Nat :=
@@ -1118,92 +1134,34 @@ private def nestedCCommit := stepConductor nestedBConfirmed.state (.dispatchComm
 private def nestedCStart := stepConductor nestedCCommit.state (.batchSendRequested keyC 1002)
 private def nestedCInvoked := stepConductor nestedCStart.state (.sendStarted 1002 (fixturePayload 3))
 private def nestedCFinished := stepConductor nestedCInvoked.state (.sendResult 1002 .completed false none none)
-private def nestedLaterArrived := stepConductor nestedCFinished.state (.queueArrival nestedLater (fixturePayload 604) false)
-private def nestedReleased := stepConductor nestedLaterArrived.state (.holdSet false)
-private def nestedBlockedOrdinary := stepConductor nestedReleased.state (.dispatchCommit 103 0 true none)
-private def nestedAReplay := stepConductor nestedReleased.state (.batchSendRequested keyA 1003)
-private def nestedAReplayInvoked := stepConductor nestedAReplay.state (.sendStarted 1003 (fixturePayload 4))
-private def nestedAReplayFinished := stepConductor nestedAReplayInvoked.state (.sendResult 1003 .completed false none none)
-private def nestedBReplay := stepConductor nestedAReplayFinished.state (.batchSendRequested keyB 1004)
-private def nestedBReplayInvoked := stepConductor nestedBReplay.state (.sendStarted 1004 (fixturePayload 5))
-private def nestedBReplayFinished := stepConductor nestedBReplayInvoked.state (.sendResult 1004 .completed false none none)
-private def nestedLaterCommit := stepConductor nestedBReplayFinished.state (.dispatchCommit 103 0 true none)
-#guard nestedABegin.state.hold.enabled && nestedABegin.actions.length == 1
-#guard nestedAConfirmed.state.interruptOrder.map (·.batch) == [keyA]
-#guard nestedAConfirmed.workerFailuresDelivered.isEmpty
-#guard nestedBConfirmed.state.interruptOrder.map (·.batch) == [keyA, keyB]
+#guard !nestedABegin.state.hold.enabled && nestedABegin.actions.length == 1
+#guard nestedABegin.state.pendingCancel == some ⟨keyA, 1000, 1, 502⟩
+#guard nestedAConfirmed.state.pendingCancel.isNone && nestedAConfirmed.workerFailuresDelivered.isEmpty
+#guard (nestedAConfirmed.state.inbox.batches.find? (fun b => b.id == keyA)).isNone
+#guard nestedBConfirmed.state.pendingCancel.isNone
+#guard (nestedBConfirmed.state.inbox.batches.find? (fun b => b.id == keyB)).isNone
 #guard InboxBudget.budgetLookup nestedBConfirmed.state.inbox.budget keyA == 0
 #guard InboxBudget.budgetLookup nestedBConfirmed.state.inbox.budget keyB == 0
 #guard nestedBConfirmed.state.history.interruptions == [(keyA, 1000, 1), (keyB, 1001, 1)]
 #guard nestedCStart.actions.length == 1 && nestedCInvoked.state.started == some 1002
-#guard nestedCFinished.state.hold.enabled
-#guard !nestedReleased.state.hold.enabled && nestedReleased.state.interruptOrder.map (·.batch) == [keyA, keyB]
-#guard nestedBlockedOrdinary.dispatchSelection.isNone
-#guard match nestedAReplay.actions with
-  | [.startBatchSend key 1003 (some 1000)] => key == keyA
-  | _ => false
-#guard nestedAReplay.replayNotice == some ⟨1000, .interrupted⟩
-#guard nestedAReplay.state.interruptOrder.map (·.batch) == [keyA, keyB]
-#guard nestedAReplay.state.interruptOrder.map (·.disposition) == [.replaying, .parked]
-#guard nestedAReplayFinished.state.interruptOrder.map (·.batch) == [keyB]
-#guard nestedAReplayFinished.workerFailuresDelivered == [501]
-#guard nestedAReplay.state.queuedContents.map (fun item => item.payload.value) == [601, 602, 604]
-#guard (nestedAReplayInvoked.state.history.attempts.find? (fun fact => fact.id == 1003)).any fun fact =>
-  fact.batch == .known keyA && fact.members == .known [501] && fact.origin == .known .interrupt
-#guard (nestedAReplay.state.inbox.batches.find? (fun b => b.id == keyA)).any (fun b => b.items == [501])
-#guard (nestedBReplay.state.inbox.batches.find? (fun b => b.id == keyB)).any (fun b => b.items == [502])
-#guard match nestedBReplay.actions with
-  | [.startBatchSend key 1004 (some 1001)] => key == keyB
-  | _ => false
-#guard nestedBReplay.replayNotice == some ⟨1001, .interrupted⟩
-#guard nestedBReplay.state.interruptOrder.map (·.disposition) == [.replaying]
-#guard nestedBReplayFinished.state.interruptOrder.isEmpty
-#guard nestedLaterCommit.dispatchSelection.isSome
-private def nestedStall : HoldItem Nat :=
-  { id := 506, kind := .permissionStall, selection := some { kind := .stall } }
-private def nestedStallArrived := stepConductor nestedReleased.state (.queueArrival nestedStall (fixturePayload 606) false)
-private def nestedStallCommitted := stepConductor nestedStallArrived.state (.dispatchCommit 106 0 true none)
-private def nestedStallStarted := stepConductor nestedStallCommitted.state (.batchSendRequested ⟨.normal, 106⟩ 1009)
-#guard match nestedStallCommitted.dispatchSelection with
-  | some (some selected) => selected.result.batch.events.map (·.id) == [506]
-  | _ => false
-#guard nestedStallStarted.actions.length == 1
-#guard nestedStallStarted.state.interruptOrder.map (·.batch) == [keyA, keyB]
+#guard !nestedCFinished.state.hold.enabled && nestedCFinished.state.pendingCancel.isNone
+#guard (stepConductor nestedCFinished.state (.batchSendRequested keyA 1003)).actions.isEmpty
+#guard (stepConductor nestedCFinished.state (.batchSendRequested keyB 1004)).actions.isEmpty
 
-/- 復帰した A がもう一度中断されても B より後ろへ移さない。 -/
-private def repeatInterrupt : HoldItem Nat :=
-  { id := 505, kind := .operatorInput, selection := some { kind := .operator } }
-private def repeatArrived := stepConductor nestedAReplayInvoked.state (.queueArrival repeatInterrupt (fixturePayload 605) false)
-private def repeatBegin := stepConductor repeatArrived.state (.interruptBegin keyA 1003 1 505)
-private def repeatConfirmed := stepConductor repeatBegin.state (.interruptConfirmed keyA 1003 1 505)
-#guard repeatConfirmed.state.interruptOrder.map (·.batch) == [keyA, keyB]
-#guard repeatConfirmed.state.interruptOrder.map (·.disposition) == [.parked, .parked]
-private def replayFailed := stepConductor nestedAReplayInvoked.state (.sendResult 1003 .failed false none none)
-private def replayReconnect := stepConductor replayFailed.state (.batchReconnectRequested 1006 keyA 1003 1 true)
-private def replayConnected := stepConductor replayReconnect.state (.reconnectResult 1006 true)
-private def replayWrongOrder := stepConductor replayConnected.state (.batchSendRequested keyB 1007)
-private def replayAfterReconnect := stepConductor replayConnected.state (.batchSendRequested keyA 1008)
-#guard replayFailed.workerFailuresDelivered.isEmpty
-#guard replayFailed.state.interruptOrder.map (·.batch) == [keyA, keyB]
-#guard replayFailed.state.interruptOrder.map (·.disposition) == [.parked, .parked]
-#guard replayWrongOrder.actions.isEmpty
-#guard replayAfterReconnect.replayNotice == some ⟨1003, .reconnectFailed⟩
-
-/- cancel 待ち中の明示解除は、後着確認でも維持し先行責務は残す。 -/
-private def earlyReleased := stepConductor nestedABegin.state (.holdSet false)
-private def earlyConfirmed := stepConductor earlyReleased.state (.interruptConfirmed keyA 1000 1 502)
-private def earlyBlocked := stepConductor earlyConfirmed.state (.batchSendRequested keyA 1010)
-private def earlyBCommit := stepConductor earlyConfirmed.state (.dispatchCommit 111 0 true none)
-private def earlyBStart := stepConductor earlyBCommit.state (.batchSendRequested ⟨.normal, 111⟩ 1011)
-private def earlyBInvoked := stepConductor earlyBStart.state (.sendStarted 1011 (fixturePayload 2))
-private def earlyBFinished := stepConductor earlyBInvoked.state (.sendResult 1011 .completed false none none)
-private def earlyAReplay := stepConductor earlyBFinished.state (.batchSendRequested keyA 1012)
-#guard !earlyConfirmed.state.hold.enabled && earlyConfirmed.state.interruptOrder.map (·.batch) == [keyA]
-#guard earlyBlocked.actions.isEmpty
-#guard earlyBInvoked.state.started == some 1011
-#guard earlyAReplay.actions.length == 1
+/- normal 取消は閾値跨ぎの訂正を除き、旧 gate の寿命を独自に終わらせない。 -/
+private def normalCancelWithGate := { nestedABegin.state with inbox :=
+  { nestedABegin.state.inbox with gates := [⟨keyA, .budget⟩] } }
+private def normalCancelledGate := stepConductor normalCancelWithGate (.interruptConfirmed keyA 1000 1 502)
+#guard normalCancelledGate.state.inbox.gates == [⟨keyA, .budget⟩]
+#guard (normalCancelledGate.state.inbox.batches.find? (fun b => b.id == keyA)).isNone
+#guard (stepConductor normalCancelledGate.state (.dispatchCommit 110 0 true none)).dispatchSelection.isNone
+private def ordinaryHoldDuringCancel := { nestedABegin.state with hold := { nestedABegin.state.hold with enabled := true } }
+private def cancelledWithOrdinaryHold := stepConductor ordinaryHoldDuringCancel (.interruptConfirmed keyA 1000 1 502)
+#guard cancelledWithOrdinaryHold.state.hold.enabled
+#guard cancelledWithOrdinaryHold.state.pendingCancel.isNone
 
 /- cancel 不可 / 失敗は warning を出し、進行中 batch を保留としない。 -/
+private def earlyReleased := stepConductor nestedABegin.state (.holdSet false)
 private def cancelFailed := stepConductor nestedABegin.state (.interruptCancelFailed keyA 1000 1 502)
 private def falseConfirmation := stepConductor cancelFailed.state (.interruptConfirmed keyA 1000 1 502)
 private def fallbackACompleted := stepConductor cancelFailed.state (.sendResult 1000 .completed false none none)
@@ -1216,11 +1174,11 @@ private def unknownDuringCancel := stepConductor nestedABegin.state (.sendResult
   | _ => false
 #guard cancelFailed.state.lease.isSome
 #guard falseConfirmation.state.inbox == cancelFailed.state.inbox
-#guard fallbackACompleted.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard fallbackACompleted.state.pendingCancel.isNone
 #guard !(fallbackACompleted.state.inbox.batches.any (fun b => b.id == keyA))
-#guard fallbackBInvoked.state.started == some 1021 && fallbackBInvoked.state.interruptOrder.isEmpty
+#guard fallbackBInvoked.state.started == some 1021 && fallbackBInvoked.state.pendingCancel.isNone
 #guard (unknownDuringCancel.state.inbox.batches.find? (fun b => b.id == keyA)).any (fun b => b.phase == .unknown)
-#guard unknownDuringCancel.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard unknownDuringCancel.state.pendingCancel.isNone
 
 /- inq-6: 成功 return だけでは因果を確認せず、結果を別に待つ。 -/
 private def cancelUncertain := stepConductor nestedABegin.state (.interruptCausalityUnknown keyA 1000 1 502)
@@ -1239,20 +1197,20 @@ private def uncertainStale := stepConductor uncertainStaleState (.interruptCausa
   | _ => false
 #guard cancelUncertain.state.lease.isSome && cancelUncertain.state.inbox == nestedABegin.state.inbox
 #guard cancelUncertain.state.history.interruptions == nestedABegin.state.history.interruptions
-#guard cancelUncertain.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard cancelUncertain.state.pendingCancel.isNone
 #guard !cancelUncertainReleased.state.hold.enabled && cancelUncertainReleased.state.lease.isSome
-#guard cancelUncertainReleased.state.interruptOrder.map (·.trigger) == [502]
+#guard cancelUncertainReleased.state.pendingCancel.isNone
 #guard uncertainFalseConfirmation.state.inbox == cancelUncertain.state.inbox
 #guard uncertainUnknown.state.history.interruptions.isEmpty && uncertainUnknown.state.stops.contains (.batchRecovery keyA)
 #guard InboxBudget.budgetLookup uncertainUnknown.state.inbox.budget keyA == 1
 #guard uncertainUnknown.state.inbox.charges.any (fun charge => charge.batch == keyA && charge.attempt == 1000 && !charge.excluded)
-#guard uncertainUnknown.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard uncertainUnknown.state.pendingCancel.isNone
 #guard (stepConductor uncertainUnknown.state (.batchSendRequested keyA 1022)).actions.isEmpty
 #guard uncertainFinished.state.history.results.any (fun result => result.id == 1000 && result.result == .normal .completed)
 #guard uncertainLate.actions.isEmpty && uncertainLate.state.history.results == uncertainFinished.state.history.results
 #guard unknownLate.actions.isEmpty && unknownLate.state.history.results == unknownDuringCancel.state.history.results
-#guard uncertainWrong.actions.isEmpty && uncertainWrong.state.interruptOrder.map (·.disposition) == [.waiting]
-#guard uncertainStale.actions.isEmpty && uncertainStale.state.interruptOrder.map (·.disposition) == [.waiting]
+#guard uncertainWrong.actions.isEmpty && uncertainWrong.state.pendingCancel.isSome
+#guard uncertainStale.actions.isEmpty && uncertainStale.state.pendingCancel.isSome
 
 /- 一般選択は即時 source、continuation、byte 制限を state 上で使う。 -/
 private def choiceWorker : HoldItem Nat :=
@@ -1379,15 +1337,15 @@ private def activeCancelDone := stepConductor activeCancelConfirmed.state (.auto
 #guard match activeCancelConfirmed.state.lease with
   | some (.batchReconnect 820 key 1000 1 false) => key == keyA
   | _ => false
-#guard activeCancelDone.state.hold.enabled && activeCancelDone.state.interruptOrder.map (·.disposition) == [.parked]
+#guard !activeCancelDone.state.hold.enabled && activeCancelDone.state.pendingCancel.isNone
 #guard activeCancelDone.state.history.interruptions == [(keyA, 1000, 1)]
 #guard activeCancelDone.state.lease.isNone
 private def activeCancelFallback := stepConductor activeCancelStart.state (.interruptCancelFailed keyA 1000 1 502)
-#guard activeCancelFallback.state.activeReconnect.isSome && activeCancelFallback.state.interruptOrder.map (·.disposition) == [.fallback]
+#guard activeCancelFallback.state.activeReconnect.isSome && activeCancelFallback.state.pendingCancel.isNone
 private def activeCancelFirstResult := stepConductor activeCancelStart.state (.automaticReconnectResult 820 keyA 1000 1 true)
 private def activeCancelThenConfirmed := stepConductor activeCancelFirstResult.state (.interruptConfirmed keyA 1000 1 502)
 #guard activeCancelThenConfirmed.state.lease.isNone && activeCancelThenConfirmed.state.activeReconnect.isNone
-#guard activeCancelThenConfirmed.state.hold.enabled && activeCancelThenConfirmed.state.interruptOrder.map (·.disposition) == [.parked]
+#guard !activeCancelThenConfirmed.state.hold.enabled && activeCancelThenConfirmed.state.pendingCancel.isNone
 
 /- 旧 durable inboxSend 入口でも同じ相関・引継ぎを行う。 -/
 private def activeDurableStart := stepConductor durableExplicitInvoked.state (.automaticReconnectStarted 830 8 44 1)

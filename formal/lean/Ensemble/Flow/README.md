@@ -27,52 +27,29 @@
 | `WatchRetryConsistent` | `WatchRetryScope` が指定する watch report の再待機と requeued が双方向に対応する。scope は事前状態・event・ID から与え、観測や事後状態から作らない。対象外には何も課さず、常に偽なら空虚に成立する。分類の根拠・網羅性と retry の経路条件は別の未検証責務であり、旧来の「同じ遷移の非 completed result」を全 workflow に課さない。 |
 | `CompletionRecordConsistent` | 既存の attempt 完了を保持し、新規記録と受理済み・相関済み completed result event を対応させる。`ResultAcceptance` は事前状態と event による外部の受理分類で、誤分類・常時偽を防ぐ実装との接続は未検証。`CorrelatedCompletedResult` は単独 send では同じ send lease、batch では同じ batch record と直近未確定 attempt を要求する。未受理や相関しない event の no-op は許す。delivery ack や provider の完了ではない。 |
 
-`ItemObservationExamples.lean` は人工的な一段 relation について、両方向の欠落、scope 外、kind 違い、相関・受理・完了保持を確かめる。これは runtime の到達性や一般的な適合証明ではない。`ItemObservationAxioms.lean` は例の公理確認用。batch 全体の保存確定と破棄は `DispatchRecovery.DiscardAfterCommit`、interrupted batch の保持・元順は同 view の `InterruptedHeld` / `ReleaseHeldInOrder` 等が扱うが、新旧 view の射影は未接続。複数の具体段を一段に写す方法、ID、受理地点、保存・実行層も未接続である。
+`ItemObservationExamples.lean` は人工的な一段 relation について、両方向の欠落、scope 外、kind 違い、相関・受理・完了保持を確かめる。これは runtime の到達性や一般的な適合証明ではない。`ItemObservationAxioms.lean` は例の公理確認用。batch 全体の保存確定と破棄は `DispatchRecovery.DiscardAfterCommit`。interrupt の取消・非再送は同 view の `CancelTermination` / `StartCorrelation` が扱うが、新旧 view の射影は未接続。複数の具体段を一段に写す方法、ID、受理地点、保存・実行層も未接続である。
 
-## DispatchRecovery（#1117）
+## DispatchRecovery（#1117・#1180）
 
-[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の将来契約を、旧 Flow や TS と独立した稼働中 view の性質と、保存済み状態を前提とする restart 関係で記す。batch 本文・ordered members・元順序、attempt の確定結果、現在処遇、single lease、hold / gate / budget、観測を区別する。`running` は結果に基づく通知整理の根拠としてのみ扱い、その durable な処遇は定めない。保存成功、電源断耐久性、根拠の取得方法、provider 内の進行、副作用の一回性、最終配信を保証しない。
+[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の稼働中 view に対する条件付き性質を、旧 Flow や TS と独立に記す。batch 本文・ordered members、attempt の結果、single lease、通常 hold、独立 gate、budget と観測を区別する。各性質は任意の relation に課す条件であり、下部実装が全条件を満たす証明ではない。
 
-[`DispatchRecoveryExamples.lean`](DispatchRecoveryExamples.lean) の `orderedInterruptTrace`、`reconnectRecoveryTrace`、`cancelFinishedAckTrace` は同じ `View` / `Event` の中間状態をつないだ有限例である。`edgeOK` は各辺の相関・本文・履歴・順序・lease・gate・観測などの主要条件を計算して検査する例示 checker であり、上部の全述語と同値と証明したものではない。`earlyReleaseReinterruptTrace` は先行解除・再中断・元順の統合、`queuedInterruptCanPrecedeA` は interrupt 入力も ready 列にある場合の優先、`bothArriveWhileCancelWaiting` は待機中に B/C が到着し同一 operator batch にまとめられる一例。`earlyBarrierBlocksA`、`earlyBarrierCannotVanish`、`earlyConfirmationCannotResetHold` 等は上部述語の負例である。非空 relation の性質は各定理に明記した部分だけを証明する。Cursor の batch 不在 reconnect / bootstrap と one-shot の例示 relation も含む。いずれも runtime の到達性を示さない。
-
-`DispatchRecoveryExamples.lean` は定理の完全修飾名との互換性を保つため、移動前の `Ensemble.ToBe.DispatchRecoveryExamples` 名前空間を維持している。
-
-レビュー R1〜R4 への対応は以下の上部条件と局所例で確認する。例が上部全条件を同時に満たす一般証明ではない。
-
-| 指摘 | 上部条件 | 例 |
-|---|---|---|
-| R1: 保留消失・解除後の順序入替 | `PendingInterruptRetained`、`RestoreReady`、`ReleaseHeldInOrder`、`InterruptOrderRecorded` / `InterruptOrderPreserved` / `InterruptPrecedesRedispatch`、`HistoryPreserved`、`ReleasedHeldPriority`。hold と割込み入力の先行責務は別。解除済み・後から確認された保留を元順で統合する。列の通常後続より保留を優先しつつ、先行責務の対象となる入力の開始は妨げない。 | `heldCannotVanish`、`releasedOrderCannotSwap`、`earlyConfirmationRetainsBatch`、`earlyBarrierCannotVanish`、`earlyBarrierBlocksA`、`earlyReleasedOrderCannotSwap`、3連続経路・再中断 |
-| R2: reconnect 要求と結果の kind 相関 | `ReconnectOperationCorrelation`、`ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset`、`ReconnectIsolation`。抽象操作 ID はこの process view 内で再利用しない。send 結果や interrupt 確認が先でも進行中の自動 reconnect に single lease を引き継ぐ。操作の決着は interrupted / finished / running の再送根拠ではない。 | `reconnectKindMatched`、`reconnectKindMismatchViolatesRule`、`automaticReconnectDoesNotReset`、`automaticResultAfterSendFailure`、`automaticResultAfterInterrupt`、`reconnectStepResetsOnlyTarget` |
-| R3: gate の解除根拠と非干渉 | `GateRemovalEvidence`、`FinishedAndAck`、`ReconnectIsolation`、`DiscardAfterCommit`。別関心事の gate はその管理側の解除確定を独立事象で表す。明示 resend 成功後の ack は対象 budget gate を解除できるが budget の値を reset しない。 | `holdReleasePreservesOtherGate`、`externalGateMayClear`、`manualResendAckClearsOnlyOwnGate`、`manualAckGateRemovalHasEvidence` |
-| R4: 新しい接続・送信観測の根拠 | `NewObservationsSupported` / `ObservationEvidence`、`OneShotObservationsSupported` / `OneShotObservationEvidence`。Cursor の batch 不在では別型の `NoBatchReconnect` が旧観測を保持し、新観測を `NoBatchObservationEvidence` で今回の操作と成否に相関する。初期 view の過去観測が正しいことは別の前提。 | `contradictoryResultRejected`、`fabricatedReconnectRejected`、`connectionIsNotSendSuccess`、`oneShotExampleObservations`、`noBatchFailureKeepsHistory` / `noBatchSuccessKeepsHistory`、`noBatchFailureCannotInventSuccess` / `noBatchSuccessCannotInventFailure` / `noBatchCannotInventOtherOperation` / `noBatchCannotLoseHistory` |
-
-### 旧規則との入口・維持する条件
-
-**#1117 の reconnect / interrupt を照合する入口は `DispatchRecovery.lean`**。`BatchRecoveryStep` の unknown-only source / origin 制約を、reconnect / interrupt の同じ trace に同時に課さない。通常 failed 後の再 dispatch を禁じていた旧 `NoAutomaticInputReplay` は削除済みである。新規則が扱わない再起動後の unknown recovery は `BatchRecovery.lean` に残る。各 view の対応・合成は未証明であり、下表は証明済み refinement ではなく規則の参照先である。
-
-| 既存の条件・判断 | #1117 での入口と範囲 |
+| 条件 | 上部の入口と境界 |
 |---|---|
-| failed / unknown 後の同一 input replay 制限 | `NoUnjustifiedReplay` は新規送信と interrupted / reconnect / 明示 resend / restart の根拠を区別する。`ReconnectRedispatch` は最新 failed / unknown と成功した reconnect を相関する。旧 no-replay は削除済みで、reconnect を禁止する規則は無い。 |
-| batch / item identity、result / attempt と member coverage | `SameContents`、`SameRequest`、`HistoryPreserved`、`ResultCorrelation`、`StartCorrelation`、`BatchObservationCoverage`。coverage の `List.Perm` と本文・ordered member の完全一致は別条件。旧 ledger との射影や ID 永続性は未証明。 |
-| 明示 resend 一操作一送信・budget 非 reset、batch discard | `ExplicitResendOnce`、`DiscardAfterCommit`。discard は batch 全体と再取込抑止の確定が根拠で、他 gate / hold を維持する。先行明示 resend の failed / unknown を reconnect 復旧から一律除外しない。操作認証や実呼出しは対象外。 |
-| worker failure 通知の整理 | `WorkerFailureNotification`、`NotificationCorrelation`。同じ attempt の finished / running を根拠に整理し、要求・中断・送信開始では整理しない。通知整理を durable ack と同一視しない。 |
-| completed 後の再送禁止・Issue delivery ack | `StartCorrelation`、`FinishedAndAck`、`ackBlocksAllStarts`、`ExclusiveUntilAck`。稼働中の finished と ack を区別し ack-only retry を保つ。ack 前 crash 後の unknown recovery は別境界で、この同一 process view は扱わない。operator-agent に Issue の ack を追加しない。 |
-| single lease、hold・停止要因の独立、hold 例外 | `LeaseChangesOnlyOnEvidence`、`HoldPersists`、`ReleaseHeldInOrder`、`PendingInterruptRetained`、`GateRemovalEvidence`、`HeldDoesNotBypass`、`HoldExemptEligibility`、`ReconnectIsolation`。結果前の自動 reconnect は send lease を保持し、別送信を重ねない。新着の単独 operator / stall batch と既保留 batch を分ける。旧 `HoldExemptDelivered` の弱公平性を伴う無限実行の性質自体は新 view に射影していない。 |
-| 保守的 budget 計上・3単位停止 | 通常 send の基準は引き続き `RetryBudget.lean`。新 view は `InterruptedHeld` の非消費、`ExplicitReconnectReset` の対象限定 reset、`ReconnectIsolation` / `ExclusiveUntilAck` の非干渉を記す。両 view の対応や全履歴の合成は未証明。 |
-| Cursor bootstrap / one-shot | `BootstrapDecisionOnly`、`BootstrapRequest`、`NoBatchReconnect`、`NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity`。条件付きの機会は時間内進行や成功を保証せず、one-shot view と batch view の接続は未証明。 |
-| 未選択 item と restart | 未選択 item の保持は旧 `NoEventLoss` / `AcceptedEventRetained` の範囲に残る。保存上確認できる interrupt 保留は `RestartRestoresSavedInterrupts` が入口であり、未 ack のみを根拠に旧 unknown-only recovery / hold bypass を適用しない。中断が保存されず unknown としてしか復元できない場合は、ADR 0088 / `BatchRecovery.lean` の通常 unknown recovery の対象。両 view の trace 接続、受理・crash 後の保存・射影は未証明。 |
+| cancel の対象と終結 | `ResultCorrelation` / `CancelTermination` は対象 request・lease・未確定 attempt と terminal `cancelled` を照合し、budget 訂正と通常 hold の維持を要求する。durable は ack 待ちとなり、cancelled は finished と異なる。driver が照合済みの結果を供給することは前提。 |
+| 同じ batch の非再送 | `StartCorrelation` は同じ batch の取消観測後の再送を禁じ、`cancelledObservationBlocksStart` が一段の条件付き帰結を示す。`ObservationsPreserved` は履歴保持を別に要求する。cancelled を成功や failed に読み替えない。 |
+| 計上と停止 | `InterruptBudgetCorrection` / `GateRemovalEvidence` は当該 attempt の根拠付き訂正と閾値跨ぎの対象 gate 解除を表す。通常成功の `NormalFinishRelease`、他 gate / hold の独立性と `ExclusiveUntilAck` は別。残存 normal gate の寿命は [#1180 の確認待ち](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646792002)で、新たな取消解除根拠を仮定しない。 |
+| durable ack | `FinishedAndAck` は通常完了および取消の ack 待ちと保存確認を区別し、`ackBlocksAllStarts` / `ExclusiveUntilAck` は独立した停止を保つ。保存成功や通知受領は仮定しない。 |
+| reconnect と lease | `ReconnectOperationCorrelation` / `ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset` / `ReconnectIsolation` が相関・独立性を記す。send と reconnect の結果順を混同せず、未完了 operation へ lease を引き継ぐ。lower の `activeReconnectFirst` / `activeSendFirst` は両順序の有限例。 |
+| agent の直前結果 | `AgentResultRecord` は `succeeded` / `failed` / `unknown` の条件付き性質で、取消は状態を変えない。failed 以外からの reconnect 完了時は [#1180 の状態表補完確認待ち](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646969153)。正規下部 state の三状態接続は未完了。 |
+| 通常 hold・通知・破棄 | `HoldPersists` / `HoldRelease` / `HoldExemptEligibility`、`WorkerFailureNotification` / `NotificationCorrelation`、`DiscardAfterCommit` は別の条件。明示解除は lease を保ち、取消は worker failure 整理のための通常成功ではない。 |
+| defer / fallback | `CancelDoesNotSettle` と `DeferredInterruptStep` は失敗時の warning 要求、短い更新区間中の到着と適用時点の current send を区別する。`DeferredAppliedAfterWindow` の進行は公平性等の別前提を要する。 |
+| 起動と one-shot | `BootstrapDecisionOnly`、`NoBatchReconnect` / `NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity` は別 view・条件付き機会であり、runtime 進行や成功を保証しない。 |
 
-先行 hold 解除は [Issue #1117 の conductor 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535436109)に従い、結果確認時に再設定せず、別の順序責務を保つ。開始時の相関・hold・順序登録と、確認時の結果・処遇・lease はそれぞれ一つの論理更新であり、その間の cancel 待ちは短い更新区間に含めない。具体的な lock・時間値は指定せず、具体 trace の operator 承認も主張しない。
+ADR 0099 の書き直しで interrupt 専用 held / ready、順序台帳、trigger 先行とその gate 迂回、中断 batch の replay・restart 復元は廃止した。通常 hold の queue / held、permission stall、failed / unknown の reconnect や通常 unknown restart は別に維持する。旧 `BatchRecoveryStep` の unknown-only source をこの view の全 trace に重ねない。両 view の射影・合成は未証明。
 
-cancel 待ち中の複数 input は新しい LIFO / FIFO 規則を定めず、従来の選択に委ねる。現行 TS の `selectDispatchBatchCore` は operator source を優先し、選択された同 source の queue 順を保って byte 上限までまとめるが、これは将来契約との適合証明ではない。`bothArriveWhileCancelWaiting` は同一 batch になった一例であり、すべての到着順・サイズ・選択の証明ではない。
+[`DispatchRecoveryExamples.lean`](DispatchRecoveryExamples.lean) は非空の一段 relation と有限状態で、取消の相関・終結・計上訂正、異対象拒否、fallback、通常 hold、ack gate、明示 reconnect の対象限定 reset・他 gate 維持、未完了 reconnect への lease 引継ぎ、defer、batch 不在の bootstrap と one-shot を例示する。`cancellationCorrelated` 等は各明記した条件の証明であり、全上部条件の同時成立、下部との refinement、runtime 到達、永続化や配信の証明ではない。名前空間は `Ensemble.ToBe.DispatchRecoveryExamples` を維持する。
 
-[inq-6 の `defer_application` 判断](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535446173)は `DeferredInterruptStep` に反映した。短い更新区間中の到着は受理・保持し dispatch を変えず、区間終了後に `CurrentSend` を評価して適用する。現在 send がなければ古い attempt を cancel せず既存選択への引渡しを記録する。`DeferredPresentationHonest` は受理中を中断済みと表示せず、中断表示に相関した結果観測を要求する。`DeferredAppliedAfterWindow` は同一 process 内で区間が終了した後の適用を要求する進行の文面であり、`DeferredInterruptStep` 単独からの公平性・進行証明ではない。`deferredApplicationAvailable` は対応する cancel 開始が可能な場合の条件付き機会を示す。これらは汎用 queue・runtime lock・具体的な時間を規定せず、選択や送信の完了を保証しない。
-
-`deferDuringStartingUpdate` と `deferAfterSettlingWithoutSend` / `deferTargetsCurrentSend` は開始・結果確定の各更新中に届く例。`deferredRejectsOldAttempt`、`deferredCannotApplyInsideUpdate`、`arrivalIsNotImmediateInterrupt`、`receiptCannotBeDisplayedAsInterrupted` は古い対象・早すぎる適用・誤表示の負例である。有限例は全上部述語の同時成立や実装到達性を意味しない。
-
-[inq-7](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7535501981) は `SavedInterruptWellFormed` と `RestartRestoresSavedInterrupts` の snapshot 間関係に反映した。保存済み保留の hold・元順・本文・attempt 結果と保存済み先行責務を保持し、`restoredHoldBlocksStart` と `restoredInterruptIsNotUnknown` は未解除の保留と保存済み結果の不変性を示す。保存済みの明示解除を再 hold せず、既に解除された中断と先行責務も保持する。`savedInterruptRestartThenRelease` は復元→解除→A→B の有限例、`savedHoldCannotBeDropped` / `savedInterruptOrderCannotSwap` / `savedInterruptCannotBecomeUnknown` / `releasedInterruptCannotBecomeUnknown` / `savedInterruptBarrierCannotVanish` は負例、`unknownOnlyIsNotSavedInterrupted` は結果不明のみの場合との区別を示す。
-
-この関係は保存上確認できた snapshot を前提とし、実際に保存されたこと・電源断耐久性を証明しない。`SavedInterruptWellFormed` を満たさない snapshot や不完全保存を、中断と推定しない。現行 runtime / 下部との適合、旧 unknown-only slice と新 view の trace 接続は未証明。
+backend の前提は、入力が LLM 処理前に conductor の session log に記録され、cancel が LLM 処理だけを止めること。ensemble は send ごとに検証せず、provider の副作用や送達も保証しない。
 
 ## SessionResume（#1031）
 
