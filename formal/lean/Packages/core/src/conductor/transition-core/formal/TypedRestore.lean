@@ -125,7 +125,8 @@ def consistent (items : List (InboxBudget.Item Nat)) (entries : List InboxEntry)
     !entry.members.isEmpty && entry.recovery.isSome &&
     entry.lastAttempt.any (fun last => match last with
       | none => true
-      | some id => hist.attempts.any (fun fact => fact.id == id && fact.batch == .known entry.key) &&
+      | some id => hist.attempts.any (fun fact => fact.id == id && fact.batch == .known entry.key &&
+          fact.members == .known entry.members) &&
           hist.results.any (fun result => result.id == id)) &&
     (fresh.generations.find? (fun pair => pair.1 == entry.key)).any (fun pair => pair.2 <= entry.generation) &&
     (entry.selectedMembers.map (fun events => events.map (·.id) == entry.members)).getD false &&

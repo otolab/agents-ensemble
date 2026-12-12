@@ -62,6 +62,18 @@ private def afterRestart : Coordinator := ⟨restored.freshness, none⟩
 #guard (prepare initial { input with batches := some [{ a with recovery := none }, b] }).installed.isNone
 #guard (prepare initial { input with batches := some [{ a with units := 0 }, b] }).installed.isNone
 #guard (prepare initial { input with batches := some [{ a with charges := [⟨keyB, 20, 1, false, false⟩] }, b] }).installed.isNone
+/- lastAttempt の参照先だけについて inbox と history の member を照合する。 -/
+#guard restored.installed.any fun o => o.history.attempts.any fun fact =>
+  fact.id == 20 && fact.batch == .known keyA && fact.members == .known a.members
+private def wrongLastMembers : HistoryInput := { history with attempts := history.attempts.map fun fact =>
+  if fact.id == 20 then { fact with members := .known [999] } else fact }
+private def unknownLastMembers : HistoryInput := { history with attempts := history.attempts.map fun fact =>
+  if fact.id == 20 then { fact with members := .unknown } else fact }
+private def differentEarlierMembers : HistoryInput := { history with attempts := history.attempts.map fun fact =>
+  if fact.id == 19 then { fact with members := .known [999] } else fact }
+#guard (prepare initial { input with history := some wrongLastMembers }).installed.isNone
+#guard (prepare initial { input with history := some unknownLastMembers }).installed.isNone
+#guard (prepare initial { input with history := some differentEarlierMembers }).installed.isSome
 #guard (prepare initial { input with history := some { history with results := [⟨19, some 1, .inbox .failed⟩] } }).installed.isNone
 /- 過去結果の種類から現在 phase を推測せず、validated は外側の確認として扱う。 -/
 #guard (prepare initial { input with history := some { history with results :=

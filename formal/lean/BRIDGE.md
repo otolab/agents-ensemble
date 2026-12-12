@@ -97,7 +97,7 @@ trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の
 
 ### 旧 #1172 inq-5：interrupt 復元は廃止、部分入力の組立境界は維持
 
-`TypedRestore.lean` は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。全必要 owner の外部 commit 確認前には `mayResume` を許さない。`TypedRestoreChecks.lean` は有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。
+`TypedRestore.lean` は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。`TypedRestoreChecks.lean` は有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。
 
 interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 restart 復元は対象外。#1174 で必要な保存元・freshness・各 owner の実 commit と部分失敗の設計を別途確認する。
 
