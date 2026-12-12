@@ -59,6 +59,8 @@ conductor backend について、ensemble は次の規則を前提とする。ba
 - cancel が成功して返ったことだけを、取り消しの根拠にしない。根拠は send の終わり方と対象 attempt の照合である。
 - この照合は、どの batch を終えるかと、budget に数えるかを決めるためのものである。provider 内の処理や tool の副作用がなかったことは確かめない。
 
+照合済みの durable batch の取消は、LLM の正常完了ではない独立した終結として、既存の delivery ack の保存へ進む。入力の session log 記録と delivery ack の保存確定は別である。ack の保存が確定するまで対象の停止（存在する復旧停止を含む）を維持し、保存失敗時は既存の ack retry に従う（[判断記録](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7616382782)）。
+
 ### 副作用と経緯の伝達
 
 - cancel の結果だけでは、provider 内の処理や tool の副作用がなかったとは分からない。ensemble は他モジュールの動作を制御しない前提に立ち、途中までの副作用を許容する。
