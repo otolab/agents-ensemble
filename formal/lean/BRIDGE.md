@@ -28,12 +28,12 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 | `ResultCorrelation` | 維持・改訂 | `ResultCorrelation` は対象 lease・attempt と terminal cancelled を相関し、未完了 reconnect への lease 引継ぎも区別する。 | driver による正しい terminal 分類と全射影は未接続。 |
 | `HistoryPreserved` | 維持・支えている（受理後の result 履歴の追加） | 【静的対応】`History.normalResult` / `applyInbox` の result 受理は既存 results に追加する。attempt は invocation 等で既存 entry を更新する。 | 初期以前、全未解決 batch の `SameContents`・attempt 全履歴と restart の再構成は別途必要。 |
 | `CancelDoesNotSettle` | 維持・改訂 | begin / fallback は対象と generation を照合し lease・budget・通常 hold を保つ。fallback は対象付き warning を要求する。 | warning 受領と cancel API・結果の実相関は未接続。 |
-| `ReleaseHeldInOrder` | 廃止 | interrupt 固有の保留解除と元順復帰は設けない。 | 通常 hold の queue / held は維持する。 |
+| `ReleaseHeldInOrder` | 一部廃止・一部維持 | interrupt 固有の保留列と元順復帰は廃止。通常の明示解除で hold を false にし lease を保つ条件は `HoldRelease` に維持。 | 上部の有限例は下部や runtime との一般対応を示さない。通常 hold の queue / held は別に維持する。 |
 | `PendingInterruptRetained` | 廃止 | 中断 batch を後で再送するための pending 保留は設けない。 | 未確定取消の相関情報と通常 queue は別に維持する。 |
 | `InterruptOrderRecorded` | 廃止 | interrupt 順序台帳と hold の同時登録は不要。 | `pendingCancel` は未確定対象の相関のみを保持する。 |
 | `InterruptOrderPreserved` | 廃止 | interrupt の順序台帳とその保持義務は不要。 | 取消後の入力選択は通常 selector に委ねる。 |
 | `InterruptPrecedesRedispatch` | 廃止 | trigger 先行と中断 batch の再送は不要。 | 独立した gate は迂回しない。 |
-| `HoldPersists` | 維持・改訂 | 通常 hold は明示解除まで保持し、interrupt 開始・確認は変更しない。 | restore 供給値と実行側の明示解除の区別は未接続。 |
+| `HoldPersists` | 維持・改訂 | 通常 hold は明示解除まで保持し、interrupt 開始・確認は変更しない。明示解除後の条件は `HoldRelease`。 | restore 供給値と実行側の明示解除の区別は未接続。 |
 | `HeldDoesNotBypass` | 廃止 | interrupt 保留 batch を前提とした固有規則は不要。 | 通常 hold / gate の独立した選択制約は維持する。 |
 | `StartCorrelation` | 維持・改訂 | lease・gate・agent status・対象取消観測・request を条件とする。 | 上部観測列と下部 state の一般射影は未接続。 |
 | `BatchObservationCoverage` | 維持・判定できない | `dispatchCommit` は ordered member を固定する。 | member ごとの dispatch 観測履歴の一回性・同一 attempt への射影は未接続。 |

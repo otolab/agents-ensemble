@@ -522,6 +522,11 @@ def HoldPersists (step : Transition) : Prop :=
   ∀ s e t, step s e t → s.dispatchHold = true → e ≠ .releaseHold →
     t.dispatchHold = true
 
+/-- 有効な通常 hold の明示解除は、send / cancel 待ちを含め lease を変えない。 -/
+def HoldRelease (step : Transition) : Prop :=
+  ∀ s t, step s .releaseHold t → s.dispatchHold = true →
+    t.dispatchHold = false ∧ t.lease = s.lease
+
 /--
 他 gate・priority 等が許すという入力の下、新着 operator input と permission stall の単独 batch は
 hold だけを理由に不適格にしない。既保留 batch への例外ではなく、選択・配信も保証しない。

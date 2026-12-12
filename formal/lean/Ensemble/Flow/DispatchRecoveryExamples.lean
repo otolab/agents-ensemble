@@ -118,6 +118,38 @@ private def heldBefore : View := { before with dispatchHold := true }
 private def heldAfter : View := { after with dispatchHold := true }
 example : heldAfter.dispatchHold = heldBefore.dispatchHold := rfl
 
+/- 通常解除は batch 不在でも send 中でも、cancel 待ち中でも lease を保持する。 -/
+private def idleHeld : View := { emptyView with dispatchHold := true }
+private def idleReleased : View := { idleHeld with dispatchHold := false }
+theorem idleHoldRelease : HoldRelease (single idleHeld .releaseHold idleReleased) := by
+  intro s t h _
+  rcases h with ⟨rfl, _, rfl⟩
+  exact ⟨rfl, rfl⟩
+
+private def sendingHeld : View := { heldBefore with interruptRequests := [] }
+private def sendingReleased : View := { sendingHeld with dispatchHold := false }
+theorem sendingHoldRelease : HoldRelease (single sendingHeld .releaseHold sendingReleased) := by
+  intro s t h _
+  rcases h with ⟨rfl, _, rfl⟩
+  exact ⟨rfl, rfl⟩
+
+private def cancelReleased : View := { heldBefore with dispatchHold := false }
+theorem pendingCancelHoldRelease : HoldRelease (single heldBefore .releaseHold cancelReleased) := by
+  intro s t h _
+  rcases h with ⟨rfl, _, rfl⟩
+  exact ⟨rfl, rfl⟩
+
+/-- hold が解除されない、または send lease が失われる関係は規則を満たさない。 -/
+example : ¬ HoldRelease (single idleHeld .releaseHold idleHeld) := by
+  intro h
+  have released := (h idleHeld idleHeld ⟨rfl, rfl, rfl⟩ rfl).1
+  cases released
+private def droppedLease : View := { cancelReleased with lease := none }
+example : ¬ HoldRelease (single heldBefore .releaseHold droppedLease) := by
+  intro h
+  have preserved := (h heldBefore droppedLease ⟨rfl, rfl, rfl⟩ rfl).2
+  cases preserved
+
 /- 保存未確定では ack を維持し、成功後も別 gate は残る。 -/
 private def ackedBatch : Batch := { cancelled with disposition := .completed }
 private def acked : View := { after with batches := [ackedBatch], gates := [.other 7] }

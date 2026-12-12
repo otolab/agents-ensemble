@@ -41,7 +41,7 @@
 | durable ack | `FinishedAndAck` は通常完了および取消の ack 待ちと保存確認を区別し、`ackBlocksAllStarts` / `ExclusiveUntilAck` は独立した停止を保つ。保存成功や通知受領は仮定しない。 |
 | reconnect と lease | `ReconnectOperationCorrelation` / `ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset` / `ReconnectIsolation` が相関・独立性を記す。send と reconnect の結果順を混同せず、未完了 operation へ lease を引き継ぐ。lower の `activeReconnectFirst` / `activeSendFirst` は両順序の有限例。 |
 | agent の直前結果 | `AgentResultRecord` は `succeeded` / `failed` / `unknown` の条件付き性質で、取消は状態を変えない。failed 以外からの reconnect 完了時は [#1180 の状態表補完確認待ち](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646969153)。正規下部 state の三状態接続は未完了。 |
-| 通常 hold・通知・破棄 | `HoldPersists` / `HoldExemptEligibility`、`WorkerFailureNotification` / `NotificationCorrelation`、`DiscardAfterCommit` は別の条件。取消は worker failure 整理のための通常成功ではない。 |
+| 通常 hold・通知・破棄 | `HoldPersists` / `HoldRelease` / `HoldExemptEligibility`、`WorkerFailureNotification` / `NotificationCorrelation`、`DiscardAfterCommit` は別の条件。明示解除は lease を保ち、取消は worker failure 整理のための通常成功ではない。 |
 | defer / fallback | `CancelDoesNotSettle` と `DeferredInterruptStep` は失敗時の warning 要求、短い更新区間中の到着と適用時点の current send を区別する。`DeferredAppliedAfterWindow` の進行は公平性等の別前提を要する。 |
 | 起動と one-shot | `BootstrapDecisionOnly`、`NoBatchReconnect` / `NoBatchNextRequest`、`OneShotSafety` / `OneShotOpportunity` は別 view・条件付き機会であり、runtime 進行や成功を保証しない。 |
 
