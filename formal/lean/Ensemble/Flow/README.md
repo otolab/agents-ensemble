@@ -8,7 +8,7 @@
 
 [`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の共有スレッドを表す上部 view。[`ThreadDialogueAgents.lean`](ThreadDialogueAgents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈を重ねる。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。conductor 内部は対象外。`Flow/` は上部の置き場であり、conductor の内部フローを意味しない。
 
-この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜6、inq-9〜10 を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
+この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
 
 | 性質 | 条件と対応する例 |
 |---|---|
@@ -20,24 +20,26 @@
 | `PermanentGeneral` / `GeneralArchiveForbidden` | general は初期状態から存在し、アーカイブできない。`anyInitialGeneralAcrossRun` は初期条件を満たす任意の view からの有限履歴、`noGeneralArchive` は任意状態からの禁止、`generalArchiveRejected` は具体的な拒否例。`firstGeneralWitness` は他のスレッドを作る前に記録する一例。初期条件の general 先頭は view の表現であり、利用者向けの表示順ではない。`generalWriteFailureWitness` は常設でも書き込みが失敗する例。 |
 | `ArchivedRejects` / `ArchiveHidden` | 追記時にアーカイブ済みなら手動・自動の追記を拒否し履歴を保つ。アーカイブを一覧から除く。`archiveFacts` と同じ履歴で確認する。自動追記の拒否例は、非アーカイブ時の選択後にアーカイブされた競合を示す。 |
 | `NoticeNeedsPush` / `OperatorEntryNeedsNotice` | 通知生成、通知受領、同じ元スレッド付きの operator の書き込みの観測は別。`operatorMessageWitness` と `independentContextsWitness` は通常文の受領を示すが、通知・内容の本文配送方式や必達を保証しない。 |
-| `SendRequiresOrigin` / `SuccessNeedsAttempt` | 基底 view の送信は元スレッド付きの operator 書き込みの受領を要する。Agent 層は同じ出所から構成した宛先・内容の判断と harness 送信を照合し、通常文からの送信試行を例示する。意味の正しさは保証しない。成功観測は試行と外部根拠を要する。 |
-| `RetryNeedsUnknownRecord` / `UnknownBlocksSend` / `UnknownUntilDecision` / `UnknownDoesNotSettle` | 結果不明だけでは成功・失敗とせず、現在の不明を記録し、operator が明示的に許可するまで同じ依頼を再送しない。`unknownFacts` と `dialogueWitness` は記録・pull・明示許可後の再試行に至る一経路。`staleUnknownRecordRejected` は以前の不明記録を新たな不明の記録に使えない例。`noSendWithoutDecision` は、外部の同一依頼関係と `FocusCoverage` を前提に、許可のない任意の有限履歴を対象とする。同一依頼の相関を供給する実装は #1193 に未接続。許可・返答が必ず起きるとは限らない。明確な送信前失敗は別問題。 |
+| `Agents.SendConsumesDecision` / `SuccessNeedsAttempt` | Agent 観測経路では送信が一回の LLM 呼び出しの判断を消費する。`independentContextsWitness` は出所付き通常文と構成された宛先・内容の対応を示す。元スレッドは任意であり、受領・出所照合は harness 全送信の gate ではない。成功は UDS queue 受付までで、処理完了ではない。 |
+| `UnknownIsReturned` / `UnknownDoesNotSettle` / `NoAutoReplayUnknown` | 不明観測は成功・失敗とせず異常な tool 結果を記録・返却し、不明試行の harness 自動再送を禁止する。`noAutoReplayInRun` はモデルの任意有限履歴を対象とする。`unknownThenNewCallWitness` は不明後の自動再送拒否と、新たな LLM 判断による同内容送信を対に示す。operator 相談は LLM の方針で、実行や必達を保証しない。 |
 | `RestartPreserves` | 保存済み本体と既読位置を保持し、一時状態を消す。pull と位置の保存記録は別で、既読はベストエフォート。`restartFacts` は一つの経路であり保存実装の保証ではない。`positionMayLag` は pull 時点で位置がまだ記録されていない例。 |
 
-inq-11/12 を踏まえ、from・to・内容の具体的な識別と結果・再試行の相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) へ分離した。不明の view は外部が選ぶ一つの依頼への射影で、`observeUnknown` もその依頼の観測に限る。送信の `focused` は外部から与えられる分類で、実際の同一依頼を漏らさず分類する `FocusCoverage` が必要。観測・許可と焦点の相関を正しく供給する実行層も未接続。`Request` の値はこの射影内の記録・許可の代表であり、同値の別依頼全体を停止・解除する規則ではない。別 thread や同一内容の一律拒否・重複排除は定めない。attempt の個別相関や同値の複数 occurrence を区別できず、実装での停止・解除を保証しない。
+[inq-13 の決定](https://github.com/otolab/agents-ensemble/issues/1188#issuecomment-7690860435) により、inq-5 の「operator の判断に戻す」は強制された許可 gate ではなく、保証しない LLM 方針に変更された。`autoReplayUnknown` は不明となった同じ試行を harness が新しい LLM 呼び出しなしに送り直す**試み**を表し、この事象は拒否する。実際の試行・結果・自動操作を正しくこの事象に対応付けることは外部責務であり、具体的な試行 ID と相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。`send` は新しい LLM 呼び出しからの送信として区別する。本文一致や元書き込み ID による拒否、重複排除、送信前の明確な失敗時の retry 方針は定めない。`lastUnknown` は一つの結果の観測であり、保存方式・複数試行の台帳ではない。
 
 ### 旧性質からの対応
 
 | 旧定理・性質 | 変更理由と核の移行先 |
 |---|---|
-| `sendRequiresRequest` / `SendRequiresRequest` | 構造化 Request の同値受領は通常文からの構成を拒むため置換。`sendRequiresOrigin` / `SendRequiresOrigin` は出所付き受領を要し、Agent の `operationSupported` と `independentContextsWitness` が判断した内容・宛先との対応と試行を示す。 |
-| `differentRequestRejected` | 対象・内容が異なること自体の一律拒否は不要な政策なので削除。受領していない出所の拒否は `unreceivedOriginRejected`、判断した送信先・内容との照合は Agent 層に残す。 |
-| `unknownBlocksSend` / `noSendWithoutDecision` | 全 thread の Request 値ロックを合意済みとしないため焦点付きの条件に変更。核は `UnknownBlocksSend` と、外部の同一依頼関係と `FocusCoverage` を前提とする `noSendWithoutDecision` に残す。相関は #1193 に未接続。 |
-| `unknownUntilDecision` / `unknownAcrossRun` | 定理は維持するが、保持する Request は注目中の一依頼の代表値であり、全体の識別・解除単位を規定しない。 |
+| `sendRequiresRequest` / `SendRequiresRequest`、`sendRequiresOrigin` / `SendRequiresOrigin` | 値の一致や元 thread の受領を harness の全送信条件にしないため削除。`independentContextsWitness` は出所付き受領から判断・送信までの観測経路として対応を残す。 |
+| `differentRequestRejected` / `unreceivedOriginRejected` | 内容の違いや未受領の出所による送信拒否を全体規則にしないため削除。Agent 経路の一呼び出しと判断の対応は `SendConsumesDecision` に残す。 |
+| `unknownBlocksSend` / `noSendWithoutDecision` / `FocusCoverage` | 新たな LLM 呼び出しまで止める条件を削除。核は不明試行の harness 自動再送に限定した `NoAutoReplayUnknown` / `noAutoReplayInRun` に移す。事象と実試行の相関は #1193 に未接続。 |
+| `unknownUntilDecision` / `unknownAcrossRun` / `retryNeedsUnknownRecord` | operator 許可までの全送信停止・スレッド記録の必須化を削除。不明の観測と異常結果の記録・返却は `UnknownIsReturned`、成功・失敗との分離は `UnknownDoesNotSettle` に残す。 |
+| `UnknownNeedsAttempt` / `UnknownRecordNeedsOrigin` / `SuccessNeedsAttempt` | 値の一致は個別試行の証拠ではないと限定し、元 thread を任意に変更。スレッドの不明記録は最新の異常結果に対応する任意操作。受付の意味は queue まで、試行相関は #1193 に未接続。 |
+| `focusedClassificationWitness` / `staleUnknownRecordRejected` / `unknownRestartWitness` | 上記 gate と許可の例を削除。`unknownThenNewCallWitness` に自動再送拒否と新判断の可能経路を対で示す。結果の実保存・停止後の相関復元は未接続。 |
 
-`distinctOriginsWitness` の不明後の二つの送信条件は、同じ値でも `focused` が真なら停止、偽なら条件を満たすという**別分岐**。偽の分類が実際に正しいことは例からは分からず、外部相関の責務が必要。
+`distinctOriginsWitness` の二つ目の送信と不明観測は同一中間状態からの別分岐であり、出所や内容の値で個別試行の同一性を決めない。
 
-`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の自動追記に向けた判断である。`selectRoute` は選択時の判断・参照元・宛先・内容を一つ保持し、`route` は一致する選択を使って消費する。別の選択で上書きでき、停止時には消える。この一枠はモデルの観測であり、実装のキューや同時処理数を定めない。選択後に試行へ至る進行は保証しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`pendingUnknown` と `unrecordedUnknown` は再送停止と記録の論理的責務であり、保存先・再開後の復元は未接続。例は明示的な再試行許可を含むが、同じ依頼の attempt ごとの区別、別の根拠による不明の解消、operator が再送しない判断を下す経路の詳細はモデル化していない。定義変更の競合、通知再送、ID・重複、保存 commit 点等は未決・未接続。
+`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の自動追記に向けた判断である。`selectRoute` は選択時の判断・参照元・宛先・内容を一つ保持し、`route` は一致する選択を使って消費する。別の選択で上書きでき、停止時には消える。この一枠はモデルの観測であり、実装のキューや同時処理数を定めない。選択後に試行へ至る進行は保証しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`lastUnknown` は異常結果の記録・返却の抽象観測で、`recordUnknown` によるスレッドへの追記は任意。返却後の LLM 入力提示は別段である。実際の結果・試行の相関、保存先・再開後の復元や遅延結果の処理は未接続。operator 相談や判断の意味的妥当性は保証しない。定義変更の競合、通知再送、ID・重複、保存 commit 点等は未決・未接続。
 
 ## 旧 Flow と batch recovery
 
