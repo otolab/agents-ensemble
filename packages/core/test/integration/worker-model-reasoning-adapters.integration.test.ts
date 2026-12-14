@@ -746,6 +746,7 @@ describe.skipIf(process.platform === 'win32')(
           'Adapter cwd template: cwd-argument',
         );
 
+        // The fixture names predate --approve: this cwd is now trusted by the builtin wrapper.
         const untrustedCwd = join(repoRoot, 'untrusted-worker');
         const untrustedProjectExtensionMarker = join(
           tempRoot,
@@ -797,7 +798,7 @@ describe.skipIf(process.platform === 'win32')(
               'untrusted-project-skill',
               'SKILL.md',
             ),
-            '---\nname: untrusted-project-skill\ndescription: should stay untrusted\n---\nUntrusted project skill',
+            '---\nname: untrusted-project-skill\ndescription: project skill requiring trust\n---\nProject skill',
           ),
           writeFile(
             join(
@@ -837,11 +838,11 @@ describe.skipIf(process.platform === 'win32')(
               notification.update?.sessionUpdate ===
                 'available_commands_update',
           )?.update?.availableCommands?.map((command) => command.name) ?? [];
-        expect(untrustedCommandNames).not.toContain('untrusted-project-prompt');
-        expect(untrustedCommandNames).not.toContain(
+        expect(untrustedCommandNames).toContain('untrusted-project-prompt');
+        expect(untrustedCommandNames).toContain(
           'skill:untrusted-project-skill',
         );
-        expect(untrustedCommandNames).not.toContain(
+        expect(untrustedCommandNames).toContain(
           'skill:trusted-ancestor-skill',
         );
         await client.peer.request('session/prompt', {
@@ -854,9 +855,15 @@ describe.skipIf(process.platform === 'win32')(
         expect(JSON.stringify(modelRequestBodies[3])).toContain(
           'Untrusted cwd adapter command',
         );
+        await client.peer.request('session/prompt', {
+          sessionId: untrustedSession.sessionId,
+          prompt: [{ type: 'text', text: '/untrusted-project-prompt' }],
+        });
+        await vi.waitFor(() => expect(modelRequestBodies).toHaveLength(5));
+        expect(JSON.stringify(modelRequestBodies[4])).toContain('Untrusted SDK prompt');
         await expect(
           readFile(untrustedProjectExtensionMarker, 'utf8'),
-        ).rejects.toMatchObject({ code: 'ENOENT' });
+        ).resolves.toBe('loaded');
         expect(runtimeEnv.HOME).not.toBe(acpHome);
         expect(runtimeEnv.ENSEMBLE_PI_CLI_HOME).toBe(acpHome);
         expect(runtimeEnv.PI_CODING_AGENT_DIR).toBe(agentDir);

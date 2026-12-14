@@ -138,13 +138,15 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     { name: 'session approval', tool: 'bash', policy: { '*': 'ask' }, response: 'session', expectedRequests: 1, ran: true },
     { name: 'cancelled', tool: 'bash', policy: { '*': 'ask' }, response: 'cancelled', expectedRequests: 1, ran: false },
     { name: 'unknown option', tool: 'bash', policy: { '*': 'ask' }, response: 'unknown', expectedRequests: 1, ran: false },
+    { name: 'project write allow overrides global ask', tool: 'write', policy: null, projectPolicy: { write: 'allow' }, response: 'deny', expectedRequests: 0, ran: true },
     { name: 'write ask allow', tool: 'write', policy: null, response: 'allow', expectedRequests: 1, ran: true },
     { name: 'write ask deny', tool: 'write', policy: null, response: 'deny', expectedRequests: 1, ran: false },
     { name: 'edit ask allow', tool: 'edit', policy: null, response: 'allow', expectedRequests: 1, ran: true },
     { name: 'edit ask deny', tool: 'edit', policy: null, response: 'deny', expectedRequests: 1, ran: false },
     { name: 'tool deny', tool: 'write', policy: { '*': 'allow', write: 'deny' }, response: 'deny', expectedRequests: 0, ran: false },
     { name: 'bash deny', tool: 'bash', policy: { '*': 'allow', bash: { '*': 'deny' } }, response: 'deny', expectedRequests: 0, ran: false },
-  ])('$name preserves the permission decision and file side effect', async ({ tool, policy, response, expectedRequests, ran }) => {
+  ])('$name preserves the permission decision and file side effect', async (scenario) => {
+    const { tool, policy, response, expectedRequests, ran } = scenario;
     root = await mkdtemp(join(tmpdir(), 'ensemble-pi-permission-integration-'));
     const cwd = join(root, 'work');
     const agentDir = join(root, 'agent');
@@ -154,6 +156,11 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     const policyPath = join(agentDir, 'extensions/pi-permission-system/config.json');
     if (policy !== null) {
       await writeFile(policyPath, typeof policy === 'string' ? policy : JSON.stringify({ permission: policy }));
+    }
+    if ('projectPolicy' in scenario) {
+      const projectDir = join(cwd, '.pi/extensions/pi-permission-system');
+      await mkdir(projectDir, { recursive: true });
+      await writeFile(join(projectDir, 'config.json'), JSON.stringify({ permission: scenario.projectPolicy }));
     }
     let requestCount = 0;
     const command = 'printf fixture-marker > marker.txt';

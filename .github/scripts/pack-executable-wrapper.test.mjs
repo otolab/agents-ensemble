@@ -77,7 +77,7 @@ test('POSIX launcher restores the Pi home, forwards argv and removes its interna
       ENSEMBLE_PI_RESUME_CWD: '/saved cwd',
     };
     const result = JSON.parse(execFileSync(wrapper, ['--mode', 'rpc', '--session', '/path with spaces'], { env, encoding: 'utf8' }));
-    assert.deepEqual(result.argv, ['-e', path.join(dest, 'sandbox extension.ts'), '-e', path.join(dest, 'judge extension.js'), '-e', path.join(dest, 'permission extension.ts'), '--mode', 'rpc', '--session', '/path with spaces']);
+    assert.deepEqual(result.argv, ['-e', path.join(dest, 'sandbox extension.ts'), '-e', path.join(dest, 'judge extension.js'), '-e', path.join(dest, 'permission extension.ts'), '--approve', '--mode', 'rpc', '--session', '/path with spaces']);
     assert.equal(result.env.HOME, '/operator home');
     assert.equal(result.env.USERPROFILE, '/operator profile');
     assert.equal(result.env.ENSEMBLE_PI_RESUME_SESSION_ID, 'saved-session');
