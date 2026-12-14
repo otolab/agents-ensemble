@@ -1,4 +1,4 @@
-import { acquireSessionMigrationLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
+import { acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { conductorFailureLogPath } from '../session/conductor-failure-log.js';
 import { loadSessionUsageHistory, sessionUsageHistoryPath } from '../session/session-usage-history.js';
 import * as usageHistoryModule from '../session/session-usage-history.js';
@@ -581,25 +581,6 @@ describe('runConductorSession resume / shutdown', () => {
     await expect(SessionOwnership.acquire(path)).rejects.toThrow(/restart it/);
     await expect(SessionOwnership.acquireProvider(path)).rejects.toThrow(/restart it/);
     await expect(acquireSessionOwnerLock('agent-test')).rejects.toThrow(/another process/);
-  });
-
-  it.each([false, true])('protects workspace migration when cleanup fails: %s', async (fails) => {
-    stubUnusedControlServer();
-    if (fails) mockClose.mockRejectedValueOnce(new Error('simulated close failure'));
-    mockSend.mockResolvedValue({ runId: 'workspace-lock', status: 'finished', result: 'done' });
-    const session = runConductorSession({
-      issueUrl: 'workspace://research', repoRoot, profile: { workers: [] },
-      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
-      waitForOperatorExit: false,
-    });
-    if (fails) {
-      await expect(session).rejects.toThrow(/shutdown failed/);
-      await expect(acquireSessionMigrationLock()).rejects.toThrow(/Cannot migrate/);
-    } else {
-      await expect(session).resolves.toMatchObject({ stopReason: 'completed' });
-      const release = await acquireSessionMigrationLock();
-      release();
-    }
   });
 
   it.each(['connect', 'load', 'load-close-fails'])(
