@@ -544,7 +544,7 @@ describe('runOperatorAgent', () => {
     };
     const agent = new PiConductorAgent(
       session as never, {} as never, {} as never, {} as never, { value: '' },
-      'pi-test', 'model-test', {} as never, { enabled: false } as never,
+      'pi-test', 'model-test', { enabled: false } as never,
       {} as never, false, false,
     );
     const run = runOperatorAgent({ repoRoot: fixture.repoRoot }, { stdin: input, stdout: output, agentFactory: {
@@ -1292,7 +1292,7 @@ function createScriptedPiAgent(
   };
   const agent = new PiConductorAgent(
     session as never, {} as never, {} as never, {} as never, { value: '' },
-    'operator-agent-id', 'smoke-model', {}, { enabled: false }, { active: false },
+    'operator-agent-id', 'smoke-model', { enabled: false }, { active: false },
     false, false, undefined, undefined, options.onRetryEvent, options.onCompactionEvent,
   );
   const send = agent.send.bind(agent);

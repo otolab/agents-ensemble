@@ -416,7 +416,12 @@ describe('shared mcp.json backend path', () => {
     session.dispose();
   });
 
-  it('fails Pi conductor startup with the official MCP connection error', async () => {
+  it.each([
+    { transport: 'stdio', direct: false },
+    { transport: 'http', direct: false },
+    { transport: 'stdio', direct: true },
+    { transport: 'http', direct: true },
+  ])('continues Pi startup and send after $transport failure (direct=$direct)', async ({ transport, direct }) => {
     const cwd = await mkdtemp(join(tmpdir(), 'mcp-pi-unreachable-'));
     const home = join(cwd, 'isolated-home');
     const agentDir = join(cwd, 'pi-agent');
@@ -436,51 +441,49 @@ describe('shared mcp.json backend path', () => {
           fixture: {
             api: 'openai-completions',
             baseUrl: 'http://127.0.0.1:1/v1',
+            apiKey: 'fixture-api-key',
             models: [{ id: 'fixture-model', name: 'Fixture model' }],
           },
         },
       }),
     );
 
-    await expect(
-      PiConductorAgent.create({
-        cwd,
-        issueUrl: 'https://github.com/org/repo/issues/1',
-        pi: { agentDir },
-        modelId: 'fixture/fixture-model',
-        systemPrompt: 'fixture system prompt',
-        builtinTools: false,
-        mcpServers: {
-          unreachable: {
-            type: 'stdio',
-            command: process.execPath,
-            args: ['-e', 'process.exit(17)'],
-          },
-        },
-      }),
-    ).rejects.toThrow(/Pi MCP startup failed|MCP server "unreachable".*failed to connect/i);
-
-    await expect(
-      PiConductorAgent.create({
-        cwd,
-        issueUrl: 'https://github.com/org/repo/issues/1',
-        pi: { agentDir },
-        modelId: 'fixture/fixture-model',
-        systemPrompt: 'fixture system prompt',
-        builtinTools: false,
-        mcpServers: {
-          'unreachable-http': {
-            type: 'http',
-            url: 'http://127.0.0.1:1/mcp',
-          },
-        },
-      }),
-    ).rejects.toThrow(
-      /Pi MCP startup failed|MCP server "unreachable-http".*failed to connect/i,
-    );
-
-    await expect(access(join(home, '.pi', 'agent'))).rejects.toMatchObject({
-      code: 'ENOENT',
+    const warnings: string[] = [];
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes('/v1/chat/completions')) return originalFetch(input, init);
+      return new Response([
+        'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":"fixture response"},"finish_reason":null}]}\n\n',
+        'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const definitions = transport === 'stdio'
+      ? { unreachable: { type: 'stdio' as const, command: process.execPath, args: ['-e', 'process.exit(17)'] } }
+      : { unreachable: { type: 'http' as const, url: 'http://127.0.0.1:1/mcp' } };
+    await mkdir(join(cwd, '.agents'), { recursive: true });
+    await writeFile(join(cwd, '.agents', 'mcp.json'), JSON.stringify({ mcpServers: definitions }));
+    const mcpServers = await resolveConductorMcpServers(cwd, ['unreachable'], {
+      userEnsembleRoot: join(cwd, '.ensemble'),
     });
-  });
+    const agent = await PiConductorAgent.create({
+      cwd,
+      issueUrl: 'https://github.com/org/repo/issues/1',
+      pi: { agentDir },
+      modelId: 'fixture/fixture-model',
+      systemPrompt: 'fixture system prompt',
+      builtinTools: false,
+      ...(direct ? { operatorPiMcpMode: 'direct' as const } : {}),
+      mcpServers,
+      onWarning: (warning) => warnings.push(warning),
+    });
+    try {
+      await vi.waitFor(() => expect(warnings.join('\n')).toMatch(/unreachable: failed: .+/), { timeout: 10_000 });
+      await expect(agent.send('hello')).resolves.toMatchObject({ status: 'finished', result: 'fixture response' });
+      expect(warnings.join('\n')).not.toContain('fixture-api-key');
+    } finally {
+      await agent.close();
+    }
+    await expect(access(join(home, '.pi', 'agent'))).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 20_000);
 });

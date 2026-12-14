@@ -41,6 +41,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { estimateAgentMessageTokens } from '../token-estimation.js';
+import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
@@ -109,10 +110,6 @@ interface PiSendState {
   finalMessage?: AssistantMessage;
   usage?: ConductorTokenUsage;
   history?: ConductorSendCallbacks['history'];
-}
-
-interface PiMcpStartupState {
-  error?: string;
 }
 
 interface PiMcpLifecycleState {
@@ -391,7 +388,6 @@ export class PiConductorAgent implements ConductorAgent {
     private readonly systemPromptRef: { value: string },
     public readonly agentId: string,
     private readonly modelId: string,
-    private readonly mcpStartupState: PiMcpStartupState,
     private readonly mcpLifecycleState: PiMcpLifecycleState,
     private readonly commandAuthRequestGate: PiCommandAuthRequestGate,
     private readonly piSkills: boolean,
@@ -428,17 +424,6 @@ export class PiConductorAgent implements ConductorAgent {
         runId,
         status: 'error',
         error: { message: 'Pi conductor agent is closed.' },
-      };
-    }
-    if (this.mcpStartupState.error) {
-      return {
-        runId,
-        status: 'error',
-        error: {
-          message: this.mcpStartupState.error,
-          code: 'MCP_CONNECTION_FAILED',
-        },
-        modelId: this.modelId,
       };
     }
     if (this.activeSend) {
@@ -1255,6 +1240,12 @@ async function createPiConductorSessionLocked(
     reminderState = states.get(agentId) ?? createWorkUnitReminderState();
     states.set(agentId, reminderState);
   }
+  const warnMcp = createPiMcpWarningReporter(options);
+  const onMcpExtensionError = (error: { extensionPath: string; event: string; error: string }) => {
+    if (error.extensionPath.includes('mcp')) {
+      warnMcp(`Pi MCP extension failed during ${error.event}: ${error.error}`);
+    }
+  };
   const resourceLoaderOptions = {
     cwd: options.cwd,
     agentDir: authContext.agentDir,
@@ -1312,13 +1303,11 @@ async function createPiConductorSessionLocked(
                       sessionStartEvent: { type: 'session_start', reason: 'fork', previousSessionFile: main.sessionFile },
                     });
                     try {
-                      const startup: PiMcpStartupState = {};
                       await fork.bindExtensions({
-                        mode: 'rpc', uiContext: createPiHeadlessExtensionUi(startup),
-                        onError: error => { if (error.extensionPath.includes('mcp')) startup.error = `Pi MCP extension failed during ${error.event}: ${error.error}`; },
+                        mode: 'rpc', uiContext: createPiHeadlessExtensionUi(warnMcp),
+                        onError: onMcpExtensionError,
                       });
-                      await observePiMcpStartup(fork, piInternalExtensions ? options.mcpServers : undefined, startup);
-                      if (startup.error) throw new Error(startup.error);
+                      await observePiMcpStartup(fork, piInternalExtensions ? options.mcpServers : undefined);
                       fork.setActiveToolsByName(main.getActiveToolNames());
                       return fork;
                     } catch (error) {
@@ -1354,7 +1343,6 @@ async function createPiConductorSessionLocked(
     } else {
       sessionManager = SessionManager.create(options.cwd, sessionDir, { id: agentId });
     }
-    const mcpStartupState: PiMcpStartupState = {};
     const result = await createAgentSession({
       ...sessionInputs,
       sessionManager,
@@ -1368,22 +1356,13 @@ async function createPiConductorSessionLocked(
     session = result.session;
     await session.bindExtensions({
       mode: 'rpc',
-      uiContext: createPiHeadlessExtensionUi(mcpStartupState),
-      onError: (error) => {
-        if (error.extensionPath.includes('mcp')) {
-          mcpStartupState.error =
-            `Pi MCP extension failed during ${error.event}: ${error.error}`;
-        }
-      },
+      uiContext: createPiHeadlessExtensionUi(warnMcp),
+      onError: onMcpExtensionError,
     });
     await observePiMcpStartup(
       session,
       piInternalExtensions ? options.mcpServers : undefined,
-      mcpStartupState,
     );
-    if (mcpStartupState.error) {
-      throw new Error(mcpStartupState.error);
-    }
     const agent = new PiConductorAgent(
       session,
       resources,
@@ -1392,7 +1371,6 @@ async function createPiConductorSessionLocked(
       systemPromptRef,
       agentId,
       resolved.modelId,
-      mcpStartupState,
       mcpLifecycleState,
       commandAuthRequestGate,
       piSkills,
@@ -1483,8 +1461,25 @@ function throwReloadFailure(
   throw new AggregateError(errors, 'Pi conductor session reload failed and the session was closed.');
 }
 
+function createPiMcpWarningReporter(options: ConductorAgentCreateOptions): (message: string) => void {
+  const names = Object.keys(options.mcpServers ?? {});
+  return (message) => {
+    const context = names.length ? ` (selected servers: ${JSON.stringify(names)})` : '';
+    const warning = escapeTerminalControlCharacters(`[mcp]${context} ${message}`, { preserveNewlines: true });
+    if (options.onWarning) {
+      try {
+        options.onWarning(warning);
+        return;
+      } catch {
+        // Fall back to the log; observational callbacks cannot stop the session.
+      }
+    }
+    try { console.warn(warning); } catch { /* Logging is observational too. */ }
+  };
+}
+
 function createPiHeadlessExtensionUi(
-  state: PiMcpStartupState,
+  warnMcp: (message: string) => void,
 ): ExtensionUIContext {
   return {
     select: async () => undefined,
@@ -1495,7 +1490,7 @@ function createPiHeadlessExtensionUi(
         message.startsWith('MCP failed to load:') ||
         (type === 'warning' && message.startsWith('MCP servers need attention:'))
       ) {
-        state.error = `Pi MCP startup failed: ${message}`;
+        warnMcp(message);
       }
     },
     onTerminalInput: () => () => {},
@@ -1527,13 +1522,12 @@ function createPiHeadlessExtensionUi(
 async function observePiMcpStartup(
   session: AgentSession,
   servers: McpServerConfigMap | undefined,
-  state: PiMcpStartupState,
 ): Promise<void> {
   const names = Object.keys(servers ?? {});
   if (names.length === 0 || typeof session.getAllTools !== 'function') return;
 
   const deadline = Date.now() + PI_MCP_STARTUP_OBSERVATION_MS;
-  while (Date.now() < deadline && !state.error) {
+  while (Date.now() < deadline) {
     const tools = session.getAllTools();
     if (
       names.every((name) => {

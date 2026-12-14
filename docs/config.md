@@ -259,7 +259,9 @@ Cursor SDK backend は SDK が受け付ける stdio / HTTP / SSE を使います
 
 Pi backend の operator-agent は、選択した各 server の MCP tool を [Pi 1.6.1 の MCP extension](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/mcp.md) の `direct` exposure で公開します。server が提示する tool は `mcp__<server>__<tool>` 名（名前の変換後に衝突または長さ制限がある場合は hash suffix 付き）でモデル向け tool declaration に載り、Pi の通常の tool call 経路で実行されます。server が提示する全 tool が対象なので、read-only が必要なら server 側の read-only mode と認証権限を設定してください。operator-agent の Pi 経路では Codemode extension を登録しないため、JavaScript 実行 tool と `models.*` API は利用できません。Pi の MCP `resources` は server が提供していれば `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` で公開されます。Pi 1.6.1 の MCP extension は MCP `prompts` を公開しません。Pi 1.6.0 では resume / reload 後に MCP extension の tool が失われる問題も修正されています。
 
-Pi は初回 prompt の前に direct tool server の接続を最大 10 秒待ちます。direct MCP text result が 20 KiB を超えると、Pi はモデル向け本文を中央で切り詰め、全体を一時ファイルに保存した path を結果へ含めます。operator-agent には一般的な filesystem reader がなく、workspace file tool も active profile workspace 内に限定されるため、その一時ファイルを必ず読み戻せるとは限りません。大きな結果は server 側で検索・ページングして取得してください。
+Pi backend は接続できない server があっても warning を出して起動・send を続けます。その server の tool は接続できるまで利用できません。未定義の選択名、未定義の環境変数、未対応の SSE などの設定エラーは起動を止めます。warning は Pi が接続試行の結果を通知した時点で記録されます。
+
+ensemble はセッション生成時に tool の登録を最大2秒観測します。これとは別に、Pi は初回 prompt の前に direct tool server の接続を最大10秒待ちます。direct MCP text result が 20 KiB を超えると、Pi はモデル向け本文を中央で切り詰め、全体を一時ファイルに保存した path を結果へ含めます。operator-agent には一般的な filesystem reader がなく、workspace file tool も active profile workspace 内に限定されるため、その一時ファイルを必ず読み戻せるとは限りません。大きな結果は server 側で検索・ページングして取得してください。
 
 MCP server は接続先の認証情報と server process / service が持つ権限で処理します。profile で選択した server の限定は server 単位で、Pi の direct exposure 自体は tool の副作用を制限せず、workspace file tool の path 検査も MCP server には適用されません。ローカル stdio server は operator と同じ OS user で動き、HTTP server は渡された token の権限で操作します。MCP は一般的な OS sandbox ではないため、信頼できる server と最小権限の認証情報を選んでください。
 
@@ -889,7 +891,7 @@ conductor:
 
 `command` / `args` / `env` / `cwd` / `url` / `headers` / `auth` は harness 境界で Cursor 形式の placeholder を解決してから Pi 公式 extension に渡す。`${env:VAR}` は現在の process environment の値、`${workspaceFolder}` / `${workspaceFolderBasename}` は conductor の cwd へ変換し、値が見つからない placeholder は literal のまま渡さず明確なエラーにする。Pi 標準の `$VAR` / `${VAR}` は公式 resolver に委ねる。Pi は `stdio` と Streamable HTTP (`http`) をサポートするが、shared `mcp.json` の `sse` 定義は Pi 1.x ではサポートしないため、Pi conductor の起動時に明確なエラーにする。HTTP の `auth` (`CLIENT_ID` / `CLIENT_SECRET` / `scopes`) は Pi の MCP OAuth 設定へ渡され、認可フローと credential 保存は公式 extension が管理する。`.cursor/mcp.json` や `.pi/mcp.json` へのコピー・symlink、`settings.json` の書き換えは行わず、ACP worker にはこの設定を渡さない。MCP server tool は公式名 `mcp__<server>__<tool>`（長すぎる・衝突する場合は Pi の hash suffix）で公開される。resources がある場合は公式の `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` が提供される。`codemode` / `tool_search` の exposure は公式 extension の設定に従う。
 
-Pi backend は `@earendil-works/pi-coding-agent@1.6.1` の公式 MCP extension を使う。MCP 未設定時は extension に空の解決結果を渡し、conductor は harness tools と local extension tools だけで起動する。
+Pi backend は `@earendil-works/pi-coding-agent@1.6.1` の公式 MCP extension を使う。接続できない server があっても、server 名と理由を含む warning を出して起動・send を続ける。接続できない server の tool は利用できない。warning は Pi が接続試行の結果を通知した時点で記録される。一方、未定義の選択名、未定義の環境変数、未対応の SSE など、Pi に渡す前の設定エラーは起動を止める。セッション生成時には、初回 prompt に tool を揃えるため最大2秒登録を観測する。MCP 未設定時は extension に空の解決結果を渡し、conductor は harness tools と local extension tools だけで起動する。
 
 JSON が不正、または `mcpServers` / サーバー定義の形式が不正な場合は、そのファイルを `[mcp]` 警告とともにスキップする。もう一方の層が有効ならそちらは引き続き読み込み、両方をスキップした場合は MCP なしで起動する。MCP のホットリロードは行いません。実行中の session の設定を変更した場合、再開時は現在 clone の MCP config で復元を試み、backend が復元できない場合はその失敗を通知します。
 
