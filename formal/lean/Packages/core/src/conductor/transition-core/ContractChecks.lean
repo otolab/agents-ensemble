@@ -1148,13 +1148,35 @@ private def nestedCFinished := stepConductor nestedCInvoked.state (.sendResult 1
 #guard (stepConductor nestedCFinished.state (.batchSendRequested keyA 1003)).actions.isEmpty
 #guard (stepConductor nestedCFinished.state (.batchSendRequested keyB 1004)).actions.isEmpty
 
-/- normal 取消は閾値跨ぎの訂正を除き、旧 gate の寿命を独自に終わらせない。 -/
+/- normal 取消の寿命終了は、閾値非跨ぎや未計上でも対象 budget gate だけを除く。 -/
+private def normalOtherGates : List (InboxBudget.Gate Nat) :=
+  [⟨keyA, .size⟩, ⟨keyA, .ack⟩, ⟨keyA, .recovery⟩, ⟨keyB, .budget⟩]
 private def normalCancelWithGate := { nestedABegin.state with inbox :=
-  { nestedABegin.state.inbox with gates := [⟨keyA, .budget⟩] } }
+  { nestedABegin.state.inbox with gates := ⟨keyA, .budget⟩ :: normalOtherGates } }
 private def normalCancelledGate := stepConductor normalCancelWithGate (.interruptConfirmed keyA 1000 1 502)
-#guard normalCancelledGate.state.inbox.gates == [⟨keyA, .budget⟩]
+#guard normalCancelledGate.state.inbox.gates == normalOtherGates
+#guard InboxBudget.budgetLookup normalCancelWithGate.inbox.budget keyA == 1
+#guard InboxBudget.budgetLookup normalCancelledGate.state.inbox.budget keyA == 0
+#guard normalCancelledGate.inboxEffects.map (·.kind) == ["interrupted"]
 #guard (normalCancelledGate.state.inbox.batches.find? (fun b => b.id == keyA)).isNone
-#guard (stepConductor normalCancelledGate.state (.dispatchCommit 110 0 true none)).dispatchSelection.isNone
+#guard (stepConductor normalCancelWithGate (.interruptConfirmed keyB 1000 1 502)).state.inbox == normalCancelWithGate.inbox
+#guard (stepConductor normalCancelWithGate (.interruptConfirmed keyA 1001 1 502)).state.inbox == normalCancelWithGate.inbox
+#guard (stepConductor normalCancelWithGate (.interruptConfirmed keyA 1000 2 502)).state.inbox == normalCancelWithGate.inbox
+#guard (stepConductor normalCancelWithGate (.interruptConfirmed keyA 1000 1 503)).state.inbox == normalCancelWithGate.inbox
+private def normalStale := { normalCancelWithGate with inbox :=
+  (InboxBudget.resetBatchBudget (normalCancelWithGate.inbox.view true) keyA).core }
+#guard normalStale.inbox.gates.contains ⟨keyA, .budget⟩
+#guard (stepConductor normalStale (.interruptConfirmed keyA 1000 1 502)).state.inbox == normalStale.inbox
+private def normalUnchargedArrival := stepConductor nestedAStart.state (.queueArrival nestedB (fixturePayload 602) false)
+private def normalUnchargedBegin := stepConductor normalUnchargedArrival.state (.interruptBegin keyA 1000 1 502)
+private def normalUnchargedGated := { normalUnchargedBegin.state with inbox :=
+  { normalUnchargedBegin.state.inbox with gates := ⟨keyA, .budget⟩ :: normalOtherGates } }
+private def normalUnchargedDone := stepConductor normalUnchargedGated (.interruptConfirmed keyA 1000 1 502)
+#guard normalUnchargedBegin.state.pendingCancel.isSome
+#guard normalUnchargedDone.state.inbox.gates == normalOtherGates
+#guard normalUnchargedDone.state.inbox.budget == normalUnchargedGated.inbox.budget
+#guard normalUnchargedDone.state.inbox.charges == normalUnchargedGated.inbox.charges
+#guard (normalUnchargedDone.state.inbox.batches.find? (fun b => b.id == keyA)).isNone
 private def ordinaryHoldDuringCancel := { nestedABegin.state with hold := { nestedABegin.state.hold with enabled := true } }
 private def cancelledWithOrdinaryHold := stepConductor ordinaryHoldDuringCancel (.interruptConfirmed keyA 1000 1 502)
 #guard cancelledWithOrdinaryHold.state.hold.enabled

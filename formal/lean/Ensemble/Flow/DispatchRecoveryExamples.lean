@@ -64,7 +64,7 @@ theorem cancellationTerminates : CancelTermination cancellation := by
   intro s t batch attempt interrupt ev h
   rcases h with ⟨rfl, he, rfl⟩
   cases he
-  refine ⟨by decide, rfl, rfl, sending, cancelled, rfl, rfl, ?_, ?_⟩
+  refine ⟨rfl, rfl, sending, cancelled, rfl, rfl, ?_, by decide, ?_⟩
   · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
   · decide
 
@@ -89,15 +89,56 @@ theorem cancellationAgentRecord : AgentResultRecord cancellation := by
   subst t
   rfl
 
-/- normal 取消で閾値跨ぎがなければ、未決の gate 寿命を新たに解除しない。 -/
+/- normal 取消の寿命終了は未計上・非閾値跨ぎでも対象 gate だけを除く。 -/
+private def normalSending : Batch := { sending with scope := .normal }
+private def normalCancelled : Batch := { cancelled with scope := .normal, disposition := .completed }
 private def normalBefore : View := { before with
-  batches := [{ sending with scope := .normal }], budget := [(1, 1)], gates := [.budget 1] }
+  batches := [normalSending], budget := [(1, 1), (2, 4)],
+  gates := [.budget 1, .budget 2, .other 7, .ack 3, .recoveryExclusive 3] }
 private def normalAfter : View := { normalBefore with
-  batches := [{ cancelled with scope := .normal, disposition := .completed }], lease := none,
+  batches := [normalCancelled], lease := none,
+  gates := [.budget 2, .other 7, .ack 3, .recoveryExclusive 3],
   observations := [.sendResult 1 101 .cancelled] }
 private def uncharged : ChargeEvidence := ⟨1, 101, 1, .uncharged, 3, false⟩
-example : InterruptBudgetCorrection normalBefore normalAfter 1 101 uncharged := by decide
-example : Gate.budget 1 ∈ normalAfter.gates := by decide
+private def normalCancellation : Transition := single normalBefore (.interruptConfirmed 1 101 20 uncharged) normalAfter
+example : InterruptBudgetCorrection normalBefore normalAfter 1 101 uncharged true := by decide
+example : ¬ InterruptBudgetCorrection normalBefore normalAfter 1 101 uncharged := by decide
+example : NormalCancelEvidence normalBefore normalAfter 1 101 20 := by
+  refine ⟨by decide, by decide, rfl, normalSending, normalCancelled, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+example : ¬ NormalCancelEvidence normalBefore normalAfter 1 102 20 := by
+  intro h
+  have request := h.1
+  simp [normalBefore, before] at request
+example : ¬ NormalCancelEvidence normalBefore normalAfter 1 101 21 := by
+  intro h
+  have request := h.1
+  simp [normalBefore, before] at request
+example : CancelTermination normalCancellation := by
+  intro s t batch attempt interrupt ev h
+  rcases h with ⟨rfl, he, rfl⟩
+  cases he
+  refine ⟨rfl, rfl, normalSending, normalCancelled, rfl, rfl, ?_, by decide, ?_⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+private def normalChargedBefore : View := { normalBefore with budget := [(1, 4), (2, 4)] }
+private def normalChargedAfter : View := { normalAfter with budget := [(1, 3), (2, 4)] }
+example : InterruptBudgetCorrection normalChargedBefore normalChargedAfter 1 101 charge true := by decide
+example : ¬ CrossedThreshold normalChargedBefore 1 charge := by decide
+example : normalAfter.gates = [.budget 2, .other 7, .ack 3, .recoveryExclusive 3] := rfl
+example : GateRemovalEvidence normalCancellation := by
+  intro s e t gate h present removed
+  rcases h with ⟨rfl, rfl, rfl⟩
+  have target : gate = .budget 1 := by
+    simp [normalBefore, normalAfter, before] at present removed
+    rcases present with target | target | target | target | target
+    · exact target
+    all_goals subst gate <;> contradiction
+  subst gate
+  right; right; right; right; right
+  refine ⟨101, 20, uncharged, rfl, rfl, rfl, ?_⟩
+  refine ⟨by decide, by decide, rfl, normalSending, normalCancelled, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, [], rfl, rfl⟩
 
 /- 取り消せなければ警告付き fallback。send の lease / hold / budget は維持する。 -/
 private def fallbackAfter : View := { before with

@@ -476,7 +476,8 @@ def stepDetailed {Id : Type} [BEq Id] (limit : { n : Nat // 0 < n })
               some (.interruptConfirmed b a generation)⟩
           else
             let next := removeBatchAndItems corrected b
-            ⟨next, [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt }] ++ notices,
+            ⟨{ next with gates := removeGate next.gates ⟨batch, .budget⟩ },
+              [{ kind := "interrupted", batch := batch, items := b.items, attempt := some attempt }] ++ notices,
               some (.interruptConfirmed b a generation)⟩
   | .preTransient id =>
       match findAttempt s id with

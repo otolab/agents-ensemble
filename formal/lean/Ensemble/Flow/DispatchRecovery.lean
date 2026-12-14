@@ -345,9 +345,10 @@ instance (s : View) (batch : BatchId) (ev : ChargeEvidence) : Decidable (Crossed
   infer_instance
 
 /-- 計上 owner の根拠を前提とする局所更新。根拠の生成・一回性はここでは証明しない。
-閾値を跨がない訂正だけでは gate を解除しない。別の停止理由の射影は別途必要。 -/
+閾値を跨がない訂正だけでは gate を解除しない。normal の寿命終了は別の根拠。
+別の停止理由の射影は別途必要。 -/
 def InterruptBudgetCorrection (s t : View) (batch : BatchId) (attempt : AttemptId)
-    (ev : ChargeEvidence) : Prop :=
+    (ev : ChargeEvidence) (normalEnds : Bool := false) : Prop :=
   ev.batch = batch ∧ ev.attempt = attempt ∧ 0 < ev.limit ∧
   (if ev.status = .charged then
     0 < budgetUnits s batch ∧
@@ -355,15 +356,15 @@ def InterruptBudgetCorrection (s t : View) (batch : BatchId) (attempt : AttemptI
         if entry.1 = batch then (batch, entry.2 - 1) else entry)
    else t.budget = s.budget) ∧
   (let withoutAck := fun gates => gates.filter (fun gate => decide (gate ≠ .ack batch))
-   if CrossedThreshold s batch ev then
+   if CrossedThreshold s batch ev ∨ normalEnds = true then
     withoutAck t.gates = withoutAck (s.gates.filter (fun gate => decide (gate ≠ .budget batch)))
    else withoutAck t.gates = withoutAck s.gates) ∧
   (CrossedThreshold s batch ev → ev.notified = true →
     .retryCorrectionRequested batch attempt ev.generation ∉ s.observations ∧
     .retryCorrectionRequested batch attempt ev.generation ∈ t.observations)
 
-instance (s t : View) (batch : BatchId) (attempt : AttemptId) (ev : ChargeEvidence) :
-    Decidable (InterruptBudgetCorrection s t batch attempt ev) := by
+instance (s t : View) (batch : BatchId) (attempt : AttemptId) (ev : ChargeEvidence)
+    (normalEnds : Bool) : Decidable (InterruptBudgetCorrection s t batch attempt ev normalEnds) := by
   unfold InterruptBudgetCorrection
   infer_instance
 
@@ -371,12 +372,13 @@ instance (s t : View) (batch : BatchId) (attempt : AttemptId) (ev : ChargeEviden
 計上訂正は対象 attempt と世代の owner 根拠を前提とし、通常 hold を変更しない。 -/
 def CancelTermination (step : Transition) : Prop :=
   ∀ s t batch attempt interrupt ev, step s (.interruptConfirmed batch attempt interrupt ev) t →
-    InterruptBudgetCorrection s t batch attempt ev ∧ t.resetOperations = s.resetOperations ∧
-    t.dispatchHold = s.dispatchHold ∧
+    t.resetOperations = s.resetOperations ∧ t.dispatchHold = s.dispatchHold ∧
     ∃ before after, findBatch s batch = some before ∧ findBatch t batch = some after ∧
       RecordsResult before after attempt .cancelled ∧
+      InterruptBudgetCorrection s t batch attempt ev (before.scope == .normal) ∧
       (if before.scope = .durable then after.disposition = .ackWaiting ∧ .ack batch ∈ t.gates
-       else after.disposition = .completed)
+       else after.disposition = .completed ∧
+         t.gates = s.gates.filter (fun gate => decide (gate ≠ .budget batch)))
 
 /-!
 ### 短い整合更新中に受理した interrupt
@@ -847,6 +849,15 @@ def ExplicitReconnectReset (step : Transition) : Prop :=
       t.resetOperations = op :: s.resetOperations ∧
       t.budget = s.budget.map (fun entry => if entry.1 = batch then (batch, 0) else entry)
 
+/-- normal 取消による寿命終了の根拠。request と terminal 結果を対象に照合する。 -/
+def NormalCancelEvidence (s t : View) (batch : BatchId) (attempt : AttemptId)
+    (interrupt : EventId) : Prop :=
+  (batch, attempt, interrupt) ∈ s.interruptRequests ∧ interrupt ∉ s.fallbackNext ∧
+  s.lease = some (.send batch attempt) ∧
+  ∃ before after, findBatch s batch = some before ∧ before.scope = .normal ∧
+    before.disposition = .sending ∧ findBatch t batch = some after ∧
+    after.disposition = .completed ∧ RecordsResult before after attempt .cancelled
+
 /-- 明示的に表現する各 gate は、対応する事象に限って解除できる。
 別の関心事の `.other` gate はその管理側の解除確定を独立した証拠として受け入れる。 -/
 def GateRemovalEvidence (step : Transition) : Prop :=
@@ -856,7 +867,9 @@ def GateRemovalEvidence (step : Transition) : Prop :=
         e = .ackCommitted batch ∨ e = .discardCommitted batch ∨
         (∃ attempt interrupt ev, e = .interruptConfirmed batch attempt interrupt ev ∧
           ev.batch = batch ∧ ev.attempt = attempt ∧ CrossedThreshold s batch ev) ∨
-        (∃ attempt, e = .result batch attempt .finished ∧ NormalFinishEvidence s t batch attempt)
+        (∃ attempt, e = .result batch attempt .finished ∧ NormalFinishEvidence s t batch attempt) ∨
+        (∃ attempt interrupt ev, e = .interruptConfirmed batch attempt interrupt ev ∧
+          ev.batch = batch ∧ ev.attempt = attempt ∧ NormalCancelEvidence s t batch attempt interrupt)
     | .recoveryExclusive batch => e = .ackCommitted batch ∨ e = .discardCommitted batch
     | .ack batch => e = .ackCommitted batch
     | .other key => e = .externalGateCleared key

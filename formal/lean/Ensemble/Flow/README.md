@@ -37,7 +37,7 @@
 |---|---|
 | cancel の対象と終結 | `ResultCorrelation` / `CancelTermination` は対象 request・lease・未確定 attempt と terminal `cancelled` を照合し、budget 訂正と通常 hold の維持を要求する。durable は ack 待ちとなり、cancelled は finished と異なる。driver が照合済みの結果を供給することは前提。 |
 | 同じ batch の非再送 | `StartCorrelation` は同じ batch の取消観測後の再送を禁じ、`cancelledObservationBlocksStart` が一段の条件付き帰結を示す。`ObservationsPreserved` は履歴保持を別に要求する。cancelled を成功や failed に読み替えない。 |
-| 計上と停止 | `InterruptBudgetCorrection` / `GateRemovalEvidence` は当該 attempt の根拠付き訂正と閾値跨ぎの対象 gate 解除を表す。通常成功の `NormalFinishRelease`、他 gate / hold の独立性と `ExclusiveUntilAck` は別。残存 normal gate の寿命は [#1180 の確認待ち](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646792002)で、新たな取消解除根拠を仮定しない。 |
+| 計上と停止 | `InterruptBudgetCorrection` / `GateRemovalEvidence` は根拠付き訂正の閾値跨ぎと、[#1180 セッション inq-2](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684442582) の normal 照合済み取消による寿命終了を別の対象 budget gate 解除根拠として表す。通常成功の `NormalFinishRelease`、他 gate / hold の独立性と `ExclusiveUntilAck` は別。 |
 | durable ack | `FinishedAndAck` は通常完了および取消の ack 待ちと保存確認を区別し、`ackBlocksAllStarts` / `ExclusiveUntilAck` は独立した停止を保つ。保存成功や通知受領は仮定しない。 |
 | reconnect と lease | `ReconnectOperationCorrelation` / `ReconnectCorrelation`、`SendSettledLease`、`ExplicitReconnectReset` / `ReconnectIsolation` が相関・独立性を記す。send と reconnect の結果順を混同せず、未完了 operation へ lease を引き継ぐ。lower の `activeReconnectFirst` / `activeSendFirst` は両順序の有限例。 |
 | agent の直前結果 | `AgentResultRecord` は `succeeded` / `failed` / `unknown` の条件付き性質で、取消は状態を変えない。failed 以外からの reconnect 完了時は [#1180 の状態表補完確認待ち](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646969153)。正規下部 state の三状態接続は未完了。 |

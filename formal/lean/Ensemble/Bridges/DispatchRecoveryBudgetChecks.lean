@@ -283,4 +283,37 @@ private def upperRetainedAfter : View := { upperRetainedBefore with budget := [(
 #guard (ownerEvidence retainedHeld.state 8 46 2).map
   (fun ev => decide (InterruptBudgetCorrection upperRetainedBefore { upperRetainedAfter with gates := [] } 8 46 ev)) == some false
 
+/- normal explicit resend: 人工入力の内側受理情報を使った局所比較。外側 lease・因果の照合、
+   全 gate の射影や runtime 到達性は別である。別 workflow の key は同一視しない。 -/
+private def normalKey : InboxBudget.BatchKey Nat := ⟨.normal, 1⟩
+private def normalExplicit : InboxBudget.State Nat := {
+  items := [⟨10, true⟩]
+  batches := [{ id := normalKey, items := [10], exempt := true, phase := .sending, attempt := some ⟨20, .explicit, true, some 1⟩ }]
+  budget := [(normalKey, 3)]
+  generations := [(normalKey, 1)]
+  gates := [⟨normalKey, .budget⟩, ⟨normalKey, .size⟩, ⟨2, .budget⟩] }
+private def normalExplicitReceipt := InboxBudget.stepDetailed ⟨3, by decide⟩ normalExplicit
+  (.interruptConfirmed normalKey 20 1)
+#guard match normalExplicitReceipt.accepted with
+  | some (.interruptConfirmed b a 1) => b.id == normalKey && a.origin == .explicit && a.invoked
+  | _ => false
+#guard normalExplicitReceipt.state.budget == normalExplicit.budget
+#guard normalExplicitReceipt.state.charges == normalExplicit.charges
+#guard normalExplicitReceipt.state.gates == [⟨normalKey, .size⟩, ⟨2, .budget⟩]
+#guard normalExplicitReceipt.effects.map (·.kind) == ["interrupted"]
+private def normalUpperBefore : View := { upperEmpty with budget := [(1, 3)], gates := [.budget 1, .other 2] }
+private def normalUpperAfter : View := { normalUpperBefore with gates := [.other 2] }
+private def normalExplicitEvidence : Option ChargeEvidence :=
+  match normalExplicitReceipt.accepted with
+  | some (.interruptConfirmed b a gen) =>
+    if b.id == normalKey && a.origin == .explicit then some ⟨b.id.id, a.id, gen, .uncharged, 3, false⟩
+    else none
+  | _ => none
+#guard normalExplicitEvidence.map (fun ev => decide
+  (InterruptBudgetCorrection normalUpperBefore normalUpperAfter 1 20 ev true)) == some true
+#guard normalExplicitEvidence.map (fun ev => decide
+  (InterruptBudgetCorrection normalUpperBefore normalUpperAfter 1 20 ev)) == some false
+#guard (InboxBudget.stepDetailed ⟨3, by decide⟩ normalExplicit
+  (.interruptConfirmed normalKey 20 2)).state == normalExplicit
+
 end Ensemble.Bridges.DispatchRecoveryBudgetChecks

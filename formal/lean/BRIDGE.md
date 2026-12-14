@@ -14,7 +14,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 | 上部の規則 | 暫定判定 | 下部の対応と根拠 | 残る判断・未接続 |
 |---|---|---|---|
 | `InterruptedHeld` | 置換 | 照合済み cancelled は `CancelTermination` / `InterruptBudgetCorrection` で終結と計上訂正を表す。 | 対象と terminal 結果・計上根拠の実供給、上下の全射影は未接続。 |
-| `GateRemovalEvidence` | 維持・改訂 | 閾値跨ぎの対象 budget 訂正と normal の相関済み通常完了、ack / discard の根拠を区別する。 | 取消後に残る normal gate の寿命は #1180 の確認待ち。 |
+| `GateRemovalEvidence` | 維持・改訂 | 閾値跨ぎの対象 budget 訂正と normal の相関済み通常完了・照合済み取消による寿命終了、ack / discard の根拠を区別する。 | 根拠の実供給と上下の全射影は未接続。 |
 | `NormalFinishRelease` | 維持 | 相関済み normal finished は対象 budget gate のみ除き、budget・hold・他 gate を維持する。 | 上部 completed 履歴と下部 active batch 除去の射影は未接続。 |
 | `RestartRestoresSavedInterrupts` | 廃止 | interrupt 専用の保留・順序とその restart 復元は不要。 | unknown batch の部分入力組立は `TypedRestore` で別途維持し、全 phase の復元を保証しない。 |
 
@@ -80,13 +80,13 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-2：閾値訂正と独立 gate は維持
 
-既存の決定は、訂正によって閾値以上から未満に跨いだ場合だけ対象 budget gate を解除すること。`DispatchRecoveryBudgetChecks` は 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
+計上訂正による解除は、閾値以上から未満に跨いだ場合だけ。`DispatchRecoveryBudgetChecks` は durable の 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
 
-trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の再送は廃止した。別の問いである [#1180 の normal 取消後 gate の確認](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646792002) は未回答で、通常取消を独立した解除根拠には追加していない。既存 ADR 0101 の番号付き判断とは区別する。
+[#1180 セッション inq-2](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684442582) は別の寿命終了根拠として normal の照合済み取消で対象 budget gate を解除する。上部 `NormalCancelEvidence` / `CancelTermination` と下部 `InboxBudget.interruptConfirmed` はこれを表し、未計上・非閾値跨ぎでも他 gate を保つ。`DispatchRecoveryExamples`、`ContractChecks` と `DispatchRecoveryBudgetChecks` の有限例は局所条件・人工入力を示し、上下の全遷移の refinement や runtime 到達性・実際の照合供給を示さない。旧 #1172 の ADR 0101 番号付き判断とは区別する。trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の再送は廃止した。
 
 ### 裁定材料の補足
 
-- normal finished の gate 解除は相関済み通常完了を根拠とし、取消の計上訂正とは別。budget 値の reset は意味しない。
+- normal finished と照合済み cancelled の gate 解除はそれぞれ相関済み寿命終了を根拠とし、取消の計上訂正とは別。budget 値の reset は意味しない。
 - backend の前提は、入力を LLM 処理前に conductor の session log に記録し、cancel は LLM 処理だけを止めること。ensemble は send ごとに検証しない。provider の副作用や配送の完了は保証しない。
 - cancel API の正常 return だけは terminal 結果の証拠ではない。cancel 呼出し時の対象 attempt と terminal `cancelled` を照合する。driver の実供給は未接続。
 - 不完全な保存入力を完成済み snapshot とみなさない。既存 recovery inbox の process 内 Map / TTL は永続 snapshot ではない。
