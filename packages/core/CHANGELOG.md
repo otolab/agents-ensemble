@@ -1,5 +1,11 @@
 # @agents-ensemble/core
 
+## 0.29.5
+
+### Patch Changes
+
+- 4e4e6f1: Clarify Pi conductor history tool call shapes and provide actionable errors for empty cursors and conflicting range selections.
+
 ## 0.29.4
 
 ### Patch Changes
