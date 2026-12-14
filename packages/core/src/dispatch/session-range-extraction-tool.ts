@@ -76,12 +76,14 @@ export function createSessionRangeExtractionTool(options: {
   const tools: ConductorToolSet = {
     extract_session_range: {
       name: 'extract_session_range',
-      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using the configured model. Initial call: omit cursor and choose exactly one range: {workUnitStartEntryId: "unit-id", focus: "decisions"} OR {startEntryId: "first-id", endEntryId: "last-id", focus: "decisions"}. Optionally add snapshotId from list_work_units or read_session_range; omit it to open a new snapshot. All supplied strings must be non-blank; omit unused optional arguments rather than passing empty strings. Continuation or replay: {cursor: "returned-cursor"} only; do not repeat focus, selection, or snapshotId. Concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
+      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using the configured model. Initial call: omit cursor and choose exactly one range: {workUnitStartEntryId: "unit-id", focus: "decisions"} OR {startEntryId: "first-id", endEntryId: "last-id", focus: "decisions"}. Optionally add snapshotId from list_work_units or read_session_range; omit it to open a new snapshot. All supplied strings must be non-blank; omit unused optional arguments rather than passing empty strings. Continuation or replay: {cursor: "returned-cursor"} only; do not repeat focus, selection, or snapshotId. Do not modify the returned cursor. Concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         snapshotId: { type: 'string', description: 'Optional snapshot from list_work_units or read_session_range.' },
-        workUnitStartEntryId: { type: 'string' }, startEntryId: { type: 'string' }, endEntryId: { type: 'string' },
-        focus: { type: 'string', description: 'Natural-language perspective for extraction.' },
-        cursor: { type: 'string', description: 'Continuation or replay cursor; do not combine with other arguments.' },
+        workUnitStartEntryId: { type: 'string', description: 'Initial calls only. Work unit startEntryId; mutually exclusive with startEntryId and endEntryId.' },
+        startEntryId: { type: 'string', description: 'Initial calls only. Inclusive first entry ID; requires endEntryId and excludes workUnitStartEntryId.' },
+        endEntryId: { type: 'string', description: 'Initial calls only. Inclusive last entry ID; requires startEntryId and excludes workUnitStartEntryId.' },
+        focus: { type: 'string', description: 'Natural-language perspective for extraction. Required on initial calls; omit when using cursor.' },
+        cursor: { type: 'string', description: 'Non-blank cursor returned by this tool; pass it unchanged and alone. Omit on initial calls.' },
       } },
       async execute(args, signal) {
         assertOpen();
@@ -97,7 +99,7 @@ export function createSessionRangeExtractionTool(options: {
           if (args[key] !== undefined) string(args[key], key);
         }
         const hasUnit = args.workUnitStartEntryId !== undefined;
-        if (hasUnit ? args.startEntryId !== undefined || args.endEntryId !== undefined : args.startEntryId === undefined || args.endEntryId === undefined) throw new Error('Specify exactly one range: workUnitStartEntryId alone OR both startEntryId and endEntryId. Omit the unused selection arguments; initial extraction also requires focus.');
+        if (hasUnit ? args.startEntryId !== undefined || args.endEntryId !== undefined : args.startEntryId === undefined || args.endEntryId === undefined) throw new Error('Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId. Omit the unused selection arguments. Initial extraction also requires focus.');
         const selection: PiTranscriptSelection = hasUnit
           ? { kind: 'workUnit', startEntryId: string(args.workUnitStartEntryId, 'workUnitStartEntryId') }
           : { kind: 'entries', startEntryId: string(args.startEntryId, 'startEntryId'), endEntryId: string(args.endEntryId, 'endEntryId') };

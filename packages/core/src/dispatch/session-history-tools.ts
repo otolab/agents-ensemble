@@ -227,9 +227,9 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
         type: 'object', additionalProperties: false,
         properties: {
           snapshotId: { type: 'string', description: 'Snapshot returned by list_work_units; omit to open a new snapshot.' },
-          workUnitStartEntryId: { type: 'string', description: 'Work unit startEntryId from the list.' },
-          startEntryId: { type: 'string', description: 'Inclusive first entry ID.' },
-          endEntryId: { type: 'string', description: 'Inclusive last entry ID.' },
+          workUnitStartEntryId: { type: 'string', description: 'Initial calls only. Work unit startEntryId from the list; mutually exclusive with startEntryId and endEntryId.' },
+          startEntryId: { type: 'string', description: 'Initial calls only. Inclusive first entry ID; requires endEntryId and excludes workUnitStartEntryId.' },
+          endEntryId: { type: 'string', description: 'Initial calls only. Inclusive last entry ID; requires startEntryId and excludes workUnitStartEntryId.' },
           cursor: { type: 'string', description: 'Continuation cursor from read_session_range; do not combine with a selection or snapshotId.' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'Soft message count per core page, default 20, maximum 100.' },
         },
@@ -268,7 +268,7 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
           const hasStart = args.startEntryId !== undefined;
           const hasEnd = args.endEntryId !== undefined;
           if ((hasUnit && (hasStart || hasEnd)) || (!hasUnit && (!hasStart || !hasEnd))) {
-            throw new Error('Specify exactly one range: workUnitStartEntryId alone OR both startEntryId and endEntryId. Omit the unused selection arguments.');
+            throw new Error('Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId. Omit the unused selection arguments.');
           }
           const firstId = hasUnit
             ? requireString(args.workUnitStartEntryId, 'workUnitStartEntryId')

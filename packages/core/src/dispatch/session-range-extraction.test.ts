@@ -105,7 +105,15 @@ describe('session range extraction', () => {
     expect(tool.description).toContain('startEntryId');
     expect(tool.description).toContain('focus');
     expect(tool.description).toContain('Continuation or replay');
+    expect(tool.description).toContain('Do not modify the returned cursor.');
     expect(tool.inputSchema).not.toHaveProperty('required');
+    expect(tool.inputSchema.properties).toMatchObject({
+      workUnitStartEntryId: { description: expect.stringMatching(/Initial calls only.*startEntryId and endEntryId/) },
+      startEntryId: { description: expect.stringMatching(/Initial calls only.*requires endEntryId and excludes workUnitStartEntryId/) },
+      endEntryId: { description: expect.stringMatching(/Initial calls only.*requires startEntryId and excludes workUnitStartEntryId/) },
+      focus: { description: 'Natural-language perspective for extraction. Required on initial calls; omit when using cursor.' },
+      cursor: { description: 'Non-blank cursor returned by this tool; pass it unchanged and alone. Omit on initial calls.' },
+    });
     const initial = { startEntryId: 'end', endEntryId: 'end', focus: 'x' };
     for (const cursor of ['', '  ']) {
       await expect(tool.execute({ ...initial, cursor })).rejects.toThrow(/initial extraction omit cursor.*continuation or replay/i);
@@ -115,7 +123,7 @@ describe('session range extraction', () => {
       { workUnitStartEntryId: 'unit', startEntryId: 'end', endEntryId: 'end' },
       { startEntryId: 'end' }, { endEntryId: 'end' }, {},
     ]) {
-      await expect(tool.execute({ ...selection, focus: 'x' })).rejects.toThrow(/workUnitStartEntryId alone OR both startEntryId and endEntryId/);
+      await expect(tool.execute({ ...selection, focus: 'x' })).rejects.toThrow(/Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId.*Initial extraction also requires focus/);
     }
     for (const focus of [undefined, '', '  ']) {
       await expect(tool.execute({ ...initial, focus } as any)).rejects.toThrow(/focus must be a non-blank string/);

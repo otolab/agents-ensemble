@@ -223,7 +223,7 @@ describe('session history tools', () => {
     const read = tools.read_session_range!;
     await expect(read.execute({ snapshotId: list.snapshotId, workUnitStartEntryId: 'unknown' })).rejects.toThrow('work unit');
     await expect(read.execute({ snapshotId: list.snapshotId, startEntryId: 'end', endEntryId: 'u' })).rejects.toThrow('reversed');
-    await expect(read.execute({ startEntryId: 'u' })).rejects.toThrow('Specify exactly');
+    await expect(read.execute({ startEntryId: 'u' })).rejects.toThrow('Choose exactly one selection');
     await expect(read.execute({ startEntryId: 'u', endEntryId: 'end', limit: 0 })).rejects.toThrow('limit');
     await expect(read.execute({ cursor: 'bad' })).rejects.toThrow('cursor');
     const page = await invoke(read, { snapshotId: list.snapshotId, startEntryId: 'u', endEntryId: 'end', limit: 1 });
@@ -259,6 +259,11 @@ describe('session history tools', () => {
     expect(read.description).toContain('workUnitStartEntryId');
     expect(read.description).toContain('startEntryId');
     expect(read.description).toContain('Continuation');
+    expect(read.inputSchema.properties).toMatchObject({
+      workUnitStartEntryId: { description: expect.stringMatching(/Initial calls only.*startEntryId and endEntryId/) },
+      startEntryId: { description: expect.stringMatching(/Initial calls only.*requires endEntryId and excludes workUnitStartEntryId/) },
+      endEntryId: { description: expect.stringMatching(/Initial calls only.*requires startEntryId and excludes workUnitStartEntryId/) },
+    });
     for (const cursor of ['', '  ']) {
       await expect(list.execute({ cursor })).rejects.toThrow(/initial call omit cursor.*continuation/i);
       await expect(list.execute({ cursor, limit: 1 })).rejects.toThrow(/initial call omit cursor/i);
@@ -269,7 +274,7 @@ describe('session history tools', () => {
       { workUnitStartEntryId: 'r', startEntryId: 'u', endEntryId: 'end' },
       { startEntryId: 'u' }, { endEntryId: 'end' }, {},
     ]) {
-      await expect(read.execute(selection)).rejects.toThrow(/workUnitStartEntryId alone OR both startEntryId and endEntryId/);
+      await expect(read.execute(selection)).rejects.toThrow(/Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId/);
     }
     for (const key of ['workUnitStartEntryId', 'startEntryId', 'endEntryId', 'snapshotId']) {
       await expect(read.execute({ startEntryId: 'u', endEntryId: 'end', [key]: '' })).rejects.toThrow(new RegExp(`${key} must be a non-empty string.*omit`));
