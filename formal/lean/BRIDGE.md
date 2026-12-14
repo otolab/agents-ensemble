@@ -5,7 +5,7 @@
 
 ## スレッドを介した二者の対話（#1188 草案）
 
-上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) は新構成の性質文面であり、人のレビュー前の草案。詳細な対応と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) は operator-agent の構造の性質文面であり、人のレビュー前の草案。ユーザーと対話・判断する operator と、外部イベント源から届く情報を受動的に整理する assistant は共有スレッドを通じて対話し、operator の書き込みから assistant 宛ての内部通知が生成される。conductor は外部送信先であり、その内部状態や dispatch は上部の対象ではない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。二者を独立したプロセスやセッションとしては表さず、実装の構成・接続も保証しない。詳細な対応と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|

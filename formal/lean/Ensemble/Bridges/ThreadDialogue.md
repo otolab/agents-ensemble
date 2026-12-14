@@ -1,6 +1,8 @@
 # スレッドを介した対話と既存機能の接点（#1188 草案）
 
-上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は新しい二者とスレッドの意味上の view。下部は現行 operator-agent の局所同期判断であり、そのまま新構成の担い手に割り当てたものではない。ここでの対応は静的な照合候補で、上部への refinement や runtime の配送・保存の証明ではない。
+上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は新しい operator-agent の構造の意味上の view。ユーザーと対話・判断する operator と、外部イベント源から届く情報を受動的に整理する assistant が共有スレッドを介して対話し、operator の書き込みから assistant 宛ての内部通知が生成される。conductor は外部送信先であり、その内部状態や dispatch は上部の対象ではない。
+
+受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。二者を独立したプロセスやセッションとしては表さない。下部は現行 operator-agent の局所同期判断であり、そのまま新構成の担い手に割り当てたものではない。ここでの対応は静的な照合候補で、実装の構成・接続、上部への refinement や runtime の配送・保存の証明ではない。
 
 | 上部の関心 | 既存の下部・実装との接点 | 未接続と区別 |
 |---|---|---|
