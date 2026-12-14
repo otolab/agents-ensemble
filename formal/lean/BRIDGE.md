@@ -3,6 +3,20 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## スレッドを介した二者の対話（#1188 草案）
+
+上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) は新構成の性質文面であり、人のレビュー前の草案。詳細な対応と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+
+| 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
+|---|---|---|
+| assistant のイベント整理と記録 | selection core は外部が準備した候補位置の優先選択のみ | スレッドの意味判断、分割・統合、general への記録と保存は **unmapped**。選択は追記や配信を意味しない。 |
+| 通知・保留 | hold core は二つの gate と OR edge の局所判断 | 二者の担い手、書き込み通知と再通知は **unmapped**。現行 queue は report の移動と通知を担う。 |
+| watch ack | ack core は一回の ack の段階・retry 要求 | スレッド追記との相関・順序と停止後の回復は **unmapped**。ack は記録成功や conductor 回答の receipt ではない。 |
+| 依頼と conductor 送信 | 今回対象の下部契約なし。現行の通常 message と open question 回答には UDS 実装がある | 新しい assistant と依頼の対応・結果不明の記録と再送停止・復元は **unmapped**。契約がないことから既存実装の担い手不在を導かない。 |
+| スレッド・既読の保持、アーカイブ | 対応する下部契約なし | 保存・復元、general の常設・アーカイブ禁止、一覧・追記拒否は **unmapped**。新設計の実装の担い手は未確認。既読は best effort で配送・処理の証拠ではない。 |
+
+受信、追記、送信試行、結果不明、成功の観測を区別する。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
+
 ## #1172 の規則分類（#1180）
 
 ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則について、廃止・置換・維持と対応の限界を個別に記す。一般 trace、上下の refinement、実行時到達や保存完了の証明ではない。通常 queue / held / selection と interrupt 専用の保留・順序を混同しない。

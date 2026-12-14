@@ -15,6 +15,7 @@
 | [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 再起動後の batch recovery の抽象契約 |
 | [Ensemble/Bridges/Composition.md](Ensemble/Bridges/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
 | [Ensemble/Bridges/OperatorDispatch.md](Ensemble/Bridges/OperatorDispatch.md) | operator-agent の限定実行モデル |
+| [Ensemble/Bridges/ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) | 二者とスレッドの上部草案・既存機能の対応と未接続 |
 | [Ensemble/Bridges/DispatchMigration.md](Ensemble/Bridges/DispatchMigration.md) | dispatch モデルの移行記録と未接続 |
 | [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の草案と Flow 性質の対応 |
 
@@ -49,6 +50,8 @@
 |---|---|---|---|
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
+| `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | 二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
+| `ThreadDialogueAxioms.lean` | 上の定理の公理確認。`Ensemble.lean` から読まない | 後 | #1188 |
 | `ItemObservationAxioms.lean` | 上の例の公理確認。`Ensemble.lean` から読まない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
