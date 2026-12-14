@@ -1,5 +1,13 @@
 # @agents-ensemble/operator-agent
 
+## 0.9.6
+
+### Patch Changes
+
+- 779f32e: Pi backend の conductor と operator-agent が、選択した MCP server に接続できない場合も warning を出して動作を続けるようにしました。設定エラーは引き続き起動時に報告します。
+- Updated dependencies [779f32e]
+  - @agents-ensemble/core@0.29.6
+
 ## 0.9.5
 
 ### Patch Changes
