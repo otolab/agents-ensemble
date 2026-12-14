@@ -19,7 +19,7 @@
 
 builtin Pi worker は公開 `@otolab/pi-permission-system@46.1.1-otolab.0` を必ず読み込む（依存キーは `@gotgenes/pi-permission-system` の npm alias）。新規設定ではすべての tool が `ask` で、モデル判定の authorizer が chain に含まれる。judge の設定がない、または defer した場合など未解決の呼出しは拡張の確認（`select`）を経て conductor に届く。既存の permission 設定は上書きしない。
 
-builtin worker は `--approve` で起動 cwd の project 全体を trust する。許可設定は `<cwd>/.pi/extensions/pi-permission-system/config.json` と `config.local.json` からも読まれる。isolated Issue の通常の cwd は worktree であり、そこに checkout された `.pi/` が対象となる。未 commit の local 設定は元の repository から自動では入らない。trust は permission に限らず Pi settings、extension、`mcp.json`、sandbox approval などにも影響するため、project の設定や拡張を確認し、信頼できる repository で使用する。
+builtin worker は `--approve` で起動 cwd の project 全体を trust する。許可設定は `<cwd>/.pi/extensions/pi-permission-system/config.json` と `config.local.json` からも読まれる。isolated Issue の通常の cwd は worktree であり、そこに checkout された `.pi/` が対象となる。未 commit の local 設定は元の repository から自動では入らない。trust は permission に限らず Pi settings、prompt、skill、extension、`mcp.json`、sandbox approval などにも影響するため、project の設定や拡張を確認し、信頼できる repository で使用する。
 
 モデル設定・失敗時の挙動は [モデル判定](model-judge.md)、設定の優先順や project の扱いは [config.md](config.md) を参照する。
 
