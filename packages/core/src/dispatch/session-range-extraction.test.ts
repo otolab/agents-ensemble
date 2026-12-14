@@ -51,17 +51,26 @@ async function part(tool: any, args: any) {
 describe('session range extraction', () => {
   it('uses shared snapshots, splits a giant entry, validates refs, and replays bounded fragments without LLM calls', async () => {
     const history = createSessionHistoryTools({ openSnapshot: snapshot });
-    const list = await part(history.tools.list_work_units, {});
     const selected = model();
     const prepareModel = vi.fn(async () => ({ model: selected, close: async () => {} }));
     const extraction = createSessionRangeExtractionTool({ acquireSnapshot: history.acquireSnapshot, prepareModel });
     const tool = extraction.tools.extract_session_range!;
-    // Exercise the registered Pi adapter as well as continuation calls.
-    const piTool = toPiCodingAgentTools(extraction.tools)[0]!;
+    // Exercise listing, reading, extraction and continuation through the Pi adapter.
+    const piTools = toPiCodingAgentTools({ ...history.tools, ...extraction.tools });
+    const piCall = async (name: string, args: Record<string, any>) => {
+      const piTool = piTools.find((candidate) => candidate.name === name)!;
+      const output = await piTool.execute('call', args, undefined, undefined as never, undefined as never);
+      return JSON.parse(output.content[0]!.text!);
+    };
+    const list = await piCall('list_work_units', {});
+    const units = JSON.parse(list.fragment).units;
+    expect(units[0].startEntryId).toBe('unit');
+    const read = await piCall('read_session_range', { snapshotId: list.snapshotId, workUnitStartEntryId: units[0].startEntryId, limit: 1 });
+    const nextRead = await piCall('read_session_range', { cursor: read.cursor, limit: 1 });
+    expect(nextRead.snapshotId).toBe(list.snapshotId);
     expect(tool.inputSchema.properties).not.toHaveProperty('model');
     await expect(tool.execute({ startEntryId: 'end', endEntryId: 'end', focus: 'x', model: 'p/m' })).rejects.toThrow('Unknown argument: model');
-    const firstOutput = await piTool.execute('call', { snapshotId: list.snapshotId, workUnitStartEntryId: 'unit', focus: 'important decisions' }, undefined, undefined as never, undefined as never);
-    let current = JSON.parse(firstOutput.content[0]!.text!);
+    let current = await piCall('extract_session_range', { snapshotId: list.snapshotId, workUnitStartEntryId: units[0].startEntryId, focus: 'important decisions' });
     let text = '';
     let count = 0;
     const first = current;
@@ -70,7 +79,7 @@ describe('session range extraction', () => {
       expect(current.fragment).not.toMatch(/[\uD800-\uDBFF]$/u);
       text += current.fragment; count++;
       if (current.complete) break;
-      current = await part(tool, { cursor: current.cursor });
+      current = await piCall('extract_session_range', { cursor: current.cursor });
     }
     expect(count).toBeGreaterThan(1);
     const result = JSON.parse(text);
@@ -80,12 +89,57 @@ describe('session range extraction', () => {
     expect(result.findings.some((finding: any) => finding.entryIds.includes('huge'))).toBe(true);
     expect(selected.calls.mock.calls.length).toBeGreaterThan(1);
     const calls = selected.calls.mock.calls.length;
-    expect(await part(tool, { cursor: first.replayCursor })).toEqual(first);
+    expect(await piCall('extract_session_range', { cursor: first.replayCursor })).toEqual(first);
     const aborted = new AbortController(); aborted.abort();
     await expect(tool.execute({ cursor: first.replayCursor }, aborted.signal)).rejects.toThrow(/abort/i);
     expect(selected.calls.mock.calls.length).toBe(calls);
     expect(prepareModel).toHaveBeenCalledOnce();
     extraction.dispose(); history.dispose();
+  });
+  it('explains initial and continuation arguments without changing their meaning', async () => {
+    const selected = model(() => ({ findings: [] }));
+    const prepareModel = vi.fn(async () => ({ model: selected, close: async () => {} }));
+    const extraction = createSessionRangeExtractionTool({ acquireSnapshot, prepareModel });
+    const tool = extraction.tools.extract_session_range!;
+    expect(tool.description).toContain('workUnitStartEntryId');
+    expect(tool.description).toContain('startEntryId');
+    expect(tool.description).toContain('focus');
+    expect(tool.description).toContain('Continuation or replay');
+    expect(tool.description).toContain('Do not modify the returned cursor.');
+    expect(tool.inputSchema).not.toHaveProperty('required');
+    expect(tool.inputSchema.properties).toMatchObject({
+      workUnitStartEntryId: { description: expect.stringMatching(/Initial calls only.*startEntryId and endEntryId/) },
+      startEntryId: { description: expect.stringMatching(/Initial calls only.*requires endEntryId and excludes workUnitStartEntryId/) },
+      endEntryId: { description: expect.stringMatching(/Initial calls only.*requires startEntryId and excludes workUnitStartEntryId/) },
+      focus: { description: 'Natural-language perspective for extraction. Required on initial calls; omit when using cursor.' },
+      cursor: { description: 'Non-blank cursor returned by this tool; pass it unchanged and alone. Omit on initial calls.' },
+    });
+    const initial = { startEntryId: 'end', endEntryId: 'end', focus: 'x' };
+    for (const cursor of ['', '  ']) {
+      await expect(tool.execute({ ...initial, cursor })).rejects.toThrow(/initial extraction omit cursor.*continuation or replay/i);
+      await expect(tool.execute({ cursor })).rejects.toThrow(/initial extraction omit cursor/i);
+    }
+    for (const selection of [
+      { workUnitStartEntryId: 'unit', startEntryId: 'end', endEntryId: 'end' },
+      { startEntryId: 'end' }, { endEntryId: 'end' }, {},
+    ]) {
+      await expect(tool.execute({ ...selection, focus: 'x' })).rejects.toThrow(/Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId.*Initial extraction also requires focus/);
+    }
+    for (const focus of [undefined, '', '  ']) {
+      await expect(tool.execute({ ...initial, focus } as any)).rejects.toThrow(/focus must be a non-blank string/);
+    }
+    for (const key of ['workUnitStartEntryId', 'startEntryId', 'endEntryId', 'snapshotId']) {
+      for (const value of ['', '  ']) {
+        await expect(tool.execute({ ...initial, [key]: value })).rejects.toThrow(new RegExp(`${key} must be a non-blank string.*omit`));
+      }
+    }
+    expect(prepareModel).not.toHaveBeenCalled();
+    const first = await part(tool, initial);
+    await expect(tool.execute({ cursor: first.replayCursor, focus: 'x' })).rejects.toThrow(/only \{cursor/);
+    await expect(tool.execute({ cursor: ` ${first.replayCursor}` })).rejects.toThrow('Invalid extraction cursor');
+    expect(await part(tool, { cursor: first.replayCursor })).toEqual(first);
+    expect(prepareModel).toHaveBeenCalledOnce();
+    await extraction.dispose();
   });
   it('returns a new snapshot ID that can be used to read evidence back', async () => {
     const history = createSessionHistoryTools({ openSnapshot: snapshot });

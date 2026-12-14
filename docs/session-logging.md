@@ -309,7 +309,9 @@ Pi の Issue / run conductor は、最後の成功した開始宣言から `mess
 
 Pi conductor には `list_work_units` と `read_session_range` を公開します。Cursor conductor と worker の transcript は対象外です。`list_work_units` は作業単位を記録順に返し、`limit` は既定20・最大100件で一覧取得全体に固定されます。一覧は境界のない旧データでは空です。巨大な ID を含む一覧も取得できるよう、一覧ページも以下と同じ JSON 文字列断片で配送します。`pageComplete` まで結合して `JSON.parse` すると `units` が得られ、`listComplete` が false なら cursor を同ツールに渡すと次ページに進めます。
 
-一覧の `snapshotId` と要素の `startEntryId` を、それぞれ `read_session_range` の `snapshotId` と `workUnitStartEntryId` に渡すと、一覧と同じ snapshot の単位を取得できます。代わりに `startEntryId` / `endEntryId` の両方を指定すれば両端を含む entry 区間を読めます。最初の境界より前も指定できます。`snapshotId` を省略した新規範囲指定は新しい snapshot を開きます。未知の作業単位や entry、逆順、曖昧な toolCall ID はエラーになります。曖昧な場合も entry ID 指定は可能です。
+一覧の `snapshotId` と要素の `startEntryId` を、それぞれ `read_session_range` の `snapshotId` と `workUnitStartEntryId` に渡すと、一覧と同じ snapshot の単位を取得できます。代わりに `startEntryId` / `endEntryId` の両方を指定すれば両端を含む entry 区間を読めます。両方の指定方法を混ぜることはできません。最初の境界より前も指定できます。`snapshotId` を省略した新規範囲指定は新しい snapshot を開きます。未知の作業単位や entry、逆順、曖昧な toolCall ID はエラーになります。曖昧な場合も entry ID 指定は可能です。
+
+一覧・範囲とも初回は `cursor` を省略します。継続時は返された cursor を変更せずに渡し、範囲読取では `snapshotId` や範囲を再指定しません。空文字の cursor は省略扱いにはなりません。空文字または空白だけの cursor には修正方法を返します。使わない任意文字列も空文字にせず省略してください。範囲読取の entry ID は空文字を拒否しますが、空白だけの ID も含め、指定された文字列をそのまま使います。
 
 両ツールの応答は完成した一覧や messages ではなく、1ページを JSON にした **文字列断片** `fragment` です。`offset` / `endOffset` と `totalLength` の単位は JavaScript の UTF-16 code unit です。各ページで offset 0 から順に断片を結合し、`pageComplete: true` になったら `JSON.parse` します。範囲ページからは `messages`・`records`・範囲・診断を取り出せます。JSON escape の途中で分かれることもありますが、Unicode のサロゲートペアは分割しません。範囲の `pageComplete: true` でも `rangeComplete: false` なら cursor は次の core ページを指します。次ページの offset は0に戻ります。`rangeComplete: true` で範囲全体の終端です。
 
@@ -373,7 +375,7 @@ const { snapshotId: evidenceSnapshotId, logicalRange, actualRange, findings } = 
 // evidenceSnapshotId と entry ID を read_session_range に渡して読み戻せる。
 ```
 
-`focus` には「安全性の懸念と対応結果」「認証方式についての決定と未解決点」のように、取り出したい内容を自然文で具体的に指定します。entry ID はモデルが参照した入力片の存在を検証したもので、記述の正確さや意味的な根拠を保証するものではありません。
+初回は `cursor` を省略し、作業単位か entry ID の両端のどちらか一方と `focus` を指定します。`focus` には「安全性の懸念と対応結果」「認証方式についての決定と未解決点」のように、取り出したい内容を自然文で具体的に指定します。抽出の文字列引数は空文字や空白だけの値を受け付けません。使わない任意引数は省略してください。継続・再試行では返された cursor を変更せず、他の引数を付けずに渡します。entry ID はモデルが参照した入力片の存在を検証したもので、記述の正確さや意味的な根拠を保証するものではありません。
 
 作業単位の代わりに `startEntryId` と `endEntryId` を両方指定できます。`actualRange` は call/result を保つため `logicalRange` より広がることがあります。巨大な entry も含め、system instruction・focus・出力予約を考慮した推定 token 予算で分割し、各 chunk の自由文 findings を順に返します。各 finding は同じ chunk から検証した entry ID を少なくとも一つ持ちます。結果の `snapshotId` は入力で指定したもの、または新規に開いた snapshot の ID です（snapshot の失効・退避条件は上記と同じです）。意味的な重複排除や全体再要約は行いません。入力予算は共通 tokenizer の概算であり provider の厳密な tokenizer 上限を保証しません。context window / max output が不明・0・不足の場合は生成前にエラーです。`models.json` の custom model には両値を model 定義または `modelOverrides` で明示してください。
 

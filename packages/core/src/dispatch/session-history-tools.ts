@@ -174,7 +174,7 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
   const tools: ConductorToolSet = {
     list_work_units: {
       name: 'list_work_units',
-      description: 'List recorded Pi conductor work units as JSON string fragments in a fixed snapshot. Concatenate fragment in UTF-16 offset order until pageComplete, then JSON.parse it to recover units. Follow cursor until listComplete. Pass snapshotId and a unit startEntryId to read_session_range. limit is fixed for the whole list. Snapshots expire after 10 idle minutes or earlier on capacity eviction; start again if expired.',
+      description: 'List recorded Pi conductor work units as JSON string fragments in a fixed snapshot. Initial call: {} or {limit: 20}; omit cursor, not an empty string. Continuation: {cursor: "returned-cursor"}, optionally with the same limit as the initial call. Do not modify the returned cursor. Concatenate fragment in UTF-16 offset order until pageComplete, then JSON.parse it to recover units. Follow cursor until listComplete. Pass snapshotId and a unit startEntryId to read_session_range. limit is fixed for the whole list. Snapshots expire after 10 idle minutes or earlier on capacity eviction; start again if expired.',
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
@@ -190,7 +190,7 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
         let start = 0;
         let offset = 0;
         if (args.cursor !== undefined) {
-          const token = verify(requireString(args.cursor, 'cursor'));
+          const token = verify(requireHistoryCursor(args.cursor));
           if (token.kind !== 'list') throw new Error('list_work_units requires a list cursor.');
           id = token.snapshotId;
           state = get(id);
@@ -222,14 +222,14 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
     },
     read_session_range: {
       name: 'read_session_range',
-      description: 'Read recorded Pi conductor history in JSON string fragments, not complete messages. Start with snapshotId and workUnitStartEntryId from list_work_units, or inclusive startEntryId/endEntryId. Concatenate fragment in UTF-16 offset order until pageComplete, then JSON.parse it to recover messages, records and ranges. Follow cursor until rangeComplete. limit (default 20, max 100) is fixed for the entire range; omit it or repeat the same value with each cursor. Snapshots may expire or be evicted; restart the selection from a new snapshot. Raw history is not redacted.',
+      description: 'Read recorded Pi conductor history in JSON string fragments, not complete messages. Initial call: omit cursor and choose exactly one range: {workUnitStartEntryId: "unit-id"} OR {startEntryId: "first-id", endEntryId: "last-id"}. Optionally add snapshotId from list_work_units; omit it to open a new snapshot. Omit unused optional strings instead of passing empty strings; entry IDs are used as given, including whitespace. Continuation: {cursor: "returned-cursor"}, optionally with the same limit as the initial call; omit snapshotId and selection. Do not modify the returned cursor. Concatenate fragment in UTF-16 offset order until pageComplete, then JSON.parse it to recover messages, records and ranges. Follow cursor until rangeComplete. limit (default 20, max 100) is fixed for the entire range. Snapshots may expire or be evicted; restart the selection from a new snapshot. Raw history is not redacted.',
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
           snapshotId: { type: 'string', description: 'Snapshot returned by list_work_units; omit to open a new snapshot.' },
-          workUnitStartEntryId: { type: 'string', description: 'Work unit startEntryId from the list.' },
-          startEntryId: { type: 'string', description: 'Inclusive first entry ID.' },
-          endEntryId: { type: 'string', description: 'Inclusive last entry ID.' },
+          workUnitStartEntryId: { type: 'string', description: 'Initial calls only. Work unit startEntryId from the list; mutually exclusive with startEntryId and endEntryId.' },
+          startEntryId: { type: 'string', description: 'Initial calls only. Inclusive first entry ID; requires endEntryId and excludes workUnitStartEntryId.' },
+          endEntryId: { type: 'string', description: 'Initial calls only. Inclusive last entry ID; requires startEntryId and excludes workUnitStartEntryId.' },
           cursor: { type: 'string', description: 'Continuation cursor from read_session_range; do not combine with a selection or snapshotId.' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'Soft message count per core page, default 20, maximum 100.' },
         },
@@ -243,10 +243,11 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
         let offset = 0;
         let pageIndex = 0;
         if (args.cursor !== undefined) {
+          const cursor = requireHistoryCursor(args.cursor);
           if (args.snapshotId !== undefined || args.workUnitStartEntryId !== undefined || args.startEntryId !== undefined || args.endEntryId !== undefined) {
-            throw new Error('cursor cannot be combined with snapshotId or a selection.');
+            throw new Error('cursor cannot be combined with snapshotId or a selection. For an initial read omit cursor; for continuation pass only cursor and optionally the same limit as the initial call.');
           }
-          const token = verify(requireString(args.cursor, 'cursor'));
+          const token = verify(cursor);
           if (token.kind !== 'range') throw new Error('read_session_range requires a range cursor.');
           id = token.snapshotId;
           state = get(id);
@@ -260,11 +261,14 @@ export function createSessionHistoryTools(options: SessionHistoryToolsOptions): 
           }
         } else {
           limit = readLimit(args.limit);
+          for (const key of ['workUnitStartEntryId', 'startEntryId', 'endEntryId', 'snapshotId']) {
+            if (args[key] !== undefined) requireString(args[key], key);
+          }
           const hasUnit = args.workUnitStartEntryId !== undefined;
           const hasStart = args.startEntryId !== undefined;
           const hasEnd = args.endEntryId !== undefined;
           if ((hasUnit && (hasStart || hasEnd)) || (!hasUnit && (!hasStart || !hasEnd))) {
-            throw new Error('Specify exactly one workUnitStartEntryId or both startEntryId and endEntryId.');
+            throw new Error('Choose exactly one selection: workUnitStartEntryId OR both startEntryId and endEntryId. Omit the unused selection arguments.');
           }
           const firstId = hasUnit
             ? requireString(args.workUnitStartEntryId, 'workUnitStartEntryId')
@@ -327,7 +331,13 @@ function fits(text: string): boolean {
 function isHighSurrogate(value: number): boolean { return value >= 0xd800 && value <= 0xdbff; }
 function isLowSurrogate(value: number): boolean { return value >= 0xdc00 && value <= 0xdfff; }
 function requireString(value: ConductorJsonValue | undefined, name: string): string {
-  if (typeof value !== 'string' || value.length === 0) throw new Error(`${name} must be a non-empty string.`);
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${name} must be a non-empty string. Provide a value, or omit it if optional.`);
+  return value;
+}
+function requireHistoryCursor(value: ConductorJsonValue): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error('cursor must be a non-blank returned cursor. For an initial call omit cursor; for continuation pass the returned cursor and optionally the same limit as the initial call.');
+  }
   return value;
 }
 function readLimit(value: ConductorJsonValue | undefined): number {
