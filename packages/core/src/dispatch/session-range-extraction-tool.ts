@@ -70,13 +70,13 @@ export function createSessionRangeExtractionTool(options: {
     return { content: [{ type: 'text', text: JSON.stringify(make(best)) }] };
   };
   const string = (value: ConductorJsonValue | undefined, name: string): string => {
-    if (typeof value !== 'string' || !value.trim()) throw new Error(`${name} must be a non-empty string.`);
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`${name} must be a non-blank string. Provide a value, or omit it if optional; initial extraction requires focus and one range selection.`);
     return value;
   };
   const tools: ConductorToolSet = {
     extract_session_range: {
       name: 'extract_session_range',
-      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using the configured model and a natural-language focus. Start with a work unit or inclusive entry range. Follow cursor and concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
+      description: 'Extract findings with entry ID evidence from a fixed Pi session snapshot using the configured model. Initial call: omit cursor and choose exactly one range: {workUnitStartEntryId: "unit-id", focus: "decisions"} OR {startEntryId: "first-id", endEntryId: "last-id", focus: "decisions"}. Optionally add snapshotId from list_work_units or read_session_range; omit it to open a new snapshot. All supplied strings must be non-blank; omit unused optional arguments rather than passing empty strings. Continuation or replay: {cursor: "returned-cursor"} only; do not repeat focus, selection, or snapshotId. Concatenate JSON fragments in UTF-16 offset order, then JSON.parse. replayCursor retries a fragment without rerunning the model. Results expire after 10 idle minutes or LRU eviction. Raw history is sent to the selected provider; it is not redacted.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
         snapshotId: { type: 'string', description: 'Optional snapshot from list_work_units or read_session_range.' },
         workUnitStartEntryId: { type: 'string' }, startEntryId: { type: 'string' }, endEntryId: { type: 'string' },
@@ -88,12 +88,16 @@ export function createSessionRangeExtractionTool(options: {
         signal?.throwIfAborted();
         for (const key of Object.keys(args)) if (!['snapshotId', 'workUnitStartEntryId', 'startEntryId', 'endEntryId', 'focus', 'cursor'].includes(key)) throw new Error(`Unknown argument: ${key}.`);
         if (args.cursor !== undefined) {
-          if (Object.keys(args).length !== 1) throw new Error('cursor cannot be combined with other arguments.');
-          const token = verify(string(args.cursor, 'cursor'));
+          if (typeof args.cursor !== 'string' || !args.cursor.trim()) throw new Error('cursor must be a non-blank returned cursor. For an initial extraction omit cursor; for continuation or replay pass only {cursor: "returned-cursor"}.');
+          if (Object.keys(args).length !== 1) throw new Error('cursor cannot be combined with other arguments. For an initial extraction omit cursor; for continuation or replay pass only {cursor: "returned-cursor"}.');
+          const token = verify(args.cursor);
           return deliver(token.id, token.offset);
         }
+        for (const key of ['workUnitStartEntryId', 'startEntryId', 'endEntryId', 'snapshotId']) {
+          if (args[key] !== undefined) string(args[key], key);
+        }
         const hasUnit = args.workUnitStartEntryId !== undefined;
-        if (hasUnit ? args.startEntryId !== undefined || args.endEntryId !== undefined : args.startEntryId === undefined || args.endEntryId === undefined) throw new Error('Specify exactly one work unit or both inclusive entry IDs.');
+        if (hasUnit ? args.startEntryId !== undefined || args.endEntryId !== undefined : args.startEntryId === undefined || args.endEntryId === undefined) throw new Error('Specify exactly one range: workUnitStartEntryId alone OR both startEntryId and endEntryId. Omit the unused selection arguments; initial extraction also requires focus.');
         const selection: PiTranscriptSelection = hasUnit
           ? { kind: 'workUnit', startEntryId: string(args.workUnitStartEntryId, 'workUnitStartEntryId') }
           : { kind: 'entries', startEntryId: string(args.startEntryId, 'startEntryId'), endEntryId: string(args.endEntryId, 'endEntryId') };

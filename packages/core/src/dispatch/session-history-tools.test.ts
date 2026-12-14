@@ -173,6 +173,8 @@ describe('session history tools', () => {
     const list = await collectList(tools.list_work_units!, { limit: 3 });
     await expect(tools.read_session_range!.execute({ cursor: list.firstCursor })).rejects.toThrow('range cursor');
     await expect(tools.list_work_units!.execute({ cursor: list.firstCursor, limit: 4 })).rejects.toThrow('limit cannot change');
+    expect(await invoke(tools.list_work_units!, { cursor: list.firstCursor, limit: 3 })).toEqual(await invoke(tools.list_work_units!, { cursor: list.firstCursor }));
+    await expect(tools.list_work_units!.execute({ cursor: ` ${list.firstCursor}` })).rejects.toThrow('Invalid history cursor');
     expect(list.units).toEqual(units);
   });
 
@@ -246,6 +248,37 @@ describe('session history tools', () => {
     await expect(tools.read_session_range!.execute({ snapshotId: second.snapshotId, startEntryId: 'u', endEntryId: 'u' })).rejects.toThrow('expired');
     clock += 600_000;
     await expect(tools.read_session_range!.execute({ snapshotId: first.snapshotId, startEntryId: 'u', endEntryId: 'u' })).rejects.toThrow('expired');
+  });
+
+  it('describes and explains initial and continuation shapes for list and range', async () => {
+    const { tools } = make();
+    const list = tools.list_work_units!;
+    const read = tools.read_session_range!;
+    expect(list.description).toContain('Initial call');
+    expect(list.description).toContain('same limit');
+    expect(read.description).toContain('workUnitStartEntryId');
+    expect(read.description).toContain('startEntryId');
+    expect(read.description).toContain('Continuation');
+    for (const cursor of ['', '  ']) {
+      await expect(list.execute({ cursor })).rejects.toThrow(/initial call omit cursor.*continuation/i);
+      await expect(list.execute({ cursor, limit: 1 })).rejects.toThrow(/initial call omit cursor/i);
+      await expect(read.execute({ cursor, startEntryId: 'u', endEntryId: 'end' })).rejects.toThrow(/initial call omit cursor.*continuation/i);
+      await expect(read.execute({ cursor })).rejects.toThrow(/initial call omit cursor/i);
+    }
+    for (const selection of [
+      { workUnitStartEntryId: 'r', startEntryId: 'u', endEntryId: 'end' },
+      { startEntryId: 'u' }, { endEntryId: 'end' }, {},
+    ]) {
+      await expect(read.execute(selection)).rejects.toThrow(/workUnitStartEntryId alone OR both startEntryId and endEntryId/);
+    }
+    for (const key of ['workUnitStartEntryId', 'startEntryId', 'endEntryId', 'snapshotId']) {
+      await expect(read.execute({ startEntryId: 'u', endEntryId: 'end', [key]: '' })).rejects.toThrow(new RegExp(`${key} must be a non-empty string.*omit`));
+    }
+    const first = await invoke(read, { startEntryId: 'u', endEntryId: 'tail', limit: 1 });
+    await expect(read.execute({ cursor: first.cursor, startEntryId: 'u' })).rejects.toThrow(/initial read omit cursor.*same limit/i);
+    await expect(read.execute({ cursor: ` ${first.cursor}` })).rejects.toThrow('Invalid history cursor');
+    expect(await invoke(read, { cursor: first.cursor, limit: 1 })).toEqual(await invoke(read, { cursor: first.cursor }));
+    await expect(read.execute({ cursor: first.cursor, limit: 2 })).rejects.toThrow('limit cannot change');
   });
 
   it('accepts whitespace-only IDs supported by the snapshot API', async () => {
