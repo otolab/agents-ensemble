@@ -4,7 +4,7 @@ import «core».src.conductor.«transition-core».formal.Recovery
 namespace ConductorTransitionContract.RecoveryChecks
 open ConductorTransitionContract
 abbrev S := ConductorState Unit (fun _ => True) Nat
-private def seed : S := { lease := none, agentAvailable := false, stops := [.attention 3] }
+private def seed : S := { lease := none, agentStatus := .failed, stops := [.attention 3] }
 private def stale := stepConductor seed (.recoveryConfirm 4)
 private def matched := stepConductor seed (.recoveryConfirm 3)
 #guard stale.state.attentionAttempt == some 3 && matched.state.attentionAttempt.isNone

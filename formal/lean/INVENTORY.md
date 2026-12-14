@@ -6,6 +6,10 @@
 
 以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Ensemble/Bridges/ConductorCore.md) と [旧 core 宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、旧 restore / gate trace の宣言は [対応表](historical/ConductorRestoreGateTrace1128.md) を参照する。以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 
+### #1180 における現行範囲
+
+`Ensemble/Flow/DispatchRecovery.lean` は書き直し後の ADR 0099 の条件付き上部性質、`DispatchRecoveryExamples.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`formal/TypedRestore.lean` と `Ensemble/Bridges/TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。`DispatchRecoveryBudgetChecks.lean` は下部の有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
+
 ## 要点
 
 - Lean は約 2.1 万行ある。そのうち約 1.8 万行は、三層の方式を決める前に書いたものである。

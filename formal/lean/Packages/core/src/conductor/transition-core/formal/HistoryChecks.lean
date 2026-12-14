@@ -5,7 +5,7 @@ namespace ConductorTransitionContract.HistoryChecks
 open ConductorTransitionContract
 abbrev S := ConductorState Unit (fun _ => True) Nat
 
-def ready : S := { lease := none, agentAvailable := true, stops := [],
+def ready : S := { lease := none, agentStatus := .unknown, stops := [],
                    inbox := { items := [⟨5, false⟩] } }
 def selected := stepConductor ready (.inboxEvent (.select 7 [5]) false none none)
 def sized := stepConductor selected.state (.inboxEvent (.sizeResult 7 true) false none none)
@@ -32,7 +32,7 @@ def partialResult := stepConductor inconsistent (.inboxEvent (.result 11 .unknow
   !a.leaseAccepted && !a.invocationObserved && a.members == .known [5]
 #guard partialResult.state.history.results == [⟨11, some 1, .inbox .unknown⟩]
 
-def blocked : S := { ready with agentAvailable := false }
+def blocked : S := { ready with agentStatus := .failed }
 def rejectedOuter := stepConductor blocked (.inboxEvent (.select 7 [5]) false none none)
 def rejectedInner := stepConductor ready (.inboxEvent (.start 7 11 .initial) false none none)
 def rejectedLease := stepConductor started.state (.inboxEvent (.result 12 .unknown) false none none)
@@ -58,7 +58,7 @@ def acknowledged := stepConductor finished.state (.inboxEvent (.ackResult 7 true
 #guard (stepConductor finished.state (.inboxEvent (.ackResult 7 false) false none none)).state.history.ackResults == [(7, [5], false)]
 #guard (stepConductor finished.state (.inboxEvent (.ackResult 99 true) false none none)).state.history == finished.state.history
 
-def empty : S := { lease := none, agentAvailable := true, stops := [] }
+def empty : S := { lease := none, agentStatus := .unknown, stops := [] }
 def restored := stepConductor empty (.inboxRestore [] [] [] false)
 #guard restored.inboxEffects.isEmpty && restored.state.inbox == empty.inbox
 #guard restored.state.history.restored.isSome

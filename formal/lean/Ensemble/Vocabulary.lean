@@ -12,6 +12,11 @@ abbrev AttemptId := Nat
 inductive ItemKind where
   | operatorInput | worker | watchReport | permissionStall
   deriving DecidableEq, BEq
+/-- backend agent の直前の操作結果。次の操作の成功を保証しない。 -/
+inductive AgentStatus where
+  | succeeded | failed | unknown
+  deriving DecidableEq, BEq, Repr
+
 /-- send の終了結果。失敗と結果不明を分ける。 -/
 inductive SendResult where
   | completed | failed | unknown

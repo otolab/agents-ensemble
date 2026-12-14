@@ -27,18 +27,19 @@
 
 - interrupt が取り消せるのは、backend agent が LLM 処理をしている send だけである。reconnect（close → resume）の操作中は LLM 処理がないため、取り消す対象がない。このとき interrupt 入力は通常の入力として、reconnect の終了後に各 gate・hold に従って扱う。reconnect の操作は取り消さない。
 - 「復旧」は reconnect の操作そのものを指し、その後の送信を含まない。
-- backend agent の状態は「正常かどうか」ではなく、直前の操作（send / reconnect）の結果の記録でしかない。`succeeded` / `failed` / `unknown` の 3 状態で表してよい。agent が動けるかは本来、操作の結果でしか分からない。`succeeded` は「直前は動いていた」ことを示すだけで、次の send が成功することを意味しない。この記録を「正常」に戻すことを、復旧の完了とみなさない。遷移は次のとおりとする（[ADR 0098](0098-reconnect-batch-recovery.md) の reconnect にも共通する）。
+- backend agent の状態は「正常かどうか」ではなく、直前に受理した操作結果や後述の相関済み報告の記録である。`succeeded` / `failed` / `unknown` の 3 状態で表す。agent が動けるかは本来、操作の結果でしか分からない。`succeeded` は「直前は動いていた」ことを示すだけで、次の send が成功することを意味しない。この記録を「正常」に戻すことを、復旧の完了とみなさない。遷移は次のとおりとする（[ADR 0098](0098-reconnect-batch-recovery.md) の reconnect にも共通する）。
 
 | 現在 | 操作と結果 | 次 |
 |---|---|---|
 | `succeeded` / `unknown` | send が正常に完了 | `succeeded` |
 | `succeeded` / `unknown` | send が失敗・結果不明 | `failed` |
 | 任意 | send が interrupt で取り消された（対象 attempt と照合済み） | 変えない |
-| `failed` | reconnect が成功 | `unknown`（`succeeded` にはしない。動くかは次の send で分かる） |
-| `failed` | reconnect が失敗 | `failed` |
+| 任意 | reconnect が成功 | `unknown`（`succeeded` にはしない。動くかは次の send で分かる） |
+| 任意 | reconnect が失敗 | `failed` |
+| 任意 | 受理された相関済み availability 報告 `true` / `false` | それぞれ `unknown` / `failed` |
 | （起動・restart 直後） | — | `unknown` |
 
-送信してよいのは `succeeded` か `unknown` のときである。`failed` のときは reconnect まで送らない。
+送信してよいのは `succeeded` か `unknown` のときである。`failed` のときは送れず、後続の受理入力で状態が変わり得る。[#1180 セッション inq-3](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684512612) により、自動 reconnect 結果は全起点で表のとおり記録し、send / reconnect の結果を両順で受理し、後着を反映する。[同 inq-4](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684927891) により、相関済み availability 報告は既存 batch / attempt / generation / lease の guard と受理ごとの履歴追加を維持して表のとおり記録する。正規結果と同一の通知かの判定や新しい重複排除は行わず、後から受理した更新入力を反映する。重複の無害性は保証しない。send result の `available` は独立の上書き根拠に使わず、send の結果を記録する。照合済み取消自体は状態を変えない。相関供給・通知同一性・実行経路への接続は未検証。
 - reconnect 後の送信（[ADR 0098](0098-reconnect-batch-recovery.md) の復旧送信を含む）は通常の send であり、ほかの send と同じく interrupt で取り消せる。取り消した場合は送り直さない。復旧のための interrupt の例外は設けない。
 
 ### ensemble が依存する backend の契約
@@ -58,6 +59,8 @@ conductor backend について、ensemble は次の規則を前提とする。ba
   - send が failed / unknown で終わった場合、または照合できない場合：interrupt による取り消しと推定せず、通常の send 失敗・結果不明の復旧に従う。
 - cancel が成功して返ったことだけを、取り消しの根拠にしない。根拠は send の終わり方と対象 attempt の照合である。
 - この照合は、どの batch を終えるかと、budget に数えるかを決めるためのものである。provider 内の処理や tool の副作用がなかったことは確かめない。
+
+照合済みの durable batch の取消は、LLM の正常完了ではない独立した終結として、既存の delivery ack の保存へ進む。入力の session log 記録と delivery ack の保存確定は別である。ack の保存が確定するまで対象の停止（存在する復旧停止を含む）を維持し、保存失敗時は既存の ack retry に従う（[判断記録](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7616382782)）。
 
 ### 副作用と経緯の伝達
 
@@ -91,7 +94,7 @@ operator-agent と run はこの ADR では扱わない。初回 `initialPrompt`
 
 ### 上部の規則への影響
 
-上部の `Ensemble/Flow/DispatchRecovery.lean` は初版に沿って、中断 batch の保留、元順序の台帳、interrupt 先行の因果鎖、restart 時の保留の復元を形式化している。書き直し後は、保留・順序台帳・因果鎖・保留の復元を外し、「対象 attempt と照合できた `cancelled` を取り消しとして終える」「budget に数えない」「照合できない終わりは通常の復旧に従う」を表す形に縮める必要がある。下部（`transition-core`）の interrupt の順序に関わる部分も同様である。
+上部 `Ensemble/Flow/DispatchRecovery.lean` と下部 `transition-core` は、interrupt 専用の保留・順序台帳・先行因果鎖・restart 復元を外し、対象 attempt と照合した `cancelled` の終結と budget 訂正を表す。通常 hold、failed / unknown の復旧、独立した gate と durable ack は別に維持する。有限例や局所対応は上下の一般適合、runtime の対象照合、保存・通知成功を証明しない。三状態は正規下部にも接続するが、有限例は runtime の接続・一般適合を示さない。詳細は [Lean の対応表](../../formal/lean/BRIDGE.md) を参照する。
 
 ## Consequences
 

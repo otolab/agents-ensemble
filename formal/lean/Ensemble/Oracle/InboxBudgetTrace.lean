@@ -138,7 +138,7 @@ def opt {α : Type} (f : α → Json) : Option α → Json
 
 def phaseName : Phase → String
   | .selected => "selected" | .checking => "sizeChecking" | .ready => "ready"
-  | .sending => "sending" | .interrupted => "unmapped-interrupted"
+  | .sending => "sending"
   | .unknown => "deliveryUnknown" | .exhausted => "retryExhausted"
   | .oversized => "sizeBlocked" | .acknowledging => "ackPending"
 
