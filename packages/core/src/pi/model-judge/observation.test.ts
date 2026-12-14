@@ -50,14 +50,27 @@ describe('model judge observation lifetime', () => {
   });
 
   it('saturates active and ID budgets rather than forgetting an old ID', () => {
-    const tracker = createObservationTracker(); const signal = new AbortController().signal;
-    for (let i = 0; i < 17; i++) tracker.start(`id-${i}`, input, signal);
-    expect(tracker.get('id-15')).toBeDefined(); expect(tracker.get('id-16')).toBeUndefined();
+    const tracker = createObservationTracker();
+    const start = (id: string, value: ModelJudgeInput | undefined = input) => tracker.start(id, value, new AbortController().signal);
+    for (let i = 0; i < 500; i++) start(`id-${i}`);
+    for (let i = 0; i < 500; i++) expect(tracker.get(`id-${i}`)).toBeDefined();
+    start('id-500');
+    expect(tracker.get('id-500')).toBeUndefined();
+
+    tracker.end('id-0');
+    start('id-500'); // The rejected ID remains a tombstone even with a free slot.
+    expect(tracker.get('id-500')).toBeUndefined();
+    start('id-501');
+    expect(tracker.get('id-501')).toBeDefined();
     tracker.clear();
-    for (let i = 17; i < 4096; i++) tracker.start(`id-${i}`, undefined, signal);
-    tracker.start('overflow', input, signal);
+
+    for (let i = 502; i < 4095; i++) tracker.start(`id-${i}`, undefined, new AbortController().signal);
+    start('id-4095');
+    expect(tracker.get('id-4095')).toBeDefined();
+    start('overflow');
     expect(tracker.get('overflow')).toBeUndefined();
-    tracker.start('id-0', input, signal);
+    tracker.end('id-4095');
+    start('id-0');
     expect(tracker.get('id-0')).toBeUndefined();
   });
 
