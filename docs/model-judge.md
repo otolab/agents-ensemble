@@ -104,7 +104,7 @@ builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd は
 
 **正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
 
-短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 16 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。これは遅延イベントや ID 再利用の誤相関を避けるための安全側の制限であり、長寿命 process は再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
+短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 500 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。同時観測の上限で確保できなかった ID も tombstone として残る。tombstone は遅延イベントや ID 再利用の誤相関を避けるための制限であり、長寿命 process は保存 ID の上限に達して再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 
 同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は、接続失敗を保持し、既存の permission request として conductor に通知する。通知は chain の設定にかかわらず登録失敗そのものを伝え、Pi session ID と原因・対処を含む。`Acknowledge receipt` は受領確認にすぎず、judge の接続成功や操作の許可ではない。正規 judge の代わりに別 authorizer の結果を正規 judge の判定として扱わず、競合する extension と permission 設定を修正して worker を再起動する。後続の同名登録失敗は既存の正規 judge を置換しない。
 

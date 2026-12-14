@@ -5,7 +5,7 @@ import type { BuiltinJudgeInput } from './session-context.js';
 const STORE = Symbol.for('@agents-ensemble/model-judge-observations/v1');
 const MAX_IDS = 4096;
 const MAX_ID_BYTES = 512;
-const MAX_ACTIVE = 16;
+const MAX_ACTIVE = 500;
 const MAX_AGE_MS = 120_000;
 interface Observation { owner: object; input: BuiltinJudgeInput | undefined; toolName: string; parent?: Observation; parentId?: string; controller: AbortController; dispose(): void }
 interface Store { entries: Map<string, Observation | null>; active: number }
