@@ -307,7 +307,7 @@ describe('builtin Pi runtime helpers', () => {
       : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', judgeExtension, '-e', extension, '--mode', 'rpc', 'argument with spaces'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', judgeExtension, '-e', extension, '--approve', '--mode', 'rpc', 'argument with spaces'], home });
   });
 
   it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION', 'ENSEMBLE_PI_JUDGE_EXTENSION'])(

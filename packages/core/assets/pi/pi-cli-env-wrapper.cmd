@@ -42,5 +42,5 @@ set "ENSEMBLE_PI_CLI_HOME="
 set "ENSEMBLE_PI_CLI_USERPROFILE="
 set "PI_ACP_PI_COMMAND="
 
-"%piNode%" "%piCli%" -e "%piSandboxExt%" -e "%piJudgeExt%" -e "%piPermissionExt%" %*
+"%piNode%" "%piCli%" -e "%piSandboxExt%" -e "%piJudgeExt%" -e "%piPermissionExt%" --approve %*
 exit /b %ERRORLEVEL%
