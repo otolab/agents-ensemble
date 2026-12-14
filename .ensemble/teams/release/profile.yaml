@@ -1,0 +1,26 @@
+meta:
+  modes: [run]
+  title: release
+  summary: conductor / assistant — agents-ensemble のリリース手順を追う
+
+agents:
+  conductor: {}
+  assistant: {}
+
+workers:
+  - name: assistant
+    kind: assistant
+    modelTag: default
+
+materials:
+  - id: team-common
+    title: リリースチーム（共通）
+    file: team-common.md
+  - id: team-conductor
+    title: conductor の役割
+    file: team-conductor.md
+    kinds: [conductor]
+  - id: team-assistant
+    title: assistant の役割
+    file: team-assistant.md
+    kinds: [assistant]
