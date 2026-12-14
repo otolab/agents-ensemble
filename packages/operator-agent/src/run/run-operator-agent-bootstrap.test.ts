@@ -227,6 +227,62 @@ describe('runOperatorAgent', () => {
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['stdio', 'http'] as const)('starts and sends with an unreachable %s MCP server', async (transport) => {
+    const userRoot = join(fixture.repoRoot, '.ensemble');
+    const agentDir = join(userRoot, 'pi-user');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(userRoot, 'operator-agents.config.yaml'), [
+      'version: 1', 'defaultProfile: smoke', 'common:', '  conductor:', '    backend: pi',
+      '    model: fixture/fixture-model', '  pi:', '    agentDir: pi-user',
+      '  mcp:', '    servers: [unreachable]', 'profiles:', '  smoke: {}', '',
+    ].join('\n'));
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: {
+      api: 'openai-completions', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture-key',
+      models: [{ id: 'fixture-model', name: 'Fixture model' }],
+    } } }));
+    await writeUserMcpConfig(fixture.repoRoot, { unreachable: transport === 'stdio'
+      ? { type: 'stdio', command: process.execPath, args: ['-e', 'process.exit(17)'] }
+      : { type: 'http', url: 'http://127.0.0.1:1/mcp' } });
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes('/v1/chat/completions')) return originalFetch(input, init);
+      return new Response([
+        'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":"operator fixture response"},"finish_reason":null}]}\n\n',
+        'data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"fixture-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const input = createInteractiveInput();
+    input.isTTY = true;
+    const output = createOutput();
+    const run = runOperatorAgent({ newSession: true }, {
+      stdin: input, stdout: output, userEnsembleRoot: userRoot, autoDiscoverSessions: false,
+    });
+    try {
+      await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('user>'), { timeout: 10_000 });
+      await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toMatch(/unreachable: failed: .+/), { timeout: 10_000 });
+      input.write('hello\r');
+      await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('operator fixture response'), { timeout: 10_000 });
+    } finally {
+      input.write('/exit\r');
+      await run;
+    }
+  }, 25_000);
+
+  it.each([
+    { server: { type: 'stdio', command: 'fixture', env: { TOKEN: '${env:ENSEMBLE_MCP_FIXTURE_MISSING}' } }, error: /missing environment variable.*ENSEMBLE_MCP_FIXTURE_MISSING/i },
+    { server: { type: 'sse', url: 'http://127.0.0.1:1/mcp' }, error: /uses SSE.*does not support/i },
+  ])('rejects a selected Pi MCP configuration error before startup', async ({ server, error }) => {
+    const userRoot = join(fixture.repoRoot, '.ensemble');
+    vi.stubEnv('ENSEMBLE_MCP_FIXTURE_MISSING', undefined);
+    await writeOperatorSettings(fixture.repoRoot, 'pi', undefined, { common: ['broken'] });
+    await writeUserMcpConfig(fixture.repoRoot, { broken: server });
+    await expect(runOperatorAgent({ newSession: true }, {
+      stdin: createInput('/exit\n'), stdout: createOutput(), userEnsembleRoot: userRoot,
+      autoDiscoverSessions: false,
+    })).rejects.toThrow(error);
+  });
+
   it('uses an explicit default config in the legacy workspace and ignores generic project config', async () => {
     await writeFile(
       join(fixture.repoRoot, '.ensemble', 'config.yaml'),
@@ -1186,7 +1242,7 @@ function createScriptedPiAgent(
   };
   const agent = new PiConductorAgent(
     session as never, {} as never, {} as never, {} as never, { value: '' },
-    'operator-agent-id', 'smoke-model', {}, { enabled: false }, { active: false },
+    'operator-agent-id', 'smoke-model', { enabled: false }, { active: false },
     false, false, undefined, undefined, options.onRetryEvent, options.onCompactionEvent,
   );
   const send = agent.send.bind(agent);

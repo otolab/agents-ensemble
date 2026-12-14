@@ -21,6 +21,7 @@ const {
   mockGetProviders,
   mockResumeWork,
   mockPointerLock,
+  captureCompactionOptions,
   resumeFixture,
 } = vi.hoisted(() => ({
   mockCreateAgentSession: vi.fn(),
@@ -36,6 +37,7 @@ const {
   mockGetProviders: vi.fn(),
   mockResumeWork: vi.fn(),
   mockPointerLock: vi.fn(),
+  captureCompactionOptions: vi.fn(),
   resumeFixture: { id: '', path: '', useActualFinder: false },
 }));
 
@@ -85,6 +87,19 @@ vi.mock('./pi-conductor-session-file.js', async () => {
         if (result) return result;
       }
       return undefined;
+    },
+  };
+});
+
+vi.mock('../pi-extensions/chunked-compaction/index.js', async () => {
+  const actual = await vi.importActual<typeof import('../pi-extensions/chunked-compaction/index.js')>(
+    '../pi-extensions/chunked-compaction/index.js',
+  );
+  return {
+    ...actual,
+    createForkedWorkStateCompactionExtension: (options: Parameters<typeof actual.createForkedWorkStateCompactionExtension>[0]) => {
+      captureCompactionOptions(options);
+      return actual.createForkedWorkStateCompactionExtension(options);
     },
   };
 });
@@ -281,7 +296,7 @@ describe('PiConductorAgent', () => {
     await resumed.close();
   });
 
-  it.each(['session', 'extension', 'mcp', 'subscribe', 'switch', 'success'] as const)(
+  it.each(['session', 'extension', 'subscribe', 'switch', 'success'] as const)(
     'uses a work copy for workspace resume when startup is %s',
     async (mode) => {
       const sdk = await vi.importActual<typeof import('@earendil-works/pi-coding-agent')>(
@@ -314,12 +329,6 @@ describe('PiConductorAgent', () => {
       });
       if (mode === 'extension') {
         fakeSession.bindExtensions.mockRejectedValue(new Error('extension startup failure'));
-      } else if (mode === 'mcp') {
-        fakeSession.bindExtensions.mockImplementation(async ({ onError }: {
-          onError: (error: unknown) => void;
-        }) => {
-          onError({ extensionPath: 'fixture/mcp', event: 'session_start', error: 'MCP startup failure' });
-        });
       } else if (mode === 'switch') {
         vi.spyOn(sdk.SessionManager.prototype, 'setSessionFile')
           .mockImplementation(() => { throw new Error('switch startup failure'); });
@@ -421,6 +430,86 @@ describe('PiConductorAgent', () => {
     expect(await readFile(source, 'utf8')).toBe(original);
     expect(await readFile(unrelated, 'utf8')).toBe('{broken');
     await again.close();
+  });
+
+  it.each(['create', 'resume'] as const)(
+    'logs early and late MCP notifications without blocking %s or send',
+    async (mode) => {
+      if (mode === 'resume') mockSessionManagerFindById.mockReturnValue('/tmp/pi-mcp-session.jsonl');
+      const onWarning = vi.fn();
+      let binding!: { uiContext: { notify: (message: string, type?: string) => void }; onError: (error: unknown) => void };
+      fakeSession.bindExtensions.mockImplementation(async (options: typeof binding) => {
+        binding = options;
+        binding.uiContext.notify('MCP servers need attention:\n  broken: failed: connection refused', 'warning');
+        binding.onError({ extensionPath: 'fixture/mcp', event: 'session_start', error: 'runtime unavailable' });
+      });
+      const options = { cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system',
+        mcpServers: { broken: { type: 'stdio' as const, command: 'fixture' } }, onWarning };
+      const conductor = mode === 'create' ? await createPiAgent(options) : await resumePiAgent('pi-mcp-session', options);
+      expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('broken: failed: connection refused'));
+      expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('selected servers: ["broken"]'));
+      expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('runtime unavailable'));
+      await expect(conductor.send('before late notification')).resolves.toMatchObject({ status: 'finished' });
+      fakeSession.prompt.mockImplementationOnce(async () => {
+        binding.uiContext.notify('MCP servers need attention:\n  broken: failed: during send', 'warning');
+      });
+      await expect(conductor.send('during notification')).resolves.toMatchObject({ status: 'finished' });
+      binding.uiContext.notify('MCP failed to load: delayed runtime failure', 'error');
+      binding.onError({ extensionPath: 'fixture/mcp', event: 'tool_call', error: 'delayed extension failure' });
+      binding.onError({ extensionPath: 'fixture/other', event: 'tool_call', error: 'not MCP' });
+      expect(onWarning).toHaveBeenCalledTimes(5);
+      expect(onWarning).toHaveBeenLastCalledWith(expect.stringContaining('delayed extension failure'));
+      await expect(conductor.send('after late notification')).resolves.toMatchObject({ status: 'finished' });
+      expect(fakeSession.prompt).toHaveBeenCalledTimes(3);
+      await conductor.close();
+    },
+  );
+
+  it('keeps a compaction fork usable after MCP warnings', async () => {
+    const sdk = await vi.importActual<typeof import('@earendil-works/pi-coding-agent')>('@earendil-works/pi-coding-agent');
+    const onWarning = vi.fn();
+    const fork = {
+      ...fakeSession,
+      bindExtensions: vi.fn(async ({ uiContext, onError }: any) => {
+        uiContext.notify('MCP servers need attention:\n  broken: failed: fork refused', 'warning');
+        onError({ extensionPath: 'fixture/mcp', event: 'session_start', error: 'fork extension failed' });
+      }),
+      setActiveToolsByName: vi.fn(),
+      agent: { streamFunction: vi.fn(), abort: vi.fn() },
+    };
+    fakeSession.model = mockGetModel();
+    fakeSession.sessionId = 'main';
+    fakeSession.getActiveToolNames = vi.fn(() => ['fixture-tool']);
+    mockCreateAgentSession.mockResolvedValueOnce({ session: fakeSession }).mockResolvedValueOnce({ session: fork });
+    captureCompactionOptions.mockClear();
+    const conductor = await createPiAgent({
+      cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system', onWarning,
+      mcpServers: { broken: { type: 'stdio', command: 'fixture' } },
+    });
+    const manager = sdk.SessionManager.inMemory(cwd);
+    const leaf = manager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'fixture' }], timestamp: 1 });
+    const options = captureCompactionOptions.mock.calls.at(-1)?.[0];
+    const branch = await options.createSession(manager.getBranch(), leaf);
+    expect(branch).toBe(fork);
+    expect(fork.setActiveToolsByName).toHaveBeenCalledWith(['fixture-tool']);
+    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('broken: failed: fork refused'));
+    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('fork extension failed'));
+    await conductor.close();
+  });
+
+  it('uses a safe console fallback and ignores exceptions from observational callbacks', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fakeSession.bindExtensions.mockImplementation(async ({ uiContext }: { uiContext: { notify: (message: string, type: string) => void } }) => {
+      uiContext.notify('MCP failed to load: failure\u001b[31m', 'error');
+    });
+    const options = { cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' };
+    const conductor = await createPiAgent(options);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('failure\\u001b[31m'));
+    await conductor.close();
+    const throwing = await createPiAgent({ ...options, onWarning: () => { throw new Error('observer failed'); } });
+    expect(warn).toHaveBeenCalledTimes(2);
+    await expect(throwing.send('still works')).resolves.toMatchObject({ status: 'finished' });
+    await throwing.close();
   });
 
   it('reports the selected model when a prompt fails before a response', async () => {
@@ -1658,6 +1747,16 @@ describe('PiConductorAgent', () => {
     });
 
     await expect(conductorPromise).rejects.toThrow(/SSE.*Pi 1\.0.*stdio.*HTTP/i);
+    expect(mockCreateAgentSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing MCP environment variable before creating the Pi session', async () => {
+    vi.stubEnv('ENSEMBLE_MCP_FIXTURE_MISSING', undefined);
+    await expect(createPiAgent({
+      cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system',
+      mcpServers: { broken: { type: 'stdio', command: 'fixture', env: { TOKEN: '${env:ENSEMBLE_MCP_FIXTURE_MISSING}' } } },
+    })).rejects.toThrow(/broken.*missing environment variable.*ENSEMBLE_MCP_FIXTURE_MISSING/i);
+    expect(mockCreateAgentSession).not.toHaveBeenCalled();
   });
 
   it('passes an explicitly supported reasoning level to the Pi session', async () => {
@@ -2367,18 +2466,10 @@ describe('PiConductorAgent', () => {
         );
       }
 
-      const startupFailure = new Error('fixture MCP extension startup failed');
+      const startupFailure = new Error('fixture extension startup failed');
       const reloadFailure = new Error('fixture Pi reload cleanup failed');
       const disposeFailure = new Error('fixture Pi dispose cleanup failed');
-      fakeSession.bindExtensions.mockImplementation(
-        async ({ onError }: { onError: (error: unknown) => void }) => {
-          onError({
-            extensionPath: 'fixture/mcp-extension',
-            event: 'session_start',
-            error: startupFailure.message,
-          });
-        },
-      );
+      fakeSession.bindExtensions.mockRejectedValue(startupFailure);
       if (cleanupFails) {
         fakeSession.reload.mockRejectedValueOnce(reloadFailure);
         fakeSession.dispose.mockImplementationOnce(() => {
