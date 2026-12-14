@@ -43,15 +43,30 @@ theorem noticeNeedsPush (s : View) (e : Event) (t : View) (step : Step s e t) :
     NoticeNeedsPush s e := by
   cases e <;> simp_all [Step, Enabled, NoticeNeedsPush]
 
-/-- 定義された一段は依頼と送信の対応を満たす。 -/
-theorem sendRequiresRequest (s : View) (e : Event) (t : View) (step : Step s e t) :
-    SendRequiresRequest s e := by
-  cases e <;> simp_all [Step, Enabled, SendRequiresRequest]
+/-- operator の内容は、同じスレッドの通知を受けたうえで履歴から観測する。 -/
+theorem operatorEntryNeedsNotice (s : View) (e : Event) (t : View) (step : Step s e t) :
+    OperatorEntryNeedsNotice s e := by
+  cases e <;> simp_all [Step, Enabled, OperatorEntryNeedsNotice]
+
+/-- 定義された一段は受領した書き込みの元スレッドから送信する。 -/
+theorem sendRequiresOrigin (s : View) (e : Event) (t : View) (step : Step s e t) :
+    SendRequiresOrigin s e := by
+  cases e <;> simp_all [Step, Enabled, SendRequiresOrigin]
 
 /-- 成功の観測には同じ依頼の送信試行が必要である。 -/
 theorem successNeedsAttempt (s : View) (e : Event) (t : View) (step : Step s e t) :
     SuccessNeedsAttempt s e := by
   cases e <;> simp_all [Step, Enabled, SuccessNeedsAttempt]
+
+/-- 結果不明の観測には、元スレッドと依頼が一致する送信試行が必要。 -/
+theorem unknownNeedsAttempt (s : View) (e : Event) (t : View) (step : Step s e t) :
+    UnknownNeedsAttempt s e := by
+  cases e <;> simp_all [Step, Enabled, UnknownNeedsAttempt]
+
+/-- 結果不明の記録にある出所は観測済みのものに限る。 -/
+theorem unknownRecordNeedsOrigin (s : View) (e : Event) (t : View) (step : Step s e t) :
+    UnknownRecordNeedsOrigin s e := by
+  cases e <;> simp_all [Step, Enabled, UnknownRecordNeedsOrigin]
 
 /-- 再試行許可は現在の結果不明が記録済みの場合に限る。 -/
 theorem retryNeedsUnknownRecord (s : View) (e : Event) (t : View) (step : Step s e t) :
@@ -90,16 +105,22 @@ theorem unknownAcrossRun {s t : View} {events : List Event} {request : Request}
     intro event member
     exact noDecision event (by simp [member])
 
-/-- 判断なしの有限履歴の後、同じ依頼の送信は開始できない。 -/
-theorem noSendWithoutDecision {s t u : View} {events : List Event} {request : Request}
-    (run : Run s events t) (pending : s.pendingUnknown.contains request = true)
-    (noDecision : ∀ e ∈ events, e ≠ .authorizeRetry .operator request)
-    (send : Step t (.send .assistant request) u) : False := by
+/--
+同一依頼の分類が漏れないという外部責務の下で、判断なしの有限履歴の後に同じ依頼を送れない。
+外部相関の正しさを証明するものではない。
+-/
+theorem noSendWithoutDecision {s t u : View} {events : List Event} {origin : Nat}
+    {pendingRequest sentRequest : Request} {focused : Bool} {same : Actor → Nat → Request → Prop}
+    (run : Run s events t) (pending : s.pendingUnknown.contains pendingRequest = true)
+    (noDecision : ∀ e ∈ events, e ≠ .authorizeRetry .operator pendingRequest)
+    (coverage : FocusCoverage same (.send .assistant origin sentRequest focused))
+    (sameRequest : same .assistant origin sentRequest)
+    (send : Step t (.send .assistant origin sentRequest focused) u) : False := by
   have remains := unknownAcrossRun run pending noDecision
-  have blocked := unknownBlocksSend t (.send .assistant request) u send
-  simp only [UnknownBlocksSend] at blocked
-  rw [remains] at blocked
-  contradiction
+  have focusedTrue : focused = true := coverage sameRequest
+  have blocked := unknownBlocksSend t (.send .assistant origin sentRequest focused) u send
+  have empty : t.pendingUnknown = [] := blocked focusedTrue
+  simp [empty] at remains
 
 /-- アーカイブへの追記試行は履歴を変えず、理由を返す。 -/
 theorem archivedRejects (s : View) (e : Event) (t : View) (step : Step s e t) :
@@ -130,7 +151,7 @@ theorem appendOnly (s : View) (e : Event) (t : View) (step : Step s e t) :
   all_goals split <;> simp
 
 /-- general だけがある開始状態。既読位置を証拠とみなさない。 -/
-def initial : View := ⟨⟨[⟨general, 0, false⟩], [], []⟩, emptyVolatile, [], [], true⟩
+def initial : View := ⟨⟨[⟨general, 0, false⟩], [], []⟩, emptyVolatile, [], [], [], true⟩
 /-- 初期状態から general が存在し、アーカイブされていない。 -/
 theorem initialHasGeneral : PermanentGeneral initial := by
   refine ⟨⟨general, 0, false⟩, ?_, rfl⟩
@@ -255,24 +276,32 @@ def grouped := next selectedGrouped (.route .general [100, 200] general 300 true
 def pulled := next grouped (.pull .operator 1)
 /-- 既読位置を別途記録した状態。pull 直後の記録を保証する意味ではない。 -/
 def positioned := next pulled (.recordPosition 1 1)
+/-- operator が通常メッセージをスレッドに書いた状態。 -/
+def messageWritten := next positioned (.append .operator 1 (.note 104))
+/-- assistant が通常メッセージのスレッドの通知を受け取った状態。 -/
+def messageNotified := next messageWritten (.receiveNotice ⟨1, .operator, .note 104⟩)
+/-- assistant が通常メッセージを元スレッド付きで観測した状態。 -/
+def messageReceived := next messageNotified (.receiveOperatorEntry ⟨1, .operator, .note 104⟩)
 /-- operator が依頼を書いた状態。 -/
-def requested := next positioned (.append .operator 1 (.request request))
+def requested := next messageReceived (.append .operator 1 (.request request))
 /-- assistant が operator の書き込み通知を受け取った状態。 -/
-def notified := next requested (.receiveNotice 1)
+def notified := next requested (.receiveNotice ⟨1, .operator, .request request⟩)
+/-- assistant が依頼を元スレッド付きで観測した状態。 -/
+def requestReceived := next notified (.receiveOperatorEntry ⟨1, .operator, .request request⟩)
 /-- assistant が同じ依頼を送信試行した状態。 -/
-def attempted := next notified (.send .assistant request)
+def attempted := next requestReceived (.send .assistant 1 request true)
 /-- 送信結果が不明であると観測した状態。 -/
-def unknown := next attempted (.observeUnknown request)
+def unknown := next attempted (.observeUnknown 1 request)
 /-- 結果不明をスレッドへ記録した状態。 -/
-def unknownRecorded := next unknown (.recordUnknown 1 request)
+def unknownRecorded := next unknown (.recordUnknown 1 1 request)
 /-- operator が結果不明の記録を pull した状態。 -/
 def unknownPulled := next unknownRecorded (.pull .operator 1)
 /-- operator が同じ依頼の再試行を明示的に許した状態。 -/
 def authorized := next unknownPulled (.authorizeRetry .operator request)
 /-- 明示的な判断の後に同じ依頼を再試行した状態。 -/
-def retried := next authorized (.send .assistant request)
+def retried := next authorized (.send .assistant 1 request true)
 /-- 外部からの成功の根拠を観測した状態。 -/
-def observed := next retried (.observeSuccess request)
+def observed := next retried (.observeSuccess 1 request)
 /-- 有効な自動記録先を選んだ状態。まだ追記していない。 -/
 def selectedBeforeArchive := next observed (.selectRoute .other [100] 1 401)
 /-- 選択後、追記前にスレッドをアーカイブした状態。 -/
@@ -295,10 +324,13 @@ theorem dialogueWitness :
       .append .assistant 1 (.note 103), .receive 200, .selectRoute .general [200] general 201,
       .route .general [200] general 201 true, .selectRoute .general [100, 200] general 300,
       .route .general [100, 200] general 300 true, .pull .operator 1, .recordPosition 1 1,
-      .append .operator 1 (.request request), .receiveNotice 1, .send .assistant request,
-      .observeUnknown request, .recordUnknown 1 request, .pull .operator 1,
-      .authorizeRetry .operator request, .send .assistant request,
-      .observeSuccess request, .selectRoute .other [100] 1 401, .archive .operator 1,
+      .append .operator 1 (.note 104), .receiveNotice ⟨1, .operator, .note 104⟩,
+      .receiveOperatorEntry ⟨1, .operator, .note 104⟩,
+      .append .operator 1 (.request request), .receiveNotice ⟨1, .operator, .request request⟩,
+      .receiveOperatorEntry ⟨1, .operator, .request request⟩, .send .assistant 1 request true,
+      .observeUnknown 1 request, .recordUnknown 1 1 request, .pull .operator 1,
+      .authorizeRetry .operator request, .send .assistant 1 request true,
+      .observeSuccess 1 request, .selectRoute .other [100] 1 401, .archive .operator 1,
       .append .operator 1 (.note 400), .route .other [100] 1 401 true, .stop, .restart] restarted := by
   apply Run.cons (u := created1) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := created2) <;> first | (constructor <;> decide) | skip
@@ -317,8 +349,12 @@ theorem dialogueWitness :
   apply Run.cons (u := grouped) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := pulled) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := positioned) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := messageWritten) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := messageNotified) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := messageReceived) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := requested) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := notified) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := requestReceived) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := attempted) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := unknown) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := unknownRecorded) <;> first | (constructor <;> decide) | skip
@@ -346,22 +382,110 @@ theorem groupedFacts :
 theorem pullAndSendFacts :
     pulled.volatile.lastPull = some (1, [⟨1, .assistant, .report [100] 101⟩,
       ⟨1, .assistant, .note 103⟩]) ∧
+    messageReceived.volatile.receivedEntries.contains ⟨1, .operator, .note 104⟩ = true ∧
     notified.volatile.lastNotice = some 1 ∧
-    attempted.volatile.attempts = [request] ∧ attempted.volatile.successes = [] ∧
-    observed.volatile.successes = [request] := by decide
+    requestReceived.volatile.receivedEntries.contains ⟨1, .operator, .request request⟩ = true ∧
+    attempted.volatile.attempts = [(1, request)] ∧ attempted.volatile.successes = [] ∧
+    observed.volatile.successes = [(1, request)] := by decide
+
+/-- 通常メッセージの追記、対応する通知の受領と出所付き内容観測をつなぐ。 -/
+theorem operatorMessageWitness :
+    Run positioned [.append .operator 1 (.note 104),
+      .receiveNotice ⟨1, .operator, .note 104⟩,
+      .receiveOperatorEntry ⟨1, .operator, .note 104⟩] messageReceived ∧
+    messageWritten.durable.entries.contains ⟨1, .operator, .note 104⟩ = true ∧
+    messageWritten.volatile.notifications.contains ⟨1, .operator, .note 104⟩ = true ∧
+    messageNotified.volatile.receivedNotices.contains ⟨1, .operator, .note 104⟩ = true ∧
+    messageReceived.volatile.receivedEntries.contains ⟨1, .operator, .note 104⟩ = true := by
+  constructor
+  · apply Run.cons (u := messageWritten)
+    · constructor <;> decide
+    apply Run.cons (u := messageNotified)
+    · constructor <;> decide
+    apply Run.cons (u := messageReceived)
+    · constructor <;> decide
+    exact Run.nil _
+  · decide
+
+/-- 同じ通常メッセージを一つ目のスレッドに書く。 -/
+def twinNote1 := next created2 (.append .operator 1 (.note 500))
+/-- 同じ通常メッセージを二つ目のスレッドにも書く。 -/
+def twinNote2 := next twinNote1 (.append .operator 2 (.note 500))
+/-- 一つ目の書き込みの通知を受け取る。 -/
+def twinNoteNotice := next twinNote2 (.receiveNotice ⟨1, .operator, .note 500⟩)
+/-- 一つ目の書き込みの内容を観測する。 -/
+def twinNoteReceived := next twinNoteNotice (.receiveOperatorEntry ⟨1, .operator, .note 500⟩)
+/-- 同値の構造化 Request を一つ目のスレッドに書く。同一依頼かは決めない。 -/
+def twinRequest1 := next twinNoteReceived (.append .operator 1 (.request request))
+/-- 同値の Request を二つ目のスレッドにも書く。同一依頼かは決めない。 -/
+def twinRequest2 := next twinRequest1 (.append .operator 2 (.request request))
+/-- 一つ目の依頼の通知を受け取る。 -/
+def twinRequestNotice1 := next twinRequest2 (.receiveNotice ⟨1, .operator, .request request⟩)
+/-- 一つ目の依頼を元スレッド付きで観測する。 -/
+def twinRequestReceived1 := next twinRequestNotice1 (.receiveOperatorEntry ⟨1, .operator, .request request⟩)
+/-- 一つ目の依頼を送信試行する。 -/
+def twinAttempt1 := next twinRequestReceived1 (.send .assistant 1 request true)
+/-- 二つ目の依頼の通知を受け取る。 -/
+def twinRequestNotice2 := next twinAttempt1 (.receiveNotice ⟨2, .operator, .request request⟩)
+/-- 二つ目の依頼を元スレッド付きで観測する。 -/
+def twinRequestReceived2 := next twinRequestNotice2 (.receiveOperatorEntry ⟨2, .operator, .request request⟩)
+/-- 二つ目の依頼も、その出所で送信試行した状態。 -/
+def twinAttempt2 := next twinRequestReceived2 (.send .assistant 2 request true)
+/-- 一つ目の送信が結果不明となった状態。 -/
+def twinUnknown := next twinRequestReceived2 (.observeUnknown 1 request)
+
+/--
+同値の内容でも出所を区別する有限例。不明後の二つの条件は別分岐であり、偽の分類が
+正しいかは外部相関による。元スレッドや同値性で同一依頼を決める例ではない。
+-/
+theorem distinctOriginsWitness :
+    Run created2 [.append .operator 1 (.note 500), .append .operator 2 (.note 500),
+      .receiveNotice ⟨1, .operator, .note 500⟩, .receiveOperatorEntry ⟨1, .operator, .note 500⟩,
+      .append .operator 1 (.request request), .append .operator 2 (.request request),
+      .receiveNotice ⟨1, .operator, .request request⟩,
+      .receiveOperatorEntry ⟨1, .operator, .request request⟩, .send .assistant 1 request true,
+      .receiveNotice ⟨2, .operator, .request request⟩,
+      .receiveOperatorEntry ⟨2, .operator, .request request⟩] twinRequestReceived2 ∧
+    twinNote2.durable.entries.contains ⟨2, .operator, .note 500⟩ = true ∧
+    ¬ Enabled twinNoteNotice (.receiveOperatorEntry ⟨2, .operator, .note 500⟩) ∧
+    twinRequest2.durable.entries.contains ⟨2, .operator, .request request⟩ = true ∧
+    Enabled twinRequestReceived1 (.send .assistant 1 request true) ∧
+    ¬ Enabled twinRequestReceived1 (.send .assistant 2 request true) ∧
+    Step twinRequestReceived2 (.send .assistant 2 request true) twinAttempt2 ∧
+    twinAttempt2.volatile.attempts = [(1, request), (2, request)] ∧
+    Step twinRequestReceived2 (.observeUnknown 1 request) twinUnknown ∧
+    twinUnknown.unknownOrigins.contains (1, request) = true ∧
+    ¬ Enabled twinUnknown (.send .assistant 2 request true) ∧
+    Enabled twinUnknown (.send .assistant 2 request false) := by
+  constructor
+  · apply Run.cons (u := twinNote1) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinNote2) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinNoteNotice) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinNoteReceived) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequest1) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequest2) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequestNotice1) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequestReceived1) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinAttempt1) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequestNotice2) <;> first | (constructor <;> decide) | skip
+    apply Run.cons (u := twinRequestReceived2) <;> first | (constructor <;> decide) | skip
+  · refine ⟨by decide, by decide, by decide, by decide, by decide, ?_, by decide, ?_, by decide, by decide, by decide⟩
+    · constructor <;> decide
+    · constructor <;> decide
 
 /-- 結果不明は成功・失敗ではなく、記録と pull により判断へ戻る。 -/
 theorem unknownFacts :
     unknown.volatile.successes = [] ∧ unknown.volatile.failures = [] ∧
-    ¬ Enabled unknown (.send .assistant request) ∧
-    unknownRecorded.durable.entries.contains ⟨1, .assistant, .unknown request⟩ = true ∧
+    ¬ Enabled unknown (.send .assistant 1 request true) ∧
+    unknown.unknownOrigins.contains (1, request) = true ∧
+    unknownRecorded.durable.entries.contains ⟨1, .assistant, .unknown 1 request⟩ = true ∧
     unknownPulled.volatile.lastPull = some (1, [⟨1, .assistant, .report [100] 101⟩,
-      ⟨1, .assistant, .note 103⟩, ⟨1, .operator, .request request⟩,
-      ⟨1, .assistant, .unknown request⟩]) ∧
+      ⟨1, .assistant, .note 103⟩, ⟨1, .operator, .note 104⟩,
+      ⟨1, .operator, .request request⟩, ⟨1, .assistant, .unknown 1 request⟩]) ∧
     unknownRecorded.unrecordedUnknown = [] ∧ authorized.pendingUnknown = [] := by decide
 
 /-- 再試行後に再び結果不明を観測した状態。 -/
-def unknownAgain := next retried (.observeUnknown request)
+def unknownAgain := next retried (.observeUnknown 1 request)
 
 /-- 古い不明記録だけでは、新たな結果不明後の再試行を許可できない。 -/
 theorem staleUnknownRecordRejected :
@@ -373,11 +497,20 @@ def unknownStopped := next unknown .stop
 /-- 結果不明の後に停止・再開した状態。 -/
 def unknownRestarted := next unknownStopped .restart
 
+/--
+不明後は、送信内容の値が変わっても焦点内と分類された送信を止める。焦点外の分類の
+正しさは外部相関に依存するため、この例だけでは実際の別依頼と証明しない。
+-/
+theorem focusedClassificationWitness :
+    ¬ Enabled unknown (.send .assistant 1 ⟨9, 21, 30⟩ true) ∧
+    Enabled unknown (.send .assistant 1 request false) := by decide
+
 /-- 停止・再開だけでは再送を許さない例。論理的責務の実際の復元は未接続。 -/
 theorem unknownRestartWitness :
     Run unknown [.stop, .restart] unknownRestarted ∧
     unknownRestarted.pendingUnknown.contains request = true ∧
-    ¬ Enabled unknownRestarted (.send .assistant request) := by
+    unknownRestarted.unknownOrigins.contains (1, request) = true ∧
+    ¬ Enabled unknownRestarted (.send .assistant 1 request true) := by
   constructor
   · apply Run.cons (u := unknownStopped)
     · constructor <;> decide
@@ -436,10 +569,9 @@ theorem restartFacts :
 theorem generalToOtherRejected :
     ¬ Enabled received2 (.selectRoute .general [200] 2 201) := by decide
 
-/-- 別の対象や内容への送信は、過去の無関係な依頼では許可されない。 -/
-theorem differentRequestRejected :
-    ¬ Enabled requested (.send .assistant ⟨9, 21, 30⟩) ∧
-    ¬ Enabled requested (.send .assistant ⟨9, 20, 31⟩) := by decide
+/-- 受領していない元スレッドを出所とする送信は許可されない。 -/
+theorem unreceivedOriginRejected :
+    ¬ Enabled requestReceived (.send .assistant 2 request true) := by decide
 
 /-- assistant による作成やユーザー対話は許可されない。 -/
 theorem forbiddenRoles :

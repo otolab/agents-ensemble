@@ -1,7 +1,10 @@
 import Ensemble.Flow.ThreadDialogueExamples
+import Ensemble.Flow.ThreadDialogueAgentExamples
 
 /-! # 対話の例と局所性質の公理確認 -/
 
+#print axioms Ensemble.Flow.ThreadDialogue.Agents.Examples.contextIsolation
+#print axioms Ensemble.Flow.ThreadDialogue.Agents.Examples.independentContextsWitness
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.roles
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.autoSelectionExcludesArchived
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.autoRouteRequiresSelection
@@ -20,7 +23,13 @@ import Ensemble.Flow.ThreadDialogueExamples
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.firstGeneralWitness
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.generalWriteFailureWitness
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.noticeNeedsPush
-#print axioms Ensemble.Flow.ThreadDialogue.Examples.sendRequiresRequest
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.operatorEntryNeedsNotice
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.operatorMessageWitness
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.distinctOriginsWitness
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.focusedClassificationWitness
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.unknownNeedsAttempt
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.unknownRecordNeedsOrigin
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.sendRequiresOrigin
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.successNeedsAttempt
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.retryNeedsUnknownRecord
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.unknownBlocksSend
@@ -43,5 +52,5 @@ import Ensemble.Flow.ThreadDialogueExamples
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.archiveFacts
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.restartFacts
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.generalToOtherRejected
-#print axioms Ensemble.Flow.ThreadDialogue.Examples.differentRequestRejected
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.unreceivedOriginRejected
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.forbiddenRoles

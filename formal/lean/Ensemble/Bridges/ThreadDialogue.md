@@ -1,8 +1,27 @@
 # スレッドを介した対話と既存機能の接点（#1188 草案）
 
-上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は新しい operator-agent の構造の意味上の view。ユーザーと対話・判断する operator と、外部イベント源から届く情報を受動的に整理する assistant が共有スレッドを介して対話し、operator の書き込みから assistant 宛ての内部通知が生成される。conductor は外部送信先であり、その内部状態や dispatch は上部の対象ではない。
+上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は共有スレッドの意味上の view、[`ThreadDialogueAgents.lean`](../Flow/ThreadDialogueAgents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
 
-受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。二者を独立したプロセスやセッションとしては表さない。下部は現行 operator-agent の局所同期判断であり、そのまま新構成の担い手に割り当てたものではない。ここでの対応は静的な照合候補で、実装の構成・接続、上部への refinement や runtime の配送・保存の証明ではない。
+```text
+user ⇄ [operator: LLM + harness] ⇄ 共有スレッド ⇄ [assistant: LLM + harness]
+                                                        ↑ 外部イベント
+                                                        ↓ 外部 conductor
+```
+
+operator は user 対話とスレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録、および conductor への送信を担う。判断と harness の受理・実行、通知と内容観測、UDS 受付と処理完了を区別する。共通骨格を比較するが、別 OS process、具体的な session 復元方式や統一 harness の実装を決めない。
+
+受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。下部は現行 operator-agent の局所同期判断であり、そのまま新構成の担い手に割り当てたものではない。ここでの対応は静的な照合候補で、実装の構成・接続、上部への refinement や runtime の配送・保存の証明ではない。
+
+| 区分 | 現行の材料と限界 |
+|---|---|
+| **現行で再利用済み** | operator-agent と Issue conductor は `ConductorAgent` factory の create / resume / send と `ConductorDispatchLifecycle` を使う（`packages/operator-agent/src/run-operator-agent.ts`、`packages/core/src/conductor/conductor-agent.ts`）。lifecycle はそれぞれ別 instance。factory 共有は同一履歴や同一 dispatch policy の根拠ではない。 |
+| **共通化候補** | 入力の受理・選択・model send・結果処理の骨格、および局所 hold / selection / ack の考え方。共通 API や統一 harness が完成しているという意味ではない。 |
+| **政策差分** | Issue conductor は worker / permission / GitHub 等を扱い、operator-agent は user と複数 session の watch report を扱う。queue、hold、batch と優先順位は別。watch report の model send retry と外部依頼の結果不明後の再送禁止を混同しない。 |
+| **unmapped** | 新二者の独立履歴・入力提示・判断と実行、共有スレッド・通知・保存回復、通常文と送信内容の対応、実装と上部の接続。現行 `send_operator_message` → live UDS の成功は相手 queue への受付であり処理・回答の完了ではない。 |
+
+inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は確定せず、各境界の from / to / 内容の識別・重複・attempt / retry / 結果相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に分離する。上部は元スレッドとその書き込み、書き込みの author、送信する Agent、送信先 conductor と構成された内容を区別する。スレッド、Agent と conductor 宛先を同一視せず、出所と構成内容の対応を記すことと、意味理解の正しさ・同一依頼の判定を保証することを分ける。
+
+`Agents.ContextIsolation` は観測層の各段で他 role の文脈を暗黙に変えない性質。観測層が判断と照合する harness 操作は operator の追記と assistant の送信に限り、他の操作や基底 view 単独にはこの条件を課していない。例は明示的な入力提示と通常文から送信内容を構成する判断、およびその内容の送信試行までをモデル内で示す。実行層との接続、意味の正確さや配送方式は保証しない。
 
 | 上部の関心 | 既存の下部・実装との接点 | 未接続と区別 |
 |---|---|---|
@@ -14,4 +33,4 @@
 | スレッド・既読の保存と停止 | 既存 watch state の保存は、別の現行機能に対する実装 | **下部契約なし / unmapped**: 新スレッド本体・定義・アーカイブ・履歴・既読位置の保存と復元。既読の更新は best effort。既存 watch cursor をそのままスレッド既読と同一視しない。新設計の実装の担い手は未確認であり、不在と断定しない。 |
 | アーカイブと追記拒否 | 上部は自動記録先を選択するときの除外と、選択後にアーカイブされた場合も含む追記入口の拒否を区別する。現行の三つの局所契約にはスレッドやアーカイブがない | **下部契約なし / unmapped**: general の常設・アーカイブ禁止、選択時のアーカイブ除外、一覧からの除外、手動・自動の追記拒否と理由の返却。選択・追記間の競合を扱う実行層への接続は未検証で、拒否後の再処理は未決。 |
 
-上部 view の `Nat` は抽象名であり、watch report ID、UDS request ID、conductor session ID 等との同一性や重複排除を仮定しない。送信試行・結果不明・成功観測は別の事象で、成功・失敗観測の外部根拠を正しいものとして受ける。結果不明は operator の明示許可まで再送しない論理的責務として残るが、その保存・復元や実行層による遵守は未接続。例の明示許可は唯一の処理方針ではなく、attempt 単位の相関や、別の根拠による結果確定は未モデル化。現行の at-least-once と ack retry は exactly-once を意味しない。既存実行モデルについては [OperatorDispatch.md](OperatorDispatch.md)、局所対応の根拠と境界は [BRIDGE.md](../../BRIDGE.md#operator-の局所コア実行層主体間の対応) を参照。
+上部 view の `Nat` は抽象名であり、watch report ID、UDS request ID、conductor session ID 等との同一性や重複排除を仮定しない。送信試行・結果不明・成功観測は別の事象で、成功・失敗観測の外部根拠を正しいものとして受ける。結果不明後に同じ依頼を自動再送しない合意は維持する。上部の不明は注目中の一依頼に限る射影で、`focused` の分類が実際の同一依頼を漏らさないという `FocusCoverage` の下でのみ再送禁止を導く。観測・許可との相関と分類を正しく供給する実装は #1193 に未接続。Request の同値性に基づく全 thread 一律の停止・解除、同一内容の拒否や重複排除は定めない。依頼識別・解除・再試行許可の単位は未決で、保存・復元や実行層による遵守も未接続。例の明示許可は唯一の処理方針ではなく、attempt 単位の相関や、別の根拠による結果確定は未モデル化。現行の at-least-once と ack retry は exactly-once を意味しない。既存実行モデルについては [OperatorDispatch.md](OperatorDispatch.md)、局所対応の根拠と境界は [BRIDGE.md](../../BRIDGE.md#operator-の局所コア実行層主体間の対応) を参照。

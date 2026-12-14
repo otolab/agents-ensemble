@@ -1,13 +1,17 @@
 /-! # operator-agent の構造とスレッドを介した対話の上部契約（草案）
 
-#1187 の operator-agent 内の二段構えを、保存形式や通信方式を決めずに表す。operator は
-ユーザーとの対話・判断を担い、assistant は外部イベント源から届く情報を受動的に整理する。二者は共有
-スレッドを通じて対話し、operator の書き込みから assistant 宛ての内部通知が生成される。
-conductor は assistant の外部送信先であり、その内部状態や dispatch はこの view の対象ではない。
-受信イベントと送信先は抽象値で、受信元を識別せず、型によって外部性を保証していない。
-この構造は実装の構成や接続を保証せず、二者を独立したプロセスやセッションとしても表さない。
+#1187 の operator-agent 内の二段構えを、保存形式や通信方式を決めずに表す。operator と
+assistant は各々独立した会話履歴を持つ LLM Agent(+harness) であり、共有スレッドは共通の
+LLM 履歴ではなく各 Agent の外部媒体。operator はユーザー対話・スレッド操作を担い、assistant は
+外部イベントとスレッド内容の入力・整理、記録と外部 conductor への送信を担う。operator の
+書き込みから assistant 宛ての通知が生成される。conductor の内部状態や dispatch は対象外。
+元スレッド・書き込みの author・送信 Agent・conductor 宛先・内容は区別して読む。inq-11 は
+from・to・内容を区別する必要を示したが、各境界の具体的な識別や同一依頼の規則は未決。
+受信イベントと送信先は抽象値で、受信元を識別せず、型によって外部性を保証しない。別 OS
+process や session 復元方式は定めない。role 別の会話文脈・入力と判断の観測は、共有媒体の
+この view に重ねる `ThreadDialogueAgents.lean` に置く。実装の構成や接続は保証しない。
 
-inq-1〜6 の回答を反映する。性質文面全体は人のレビューを待つ。assistant が内容・分割・統合・記録先を決める。
+inq-1〜6、inq-9〜10 を反映する。性質文面全体は人のレビューを待つ。assistant が内容・分割・統合・記録先を決める。
 記録が必要なスレッドや内容・参照元の意味上の妥当性は、このモデルでは判定しない。general は
 未分類の受け皿であるとともに複数イベントをまとめた話題にも使える。自動記録先の選択と
 一回の `route` による追記試行は別の段であり、イベント全体の振り分け完了を意味しない。
@@ -55,7 +59,7 @@ structure Thread where
 inductive Content where
   | note (body : Nat)
   | request (request : Request)
-  | unknown (request : Request)
+  | unknown (origin : Nat) (request : Request)
   | report (sources : List Nat) (body : Nat)
   deriving DecidableEq, BEq, Repr
 
@@ -76,13 +80,18 @@ structure Durable where
 /-- process 内の観測と通知。成功の観測は実際に得られた根拠を外部から与える。 -/
 structure Volatile where
   received : List Nat
-  /-- 生成した通知。配送済みや処理済みの証拠ではない。 -/
-  notifications : List Nat
-  /-- assistant が受け取った通知。一時的な観測。 -/
+  /-- 生成した通知の論理的な対応元。通知の本文や配送済みの証拠ではない。 -/
+  notifications : List Entry
+  /-- assistant が受け取った通知のスレッド。一時的な観測。 -/
   lastNotice : Option Nat
-  attempts : List Request
-  successes : List Request
-  failures : List Request
+  /-- 受領した通知の論理的な対応元。通知単位の ID や本文ではない。 -/
+  receivedNotices : List Entry
+  /-- assistant が出所とともに観測した operator の書き込み。 -/
+  receivedEntries : List Entry
+  /-- 元スレッドと依頼の組。送信先は依頼の target であり、元スレッドとは別。 -/
+  attempts : List (Nat × Request)
+  successes : List (Nat × Request)
+  failures : List (Nat × Request)
   lastPull : Option (Nat × List Entry)
   rejectedArchive : Option Nat
   /-- 追記を待つ一つの選択。実行層のキューや同時処理数を定めない。 -/
@@ -90,9 +99,12 @@ structure Volatile where
   deriving DecidableEq, BEq, Repr
 
 /--
-本体と一時状態の区別。`pendingUnknown` は結果不明による再送停止の論理的な責務であり、
-operator が再送しないと判断した場合にも残りうる。保存先や再起動後の復元方式を定めず、
-履歴と実装の接続は未検証。
+本体と一時状態の区別。結果不明の部分は外部が選んだ一つの論理的な依頼に注目する
+射影であり、`observeUnknown` はその注目中の依頼の観測に限る。`pendingUnknown` はその
+依頼の不明時の停止責務を表す。実行層が観測を注目中の依頼に相関し、各送信がこの依頼と
+同じかを正しく供給することは別の責務であり、具体的な識別・相関は #1193 に
+未接続。この一件の表現は、同値の別依頼を全体として停止・解除する規則ではない。
+保存先や再起動後の復元方式を定めず、履歴と実装の接続は未検証。
 -/
 structure View where
   durable : Durable
@@ -100,11 +112,13 @@ structure View where
   pendingUnknown : List Request
   /-- スレッドに記録できていない結果不明の論理的責務。保存方式は定めない。 -/
   unrecordedUnknown : List Request
+  /-- 結果不明となった送信の元スレッド。保存・復元への接続は未検証。 -/
+  unknownOrigins : List (Nat × Request)
   running : Bool
   deriving DecidableEq, BEq, Repr
 
 /-- 空の一時状態。 -/
-def emptyVolatile : Volatile := ⟨[], [], none, [], [], [], none, none, none⟩
+def emptyVolatile : Volatile := ⟨[], [], none, [], [], [], [], [], none, none, none⟩
 
 /-- general の ID。実際の ID 形式を定めない。 -/
 def general : Nat := 0
@@ -149,7 +163,7 @@ def appendEntry (s : View) (entry : Entry) : View :=
   { s with
     durable := { s.durable with entries := s.durable.entries ++ [entry] }
     volatile := { s.volatile with
-      notifications := if entry.author == .operator then s.volatile.notifications ++ [entry.thread]
+      notifications := if entry.author == .operator then s.volatile.notifications ++ [entry]
                        else s.volatile.notifications
       rejectedArchive := none } }
 
@@ -164,18 +178,19 @@ inductive Event where
   | archive (actor : Actor) (id : Nat)
   | append (actor : Actor) (id : Nat) (content : Content)
   | receive (event : Nat)
-  | receiveNotice (id : Nat)
+  | receiveNotice (entry : Entry)
+  | receiveOperatorEntry (entry : Entry)
   | selectRoute (intent : RouteIntent) (sources : List Nat) (id body : Nat)
   | route (intent : RouteIntent) (sources : List Nat) (id body : Nat) (written : Bool)
   | pull (actor : Actor) (id : Nat)
   | recordPosition (id position : Nat)
   | dialogue (actor : Actor)
-  | send (actor : Actor) (request : Request)
-  | observeUnknown (request : Request)
-  | recordUnknown (id : Nat) (request : Request)
+  | send (actor : Actor) (origin : Nat) (request : Request) (focused : Bool)
+  | observeUnknown (origin : Nat) (request : Request)
+  | recordUnknown (id origin : Nat) (request : Request)
   | authorizeRetry (actor : Actor) (request : Request)
-  | observeSuccess (request : Request)
-  | observeFailure (request : Request)
+  | observeSuccess (origin : Nat) (request : Request)
+  | observeFailure (origin : Nat) (request : Request)
   | stop | restart
   deriving DecidableEq, BEq, Repr
 
@@ -186,9 +201,15 @@ def existsThread (s : View) (id : Nat) : Prop := (findThread s id).isSome = true
 def validContent (actor : Actor) (content : Content) : Bool :=
   match content with
   | .request _ => actor == .operator
-  | .unknown _ => false
+  | .unknown _ _ => false
   | .report _ _ => false
   | .note _ => true
+
+/-- 内容が、指定された依頼の結果不明を記録した assistant の書き込みか。 -/
+def isUnknownRecord (entry : Entry) (request : Request) : Bool :=
+  entry.author == .assistant && match entry.content with
+    | .unknown _ recorded => recorded == request
+    | _ => false
 
 /--
 各操作の前提。自動記録先は選択時に存在し、アーカイブされていない。general と判断した
@@ -204,7 +225,10 @@ def Enabled (s : View) (e : Event) : Prop :=
   | .archive actor id => s.running = true ∧ actor = .operator ∧ existsThread s id ∧ id ≠ general
   | .append actor id content => s.running = true ∧ existsThread s id ∧ validContent actor content = true
   | .receive _ => s.running = true
-  | .receiveNotice id => s.running = true ∧ s.volatile.notifications.contains id = true
+  | .receiveNotice entry => s.running = true ∧ s.volatile.notifications.contains entry = true
+  | .receiveOperatorEntry entry =>
+      s.running = true ∧ entry.author = .operator ∧ s.durable.entries.contains entry = true ∧
+        s.volatile.receivedNotices.contains entry = true
   | .selectRoute intent _ id _ =>
       s.running = true ∧ existsThread s id ∧ isArchived s id = false ∧
         (intent = .general → id = general)
@@ -214,17 +238,19 @@ def Enabled (s : View) (e : Event) : Prop :=
   | .pull actor id => s.running = true ∧ actor = .operator ∧ existsThread s id
   | .recordPosition id _ => s.running = true ∧ existsThread s id
   | .dialogue actor => s.running = true ∧ actor = .operator
-  | .send actor request =>
-      s.running = true ∧ actor = .assistant ∧ s.pendingUnknown.contains request = false ∧
-        s.durable.entries.any (fun entry => entry.author == .operator && entry.content == .request request) = true
-  | .observeUnknown request => s.running = true ∧ s.volatile.attempts.contains request = true
-  | .recordUnknown id request =>
-      s.running = true ∧ existsThread s id ∧ s.pendingUnknown.contains request = true
+  | .send actor origin _ focused =>
+      s.running = true ∧ actor = .assistant ∧ (focused = true → s.pendingUnknown = []) ∧
+        s.volatile.receivedEntries.any (fun entry => entry.thread == origin && entry.author == .operator) = true
+  | .observeUnknown origin request => s.running = true ∧ s.pendingUnknown = [] ∧
+      s.volatile.attempts.contains (origin, request) = true
+  | .recordUnknown id origin request =>
+      s.running = true ∧ existsThread s id ∧ s.pendingUnknown.contains request = true ∧
+        s.unknownOrigins.contains (origin, request) = true
   | .authorizeRetry actor request =>
       s.running = true ∧ actor = .operator ∧ s.pendingUnknown.contains request = true ∧
-        s.unrecordedUnknown.contains request = false ∧ s.durable.entries.any (fun entry => entry.author == .assistant && entry.content == .unknown request) = true
-  | .observeSuccess request | .observeFailure request =>
-      s.running = true ∧ s.volatile.attempts.contains request = true
+        s.unrecordedUnknown.contains request = false ∧ s.durable.entries.any (fun entry => isUnknownRecord entry request) = true
+  | .observeSuccess origin request | .observeFailure origin request =>
+      s.running = true ∧ s.volatile.attempts.contains (origin, request) = true
 
 /-- 操作の結果。成功観測は外部の根拠が正しいという前提のもとで記録する。 -/
 def next (s : View) : Event → View
@@ -235,7 +261,10 @@ def next (s : View) : Event → View
   | .append actor id content =>
       if isArchived s id then rejectArchived s id else appendEntry s ⟨id, actor, content⟩
   | .receive event => { s with volatile := { s.volatile with received := s.volatile.received ++ [event] } }
-  | .receiveNotice id => { s with volatile := { s.volatile with lastNotice := some id } }
+  | .receiveNotice entry => { s with volatile := { s.volatile with
+      lastNotice := some entry.thread, receivedNotices := s.volatile.receivedNotices ++ [entry] } }
+  | .receiveOperatorEntry entry =>
+      { s with volatile := { s.volatile with receivedEntries := s.volatile.receivedEntries ++ [entry] } }
   | .selectRoute intent sources id body =>
       { s with volatile := { s.volatile with selectedRoute := some ⟨intent, sources, id, body⟩ } }
   | .route _ sources id body written =>
@@ -250,23 +279,26 @@ def next (s : View) : Event → View
       let positions := (s.durable.readPositions.filter (fun item => item.1 != id)) ++ [(id, position)]
       { s with durable := { s.durable with readPositions := positions } }
   | .dialogue _ => s
-  | .send _ request =>
-      { s with volatile := { s.volatile with attempts := s.volatile.attempts ++ [request] } }
-  | .observeUnknown request =>
+  | .send _ origin request _ =>
+      { s with volatile := { s.volatile with attempts := s.volatile.attempts ++ [(origin, request)] } }
+  | .observeUnknown origin request =>
       { s with
         pendingUnknown := s.pendingUnknown ++ [request]
-        unrecordedUnknown := s.unrecordedUnknown ++ [request] }
-  | .recordUnknown id request =>
+        unrecordedUnknown := s.unrecordedUnknown ++ [request]
+        unknownOrigins := [(origin, request)] }
+  | .recordUnknown id origin request =>
       if isArchived s id then rejectArchived s id else
-        let written := appendEntry s ⟨id, .assistant, .unknown request⟩
+        let written := appendEntry s ⟨id, .assistant, .unknown origin request⟩
         { written with unrecordedUnknown :=
             written.unrecordedUnknown.filter (fun pending => pending != request) }
   | .authorizeRetry _ request =>
-      { s with pendingUnknown := s.pendingUnknown.filter (fun pending => pending != request) }
-  | .observeSuccess request =>
-      { s with volatile := { s.volatile with successes := s.volatile.successes ++ [request] } }
-  | .observeFailure request =>
-      { s with volatile := { s.volatile with failures := s.volatile.failures ++ [request] } }
+      { s with
+        pendingUnknown := s.pendingUnknown.filter (fun pending => pending != request)
+        unknownOrigins := s.unknownOrigins.filter (fun pending => pending.2 != request) }
+  | .observeSuccess origin request =>
+      { s with volatile := { s.volatile with successes := s.volatile.successes ++ [(origin, request)] } }
+  | .observeFailure origin request =>
+      { s with volatile := { s.volatile with failures := s.volatile.failures ++ [(origin, request)] } }
   | .stop => { s with running := false, volatile := emptyVolatile }
   | .restart => { s with running := true, volatile := emptyVolatile }
 
@@ -288,7 +320,7 @@ def Roles (e : Event) : Prop :=
   | .create actor _ _ | .redefine actor _ _ | .archive actor _ | .pull actor _ | .dialogue actor
   | .authorizeRetry actor _ =>
       actor = .operator
-  | .send actor _ => actor = .assistant
+  | .send actor _ _ _ => actor = .assistant
   | .append actor _ (.request _) => actor = .operator
   | _ => True
 
@@ -325,7 +357,7 @@ def AutoRouteRequiresSelection (s : View) (e : Event) : Prop :=
 -/
 def ArchivedRejects (s : View) (e : Event) (t : View) : Prop :=
   match e with
-  | .append _ id _ | .route _ _ id _ _ | .recordUnknown id _ =>
+  | .append _ id _ | .route _ _ id _ _ | .recordUnknown id _ _ =>
       isArchived s id = true → t.durable.entries = s.durable.entries ∧
         t.volatile.rejectedArchive = some id
   | _ => True
@@ -344,17 +376,29 @@ def GeneralDecisionTargetsGeneral (e : Event) : Prop :=
 /-- **通知の観測**: assistant が受け取ったとする通知は、先に生成された通知である。 -/
 def NoticeNeedsPush (s : View) (e : Event) : Prop :=
   match e with
-  | .receiveNotice id => s.volatile.notifications.contains id = true
+  | .receiveNotice entry => s.volatile.notifications.contains entry = true
   | _ => True
 
 /--
-**依頼と送信の対応**: 送信試行には、同じ依頼 ID・対象・内容を持つ operator の書き込みが必要。
-この条件自体は再試行の可否や回数を規定しない。結果不明後の制約は別の条件に書く。
+**operator の内容の観測**: assistant が受け取る内容は、同じスレッドにある operator の書き込みで、
+その書き込みに対応する通知を受領済み。対応元は論理的な情報で、通知本文・配送方式・
+通知単位 ID や受領の必達は定めない。同一内容の重複した書き込みの個別識別は未モデル化。
 -/
-def SendRequiresRequest (s : View) (e : Event) : Prop :=
+def OperatorEntryNeedsNotice (s : View) (e : Event) : Prop :=
   match e with
-  | .send _ request =>
-      s.durable.entries.any (fun entry => entry.author == .operator && entry.content == .request request) = true
+  | .receiveOperatorEntry entry => entry.author = .operator ∧ s.durable.entries.contains entry = true ∧
+      s.volatile.receivedNotices.contains entry = true
+  | _ => True
+
+/--
+**送信の出所**: 送信には元スレッド付きで観測した operator の書き込みが必要。判断と
+構成した宛先・内容の対応は Agent 観測層で扱う。通常文からの構成を許し、意味理解の
+正確さ、依頼の同一性、受領・送信の必達は保証しない。
+-/
+def SendRequiresOrigin (s : View) (e : Event) : Prop :=
+  match e with
+  | .send _ origin _ _ =>
+      s.volatile.receivedEntries.any (fun entry => entry.thread == origin && entry.author == .operator) = true
   | _ => True
 
 /--
@@ -368,6 +412,18 @@ def RestartPreserves (s : View) (e : Event) (t : View) : Prop :=
   | .stop | .restart => t.durable = s.durable ∧ t.volatile = emptyVolatile
   | _ => True
 
+/-- **不明と送信試行の対応**: 結果不明の観測には、同じ元スレッドと依頼の送信試行が必要。 -/
+def UnknownNeedsAttempt (s : View) (e : Event) : Prop :=
+  match e with
+  | .observeUnknown origin request => s.volatile.attempts.contains (origin, request) = true
+  | _ => True
+
+/-- **不明記録の出所**: 結果不明の記録は、観測済みの元スレッドと依頼に対応する。記録先は定めない。 -/
+def UnknownRecordNeedsOrigin (s : View) (e : Event) : Prop :=
+  match e with
+  | .recordUnknown _ origin request => s.unknownOrigins.contains (origin, request) = true
+  | _ => True
+
 /--
 **結果不明の記録**: 再試行を明示許可する前に、その依頼の結果不明を記録する。
 過去の結果不明の記録だけを、新たな結果不明の記録として扱わない。記録の完了や返答は保証しない。
@@ -375,17 +431,29 @@ def RestartPreserves (s : View) (e : Event) (t : View) : Prop :=
 def RetryNeedsUnknownRecord (s : View) (e : Event) : Prop :=
   match e with
   | .authorizeRetry _ request => s.unrecordedUnknown.contains request = false ∧
-      s.durable.entries.any (fun entry => entry.author == .assistant && entry.content == .unknown request) = true
+      s.durable.entries.any (fun entry => isUnknownRecord entry request) = true
   | _ => True
 
 /--
-**結果不明の再送禁止**: 同じ依頼の結果が不明になった後、operator が明示的に再試行を
-許すまでは送信を試みない。operator に判断を戻すが、判断や再送がいつか起きるとは限らない。
-明確な送信前失敗は別問題。
+**結果不明の再送禁止**: 注目中の依頼が結果不明なら、その依頼の再送は許可まで開始しない。
+`focused` は送信が注目中の依頼に対応するという外部からの分類であり、真の同一依頼を漏らさず
+分類することは別の責務。分類の根拠・実行層との相関は #1193 に未接続で、内容の同値性や
+元書き込み単位の ID を定めない。判断や再送の発生も保証しない。
 -/
 def UnknownBlocksSend (s : View) (e : Event) : Prop :=
   match e with
-  | .send _ request => s.pendingUnknown.contains request = false
+  | .send _ _ _ focused => focused = true → s.pendingUnknown = []
+  | _ => True
+
+/--
+**相関の供給責務**: `same` は注目中の不明な依頼と同じ依頼への送信を外部が表す関係。
+`focused` の値を入力に含めず、そのような送信を `focused` と分類する責務を示す。
+関係の実装・完全性・真正性は #1193 に未接続。
+それ以外の送信の禁止、同じ内容の拒否や重複排除を要求しない。
+-/
+def FocusCoverage (same : Actor → Nat → Request → Prop) (e : Event) : Prop :=
+  match e with
+  | .send actor origin request focused => same actor origin request → focused = true
   | _ => True
 
 /--
@@ -402,13 +470,13 @@ def UnknownUntilDecision (s : View) (e : Event) (t : View) : Prop :=
 -/
 def UnknownDoesNotSettle (s : View) (e : Event) (t : View) : Prop :=
   match e with
-  | .observeUnknown _ => t.volatile.successes = s.volatile.successes ∧ t.volatile.failures = s.volatile.failures
+  | .observeUnknown _ _ => t.volatile.successes = s.volatile.successes ∧ t.volatile.failures = s.volatile.failures
   | _ => True
 
 /-- **成功の観測**: 送信成功を知ったと記録するには、同じ依頼の試行が先に必要。 -/
 def SuccessNeedsAttempt (s : View) (e : Event) : Prop :=
   match e with
-  | .observeSuccess request => s.volatile.attempts.contains request = true
+  | .observeSuccess origin request => s.volatile.attempts.contains (origin, request) = true
   | _ => True
 
 end Ensemble.Flow.ThreadDialogue

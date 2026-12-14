@@ -5,7 +5,7 @@
 
 ## スレッドを介した二者の対話（#1188 草案）
 
-上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) は operator-agent の構造の性質文面であり、人のレビュー前の草案。ユーザーと対話・判断する operator と、外部イベント源から届く情報を受動的に整理する assistant は共有スレッドを通じて対話し、operator の書き込みから assistant 宛ての内部通知が生成される。conductor は外部送信先であり、その内部状態や dispatch は上部の対象ではない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。二者を独立したプロセスやセッションとしては表さず、実装の構成・接続も保証しない。詳細な対応と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) と [`ThreadDialogueAgents.lean`](Ensemble/Flow/ThreadDialogueAgents.lean) は operator-agent の構造の性質文面であり、人のレビュー前の草案。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|
@@ -15,7 +15,7 @@
 | 依頼と conductor 送信 | 今回対象の下部契約なし。現行の通常 message と open question 回答には UDS 実装がある | 新しい assistant と依頼の対応・結果不明の記録と再送停止・復元は **unmapped**。契約がないことから既存実装の担い手不在を導かない。 |
 | スレッド・既読の保持、アーカイブ | 対応する下部契約なし | 保存・復元、general の常設・アーカイブ禁止、自動記録先の選択時の除外、一覧・追記時の拒否は **unmapped**。新設計の実装の担い手は未確認。既読は best effort で配送・処理の証拠ではない。 |
 
-受信、追記、送信試行、結果不明、成功の観測を区別する。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
+受信、追記、送信試行、結果不明、成功の観測を区別する。通常文からの判断と送信試行を上部の有限例で接続するが、実行層は未接続。結果不明で同じ依頼を自動再送しない性質は、一依頼への射影と外部の相関・分類の供給責務を前提とする。Request 同値による全 thread 一律の停止・解除や同一内容の拒否・重複排除は定めない。inq-11/12 に基づく from・to・内容の識別と retry / 結果相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に分離し、依頼識別・停止解除単位と実行層接続は未決。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
 
 ## #1172 の規則分類（#1180）
 

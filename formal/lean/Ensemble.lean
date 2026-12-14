@@ -1,5 +1,6 @@
 import Ensemble.Flow.Properties
 import Ensemble.Flow.ThreadDialogueExamples
+import Ensemble.Flow.ThreadDialogueAgentExamples
 import Ensemble.Flow.ItemObservationExamples
 import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.Flow.DispatchRecovery
