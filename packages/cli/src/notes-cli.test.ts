@@ -49,7 +49,7 @@ describe('notes CLI', () => {
     expect(run(['list']).status).toBe(0);
     expect(run(['list'], undefined, { ENSEMBLE_WORKSPACE_SLUG: 'injected' }).status).toBe(0);
     expect(run(['list', '--slug', '../bad']).status).toBe(2);
-  }, 30000);
+  });
   it('resolves explicit slug before injected slug before the anchor', async () => {
     await mkdir(join(root, '.ensemble'));
     await writeFile(join(root, '.ensemble', 'workspace.json'), JSON.stringify({ slug: 'anchor' }));
@@ -88,5 +88,5 @@ describe('notes CLI', () => {
     expect(run(['list', '--slug', 'x', '--limit', 'NaN']).status).toBe(2);
     expect(run(['show', 'bad', '--slug', 'x']).status).toBe(1);
     expect(run(['create', '--slug', 'x']).status).toBe(2);
-  }, 30000);
+  });
 });
