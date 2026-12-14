@@ -89,6 +89,23 @@ theorem cancellationAgentRecord : AgentResultRecord cancellation := by
   subst t
   rfl
 
+/- 上部の一段 relation は全起点の reconnect と相関報告の結果を区別する。
+   受理の根拠・上下の射影・runtime 到達性は別。 -/
+private def reportBefore : View := { before with agentStatus := .succeeded }
+private def reportAfter : View := { reportBefore with agentStatus := .failed }
+private def reportStep : Transition := single reportBefore (.availabilityReported 1 101 1 false) reportAfter
+example : AgentResultRecord reportStep := by
+  simp [AgentResultRecord, reportStep, single, reportBefore, reportAfter]
+  intros
+  simp_all
+private def statusReconnectBefore : View := { before with agentStatus := .unknown }
+private def statusReconnectAfter : View := { statusReconnectBefore with agentStatus := .unknown }
+private def statusReconnectStep : Transition := single statusReconnectBefore (.reconnectResult .automatic 8 1 101 true) statusReconnectAfter
+example : AgentResultRecord statusReconnectStep := by
+  simp [AgentResultRecord, statusReconnectStep, single, statusReconnectBefore, statusReconnectAfter]
+  intros
+  simp_all
+
 /- normal 取消の寿命終了は未計上・非閾値跨ぎでも対象 gate だけを除く。 -/
 private def normalSending : Batch := { sending with scope := .normal }
 private def normalCancelled : Batch := { cancelled with scope := .normal, disposition := .completed }

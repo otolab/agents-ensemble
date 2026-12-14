@@ -16,7 +16,10 @@ import Ensemble.Vocabulary
 matching lease の開始・結果・confirmation を扱う。開始通知は実 provider 受理ではなく、
 result の受理に開始済みを要求しない。失敗と結果不明を区別するが、分類の根拠は
 呼出元から与える。明示 reconnect の受理と相関情報のない availability 更新を区別する。
-旧無相関 callback は状態を変更しない。相関入力の根拠、待機中の reconnect queue、
+旧無相関 callback は状態を変更しない。相関済み availability 報告は後着入力として
+true / false を unknown / failed に記録し、正規結果との同一性や重複排除は扱わない。
+send result の旧 available 引数は状態を上書きせず、結果で記録する。
+相関入力の根拠、待機中の reconnect queue、
 実行層、永続化と control transfer は扱わない。未送信 abort は通常 send lease に限る射影であり、inbox send lease には作用しない。成功直後の状態は後続の維持を意味しない。
 停止要求と実行層の停止観測を分け、現在の lease を保持する。観測後の send / reconnect 要求の
 拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
@@ -57,7 +60,7 @@ structure Selection (Id : Type := Nat) where
 /-- 結果の意味。非完了を失敗確定と結果不明に分ける共有語彙。 -/
 abbrev SendOutcome := Ensemble.Vocabulary.SendResult
 
-/-- agent の直前の操作結果。三値への移行中は旧 `agentAvailable` とは別の候補である。 -/
+/-- agent の直前に受理した結果・相関済み報告の記録。 -/
 abbrev AgentStatus := Ensemble.Vocabulary.AgentStatus
 
 /-- 起動・restart 時には直前の操作結果を推測しない。 -/
@@ -75,9 +78,9 @@ def agentAfterSend (result : SendOutcome) : AgentStatus :=
 /-- 照合済みの取消は agent の直前結果を変更しない。 -/
 def agentAfterCancellation (status : AgentStatus) : AgentStatus := status
 
-/-- ADR の遷移表が規定する failed からの reconnect 結果。他の起点は未規定。 -/
-def agentAfterReconnect (status : AgentStatus) (success : Bool) : Option AgentStatus :=
-  if status == .failed then some (if success then .unknown else .failed) else none
+/-- reconnect 結果と相関済み availability 報告は起点に関係なく記録する。 -/
+def agentAfterReconnect (_status : AgentStatus) (success : Bool) : AgentStatus :=
+  if success then .unknown else .failed
 
 /-- send と明示 reconnect が排他的に所有する局所 lease。 -/
 inductive ConductorLease (Payload : Type) (isJsonSerializable : Payload → Prop) (Id : Type) where
@@ -133,8 +136,8 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   lease : Option (ConductorLease Payload isJsonSerializable Id)
   /-- 自動 reconnect は send 中にも存在し、未完了なら send 終了後 lease を継ぐ。 -/
   activeReconnect : Option (ActiveReconnect Id) := none
-  /-- agent が send を受け付けられる状態か。 -/
-  agentAvailable : Bool
+  /-- 起動・restart では直前結果を推測しない。 -/
+  agentStatus : AgentStatus := initialAgentStatus
   /-- 対象ごとの確認・batch 復旧停止。複数原因を上書きしない。 -/
   stops : List (ConductorStop Id) := []
   /-- 明示された停止要求の最初の mode。現行 session からの入力接続はない。 -/
@@ -170,6 +173,10 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   /-- 進行中の cancel 呼出しの対象。照合後または fallback で消える。 -/
   pendingCancel : Option (PendingCancel Id) := none
 
+/-- 送信資格の Boolean 射影。旧 availability と同一の状態ではない。 -/
+def ConductorState.agentAvailable {Payload : Type} {serializable : Payload → Prop} {Id : Type}
+    (s : ConductorState Payload serializable Id) : Bool := agentMaySend s.agentStatus
+
 /-- 旧比較用の一件射影。停止判定は全 stops を参照する。 -/
 def ConductorState.attentionAttempt {Payload : Type} {serializable : Payload → Prop} {Id : Type}
     (s : ConductorState Payload serializable Id) : Option Id :=
@@ -196,11 +203,11 @@ def ConductorState.lastResult {Payload : Type} {serializable : Payload → Prop}
     (s : ConductorState Payload serializable Id) : Option (Id × SendOutcome) :=
   History.lastResult s.history
 
-/-- availability だけを更新する。`none` は既存値の保持を意味する。受理判定は行わない。 -/
+/-- reconnect 結果または相関済み報告を記録する。受理判定は呼出し側が行う。 -/
 @[simp] def updateAgentAvailability {Payload : Type} {isJsonSerializable : Payload → Prop} {Id : Type}
-    (state : ConductorState Payload isJsonSerializable Id) (available : Option Bool) :
+    (state : ConductorState Payload isJsonSerializable Id) (available : Bool) :
     ConductorState Payload isJsonSerializable Id :=
-  { state with agentAvailable := available.getD state.agentAvailable }
+  { state with agentStatus := agentAfterReconnect state.agentStatus available }
 
 /-- 完全 restore 以外の inbox 入力。restore は `inboxRestore` を使う。 -/
 inductive InboxCoreInput (Id : Type) where
@@ -258,6 +265,7 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | reconnectResult (attempt : Id) (success : Bool)
   /-- 旧入力は相関不足のため正規 state を更新しない。 -/
   | availabilityUpdated (available : Bool)
+  /-- 相関済み報告。正規結果との同一性や重複排除は caller から供給されない。 -/
   | batchAvailabilityUpdated (batch : InboxBudget.BatchKey Id) (attempt : Id) (generation : Nat) (available : Bool)
   | inboxAccept (pending : InboxPending Id Payload isJsonSerializable)
   /-- 属性を知らない局所射影。存在は追うが commit / 選択を捏造しない。 -/
@@ -518,7 +526,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 history := { state.history with current := none } }, actions := [] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
-  | .sendResult attempt outcome requiresConfirmation available failureClass =>
+  | .sendResult attempt outcome requiresConfirmation _available failureClass =>
       match state.lease with
       | some (.batchSend batch active) =>
           let view := state.inbox.view state.hold.enabled
@@ -533,7 +541,8 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             else
               let contents := if outcome == .completed && batch.scope == .normal then
                 state.queuedContents.filter (fun item => !b.items.contains item.id) else state.queuedContents
-              let final := { updateAgentAvailability state available with
+              let final := { state with
+                agentStatus := agentAfterSend outcome
                 inbox := receipt.state.core, queuedContents := contents, lease := none,
                 pendingCancel := state.pendingCancel.filter (fun pending => pending.attempt != attempt),
                 unrepresentedStarted := none,
@@ -549,7 +558,8 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 inboxEffects := receipt.effects, workerFailuresDelivered := delivered }
       | some (.send active _) =>
           if active = attempt then
-            let next := { updateAgentAvailability state available with
+            let next := { state with
+              agentStatus := agentAfterSend outcome
               lease := none
               unrepresentedStarted := none
               stops := if outcome == .completed then clearAttention state.stops attempt
@@ -635,7 +645,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
             InboxBudget.budgetLookup state.inbox.generations batch != generation then
           { state := state, actions := [] }
         else
-          let next := { updateAgentAvailability state (some success) with
+          let next := { updateAgentAvailability state success with
             history := History.reconnectResult state.history operation success }
           let final := if ownsSend then { next with activeReconnect := some { op with result := some success } }
             else
@@ -709,14 +719,14 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 else afterReset
               let nextBatch := if success && below then { b with phase := .unknown, recovery := true } else b
               let next := InboxBudget.replaceBatch cleared nextBatch
-              let final := { updateAgentAvailability state (some success) with
+              let final := { updateAgentAvailability state success with
                 inbox := next.core, lease := none,
                 stops := if success && below then clearBatchStop state.stops key else state.stops,
                 history := History.reconnectResult state.history attempt success }
               { state := final, actions := [], observations := [.reconnectResult attempt success] }
       | some (.reconnect active) =>
           if active = attempt then
-            { state := { updateAgentAvailability state (some success) with
+            { state := { updateAgentAvailability state success with
                 lease := none
                 history := History.reconnectResult state.history attempt success }, actions := [],
               observations := [.reconnectResult attempt success] }
@@ -729,7 +739,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         b.attempt.any (fun a => a.id == attempt && a.generation == some generation) &&
           InboxBudget.budgetLookup view.generations batch == generation
       if !matchesBatchLease state batch attempt || !target then { state := state, actions := [] }
-      else { state := { updateAgentAvailability state (some available) with
+      else { state := { updateAgentAvailability state available with
           history := { state.history with
             availabilityUpdates := state.history.availabilityUpdates ++ [available] } }, actions := [] }
   | .inboxAcceptUnclassified item =>
@@ -797,7 +807,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         inboxDiscarded := discarded
         inboxAnonymousMemberships := [] }
       { state := updated, actions := [], inboxEffects := effects }
-  | .inboxEvent input _requiresConfirmation available failureClass =>
+  | .inboxEvent input _requiresConfirmation _available failureClass =>
       let view := state.inbox.view state.hold.enabled
       let allowed := match input with
         | .select _ ids => canDispatchWithBlocked state blocked &&
@@ -875,7 +885,8 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                   if result == .completed then clearBatchStop state.stops batch.id
                   else addBatchStop state.stops batch.id
                 | _ => state.stops
-              let final := { updateAgentAvailability base available with
+              let final := { base with
+                agentStatus := agentAfterSend result
                 lease := none
                 pendingCancel := state.pendingCancel.filter (fun pending => pending.attempt != attempt)
                 unrepresentedStarted := none

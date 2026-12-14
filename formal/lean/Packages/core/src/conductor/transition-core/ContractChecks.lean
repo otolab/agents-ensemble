@@ -11,17 +11,15 @@ namespace ConductorTransitionContractChecks
 
 open ConductorTransitionContract
 
-/- ADR 0099 の三状態の局所候補。現行 stepConductor への接続はまだ行っていない。 -/
+/- ADR 0099 の三状態。正規 stepConductor の有限例は以下に置く。 -/
 #guard initialAgentStatus == .unknown
 #guard agentMaySend .succeeded && agentMaySend .unknown && !agentMaySend .failed
 #guard agentAfterSend .completed == .succeeded
 #guard agentAfterSend .failed == .failed && agentAfterSend .unknown == .failed
 #guard agentAfterCancellation .succeeded == .succeeded &&
   agentAfterCancellation .failed == .failed && agentAfterCancellation .unknown == .unknown
-#guard agentAfterReconnect .failed true == some .unknown &&
-  agentAfterReconnect .failed false == some .failed
-#guard (agentAfterReconnect .succeeded true).isNone &&
-  (agentAfterReconnect .unknown false).isNone
+#guard ([.succeeded, .failed, .unknown] : List AgentStatus).all (fun status =>
+  agentAfterReconnect status true == .unknown && agentAfterReconnect status false == .failed)
 
 /-- 文字列 ID でも共有台帳と selection は同じ ID を保持する。 -/
 def stringSelection : Selection String :=
@@ -68,7 +66,7 @@ def sentAttempts
 /-- すべての dispatch gate が開いた初期 state。 -/
 def readyConductor : ConductorState Nat fixtureAssumption :=
   { lease := none
-    agentAvailable := true
+    agentStatus := .unknown
     stops := [] }
 
 /-- 正規経路: 受理・selection・preflight・start・invoked・result。 -/
@@ -127,10 +125,10 @@ def verticalCompleted := (stepConductor verticalInvoked
 #guard verticalStaleInvoked.started.isNone && verticalStaleInvoked.inbox == verticalLeased.inbox
 #guard verticalRepeatedInvoked.started == some 31 && verticalRepeatedInvoked.inbox == verticalInvoked.inbox
 #guard verticalUnknown.lease.isNone && verticalUnknown.started.isNone
-#guard verticalUnknown.agentAvailable
+#guard !verticalUnknown.agentAvailable
 #guard !(stepConductor verticalInvoked
   (.inboxEvent (.result 31 .unknown) false (some false) none)).state.agentAvailable
-#guard !(stepConductor { verticalInvoked with agentAvailable := false }
+#guard !(stepConductor { verticalInvoked with agentStatus := .failed }
   (.inboxEvent (.result 31 .unknown) false none none)).state.agentAvailable
 #guard (stepConductor verticalInvoked
   (.inboxEvent (.result 32 .unknown) false (some false) none)).state.agentAvailable
@@ -244,7 +242,7 @@ def activeConfirm := stepConductor { sendStarted.state with stops := [.attention
   | _ => false
 #guard staleResult.state.lease.isSome && staleResult.observations.isEmpty
 #guard !(stepConductor sendStarted.state (.sendResult 7 .failed true (some false) none)).state.agentAvailable
-#guard !(stepConductor { sendStarted.state with agentAvailable := false }
+#guard !(stepConductor { sendStarted.state with agentStatus := .failed }
   (.sendResult 7 .failed true none none)).state.agentAvailable
 #guard (stepConductor sendStarted.state (.sendResult 8 .failed true (some false) none)).state.agentAvailable
 #guard staleConfirm.state.attentionAttempt == some 7
@@ -256,7 +254,7 @@ def activeConfirm := stepConductor { sendStarted.state with stops := [.attention
 attention 維持と send action を返さないことは現行の決定に対応する検査であり、
 将来の意図を固定するものではない。見直しは Issue #1057 で議論中。
 -/
-def reconnectStart := stepConductor { readyConductor with agentAvailable := false, stops := [.attention 7] } (.reconnectRequested 8)
+def reconnectStart := stepConductor { readyConductor with agentStatus := .failed, stops := [.attention 7] } (.reconnectRequested 8)
 def reconnectSuccess := stepConductor reconnectStart.state (.reconnectResult 8 true)
 def reconnectFailure := stepConductor reconnectStart.state (.reconnectResult 8 false)
 def reconnectStale := stepConductor reconnectStart.state (.reconnectResult 9 true)
@@ -379,7 +377,7 @@ def persistedPayloads {ItemId BatchId Attempt : Type}
 
 /-- String ID を使った、tombstone と membership のない基本状態。 -/
 def stringInbox : ConductorState Nat fixtureAssumption String :=
-  { lease := none, agentAvailable := true, stops := [] }
+  { lease := none, agentStatus := .unknown, stops := [] }
 
 /-- 同じ payload を異なる ID で受理する例。 -/
 def stringItem (id : String) : InboxItem String Nat fixtureAssumption :=
@@ -445,7 +443,7 @@ def wireFixture : Wire.Table :=
 
 /-- 有効 wire payload を受理できる状態。 -/
 def concreteReady : ConductorState Wire.Table WireValid :=
-  { lease := none, agentAvailable := true, stops := [] }
+  { lease := none, agentStatus := .unknown, stops := [] }
 
 /-- 有効な wire payload は send 後の lease に保持される。 -/
 theorem concreteSendRetains (payload : WirePayload) :
@@ -798,7 +796,7 @@ def noticeRestore := stepConductor readyConductor
     [(⟨1, [10], 2, .unknown, true⟩, some (fixturePayload 31))] [] false)
 def noticeStart := stepConductor noticeRestore.state
   (.inboxEvent (.start 1 20 .recovery) false none none)
-def noticeBlocked := stepConductor { noticeRestore.state with agentAvailable := false }
+def noticeBlocked := stepConductor { noticeRestore.state with agentStatus := .failed }
   (.inboxEvent (.start 1 20 .recovery) false none none)
 #guard resumedNotices noticeStart.inboxPayloadActions == [31]
 #guard noticeBlocked.inboxPayloadActions.isEmpty && noticeBlocked.state.lease.isNone
@@ -1158,6 +1156,7 @@ private def normalCancelledGate := stepConductor normalCancelWithGate (.interrup
 #guard InboxBudget.budgetLookup normalCancelWithGate.inbox.budget keyA == 1
 #guard InboxBudget.budgetLookup normalCancelledGate.state.inbox.budget keyA == 0
 #guard normalCancelledGate.inboxEffects.map (·.kind) == ["interrupted"]
+#guard normalCancelledGate.state.agentStatus == normalCancelWithGate.agentStatus
 #guard (normalCancelledGate.state.inbox.batches.find? (fun b => b.id == keyA)).isNone
 #guard (stepConductor normalCancelWithGate (.interruptConfirmed keyB 1000 1 502)).state.inbox == normalCancelWithGate.inbox
 #guard (stepConductor normalCancelWithGate (.interruptConfirmed keyA 1001 1 502)).state.inbox == normalCancelWithGate.inbox
@@ -1258,7 +1257,7 @@ private def choiceContinuation := stepConductor choiceAfterRemoval (.dispatchSch
 
 /- schedule は send と違い availability / attention / lease を直接 gate にしない。 -/
 private def choiceWithLease := { choiceState with
-  agentAvailable := false, stops := [.attention 70], lease := some (.reconnect 71) }
+  agentStatus := .failed, stops := [.attention 70], lease := some (.reconnect 71) }
 #guard !canDispatch choiceWithLease
 #guard match (stepConductor choiceWithLease (.dispatchSchedule 0 true (some 5))).dispatchSelection with
   | some (some selected) => selected.result.batch.source == .operator
@@ -1313,7 +1312,8 @@ private def activeStale := stepConductor activeStaleSeed (.automaticReconnectRes
 private def activeMissingTarget := { activeStarted.state with inbox :=
   { activeStarted.state.inbox with batches := [] } }
 private def activeMissingResult := stepConductor activeMissingTarget (.automaticReconnectResult 800 normalKey 301 1 true)
-private def activeNextSend := stepConductor activeReconnectFirstDone.state (.batchSendRequested normalKey 802)
+private def activeBlockedSend := stepConductor activeReconnectFirstDone.state (.batchSendRequested normalKey 802)
+private def activeNextSend := stepConductor activeSendFirstDone.state (.batchSendRequested normalKey 802)
 private def activeReused := stepConductor activeNextSend.state
   (.automaticReconnectStarted 800 normalKey 802 1)
 #guard activeStarted.actions.isEmpty && activeStarted.state.activeReconnect.isSome
@@ -1330,7 +1330,8 @@ private def activeReused := stepConductor activeNextSend.state
 #guard activeDuplicateResult.observations.isEmpty
 #guard activeStale.observations.isEmpty && activeStale.state.activeReconnect.isSome
 #guard activeMissingResult.observations.isEmpty && activeMissingResult.state.activeReconnect.isSome
-#guard activeNextSend.actions.length == 1
+#guard activeReconnectFirstDone.state.agentStatus == .failed && activeBlockedSend.actions.isEmpty
+#guard activeSendFirstDone.state.agentStatus == .unknown && activeNextSend.actions.length == 1
 #guard activeReused.actions.isEmpty && activeReused.state.activeReconnect.isNone
 #guard match activeReconnectFirst.state.lease with
   | some (.batchSend key 301) => key == normalKey
@@ -1344,6 +1345,76 @@ private def activeReused := stepConductor activeNextSend.state
 #guard activeFailure.state.stops.contains (.batchRecovery normalKey)
 #guard activeAfterFinished.state.lease.isNone && activeAfterFinished.state.activeReconnect.isNone
 #guard activeAfterFinished.state.history.results.map (·.result) == [.normal .completed]
+
+/- 人工的に各起点を与え、正規受理入口の両結果順と最後の受理結果を有限検査する。
+   runtime 到達性や通知の同一性・重複無害性は示さない。 -/
+private def agentOrigins : List AgentStatus := [.succeeded, .failed, .unknown]
+private def sendOutcomes : List SendOutcome := [.completed, .failed, .unknown]
+#guard readyConductor.agentStatus == .unknown
+#guard agentOrigins.all fun status =>
+  let seeded := { readyConductor with agentStatus := status }
+  (canDispatch seeded == (status != .failed)) &&
+  ((stepConductor seeded (.sendRequested 999 (fixturePayload 0))).actions.isEmpty == (status == .failed))
+#guard agentOrigins.all fun status => sendOutcomes.all fun outcome =>
+  ([none, some true, some false] : List (Option Bool)).all fun available =>
+    let input := { activeStarted.state with agentStatus := status }
+    let sendFirst := stepConductor input (.sendResult 301 outcome false available none)
+    let reconnectFirst := stepConductor input (.automaticReconnectResult 800 normalKey 301 1 true)
+    let sendLast := stepConductor reconnectFirst.state (.sendResult 301 outcome false available none)
+    sendFirst.state.agentStatus == agentAfterSend outcome &&
+    sendFirst.observations.length == 1 && sendLast.state.agentStatus == agentAfterSend outcome &&
+    sendLast.observations.length == 1
+#guard agentOrigins.all fun status => sendOutcomes.all fun outcome =>
+  [true, false].all fun success =>
+    let input := { activeStarted.state with agentStatus := status }
+    let reconnectFirst := stepConductor input (.automaticReconnectResult 800 normalKey 301 1 success)
+    let sendLast := stepConductor reconnectFirst.state (.sendResult 301 outcome false none none)
+    let sendFirst := stepConductor input (.sendResult 301 outcome false none none)
+    let reconnectLast := stepConductor sendFirst.state (.automaticReconnectResult 800 normalKey 301 1 success)
+    reconnectFirst.observations.length == 1 && reconnectFirst.state.agentStatus == agentAfterReconnect status success &&
+    sendLast.observations.length == 1 && sendLast.state.agentStatus == agentAfterSend outcome &&
+    reconnectLast.observations.length == 1 && reconnectLast.state.agentStatus == agentAfterReconnect status success &&
+    sendLast.state.lease.isNone && reconnectLast.state.lease.isNone &&
+    sendLast.state.activeReconnect.isNone && reconnectLast.state.activeReconnect.isNone
+#guard agentOrigins.all fun status => sendOutcomes.all fun outcome =>
+  ([none, some true, some false] : List (Option Bool)).all fun available =>
+    let input := { sendStarted.state with agentStatus := status }
+    (stepConductor input (.sendResult 7 outcome false available none)).state.agentStatus == agentAfterSend outcome
+#guard agentOrigins.all fun status =>
+  ([none, some true, some false] : List (Option Bool)).all fun available =>
+    let input := { verticalInvoked with agentStatus := status }
+    (stepConductor input (.inboxEvent (.result 31 .unknown) false available none)).state.agentStatus == .failed &&
+    (stepConductor input (.inboxEvent (.result 31 .finished) false available none)).state.agentStatus == .succeeded
+
+/- 相関済み報告は既存 guard のまま後着値を記録し、受理ごとに履歴を追加する。 -/
+#guard agentOrigins.all fun status => [true, false].all fun value =>
+  let input := { activeStarted.state with agentStatus := status }
+  let reported := stepConductor input (.batchAvailabilityUpdated normalKey 301 1 value)
+  reported.state.agentStatus == agentAfterReconnect status value &&
+    reported.state.history.availabilityUpdates == [value] &&
+    reported.state.lease.isSome && reported.state.activeReconnect.isSome
+private def availabilityTrue := stepConductor activeStarted.state (.batchAvailabilityUpdated normalKey 301 1 true)
+private def availabilityFalse := stepConductor availabilityTrue.state (.batchAvailabilityUpdated normalKey 301 1 false)
+private def availabilityAgain := stepConductor availabilityFalse.state (.batchAvailabilityUpdated normalKey 301 1 true)
+#guard availabilityAgain.state.agentStatus == .unknown
+#guard availabilityAgain.state.history.availabilityUpdates == [true, false, true]
+private def repeatedFalse := stepConductor availabilityFalse.state (.batchAvailabilityUpdated normalKey 301 1 false)
+#guard repeatedFalse.state.agentStatus == .failed && repeatedFalse.state.history.availabilityUpdates == [true, false, false]
+private def failedReconnectAfterReport := stepConductor availabilityTrue.state (.automaticReconnectResult 800 normalKey 301 1 false)
+private def repeatedTrueAfterFailure := stepConductor failedReconnectAfterReport.state (.batchAvailabilityUpdated normalKey 301 1 true)
+#guard failedReconnectAfterReport.state.agentStatus == .failed && failedReconnectAfterReport.observations.length == 1
+#guard repeatedTrueAfterFailure.state.agentStatus == .unknown && repeatedTrueAfterFailure.state.history.availabilityUpdates == [true, true]
+#guard (stepConductor activeStarted.state (.batchAvailabilityUpdated normalKey 302 1 false)).state.agentStatus == activeStarted.state.agentStatus
+#guard (stepConductor activeStarted.state (.batchAvailabilityUpdated durableSameKey 301 1 false)).state.history.availabilityUpdates.isEmpty
+#guard (stepConductor activeStarted.state (.batchAvailabilityUpdated normalKey 301 2 false)).state.history.availabilityUpdates.isEmpty
+private def availabilityStaleState := { activeStarted.state with inbox :=
+  { activeStarted.state.inbox with generations := [(normalKey, 2)] } }
+#guard (stepConductor availabilityStaleState (.batchAvailabilityUpdated normalKey 301 1 false)).state.agentStatus == availabilityStaleState.agentStatus
+#guard (stepConductor availabilityStaleState (.batchAvailabilityUpdated normalKey 301 1 false)).state.history.availabilityUpdates.isEmpty
+private def availabilityAfterReconnect := stepConductor activeReconnectFirst.state (.batchAvailabilityUpdated normalKey 301 1 false)
+#guard availabilityAfterReconnect.state.agentStatus == .failed && availabilityAfterReconnect.state.history.availabilityUpdates == [false]
+private def reconnectAfterAvailability := stepConductor availabilityFalse.state (.automaticReconnectResult 800 normalKey 301 1 true)
+#guard reconnectAfterAvailability.state.agentStatus == .unknown && reconnectAfterAvailability.state.history.availabilityUpdates == [true, false]
 
 /- 別 gate と、cancel の waiting / confirmed は自動成功で消えない。 -/
 private def activeOtherGateSeed := { normalFirstInvoked.state with
@@ -1368,6 +1439,16 @@ private def activeCancelFirstResult := stepConductor activeCancelStart.state (.a
 private def activeCancelThenConfirmed := stepConductor activeCancelFirstResult.state (.interruptConfirmed keyA 1000 1 502)
 #guard activeCancelThenConfirmed.state.lease.isNone && activeCancelThenConfirmed.state.activeReconnect.isNone
 #guard !activeCancelThenConfirmed.state.hold.enabled && activeCancelThenConfirmed.state.pendingCancel.isNone
+#guard agentOrigins.all fun status => [true, false].all fun success =>
+  let input := { activeCancelStart.state with agentStatus := status }
+  let cancelFirst := stepConductor input (.interruptConfirmed keyA 1000 1 502)
+  let reconnectLast := stepConductor cancelFirst.state (.automaticReconnectResult 820 keyA 1000 1 success)
+  let reconnectFirst := stepConductor input (.automaticReconnectResult 820 keyA 1000 1 success)
+  let cancelLast := stepConductor reconnectFirst.state (.interruptConfirmed keyA 1000 1 502)
+  cancelFirst.state.agentStatus == status && cancelFirst.state.pendingCancel.isNone &&
+  reconnectLast.state.agentStatus == agentAfterReconnect status success && reconnectLast.observations.length == 1 &&
+  reconnectFirst.state.agentStatus == agentAfterReconnect status success &&
+  cancelLast.state.agentStatus == reconnectFirst.state.agentStatus && cancelLast.state.pendingCancel.isNone
 
 /- 旧 durable inboxSend 入口でも同じ相関・引継ぎを行う。 -/
 private def activeDurableStart := stepConductor durableExplicitInvoked.state (.automaticReconnectStarted 830 8 44 1)

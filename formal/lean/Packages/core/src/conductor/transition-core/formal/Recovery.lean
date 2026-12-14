@@ -28,7 +28,7 @@ theorem matchingReconnectResult {Payload : Type} {serializable : Payload → Pro
     [DecidableEq Id] (s : ConductorState Payload serializable Id) (attempt : Id) (success : Bool)
     (hLease : s.lease = some (.reconnect attempt)) :
     let t := stepConductor s (.reconnectResult attempt success)
-    t.state.lease = none ∧ t.state.agentAvailable = success ∧ t.actions = [] ∧
+    t.state.lease = none ∧ t.state.agentStatus = agentAfterReconnect s.agentStatus success ∧ t.actions = [] ∧
       t.observations = [.reconnectResult attempt success] := by
   simp [stepConductor, stepConductorWithBlocked, hLease]
 
@@ -60,10 +60,10 @@ theorem availabilityUncorrelated {Payload : Type} {serializable : Payload → Pr
     [DecidableEq Id] (s : ConductorState Payload serializable Id) (available : Bool) :
     (stepConductor s (.availabilityUpdated available)).state = s := rfl
 
-/-- 局所更新は availability 以外を変更せず、none は値を保持する。 -/
+/-- 局所更新は agent の状態記録以外を変更しない。 -/
 theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop} {Id : Type}
-    (s : ConductorState Payload serializable Id) (value : Option Bool) :
-    updateAgentAvailability s value = { s with agentAvailable := value.getD s.agentAvailable } := rfl
+    (s : ConductorState Payload serializable Id) (value : Bool) :
+    updateAgentAvailability s value = { s with agentStatus := agentAfterReconnect s.agentStatus value } := rfl
 
 /-- matching normal unknown は確認を要する場合に attention を設定し lease を解放する。 -/
 theorem normalMatchingUnknownAttention

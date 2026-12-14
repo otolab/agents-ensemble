@@ -39,7 +39,7 @@ theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStar
     restoreSelectedUnknownBeforeStart]
 
 private def seed : ConductorTransitionContract.ConductorState Unit (fun _ => True) Nat :=
-  { lease := none, agentAvailable := true, stops := [] }
+  { lease := none, agentStatus := .unknown, stops := [] }
 private def probeSelection : Selection := ⟨[7], .scheduled, 7, none⟩
 
 /- 正規入力だけの固定例。復元結果は実永続保存や runtime 到達を示さない。 -/

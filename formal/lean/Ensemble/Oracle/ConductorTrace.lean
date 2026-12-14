@@ -259,7 +259,7 @@ def initialConductor (ids initial : Json) (mapping : Option Json) :
         | .ok value => fromJson? value
         | .error _ => pure 0
       pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
-  return ({ lease := none, agentAvailable := available, stops := attention.toList.map ConductorStop.attention,
+  return ({ lease := none, agentStatus := if available then .unknown else .failed, stops := attention.toList.map ConductorStop.attention,
             shutdownMode := shutdownMode, executionShutdownObserved := executionStopped,
             hold := hold }, inboxBlocked)
 
@@ -406,7 +406,7 @@ def initialItemIds (ids values : Json) : Except String (List Nat) := do
 /-- fixture が与えた inbox の初期射影。実際の復元経路や保存を主張しない。 -/
 def initialInbox (ids initial : Json) : Except String InboxCandidate := do
   let core : ConductorState Json jsonAssumption :=
-    { lease := none, agentAvailable := true, stops := [] }
+    { lease := none, agentStatus := .unknown, stops := [] }
   match initial.getObjVal? "durableInbox" with
   | .error _ => return { core := core }
   | .ok inbox =>

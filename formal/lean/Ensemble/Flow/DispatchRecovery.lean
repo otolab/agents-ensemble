@@ -177,6 +177,8 @@ inductive Event where
   | reconnectStarted (kind : ReconnectKind) (op : Nat) (batch : BatchId) (source : AttemptId)
   | reconnectResult (kind : ReconnectKind) (op : Nat) (batch : BatchId)
       (source : AttemptId) (success : Bool)
+  /-- 受理済みの相関付き報告。正規結果との同一性はこの event では判定しない。 -/
+  | availabilityReported (batch : BatchId) (attempt : AttemptId) (generation : Nat) (available : Bool)
   /-- 対象を一意に相関できない結果。推測して batch を選ばない。 -/
   | unmatchedReconnect (op : Nat)
   /-- 明示判断とその保存結果。failed 保存は unknown を解消しない。 -/
@@ -195,8 +197,9 @@ abbrev Transition := View → Event → View → Prop
 
 /--
 agent の結果記録と send 開始の条件。取消の相関と個々の結果の受理は別の規則で定める。
-reconnect の表は failed からの結果のみを規定し、他の起点の扱いは定めない。
-起動・restart の初期値は呼出し側が unknown とする。これは個々の Transition に課す性質であり、
+相関済み availability 報告も独立した受理入力として記録する。正規結果との同一性や
+重複排除は仮定しない。起動・restart の初期値は呼出し側が unknown とする。
+これは個々の Transition に課す性質であり、
 この定義自体が既存の具体遷移を変更したり runtime 接続を示したりはしない。
 -/
 def AgentResultRecord (step : Transition) : Prop :=
@@ -209,8 +212,11 @@ def AgentResultRecord (step : Transition) : Prop :=
     step s (.interruptConfirmed batch attempt interrupt charge) t →
     t.agentStatus = s.agentStatus) ∧
   (∀ s t kind op batch source success,
-    step s (.reconnectResult kind op batch source success) t → s.agentStatus = .failed →
-    t.agentStatus = if success then .unknown else .failed)
+    step s (.reconnectResult kind op batch source success) t →
+    t.agentStatus = if success then .unknown else .failed) ∧
+  (∀ s t batch attempt generation available,
+    step s (.availabilityReported batch attempt generation available) t →
+    t.agentStatus = if available then .unknown else .failed)
 
 /-- 三状態の結果記録規則を満たす relation では failed のまま送信を開始できない。 -/
 theorem failedAgentCannotStart {step : Transition} (h : AgentResultRecord step)
@@ -219,12 +225,11 @@ theorem failedAgentCannotStart {step : Transition} (h : AgentResultRecord step)
   intro transition
   exact h.1 s t request source attempt transition failed
 
-/-- failed から成功した reconnect は、送信成功の記録にはならない。 -/
+/-- 成功した reconnect は起点に関係なく送信成功の記録にはならない。 -/
 theorem reconnectSuccessIsUnknown {step : Transition} (h : AgentResultRecord step)
     {s t : View} {kind : ReconnectKind} {op : Nat} {batch : BatchId} {source : AttemptId}
-    (transition : step s (.reconnectResult kind op batch source true) t)
-    (failed : s.agentStatus = .failed) : t.agentStatus = .unknown := by
-  exact h.2.2.2 s t kind op batch source true transition failed
+    (transition : step s (.reconnectResult kind op batch source true) t) : t.agentStatus = .unknown := by
+  exact h.2.2.2.1 s t kind op batch source true transition
 
 /-- batch ID に対応する record。record の一意性は別に要求する。 -/
 def findBatch (s : View) (id : BatchId) : Option Batch :=

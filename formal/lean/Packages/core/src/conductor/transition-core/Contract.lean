@@ -11,7 +11,7 @@ import «core».src.conductor.«transition-core».formal.TypedRestore
 詳細な読み方、未接続の境界と TS の対応は `formal/lean/BRIDGE.md` を参照する。
 共通 batch の相関付き取消と reconnect reset を正規遷移に接続する。
 
-send 要求は shutdown・inbox gate・lease・availability・attention のすべてを見る。
+send 要求は shutdown・inbox gate・lease・三状態の送信資格・attention のすべてを見る。
 `dispatchSchedule` は shutdown と inbox gate の後、queue / held の選択を行い、send 要求と
 同じ gate ではない。旧 reconnect は availability のみを更新し、batch 相関付き明示成功は
 対象 budget と batch recovery 停止を解除する。再送には別の batch send 要求が必要。
@@ -23,8 +23,10 @@ send attempt と reconnect operation はそれぞれ同種の受理済み ID の
 
 `interruptBegin` は batch / attempt / 世代 / trigger の未決着相関のみを登録し、
 `interruptConfirmed` は caller の因果確認と正規 lease を照合して batch を終える。
-durable は ack 保存を要求し、保存確定まで gate と対象停止を保持する。normal には
-取消自体を budget gate の新たな解除根拠としていない。通常 hold は独立に維持する。
+durable は ack 保存を要求し、保存確定まで gate と対象停止を保持する。normal の
+照合済み取消は寿命終了として対象 budget gate を除く。通常 hold は独立に維持する。
+agent 状態は受理された send / reconnect の結果と相関済み availability 報告を順に記録し、
+取消は変えない。報告と正規結果の同一性、重複排除、相関供給は未接続。
 確認の根拠自体、実 driver と保存は未接続。選択確定時に共通 batch へ membership を移し、
 内容 table は共有する。queue / held の一般選択は caller が属性を渡す範囲に限る。
 `TypedRestore` は unknown batch と各 owner の部分入力の組立候補であり、全 phase の復元は扱わない。

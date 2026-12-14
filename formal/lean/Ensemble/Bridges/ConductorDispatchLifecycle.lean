@@ -14,7 +14,7 @@ import «core».src.conductor.«transition-core».formal.Send
 | `settleSend`, `settleReconnect`, `setAgentAvailable`, `confirmRecovery`, `wake` | `Lifecycle.settleSend`, `Lifecycle.settleReconnect`, `Lifecycle.setAgentAvailable`, `Lifecycle.confirmRecovery`, `Lifecycle.wake` |
 | `settleConductorDispatch` | `settleConductorDispatch` |
 
-lease・availability・attention の同期判断は下部 `ConductorTransitionContract.stepConductor` に委譲する。token、sequence、失敗分類、inbox の副作用は実行層に残す。下部 state は各呼び出しで field から組み立て、停止・durable inbox gate はこの process-local モデルでは対象外とする。
+lease・attention の同期判断は下部 `ConductorTransitionContract.stepConductor` に委譲する。旧 Boolean availability は互換比較用に別途保持し、三状態の正規契約との同値を意味しない。token、sequence、失敗分類、inbox の副作用は実行層に残す。下部 state は各呼び出しで field から組み立て、停止・durable inbox gate はこの process-local モデルでは対象外とする。
 
 本文と metadata は lifecycle の分岐に影響しないため保持しない。inbox は snapshot の recovery ID を attempt ID で表した一覧として保持する。固定 prefix の付加は単射なので重複判定に必要な区別は失われない。複数件の存在を保持し、期限切れ・明示削除は外部から指定した ID を取り除く。commit は予約の検証成功後に期限切れを削除し、重複を検査する。時刻・容量・本文・予約の詳細は inbox の責務として抽象化する。inbox 失敗は issue として保持し、lease を確定する。通知 listener の例外や snapshot の場所が不確定になる場合はモデル化しない。`wake` は状態を変えない。token は一意な自然数として表し、呼び出し側が新しい token を供給する。TS の symbol の同一性は id と attemptId とは別に照合する。
 -/
@@ -63,7 +63,7 @@ def Lifecycle.coreState (s : Lifecycle) : ConductorTransitionContract.ConductorS
       match l.kind with
       | .send => .send l.attemptId ⟨(), trivial⟩
       | .reconnect => .reconnect l.attemptId
-    agentAvailable := s.available
+    agentStatus := if s.available then .unknown else .failed
     stops := s.pendingAttemptId.toList.map ConductorTransitionContract.ConductorStop.attention }
 
 /-- 公開 state の優先順位を適用する。 -/
@@ -124,7 +124,7 @@ def Lifecycle.settleSend (s : Lifecycle) (lease : Lease) (outcome : SendOutcome)
     let next := (ConductorTransitionContract.stepConductor s.coreState
       (.sendResult lease.attemptId result (outcome.requiresConfirmation != some false)
         outcome.agentAvailable none)).state
-    .ok { s with activeLease := none, available := next.agentAvailable, pendingAttemptId := next.attentionAttempt, lastFailure := if outcome.completed then none else outcome.failureClass }
+    .ok { s with activeLease := none, available := outcome.agentAvailable.getD s.available, pendingAttemptId := next.attentionAttempt, lastFailure := if outcome.completed then none else outcome.failureClass }
 
 /-- 未送信の matching lease を解放し、結果・確認・直近失敗は変更しない。 -/
 def Lifecycle.abortUnsent (s : Lifecycle) (lease : Lease) : Except LeaseError Lifecycle :=

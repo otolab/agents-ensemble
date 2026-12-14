@@ -11,11 +11,14 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 具体化した対応と未接続
 
+旧規則4件に加え、#1180 の新規 `AgentResultRecord` を示す。
+
 | 上部の規則 | 暫定判定 | 下部の対応と根拠 | 残る判断・未接続 |
 |---|---|---|---|
 | `InterruptedHeld` | 置換 | 照合済み cancelled は `CancelTermination` / `InterruptBudgetCorrection` で終結と計上訂正を表す。 | 対象と terminal 結果・計上根拠の実供給、上下の全射影は未接続。 |
 | `GateRemovalEvidence` | 維持・改訂 | 閾値跨ぎの対象 budget 訂正と normal の相関済み通常完了・照合済み取消による寿命終了、ack / discard の根拠を区別する。 | 根拠の実供給と上下の全射影は未接続。 |
 | `NormalFinishRelease` | 維持 | 相関済み normal finished は対象 budget gate のみ除き、budget・hold・他 gate を維持する。 | 上部 completed 履歴と下部 active batch 除去の射影は未接続。 |
+| `AgentResultRecord` | 追加・限定支持 | 【有限検査】正規 send / reconnect / 相関済み報告と取消の三状態更新、二結果順を局所検査。 | 全 view / event の射影、報告と正規結果の同一性、相関の実供給は未接続。 |
 | `RestartRestoresSavedInterrupts` | 廃止 | interrupt 専用の保留・順序とその restart 復元は不要。 | unknown batch の部分入力組立は `TypedRestore` で別途維持し、全 phase の復元を保証しない。 |
 
 ### 残る49規則の静的対応
@@ -105,7 +108,11 @@ interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 re
 
 send 中の automatic reconnect は operation / batch / attempt / generation を相関し、send と reconnect の結果を別に受け取る。reconnect 結果先着では send lease を維持し、send 結果先着で operation が未完了なら reconnect lease に引き継ぐ。自動成功は budget を reset せず、他 gate を解除しない。`ContractChecks.lean` の `activeReconnectFirst` / `activeSendFirst` は両順序の有限例で、runtime 到達や callback の真正性ではない。
 
-failed 以外を起点とする reconnect 完了時の状態は [#1180 の reconnect 状態表の補完確認](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7646969153) 待ち。上部の条件付き三状態記録と下部候補関数はあるが、正規 `agentAvailable` への接続は未完了。既存 ADR 0101 の番号付き判断と混同せず、未定義の状態遷移を推測しない。
+[#1180 セッション inq-3](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684512612) と [inq-4](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684927891) に従い、上部 `AgentResultRecord` と正規下部 `ConductorState.agentStatus` は三状態を扱う。起動・restart の初期値は unknown、send completed は succeeded、failed / unknown は failed、照合済み取消自体は不変。reconnect 結果と相関済み availability 報告は全起点で成功 / true → unknown、失敗 / false → failed、各受理を順に反映する。`agentAvailable` は三状態から導く send 資格の Boolean 射影であり、独立 gate ではない。他 gate と lease は別に必要。旧 ADR 0101 番号付き判断とは別。
+
+【有限検査】`ContractChecks` は人工的な三起点、send 3結果 × reconnect 2結果 × 両順、取消と両順、send の `available` 省略 / true / false、相関報告 true / false・不一致 / stale・同じ guard を通る再入力と履歴を検査する。正規結果と報告の同一性の判定や新たな重複排除はなく、後着入力が更新し得る。有限例は実経路の到達性、重複が無害であること、上下全遷移の refinement を示さない。
+
+【旧比較との差・未接続】旧 Boolean lifecycle は send result の `available` 省略時に値を保持し、指定時に上書きする。正規下部はその値を状態に使わず send 結果で更新するため、完全な旧 lifecycle 適合ではない。`ConductorDispatchLifecycle` の旧 Boolean 互換比較は別の射影で、三状態の保証ではない。旧 oracle の Boolean 射影は succeeded / unknown を区別しない。TS の相関供給、報告と正規 send / reconnect 結果が同一通知かの判定、重複排除や実経路の接続は未検証。#1173 / #1174 で確認するが、新しい機構の実装を無条件に要求するものではない。
 
 ### driver の情報供給と候補 owner
 
@@ -153,7 +160,7 @@ reviewer の補足に従い、`UnmatchedReconnectStops` の全 eligible 停止�
 
 ## 現行の停止と解除 (#1119)
 
-【静的対応】下部の入口は [`Contract.lean`](Packages/core/src/conductor/transition-core/Contract.lean)。`ConductorState` の lease、availability、attention、shutdown、hold と inbox を `stepConductor` で更新する。これは ADR 0098 / 0099 に変える**前**の記述であり、将来の上部 [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean) に適合するという意味ではない。
+【履歴・静的対応】以下は ADR 0098 / 0099 に変える**前**の比較記録である。現在の [`Contract.lean`](Packages/core/src/conductor/transition-core/Contract.lean) は三状態を使い、旧 Boolean availability と send 結果更新は上記 #1180 の差がある。以下の旧比較を現在の正規下部・上部との一般適合と扱わない。
 
 | 現行の停止要因 | 止める判断 | 更新・解除と残るもの |
 |---|---|---|
@@ -410,7 +417,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### reconnect（#1055）
 
-【現行の決定と見直し】reconnect と attention（confirmation gate）の独立、失敗 prompt の非再送は、ADR 0072 と上部 `ReleaseIndependent` に照らした**現行の決定の記録**であり、将来の意図を固定するものではない。独立性は [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で見直しを議論中である。オペレータの方向は、`/reconnect` 成功時に失敗 batch を再送し、`/recovery continue` との二重操作をなくすこと。今回の局所契約・guard はその新しい方向を実装・決定したものではなく、見直し中の現行決定に対応する。
+【旧比較の決定と見直し】この節の旧 Boolean lifecycle は現在の正規三状態を保証しない。reconnect と attention（confirmation gate）の独立、失敗 prompt の非再送は、ADR 0072 と上部 `ReleaseIndependent` に照らした**現行の決定の記録**であり、将来の意図を固定するものではない。独立性は [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で見直しを議論中である。オペレータの方向は、`/reconnect` 成功時に失敗 batch を再送し、`/recovery continue` との二重操作をなくすこと。今回の局所契約・guard はその新しい方向を実装・決定したものではなく、見直し中の現行決定に対応する。
 
 【上部仕様】先に照らしたのは `ReconnectRestoresAvailability`（成功した結果の**直後**に available）、`ReconnectResumes`（成功後、dispatch まで継続 eligibility と scheduler 弱公平性を仮定した無限実行の進行性）、`ReleaseIndependent` の reconnect 要求による hold・attention 保持と他の解除操作による lease・pending reconnect 保持である。成功自体、成功後の availability の永続、他 gate の解除、send 完了や配送は含まない。
 
