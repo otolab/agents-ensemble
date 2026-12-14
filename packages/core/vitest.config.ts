@@ -2,7 +2,9 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['src/**/*.test.ts'],
+    include: process.env.ENSEMBLE_WORKSPACE_MIGRATION_CHILD === '1'
+      ? ['test/fixtures/workspace-migration-child.test.ts']
+      : ['src/**/*.test.ts'],
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
