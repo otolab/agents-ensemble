@@ -4,21 +4,22 @@
 
 ## スレッドを介した対話（#1188 草案）
 
-[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の二者とスレッドの上部 view。inq-1〜6 の回答を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。general と判断した内容の追記試行の宛先を条件として書き、実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
+[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の二者とスレッドの上部 view。inq-1〜6 の回答を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。general と判断した内容の宛先を条件として書き、実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
 
 | 性質 | 条件と対応する例 |
 |---|---|
 | `Roles` | 作成・定義変更・アーカイブ・pull・ユーザー対話と依頼は operator、送信は assistant。`dialogueWitness` はこれらを含む一続きの履歴。`forbiddenRoles` は assistant の作成・対話を拒否。 |
 | `AppendOnly` | 書き込みは順序を保ち、訂正は後続の記録。`dialogueWitness` は同じイベントの記録後に訂正を追記する。 |
-| `GeneralDecisionTargetsGeneral` | 未分類・一般話と判断した内容の一回の追記試行は general 宛て。`dialogueWitness` の `generalSingle` と `grouped`、および別宛先を拒む `generalToOtherRejected`。判断の正確さ、判断自体の発生、追記完了は保証しない。 |
+| `GeneralDecisionTargetsGeneral` | 未分類・一般話と判断した内容の選択と追記試行は general 宛て。`dialogueWitness` の `generalSingle` と `grouped`、および別宛先の選択を拒む `generalToOtherRejected`。判断の正確さ、判断自体の発生、追記完了は保証しない。 |
+| `AutoSelectionExcludesArchived` / `AutoRouteRequiresSelection` | 自動記録先の選択時に存在し、アーカイブされていないことを要求し、自動追記試行はその選択と一致する。`selectionFacts` は選択可能例、アーカイブ済みの選択と選択の迂回の拒否例。`selectionArchiveRaceWitness` は選択後にアーカイブされてから追記を拒否する一続きの有限履歴。 |
 | `PermanentGeneral` / `GeneralArchiveForbidden` | general は初期状態から存在し、アーカイブできない。`anyInitialGeneralAcrossRun` は初期条件を満たす任意の view からの有限履歴、`noGeneralArchive` は任意状態からの禁止、`generalArchiveRejected` は具体的な拒否例。`firstGeneralWitness` は他のスレッドを作る前に記録する一例。初期条件の general 先頭は view の表現であり、利用者向けの表示順ではない。`generalWriteFailureWitness` は常設でも書き込みが失敗する例。 |
-| `ArchivedRejects` / `ArchiveHidden` | 手動・自動の追記を拒否し履歴を保つ。アーカイブを一覧から除く。`archiveFacts` と同じ履歴で確認する。自動の追記**試行**は拒否を表すもので、成功した振り分け先ではない。 |
+| `ArchivedRejects` / `ArchiveHidden` | 追記時にアーカイブ済みなら手動・自動の追記を拒否し履歴を保つ。アーカイブを一覧から除く。`archiveFacts` と同じ履歴で確認する。自動追記の拒否例は、非アーカイブ時の選択後にアーカイブされた競合を示す。 |
 | `NoticeNeedsPush` | operator の書き込みで生成した通知を assistant が受け取る例を `pullAndSendFacts` に含める。通知の生成と受領は別で、受領や処理の完了を保証しない。 |
 | `SendRequiresRequest` / `SuccessNeedsAttempt` | 送信試行は同じ依頼 ID・対象・内容を要し、成功を知るには試行と外部からの根拠が要る。`pullAndSendFacts` と `differentRequestRejected`。 |
 | `RetryNeedsUnknownRecord` / `UnknownBlocksSend` / `UnknownUntilDecision` / `UnknownDoesNotSettle` | 結果不明だけでは成功・失敗とせず、現在の不明を記録し、operator が明示的に許可するまで同じ依頼を再送しない。`unknownFacts` と `dialogueWitness` は記録・pull・明示許可後の再試行に至る一経路。`staleUnknownRecordRejected` は以前の不明記録を新たな不明の記録に使えない例。`noSendWithoutDecision` は許可のない任意の有限履歴を対象とする。許可・返答が必ず起きるとは限らない。明確な送信前失敗は別問題。 |
 | `RestartPreserves` | 保存済み本体と既読位置を保持し、一時状態を消す。pull と位置の保存記録は別で、既読はベストエフォート。`restartFacts` は一つの経路であり保存実装の保証ではない。`positionMayLag` は pull 時点で位置がまだ記録されていない例。 |
 
-`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の追記試行に付く判断である。判断とその試行は一つの入力として表すため、判断後に試行まで至らない場合の経緯や独立した進行保証はモデル化しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`pendingUnknown` と `unrecordedUnknown` は再送停止と記録の論理的責務であり、保存先・再開後の復元は未接続。例は明示的な再試行許可を含むが、同じ依頼の attempt ごとの区別、別の根拠による不明の解消、operator が再送しない判断を下す経路の詳細はモデル化していない。定義変更の競合、通知再送、ID・重複、保存 commit 点等は未決・未接続。
+`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の自動追記に向けた判断である。`selectRoute` は選択時の判断・参照元・宛先・内容を一つ保持し、`route` は一致する選択を使って消費する。別の選択で上書きでき、停止時には消える。この一枠はモデルの観測であり、実装のキューや同時処理数を定めない。選択後に試行へ至る進行は保証しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`pendingUnknown` と `unrecordedUnknown` は再送停止と記録の論理的責務であり、保存先・再開後の復元は未接続。例は明示的な再試行許可を含むが、同じ依頼の attempt ごとの区別、別の根拠による不明の解消、operator が再送しない判断を下す経路の詳細はモデル化していない。定義変更の競合、通知再送、ID・重複、保存 commit 点等は未決・未接続。
 
 ## 旧 Flow と batch recovery
 

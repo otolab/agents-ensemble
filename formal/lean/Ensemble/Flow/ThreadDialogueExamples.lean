@@ -21,10 +21,21 @@ theorem generalArchiveForbidden (s : View) (e : Event) (t : View) (step : Step s
     GeneralArchiveForbidden e := by
   cases e <;> simp_all [Step, Enabled, GeneralArchiveForbidden]
 
-/-- general と判断した追記試行は general に向けられる。 -/
+/-- 自動記録先の選択はアーカイブ済みを除外する。 -/
+theorem autoSelectionExcludesArchived (s : View) (e : Event) (t : View) (step : Step s e t) :
+    AutoSelectionExcludesArchived s e := by
+  cases e <;> simp_all [Step, Enabled, AutoSelectionExcludesArchived]
+
+/-- 自動追記は先の選択と一致し、選択を迂回できない。 -/
+theorem autoRouteRequiresSelection (s : View) (e : Event) (t : View) (step : Step s e t) :
+    AutoRouteRequiresSelection s e := by
+  cases e <;> simp_all [Step, Enabled, AutoRouteRequiresSelection]
+
+/-- general と判断した選択と追記試行は general に向けられる。 -/
 theorem generalDecisionTargetsGeneral (s : View) (e : Event) (t : View) (step : Step s e t) :
     GeneralDecisionTargetsGeneral e := by
   cases e <;> simp_all [Step, Enabled, GeneralDecisionTargetsGeneral]
+  case selectRoute intent sources id body => cases intent <;> simp_all
   case route intent sources id body written => cases intent <;> simp_all
 
 /-- 通知の受領には、先にその通知が生成されている必要がある。 -/
@@ -169,15 +180,20 @@ theorem generalArchiveRejected : ¬ Enabled initial (.archive .operator general)
 
 /-- 起動後に最初のイベントを受信した状態。 -/
 def firstReceived := next initial (.receive 900)
+/-- 最初の記録先に general を選択した状態。 -/
+def firstSelected := next firstReceived (.selectRoute .general [900] general 901)
 /-- 未分類の最初のイベントを general に記録した状態。 -/
-def firstRecorded := next firstReceived (.route .general [900] general 901 true)
+def firstRecorded := next firstSelected (.route .general [900] general 901 true)
 
 /-- 他のスレッドを作る前に general を使える有限例。必達の保証ではない。 -/
 theorem firstGeneralWitness :
-    Run initial [.receive 900, .route .general [900] general 901 true] firstRecorded ∧
+    Run initial [.receive 900, .selectRoute .general [900] general 901,
+      .route .general [900] general 901 true] firstRecorded ∧
       firstRecorded.durable.entries = [⟨general, .assistant, .report [900] 901⟩] := by
   constructor
   · apply Run.cons (u := firstReceived)
+    · constructor <;> decide
+    apply Run.cons (u := firstSelected)
     · constructor <;> decide
     apply Run.cons (u := firstRecorded)
     · constructor <;> decide
@@ -185,14 +201,17 @@ theorem firstGeneralWitness :
   · decide
 
 /-- general への書き込みが失敗した状態。 -/
-def firstWriteFailed := next firstReceived (.route .general [900] general 901 false)
+def firstWriteFailed := next firstSelected (.route .general [900] general 901 false)
 
 /-- general が常設でも、書き込み失敗を許す有限例。 -/
 theorem generalWriteFailureWitness :
-    Run initial [.receive 900, .route .general [900] general 901 false] firstWriteFailed ∧
+    Run initial [.receive 900, .selectRoute .general [900] general 901,
+      .route .general [900] general 901 false] firstWriteFailed ∧
       firstWriteFailed.durable.entries = [] ∧ PermanentGeneral firstWriteFailed := by
   constructor
   · apply Run.cons (u := firstReceived)
+    · constructor <;> decide
+    apply Run.cons (u := firstSelected)
     · constructor <;> decide
     apply Run.cons (u := firstWriteFailed)
     · constructor <;> decide
@@ -212,18 +231,26 @@ def redefined := next created2 (.redefine .operator 1 12)
 def dialogued := next redefined (.dialogue .operator)
 /-- 一つ目のイベントを受信した状態。 -/
 def received1 := next dialogued (.receive 100)
+/-- 一イベントの第一部分の記録先を選んだ状態。 -/
+def selectedSplit1 := next received1 (.selectRoute .other [100] 1 101)
 /-- 一イベントの第一部分を記録した状態。 -/
-def split1 := next received1 (.route .other [100] 1 101 true)
+def split1 := next selectedSplit1 (.route .other [100] 1 101 true)
+/-- 別の部分の記録先を選んだ状態。 -/
+def selectedSplit2 := next split1 (.selectRoute .other [100] 2 102)
 /-- 同じイベントの別の部分を別スレッドに記録した状態。 -/
-def split2 := next split1 (.route .other [100] 2 102 true)
+def split2 := next selectedSplit2 (.route .other [100] 2 102 true)
 /-- 過去の記録を編集せず、assistant が訂正を追記した状態。 -/
 def corrected := next split2 (.append .assistant 1 (.note 103))
 /-- 接続エラーに関する二つ目のイベントを受信した状態。 -/
 def received2 := next corrected (.receive 200)
+/-- 未分類と判断した一件の記録先に general を選んだ状態。 -/
+def selectedGeneralSingle := next received2 (.selectRoute .general [200] general 201)
 /-- 未分類と判断した一件を general に記録した状態。判断の正確さはモデル外。 -/
-def generalSingle := next received2 (.route .general [200] general 201 true)
+def generalSingle := next selectedGeneralSingle (.route .general [200] general 201 true)
+/-- 複数イベントをまとめる先に general を選んだ状態。 -/
+def selectedGrouped := next generalSingle (.selectRoute .general [100, 200] general 300)
 /-- 複数イベントを general にまとめた状態。 -/
-def grouped := next generalSingle (.route .general [100, 200] general 300 true)
+def grouped := next selectedGrouped (.route .general [100, 200] general 300 true)
 /-- operator が一つ目のスレッドを pull した状態。 -/
 def pulled := next grouped (.pull .operator 1)
 /-- 既読位置を別途記録した状態。pull 直後の記録を保証する意味ではない。 -/
@@ -246,8 +273,10 @@ def authorized := next unknownPulled (.authorizeRetry .operator request)
 def retried := next authorized (.send .assistant request)
 /-- 外部からの成功の根拠を観測した状態。 -/
 def observed := next retried (.observeSuccess request)
-/-- スレッドをアーカイブした状態。 -/
-def archived := next observed (.archive .operator 1)
+/-- 有効な自動記録先を選んだ状態。まだ追記していない。 -/
+def selectedBeforeArchive := next observed (.selectRoute .other [100] 1 401)
+/-- 選択後、追記前にスレッドをアーカイブした状態。 -/
+def archived := next selectedBeforeArchive (.archive .operator 1)
 /-- アーカイブ済みへの手動追記を拒否した状態。 -/
 def rejectedManual := next archived (.append .operator 1 (.note 400))
 /-- アーカイブ済みへの自動追記を拒否した状態。 -/
@@ -261,24 +290,30 @@ def restarted := next stopped .restart
 theorem dialogueWitness :
     Run initial [.create .operator 1 11, .create .operator 2 22,
       .redefine .operator 1 12, .dialogue .operator,
-      .receive 100, .route .other [100] 1 101 true, .route .other [100] 2 102 true,
-      .append .assistant 1 (.note 103), .receive 200, .route .general [200] general 201 true,
+      .receive 100, .selectRoute .other [100] 1 101, .route .other [100] 1 101 true,
+      .selectRoute .other [100] 2 102, .route .other [100] 2 102 true,
+      .append .assistant 1 (.note 103), .receive 200, .selectRoute .general [200] general 201,
+      .route .general [200] general 201 true, .selectRoute .general [100, 200] general 300,
       .route .general [100, 200] general 300 true, .pull .operator 1, .recordPosition 1 1,
       .append .operator 1 (.request request), .receiveNotice 1, .send .assistant request,
       .observeUnknown request, .recordUnknown 1 request, .pull .operator 1,
       .authorizeRetry .operator request, .send .assistant request,
-      .observeSuccess request, .archive .operator 1,
+      .observeSuccess request, .selectRoute .other [100] 1 401, .archive .operator 1,
       .append .operator 1 (.note 400), .route .other [100] 1 401 true, .stop, .restart] restarted := by
   apply Run.cons (u := created1) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := created2) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := redefined) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := dialogued) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := received1) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := selectedSplit1) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := split1) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := selectedSplit2) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := split2) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := corrected) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := received2) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := selectedGeneralSingle) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := generalSingle) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := selectedGrouped) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := grouped) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := pulled) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := positioned) <;> first | (constructor <;> decide) | skip
@@ -291,6 +326,7 @@ theorem dialogueWitness :
   apply Run.cons (u := authorized) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := retried) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := observed) <;> first | (constructor <;> decide) | skip
+  apply Run.cons (u := selectedBeforeArchive) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := archived) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := rejectedManual) <;> first | (constructor <;> decide) | skip
   apply Run.cons (u := rejectedAuto) <;> first | (constructor <;> decide) | skip
@@ -353,6 +389,36 @@ theorem unknownRestartWitness :
 /-- pull 自体は既読位置の記録を伴わず、記録が遅れてもよい。 -/
 theorem positionMayLag : pulled.durable.readPositions = [] := by decide
 
+/-- 有効な選択は可能だが、アーカイブ後の選択や選択の迂回はできない。 -/
+theorem selectionFacts :
+    Enabled received1 (.selectRoute .other [100] 1 101) ∧
+    ¬ Enabled archived (.selectRoute .other [100] 1 401) ∧
+    ¬ Enabled received1 (.route .other [100] 1 101 true) ∧
+    ¬ Enabled selectedSplit1 (.route .other [100] 2 101 true) := by decide
+
+/-- 有効な選択の後にアーカイブされ、手動・選択済み自動追記が拒否される有限履歴。 -/
+theorem selectionArchiveRaceWitness :
+    Run observed [.selectRoute .other [100] 1 401, .archive .operator 1,
+      .append .operator 1 (.note 400), .route .other [100] 1 401 true] rejectedAuto ∧
+    isArchived observed 1 = false ∧ isArchived archived 1 = true ∧
+    ¬ Enabled archived (.selectRoute .other [100] 1 401) ∧
+    rejectedManual.durable.entries = archived.durable.entries ∧
+    rejectedAuto.durable.entries = archived.durable.entries ∧
+    rejectedManual.volatile.rejectedArchive = some 1 ∧
+    rejectedAuto.volatile.rejectedArchive = some 1 ∧
+    rejectedAuto.volatile.selectedRoute = none := by
+  constructor
+  · apply Run.cons (u := selectedBeforeArchive)
+    · constructor <;> decide
+    apply Run.cons (u := archived)
+    · constructor <;> decide
+    apply Run.cons (u := rejectedManual)
+    · constructor <;> decide
+    apply Run.cons (u := rejectedAuto)
+    · constructor <;> decide
+    exact Run.nil _
+  · decide
+
 /-- 手動・自動の拒否は履歴を変えず、一覧にもアーカイブ済みを載せない。 -/
 theorem archiveFacts :
     rejectedManual.durable.entries = archived.durable.entries ∧
@@ -366,9 +432,9 @@ theorem restartFacts :
     restarted.durable = archived.durable ∧ restarted.volatile = emptyVolatile ∧
     restarted.durable.readPositions = [(1, 1)] := by decide
 
-/-- general と判断した内容を別のスレッドへ振り分ける試行は許されない。 -/
+/-- general と判断した内容の記録先に別のスレッドを選べない。 -/
 theorem generalToOtherRejected :
-    ¬ Enabled received2 (.route .general [200] 2 201 true) := by decide
+    ¬ Enabled received2 (.selectRoute .general [200] 2 201) := by decide
 
 /-- 別の対象や内容への送信は、過去の無関係な依頼では許可されない。 -/
 theorem differentRequestRejected :

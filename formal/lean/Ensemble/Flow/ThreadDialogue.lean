@@ -3,8 +3,8 @@
 #1187 の二者とスレッドを、保存形式や通信方式を決めずに表す。inq-1〜6 の回答を反映する。
 性質文面全体は人のレビューを待つ。assistant が内容・分割・統合・記録先を決める。
 記録が必要なスレッドや内容・参照元の意味上の妥当性は、このモデルでは判定しない。general は
-未分類の受け皿であるとともに複数イベントをまとめた話題にも使える。一回の `route` は
-一つの追記の試みであり、イベント全体の振り分け完了を意味しない。
+未分類の受け皿であるとともに複数イベントをまとめた話題にも使える。自動記録先の選択と
+一回の `route` による追記試行は別の段であり、イベント全体の振り分け完了を意味しない。
 受信・追記・通知の生成と受領・依頼・送信試行・結果不明・成功の観測は別であり、
 最終的な進行や operator の返答は保証しない。
 -/
@@ -21,6 +21,14 @@ inductive Actor where
 -/
 inductive RouteIntent where
   | general | other
+  deriving DecidableEq, BEq, Repr
+
+/-- 一回の自動追記に向けた判断。意味上の適合性は判定しない。 -/
+structure RouteChoice where
+  intent : RouteIntent
+  sources : List Nat
+  id : Nat
+  body : Nat
   deriving DecidableEq, BEq, Repr
 
 /-- 特定の依頼とその送信先・内容。ID の生成や全体での一意性は仮定しない。 -/
@@ -71,6 +79,8 @@ structure Volatile where
   failures : List Request
   lastPull : Option (Nat × List Entry)
   rejectedArchive : Option Nat
+  /-- 追記を待つ一つの選択。実行層のキューや同時処理数を定めない。 -/
+  selectedRoute : Option RouteChoice
   deriving DecidableEq, BEq, Repr
 
 /--
@@ -88,7 +98,7 @@ structure View where
   deriving DecidableEq, BEq, Repr
 
 /-- 空の一時状態。 -/
-def emptyVolatile : Volatile := ⟨[], [], none, [], [], [], none, none⟩
+def emptyVolatile : Volatile := ⟨[], [], none, [], [], [], none, none, none⟩
 
 /-- general の ID。実際の ID 形式を定めない。 -/
 def general : Nat := 0
@@ -141,7 +151,7 @@ def appendEntry (s : View) (entry : Entry) : View :=
 def rejectArchived (s : View) (id : Nat) : View :=
   { s with volatile := { s.volatile with rejectedArchive := some id } }
 
-/-- 意味上の操作。`route` の sources は申告された参照元であり、written は外部の書込結果。 -/
+/-- 意味上の操作。選択の sources は申告された参照元、`route` の written は外部の書込結果。 -/
 inductive Event where
   | create (actor : Actor) (id definition : Nat)
   | redefine (actor : Actor) (id definition : Nat)
@@ -149,6 +159,7 @@ inductive Event where
   | append (actor : Actor) (id : Nat) (content : Content)
   | receive (event : Nat)
   | receiveNotice (id : Nat)
+  | selectRoute (intent : RouteIntent) (sources : List Nat) (id body : Nat)
   | route (intent : RouteIntent) (sources : List Nat) (id body : Nat) (written : Bool)
   | pull (actor : Actor) (id : Nat)
   | recordPosition (id position : Nat)
@@ -174,9 +185,9 @@ def validContent (actor : Actor) (content : Content) : Bool :=
   | .note _ => true
 
 /--
-各操作の前提。`route` の一回の試行で general と判断した内容は general を宛先にする。
-判断の正確さ、申告する参照元の存在や内容との意味の対応は検証しない。過去の書き込みを
-読んで整理する場合も排除せず、全受信イベントの記録や試行の完了は保証しない。
+各操作の前提。自動記録先は選択時に存在し、アーカイブされていない。general と判断した
+内容の宛先は general である。追記試行は選択済みの内容・宛先と一致するが、選択後に
+アーカイブされうる。判断の正確さや参照元の意味の対応は検証せず、試行の発生も保証しない。
 -/
 def Enabled (s : View) (e : Event) : Prop :=
   match e with
@@ -188,8 +199,12 @@ def Enabled (s : View) (e : Event) : Prop :=
   | .append actor id content => s.running = true ∧ existsThread s id ∧ validContent actor content = true
   | .receive _ => s.running = true
   | .receiveNotice id => s.running = true ∧ s.volatile.notifications.contains id = true
-  | .route intent _ id _ _ =>
-      s.running = true ∧ existsThread s id ∧ (intent = .general → id = general)
+  | .selectRoute intent _ id _ =>
+      s.running = true ∧ existsThread s id ∧ isArchived s id = false ∧
+        (intent = .general → id = general)
+  | .route intent sources id body _ =>
+      s.running = true ∧ existsThread s id ∧ (intent = .general → id = general) ∧
+        s.volatile.selectedRoute = some ⟨intent, sources, id, body⟩
   | .pull actor id => s.running = true ∧ actor = .operator ∧ existsThread s id
   | .recordPosition id _ => s.running = true ∧ existsThread s id
   | .dialogue actor => s.running = true ∧ actor = .operator
@@ -215,10 +230,13 @@ def next (s : View) : Event → View
       if isArchived s id then rejectArchived s id else appendEntry s ⟨id, actor, content⟩
   | .receive event => { s with volatile := { s.volatile with received := s.volatile.received ++ [event] } }
   | .receiveNotice id => { s with volatile := { s.volatile with lastNotice := some id } }
+  | .selectRoute intent sources id body =>
+      { s with volatile := { s.volatile with selectedRoute := some ⟨intent, sources, id, body⟩ } }
   | .route _ sources id body written =>
-      if isArchived s id then rejectArchived s id
-      else if written then appendEntry s ⟨id, .assistant, .report sources body⟩
-      else { s with volatile := { s.volatile with rejectedArchive := none } }
+      let result := if isArchived s id then rejectArchived s id
+        else if written then appendEntry s ⟨id, .assistant, .report sources body⟩
+        else { s with volatile := { s.volatile with rejectedArchive := none } }
+      { result with volatile := { result.volatile with selectedRoute := none } }
   | .pull _ id =>
       let entries := s.durable.entries.filter (fun entry => entry.thread == id)
       { s with volatile := { s.volatile with lastPull := some (id, entries) } }
@@ -281,7 +299,22 @@ def GeneralArchiveForbidden (e : Event) : Prop :=
 def AppendOnly (s t : View) : Prop := ∃ suffix, t.durable.entries = s.durable.entries ++ suffix
 
 /--
-**アーカイブへの追記拒否**: 手動の追記でも自動の振り分けでも、対象がアーカイブ済みなら
+**自動記録先の選択**: assistant は選択時にアーカイブ済みのスレッドを自動記録先に選ばない。
+内容や宛先の意味上の適切さ、選択の発生、後続の追記成功は保証しない。
+-/
+def AutoSelectionExcludesArchived (s : View) (e : Event) : Prop :=
+  match e with
+  | .selectRoute _ _ id _ => existsThread s id ∧ isArchived s id = false
+  | _ => True
+
+/-- **選択と追記試行の対応**: 自動追記は選択した判断・参照元・宛先・内容に限る。 -/
+def AutoRouteRequiresSelection (s : View) (e : Event) : Prop :=
+  match e with
+  | .route intent sources id body _ => s.volatile.selectedRoute = some ⟨intent, sources, id, body⟩
+  | _ => True
+
+/--
+**アーカイブへの追記拒否**: 手動の追記でも選択後の自動追記でも、対象がアーカイブ済みなら
 履歴を変えず、アーカイブ済みであることを返す。再振り分け・再試行は定めない。
 -/
 def ArchivedRejects (s : View) (e : Event) (t : View) : Prop :=
@@ -293,13 +326,13 @@ def ArchivedRejects (s : View) (e : Event) (t : View) : Prop :=
 
 /--
 **general と判断した内容の追記試行**: assistant が未分類または個別の話題に整理しないと
-判断した内容の追記を試みるとき、宛先は general である。判断は一回の試行への入力であり、
-正確性や網羅性を検証せず、追記の成功も保証しない。別の内容を他のスレッドに書くことや、
+判断した内容の宛先選択と追記試行は general を向く。判断の正確性や網羅性を検証せず、
+選択後の試行の発生や追記の成功も保証しない。別の内容を他のスレッドに書くことや、
 複数イベントをまとめることを妨げない。general が追記できない場合の扱いは未決。
 -/
 def GeneralDecisionTargetsGeneral (e : Event) : Prop :=
   match e with
-  | .route .general _ id _ _ => id = general
+  | .selectRoute .general _ id _ | .route .general _ id _ _ => id = general
   | _ => True
 
 /-- **通知の観測**: assistant が受け取ったとする通知は、先に生成された通知である。 -/

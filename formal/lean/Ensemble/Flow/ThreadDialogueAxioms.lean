@@ -3,6 +3,10 @@ import Ensemble.Flow.ThreadDialogueExamples
 /-! # 対話の例と局所性質の公理確認 -/
 
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.roles
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.autoSelectionExcludesArchived
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.autoRouteRequiresSelection
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.selectionFacts
+#print axioms Ensemble.Flow.ThreadDialogue.Examples.selectionArchiveRaceWitness
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.generalDecisionTargetsGeneral
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.generalArchiveForbidden
 #print axioms Ensemble.Flow.ThreadDialogue.Examples.initialHasGeneral
