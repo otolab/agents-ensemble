@@ -91,6 +91,7 @@
 | モジュール | 役割 | Issue |
 |---|---|---|
 | `core/src/conductor/transition-core/` | conductor の遷移コア | #955 #956 #1030 |
+| `operator-agent/src/thread-storage/` | 実装前のスレッド保存の仮の責務パス。TS の配置は未決 | #1205 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |
 | `operator-agent/src/dispatch/selection-transition-core/` | 候補からの優先選択 | #901 |

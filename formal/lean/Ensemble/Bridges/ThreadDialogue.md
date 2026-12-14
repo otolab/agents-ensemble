@@ -1,4 +1,4 @@
-# スレッドを介した対話と既存機能の接点（#1188 草案）
+# スレッドを介した対話と下部の接点（#1188・#1205）
 
 上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は共有スレッドの意味上の view、[`ThreadDialogueAgents.lean`](../Flow/ThreadDialogueAgents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
 
@@ -17,7 +17,7 @@ operator は user 対話とスレッド操作、assistant は外部イベント�
 | **現行で再利用済み** | operator-agent と Issue conductor は `ConductorAgent` factory の create / resume / send と `ConductorDispatchLifecycle` を使う（`packages/operator-agent/src/run-operator-agent.ts`、`packages/core/src/conductor/conductor-agent.ts`）。lifecycle はそれぞれ別 instance。factory 共有は同一履歴や同一 dispatch policy の根拠ではない。 |
 | **共通化候補** | 入力の受理・選択・model send・結果処理の骨格、および局所 hold / selection / ack の考え方。共通 API や統一 harness が完成しているという意味ではない。 |
 | **政策差分** | Issue conductor は worker / permission / GitHub 等を扱い、operator-agent は user と複数 session の watch report を扱う。queue、hold、batch と優先順位は別。watch report の model send retry と外部依頼の結果不明後の再送禁止を混同しない。 |
-| **unmapped** | 新二者の独立履歴・入力提示・判断と実行、共有スレッド・通知・保存回復、通常文と送信内容の対応、実装と上部の接続。現行 `send_operator_message` → live UDS の成功は相手 queue への受付であり処理・回答の完了ではない。 |
+| **unmapped** | 新二者の独立履歴・入力提示・判断と実行、共有スレッドの実装・通知・保存回復、通常文と送信内容の対応、実装と上部の接続。スレッド保存には新規の局所下部契約があるが実装ではない。現行 `send_operator_message` → live UDS の成功は相手 queue への受付であり処理・回答の完了ではない。 |
 
 inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は確定せず、各境界の from / to / 内容の識別・重複・attempt / retry / 結果相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に分離する。上部は元スレッドとその書き込み、書き込みの author、送信する Agent、送信先 conductor と構成された内容を区別する。スレッド、Agent と conductor 宛先を同一視せず、出所と構成内容の対応を記すことと、意味理解の正しさ・同一依頼の判定を保証することを分ける。
 
@@ -30,7 +30,23 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 | 保留と通知 | `OperatorHoldContract.step` は会話と手動 report の二つの process-local gate および OR edge を返す。現行 queue が report の移動・通知を担う | **unmapped**: 新しい assistant / operator のどちらが hold を持つか、operator の書き込みから assistant への通知・回復。下部は履歴や通知の配送を保証しない。 |
 | watch report の ack | `OperatorAckContract.step` は一回の ack の段階・retry と実行層への effect を返す。現行 runner / watch pool が effect と保存を扱う | **unmapped**: 新しいスレッドへの記録と ack の順序・同一性、失敗・再開時の責務。ack はスレッド記録の証拠でも、conductor への依頼の receipt でもない。 |
 | 依頼と conductor 送信 | 既存 `send_operator_message` → UDS `operator.message.send` は相手 queue への受理を返す。`answer_live_open_question` は回答 API を使い、回答保存と dispatch receipt の条件は ADR 0036 にある | **下部契約なし**: これらの UDS 経路を記述する今回対象の局所 Lean 契約はない。現行の実装の担い手がないという意味ではない。試行・結果・自動再送の相関、新しい assistant による実行、不明の記録・異常結果返却と再送禁止の実行層接続は **unmapped**。一般 message の queue 受理と回答 API の success は同じではない。 |
-| スレッド・既読の保存と停止 | 既存 watch state の保存は、別の現行機能に対する実装 | **下部契約なし / unmapped**: 新スレッド本体・定義・アーカイブ・履歴・既読位置の保存と復元。既読の更新は best effort。既存 watch cursor をそのままスレッド既読と同一視しない。新設計の実装の担い手は未確認であり、不在と断定しない。 |
-| アーカイブと追記拒否 | 上部は自動記録先を選択するときの除外と、選択後にアーカイブされた場合も含む追記入口の拒否を区別する。現行の三つの局所契約にはスレッドやアーカイブがない | **下部契約なし / unmapped**: general の常設・アーカイブ禁止、選択時のアーカイブ除外、一覧からの除外、手動・自動の追記拒否と理由の返却。選択・追記間の競合を扱う実行層への接続は未検証で、拒否後の再処理は未決。 |
+| スレッド・既読の保存と停止 | 新規の `ThreadStorageContract` は本体・定義・archive・履歴・既読位置の局所状態と操作を記述する。既存 watch state は別機能 | **unmapped（対応不明）**: 物理保存と媒体からの回収、実行層と上部への接続。保存確定済みの抽象状態の引継ぎと一時状態の初期化は inq-1 で合意した。既読は best effort であり、既存 watch cursor と同一視しない。 |
+| アーカイブと追記拒否 | `ThreadStorageContract` は general を常設し、archive 禁止、一覧除外と追記時の状態に基づく手動・自動の理由付き拒否を記述する | **unmapped（対応不明）**: 選択時の除外と、選択・archive・追記の実行層の接続。**対象外**: 拒否後の再処理や配送保証。 |
+
+## スレッド保存の局所対応（#1205）
+
+[`thread-storage/Contract.lean`](../../Packages/operator-agent/src/thread-storage/Contract.lean) は実装前の仮の責務パスであり、対応する TS は存在せず、将来の TS 配置も決めない。下部は上部を import しない。下表は性質の局所対応で、上下の refinement、実保存や runtime の保証ではない。上部の `Content` は request 等を区別するが下部の本文は `Nat` の抽象値で、内容の構造や occurrence の同一性の対応は示していない。
+
+| 上部の性質・操作 | 下部の局所対応 | 残る境界 |
+|---|---|---|
+| `AppendOnly` | `appendKeepsPrefix` と作成・定義変更・archive・既読記録が履歴を変えない定理 | 局所の一段の性質。実行層が適用し、保存することは未接続。 |
+| `ArchiveHidden` / `ArchivedRejects` | `listedNotArchived` / `archivedRejects`。拒否は追記時の状態で判定し、手動・自動を区別せず理由を返す | 外部で保持した宛先が archive された後の手動・自動拒否は局所有限例。選択過程、競合の直列化や拒否後の処理は扱わない。 |
+| `PermanentGeneral` / `GeneralArchiveForbidden` | `generalPermanent` / `generalArchiveForbidden` | 常設から追記成功や配送を導かない。 |
+| `pull` / `recordPosition` | `pull` と `recordPosition` を分け、`skipPosition` と有限例で更新しない場合を示す | 上部と同じく位置は `Nat`、更新の範囲や単調性は制約しない。skip は全 I/O 失敗時の結果ではない。値域・後退の意味と実保存は未決。 |
+| `RestartPreserves` | `stopPreserves` / `restartPreserves` は保存確定済み抽象状態を引き継ぎ、局所モデルの一時状態を初期化する。`resumed` と `resumedWithoutUpdate` は既読を含む有限例 | 上部の一時状態は通知等も含むが、下部は `lastPull` のみを扱う。**unmapped（対応不明）**: 他の一時状態の消去と上下・実行層の接続。確定前操作の反映、物理 I/O・障害時の耐久性・媒体からの回収は規定しない。 |
+
+下部の状態変更は保存確定済みの抽象結果であって、要求受付から確定までの進行を保証しない。既読位置や履歴の物理保存・回収、障害時の耐久性を証明したものではない。下部の `pull` は存在確認を要求せず、指定 ID に一致する履歴を返す。一方、上部では存在が有効条件であり、無条件の操作対応ではない（`pullSession` は存在を確認する）。
+
+対象外とした watch 取り込み・通知経路・識別／重複／retry／相関は、下部を加えても **unmapped** のまま。保存や実行層の接続は対象外と決定したものではなく、対応不明として残す。
 
 上部 view の `Nat` は抽象名であり、watch report ID、UDS request ID、試行 ID 等との同一性や重複排除を仮定しない。[inq-13](https://github.com/otolab/agents-ensemble/issues/1188#issuecomment-7690860435) は inq-5 を変更し、harness は結果不明を記録して異常結果として assistant に返し、当該試行を自動再送しない。operator への相談は LLM の方針であり強制しない。新しい LLM 呼び出しを不明・内容一致・元書き込み ID のために一律拒否しない。`autoReplayUnknown` と実試行・自動操作の対応、試行 ID 発行・ack / 不明 / 遅延結果の相関、実際の記録・返却・復元は #1193 に未接続。受付成功は UDS queue への受付までで処理完了ではない。watch report の at-least-once と ack retry は別境界であり exactly-once を意味しない。既存実行モデルについては [OperatorDispatch.md](OperatorDispatch.md)、局所対応の根拠と境界は [BRIDGE.md](../../BRIDGE.md#operator-の局所コア実行層主体間の対応) を参照。
