@@ -76,9 +76,12 @@ export function createTuiTelemetrySink(
       viewModel.setShuttingDown(true);
     }
 
-    const observationBody = formatObservationLogBody(event);
-    if (observationBody) {
-      viewModel.appendActivityLog('observation', observationBody);
+    // 配送された回答は operator 行に表示する。記録イベントは他の sink にも通知される。
+    if (event.type !== 'escalation.recorded') {
+      const observationBody = formatObservationLogBody(event);
+      if (observationBody) {
+        viewModel.appendActivityLog('observation', observationBody);
+      }
     }
   };
 }

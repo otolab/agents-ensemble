@@ -106,6 +106,18 @@ describe('createTuiTelemetrySink', () => {
     expect(logs).toContain('compaction failed');
   });
 
+  it('does not show recorded answers as observations', () => {
+    const viewModel = createTuiViewModel();
+    const sink = createTuiTelemetrySink(viewModel, { verbose: true });
+
+    sink({
+      type: 'escalation.recorded',
+      record: { question: 'Continue?', responseType: 'text', answer: 'Yes' },
+    });
+
+    expect(viewModel.getSnapshot().activityLog).toEqual([]);
+  });
+
   it('separates harness from observation entries in the activity log', () => {
     const viewModel = createTuiViewModel();
     const sink = createTuiTelemetrySink(viewModel);

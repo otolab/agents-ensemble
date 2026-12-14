@@ -241,7 +241,7 @@ describe('createIssueSessionTuiHost', () => {
     expect(element.props.viewModel.getSnapshot().activityLog).toEqual([]);
     host.displayBackend.render(state, state, { type: 'operator.dispatched', text: 'waiting' });
     expect(element.props.viewModel.getSnapshot().activityLog).toEqual([
-      expect.objectContaining({ text: 'waiting' }),
+      expect.objectContaining({ label: 'operator', text: 'waiting' }),
     ]);
     host.dispose();
   });

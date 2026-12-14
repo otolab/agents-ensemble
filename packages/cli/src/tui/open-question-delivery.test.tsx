@@ -46,6 +46,10 @@ vi.mock('../../../core/src/github/github-monitor.js', async (importOriginal) => 
 
 import { cleanup, render } from 'ink-testing-library';
 import { createIssueSessionTuiHost } from './create-issue-session-tui-host.js';
+import { createSessionDisplaySink } from '../display/create-session-display-sink.js';
+import type { TuiViewModel } from './tui-view-model.js';
+import { SessionLogger } from '../../../core/src/conductor/session/session-logger.js';
+import type { SessionLogEvent } from '../../../core/src/conductor/session/events/session-log-event.js';
 import { flushInkStdin } from './ink-test-keys.js';
 import { runConductorSession } from '../../../core/src/conductor/conductor-session.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../../../core/src/config/defaults.js';
@@ -67,7 +71,7 @@ afterEach(async () => {
   if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
 });
 
-it('delivers TUI answers through the host and core to conductor without running commands', async () => {
+it.each(['pane', 'stream'] as const)('delivers TUI answers once through the %s host and core without running commands', async (layout) => {
   tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-answer-'));
   vi.stubEnv('HOME', tempRoot);
   vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
@@ -106,7 +110,13 @@ it('delivers TUI answers through the host and core to conductor without running 
     agentId, send: mocks.send, close: mocks.close,
     getUsage: vi.fn().mockResolvedValue({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }),
   });
-  const host = createIssueSessionTuiHost(undefined, { env: { ENSEMBLE_TUI_LAYOUT: 'pane' } });
+  const host = createIssueSessionTuiHost(undefined, { env: { ENSEMBLE_TUI_LAYOUT: layout } });
+  const viewModel = (mocks.element!.props as { viewModel: TuiViewModel }).viewModel;
+  const logger = new SessionLogger({ issueUrl, repoRoot: tempRoot });
+  const events: SessionLogEvent[] = [];
+  logger.subscribe(host.telemetrySink);
+  logger.subscribe(createSessionDisplaySink({ backend: host.displayBackend }));
+  logger.subscribe((event) => events.push(event));
   const tui = render(mocks.element!);
   let bound = false;
   let api: OperatorInputBindingApi | undefined;
@@ -116,6 +126,7 @@ it('delivers TUI answers through the host and core to conductor without running 
     mcpConfigOptions: { userEnsembleRoot: join(tempRoot, 'user') },
     maxTurns: 20, permissionPipeline: new PermissionPipeline({}),
     registerProcessSignalHandlers: false, waitForOperatorExit: true,
+    sessionLogger: logger,
     bindOperatorInput: (binding) => { api = binding; const dispose = host.bindOperatorInput(binding); bound = true; return dispose; },
   });
   try {
@@ -132,7 +143,24 @@ it('delivers TUI answers through the host and core to conductor without running 
         tui.stdin.write('\r');
         await flushInkStdin();
       }
-      await vi.waitFor(() => expect(mocks.send.mock.calls.some(([text]) => String(text).includes(`【open question 回答】inq-${index}: Choose → ${item.id} (by operator)`))).toBe(true));
+      const report = `【open question 回答】inq-${index}: Choose → ${item.id} (by operator)`;
+      await vi.waitFor(() => expect(mocks.send.mock.calls.filter(([text]) => String(text).includes(report))).toHaveLength(1));
+      const dispatched = events.filter((event): event is Extract<SessionLogEvent, { type: 'operator.dispatched' }> =>
+        event.type === 'operator.dispatched' && event.text.includes(report),
+      );
+      expect(dispatched).toHaveLength(1);
+      const sentText = mocks.send.mock.calls.find(([text]) => String(text).includes(report))?.[0];
+      expect(String(sentText)).toContain(dispatched[0].text);
+      const activity = viewModel.getSnapshot().activityLog;
+      expect(activity.filter((entry) => entry.label === 'operator' && entry.text === dispatched[0].text)).toHaveLength(1);
+      expect(activity.filter((entry) => entry.label === 'observation' && entry.text.includes(`Choose → ${item.id}`))).toHaveLength(0);
+      const recorded = events.filter((event) => event.type === 'escalation.recorded');
+      expect(recorded).toHaveLength(index + 1);
+      expect(recorded[index]).toMatchObject({ record: { question: 'Choose', answer: item.id } });
+    }
+    for (const [index, item] of inputs.entries()) {
+      const report = `【open question 回答】inq-${index}: Choose → ${item.id} (by operator)`;
+      expect(mocks.send.mock.calls.filter(([text]) => String(text).includes(report))).toHaveLength(1);
     }
     expect(mocks.close).not.toHaveBeenCalled();
     expect(mocks.resume).toHaveBeenCalledTimes(1);
