@@ -2,31 +2,36 @@
 
 実装前の新規設計。パスは仮の責務の置き場であり、対応する TypeScript モジュールや
 保存先の存在、将来の配置を意味しない。値は意味上の抽象値であり、ID の生成・重複、
-保存形式、I/O、競合の直列化、通知、watch、実行層の接続は対象外。
+保存形式、I/O、実際の受付との接続、通知、watch、実行層の接続は対象外。
 `State` は保存が確定した抽象状態であり、状態を変える操作は確定した結果を表す。
 要求受付から確定までの進行、確定前の操作の反映、物理 I/O・障害時の耐久性・媒体からの
 回収は保証しない。停止・再開は確定済み状態を引き継ぎ、モデル化した一時状態を初期化する。
-通知など、この契約にない一時状態の実装や上下の接続は対象外。既読の記録は pull と別で、
-記録しないことも可能。記録されない理由やあらゆる I/O 失敗の結果を定めず、既読値は
-読了・処理・配送の証拠ではない。
+通知など、この契約にない一時状態の実装や上下の接続は対象外。稼働中の既読と best effort の
+保存、再開時の復元は `RunningRead` に置く。基底の record/skip だけでは稼働中の既読を表さない。
 -/
 namespace ThreadStorageContract
 
 /-- 書き込みの主体。 -/
 inductive Author where
   | operator | assistant
-  deriving DecidableEq, BEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
 
 /-- 追記が手動か自動か。どちらも同じ archive 判定を通る。 -/
 inductive WriteMode where
   | manual | automatic
   deriving DecidableEq, BEq, Repr
 
-/-- 書き込みの内容は抽象値。意味の解釈や個々の書き込みの識別は扱わない。 -/
+/-- 本文と不透明な metadata。metadata の形式・意味は定めない。 -/
+structure Body where
+  text : String
+  metadata : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- 意味の解釈や個々の書き込みの識別は扱わない。 -/
 structure Entry where
   thread : Nat
   author : Author
-  body : Nat
+  body : Body
   deriving DecidableEq, BEq, Repr
 
 /-- general 以外のスレッドの定義と archive 状態。ID 発行の規則は対象外。 -/
@@ -69,7 +74,7 @@ inductive AppendResult where
 
 /-- archive の結果。general の禁止は不存在と区別する。 -/
 inductive ArchiveResult where
-  | archived | generalForbidden | missing
+  | archived | generalForbidden | missing | pending
   deriving DecidableEq, BEq, Repr
 
 /-- 存在しない名前についてのみ新しいスレッドを作る。ID 発行や衝突回避は扱わない。 -/
@@ -83,18 +88,21 @@ def redefine (s : State) (id definition : Nat) : State :=
   else { s with threads := s.threads.map (fun thread =>
     if thread.id == id then { thread with definition := definition } else thread) }
 
-/-- general は拒否し、その他は現在の状態に応じて archive する。 -/
-def archive (s : State) (id : Nat) : State × ArchiveResult :=
+/-- general と不存在は拒否する。archive の success には外部の保存完了根拠を要する。
+根拠を待つ間は pending であり、実際の失敗や回復を規定しない。 -/
+def archive (s : State) (id : Nat) (persisted : Bool) : State × ArchiveResult :=
   if id == general then (s, .generalForbidden)
   else if (findThread s id).isSome then
-    ({ s with threads := s.threads.map (fun thread =>
-      if thread.id == id then { thread with archived := true } else thread) }, .archived)
+    if persisted then
+      ({ s with threads := s.threads.map (fun thread =>
+        if thread.id == id then { thread with archived := true } else thread) }, .archived)
+    else (s, .pending)
   else (s, .missing)
 
 /--
 追記時の状態を検査する。手動・自動とも archive 済みには理由を返し履歴を変えない。
-`written` は外部から与える局所結果で、false の理由は定めない。成功はこの局所モデル内の
-確定済みの抽象状態への更新であり、物理 I/O の耐久性や最終配送を意味しない。
+`written` は外部から与える保存完了の根拠で、false の理由は定めない。成功はこの局所モデル内の
+確定済みの抽象状態への更新であり、実体適用完了・即時可視性・物理 I/O や最終配送を意味しない。
 -/
 def append (s : State) (_mode : WriteMode) (entry : Entry) (written : Bool) : State × AppendResult :=
   match findThread s entry.thread with
@@ -104,7 +112,7 @@ def append (s : State) (_mode : WriteMode) (entry : Entry) (written : Bool) : St
     else if written then ({ s with entries := s.entries ++ [entry] }, .written)
     else (s, .notWritten)
 
-/-- スレッドの履歴を読む。読んだだけでは既読位置を更新しない。 -/
+/-- スレッドの履歴を返す純粋な問い合わせ。稼働中の既読は別の slice で扱う。 -/
 def pull (s : State) (id : Nat) : List Entry :=
   s.entries.filter (fun entry => entry.thread == id)
 
@@ -132,13 +140,13 @@ structure Session where
   running : Bool
   deriving DecidableEq, BEq, Repr
 
-/-- 稼働中かつ対象が存在する場合の pull。既読位置は変えない。 -/
+/-- 既存の保存 view の pull。稼働中の既読を含む slice は別に扱う。 -/
 def pullSession (s : Session) (id : Nat) : Session :=
   if s.running && (findThread s.durable id).isSome then
     { s with volatile := ⟨some (id, pull s.durable id)⟩ }
   else s
 
-/-- 稼働中に既読の記録が確定した場合。pull と独立し、記録を必須としない。 -/
+/-- 基底の保存位置操作。稼働中の既読との関係は `RunningRead` で扱う。 -/
 def recordSession (s : Session) (id position : Nat) : Session :=
   if s.running then { s with durable := recordPosition s.durable id position } else s
 

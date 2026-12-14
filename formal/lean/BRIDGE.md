@@ -13,7 +13,7 @@
 | 通知・保留 | hold core は二つの gate と OR edge の局所判断 | 二者の担い手、書き込み通知と再通知は **unmapped**。現行 queue は report の移動と通知を担う。 |
 | watch ack | ack core は一回の ack の段階・retry 要求 | スレッド追記との相関・順序と停止後の回復は **unmapped**。ack は記録成功や conductor 回答の receipt ではない。 |
 | 依頼と conductor 送信 | 今回対象の下部契約なし。現行の通常 message と open question 回答には UDS 実装がある | 新しい assistant と試行の対応・結果不明の記録と異常結果返却・当該試行の自動再送禁止・復元は **unmapped**。契約がないことから既存実装の担い手不在を導かない。 |
-| スレッド・既読、アーカイブ | 新設計の [`thread-storage` 下部](Packages/operator-agent/src/thread-storage/Contract.lean) は局所的な履歴・定義・一覧・追記拒否・general・既読を記述 | 実装前の仮の責務パスであり TS の配置は未決。確定済み抽象状態の停止・再開時の引継ぎと局所の一時状態の初期化を表すが、物理保存・回収や上下 refinement ではない。選択側の除外と追記入口の接続は **unmapped**。既読は best effort で配送・処理の証拠ではない。 |
+| スレッド・既読、アーカイブ | 新設計の [`thread-storage` 下部](Packages/operator-agent/src/thread-storage/Contract.lean) と稼働中の既読・受付順の slice は局所的な履歴、追記拒否、general、既読、FIFO と保存根拠を記述 | TS の配置は未決。確定済み抽象状態の引継ぎを表すが、物理保存・回収や上下 refinement ではない。実受付・保存根拠、選択と追記の接続は **unmapped**。既読保存は best effort で、遅れれば再開後に相手投稿が再び未読になる場合がある。 |
 
 受信、追記、送信試行、結果不明、queue 受付の観測を区別する。通常文からの判断と送信試行は上部の有限例で接続するが、実行層は未接続。inq-13 により、不明を異常結果として記録・assistant に返し、harness による当該試行の自動再送を禁止する。operator 相談は保証しない LLM 方針で、新たな LLM 呼び出しや元書き込み ID を一律停止条件にしない。不明試行の自動再送事象と実試行の相関・記録返却は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
 

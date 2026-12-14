@@ -6,7 +6,7 @@
 
 ### 対象: operator-agent の構造と外部境界
 
-[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の共有スレッドを表す上部 view。[`ThreadDialogueAgents.lean`](ThreadDialogueAgents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈を重ねる。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。conductor 内部は対象外。`Flow/` は上部の置き場であり、conductor の内部フローを意味しない。
+[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の共有スレッドを表す上部 view。[`ThreadDialogueAgents.lean`](ThreadDialogueAgents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈を重ねる。[`ThreadDialogueRead.lean`](ThreadDialogueRead.lean) は稼働中の operator の投稿単位の既読を重ねる。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。conductor 内部は対象外。`Flow/` は上部の置き場であり、conductor の内部フローを意味しない。
 
 この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
 
@@ -22,7 +22,8 @@
 | `NoticeNeedsPush` / `OperatorEntryNeedsNotice` | 通知生成、通知受領、同じ元スレッド付きの operator の書き込みの観測は別。`operatorMessageWitness` と `independentContextsWitness` は通常文の受領を示すが、通知・内容の本文配送方式や必達を保証しない。 |
 | `Agents.SendConsumesDecision` / `SuccessNeedsAttempt` | Agent 観測経路では送信が一回の LLM 呼び出しの判断を消費する。`independentContextsWitness` は出所付き通常文と構成された宛先・内容の対応を示す。元スレッドは任意であり、受領・出所照合は harness 全送信の gate ではない。成功は UDS queue 受付までで、処理完了ではない。 |
 | `UnknownIsReturned` / `UnknownDoesNotSettle` / `NoAutoReplayUnknown` | 不明観測は成功・失敗とせず異常な tool 結果を記録・返却し、不明試行の harness 自動再送を禁止する。`noAutoReplayInRun` はモデルの任意有限履歴を対象とする。`unknownThenNewCallWitness` は不明後の自動再送拒否と、新たな LLM 判断による同内容送信を対に示す。operator 相談は LLM の方針で、実行や必達を保証しない。 |
-| `RestartPreserves` | 保存済み本体と既読位置を保持し、一時状態を消す。pull と位置の保存記録は別で、既読はベストエフォート。`restartFacts` は一つの経路であり保存実装の保証ではない。`positionMayLag` は pull 時点で位置がまだ記録されていない例。 |
+| `Read.ReadOnPull` | 稼働中の operator の pull は、その時点のスレッドの相手投稿を既読にする。自己投稿は未読対象外で、自己投稿は過去の相手未読を消さない。位置の保存は best effort で、記録されなければ再開後に未読が再出現しうる。`ThreadDialogueReadChecks` は保存あり・なしの経路を示す。 |
+| `RestartPreserves` | 基底 view は保存済み本体と位置を保持し、基底の一時状態を消す。`Read` slice は再開時に保存位置から稼働中の位置を復元する。`restartFacts` は一経路であり保存実装や媒体回収の保証ではない。`positionMayLag` は保存位置が遅れる基底の例。 |
 
 [inq-13 の決定](https://github.com/otolab/agents-ensemble/issues/1188#issuecomment-7690860435) により、inq-5 の「operator の判断に戻す」は強制された許可 gate ではなく、保証しない LLM 方針に変更された。`autoReplayUnknown` は不明となった同じ試行を harness が新しい LLM 呼び出しなしに送り直す**試み**を表し、この事象は拒否する。実際の試行・結果・自動操作を正しくこの事象に対応付けることは外部責務であり、具体的な試行 ID と相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。`send` は新しい LLM 呼び出しからの送信として区別する。本文一致や元書き込み ID による拒否、重複排除、送信前の明確な失敗時の retry 方針は定めない。`lastUnknown` は一つの結果の観測であり、保存方式・複数試行の台帳ではない。
 
@@ -39,7 +40,7 @@
 
 `distinctOriginsWitness` の二つ目の送信と不明観測は同一中間状態からの別分岐であり、出所や内容の値で個別試行の同一性を決めない。
 
-`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の自動追記に向けた判断である。`selectRoute` は選択時の判断・参照元・宛先・内容を一つ保持し、`route` は一致する選択を使って消費する。別の選択で上書きでき、停止時には消える。この一枠はモデルの観測であり、実装のキューや同時処理数を定めない。選択後に試行へ至る進行は保証しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`lastUnknown` は異常結果の記録・返却の抽象観測で、`recordUnknown` によるスレッドへの追記は任意。返却後の LLM 入力提示は別段である。実際の結果・試行の相関、保存先・再開後の復元や遅延結果の処理は未接続。operator 相談や判断の意味的妥当性は保証しない。定義変更の競合、通知再送、ID・重複、保存 commit 点等は未決・未接続。
+`dialogueWitness` は同じ `Step` と初期状態の一続きの有限履歴で、一イベントを別の内容として二つのスレッドに分ける例（`splitFacts`）、複数イベントの接続エラーを general にまとめる例（`groupedFacts`）を含む。内容の意味は抽象値で、`RouteIntent` はイベント全体の固定分類ではなく一回の自動追記に向けた判断である。`selectRoute` は選択時の判断・参照元・宛先・内容を一つ保持し、`route` は一致する選択を使って消費する。別の選択で上書きでき、停止時には消える。この一枠はモデルの観測であり、実装のキューや同時処理数を定めない。選択後に試行へ至る進行は保証しない。書き込み成功か失敗かは `route` の外部入力であり、失敗時は履歴を変えない。例が実際に選ばれることや、全イベントの記録、exactly-once、最終配送を示さない。送信の成功・失敗の観測は外部から与えた根拠を前提とする。`lastUnknown` は異常結果の記録・返却の抽象観測で、`recordUnknown` によるスレッドへの追記は任意。返却後の LLM 入力提示は別段である。実際の結果・試行の相関、保存先・再開後の復元や遅延結果の処理は未接続。operator 相談や判断の意味的妥当性は保証しない。定義変更の競合、通知再送、ID・重複、実際の保存 commit 根拠等は未決・未接続。
 
 ## 旧 Flow と batch recovery
 

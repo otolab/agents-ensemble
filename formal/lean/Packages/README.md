@@ -10,7 +10,7 @@
 
 | ソースモジュール | 下部 | Lean のファイル |
 |---|---|---|
-| 実装前の仮の責務パス（ソースなし、将来の TS 配置は未決） | [`operator-agent/src/thread-storage/`](operator-agent/src/thread-storage/) | `Contract.lean`、`ContractChecks.lean` |
+| 実装前の仮の責務パス（ソースなし、将来の TS 配置は未決） | [`operator-agent/src/thread-storage/`](operator-agent/src/thread-storage/) | `Contract.lean`、`RunningRead.lean`、`OrderedWrites.lean`、`ContractChecks.lean` |
 | [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/InboxBudget.lean`、`formal/InboxBudgetChecks.lean`、`formal/History.lean`、`formal/HistoryChecks.lean`、`formal/GateTraceChecks.lean`、`formal/AttemptAllocator.lean`、`formal/Shutdown.lean`、`formal/ShutdownChecks.lean`、`formal/Recovery.lean`、`formal/RecoveryChecks.lean`、`formal/Send.lean`、`formal/Selection.lean`、`formal/Wire.lean` |
 | [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
