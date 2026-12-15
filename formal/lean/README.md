@@ -48,7 +48,7 @@
 
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `AgentBoundary.lean` | Pi prompt の決着・今回の書込み・再 open・abort に関する候補要求。Pi の保証とはしない | 後 | #1210 |
+| `AgentBoundary.lean` | ensemble が採用する prompt / abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
@@ -79,7 +79,7 @@
 | ファイル | 役割 | Issue |
 |---|---|---|
 | [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 | #955 |
-| `Ensemble/Bridges/PiAgent.lean` | Pi 外部観測から prompt の上部 view への部分射影 | #1210 |
+| `Ensemble/Bridges/PiAgent.lean` | Pi 外部観測から上部 view・採用仕様への部分射影と success / non-success / unknown 分類。外部根拠が必要 | #1210 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
 | [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の現行構成・承認済み変更 | #897 #1127 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |

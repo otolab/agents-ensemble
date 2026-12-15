@@ -5,20 +5,36 @@
 
 ## Pi との接続面（#1210）
 
-境界は ensemble と Pi SDK **AgentSession** の間。Pi 1.6.1 の外部接続を [下部モデル](Ensemble/Agent/Pi/Contract.lean)、[上部の問い](Ensemble/Flow/AgentBoundary.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) に分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723613922)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
+境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](Ensemble/Flow/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7725627069)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
 この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 
-### 呼出し・保存をめぐる問い
+### ensemble が採用する契約
+
+`PromptSpec` / `AbortSpec` は観測 reducer と独立した Agent の義務であり、Pi が一般に満たすという公理ではない。`AgentUse` は ensemble が prompt を決着まで直列化し、実行中や listener から再入しないこと、handled・変換・replacement を管理し入力と応答の役割・帰属を保つこと、listener が処理を妨げないことを要求する。同じ論理列を扱い、外部 writer・branch 移動・旧記録の破壊的変更を制限するが、同じ manager に直列化された steer / followUp や extension の追記は禁じない。永続化可能な session が必要で、`inMemory` はこの契約の範囲外。
+
+論理列は正常に確定した message の値の写しで、live state や model projection とは別。`PromptSucceeded` は通常 run の開始・settled・Promise resolve・最終 assistant の `stop`・message 以外も含む当該 run の追記エラーが**一度もない**ことからなる。空本文は許容し、provider error からの retry は追記エラーと別。`length` / `toolUse` / `deferred`、handled、abort は通常成功に含めない。成功の定義には、入力や応答が列に存在するという帰結を含めない。
+
+`PromptSpec.successAdds` は、成功した prompt の **resolve 時点**で旧列を prefix に保ち、管理下の変換・replacement 後の実効入力と当該 run の最終 assistant を順序付きで追加する義務。前置・中間・後置には tool、retry、注入や extension の message を許し、入力を先頭・応答を末尾と固定しない。`successAtResolve` は仕様からのこの帰結を示す定理であり、Pi 適合の証明ではない。reject / handled / 追記失敗では `PromptSpec.preserves` の同一列 prefix の下で、既保存の部分追記や管理下 extension の副作用を許す。全体 rollback、列不変、今回二件の完成は要求しない。
+
+`AbortSpec` は対象に相関した abort が resolve、元 prompt が resolve / reject し、後続活動による競合がない場合の idle と既存 prefix を要求する。確定した aborted assistant は、その応答の追記エラーがなければ列に追加する義務を負う。既に保存されていることを前提にはしない。`QueueSpec` は abort **自体**で clear せず、明示 clear や drain を別に表す。abort 要求だけでは中断応答の生成、全 queue の残存、provider / tool や外部副作用の全停止は保証しない。abort reject 時の idle は未保証。
+
+`QueueSpec` は handled と queued を区別し、受付順 FIFO・`oneAtATime` / `all`、steering の run 開始時・turn / tool 後、followUp の tool / steering がない通常停止前の poll を表す。poll の有無・配送・記録は別で、abort / error / clear、既に drain された項目、並行注入の競合に対し全配送や全残存を保証しない。`drainFifo` はモデル内の drain の性質である。
+
+`classifySuccess` の `noErrors` は、当該 run の追記全履歴にエラーがなかったという**外部の完全な根拠**であり、失敗観測がなかったことではない。公開 resolve・最終 stop からその根拠や最終応答の相関は供給できておらず、unknown なら success と報告しない。観測状態からの `projectAttempt` に渡す旧列・resolve 時点の列・入力と応答の帰属・成功条件は外部根拠であり、直近の `selectedChain` を決着時の列と自動的に同一視しない。
+
+Q0 の無条件 resolve → 追記と Q1 の利用条件＋resolve → settled / idle / 追記は **却下**し、独立した成功 → 追記を採用。Q2 は相関・両決着・後続活動なしの条件付き idle、中断応答の追記、abort 自体の queue 非 clear を採用し、queue 空・全停止・副作用 rollback は却下または未保証。列取得と branch / 内容の詳細、再開、retry / compaction と context、失敗後の列側の詳細は [#1213](https://github.com/otolab/agents-ensemble/issues/1213) に分ける。fsync、crash durability、再 open の一般保証は本契約に含めない。
+
+### 旧候補と観測根拠
 
 | 問い | Pi 1.6.1 の静的根拠・限定 probe | 未保証・上部への接続 |
 |---|---|---|
 | **Q0**: `prompt` resolve なら今回の入力と assistant が追記済みか | `prompt(): Promise<void>`。`_preparePrompt` で input handled なら run に進まず return。副作用のない handled 直接例では resolve・イベントなし・entry 不変。 | 無条件には **成り立たない**。assistant entry の存在も成功本文を意味しない。`handledDoesNotMeetQ0` はこの観測と限定 fixture の不在根拠を下部 trace に与えた例であり、Pi 全域の証明ではない。 |
-| **Q1**: 通常利用で resolve 後に settled・idle・今回の論理追記を確認できるか | 通常直接例では `agent_end → agent_settled → resolve`、settled 内で idle、実再 open に user / assistant。retry 例は複数 `agent_end` の後に settled・resolve。 | 直列利用、listener 内 prompt 回避、注入・branch・extension・writer の条件**だけ**では導けない。handled、書込み失敗、通知妨害等がある。settled の対象相関、idle と current entry の根拠を別に観測する必要がある。`Q1ControlledResolve` は候補要求。 |
+| **Q1**: 通常利用で resolve 後に settled・idle・今回の論理追記を確認できるか | 通常直接例では `agent_end → agent_settled → resolve`、settled 内で idle、実再 open に user / assistant。retry 例は複数 `agent_end` の後に settled・resolve。 | 利用条件と resolve **だけ**からの要求は却下。handled、書込み失敗、通知妨害等がある。`Q1ControlledResolve` は旧候補の比較用であり採用契約ではない。 |
 | **Q1 readback**: 今回の二 entry を再 open で確認できるか | 通常直接例では file-backed manager を再 open し、branch ID を比較。`SessionManager._persist` は会話開始時に同期書込み、以後 `appendFileSync`。 | `Reopen.read` は実読み直しの別観測。raw から再 open を自動生成しない。実在ファイルの再読と fsync・電源断後の durability は別。 |
 | **Q2**: abort 後の対象 prompt・idle・履歴・queue はどうなるか | `AgentSession.abort` は retry / compaction / branch summary / core agent を abort し `waitForIdle` を待つ。active-stream 直接例では両 Promise の await 後に idle、再 open に user と aborted assistant、followUp が残ることを確認。 | 両 Promise の決着自体は停止や副作用の巻戻しを保証しない。対象 call との abort 相関は外部根拠を要する。queue 空は導けず、abort と元 prompt の相互決着順も一般化しない。独立 `executeBash` は `abortBash` が別。 |
 
-`UseConditions` は直列 call、listener 内 prompt 回避、並行注入・branch 移動の抑制、既知 extension、排他的 writer という**利用側の候補前提**であり、Pi や既存 harness 全経路の保証ではない。`Q1` の結論を真にする仮定ではない。listener は同期呼出しで、例外は後続の観測や追記を妨げ得る。settled event は呼出し ID を持たず、`settledForCall` は外部で相関できた場合の ghost である。
+旧観測 view の `UseConditions` は直列 call、listener 内 prompt 回避、並行注入・branch 移動の抑制、既知 extension、排他的 writer という**旧候補前提**である。採用契約の `AgentUse` は並行注入を禁止しない。いずれも Pi や既存 harness 全経路の実行時保証ではなく、`Q1` の結論を真にする仮定でもない。listener は同期呼出しで、例外は後続の観測や追記を妨げ得る。settled event は呼出し ID を持たず、`settledForCall` は外部で相関できた場合の ghost である。
 
 `idle` は最後の既知の prompt / abort 呼出し、resolve / reject、または `agentStart` より後の観測だけを保持し、それらの事象で `none` にする。対象と相関した両 Promise の決着後に新たな idle 観測がなければ Q2 の idle は確認できない。未観測の変化、通知欠落、現在時刻の全域状態は保証しない。queue は直近 snapshot または未観測時の初期値 `[]` のままで、この view は観測自体や決着後に取得されたことを自動保証しない。Q2 の queue を決着後の観測として読むには、別途その時点の根拠が要る。
 
@@ -48,11 +64,17 @@
 | 直接 probe | Lean 側の対応 | 読み方 |
 |---|---|---|
 | 通常 prompt・再 open・直後の次 prompt | `normalTrace` / `normalMeetsQ1` / `normalMeetsReadback` | 具体的な観測と仮定を射影した有限例。利用条件だけの一般保証ではない。`noReadbackDoesNotMeetQ1` は再 open 観測を除いたモデル内比較。 |
-| handled input | `handled` / `handledDoesNotMeetQ0` / `controlledHandledDoesNotMeetQ1` | 副作用なし extension の fresh session、完全な観測と不在根拠の下での例。 |
+| handled input | `handled` / `handledDoesNotMeetQ0` / `controlledHandledDoesNotMeetQ1` / `handledWithEffectSpec` | 副作用なし extension の fresh session と、custom message を追記する extension の例。後者は manager branch の観測で、初回 user 前の file flush を意味しない。 |
 | user append failure | `appendFailure` | user が live のみに残り、error assistant が raw に残る。次の prompt の faux provider context では失敗 user を含まなかった限定例；これは永続的な除外の保証ではない。 |
-| active stream abort / followUp | `abortTrace` / `abortDoesNotImplyEmptyQueue` | 両 Promise の await 後に idle と queue を観測し、実再 open も行う。有限列は決着順の一例で、Promise の実際の相互決着順を主張しない。 |
+| active stream abort / followUp | `abortTrace` / `abortDoesNotImplyEmptyQueue` | 両 Promise の await 後に idle と queue を観測。次 prompt 後、この fixture の列順は first、aborted、next、next answer、queued、queued answer。一般的な必達や固定 grammar ではない。有限列は決着順の一例で、Promise の実際の相互決着順を主張しない。 |
+| assistant の追記失敗と error assistant の追記失敗 | `partialReject` / `partialRejectSpec` | error assistant が保存され resolve する場合と、reject しても先に保存された user が残る場合。注入は実書込み前で、物理部分 write は扱わない。 |
+| user 追記失敗から retry 後に stop / resolve | `retryAfterFailedInput`、`classifySuccess` | 先行 user の残る session で `429` を含む追記エラーを注入。最終 stop でも今回 user は branch になく、retry context にもない。failed は非成功、失敗有無を知らなければ unknown。 |
 | message replacement、deferred prompt、retry、双方の persistence 失敗 | Pi 直接 probe と静的根拠 | public event と entry の相関、listener 内 prompt の早い resolve、retry、resolve / reject と live / raw の分離を観測。各々すべての競合や例外の一般化ではない。 |
 | `pi-length-recovery.test.ts` | Pi-only 既存例 | compaction failure、context edit、次の prompt と再 open の限定観測。全 compaction を網羅しない。 |
+
+`adoptedNormalSpec` / `normalSuccessAtResolve` は通常 trace と時点・帰属・追記全履歴の外部根拠を使う有限例。`mixedAttemptSpec` は前置・tool・後置を許す人工例で、実行時到達性や tool grammar を主張しない。`successWithoutWritesViolatesSpec` は成功の定義に保存を埋め込まず、書込み欠落を仕様違反として示す。`handledWithEffectSpec` は handled で列不変を要求しない人工例。`adoptedAbortSpec` と `QueueSpec` の例は中断応答と queue 非 clear を別に検査する。
+
+file-backed manager でも `_persist` は最初の user / assistant まで setup / custom entry を flush しないため、任意の append の正常 return はその時点での物理書込みを意味しない。message replacement は `message_end` 通知前に適用され、入力本文・役割や event と entry の相関は管理と外部根拠を要する。旧 entry の参照は shallow であり、変更しない利用条件を置く。
 
 `beforeUserAppend` は messageEnd 直後の raw 未追記の途中 guard。`staleIdleDoesNotMeetQ1` / `staleIdleDoesNotMeetQ2` は古い idle を使えない有限例、`unrelatedAbortNotBothAwaited` は別 call の abort を相関しない有限例である。これらと `unknownState` はモデル内検査であり、一般の Pi trace の到達性を証明しない。`normalTrace` / `abortTrace` の ghost 相関、選択 chain、利用条件は検査用に与えたもので、これらの供給や実 trace の全順序を証明しない。
 

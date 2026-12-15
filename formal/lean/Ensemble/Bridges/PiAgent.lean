@@ -69,4 +69,60 @@ def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditi
     use := use
   }
 
+/-- 最終 assistant との相関は外部根拠。単に最初に見た assistant を選ばない。 -/
+def projectEnd : StopReason → Ensemble.Flow.AgentBoundary.RunEnd
+  | .pending => .pending | .stop => .stop | .length => .length | .toolUse => .toolUse
+  | .error => .error | .aborted => .aborted | .deferred => .deferred
+
+/-- 観測から供給できない意味条件を引数に取る。`normalRun`、最終 assistant、追記エラーの
+全履歴は外部根拠であり、Pi の公開 event や reducer が自動的に提供するわけではない。 -/
+def projectFacts (call : Call) (normalRun : Bool)
+    (final : Ensemble.Flow.AgentBoundary.RunEnd)
+    (appends : Ensemble.Flow.AgentBoundary.AppendOutcome) :
+    Ensemble.Flow.AgentBoundary.PromptFacts := {
+  started := call.disposition == .started
+  settled := call.settledObserved
+  promise := projectPromise call.promise
+  normalRun := normalRun
+  final := final
+  appends := appends
+}
+
+/-- 成功の証拠の三値分類。noErrors は失敗観測がないことではなく、全追記呼出しについて
+失敗がなかったという外部の完全な根拠。観測できなければ unknown であり、success と
+報告しない。failed は契約上の非成功で、Pi が error / reject を返すという意味ではない。 -/
+inductive SuccessDecision where
+  | success | notSuccess | unknown
+  deriving DecidableEq, BEq, Repr
+
+def classifySuccess (s : State) (id : Nat) (normalRun : Option Bool)
+    (final : Option StopReason) (appends : Ensemble.Flow.AgentBoundary.AppendOutcome) :
+    SuccessDecision :=
+  match s.calls.find? (fun c => c.id == id) with
+  | none => .unknown
+  | some call =>
+      if call.promise == .rejected || call.disposition == .handled ||
+          call.disposition == .queued || call.disposition == .deferred ||
+          normalRun == some false || appends == .failed ||
+          (final.isSome && final != some .stop) then .notSuccess
+      else if call.promise == .resolved && call.disposition == .started && call.settledObserved &&
+          normalRun == some true && final == some .stop && appends == .noErrors then .success
+      else .unknown
+
+/-- 採用仕様の有限照合用の射影。時点付きの列、入力・最終応答の帰属、normalRun と追記
+全履歴は外部から渡す。selectedChain の直近 snapshot を resolve 時点と自動的にみなさない。 -/
+def projectAttempt (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.AgentUse)
+    (normalRun : Bool) (final : Ensemble.Flow.AgentBoundary.RunEnd)
+    (appends : Ensemble.Flow.AgentBoundary.AppendOutcome) (before atSettlement : List Nat)
+    (input response : Nat) : Option Ensemble.Flow.AgentBoundary.PromptAttempt := do
+  let call ← s.calls.find? fun c => c.id == id
+  return {
+    use := use
+    facts := projectFacts call normalRun final appends
+    before := before
+    atSettlement := atSettlement
+    input := input
+    response := response
+  }
+
 end Ensemble.Bridges.PiAgent

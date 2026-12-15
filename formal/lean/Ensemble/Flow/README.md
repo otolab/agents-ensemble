@@ -4,7 +4,7 @@
 
 ## Pi への送信（#1210）
 
-[`AgentBoundary.lean`](AgentBoundary.lean) は Pi `prompt` 呼出しと Promise の決着を軸に、今回の入力・assistant の論理追記、実再 open、abort 後の idle と二つの queue に関する候補要求を分ける。利用条件や候補要求は Pi の保証ではない。外部観測モデル、部分射影、根拠と未接続は [BRIDGE](../../BRIDGE.md#pi-との接続面1210) を参照する。
+[`AgentBoundary.lean`](AgentBoundary.lean) は ensemble が採用する `PromptSpec` / `AbortSpec`、論理永続列と注入の契約を、Pi の観測モデルと独立に宣言する。通常成功の意味条件と、resolve 時の旧列保持・今回入力と最終応答の追記義務を区別する。旧 Q0–Q2 の候補観測も根拠として残す。Pi の一般適合や成功判定の根拠供給は未接続であり、列の取得・再開・context の詳細は [#1213](https://github.com/otolab/agents-ensemble/issues/1213)。部分射影と限界は [BRIDGE](../../BRIDGE.md#pi-との接続面1210) を参照する。
 
 ## スレッドを介した対話（#1188 草案）
 

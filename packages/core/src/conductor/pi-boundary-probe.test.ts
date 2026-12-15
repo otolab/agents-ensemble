@@ -255,6 +255,77 @@ it('rejects when both the input and failure-assistant persistence attempts fail'
   } finally { await f.cleanup(); }
 });
 
+it('retains the input when assistant persistence fails, whether the error assistant is saved or rejects', async () => {
+  const f = await fixture();
+  try {
+    f.provider.setResponses([fauxAssistantMessage('lost first answer'), fauxAssistantMessage('lost second answer')]);
+    const original = f.manager.appendMessage.bind(f.manager);
+    let failErrorAssistant = false;
+    const fault = vi.spyOn(f.manager, 'appendMessage').mockImplementation((message) => {
+      if (message.role === 'assistant' && (message.stopReason !== 'error' || failErrorAssistant)) {
+        throw new Error('assistant persistence failure');
+      }
+      return original(message);
+    });
+    expect(await f.session.prompt('first input')).toBeUndefined();
+    const afterFirst = f.manager.getBranch();
+    expect(afterFirst.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('first input'))).toBe(true);
+    expect(afterFirst.some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'error')).toBe(true);
+    expect(JSON.stringify(afterFirst)).not.toContain('lost first answer');
+
+    failErrorAssistant = true;
+    await expect(f.session.prompt('second input')).rejects.toThrow('assistant persistence failure');
+    const afterReject = f.manager.getBranch();
+    expect(afterReject.slice(0, afterFirst.length)).toEqual(afterFirst);
+    expect(afterReject.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('second input'))).toBe(true);
+    expect(JSON.stringify(afterReject)).not.toContain('lost second answer');
+    fault.mockRestore();
+  } finally { await f.cleanup(); }
+});
+
+it('can retry a user persistence error to final stop without the current user in the branch', async () => {
+  const f = await fixture({ retry: true });
+  try {
+    const original = f.manager.appendMessage.bind(f.manager);
+    f.provider.setResponses([fauxAssistantMessage('lost prior answer')]);
+    const fault = vi.spyOn(f.manager, 'appendMessage').mockImplementation((message) => {
+      if (message.role === 'assistant') throw new Error('prior assistant persistence failure');
+      return original(message);
+    });
+    await expect(f.session.prompt('prior user')).rejects.toThrow('prior assistant persistence failure');
+    expect(f.manager.getBranch().some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('prior user'))).toBe(true);
+
+    let failedUser = false;
+    fault.mockImplementation((message) => {
+      if (message.role === 'user' && !failedUser) {
+        failedUser = true;
+        throw new Error('429 rate limit persistence failure');
+      }
+      return original(message);
+    });
+    const contextUsers: string[][] = [];
+    f.provider.setResponses([(context) => {
+      contextUsers.push(context.messages.filter((message) => message.role === 'user').map((message) => JSON.stringify(message.content)));
+      return fauxAssistantMessage('recovered answer');
+    }]);
+    const events: string[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end') events.push(event.type);
+    });
+    expect(await f.session.prompt('current user')).toBeUndefined();
+    expect(failedUser).toBe(true);
+    expect(events).toEqual(['auto_retry_start', 'auto_retry_end']);
+    const branch = f.manager.getBranch();
+    expect(JSON.stringify(branch)).not.toContain('current user');
+    expect(branch.some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'error' && entry.message.errorMessage === '429 rate limit persistence failure')).toBe(true);
+    expect(branch.at(-1)).toMatchObject({ type: 'message', message: { role: 'assistant', stopReason: 'stop' } });
+    expect(contextUsers).toHaveLength(1);
+    expect(contextUsers[0]?.some((content) => content.includes('prior user'))).toBe(true);
+    expect(contextUsers[0]?.some((content) => content.includes('current user'))).toBe(false);
+    fault.mockRestore();
+  } finally { await f.cleanup(); }
+});
+
 it('observes a handled input without a normal run or new message entries', async () => {
   const f = await fixture({ extensions: [(pi) => { pi.on('input', async () => ({ action: 'handled' })); }] });
   try {
@@ -265,6 +336,24 @@ it('observes a handled input without a normal run or new message entries', async
     expect(events).toEqual([]);
     expect(f.manager.getEntries()).toEqual(before);
     expect(f.session.isIdle).toBe(true);
+  } finally { await f.cleanup(); }
+});
+
+it('allows a handled extension to add a custom message without starting a normal run', async () => {
+  const f = await fixture({ extensions: [(pi) => {
+    pi.on('input', async () => {
+      pi.sendMessage({ customType: 'handled-note', content: 'extension note', display: true }, { triggerTurn: false });
+      return { action: 'handled' };
+    });
+  }] });
+  try {
+    const events: string[] = [];
+    f.session.subscribe((event) => events.push(event.type));
+    expect(await f.session.prompt('handled with side effect')).toBeUndefined();
+    expect(events).not.toContain('agent_start');
+    expect(f.manager.getBranch().some((entry) => entry.type === 'custom_message' && entry.content === 'extension note')).toBe(true);
+    expect(f.manager.getBranch().some((entry) => entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant'))).toBe(false);
+    // Before any user/assistant entry, this branch observation does not imply a file flush.
   } finally { await f.cleanup(); }
 });
 
@@ -303,5 +392,13 @@ it('observes active-stream abort, retained queue and a subsequent prompt on the 
     expect(f.session.getFollowUpMessages()).toEqual([]);
     const after = SessionManager.open(f.manager.getSessionFile()!).getBranch();
     expect(after.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('queued'))).toBe(true);
+    // This fixture's sequence is not a general delivery or tool-grammar guarantee.
+    const conversation = after.flatMap((entry) => entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant')
+      ? [`${entry.message.role}:${entry.message.role === 'assistant' ? entry.message.stopReason : JSON.stringify(entry.message.content)}`] : []);
+    expect(conversation).toEqual([
+      'user:[{"type":"text","text":"first"}]', 'assistant:aborted',
+      'user:[{"type":"text","text":"next"}]', 'assistant:stop',
+      'user:[{"type":"text","text":"queued"}]', 'assistant:stop',
+    ]);
   } finally { release.release(); await f.cleanup(); }
 });

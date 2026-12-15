@@ -1,7 +1,8 @@
 /-! # Pi AgentSession への prompt についての問い（#1210）
 
 開始は prompt 呼出し、決着はその Promise の resolve / reject。agent_end、agent_settled、
-idle、書込みと再読込は別の観測である。以下は候補要求と確認条件であり Pi の公理ではない。
+idle、書込みと再読込は別の観測である。前半は旧候補と観測条件、後半は合意された採用契約。
+採用契約は Agent の義務の宣言であり、Pi が一般に適合するという公理ではない。
 -/
 namespace Ensemble.Flow.AgentBoundary
 
@@ -91,5 +92,170 @@ def Q2AwaitedIsIdle (v : View) : Prop := BothAwaited v → v.idle = some true
 決着後の観測と保証しない。履歴の消去とは別。 -/
 def Q2AwaitedQueuesEmpty (v : View) : Prop :=
   BothAwaited v → v.steering = [] ∧ v.followUp = []
+
+/-! ## ensemble が採用する Agent 契約
+
+この節は上記の観測 view や Pi reducer と独立した仕様。記録の Nat は内容と今回の呼出しを
+識別する抽象値であり、Pi が返す公開 ID ではない。論理列は永続化可能な session の同一列
+に正常に確定した message の値の写し。`inMemory`、物理 fsync、crash 後の残存、再 open、
+projection と context の関係は扱わない。取得や再開の詳細は #1213。
+-/
+/-- 呼出し側の義務。注入の禁止や queue 空は含まない。
+`sameLog` は同一列、排他的な外部 writer、branch 変更・旧記録の破壊的変更なしを意味し、
+同一 manager に直列化された注入・extension の追記は許す。`managedExtensions` は handled と
+変換 / replacement の管理、入力・応答の帰属と役割を損なわない方針を含む。
+listener は例外や再入で必要な処理を妨げない。`persistentSession` は inMemory を除く。 -/
+structure AgentUse where
+  serialPrompt : Bool
+  managedExtensions : Bool
+  sameLog : Bool
+  listenerSafe : Bool
+  persistentSession : Bool
+  deriving DecidableEq, BEq, Repr
+
+def AgentUse.valid (u : AgentUse) : Prop :=
+  u.serialPrompt = true ∧ u.managedExtensions = true ∧ u.sameLog = true ∧
+    u.listenerSafe = true ∧ u.persistentSession = true
+
+/-- run の最終 assistant の意味分類。空本文は stop を妨げない。 -/
+inductive RunEnd where
+  | unknown | pending | stop | length | toolUse | error | aborted | deferred
+  deriving DecidableEq, BEq, Repr
+
+/-- 追記呼出しに関する外部根拠。noErrors は対象範囲の全履歴について一度も
+例外がないことを意味し、未観測や retry 後の回復と同義ではない。provider error は別。
+PromptFacts では message 以外も含む当該 run の全追記、AbortAttempt では確定中断応答に
+対する追記を対象とする。 -/
+inductive AppendOutcome where
+  | unknown | noErrors | failed
+  deriving DecidableEq, BEq, Repr
+
+/-- 保存列とは独立した run の意味条件。`normalRun` は通常 run としての終端の根拠で、
+handled、queued、deferred、取消を含まない。いずれも Pi 公開面からの取得を仮定しない。 -/
+structure PromptFacts where
+  started : Bool
+  settled : Bool
+  promise : PromiseState
+  normalRun : Bool
+  final : RunEnd
+  appends : AppendOutcome
+  deriving DecidableEq, BEq, Repr
+
+/-- 応答の列への所属を含まない独立した成功条件。 -/
+def PromptSucceeded (f : PromptFacts) : Prop :=
+  f.started = true ∧ f.settled = true ∧ f.promise = .resolved ∧ f.normalRun = true ∧
+    f.final = .stop ∧ f.appends = .noErrors
+
+/-- before は呼出し前、atSettlement は Promise resolve / reject の時点の論理列。
+input / response は管理下の変換・replacement 後に今回の run に帰属する実効値で、
+response は当該 run の最終 assistant。時点・帰属・列の実供給は別途根拠を要する。 -/
+structure PromptAttempt where
+  use : AgentUse
+  facts : PromptFacts
+  before : List Nat
+  atSettlement : List Nat
+  input : Nat
+  response : Nat
+  deriving DecidableEq, BEq, Repr
+
+def Settled (p : PromiseState) : Prop := p = .resolved ∨ p = .rejected
+
+def Preserves (before after : List Nat) : Prop := ∃ suffix, after = before ++ suffix
+
+/-- 今回の入力と最終応答は順序付きで追加される。中間・前置・後置は自由。 -/
+def AddsPrompt (p : PromptAttempt) : Prop :=
+  ∃ leading middle suffix,
+    p.atSettlement = p.before ++ leading ++ [p.input] ++ middle ++ [p.response] ++ suffix
+
+/-- 採用された Agent の義務。失敗時にも同一列で確定した prefix は消さないが、
+部分追記や extension の副作用を許し、reject / handled で不変とはしない。 -/
+structure PromptSpec (p : PromptAttempt) : Prop where
+  preserves : p.use.valid → Settled p.facts.promise → Preserves p.before p.atSettlement
+  successAdds : p.use.valid → PromptSucceeded p.facts → AddsPrompt p
+
+/-- 成功した場合、resolve 時点で旧列と順序付きの今回二件が存在する。
+これは仕様からの帰結であり、Pi が仕様を満たす証明ではない。 -/
+theorem successAtResolve (p : PromptAttempt) (spec : PromptSpec p)
+    (use : p.use.valid) (success : PromptSucceeded p.facts) :
+    p.facts.promise = .resolved ∧ Preserves p.before p.atSettlement ∧ AddsPrompt p := by
+  exact ⟨success.2.2.1, spec.preserves use (Or.inl success.2.2.1), spec.successAdds use success⟩
+
+/-- 相関した abort と元 prompt の両決着時点。新活動なしは両決着後までに別 run や
+独立 compaction 等が idle を変えないことを意味し、既存の queue 注入を禁じない。
+finalized は確定した aborted assistant の抽象値で、要求だけでは生成されない。
+appends はその応答に対する追記エラーを表し、それ以前の他の追記エラーとは分ける。 -/
+structure AbortAttempt where
+  use : AgentUse
+  abort : PromiseState
+  prompt : PromiseState
+  correlated : Bool
+  noNewActivity : Bool
+  idleAtBoth : Bool
+  before : List Nat
+  atBoth : List Nat
+  finalized : Option Nat
+  appends : AppendOutcome
+  deriving DecidableEq, BEq, Repr
+
+def AbortReady (a : AbortAttempt) : Prop :=
+  a.correlated = true ∧ a.abort = .resolved ∧ Settled a.prompt ∧ a.noNewActivity = true
+
+/-- 確定した中断応答は、追記エラーがなければ保存を要求する。応答が既に列にあることを
+前提にはしない。失敗時や応答未生成時はその存在を要求しない。 -/
+structure AbortSpec (a : AbortAttempt) : Prop where
+  idle : a.use.valid → AbortReady a → a.idleAtBoth = true
+  preserves : a.use.valid → AbortReady a → Preserves a.before a.atBoth
+  addsAborted : a.use.valid → AbortReady a → ∀ response,
+    a.finalized = some response → a.appends = .noErrors →
+      ∃ suffix, a.atBoth = a.before ++ suffix ∧ response ∈ suffix
+
+/-- 注入の種類、poll 時点、FIFO drain の設定。normalStop は tool と steering の処理が
+残っていない通常停止の直前。poll は配送完了や永続化ではない。 -/
+inductive Injection where
+  | steering | followUp
+  deriving DecidableEq, BEq, Repr
+inductive PollPoint where
+  | runStart | afterTurnTools | normalStop
+  deriving DecidableEq, BEq, Repr
+inductive QueueMode where
+  | oneAtATime | all
+  deriving DecidableEq, BEq, Repr
+
+/-- followUp の poll は残る tool / steering がない場合だけ。steering の poll にはこの
+条件を要求しない。実際に poll が起きることや配送されることは別。 -/
+def canPoll : Injection → PollPoint → Bool → Bool
+  | .steering, .runStart, _ | .steering, .afterTurnTools, _ => true
+  | .followUp, .normalStop, noToolOrSteering => noToolOrSteering
+  | _, _, _ => false
+
+def drain (mode : QueueMode) (queue : List Nat) : List Nat × List Nat :=
+  match mode, queue with
+  | .oneAtATime, [] => ([], [])
+  | .oneAtATime, x :: xs => ([x], xs)
+  | .all, xs => (xs, [])
+
+/-- 一 queue の受付・poll・abort・明示 clear の局所契約。handled はこの操作による
+enqueue をしないが、extension の独立副作用は扱わない。abort 自体は clear しない。
+別の drain / clear / enqueue と競合した後の全残存・最終配送は保証しない。 -/
+inductive QueueAction where
+  | handled | enqueue (message : Nat)
+  | poll (point : PollPoint) (mode : QueueMode) (noToolOrSteering : Bool)
+  | abort | clear
+  deriving DecidableEq, BEq, Repr
+
+def QueueSpec (kind : Injection) (before : List Nat) (action : QueueAction)
+    (taken after : List Nat) : Prop :=
+  match action with
+  | .handled | .abort => taken = [] ∧ after = before
+  | .enqueue message => taken = [] ∧ after = before ++ [message]
+  | .clear => taken = [] ∧ after = []
+  | .poll point mode noToolOrSteering =>
+      if canPoll kind point noToolOrSteering then (taken, after) = drain mode before
+      else taken = [] ∧ after = before
+
+/-- poll された項目は queue の先頭から取り出される。 -/
+theorem drainFifo (mode : QueueMode) (queue : List Nat) :
+    (drain mode queue).1 ++ (drain mode queue).2 = queue := by
+  cases mode <;> cases queue <;> simp [drain]
 
 end Ensemble.Flow.AgentBoundary
