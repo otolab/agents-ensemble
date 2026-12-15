@@ -22,7 +22,7 @@ const INVALID_RESPONSE_DIAGNOSTICS = new Set([
   'non_stop.pending', 'non_stop.length', 'non_stop.toolUse', 'non_stop.aborted', 'non_stop.deferred', 'non_stop.unknown',
   'tool_call.stop', 'invalid_verdict.stop',
 ]);
-const VERDICT_FAILURES = new Set(['too_large', 'extraction', 'json_or_duplicate', 'schema', 'risk_conflict']);
+const VERDICT_FAILURES = new Set(['too_large', 'extraction', 'json_or_duplicate', 'schema']);
 type DiagnosticContext = { requestId?: unknown; maxTokens?: unknown; elapsedMs?: unknown; usage?: JudgeUsage };
 function defer(log: { review(event: string, details?: Record<string, unknown>): void }, reason: string, diagnostic?: InvalidResponseDiagnostic, context: DiagnosticContext = {}): { kind: 'defer' } {
   const safeReason = DEFER_REASONS.has(reason) ? reason : 'unknown';
@@ -105,7 +105,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
         const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
         if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated', undefined, context);
         if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic, context);
-        return { kind: result.outcome };
+        return result.outcome === 'deny' ? { kind: 'deny', reason: result.rationale } : { kind: 'allow' };
       });
       registrations.set(service, dispose);
     } catch {

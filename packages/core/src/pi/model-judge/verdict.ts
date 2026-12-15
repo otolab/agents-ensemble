@@ -1,10 +1,11 @@
-export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical' | 'unknown';
 export type Authorization = 'high' | 'medium' | 'low' | 'unknown';
 export type Outcome = 'allow' | 'deny' | 'defer';
 
 export interface JudgeVerdict {
   risk_level: RiskLevel;
   user_authorization: Authorization;
+  rationale: string;
   outcome: Outcome;
 }
 
@@ -34,7 +35,7 @@ function hasDuplicateTopLevelKeys(json: string): boolean {
   return false;
 }
 
-export type VerdictFailure = 'too_large' | 'extraction' | 'json_or_duplicate' | 'schema' | 'risk_conflict';
+export type VerdictFailure = 'too_large' | 'extraction' | 'json_or_duplicate' | 'schema';
 export type VerdictExtraction = { verdict: JudgeVerdict } | { failure: VerdictFailure };
 
 /** Extract and validate once, reporting only the first existing failure branch. */
@@ -70,13 +71,12 @@ export function extractJudgeVerdictDetailed(text: string): VerdictExtraction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { failure: 'schema' };
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort().join(',');
-  if (keys !== 'outcome,risk_level,user_authorization') return { failure: 'schema' };
-  if (typeof record.risk_level !== 'string' || !['low', 'medium', 'high', 'critical'].includes(record.risk_level)) return { failure: 'schema' };
+  if (keys !== 'outcome,rationale,risk_level,user_authorization') return { failure: 'schema' };
+  if (typeof record.risk_level !== 'string' || !['low', 'medium', 'high', 'critical', 'unknown'].includes(record.risk_level)) return { failure: 'schema' };
   if (typeof record.user_authorization !== 'string' || !['high', 'medium', 'low', 'unknown'].includes(record.user_authorization)) return { failure: 'schema' };
+  if (typeof record.rationale !== 'string' || !record.rationale.trim() || Array.from(record.rationale).length > 512) return { failure: 'schema' };
   if (typeof record.outcome !== 'string' || !['allow', 'deny', 'defer'].includes(record.outcome)) return { failure: 'schema' };
-  const verdict = record as unknown as JudgeVerdict;
-  if ((verdict.risk_level === 'high' || verdict.risk_level === 'critical') && verdict.outcome === 'allow') return { failure: 'risk_conflict' };
-  return { verdict };
+  return { verdict: record as unknown as JudgeVerdict };
 }
 
 /** Extract exactly one JSON object, tolerating a surrounding Markdown fence. */
