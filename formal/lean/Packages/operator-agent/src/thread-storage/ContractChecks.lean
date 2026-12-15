@@ -10,7 +10,7 @@ open ThreadStorageContract
 open ThreadStorageContract.RunningRead
 open ThreadStorageContract.OrderedWrites
 
-/-- 任意の四操作の成功は保存完了の外部観測を伴い、唯一の保存状態に更新を反映する。 -/
+/-- 任意の同期操作の成功は保存完了の外部観測を伴い、唯一の保存状態に更新を反映する。 -/
 theorem successApplied (s : Session) (op : Operation) (persisted : Bool)
     (h : (step s op persisted).2 = .success) :
     persisted = true ∧ (step s op persisted).1.durable = applyChange s.durable op := by
@@ -52,6 +52,14 @@ theorem rejectedUnchanged (s : Session) (op : Operation) (persisted : Bool)
     (invalid : rejection s.durable op = some reason) :
     step s op persisted = (s, .rejected reason) := by
   simp [step, running, invalid]
+
+/-- 稼働中の非 archive スレッドでは、同一 ID の投稿があれば理由付きで拒否する。 -/
+theorem duplicateEntryRejected (s : Session) (mode : WriteMode) (entry : Entry)
+    (persisted : Bool) (running : s.running = true) (thread : Thread)
+    (found : findThread s.durable entry.thread = some thread) (active : thread.archived = false)
+    (existing : (resolve s.durable ⟨entry.thread, entry.id⟩).isSome = true) :
+    step s (.append mode entry) persisted = (s, .rejected .duplicateEntry) := by
+  simp [step, rejection, running, found, active, existing]
 
 /-- 成功した追記は同じ状態への直後の pull に現れる。 -/
 theorem appendImmediatelyReadable (s : Session) (mode : WriteMode) (entry : Entry)
@@ -204,7 +212,7 @@ theorem stepKeepsPrefix (s : Session) (op : Operation) (persisted : Bool) :
   · rw [nonSuccessUnchanged s op persisted h]
     exact ⟨[], by simp⟩
 
-/-- 作成・定義変更・archive は成功・失敗にかかわらず投稿履歴を変えない。 -/
+/-- 追記以外の操作は成功・失敗にかかわらず投稿履歴を変えない。 -/
 theorem metadataKeepsHistory (s : Session) (op : Operation) (persisted : Bool)
     (notAppend : ∀ mode entry, op ≠ .append mode entry) :
     (step s op persisted).1.durable.entries = s.durable.entries := by
@@ -214,6 +222,7 @@ theorem metadataKeepsHistory (s : Session) (op : Operation) (persisted : Bool)
     | create => rfl
     | redefine => simp [applyChange]; split <;> rfl
     | archive => rfl
+    | reopen => rfl
     | append mode entry => exact False.elim (notAppend mode entry rfl)
   · rw [nonSuccessUnchanged s op persisted h]
 
@@ -244,9 +253,9 @@ theorem failureThenContinues (s : View) (op : Operation) (rest : List Request)
 /-- 有限例: 同じ受付列で全操作を処理する。 -/
 def start : View := ⟨⟨initial 10, emptyVolatile, true⟩, []⟩
 /-- スレッド 1 の assistant 投稿例。 -/
-def target : Entry := ⟨1, .assistant, ⟨"first", 7⟩⟩
+def target : Entry := ⟨1, 1, .assistant, ⟨"first", 7⟩, none⟩
 /-- スレッド 1 の operator 自己投稿例。 -/
-def own : Entry := ⟨1, .operator, ⟨"own", 8⟩⟩
+def own : Entry := ⟨1, 2, .operator, ⟨"own", 8⟩, none⟩
 /-- スレッド作成・定義変更を成功させた例の状態。 -/
 def setup := (run start [(.create 1 20, true), (.redefine 1 21, true)]).1
 #guard (run start [(.create 1 20, true), (.redefine 1 21, true)]).2 == [.success, .success]
@@ -261,7 +270,14 @@ def postThenArchive := run setup [(.append .automatic target, true), (.archive 1
 def archiveThenPost := run setup [(.archive 1, true), (.append .manual target, true)]
 #guard postThenArchive.2 == [.success, .success]
 #guard pull postThenArchive.1.session.durable 1 == [target]
+#guard resolve postThenArchive.1.session.durable ⟨1, 1⟩ == some target
+#guard (write (write setup (.append .automatic target) true).1 (.append .automatic target) true).2 == .rejected .duplicateEntry
 #guard archiveThenPost.2 == [.success, .rejected .archived]
+#guard (write postThenArchive.1 (.reopen 1) false).2 == .persistenceFailed
+#guard (write postThenArchive.1 (.reopen 99) true).2 == .rejected .missing
+#guard (write postThenArchive.1 (.append .manual own) true).2 == .rejected .archived
+#guard (run postThenArchive.1 [(.reopen 1, true), (.append .manual own, true)]).2 == [.success, .success]
+#guard pull (run postThenArchive.1 [(.reopen 1, true), (.append .manual own, true)]).1.session.durable 1 == [target, own]
 #guard pull archiveThenPost.1.session.durable 1 == []
 #guard (run setup [(.append .automatic target, false), (.append .automatic target, true)]).2 == [.persistenceFailed, .success]
 #guard pull (run setup [(.append .automatic target, false), (.append .automatic target, true)]).1.session.durable 1 == [target]
@@ -289,7 +305,19 @@ def saved := RunningRead.pull withOwn 1 true
 /-- 二つ目のスレッドも作成した状態。 -/
 def multiSetup := (write setup (.create 2 22) true).1
 /-- 二つ目のスレッドの相手投稿例。 -/
-def otherThread : Entry := ⟨2, .assistant, ⟨"other thread", 9⟩⟩
+def otherThread : Entry := ⟨2, 1, .assistant, ⟨"other thread", 9⟩, none⟩
+
+/-- 別スレッドの投稿と不存在の投稿を参照する例。 -/
+def crossRef : Entry := ⟨2, 2, .operator, ⟨"reply", 10⟩, some ⟨1, 1⟩⟩
+/-- 不存在の参照も保存でき、読取り時に解決できない。 -/
+def missingRef : Entry := ⟨2, 3, .operator, ⟨"missing", 11⟩, some ⟨9, 9⟩⟩
+/-- archive された参照先と、参照元の保存成功を含む履歴。 -/
+def referencedArchive :=
+  (write (write postThenArchive.1 (.create 2 22) true).1 (.append .manual crossRef) true).1
+#guard resolve referencedArchive.session.durable ⟨1, 1⟩ == some target
+#guard resolve referencedArchive.session.durable ⟨2, 2⟩ == some crossRef
+#guard (write referencedArchive (.append .manual missingRef) true).2 == .success
+#guard resolve (write referencedArchive (.append .manual missingRef) true).1.session.durable ⟨9, 9⟩ == none
 /-- 両スレッドに相手投稿を追加した状態。 -/
 def multiOther := (write (write multiSetup (.append .automatic target) true).1
   (.append .automatic otherThread) true).1
@@ -308,6 +336,7 @@ def multiPulled := RunningRead.pull multiOther 1 true
 #print axioms persistenceFailure
 #print axioms stoppedDistinct
 #print axioms rejectedUnchanged
+#print axioms duplicateEntryRejected
 #print axioms appendImmediatelyReadable
 #print axioms createImmediatelyPresent
 #print axioms redefineImmediatelyApplied

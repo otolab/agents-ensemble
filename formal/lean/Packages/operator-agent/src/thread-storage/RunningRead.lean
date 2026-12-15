@@ -89,7 +89,7 @@ theorem unreadIsOther (s : View) (id : Nat) (entry : Entry)
   simp only [unread, List.mem_filter] at member
   simpa using member.2
 
-/-- 四種の同期書込みは、成否を問わず稼働中位置を変えず、過去の未読を位置更新で消さない。 -/
+/-- 同期書込みは、成否を問わず稼働中位置を変えず、過去の未読を位置更新で消さない。 -/
 theorem writeKeepsPosition (s : View) (op : Operation) (persisted : Bool) :
     (write s op persisted).1.positions = s.positions := by
   rfl
