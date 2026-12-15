@@ -10,7 +10,7 @@
 
 | ソースモジュール | 下部 | Lean のファイル |
 |---|---|---|
-| 対応 export なし（#1207 の新規設計。TS 配置は未決） | [`core/src/agent-harness/`](core/src/agent-harness/) | `Contract.lean`、`ContractChecks.lean`。仮の責務 path であり、実装との一致は未検証 |
+| 対応 export なし（#1207 の新規設計。TS 配置は未決） | [`core/src/agent-harness/`](core/src/agent-harness/) | `Contract.lean`、`ContractChecks.lean`。`stepHarness` は Agent 進行と別寿命の試行・初回結果をつなぐ。仮の責務 path であり、実装との一致は未検証 |
 | [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/InboxBudget.lean`、`formal/InboxBudgetChecks.lean`、`formal/History.lean`、`formal/HistoryChecks.lean`、`formal/GateTraceChecks.lean`、`formal/AttemptAllocator.lean`、`formal/Shutdown.lean`、`formal/ShutdownChecks.lean`、`formal/Recovery.lean`、`formal/RecoveryChecks.lean`、`formal/Send.lean`、`formal/Selection.lean`、`formal/Wire.lean` |
 | [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |

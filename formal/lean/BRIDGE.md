@@ -12,14 +12,14 @@
 | assistant のイベント整理と記録 | selection core は外部が準備した候補位置の優先選択のみ | スレッドの意味判断、分割・統合、general への記録と保存は **unmapped**。選択は追記や配信を意味しない。 |
 | 通知・保留 | hold core は二つの gate と OR edge の局所判断 | 二者の担い手、書き込み通知と再通知は **unmapped**。現行 queue は report の移動と通知を担う。 |
 | watch ack | ack core は一回の ack の段階・retry 要求 | スレッド追記との相関・順序と停止後の回復は **unmapped**。ack は記録成功や conductor 回答の receipt ではない。 |
-| 依頼と conductor 送信 | #1207 の新しい `AgentHarnessContract` は外部試行の発行要求・三結果・不明試行の自動再送禁止を局所的に記述する。現行の通常 message と open question 回答には UDS 実装がある | 実行層の ID 発行・相関・結果返却とこの下部の接続は **unmapped**。実装一致や復元を保証しない。 |
+| 依頼と conductor 送信 | #1207 の `AgentHarnessContract` は統合入口で抽象試行の発行要求・初回結果取込み・再送判断を記述する。現行の通常 message と open question 回答には UDS 実装がある | 実 ID・観測の対応とこの下部の接続は **unmapped**。実装一致や復元を保証しない。 |
 | スレッド・既読の保持、アーカイブ | この tree に対応する下部契約なし。#1205 / PR #1206 で別途設計中 | 保存・復元、general、アーカイブ等の実装と接続は **unmapped**。稼働中の pull による既読化と、その保存が best effort であることは別。既読は配送・処理の証拠ではない。 |
 
 受信、追記、送信試行、結果不明、queue 受付の観測を区別する。通常文からの判断と送信試行は上部の有限例で接続するが、実行層は未接続。inq-13 により、不明を異常結果として記録・assistant に返し、harness による当該試行の自動再送を禁止する。operator 相談は保証しない LLM 方針で、新たな LLM 呼び出しや元書き込み ID を一律停止条件にしない。不明試行の自動再送事象と実試行の相関・記録返却は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
 
 ### Agent + harness の新しい下部（#1207）
 
-[`Packages/core/src/agent-harness/Contract.lean`](Packages/core/src/agent-harness/Contract.lean) は、対応 TS export のない新規設計の暫定下部である。実装との一致は未検証。Agent の進行と外部 tool 試行は別状態で、選択・提示・model 送信要求・受付・結果と、外部送信結果を別段とする。試行の不明後に別判断へ進んでも記録は残り、受領した遅延根拠は元試行だけを更新する。局所検査の範囲であり、上部や runtime との refinement ではない。
+[`Packages/core/src/agent-harness/Contract.lean`](Packages/core/src/agent-harness/Contract.lean) は、対応 TS export のない新規設計の暫定下部である。実装との一致は未検証。`HarnessState` は別寿命の Agent 進行・外部 tool 試行・抽象 allocator を持ち、`stepHarness` で要求から試行・初回結果取込みまでをつなぐ。局所検査の範囲であり、上部や runtime との refinement ではない。
 
 | Agent | 骨格の接点 | 政策と未接続 |
 |---|---|---|
@@ -27,11 +27,9 @@
 | assistant | 外部入力・スレッドの明示入力、model の tool 送信試行 | 内容整理・送信の判断。watch 取込み、スレッド記録、通知、実行層への相関は未接続。 |
 | Issue conductor | 外部入力の受理・選択と model の進行 | worker・permission・GitHub 等の政策、batch・優先順位と実装への対応は未接続。既存 model send lease と外部試行を同一視しない。 |
 
-初回 report は、元の model が稼働中なら `receiveTool`、終了後なら `accept (.toolResult report)` による後続入力として受理できる。これと、不明を返した後の遅延確定を記録のみに反映する意識的な判断は別である。配送・相関は外側の責務で、到着や処理完了は保証しない。
+新規要求の検査、抽象 ID 発行、waiting 記録、未返却 `(call, attempt)` の対応、ID 付き送信要求は一遷移であり、拒否に部分更新・送信 effect はない。初回結果は ID と観測から骨格が相関し、元 model が稼働中なら実行中 context、終了後なら後続入力へ取り込む。新 model の同じ call 番号へ古い結果を混ぜない。不明既報後の遅延確定を記録のみに反映する意識的な判断は別である。
 
-`requestTool` の成功は `beginAttempt` の成功ではない。新規 `(owner, call)` は保持中の試行と重複しないものを外側が供給する前提であり、試行開始拒否を Agent に返す経路は未モデル化。拒否を正常送信済みとは扱わない。確実な送信前失敗の retry 実行も未モデル化で、禁止や全 tool API の完成を意味しない。
-
-hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。試行 ID の実発行・再起動後の衝突回避、結果の真正な相関、異常結果の実返却と自動操作の分類は実行層の責務として未接続。詳細は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) を参照。
+再送判断は waiting / unknown / failed / accepted / missing を区別し送信しない。failed retry 実行は未モデル化で、禁止や全 tool API の完成を意味しない。hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。owner ごとの allocator の実管理、実 ID 対応・再起動後の衝突回避、結果の真正性、自動操作の分類、I/O と保存の atomicity、結果到着・処理完了は外側に残る。詳細は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) を参照。
 
 ## #1172 の規則分類（#1180）
 

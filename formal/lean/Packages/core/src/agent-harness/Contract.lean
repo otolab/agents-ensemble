@@ -3,40 +3,40 @@
 新規設計の暫定下部であり、対応する TypeScript export はない。実装との一致は
 未検証。配置は今回の責務を示す仮の path で、将来の TS 配置や公開 API を決めない。
 
-Agent の進行と外部 tool 送信の試行は別の同期状態である。入力は外から取得し、
-選択は呼出側の政策が候補を指定する。I/O、非同期実行、provider 履歴、スレッドの
-保存・通知、watch の取込みと ack、停止後の復元は対象外。この進行状態は一つの
-model 呼出を観測する slice であり、Agent 全体の同時呼出数を定めない。Agent ごとに
-別の文脈を外側が保持し、二者の別 OS process は要求しない。
-元の model の実行中は、その Agent が要求した未返却 call の初回 report を
-`receiveTool` で明示的に渡せる。model 終了時には未返却 call が進行状態から消えるが、
-試行記録は別に残る。終了後に初回結果（不明または確定）を受け取った場合は、
-外側が既存の `accept (.toolResult report)` へ渡し、後続入力として受理できる。
-実際の配送・結果と試行の相関は外側の責務であり、到着や処理完了は保証しない。
+`HarnessState` は寿命の異なる Agent 進行と process 内試行記録、抽象 allocator を
+持ち、`stepHarness` が新規 tool 要求と初回結果の相関・取込みを同期的につなぐ。
+入力選択は呼出側の政策が指定する。進行状態は一 model 呼出を観測する slice であり、
+Agent 全体の同時呼出数や provider 全履歴は定めない。別 Agent の文脈は外側が保持する。
 
-試行 ID と tool 呼出 ID は外側が供給する抽象値。実際の一意な発行、process を
-またぐ衝突回避、実行層の ID と結果の正しい相関、保存上限や欠落は未接続。
-空の記録から遷移だけで進む場合、保持中の ID と (owner, call) の再使用を拒否する。
-新規 call の (owner, call) が保持中の試行と重複しないことは外側の前提。`requestTool`
-の成功は `beginAttempt` の成功を意味せず、その拒否を Agent に返す経路は未モデル化。
-任意に構築された不正な記録の正規化や、削除後・再起動後の一意性は証明しない。
-`beginAttempt` は新しい tool 呼出用であり、確実な送信前失敗の retry の実行は
-モデル化せず、その政策を禁止・決定しない。外部試行 ID は model send の lease ではない。
+新規要求は phase / 未返却 call を検査し、抽象 ID の割当・waiting 記録・未返却の
+(call, attempt) 対応・ID 付き送信要求を一遷移で返す。拒否には新状態も effect もない。
+ID は owner と単調な連番の組で、一つの owner の初期 harness から遷移で生成する。
+同一 process の各 owner に一つの allocator を対応させる責務、実 ID への対応、再起動後の
+衝突回避は外側に残る。任意に構築した不正状態の正規化はしない。モデルの同期遷移は
+実 I/O や保存との atomicity、結果到着や処理完了を保証しない。
 
-外側が実際の自動再送を正しく同一試行に分類することは未接続であり、新規 call を
-装った再送を内容比較で検出しない。一度返した不明結果が後で確定したときは、
-元の試行の記録だけを更新し、新たな送信や Agent への通知を起こさない。これは
-上記の「model 終了後に初めて結果が届く」経路とは異なる、意識的な設計判断である。
-矛盾・重複する根拠の診断や保持は未決で、
-ここでは状態を変更せず呼出側に拒否を返す。遅延結果の到着や回収は保証しない。
+初回結果は ID と観測だけを受け、記録から owner / call を取り出す。元の未返却対応が
+現 model にあればその context へ、なければ同 Agent の後続入力へ取り込む。model 終了は
+対応を消すが記録を消さない。新 model の同じ call 番号と古い attempt は混同しない。
+不明既報後の遅延確定は元試行の記録のみを更新し、追加提示しない意識的な判断である。
+結果や根拠の真正性、実 ID との相関、遅延結果の到着・回収は外側に残る。
+
+新規要求と既存 ID の再送判定は別入口。waiting・unknown・failed・accepted・missing
+を区別し、判定は送信しない。確実な送信前失敗の retry 実行は未モデル化であり禁止や
+全 tool API の完成を意味しない。外側が実操作を正しく分類する必要があり、内容比較で
+新規要求を拒否しない。重複・矛盾した根拠は拒否し、その診断・保持は未決。外部試行 ID
+は model send lease ではない。保存・通知、watch 取込みと ack、停止後の復元は対象外。
 -/
 
 namespace AgentHarnessContract
 
 /-- Agent、試行、tool 呼出の抽象 ID はそれぞれ異なる役割を持つ。 -/
 abbrev AgentId := Nat
-/-- 外部送信の一試行を識別する。 -/
-abbrev AttemptId := Nat
+/-- 一 owner の allocator による process 内の抽象試行 ID。 -/
+structure AttemptId where
+  owner : AgentId
+  serial : Nat
+  deriving Repr, DecidableEq, BEq
 /-- 一つの Agent による新しい tool 呼出を識別する。 -/
 abbrev CallId := Nat
 
@@ -93,13 +93,12 @@ structure AgentState where
   pending : List Input := []
   context : List ContextItem := []
   phase : Phase := .idle
-  outstanding : List CallId := []
+  outstanding : List (CallId × AttemptId) := []
   deriving Repr, DecidableEq, BEq
 
 /-- 呼出側が実行し、結果を別イベントで戻す要求。 -/
 inductive AgentEffect where
   | sendModel (input : Input)
-  | sendTool (request : ToolRequest)
   deriving Repr, DecidableEq, BEq
 
 /-- Agent の入力と model／tool 実行の境界。 -/
@@ -110,7 +109,7 @@ inductive AgentEvent where
   | requestModel
   | modelAccepted
   | modelRejected
-  | requestTool (call : CallId) (target body : Nat)
+  | requestTool (call : CallId) (attempt : AttemptId)
   | receiveTool (report : ToolReport)
   | modelFinished (result : ModelResult)
   deriving Repr, DecidableEq, BEq
@@ -158,18 +157,18 @@ def stepAgent (s : AgentState) (e : AgentEvent) : Except AgentError AgentTransit
       match s.phase with
       | .requested _ => .ok ⟨{ s with phase := .idle, context := s.context ++ [.modelResult .failed] }, []⟩
       | _ => .error .wrongPhase
-  | .requestTool call target body =>
+  | .requestTool call attempt =>
       match s.phase with
       | .running _ =>
-          if s.outstanding.contains call then .error .duplicateCall
-          else .ok ⟨{ s with outstanding := s.outstanding ++ [call] }, [.sendTool ⟨s.owner, call, target, body⟩]⟩
+          if s.outstanding.any (fun item => item.1 == call) then .error .duplicateCall
+          else .ok ⟨{ s with outstanding := s.outstanding ++ [(call, attempt)] }, []⟩
       | _ => .error .wrongPhase
   | .receiveTool report =>
       match s.phase with
       | .running _ =>
           if report.owner != s.owner then .error .wrongOwner
-          else if !s.outstanding.contains report.call then .error .unknownCall
-          else .ok ⟨{ s with outstanding := s.outstanding.erase report.call, context := s.context ++ [.input (.toolResult report)] }, []⟩
+          else if !s.outstanding.contains (report.call, report.attempt) then .error .unknownCall
+          else .ok ⟨{ s with outstanding := s.outstanding.erase (report.call, report.attempt), context := s.context ++ [.input (.toolResult report)] }, []⟩
       | _ => .error .wrongPhase
   | .modelFinished result =>
       match s.phase with
@@ -199,16 +198,14 @@ structure SendEffect where
   request : ToolRequest
   deriving Repr, DecidableEq, BEq
 
-/-- 重複した ID・呼出、未知の ID、不適切な結果遷移を区別する。 -/
+/-- 重複した ID、未知の ID、不適切な結果遷移を区別する。 -/
 inductive AttemptError where
-  | duplicateId | duplicateCall | unknownId | incompatibleResult
+  | duplicateId | unknownId | incompatibleResult
   deriving Repr, DecidableEq, BEq
 
-/-- 外部から ID を受け取り、新しい tool 呼出の試行を一つ記録し送信を要求する。 -/
+/-- 統合入口で割り当てた ID の試行を記録する補助関数。call 番号は世代を跨ぎ得る。 -/
 def beginAttempt (s : AttemptState) (id : AttemptId) (request : ToolRequest) : Except AttemptError (AttemptState × SendEffect) :=
   if s.records.any (fun a => a.id == id) then .error .duplicateId
-  else if s.records.any (fun a => a.request.owner == request.owner && a.request.call == request.call) then
-    .error .duplicateCall
   else .ok (⟨s.records ++ [⟨id, request, .waiting⟩]⟩, ⟨id, request⟩)
 
 /-- 初回結果は Agent に返す。遅延確定は記録のみ更新し report を返さない。 -/
@@ -234,18 +231,88 @@ def observeAttempt (s : AttemptState) (id : AttemptId) (outcome : Outcome) : Exc
           | _ => .ok ⟨updateAttempt s id outcome, none⟩
       | .observed _ => .error .incompatibleResult
 
-/-- 不明試行の自動再送を禁止し、それ以外の retry は政策の判断に残す。 -/
+/-- 再送判断の五つの区分。いずれも自ら送信を実行しない。 -/
 inductive ReplayDecision where
-  | forbiddenUnknown | policyRequired | unknownId
+  | waiting | forbiddenUnknown | policyRequired | alreadyAccepted | unknownId
   deriving Repr, DecidableEq, BEq
 
-/-- 再送は実行せず、結果不明の試行と他の状態を区別して返す。 -/
+/-- 待機、不明、確実な失敗、受付済み、記録なしを区別する。 -/
 def checkReplay (s : AttemptState) (id : AttemptId) : ReplayDecision :=
   match s.records.find? (fun a => a.id == id) with
   | none => .unknownId
   | some a =>
       match a.status with
+      | .waiting => .waiting
       | .observed .unknown => .forbiddenUnknown
-      | _ => .policyRequired
+      | .observed .failed => .policyRequired
+      | .observed .accepted => .alreadyAccepted
+
+/-- 一 Agent の進行、別寿命の試行記録、owner 内の次の抽象 ID。 -/
+structure HarnessState where
+  agent : AgentState
+  attempts : AttemptState := {}
+  nextSerial : Nat := 0
+  deriving Repr, DecidableEq, BEq
+
+/-- 空の記録と allocator から一 Agent の harness を開始する。 -/
+def initialHarness (owner : AgentId) : HarnessState :=
+  { agent := { owner := owner } }
+
+/-- 通常入口。tool report と新規試行 ID を外から直接注入しない。 -/
+inductive HarnessEvent where
+  | agent (event : AgentEvent)
+  | requestTool (call : CallId) (target body : Nat)
+  | observe (id : AttemptId) (outcome : Outcome)
+  | replay (id : AttemptId)
+  deriving Repr, DecidableEq, BEq
+
+/-- 外部で実行する要求。送信の完了・保存を表さない。 -/
+inductive HarnessEffect where
+  | sendModel (input : Input)
+  | sendTool (send : SendEffect)
+  deriving Repr, DecidableEq, BEq
+
+/-- 内部専用イベント、不正な Agent 遷移、試行の拒否を区別する。 -/
+inductive HarnessError where
+  | internalEvent | agent (error : AgentError) | attempt (error : AttemptError)
+  deriving Repr, DecidableEq, BEq
+
+/-- 成功した同期遷移。再送判定は effect ではなく値として返す。 -/
+structure HarnessTransition where
+  state : HarnessState
+  effects : List HarnessEffect := []
+  replay : Option ReplayDecision := none
+  deriving Repr, DecidableEq, BEq
+
+/-- Agent の補助 effect を統合入口の effect に変換する。 -/
+private def liftAgentEffect : AgentEffect → HarnessEffect
+  | .sendModel input => .sendModel input
+
+/-- 要求・記録・対応付けと初回結果の取込みを一同期遷移として返す。 -/
+def stepHarness (s : HarnessState) (e : HarnessEvent) : Except HarnessError HarnessTransition := do
+  match e with
+  | .agent event =>
+      match event with
+      | .requestTool _ _ | .receiveTool _ | .accept (.toolResult _) => .error .internalEvent
+      | _ =>
+          let t ← (stepAgent s.agent event).mapError HarnessError.agent
+          .ok ⟨{ s with agent := t.state }, t.effects.map liftAgentEffect, none⟩
+  | .requestTool call target body =>
+      let id : AttemptId := ⟨s.agent.owner, s.nextSerial⟩
+      let agent ← (stepAgent s.agent (.requestTool call id)).mapError HarnessError.agent
+      let request : ToolRequest := ⟨s.agent.owner, call, target, body⟩
+      let (attempts, send) ← (beginAttempt s.attempts id request).mapError HarnessError.attempt
+      .ok ⟨{ agent := agent.state, attempts := attempts, nextSerial := s.nextSerial + 1 }, [.sendTool send], none⟩
+  | .observe id outcome =>
+      let observation ← (observeAttempt s.attempts id outcome).mapError HarnessError.attempt
+      match observation.report with
+      | none => .ok ⟨{ s with attempts := observation.state }, [], none⟩
+      | some report =>
+          let event : AgentEvent :=
+            if s.agent.outstanding.contains (report.call, report.attempt) then .receiveTool report
+            else .accept (.toolResult report)
+          let agent ← (stepAgent s.agent event).mapError HarnessError.agent
+          .ok ⟨{ s with agent := agent.state, attempts := observation.state }, [], none⟩
+  | .replay id => .ok ⟨s, [], some (checkReplay s.attempts id)⟩
 
 end AgentHarnessContract
