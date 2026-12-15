@@ -1,79 +1,159 @@
-import Ensemble.Agent.Pi.Contract
-import Ensemble.Flow.AgentBoundary
+import Ensemble.Bridges.PiAgent
 
-/-! # 外部接続モデルの有限例（#1210）
+/-! # AgentSession の有限観測例（#1210）
 
-固定した有限入力の評価であり、Pi や adapter の全実行との一致は示さない。
+直接 probe に対応する観測を同じ下部 reducer に与え、部分射影を検査する。ID と帰属は
+観測者が与える ghost。Lean は Pi がこれらの trace を実行できることや一般適合を証明しない。
 -/
 namespace Ensemble.Agent.Pi.Checks
 open Ensemble.Agent.Pi
+open Ensemble.Bridges.PiAgent
+open Ensemble.Flow.AgentBoundary
 
-/-- 一つ目の send を受けた観測状態。 -/
-def running : State := observe {} (.sendStart 1)
+/-- 明示した利用条件。これだけで settled・書込み・再 open は導かれない。 -/
+def controlled : UseConditions := ⟨true, true, true, true, true, true⟩
 
-/-- 結果の有限例。本文・error・usage がいずれもない場合を選ぶ。 -/
-def result (status : Status) : Result := ⟨1, status, .none, false, false, false⟩
+/-- 通常例の旧 entry。前回の履歴と今回の書込みを区別するための ghost。 -/
+def prior : Entry := ⟨5, none, .assistant .stop, .other⟩
 
-#guard admit running == .busy
-#guard (observe running (.sendStart 2)).active == some 1
-#guard (observe running .admissionRejected).active == some 1
-#guard (observe running .cancelRequest).active == some 1
-#guard (observe (observe running .cancelRequest) (.sendResult (result .finished))).lastResult == some (result .finished)
-#guard (observe (observe running .cancelRequest) (.sendResult (result .cancelled))).lastResult == some (result .cancelled)
-#guard (observe running (.retry (.autoEnd false 1))).active == some 1
-#guard (observe running (.compaction (.finish .overflow .failed false))).active == some 1
-#guard responseSource false true == .sessionFallback
-#guard responseSource false false == .none
-#guard statusFromStopReason .aborted == .cancelled
-#guard statusFromStopReason .other == .finished
-#guard injectionPoint .steer == .afterTurnAndTools
-#guard injectionPoint .followUp == .whenAgentWouldStop
-#guard !shouldAppendHistory .finished false true false
-#guard !shouldAppendHistory .finished true true true
-#guard shouldAppendHistory .finished true true false
-#guard isolatesCallback .retry && isolatesCallback .compactionEvent
-#guard !isolatesCallback .contextCompaction && !isolatesCallback .tool && !isolatesCallback .output
+/-- 今回の入力の観測と、その entry に対する外部帰属根拠。 -/
+def input : Entry := ⟨10, some 5, .user, .current 1⟩
 
-/-- raw の書込み後も projection と custom history は別の観測が必要。 -/
-def written : State := observe running (.rawWritten 7)
-#guard written.raw == [7]
-#guard written.projection == [] && written.customHistory == []
+/-- 今回の assistant の観測と、その entry に対する外部帰属根拠。 -/
+def answer : Entry := ⟨11, some 10, .assistant .stop, .current 1⟩
 
-/-- finished はこのモデルでは今回の入力・応答の書込みを意味しない。 -/
-def finishedWithoutWrites : State := observe running (.sendResult (result .finished))
-#guard finishedWithoutWrites.lastResult == some (result .finished) && finishedWithoutWrites.raw == []
+/-- 通常 probe を要約した有限列。live、raw、chain、再 open、決着を別々に与える。 -/
+def normalTrace : List Event := [
+  .entryAdded prior, .promptCall 1, .disposition 1 .started,
+  .liveAdded ⟨10, .user⟩, .publicEvent (.messageEnd ⟨10, .user⟩) none,
+  .entryAdded input, .liveAdded ⟨11, .assistant .stop⟩,
+  .publicEvent (.messageEnd ⟨11, .assistant .stop⟩) none, .entryAdded answer,
+  .publicEvent (.agentEnd false) none, .chainObserved [5, 10, 11],
+  .reopenObserved (.read [5, 10, 11]), .idleObserved true,
+  .publicEvent (.agentSettled false) (some 1), .promptResolved 1]
+
+/-- 通常例の下部状態。 -/
+def normal : State := observeTrace {} normalTrace
+
+/-- 通常例の部分射影。 -/
+def normalView := project normal 1 controlled
+
+#guard normalView.map (·.currentInput) == some (.present 10)
+#guard normalView.map (·.currentAssistant) == some (.present 11)
+#guard normalView.map (·.reopened) == some (some [5, 10, 11])
+#guard normalView.map (·.idle) == some (some true)
+#guard normal.raw.map Entry.id == [5, 10, 11]
+#guard normal.leaf == some 11
+#guard normal.live.length == 2
+#guard normal.projection == []
+
+/-- 通常例を上部条件に渡す view。 -/
+def normalUpper : View := normalView.getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+
+/-- 指定した通常 trace と外部帰属の下で Q1 の観測条件が揃う。一般保証ではない。 -/
+theorem normalMeetsQ1 : Q1ControlledResolve normalUpper := by
+  intro _ _
+  exact ⟨rfl, rfl, trivial⟩
+
+/-- 同じ trace の実再 open 観測は、両 ID を含む。 -/
+theorem normalMeetsReadback : Q1Readback normalUpper := by
+  intro _ _
+  change 10 ∈ [5, 10, 11] ∧ 11 ∈ [5, 10, 11]
+  decide
+
+/-- raw が同じでも、再 open を観測しなければ readback にはならない。 -/
+def noReadback : State := { normal with reopen := .unobserved }
+#guard (project noReadback 1 controlled).map (·.reopened) == some none
+
+/-- 再 open の観測を欠く同じ raw から readback を導けない。 -/
+def noReadbackView : View := (project noReadback 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+
+/-- 生の entry が同じでも、別の再 open 観測なしでは Q1Readback は成立しない。 -/
+theorem noReadbackDoesNotMeetQ1 : ¬ Q1Readback noReadbackView := by
+  intro h
+  have h' := h rfl rfl
+  change False at h'
+  exact h'
+
+/-- 差分に user があっても、帰属が unknown なら今回分として確認しない。 -/
+def unknownInput : Entry := { input with origin := .unknown }
+/-- 未相関の entry を持つ観測列。 -/
+def unknownState : State := observeTrace {} [
+  .entryAdded prior, .promptCall 1, .entryAdded unknownInput,
+  .chainObserved [5, 10], .assess 1 true false, .promptResolved 1]
+#guard (project unknownState 1 controlled).map (·.currentInput) == some .unknown
+#guard (project unknownState 1 controlled).map (·.currentAssistant) == some .unknown
+
+/-- fresh session の副作用のない handled probe に対応する観測列。
+完全な選択 chain と不在の根拠はこの限定 fixture に関する ghost 仮定である。 -/
+def handled : State := observeTrace {} [
+  .promptCall 1, .disposition 1 .handled, .chainObserved [],
+  .assess 1 true true, .idleObserved true, .promptResolved 1]
+
+/-- handled の下部観測を射影した上部 view。 -/
+def handledView : View := (project handled 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+#guard handledView.currentInput == .absentOnChain
+#guard handledView.currentAssistant == .absentOnChain
+#guard handledView.prompt == .resolved
+#guard handledView.use.hold
+
+/-- Q0 は直接 handled probe を写した有限観測とその不在根拠の下では成立しない。
+これは全 Pi trace の実装適合・到達性の証明ではない。 -/
+theorem handledDoesNotMeetQ0 : ¬ Q0ResolveHasCurrentWrites handledView := by
+  intro h
+  have h' := h rfl
+  change False at h'
+  exact h'
+
+/-- 利用条件だけで Q1 の settled・idle・書込みを導けない有限例。 -/
+theorem controlledHandledDoesNotMeetQ1 : ¬ Q1ControlledResolve handledView := by
+  intro h
+  have h' := (h rfl rfl).2.2
+  change False at h'
+  exact h'
+
+/-- user append 失敗を受けた後の error assistant。成功応答とは限らない。 -/
+def errorEntry : Entry := ⟨12, some 5, .assistant .error, .current 1⟩
+
+/-- user が live に残り raw にない append-failure probe の観測。 -/
+def appendFailure : State := observeTrace {} [
+  .entryAdded prior, .promptCall 1, .liveAdded ⟨10, .user⟩,
+  .publicEvent (.messageEnd ⟨10, .user⟩) none, .appendFailed,
+  .liveAdded ⟨12, .assistant .error⟩, .entryAdded errorEntry,
+  .chainObserved [5, 12], .assess 1 true true, .reopenObserved (.read [5, 12]),
+  .idleObserved true, .publicEvent (.agentSettled false) (some 1), .promptResolved 1]
+#guard appendFailure.live.contains ⟨10, .user⟩
+#guard !(appendFailure.raw.map Entry.id).contains 10
+#guard (project appendFailure 1 controlled).map (·.currentInput) == some .absentOnChain
+#guard (project appendFailure 1 controlled).map (·.currentAssistant) == some (.present 12)
+
+/-- abort 中の assistant と、その外部帰属根拠。 -/
+def abortedEntry : Entry := ⟨13, some 10, .assistant .aborted, .current 1⟩
+
+/-- active stream の abort probe に対応する観測列。queue は明示観測まで変えない。 -/
+def abortTrace : List Event := [
+  .entryAdded prior, .promptCall 1, .entryAdded input, .followUpCall 20,
+  .queuesObserved [] [20], .abortCall, .liveAdded ⟨13, .assistant .aborted⟩,
+  .entryAdded abortedEntry, .chainObserved [5, 10, 13],
+  .reopenObserved (.read [5, 10, 13]), .publicEvent (.agentEnd false) none,
+  .idleObserved true, .publicEvent (.agentSettled true) (some 1),
+  .promptResolved 1, .abortResolved]
+
+/-- abort 例の射影。Promise の相互順序を一般化しない。 -/
+def abortView : View := (project (observeTrace {} abortTrace) 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+#guard abortView.followUp == [20]
+#guard abortView.currentInput == .present 10
+#guard abortView.currentAssistant == .present 13
+
+/-- 両 Promise を await した例でも queue が空とは限らない。 -/
+theorem abortDoesNotImplyEmptyQueue : ¬ Q2AwaitedQueuesEmpty abortView := by
+  intro h
+  have h' := h ⟨rfl, Or.inl rfl⟩
+  change ([] : List Nat) = [] ∧ [20] = [] at h'
+  simp at h'
 
 end Ensemble.Agent.Pi.Checks
-
-namespace Ensemble.Flow.AgentBoundary.Checks
-
-/-- 書込み観測がまだない send の具体的な view。 -/
-def pending : View := ⟨some 1, false, false⟩
-
-/-- 書込み観測のない finished を一つだけ許す例示 relation。現実への到達性を意味しない。 -/
-inductive ExampleStep : Transition where
-  | finishWithoutWrites : ExampleStep pending (.finish 1) ⟨none, false, false⟩
-
-/-- 空の relation に頼らず、候補要求が破れる具体的な一段を示す。 -/
-theorem finishRequirementNotAutomatic : ¬ FinishHasCurrentWrites ExampleStep := by
-  intro h
-  have h' := h pending 1 ⟨none, false, false⟩ ExampleStep.finishWithoutWrites
-  simp [pending] at h'
-
-/-- 書込み観測を一つずつ積む、上部の要求を説明するための具体的な経路。 -/
-inductive SuccessfulStep : Transition where
-  | start : SuccessfulStep ⟨none, false, false⟩ (.start 1) pending
-  | input : SuccessfulStep pending (.inputWritten 1) ⟨some 1, true, false⟩
-  | response : SuccessfulStep ⟨some 1, true, false⟩ (.responseWritten 1) ⟨some 1, true, true⟩
-  | finish : SuccessfulStep ⟨some 1, true, true⟩ (.finish 1) ⟨none, true, true⟩
-
-/-- 保存を伴う完了まで、同じ view をつないだ有限経路がモデル内にある。 -/
-theorem successfulPath : ∃ a b c,
-    SuccessfulStep ⟨none, false, false⟩ (.start 1) a ∧
-    SuccessfulStep a (.inputWritten 1) b ∧
-    SuccessfulStep b (.responseWritten 1) c ∧
-    SuccessfulStep c (.finish 1) ⟨none, true, true⟩ := by
-  exact ⟨pending, ⟨some 1, true, false⟩, ⟨some 1, true, true⟩,
-    SuccessfulStep.start, SuccessfulStep.input, SuccessfulStep.response, SuccessfulStep.finish⟩
-
-end Ensemble.Flow.AgentBoundary.Checks

@@ -5,65 +5,58 @@
 
 ## Pi との接続面（#1210）
 
-[上部要求](Ensemble/Flow/AgentBoundary.lean)と、[Pi 1.6.1 / adapter の外部接続モデル](Ensemble/Agent/Pi/Contract.lean)を区別する。後者は下部の役割を担うが、**既存 TS 同期コアの下部ではない**。外部から渡された観測を純粋に反映する部分モデルであり、TS や Pi との一致、イベントの発生・正しさ、全実行の適合を証明しない。`observe` はイベントの到着や整合性を検証せず、実現不能な入力列も受け付ける。`#guard` と一段の反例・有限経路はモデル内の例であり、Pi の到達性ではない。上部の候補要求を Pi の保証として公理化しない。
+境界は ensemble と Pi SDK **AgentSession** の間。Pi 1.6.1 の外部接続を [下部モデル](Ensemble/Agent/Pi/Contract.lean)、[上部の問い](Ensemble/Flow/AgentBoundary.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) に分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723613922)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
-### 接続と引き受け手
+この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 
-| 関心・上部条件 | 静的根拠と接続モデル | 未接続・未保証 |
+### 呼出し・保存をめぐる問い
+
+| 問い | Pi 1.6.1 の静的根拠・限定 probe | 未保証・上部への接続 |
 |---|---|---|
-| 一度に一本 `SerialSend` | `pi-conductor-agent.ts` の `send` は closed / `activeSend` を確認して後続 send を error とし、queue しない。`admit` / `observe` はこの局所 guard を表す。 | harness の選択・queue・batch・dispatch と上部 relation の対応は未証明。 |
-| 保存を伴う完了 `FinishHasCurrentWrites` | Pi `AgentSession._handleAgentEvent` は `message_end` を public listener に通知した後、system / user / assistant / toolResult を `SessionManager.appendMessage` する。production factory は create / resume に file-backed manager を使う。 | **unmapped**。input hook が handled なら新たな run がなくても `prompt` は return する。adapter の `responseSource` は session の最後の assistant に遡り、それもなければ本文なし finished を返す。最後の assistant が以前の応答である場合もある。finished は今回の入力・応答の保存根拠ではない。書込みの成功・通知欠落・外部 extension・実 provider は別条件。 |
-| transcript、projection、custom history | `SessionManager._persist` は会話を含む最初の entry で file を作り、以後 `appendFileSync`。retry / compaction の context edit と projection、`appendPiConductorMessageHistory` の custom entry は別。`raw` / `projection` / `customHistory` を独立に表す。 | file-backed の同期 write が戻ったことは fsync や電源断をまたぐ durability ではない。全メッセージがそのまま model context に残る保証もない。custom history は非空 finished・history 指定・initial 以外のみ。matching entry 不在・書込みエラーは prompt 後に reject し得る。 |
-| cancel 要求と結果 `CancelRequestKeepsActive` | `cancel` は active のとき Pi `abort` を呼ぶ。Pi は retry / compaction 等にも中断要求し idle を待つ。adapter は assistant の `aborted` を cancelled に写す。`cancelRequest` と `sendResult` は別。 | **unmapped**。要求が必ず cancelled になるとは限らない。input preflight 中は Pi がまだ idle とみなし、cancel 後に run が始まる有限例がある。provider / tool の副作用停止、全タイミングの結果・再利用は未保証。 |
-| tool loop と観測 | `conductor-tool-pi-adapter.ts` の `toPiCodingAgentTools` が tool 実装と signal を渡す。Pi が tool を実行し、adapter `handleEvent` は call ID と tool 名付き開始・終了を通知する。 | harness が tool 実行を仲介するモデルではない。終了 callback は `isError` を伝えず、成功を意味しない。tool の中断協力・副作用や通知の完全性は未保証。 |
-| 実行中の入力 | Pi `AgentSession.steer` は現在の turn / tool 後、`followUp` は通常停止する際に入力を投入する。現行 conductor はいずれも使わず、queue / batch は harness の責務。 | `steer` / `followUp` イベントは能力の区別のみで、Pi の queue 順序や delivery をモデル化しない。extension が行う入力注入は排除していない。 |
-| retry / compaction | Pi `_startRun` / `_handlePostAgentRun` は retry や overflow compaction 後に agent を継続し得る。`handleEvent` は retry と compaction を send 結果とは別に通知し、成功 compaction の追加 callback も呼ぶ。 | 通知は結果そのものではない。threshold compaction の失敗と send 結果は別で、summarization retry の finished に成否はない。内部順序・全 recovery 経路は未モデル化。 |
-| callback 失敗 | `isolatesCallback` は adapter が retry と `onCompactionEvent` の例外を捕捉することを表す。 | `onContextCompaction`、tool / output / stream callback は同じ保護にない。観測が常に無害・完全とは仮定しない。 |
+| **Q0**: `prompt` resolve なら今回の入力と assistant が追記済みか | `prompt(): Promise<void>`。`_preparePrompt` で input handled なら run に進まず return。副作用のない handled 直接例では resolve・イベントなし・entry 不変。 | 無条件には **成り立たない**。assistant entry の存在も成功本文を意味しない。`handledDoesNotMeetQ0` はこの観測と限定 fixture の不在根拠を下部 trace に与えた例であり、Pi 全域の証明ではない。 |
+| **Q1**: 通常利用で resolve 後に settled・idle・今回の論理追記を確認できるか | 通常直接例では `agent_end → agent_settled → resolve`、settled 内で idle、実再 open に user / assistant。retry 例は複数 `agent_end` の後に settled・resolve。 | 直列利用、listener 内 prompt 回避、注入・branch・extension・writer の条件**だけ**では導けない。handled、書込み失敗、通知妨害等がある。settled の対象相関、idle と current entry の根拠を別に観測する必要がある。`Q1ControlledResolve` は候補要求。 |
+| **Q1 readback**: 今回の二 entry を再 open で確認できるか | 通常直接例では file-backed manager を再 open し、branch ID を比較。`SessionManager._persist` は会話開始時に同期書込み、以後 `appendFileSync`。 | `Reopen.read` は実読み直しの別観測。raw から再 open を自動生成しない。実在ファイルの再読と fsync・電源断後の durability は別。 |
+| **Q2**: abort 後の対象 prompt・idle・履歴・queue はどうなるか | `AgentSession.abort` は retry / compaction / branch summary / core agent を abort し `waitForIdle` を待つ。active-stream 直接例では abort と prompt が resolve、idle、user と aborted assistant が残り、followUp が残った。 | 両 Promise を await すること自体は利用条件で、外部副作用の巻戻しや全タイミングの停止保証ではない。モデル内の abort は session の直近観測で、対象 prompt との相関は外部根拠を要する。queue 空は導けず、abort と元 prompt の相互決着順も一般化しない。独立 `executeBash` は `abortBash` が別。 |
 
-Pi の版は `packages/core/package.json` / `pnpm-lock.yaml` の `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai` 1.6.1。静的根拠は配布物の `dist/core/agent-session.js`、`session-manager.js`、`pi-agent-core/dist/agent-loop.js` と上記 TS。定義との対応は次のとおり。
+`UseConditions` は直列 call、listener 内 prompt 回避、並行注入・branch 移動の抑制、既知 extension、排他的 writer という**利用側の候補前提**であり、Pi や既存 harness 全経路の保証ではない。`Q1` の結論を真にする仮定ではない。listener は同期呼出しで、例外は後続の観測や追記を妨げ得る。settled event は呼出し ID を持たず、`settledForCall` は外部で相関できた場合の ghost である。
 
-| TS / Pi の関数 | Lean の定義 | 落とした区別 |
+### Pi との局所対応
+
+静的根拠は `packages/core/package.json` / lockfile に固定された `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai` 1.6.1 の配布物。以下の対応は制御フローの読解であり、Lean と実装の同値を表さない。
+
+| Pi の関数・型 | Lean の表現 | 境界と未保証 |
 |---|---|---|
-| `PiConductorAgent.send` の closed / activeSend guard | `admit` | run ID の生成、エラーメッセージ、harness 側の排他は対象外。 |
-| `statusFromStopReason` | 同名 | `other` は stop / length / toolUse 等をまとめる。本文・例外・usage は別。 |
-| `send` の `state.finalMessage ?? lastAssistantMessage` | `responseSource` | 実 message の内容、複数 `agent_end` の usage 集計、選択後の書込み成功は対象外。 |
-| `appendPiConductorMessageHistory` 呼出し条件 | `shouldAppendHistory` | branch 内の検索、entry ID の相関、例外と物理 I/O は対象外。 |
-| `handleEvent` の各 callback | `isolatesCallback` / `Event` | event の配送や callback の実行・成否を保証せず、tool 結果内容を表さない。 |
-| Pi `AgentSession` / `SessionManager` の外部観測 | `State` / `Event` / `observe` | raw と projection の実際の変換、書込み順、session 復元を計算せず外部入力とする。 |
+| `AgentSession.prompt` / `_preparePrompt` / `_startRun` | `promptCall`、`promptResolved` / `promptRejected`、`Call.promise` | 解決は void。handled / queued / started / deferred は説明用 `Disposition` ghost で、public hook の取得を要求しない。実行中の通常入力は `streamingBehavior` 未指定で reject、指定時は queue し得る。並行 preflight 全経路は未検証。 |
+| `Agent.processEvents` / `AgentSession._handleAgentEvent` | `liveAdded`、`PublicEvent.messageEnd`、`entryAdded` を別段 | core は live に push、extension と public listener に通知後 `appendMessage`。public message_end は保存成功の通知ではない。listener が返す Promise は await しない。 |
+| `SessionManager.appendMessage` / `_appendEntry` / `getBranch` | `Entry` の ID / parent / kind、`raw` / `leaf` / `selectedChain` | memory entry と file を区別。append 失敗時の memory rollback は部分的な physical write の原子性ではない。branch と ID は Pi の invocation ID ではない。 |
+| `buildSessionProjection` / `SessionManager.open` | `projectionObserved` / `reopenObserved` | projection、実再 open、raw は独立の外部観測。再 open failure と未実施は下部では別。 |
+| `abort` / `waitForIdle` / `isIdle` | `abortCall` / 決着、`idleObserved` | abort return は prompt の決着、assistant stopReason、queue や履歴の消去を発生させない。`isIdle` は独立 bash を含まない。 |
+| `steer` / `followUp`、core `PendingMessageQueue` / `runLoop` | 操作と `queuesObserved`、二つの queue | hook が handled なら queue されない。idle の直接呼出しは通常 queue するだけで run を開始しない。FIFO の drain は `one-at-a-time` / `all`；steering は開始時や turn / tool 後、followUp は通常停止直前。error / abort / clear / concurrent enqueue で最終配送を仮定しない。 |
+| `_prepareRetry` / `_checkCompaction` / `_runAutoCompaction` | `RetryEvent` / `CompactionEvent`、projection | 失敗 assistant は raw に残り context edit で projection から除外され得る。overflow は compaction 後 continue、threshold は完了応答を再試行しない。compaction failure、retry event と prompt reject は同義ではない。詳細 payload・全経路は省略。 |
+| `agent_end` / `agent_settled` / stopReason | `PublicEvent`、`StopReason`、Promise と idle を独立に保持 | `agent_end` は一つの core loop の終わりで session の settle ではない。stopReason `error` / `aborted` は Promise reject ではない。tool の start / end は Pi の観測で、tool 成功や副作用停止を保証しない。 |
 
-### harness が置く仮定と未接続
+### 今回の entry の相関と部分射影
 
-| 仮定・要求 | 根拠と判断できる範囲 |
-|---|---|
-| send を直列化し、tool 実行を Pi に任せる | adapter の guard と tool 登録の静的対応がある。harness 全経路での直列化や tool の副作用は未証明。 |
-| `finished` は今回の入力と応答の保存完了を意味する | **裏付けなし**。実 Pi / adapter の限定 probe では handled input 後に以前の応答で finished を返し、新入力を記録しなかった。全 extension / provider の挙動は検査していない。 |
-| cancel が戻れば、今回の処理は cancelled として止まっている | **裏付けなし**。preflight の input hook を待つ限定 probe では cancel 後に run が始まり finished になった。stream 中の別の probe では cancelled となり、再送できた。各タイミングと実 provider への一般化はできない。 |
-| 既存 DispatchRecovery の「入力を LLM 処理前に session log に記録し、cancel は LLM 処理だけを止める」 | **今回の Pi 契約では裏付けられず、既存上部との接続は unmapped**。Pi の abort は retry・compaction も対象とし、上記の preflight cancel 例では後から run が始まる。handled input の例は今回の入力自体が記録されない場合を示す。これらは限定例であり、全実行の反例ではない。 |
-| 同期的な書込みの return は crash 後も保存済みを意味する | **裏付けなし**。Pi の通常書込みに fsync は確認できず、媒体や電源断を試していない。 |
+`Call.baseline` は call 時の raw ID、`Entry.origin` は `current callId` / `other` / `unknown` の外部根拠である。callId と live message key は観測側の ghost で Pi API 値ではない。`evidence` は指定 chain に含まれ baseline にない、kind が対応し `current` の根拠を持つ entry を `present` とする。`absentOnChain` は **明示された完全性根拠**があり、同 kind の未相関 entry がない場合のみ。そうでなければ `unknown`。ID 差分、役割、順序、本文の一致だけから帰属を確定しない。chain / ID の妥当性、一意性、帰属・完全性の供給は未接続。`project` は call が見つからなければ none、実再 open の成功以外を上部では none にまとめる。reopen の観測時点とその後の変更にも注意する。
 
-既存 DispatchRecovery の前提を是正するか、どちらを正とするかの A/B 裁定はここでは行わない。harness コアの変更と #1193 / #1209 の判断も対象外。未接続の記録はリスク受容や後続仕様の決定を意味しない（[判断の記録](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7722547586)）。
+### 直接 probe と有限 trace
 
-### インタフェースの操作範囲
+`packages/core/src/conductor/pi-boundary-probe.test.ts` は adapter を使わず、実 AgentSession、file-backed manager、faux provider、制御した extension を使う。下表の ghost ID、帰属、完全性は fixture に限定した観測者の根拠で、Pi が発行するものではない。
 
-| `ConductorAgent` / factory | 扱いと理由 |
-|---|---|
-| `send` / `cancel` | 上記の受付・結果・観測をモデル化。非同期実行と全取消競合は対象外。 |
-| `create` / `resume` / `agentId` | 説明のみ。factory は file-backed の create または既存 transcript の work copy を open し、resume の公開後に manager の file を切り替える。ID の一意性・pointer 更新・クラッシュ復旧は本モデルで保証しない。 |
-| `reload` | 説明のみ。Pi の reload 後、設定を再適用し、どちらかに失敗した場合は close を試みて失敗を返す。transactional reload は保証しない。 |
-| `getUsage` | 説明のみ。Pi adapter は provider の請求実績ではない推計を返さず空 object を返す。send usage とは別。 |
-| `setSystemPrompt` | 説明のみ。adapter は参照値を更新し、後続 run の native system prompt に使う。既存履歴の変更・実行中 run の中断はしない。 |
-| `close` / `closeForResume` | closed 観測のみモデル化。どちらも abort・unsubscribe・dispose 等を行い、resume 用は cleanup の例外伝播が異なる。資源解放の完全性、再開成功、停止後の durability は未モデル化。 |
+| 直接 probe | Lean 側の対応 | 読み方 |
+|---|---|---|
+| 通常 prompt・再 open・直後の次 prompt | `normalTrace` / `normalMeetsQ1` / `normalMeetsReadback` | 具体的な観測と仮定を射影した有限例。利用条件だけの一般保証ではない。`noReadbackDoesNotMeetQ1` は再 open 観測を除いたモデル内比較。 |
+| handled input | `handled` / `handledDoesNotMeetQ0` / `controlledHandledDoesNotMeetQ1` | 副作用なし extension の fresh session、完全な観測と不在根拠の下での例。 |
+| user append failure | `appendFailure` | user が live のみに残り、error assistant が raw に残る。次の prompt の faux provider context では失敗 user を含まなかった限定例；これは永続的な除外の保証ではない。 |
+| active stream abort / followUp | `abortTrace` / `abortDoesNotImplyEmptyQueue` | 両 Promise 決着と idle を観測しても queue は残った。片方の決着をもう片方から推論しない。 |
+| message replacement、deferred prompt、retry、双方の persistence 失敗 | Pi 直接 probe と静的根拠 | public event と entry の相関、listener 内 prompt の早い resolve、retry、resolve / reject と live / raw の分離を観測。各々すべての競合や例外の一般化ではない。 |
+| `pi-length-recovery.test.ts` | Pi-only 既存例 | compaction failure、context edit、次の prompt と再 open の限定観測。全 compaction を網羅しない。 |
 
-### 根拠と検証の限界
+さらに `unknownState` は未相関の raw 差分から今回の入力を確認しないモデル内検査であり、probe の実行結果ではない。`normalTrace` / `abortTrace` の ghost 相関、選択 chain、利用条件は検査用に与えたもので、これらの供給や実 trace の全順序を証明しない。
 
-`pi-boundary-probe.test.ts` は **実 Pi session と実 adapter**、file-backed session、faux provider、限定した extension を使う。通常 tool turn の再読込、handled input、user 保存への例外注入、stream 中 / preflight 中の cancel と次の send、retry 後の raw entry / context edit を検査する。production factory、実 provider、OS 障害、全 callback / 全タイミングは通らない。`pi-length-recovery.test.ts` は別途、実 Pi の compaction 失敗後の projection と再開 prompt を検査するが adapter は通らない。`pi-conductor-agent.test.ts` と `conductor-tool-pi-adapter.test.ts` は adapter の mock テスト。検証コマンドは次のとおり。
+既存 DispatchRecovery の「入力を LLM 処理前に session log に記録し、cancel は LLM 処理だけを止める」前提は、handled・append failure と Pi abort の対象から**未接続**。既存モデルの変更、A/B 裁定、リスク受容は行わない（[従来の判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7722547586)）。実 provider、listener 妨害の全種類、run 前 abort、非協力 tool、物理部分 write、crash durability、一般的な上下 refinement は未検証。
 
-```sh
-pnpm --filter @agents-ensemble/core exec vitest run src/conductor/pi-boundary-probe.test.ts src/conductor/pi-length-recovery.test.ts src/conductor/pi-conductor-agent.test.ts src/conductor/conductor-tool-pi-adapter.test.ts
-(cd formal/lean && lake build --wfail)
-```
-
-書きにくい境界は、`finished` が今回の応答と独立すること、cancel の対象が preflight と run で異なること、書込み・projection・history metadata が別段であること。上部の要求と実装との差は記録に留め、実装修正や A/B の裁定はしていない。判断の経緯と probe の観測は [Issue #1210](https://github.com/otolab/agents-ensemble/issues/1210) を参照する。
+検証: `(cd formal/lean && lake build --wfail)`、Lean LSP と定理 axioms、`pnpm --filter @agents-ensemble/core exec vitest run src/conductor/pi-boundary-probe.test.ts src/conductor/pi-length-recovery.test.ts`。試験は fixture・Pi 版・入力を限定する。
 
 ## スレッドを介した二者の対話（#1188・#1205）
 

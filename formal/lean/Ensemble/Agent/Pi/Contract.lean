@@ -1,162 +1,170 @@
-/-! # Pi 1.6.1 と conductor adapter の外部接続モデル（#1210）
+/-! # Pi 1.6.1 AgentSession の外部観測モデル（#1210）
 
-下部の役割として実物の接続面を記述するが、TS の同期コア下部ではない。Pi の内部設計、
-provider、extension、非同期実行、物理 I/O、全 trace と TS の一致はモデル化・証明しない。
-このモデルへのイベント入力は外部から与え、対応する観測が現実に発生する保証は置かない。
-raw transcript と model projection、custom history と書込み後の crash durability は別物。
+下部の役割を担うが TS 同期コアではない。AgentSession と SessionManager に限り、adapter、
+実 provider、物理 I/O、非同期競合と実装適合を証明しない。イベントは外から与える観測で、
+順序や到着を保証しない。Pi が invocation ID や帰属を返すとは仮定しない。
 -/
 namespace Ensemble.Agent.Pi
 
-/-- adapter が返す status のうち Pi からの写像で用いるもの。例外による reject は別。 -/
-inductive Status where
-  | finished | error | cancelled
+/-- 個々の非同期呼出しの Promise。resolve は処理成功を意味しない。 -/
+inductive PromiseState where
+  | pending | resolved | rejected
   deriving DecidableEq, BEq, Repr
 
-/-- Pi assistant の stop reason。other は stop / length / toolUse 等の区別を落とす。 -/
+/-- assistant の stopReason 型。すべてが最終応答として到達可能とは限らない。 -/
 inductive StopReason where
-  | error | aborted | other
+  | pending | stop | length | toolUse | error | aborted | deferred
   deriving DecidableEq, BEq, Repr
 
-/-- `statusFromStopReason` の抽象写像。結果本文や保存の成立は意味しない。 -/
-def statusFromStopReason : StopReason → Status
-  | .error => .error
-  | .aborted => .cancelled
-  | .other => .finished
-
-/-- どの assistant を adapter が使用するか。current はこの send の agent_end に由来する。
-sessionFallback は session の最後の assistant であり、今回と以前のどちらかは区別しない。 -/
-inductive ResponseSource where
-  | current | sessionFallback | none
+/-- message の種別。assistant の error / aborted と Promise reject は別である。 -/
+inductive MessageKind where
+  | user | assistant (reason : StopReason) | system | toolResult | other
   deriving DecidableEq, BEq, Repr
 
-/-- send の final message がなければ session の最後の assistant に遡る。 -/
-def responseSource (current hasSessionAssistant : Bool) : ResponseSource :=
-  if current then .current else if hasSessionAssistant then .sessionFallback else .none
-
-/-- send が返す結果の抽象 view。本文・error・usage の内容と model ID は不透明に扱う。 -/
-structure Result where
-  runId : Nat
-  status : Status
-  source : ResponseSource
-  hasText : Bool
-  hasError : Bool
-  hasUsage : Bool
+/-- live message の抽象値。key は観測の識別子であり Pi の公開 message ID ではない。 -/
+structure Message where
+  key : Nat
+  kind : MessageKind
   deriving DecidableEq, BEq, Repr
 
-/-- 結果値の返却と Promise の reject。後者は prompt 後の history 書込みでも生じ得る。 -/
-inductive Outcome where
-  | returned (result : Result)
-  | rejected
+/-- entry の帰属に関する外部の根拠。current の ID は観測側の ghost である。
+unknown は別 writer や注入などで確定できない場合。 -/
+inductive Origin where
+  | current (callId : Nat) | other | unknown
   deriving DecidableEq, BEq, Repr
 
-/-- Pi の入力注入の二つの方法。現行 conductor adapter はどちらも呼ばない。 -/
-inductive Injection where
-  | steer | followUp
+/-- SessionManager entry。parent と kind は保存 entry、origin は別の外部根拠。 -/
+structure Entry where
+  id : Nat
+  parent : Option Nat
+  kind : MessageKind
+  origin : Origin
   deriving DecidableEq, BEq, Repr
 
-/-- 注入の機会。実際に到達・配信されることや、複数メッセージの順序は保証しない。 -/
-inductive InjectionPoint where
-  | afterTurnAndTools | whenAgentWouldStop
+/-- public event と内部 disposition の区別。handled 等は説明用 ghost で、
+Pi の public event でも harness が取得必須の値でもない。 -/
+inductive Disposition where
+  | unknown | handled | queued | started | deferred
   deriving DecidableEq, BEq, Repr
 
-/-- Pi の queue が入力を処理する機会を区別する。 -/
-def injectionPoint : Injection → InjectionPoint
-  | .steer => .afterTurnAndTools
-  | .followUp => .whenAgentWouldStop
+/-- public retry 観測。終了は prompt の決着ではない。 -/
+inductive RetryEvent where
+  | start (attempt : Nat) | finish (success : Bool)
+  | summaryScheduled | summaryAttempt | summaryFinished
+  deriving DecidableEq, BEq, Repr
 
-/-- compaction の開始理由。手動・閾値・overflow を区別する。 -/
+/-- compaction の理由。手動、閾値、overflow はそれぞれ区別する。 -/
 inductive CompactionReason where
   | manual | threshold | overflow
   deriving DecidableEq, BEq, Repr
 
-/-- adapter が通知する compaction の結果。success でも生成 stage が不完全な場合がある。 -/
-inductive CompactionOutcome where
-  | success | failed | aborted
-  deriving DecidableEq, BEq, Repr
-
-/-- provider retry と summarization retry の観測。summarization の終了には成否がない。 -/
-inductive RetryEvent where
-  | autoStart (attempt maxAttempts delayMs : Nat)
-  | autoEnd (success : Bool) (attempt : Nat)
-  | summaryScheduled (attempt maxAttempts delayMs : Nat)
-  | summaryAttemptStart (isCompaction : Bool) (reason : Option CompactionReason)
-  | summaryFinished
-  deriving DecidableEq, BEq, Repr
-
-/-- compaction の開始・途中診断・結果。計測値・詳細内容は抽象化する。 -/
+/-- compaction の公開観測の抽象化。success は result 等からの外部分類で public field
+そのものではない。結果や retry の有無は prompt の Promise とは別。 -/
 inductive CompactionEvent where
   | start (reason : CompactionReason)
-  | diagnostic (reason : CompactionReason)
-  | finish (reason : CompactionReason) (outcome : CompactionOutcome) (incomplete : Bool)
+  | finish (reason : CompactionReason) (success aborted willRetry : Bool)
   deriving DecidableEq, BEq, Repr
 
-/-- callback の種類。tool / output / context compaction の例外は adapter では隔離しない。 -/
-inductive CallbackKind where
-  | retry | compactionEvent | contextCompaction | tool | output
+/-- session が出す観測の必要な部分。実際の public event の全内容を表さない。 -/
+inductive PublicEvent where
+  | agentStart | agentEnd (willRetry : Bool) | agentSettled (aborted : Bool)
+  | messageStart (message : Message) | messageEnd (message : Message)
+  | toolStart | toolEnd (isError : Bool)
+  | retry (event : RetryEvent) | compaction (event : CompactionEvent)
   deriving DecidableEq, BEq, Repr
 
-/-- 対象 session の抽象的な観測状態。raw と projection の内容はそれぞれ抽象 ID の列。 -/
+/-- 実際の session file の再 open 観測。失敗と未実施を区別する。 -/
+inductive Reopen where
+  | unobserved | failed | read (entryIds : List Nat)
+  deriving DecidableEq, BEq, Repr
+
+/-- 一つの prompt 呼出し。baseline は呼出し時の raw entry ID の写し。
+complete は選択 chain 上の帰属を判定できるという外部根拠で、自動的に true にならない。 -/
+structure Call where
+  id : Nat
+  promise : PromiseState := .pending
+  baseline : List Nat := []
+  disposition : Disposition := .unknown
+  settledObserved : Bool := false
+  inputComplete : Bool := false
+  assistantComplete : Bool := false
+  deriving DecidableEq, BEq, Repr
+
+/-- 一 session の観測。raw、leaf、選択 chain、projection、再 open は各々別入力。
+queue の値は抽象メッセージ key であり entry ID とは限らない。abort は session 単位の
+直近観測であり、対象 prompt との相関は利用側の別途の根拠を要する。 -/
 structure State where
-  active : Option Nat := none
-  closed : Bool := false
-  cancelRequested : Bool := false
-  raw : List Nat := []
+  calls : List Call := []
+  abort : Option PromiseState := none
+  idle : Option Bool := none
+  publicEvents : List PublicEvent := []
+  live : List Message := []
+  raw : List Entry := []
+  leaf : Option Nat := none
+  selectedChain : Option (List Nat) := none
   projection : List Nat := []
-  customHistory : List Nat := []
-  lastResult : Option Result := none
+  reopen : Reopen := .unobserved
+  steering : List Nat := []
+  followUp : List Nat := []
   deriving DecidableEq, BEq, Repr
 
-/-- adapter の送信受付判定。busy と closed はエラーであり queue しない。 -/
-inductive Admission where
-  | accepted | busy | closed
-  deriving DecidableEq, BEq, Repr
+/-- 呼出し ID に合う call だけを更新する。ID の一意性は観測側の前提。 -/
+def updateCall (calls : List Call) (id : Nat) (f : Call → Call) : List Call :=
+  calls.map fun c => if c.id == id then f c else c
 
-/-- `send` の受付 guard に相当する純粋な判定。 -/
-def admit (s : State) : Admission :=
-  if s.closed then .closed else if s.active.isSome then .busy else .accepted
-
-/-- 外部から観測する段階。書込み、agent の開始・終了、結果は同じイベントにまとめない。
-`toolStart` / `toolEnd` は Pi が所有する tool 実行の観測であり harness の実行命令ではない。
-`inject` は Pi の steer / followUp 能力の観測であり、現行 adapter の操作ではない。 -/
+/-- 下部の操作・観測。`assess` や public event への call ID は ghost の対応根拠であり、
+Pi が提供する event ではない。raw / live / queue / reopen は独立に観測する。 -/
 inductive Event where
-  | sendStart (id : Nat)
-  | cancelRequest | abortReturned
-  | inputHandled | agentStart | agentEnd
-  | rawWritten (id : Nat) | rawWriteFailed
-  | projectionChanged (ids : List Nat)
-  | historyWritten (id : Nat)
-  | sendResult (result : Result)
-  | admissionRejected | sendRejected
-  | toolStart (id : Nat)
-  | toolEnd (id : Nat)
-  | inject (kind : Injection)
-  | retry (event : RetryEvent)
-  | compaction (event : CompactionEvent)
-  | callbackFailed (kind : CallbackKind)
-  | close
+  | promptCall (id : Nat)
+  | promptResolved (id : Nat) | promptRejected (id : Nat)
+  | disposition (id : Nat) (value : Disposition)
+  | abortCall | abortResolved | abortRejected
+  | idleObserved (value : Bool)
+  | publicEvent (event : PublicEvent) (settledCall : Option Nat)
+  | liveAdded (message : Message)
+  | entryAdded (entry : Entry)
+  | appendFailed
+  | chainObserved (ids : List Nat)
+  | projectionObserved (ids : List Nat)
+  | reopenObserved (value : Reopen)
+  | steerCall (key : Nat) | followUpCall (key : Nat) | clearQueueCall
+  | queuesObserved (steering followUp : List Nat)
+  | assess (id : Nat) (inputComplete assistantComplete : Bool)
   deriving DecidableEq, BEq, Repr
 
-/-- 観測を view に反映する純粋な一段。実 I/O の成功や、観測の正しさは外部前提。
-受付できない start は状態を変えない。cancel 自体は send の結果を決めない。 -/
+/-- 一観測を反映する部分 reducer。許される全 trace の仕様ではない。
+特に settle、abort return、raw append、reopen の各事象は互いを暗黙に発生させない。 -/
 def observe (s : State) : Event → State
-  | .sendStart id => if admit s == .accepted then
-      { s with active := some id, cancelRequested := false, lastResult := none } else s
-  | .cancelRequest => if s.active.isSome then { s with cancelRequested := true } else s
-  | .rawWritten id => { s with raw := s.raw ++ [id] }
-  | .projectionChanged ids => { s with projection := ids }
-  | .historyWritten id => { s with customHistory := s.customHistory ++ [id] }
-  | .sendResult result => { s with active := none, lastResult := some result }
-  | .sendRejected => { s with active := none }
-  | .close => { s with closed := true }
-  | _ => s
+  | .promptCall id =>
+      { s with calls := s.calls ++ [{ id := id, baseline := s.raw.map Entry.id }] }
+  | .promptResolved id =>
+      { s with calls := updateCall s.calls id fun c => { c with promise := .resolved } }
+  | .promptRejected id =>
+      { s with calls := updateCall s.calls id fun c => { c with promise := .rejected } }
+  | .disposition id value =>
+      { s with calls := updateCall s.calls id fun c => { c with disposition := value } }
+  | .abortCall => { s with abort := some .pending }
+  | .abortResolved => { s with abort := some .resolved }
+  | .abortRejected => { s with abort := some .rejected }
+  | .idleObserved value => { s with idle := some value }
+  | .publicEvent event settledCall =>
+      let calls := match event, settledCall with
+        | .agentSettled _, some id => updateCall s.calls id fun c => { c with settledObserved := true }
+        | _, _ => s.calls
+      { s with calls := calls, publicEvents := s.publicEvents ++ [event] }
+  | .liveAdded message => { s with live := s.live ++ [message] }
+  | .entryAdded entry => { s with raw := s.raw ++ [entry], leaf := some entry.id }
+  | .appendFailed => s
+  | .chainObserved ids => { s with selectedChain := some ids }
+  | .projectionObserved ids => { s with projection := ids }
+  | .reopenObserved value => { s with reopen := value }
+  | .steerCall _ | .followUpCall _ | .clearQueueCall => s
+  | .queuesObserved steering followUp => { s with steering := steering, followUp := followUp }
+  | .assess id inputComplete assistantComplete =>
+      { s with calls := updateCall s.calls id fun c =>
+          { c with inputComplete := inputComplete, assistantComplete := assistantComplete } }
 
-/-- 実装が custom history を試みる条件。位置探索と書込みの成功までは意味しない。 -/
-def shouldAppendHistory (status : Status) (nonempty hasHistory initial : Bool) : Bool :=
-  status == .finished && nonempty && hasHistory && !initial
-
-/-- adapter が callback の例外を局所的に握りつぶす種類。 -/
-def isolatesCallback : CallbackKind → Bool
-  | .retry | .compactionEvent => true
-  | _ => false
+/-- 指定の有限観測列を順に反映する。Pi での到達性を導かない。 -/
+def observeTrace (s : State) (events : List Event) : State := events.foldl observe s
 
 end Ensemble.Agent.Pi

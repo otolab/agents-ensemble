@@ -1,0 +1,70 @@
+import Ensemble.Agent.Pi.Contract
+import Ensemble.Flow.AgentBoundary
+
+/-! # AgentSession 観測の上部への部分射影（#1210）
+
+ID・選択 chain・帰属・完全性は観測側の外部根拠。Pi に相関 ID を仮定しない。
+この関数は実装適合、chain の正しさ、観測の完全性を証明しない。
+-/
+namespace Ensemble.Bridges.PiAgent
+open Ensemble.Agent.Pi
+
+/-- 下部 Promise から上部 Promise への局所的な語彙の対応。 -/
+def projectPromise : Ensemble.Agent.Pi.PromiseState → Ensemble.Flow.AgentBoundary.PromiseState
+  | .pending => .pending
+  | .resolved => .resolved
+  | .rejected => .rejected
+
+/-- 今回の user と assistant のどちらを調べるか。 -/
+inductive Wanted where
+  | input | assistant
+  deriving DecidableEq, BEq, Repr
+
+/-- kind が調べる側に属するか。assistant の stopReason は保存と成功の区別のため保持する。 -/
+def matchesKind (wanted : Wanted) (kind : MessageKind) : Bool :=
+  match wanted, kind with
+  | .input, .user => true
+  | .assistant, .assistant _ => true
+  | _, _ => false
+
+/-- baseline に含まれず、指定された選択 chain にある entry。chain の妥当性は外部前提。 -/
+def eligible (call : Call) (chain : List Nat) (wanted : Wanted) (entry : Entry) : Bool :=
+  !call.baseline.contains entry.id && chain.contains entry.id && matchesKind wanted entry.kind
+
+/-- 選択 chain と明示された帰属根拠から今回の entry を射影する。
+存在は current の外部根拠を要する。不在は完全性の外部根拠と unknown 帰属の不在を要し、
+それ以外は unknown。ID 差分や本文・役割だけで今回の帰属を決めない。 -/
+def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
+    Ensemble.Flow.AgentBoundary.Evidence :=
+  match s.selectedChain with
+  | none => .unknown
+  | some chain =>
+      match s.raw.find? (fun e => eligible call chain wanted e && e.origin == .current call.id) with
+      | some e => .present e.id
+      | none =>
+          if complete && !(s.raw.any fun e => eligible call chain wanted e && e.origin == .unknown)
+          then .absentOnChain else .unknown
+
+/-- Pi の観測状態から指定 call の上部 view を作る。call がなければ none。
+reopen は実観測のみを移し、未観測と失敗は上部で none にまとめる。利用条件は外から渡す。 -/
+def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditions) :
+    Option Ensemble.Flow.AgentBoundary.View := do
+  let call ← s.calls.find? fun c => c.id == id
+  let reopened := match s.reopen with
+    | .read ids => some ids
+    | .unobserved | .failed => none
+  return {
+    callId := id
+    prompt := projectPromise call.promise
+    abort := s.abort.map projectPromise
+    idle := s.idle
+    settledForCall := call.settledObserved
+    currentInput := evidence s call .input call.inputComplete
+    currentAssistant := evidence s call .assistant call.assistantComplete
+    reopened := reopened
+    steering := s.steering
+    followUp := s.followUp
+    use := use
+  }
+
+end Ensemble.Bridges.PiAgent

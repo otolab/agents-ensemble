@@ -2,13 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionFactory, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { PiConductorAgent, PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE } from './pi-conductor-agent.js';
-import { toPiCodingAgentTools } from './conductor-tool-pi-adapter.js';
+import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 
-// Real Pi session + file-backed SessionManager, but a deterministic faux provider.
-// This bypasses the production factory's configuration, extensions and resume path.
+// Direct AgentSession, file-backed SessionManager and a deterministic faux provider.
+// These are controlled observations, not an implementation-equivalence or durability test.
 async function fixture(options: { extensions?: ExtensionFactory[]; retry?: boolean } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'ensemble-pi-boundary-'));
   const agentDir = join(cwd, 'agent');
@@ -23,105 +21,286 @@ async function fixture(options: { extensions?: ExtensionFactory[]; retry?: boole
   });
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, extensionFactories: options.extensions ?? [] });
   await loader.reload();
-  const customTools = toPiCodingAgentTools({ ping: {
-    name: 'ping', description: 'probe tool', inputSchema: { type: 'object', properties: {} },
-    execute: async () => ({ content: [{ type: 'text' as const, text: 'pong' }] }),
-  } });
-  const { session } = await createAgentSession({ cwd, agentDir, sessionManager: manager, settingsManager: settings, resourceLoader: loader, modelRuntime: runtime, model, noTools: 'builtin', customTools: customTools as ToolDefinition[] });
+  const { session } = await createAgentSession({ cwd, agentDir, sessionManager: manager, settingsManager: settings, resourceLoader: loader, modelRuntime: runtime, model, noTools: 'builtin' });
   await session.bindExtensions({});
-  const retryEvents: string[] = [];
-  const agent = new PiConductorAgent(session, {} as never, settings, {}, { value: '' }, 'probe', 'faux-1', { enabled: false } as never, { active: false }, false, false, undefined, undefined, (e) => retryEvents.push(e.type));
-  return { cwd, manager, session, provider, agent, retryEvents, async cleanup() { await agent.close(); await rm(cwd, { recursive: true, force: true }); } };
+  return { manager, session, provider, async cleanup() { session.dispose(); await rm(cwd, { recursive: true, force: true }); } };
 }
 
-it('persists a real tool turn and adapter metadata before finished', async () => {
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+it('observes normal prompt settlement, message append, reopen and a subsequent awaited prompt', async () => {
   const f = await fixture();
   try {
-    f.provider.setResponses([fauxAssistantMessage([fauxToolCall('ping', {}, { id: 'call-1' })], { stopReason: 'toolUse' }), fauxAssistantMessage('answer')]);
-    const started = vi.fn(); const completed = vi.fn();
-    const result = await f.agent.send('question', { history: { sendCount: 1, dispatchSource: 'operator' }, onToolCallStarted: started, onToolCallCompleted: completed });
-    expect(result).toMatchObject({ status: 'finished', result: 'answer' });
-    const entries = SessionManager.open(f.manager.getSessionFile()!).getBranch();
-    expect(entries.filter((e) => e.type === 'message').map((e) => e.type === 'message' && e.message.role)).toEqual(expect.arrayContaining(['user', 'assistant', 'toolResult']));
-    expect(entries.some((e) => e.type === 'custom' && e.customType === PI_CONDUCTOR_MESSAGE_HISTORY_ENTRY_TYPE)).toBe(true);
-    expect(started).toHaveBeenCalledOnce(); expect(completed).toHaveBeenCalledOnce();
+    f.provider.setResponses([fauxAssistantMessage('answer one'), fauxAssistantMessage('answer two')]);
+    const events: string[] = [];
+    const endsBeforeAppend: string[] = [];
+    let settledIdle: boolean | undefined;
+    let settledRoles: string[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === 'message_end') {
+        endsBeforeAppend.push(`${event.message.role}:${f.manager.getBranch().some((entry) => entry.type === 'message' && entry.message === event.message)}`);
+      }
+      if (event.type === 'agent_end') events.push('agent_end');
+      if (event.type === 'agent_settled') {
+        events.push('agent_settled');
+        settledIdle = f.session.isIdle;
+        settledRoles = SessionManager.open(f.manager.getSessionFile()!).getBranch().flatMap((entry) => entry.type === 'message' ? [entry.message.role] : []);
+      }
+    });
+    const result = await f.session.prompt('question one');
+    events.push('prompt_resolved');
+    expect(result).toBeUndefined();
+    expect(events).toEqual(['agent_end', 'agent_settled', 'prompt_resolved']);
+    expect(settledIdle).toBe(true);
+    expect(settledRoles).toEqual(expect.arrayContaining(['user', 'assistant']));
+    expect(endsBeforeAppend).toContain('user:false');
+    expect(endsBeforeAppend).toContain('assistant:false');
+    expect(f.session.isIdle).toBe(true);
+    const leaf = f.manager.getLeafId();
+    const firstBranch = f.manager.getBranch();
+    expect(firstBranch.at(-1)?.id).toBe(leaf);
+    expect(SessionManager.open(f.manager.getSessionFile()!).getBranch().map((entry) => entry.id)).toEqual(firstBranch.map((entry) => entry.id));
+
+    await f.session.prompt('question two');
+    const branch = f.manager.getBranch();
+    const firstNew = branch.find((entry) => entry.parentId === leaf);
+    expect(firstNew).toBeDefined();
+    expect(f.manager.getEntry(firstNew!.id)).toEqual(firstNew);
+    expect(f.manager.getBranch(firstNew!.id).at(-1)?.id).toBe(firstNew!.id);
+    expect(f.session.isIdle).toBe(true);
   } finally { await f.cleanup(); }
 });
 
-it('handled input can reuse a previous answer without writing the new input', async () => {
-  const f = await fixture({ extensions: [(pi) => { pi.on('input', async (event) => event.text === 'handled' ? { action: 'handled' } : { action: 'continue' }); }] });
+it('waits through retry continuation and multiple agent_end events before the original prompt resolves', async () => {
+  const f = await fixture({ retry: true });
+  const entered = gate(); const release = gate();
   try {
-    f.provider.setResponses([fauxAssistantMessage('old answer')]);
-    expect(await f.agent.send('first')).toMatchObject({ status: 'finished', result: 'old answer' });
-    const before = f.manager.getBranch().length;
-    expect(await f.agent.send('handled')).toMatchObject({ status: 'finished', result: 'old answer' });
-    expect(f.manager.getBranch()).toHaveLength(before);
-  } finally { await f.cleanup(); }
+    f.provider.setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429 rate limit exceeded' }),
+      async () => { entered.release(); await release.promise; return fauxAssistantMessage('recovered'); },
+    ]);
+    const events: string[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === 'agent_end') events.push(`agent_end:${event.willRetry}`);
+      if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end' || event.type === 'agent_settled') events.push(event.type);
+    });
+    let resolved = false;
+    const prompt = f.session.prompt('retry').then(() => { resolved = true; });
+    await entered.promise;
+    expect(resolved).toBe(false);
+    expect(f.session.isStreaming).toBe(true);
+    expect(events).toEqual(['agent_end:true', 'auto_retry_start']);
+    release.release();
+    await prompt;
+    expect(events).toEqual(['agent_end:true', 'auto_retry_start', 'auto_retry_end', 'agent_end:false', 'agent_settled']);
+    expect(f.session.isIdle).toBe(true);
+    const reopened = SessionManager.open(f.manager.getSessionFile()!);
+    expect(reopened.getBranch().some((entry) => entry.type === 'context_edit')).toBe(true);
+    expect(reopened.getBranch().some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'error')).toBe(true);
+    expect(reopened.buildSessionProjection().messages.some((message) => message.role === 'assistant' && message.stopReason === 'error')).toBe(false);
+  } finally { release.release(); await f.cleanup(); }
 });
 
-it('handled input in a fresh session can finish without a response', async () => {
-  const f = await fixture({ extensions: [(pi) => { pi.on('input', async () => ({ action: 'handled' })); }] });
+it('distinguishes a prompt called in agent_settled from one submitted after awaiting the original', async () => {
+  const f = await fixture();
+  const entered = gate(); const release = gate();
   try {
-    const result = await f.agent.send('handled');
-    expect(result.status).toBe('finished');
-    expect(result.result).toBeUndefined();
-    expect(f.manager.getBranch().some((e) => e.type === 'message' && e.message.role === 'user')).toBe(false);
+    f.provider.setResponses([
+      fauxAssistantMessage('first answer'),
+      async () => { entered.release(); await release.promise; return fauxAssistantMessage('deferred answer'); },
+    ]);
+    let nested: Promise<void> | undefined;
+    let settledIdle: boolean | undefined;
+    let firstResolved = false;
+    f.session.subscribe((event) => {
+      if (event.type === 'agent_settled' && !nested) {
+        settledIdle = f.session.isIdle;
+        nested = f.session.prompt('deferred');
+      }
+    });
+    const first = f.session.prompt('first').then(() => { firstResolved = true; });
+    await entered.promise;
+    expect(nested).toBeDefined();
+    await nested;
+    expect(settledIdle).toBe(true);
+    expect(firstResolved).toBe(false);
+    expect(f.session.isStreaming).toBe(true);
+    expect(f.manager.getBranch().some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && JSON.stringify(entry.message.content).includes('deferred answer'))).toBe(false);
+    release.release();
+    await first;
+    expect(f.session.isIdle).toBe(true);
+    expect(SessionManager.open(f.manager.getSessionFile()!).getBranch().some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && JSON.stringify(entry.message.content).includes('deferred answer'))).toBe(true);
+  } finally { release.release(); await f.cleanup(); }
+});
+
+it('observes transform and message replacement without treating text or role as a public entry ID', async () => {
+  const extensions: ExtensionFactory[] = [(pi) => {
+    pi.on('input', async (event) => event.text === 'original' ? { action: 'transform', text: 'transformed' } : { action: 'continue' });
+    pi.on('message_end', async (event) => {
+      if (event.message.role === 'user' && JSON.stringify(event.message.content).includes('transformed')) {
+        return { message: { ...event.message, content: [{ type: 'text', text: 'replacement' }] } };
+      }
+    });
+  }];
+  const f = await fixture({ extensions });
+  try {
+    f.provider.setResponses([fauxAssistantMessage('old answer'), fauxAssistantMessage('new answer')]);
+    await f.session.prompt('old');
+    const oldIds = new Set(f.manager.getEntries().map((entry) => entry.id));
+    const oldLeaf = f.manager.getLeafId();
+    let observedUser: unknown;
+    let eventKeys: string[] = [];
+    let presentAtEvent = true;
+    f.session.subscribe((event) => {
+      if (event.type === 'message_end' && event.message.role === 'user') {
+        observedUser = event.message;
+        eventKeys = Object.keys(event);
+        presentAtEvent = f.manager.getBranch().some((entry) => entry.type === 'message' && entry.message === event.message);
+      }
+    });
+    expect(await f.session.prompt('original')).toBeUndefined();
+    const added = f.manager.getBranch().filter((entry) => !oldIds.has(entry.id));
+    const entry = added.find((item) => item.type === 'message' && item.message === observedUser);
+    expect(eventKeys.sort()).toEqual(['message', 'type']);
+    expect(presentAtEvent).toBe(false);
+    expect(entry).toBeDefined();
+    expect(entry?.parentId).toBe(oldLeaf);
+    expect(entry?.type === 'message' && entry.message.content).toEqual([{ type: 'text', text: 'replacement' }]);
+    const reopened = SessionManager.open(f.manager.getSessionFile()!);
+    expect(reopened.getEntry(entry!.id)).toEqual(entry);
+    expect(reopened.getBranch().map((item) => item.id)).toEqual(f.manager.getBranch().map((item) => item.id));
+    // Object identity is an in-process observation, not a promised public event-to-entry ID mapping.
   } finally { await f.cleanup(); }
 });
 
-it('reports an injected user-message persistence failure rather than a normal completion', async () => {
+it('observes a user append failure, error assistant, state/branch divergence and reopen', async () => {
   const f = await fixture();
   try {
+    f.provider.setResponses([fauxAssistantMessage('baseline')]);
+    await f.session.prompt('baseline');
+    const oldLeaf = f.manager.getLeafId();
+    const events: string[] = [];
     const original = f.manager.appendMessage.bind(f.manager);
     const fault = vi.spyOn(f.manager, 'appendMessage').mockImplementation((message) => {
-      if (message.role === 'user') throw new Error('injected write failure');
+      if (message.role === 'user') { events.push('user_append_failed'); throw new Error('injected append failure'); }
       return original(message);
     });
-    f.provider.setResponses([fauxAssistantMessage('unused')]);
-    const result = await f.agent.send('write fails');
-    expect(result.status).toBe('error');
-    expect(f.manager.getBranch().some((e) => e.type === 'message' && e.message.role === 'user')).toBe(false);
+    f.session.subscribe((event) => {
+      if (event.type === 'message_end') events.push(`message_end:${event.message.role}`);
+      if (event.type === 'agent_end' || event.type === 'agent_settled') events.push(event.type);
+    });
+    const result = await f.session.prompt('write fails');
+    events.push('prompt_resolved');
+    expect(result).toBeUndefined();
+    expect(events).toEqual(['message_end:user', 'user_append_failed', 'message_end:assistant', 'agent_end', 'agent_settled', 'prompt_resolved']);
+    expect(f.session.isIdle).toBe(true);
+    expect(f.session.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('write fails'))).toBe(true);
+    const branch = f.manager.getBranch();
+    expect(branch.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('write fails'))).toBe(false);
+    const failure = branch.at(-1);
+    expect(failure).toMatchObject({ type: 'message', parentId: oldLeaf, message: { role: 'assistant', stopReason: 'error', errorMessage: 'injected append failure' } });
+    expect(f.manager.getLeafId()).toBe(failure?.id);
+    expect(SessionManager.open(f.manager.getSessionFile()!).getBranch()).toEqual(branch);
+    fault.mockRestore();
+    let nextContextUsers: string[] | undefined;
+    f.provider.setResponses([(context) => {
+      nextContextUsers = context.messages.filter((message) => message.role === 'user').map((message) => JSON.stringify(message.content));
+      return fauxAssistantMessage('after failure');
+    }]);
+    await f.session.prompt('next');
+    expect(nextContextUsers).toBeDefined();
+    expect(nextContextUsers?.some((content) => content.includes('next'))).toBe(true);
+    expect(nextContextUsers?.some((content) => content.includes('write fails'))).toBe(false);
+  } finally { await f.cleanup(); }
+});
+
+it('rejects when both the input and failure-assistant persistence attempts fail', async () => {
+  const f = await fixture();
+  try {
+    f.provider.setResponses([fauxAssistantMessage('baseline')]);
+    await f.session.prompt('baseline');
+    const before = f.manager.getBranch();
+    const oldLeaf = f.manager.getLeafId();
+    // Inject before the physical write, after _appendEntry has tentatively advanced its leaf.
+    const internal = f.manager as unknown as { _persist: (entry: { type: string; message?: { role: string } }) => void };
+    const original = internal._persist.bind(internal);
+    const attemptedLeaves: Array<string | null> = [];
+    const fault = vi.spyOn(internal, '_persist').mockImplementation((entry) => {
+      if (entry.type === 'message' && (entry.message?.role === 'user' || entry.message?.role === 'assistant')) {
+        attemptedLeaves.push(f.manager.getLeafId());
+        throw new Error('injected persistence failure');
+      }
+      return original(entry);
+    });
+    const events: string[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === 'message_end') events.push(`message_end:${event.message.role}`);
+      if (event.type === 'agent_end' || event.type === 'agent_settled') events.push(event.type);
+    });
+    await expect(f.session.prompt('write fails twice')).rejects.toThrow('injected persistence failure');
+    expect(events).toEqual(['message_end:user', 'message_end:assistant', 'agent_settled']);
+    expect(attemptedLeaves).toHaveLength(2);
+    expect(attemptedLeaves.every((id) => id !== oldLeaf)).toBe(true);
+    expect(f.manager.getLeafId()).toBe(oldLeaf);
+    expect(f.manager.getBranch()).toEqual(before);
+    expect(SessionManager.open(f.manager.getSessionFile()!).getBranch()).toEqual(before);
+    expect(f.session.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('write fails twice'))).toBe(true);
+    expect(f.session.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'error' });
+    expect(f.session.isIdle).toBe(true);
     fault.mockRestore();
   } finally { await f.cleanup(); }
 });
 
-it('cancels an active stream and can send again in the same session', async () => {
+it('observes a handled input without a normal run or new message entries', async () => {
+  const f = await fixture({ extensions: [(pi) => { pi.on('input', async () => ({ action: 'handled' })); }] });
+  try {
+    const before = f.manager.getEntries();
+    const events: string[] = [];
+    f.session.subscribe((event) => events.push(event.type));
+    expect(await f.session.prompt('handled')).toBeUndefined();
+    expect(events).toEqual([]);
+    expect(f.manager.getEntries()).toEqual(before);
+    expect(f.session.isIdle).toBe(true);
+  } finally { await f.cleanup(); }
+});
+
+it('observes active-stream abort, retained queue and a subsequent prompt on the same session', async () => {
   const f = await fixture();
+  const entered = gate(); const release = gate();
   try {
-    let entered!: () => void; const started = new Promise<void>((r) => { entered = r; });
-    let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
-    f.provider.setResponses([async () => { entered(); await gate; return fauxAssistantMessage('interrupted'); }, fauxAssistantMessage('next answer')]);
-    const send = f.agent.send('first'); await started;
-    const cancel = f.agent.cancel(); release(); await cancel;
-    expect(await send).toMatchObject({ status: 'cancelled' });
-    expect(await f.agent.send('next')).toMatchObject({ status: 'finished', result: 'next answer' });
-    expect(SessionManager.open(f.manager.getSessionFile()!).getBranch().some((e) => e.type === 'message' && e.message.role === 'assistant' && e.message.stopReason === 'aborted')).toBe(true);
-  } finally { await f.cleanup(); }
-});
-
-it('preflight cancel does not cancel a later run held in an input hook', async () => {
-  let entered!: () => void; const started = new Promise<void>((r) => { entered = r; });
-  let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
-  const f = await fixture({ extensions: [(pi) => { pi.on('input', async (event) => { if (event.text === 'held') { entered(); await gate; } return { action: 'continue' }; }); }] });
-  try {
-    f.provider.setResponses([fauxAssistantMessage('after cancel'), fauxAssistantMessage('subsequent')]);
-    const send = f.agent.send('held'); await started;
-    await f.agent.cancel(); release();
-    expect(await send).toMatchObject({ status: 'finished', result: 'after cancel' });
-    expect(await f.agent.send('next')).toMatchObject({ status: 'finished', result: 'subsequent' });
-  } finally { await f.cleanup(); }
-});
-
-it('observes a retry separately from its final send result', async () => {
-  const f = await fixture({ retry: true });
-  try {
-    f.provider.setResponses([fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429 rate limit exceeded' }), fauxAssistantMessage('recovered')]);
-    expect(await f.agent.send('retry')).toMatchObject({ status: 'finished', result: 'recovered' });
-    expect(f.retryEvents).toEqual(['auto_retry_start', 'auto_retry_end']);
-    const reopened = SessionManager.open(f.manager.getSessionFile()!);
-    const entries = reopened.getBranch();
-    expect(entries.some((e) => e.type === 'context_edit')).toBe(true);
-    expect(entries.some((e) => e.type === 'message' && e.message.role === 'assistant' && e.message.stopReason === 'error')).toBe(true);
-    expect(reopened.buildSessionContext().messages.some((message) => message.role === 'assistant' && message.stopReason === 'error')).toBe(false);
-  } finally { await f.cleanup(); }
+    f.provider.setResponses([
+      async () => { entered.release(); await release.promise; return fauxAssistantMessage('interrupted'); },
+      fauxAssistantMessage('next answer'), fauxAssistantMessage('queued answer'),
+    ]);
+    const events: string[] = [];
+    let settledAborted: boolean | undefined;
+    f.session.subscribe((event) => {
+      if (event.type === 'agent_settled') { events.push('agent_settled'); settledAborted = event.aborted; }
+    });
+    const prompt = f.session.prompt('first').then((result) => { events.push('prompt_resolved'); return result; });
+    await entered.promise;
+    expect(f.session.isStreaming).toBe(true);
+    expect(await f.session.followUp('queued')).toBe('queued');
+    const abort = f.session.abort().then(() => { events.push('abort_resolved'); });
+    release.release();
+    await abort;
+    expect(f.session.isIdle).toBe(true);
+    expect(await prompt).toBeUndefined();
+    expect(events[0]).toBe('agent_settled');
+    expect(settledAborted).toBe(true);
+    expect(events).toEqual(expect.arrayContaining(['prompt_resolved', 'abort_resolved']));
+    expect(f.session.getFollowUpMessages()).toEqual(['queued']);
+    const branch = SessionManager.open(f.manager.getSessionFile()!).getBranch();
+    expect(branch.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('first'))).toBe(true);
+    expect(branch.some((entry) => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'aborted')).toBe(true);
+    expect(await f.session.prompt('next')).toBeUndefined();
+    expect(f.session.isIdle).toBe(true);
+    expect(f.session.getFollowUpMessages()).toEqual([]);
+    const after = SessionManager.open(f.manager.getSessionFile()!).getBranch();
+    expect(after.some((entry) => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('queued'))).toBe(true);
+  } finally { release.release(); await f.cleanup(); }
 });

@@ -4,7 +4,7 @@
 
 ## Pi への送信（#1210）
 
-[`AgentBoundary.lean`](AgentBoundary.lean) は send の直列性、保存を伴う完了という候補要求、cancel 要求と結果の分離を述べる。要求は実 Pi の保証ではない。外部接続モデル、根拠と未接続は [BRIDGE](../../BRIDGE.md#pi-との接続面1210) を参照する。
+[`AgentBoundary.lean`](AgentBoundary.lean) は Pi `prompt` 呼出しと Promise の決着を軸に、今回の入力・assistant の論理追記、実再 open、abort 後の idle と二つの queue に関する候補要求を分ける。利用条件や候補要求は Pi の保証ではない。外部観測モデル、部分射影、根拠と未接続は [BRIDGE](../../BRIDGE.md#pi-との接続面1210) を参照する。
 
 ## スレッドを介した対話（#1188 草案）
 
