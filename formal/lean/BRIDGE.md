@@ -27,6 +27,10 @@
 | assistant | 外部入力・スレッドの明示入力、model の tool 送信試行 | 内容整理・送信の判断。watch 取込み、スレッド記録、通知、実行層への相関は未接続。 |
 | Issue conductor | 外部入力の受理・選択と model の進行 | worker・permission・GitHub 等の政策、batch・優先順位と実装への対応は未接続。既存 model send lease と外部試行を同一視しない。 |
 
+初回 report は、元の model が稼働中なら `receiveTool`、終了後なら `accept (.toolResult report)` による後続入力として受理できる。これと、不明を返した後の遅延確定を記録のみに反映する意識的な判断は別である。配送・相関は外側の責務で、到着や処理完了は保証しない。
+
+`requestTool` の成功は `beginAttempt` の成功ではない。新規 `(owner, call)` は保持中の試行と重複しないものを外側が供給する前提であり、試行開始拒否を Agent に返す経路は未モデル化。拒否を正常送信済みとは扱わない。確実な送信前失敗の retry 実行も未モデル化で、禁止や全 tool API の完成を意味しない。
+
 hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。試行 ID の実発行・再起動後の衝突回避、結果の真正な相関、異常結果の実返却と自動操作の分類は実行層の責務として未接続。詳細は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) を参照。
 
 ## #1172 の規則分類（#1180）

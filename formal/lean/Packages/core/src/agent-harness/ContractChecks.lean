@@ -44,6 +44,52 @@ def unknownThenNewCall : Option (AgentState × AttemptState × ToolRequest) := d
       let some (.sendTool next) := m.effects.head? | none
       some (m.state, observed.state, next)
 
+/-- model 終了後に初回不明を受け、後続入力として選択・提示する固定例。 -/
+def firstUnknownAfterFinish : Option (AgentState × AgentState × AttemptState) := do
+  let a ← (stepAgent { owner := 1 } (.accept (.external 7))).toOption
+  let b ← (stepAgent a.state (.select (.external 7))).toOption
+  let c ← (stepAgent b.state .present).toOption
+  let d ← (stepAgent c.state .requestModel).toOption
+  let e ← (stepAgent d.state .modelAccepted).toOption
+  let f ← (stepAgent e.state (.requestTool 11 2 42)).toOption
+  let some (.sendTool request) := f.effects.head? | none
+  let (attempts, _) ← (beginAttempt {} 100 request).toOption
+  let finished ← (stepAgent f.state (.modelFinished (.completed 1))).toOption
+  let observed ← (observeAttempt attempts 100 .unknown).toOption
+  let some report := observed.report | none
+  if (match stepAgent finished.state (.receiveTool report) with
+      | .error .wrongPhase => false | _ => true) then none else do
+    let accepted ← (stepAgent finished.state (.accept (.toolResult report))).toOption
+    let selected ← (stepAgent accepted.state (.select (.toolResult report))).toOption
+    let presented ← (stepAgent selected.state .present).toOption
+    some (accepted.state, presented.state, observed.state)
+
+#guard (do
+  let (accepted, presented, attempts) ← firstUnknownAfterFinish
+  let result ← (observeAttempt attempts 100 .accepted).toOption
+  some (accepted.pending, presented.context.contains (.input (.toolResult ⟨1, 11, 100, .unknown⟩)),
+    result.report)) == some ([.toolResult ⟨1, 11, 100, .unknown⟩], true, none)
+
+/-- 返却済み call の再要求は Agent 側で受理されても、保持済み試行側は拒否する。 -/
+def reusedCallAfterReport : Option Bool := do
+  let a ← (stepAgent { owner := 1 } (.accept (.external 7))).toOption
+  let b ← (stepAgent a.state (.select (.external 7))).toOption
+  let c ← (stepAgent b.state .present).toOption
+  let d ← (stepAgent c.state .requestModel).toOption
+  let e ← (stepAgent d.state .modelAccepted).toOption
+  let first ← (stepAgent e.state (.requestTool 11 2 42)).toOption
+  let some (.sendTool request) := first.effects.head? | none
+  let (attempts, _) ← (beginAttempt {} 100 request).toOption
+  let observed ← (observeAttempt attempts 100 .accepted).toOption
+  let some report := observed.report | none
+  let received ← (stepAgent first.state (.receiveTool report)).toOption
+  let second ← (stepAgent received.state (.requestTool 11 2 42)).toOption
+  let some (.sendTool repeated) := second.effects.head? | none
+  some (repeated == request && second.state.outstanding == [11] &&
+    match beginAttempt observed.state 101 repeated with | .error .duplicateCall => true | _ => false)
+
+#guard reusedCallAfterReport == some true
+
 /-- 例で作った不明試行と、同内容の新しい tool 呼出。 -/
 def unknownExample : Option (AttemptState × ToolRequest) := do
   let (_, attempts, request) ← unknownThenNewCall

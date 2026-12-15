@@ -47,9 +47,13 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 
 ### model send と外部試行
 
-`requestModel` の effect と `modelAccepted` / `modelRejected`、`modelFinished` は model 側の段階。`requestTool` が出す外部要求に対し、呼出側が新しい ID を渡して `beginAttempt` し、`observeAttempt` が受付成功・確実な失敗・不明を記録する。初回の結果は owner・call・attempt を含む report として返す。実送信・結果分類・report の配送は外側の責務であり、model send lease と外部試行 ID は別である。
+`requestModel` の effect と `modelAccepted` / `modelRejected`、`modelFinished` は model 側の段階。`requestTool` が出す外部要求に対し、呼出側が新しい ID を渡して `beginAttempt` し、`observeAttempt` が受付成功・確実な失敗・不明を記録する。初回の結果は owner・call・attempt を含む report として返す。
 
-不明試行の `checkReplay` は禁止を返し、保持中の同じ call は別 ID でも `beginAttempt` できない。実際の自動操作を同一試行と正しく分類する責務は実行層に残り、内容の一致で新規 call を拒否しない。新しい判断による別 call は同内容でも拒否しない。遅延した確定根拠は元試行だけを更新し、report・送信・取消しを発生させない。存在しない ID は拒否し、既知結果への重複・矛盾はこのモデルでは拒否する（診断や保管は未決）。`beginAttempt` は新規 tool 呼出の入口で、明確な送信前失敗の retry 実行は未モデル化。政策を禁止または決定した意味ではない。
+元の model が稼働中で call が未返却なら、外側は report を `receiveTool` に渡せる。model が初回結果より先に終了すると未返却 call は進行状態から消えるが、試行記録は残る。その後に初めて受け取った不明または確定の report は、外側が `accept (.toolResult report)` に渡すことで後続入力として受理できる。これは既に不明を返した後の遅延確定とは別である。実送信・結果分類・試行との相関・report の配送は外側の責務であり、結果の到着や後続入力の処理完了は保証しない。model send lease と外部試行 ID は別である。
+
+`requestTool` は現在の未返却 call との重複だけを検査し、成功しても外部試行の開始成功を意味しない。新規 `(owner, call)` が保持中の試行と重複しないことは外側の前提であり、`beginAttempt` は重複を拒否する。例えば `receiveTool` 後に同じ call を再要求すると、Agent 側は受け付けても試行側は拒否する。開始拒否を Agent に返す経路は未モデル化であり、拒否を正常送信済みと扱わない。
+
+不明試行の `checkReplay` は禁止を返し、保持中の同じ call は別 ID でも `beginAttempt` できない。実際の自動操作を同一試行と正しく分類する責務は実行層に残り、内容の一致で新規 call を拒否しない。新しい判断による別 call は同内容でも拒否しない。不明を既に返した後の遅延確定は元試行だけを更新し、Agent への追加 report・送信・取消しを発生させない。これは意識的な設計判断である。存在しない ID は拒否し、既知結果への重複・矛盾はこのモデルでは拒否する（診断や保管は未決）。`beginAttempt` は新規 tool 呼出の入口で、明確な送信前失敗の retry 実行は未モデル化。政策を禁止または決定した意味ではなく、この入口が全 tool API を完成させるものでもない。
 
 `AttemptState` は process 内の抽象記録。保持中の ID と owner / call の重複は拒否するが、実際の ID 発行、記録上限・失敗・欠落、再起動後の衝突回避、結果の到着・回収は未接続。レコード欠落を未送信や未適用の証拠にしない。`AgentState` が別の判断へ進んでも試行状態は保持されるが、実行層が正しい instance と ID を渡すことは仮定である。#1193 の旧 client、非同期取消し、記録の詳細、実装着手範囲はここで決定しない。
 
