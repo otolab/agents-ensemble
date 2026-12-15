@@ -290,6 +290,7 @@ it('observes active-stream abort, retained queue and a subsequent prompt on the 
     await abort;
     expect(f.session.isIdle).toBe(true);
     expect(await prompt).toBeUndefined();
+    expect(f.session.isIdle).toBe(true);
     expect(events[0]).toBe('agent_settled');
     expect(settledAborted).toBe(true);
     expect(events).toEqual(expect.arrayContaining(['prompt_resolved', 'abort_resolved']));

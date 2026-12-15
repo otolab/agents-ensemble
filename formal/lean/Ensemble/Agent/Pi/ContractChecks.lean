@@ -29,8 +29,8 @@ def normalTrace : List Event := [
   .entryAdded input, .liveAdded ⟨11, .assistant .stop⟩,
   .publicEvent (.messageEnd ⟨11, .assistant .stop⟩) none, .entryAdded answer,
   .publicEvent (.agentEnd false) none, .chainObserved [5, 10, 11],
-  .reopenObserved (.read [5, 10, 11]), .idleObserved true,
-  .publicEvent (.agentSettled false) (some 1), .promptResolved 1]
+  .reopenObserved (.read [5, 10, 11]),
+  .publicEvent (.agentSettled false) (some 1), .promptResolved 1, .idleObserved true]
 
 /-- 通常例の下部状態。 -/
 def normal : State := observeTrace {} normalTrace
@@ -47,6 +47,12 @@ def normalView := project normal 1 controlled
 #guard normal.live.length == 2
 #guard normal.projection == []
 
+/-- user の messageEnd 直後、対応する entryAdded より前の途中観測。 -/
+def beforeUserAppend : State := observeTrace {} (normalTrace.take 5)
+#guard beforeUserAppend.publicEvents.contains (.messageEnd ⟨10, .user⟩)
+#guard !(beforeUserAppend.raw.map Entry.id).contains 10
+#guard beforeUserAppend.live.contains ⟨10, .user⟩
+
 /-- 通常例を上部条件に渡す view。 -/
 def normalUpper : View := normalView.getD
   ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
@@ -61,6 +67,28 @@ theorem normalMeetsReadback : Q1Readback normalUpper := by
   intro _ _
   change 10 ∈ [5, 10, 11] ∧ 11 ∈ [5, 10, 11]
   decide
+
+/-- 各呼出し、決着、既知の run 開始は古い idle 観測を無効にする。 -/
+def idleInvalidators : List Event := [
+  .promptCall 2, .promptResolved 1, .promptRejected 1,
+  .abortCall [1], .abortResolved [1], .abortRejected [1], .publicEvent .agentStart none]
+#guard idleInvalidators.all (fun e => (observe normal e).idle == none)
+
+/-- 通常例の settled 後・prompt 決着前にだけ idle を観測した有限列。 -/
+def staleQ1 : State := observeTrace {} ((normalTrace.take (normalTrace.length - 2)) ++
+  [.idleObserved true, .promptResolved 1])
+
+/-- 決着前の idle を新たな決着の後に持ち越さない。 -/
+def staleQ1View : View := (project staleQ1 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+#guard staleQ1View.idle == none
+
+/-- 他の通常観測が揃っても、古い idle は Q1 を満たさない。 -/
+theorem staleIdleDoesNotMeetQ1 : ¬ Q1ControlledResolve staleQ1View := by
+  intro h
+  have h' := (h rfl rfl).2.1
+  change none = some true at h'
+  contradiction
 
 /-- raw が同じでも、再 open を観測しなければ readback にはならない。 -/
 def noReadback : State := { normal with reopen := .unobserved }
@@ -90,7 +118,7 @@ def unknownState : State := observeTrace {} [
 完全な選択 chain と不在の根拠はこの限定 fixture に関する ghost 仮定である。 -/
 def handled : State := observeTrace {} [
   .promptCall 1, .disposition 1 .handled, .chainObserved [],
-  .assess 1 true true, .idleObserved true, .promptResolved 1]
+  .assess 1 true true, .promptResolved 1, .idleObserved true]
 
 /-- handled の下部観測を射影した上部 view。 -/
 def handledView : View := (project handled 1 controlled).getD
@@ -124,7 +152,7 @@ def appendFailure : State := observeTrace {} [
   .publicEvent (.messageEnd ⟨10, .user⟩) none, .appendFailed,
   .liveAdded ⟨12, .assistant .error⟩, .entryAdded errorEntry,
   .chainObserved [5, 12], .assess 1 true true, .reopenObserved (.read [5, 12]),
-  .idleObserved true, .publicEvent (.agentSettled false) (some 1), .promptResolved 1]
+  .publicEvent (.agentSettled false) (some 1), .promptResolved 1, .idleObserved true]
 #guard appendFailure.live.contains ⟨10, .user⟩
 #guard !(appendFailure.raw.map Entry.id).contains 10
 #guard (project appendFailure 1 controlled).map (·.currentInput) == some .absentOnChain
@@ -133,14 +161,14 @@ def appendFailure : State := observeTrace {} [
 /-- abort 中の assistant と、その外部帰属根拠。 -/
 def abortedEntry : Entry := ⟨13, some 10, .assistant .aborted, .current 1⟩
 
-/-- active stream の abort probe に対応する観測列。queue は明示観測まで変えない。 -/
+/-- active stream の abort probe を要約した有限列。ID と対象は外部相関の ghost。
+二つの決着の順序は一例であり probe の相互順序を主張しない。queue と再 open は両決着後。 -/
 def abortTrace : List Event := [
-  .entryAdded prior, .promptCall 1, .entryAdded input, .followUpCall 20,
-  .queuesObserved [] [20], .abortCall, .liveAdded ⟨13, .assistant .aborted⟩,
-  .entryAdded abortedEntry, .chainObserved [5, 10, 13],
-  .reopenObserved (.read [5, 10, 13]), .publicEvent (.agentEnd false) none,
-  .idleObserved true, .publicEvent (.agentSettled true) (some 1),
-  .promptResolved 1, .abortResolved]
+  .promptCall 1, .entryAdded { input with parent := none }, .followUpCall 20,
+  .abortCall [1], .liveAdded ⟨13, .assistant .aborted⟩, .entryAdded abortedEntry,
+  .publicEvent (.agentSettled true) (some 1), .promptResolved 1, .abortResolved [1],
+  .idleObserved true, .queuesObserved [] [20], .chainObserved [10, 13],
+  .reopenObserved (.read [10, 13])]
 
 /-- abort 例の射影。Promise の相互順序を一般化しない。 -/
 def abortView : View := (project (observeTrace {} abortTrace) 1 controlled).getD
@@ -148,6 +176,55 @@ def abortView : View := (project (observeTrace {} abortTrace) 1 controlled).getD
 #guard abortView.followUp == [20]
 #guard abortView.currentInput == .present 10
 #guard abortView.currentAssistant == .present 13
+#guard abortView.idle == some true
+#guard abortView.abort == some .resolved
+
+/-- 対象に相関した abort と prompt の両決着をこの有限例で確認できる。 -/
+theorem abortBothAwaited : BothAwaited abortView := ⟨rfl, Or.inl rfl⟩
+
+/-- 相関済みの両決着と、その後の idle 観測をこの有限例で確認できる。 -/
+theorem abortMeetsQ2Idle : Q2AwaitedIsIdle abortView := by
+  intro _
+  rfl
+
+/-- 対象 prompt と abort の両決着前に読んだ idle は Q2 の材料に残らない。 -/
+def staleQ2 : State := observeTrace {} [
+  .promptCall 1, .abortCall [1], .idleObserved true, .promptResolved 1, .abortResolved [1]]
+/-- 古い idle を含む例を上部に射影する。 -/
+def staleQ2View : View := (project staleQ2 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+#guard staleQ2View.idle == none
+-- いずれの決着順でも、最初の決着後・最後の決着前の idle は無効になる。
+#guard (observeTrace {} [.promptCall 1, .abortCall [1], .promptResolved 1,
+  .idleObserved true, .abortResolved [1]]).idle == none
+#guard (observeTrace {} [.promptCall 1, .abortCall [1], .abortResolved [1],
+  .idleObserved true, .promptResolved 1]).idle == none
+
+/-- 両決着しても、決着前の idle 観測は Q2 を満たさない。 -/
+theorem staleIdleDoesNotMeetQ2 : ¬ Q2AwaitedIsIdle staleQ2View := by
+  intro h
+  have h' := h ⟨rfl, Or.inl rfl⟩
+  change none = some true at h'
+  contradiction
+
+/-- abort の対象が別 call の場合、session の直近 abort は call 1 に射影されない。 -/
+def unrelatedAbort : State := observeTrace {} [
+  .promptCall 1, .promptCall 2, .abortCall [2], .abortResolved [2],
+  .promptResolved 1, .promptResolved 2, .idleObserved true]
+/-- 未相関 call 1 の view。 -/
+def unrelatedView : View := (project unrelatedAbort 1 controlled).getD
+  ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
+#guard unrelatedAbort.abort == some .resolved
+#guard unrelatedView.abort == none
+#guard (project unrelatedAbort 2 controlled).map (·.abort) == some (some .resolved)
+#guard (project (observeTrace {} [.promptCall 1, .abortCall [], .abortResolved []]) 1 controlled).map (·.abort) == some none
+
+/-- 未相関の session abort は対象 call の BothAwaited を満たさない。 -/
+theorem unrelatedAbortNotBothAwaited : ¬ BothAwaited unrelatedView := by
+  intro h
+  have h' := h.1
+  change (none : Option Ensemble.Flow.AgentBoundary.PromiseState) = some .resolved at h'
+  contradiction
 
 /-- 両 Promise を await した例でも queue が空とは限らない。 -/
 theorem abortDoesNotImplyEmptyQueue : ¬ Q2AwaitedQueuesEmpty abortView := by

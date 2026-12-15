@@ -79,10 +79,12 @@ inductive Reopen where
   deriving DecidableEq, BEq, Repr
 
 /-- 一つの prompt 呼出し。baseline は呼出し時の raw entry ID の写し。
+abortForCall は外部でこの call に相関した abort の観測であり、停止完了を意味しない。
 complete は選択 chain 上の帰属を判定できるという外部根拠で、自動的に true にならない。 -/
 structure Call where
   id : Nat
   promise : PromiseState := .pending
+  abortForCall : Option PromiseState := none
   baseline : List Nat := []
   disposition : Disposition := .unknown
   settledObserved : Bool := false
@@ -92,7 +94,8 @@ structure Call where
 
 /-- 一 session の観測。raw、leaf、選択 chain、projection、再 open は各々別入力。
 queue の値は抽象メッセージ key であり entry ID とは限らない。abort は session 単位の
-直近観測であり、対象 prompt との相関は利用側の別途の根拠を要する。 -/
+直近観測で、個々の call への相関は Call.abortForCall に分ける。idle は最後の既知の
+prompt / abort 呼出し・決着・agentStart より後の観測値であり、未観測の変化は扱わない。 -/
 structure State where
   calls : List Call := []
   abort : Option PromiseState := none
@@ -112,13 +115,15 @@ structure State where
 def updateCall (calls : List Call) (id : Nat) (f : Call → Call) : List Call :=
   calls.map fun c => if c.id == id then f c else c
 
-/-- 下部の操作・観測。`assess` や public event への call ID は ghost の対応根拠であり、
-Pi が提供する event ではない。raw / live / queue / reopen は独立に観測する。 -/
+/-- 下部の操作・観測。`assess`、public event の call ID と abort の targets は外部の
+対応根拠を表す ghost で、Pi の公開 ID ではない。abort の呼出しと決着の targets の整合や
+重複 abort の識別は検証しない。空の targets は未相関を表す。raw / live / queue /
+reopen は独立に観測する。 -/
 inductive Event where
   | promptCall (id : Nat)
   | promptResolved (id : Nat) | promptRejected (id : Nat)
   | disposition (id : Nat) (value : Disposition)
-  | abortCall | abortResolved | abortRejected
+  | abortCall (targets : List Nat) | abortResolved (targets : List Nat) | abortRejected (targets : List Nat)
   | idleObserved (value : Bool)
   | publicEvent (event : PublicEvent) (settledCall : Option Nat)
   | liveAdded (message : Message)
@@ -132,26 +137,36 @@ inductive Event where
   | assess (id : Nat) (inputComplete assistantComplete : Bool)
   deriving DecidableEq, BEq, Repr
 
+/-- 相関根拠が与えられた call だけに abort の Promise 観測を反映する。 -/
+def updateAbortTargets (calls : List Call) (targets : List Nat) (promise : PromiseState) : List Call :=
+  calls.map fun c => if targets.contains c.id then { c with abortForCall := some promise } else c
+
 /-- 一観測を反映する部分 reducer。許される全 trace の仕様ではない。
 特に settle、abort return、raw append、reopen の各事象は互いを暗黙に発生させない。 -/
 def observe (s : State) : Event → State
   | .promptCall id =>
-      { s with calls := s.calls ++ [{ id := id, baseline := s.raw.map Entry.id }] }
+      { s with idle := none, calls := s.calls ++ [{ id := id, baseline := s.raw.map Entry.id }] }
   | .promptResolved id =>
-      { s with calls := updateCall s.calls id fun c => { c with promise := .resolved } }
+      { s with idle := none, calls := updateCall s.calls id fun c => { c with promise := .resolved } }
   | .promptRejected id =>
-      { s with calls := updateCall s.calls id fun c => { c with promise := .rejected } }
+      { s with idle := none, calls := updateCall s.calls id fun c => { c with promise := .rejected } }
   | .disposition id value =>
       { s with calls := updateCall s.calls id fun c => { c with disposition := value } }
-  | .abortCall => { s with abort := some .pending }
-  | .abortResolved => { s with abort := some .resolved }
-  | .abortRejected => { s with abort := some .rejected }
+  | .abortCall targets =>
+      { s with idle := none, abort := some .pending, calls := updateAbortTargets s.calls targets .pending }
+  | .abortResolved targets =>
+      { s with idle := none, abort := some .resolved, calls := updateAbortTargets s.calls targets .resolved }
+  | .abortRejected targets =>
+      { s with idle := none, abort := some .rejected, calls := updateAbortTargets s.calls targets .rejected }
   | .idleObserved value => { s with idle := some value }
   | .publicEvent event settledCall =>
       let calls := match event, settledCall with
         | .agentSettled _, some id => updateCall s.calls id fun c => { c with settledObserved := true }
         | _, _ => s.calls
-      { s with calls := calls, publicEvents := s.publicEvents ++ [event] }
+      let idle := match event with
+        | .agentStart => none
+        | _ => s.idle
+      { s with calls := calls, idle := idle, publicEvents := s.publicEvents ++ [event] }
   | .liveAdded message => { s with live := s.live ++ [message] }
   | .entryAdded entry => { s with raw := s.raw ++ [entry], leaf := some entry.id }
   | .appendFailed => s

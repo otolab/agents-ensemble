@@ -33,7 +33,8 @@ def eligible (call : Call) (chain : List Nat) (wanted : Wanted) (entry : Entry) 
 
 /-- 選択 chain と明示された帰属根拠から今回の entry を射影する。
 存在は current の外部根拠を要する。不在は完全性の外部根拠と unknown 帰属の不在を要し、
-それ以外は unknown。ID 差分や本文・役割だけで今回の帰属を決めない。 -/
+それ以外は unknown。ID 差分や本文・役割だけで今回の帰属を決めない。assistant は raw 中の
+最初の相関済み entry を選び、最終応答や成功応答を選択するものではない。 -/
 def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
     Ensemble.Flow.AgentBoundary.Evidence :=
   match s.selectedChain with
@@ -46,7 +47,8 @@ def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
           then .absentOnChain else .unknown
 
 /-- Pi の観測状態から指定 call の上部 view を作る。call がなければ none。
-reopen は実観測のみを移し、未観測と失敗は上部で none にまとめる。利用条件は外から渡す。 -/
+abort は当該 call への外部相関根拠のみを移す。reopen は実観測のみを移し、未観測と失敗は
+上部で none にまとめる。利用条件は外から渡す。 -/
 def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditions) :
     Option Ensemble.Flow.AgentBoundary.View := do
   let call ← s.calls.find? fun c => c.id == id
@@ -56,7 +58,7 @@ def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditi
   return {
     callId := id
     prompt := projectPromise call.promise
-    abort := s.abort.map projectPromise
+    abort := call.abortForCall.map projectPromise
     idle := s.idle
     settledForCall := call.settledObserved
     currentInput := evidence s call .input call.inputComplete

@@ -16,9 +16,11 @@
 | **Q0**: `prompt` resolve なら今回の入力と assistant が追記済みか | `prompt(): Promise<void>`。`_preparePrompt` で input handled なら run に進まず return。副作用のない handled 直接例では resolve・イベントなし・entry 不変。 | 無条件には **成り立たない**。assistant entry の存在も成功本文を意味しない。`handledDoesNotMeetQ0` はこの観測と限定 fixture の不在根拠を下部 trace に与えた例であり、Pi 全域の証明ではない。 |
 | **Q1**: 通常利用で resolve 後に settled・idle・今回の論理追記を確認できるか | 通常直接例では `agent_end → agent_settled → resolve`、settled 内で idle、実再 open に user / assistant。retry 例は複数 `agent_end` の後に settled・resolve。 | 直列利用、listener 内 prompt 回避、注入・branch・extension・writer の条件**だけ**では導けない。handled、書込み失敗、通知妨害等がある。settled の対象相関、idle と current entry の根拠を別に観測する必要がある。`Q1ControlledResolve` は候補要求。 |
 | **Q1 readback**: 今回の二 entry を再 open で確認できるか | 通常直接例では file-backed manager を再 open し、branch ID を比較。`SessionManager._persist` は会話開始時に同期書込み、以後 `appendFileSync`。 | `Reopen.read` は実読み直しの別観測。raw から再 open を自動生成しない。実在ファイルの再読と fsync・電源断後の durability は別。 |
-| **Q2**: abort 後の対象 prompt・idle・履歴・queue はどうなるか | `AgentSession.abort` は retry / compaction / branch summary / core agent を abort し `waitForIdle` を待つ。active-stream 直接例では abort と prompt が resolve、idle、user と aborted assistant が残り、followUp が残った。 | 両 Promise を await すること自体は利用条件で、外部副作用の巻戻しや全タイミングの停止保証ではない。モデル内の abort は session の直近観測で、対象 prompt との相関は外部根拠を要する。queue 空は導けず、abort と元 prompt の相互決着順も一般化しない。独立 `executeBash` は `abortBash` が別。 |
+| **Q2**: abort 後の対象 prompt・idle・履歴・queue はどうなるか | `AgentSession.abort` は retry / compaction / branch summary / core agent を abort し `waitForIdle` を待つ。active-stream 直接例では両 Promise の await 後に idle、再 open に user と aborted assistant、followUp が残ることを確認。 | 両 Promise の決着自体は停止や副作用の巻戻しを保証しない。対象 call との abort 相関は外部根拠を要する。queue 空は導けず、abort と元 prompt の相互決着順も一般化しない。独立 `executeBash` は `abortBash` が別。 |
 
 `UseConditions` は直列 call、listener 内 prompt 回避、並行注入・branch 移動の抑制、既知 extension、排他的 writer という**利用側の候補前提**であり、Pi や既存 harness 全経路の保証ではない。`Q1` の結論を真にする仮定ではない。listener は同期呼出しで、例外は後続の観測や追記を妨げ得る。settled event は呼出し ID を持たず、`settledForCall` は外部で相関できた場合の ghost である。
+
+`idle` は最後の既知の prompt / abort 呼出し、resolve / reject、または `agentStart` より後の観測だけを保持し、それらの事象で `none` にする。対象と相関した両 Promise の決着後に新たな idle 観測がなければ Q2 の idle は確認できない。未観測の変化、通知欠落、現在時刻の全域状態は保証しない。queue は直近 snapshot または未観測時の初期値 `[]` のままで、この view は観測自体や決着後に取得されたことを自動保証しない。Q2 の queue を決着後の観測として読むには、別途その時点の根拠が要る。
 
 ### Pi との局所対応
 
@@ -30,14 +32,14 @@
 | `Agent.processEvents` / `AgentSession._handleAgentEvent` | `liveAdded`、`PublicEvent.messageEnd`、`entryAdded` を別段 | core は live に push、extension と public listener に通知後 `appendMessage`。public message_end は保存成功の通知ではない。listener が返す Promise は await しない。 |
 | `SessionManager.appendMessage` / `_appendEntry` / `getBranch` | `Entry` の ID / parent / kind、`raw` / `leaf` / `selectedChain` | memory entry と file を区別。append 失敗時の memory rollback は部分的な physical write の原子性ではない。branch と ID は Pi の invocation ID ではない。 |
 | `buildSessionProjection` / `SessionManager.open` | `projectionObserved` / `reopenObserved` | projection、実再 open、raw は独立の外部観測。再 open failure と未実施は下部では別。 |
-| `abort` / `waitForIdle` / `isIdle` | `abortCall` / 決着、`idleObserved` | abort return は prompt の決着、assistant stopReason、queue や履歴の消去を発生させない。`isIdle` は独立 bash を含まない。 |
+| `abort` / `waitForIdle` / `isIdle` | `abortCall` / 決着、call ごとの `abortForCall`、`idleObserved` | abort の対象 `targets` は外部相関 ghost で Pi 公開 ID ではない。呼出しと決着の targets の整合や重複 abort の識別は検証しない。相関・abort return は prompt の決着、stopReason / settled の aborted、全停止、queue や履歴の消去を意味しない。未相関なら `BothAwaited` は成立せず、Q2 の含意が空虚に真でも idle の確認にはならない。`isIdle` は独立 bash を含まない。 |
 | `steer` / `followUp`、core `PendingMessageQueue` / `runLoop` | 操作と `queuesObserved`、二つの queue | hook が handled なら queue されない。idle の直接呼出しは通常 queue するだけで run を開始しない。FIFO の drain は `one-at-a-time` / `all`；steering は開始時や turn / tool 後、followUp は通常停止直前。error / abort / clear / concurrent enqueue で最終配送を仮定しない。 |
 | `_prepareRetry` / `_checkCompaction` / `_runAutoCompaction` | `RetryEvent` / `CompactionEvent`、projection | 失敗 assistant は raw に残り context edit で projection から除外され得る。overflow は compaction 後 continue、threshold は完了応答を再試行しない。compaction failure、retry event と prompt reject は同義ではない。詳細 payload・全経路は省略。 |
 | `agent_end` / `agent_settled` / stopReason | `PublicEvent`、`StopReason`、Promise と idle を独立に保持 | `agent_end` は一つの core loop の終わりで session の settle ではない。stopReason `error` / `aborted` は Promise reject ではない。tool の start / end は Pi の観測で、tool 成功や副作用停止を保証しない。 |
 
 ### 今回の entry の相関と部分射影
 
-`Call.baseline` は call 時の raw ID、`Entry.origin` は `current callId` / `other` / `unknown` の外部根拠である。callId と live message key は観測側の ghost で Pi API 値ではない。`evidence` は指定 chain に含まれ baseline にない、kind が対応し `current` の根拠を持つ entry を `present` とする。`absentOnChain` は **明示された完全性根拠**があり、同 kind の未相関 entry がない場合のみ。そうでなければ `unknown`。ID 差分、役割、順序、本文の一致だけから帰属を確定しない。chain / ID の妥当性、一意性、帰属・完全性の供給は未接続。`project` は call が見つからなければ none、実再 open の成功以外を上部では none にまとめる。reopen の観測時点とその後の変更にも注意する。
+`Call.baseline` は call 時の raw ID、`Entry.origin` は `current callId` / `other` / `unknown` の外部根拠である。callId と live message key は観測側の ghost で Pi API 値ではない。`evidence` は指定 chain に含まれ baseline にない、kind が対応し `current` の根拠を持つ entry を `present` とする。`absentOnChain` は **明示された完全性根拠**があり、同 kind の未相関 entry がない場合のみ。そうでなければ `unknown`。assistant は raw で最初に相関した entry を選び、最終・成功応答の選択ではない。ID 差分、役割、順序、本文の一致だけから帰属を確定しない。chain / ID の妥当性、一意性、帰属・完全性の供給は未接続。`project` は call が見つからなければ none、実再 open の成功以外を上部では none にまとめる。reopen の観測時点とその後の変更にも注意する。
 
 ### 直接 probe と有限 trace
 
@@ -48,11 +50,11 @@
 | 通常 prompt・再 open・直後の次 prompt | `normalTrace` / `normalMeetsQ1` / `normalMeetsReadback` | 具体的な観測と仮定を射影した有限例。利用条件だけの一般保証ではない。`noReadbackDoesNotMeetQ1` は再 open 観測を除いたモデル内比較。 |
 | handled input | `handled` / `handledDoesNotMeetQ0` / `controlledHandledDoesNotMeetQ1` | 副作用なし extension の fresh session、完全な観測と不在根拠の下での例。 |
 | user append failure | `appendFailure` | user が live のみに残り、error assistant が raw に残る。次の prompt の faux provider context では失敗 user を含まなかった限定例；これは永続的な除外の保証ではない。 |
-| active stream abort / followUp | `abortTrace` / `abortDoesNotImplyEmptyQueue` | 両 Promise 決着と idle を観測しても queue は残った。片方の決着をもう片方から推論しない。 |
+| active stream abort / followUp | `abortTrace` / `abortDoesNotImplyEmptyQueue` | 両 Promise の await 後に idle と queue を観測し、実再 open も行う。有限列は決着順の一例で、Promise の実際の相互決着順を主張しない。 |
 | message replacement、deferred prompt、retry、双方の persistence 失敗 | Pi 直接 probe と静的根拠 | public event と entry の相関、listener 内 prompt の早い resolve、retry、resolve / reject と live / raw の分離を観測。各々すべての競合や例外の一般化ではない。 |
 | `pi-length-recovery.test.ts` | Pi-only 既存例 | compaction failure、context edit、次の prompt と再 open の限定観測。全 compaction を網羅しない。 |
 
-さらに `unknownState` は未相関の raw 差分から今回の入力を確認しないモデル内検査であり、probe の実行結果ではない。`normalTrace` / `abortTrace` の ghost 相関、選択 chain、利用条件は検査用に与えたもので、これらの供給や実 trace の全順序を証明しない。
+`beforeUserAppend` は messageEnd 直後の raw 未追記の途中 guard。`staleIdleDoesNotMeetQ1` / `staleIdleDoesNotMeetQ2` は古い idle を使えない有限例、`unrelatedAbortNotBothAwaited` は別 call の abort を相関しない有限例である。これらと `unknownState` はモデル内検査であり、一般の Pi trace の到達性を証明しない。`normalTrace` / `abortTrace` の ghost 相関、選択 chain、利用条件は検査用に与えたもので、これらの供給や実 trace の全順序を証明しない。
 
 既存 DispatchRecovery の「入力を LLM 処理前に session log に記録し、cancel は LLM 処理だけを止める」前提は、handled・append failure と Pi abort の対象から**未接続**。既存モデルの変更、A/B 裁定、リスク受容は行わない（[従来の判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7722547586)）。実 provider、listener 妨害の全種類、run 前 abort、非協力 tool、物理部分 write、crash durability、一般的な上下 refinement は未検証。
 
