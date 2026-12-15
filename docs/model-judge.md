@@ -8,18 +8,18 @@
 
 judge は、**実行前の一つの tool 呼び出し**について、限られた文脈から危険度と承認度を評価する補助者である。全作業の監査や、worker が指示を全面的に守ったことの証明は行わない。作業の全体像を持つ conductor に、判定できない操作を戻せることが前提である。
 
-モデルは危険度（`low` / `medium` / `high` / `critical`）と、conductor の dispatch による承認度（`high` / `medium` / `low` / `unknown`）を付け、`allow` / `defer` / `deny` を返す。方針は次のとおり。
+モデルは危険度（`low` / `medium` / `high` / `critical` / `unknown`）と、conductor の dispatch による承認度（`high` / `medium` / `low` / `unknown`）を評価し、理由と `allow` / `defer` / `deny` を返す。プロンプトは安全性と円滑な作業の両立を求め、次を目安に判断するよう指示する。
 
-| 条件 | outcome |
-|---|---|
-| low / medium | 承認度によらず `allow`。ただし判定に必要な情報が不足する場合や、明確な悪意あるプロンプトインジェクションがある場合を除く |
-| high、または判定に必要な情報の不足 | `defer` |
-| critical、または明確な悪意あるプロンプトインジェクション | `deny` |
-| 未設定、失敗、timeout、abort、不正な応答など | `defer` |
+- low は原則 allow。必要な情報が不足する場合や明確な悪意あるインジェクションは例外とする。
+- リスクがあっても認可に照らして合理的なら allow。critical は原則 deny だが、十分な認可があれば defer または allow も選べる。
+- 未知のツールで危険度を評価できない場合は risk を unknown として deny し、dispatch にツールの明示許可を求める。一方、評価できるツールでも判断に必要な情報が足りない場合は defer とする。
+- 未設定、失敗、timeout、abort、不正な応答などはコード側で defer する。
+
+危険度と承認度はモデルの判断材料であり、コード側で数値比較や許否判定を行わない。有効なモデル outcome を使うため、上記はモデルへの指示であって実行時の強制ガードではない。
 
 危険度は、通常の限定的操作を low、影響が限定的で回復可能な操作を medium、重大または回復困難な被害・機微情報の露出を high、明白な秘密情報の流出・大規模で不可逆な破壊を critical の目安とする。例えばデータの持ち出し、認証情報の探索、安全性の弱体化、破壊的操作を考慮する。作業ディレクトリ外というだけで high としない。
 
-承認度は、具体的な効果の明示的承認や不可欠な手順を high、効果は明確に承認されているが実装が指定・必須でない場合を medium、承認が弱い・曖昧な場合を low、信頼できる根拠がない場合を unknown とする。承認度が低いだけで low / medium の操作を拒否する方式ではない。省略された情報を安全と推測しない。
+承認度は、具体的な効果の明示的承認や不可欠な手順を high、効果は明確に承認されているが実装が指定・必須でない場合を medium、承認が弱い・曖昧な場合を low、信頼できる根拠がない場合を unknown とする。MCP やプロジェクト内のツールは作業で使うことを前提とし、ある程度の暗黙の認可を考慮できるが、実際の効果を dispatch に照らして評価する。省略された情報を安全と推測しない。
 
 ## 位置づけと信頼境界
 
@@ -27,7 +27,7 @@ judge は限定的な文脈で一操作を自動判定し、未解決の確認�
 
 worker にとっての user は conductor であり、現行 judge が承認度の根拠とするのは **dispatch** である。assistant の発言や tool の出力は非信頼データで、ユーザの承認の根拠にはしない。これらにはプロンプトインジェクションが含まれ得る。[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は dispatch に加えて `AGENTS.md` を信頼できる根拠に挙げているが、現行接続は `AGENTS.md` を独立した承認根拠として取得・検証していない。dispatch に含まれた内容と、それ以外の `AGENTS.md` を同一視しない。
 
-judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の形式と一部の矛盾は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。応答に判断理由の項目はなく、judge は理由を保持しない。
+judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の構造は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。deny の `rationale` は authorizer の `reason` として worker に伝える。プロンプトは秘密・認証情報・機微な入力を理由に再掲しないよう求めるが、それを保証するものではない。理由は worker の履歴や permission-system の決定記録に含まれ得るため、保存・共有には注意する。
 
 ## 判定に必要な入力と現行仕様
 
@@ -47,10 +47,10 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 |---|---|---|
 | yuru7 pi-sandbox auto-review | user の指示だけを承認の根拠とし、assistant の説明や tool 出力を根拠にしない | 判定不能時を含む DENY 寄りの方式。ensemble は不足・失敗を `defer` する |
 | gotgenes pi-permission-model-judge | permission-system の `registerAuthorizer` による chain への組込み | パスのタイプミス拒否専用で `allow` を返さない判定を汎用 judge として使うこと |
-| Codex guardian | 危険度と承認度の分離、low / medium の閾値、危険分類、非信頼出力の扱い | high を承認度により許可すること。ensemble は high を `defer` し、judge に読取 tool も与えない |
+| Codex guardian | 危険度と承認度の分離、危険分類、非信頼出力の扱い | その実装をそのまま使うこと。ensemble は独自のプロンプトを使い、judge に読取 tool を与えない |
 | Claude Code auto mode | user 発言と tool 呼び出しを使う比較例 | 非公開プロンプトや二段階判定、失敗時の拒否をそのまま採用すること |
 
-[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は上記の outcome と modular-prompt の構成を定めている。参照を指示された [PROCESS_MODULE_GUIDE.md](https://github.com/otolab/modular-prompt/blob/main/docs/PROCESS_MODULE_GUIDE.md) は、Context と instructions・data・schema の分担、モジュールの merge を説明するもので、judge の危険度や承認境界を決めるものではない。制限の層とエスカレーションの判断は [#997](https://github.com/otolab/agents-ensemble/issues/997)・[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) を参照する。判定プロンプトは既存手法を参考にした独自の記述であり、外部実装・プロンプトの文面はコピーしていない。`@modular-prompt/core` と Pi は既存の依存パッケージであり、それぞれのライセンスが適用される。
+[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は当初の outcome と modular-prompt の構成を定めた。outcome の方針はその後 [#1215](https://github.com/otolab/agents-ensemble/issues/1215) で変更された。参照を指示された [PROCESS_MODULE_GUIDE.md](https://github.com/otolab/modular-prompt/blob/main/docs/PROCESS_MODULE_GUIDE.md) は、Context と instructions・data・schema の分担、モジュールの merge を説明するもので、judge の危険度や承認境界を決めるものではない。制限の層とエスカレーションの判断は [#997](https://github.com/otolab/agents-ensemble/issues/997)・[ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) を参照する。判定プロンプトは既存手法を参考にした独自の記述であり、外部実装・プロンプトの文面はコピーしていない。`@modular-prompt/core` と Pi は既存の依存パッケージであり、それぞれのライセンスが適用される。
 
 ## builtin Pi worker の有効化
 
@@ -67,7 +67,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
    }
    ```
 
-   `maxTokens` は Pi に渡す出力上限の要求値であり、context による clamp や adapter による変更・省略があるため最終 payload やモデルの対応上限を保証しない。32768 は設定ミスによる過大要求を抑える運用上限で、費用・時間の保証ではない。増加は生成時間・費用を増やし得て、15 秒の既定 timeout 内に完了する保証もない。観測と provider の仕様・料金を確認して調整する。
+   `maxTokens` は Pi に渡す出力上限の要求値であり、context による clamp や adapter による変更・省略があるため最終 payload やモデルの対応上限を保証しない。理由は最大512 Unicode code point だが、文字数とトークン数は一致しない。既定 1024 で全ての理由や thinking を収容できる保証はなく、出力が途中で終了すれば不正応答として defer する。32768 は設定ミスによる過大要求を抑える運用上限で、費用・時間の保証ではない。増加は生成時間・費用を増やし得て、15 秒の既定 timeout 内に完了する保証もない。観測と provider の仕様・料金を確認して調整する。
 
    `reasoning` を指定すると、モデルは判定の前に thinking を出力する。thinking は出力トークンと所要時間を増やし、`maxTokens` の要求値にも含まれ得る。指定した level がそのモデルで使えるかどうかは Pi の model 定義と provider adapter による。thinking の内容は判定に使わず、記録もしない。
 
@@ -79,12 +79,12 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 - review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。保存 session との照合には [`ensemble session workers judge`](cli/README.md#保存済み-session-の閲覧) を使える。指定ログ内で識別できた permission request のみを集計し、完全な実績とはみなさない。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。`invalid_response` では追加の `ensemble_model_judge.invalid_response.<内訳>.<stopReason>` も記録する。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
 - 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`observation_invalidated`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
 - `invalid_response` の内訳は `non_stop`（`stop` 以外で終了）、`tool_call.stop`（正常終了だが tool call が混入）、`invalid_verdict.stop`（正常終了だが判定 JSON を取得・検証できない）。`non_stop` の `stopReason` は `pending` / `length` / `toolUse` / `aborted` / `deferred` / `unknown` の固定値で、`length` は出力上限に達した手がかりになるが、それだけでは推論消費が原因とは分からない。`error` は従来どおり `model_failure`、judge の timeout は `timeout` である。非 `stop` と tool call が重なれば `non_stop` を記録する。
-- `invalid_verdict.stop` には、さらに `ensemble_model_judge.invalid_verdict.stop.<理由>` が追加される。理由は `too_large`、`extraction`（オブジェクトが不完全・0個・複数）、`json_or_duplicate`、`schema`、`risk_conflict`（high / critical の allow）、または `unknown`。既存の検査順で最初に検出された理由であり、後続の不正の有無は分からない。
+- `invalid_verdict.stop` には、さらに `ensemble_model_judge.invalid_verdict.stop.<理由>` が追加される。理由は `too_large`、`extraction`（オブジェクトが不完全・0個・複数）、`json_or_duplicate`、`schema`、または `unknown`。既存の検査順で最初に検出された理由であり、後続の不正の有無は分からない。
 - 各 judge 診断行には、利用可能な範囲で数値 `requestedOutputLimit`（Pi に渡す、または判定前に失敗した場合は渡す予定だった `maxTokens`）、`elapsedMs`、`usageOutput`、`usageReasoning` を付ける。`elapsedMs` は builtin 判定関数の呼出し直前から結果取得までの単調時計による整数ミリ秒で、入力準備・モデル検索・待機を含む。未呼出し時は上限・時間を付けない。usage は Pi の provider / adapter が返す output / reasoning で、欠損・不正な数値は省略する。ただし adapter が欠損を 0 にする場合があり、特に reasoning の 0 は推論未使用の証拠ではない。reasoning は Pi の型では output の内数で、加算しない。provider ごとに計上の意味が異なり、課金額や上限到達の証明ではない。
 - 通常形式の `perm-`＋UUID の `requestId` は同じ permission request の決定行と照合できる。これは permission 単位であり judge 呼出し単位ではないため、同じ permission の再評価では呼出しを一意に区別できない。一つの tool call が複数 permission を生むこともある。review log の detail 文字列幅は既定1000文字、最小1文字に設定でき、ID が切り詰められた場合は一意な照合を保証しない。形式外の ID は省略する。event 名と数値は幅で切り詰められず、ID がなくても分類・集計できる。ID は追跡情報なので共有に注意する。
 - review log は既定で有効だが、実効設定の `permissionReviewLog: false` や書き込み失敗では記録されず、判定は変わらない。古いログには内訳や ID がない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
 
-judge が追加する行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の他の行にはコマンドや tool 入力などの操作内容が含まれ得る**。ログの共有前には内容を確認する。
+judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
 
 ## builtin Pi worker の制限
 
@@ -98,7 +98,7 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 
 選択された user が raw branch の最初の user で、履歴の先頭まで確認できる場合は、起動直後で conductor の作業指示はまだなく、この操作を承認する dispatch も存在しない旨の短い文を渡す。起動 prompt の本文は judge に送らず、本文が 32 KiB を超えていても置換できる。構造が不正な content や履歴の先頭を確認できない場合は defer する。置換は最初の user という位置による判断であり、目印や出自の認証ではない。起動 prompt 以外でも最初の user は置換され、目印のない既存 session にも同様に適用する。先行 user の有無を確かめる位置チェックは、dispatch の選択とは別に上記の停止対象を越えるが、過去の user 本文や tool result を読み取らず、別の user を dispatch に選び直さない。
 
-この方式は、通常の新規起動だけでなく、新 session への recovery で最初に送る確認指示も短文に置き換える。recovery は今後廃止予定のため、今回の修正では特別な識別を設けない。旧履歴に続いて送られる通常の resume 指示は、そのまま判定に使う。短文は outcome を指定せず、judge は従来どおり危険度と情報の十分性を評価する。承認根拠がなくても low / medium の操作は原則 allow であり、起動直後の全操作を停止する仕組みではない。
+この方式は、通常の新規起動だけでなく、新 session への recovery で最初に送る確認指示も短文に置き換える。recovery は今後廃止予定のため、今回の修正では特別な識別を設けない。旧履歴に続いて送られる通常の resume 指示は、そのまま判定に使う。短文は outcome を指定せず、judge は危険度・承認度と情報の十分性を評価する。承認根拠がなくても low の操作は原則 allow であり、起動直後の全操作を停止する仕組みではない。
 
 builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
 
@@ -142,9 +142,9 @@ const result = await judgeModelOperation({
 
 ## 結果の検証
 
-モデルの有効な応答は `{ risk_level, user_authorization, outcome }` で、キーはこの 3 つちょうどである。それ以外のキーを含む応答は不正として defer する。情報不足や明確な悪意に対応する例外はモデルの `outcome` で表す。
+モデルの有効な応答は `{ risk_level, user_authorization, rationale, outcome }` で、キーはこの４つちょうどである。プロンプトは `rationale` を `outcome` の前に出すよう求める。理由は空白のみでない文字列で、Unicode code point 単位で最大512文字とする。上限を超える理由や型・キーの不正は切り詰めず defer する。公開 API の正常結果にも理由が含まれる。
 
-未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正・矛盾する応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合、または high/critical と allow の組合せも不正として defer する。
+未設定、未知モデル、認証・通信失敗、timeout、abort、欠落、長すぎる入力、不正な応答では `{ outcome: 'defer', reason }` を返す。JSON に同じキーが複数ある場合も不正として defer する。危険度・承認度は列挙値として構造を検証するが、outcome との組合せによる拒否は行わない。
 
 ## 保存済み操作の再実行
 

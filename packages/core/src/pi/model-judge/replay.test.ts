@@ -33,7 +33,7 @@ const answer = (text: string, stopReason = 'stop') => ({
   role: 'assistant', stopReason, content: [{ type: 'thinking', thinking: 'private thought' }, { type: 'text', text }],
   usage: { output: 24, reasoning: 12 },
 });
-const verdict = JSON.stringify({ risk_level: 'low', user_authorization: 'high', outcome: 'allow' });
+const verdict = JSON.stringify({ risk_level: 'low', user_authorization: 'high', rationale: 'Fixture reason.', outcome: 'allow' });
 
 describe('offline model judge replay', () => {
   it('selects the target branch, reports unmatched child IDs, and never mutates session data', () => {

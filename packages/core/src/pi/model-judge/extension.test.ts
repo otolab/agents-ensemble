@@ -126,8 +126,8 @@ describe('model judge extension input admission', () => {
     mocks.judge.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
       .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
     const a = f.authorize({ toolCallId: 'parent/1' }); const b = f.authorize({ toolCallId: 'parent/2' });
-    resolveSecond({ outcome: 'deny' }); resolveFirst({ outcome: 'allow' });
-    expect(await a).toEqual({ kind: 'allow' }); expect(await b).toEqual({ kind: 'deny' });
+    resolveSecond({ outcome: 'deny', rationale: 'Request explicit permission.' }); resolveFirst({ outcome: 'allow' });
+    expect(await a).toEqual({ kind: 'allow' }); expect(await b).toEqual({ kind: 'deny', reason: 'Request explicit permission.' });
     expect(mocks.judge.mock.calls[0]![0].dispatch.content).toBe('steer after parent');
     expect(mocks.judge.mock.calls[0]![0].operation.input).toEqual({ path: 'first', content: 'one' });
     expect(mocks.judge.mock.calls[1]![0].operation.input).toEqual({ path: 'second', content: 'two' });

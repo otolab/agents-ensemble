@@ -68,7 +68,7 @@ describe('builtin Pi model judge product wrapper', () => {
         const judge = parsed.model === 'judge';
         const first = !judge && requests.filter((item) => item.model === 'worker').length === 1;
         const delta = judge
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', outcome: 'allow' }) }
+          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' }) }
           : first ? { tool_calls: [{ index: 0, id: 'fixture-write', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: marker, content: 'product-marker' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: first ? null : 'stop' }] };
@@ -236,7 +236,7 @@ export default function(pi) {
         const verdict = mode === 'deny' ? 'deny' : ['model-defer', 'review-disabled', 'review-min-width'].includes(mode) ? 'defer' : 'allow';
         const delta = judge
           ? mode === 'invalid-tool' ? { tool_calls: [{ index: 0, id: 'private-model-tool', type: 'function', function: { name: 'private-tool', arguments: '{}' } }] }
-            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', outcome: verdict }) }
+            : { content: mode === 'invalid-verdict' ? 'private-invalid-model-response' : JSON.stringify({ risk_level: mode === 'deny' ? 'high' : 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: verdict }) }
           : first ? { tool_calls: [{ index: 0, id: mode === 'reload' || mode === 'resume' ? `fixture-${tool}-${workerCalls}` : `fixture-${tool}`, type: 'function', function: { name: tool, arguments: JSON.stringify(input) } }] }
             : { content: 'fixture complete' };
         const finishReason = first ? null : judge && (mode === 'invalid-length' || mode === 'invalid-length-min-width' || mode === 'invalid-length-disabled') ? 'length' : 'stop';
@@ -285,6 +285,20 @@ export default function(pi) {
       expect(judgeOperation(judges[0]!).input.path).toBe(marker);
     }
     expect(judges).toHaveLength(expectedJudge);
+    if (mode === 'deny') {
+      const judgeSystem = (judges[0]!.messages as Array<{ role: string; content: string }>).find(message => message.role === 'system')!.content;
+      expect(judgeSystem).toContain('If risk is unknown because the tool is unfamiliar');
+      expect(judgeSystem).toContain('Deny critical risk; if sufficiently authorized, you may instead defer or allow');
+      expect(judgeSystem).toContain('Do not repeat secrets, credentials, or sensitive input');
+      expect(judgeSystem.indexOf('"rationale"')).toBeLessThan(judgeSystem.indexOf('"outcome"'));
+      const workerRequests = requests.filter(item => item.model === 'worker');
+      expect(workerRequests.length).toBeGreaterThanOrEqual(2);
+      const workerMessages = workerRequests[1]!.messages as Array<{ role: string; tool_call_id?: string; content: unknown }>;
+      expect(workerMessages.some(message => message.role === 'tool' && message.tool_call_id === 'fixture-write' && JSON.stringify(message.content).includes('Fixture reason.'))).toBe(true);
+      const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
+      const review = (await readFile(reviewPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(review.some(line => line.event === 'permission_request.denied' && line.decidedBy?.kind === 'authorizer' && line.decidedBy?.name === 'ensemble-model-judge')).toBe(true);
+    }
     if (mode === 'existing-policy') expect(await readFile(policyPath, 'utf8')).toBe(existingPolicy);
     const reviewPath = join(agentDir, 'extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl');
     if (mode === 'review-disabled' || mode === 'invalid-length-disabled') {
