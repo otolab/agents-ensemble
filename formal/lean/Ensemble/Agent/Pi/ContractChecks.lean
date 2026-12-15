@@ -180,7 +180,7 @@ def abortView : View := (project (observeTrace {} abortTrace) 1 controlled).getD
 #guard abortView.abort == some .resolved
 
 /-- 対象に相関した abort と prompt の両決着をこの有限例で確認できる。 -/
-theorem abortBothAwaited : BothAwaited abortView := ⟨rfl, Or.inl rfl⟩
+theorem abortBothAwaited : BothAwaited abortView := ⟨Or.inl rfl, Or.inl rfl⟩
 
 /-- 相関済みの両決着と、その後の idle 観測をこの有限例で確認できる。 -/
 theorem abortMeetsQ2Idle : Q2AwaitedIsIdle abortView := by
@@ -203,7 +203,7 @@ def staleQ2View : View := (project staleQ2 1 controlled).getD
 /-- 両決着しても、決着前の idle 観測は Q2 を満たさない。 -/
 theorem staleIdleDoesNotMeetQ2 : ¬ Q2AwaitedIsIdle staleQ2View := by
   intro h
-  have h' := h ⟨rfl, Or.inl rfl⟩
+  have h' := h ⟨Or.inl rfl, Or.inl rfl⟩
   change none = some true at h'
   contradiction
 
@@ -223,52 +223,47 @@ def unrelatedView : View := (project unrelatedAbort 1 controlled).getD
 theorem unrelatedAbortNotBothAwaited : ¬ BothAwaited unrelatedView := by
   intro h
   have h' := h.1
-  change (none : Option Ensemble.Flow.AgentBoundary.PromiseState) = some .resolved at h'
-  contradiction
+  change (none : Option Ensemble.Flow.AgentBoundary.PromiseState) = some .resolved ∨
+    none = some Ensemble.Flow.AgentBoundary.PromiseState.rejected at h'
+  simp at h'
 
 /-- 両 Promise を await した例でも queue が空とは限らない。 -/
 theorem abortDoesNotImplyEmptyQueue : ¬ Q2AwaitedQueuesEmpty abortView := by
   intro h
-  have h' := h ⟨rfl, Or.inl rfl⟩
+  have h' := h ⟨Or.inl rfl, Or.inl rfl⟩
   change ([] : List Nat) = [] ∧ [20] = [] at h'
   simp at h'
 
 /-! ## 採用仕様と有限観測の接続
 
-ここで渡す時点付き列、最終 assistant の相関と追記失敗の全履歴は fixture の外部根拠。
-観測 reducer や Pi がこれらを一般に供給するという証明ではない。 -/
+列の時点、接続面への提供、実際の最終応答と生成・処理の対応は有限例に与える値であり、
+Pi が一般にこれらを供給することや実際の対応を証明しない。 -/
 
 def adoptedUse : AgentUse := ⟨true, true, true, true, true⟩
-def isolated : PromptIsolation := ⟨true, true, true, true⟩
 
-/-- normalTrace の call を採用仕様へ射影する。列と isolated 条件は外部根拠として渡す。 -/
+/-- 応答の提供と実際の最終応答を別々に与えた通常有限例。 -/
 def adoptedNormal : PromptAttempt :=
-  (projectAttempt normal 1 adoptedUse isolated true .stop .noErrors [5] [5, 10, 11] 10 11).getD
-    ⟨adoptedUse, isolated, ⟨false, false, .pending, false, .unknown, .unknown⟩, [], [], 0, 0⟩
+  (projectAttempt normal 1 adoptedUse [5] [5, 10, 11] 10
+    (some (11, .stop)) (some (11, .stop)) [11]).getD
+    ⟨adoptedUse, .pending, [], [], 0, none, none, []⟩
 
-#guard classifySuccess normal 1 (some true) (some .stop) .unknown (some true) (some true) == .unknown
-#guard classifySuccess normal 1 (some true) (some .stop) .noErrors none (some true) == .unknown
-#guard classifySuccess normal 1 (some true) (some .stop) .noErrors (some true) none == .unknown
-#guard classifySuccess normal 1 (some true) (some .stop) .noErrors (some true) (some true) == .success
-#guard classifySuccess handled 1 none none .unknown (some true) (some true) == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .length) .noErrors (some true) (some true) == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .toolUse) .noErrors (some true) (some true) == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .deferred) .noErrors (some true) (some true) == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .stop) .failed (some true) (some true) == .notSuccess
-
-/-- 正常有限 trace と外部根拠について、採用契約の両義務を個別に検査する。 -/
 theorem adoptedNormalSpec : PromptSpec adoptedNormal := by
   constructor
-  · intro _ _
-    exact ⟨[10, 11], rfl⟩
-  · intro _
+  · intro _ _; exact ⟨[10, 11], rfl⟩
+  · rfl
+  · intro response reason h
+    change some (11, RunEnd.stop) = some (response, reason) at h
+    cases h
+    change 11 ∈ [11]
+    simp
+  · intro response _ h
+    change some (11, RunEnd.stop) = some (response, .stop) at h
+    cases h
     exact ⟨[], [], [], rfl⟩
 
-theorem adoptedNormalSuccess : PromptSucceeded adoptedNormal := by
-  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+theorem adoptedNormalSuccess : PromptSucceeded adoptedNormal := ⟨rfl, 11, rfl⟩
 
-/-- system / tool / toolResult / 後置 entry を含む人工 trace。固定 grammar は要求しない。 -/
+/-- 前置・tool・後置を含む人工例。固定 grammar は要求しない。 -/
 def mixedTrace : State := observeTrace {} [
   .entryAdded prior, .promptCall 1, .disposition 1 .started,
   .entryAdded ⟨9, some 5, .system, .current 1⟩, .entryAdded { input with parent := some 9 },
@@ -279,34 +274,56 @@ def mixedTrace : State := observeTrace {} [
   .publicEvent (.agentSettled false) (some 1), .promptResolved 1,
   .chainObserved [5, 9, 10, 12, 13, 11, 20]]
 def mixedAttempt : PromptAttempt :=
-  (projectAttempt mixedTrace 1 adoptedUse isolated true .stop .noErrors [5]
-    [5, 9, 10, 12, 13, 11, 20] 10 11).getD adoptedNormal
+  (projectAttempt mixedTrace 1 adoptedUse [5] [5, 9, 10, 12, 13, 11, 20] 10
+    (some (11, .stop)) (some (11, .stop)) [12, 11]).getD adoptedNormal
 
 theorem mixedAttemptSpec : PromptSpec mixedAttempt := by
   constructor
   · intro _ _; exact ⟨[9, 10, 12, 13, 11, 20], rfl⟩
-  · intro _; exact ⟨[9], [12, 13], [20], rfl⟩
+  · rfl
+  · intro response reason h
+    change some (11, RunEnd.stop) = some (response, reason) at h
+    cases h
+    change 11 ∈ [12, 11]
+    simp
+  · intro response _ h
+    change some (11, RunEnd.stop) = some (response, .stop) at h
+    cases h
+    exact ⟨[9], [12, 13], [20], rfl⟩
 
-/-- 正常有限例で successAtResolve の前件と結論が実際に成り立つ。 -/
 theorem normalSuccessAtResolve :
-    adoptedNormal.facts.promise = .resolved ∧
-      Preserves adoptedNormal.before adoptedNormal.atSettlement ∧ AddsPrompt adoptedNormal := by
-  exact successAtResolve adoptedNormal adoptedNormalSpec adoptedNormalSuccess
+    adoptedNormal.promise = .resolved ∧ Preserves adoptedNormal.before adoptedNormal.atSettlement ∧
+      ∃ response, adoptedNormal.provided = some (response, .stop) ∧ AddsPrompt adoptedNormal response :=
+  successAtResolve adoptedNormal adoptedNormalSpec adoptedNormalSuccess
 
-/-- 列の有無を成功の定義に埋め込まない。正常条件でも保存が欠けた人工状態は仕様違反。 -/
+/-- 提供を省いたり、古い応答を流用しても観測提供・生成の義務は満たさない。 -/
+def omittedFinal : PromptAttempt := { adoptedNormal with provided := none }
+theorem omittedFinalViolatesSpec : ¬ PromptSpec omittedFinal := by
+  intro spec
+  have h := spec.observesFinal
+  change none = some (11, RunEnd.stop) at h
+  contradiction
+
+def oldFinal : PromptAttempt := { adoptedNormal with provided := some (5, .stop), actualFinal := some (5, .stop) }
+theorem oldFinalViolatesSpec : ¬ PromptSpec oldFinal := by
+  intro spec
+  have h := spec.finalGenerated 5 .stop rfl
+  change 5 ∈ [11] at h
+  simp at h
+
+/-- 成功条件と列所属は独立。書込み欠落は義務違反。 -/
 def missingWrites : PromptAttempt := { adoptedNormal with atSettlement := [5] }
 
 theorem successWithoutWritesViolatesSpec : ¬ PromptSpec missingWrites := by
   intro spec
-  have added := spec.successAdds adoptedNormalSuccess
+  have added := spec.successAdds 11 rfl rfl
   change ∃ leading middle suffix, [5] = [5] ++ leading ++ [10] ++ middle ++ [11] ++ suffix at added
   rcases added with ⟨leading, middle, suffix, h⟩
   have lengths := congrArg List.length h
   simp at lengths
 
-/-- 正常有限例だけを含む人工集合。実 session の記録供給ではない。 -/
 def normalRecords : SessionRecords :=
-  ⟨fun p => p = adoptedNormal, fun _ => False, fun _ => False, fun _ => False⟩
+  ⟨fun p => p = adoptedNormal, fun _ => False, fun _ => False, fun _ => False, fun _ => False⟩
 
 theorem normalRecordsAdopted : AdoptedAgentContract normalRecords := by
   constructor
@@ -314,11 +331,16 @@ theorem normalRecordsAdopted : AdoptedAgentContract normalRecords := by
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
 
 theorem normalRecordsHaveSuccess : ∃ p, normalRecords.prompts p ∧ PromptSucceeded p :=
   ⟨adoptedNormal, rfl, adoptedNormalSuccess⟩
 
-/-- 成功条件を満たすが追記を欠く記録を含めると、集合全体の義務は成立しない。 -/
+/-- 実際に発生した違反記録を結果により除外しない集合の有限例。 -/
 def missingRecords : SessionRecords :=
   { normalRecords with prompts := fun p => p = adoptedNormal ∨ p = missingWrites }
 
@@ -326,7 +348,7 @@ theorem missingRecordsNotAdopted : ¬ AdoptedAgentContract missingRecords := by
   intro h
   exact successWithoutWritesViolatesSpec (h.prompt missingWrites (Or.inr rfl))
 
-/-- 追記失敗後の retry が stop / resolve し、今回 user を欠く限定例の抽象観測。 -/
+/-- 429 直接 fixture の限定観測を要約。接続面への今回応答の相関は別途与える。 -/
 def retryAfterFailedInput : State := observeTrace {} [
   .entryAdded ⟨5, none, .user, .other⟩, .promptCall 1, .disposition 1 .started,
   .liveAdded ⟨10, .user⟩, .appendFailed,
@@ -335,28 +357,26 @@ def retryAfterFailedInput : State := observeTrace {} [
   .entryAdded ⟨11, some 12, .assistant .stop, .current 1⟩,
   .publicEvent (.agentSettled false) (some 1), .promptResolved 1,
   .chainObserved [5, 12, 11]]
-#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .unknown (some true) (some true) == .unknown
-#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .failed (some true) (some true) == .notSuccess
 #guard !(retryAfterFailedInput.raw.map Entry.id).contains 10
 
-/-- 429 の直接 fixture に対応。settled / resolve / 最終 stop と追記失敗・user 欠損を
-同じ有限例に与え、独立した成功条件を満たさないことを確認する。 -/
 def failedRetryAttempt : PromptAttempt :=
-  (projectAttempt retryAfterFailedInput 1 adoptedUse isolated true .stop .failed
-    [5] [5, 12, 11] 10 11).getD adoptedNormal
+  (projectAttempt retryAfterFailedInput 1 adoptedUse [5] [5, 12, 11] 10
+    (some (11, .stop)) (some (11, .stop)) [11]).getD adoptedNormal
 
-theorem retryStoppedButNotSuccess :
-    failedRetryAttempt.facts.settled = true ∧ failedRetryAttempt.facts.promise = .resolved ∧
-    failedRetryAttempt.facts.final = .stop ∧ failedRetryAttempt.facts.appends = .failed ∧
-    10 ∉ failedRetryAttempt.atSettlement ∧ ¬ PromptSucceeded failedRetryAttempt := by
-  refine ⟨rfl, rfl, rfl, rfl, by decide, ?_⟩
-  intro success
-  have h := success.2.2.2.2.2.2.2
-  contradiction
+/-- 与えた応答相関の下で、成功と Agent 義務違反が同時に成立する。 -/
+theorem retrySuccessViolatesSpec :
+    PromptSucceeded failedRetryAttempt ∧ ¬ PromptSpec failedRetryAttempt := by
+  refine ⟨⟨rfl, 11, rfl⟩, ?_⟩
+  intro spec
+  have added := spec.successAdds 11 rfl rfl
+  change ∃ leading middle suffix,
+    [5, 12, 11] = [5] ++ leading ++ [10] ++ middle ++ [11] ++ suffix at added
+  rcases added with ⟨leading, middle, suffix, h⟩
+  have member : 10 ∈ [5, 12, 11] := by rw [h]; simp
+  simp at member
 
-/-- abort 後の残 followUp と次 prompt の直接 probe を要約した有限列。次 prompt の
-応答 31 の後に queued user 20 とその応答 21 があり、最終 assistant は元 prompt 単独の
-応答ではない。ID と時点は fixture の外部根拠。 -/
+/-- queued followUp を含む直接 probe の順序を要約。応答 31 をこの call に提供した
+という対応は有限例に与えるもので、Pi fixture がその提供を証明したという主張ではない。 -/
 def injectedTrace : State := observeTrace {} [
   .entryAdded ⟨10, none, .user, .other⟩,
   .entryAdded ⟨13, some 10, .assistant .aborted, .other⟩,
@@ -369,81 +389,221 @@ def injectedTrace : State := observeTrace {} [
   .publicEvent (.agentSettled false) (some 2), .promptResolved 2,
   .chainObserved [10, 13, 30, 31, 20, 21]]
 
-def pendingFollowUp : PromptIsolation := ⟨true, false, true, true⟩
 def injectedPrompt : PromptAttempt :=
-  (projectAttempt injectedTrace 2 adoptedUse pendingFollowUp true .stop .noErrors
-    [10, 13] [10, 13, 30, 31, 20, 21] 30 31).getD adoptedNormal
+  (projectAttempt injectedTrace 2 adoptedUse [10, 13] [10, 13, 30, 31, 20, 21] 30
+    (some (31, .stop)) (some (31, .stop)) [31, 21]).getD adoptedNormal
 
-#guard classifySuccess injectedTrace 2 (some true) (some .stop) .noErrors (some true) none == .unknown
-#guard classifySuccess injectedTrace 2 (some true) (some .stop) .noErrors (some true) (some false) == .notSuccess
+theorem injectedPromptSuccessAndSpec : PromptSucceeded injectedPrompt ∧ PromptSpec injectedPrompt := by
+  constructor
+  · exact ⟨rfl, 31, rfl⟩
+  · constructor
+    · intro _ _; exact ⟨[30, 31, 20, 21], rfl⟩
+    · rfl
+    · intro response reason h
+      change some (31, RunEnd.stop) = some (response, reason) at h
+      cases h
+      change 31 ∈ [31, 21]
+      simp
+    · intro response _ h
+      change some (31, RunEnd.stop) = some (response, .stop) at h
+      cases h
+      exact ⟨[], [], [20, 21], rfl⟩
 
-theorem queuedRunNotIsolated : RunSucceeded injectedPrompt.facts ∧ ¬ PromptSucceeded injectedPrompt := by
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
-  intro success
-  have h := success.2.1.2.1
-  contradiction
-
-def injectedCall : Call := (injectedTrace.calls.find? fun c => c.id == 2).getD { id := 0 }
 def queuedRecord : InjectionAttempt := {
-  use := adoptedUse, settled := injectedCall.promise == .resolved
-  finalized := injectedTrace.publicEvents.contains (.messageEnd ⟨20, .user⟩)
-  appends := .noErrors, before := [10, 13]
-  atSettlement := injectedTrace.selectedChain.getD [], message := 20
+  use := adoptedUse, kind := .followUp, promise := .resolved
+  processed := some .normalStop, observed := some (20, .normalStop)
+  before := [10, 13], atSettlement := [10, 13, 30, 31, 20, 21], occurrence := 20, message := 20
 }
 theorem queuedInjectionRecorded : InjectionSpec queuedRecord := by
   constructor
-  intro _ _ _ _
-  exact ⟨[30, 31, 20, 21], rfl, by change 20 ∈ [30, 31, 20, 21]; simp⟩
+  · rfl
+  · intro point h; cases h; rfl
+  · intro _ _ _ _
+    exact ⟨[30, 31, 20, 21], rfl, by change 20 ∈ [30, 31, 20, 21]; simp⟩
 
-/-- reject 時の user だけの部分追記を許し、全体 rollback は要求しない。 -/
+/-- 処理報告の欠落と保存欠落はそれぞれ違反。報告しなくても追記義務は消えない。 -/
+def unreportedInjection : InjectionAttempt := { queuedRecord with observed := none, atSettlement := [10, 13] }
+theorem unreportedInjectionViolatesSpec : ¬ InjectionSpec unreportedInjection := by
+  intro spec
+  have h := spec.observesProcessing
+  change none = some (20, PollPoint.normalStop) at h
+  contradiction
+
+theorem unreportedInjectionStillOwed : ¬ InjectionSpec unreportedInjection := by
+  intro spec
+  have h := spec.addsProcessed ⟨rfl, rfl, rfl, rfl, rfl⟩ (Or.inl rfl) .normalStop rfl
+  rcases h with ⟨suffix, eq, member⟩
+  change [10, 13] = [10, 13] ++ suffix at eq
+  have : suffix = [] := by simpa using eq.symm
+  subst suffix
+  simp at member
+
+/-- 受付だけなら保存を要求しない。 -/
+def acceptedOnly : InjectionAttempt :=
+  { queuedRecord with processed := none, observed := none, atSettlement := [10, 13] }
+theorem acceptedOnlySpec : InjectionSpec acceptedOnly := by
+  constructor
+  · rfl
+  · intro point h; contradiction
+  · intro _ _ point h; contradiction
+
+/-- reject は部分追記を許し、全体 rollback を要求しない。 -/
 def partialReject : PromptAttempt :=
-  ⟨adoptedUse, isolated, ⟨true, true, .rejected, true, .stop, .failed⟩, [5], [5, 10], 10, 11⟩
+  ⟨adoptedUse, .rejected, [5], [5, 10], 10, none, none, []⟩
 theorem partialRejectSpec : PromptSpec partialReject := by
   constructor
-  · intro _ _
-    exact ⟨[10], rfl⟩
-  · intro success
-    have h := success.2.2.2.2.1
-    contradiction
+  · intro _ _; exact ⟨[10], rfl⟩
+  · rfl
+  · intro _ _ h; contradiction
+  · intro _ h _; contradiction
 #guard partialReject.atSettlement != partialReject.before
 
-/-- managed extension が独立に追記する handled の人工例。handled を列不変としない。 -/
+/-- handled の resolve だけでは応答の正常 stop でない。独立副作用は許す。 -/
 def handledWithEffect : PromptAttempt :=
-  ⟨adoptedUse, isolated, ⟨false, false, .resolved, false, .unknown, .unknown⟩, [5], [5, 20], 10, 11⟩
+  ⟨adoptedUse, .resolved, [5], [5, 20], 10, none, none, []⟩
 theorem handledWithEffectSpec : PromptSpec handledWithEffect := by
   constructor
   · intro _ _; exact ⟨[20], rfl⟩
-  · intro success
-    have h := success.2.2.1
-    contradiction
+  · rfl
+  · intro _ _ h; contradiction
+  · intro _ _ h; contradiction
 #guard handledWithEffect.atSettlement != handledWithEffect.before
 
-/-- abort 観測から、時点と中断応答の相関を別に与えた有限仕様例。 -/
 def adoptedAbort : AbortAttempt := {
   use := adoptedUse, abort := abortView.abort.getD .pending, prompt := abortView.prompt
-  correlated := abortView.abort.isSome, noNewActivity := true
-  idleAtBoth := abortView.idle.getD false
-  before := [], atBoth := (observeTrace {} abortTrace).selectedChain.getD []
-  finalized := match abortView.currentAssistant with | .present id => some id | _ => none
-  appends := .noErrors
+  callerNoInterveningOps := true, idleAtBoth := abortView.idle.getD false
+  before := [], atBoth := [10, 13], providedAborted := some 13
 }
 theorem adoptedAbortSpec : AbortSpec adoptedAbort := by
   constructor
-  · intro _ _; rfl
+  · intro _ _ _; rfl
   · intro _ _; exact ⟨[10, 13], rfl⟩
-  · intro _ _ response finalized _
-    change some 13 = some response at finalized
-    cases finalized
+  · intro _ _ response provided
+    change some 13 = some response at provided
+    cases provided
     exact ⟨[10, 13], rfl, by simp⟩
 
+/-- abort と prompt がどちらも reject しても両決着と idle 義務の対象。 -/
+def rejectedAbort : AbortAttempt := { adoptedAbort with abort := .rejected, prompt := .rejected }
+theorem rejectedAbortReady : AbortReady rejectedAbort := ⟨Or.inr rfl, Or.inr rfl⟩
+theorem rejectedAbortSpec : AbortSpec rejectedAbort := by
+  constructor
+  · intro _ _ _; rfl
+  · intro _ _; exact ⟨[10, 13], rfl⟩
+  · intro _ _ response h
+    change some 13 = some response at h
+    cases h
+    exact ⟨[10, 13], rfl, by simp⟩
+
+def rejectedAbortBusy : AbortAttempt := { rejectedAbort with idleAtBoth := false }
+theorem rejectedAbortBusyViolatesSpec : ¬ AbortSpec rejectedAbortBusy := by
+  intro spec
+  have h := spec.idle ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl rejectedAbortReady
+  change false = true at h
+  contradiction
+
 example : QueueSpec .followUp [20] .abort [] [20] := by simp [QueueSpec]
-example : QueueSpec .steering [20, 21] (.poll .afterTurnTools .oneAtATime false) [20] [21] := by
+example : QueueSpec .steering [20, 21] (.poll .afterTurnTools .oneAtATime) [20] [21] := by
   simp [QueueSpec, canPoll, drain]
-example : QueueSpec .followUp [20, 21] (.poll .normalStop .all true) [20, 21] [] := by
+example : QueueSpec .followUp [20, 21] (.poll .normalStop .all) [20, 21] [] := by
   simp [QueueSpec, canPoll, drain]
-example : QueueSpec .followUp [20] (.poll .normalStop .all false) [] [20] := by simp [QueueSpec, canPoll]
-example : QueueSpec .followUp [20] (.poll .runStart .all true) [] [20] := by simp [QueueSpec, canPoll]
+example : QueueSpec .followUp [20] (.poll .runStart .all) [] [20] := by simp [QueueSpec, canPoll]
 example : QueueSpec .steering [20] (.enqueue 21) [] [20, 21] := by simp [QueueSpec]
 example : QueueSpec .steering [20] .handled [] [20] := by simp [QueueSpec]
+
+/-- 同一本文でも occurrence は受付ごとに異なる抽象識別子。 -/
+def queueItem (id : Nat) : InjectionAttempt := {
+  use := adoptedUse, kind := .steering, promise := .resolved
+  processed := some .runStart, observed := some (7, .runStart)
+  before := [], atSettlement := [7], occurrence := id, message := 7
+}
+
+theorem queueItemSpec (id : Nat) : InjectionSpec (queueItem id) := by
+  constructor
+  · rfl
+  · intro point h; cases h; rfl
+  · intro _ _ _ _; exact ⟨[7], rfl, by simp [queueItem]⟩
+
+def orderedQueue : QueueHistory := ⟨.steering, [], [
+  ⟨.steering, [], .enqueue 20, [], [20]⟩,
+  ⟨.steering, [20], .enqueue 21, [], [20, 21]⟩,
+  ⟨.steering, [20, 21], .poll .runStart .oneAtATime, [20], [21]⟩,
+  ⟨.steering, [21], .poll .runStart .oneAtATime, [21], []⟩
+], [queueItem 20, queueItem 21]⟩
+
+theorem orderedQueueSpec : QueueHistorySpec orderedQueue := by
+  constructor
+  · simp [orderedQueue, QueueChain, QueueSpec, canPoll, drain]
+  · simp [orderedQueue]
+  · intro i hi
+    simp [orderedQueue] at hi
+    rcases hi with rfl | rfl <;> exact ⟨rfl, rfl, queueItemSpec _⟩
+  · change [20, 21].Sublist [20, 21]
+    exact List.Sublist.refl _
+
+/-- 履歴中の同じ処理記録について、実処理 FIFO だけでなく保存も要求される。 -/
+def missingQueuedItem : InjectionAttempt := { queueItem 20 with atSettlement := [] }
+theorem missingQueuedItemRejected :
+    ¬ QueueHistorySpec { orderedQueue with processed := [missingQueuedItem, queueItem 21] } := by
+  intro h
+  have spec := (h.processing missingQueuedItem (by simp)).2.2
+  have added := spec.addsProcessed ⟨rfl, rfl, rfl, rfl, rfl⟩ (Or.inl rfl) .runStart rfl
+  rcases added with ⟨suffix, eq, member⟩
+  change [] = suffix at eq
+  subst suffix
+  simp at member
+
+theorem reversedProcessingRejected :
+    ¬ QueueHistorySpec { orderedQueue with processed := [queueItem 21, queueItem 20] } := by
+  intro h
+  have fifo := h.fifo
+  change [21, 20].Sublist [20, 21] at fifo
+  exact (by decide : ¬ [21, 20].Sublist [20, 21]) fifo
+
+def skippedHead : QueueHistory := ⟨.steering, [20, 21], [
+  ⟨.steering, [20, 21], .poll .runStart .oneAtATime, [21], [20]⟩
+], [queueItem 21]⟩
+theorem skippedHeadRejected : ¬ QueueHistorySpec skippedHead := by
+  intro h
+  have chain := h.chain
+  simp [skippedHead, QueueChain, QueueSpec, canPoll, drain] at chain
+
+def unprocessedQueue : QueueHistory := { orderedQueue with processed := [] }
+theorem unprocessedAllowed : QueueHistorySpec unprocessedQueue := by
+  constructor
+  · exact orderedQueueSpec.chain
+  · exact orderedQueueSpec.uniqueOccurrences
+  · intro _ h; cases h
+  · change ([] : List Nat).Sublist [20, 21]
+    decide
+
+def clearedQueue : QueueHistory := ⟨.steering, [20], [
+  ⟨.steering, [20], .clear, [], []⟩,
+  ⟨.steering, [], .enqueue 21, [], [21]⟩,
+  ⟨.steering, [21], .poll .runStart .oneAtATime, [21], []⟩
+], [queueItem 21]⟩
+theorem clearedQueueSpec : QueueHistorySpec clearedQueue := by
+  constructor
+  · simp [clearedQueue, QueueChain, QueueSpec, canPoll, drain]
+  · simp [clearedQueue]
+  · intro i hi
+    simp [clearedQueue] at hi
+    subst i
+    exact ⟨rfl, rfl, queueItemSpec _⟩
+  · change [21].Sublist [21]
+    exact List.Sublist.refl _
+
+def allQueue : QueueHistory := ⟨.steering, [20, 21], [
+  ⟨.steering, [20, 21], .poll .runStart .all, [20, 21], []⟩
+], [queueItem 20, queueItem 21]⟩
+theorem allQueueSpec : QueueHistorySpec allQueue := by
+  constructor
+  · simp [allQueue, QueueChain, QueueSpec, canPoll, drain]
+  · simp [allQueue]
+  · intro i hi
+    simp [allQueue] at hi
+    rcases hi with rfl | rfl <;> exact ⟨rfl, rfl, queueItemSpec _⟩
+  · change [20, 21].Sublist [20, 21]
+    exact List.Sublist.refl _
 
 end Ensemble.Agent.Pi.Checks

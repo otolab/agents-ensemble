@@ -78,11 +78,13 @@ def Q1ControlledResolve (v : View) : Prop :=
 def Q1Readback (v : View) : Prop :=
   v.use.hold = true → v.prompt = .resolved → ReopenedCurrentWrites v
 
-/-- Q2 の入力条件: この prompt に外部相関した abort が戻り、対象 prompt も決着した。
+/-- Q2 の入力条件: この prompt に外部相関した abort と対象 prompt が決着した。
+両方とも resolve / reject を含む。
 これ自体は stopReason / settled の aborted、停止完了、副作用の停止、履歴や queue の消去、
 今後の再利用を意味しない。相関が得られない場合は条件を確認できない。 -/
 def BothAwaited (v : View) : Prop :=
-  v.abort = some .resolved ∧ (v.prompt = .resolved ∨ v.prompt = .rejected)
+  (v.abort = some .resolved ∨ v.abort = some .rejected) ∧
+    (v.prompt = .resolved ∨ v.prompt = .rejected)
 
 /-- Q2 の候補要求: 両 Promise 決着後に session idle を観測できるか。 -/
 def Q2AwaitedIsIdle (v : View) : Prop := BothAwaited v → v.idle = some true
@@ -117,119 +119,85 @@ def AgentUse.valid (u : AgentUse) : Prop :=
   u.serialPrompt = true ∧ u.managedExtensions = true ∧ u.sameLog = true ∧
     u.listenerSafe = true ∧ u.persistentSession = true
 
-/-- 通常成功の今回応答保証に必要な呼出し側の意味条件。call 開始時に両 queue が空で、
-決着まで新たな steer / followUp と、extension 等の独立した入力・session への書込みがない。
-当該 run 自身の tool / provider retry / 記録は妨げない。queue の観測 API を仮定しない。
-注入を伴う run は別の QueueSpec で扱い、一般に禁止しない。 -/
-structure PromptIsolation where
-  steeringInitiallyEmpty : Bool
-  followUpInitiallyEmpty : Bool
-  noInjection : Bool
-  noIndependentInputOrWrite : Bool
-  deriving DecidableEq, BEq, Repr
-
-def PromptIsolation.valid (i : PromptIsolation) : Prop :=
-  i.steeringInitiallyEmpty = true ∧ i.followUpInitiallyEmpty = true ∧
-    i.noInjection = true ∧ i.noIndependentInputOrWrite = true
-
-/-- run の最終 assistant の意味分類。空本文は stop を妨げない。 -/
+/-- 応答の stop 分類。空本文は stop を妨げない。 -/
 inductive RunEnd where
   | unknown | pending | stop | length | toolUse | error | aborted | deferred
   deriving DecidableEq, BEq, Repr
 
-/-- 追記呼出しに関する外部根拠。noErrors は対象範囲の全履歴について一度も
-例外がないことを意味し、未観測や retry 後の回復と同義ではない。provider error は別。
-PromptFacts では message 以外も含む当該 run の全追記、AbortAttempt では確定中断応答に
-対する追記を対象とする。 -/
-inductive AppendOutcome where
-  | unknown | noErrors | failed
-  deriving DecidableEq, BEq, Repr
-
-/-- 保存列とは独立した run の意味条件。`normalRun` は通常 run としての終端の根拠で、
-handled、queued、deferred、取消を含まない。いずれも Pi 公開面からの取得を仮定しない。 -/
-structure PromptFacts where
-  started : Bool
-  settled : Bool
-  promise : PromiseState
-  normalRun : Bool
-  final : RunEnd
-  appends : AppendOutcome
-  deriving DecidableEq, BEq, Repr
-
-/-- 応答の列への所属を含まない、run 自体の独立した正常終了条件。 -/
-def RunSucceeded (f : PromptFacts) : Prop :=
-  f.started = true ∧ f.settled = true ∧ f.promise = .resolved ∧ f.normalRun = true ∧
-    f.final = .stop ∧ f.appends = .noErrors
-
-/-- before は呼出し前、atSettlement は Promise resolve / reject の時点の論理列。
-input / response は管理下の変換・replacement 後の今回入力・今回応答の抽象値。isolated
-条件の下では response は当該 run の最終 assistant と対応する。注入がある run の最終
-assistant は元の prompt への応答とは限らない。時点・帰属・列の実供給は別途根拠を要する。 -/
+/-- 一つの prompt と接続面の観測。`provided` はこの call の最終応答として Agent が
+提供した値で、永続列から作らない。`actualFinal` は当該処理の実際の最終応答、
+`generatedAfterInput` は今回入力後に当該処理で生成された assistant の抽象 ID。
+正確な対応と提供は Agent の義務であり成功の前提ではない。混合入力への応答を許し、
+run 全体の最後の assistant とも限らない。実際の対応はこのモデルでは証明しない。 -/
 structure PromptAttempt where
   use : AgentUse
-  isolation : PromptIsolation
-  facts : PromptFacts
+  promise : PromiseState
   before : List Nat
   atSettlement : List Nat
   input : Nat
-  response : Nat
+  provided : Option (Nat × RunEnd)
+  actualFinal : Option (Nat × RunEnd)
+  generatedAfterInput : List Nat
   deriving DecidableEq, BEq, Repr
 
-/-- 採用契約上の通常成功。利用条件と isolated 条件が不明なら成功とみなさない。
-列への所属は含まず、実行時に条件を確認できることも仮定しない。 -/
+/-- resolve とこの call の最終応答として提供された正常 stop のみ。保存や内部状態、
+利用条件、観測の正確さは成功を定義しない。未観測から非成功を推論しない。 -/
 def PromptSucceeded (p : PromptAttempt) : Prop :=
-  p.use.valid ∧ p.isolation.valid ∧ RunSucceeded p.facts
+  p.promise = .resolved ∧ ∃ response, p.provided = some (response, .stop)
 
 def Settled (p : PromiseState) : Prop := p = .resolved ∨ p = .rejected
 
 def Preserves (before after : List Nat) : Prop := ∃ suffix, after = before ++ suffix
 
 /-- 今回の入力と最終応答は順序付きで追加される。中間・前置・後置は自由。 -/
-def AddsPrompt (p : PromptAttempt) : Prop :=
+def AddsPrompt (p : PromptAttempt) (response : Nat) : Prop :=
   ∃ leading middle suffix,
-    p.atSettlement = p.before ++ leading ++ [p.input] ++ middle ++ [p.response] ++ suffix
+    p.atSettlement = p.before ++ leading ++ [p.input] ++ middle ++ [response] ++ suffix
 
 /-- 採用された Agent の義務。失敗時にも同一列で確定した prefix は消さないが、
 部分追記や extension の副作用を許し、reject / handled で不変とはしない。 -/
 structure PromptSpec (p : PromptAttempt) : Prop where
-  preserves : p.use.valid → Settled p.facts.promise → Preserves p.before p.atSettlement
-  successAdds : PromptSucceeded p → AddsPrompt p
+  preserves : p.use.valid → Settled p.promise → Preserves p.before p.atSettlement
+  observesFinal : p.provided = p.actualFinal
+  finalGenerated : ∀ response reason, p.actualFinal = some (response, reason) →
+    response ∈ p.generatedAfterInput
+  successAdds : ∀ response, p.promise = .resolved → p.provided = some (response, .stop) →
+    AddsPrompt p response
 
 /-- 成功した場合、resolve 時点で旧列と順序付きの今回二件が存在する。
 これは仕様からの帰結であり、Pi が仕様を満たす証明ではない。 -/
 theorem successAtResolve (p : PromptAttempt) (spec : PromptSpec p)
     (success : PromptSucceeded p) :
-    p.facts.promise = .resolved ∧ Preserves p.before p.atSettlement ∧ AddsPrompt p := by
-  have resolved := success.2.2.2.2.1
-  exact ⟨resolved, spec.preserves success.1 (Or.inl resolved), spec.successAdds success⟩
+    p.promise = .resolved ∧ Preserves p.before p.atSettlement ∧
+      ∃ response, p.provided = some (response, .stop) ∧ AddsPrompt p response := by
+  obtain ⟨resolved, response, provided⟩ := success
+  obtain ⟨leading, middle, suffix, h⟩ := spec.successAdds response resolved provided
+  refine ⟨resolved, ?_, response, provided, leading, middle, suffix, h⟩
+  exact ⟨leading ++ [p.input] ++ middle ++ [response] ++ suffix, by simpa [List.append_assoc] using h⟩
 
-/-- 相関した abort と元 prompt の両決着時点。新活動なしは両決着後までに別 run や
-独立 compaction 等が idle を変えないことを意味し、既存の queue 注入を禁じない。
-finalized は確定した aborted assistant の抽象値で、要求だけでは生成されない。
-appends はその応答に対する追記エラーを表し、それ以前の他の追記エラーとは分ける。 -/
+/-- 対象 prompt とその abort を一組にした記録。`callerNoInterveningOps` は両決着と
+idle 観測の間に caller が後続操作で状態を変えない義務で、内部 retry / compaction を
+除外しない。`providedAborted` はこの call の中断応答として接続面に提供された値。 -/
 structure AbortAttempt where
   use : AgentUse
   abort : PromiseState
   prompt : PromiseState
-  correlated : Bool
-  noNewActivity : Bool
+  callerNoInterveningOps : Bool
   idleAtBoth : Bool
   before : List Nat
   atBoth : List Nat
-  finalized : Option Nat
-  appends : AppendOutcome
+  providedAborted : Option Nat
   deriving DecidableEq, BEq, Repr
 
-def AbortReady (a : AbortAttempt) : Prop :=
-  a.correlated = true ∧ a.abort = .resolved ∧ Settled a.prompt ∧ a.noNewActivity = true
+def AbortReady (a : AbortAttempt) : Prop := Settled a.abort ∧ Settled a.prompt
 
-/-- 確定した中断応答は、追記エラーがなければ保存を要求する。応答が既に列にあることを
-前提にはしない。失敗時や応答未生成時はその存在を要求しない。 -/
+/-- 両決着は reject を含む。観測された中断応答は追記するが、未生成応答の生成や
+入力の保存を追加要求しない。 -/
 structure AbortSpec (a : AbortAttempt) : Prop where
-  idle : a.use.valid → AbortReady a → a.idleAtBoth = true
+  idle : a.use.valid → a.callerNoInterveningOps = true → AbortReady a → a.idleAtBoth = true
   preserves : a.use.valid → AbortReady a → Preserves a.before a.atBoth
   addsAborted : a.use.valid → AbortReady a → ∀ response,
-    a.finalized = some response → a.appends = .noErrors →
+    a.providedAborted = some response →
       ∃ suffix, a.atBoth = a.before ++ suffix ∧ response ∈ suffix
 
 /-- 注入の種類、poll 時点、FIFO drain の設定。normalStop は tool と steering の処理が
@@ -244,12 +212,11 @@ inductive QueueMode where
   | oneAtATime | all
   deriving DecidableEq, BEq, Repr
 
-/-- followUp の poll は残る tool / steering がない場合だけ。steering の poll にはこの
-条件を要求しない。実際に poll が起きることや配送されることは別。 -/
-def canPoll : Injection → PollPoint → Bool → Bool
-  | .steering, .runStart, _ | .steering, .afterTurnTools, _ => true
-  | .followUp, .normalStop, noToolOrSteering => noToolOrSteering
-  | _, _, _ => false
+/-- steer は開始・turn/tool 境界、followUp は通常停止直前に処理する。
+実際に poll が起きることや配送されることは要求しない。 -/
+def canPoll : Injection → PollPoint → Bool
+  | .steering, .runStart | .steering, .afterTurnTools | .followUp, .normalStop => true
+  | _, _ => false
 
 def drain (mode : QueueMode) (queue : List Nat) : List Nat × List Nat :=
   match mode, queue with
@@ -259,12 +226,12 @@ def drain (mode : QueueMode) (queue : List Nat) : List Nat × List Nat :=
 
 /-- 一 queue の受付・poll・abort・明示 clear の局所契約。handled はこの操作による
 enqueue をしないが、extension の独立副作用は扱わない。abort 自体は clear しない。
-別の drain / clear / enqueue と競合した後の全残存・最終配送は保証しない。poll 後に
-実際に処理された入力は同じ run に混在し、message の確定と追記エラーの有無に応じて
-論理列に残り得る。注入のある run の最終 assistant を元 prompt の応答とみなさない。 -/
+別の drain / clear / enqueue と競合した後の全残存・最終配送は保証しない。poll 後の
+実処理とその観測・保存は InjectionSpec で別に扱う。注入のある run の最終 assistant を
+元 prompt の応答と無条件に同一視しない。 -/
 inductive QueueAction where
   | handled | enqueue (message : Nat)
-  | poll (point : PollPoint) (mode : QueueMode) (noToolOrSteering : Bool)
+  | poll (point : PollPoint) (mode : QueueMode)
   | abort | clear
   deriving DecidableEq, BEq, Repr
 
@@ -274,28 +241,32 @@ def QueueSpec (kind : Injection) (before : List Nat) (action : QueueAction)
   | .handled | .abort => taken = [] ∧ after = before
   | .enqueue message => taken = [] ∧ after = before ++ [message]
   | .clear => taken = [] ∧ after = []
-  | .poll point mode noToolOrSteering =>
-      if canPoll kind point noToolOrSteering then (taken, after) = drain mode before
+  | .poll point mode =>
+      if canPoll kind point then (taken, after) = drain mode before
       else taken = [] ∧ after = before
 
-/-- 当該 run 中に処理が進み message が確定した注入の記録。`finalized` は queue からの
-取り出しそのものではなく、管理下の変換・replacement 後の message 確定の根拠である。
-appends はこの注入 message の追記エラーを表す。取得・再 open は別 Issue。 -/
+/-- 一つの注入の実際の処理と接続面の報告。`processed` / `observed` は当該入力の
+処理時点であり、受付や drain と同義ではない。対応の正確さと漏れのなさは Agent の
+義務。具体的な観測 API は定めない。 -/
 structure InjectionAttempt where
   use : AgentUse
-  settled : Bool
-  finalized : Bool
-  appends : AppendOutcome
+  kind : Injection
+  promise : PromiseState
+  processed : Option PollPoint
+  observed : Option (Nat × PollPoint)
   before : List Nat
   atSettlement : List Nat
+  occurrence : Nat
   message : Nat
   deriving DecidableEq, BEq, Repr
 
-/-- 確定した注入 message は、追記エラーがなければ同じ run の論理列に追記する義務を負う。
-enqueue / drain 自体から確定や保存を導かず、未配送や追記失敗は別に扱う。 -/
+/-- 実処理を正確・漏れなく提供し、安全時点で処理する。実処理された入力は報告の
+有無や追記エラーに関係なく決着までに追記する。受付のみから保存を導かない。 -/
 structure InjectionSpec (i : InjectionAttempt) : Prop where
-  addsFinalized : i.use.valid → i.settled = true → i.finalized = true →
-    i.appends = .noErrors → ∃ suffix, i.atSettlement = i.before ++ suffix ∧ i.message ∈ suffix
+  observesProcessing : i.observed = i.processed.map (fun point => (i.message, point))
+  safePoint : ∀ point, i.processed = some point → canPoll i.kind point = true
+  addsProcessed : i.use.valid → Settled i.promise → ∀ point, i.processed = some point →
+    ∃ suffix, i.atSettlement = i.before ++ suffix ∧ i.message ∈ suffix
 
 /-- `QueueSpec` の五つの引数を一つの操作記録としてまとめる。 -/
 structure QueueStep where
@@ -305,6 +276,32 @@ structure QueueStep where
   taken : List Nat
   after : List Nat
 
+/-- queue の値は本文ではなく受付ごとの抽象 occurrence ID。重複本文も異なる ID を持つ。
+Pi がこの ID を提供するという仮定ではない。初期値は対象区間の queue の意味状態。 -/
+structure QueueHistory where
+  kind : Injection
+  initial : List Nat
+  steps : List QueueStep
+  processed : List InjectionAttempt
+
+/-- 各段の before を前段の after に接続する。 -/
+def QueueChain (kind : Injection) : List Nat → List QueueStep → Prop
+  | _, [] => True
+  | before, step :: rest =>
+      step.kind = kind ∧ step.before = before ∧
+      QueueSpec kind step.before step.action step.taken step.after ∧
+      QueueChain kind step.after rest
+
+/-- 実処理順の同じ InjectionAttempt を FIFO と保存・観測義務に使う。取得順の部分列
+なので未処理は許すが、順序逆転や取得していない occurrence の処理は許さない。
+実処理記録・queue 操作の全件性は対象履歴の意味であり、取得 API を要求しない。 -/
+structure QueueHistorySpec (h : QueueHistory) : Prop where
+  chain : QueueChain h.kind h.initial h.steps
+  uniqueOccurrences : (h.initial ++ h.steps.filterMap (fun step =>
+    match step.action with | .enqueue id => some id | _ => none)).Nodup
+  processing : ∀ i, i ∈ h.processed → i.kind = h.kind ∧ i.processed.isSome = true ∧ InjectionSpec i
+  fifo : (h.processed.map InjectionAttempt.occurrence).Sublist (h.steps.flatMap QueueStep.taken)
+
 /-- 対象 session の呼出し・操作の記録集合。所属は実際の発生で決まり、結果や保存成功で
 選別しない。不明だから除外してよいわけではない。各フィールドが実値に忠実であることと
 所属の供給は外部根拠であり、ここでは未接続である。 -/
@@ -313,6 +310,7 @@ structure SessionRecords where
   aborts : AbortAttempt → Prop
   injections : InjectionAttempt → Prop
   queueSteps : QueueStep → Prop
+  queueHistories : QueueHistory → Prop
 
 /-- ensemble が対象 session に依存する量化された義務。これは与えられた記録集合に対する
 命題であり、記録の忠実性の公理、全ての自由な記録についての保証、Pi 適合の証明ではない。 -/
@@ -321,11 +319,18 @@ structure AdoptedAgentContract (R : SessionRecords) : Prop where
   abort : ∀ a, R.aborts a → AbortSpec a
   injection : ∀ i, R.injections i → InjectionSpec i
   queue : ∀ q, R.queueSteps q → QueueSpec q.kind q.before q.action q.taken q.after
+  history : ∀ h, R.queueHistories h → QueueHistorySpec h
+  historySteps : ∀ h, R.queueHistories h → ∀ q, q ∈ h.steps → R.queueSteps q
+  stepInHistory : ∀ q, R.queueSteps q → ∃ h, R.queueHistories h ∧ q ∈ h.steps
+  historyRecords : ∀ h, R.queueHistories h → ∀ i, i ∈ h.processed → R.injections i
+  processedInHistory : ∀ i, R.injections i → i.processed.isSome = true →
+    ∃ h, R.queueHistories h ∧ i ∈ h.processed
 
 /-- 対象記録が成功した場合の利用側の帰結。所属と success は別の根拠として要求する。 -/
 theorem adoptedSuccess (R : SessionRecords) (h : AdoptedAgentContract R)
     (p : PromptAttempt) (hp : R.prompts p) (s : PromptSucceeded p) :
-    p.facts.promise = .resolved ∧ Preserves p.before p.atSettlement ∧ AddsPrompt p :=
+    p.promise = .resolved ∧ Preserves p.before p.atSettlement ∧
+      ∃ response, p.provided = some (response, .stop) ∧ AddsPrompt p response :=
   successAtResolve p (h.prompt p hp) s
 
 /-- poll された項目は queue の先頭から取り出される。 -/
