@@ -1,5 +1,14 @@
 # @agents-ensemble/cli
 
+## 0.29.8
+
+### Patch Changes
+
+- 8f3b858: TUI の活動ログで open question の回答が observation と operator の二重に表示される問題を修正しました。
+- Updated dependencies [e1b6e44]
+  - @agents-ensemble/core@0.29.8
+  - @agents-ensemble/operator-agent@0.9.8
+
 ## 0.29.7
 
 ### Patch Changes
