@@ -207,38 +207,33 @@ inductive Run : View → List Event → View → Prop where
       Step s e u → Run u es t → Run s (e :: es) t
 
 /-- operator 候補が待機中なら、候補選択はその先頭を返す。 -/
-theorem operatorFirst (s : View) (post : PostRef) (rest : List PostRef)
-    (pending : s.operatorPending = post :: rest) : choose s = some (.operator post) := by
-  simp [choose, pending]
+def OperatorFirst : Prop :=
+  ∀ (s : View) (post : PostRef) (rest : List PostRef),
+    s.operatorPending = post :: rest → choose s = some (.operator post)
 
 /-- 実行中は新しい Agent 送信を開始できない。 -/
-theorem noConcurrentAgent (s : View) (busy : s.agentBusy = true) :
-    advance s .startAgent = none := by
-  simp [advance, busy]
+def NoConcurrentAgent : Prop :=
+  ∀ (s : View), s.agentBusy = true → advance s .startAgent = none
 
 /-- archive 済みスレッドへの投稿保存は、保存観測の値にかかわらず拒否する。 -/
-theorem archiveBlocksSave (s : View) (post : Post) (persisted : Bool)
-    (archived : s.archived.contains post.key.thread = true) : save s post persisted = none := by
-  have member : post.key.thread ∈ s.archived := by simpa using archived
-  simp [save, member]
+def ArchiveBlocksSave : Prop :=
+  ∀ (s : View) (post : Post) (persisted : Bool),
+    s.archived.contains post.key.thread = true → save s post persisted = none
 
 /-- OQ として直接解決できない回答からは試行を保存できない。 -/
-theorem noGuessedAnswer (s : View) (answer attempt : PostRef) (persisted : Bool)
-    (missing : answerTarget s.posts answer = .missingRef) :
-    advance s (.saveAnswerAttempt answer attempt persisted) = none := by
-  simp [advance, missing]
+def NoGuessedAnswer : Prop :=
+  ∀ (s : View) (answer attempt : PostRef) (persisted : Bool),
+    answerTarget s.posts answer = .missingRef →
+    advance s (.saveAnswerAttempt answer attempt persisted) = none
 
 /-- 参照先が OQ でなければ試行を保存できない。 -/
-theorem noNonQuestionAnswer (s : View) (answer attempt : PostRef) (persisted : Bool)
-    (notQuestion : answerTarget s.posts answer = .notQuestion) :
-    advance s (.saveAnswerAttempt answer attempt persisted) = none := by
-  simp [advance, notQuestion]
+def NoNonQuestionAnswer : Prop :=
+  ∀ (s : View) (answer attempt : PostRef) (persisted : Bool),
+    answerTarget s.posts answer = .notQuestion →
+    advance s (.saveAnswerAttempt answer attempt persisted) = none
 
 /-- 停止後は保存投稿を保ち、一時的な試行送信権を消す。 -/
-theorem stopKeepsPosts (s t : View) (h : Step s .stop t) :
-    t.posts = s.posts ∧ t.freshAttempts = [] := by
-  simp [Step, advance] at h
-  rcases h with ⟨_, rfl⟩
-  exact ⟨rfl, rfl⟩
+def StopKeepsPosts : Prop :=
+  ∀ (s t : View), Step s .stop t → t.posts = s.posts ∧ t.freshAttempts = []
 
 end Ensemble.Flow.AssistantIO

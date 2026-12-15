@@ -193,33 +193,23 @@ def acknowledge (s : View) (report : Nat) : Option View :=
   if canAck s report then some { s with acknowledged := s.acknowledged ++ [report] } else none
 
 /-- ack の開始には対象投稿の保存確認が必要。 -/
-theorem ackNeedsEvidence (s t : View) (report : Nat) (h : acknowledge s report = some t) :
-    canAck s report = true := by
-  simp [acknowledge] at h
-  exact h.1
+def AckNeedsEvidence : Prop :=
+  ∀ (s t : View) (report : Nat), acknowledge s report = some t → canAck s report = true
 
 /-- ack を開始した報告には、非空の対象と各投稿の保存照合がある。 -/
-theorem ackTargetsConfirmed (s t : View) (report : Nat) (h : acknowledge s report = some t) :
+def AckTargetsConfirmed : Prop :=
+  ∀ (s t : View) (report : Nat), acknowledge s report = some t →
     ∃ plan, planFor s report = some plan ∧ !(outputsFor plan report).isEmpty = true ∧
       (outputsFor plan report).all (fun output =>
-        s.completed.contains (plan.id, output.post.key) && matchPost s output.post == .exact) = true := by
-  have evidence := ackNeedsEvidence s t report h
-  cases found : planFor s report with
-  | none => simp [canAck, found] at evidence
-  | some plan =>
-    refine ⟨plan, rfl, ?_⟩
-    simpa [canAck, found] using evidence
+        s.completed.contains (plan.id, output.post.key) && matchPost s output.post == .exact) = true
 
 /-- 任意の照合は完了集合を削除しない。 -/
-theorem confirmMonotone (s : View) (planId : Nat) (key : PostRef) :
-    ∃ suffix, (confirm s planId key).completed = s.completed ++ suffix := by
-  unfold confirm
-  split <;> simp_all
-  split <;> simp_all
+def ConfirmMonotone : Prop :=
+  ∀ (s : View) (planId : Nat) (key : PostRef),
+    ∃ suffix, (confirm s planId key).completed = s.completed ++ suffix
 
 /-- 計画に属さない報告は ack できない。 -/
-theorem unplannedNoAck (s : View) (report : Nat) (missing : planFor s report = none) :
-    canAck s report = false := by
-  simp [canAck, missing]
+def UnplannedNoAck : Prop :=
+  ∀ (s : View) (report : Nat), planFor s report = none → canAck s report = false
 
 end Ensemble.Flow.AssistantIngest

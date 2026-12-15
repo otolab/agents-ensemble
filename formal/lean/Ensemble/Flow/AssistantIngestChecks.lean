@@ -1,4 +1,4 @@
-import Ensemble.Flow.AssistantIngest
+import Ensemble.Flow.AssistantIngestProof
 
 /-! # 取込み計画の有限例
 
