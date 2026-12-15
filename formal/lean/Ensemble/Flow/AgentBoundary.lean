@@ -297,6 +297,37 @@ structure InjectionSpec (i : InjectionAttempt) : Prop where
   addsFinalized : i.use.valid → i.settled = true → i.finalized = true →
     i.appends = .noErrors → ∃ suffix, i.atSettlement = i.before ++ suffix ∧ i.message ∈ suffix
 
+/-- `QueueSpec` の五つの引数を一つの操作記録としてまとめる。 -/
+structure QueueStep where
+  kind : Injection
+  before : List Nat
+  action : QueueAction
+  taken : List Nat
+  after : List Nat
+
+/-- 対象 session の呼出し・操作の記録集合。所属は実際の発生で決まり、結果や保存成功で
+選別しない。不明だから除外してよいわけではない。各フィールドが実値に忠実であることと
+所属の供給は外部根拠であり、ここでは未接続である。 -/
+structure SessionRecords where
+  prompts : PromptAttempt → Prop
+  aborts : AbortAttempt → Prop
+  injections : InjectionAttempt → Prop
+  queueSteps : QueueStep → Prop
+
+/-- ensemble が対象 session に依存する量化された義務。これは与えられた記録集合に対する
+命題であり、記録の忠実性の公理、全ての自由な記録についての保証、Pi 適合の証明ではない。 -/
+structure AdoptedAgentContract (R : SessionRecords) : Prop where
+  prompt : ∀ p, R.prompts p → PromptSpec p
+  abort : ∀ a, R.aborts a → AbortSpec a
+  injection : ∀ i, R.injections i → InjectionSpec i
+  queue : ∀ q, R.queueSteps q → QueueSpec q.kind q.before q.action q.taken q.after
+
+/-- 対象記録が成功した場合の利用側の帰結。所属と success は別の根拠として要求する。 -/
+theorem adoptedSuccess (R : SessionRecords) (h : AdoptedAgentContract R)
+    (p : PromptAttempt) (hp : R.prompts p) (s : PromptSucceeded p) :
+    p.facts.promise = .resolved ∧ Preserves p.before p.atSettlement ∧ AddsPrompt p :=
+  successAtResolve p (h.prompt p hp) s
+
 /-- poll された項目は queue の先頭から取り出される。 -/
 theorem drainFifo (mode : QueueMode) (queue : List Nat) :
     (drain mode queue).1 ++ (drain mode queue).2 = queue := by

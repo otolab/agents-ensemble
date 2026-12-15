@@ -304,6 +304,28 @@ theorem successWithoutWritesViolatesSpec : ¬ PromptSpec missingWrites := by
   have lengths := congrArg List.length h
   simp at lengths
 
+/-- 正常有限例だけを含む人工集合。実 session の記録供給ではない。 -/
+def normalRecords : SessionRecords :=
+  ⟨fun p => p = adoptedNormal, fun _ => False, fun _ => False, fun _ => False⟩
+
+theorem normalRecordsAdopted : AdoptedAgentContract normalRecords := by
+  constructor
+  · intro p hp; cases hp; exact adoptedNormalSpec
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+  · intro _ h; exact False.elim h
+
+theorem normalRecordsHaveSuccess : ∃ p, normalRecords.prompts p ∧ PromptSucceeded p :=
+  ⟨adoptedNormal, rfl, adoptedNormalSuccess⟩
+
+/-- 成功条件を満たすが追記を欠く記録を含めると、集合全体の義務は成立しない。 -/
+def missingRecords : SessionRecords :=
+  { normalRecords with prompts := fun p => p = adoptedNormal ∨ p = missingWrites }
+
+theorem missingRecordsNotAdopted : ¬ AdoptedAgentContract missingRecords := by
+  intro h
+  exact successWithoutWritesViolatesSpec (h.prompt missingWrites (Or.inr rfl))
+
 /-- 追記失敗後の retry が stop / resolve し、今回 user を欠く限定例の抽象観測。 -/
 def retryAfterFailedInput : State := observeTrace {} [
   .entryAdded ⟨5, none, .user, .other⟩, .promptCall 1, .disposition 1 .started,
