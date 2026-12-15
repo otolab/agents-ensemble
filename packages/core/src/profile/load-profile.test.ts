@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   bundledDefaultProfilePath,
@@ -23,6 +24,16 @@ import { parseEnsembleConfig } from '../config/parse-config.js';
 import type { EnsembleConfig } from '../config/types.js';
 import { compileConductorSystemPrompt } from '../prompt/compile-system-prompt.js';
 import { loadUserInstructions } from '../prompt/load-user-instructions.js';
+
+describe('bundled reflection settings', () => {
+  it.each(['implementer-and-reviewer-v2', 'with-architect'])('enables the 50-turn reflection in %s', async (name) => {
+    const path = fileURLToPath(new URL(`../../../../profiles/${name}/profile.yaml`, import.meta.url));
+    const profile = await loadProfileFromFile(path);
+    expect(profile.conductor?.reflection?.intervalTurns).toBe(50);
+    expect(profile.conductor?.reflection?.message).toMatch(/Issue の目的/);
+    expect(profile.conductor?.reflection?.message).toMatch(/オペレータへのエスカレーション/);
+  });
+});
 
 describe('profile modes', () => {
   it.each([['issue'], ['run'], ['issue', 'run']])('accepts %j', (...modes) => {
@@ -261,6 +272,22 @@ materials:
     await expect(loadProfileFromFile(invalidPath)).rejects.toThrow(
       /profile conductor\.piSkills.*boolean/,
     );
+  });
+
+  it('loads and validates conductor reflection settings', async () => {
+    const path = join(dir, 'reflection.yaml');
+    await writeFile(path, 'conductor:\n  reflection:\n    intervalTurns: 50\n    message: |\n      振り返りましょう。\nworkers: []\n');
+    await expect(loadProfileFromFile(path)).resolves.toMatchObject({
+      conductor: { reflection: { intervalTurns: 50, message: '振り返りましょう。\n' } },
+    });
+    expect(parseProfile({ workers: [] }, 'test').conductor).toBeUndefined();
+    for (const reflection of [null, false, [], {}, { intervalTurns: 0, message: 'x' },
+      { intervalTurns: -1, message: 'x' }, { intervalTurns: 1.5, message: 'x' },
+      { intervalTurns: Number.MAX_SAFE_INTEGER + 1, message: 'x' },
+      { intervalTurns: '50', message: 'x' }, { intervalTurns: 1, message: '' },
+      { intervalTurns: 1, message: '  ' }, { intervalTurns: 1, message: 1 }]) {
+      expect(() => parseProfile({ workers: [], conductor: { reflection } }, 'test')).toThrow(/conductor\.reflection/);
+    }
   });
 
   it('rejects profile acp blocks', async () => {

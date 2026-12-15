@@ -380,6 +380,8 @@ attach handshake 中に届いた追加指示は queue に積む。まだ cancel 
 
 ---
 
+profile の `conductor.reflection` は、既存の conductor 入力に振り返りセクションを追記する設定であり、新しい SessionEvent や dispatch は生成しない。間隔と再開時の扱いは [user-teams.md](user-teams.md#conductor-の定期的な振り返り) を参照。
+
 ## 3. SessionEvent 一覧（conductor 向け）
 
 実装の正本: `packages/core/src/conductor/session/events/session-event.ts`  

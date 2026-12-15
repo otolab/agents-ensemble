@@ -3283,6 +3283,7 @@ async function runConductorSessionWithStartupGuard(
       openQuestions,
       shutdownSignal: driverShutdownSignal,
       maxTurns,
+      reflection: activeProfile.conductor?.reflection,
       continueOnConductorError,
       stopOnUnansweredInput: options.stopOnUnansweredInput,
       continueAfterIssueLoopStop: waitForOperatorExit,
