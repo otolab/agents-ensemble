@@ -117,6 +117,21 @@ def AgentUse.valid (u : AgentUse) : Prop :=
   u.serialPrompt = true ∧ u.managedExtensions = true ∧ u.sameLog = true ∧
     u.listenerSafe = true ∧ u.persistentSession = true
 
+/-- 通常成功の今回応答保証に必要な呼出し側の意味条件。call 開始時に両 queue が空で、
+決着まで新たな steer / followUp と、extension 等の独立した入力・session への書込みがない。
+当該 run 自身の tool / provider retry / 記録は妨げない。queue の観測 API を仮定しない。
+注入を伴う run は別の QueueSpec で扱い、一般に禁止しない。 -/
+structure PromptIsolation where
+  steeringInitiallyEmpty : Bool
+  followUpInitiallyEmpty : Bool
+  noInjection : Bool
+  noIndependentInputOrWrite : Bool
+  deriving DecidableEq, BEq, Repr
+
+def PromptIsolation.valid (i : PromptIsolation) : Prop :=
+  i.steeringInitiallyEmpty = true ∧ i.followUpInitiallyEmpty = true ∧
+    i.noInjection = true ∧ i.noIndependentInputOrWrite = true
+
 /-- run の最終 assistant の意味分類。空本文は stop を妨げない。 -/
 inductive RunEnd where
   | unknown | pending | stop | length | toolUse | error | aborted | deferred
@@ -141,22 +156,29 @@ structure PromptFacts where
   appends : AppendOutcome
   deriving DecidableEq, BEq, Repr
 
-/-- 応答の列への所属を含まない独立した成功条件。 -/
-def PromptSucceeded (f : PromptFacts) : Prop :=
+/-- 応答の列への所属を含まない、run 自体の独立した正常終了条件。 -/
+def RunSucceeded (f : PromptFacts) : Prop :=
   f.started = true ∧ f.settled = true ∧ f.promise = .resolved ∧ f.normalRun = true ∧
     f.final = .stop ∧ f.appends = .noErrors
 
 /-- before は呼出し前、atSettlement は Promise resolve / reject の時点の論理列。
-input / response は管理下の変換・replacement 後に今回の run に帰属する実効値で、
-response は当該 run の最終 assistant。時点・帰属・列の実供給は別途根拠を要する。 -/
+input / response は管理下の変換・replacement 後の今回入力・今回応答の抽象値。isolated
+条件の下では response は当該 run の最終 assistant と対応する。注入がある run の最終
+assistant は元の prompt への応答とは限らない。時点・帰属・列の実供給は別途根拠を要する。 -/
 structure PromptAttempt where
   use : AgentUse
+  isolation : PromptIsolation
   facts : PromptFacts
   before : List Nat
   atSettlement : List Nat
   input : Nat
   response : Nat
   deriving DecidableEq, BEq, Repr
+
+/-- 採用契約上の通常成功。利用条件と isolated 条件が不明なら成功とみなさない。
+列への所属は含まず、実行時に条件を確認できることも仮定しない。 -/
+def PromptSucceeded (p : PromptAttempt) : Prop :=
+  p.use.valid ∧ p.isolation.valid ∧ RunSucceeded p.facts
 
 def Settled (p : PromiseState) : Prop := p = .resolved ∨ p = .rejected
 
@@ -171,14 +193,15 @@ def AddsPrompt (p : PromptAttempt) : Prop :=
 部分追記や extension の副作用を許し、reject / handled で不変とはしない。 -/
 structure PromptSpec (p : PromptAttempt) : Prop where
   preserves : p.use.valid → Settled p.facts.promise → Preserves p.before p.atSettlement
-  successAdds : p.use.valid → PromptSucceeded p.facts → AddsPrompt p
+  successAdds : PromptSucceeded p → AddsPrompt p
 
 /-- 成功した場合、resolve 時点で旧列と順序付きの今回二件が存在する。
 これは仕様からの帰結であり、Pi が仕様を満たす証明ではない。 -/
 theorem successAtResolve (p : PromptAttempt) (spec : PromptSpec p)
-    (use : p.use.valid) (success : PromptSucceeded p.facts) :
+    (success : PromptSucceeded p) :
     p.facts.promise = .resolved ∧ Preserves p.before p.atSettlement ∧ AddsPrompt p := by
-  exact ⟨success.2.2.1, spec.preserves use (Or.inl success.2.2.1), spec.successAdds use success⟩
+  have resolved := success.2.2.2.2.1
+  exact ⟨resolved, spec.preserves success.1 (Or.inl resolved), spec.successAdds success⟩
 
 /-- 相関した abort と元 prompt の両決着時点。新活動なしは両決着後までに別 run や
 独立 compaction 等が idle を変えないことを意味し、既存の queue 注入を禁じない。
@@ -236,7 +259,9 @@ def drain (mode : QueueMode) (queue : List Nat) : List Nat × List Nat :=
 
 /-- 一 queue の受付・poll・abort・明示 clear の局所契約。handled はこの操作による
 enqueue をしないが、extension の独立副作用は扱わない。abort 自体は clear しない。
-別の drain / clear / enqueue と競合した後の全残存・最終配送は保証しない。 -/
+別の drain / clear / enqueue と競合した後の全残存・最終配送は保証しない。poll 後に
+実際に処理された入力は同じ run に混在し、message の確定と追記エラーの有無に応じて
+論理列に残り得る。注入のある run の最終 assistant を元 prompt の応答とみなさない。 -/
 inductive QueueAction where
   | handled | enqueue (message : Nat)
   | poll (point : PollPoint) (mode : QueueMode) (noToolOrSteering : Bool)
@@ -252,6 +277,25 @@ def QueueSpec (kind : Injection) (before : List Nat) (action : QueueAction)
   | .poll point mode noToolOrSteering =>
       if canPoll kind point noToolOrSteering then (taken, after) = drain mode before
       else taken = [] ∧ after = before
+
+/-- 当該 run 中に処理が進み message が確定した注入の記録。`finalized` は queue からの
+取り出しそのものではなく、管理下の変換・replacement 後の message 確定の根拠である。
+appends はこの注入 message の追記エラーを表す。取得・再 open は別 Issue。 -/
+structure InjectionAttempt where
+  use : AgentUse
+  settled : Bool
+  finalized : Bool
+  appends : AppendOutcome
+  before : List Nat
+  atSettlement : List Nat
+  message : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- 確定した注入 message は、追記エラーがなければ同じ run の論理列に追記する義務を負う。
+enqueue / drain 自体から確定や保存を導かず、未配送や追記失敗は別に扱う。 -/
+structure InjectionSpec (i : InjectionAttempt) : Prop where
+  addsFinalized : i.use.valid → i.settled = true → i.finalized = true →
+    i.appends = .noErrors → ∃ suffix, i.atSettlement = i.before ++ suffix ∧ i.message ∈ suffix
 
 /-- poll された項目は queue の先頭から取り出される。 -/
 theorem drainFifo (mode : QueueMode) (queue : List Nat) :

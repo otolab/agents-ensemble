@@ -239,64 +239,66 @@ theorem abortDoesNotImplyEmptyQueue : ¬ Q2AwaitedQueuesEmpty abortView := by
 観測 reducer や Pi がこれらを一般に供給するという証明ではない。 -/
 
 def adoptedUse : AgentUse := ⟨true, true, true, true, true⟩
+def isolated : PromptIsolation := ⟨true, true, true, true⟩
 
-/-- normalTrace の call を採用仕様へ射影する。列は resolve 時点の外部根拠として渡す。 -/
+/-- normalTrace の call を採用仕様へ射影する。列と isolated 条件は外部根拠として渡す。 -/
 def adoptedNormal : PromptAttempt :=
-  (projectAttempt normal 1 adoptedUse true .stop .noErrors [5] [5, 10, 11] 10 11).getD
-    ⟨adoptedUse, ⟨false, false, .pending, false, .unknown, .unknown⟩, [], [], 0, 0⟩
+  (projectAttempt normal 1 adoptedUse isolated true .stop .noErrors [5] [5, 10, 11] 10 11).getD
+    ⟨adoptedUse, isolated, ⟨false, false, .pending, false, .unknown, .unknown⟩, [], [], 0, 0⟩
 
-#guard classifySuccess normal 1 (some true) (some .stop) .unknown == .unknown
-#guard classifySuccess normal 1 (some true) (some .stop) .noErrors == .success
-#guard classifySuccess handled 1 none none .unknown == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .length) .noErrors == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .toolUse) .noErrors == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .deferred) .noErrors == .notSuccess
-#guard classifySuccess normal 1 (some true) (some .stop) .failed == .notSuccess
+#guard classifySuccess normal 1 (some true) (some .stop) .unknown (some true) (some true) == .unknown
+#guard classifySuccess normal 1 (some true) (some .stop) .noErrors none (some true) == .unknown
+#guard classifySuccess normal 1 (some true) (some .stop) .noErrors (some true) none == .unknown
+#guard classifySuccess normal 1 (some true) (some .stop) .noErrors (some true) (some true) == .success
+#guard classifySuccess handled 1 none none .unknown (some true) (some true) == .notSuccess
+#guard classifySuccess normal 1 (some true) (some .length) .noErrors (some true) (some true) == .notSuccess
+#guard classifySuccess normal 1 (some true) (some .toolUse) .noErrors (some true) (some true) == .notSuccess
+#guard classifySuccess normal 1 (some true) (some .deferred) .noErrors (some true) (some true) == .notSuccess
+#guard classifySuccess normal 1 (some true) (some .stop) .failed (some true) (some true) == .notSuccess
 
 /-- 正常有限 trace と外部根拠について、採用契約の両義務を個別に検査する。 -/
 theorem adoptedNormalSpec : PromptSpec adoptedNormal := by
   constructor
   · intro _ _
     exact ⟨[10, 11], rfl⟩
-  · intro _ _
+  · intro _
     exact ⟨[], [], [], rfl⟩
 
-theorem adoptedNormalSuccess : PromptSucceeded adoptedNormal.facts := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem adoptedNormalSuccess : PromptSucceeded adoptedNormal := by
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- system / tool / toolResult / 後置 entry を含む人工 trace。固定 grammar は要求しない。 -/
 def mixedTrace : State := observeTrace {} [
   .entryAdded prior, .promptCall 1, .disposition 1 .started,
-  .entryAdded ⟨9, some 5, .system, .other⟩, .entryAdded { input with parent := some 9 },
+  .entryAdded ⟨9, some 5, .system, .current 1⟩, .entryAdded { input with parent := some 9 },
   .entryAdded ⟨12, some 10, .assistant .toolUse, .current 1⟩,
   .entryAdded ⟨13, some 12, .toolResult, .current 1⟩,
   .entryAdded ⟨11, some 13, .assistant .stop, .current 1⟩,
-  .entryAdded ⟨20, some 11, .other, .other⟩,
+  .entryAdded ⟨20, some 11, .other, .current 1⟩,
   .publicEvent (.agentSettled false) (some 1), .promptResolved 1,
   .chainObserved [5, 9, 10, 12, 13, 11, 20]]
 def mixedAttempt : PromptAttempt :=
-  (projectAttempt mixedTrace 1 adoptedUse true .stop .noErrors [5]
+  (projectAttempt mixedTrace 1 adoptedUse isolated true .stop .noErrors [5]
     [5, 9, 10, 12, 13, 11, 20] 10 11).getD adoptedNormal
 
 theorem mixedAttemptSpec : PromptSpec mixedAttempt := by
   constructor
   · intro _ _; exact ⟨[9, 10, 12, 13, 11, 20], rfl⟩
-  · intro _ _; exact ⟨[9], [12, 13], [20], rfl⟩
+  · intro _; exact ⟨[9], [12, 13], [20], rfl⟩
 
 /-- 正常有限例で successAtResolve の前件と結論が実際に成り立つ。 -/
 theorem normalSuccessAtResolve :
     adoptedNormal.facts.promise = .resolved ∧
       Preserves adoptedNormal.before adoptedNormal.atSettlement ∧ AddsPrompt adoptedNormal := by
-  apply successAtResolve adoptedNormal adoptedNormalSpec
-  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · exact adoptedNormalSuccess
+  exact successAtResolve adoptedNormal adoptedNormalSpec adoptedNormalSuccess
 
 /-- 列の有無を成功の定義に埋め込まない。正常条件でも保存が欠けた人工状態は仕様違反。 -/
 def missingWrites : PromptAttempt := { adoptedNormal with atSettlement := [5] }
 
 theorem successWithoutWritesViolatesSpec : ¬ PromptSpec missingWrites := by
   intro spec
-  have added := spec.successAdds ⟨rfl, rfl, rfl, rfl, rfl⟩ adoptedNormalSuccess
+  have added := spec.successAdds adoptedNormalSuccess
   change ∃ leading middle suffix, [5] = [5] ++ leading ++ [10] ++ middle ++ [11] ++ suffix at added
   rcases added with ⟨leading, middle, suffix, h⟩
   have lengths := congrArg List.length h
@@ -311,30 +313,86 @@ def retryAfterFailedInput : State := observeTrace {} [
   .entryAdded ⟨11, some 12, .assistant .stop, .current 1⟩,
   .publicEvent (.agentSettled false) (some 1), .promptResolved 1,
   .chainObserved [5, 12, 11]]
-#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .unknown == .unknown
-#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .failed == .notSuccess
+#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .unknown (some true) (some true) == .unknown
+#guard classifySuccess retryAfterFailedInput 1 (some true) (some .stop) .failed (some true) (some true) == .notSuccess
 #guard !(retryAfterFailedInput.raw.map Entry.id).contains 10
+
+/-- 429 の直接 fixture に対応。settled / resolve / 最終 stop と追記失敗・user 欠損を
+同じ有限例に与え、独立した成功条件を満たさないことを確認する。 -/
+def failedRetryAttempt : PromptAttempt :=
+  (projectAttempt retryAfterFailedInput 1 adoptedUse isolated true .stop .failed
+    [5] [5, 12, 11] 10 11).getD adoptedNormal
+
+theorem retryStoppedButNotSuccess :
+    failedRetryAttempt.facts.settled = true ∧ failedRetryAttempt.facts.promise = .resolved ∧
+    failedRetryAttempt.facts.final = .stop ∧ failedRetryAttempt.facts.appends = .failed ∧
+    10 ∉ failedRetryAttempt.atSettlement ∧ ¬ PromptSucceeded failedRetryAttempt := by
+  refine ⟨rfl, rfl, rfl, rfl, by decide, ?_⟩
+  intro success
+  have h := success.2.2.2.2.2.2.2
+  contradiction
+
+/-- abort 後の残 followUp と次 prompt の直接 probe を要約した有限列。次 prompt の
+応答 31 の後に queued user 20 とその応答 21 があり、最終 assistant は元 prompt 単独の
+応答ではない。ID と時点は fixture の外部根拠。 -/
+def injectedTrace : State := observeTrace {} [
+  .entryAdded ⟨10, none, .user, .other⟩,
+  .entryAdded ⟨13, some 10, .assistant .aborted, .other⟩,
+  .followUpCall 20, .queuesObserved [] [20], .promptCall 2, .disposition 2 .started,
+  .entryAdded ⟨30, some 13, .user, .current 2⟩,
+  .entryAdded ⟨31, some 30, .assistant .stop, .current 2⟩,
+  .publicEvent (.messageEnd ⟨20, .user⟩) none,
+  .entryAdded ⟨20, some 31, .user, .other⟩,
+  .entryAdded ⟨21, some 20, .assistant .stop, .current 2⟩,
+  .publicEvent (.agentSettled false) (some 2), .promptResolved 2,
+  .chainObserved [10, 13, 30, 31, 20, 21]]
+
+def pendingFollowUp : PromptIsolation := ⟨true, false, true, true⟩
+def injectedPrompt : PromptAttempt :=
+  (projectAttempt injectedTrace 2 adoptedUse pendingFollowUp true .stop .noErrors
+    [10, 13] [10, 13, 30, 31, 20, 21] 30 31).getD adoptedNormal
+
+#guard classifySuccess injectedTrace 2 (some true) (some .stop) .noErrors (some true) none == .unknown
+#guard classifySuccess injectedTrace 2 (some true) (some .stop) .noErrors (some true) (some false) == .notSuccess
+
+theorem queuedRunNotIsolated : RunSucceeded injectedPrompt.facts ∧ ¬ PromptSucceeded injectedPrompt := by
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
+  intro success
+  have h := success.2.1.2.1
+  contradiction
+
+def injectedCall : Call := (injectedTrace.calls.find? fun c => c.id == 2).getD { id := 0 }
+def queuedRecord : InjectionAttempt := {
+  use := adoptedUse, settled := injectedCall.promise == .resolved
+  finalized := injectedTrace.publicEvents.contains (.messageEnd ⟨20, .user⟩)
+  appends := .noErrors, before := [10, 13]
+  atSettlement := injectedTrace.selectedChain.getD [], message := 20
+}
+theorem queuedInjectionRecorded : InjectionSpec queuedRecord := by
+  constructor
+  intro _ _ _ _
+  exact ⟨[30, 31, 20, 21], rfl, by change 20 ∈ [30, 31, 20, 21]; simp⟩
 
 /-- reject 時の user だけの部分追記を許し、全体 rollback は要求しない。 -/
 def partialReject : PromptAttempt :=
-  ⟨adoptedUse, ⟨true, true, .rejected, true, .stop, .failed⟩, [5], [5, 10], 10, 11⟩
+  ⟨adoptedUse, isolated, ⟨true, true, .rejected, true, .stop, .failed⟩, [5], [5, 10], 10, 11⟩
 theorem partialRejectSpec : PromptSpec partialReject := by
   constructor
   · intro _ _
     exact ⟨[10], rfl⟩
-  · intro _ success
-    have h := success.2.2.1
+  · intro success
+    have h := success.2.2.2.2.1
     contradiction
 #guard partialReject.atSettlement != partialReject.before
 
 /-- managed extension が独立に追記する handled の人工例。handled を列不変としない。 -/
 def handledWithEffect : PromptAttempt :=
-  ⟨adoptedUse, ⟨false, false, .resolved, false, .unknown, .unknown⟩, [5], [5, 20], 10, 11⟩
+  ⟨adoptedUse, isolated, ⟨false, false, .resolved, false, .unknown, .unknown⟩, [5], [5, 20], 10, 11⟩
 theorem handledWithEffectSpec : PromptSpec handledWithEffect := by
   constructor
   · intro _ _; exact ⟨[20], rfl⟩
-  · intro _ success
-    have h := success.1
+  · intro success
+    have h := success.2.2.1
     contradiction
 #guard handledWithEffect.atSettlement != handledWithEffect.before
 

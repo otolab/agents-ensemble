@@ -89,35 +89,39 @@ def projectFacts (call : Call) (normalRun : Bool)
 }
 
 /-- 成功の証拠の三値分類。noErrors は失敗観測がないことではなく、全追記呼出しについて
-失敗がなかったという外部の完全な根拠。観測できなければ unknown であり、success と
-報告しない。failed は契約上の非成功で、Pi が error / reject を返すという意味ではない。 -/
+失敗がなかったという外部の完全な根拠。利用条件と isolated 条件も外部根拠であり、
+観測できなければ unknown で success と報告しない。failed は契約上の非成功で、Pi が
+error / reject を返すという意味ではない。 -/
 inductive SuccessDecision where
   | success | notSuccess | unknown
   deriving DecidableEq, BEq, Repr
 
 def classifySuccess (s : State) (id : Nat) (normalRun : Option Bool)
-    (final : Option StopReason) (appends : Ensemble.Flow.AgentBoundary.AppendOutcome) :
-    SuccessDecision :=
+    (final : Option StopReason) (appends : Ensemble.Flow.AgentBoundary.AppendOutcome)
+    (useValid isolated : Option Bool) : SuccessDecision :=
   match s.calls.find? (fun c => c.id == id) with
   | none => .unknown
   | some call =>
       if call.promise == .rejected || call.disposition == .handled ||
           call.disposition == .queued || call.disposition == .deferred ||
-          normalRun == some false || appends == .failed ||
-          (final.isSome && final != some .stop) then .notSuccess
+          normalRun == some false || appends == .failed || useValid == some false ||
+          isolated == some false || (final.isSome && final != some .stop) then .notSuccess
       else if call.promise == .resolved && call.disposition == .started && call.settledObserved &&
-          normalRun == some true && final == some .stop && appends == .noErrors then .success
+          normalRun == some true && final == some .stop && appends == .noErrors &&
+          useValid == some true && isolated == some true then .success
       else .unknown
 
-/-- 採用仕様の有限照合用の射影。時点付きの列、入力・最終応答の帰属、normalRun と追記
-全履歴は外部から渡す。selectedChain の直近 snapshot を resolve 時点と自動的にみなさない。 -/
+/-- 採用仕様の有限照合用の射影。利用条件・isolated 条件、時点付きの列、入力・今回応答の
+帰属、normalRun と追記全履歴は外部から渡す。selectedChain の直近 snapshot を resolve
+時点と自動的にみなさない。 -/
 def projectAttempt (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.AgentUse)
-    (normalRun : Bool) (final : Ensemble.Flow.AgentBoundary.RunEnd)
+    (isolation : Ensemble.Flow.AgentBoundary.PromptIsolation) (normalRun : Bool) (final : Ensemble.Flow.AgentBoundary.RunEnd)
     (appends : Ensemble.Flow.AgentBoundary.AppendOutcome) (before atSettlement : List Nat)
     (input response : Nat) : Option Ensemble.Flow.AgentBoundary.PromptAttempt := do
   let call ← s.calls.find? fun c => c.id == id
   return {
     use := use
+    isolation := isolation
     facts := projectFacts call normalRun final appends
     before := before
     atSettlement := atSettlement

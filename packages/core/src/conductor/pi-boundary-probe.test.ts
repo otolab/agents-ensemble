@@ -400,5 +400,10 @@ it('observes active-stream abort, retained queue and a subsequent prompt on the 
       'user:[{"type":"text","text":"next"}]', 'assistant:stop',
       'user:[{"type":"text","text":"queued"}]', 'assistant:stop',
     ]);
+    const stopAnswers = after.flatMap((entry) => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'stop'
+      ? [entry.message.content] : []);
+    expect(stopAnswers).toEqual([
+      [{ type: 'text', text: 'next answer' }], [{ type: 'text', text: 'queued answer' }],
+    ]);
   } finally { release.release(); await f.cleanup(); }
 });
