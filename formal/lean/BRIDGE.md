@@ -7,6 +7,77 @@
 
 境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](Ensemble/Flow/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
+### conductor dispatch への接続（#1219）
+
+[#1219](https://github.com/otolab/agents-ensemble/issues/1219) は、ensemble が期待する #1210 の Agent 契約を設計前提として採用する。加えて [ADR 0099](../../docs/adr/0099-interrupt-dispatch-reordering.md) の、send 入力は LLM 処理前に conductor session log に記録され、cancel は記録済み入力を取り除かないという前提を維持する。`AbortSpec` 単独からこの入力保持は導けないが、前提を採用する妨げにはならない。Agent の session log と Issue owner の snapshot は別物である。現 Pi の違反が判明した場合は別バグとして扱い、実適合の証明やリスク受容を前提の採用条件にはしない。
+
+| 接続点 | 採用前提・下部の規則 | 実行層が引き受ける接続と未検証 |
+|---|---|---|
+| 正常成功 | `AgentUse` の直列 prompt の下で、`PromptSucceeded` は今回 prompt の resolve と今回の最終応答として提供された assistant の正常 `stop` | 今回の call・応答と attempt を相関する。resolve 単独や以前の応答を成功根拠にしない。観測不足から実際の非成功を推論せず、`Send` の分類根拠に応じて failed / unknown を分ける。adapter による観測供給と実適合は未証明 |
+| interrupt | cancel 呼出し時の対象 attempt と terminal `cancelled` を照合し、上記の入力保持を前提にその batch を再送しない | cancel return 自体は取消の証拠ではない。照合と入力保持は別。遅い fallback は既受理結果を上書きせず、durable ack の確定まで対象停止を維持する。実行経路の接続と具体 Agent の適合は未検証 |
+| reconnect / retry | operation・batch・attempt・generation と三状態を区別し、既存 reconnect・session 同一性・復元契約を維持する | 同一 batch・内容・順序での復旧と同一 session の対応を接続する。reconnect 成功を送信成功としない。failed / unknown 後の履歴への重複可能性と復旧通知は後述の ADR 0098 に従い、取消と混同しない |
+
+この表は将来の接続責務であり、現 runtime の適合や利用者保証の実現を示さない。GitHub の再提示と回答 intent の保存境界は Agent 契約から導けない。旧 worktree の[GitHub 相関](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7728238182)と[回答 intent](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7728694529)は限定的な観測と未完の材料である。
+
+この worktree の基準は #1210 の merge `2ff7bc9b`。後続の [#1213 / PR #1218](https://github.com/otolab/agents-ensemble/pull/1218) は Agent session の理想的な履歴・取得・再開・context を追加し、#1210 の定義を変更していない。入力確定前後を分け、確定後の abort / reject は確定済み message を保持するが、実際の確定段階を常に観測できることや、未保存なら未処理であることを保証しない。後続成果は設計材料として参照するが、この worktree には未取り込みであり、理想モデルと Pi / adapter の適合も別である。
+
+### #1219 の Issue owner・保存・復元の接続設計
+
+以下は実装前の設計であり、現在の runtime が提供する保証ではない。裁定・作業記録は [#1219](https://github.com/otolab/agents-ensemble/issues/1219)、利用者契約は [ADR 0088](../../docs/adr/0088-conductor-durable-inbox-recovery-contract.md) / [0091](../../docs/adr/0091-conductor-uncertain-send-retry-budget.md) / [0098](../../docs/adr/0098-reconnect-batch-recovery.md) / [0099](../../docs/adr/0099-interrupt-dispatch-reordering.md) を参照する。0098 / 0099 は proposed であり、#1219 が指示する既裁定の範囲で用いる。
+
+**境界の採用前提:** producer の識別子は対象を識別し、ack はその識別された対象に作用する。同じ ID は同じ対象として扱う（[オペレータ校正](https://github.com/otolab/agents-ensemble/issues/1219#issuecomment-7731067078)）。この前提の下で conductor は既存 ID を handoff と復元時の照合に使う。内容から別対象を導入せず、ID / token / CAS の再設計、個別 producer の適合証明、全発生保持を前提の採用条件にしない。これは設計上の公理的前提であり Lean の `axiom` 宣言でも、exactly-once の保証でもない。現 monitor の ID 別 pending と ID 指定 ack は静的実装観察であって前提の証明ではない。先の候補方式は採用案ではなく取り下げた調査である。
+
+#### owner と入力
+
+Issue session には、下部 `ConductorState` / `stepConductor` の規則を正本とする **単一 canonical owner** を置く。queue / held の所在と内容、選択・batch、lease、agent 三状態、対象別 stop、hold、inbox gate / budget / charge と履歴を一体として更新する。driver、既存 queue / lifecycle、store writer は入力供給・action 実行・射影であり、独立した dispatch の正本を並走させない。operator-agent の owner、GitHub cursor / pending、worker outbox、Agent session log は各境界のまま残す。`Send.lean` の action は外部 I/O 成功ではなく、`History.lean` は部分履歴で、保存や restart freshness を証明しない。
+
+| 入力元 → owner 入力 | 相関・受理と実行層の責務 |
+|---|---|
+| operator input / worker outcome / permission / GitHub → arrival・inbox acceptance | 種別・内容・順序・既存 item ID、hold 例外、選択に必要な属性を検証して渡す。producer 所有の再提示元と inbox を区別し、永続受理前に成功を返したり send しない。worker outcome は outbox commit 後から回収を保証し、それ以前は保証外。サイズ・容量の受理前拒否では元を未 ack に残す |
+| scheduler / driver → `dispatchSchedule` / `dispatchCommit` / send request | owner の queue / held、priority・eligibility・turn・hold・各 gate から選択し、選択は send でない。commit は同じ順序付き member と payload を batch へ移す。batch scope、item ID、attempt、generation を保持し single lease の下で一度だけ呼ぶ。formatter の完成 request に envelope / recovery notice を含めサイズを測る |
+| Agent / adapter → started・result・cancel terminal | 実 call と attempt、提供された今回の最終 assistant と stop を相関する。`finished` は resolve **かつ**今回の正常 stop、観測不足は unknown。failed / unknown の根拠は分け、未相関・旧 attempt の result は新 lease を更新しない。cancel 対象は呼出し時の batch / attempt / generation / trigger；return のみでは終結しない |
+| reconnect / availability → operation・result / `batchAvailabilityUpdated` | 明示 `/reconnect` は lease がなければ直接要求し、send 中は即拒否して interrupt を案内する。通常 queue や待機 lane に入れない。自動 reconnect は別。operation・batch・先行 attempt・generation・lease を照合し、受理した send / reconnect / availability を順に反映する。重複無害性を仮定せず send result の `available` で独立上書きしない |
+| store / producer → acceptance / ack / discard result、restore | 同じ plan・snapshot revision・対象 ID と保存結果を結ぶ。action 発行や callback 到着だけを rename 成功にしない。不確実結果は失敗確定や空として扱わず停止する。下部の既知 ID guard は acceptance 中、pending、discard、durable batch membership を見るが、実保存・再提示の接続を証明しない |
+
+通常成功は相関済み結果を受理し、durable batch は delivery ack rename 後に当該停止だけを解く。failed / unknown は batch と過去結果を残し、reconnect 成功と次 send を別に観測する。復旧は同一 logical batch / member / 内容 / 順序、新 attempt、最新の復旧通知を使う。自動 retry は残 budget と gate に従い、明示 reconnect **成功一操作**につき対象 batch だけを一度 reset する。failed / unknown の復旧では先行 provider 処理・外部副作用が残る可能性を伝え、session log に入力が重複し得る。agent 直前結果は起動時 unknown、成功 send で succeeded、failed / unknown send で failed、照合済み cancel は不変、reconnect 成功 / 相関済み availability true は unknown、失敗 / false は failed。相関は下部 guard に従い、後着でも受理された更新を反映する。
+
+interrupt は短い整合区間の終了時に現在の send を対象とする。対象と terminal `cancelled` の照合だけが取消の根拠であり、照合済み batch は再送しない。charge の対象世代の一回訂正と閾値通知訂正を適用し、durable ack の確定まで停止を保つ。API 不在 / reject は warning 付き next fallback、正常完了は通常成功、照合不能や failed / unknown は取消と推定しない。遅い fallback / 旧結果で確定済み結果を上書きしない。Agent の入力保持は別の採用前提であり、取消が外部副作用を巻き戻すとは言わない。
+
+`initialPrompt` は通常 batch ではない。失敗後に batch を捏造しない。明示 reconnect 成功はその初回失敗由来の確認を解き「再送対象 batch なし」と示すが、send 成功や他 gate の解除ではない。Cursor bootstrap が確認済み incomplete のときだけ次の eligible event または復旧 request に compiled prompt を添え、旧 store の unknown は明示判断を待つ。初回 CLI / environment 入力は別 queue item。初回処理の一部や session log の状態を推測しない。再開時、保存根拠のない初回結果は不明として関連停止を保持し、送信済みとも未送信とも断定しない。
+
+#### 保存 A・復元の対応
+
+既存 `SessionResumeStore` と session write lease を拡張し、別 durable owner / store を設けない。既存 `conductorAgentId`・backend・session / resume の同一性、Cursor bootstrap、worker / open question、GitHub cursor を維持する。permission の raw payload は secret を含み得るが ADR 0088 の保存範囲に従い保持し、session log にも残り得る。未完了 item は期限削除せず、容量不足では新規受理を止めて通知する。下表は保存する**意味と復元先**であり、現在の store に下記 canonical fragment が既にあるという主張でも、最終 wire schema でもない。
+
+| 保存する情報 | 検証・復元先 |
+|---|---|
+| snapshot version / revision、owner の ID 発行 sequence、session identity | 既存 store の同じ ownership / lease で読み、形式・所属・参照整合と freshness を検証。再起動後の ID 衝突、古い generation / 同 snapshot の重複適用を拒否し、正当な再読込と再適用を区別する。外部 store の巻戻し一般を検出する保証は追加しない |
+| 未選択 item の ID・kind・payload・属性・queue / held 順序、hold・selection continuation・turn、隔離対象 | canonical owner の対応する所在と内容へ一括復元。未知は空にせず、未選択は eligibility / priority / hold に戻す。permission の生存不明は下記の隔離へ |
+| 確定 batch の scope / ID・ordered member と不変の request 内容、notice、attempt / result / history、generation・budget / charge・訂正、理由別 gate / stop、discard 済み ID | 内容と membership の参照・一意性・対象 / 世代を検証し、owner の batch / history / inbox / stop に復元。完了や discard の状態は各確定点で反映し、discard 後の同一 producer item を復活させない。既存の discard 防止を一般 dedup 台帳に拡張しない |
+| producer cursor / pending、回答 intent / receipt、bootstrap 状態 | 各既存 producer・回答照合・bootstrap の復元先に渡す。inbox と矛盾する組合せや不明な旧形式を成功 / 既知空に変換しない |
+
+復元は同じ検証済み snapshot 全体から候補を組み立て、すべての必要参照・revision・ownership を確認してから一括 install する。その間は admission、handoff、provider dispatch を抑止する。部分適用・古い結果・不正 snapshot は進めず、同一 snapshot を再読込して回復できるよう正本を保持する。未対応の旧 snapshot に情報がない場合は既存の移行・明示判断に従い、未知を既知空と偽らない。再開時に live lease / resolver を復元しない。保存済み確定 batch で provider 呼出し前か結果が不明なら delivery-unknown として扱い、restart notice と元 batch を同じ request で送る。ack 確定済みなら再送しない。agent 状態は restart 時 unknown、既存 session identity で resume し、別 Agent を新規作成して同一 session とみなさない。
+
+主な commit 点は (1) **inbox admission** の snapshot rename 後に受理・成功応答、(2) **batch 確定 / invocation marker** の保存後に provider 呼出し、(3) **terminal / delivery ack** の snapshot rename 後に当該 batch の停止解除、(4) **discard** と再取込抑止の同時確定後に当該 gate 解除。GitHub は (1) で pending 削除と inbox 追加を同一 snapshot rename で確定する。既知 ID の再提示は既存 guard の意味で照合し、保存前拒否や rename 未確定を handoff 成功にしない。producer handoff と (3) の delivery ack / それに伴う cursor 更新は別境界である。
+
+保存 A の permission 付き初回確定では、先行 write を待ち候補検証・serialization を済ませた後、最終登録照合 → 同期 write / rename → canonical commit → provider 呼出しを callback / await / 再入のない同一 JS turn で行う（[合意](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7723838728)）。rename 後・provider 前 crash も保存済み確定 batch を unknown として復元する。同期 I/O、getter / serializer の再入と lease 有効性を検証する。invocation 不明は保守的に budget 1 単位、確実な呼出し前の一時失敗だけを除外し、3単位は物理 invocation hard cap ではない。
+
+保存結果が不確実なら新規 write / handoff / provider を停止し、現在 lease と owner を保持する。restart の検証済み snapshot または既存の照合で旧値 / candidate を確定し、owner と保存済み revision を整合させてからのみ解除する。照合不能・lease 失効・不整合なら所有権を保持し、勝手に成功や再送を決めない。全経路への live 照合を新義務にせず、ack-only retry は send budget に含めない。稼働中の成功観測後 ack 保存失敗は ack だけを retry し停止・通知、ack 前 crash 後は unknown に戻る。rename は application commit であり fsync / 電源断保持や外部副作用の一回性は保証しない。
+
+回答は既存の質問 before / after・回答と event を **intent 保存 → YAML 更新 → queue 追加 + receipt 保存** の順で扱う。成功応答と queue 公開は最後の保存後。復元は保存済み intent を before / after の YAML と照合して続行し、競合は停止する。receipt は質問・item・回答・時刻を対応づけ terminal 後も保持し、既存契約の同一 replay は新 item を作らず、異なる回答は拒否する。YAML だけから未処理と推測しない。旧 worktree の回答 intent 照合は限定 probe であり、全保存経路の live 照合の証拠ではない。
+
+permission は実 registry の**登録単位**を受理・選択時に照合し、終了 / 置換を確認した未選択 queue / held の当該通知だけを内容とともに退役する。単なる ID 不在や古い登録の終了を新登録の終了根拠にしない。確定 batch は登録終了後も同内容・同 membership で再送し、新しい全停止や分解を設けない。再送 / 復元の通知は履歴であり live resolver や権限を復元しない。現登録なしの応答は拒否し、現在の依頼との違いを表示・文書・実経路で確認する。同 ID の別登録を旧応答で誤解決しないことは既存 API からは証明されていない。restart 後の未 batch permission で登録生存が不明なら失効と決めず対象のみ隔離し、明示確認 / discard で解決する。他 item / gate と batch 単位の既存 discard 条件は保つ（[inq-3](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7687002659)、[inq-4](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7687628831)、[inq-5](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7723351213)）。この worktree の現 Lean に登録相関退役を追加済みとは扱わない。
+
+#### 旧成果の扱いと後続ゲート
+
+旧 #1173 は参照材料であり一括移植しない。旧 owner / snapshot の相関・整合検査、回答 intent / failure probe、permission・reconnect の有限例は設計材料として再評価する。旧 GitHub 方式や旧 control lane、全 test pass の主張は採らない。旧 full core の **96 failed / 2529 passed / 7 skipped** は当時の結果で、driver 33・transition 21・inbox 12・provisional removal 11・queue 9・session 8・issue 2。API 消滅による fixture failure を含むが全件 obsolete や同一原因とは断定しない。旧 trace は 11例104段の限定比較であり全面移行ではない。
+
+後続実装は (1) canonical reducer / permission の必要な契約と trace を揃え、(2) queue・hold・lifecycle・driver を同一 owner に一体接続、(3) store A・admission / batch / ack / discard・回答 intent と検証済み restore、(4) Agent 観測・producer handoff・permission・initialPrompt を主経路に繋ぎ、(5) 回帰・利用者文書 / changeset を仕上げる。段階的作業中も二重 owner を本番正本として並走させない。
+
+旧 test の保護は削除せず移行先を明示する: `NoEventLoss`・選択 / queue / hold / 内容と通知は owner の reducer と driver の実経路へ、登録 guard / stale / 隔離は実 registry と restart へ、確定 batch の本文・順序・各 gate / budget は send・retry・保存復元へ、provider body と inbound / session log は実 session の request assertion へ、回答・保存失敗は intent / YAML / receipt と別 process restart へ、operator-agent は独立 owner の既存 suite へ。置換できない保護の削除は理由を記録しレビューする。
+
+実装受入では `pnpm test`、`cd formal/lean && lake build --wfail`、再作成 trace の不一致 0 と比較不能範囲の明示、受理保存→応答、batch 確定→provider、terminal→ack→cursor、intent→YAML→queue + receipt と代表的 restart / 保存失敗を確認する。stale / duplicate / 再入、permission、他 gate、初回 prompt、実 provider body の保護も検査する。利用者文書・changeset・独立レビューが必要。有限 trace、静的対応、旧 probe はそれぞれの範囲の証拠に限り、runtime 全域、個別 backend の前提適合、外部 exactly-once を示さない。`successAtResolve` / `adoptedSuccess` / `adoptedAbortedSaved` / `drainFifo` の以前の Lean LSP 検査は標準 `propext` を報告したが、それらは各 Spec / 記録の仮定下の定理であり、前提供給や runtime 接続の証明ではない。
+
 この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 
 ### ensemble が採用する契約
