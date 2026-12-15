@@ -51,6 +51,8 @@
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
+| `ThreadDialogueRead.lean` / `ThreadDialogueReadChecks.lean` | operator の投稿単位の既読、best effort の保存・再開と有限例 | 後 | #1205 |
+| `ThreadDialogueSync.lean` | 既存成功遷移を再利用する同期保存の上部 slice・有限例 | 後 | #1205 |
 | `ThreadDialogueAxioms.lean` | 上の定理の公理確認。`Ensemble.lean` から読まない | 後 | #1188 |
 | `ItemObservationAxioms.lean` | 上の例の公理確認。`Ensemble.lean` から読まない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
@@ -91,6 +93,7 @@
 | モジュール | 役割 | Issue |
 |---|---|---|
 | `core/src/conductor/transition-core/` | conductor の遷移コア | #955 #956 #1030 |
+| `operator-agent/src/thread-storage/` | 実装前のスレッド保存の仮の責務パス。TS の配置は未決 | #1205 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |
 | `operator-agent/src/dispatch/selection-transition-core/` | 候補からの優先選択 | #901 |
