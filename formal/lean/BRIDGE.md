@@ -3,6 +3,68 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## Pi との接続面（#1210）
+
+[上部要求](Ensemble/Flow/AgentBoundary.lean)と、[Pi 1.6.1 / adapter の外部接続モデル](Ensemble/Agent/Pi/Contract.lean)を区別する。後者は下部の役割を担うが、**既存 TS 同期コアの下部ではない**。外部から渡された観測を純粋に反映する部分モデルであり、TS や Pi との一致、イベントの発生・正しさ、全実行の適合を証明しない。`observe` はイベントの到着や整合性を検証せず、実現不能な入力列も受け付ける。`#guard` と一段の反例・有限経路はモデル内の例であり、Pi の到達性ではない。上部の候補要求を Pi の保証として公理化しない。
+
+### 接続と引き受け手
+
+| 関心・上部条件 | 静的根拠と接続モデル | 未接続・未保証 |
+|---|---|---|
+| 一度に一本 `SerialSend` | `pi-conductor-agent.ts` の `send` は closed / `activeSend` を確認して後続 send を error とし、queue しない。`admit` / `observe` はこの局所 guard を表す。 | harness の選択・queue・batch・dispatch と上部 relation の対応は未証明。 |
+| 保存を伴う完了 `FinishHasCurrentWrites` | Pi `AgentSession._handleAgentEvent` は `message_end` を public listener に通知した後、system / user / assistant / toolResult を `SessionManager.appendMessage` する。production factory は create / resume に file-backed manager を使う。 | **unmapped**。input hook が handled なら新たな run がなくても `prompt` は return する。adapter の `responseSource` は session の最後の assistant に遡り、それもなければ本文なし finished を返す。最後の assistant が以前の応答である場合もある。finished は今回の入力・応答の保存根拠ではない。書込みの成功・通知欠落・外部 extension・実 provider は別条件。 |
+| transcript、projection、custom history | `SessionManager._persist` は会話を含む最初の entry で file を作り、以後 `appendFileSync`。retry / compaction の context edit と projection、`appendPiConductorMessageHistory` の custom entry は別。`raw` / `projection` / `customHistory` を独立に表す。 | file-backed の同期 write が戻ったことは fsync や電源断をまたぐ durability ではない。全メッセージがそのまま model context に残る保証もない。custom history は非空 finished・history 指定・initial 以外のみ。matching entry 不在・書込みエラーは prompt 後に reject し得る。 |
+| cancel 要求と結果 `CancelRequestKeepsActive` | `cancel` は active のとき Pi `abort` を呼ぶ。Pi は retry / compaction 等にも中断要求し idle を待つ。adapter は assistant の `aborted` を cancelled に写す。`cancelRequest` と `sendResult` は別。 | **unmapped**。要求が必ず cancelled になるとは限らない。input preflight 中は Pi がまだ idle とみなし、cancel 後に run が始まる有限例がある。provider / tool の副作用停止、全タイミングの結果・再利用は未保証。 |
+| tool loop と観測 | `conductor-tool-pi-adapter.ts` の `toPiCodingAgentTools` が tool 実装と signal を渡す。Pi が tool を実行し、adapter `handleEvent` は call ID と tool 名付き開始・終了を通知する。 | harness が tool 実行を仲介するモデルではない。終了 callback は `isError` を伝えず、成功を意味しない。tool の中断協力・副作用や通知の完全性は未保証。 |
+| 実行中の入力 | Pi `AgentSession.steer` は現在の turn / tool 後、`followUp` は通常停止する際に入力を投入する。現行 conductor はいずれも使わず、queue / batch は harness の責務。 | `steer` / `followUp` イベントは能力の区別のみで、Pi の queue 順序や delivery をモデル化しない。extension が行う入力注入は排除していない。 |
+| retry / compaction | Pi `_startRun` / `_handlePostAgentRun` は retry や overflow compaction 後に agent を継続し得る。`handleEvent` は retry と compaction を send 結果とは別に通知し、成功 compaction の追加 callback も呼ぶ。 | 通知は結果そのものではない。threshold compaction の失敗と send 結果は別で、summarization retry の finished に成否はない。内部順序・全 recovery 経路は未モデル化。 |
+| callback 失敗 | `isolatesCallback` は adapter が retry と `onCompactionEvent` の例外を捕捉することを表す。 | `onContextCompaction`、tool / output / stream callback は同じ保護にない。観測が常に無害・完全とは仮定しない。 |
+
+Pi の版は `packages/core/package.json` / `pnpm-lock.yaml` の `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai` 1.6.1。静的根拠は配布物の `dist/core/agent-session.js`、`session-manager.js`、`pi-agent-core/dist/agent-loop.js` と上記 TS。定義との対応は次のとおり。
+
+| TS / Pi の関数 | Lean の定義 | 落とした区別 |
+|---|---|---|
+| `PiConductorAgent.send` の closed / activeSend guard | `admit` | run ID の生成、エラーメッセージ、harness 側の排他は対象外。 |
+| `statusFromStopReason` | 同名 | `other` は stop / length / toolUse 等をまとめる。本文・例外・usage は別。 |
+| `send` の `state.finalMessage ?? lastAssistantMessage` | `responseSource` | 実 message の内容、複数 `agent_end` の usage 集計、選択後の書込み成功は対象外。 |
+| `appendPiConductorMessageHistory` 呼出し条件 | `shouldAppendHistory` | branch 内の検索、entry ID の相関、例外と物理 I/O は対象外。 |
+| `handleEvent` の各 callback | `isolatesCallback` / `Event` | event の配送や callback の実行・成否を保証せず、tool 結果内容を表さない。 |
+| Pi `AgentSession` / `SessionManager` の外部観測 | `State` / `Event` / `observe` | raw と projection の実際の変換、書込み順、session 復元を計算せず外部入力とする。 |
+
+### harness が置く仮定と未接続
+
+| 仮定・要求 | 根拠と判断できる範囲 |
+|---|---|
+| send を直列化し、tool 実行を Pi に任せる | adapter の guard と tool 登録の静的対応がある。harness 全経路での直列化や tool の副作用は未証明。 |
+| `finished` は今回の入力と応答の保存完了を意味する | **裏付けなし**。実 Pi / adapter の限定 probe では handled input 後に以前の応答で finished を返し、新入力を記録しなかった。全 extension / provider の挙動は検査していない。 |
+| cancel が戻れば、今回の処理は cancelled として止まっている | **裏付けなし**。preflight の input hook を待つ限定 probe では cancel 後に run が始まり finished になった。stream 中の別の probe では cancelled となり、再送できた。各タイミングと実 provider への一般化はできない。 |
+| 既存 DispatchRecovery の「入力を LLM 処理前に session log に記録し、cancel は LLM 処理だけを止める」 | **今回の Pi 契約では裏付けられず、既存上部との接続は unmapped**。Pi の abort は retry・compaction も対象とし、上記の preflight cancel 例では後から run が始まる。handled input の例は今回の入力自体が記録されない場合を示す。これらは限定例であり、全実行の反例ではない。 |
+| 同期的な書込みの return は crash 後も保存済みを意味する | **裏付けなし**。Pi の通常書込みに fsync は確認できず、媒体や電源断を試していない。 |
+
+既存 DispatchRecovery の前提を是正するか、どちらを正とするかの A/B 裁定はここでは行わない。harness コアの変更と #1193 / #1209 の判断も対象外。未接続の記録はリスク受容や後続仕様の決定を意味しない（[判断の記録](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7722547586)）。
+
+### インタフェースの操作範囲
+
+| `ConductorAgent` / factory | 扱いと理由 |
+|---|---|
+| `send` / `cancel` | 上記の受付・結果・観測をモデル化。非同期実行と全取消競合は対象外。 |
+| `create` / `resume` / `agentId` | 説明のみ。factory は file-backed の create または既存 transcript の work copy を open し、resume の公開後に manager の file を切り替える。ID の一意性・pointer 更新・クラッシュ復旧は本モデルで保証しない。 |
+| `reload` | 説明のみ。Pi の reload 後、設定を再適用し、どちらかに失敗した場合は close を試みて失敗を返す。transactional reload は保証しない。 |
+| `getUsage` | 説明のみ。Pi adapter は provider の請求実績ではない推計を返さず空 object を返す。send usage とは別。 |
+| `setSystemPrompt` | 説明のみ。adapter は参照値を更新し、後続 run の native system prompt に使う。既存履歴の変更・実行中 run の中断はしない。 |
+| `close` / `closeForResume` | closed 観測のみモデル化。どちらも abort・unsubscribe・dispose 等を行い、resume 用は cleanup の例外伝播が異なる。資源解放の完全性、再開成功、停止後の durability は未モデル化。 |
+
+### 根拠と検証の限界
+
+`pi-boundary-probe.test.ts` は **実 Pi session と実 adapter**、file-backed session、faux provider、限定した extension を使う。通常 tool turn の再読込、handled input、user 保存への例外注入、stream 中 / preflight 中の cancel と次の send、retry 後の raw entry / context edit を検査する。production factory、実 provider、OS 障害、全 callback / 全タイミングは通らない。`pi-length-recovery.test.ts` は別途、実 Pi の compaction 失敗後の projection と再開 prompt を検査するが adapter は通らない。`pi-conductor-agent.test.ts` と `conductor-tool-pi-adapter.test.ts` は adapter の mock テスト。検証コマンドは次のとおり。
+
+```sh
+pnpm --filter @agents-ensemble/core exec vitest run src/conductor/pi-boundary-probe.test.ts src/conductor/pi-length-recovery.test.ts src/conductor/pi-conductor-agent.test.ts src/conductor/conductor-tool-pi-adapter.test.ts
+(cd formal/lean && lake build --wfail)
+```
+
+書きにくい境界は、`finished` が今回の応答と独立すること、cancel の対象が preflight と run で異なること、書込み・projection・history metadata が別段であること。上部の要求と実装との差は記録に留め、実装修正や A/B の裁定はしていない。判断の経緯と probe の観測は [Issue #1210](https://github.com/otolab/agents-ensemble/issues/1210) を参照する。
+
 ## スレッドを介した二者の対話（#1188・#1205）
 
 上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) と [`ThreadDialogueAgents.lean`](Ensemble/Flow/ThreadDialogueAgents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。

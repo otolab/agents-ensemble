@@ -48,6 +48,7 @@
 
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
+| `AgentBoundary.lean` | Agent への送信・保存・cancel の上部要求。Pi に保証を仮定しない | 後 | #1210 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
@@ -66,6 +67,12 @@
 | `ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |
 | `RetryBudget.lean` | 自動 send budget と inbox 停止の条件 | 後 | #1093 |
 | `RetryBudgetExamples.lean` | `RetryBudget` の例 | 後 | #1093 |
+
+### 外部接続モデル：`Ensemble/Agent/`
+
+| ファイル | 役割 | Issue |
+|---|---|---|
+| `Ensemble/Agent/Pi/Contract.lean` / `ContractChecks.lean` | Pi 1.6.1 と adapter の外部接続を下部の役割として記述する部分モデル。既存 TS 同期コアの下部ではなく、TS との一致を証明しない。根拠と未接続は [BRIDGE](BRIDGE.md#pi-との接続面1210) | #1210 |
 
 ### 中間
 
