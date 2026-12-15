@@ -33,7 +33,7 @@ Issue session には、下部 `ConductorState` / `stepConductor` の規則を正
 
 | 入力元 → owner 入力 | 相関・受理と実行層の責務 |
 |---|---|
-| operator input / worker outcome / permission / GitHub → arrival・inbox acceptance | 種別・内容・順序・既存 item ID、hold 例外、選択に必要な属性を検証して渡す。producer 所有の再提示元と inbox を区別し、永続受理前に成功を返したり send しない。worker outcome は outbox commit 後から回収を保証し、それ以前は保証外。サイズ・容量の受理前拒否では元を未 ack に残す |
+| operator input / worker outcome / permission / GitHub → arrival・inbox acceptance | 種別・内容・順序・既存 item ID、hold 例外、選択に必要な属性を検証して渡す。permission は下記の登録根拠も実 registry から供給する。producer 所有の再提示元と inbox を区別し、永続受理前に成功を返したり send しない。worker outcome は outbox commit 後から回収を保証し、それ以前は保証外。サイズ・容量の受理前拒否では元を未 ack に残す |
 | scheduler / driver → `dispatchSchedule` / `dispatchCommit` / send request | owner の queue / held、priority・eligibility・turn・hold・各 gate から選択し、選択は send でない。commit は同じ順序付き member と payload を batch へ移す。batch scope、item ID、attempt、generation を保持し single lease の下で一度だけ呼ぶ。formatter の完成 request に envelope / recovery notice を含めサイズを測る |
 | Agent / adapter → started・result・cancel terminal | 実 call と attempt、提供された今回の最終 assistant と stop を相関する。`finished` は resolve **かつ**今回の正常 stop、観測不足は unknown。failed / unknown の根拠は分け、未相関・旧 attempt の result は新 lease を更新しない。cancel 対象は呼出し時の batch / attempt / generation / trigger；return のみでは終結しない |
 | reconnect / availability → operation・result / `batchAvailabilityUpdated` | 明示 `/reconnect` は lease がなければ直接要求し、send 中は即拒否して interrupt を案内する。通常 queue や待機 lane に入れない。自動 reconnect は別。operation・batch・先行 attempt・generation・lease を照合し、受理した send / reconnect / availability を順に反映する。重複無害性を仮定せず send result の `available` で独立上書きしない |
@@ -67,6 +67,27 @@ interrupt は短い整合区間の終了時に現在の send を対象とする�
 回答は既存の質問 before / after・回答と event を **intent 保存 → YAML 更新 → queue 追加 + receipt 保存** の順で扱う。成功応答と queue 公開は最後の保存後。復元は保存済み intent を before / after の YAML と照合して続行し、競合は停止する。receipt は質問・item・回答・時刻を対応づけ terminal 後も保持し、既存契約の同一 replay は新 item を作らず、異なる回答は拒否する。YAML だけから未処理と推測しない。旧 worktree の回答 intent 照合は限定 probe であり、全保存経路の live 照合の証拠ではない。
 
 permission は実 registry の**登録単位**を受理・選択時に照合し、終了 / 置換を確認した未選択 queue / held の当該通知だけを内容とともに退役する。単なる ID 不在や古い登録の終了を新登録の終了根拠にしない。確定 batch は登録終了後も同内容・同 membership で再送し、新しい全停止や分解を設けない。再送 / 復元の通知は履歴であり live resolver や権限を復元しない。現登録なしの応答は拒否し、現在の依頼との違いを表示・文書・実経路で確認する。同 ID の別登録を旧応答で誤解決しないことは既存 API からは証明されていない。restart 後の未 batch permission で登録生存が不明なら失効と決めず対象のみ隔離し、明示確認 / discard で解決する。他 item / gate と batch 単位の既存 discard 条件は保つ（[inq-3](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7687002659)、[inq-4](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7687628831)、[inq-5](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7723351213)）。この worktree の現 Lean に登録相関退役を追加済みとは扱わない。
+
+##### permission 登録相関・退役の入力境界
+
+- **受理時の根拠:** `PermissionPipeline.evaluate` が deferred として `PendingPermissionRegistry.add` した直後、`admitConductorPermission` の `onDeferred(pending)` が受け取る実 registry の `PendingPermission` と request ID・worker ID を、通知の owner item ID に結び付ける。`presentPendingPermission` の表示用 copy や本文・createdAt・ID 一致だけを登録根拠にしない。登録直後から捕捉までの連続性と現在の `get(id)` を確認できない場合は、別登録に結び付けず照合不能とする。捕捉は表示・通知 callback より前に行う。これは実行層への配線設計であり、現在の `onDeferred` が owner へ根拠を渡しているという観測ではない。
+- **比較と連続性:** process 内で登録時の実 entry 参照と registry の `get(id)` を比較するだけでなく、その登録以降の当該 ID の `add`・`take`・`takeForWorker` による終了 / 置換を、後続 callback / 通知より前に漏れなく owner に反映し、捕捉した登録が途切れていないことを確認する。`takeForWorker` は返された entry と対象 worker を照合する。同一 object の再 `add` も元登録を終了 / 置換したものとし、再び同じ参照になっても旧根拠を復活させない。既存 registry の変更経路でこの連続性を観測できない期間・経路があれば、その期間をまたぐ参照一致は根拠にせず照合不能にする。これは process-local な登録と item の関連付けであり、永続 token、外部 API、worker 再照合 API や restart をまたぐ同一性を新設しない。
+- **選択・最終保存:** 未選択 queue / held から選ぶ際に捕捉根拠と現在の登録を照合し、候補作成後も、先行 write 待機と serialization の後、上記の同期確定区間の先頭で全候補 permission を再照合する。同一登録と連続性を確認できた場合のみ、その item を含む batch の保存・commit・provider 呼出しへ進む。他の gate・lease・選択 guard も引き続き必要。最終照合と provider 呼出しの間に callback / await / 再入を許さない。
+
+| 照合結果 | owner と実行層の処理 |
+|---|---|
+| **同一登録を確認** | owner に結び付けた未 batch item を通常の eligibility / hold / gate で選択する。確認は permission の allow / deny でも配送成功でもない |
+| **元登録の終了 / 置換を確認** | 対象 item と捕捉した登録の対応、および未選択・未 batch の所在を再確認し、inq-3 の限定退役でその item を queue または held と内容から一緒に除く。新登録や他 item / gate は変えず、delivery ack / discard / 成功に読み替えない。候補は再選択し、退役前の候補を保存・送信しない |
+| **照合不能** | 未受理なら受理成功・provider 呼出しを行わない。保存済みの未 batch item なら、失効と決めず内容・所在を保持して対象だけを送信から隔離し、明示確認 / discard の既存導線に渡す。他の eligible item と gate は通常どおり扱う。registry 不在だけでは対象登録の終了を恒久的に証明せず、参照だけで restart 後の生存を推定しない |
+
+代表競合と期待結果:
+
+1. 登録 A の通知が遅れて到着する前に同 ID の B が `add` された場合、A に結び付く登録根拠と A の置換を確認できれば、受理済みの A の未 batch 通知だけを退役し、未受理なら A を受理しない。いずれも B は変更しない。A と登録の対応や置換を確認できなければ A を B と結び付けず照合不能として扱う。ID や本文の一致だけから B の通知とみなさない。
+2. A の cleanup 結果が B の登録後に遅れて通知されても、cleanup が示すのは A の終了だけであり、A の item / 登録に照合した限定退役に限る。owner は B の item や registry entry を削除しない。これは worker 単位 cleanup 自体が現在の B を対象にするかどうかとは別の話である。A の終了を示す根拠がない単なる ID 不在は退役根拠にしない。
+3. 選択後・最終照合前に A が終了 / 置換されたら、最後の照合で A を退役または照合不能として隔離し、古い候補を commit / provider 呼出ししない。同じ instance の再 `add` でも連続性を失った A を現登録とみなさない。最終照合から同期 commit / provider 呼出しまでの区間には登録変更を割り込ませず、commit 後の終了は確定 batch を巻き戻さない。
+4. restart 後は process-local な entry 参照・連続性を復元できないため、未 batch 通知は対象のみ unknown として保持・隔離し、明示確認 / discard に渡す。確定 batch は inq-4 に従い同内容で復旧し、履歴表示を live 権限としない。
+
+上記は未選択通知の登録相関・退役の接続であり、`resolveAndFulfill` が現在の registry entry を ID で解決する既存 API に、同 ID の別 live 登録への旧応答を拒否する新保証を加えない。実登録なしの応答拒否、履歴と現在の依頼の表示の区別は後続の実経路で検証する。通常 UUID や producer ID の採用前提を permission 応答の安全性の証明に使わない。
 
 #### 旧成果の扱いと後続ゲート
 
