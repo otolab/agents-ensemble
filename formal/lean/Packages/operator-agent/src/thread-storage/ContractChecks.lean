@@ -278,6 +278,11 @@ def archiveThenPost := run setup [(.archive 1, true), (.append .manual target, t
 #guard (write postThenArchive.1 (.append .manual own) true).2 == .rejected .archived
 #guard (run postThenArchive.1 [(.reopen 1, true), (.append .manual own, true)]).2 == [.success, .success]
 #guard pull (run postThenArchive.1 [(.reopen 1, true), (.append .manual own, true)]).1.session.durable 1 == [target, own]
+/-- reopen と追記の間の再 archive は、追記拒否として観測される。 -/
+def reopenedThenArchived := run postThenArchive.1 [
+  (.reopen 1, true), (.archive 1, true), (.append .manual own, true)]
+#guard reopenedThenArchived.2 == [.success, .success, .rejected .archived]
+#guard pull reopenedThenArchived.1.session.durable 1 == [target]
 #guard pull archiveThenPost.1.session.durable 1 == []
 #guard (run setup [(.append .automatic target, false), (.append .automatic target, true)]).2 == [.persistenceFailed, .success]
 #guard pull (run setup [(.append .automatic target, false), (.append .automatic target, true)]).1.session.durable 1 == [target]

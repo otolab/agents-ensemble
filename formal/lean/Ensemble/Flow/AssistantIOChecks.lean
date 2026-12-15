@@ -128,6 +128,18 @@ def reopenedResult := archivedResult.bind fun s => run s [
 #guard reopenedResult.bind (fun s => resolve s.posts result) ==
   some ⟨result, .assistant, .result .failure, some attempt⟩
 #guard reopenedResult.map (fun s => s.archived.contains 2) == some false
+/-- reopen と結果保存の間に再び archive されれば、結果の保存は失敗する。 -/
+def rearchivedResult := archivedResult.bind fun s => run s [.reopenResult attempt true, .archive 2]
+#guard rearchivedResult.isSome
+#guard rearchivedResult.bind (fun s => advance s (.saveResult attempt result .failure true)) == none
+#guard rearchivedResult.map (fun s => hasResult s attempt) == some false
+#guard rearchivedResult.bind (fun s => advance s (.sendAttempt attempt)) == none
+/-- 再度 reopen して結果を保存しても、conductor への送信は増えない。 -/
+def recoveredResult := rearchivedResult.bind fun s => run s [
+  .reopenResult attempt true, .saveResult attempt result .failure true]
+#guard recoveredResult.bind (fun s => resolve s.posts result) ==
+  some ⟨result, .assistant, .result .failure, some attempt⟩
+#guard recoveredResult.map (fun s => s.sent) == some [attempt]
 
 #print axioms operatorFirst
 #print axioms noConcurrentAgent

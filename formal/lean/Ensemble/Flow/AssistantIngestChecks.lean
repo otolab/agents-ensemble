@@ -75,10 +75,18 @@ def updated := decided.bind fun s => (commitUpdate s true).toOption
 #guard updated.map (fun s => s.posts) == some [x]
 #guard updated.map (fun s => s.failures) == some []
 #guard updated.map (fun s => canAck s 7) == some false
-/-- 更新後にも再び archive された場合、判断待ちに戻る。 -/
-def failedAgain := updated.bind fun s => reportFailure s ⟨5, movedY.key, .archived⟩
+/-- 別経路では assistant が general でなく別スレッドを選ぶ。 -/
+def movedOther : Post := { y with key := ⟨3, 2⟩ }
+/-- 保存済み x を保ち、未保存 y を別スレッドへ動かす判断。 -/
+def otherPlan : Plan := ⟨5, [7, 8], [⟨x, [7]⟩, ⟨movedOther, [7, 8]⟩]⟩
+/-- 別スレッドへの更新を永続化した状態。 -/
+def otherUpdated := (waiting.bind fun s => decideUpdate s otherPlan).bind fun s =>
+  (commitUpdate s true).toOption
+#guard otherUpdated.isSome
+/-- 更新先が書込み前に archive された場合、判断待ちに戻る。 -/
+def failedAgain := otherUpdated.bind fun s => reportFailure s ⟨5, movedOther.key, .archived⟩
 #guard failedAgain.map (fun s => canAck s 7) == some false
-#guard failedAgain.map (fun s => (write s 5 movedY.key true).posts) == some [x]
+#guard failedAgain.map (fun s => (write s 5 movedOther.key true).posts) == some [x]
 /-- それとは別に、更新後の保存が成功し ack に至る有限経路。 -/
 def afterUpdate := updated.map fun s => write s 5 movedY.key true
 #guard afterUpdate.map (fun s => s.posts) == some [x, movedY]
@@ -117,11 +125,11 @@ def linkedSavedWaiting := linkedSaved.bind fun s => reportFailure s ⟨6, x.key,
 /-- 別の保存済み計画の未保存投稿にも、移動先変更の影響が及ぶ。 -/
 def firstPlan : Plan := ⟨10, [10], [⟨x, [10]⟩]⟩
 /-- 他計画が x を参照する。 -/
-def otherPlan : Plan := ⟨11, [11], [⟨linkedY, [11]⟩]⟩
+def referencingPlan : Plan := ⟨11, [11], [⟨linkedY, [11]⟩]⟩
 /-- 未保存の x だけを移動する判断。 -/
 def moveFirst : Plan := ⟨10, [10], [⟨movedX, [10]⟩]⟩
 /-- 両計画が永続化され、x の保存エラーを受ける。 -/
-def crossPlanWaiting := (commit initial firstPlan true).bind (fun s => commit s otherPlan true) |>.bind
+def crossPlanWaiting := (commit initial firstPlan true).bind (fun s => commit s referencingPlan true) |>.bind
   (fun s => reportFailure s ⟨10, x.key, .archived⟩)
 #guard (crossPlanWaiting.bind fun s => decideUpdate s moveFirst).map
   (fun s => updateError (commitUpdate s true)) == some (some .referenceConflict)
