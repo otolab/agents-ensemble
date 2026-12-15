@@ -50,6 +50,8 @@
 |---|---|---|---|
 | `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
 | `AgentSession.lean` / `AgentSessionChecks.lean` | session の送信・蓄積・取得・再開の理想モデルと有限例 | 後 | #1213 |
+| `AssistantIO.lean` / `AssistantIOProof.lean` / `AssistantIOChecks.lean` | assistant の通知・送信・OQ 応答の性質・証明と有限例 | 後 | #1220 |
+| `AssistantIngest.lean` / `AssistantIngestProof.lean` / `AssistantIngestChecks.lean` | 報告の取込み計画・保存確認と ack の性質・証明と有限例 | 後 | #1220 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
@@ -102,7 +104,7 @@
 | モジュール | 役割 | Issue |
 |---|---|---|
 | `core/src/conductor/transition-core/` | conductor の遷移コア | #955 #956 #1030 |
-| `operator-agent/src/thread-storage/` | 実装前のスレッド保存の仮の責務パス。TS の配置は未決 | #1205 |
+| `operator-agent/src/thread-storage/` | 実装前のスレッド保存と投稿 ID・ref の仮の責務パス。TS の配置は未決 | #1205 #1220 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |
 | `operator-agent/src/dispatch/selection-transition-core/` | 候補からの優先選択 | #901 |

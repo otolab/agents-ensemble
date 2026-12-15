@@ -2,8 +2,9 @@
 
 実装前の仮の責務パス。同期操作が返す単一の保存済み抽象状態を扱う。
 成功は外部から与えられる保存完了観測を前提とし、次の読取りはその状態を参照する。
-実受付、観測の真正性、物理 I/O・回収・実キュー・journal は未接続。
-既読の操作入口は RunningRead であり、その保存は best effort で別に扱う。
+実受付、観測の真正性、物理 I/O・回収・実キュー・journal、ID の生成は未接続。
+参照先の存在は保存時に検査せず、解決時に不存在を返す。既読の操作入口は RunningRead
+であり、その保存は best effort で別に扱う。
 -/
 namespace ThreadStorageContract
 
@@ -23,11 +24,19 @@ structure Body where
   metadata : Nat
   deriving DecidableEq, BEq, Repr
 
-/-- スレッド・投稿者・本文を持つ投稿。個別識別や内容の解釈は扱わない。 -/
+/-- 投稿の抽象参照。ID の生成や実 ID との対応は扱わない。 -/
+structure PostRef where
+  thread : Nat
+  entry : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- 呼出側指定のスレッド内 ID と任意の参照を持つ投稿。内容の解釈は扱わない。 -/
 structure Entry where
   thread : Nat
+  id : Nat
   author : Author
   body : Body
+  ref : Option PostRef
   deriving DecidableEq, BEq, Repr
 
 /-- general 以外のスレッドの抽象名・定義・archive 状態。 -/
@@ -64,17 +73,22 @@ def listed (s : State) : List Thread :=
 def pull (s : State) (id : Nat) : List Entry :=
   s.entries.filter (fun entry => entry.thread == id)
 
-/-- 四種の受付を同じ順序で処理する。mode によらず archive を拒否する。 -/
+/-- 保存済み履歴から投稿を解決する。archive 後も読め、不存在は none。 -/
+def resolve (s : State) (ref : PostRef) : Option Entry :=
+  s.entries.find? (fun entry => entry.thread == ref.thread && entry.id == ref.entry)
+
+/-- 五種の受付を同じ順序で処理する。追記は mode によらず archive を拒否する。 -/
 inductive Operation where
   | create (id definition : Nat)
   | redefine (id definition : Nat)
   | append (mode : WriteMode) (entry : Entry)
   | archive (id : Nat)
+  | reopen (id : Nat)
   deriving DecidableEq, BEq, Repr
 
 /-- 保存前の検証による理由付き拒否。重複・不存在・archive 済み・general 禁止を区別する。 -/
 inductive Rejection where
-  | exists | missing | archived | generalForbidden
+  | exists | missing | archived | generalForbidden | duplicateEntry
   deriving DecidableEq, BEq, Repr
 
 /-- 同期操作の結果。成功、保存失敗、停止中、検証による理由付き拒否を区別する。 -/
@@ -88,9 +102,11 @@ def rejection (s : State) : Operation → Option Rejection
   | .redefine id _ => if (findThread s id).isSome then none else some .missing
   | .archive id => if id == general then some .generalForbidden
       else if (findThread s id).isSome then none else some .missing
+  | .reopen id => if (findThread s id).isSome then none else some .missing
   | .append _ entry => match findThread s entry.thread with
       | none => some .missing
-      | some thread => if thread.archived then some .archived else none
+      | some thread => if thread.archived then some .archived
+          else if (resolve s ⟨entry.thread, entry.id⟩).isSome then some .duplicateEntry else none
 
 /-- 検証・保存成功後に反映する純粋な更新。単独の操作入口ではない。 -/
 def applyChange (s : State) : Operation → State
@@ -101,6 +117,8 @@ def applyChange (s : State) : Operation → State
         if thread.id == id then { thread with definition := definition } else thread) }
   | .archive id => { s with threads := s.threads.map (fun thread =>
       if thread.id == id then { thread with archived := true } else thread) }
+  | .reopen id => { s with threads := s.threads.map (fun thread =>
+      if thread.id == id then { thread with archived := false } else thread) }
   | .append _ entry => { s with entries := s.entries ++ [entry] }
 
 /-- このモデルが観測する一時状態。直近の pull のみを持ち、通知などは含まない。 -/

@@ -16,6 +16,12 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 これは実装全経路や物理的な durability の証明ではない。理想モデルの段階を現実に常に識別できること、未保存なら未処理であること、厳密な重複排除や再送方法は要求しない。現実の障害と Pi の限定的な根拠は [対応表](../../BRIDGE.md#agent-session-の履歴1213) に分ける。
 
+## assistant の入出力（#1220）
+
+[`AssistantIO.lean`](AssistantIO.lean)、[`AssistantIOProof.lean`](AssistantIOProof.lean)、[`AssistantIOChecks.lean`](AssistantIOChecks.lean) は、thread ID の通知・本文再読、operator 候補優先、Agent の直列送信、OQ の直接参照、conductor 送信の attempt と結果を表す。結果未記録と unknown を分け、保存失敗と送信 retry を混同しない。有限例はモデル内の経路であり、実際の保存・通知・送信の保証ではない。
+
+[`AssistantIngest.lean`](AssistantIngest.lean)、[`AssistantIngestProof.lean`](AssistantIngestProof.lean)、[`AssistantIngestChecks.lean`](AssistantIngestChecks.lean) は単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
+
 ## スレッドを介した対話（#1188 草案）
 
 ### 対象: operator-agent の構造と外部境界

@@ -2,7 +2,7 @@ import «operator-agent».src.«thread-storage».RunningRead
 
 /-! # 受付順の同期操作
 
-四種の操作と保存完了／失敗の外部観測を受付順の有限列として与える。各要素を同期 step で
+五種の操作と保存完了／失敗の外部観測を受付順の有限列として与える。各要素を同期 step で
 処理し、失敗・拒否も結果に含めて次へ進む。実受付との対応や実装キューは定めない。
 -/
 namespace ThreadStorageContract.OrderedWrites
@@ -13,7 +13,7 @@ open RunningRead
 abbrev Request := Operation × Bool
 
 /--
-create・redefine・append・archive を同じ受付順に、共通 `write` で fold する。
+create・redefine・append・archive・reopen を同じ受付順に、共通 `write` で fold する。
 各操作の結果を同順に一件ずつ返し、保存失敗・拒否も消費して残りを処理する。
 これは有限列の抽象計算で、実受付順や runtime の進行を証明しない。
 -/
