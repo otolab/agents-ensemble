@@ -6,7 +6,7 @@
 
 ### 対象: operator-agent の構造と外部境界
 
-[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の共有スレッドを表す上部 view。[`ThreadDialogueAgents.lean`](ThreadDialogueAgents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈を重ねる。[`ThreadDialogueRead.lean`](ThreadDialogueRead.lean) は稼働中の operator の投稿単位の既読を重ねる。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。conductor 内部は対象外。`Flow/` は上部の置き場であり、conductor の内部フローを意味しない。
+[`ThreadDialogue.lean`](ThreadDialogue.lean) は #1187 の共有スレッドを表す上部 view。[`ThreadDialogueAgents.lean`](ThreadDialogueAgents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈を重ねる。[`ThreadDialogueRead.lean`](ThreadDialogueRead.lean) は稼働中の operator の投稿単位の既読を重ねる。[`ThreadDialogueSync.lean`](ThreadDialogueSync.lean) は四種の同期書込みについて基底の成功遷移を再利用し、保存失敗と停止を区別する。Read・Sync の合成は未証明。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。conductor 内部は対象外。`Flow/` は上部の置き場であり、conductor の内部フローを意味しない。
 
 この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映しているが、性質文面全体は人のレビュー前。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
 
@@ -22,6 +22,7 @@
 | `NoticeNeedsPush` / `OperatorEntryNeedsNotice` | 通知生成、通知受領、同じ元スレッド付きの operator の書き込みの観測は別。`operatorMessageWitness` と `independentContextsWitness` は通常文の受領を示すが、通知・内容の本文配送方式や必達を保証しない。 |
 | `Agents.SendConsumesDecision` / `SuccessNeedsAttempt` | Agent 観測経路では送信が一回の LLM 呼び出しの判断を消費する。`independentContextsWitness` は出所付き通常文と構成された宛先・内容の対応を示す。元スレッドは任意であり、受領・出所照合は harness 全送信の gate ではない。成功は UDS queue 受付までで、処理完了ではない。 |
 | `UnknownIsReturned` / `UnknownDoesNotSettle` / `NoAutoReplayUnknown` | 不明観測は成功・失敗とせず異常な tool 結果を記録・返却し、不明試行の harness 自動再送を禁止する。`noAutoReplayInRun` はモデルの任意有限履歴を対象とする。`unknownThenNewCallWitness` は不明後の自動再送拒否と、新たな LLM 判断による同内容送信を対に示す。operator 相談は LLM の方針で、実行や必達を保証しない。 |
+| `Sync.Step` | 有効な四種の書込みの success は保存完了の外部観測を要して基底の成功遷移を使い、失敗・停止は view を保つ。追記 success 直後の pull は更新を観測する。基底の route / recordUnknown、Read slice や下部との合成は未証明。 |
 | `Read.ReadOnPull` | 稼働中の operator の pull は、その時点のスレッドの相手投稿を既読にする。自己投稿は未読対象外で、自己投稿は過去の相手未読を消さない。位置の保存は best effort で、記録されなければ再開後に未読が再出現しうる。`ThreadDialogueReadChecks` は保存あり・なしの経路を示す。 |
 | `RestartPreserves` | 基底 view は保存済み本体と位置を保持し、基底の一時状態を消す。`Read` slice は再開時に保存位置から稼働中の位置を復元する。`restartFacts` は一経路であり保存実装や媒体回収の保証ではない。`positionMayLag` は保存位置が遅れる基底の例。 |
 

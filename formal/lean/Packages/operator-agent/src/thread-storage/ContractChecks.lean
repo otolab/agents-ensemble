@@ -1,25 +1,186 @@
-import «operator-agent».src.«thread-storage».RunningRead
 import «operator-agent».src.«thread-storage».OrderedWrites
 
-/-! # スレッド保存の局所性質と有限例
+/-! # 同期保存・受付順・既読の性質と有限例
 
-Lean の局所モデルの検査であり、実装・物理保存・媒体からの回収や上下の refinement の証明ではない。
+外部観測や実装との対応、物理保存、上下 refinement は証明しない。
 -/
 namespace ThreadStorageContractChecks
 
 open ThreadStorageContract
+open ThreadStorageContract.RunningRead
+open ThreadStorageContract.OrderedWrites
 
-/-- general の検索は任意の局所状態で常に非 archive の本体を返す。 -/
+/-- 成功した一段は保存完了を観測し、唯一の状態に当該更新を反映する。 -/
+theorem successApplied (s : Session) (op : Operation) (persisted : Bool)
+    (h : (step s op persisted).2 = .success) :
+    persisted = true ∧ (step s op persisted).1.durable = applyChange s.durable op := by
+  cases hr : s.running <;> cases he : rejection s.durable op <;> cases persisted <;>
+    simp_all [step]
+
+/-- 成功には対象の検証成功も必要。 -/
+theorem successValid (s : Session) (op : Operation) (persisted : Bool)
+    (h : (step s op persisted).2 = .success) : rejection s.durable op = none := by
+  cases hr : s.running <;> cases he : rejection s.durable op <;> cases persisted <;>
+    simp_all [step]
+
+/-- 成功後も session は稼働中。 -/
+theorem successRunning (s : Session) (op : Operation) (persisted : Bool)
+    (h : (step s op persisted).2 = .success) : (step s op persisted).1.running = true := by
+  cases hr : s.running <;> cases he : rejection s.durable op <;> cases persisted <;>
+    simp_all [step]
+
+/-- 成功以外の結果は保存状態と一時状態を含めて変更しない。 -/
+theorem nonSuccessUnchanged (s : Session) (op : Operation) (persisted : Bool)
+    (h : (step s op persisted).2 ≠ .success) : (step s op persisted).1 = s := by
+  cases hr : s.running <;> cases he : rejection s.durable op <;> cases persisted <;>
+    simp_all [step]
+
+/-- 検証を通った稼働中の操作は、保存失敗を明示し全状態を維持する。 -/
+theorem persistenceFailure (s : Session) (op : Operation)
+    (running : s.running = true) (valid : rejection s.durable op = none) :
+    step s op false = (s, .persistenceFailed) := by
+  simp [step, running, valid]
+
+theorem stoppedDistinct (s : Session) (op : Operation) (persisted : Bool)
+    (stopped : s.running = false) : step s op persisted = (s, .stopped) := by
+  simp [step, stopped]
+
+theorem rejectedUnchanged (s : Session) (op : Operation) (persisted : Bool)
+    (running : s.running = true) (reason : Rejection)
+    (invalid : rejection s.durable op = some reason) :
+    step s op persisted = (s, .rejected reason) := by
+  simp [step, running, invalid]
+
+/-- 成功した追記は同じ状態への直後の pull に現れる。 -/
+theorem appendImmediatelyReadable (s : Session) (mode : WriteMode) (entry : Entry)
+    (persisted : Bool) (h : (step s (.append mode entry) persisted).2 = .success) :
+    pull (step s (.append mode entry) persisted).1.durable entry.thread =
+      pull s.durable entry.thread ++ [entry] := by
+  rw [(successApplied s _ persisted h).2]
+  simp [applyChange, ThreadStorageContract.pull]
+
+/-- 作成成功は直後の保存状態に新しい定義を含む。 -/
+theorem createImmediatelyPresent (s : Session) (id definition : Nat) (persisted : Bool)
+    (h : (step s (.create id definition) persisted).2 = .success) :
+    ⟨id, definition, false⟩ ∈ (step s (.create id definition) persisted).1.durable.threads := by
+  rw [(successApplied s _ persisted h).2]
+  simp [applyChange]
+
+/-- 作成成功直後の検索は新しい定義を返す。 -/
+theorem createImmediatelyReadable (s : Session) (id definition : Nat) (persisted : Bool)
+    (h : (step s (.create id definition) persisted).2 = .success) :
+    findThread (step s (.create id definition) persisted).1.durable id =
+      some ⟨id, definition, false⟩ := by
+  have valid := successValid s (.create id definition) persisted h
+  have missing : findThread s.durable id = none := by
+    cases hf : findThread s.durable id <;> simp_all [rejection]
+  have notGeneral : (id == general) = false := by
+    cases hi : (id == general) <;> simp_all [findThread]
+  simp only [findThread, notGeneral, Bool.false_eq_true, ite_false] at missing
+  rw [(successApplied s _ persisted h).2]
+  simp [applyChange, findThread, notGeneral, List.find?_append, missing]
+
+/-- 定義変更成功は直後の状態に変更を適用する。 -/
+theorem redefineImmediatelyApplied (s : Session) (id definition : Nat) (persisted : Bool)
+    (h : (step s (.redefine id definition) persisted).2 = .success) :
+    (step s (.redefine id definition) persisted).1.durable =
+      applyChange s.durable (.redefine id definition) :=
+  (successApplied s _ persisted h).2
+
+/-- 定義変更の直後、同じ検索が新しい定義を返す。 -/
+theorem redefineImmediatelyReadable (s : Session) (id definition : Nat) (persisted : Bool)
+    (thread : Thread) (found : findThread s.durable id = some thread)
+    (h : (step s (.redefine id definition) persisted).2 = .success) :
+    findThread (step s (.redefine id definition) persisted).1.durable id =
+      some { thread with definition := definition } := by
+  rw [(successApplied s _ persisted h).2]
+  by_cases g : id = general
+  · subst id
+    simp [findThread] at found
+    subst thread
+    simp [findThread, applyChange]
+  · simp [findThread, g] at found
+    have eqid : thread.id = id := by simpa using List.find?_some found
+    have pred : (fun x : Thread =>
+        (if x.id = id then { x with definition := definition } else x).id == id) =
+        (fun x : Thread => x.id == id) := by
+      funext x
+      split <;> rfl
+    simp [findThread, applyChange, g, List.find?_map, Function.comp_def, pred, found, eqid]
+
+theorem archiveImmediatelyApplied (s : Session) (id : Nat) (persisted : Bool)
+    (h : (step s (.archive id) persisted).2 = .success) :
+    (step s (.archive id) persisted).1.durable = applyChange s.durable (.archive id) :=
+  (successApplied s _ persisted h).2
+
+/-- 成功した定義変更は、存在する対象を必ず新しい定義で読める。 -/
+theorem redefineSuccessReadback (s : Session) (id definition : Nat) (persisted : Bool)
+    (h : (step s (.redefine id definition) persisted).2 = .success) :
+    ∃ thread, findThread s.durable id = some thread ∧
+      findThread (step s (.redefine id definition) persisted).1.durable id =
+        some { thread with definition := definition } := by
+  have valid := successValid s (.redefine id definition) persisted h
+  cases found : findThread s.durable id with
+  | none => simp [rejection, found] at valid
+  | some thread => exact ⟨thread, rfl, redefineImmediatelyReadable s id definition persisted thread found h⟩
+
+/-- archive 成功直後の検索は archive 済みを返す。 -/
+theorem archiveImmediatelyReadable (s : Session) (id : Nat) (persisted : Bool)
+    (thread : Thread) (found : findThread s.durable id = some thread)
+    (h : (step s (.archive id) persisted).2 = .success) :
+    findThread (step s (.archive id) persisted).1.durable id =
+      some { thread with archived := true } := by
+  have valid := successValid s (.archive id) persisted h
+  have g : id ≠ general := by
+    intro equal
+    subst id
+    simp [rejection] at valid
+  rw [(successApplied s _ persisted h).2]
+  simp [findThread, g] at found
+  have eqid : thread.id = id := by simpa using List.find?_some found
+  have pred : (fun x : Thread =>
+      (if x.id = id then { x with archived := true } else x).id == id) =
+      (fun x : Thread => x.id == id) := by
+    funext x
+    split <;> rfl
+  simp [findThread, applyChange, g, List.find?_map, Function.comp_def, pred, found, eqid]
+
+/-- 成功した archive は、存在する対象を必ず archive 済みとして読める。 -/
+theorem archiveSuccessReadback (s : Session) (id : Nat) (persisted : Bool)
+    (h : (step s (.archive id) persisted).2 = .success) :
+    ∃ thread, findThread s.durable id = some thread ∧
+      findThread (step s (.archive id) persisted).1.durable id =
+        some { thread with archived := true } := by
+  have valid := successValid s (.archive id) persisted h
+  cases found : findThread s.durable id with
+  | none =>
+    simp [rejection, found] at valid
+    split at valid <;> contradiction
+  | some thread => exact ⟨thread, rfl, archiveImmediatelyReadable s id persisted thread found h⟩
+
+/-- archive が後続しても先に成功した投稿は直後の履歴に残る。 -/
+theorem postBeforeArchive (s : Session) (mode : WriteMode) (entry : Entry)
+    (p q : Bool) (h : (step s (.append mode entry) p).2 = .success) :
+    pull (step (step s (.append mode entry) p).1 (.archive entry.thread) q).1.durable entry.thread =
+      pull s.durable entry.thread ++ [entry] := by
+  have history : (step (step s (.append mode entry) p).1 (.archive entry.thread) q).1.durable.entries =
+      (step s (.append mode entry) p).1.durable.entries := by
+    by_cases ok : (step (step s (.append mode entry) p).1 (.archive entry.thread) q).2 = .success
+    · rw [(successApplied _ _ q ok).2]
+      rfl
+    · rw [nonSuccessUnchanged _ _ q ok]
+  simp only [ThreadStorageContract.pull] at ⊢
+  rw [history]
+  exact appendImmediatelyReadable s mode entry p h
+
 theorem generalPermanent (s : State) :
     findThread s general = some ⟨general, s.generalDefinition, false⟩ := by
   simp [findThread]
 
-/-- general の archive は状態を変えず、禁止の理由を返す。 -/
-theorem generalArchiveForbidden (s : State) (persisted : Bool) :
-    archive s general persisted = (s, .generalForbidden) := by
-  simp [archive]
+theorem generalArchiveForbidden (s : Session) (persisted : Bool) (running : s.running = true) :
+    step s (.archive general) persisted = (s, .rejected .generalForbidden) := by
+  simp [step, running, rejection]
 
-/-- 一覧に含まれるスレッドは archive されていない。 -/
 theorem listedNotArchived (s : State) (thread : Thread) (h : thread ∈ listed s) :
     thread.archived = false := by
   simp only [listed, List.mem_cons, List.mem_filter] at h
@@ -27,231 +188,121 @@ theorem listedNotArchived (s : State) (thread : Thread) (h : thread ∈ listed s
   · subst thread; rfl
   · simpa using h
 
-/-- 定義変更は既存の履歴に触れない。 -/
-theorem redefineKeepsHistory (s : State) (id definition : Nat) :
-    (redefine s id definition).entries = s.entries := by
-  simp [redefine]; split <;> rfl
+/-- 任意の同期操作は履歴を prefix として維持する。 -/
+theorem stepKeepsPrefix (s : Session) (op : Operation) (persisted : Bool) :
+    ∃ suffix, (step s op persisted).1.durable.entries = s.durable.entries ++ suffix := by
+  by_cases h : (step s op persisted).2 = .success
+  · rw [(successApplied s op persisted h).2]
+    cases op <;> simp [applyChange]
+    split <;> exact ⟨[], by simp⟩
+  · rw [nonSuccessUnchanged s op persisted h]
+    exact ⟨[], by simp⟩
 
-/-- 作成は既存の履歴を変えない。 -/
-theorem createKeepsHistory (s : State) (id definition : Nat) :
-    (create s id definition).entries = s.entries := by
-  simp [create]; split <;> rfl
+/-- 作成・定義変更・archive は成功・失敗にかかわらず投稿履歴を変えない。 -/
+theorem metadataKeepsHistory (s : Session) (op : Operation) (persisted : Bool)
+    (notAppend : ∀ mode entry, op ≠ .append mode entry) :
+    (step s op persisted).1.durable.entries = s.durable.entries := by
+  by_cases h : (step s op persisted).2 = .success
+  · rw [(successApplied s op persisted h).2]
+    cases op with
+    | create => rfl
+    | redefine => simp [applyChange]; split <;> rfl
+    | archive => rfl
+    | append mode entry => exact False.elim (notAppend mode entry rfl)
+  · rw [nonSuccessUnchanged s op persisted h]
 
-/-- archive は既存の履歴を変えない。 -/
-theorem archiveKeepsHistory (s : State) (id : Nat) (persisted : Bool) :
-    (archive s id persisted).1.entries = s.entries := by
-  unfold archive
-  split <;> try rfl
-  split <;> try rfl
-  split <;> rfl
+theorem archivedRejects (s : Session) (mode : WriteMode) (entry : Entry) (persisted : Bool)
+    (running : s.running = true) (thread : Thread)
+    (found : findThread s.durable entry.thread = some thread) (archived : thread.archived = true) :
+    step s (.append mode entry) persisted = (s, .rejected .archived) := by
+  simp [step, running, rejection, found, archived]
 
-/-- 既読位置の記録は既存の履歴を変えない。 -/
-theorem positionKeepsHistory (s : State) (id position : Nat) :
-    (recordPosition s id position).entries = s.entries := by
-  simp [recordPosition]; split <;> rfl
-
-/-- 手動・自動の追記は、既存の履歴を同じ順序の prefix として残す。 -/
-theorem appendKeepsPrefix (s : State) (mode : WriteMode) (entry : Entry) (written : Bool) :
-    ∃ suffix, (append s mode entry written).1.entries = s.entries ++ suffix := by
-  unfold append
-  split
-  · exact ⟨[], by simp⟩
-  · split
-    · exact ⟨[], by simp⟩
-    · split
-      · exact ⟨[entry], rfl⟩
-      · exact ⟨[], by simp⟩
-
-/-- 追記時に archive 済みなら、手動・自動とも理由を返し状態を変えない。 -/
-theorem archivedRejects (s : State) (mode : WriteMode) (entry : Entry) (written : Bool)
-    (thread : Thread) (found : findThread s entry.thread = some thread)
-    (archived : thread.archived = true) :
-    append s mode entry written = (s, .archived) := by
-  simp [append, found, archived]
-
-/-- 保存完了根拠がなければ追記は success を返さない。 -/
-theorem appendSuccessNeedsPersistence (s : State) (mode : WriteMode) (entry : Entry)
-    (persisted : Bool) (success : (append s mode entry persisted).2 = .written) :
-    persisted = true := by
-  cases persisted
-  · unfold append at success
-    split at success <;> simp_all
-    split at success <;> simp_all
+/-- archive の成功が先なら、同じスレッドへの後続投稿は理由付きで拒否される。 -/
+theorem archiveBeforePost (s : Session) (id : Nat) (thread : Thread) (entry : Entry)
+    (mode : WriteMode) (p q : Bool) (same : entry.thread = id)
+    (found : findThread s.durable id = some thread)
+    (h : (step s (.archive id) p).2 = .success) :
+    step (step s (.archive id) p).1 (.append mode entry) q =
+      ((step s (.archive id) p).1, .rejected .archived) := by
+  apply archivedRejects _ _ _ _ (successRunning s _ p h) { thread with archived := true }
+  · simpa [same] using archiveImmediatelyReadable s id p thread found h
   · rfl
 
-/-- archive の success にも保存完了根拠が必要。 -/
-theorem archiveSuccessNeedsPersistence (s : State) (id : Nat) (persisted : Bool)
-    (success : (archive s id persisted).2 = .archived) : persisted = true := by
-  cases persisted
-  · unfold archive at success
-    split at success <;> simp_all
-    split at success <;> simp_all
-  · rfl
+/-- 保存失敗を返した後、残りの列は失敗前と同じ状態から処理される。 -/
+theorem failureThenContinues (s : View) (op : Operation) (rest : List Request)
+    (failed : step s.session op false = (s.session, .persistenceFailed)) :
+    run s ((op, false) :: rest) = ((run s rest).1, .persistenceFailed :: (run s rest).2) := by
+  simp [run, write, failed]
 
-/-- 既読を記録しない分岐は状態を変更しない。 -/
-theorem skipKeepsPosition (s : State) : (skipPosition s).readPositions = s.readPositions := by
-  rfl
+/-- 有限例: 同じ受付列で全操作を処理する。 -/
+def start : View := ⟨⟨initial 10, emptyVolatile, true⟩, []⟩
+def target : Entry := ⟨1, .assistant, ⟨"first", 7⟩⟩
+def own : Entry := ⟨1, .operator, ⟨"own", 8⟩⟩
+def setup := (run start [(.create 1 20, true), (.redefine 1 21, true)]).1
+#guard (run start [(.create 1 20, true), (.redefine 1 21, true)]).2 == [.success, .success]
+#guard (findThread setup.session.durable 1).map Thread.definition == some 21
+#guard (run start [(.create 1 20, false), (.create 1 20, true)]).2 == [.persistenceFailed, .success]
+#guard (run setup [(.redefine 1 30, false), (.redefine 1 31, true)]).2 == [.persistenceFailed, .success]
+#guard (findThread (run setup [(.redefine 1 30, false), (.redefine 1 31, true)]).1.session.durable 1).map Thread.definition == some 31
 
-/-- pull は保存確定済みの状態を変更しない。 -/
-theorem pullKeepsDurable (s : Session) (id : Nat) :
-    (pullSession s id).durable = s.durable := by
-  simp [pullSession]; split <;> rfl
+def postThenArchive := run setup [(.append .automatic target, true), (.archive 1, true)]
+def archiveThenPost := run setup [(.archive 1, true), (.append .manual target, true)]
+#guard postThenArchive.2 == [.success, .success]
+#guard pull postThenArchive.1.session.durable 1 == [target]
+#guard archiveThenPost.2 == [.success, .rejected .archived]
+#guard pull archiveThenPost.1.session.durable 1 == []
+#guard (run setup [(.append .automatic target, false), (.append .automatic target, true)]).2 == [.persistenceFailed, .success]
+#guard pull (run setup [(.append .automatic target, false), (.append .automatic target, true)]).1.session.durable 1 == [target]
+#guard (write (stop setup) (.append .manual target) false).2 == .stopped
+#guard (write setup (.create 1 20) true).2 == .rejected .exists
+#guard (write setup (.redefine 99 20) true).2 == .rejected .missing
+#guard (write setup (.archive general) true).2 == .rejected .generalForbidden
 
-/-- 稼働中の停止は保存確定済み状態を保ち、一時状態を初期化する。 -/
-theorem stopPreserves (s : Session) (running : s.running = true) :
-    (stop s).durable = s.durable ∧ (stop s).volatile = emptyVolatile ∧
-      (stop s).running = false := by
-  simp [stop, running]
+def withOther := (write setup (.append .automatic target) true).1
+def withOwn := (write withOther (.append .manual own) true).1
+def pulled := RunningRead.pull withOwn 1 false
+def saved := RunningRead.pull withOwn 1 true
+#guard unread withOther 1 == [target]
+#guard unread withOwn 1 == [target]
+#guard unread pulled 1 == []
+#guard unread (restart (stop pulled)) 1 == [target]
+#guard unread (restart (stop saved)) 1 == []
+#guard unread (restart (stop (record pulled 1 2))) 1 == []
+#guard record pulled 1 3 == pulled
 
-/-- 停止中の再開は保存確定済み状態を引き継ぎ、一時状態を初期化する。 -/
-theorem restartPreserves (s : Session) (stopped : s.running = false) :
-    (restart s).durable = s.durable ∧ (restart s).volatile = emptyVolatile ∧
-      (restart s).running = true := by
-  simp [restart, stopped]
+def multiSetup := (write setup (.create 2 22) true).1
+def otherThread : Entry := ⟨2, .assistant, ⟨"other thread", 9⟩⟩
+def multiOther := (write (write multiSetup (.append .automatic target) true).1
+  (.append .automatic otherThread) true).1
+def multiPulled := RunningRead.pull multiOther 1 true
+#guard unread multiPulled 1 == []
+#guard unread multiPulled 2 == [otherThread]
+#guard unread (restart (stop multiPulled)) 2 == [otherThread]
 
-/-- 二本目のスレッドを作り、定義変更と二件の追記を行う。 -/
-def created : State := create (initial 10) 1 20
-/-- 手動の追記。 -/
-def first : State := (append created .manual ⟨1, .operator, ⟨"30", 0⟩⟩ true).1
-/-- 自動の追記。 -/
-def second : State := (append first .automatic ⟨1, .assistant, ⟨"40", 0⟩⟩ true).1
-/-- 定義の変更は履歴の訂正ではない。 -/
-def redefined : State := redefine second 1 21
-/-- archive 前に外部で保持された追記先。選択過程そのものはモデル化しない。 -/
-def selectedId : Nat := 1
-/-- 保持した追記先が、その後 archive された状態。 -/
-def archivedState : State := (archive redefined selectedId true).1
-
-#guard (findThread redefined 1).map Thread.definition == some 21
-#guard redefined.entries == [⟨1, .operator, ⟨"30", 0⟩⟩, ⟨1, .assistant, ⟨"40", 0⟩⟩]
-#guard (findThread redefined selectedId).map Thread.archived == some false
-#guard (listed archivedState).map Thread.id == [general]
-#guard append archivedState .manual ⟨selectedId, .operator, ⟨"50", 0⟩⟩ true == (archivedState, .archived)
-#guard append archivedState .automatic ⟨selectedId, .assistant, ⟨"60", 0⟩⟩ false == (archivedState, .archived)
-#guard append created .automatic ⟨1, .assistant, ⟨"70", 0⟩⟩ false == (created, .notWritten)
-#guard pull second 1 == [⟨1, .operator, ⟨"30", 0⟩⟩, ⟨1, .assistant, ⟨"40", 0⟩⟩]
-#guard (skipPosition second).readPositions == []
-#guard (recordPosition second 1 99).readPositions == [(1, 99)]
-#guard (recordPosition (recordPosition second 1 99) 1 2).readPositions == [(1, 2)]
-#guard archive second general true == (second, .generalForbidden)
-#guard archive second 1 false == (second, .pending)
-
-/-- archive と general への追記を含む確定済み状態。 -/
-def live : Session := ⟨(append archivedState .manual ⟨general, .operator, ⟨"80", 0⟩⟩ true).1,
-  emptyVolatile, true⟩
-/-- 基底 view の pull は保存済み位置を変えない。稼働中の既読は別 slice。 -/
-def pulled : Session := pullSession live general
-/-- pull とは別に既読位置の記録が確定した状態。 -/
-def positioned : Session := recordSession pulled general 1
-/-- 確定済みの位置を持って停止し、再開した状態。 -/
-def resumed : Session := restart (stop positioned)
-/-- 再開後、general に新しい書き込みが確定する。 -/
-def withNewEntry : Session :=
-  { resumed with durable := (append resumed.durable .automatic ⟨general, .assistant, ⟨"90", 0⟩⟩ true).1 }
-/-- 基底 view の pull 後に保存位置を記録しない例。稼働中の既読は別 slice。 -/
-def pulledAgain : Session := pullSession withNewEntry general
-/-- 基底 view で記録しないまま停止・再開する例。未読の復元は別 slice で検査。 -/
-def resumedWithoutUpdate : Session := restart (stop pulledAgain)
-
-#guard pulled.volatile.lastPull == some (general, [⟨general, .operator, ⟨"80", 0⟩⟩])
-#guard pulled.durable.readPositions == []
-#guard positioned.durable.readPositions == [(general, 1)]
-#guard resumed.durable == positioned.durable
-#guard resumed.volatile == emptyVolatile && resumed.running
-#guard resumed.durable.entries ==
-  [⟨1, .operator, ⟨"30", 0⟩⟩, ⟨1, .assistant, ⟨"40", 0⟩⟩, ⟨general, .operator, ⟨"80", 0⟩⟩]
-#guard (findThread resumed.durable 1).map Thread.definition == some 21
-#guard (findThread resumed.durable 1).map Thread.archived == some true
-#guard pulledAgain.volatile.lastPull == some (general,
-  [⟨general, .operator, ⟨"80", 0⟩⟩, ⟨general, .assistant, ⟨"90", 0⟩⟩])
-#guard resumedWithoutUpdate.durable.readPositions == [(general, 1)]
-#guard resumedWithoutUpdate.volatile == emptyVolatile && resumedWithoutUpdate.running
-
-/-- 稼働中の自己投稿・相手投稿の未読と pull。 -/
-def readStart : RunningRead.View := ⟨⟨initial 10, emptyVolatile, true⟩, []⟩
-def otherEntry : Entry := ⟨general, .assistant, ⟨"other", 7⟩⟩
-def ownEntry : Entry := ⟨general, .operator, ⟨"own", 8⟩⟩
-def readOther := (RunningRead.append readStart .automatic otherEntry true).1
-def readOwn := (RunningRead.append readOther .manual ownEntry true).1
-def readPulled := RunningRead.pull readOwn general false
-def readPulledWithSaved := RunningRead.pull readOwn general true
-def readNewOther := (RunningRead.append readPulled .automatic otherEntry true).1
-
-#guard RunningRead.unread readOther general == [otherEntry]
-#guard RunningRead.unread readOwn general == [otherEntry]
-#guard RunningRead.unread readPulled general == []
-#guard RunningRead.unread readNewOther general == [otherEntry]
-#guard readPulledWithSaved.session.durable.readPositions == [(general, 2)]
-#guard RunningRead.unread readPulledWithSaved general == []
-#guard RunningRead.unread (RunningRead.restart (RunningRead.stop readPulled)) general == [otherEntry]
-#guard RunningRead.unread (RunningRead.restart (RunningRead.stop readPulledWithSaved)) general == []
-#guard RunningRead.unread
-  (RunningRead.restart (RunningRead.stop (RunningRead.record readPulled general 2))) general == []
-#guard (RunningRead.record readPulled general 3) == readPulled
-
-/-- 他スレッドの未読・保存位置には触れない。 -/
-def multiStart : RunningRead.View := ⟨⟨create (initial 10) 1 20, emptyVolatile, true⟩, []⟩
-def multiOther : Entry := ⟨1, .assistant, ⟨"other thread", 9⟩⟩
-def multiOne := (RunningRead.append multiStart .automatic multiOther true).1
-def multiTwo := (RunningRead.append multiOne .automatic otherEntry true).1
-def multiPulled := RunningRead.pull multiTwo general true
-#guard RunningRead.unread multiPulled general == []
-#guard RunningRead.unread multiPulled 1 == [multiOther]
-#guard RunningRead.unread (RunningRead.restart (RunningRead.stop multiPulled)) 1 == [multiOther]
-
-/-- 受付済み投稿の全列、保存根拠、別の可視 snapshot。 -/
-def firstWrite : OrderedWrites.Write := ⟨.automatic, otherEntry⟩
-def secondWrite : OrderedWrites.Write := ⟨.manual, ownEntry⟩
-def queueStart := OrderedWrites.initial (initial 10)
-def queued := OrderedWrites.accept (OrderedWrites.accept queueStart firstWrite) secondWrite
-def waiting := OrderedWrites.resolve queued .waiting
-def oneCommitted := OrderedWrites.resolve waiting .persisted
-def bothCommitted := OrderedWrites.resolve oneCommitted .persisted
-
-#guard queued.accepted == [firstWrite, secondWrite]
-#guard waiting == queued
-#guard oneCommitted.pending == [secondWrite]
-#guard oneCommitted.completed == [(firstWrite, .written)]
-#guard oneCommitted.committed.entries == [otherEntry]
-#guard oneCommitted.visible.entries == []
-#guard bothCommitted.committed.entries == [otherEntry, ownEntry]
-#guard (OrderedWrites.publish bothCommitted).visible.entries == [otherEntry, ownEntry]
-
-/-- archive 前の投稿は残り、archive 後の投稿は理由付きで拒否される。 -/
-def threadStart := OrderedWrites.initial (create (initial 10) 1 20)
-def threadWrite : OrderedWrites.Write := ⟨.manual, ⟨1, .operator, ⟨"thread", 0⟩⟩⟩
-def beforeArchive := OrderedWrites.resolve (OrderedWrites.accept threadStart threadWrite) .persisted
-def afterArchive := (OrderedWrites.archive beforeArchive 1 true).1
-def rejectedAfter := OrderedWrites.resolve (OrderedWrites.accept afterArchive threadWrite) .waiting
-def archivedFirst := (OrderedWrites.archive threadStart 1 true).1
-def rejectedFirst := OrderedWrites.resolve (OrderedWrites.accept archivedFirst threadWrite) .persisted
-/-- 受付後、確定前に archive された場合も、適用時の状態で拒否する。 -/
-def acceptedBeforeArchive := OrderedWrites.accept threadStart threadWrite
-def archivedWhilePending := (OrderedWrites.archive acceptedBeforeArchive 1 true).1
-def rejectedPending := OrderedWrites.resolve archivedWhilePending .persisted
-
-#guard beforeArchive.committed.entries == [threadWrite.entry]
-#guard rejectedAfter.committed.entries == [threadWrite.entry]
-#guard rejectedAfter.completed == [(threadWrite, .written), (threadWrite, .archived)]
-#guard rejectedFirst.committed.entries == []
-#guard rejectedFirst.completed == [(threadWrite, .archived)]
-#guard rejectedPending.committed.entries == []
-#guard rejectedPending.completed == [(threadWrite, .archived)]
-
+#print axioms successApplied
+#print axioms successValid
+#print axioms successRunning
+#print axioms archiveBeforePost
+#print axioms createImmediatelyReadable
+#print axioms nonSuccessUnchanged
+#print axioms persistenceFailure
+#print axioms stoppedDistinct
+#print axioms rejectedUnchanged
+#print axioms appendImmediatelyReadable
+#print axioms createImmediatelyPresent
+#print axioms redefineImmediatelyApplied
+#print axioms redefineImmediatelyReadable
+#print axioms redefineSuccessReadback
+#print axioms archiveSuccessReadback
+#print axioms archiveImmediatelyApplied
+#print axioms archiveImmediatelyReadable
+#print axioms postBeforeArchive
 #print axioms generalPermanent
 #print axioms generalArchiveForbidden
 #print axioms listedNotArchived
-#print axioms redefineKeepsHistory
-#print axioms createKeepsHistory
-#print axioms archiveKeepsHistory
-#print axioms positionKeepsHistory
-#print axioms appendKeepsPrefix
+#print axioms stepKeepsPrefix
+#print axioms metadataKeepsHistory
 #print axioms archivedRejects
-#print axioms appendSuccessNeedsPersistence
-#print axioms archiveSuccessNeedsPersistence
-#print axioms skipKeepsPosition
-#print axioms pullKeepsDurable
-#print axioms stopPreserves
-#print axioms restartPreserves
+#print axioms failureThenContinues
 
 end ThreadStorageContractChecks

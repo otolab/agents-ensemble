@@ -39,14 +39,14 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 
 | 上部の性質・操作 | 下部の局所対応 | 残る境界 |
 |---|---|---|
-| `AppendOnly` | `appendKeepsPrefix` と作成・定義変更・archive・既読記録が履歴を変えない定理 | 局所の一段の性質。実行層が適用し、保存することは未接続。 |
-| `ArchiveHidden` / `ArchivedRejects` | `listedNotArchived` / `archivedRejects`。拒否は追記時の状態で判定し、手動・自動を区別せず理由を返す | 外部で保持した宛先が archive された後の手動・自動拒否は局所有限例。投稿の FIFO は別行。選択と archive の実行層での競合、拒否後の処理は扱わない。 |
+| `AppendOnly` | `stepKeepsPrefix` は四種の同期操作すべての一段で履歴 prefix を維持する | 局所の一段の性質。実行層が適用し、保存することは未接続。 |
+| `ArchiveHidden` / `ArchivedRejects` | `listedNotArchived` / `archivedRejects` と `archiveBeforePost`。手動・自動を区別せず理由を返す | 選択と archive の実行層での競合、拒否後の処理は扱わない。 |
 | `PermanentGeneral` / `GeneralArchiveForbidden` | `generalPermanent` / `generalArchiveForbidden` | 常設から追記成功や配送を導かない。 |
 | `Read.ReadOnPull` | `RunningRead` は operator の自己投稿を未読から除外し、pull で相手の投稿を既読にする。保存あり・なしと自己投稿後の過去の相手未読を有限例で示す | 上下の既読 slice の射影・合成、初期位置の妥当性、実際の pull と occurrence の対応は未証明。上部 `Read.Step` は基底の pull に位置保存成功の観測を重ねられ、基底の一段そのものではない。物理保存は未接続。 |
-| 同期保存 success / 投稿 FIFO | `OrderedWrites` は成否を問わず受付列を持ち、先頭のみ解決する。`waitingNeverWrites`、`resolvePreservesOrder` と有限例 | 永続化完了根拠と実際の受付順への接続は実行層責務で **unmapped**。論理確定と可視 snapshot は別。下部の個別操作と順序 slice を実装で一体化することも未証明。journal の有無は定めない。 |
-| `RestartPreserves` | `stopPreserves` / `restartPreserves` と `RunningRead.stopRestartPreserves` は確定済み抽象状態の引継ぎと保存位置からの復元を示す。保存が遅れれば未読が再出現する例を含む | 上下・実行層への接続は未証明。確定前操作、物理 I/O・媒体回収は規定しない。 |
+| 同期保存 success / 受付順 | `step` は四種の操作・共通結果を扱い、`successApplied` と各 `*ImmediatelyReadable` は成功後の単一状態の読取りを示す。`OrderedWrites.run` は `RunningRead.write` を受付順に fold し、`runAppend` / `failureThenContinues` は失敗も消費し後続を処理する。`postBeforeArchive` / `archiveBeforePost` は両順序を示す | 上部 `Sync.Step` は基底の成功遷移を再利用し、保存失敗・停止を別に表す。上部の拒否は基底で扱う。上部 Sync・Read と下部の合成、route / recordUnknown、実受付順・保存完了観測は **unmapped**。モデルは物理 I/O や journal を定めない。 |
+| `RestartPreserves` | `RunningRead.stopRestartPreserves` は保存済み抽象状態の引継ぎと保存位置からの復元を示す。保存が遅れれば未読が再出現する例を含む | 上下・実行層への接続、物理 I/O・媒体回収は未証明。 |
 
-下部の `OrderedWrites` の論理状態変更は保存確定済みの抽象結果であり、受付から確定までの進行、success 後の即時可視性、実体への適用完了を保証しない。archive は投稿と同じ実装キューを仮定せず、両順序の有限例を示す。既読位置や履歴の物理保存・回収、障害時の耐久性を証明したものではない。下部の `pull` は存在確認を要求せず、指定 ID に一致する履歴を返す。一方、上部では存在が有効条件であり、無条件の操作対応ではない（`pullSession` は存在を確認する）。
+同期 success は保存完了の外部観測を要し、更新済みの唯一の抽象状態を次の読取りが参照する。保存失敗・停止・理由付き拒否では状態を変更しない。これは物理 I/O、回収、観測の真正性や実際の進行の証明ではない。全四種を同じ抽象受付順に適用するが、実装キューを仮定しない。下部の純粋な `pull` は存在確認を要求せず、上部の pull と `RunningRead.pull` は存在を要求するため無条件の操作対応ではない。
 
 対象外とした watch 取り込み・通知経路・識別／重複／retry／相関は、下部を加えても **unmapped** のまま。保存や実行層の接続は対象外と決定したものではなく、対応不明として残す。
 
