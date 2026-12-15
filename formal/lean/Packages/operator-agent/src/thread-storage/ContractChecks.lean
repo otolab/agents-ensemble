@@ -10,7 +10,7 @@ open ThreadStorageContract
 open ThreadStorageContract.RunningRead
 open ThreadStorageContract.OrderedWrites
 
-/-- 成功した一段は保存完了を観測し、唯一の状態に当該更新を反映する。 -/
+/-- 任意の四操作の成功は保存完了の外部観測を伴い、唯一の保存状態に更新を反映する。 -/
 theorem successApplied (s : Session) (op : Operation) (persisted : Bool)
     (h : (step s op persisted).2 = .success) :
     persisted = true ∧ (step s op persisted).1.durable = applyChange s.durable op := by
@@ -41,10 +41,12 @@ theorem persistenceFailure (s : Session) (op : Operation)
     step s op false = (s, .persistenceFailed) := by
   simp [step, running, valid]
 
+/-- 停止中は保存観測の値に関係なく、状態を変えず停止中の結果を返す。 -/
 theorem stoppedDistinct (s : Session) (op : Operation) (persisted : Bool)
     (stopped : s.running = false) : step s op persisted = (s, .stopped) := by
   simp [step, stopped]
 
+/-- 稼働中でも検証で拒否された操作は、保存観測に関係なく理由を返し状態を変えない。 -/
 theorem rejectedUnchanged (s : Session) (op : Operation) (persisted : Bool)
     (running : s.running = true) (reason : Rejection)
     (invalid : rejection s.durable op = some reason) :
@@ -87,7 +89,7 @@ theorem redefineImmediatelyApplied (s : Session) (id definition : Nat) (persiste
       applyChange s.durable (.redefine id definition) :=
   (successApplied s _ persisted h).2
 
-/-- 定義変更の直後、同じ検索が新しい定義を返す。 -/
+/-- 対象が事前に見つかり定義変更が成功すれば、直後の検索は新しい定義を返す。 -/
 theorem redefineImmediatelyReadable (s : Session) (id definition : Nat) (persisted : Bool)
     (thread : Thread) (found : findThread s.durable id = some thread)
     (h : (step s (.redefine id definition) persisted).2 = .success) :
@@ -108,6 +110,7 @@ theorem redefineImmediatelyReadable (s : Session) (id definition : Nat) (persist
       split <;> rfl
     simp [findThread, applyChange, g, List.find?_map, Function.comp_def, pred, found, eqid]
 
+/-- archive 成功後の保存状態には、対象に対する archive 更新が適用されている。 -/
 theorem archiveImmediatelyApplied (s : Session) (id : Nat) (persisted : Bool)
     (h : (step s (.archive id) persisted).2 = .success) :
     (step s (.archive id) persisted).1.durable = applyChange s.durable (.archive id) :=
@@ -124,7 +127,7 @@ theorem redefineSuccessReadback (s : Session) (id definition : Nat) (persisted :
   | none => simp [rejection, found] at valid
   | some thread => exact ⟨thread, rfl, redefineImmediatelyReadable s id definition persisted thread found h⟩
 
-/-- archive 成功直後の検索は archive 済みを返す。 -/
+/-- 対象が事前に見つかり archive が成功すれば、直後の検索は archive 済みを返す。 -/
 theorem archiveImmediatelyReadable (s : Session) (id : Nat) (persisted : Bool)
     (thread : Thread) (found : findThread s.durable id = some thread)
     (h : (step s (.archive id) persisted).2 = .success) :
@@ -158,7 +161,7 @@ theorem archiveSuccessReadback (s : Session) (id : Nat) (persisted : Bool)
     split at valid <;> contradiction
   | some thread => exact ⟨thread, rfl, archiveImmediatelyReadable s id persisted thread found h⟩
 
-/-- archive が後続しても先に成功した投稿は直後の履歴に残る。 -/
+/-- 投稿が先に成功すれば、同じスレッドの後続 archive の成否にかかわらず投稿は履歴に残る。 -/
 theorem postBeforeArchive (s : Session) (mode : WriteMode) (entry : Entry)
     (p q : Bool) (h : (step s (.append mode entry) p).2 = .success) :
     pull (step (step s (.append mode entry) p).1 (.archive entry.thread) q).1.durable entry.thread =
@@ -173,14 +176,17 @@ theorem postBeforeArchive (s : Session) (mode : WriteMode) (entry : Entry)
   rw [history]
   exact appendImmediatelyReadable s mode entry p h
 
+/-- 任意の保存状態で general は存在し、archive されていない。 -/
 theorem generalPermanent (s : State) :
     findThread s general = some ⟨general, s.generalDefinition, false⟩ := by
   simp [findThread]
 
+/-- 稼働中の general への archive は、保存観測に関係なく禁止理由を返し状態を保つ。 -/
 theorem generalArchiveForbidden (s : Session) (persisted : Bool) (running : s.running = true) :
     step s (.archive general) persisted = (s, .rejected .generalForbidden) := by
   simp [step, running, rejection]
 
+/-- 任意の保存状態で、一覧に含まれるスレッドは archive されていない。 -/
 theorem listedNotArchived (s : State) (thread : Thread) (h : thread ∈ listed s) :
     thread.archived = false := by
   simp only [listed, List.mem_cons, List.mem_filter] at h
@@ -211,13 +217,14 @@ theorem metadataKeepsHistory (s : Session) (op : Operation) (persisted : Bool)
     | append mode entry => exact False.elim (notAppend mode entry rfl)
   · rw [nonSuccessUnchanged s op persisted h]
 
+/-- 稼働中、対象が archive 済みなら手動・自動どちらの追記も理由付きで拒否し状態を保つ。 -/
 theorem archivedRejects (s : Session) (mode : WriteMode) (entry : Entry) (persisted : Bool)
     (running : s.running = true) (thread : Thread)
     (found : findThread s.durable entry.thread = some thread) (archived : thread.archived = true) :
     step s (.append mode entry) persisted = (s, .rejected .archived) := by
   simp [step, running, rejection, found, archived]
 
-/-- archive の成功が先なら、同じスレッドへの後続投稿は理由付きで拒否される。 -/
+/-- 存在する対象への archive が先に成功すれば、同じスレッドへの後続投稿は理由付きで拒否される。 -/
 theorem archiveBeforePost (s : Session) (id : Nat) (thread : Thread) (entry : Entry)
     (mode : WriteMode) (p q : Bool) (same : entry.thread = id)
     (found : findThread s.durable id = some thread)
@@ -228,7 +235,7 @@ theorem archiveBeforePost (s : Session) (id : Nat) (thread : Thread) (entry : En
   · simpa [same] using archiveImmediatelyReadable s id p thread found h
   · rfl
 
-/-- 保存失敗を返した後、残りの列は失敗前と同じ状態から処理される。 -/
+/-- 先頭が保存失敗を返せば、残りの有限列は失敗前と同じ状態から処理される。runtime の進行は示さない。 -/
 theorem failureThenContinues (s : View) (op : Operation) (rest : List Request)
     (failed : step s.session op false = (s.session, .persistenceFailed)) :
     run s ((op, false) :: rest) = ((run s rest).1, .persistenceFailed :: (run s rest).2) := by
@@ -236,8 +243,11 @@ theorem failureThenContinues (s : View) (op : Operation) (rest : List Request)
 
 /-- 有限例: 同じ受付列で全操作を処理する。 -/
 def start : View := ⟨⟨initial 10, emptyVolatile, true⟩, []⟩
+/-- スレッド 1 の assistant 投稿例。 -/
 def target : Entry := ⟨1, .assistant, ⟨"first", 7⟩⟩
+/-- スレッド 1 の operator 自己投稿例。 -/
 def own : Entry := ⟨1, .operator, ⟨"own", 8⟩⟩
+/-- スレッド作成・定義変更を成功させた例の状態。 -/
 def setup := (run start [(.create 1 20, true), (.redefine 1 21, true)]).1
 #guard (run start [(.create 1 20, true), (.redefine 1 21, true)]).2 == [.success, .success]
 #guard (findThread setup.session.durable 1).map Thread.definition == some 21
@@ -245,7 +255,9 @@ def setup := (run start [(.create 1 20, true), (.redefine 1 21, true)]).1
 #guard (run setup [(.redefine 1 30, false), (.redefine 1 31, true)]).2 == [.persistenceFailed, .success]
 #guard (findThread (run setup [(.redefine 1 30, false), (.redefine 1 31, true)]).1.session.durable 1).map Thread.definition == some 31
 
+/-- 投稿を先に受け付け、その後 archive する有限列。 -/
 def postThenArchive := run setup [(.append .automatic target, true), (.archive 1, true)]
+/-- archive を先に受け付け、その後の投稿を拒否する有限列。 -/
 def archiveThenPost := run setup [(.archive 1, true), (.append .manual target, true)]
 #guard postThenArchive.2 == [.success, .success]
 #guard pull postThenArchive.1.session.durable 1 == [target]
@@ -258,9 +270,13 @@ def archiveThenPost := run setup [(.archive 1, true), (.append .manual target, t
 #guard (write setup (.redefine 99 20) true).2 == .rejected .missing
 #guard (write setup (.archive general) true).2 == .rejected .generalForbidden
 
+/-- 相手投稿を成功させた既読例の状態。 -/
 def withOther := (write setup (.append .automatic target) true).1
+/-- 相手投稿の後に自己投稿した状態。過去の相手未読は残る。 -/
 def withOwn := (write withOther (.append .manual own) true).1
+/-- 位置を保存せず pull した状態。稼働中の未読は解消する。 -/
 def pulled := RunningRead.pull withOwn 1 false
+/-- pull と同時に位置が保存された例の状態。 -/
 def saved := RunningRead.pull withOwn 1 true
 #guard unread withOther 1 == [target]
 #guard unread withOwn 1 == [target]
@@ -270,10 +286,14 @@ def saved := RunningRead.pull withOwn 1 true
 #guard unread (restart (stop (record pulled 1 2))) 1 == []
 #guard record pulled 1 3 == pulled
 
+/-- 二つ目のスレッドも作成した状態。 -/
 def multiSetup := (write setup (.create 2 22) true).1
+/-- 二つ目のスレッドの相手投稿例。 -/
 def otherThread : Entry := ⟨2, .assistant, ⟨"other thread", 9⟩⟩
+/-- 両スレッドに相手投稿を追加した状態。 -/
 def multiOther := (write (write multiSetup (.append .automatic target) true).1
   (.append .automatic otherThread) true).1
+/-- 一方だけを pull し、もう一方の未読を維持する例。 -/
 def multiPulled := RunningRead.pull multiOther 1 true
 #guard unread multiPulled 1 == []
 #guard unread multiPulled 2 == [otherThread]

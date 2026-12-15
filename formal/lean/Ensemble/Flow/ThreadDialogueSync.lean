@@ -9,6 +9,7 @@ route / recordUnknown の実行層対応、下部への refinement は未証明�
 -/
 namespace Ensemble.Flow.ThreadDialogue.Sync
 
+/-- 同期保存の上部 slice が扱う四種のスレッド操作。 -/
 inductive Action where
   | create (actor : Actor) (id definition : Nat)
   | redefine (actor : Actor) (id definition : Nat)
@@ -16,6 +17,7 @@ inductive Action where
   | archive (actor : Actor) (id : Nat)
   deriving DecidableEq, BEq, Repr
 
+/-- 同期操作を、既存の成功遷移で使う基底イベントへ対応付ける。 -/
 def event : Action → Event
   | .create a id d => .create a id d
   | .redefine a id d => .redefine a id d
@@ -28,26 +30,33 @@ def Eligible (s : View) (a : Action) : Prop :=
   | .append _ id _ => isArchived s id = false
   | _ => True
 
+/-- 有効な保存の成功・失敗と停止中を区別する上部の結果。拒否は基底で扱う。 -/
 inductive Result where
   | success | persistenceFailed | stopped
   deriving DecidableEq, BEq, Repr
 
-/-- true は外部による同期保存完了の観測、false は保存失敗の観測。 -/
+/--
+有効な操作では true を同期保存完了、false を保存失敗の外部観測とし、成功だけ基底遷移を
+使う。失敗と停止は view を保つ。観測の真正性・物理 I/O・他 slice との合成は示さない。
+-/
 inductive Step : View → Action → Bool → Result → View → Prop where
   | success {s a} : Eligible s a → Step s a true .success (next s (event a))
   | failure {s a} : Eligible s a → Step s a false .persistenceFailed s
   | stopped {s a persisted} : s.running = false → Step s a persisted .stopped s
 
+/-- 成功した上部遷移は保存完了観測を伴い、対応する基底の成功状態に等しい。 -/
 theorem successUsesExisting (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .success t) : persisted = true ∧ t = next s (event a) := by
   cases h
   exact ⟨rfl, rfl⟩
 
+/-- 上部の保存失敗は false の観測に対応し、保存済み・一時 view を変えない。 -/
 theorem failureKeepsView (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .persistenceFailed t) : persisted = false ∧ t = s := by
   cases h
   exact ⟨rfl, rfl⟩
 
+/-- 停止中の上部操作は view を変えず、保存失敗とは別の結果を返す。 -/
 theorem stoppedKeepsView (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .stopped t) : s.running = false ∧ t = s := by
   cases h with
