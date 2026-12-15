@@ -2,6 +2,10 @@
 
 > `Flow/` のスライスごとに、何を述べ、何を述べないかを置く。一覧は [formal/lean/README.md](../../README.md)。
 
+## Pi への送信（#1210）
+
+[`AgentBoundary.lean`](AgentBoundary.lean) は ensemble が採用する `PromptSpec` / `AbortSpec`、論理永続列と注入の契約を、Pi の観測モデルと独立に宣言する。成功は prompt resolve と接続面に提供された今回最終応答の正常 stop であり、成功時の旧列保持・今回入力と応答の追記、応答提供の正確さは Agent の義務。注入でも免責せず、run 全体の最後の assistant を今回応答と無条件に同一視しない。abort の両決着後 idle と処理された注入の報告・保存を別に扱う。旧 Q0–Q2 の観測候補も残す。Pi の一般適合や観測供給は未接続であり、列の取得・再開・context の詳細は [#1213](https://github.com/otolab/agents-ensemble/issues/1213)。部分射影と限界は [BRIDGE](../../BRIDGE.md#pi-との接続面1210) を参照する。
+
 ## スレッドを介した対話（#1188 草案）
 
 ### 対象: operator-agent の構造と外部境界
@@ -91,6 +95,8 @@ ADR 0099 の書き直しで interrupt 専用 held / ready、順序台帳、trigg
 [`DispatchRecoveryExamples.lean`](DispatchRecoveryExamples.lean) は非空の一段 relation と有限状態で、取消の相関・終結・計上訂正、異対象拒否、fallback、通常 hold、ack gate、明示 reconnect の対象限定 reset・他 gate 維持、未完了 reconnect への lease 引継ぎ、defer、batch 不在の bootstrap と one-shot を例示する。`cancellationCorrelated` 等は各明記した条件の証明であり、全上部条件の同時成立、下部との refinement、runtime 到達、永続化や配信の証明ではない。名前空間は `Ensemble.ToBe.DispatchRecoveryExamples` を維持する。
 
 backend の前提は、入力が LLM 処理前に conductor の session log に記録され、cancel が LLM 処理だけを止めること。ensemble は send ごとに検証せず、provider の副作用や送達も保証しない。
+
+[#1210 の Pi 接続面](../../BRIDGE.md#pi-との接続面1210)は、この前提を裏付けていない。調査と未接続の詳細は同対応表を参照。
 
 ## SessionResume（#1031）
 
