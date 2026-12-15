@@ -9,7 +9,10 @@ LLM 履歴ではなく各 Agent の外部媒体。operator はユーザー対話
 from・to・内容を区別する必要を示したが、各境界の具体的な識別や同一依頼の規則は未決。
 受信イベントと送信先は抽象値で、受信元を識別せず、型によって外部性を保証しない。別 OS
 process や session 復元方式は定めない。role 別の会話文脈・入力と判断の観測は、共有媒体の
-この view に重ねる `ThreadDialogueAgents.lean` に置く。実装の構成や接続は保証しない。
+この view に重ねる `ThreadDialogueAgents.lean` に置く。稼働中の operator の投稿単位の
+既読と best effort の保存・再開を `ThreadDialogueRead.lean` に重ねる。
+同期保存の成功・失敗・停止は既存の成功遷移を再利用する `ThreadDialogueSync.lean` に重ねる。
+これらの slice の合成や実装の構成・接続は保証しない。
 
 inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映する。性質文面全体は人のレビューを待つ。assistant が内容・分割・統合・記録先を決める。
 記録が必要なスレッドや内容・参照元の意味上の妥当性は、このモデルでは判定しない。general は
@@ -70,7 +73,7 @@ structure Entry where
   content : Content
   deriving DecidableEq, BEq, Repr
 
-/-- 停止・再開をまたいで保持する意味上の状態。既読位置の正確性は保証しない。 -/
+/-- 停止・再開をまたいで保持する意味上の状態。稼働中の既読は別 slice で扱う。 -/
 structure Durable where
   threads : List Thread
   entries : List Entry
@@ -366,8 +369,9 @@ def OperatorEntryNeedsNotice (s : View) (e : Event) : Prop :=
 
 /--
 **停止・再開時の保持**: 本体・定義・アーカイブ・履歴・既読位置の保存済み view は変えず、
-一時状態は消える。既読位置はベストエフォートであり、読了・処理・配送の証拠ではない。
-pull と既読位置の保存記録は別の操作であり、pull のたびに位置が記録されるとは限らない。
+この基底 view の一時状態は消える。稼働中の pull に伴う投稿単位の既読は別の `Read` slice
+で表す。保存は best effort であり、保存が追いつかなければ再開後に未読が再出現しうる。
+基底の pull と保存位置記録は別操作で、読了・処理・配送の証拠ではない。
 物理的な保存成功や process crash 以前の操作の commit 点は保証しない。
 -/
 def RestartPreserves (s : View) (e : Event) (t : View) : Prop :=

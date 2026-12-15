@@ -3,9 +3,9 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
-## スレッドを介した二者の対話（#1188 草案）
+## スレッドを介した二者の対話（#1188・#1205）
 
-上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) と [`ThreadDialogueAgents.lean`](Ensemble/Flow/ThreadDialogueAgents.lean) は operator-agent の構造の性質文面である。#1188 では人が文面に合意したが、#1205 / PR #1206 で既読の上部が別途変更中。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) と [`ThreadDialogueAgents.lean`](Ensemble/Flow/ThreadDialogueAgents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|
@@ -13,7 +13,7 @@
 | 通知・保留 | hold core は二つの gate と OR edge の局所判断 | 二者の担い手、書き込み通知と再通知は **unmapped**。現行 queue は report の移動と通知を担う。 |
 | watch ack | ack core は一回の ack の段階・retry 要求 | スレッド追記との相関・順序と停止後の回復は **unmapped**。ack は記録成功や conductor 回答の receipt ではない。 |
 | 依頼と conductor 送信 | #1207 の `AgentHarnessContract` は統合入口で抽象試行の発行要求・初回結果取込み・再送判断を記述する。現行の通常 message と open question 回答には UDS 実装がある | 実 ID・観測の対応とこの下部の接続は **unmapped**。実装一致や復元を保証しない。 |
-| スレッド・既読の保持、アーカイブ | この tree に対応する下部契約なし。#1205 / PR #1206 で別途設計中 | 保存・復元、general、アーカイブ等の実装と接続は **unmapped**。稼働中の pull による既読化と、その保存が best effort であることは別。既読は配送・処理の証拠ではない。 |
+| スレッド・既読、アーカイブ | 新設計の [`thread-storage` 下部](Packages/operator-agent/src/thread-storage/Contract.lean) と稼働中の既読・受付順の slice は局所的な履歴、追記拒否、general、既読、FIFO と保存根拠を記述 | 四操作の同期 success は次の抽象読取りに反映され、失敗は不変。TS の配置は未決で、物理保存・回収や上下 refinement ではない。実受付・保存根拠、選択と追記の接続は **unmapped**。既読保存は best effort で、遅れれば再開後に相手投稿が再び未読になる場合がある。 |
 
 受信、追記、送信試行、結果不明、queue 受付の観測を区別する。通常文からの判断と送信試行は上部の有限例で接続するが、実行層は未接続。inq-13 により、不明を異常結果として記録・assistant に返し、harness による当該試行の自動再送を禁止する。operator 相談は保証しない LLM 方針で、新たな LLM 呼び出しや元書き込み ID を一律停止条件にしない。不明試行の自動再送事象と実試行の相関・記録返却は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。例は上部 relation の有限履歴で、実装の到達性、保存成功、exactly-once、全受信イベントの記録や最終配送を示さない。
 
