@@ -41,8 +41,8 @@ def firstAttempt : Option HarnessTransition := do
 
 #guard (do
   let t ← firstAttempt
-  some (t.state.nextSerial, t.state.agent.outstanding, t.state.attempts.records, t.effects)) ==
-  some (1, [(11, ⟨1, 0⟩)], [⟨⟨1, 0⟩, ⟨1, 11, 2, 42⟩, .waiting⟩],
+  some (t.state.nextSerial, t.state.agent.outstanding, t.state.agent.usedCalls, t.state.attempts.records, t.effects)) ==
+  some (1, [(11, ⟨1, 0⟩)], [11], [⟨⟨1, 0⟩, ⟨1, 11, 2, 42⟩, .waiting⟩],
     [.sendTool ⟨⟨1, 0⟩, ⟨1, 11, 2, 42⟩⟩])
 
 /-- 拒否は新状態も effect も返さず、元状態で続けると同じ次 ID を使う。 -/
@@ -56,6 +56,46 @@ def rejectionIsAtomic : Option Bool := do
     next.state.nextSerial == 2 && next.state.attempts.records.length == 2)
 
 #guard rejectionIsAtomic == some true
+
+/-- 初回結果の返却後も同 model の同 call は拒否し、別 call は同内容でも受ける。 -/
+def returnedCallRejected (outcome : Outcome) : Option Bool := do
+  let first ← firstAttempt
+  let returned ← (stepHarness first.state (.observe ⟨1, 0⟩ outcome)).toOption
+  let before := returned.state
+  let duplicate := stepHarness before (.requestTool 11 2 42)
+  let next ← (stepHarness before (.requestTool 12 2 42)).toOption
+  let report := Input.toolResult ⟨1, 11, ⟨1, 0⟩, outcome⟩
+  some (returned.effects == [] && before.agent.phase == .running (.external 7) &&
+    before.agent.context.contains (.input report) && before.agent.outstanding == [] &&
+    before.agent.usedCalls == [11] && before.nextSerial == 1 &&
+    before.attempts.records == [⟨⟨1, 0⟩, ⟨1, 11, 2, 42⟩, .observed outcome⟩] &&
+    (match duplicate with | .error (.agent .duplicateCall) => true | _ => false) &&
+    next.effects == [.sendTool ⟨⟨1, 1⟩, ⟨1, 12, 2, 42⟩⟩] &&
+    next.state.agent.outstanding == [(12, ⟨1, 1⟩)] &&
+    next.state.agent.usedCalls == [11, 12] && next.state.nextSerial == 2 &&
+    next.state.attempts.records == before.attempts.records ++ [⟨⟨1, 1⟩, ⟨1, 12, 2, 42⟩, .waiting⟩])
+
+#guard returnedCallRejected .unknown == some true
+#guard returnedCallRejected .accepted == some true
+#guard returnedCallRejected .failed == some true
+
+/-- model 終了後は同番号を fresh attempt で使用でき、元記録と allocator は保持する。 -/
+def callReusedInNextModel (outcome : Outcome) : Option Bool := do
+  let first ← firstAttempt
+  let returned ← advance first.state (.observe ⟨1, 0⟩ outcome)
+  let finished ← advance returned (.agent (.modelFinished (.completed 1)))
+  let running ← startModel finished 8
+  let next ← (stepHarness running (.requestTool 11 2 42)).toOption
+  some (finished.agent.outstanding == [] && finished.agent.usedCalls == [] &&
+    finished.attempts == returned.attempts && finished.nextSerial == returned.nextSerial &&
+    next.effects == [.sendTool ⟨⟨1, 1⟩, ⟨1, 11, 2, 42⟩⟩] &&
+    next.state.agent.outstanding == [(11, ⟨1, 1⟩)] && next.state.agent.usedCalls == [11] &&
+    next.state.nextSerial == 2 && next.state.attempts.records ==
+      returned.attempts.records ++ [⟨⟨1, 1⟩, ⟨1, 11, 2, 42⟩, .waiting⟩])
+
+#guard callReusedInNextModel .unknown == some true
+#guard callReusedInNextModel .accepted == some true
+#guard callReusedInNextModel .failed == some true
 
 /-- 不正に組み立てた allocator 衝突でも部分的な Agent 更新や送信を返さない。 -/
 def allocatorCollisionRejected : Option Bool := do

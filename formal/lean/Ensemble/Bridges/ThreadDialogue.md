@@ -47,9 +47,9 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 
 ### model send と外部試行
 
-`requestModel` の effect と `modelAccepted` / `modelRejected`、`modelFinished` は model 側の段階。`stepHarness` の新規 tool 要求は phase と現在の未返却 call を検査し、抽象 ID 割当、waiting 記録、`(call, attempt)` 対応、ID 付き送信要求を一同期遷移で返す。拒否は新状態も送信 effect も返さない。実 I/O と保存の atomicity は含まない。`stepAgent` / `beginAttempt` は補助であり、通常入口を外側で連結する前提ではない。model send lease と外部試行 ID は別である。
+`requestModel` の effect と `modelAccepted` / `modelRejected`、`modelFinished` は model 側の段階。`CallId` は一 model 内の tool 呼出識別子である。`stepHarness` の新規要求は phase と現 model の使用済み call を検査し、抽象 ID 割当、waiting 記録、`(call, attempt)` 対応、使用済み call の登録、ID 付き送信要求を一同期遷移で返す。拒否は新状態も送信 effect も返さない。実 I/O と保存の atomicity は含まない。`stepAgent` / `beginAttempt` は補助であり、通常入口を外側で連結する前提ではない。model send lease と外部試行 ID は別である。
 
-初回結果は ID と観測だけを受け、記録から owner・call を取り出す。元の未返却 `(call, attempt)` が現 model にあれば実行中 context に、model 終了後なら同 Agent の後続入力に取り込む。終了は対応を消しても試行記録を消さない。新 model が稼働中で同じ call 番号を使っていても、古い attempt の結果はそこへ混ぜない。実 ID・結果の対応と根拠の真正性、実送信や結果の到着・処理完了は外側に残る。
+初回結果は ID と観測だけを受け、記録から owner・call を取り出す。元の未返却 `(call, attempt)` が現 model にあれば実行中 context に、model 終了後なら同 Agent の後続入力に取り込む。結果返却は未返却対応だけを消し、使用済み call は model 終了まで残す。同 model で同じ call の再要求は返却後も拒否する。model 終了は両者を消すが試行記録・allocator は保持し、次の model では同番号を fresh attempt で使える。新 model の同じ call 番号へ古い attempt の結果は混ぜない。実 ID・結果の対応と根拠の真正性、実送信や結果の到着・処理完了は外側に残る。
 
 再送判定は waiting（結果待ち）・unknown（自動再送禁止）・failed（retry の政策判断）・accepted（受付済み）・missing（未知 ID）を区別し、送信 effect は出さない。missing を未送信の証拠にしない。外側が実操作を新規要求か既存試行の再送か正しく分類する必要があり、内容一致で新判断の別試行を拒否しない。確実な送信前失敗の retry 実行は未モデル化であり、禁止や全 tool API の完成を意味しない。
 

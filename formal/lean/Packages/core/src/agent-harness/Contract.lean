@@ -8,16 +8,19 @@
 入力選択は呼出側の政策が指定する。進行状態は一 model 呼出を観測する slice であり、
 Agent 全体の同時呼出数や provider 全履歴は定めない。別 Agent の文脈は外側が保持する。
 
-新規要求は phase / 未返却 call を検査し、抽象 ID の割当・waiting 記録・未返却の
-(call, attempt) 対応・ID 付き送信要求を一遷移で返す。拒否には新状態も effect もない。
+CallId は一 model 内の tool 呼出の識別子である。新規要求は phase / 使用済み call を
+検査し、抽象 ID の割当・waiting 記録・未返却の (call, attempt) 対応・使用済み call の
+登録・ID 付き送信要求を一遷移で返す。拒否には新状態も effect もない。
 ID は owner と単調な連番の組で、一つの owner の初期 harness から遷移で生成する。
 同一 process の各 owner に一つの allocator を対応させる責務、実 ID への対応、再起動後の
 衝突回避は外側に残る。任意に構築した不正状態の正規化はしない。モデルの同期遷移は
 実 I/O や保存との atomicity、結果到着や処理完了を保証しない。
 
 初回結果は ID と観測だけを受け、記録から owner / call を取り出す。元の未返却対応が
-現 model にあればその context へ、なければ同 Agent の後続入力へ取り込む。model 終了は
-対応を消すが記録を消さない。新 model の同じ call 番号と古い attempt は混同しない。
+現 model にあればその context へ、なければ同 Agent の後続入力へ取り込む。結果返却は
+未返却対応だけを消し、使用済み call は model 終了まで残る。同 model では返却後も同じ
+call を再使用できない。model 終了は未返却対応と使用済み call を消すが試行記録と
+allocator を消さない。次の model は同じ番号を使えるが、古い attempt と混同しない。
 不明既報後の遅延確定は元試行の記録のみを更新し、追加提示しない意識的な判断である。
 結果や根拠の真正性、実 ID との相関、遅延結果の到着・回収は外側に残る。
 
@@ -37,7 +40,7 @@ structure AttemptId where
   owner : AgentId
   serial : Nat
   deriving Repr, DecidableEq, BEq
-/-- 一つの Agent による新しい tool 呼出を識別する。 -/
+/-- 一 model 内の tool 呼出を識別する。別 model では同じ番号を再使用できる。 -/
 abbrev CallId := Nat
 
 /-- 外部送信の結果。受付成功は後続処理の完了を意味しない。 -/
@@ -87,13 +90,14 @@ inductive ContextItem where
   | modelResult (result : ModelResult)
   deriving Repr, DecidableEq, BEq
 
-/-- 一 Agent の一つの進行と未返却 call。全呼出の同時数や provider の全履歴は定めない。 -/
+/-- 一 Agent の進行、未返却対応、現 model の使用済み call。provider 全履歴ではない。 -/
 structure AgentState where
   owner : AgentId
   pending : List Input := []
   context : List ContextItem := []
   phase : Phase := .idle
   outstanding : List (CallId × AttemptId) := []
+  usedCalls : List CallId := []
   deriving Repr, DecidableEq, BEq
 
 /-- 呼出側が実行し、結果を別イベントで戻す要求。 -/
@@ -160,8 +164,8 @@ def stepAgent (s : AgentState) (e : AgentEvent) : Except AgentError AgentTransit
   | .requestTool call attempt =>
       match s.phase with
       | .running _ =>
-          if s.outstanding.any (fun item => item.1 == call) then .error .duplicateCall
-          else .ok ⟨{ s with outstanding := s.outstanding ++ [(call, attempt)] }, []⟩
+          if s.usedCalls.contains call then .error .duplicateCall
+          else .ok ⟨{ s with outstanding := s.outstanding ++ [(call, attempt)], usedCalls := s.usedCalls ++ [call] }, []⟩
       | _ => .error .wrongPhase
   | .receiveTool report =>
       match s.phase with
@@ -172,7 +176,7 @@ def stepAgent (s : AgentState) (e : AgentEvent) : Except AgentError AgentTransit
       | _ => .error .wrongPhase
   | .modelFinished result =>
       match s.phase with
-      | .running _ => .ok ⟨{ s with phase := .idle, outstanding := [], context := s.context ++ [.modelResult result] }, []⟩
+      | .running _ => .ok ⟨{ s with phase := .idle, outstanding := [], usedCalls := [], context := s.context ++ [.modelResult result] }, []⟩
       | _ => .error .wrongPhase
 
 /-- 応答を待つ状態と、観測された三つの結果を区別する。 -/

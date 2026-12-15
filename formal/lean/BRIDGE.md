@@ -27,7 +27,7 @@
 | assistant | 外部入力・スレッドの明示入力、model の tool 送信試行 | 内容整理・送信の判断。watch 取込み、スレッド記録、通知、実行層への相関は未接続。 |
 | Issue conductor | 外部入力の受理・選択と model の進行 | worker・permission・GitHub 等の政策、batch・優先順位と実装への対応は未接続。既存 model send lease と外部試行を同一視しない。 |
 
-新規要求の検査、抽象 ID 発行、waiting 記録、未返却 `(call, attempt)` の対応、ID 付き送信要求は一遷移であり、拒否に部分更新・送信 effect はない。初回結果は ID と観測から骨格が相関し、元 model が稼働中なら実行中 context、終了後なら後続入力へ取り込む。新 model の同じ call 番号へ古い結果を混ぜない。不明既報後の遅延確定を記録のみに反映する意識的な判断は別である。
+`CallId` は一 model 内の tool 呼出識別子。新規要求の検査、抽象 ID 発行、waiting 記録、未返却 `(call, attempt)` と使用済み call の登録、ID 付き送信要求は一遷移であり、拒否に部分更新・送信 effect はない。初回結果は骨格が相関し、元 model が稼働中なら実行中 context、終了後なら後続入力へ取り込む。結果返却で未返却対応だけを消し、使用済み call は model 終了まで残して同 model 内の再要求を拒否する。終了時には両者を消し、試行記録と allocator は保持する。次 model は同番号を使えるが古い attempt の結果は混ぜない。不明既報後の遅延確定を記録のみに反映する意識的な判断は別である。
 
 再送判断は waiting / unknown / failed / accepted / missing を区別し送信しない。failed retry 実行は未モデル化で、禁止や全 tool API の完成を意味しない。hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。owner ごとの allocator の実管理、実 ID 対応・再起動後の衝突回避、結果の真正性、自動操作の分類、I/O と保存の atomicity、結果到着・処理完了は外側に残る。詳細は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) を参照。
 
