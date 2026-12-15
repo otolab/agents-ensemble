@@ -133,6 +133,76 @@ describe('runConductorSessionDriver', () => {
     mockCreate.mockReset();
   });
 
+  it.each(['pi', 'cursor'] as const)('adds reflection once to the next existing %s input and resets after operator input', async (backend) => {
+    const eventQueue = new SessionEventQueue();
+    const shutdown = new AbortController();
+    const send = vi.fn().mockResolvedValue({ runId: 'run', status: 'finished', result: 'ok' });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const onSendComplete = vi.fn();
+    const driver = runConductorSessionDriver({
+      ...createDriverOptions({ eventQueue, conductor, maxTurns: 0 }),
+      recoveryBackend: backend,
+      reflection: { intervalTurns: 2, message: '考え直す' },
+      shutdownSignal: shutdown.signal,
+      continueAfterIssueLoopStop: true,
+      onSendComplete,
+    });
+    const worker = (): SessionEvent => ({
+      type: 'worker.completed',
+      result: { name: 'implementer', acpSessionId: 'worker-session', status: 'finished', result: 'done' },
+    });
+    const recovery = (): SessionEvent => ({
+      type: 'conductor.recovery.report', recoveryId: 'recovery',
+      failedDispatch: { sendCount: 1, runId: 'run', sourceKey: 'worker', eventTypes: [], eventCount: 0, eventReferences: [], eventReferencesTruncated: false },
+      failure: { kind: 'pi_api_key_resolution', automaticRetryAttempts: 0, toolCallStarted: false },
+      reconnect: { kind: 'manual', succeeded: true },
+    });
+    let count = 1;
+    const dispatch = async (event: SessionEvent) => {
+      eventQueue.enqueue(event);
+      count += 1;
+      await vi.waitFor(() => expect(onSendComplete).toHaveBeenCalledTimes(count), { timeout: 1000 });
+    };
+    try {
+      await vi.waitFor(() => expect(onSendComplete).toHaveBeenCalledTimes(1)); // initial = 1
+      await dispatch(worker()); // 2
+      expect(send.mock.calls[1]![0]).not.toContain('考え直す');
+      await dispatch(recovery()); // 2, consumes reminder
+      await dispatch(recovery()); // 2, no duplicate
+      await dispatch(worker()); // 3
+      await dispatch(worker()); // 4
+      await dispatch({ type: 'operator.message', text: '優先する指示' }); // 0, consumes 4
+      await dispatch(worker()); // 1
+      await dispatch(worker()); // 2
+      await dispatch(worker()); // 3, consumes 2
+      expect(onSendComplete.mock.calls.map(([info]) => info.autonomousTurns)).toEqual([1, 2, 2, 2, 3, 4, 0, 1, 2, 3]);
+      expect(send.mock.calls.map(([message]) => String(message).includes('考え直す'))).toEqual([false, false, true, false, false, false, true, false, false, true]);
+      expect(send.mock.calls[6]![0]).toContain('優先する指示');
+      expect(onSendComplete.mock.calls[6]![0].inbound).toContain('考え直す');
+      expect(send).toHaveBeenCalledTimes(10); // no notification-only dispatch
+    } finally {
+      shutdown.abort();
+      await driver;
+    }
+  });
+
+  it.each([false, true])('leaves maxTurns eligibility unchanged (reflection enabled: %s)', async (enabled) => {
+    const eventQueue = new SessionEventQueue();
+    const shutdown = new AbortController();
+    const send = vi.fn().mockResolvedValue({ runId: 'run', status: 'finished', result: 'ok' });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const options = createDriverOptions({ eventQueue, conductor, maxTurns: 1 });
+    const driver = runConductorSessionDriver({ ...options, ...(enabled ? { reflection: { intervalTurns: 1, message: 'reminder' } } : {}), shutdownSignal: shutdown.signal, continueAfterIssueLoopStop: true });
+    try {
+      await vi.waitFor(() => expect(options.onSendComplete).toHaveBeenCalledTimes(1));
+      eventQueue.enqueue({ type: 'worker.completed', result: { name: 'worker', acpSessionId: 's', status: 'finished', result: 'done' } });
+      eventQueue.enqueue({ type: 'operator.message', text: 'continue' });
+      await vi.waitFor(() => expect(options.onSendComplete).toHaveBeenCalledTimes(3));
+      expect(send.mock.calls.map(([message]) => String(message).includes('## 振り返り'))).toEqual([false, enabled, false]);
+      expect(send.mock.calls[1]![0]).toContain('continue');
+    } finally { shutdown.abort(); await driver; }
+  });
+
   it('runs initial send then stops when conductor finishes', async () => {
     const onSendStarted = vi.fn();
     const onConductorInbound = vi.fn();
@@ -1645,6 +1715,7 @@ describe('runConductorSessionDriver', () => {
       ...driverOptions,
       initialPrompt: compiledPrompt,
       recoveryBackend: 'cursor',
+      reflection: { intervalTurns: 1, message: 'bootstrap reflection' },
       shutdownSignal: shutdown.signal,
       continueOnConductorError: true,
       continueAfterIssueLoopStop: true,
@@ -1676,7 +1747,10 @@ describe('runConductorSessionDriver', () => {
       const completion =
         driverOptions.onSendComplete.mock.calls.at(-1)?.[0];
       expect(completion?.inbound).toContain(compiledPrompt);
-      expect(completion?.historyInbound).toBe(operatorInput.text);
+      expect(completion?.inbound).toContain('bootstrap reflection');
+      expect(completion?.historyInbound).toContain(operatorInput.text);
+      expect(completion?.historyInbound).toContain('bootstrap reflection');
+      expect(completion?.historyInbound).not.toContain(compiledPrompt);
     } finally {
       shutdown.abort();
       await driverPromise;

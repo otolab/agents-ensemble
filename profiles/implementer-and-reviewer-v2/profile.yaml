@@ -7,6 +7,14 @@ meta:
   title: implementer-and-reviewer-v2
   summary: conductor / implementer / reviewer — 役割別 materials 分割版（#288 作業中）
 
+conductor:
+  reflection:
+    intervalTurns: 50
+    message: |
+      ここで一度立ち止まり、Issue の目的に照らして、作業に過不足がないか振り返ってください。
+      解決が難しい問題があれば、一人で抱え込まず、オペレータへのエスカレーションを検討してください。
+      これは振り返りの助言です。オペレータからの指示を優先してください。
+
 agents:
   conductor: {}
   implementer: {}

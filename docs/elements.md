@@ -74,6 +74,7 @@ harness 横断設定（profile 既定・**ACP（preset・env・model catalog / t
 - `workers[].modelTag` … **任意**。その worker インスタンスが使う ACP model tier。組み込み team の推奨語は `high` / `default` / `low` / `lite` で、それ以外の文字列（空文字・空白のみを含む）も使えます。省略時と kind 文字列 shorthand は `default`。worker 名や kind ごとの model ID は profile に書かない
 - team profile に preset / spawn env / model ID の直書きはない。旧 `acp` / `workers[].acp` は引き続きエラー。ACP preset・spawn env・model catalog・tag mapping の正本は [ensemble config](config.md) の `acp` 設定
 - `conductor` … **任意**。`backend`（`cursor` | `pi`）、`builtinTools`、`piSkills`（Pi backend のみ）を指定。`builtinTools` / `piSkills` は省略・未指定は有効、`false` のみ無効。制御の正本は profile であり、`config.yaml` や worker ACP には同キーを設けない
+- `conductor.reflection` … **任意**。一定の自律ターンごとに conductor に振り返りを促す。設定と再開時の扱いは [user-teams.md](user-teams.md#conductor-の定期的な振り返り) を参照
 - Skill は profile に固定しない。materials で自然言語指示し、worker が必要に応じて読み込む
 
 `materials` の各項目は `kinds` を省略すると全 agent に同梱され、`kinds: [conductor, reviewer]` のように指定すると列挙した kind の compile 結果だけに同梱されます。指定した kind は `agents` のキーまたは `workers[].kind` に存在する必要があります。

@@ -53,6 +53,23 @@ ensemble issue 42 --profile my-pair
 
 `materials` は `kinds` を省略すれば全 agent 共通になり、例えば `id: team-implementer`、`file: team-implementer.md`、`kinds: [implementer]` を指定すれば該当 kind の Prepared Materials にだけ同梱されます。`kinds` に指定できるのは profile の `agents` または `workers[].kind` に定義した kind で、空配列や重複指定は無効です。
 
+## conductor の定期的な振り返り
+
+profile に次のように指定すると、conductor の自律ターンが指定回数完了した後、次の既存入力にメッセージを追記します。未設定なら無効です。`intervalTurns` は正の安全な整数、`message` は空白のみでない文字列で、いずれも必須です。
+
+```yaml
+conductor:
+  reflection:
+    intervalTurns: 50
+    message: |
+      Issue の目的に照らして、作業に過不足がないか振り返ってください。
+      解決が難しい問題は抱え込まず、オペレータへの相談を検討してください。
+```
+
+初回 conductor 送信も自律ターンに含みます。追記のためだけの送信は行わず、worker には送りません。次の入力がオペレータのメッセージを含む場合も追記し、その束の処理後は既存どおりカウンタを 0 に戻します。`maxTurns` の上限と停止条件は変わりません。
+
+本番 session のプロセス再開では、既存の自律ターンカウンタを 0 から数え直します。再開前に追記待ちだった振り返りも持ち越しません。これは既存カウンタのライフサイクルに従う動作です。同梱の `implementer-and-reviewer-v2` と `with-architect` には 50 ターン間隔のメッセージが設定されています。
+
 ## worker modelTag と tier の慣習
 
 `workers[].modelTag` は省略できます。組み込み team では次の4語を tier 名として使いますが、profile の `modelTag` と config の `acp.tags` key には空文字・空白のみを含む任意の文字列を指定できます。空文字 tag は profile で `modelTag: ""`、config の `acp.tags` では `"": blank` のように YAML の引用符で表します。tag の名前自体が model の性質を変えるわけではなく、`acp.tags` から `acp.models` への mapping が実際の設定を選びます。

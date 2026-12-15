@@ -1,4 +1,5 @@
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
+import type { ProfileConductorReflection } from '../profile/types.js';
 import { ensureMaxTurnsOpenQuestion } from '../escalation/enqueue-max-turns-question.js';
 import type { OpenQuestion } from '../escalation/open-question.js';
 import type { OpenQuestionRegistry } from '../escalation/open-question.js';
@@ -139,6 +140,8 @@ export interface ConductorSessionDriverOptions {
   openQuestions: OpenQuestionRegistry;
   shutdownSignal: AbortSignal;
   maxTurns: number;
+  /** 次の既存入力に追記する、profile 単位の振り返り。 */
+  reflection?: ProfileConductorReflection;
   continueOnConductorError: boolean;
   /** one-shot 入力時は未回答の operator 入力や held trigger の解放を待たずに停止する。 */
   stopOnUnansweredInput?: boolean;
@@ -234,6 +237,10 @@ export async function runConductorSessionDriver(
   let sendCount = options.resumeStore?.sendCount ?? 0;
   let lastDispatchesThisTurn = options.resumeStore?.lastDispatchesThisTurn ?? 0;
   let autonomousTurns = options.resumeStore?.autonomousTurns ?? 0;
+  // Pending reflection belongs to this driver execution, not the persisted session.
+  let reflectionPending = false;
+  const reachedReflectionBoundary = (before: number, after: number): boolean =>
+    options.reflection !== undefined && after > before && after % options.reflection.intervalTurns === 0;
   let dispatchBatchState: DispatchBatchState = {};
   let stopReason: IssueLoopStopReason = 'completed';
   // Only the post-drain signal is visible here. Never infer close/exit/signal.
@@ -520,6 +527,7 @@ export async function runConductorSessionDriver(
       onSendComplete: (info) => {
         sendCount = info.sendCount;
         lastDispatchesThisTurn = info.conductorDispatchesThisTurn;
+        reflectionPending = reachedReflectionBoundary(autonomousTurns, info.autonomousTurns);
         autonomousTurns = info.autonomousTurns;
         options.onSendComplete(info);
       },
@@ -861,10 +869,13 @@ export async function runConductorSessionDriver(
       sources: uniqueSources(batch, dispatchResult.sourceKey),
     });
     const eventMessage = formatSessionEventsForConductor(batch);
+    const inbound = reflectionPending && options.reflection
+      ? `${eventMessage}\n\n## 振り返り（harness）\n\n${options.reflection.message}`
+      : eventMessage;
     const restoreCursorBootstrap = isCursorBootstrapPending();
     const message = restoreCursorBootstrap
-      ? `${options.initialPrompt}\n\n## 今回のセッションイベント\n\n${eventMessage}`
-      : eventMessage;
+      ? `${options.initialPrompt}\n\n## 今回のセッションイベント\n\n${inbound}`
+      : inbound;
     let dispatchHadToolCalls = false;
     const sentEvents = selectedEvents; // capture identities, not copies of event payloads
     const eventTypes = selectedEventTypes;
@@ -887,7 +898,7 @@ export async function runConductorSessionDriver(
     };
     dispatchSend = runEventConductorSend({
       message,
-      ...(restoreCursorBootstrap ? { historyInbound: eventMessage } : {}),
+      ...(restoreCursorBootstrap ? { historyInbound: inbound } : {}),
       conductorHandle: options.conductorHandle,
       sendReconnect,
       signal: options.shutdownSignal,
@@ -915,6 +926,7 @@ export async function runConductorSessionDriver(
         provisionalRemoval?.finish();
         provisionalHeldRemoval?.finish();
         lifecycle.markSendStarted(lease, dispatchResult.sourceKey, batch);
+        reflectionPending = false;
       },
       workerOutcomeDispatches: workerDispatches,
       workerOutcomeFailures: workerFailures,
@@ -930,6 +942,7 @@ export async function runConductorSessionDriver(
       onSendComplete: (info) => {
         sendCount = info.sendCount;
         lastDispatchesThisTurn = info.conductorDispatchesThisTurn;
+        reflectionPending = reachedReflectionBoundary(autonomousTurns, info.autonomousTurns);
         autonomousTurns = info.autonomousTurns;
         options.onSendComplete(info);
       },

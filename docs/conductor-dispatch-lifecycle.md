@@ -23,7 +23,7 @@
 | Open Question | `OpenQuestionRegistry` とその永続化経路 | Driver は未回答数を停止判定に使う。回答を operator message として queue に入れる処理は別の handoff |
 | recovery snapshot と send 前 reservation | `ConductorRecoveryInbox` | operator が確認できる対話 TTY 実行では process-local。本文、上限、寿命、shutdown 時の扱いは [ADR 0072](adr/0072-conductor-dispatch-lifecycle-and-recovery-boundary.md) と [conductor-auth-reconnect.md](conductor-auth-reconnect.md) を参照 |
 | 未送信 attention の隔離参照 | `unsent-attention` の process-local registry。driver / operator conversation が拒否時に選択参照を渡す | 同一参照を process 終了まで強く保持し、normal core / queue に戻さない。永続化・restart 復元・自動再送はしない。通常の runtime API ではなく隔離専用の entry point |
-| turn / send counters | `runConductorSessionDriver` の値。resume 時の初期値は `resumeStore` から受け取る | `sendCount`、`autonomousTurns` など一部は resume state に写す。in-flight lease、queue、held buffer は復元しない |
+| turn / send counters | `runConductorSessionDriver` の値。driver は初期値を受け取る option を持つ | 本番 session の process 再開では `SessionResumeStore` に保存・復元せず、0 から数え直す。振り返りの保留状態も持ち越さない。in-flight lease、queue、held buffer も復元しない |
 | Cursor bootstrap gate | session / resume state の `cursorBootstrapState` と Driver 内の pending 判定 | `unknown` / `saving` は operator の判断を待ち、`incomplete` は次に選ばれた新しい dispatch へ compiled prompt を添える。送信成功で完了を記録する。詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md) を参照 |
 | session shutdown | session が所有する `AbortSignal` と operator close / exit の mode。Driver は signal を受け取り、自律 loop の停止とは別に扱う | `shouldStopIssueLoop` の成立は process close を意味しない。shutdown / post-loop の区別は [ADR 0013](adr/0013-process-lifecycle-vs-autonomous-loop.md) を参照 |
 

@@ -193,10 +193,27 @@ function parseProfileConductorConfig(
     );
   }
 
+  let reflection: ProfileConductorConfig['reflection'];
+  if (config.reflection !== undefined) {
+    if (!config.reflection || typeof config.reflection !== 'object' || Array.isArray(config.reflection)) {
+      throw new Error(`Invalid profile conductor.reflection in ${label}: expected object`);
+    }
+    const rawReflection = config.reflection as Record<string, unknown>;
+    const { intervalTurns, message } = rawReflection;
+    if (typeof intervalTurns !== 'number' || !Number.isSafeInteger(intervalTurns) || intervalTurns <= 0) {
+      throw new Error(`Invalid profile conductor.reflection.intervalTurns in ${label}: expected positive safe integer`);
+    }
+    if (typeof message !== 'string' || message.trim().length === 0) {
+      throw new Error(`Invalid profile conductor.reflection.message in ${label}: expected non-empty string`);
+    }
+    reflection = { intervalTurns, message };
+  }
+
   return {
     ...(backend !== undefined ? { backend } : {}),
     ...(builtinTools !== undefined ? { builtinTools } : {}),
     ...(piSkills !== undefined ? { piSkills } : {}),
+    ...(reflection !== undefined ? { reflection } : {}),
   };
 }
 

@@ -7986,6 +7986,47 @@ process.stdin.on('data', chunk => {
     });
   });
 
+  it.each(['cursor', 'pi'] as const)('records the actual %s conductor input with reflection', async (backend) => {
+    const shutdown = new AbortController();
+    const onSendComplete = vi.fn();
+    mockSend.mockResolvedValue({ runId: 'run-reflection', status: 'finished', result: 'done' });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      profile: { workers: [], conductor: { backend, reflection: { intervalTurns: 1, message: '振り返りを記録' } } },
+      maxTurns: 5,
+      permissionPipeline: new PermissionPipeline({}),
+      shutdownSignal: shutdown.signal,
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: true,
+      onSendComplete,
+    });
+    try {
+      const path = sessionResumeStorePath({ repoRoot, conductorAgentId: 'agent-test' });
+      await vi.waitFor(async () => {
+        expect((await loadSessionResumeStore(path))?.harnessSocketPath).toBeTruthy();
+        expect(onSendComplete).toHaveBeenCalledTimes(1);
+      });
+      const socketPath = (await loadSessionResumeStore(path))!.harnessSocketPath!;
+      await sendOpenQuestionControlRequest(socketPath, {
+        method: OPEN_QUESTION_CONTROL_METHODS.sendMessage,
+        params: { text: 'オペレータの指示', delivery: 'next' },
+      });
+      await vi.waitFor(() => expect(onSendComplete).toHaveBeenCalledTimes(2));
+      const sent = String(mockSend.mock.calls[1]![0]);
+      expect(sent).toContain('オペレータの指示');
+      expect(sent).toContain('振り返りを記録');
+      const history = await sendOpenQuestionControlRequest<{ messages: Array<{ inbound: string }> }>(socketPath, {
+        method: OPEN_QUESTION_CONTROL_METHODS.conductorMessagesList,
+      });
+      expect(history.messages).toHaveLength(1);
+      expect(history.messages[0]!.inbound).toBe(sent);
+    } finally {
+      shutdown.abort();
+      await session;
+    }
+  });
+
   it('excludes the bootstrap send and records a later operator message with formatted inbound', async () => {
     let conductorTools: Parameters<typeof mockCreate>[0]['customTools'];
     let sendCount = 0;

@@ -22,7 +22,16 @@ export interface AgentDefinition {
   promptFile?: string;
 }
 
+export interface ProfileConductorReflection {
+  /** 完了した自律ターンの間隔。 */
+  intervalTurns: number;
+  /** 次の conductor 入力に追記するメッセージ。 */
+  message: string;
+}
+
 export interface ProfileConductorConfig {
+  /** 定期的な振り返り。省略時は無効。 */
+  reflection?: ProfileConductorReflection;
   /** conductor LLM backend（`cursor` | `pi`）。 */
   backend?: ConductorBackend;
   /** built-in coding tools の有効化。省略時は有効。 */

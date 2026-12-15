@@ -23,6 +23,7 @@ import * as issueContextModule from '../../src/github/issue-context.js';
 import * as githubMonitorModule from '../../src/github/github-monitor.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import type { Profile } from '../../src/profile/types.js';
+import { loadProfileFromFile } from '../../src/profile/load-profile.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 import {
   loadSessionResumeStore,
@@ -161,6 +162,63 @@ describe('session resume integration', () => {
     vi.unstubAllEnvs();
     if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
     repoRoot = '';
+  });
+
+  it('loads reflection from a profile and starts a fresh count after real session resume', async () => {
+    const profilePath = join(repoRoot, 'reflection-profile.yaml');
+    await writeFile(profilePath, `conductor:\n  backend: cursor\n  reflection:\n    intervalTurns: 2\n    message: "振り返りテスト"\nagents:\n  ping:\n    prompt:\n      instructions: ["Ping"]\nworkers:\n  - name: ping-1\n    kind: ping\n`);
+    const profile = await loadProfileFromFile(profilePath);
+    const bridge = await createInProcessAcpBridge();
+    const prompts = vi.spyOn(bridge, 'promptSession');
+    let phase: 'initial' | 'resume' = 'initial';
+    let resumedWorkerEvents = 0;
+    mockSend.mockImplementation(async (message: string) => {
+      if (phase === 'resume') {
+        if (message.includes('start new work')) {
+          await conductorTools.prompt_worker!.execute({ worker: 'ping-1', instruction: 'do work one' });
+        } else if (isWorkerCompletedConductorMessage(message)) {
+          resumedWorkerEvents += 1;
+          if (resumedWorkerEvents === 2) {
+            await conductorTools.prompt_worker!.execute({ worker: 'ping-1', instruction: 'do work two' });
+          }
+        }
+      }
+      return { runId: 'run', status: 'finished', result: 'ok' };
+    });
+    const common = {
+      issueUrl: TEST_ISSUE.url, repoRoot, profile, defaultAcp: IN_PROCESS_DEFAULT_ACP,
+      maxTurns: 0, disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true,
+      connectAcp: async () => bridge, ownsWorkerAcpConnections: false,
+      workerWorktree: { ...TEST_WORKTREE, path: join(repoRoot, 'worktree') },
+      waitForOperatorExit: true,
+    };
+    let firstApi: OperatorInputBindingApi | undefined;
+    const firstWait = vi.fn();
+    const first = runConductorSession({ ...common, bindOperatorInput: api => { firstApi = api; }, onPostLoopWait: firstWait });
+    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2)); // initial + worker = 2; reflection pending
+    await vi.waitFor(() => expect(firstWait).toHaveBeenCalled());
+    expect(mockSend.mock.calls.every(([message]) => !String(message).includes('振り返りテスト'))).toBe(true);
+    firstApi!.submit('/close');
+    await first;
+
+    phase = 'resume';
+    mockSend.mockClear();
+    let resumeApi: OperatorInputBindingApi | undefined;
+    const resumed = runConductorSession({ ...common, resumeAgentId: RESUME_AGENT_ID, bindOperatorInput: api => { resumeApi = api; } });
+    try {
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1)); // resumed worker = 1, not old pending
+      expect(String(mockSend.mock.calls[0]![0])).not.toContain('振り返りテスト');
+      resumeApi!.submit('start new work'); // resets to 0
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(4)); // operator + two worker turns
+      expect(mockSend.mock.calls.every(([message]) => !String(message).includes('振り返りテスト'))).toBe(true);
+      resumeApi!.submit('next input');
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(5));
+      expect(String(mockSend.mock.calls[4]![0])).toContain('振り返りテスト');
+      expect(prompts.mock.calls.every(([, prompt]) => !String(prompt).includes('振り返りテスト'))).toBe(true);
+    } finally {
+      resumeApi?.submit('/close');
+      await resumed;
+    }
   });
 
   it('continues a workspace through the run command with notes and no GitHub monitor', async () => {
