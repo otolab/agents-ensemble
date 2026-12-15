@@ -3,6 +3,25 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## Agent session の履歴（#1213）
+
+[`AgentSession.lean`](Ensemble/Flow/AgentSession.lean) は `ensemble session` 等が参照する履歴を中心とした **Agent への理想的な要求**であり、Pi の実装適合を公理化しない。送信、入力の確定、入力を含む context での LLM ターン、assistant の tool 呼出し・tool 結果・応答の確定、選択 branch の列取得、介在変更のない再開を一続きにする。具体例は [`AgentSessionChecks.lean`](Ensemble/Flow/AgentSessionChecks.lean)。これは実在 API の呼出し順や全 trace の仕様ではなく、実行時到達・Pi の一般適合を証明しない。
+
+理想の `messages` は #1210 と同じ確定済み message の値の列で、本文の重複を許す。管理 entry と保存された compaction 要約は通常 message と混ぜない。`readMessages` は同一 session・選択 branch を完全に読めるとき列を返す。選択違いや読取不能は `none`、空の履歴は `some []`。`resume` は同じ選択に対し、外部の介在変更がなく読取・再開が可能な場合の理想操作である。実際の障害判定や session の同一性の供給、外部 resource の解放や物理的耐久性は示さない。
+
+理想の `step` は入力の確定前にターンを開始せず、確定前の abort / reject は今回の入力を追加しない。確定後は入力とそれまでの確定済み message を保持する。停止後の中断応答の生成を要求せず、中断応答があるときは終了前の assistant message として表す。`abortKeepsMessages` / `rejectKeepsMessages` は任意の理想状態の一段の保持、`readAfterResume` は同じ選択を完全に読めるときの帰結。これらは現実の段階を常に観測できることや、保存失敗時に未保存なら未処理であることを保証しない。外側からの abort / reject の結果だけでは入力の残存は分からず、列の取得と別の根拠が必要。本文一致だけで今回の call の帰属を決めない。再送・重複排除は対象外で、二重送信の扱いはベストエフォートという operator の方針を背景とする。
+
+#1210 の `PromptSpec` 等は変更していない。`PromptHistorySpec` は既存 `PromptAttempt` の前後と同じ選択・message 列を結び、正常有限例で既存 `PromptSpec` と両立することを示す。`AbortSpec` は提供された対象の最終 aborted 応答を別途要求する。`InjectionSpec` は処理済み注入の観測・保存を別に定める。この理想 run は注入や extension の独立追記をモデル化しておらず、既存の許可を禁止しない。新旧の全操作の合成、実記録の忠実な供給は未接続。
+
+| 関心 | Pi 1.6.1 の限定根拠 | 限界 |
+|---|---|---|
+| 履歴取得・再開 | `SessionManager.getBranch` は選択 leaf の親を辿り、全 entry を返す。既存 Pi 直接 fixture は通常 prompt 後の file-backed 再 open で branch を比較した。 | 全 entry と message 列は同じではない。`branch` の leaf 移動だけは書き込まれず、`_buildIndex` は最後の entry を leaf にする。読取時の不正行 skip、存在しない path の新規 session 化もあり、あらゆる選択・破損で同じ履歴や完全性を保証するとは未検証。 |
+| retry・compaction | `buildSessionProjection` は選択 path、context edit と最新 compaction を反映する。既存直接 fixture は retry の error assistant が branch に残り projection から外れる例を観測。compaction summary は独立 entry から context に作られる。 | 例は一般保証ではない。model に渡る全 context・変換・すべての retry / compaction を検証していない。 |
+| abort・reject・追記失敗 | 既存直接 fixture では active-stream abort 後に user と aborted assistant が残り、assistant 追記失敗による reject 後も先行 user が残った。別例では user 追記失敗後、user は live のみにあり、error assistant が branch に残った。 | 理想の確定前後と、実際の append 失敗・部分物理 write・未観測の帰属は別。これらの有限例から全 abort / reject の保存や不在は導けない。 |
+| 既知の不適合 | 429 を模した user 追記失敗後の retry で stop / resolve に至り、今回 user は branch と retry context にない限定例がある。 | #1210 の成功追記義務への既知例。今回応答と call の接続面での対応は有限モデルに別途与えたもので、fixture 自体はその対応を直接 assert していない。Pi 全体の適合評価ではない。 |
+
+`SessionManager._persist` の同期 write / append や file-backed 再 open の限定例を、fsync・crash 後の保持に読み替えない。追加 probe は行っていない。詳しい直接 fixture と #1210 の観測・未保証は次節に残す。
+
 ## Pi との接続面（#1210）
 
 境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](Ensemble/Flow/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。

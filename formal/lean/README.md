@@ -49,6 +49,7 @@
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
+| `AgentSession.lean` / `AgentSessionChecks.lean` | session の送信・蓄積・取得・再開の理想モデルと有限例 | 後 | #1213 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
