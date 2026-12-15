@@ -175,29 +175,28 @@ theorem successAtResolve (p : PromptAttempt) (spec : PromptSpec p)
   refine ⟨resolved, ?_, response, provided, leading, middle, suffix, h⟩
   exact ⟨leading ++ [p.input] ++ middle ++ [response] ++ suffix, by simpa [List.append_assoc] using h⟩
 
-/-- 対象 prompt とその abort を一組にした記録。`callerNoInterveningOps` は両決着と
+/-- abort 対象の prompt を同じ記録として保持する。target の promise と最終応答は
+元 prompt 決着時、idle と列は両決着後の別時点。`callerNoInterveningOps` は両決着と
 idle 観測の間に caller が後続操作で状態を変えない義務で、内部 retry / compaction を
-除外しない。`providedAborted` はこの call の中断応答として接続面に提供された値。 -/
+除外しない。 -/
 structure AbortAttempt where
-  use : AgentUse
+  target : PromptAttempt
   abort : PromiseState
-  prompt : PromiseState
   callerNoInterveningOps : Bool
   idleAtBoth : Bool
   before : List Nat
   atBoth : List Nat
-  providedAborted : Option Nat
   deriving DecidableEq, BEq, Repr
 
-def AbortReady (a : AbortAttempt) : Prop := Settled a.abort ∧ Settled a.prompt
+def AbortReady (a : AbortAttempt) : Prop := Settled a.abort ∧ Settled a.target.promise
 
-/-- 両決着は reject を含む。観測された中断応答は追記するが、未生成応答の生成や
-入力の保存を追加要求しない。 -/
+/-- 両決着は reject を含む。対象 prompt の最終応答として提供された aborted 応答は
+追記するが、途中応答を最終応答と仮定せず、未生成応答の生成や入力保存を要求しない。 -/
 structure AbortSpec (a : AbortAttempt) : Prop where
-  idle : a.use.valid → a.callerNoInterveningOps = true → AbortReady a → a.idleAtBoth = true
-  preserves : a.use.valid → AbortReady a → Preserves a.before a.atBoth
-  addsAborted : a.use.valid → AbortReady a → ∀ response,
-    a.providedAborted = some response →
+  idle : a.target.use.valid → a.callerNoInterveningOps = true → AbortReady a → a.idleAtBoth = true
+  preserves : a.target.use.valid → AbortReady a → Preserves a.before a.atBoth
+  addsAborted : a.target.use.valid → AbortReady a → ∀ response,
+    a.target.provided = some (response, .aborted) →
       ∃ suffix, a.atBoth = a.before ++ suffix ∧ response ∈ suffix
 
 /-- 注入の種類、poll 時点、FIFO drain の設定。normalStop は tool と steering の処理が
@@ -317,9 +316,11 @@ structure SessionRecords where
 structure AdoptedAgentContract (R : SessionRecords) : Prop where
   prompt : ∀ p, R.prompts p → PromptSpec p
   abort : ∀ a, R.aborts a → AbortSpec a
+  abortTarget : ∀ a, R.aborts a → R.prompts a.target
   injection : ∀ i, R.injections i → InjectionSpec i
   queue : ∀ q, R.queueSteps q → QueueSpec q.kind q.before q.action q.taken q.after
   history : ∀ h, R.queueHistories h → QueueHistorySpec h
+  historyUnique : ∀ h h', R.queueHistories h → R.queueHistories h' → h.kind = h'.kind → h = h'
   historySteps : ∀ h, R.queueHistories h → ∀ q, q ∈ h.steps → R.queueSteps q
   stepInHistory : ∀ q, R.queueSteps q → ∃ h, R.queueHistories h ∧ q ∈ h.steps
   historyRecords : ∀ h, R.queueHistories h → ∀ i, i ∈ h.processed → R.injections i
@@ -332,6 +333,16 @@ theorem adoptedSuccess (R : SessionRecords) (h : AdoptedAgentContract R)
     p.promise = .resolved ∧ Preserves p.before p.atSettlement ∧
       ∃ response, p.provided = some (response, .stop) ∧ AddsPrompt p response :=
   successAtResolve p (h.prompt p hp) s
+
+/-- 実際の対象最終応答が aborted なら、対象の観測提供義務と abort の追記義務を接続する。
+これは契約からの帰結であり、Pi の観測供給や適合の証明ではない。 -/
+theorem adoptedAbortedSaved (R : SessionRecords) (h : AdoptedAgentContract R)
+    (a : AbortAttempt) (ha : R.aborts a) (use : a.target.use.valid) (ready : AbortReady a)
+    (response : Nat) (actual : a.target.actualFinal = some (response, .aborted)) :
+    ∃ suffix, a.atBoth = a.before ++ suffix ∧ response ∈ suffix := by
+  have observed := (h.prompt a.target (h.abortTarget a ha)).observesFinal
+  apply (h.abort a ha).addsAborted use ready response
+  exact observed.trans actual
 
 /-- poll された項目は queue の先頭から取り出される。 -/
 theorem drainFifo (mode : QueueMode) (queue : List Nat) :

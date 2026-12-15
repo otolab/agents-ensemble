@@ -333,6 +333,8 @@ theorem normalRecordsAdopted : AdoptedAgentContract normalRecords := by
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
+  · intro _ _ h; exact False.elim h
+  · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
   · intro _ h; exact False.elim h
@@ -469,31 +471,50 @@ theorem handledWithEffectSpec : PromptSpec handledWithEffect := by
   · intro _ _ h; contradiction
 #guard handledWithEffect.atSettlement != handledWithEffect.before
 
+/-- 対象の最終応答と両決着後の列は別の時点の有限観測。応答の相関はここで与える。 -/
+def abortedTarget : PromptAttempt :=
+  ⟨adoptedUse, abortView.prompt, [], [10, 13], 10, some (13, .aborted), some (13, .aborted), [13]⟩
+
+theorem abortedTargetSpec : PromptSpec abortedTarget := by
+  constructor
+  · intro _ _; exact ⟨[10, 13], rfl⟩
+  · rfl
+  · intro response reason h
+    change some (13, RunEnd.aborted) = some (response, reason) at h
+    cases h
+    simp [abortedTarget]
+  · intro response _ h
+    change some (13, RunEnd.aborted) = some (response, .stop) at h
+    have reason := congrArg Prod.snd (Option.some.inj h)
+    contradiction
+
 def adoptedAbort : AbortAttempt := {
-  use := adoptedUse, abort := abortView.abort.getD .pending, prompt := abortView.prompt
+  target := abortedTarget, abort := abortView.abort.getD .pending
   callerNoInterveningOps := true, idleAtBoth := abortView.idle.getD false
-  before := [], atBoth := [10, 13], providedAborted := some 13
+  before := [], atBoth := [10, 13, 20]
 }
+theorem adoptedAbortReady : AbortReady adoptedAbort := ⟨Or.inl rfl, Or.inl rfl⟩
 theorem adoptedAbortSpec : AbortSpec adoptedAbort := by
   constructor
   · intro _ _ _; rfl
-  · intro _ _; exact ⟨[10, 13], rfl⟩
+  · intro _ _; exact ⟨[10, 13, 20], rfl⟩
   · intro _ _ response provided
-    change some 13 = some response at provided
+    change some (13, RunEnd.aborted) = some (response, .aborted) at provided
     cases provided
-    exact ⟨[10, 13], rfl, by simp⟩
+    exact ⟨[10, 13, 20], rfl, by simp⟩
 
-/-- abort と prompt がどちらも reject しても両決着と idle 義務の対象。 -/
-def rejectedAbort : AbortAttempt := { adoptedAbort with abort := .rejected, prompt := .rejected }
+/-- abort と対象 prompt がどちらも reject しても両決着と idle 義務の対象。 -/
+def rejectedAbort : AbortAttempt :=
+  { adoptedAbort with abort := .rejected, target := { abortedTarget with promise := .rejected } }
 theorem rejectedAbortReady : AbortReady rejectedAbort := ⟨Or.inr rfl, Or.inr rfl⟩
 theorem rejectedAbortSpec : AbortSpec rejectedAbort := by
   constructor
   · intro _ _ _; rfl
-  · intro _ _; exact ⟨[10, 13], rfl⟩
+  · intro _ _; exact ⟨[10, 13, 20], rfl⟩
   · intro _ _ response h
-    change some 13 = some response at h
+    change some (13, RunEnd.aborted) = some (response, .aborted) at h
     cases h
-    exact ⟨[10, 13], rfl, by simp⟩
+    exact ⟨[10, 13, 20], rfl, by simp⟩
 
 def rejectedAbortBusy : AbortAttempt := { rejectedAbort with idleAtBoth := false }
 theorem rejectedAbortBusyViolatesSpec : ¬ AbortSpec rejectedAbortBusy := by
@@ -501,6 +522,63 @@ theorem rejectedAbortBusyViolatesSpec : ¬ AbortSpec rejectedAbortBusy := by
   have h := spec.idle ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl rejectedAbortReady
   change false = true at h
   contradiction
+
+/-- 実際に生成された aborted 最終応答の報告欠落・誤報は対象 prompt の義務に違反。 -/
+def omittedAborted : PromptAttempt := { abortedTarget with provided := none }
+theorem omittedAbortedViolatesSpec : ¬ PromptSpec omittedAborted := by
+  intro spec
+  have h := spec.observesFinal
+  change none = some (13, RunEnd.aborted) at h
+  contradiction
+
+def mismatchedAborted : PromptAttempt := { abortedTarget with provided := some (14, .aborted) }
+theorem mismatchedAbortedViolatesSpec : ¬ PromptSpec mismatchedAborted := by
+  intro spec
+  have h := spec.observesFinal
+  change some (14, RunEnd.aborted) = some (13, .aborted) at h
+  contradiction
+
+/-- 対象が報告した aborted 応答を両決着後の列から欠かせない。 -/
+def missingAborted : AbortAttempt := { adoptedAbort with atBoth := [10] }
+theorem missingAbortedViolatesSpec : ¬ AbortSpec missingAborted := by
+  intro spec
+  have h := spec.addsAborted ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨Or.inl rfl, Or.inl rfl⟩ 13 rfl
+  rcases h with ⟨suffix, eq, member⟩
+  change [10] = suffix at eq
+  subst suffix
+  simp at member
+
+def missingAbortedRecords : SessionRecords :=
+  ⟨fun p => p = abortedTarget, fun a => a = missingAborted,
+    fun _ => False, fun _ => False, fun _ => False⟩
+theorem missingAbortedRecordsRejected : ¬ AdoptedAgentContract missingAbortedRecords := by
+  intro spec
+  exact missingAbortedViolatesSpec (spec.abort missingAborted rfl)
+
+/-- 所属 abort の target を session の prompt 記録から除外できない。 -/
+def outsideAbortRecords : SessionRecords :=
+  { normalRecords with aborts := fun a => a = adoptedAbort }
+theorem outsideAbortTargetRejected : ¬ AdoptedAgentContract outsideAbortRecords := by
+  intro spec
+  have target := spec.abortTarget adoptedAbort rfl
+  change abortedTarget = adoptedNormal at target
+  have h := congrArg PromptAttempt.provided target
+  change some (13, RunEnd.aborted) = some (11, .stop) at h
+  contradiction
+
+/-- target の生成済み aborted 応答を none にして、集合契約上の義務を逃がせない。 -/
+def omittedAbortedAbort : AbortAttempt := { adoptedAbort with target := omittedAborted }
+def omittedAbortedRecords : SessionRecords :=
+  ⟨fun p => p = omittedAborted, fun a => a = omittedAbortedAbort,
+    fun _ => False, fun _ => False, fun _ => False⟩
+theorem omittedAbortedRecordsRejected : ¬ AdoptedAgentContract omittedAbortedRecords := by
+  intro spec
+  have member := spec.abortTarget omittedAbortedAbort rfl
+  exact omittedAbortedViolatesSpec (spec.prompt omittedAborted member)
+
+-- 対象 prompt の決着値を abort 側で独立に pending にする欄はない。
+#guard adoptedAbort.target.promise == .resolved
+#guard adoptedAbort.target.provided == some (13, .aborted)
 
 example : QueueSpec .followUp [20] .abort [] [20] := by simp [QueueSpec]
 example : QueueSpec .steering [20, 21] (.poll .afterTurnTools .oneAtATime) [20] [21] := by
@@ -552,6 +630,65 @@ theorem missingQueuedItemRejected :
   change [] = suffix at eq
   subst suffix
   simp at member
+
+/-- 同じ全操作を二つの一件履歴へ分けても、単段の履歴仕様だけなら成立する。 -/
+def split20 : QueueHistory := { orderedQueue with processed := [queueItem 20] }
+def split21 : QueueHistory := { orderedQueue with processed := [queueItem 21] }
+
+theorem split20Spec : QueueHistorySpec split20 := by
+  constructor
+  · exact orderedQueueSpec.chain
+  · exact orderedQueueSpec.uniqueOccurrences
+  · intro i hi
+    simp [split20] at hi
+    subst i
+    exact ⟨rfl, rfl, queueItemSpec _⟩
+  · change [20].Sublist [20, 21]
+    decide
+
+theorem split21Spec : QueueHistorySpec split21 := by
+  constructor
+  · exact orderedQueueSpec.chain
+  · exact orderedQueueSpec.uniqueOccurrences
+  · intro i hi
+    simp [split21] at hi
+    subst i
+    exact ⟨rfl, rfl, queueItemSpec _⟩
+  · change [21].Sublist [20, 21]
+    decide
+
+/-- reviewer の splitR と同じ全操作・全処理を含む集合。二つの同 kind 履歴で逃がせない。 -/
+def splitRecords : SessionRecords := {
+  prompts := fun _ => False, aborts := fun _ => False
+  injections := fun i => i ∈ [queueItem 21, queueItem 20]
+  queueSteps := fun q => q ∈ orderedQueue.steps
+  queueHistories := fun h => h = split20 ∨ h = split21
+}
+theorem splitRecordsNotAdopted : ¬ AdoptedAgentContract splitRecords := by
+  intro contract
+  have same := contract.historyUnique split20 split21 (Or.inl rfl) (Or.inr rfl) rfl
+  have ids := congrArg (fun h => h.processed.map InjectionAttempt.occurrence) same
+  change [20] = [21] at ids
+  contradiction
+
+/-- 異なる queue kind はそれぞれの履歴を持てる。 -/
+def emptyFollowUp : QueueHistory := ⟨.followUp, [], [], []⟩
+theorem emptyFollowUpSpec : QueueHistorySpec emptyFollowUp := by
+  constructor
+  · trivial
+  · simp [emptyFollowUp]
+  · intro _ h; cases h
+  · change ([] : List Nat).Sublist []
+    exact List.Sublist.refl []
+theorem distinctKindsAllowed :
+    ∀ h h', (h = orderedQueue ∨ h = emptyFollowUp) →
+      (h' = orderedQueue ∨ h' = emptyFollowUp) → h.kind = h'.kind → h = h' := by
+  intro h h' a b kinds
+  rcases a with rfl | rfl <;> rcases b with rfl | rfl
+  · rfl
+  · contradiction
+  · contradiction
+  · rfl
 
 theorem reversedProcessingRejected :
     ¬ QueueHistorySpec { orderedQueue with processed := [queueItem 21, queueItem 20] } := by

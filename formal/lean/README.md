@@ -79,7 +79,7 @@
 | ファイル | 役割 | Issue |
 |---|---|---|
 | [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 | #955 |
-| `Ensemble/Bridges/PiAgent.lean` | Pi 外部観測から上部 view・採用仕様への部分射影と success / non-success / unknown 分類。外部根拠が必要 | #1210 |
+| `Ensemble/Bridges/PiAgent.lean` | Pi 外部観測から上部 view・採用仕様への部分射影。接続観測と時点付き記録の実供給は未接続 | #1210 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
 | [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の現行構成・承認済み変更 | #897 #1127 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
