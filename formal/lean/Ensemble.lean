@@ -13,7 +13,7 @@ import Ensemble.Flow.ItemObservationExamples
 import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.Flow.DispatchRecovery
 import Ensemble.Flow.DispatchRecoveryExamples
-import Ensemble.Flow.SessionResume
+import Ensemble.SessionResume.Interface
 import Ensemble.Shutdown.Interface
 import Ensemble.Flow.RetryBudget
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
@@ -23,7 +23,7 @@ import Ensemble.Bridges.DispatchRecoveryBudgetChecks
 import Ensemble.Bridges.TypedRestoreChecks
 import Ensemble.Flow.RetryBudgetExamples
 import Ensemble.Shutdown.Example
-import Ensemble.Flow.SessionResumeProof
+import Ensemble.SessionResume.Example
 import Ensemble.Bridges.ConductorDispatchLifecycleChecks
 import Ensemble.Bridges.ConductorQueueChecks
 import Ensemble.Bridges.OperatorDispatchChecks

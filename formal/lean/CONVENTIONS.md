@@ -4,7 +4,7 @@
 
 ## 置き場
 
-dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。既存の上部モデルの多くは `formal/lean/Ensemble/Flow/` にあり、shutdown の理想スライスは `formal/lean/Ensemble/Shutdown/` に切り離している。下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library は、共有・上部・中間を含む `Ensemble` と、下部の `Packages` に分かれる。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
+dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。既存の上部モデルの多くは `formal/lean/Ensemble/Flow/` にあり、shutdown と Issue session の再開の理想スライスはそれぞれ `formal/lean/Ensemble/Shutdown/` と `formal/lean/Ensemble/SessionResume/` に切り離している。下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library は、共有・上部・中間を含む `Ensemble` と、下部の `Packages` に分かれる。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
 
 ## 共有と中間
 
@@ -24,7 +24,7 @@ Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `s
 
 - mathlib に依存しない。標準ライブラリのほかに依存を追加する場合は Batteries / Plausible までとし、バージョンを固定して manifest を更新する。
 - すべての定義・定理に、意図を説明する日本語の docstring を付ける。
-- 上部の性質の文面は関心事ごとに置き、証明は別ファイルに置く。既存の多くは `Ensemble/Flow/` にあり、shutdown は `Ensemble/Shutdown/` に置く。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
+- 上部の性質の文面は関心事ごとに置き、証明は別ファイルに置く。既存の多くは `Ensemble/Flow/` にあり、shutdown は `Ensemble/Shutdown/`、Issue session の再開は `Ensemble/SessionResume/` に置く。Lean で文面を独立させる際は命題を定義し、別ファイルの定理でその命題を証明する。文面の変更は人のレビューを受ける。
 - `sorry`、`native_decide`、標準外の公理を使わない。
 
 [elan の公式手順](https://lean-lang.org/install/)で elan を導入し、`formal/lean/` で次を実行する。`formal/lean/lean-toolchain` に固定した版が使われる。

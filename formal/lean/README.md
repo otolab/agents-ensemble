@@ -58,6 +58,15 @@
 
 外形と充足例はあるが、子モジュールによる詳細化と下部による置き換えは未接続。例示 relation は下部モデルではない。範囲と既存 Flow・runtime との未接続は [上部スライスの読み方](Ensemble/Flow/README.md) を参照する。
 
+### 理想スライス：Issue session の停止と再開（#1031）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/SessionResume/Interface.lean`](Ensemble/SessionResume/Interface.lean) | 停止・再開に関する独立した理想の条件と条件付き回収可能性 |
+| [`Ensemble/SessionResume/Example.lean`](Ensemble/SessionResume/Example.lean) | 充足例、有限 witness と任意 relation に関する条件付き帰結 |
+
+外形と充足例はあるが、子モジュールによる詳細化と下部による置き換えは未接続。例示 relation は下部モデルではない。保存・runtime の適合は未検証。範囲と既存 Flow との未接続は [上部スライスの読み方](Ensemble/Flow/README.md) を参照する。
+
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
 | ファイル | 役割 | Issue |
@@ -87,8 +96,6 @@
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
 | `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
 | `DispatchRecoveryExamples.lean` | reconnect / interrupt の有限例・負例 | 後 | #1117 #1149 |
-| `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |
-| `SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
 | `RetryBudget.lean` | 自動 send budget と inbox 停止の条件 | 後 | #1093 |
 | `RetryBudgetExamples.lean` | `RetryBudget` の例 | 後 | #1093 |
 

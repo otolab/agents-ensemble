@@ -1,4 +1,4 @@
-import Ensemble.Flow.SessionResume
+import Ensemble.SessionResume.Interface
 
 /-! # 停止・復元の性質に対する一つの例示モデル
 
