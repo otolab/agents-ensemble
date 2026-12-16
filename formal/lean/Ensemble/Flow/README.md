@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -92,7 +92,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ## DispatchRecovery（#1117・#1180）
 
-[`DispatchRecovery.lean`](DispatchRecovery.lean) は ADR 0098 / 0099 の稼働中 view に対する条件付き性質を、旧 Flow や TS と独立に記す。batch 本文・ordered members、attempt の結果、single lease、通常 hold、独立 gate、budget と観測を区別する。各性質は任意の relation に課す条件であり、下部実装が全条件を満たす証明ではない。
+[`DispatchRecovery/Interface.lean`](../DispatchRecovery/Interface.lean) は ADR 0098 / 0099 の稼働中 view に対する条件付き性質を、旧 Flow や TS と独立に記す。batch 本文・ordered members、attempt の結果、single lease、通常 hold、独立 gate、budget と観測を区別する。各性質は任意の relation に課す条件であり、下部実装が全条件を満たす証明ではない。
 
 | 条件 | 上部の入口と境界 |
 |---|---|
@@ -108,7 +108,9 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ADR 0099 の書き直しで interrupt 専用 held / ready、順序台帳、trigger 先行とその gate 迂回、中断 batch の replay・restart 復元は廃止した。通常 hold の queue / held、permission stall、failed / unknown の reconnect や通常 unknown restart は別に維持する。旧 `BatchRecoveryStep` の unknown-only source をこの view の全 trace に重ねない。両 view の射影・合成は未証明。
 
-[`DispatchRecoveryExamples.lean`](DispatchRecoveryExamples.lean) は非空の一段 relation と有限状態で、取消の相関・終結・計上訂正、異対象拒否、fallback、通常 hold、ack gate、明示 reconnect の対象限定 reset・他 gate 維持、未完了 reconnect への lease 引継ぎ、defer、batch 不在の bootstrap と one-shot を例示する。`cancellationCorrelated` 等は各明記した条件の証明であり、全上部条件の同時成立、下部との refinement、runtime 到達、永続化や配信の証明ではない。名前空間は `Ensemble.ToBe.DispatchRecoveryExamples` を維持する。
+[`DispatchRecovery/Example.lean`](../DispatchRecovery/Example.lean) は非空の一段 relation と有限状態で、取消の相関・終結・計上訂正、異対象拒否、fallback、通常 hold、ack gate、明示 reconnect の対象限定 reset・他 gate 維持、未完了 reconnect への lease 引継ぎ、defer、batch 不在の bootstrap と one-shot を例示する。`cancellationCorrelated` 等は各明記した条件の証明であり、全上部条件の同時成立、下部との refinement、runtime 到達、永続化や配信の証明ではない。任意 relation に `StartCorrelation` や `ReconnectOpportunity` を仮定した例も含む。名前空間は `Ensemble.ToBe.DispatchRecoveryExamples` を維持する。
+
+[`DispatchRecovery/ComparisonChecks.lean`](../DispatchRecovery/ComparisonChecks.lean) は下部 `ContractChecks` fixture の局所検査、durable gate と owner 根拠の部分射影・対応候補、上部の `InterruptBudgetCorrection` との有限比較を含む。全 View・全遷移の置き換えや runtime 到達の証明ではない。
 
 backend の前提は、入力が LLM 処理前に conductor の session log に記録され、cancel が LLM 処理だけを止めること。ensemble は send ごとに検証せず、provider の副作用や送達も保証しない。
 

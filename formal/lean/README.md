@@ -68,6 +68,25 @@
 
 この表は RetryBudget の直接依存に限る。上部内部の木と層間接続は区別し、Packages への参照自体を上部内部の階層飛び越しとは数えない。全域の import・循環・複数親の検査結果ではない。
 
+### 理想スライス：dispatch の reconnect と中断（#1117・#1180）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/DispatchRecovery/Interface.lean`](Ensemble/DispatchRecovery/Interface.lean) | reconnect・照合済み取消・budget 訂正等の条件と、外形から導く任意 relation の帰結 |
+| [`Ensemble/DispatchRecovery/Example.lean`](Ensemble/DispatchRecovery/Example.lean) | 一段の例示 relation と有限例・負例、任意 relation に前提を置く例 |
+| [`Ensemble/DispatchRecovery/ComparisonChecks.lean`](Ensemble/DispatchRecovery/ComparisonChecks.lean) | 下部局所検査、部分射影・owner 根拠の対応候補、上部条件との有限比較 |
+
+比較は下部 fixture の有限入力・人工状態を含み、lease・trigger・因果の照合や全 View・全遷移の置き換え、runtime 到達を示さない。子による詳細化、RetryBudget や旧 Flow との view の接続は未証明。条件と範囲は [スライスの読み方](Ensemble/Flow/README.md) と [対応表](BRIDGE.md) を参照する。
+
+| 対象の直接 import | 区分 |
+|---|---|
+| `Interface` → `Ensemble.Vocabulary` | 上部外形が使う共有型 |
+| `Example` → `Interface` | 外形の例と条件付き帰結 |
+| `ComparisonChecks` → `Interface` | 比較する上部条件 |
+| `ComparisonChecks` → [`Packages/core/src/conductor/transition-core/ContractChecks.lean`](Packages/core/src/conductor/transition-core/ContractChecks.lean) | 下部 fixture への層間接続 |
+
+この表は DispatchRecovery の直接依存に限り、全域の import・循環・複数親の検査結果ではない。Packages の辺は上部内部の木の辺と区別する。
+
 ### 理想スライス：shutdown と dispatch（#1073）
 
 | ファイル | 役割 |
@@ -113,8 +132,6 @@
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
-| `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
-| `DispatchRecoveryExamples.lean` | reconnect / interrupt の有限例・負例 | 後 | #1117 #1149 |
 
 ### 外部接続モデル：`Ensemble/Agent/`
 

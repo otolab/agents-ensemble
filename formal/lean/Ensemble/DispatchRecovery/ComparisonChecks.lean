@@ -1,4 +1,4 @@
-import Ensemble.Flow.DispatchRecovery
+import Ensemble.DispatchRecovery.Interface
 import «core».src.conductor.«transition-core».ContractChecks
 
 /-!
