@@ -725,6 +725,14 @@ private def durableRecoveryInvoked := stepConductor durableRecoveryStart.state (
 private def durableRecoveryDone := stepConductor durableRecoveryInvoked.state (.sendResult 46 .completed false none none)
 private def durableRecoveryAck := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 true) false none none)
 #guard durableReconnected.state.inbox.gates == [⟨8, .recovery⟩]
+private def durableInboxRecovery := stepConductor durableReconnected.state (.inboxEvent (.start 8 47 .reconnect) false none none)
+private def durableInboxOtherGate := { durableReconnected.state with inbox := { durableReconnected.state.inbox with
+  gates := durableReconnected.state.inbox.gates ++ [(⟨9, .size⟩ : InboxBudget.Gate Nat)] } }
+private def durableInboxStopped := { durableReconnected.state with stops := [.attention 99] }
+#guard durableInboxRecovery.inboxEffects.map (·.kind) == ["start"]
+#guard durableInboxRecovery.state.inbox.gates == [⟨8, .recovery⟩]
+#guard (stepConductor durableInboxOtherGate (.inboxEvent (.start 8 47 .reconnect) false none none)).inboxEffects.isEmpty
+#guard (stepConductor durableInboxStopped (.inboxEvent (.start 8 47 .reconnect) false none none)).inboxEffects.isEmpty
 #guard durableRecoveryStart.actions.length == 1
 #guard durableRecoveryDone.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
 private def durableAckFailed := stepConductor durableRecoveryDone.state (.inboxEvent (.ackResult 8 false) false none none)
@@ -754,6 +762,57 @@ private def discardRecoveryCommitted := stepConductor discardRecoveryRequested.s
 #guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .recovery⟩)
 #guard !(discardRecoveryCommitted.state.inbox.gates.contains ⟨8, .budget⟩)
 #guard discardRecoveryCommitted.state.inbox.gates.contains ⟨9, .size⟩
+
+/- 対象 batch の保存確定だけが、その batchRecovery stop を解く。
+   不明な保存は結果入力を出さず、失敗・不一致結果では stop を保持する。 -/
+private def discardScopedState := { discardRecoveryState with
+  stops := [.batchRecovery 8, .attention 99, .batchRecovery 9, .batchRecovery ⟨.normal, 8⟩]
+  hold := { discardRecoveryState.hold with enabled := true } }
+private def discardScopedRequested := stepConductor discardScopedState (.inboxEvent (.discard 8 .budget) false none none)
+private def discardScopedFailed := stepConductor discardScopedRequested.state (.inboxEvent (.discardResult 8 .budget false) false none none)
+private def discardScopedWrongReason := stepConductor discardScopedRequested.state (.inboxEvent (.discardResult 8 .size true) false none none)
+private def discardScopedWrongBatch := stepConductor discardScopedRequested.state (.inboxEvent (.discardResult 9 .budget true) false none none)
+private def discardScopedCommitted := stepConductor discardScopedRequested.state (.inboxEvent (.discardResult 8 .budget true) false none none)
+#guard discardScopedRequested.state.stops == discardScopedState.stops
+#guard discardScopedFailed.state.stops == discardScopedState.stops
+#guard (stepConductor discardScopedFailed.state (.inboxEvent (.discardResult 8 .budget true) false none none)).state.stops == discardScopedState.stops
+#guard discardScopedWrongReason.state.stops == discardScopedState.stops
+#guard discardScopedWrongBatch.state.stops == discardScopedState.stops
+#guard discardScopedCommitted.state.stops == [.attention 99, .batchRecovery 9, .batchRecovery ⟨.normal, 8⟩]
+#guard discardScopedCommitted.state.inbox.gates.contains ⟨9, .size⟩
+#guard discardScopedCommitted.state.hold.enabled
+#guard discardScopedCommitted.state.agentStatus == discardScopedState.agentStatus
+#guard discardScopedCommitted.state.inbox.budget == discardScopedState.inbox.budget
+#guard discardScopedCommitted.state.inboxDiscarded.contains 80
+#guard (stepConductor discardScopedCommitted.state (.inboxEvent (.discardResult 8 .budget true) false none none)).state.stops == discardScopedCommitted.state.stops
+
+private def discardSizeStopped := { inboxOversized.state with stops := [.batchRecovery 1, .attention 99] }
+private def discardSizeRequested := stepConductor discardSizeStopped (.inboxEvent (.discard 1 .size) false none none)
+private def discardSizeCommitted := stepConductor discardSizeRequested.state (.inboxEvent (.discardResult 1 .size true) false none none)
+#guard discardSizeRequested.state.stops == discardSizeStopped.stops
+#guard discardSizeCommitted.state.stops == [.attention 99]
+#guard discardSizeCommitted.state.inboxDiscarded.contains 10
+
+/- 未関係な gate がなく availability が許す場合のみ、次の item を選択できる。 -/
+private def discardLaterState := { durableExplicitFailed.state with
+  agentStatus := .unknown
+  stops := [.batchRecovery 8]
+  inbox := { durableExplicitFailed.state.inbox with items := durableExplicitFailed.state.inbox.items ++ [(⟨81, true⟩ : InboxBudget.Item Nat)] }
+  inboxPayloads := durableExplicitFailed.state.inboxPayloads ++ [(⟨81, fixturePayload 81⟩ : InboxItem Nat Nat fixtureAssumption)] }
+private def discardLaterRequested := stepConductor discardLaterState (.inboxEvent (.discard 8 .budget) false none none)
+private def discardLaterCommitted := stepConductor discardLaterRequested.state (.inboxEvent (.discardResult 8 .budget true) false none none)
+private def discardLaterSelected := stepConductor discardLaterCommitted.state (.inboxEvent (.select 9 [81]) false none none)
+#guard discardLaterCommitted.state.stops.isEmpty
+#guard discardLaterSelected.inboxEffects.map (·.kind) == ["preflight", "scheduled"]
+
+/- ack 待ち batch は、同じ batch の budget gate があっても discard できない。 -/
+private def discardAckState := { durableRecoveryDone.state with
+  inbox := { durableRecoveryDone.state.inbox with gates := durableRecoveryDone.state.inbox.gates ++ [(⟨8, .budget⟩ : InboxBudget.Gate Nat)] } }
+private def discardAckRequested := stepConductor discardAckState (.inboxEvent (.discard 8 .budget) false none none)
+#guard discardAckRequested.state.inbox.discard.isNone
+#guard discardAckRequested.state.stops == discardAckState.stops
+#guard discardAckRequested.state.inbox.batches == discardAckState.inbox.batches
+#guard (stepConductor discardAckRequested.state (.inboxEvent (.discardResult 8 .budget true) false none none)).state.stops == discardAckState.stops
 
 /-- 受理、commit、選択、size、実際の lease と payload が一つの state を通る。 -/
 def payloadAccept := stepConductor readyConductor (.inboxAccept ⟨inboxItem, false⟩)
