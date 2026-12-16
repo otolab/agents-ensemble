@@ -35,7 +35,7 @@
 | スキル | 使う場面 |
 |------|------|
 | [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約を足場に設計し直し、リファクタリングする作業。formal/lean/ に契約（上部・下部・中間）を書く・組み替える作業も、その契約を固定して TypeScript の実装を直す・テストの期待値を決める・レビューする作業も含む。方法論の正本は [docs/contract-layers.md](docs/contract-layers.md) |
-| [contract-layers-conductor](.agents/skills/contract-layers-conductor/SKILL.md) | contract-layers の方法論に基づく Issue を conductor として割り振り・見届けるとき。Issue がどの周（契約を書く周か、契約を固定してコードを直す周か）の作業かを読み、作業者に求める成果、人へ返す判断、成果の読み方を扱う |
+| [contract-layers-conductor](.agents/skills/contract-layers-conductor/SKILL.md) | contract-layers の方法論に基づく Issue を conductor として割り振り・見届けるとき。Issue がどの周（契約を書く周か、契約を固定してコードを直す周か）の作業かを読み、作業者に求める成果、人へ返す判断、成果の読み方と確かめ方、大きな移行の段階の進め方を扱う |
 
 ## PR 完結性と認証統合
 
