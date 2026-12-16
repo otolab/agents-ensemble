@@ -1,9 +1,17 @@
 name = "Ensemble"
 version = "0.1.0"
-defaultTargets = ["Ensemble", "Packages", "conductorTrace"]
+defaultTargets = ["Ensemble", "Agent", "ContractTypes", "Packages", "conductorTrace"]
 
 [[lean_lib]]
 name = "Ensemble"
+srcDir = "."
+
+[[lean_lib]]
+name = "Agent"
+srcDir = "."
+
+[[lean_lib]]
+name = "ContractTypes"
 srcDir = "."
 
 [[lean_lib]]

@@ -3,6 +3,24 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## 1 report の send 後の ack（#1228）
+
+[理想外形](Ensemble/WatchAck/Interface.lean)は、1 report・1 send の正常成功後、同一 process の ack 処理中に send を再発行しないことを要求する。再起動後の再送を許す [ADR 0082](../../docs/adr/0082-operator-watch-acknowledgement-retry.md) の範囲であり、exactly-once や crash durability は扱わない。これは実 runner の保証の証明ではなく、三層の方法論を試すモデルである。
+
+| 部分 | 記述と示したこと | 限界 |
+|---|---|---|
+| Agent | [外形](Agent/Prompt/Interface.lean)は、正常成功の今回入力と提供された実際の最終応答が、開始前の列を prefix とする同じ論理列に順に記録されることを要求する。[例](Agent/Prompt/Example.lean)は充足可能性を示す。 | 選んだ成功時の記録部分のみを抽出し、#1210 全体の仕様との形式的な含意、実 Agent の適合、今回応答の実観測や生成の帰属は示していない。`Attempt` や `Spec` は実 call の忠実な供給を証明しない。 |
+| 親の詳細化 | [Composition](Ensemble/WatchAck/Composition.lean) は attempt ID・入力・開始前の列を相関し、Agent の記録保証を使って理想の成功遷移を導く。send 子には retry を含めるが、親は ack 中の再送要求を拒否する。`forward` は各段が理想の一段または stutter になること、`noSendDuringAck` は send 発行が不可能なことを示す。 | この配線が全 send 発行経路を覆うのはモデルの構成上の事実であり、実 runner に同じ網羅性があることを示さない。成功イベントは相関と Agent 外形を満たす場合にのみモデル化し、違反時の実行は扱わない。 |
+| ack の置き換え | [Replacement](Ensemble/WatchAck/Ack/Replacement.lean) は既存下部 `OperatorAckContract.step` の phase・input・effect を ack 外形に射影し、`input_step` で受理だけでなく遷移と effect が外形に従うことを示す。[Concrete](Ensemble/WatchAck/Concrete.lean) は下部を組み込んだ親の対応保持、許された入力への遷移可能性 `ack_enabled`、親の一段と理想への `forward`、ack 中の再送禁止を示す。 | effect の実行、report と ack 対象の実相関、非同期の結果供給、実行時到達性と公平性は示さない。1 report を固定したモデルには実 ID の供給はない。下部の TS 全般の適合を新たに証明したものでもない。 |
+
+環境条件 `R` は ack 外形の phase に応じて、要求中の ack の成功・失敗、待機完了、停止を受け取ること。`C` は下部 phase に対し同じ種類の結果を与える条件で、`r_implies_c` は **全下部状態・入力について R(project state, input) ⇒ C(state, input)** を示す。今回は射影に沿って両条件を定義したため、含意は成り立つが、C が置き換え可能な最大範囲であることは示していない。`Reachable` は `initialState` と `step` で別に定義し、`reachable_input` は到達状態にも結果を適用できると示す。実際には `input_step` は到達性なしで成立し、到達性が必要な証明ではない。環境が R を守ることや、結果がいつか届くことは仮定であり証明しない。
+
+[Checks](Ensemble/WatchAck/Checks.lean) は初期状態から send・成功・ack 失敗・待機・再試行・成功の各段、待機中の停止、初回と 3 retry の失敗による枯渇、ack 中の再送要求拒否を示す。下部 effect の `acknowledge`・`notifyAndWait`・空を別に検査し、開始前の待機完了が C の外で下部に無視される例も示す。これらは有限モデル例であり runtime trace ではない。
+
+`run-operator-conversation.ts` の `finished` / `completed` と #1210 の今回の正常最終応答を伴う `PromptSucceeded` の同値・相関、send 外形と実 runner の接続は未検証。実行層が send の全口、prompt / attempt / 応答・report の相関、ack effect と結果をどう供給するかは別途必要。今回、実行コードは変更していない。
+
+検証: `(cd formal/lean && lake build --wfail)` と Lean LSP、`lake env lean Ensemble/WatchAck/Axioms.lean`。公理確認では定理は公理なしまたは Lean の `propext` のみに依存する。TS テストは実行していない。
+
 ## Agent session の履歴（#1213）
 
 [`AgentSession.lean`](Ensemble/Flow/AgentSession.lean) は `ensemble session` 等が参照する履歴を中心とした **Agent への理想的な要求**であり、Pi の実装適合を公理化しない。送信、入力の確定、入力を含む context での LLM ターン、assistant の tool 呼出し・tool 結果・応答の確定、選択 branch の列取得、介在変更のない再開を一続きにする。具体例は [`AgentSessionChecks.lean`](Ensemble/Flow/AgentSessionChecks.lean)。これは実在 API の呼出し順や全 trace の仕様ではなく、実行時到達・Pi の一般適合を証明しない。
