@@ -817,6 +817,9 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
               (if origin == .explicit then
                 !isShutdown state && state.lease.isNone && state.agentAvailable &&
                   state.stops.all (fun stop => stop == .batchRecovery (batch : InboxBudget.BatchKey Id))
+              else if origin == .reconnect && !state.inbox.gates.isEmpty &&
+                  state.inbox.gates.all (fun gate => gate.batch == (batch : InboxBudget.BatchKey Id) && gate.reason == .recovery) then
+                !isShutdown state && state.lease.isNone && state.agentAvailable && state.stops.isEmpty
               else canDispatchWithBlocked state blocked)
         | .interruptConfirmed _ _ _ => false
         | .invoked attempt | .preTransient attempt | .result attempt _ =>
@@ -857,7 +860,11 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
               | some batch => if next.batches.any (fun b => b.id == (id : InboxBudget.BatchKey Id)) then state.inboxDiscarded
                 else (state.inboxDiscarded ++ batch.items).eraseDups
               | none => state.inboxDiscarded
-            { state := { base with inboxDiscarded := discarded }, actions := [], inboxEffects := effects }
+            -- Only a correlated, committed discard receipt releases its batch stop.
+            let stops := match receipt.accepted with
+              | some (.discard batch _ true) => clearBatchStop state.stops batch.id
+              | _ => state.stops
+            { state := { base with inboxDiscarded := discarded, stops := stops }, actions := [], inboxEffects := effects }
         | .invoked _ =>
             if receipt.accepted.isNone then { state := state, actions := [] }
             else { state := { base with unrepresentedStarted := none }, actions := [], inboxEffects := effects }
