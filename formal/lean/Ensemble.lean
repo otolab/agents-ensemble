@@ -1,5 +1,6 @@
 import Ensemble.Flow.Properties
 import Ensemble.Flow.AgentBoundary
+import Ensemble.WatchAck.Checks
 import Ensemble.Flow.AgentSessionChecks
 import Ensemble.Agent.Pi.ContractChecks
 import Ensemble.Flow.ThreadDialogueExamples
