@@ -25,7 +25,8 @@ send result の旧 available 引数は状態を上書きせず、結果で記録
 拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
 mode 付き event の現行 session からの接続、開始履歴、判断の根拠、待機終端・遅延観測、
 実行層と provider の振る舞いは未接続である。
-旧 reconnect は attention を維持するが、batch 相関付き reconnect 成功は対象 attention を解除する。
+旧 reconnect は attention を維持する。条件を満たす batch 相関付き reconnect 成功は、対象 batch の
+recovery stop だけを解除し、attention は維持する。
 再送は同一 batch を参照する別入力であり、実行層の自動再送は未接続。
 TS の `lastFailureClass` の state は
 未射影で、結果の failure class は observation にのみ残る。
