@@ -14,7 +14,7 @@ import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.Flow.DispatchRecovery
 import Ensemble.Flow.DispatchRecoveryExamples
 import Ensemble.Flow.SessionResume
-import Ensemble.Flow.Shutdown
+import Ensemble.Shutdown.Interface
 import Ensemble.Flow.RetryBudget
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
 import Ensemble.Bridges.ConductorAttentionComparisonChecks
@@ -22,7 +22,7 @@ import Ensemble.Bridges.RetryBudgetBridgeChecks
 import Ensemble.Bridges.DispatchRecoveryBudgetChecks
 import Ensemble.Bridges.TypedRestoreChecks
 import Ensemble.Flow.RetryBudgetExamples
-import Ensemble.Flow.ShutdownExamples
+import Ensemble.Shutdown.Example
 import Ensemble.Flow.SessionResumeProof
 import Ensemble.Bridges.ConductorDispatchLifecycleChecks
 import Ensemble.Bridges.ConductorQueueChecks

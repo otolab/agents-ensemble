@@ -457,7 +457,7 @@ schedule は send 要求と違い、lease・availability・attention を直接�
 
 ## shutdown と conductor 下部（#1079）
 
-【上部仕様・静的対応】照らす先は `Flow/Shutdown.lean` の一 attempt view。下表は局所的に支える部分と未接続を分けたもので、上部 relation の合成証明ではない。
+【上部仕様・静的対応】照らす先は `Ensemble/Shutdown/Interface.lean` の一 attempt view。下表は局所的に支える部分と未接続を分けたもので、上部 relation の合成証明ではない。
 
 | 上部規則 | 下部が支える局所部分 | 不足・意味の違い・対象外 |
 |---|---|---|

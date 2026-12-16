@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> `Flow/` のスライスごとに、何を述べ、何を述べないかを置く。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -130,7 +130,7 @@ backend の前提は、入力が LLM 処理前に conductor の session log に�
 
 ## Shutdown（#1073）
 
-#1073 の shutdown と dispatch に関する性質文面。既存の旧 Flow の性質を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。例示 relation・有限履歴・負例は [`ShutdownExamples.lean`](ShutdownExamples.lean) に置き、実装の適合や `RecoveryPossible` の成立を示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
+#1073 の shutdown と dispatch に関する[理想外形](../Shutdown/Interface.lean)。既存の旧 Flow の性質を変更せず関心事を分けたスライスで、選択と実開始、要求と判断の根拠、遅延結果の観測と反映を区別する。新規開始禁止の境界は未決。[例示 relation・有限履歴・負例](../Shutdown/Example.lean)は外形を満たす例であり、下部モデルではない。子モジュールによる詳細化と下部による置き換えは未接続で、実装の適合や `RecoveryPossible` の成立も示さない。既存 Flow、下部、runtime との接続も未検証。process 終了・owned resource teardown は既存 ADR に従う。
 
 ## RetryBudget（#1093）
 
