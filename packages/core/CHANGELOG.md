@@ -1,5 +1,13 @@
 # @agents-ensemble/core
 
+## 0.29.9
+
+### Patch Changes
+
+- b6fef37: with-architect profile で、architect が設計資料を自分で読んで把握できるようにし、conductor が architect に設計レビューを相談し、回答が不十分なら補足して問い直すよう改める
+- 8a91bb3: Allow team profiles to add periodic reflection messages to the conductor's next input. The default and with-architect profiles prompt the conductor to reassess the Issue and consider operator escalation every 50 autonomous turns.
+- 0c91e23: Update the model judge prompt to consider risk and authorization together, and pass deny rationales to the worker. The public judge result now includes a required `rationale`, accepts `unknown` risk, and no longer rejects a valid outcome based on risk alone.
+
 ## 0.29.8
 
 ### Patch Changes
