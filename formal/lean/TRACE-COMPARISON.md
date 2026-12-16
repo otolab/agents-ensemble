@@ -178,7 +178,7 @@ attention 維持と reconnect 自体が send action を返さない局所検査�
 
 出力は入力ごとの補助情報として、特に判断材料になる action / observation を挙げる。`A:` は action、`O:` は observation、`—` はその入力で effect がないことを示す。出力が条件付きであることや、実行層で実際に実行・観測されることは別問題。出力全体の独立した網羅表ではなく、同名の `send.result` なども入力とは別に数える。
 
-表中の S `ObservationConsistent` と S `NoAutomaticInputReplay` は調査時点の候補であり、後に削除した旧規則の歴史的な記録である。現在の候補は reconnect / interrupt が [`Flow/DispatchRecovery.lean`](Ensemble/Flow/DispatchRecovery.lean)、項目の受理・破棄・watch report 再投入と attempt 完了記録が [`Flow/ItemObservations.lean`](Ensemble/Flow/ItemObservations.lean)。後者は旧 dispatch 節や包括枠を復活させず、batch 破棄・保存・interrupt 順序も扱わない。各候補は状態・観測・ID の射影や実行層との接続を示さない。詳細は [BRIDGE.md](BRIDGE.md#conductor-transition-core) を参照。
+表中の S `ObservationConsistent` と S `NoAutomaticInputReplay` は調査時点の候補であり、後に削除した旧規則の歴史的な記録である。現在の候補は reconnect / interrupt が [`DispatchRecovery/Interface.lean`](Ensemble/DispatchRecovery/Interface.lean)、項目の受理・破棄・watch report 再投入と attempt 完了記録が [`Flow/ItemObservations.lean`](Ensemble/Flow/ItemObservations.lean)。後者は旧 dispatch 節や包括枠を復活させず、batch 破棄・保存・interrupt 順序も扱わない。各候補は状態・観測・ID の射影や実行層との接続を示さない。詳細は [BRIDGE.md](BRIDGE.md#conductor-transition-core) を参照。
 
 順序欄の `2`〜`6` は親の順序との対応、`7` は上記の gate / budget 部分、`7?` は関連するが担当未確定、`外` は上記の意味での空白。複数の記号は部分ごとに異なる対応を持つことを示す。順序1は凍結と固定点であり、個々の遷移の契約化ではない。
 

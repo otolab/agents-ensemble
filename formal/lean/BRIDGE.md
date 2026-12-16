@@ -330,9 +330,9 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-2：閾値訂正と独立 gate は維持
 
-計上訂正による解除は、閾値以上から未満に跨いだ場合だけ。`DispatchRecoveryBudgetChecks` は durable の 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
+計上訂正による解除は、閾値以上から未満に跨いだ場合だけ。[`DispatchRecovery/ComparisonChecks.lean`](Ensemble/DispatchRecovery/ComparisonChecks.lean) は下部 [`ContractChecks.lean`](Packages/core/src/conductor/transition-core/ContractChecks.lean) の fixture を使い、durable の 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
 
-[#1180 セッション inq-2](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684442582) は別の寿命終了根拠として normal の照合済み取消で対象 budget gate を解除する。上部 `NormalCancelEvidence` / `CancelTermination` と下部 `InboxBudget.interruptConfirmed` はこれを表し、未計上・非閾値跨ぎでも他 gate を保つ。`DispatchRecoveryExamples`、`ContractChecks` と `DispatchRecoveryBudgetChecks` の有限例は局所条件・人工入力を示し、上下の全遷移の refinement や runtime 到達性・実際の照合供給を示さない。旧 #1172 の ADR 0101 番号付き判断とは区別する。trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の再送は廃止した。
+[#1180 セッション inq-2](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684442582) は別の寿命終了根拠として normal の照合済み取消で対象 budget gate を解除する。上部 `NormalCancelEvidence` / `CancelTermination` と下部 `InboxBudget.interruptConfirmed` はこれを表し、未計上・非閾値跨ぎでも他 gate を保つ。`DispatchRecovery/Example.lean`、`ContractChecks` と `DispatchRecovery/ComparisonChecks.lean` の有限例は局所条件・人工入力を示し、上下の全遷移の refinement や runtime 到達性・実際の照合供給を示さない。旧 #1172 の ADR 0101 番号付き判断とは区別する。trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の再送は廃止した。
 
 ### 裁定材料の補足
 
@@ -376,7 +376,7 @@ queue 到着は選択属性と opaque 内容を保存する。`dispatchCommit` �
 
 `ContractChecks.lean` の `normalCommitted`〜`normalDuplicateSuccess` は、選択確定時には計上せず、invocation → failed → 相関付き明示 reconnect → 対象だけ reset → 同じ batch の新 attempt を有限入力で検査する。同じ外部 ID の durable budget と failed 履歴も保持する。`autoReconnect` 以下の有限例は自動成功の非 reset、明示失敗・別 batch / prior / 世代・重複 / 遅延結果、他の size gate の保持を検査する。結果完了時に別 attempt の attention を解除しない有限例もある。これは全 stale 状態の証明ではない。reset は成功結果一回に限り、通知受領や実送信を意味しない。driver が operation / batch / prior attempt / generation を供給できることは未検証。
 
-interrupt 固有の順序台帳・trigger 先行・中断 batch の再送は廃止。通常 queue / held と selector は独立して維持する。`cancelFailed` 等は fallback の有限例、`DispatchRecoveryBudgetChecks` は訂正と durable ack の有限例で、一般 trace や runtime 到達性を意味しない。worker failure の整理要求は通常の完了分類に従い、取消を send 成功としない。
+interrupt 固有の順序台帳・trigger 先行・中断 batch の再送は廃止。通常 queue / held と selector は独立して維持する。`cancelFailed` 等は fallback の有限例、`DispatchRecovery/ComparisonChecks.lean` は訂正と durable ack の有限例で、一般 trace や runtime 到達性を意味しない。worker failure の整理要求は通常の完了分類に従い、取消を send 成功としない。
 
 停止は `stops` の attempt 別 attention / batch 別 recovery、inbox の batch 別 budget・size・ack gate、hold と shutdown を独立に保持する。相関付き batch reconnect が対象 recovery のみを解除し、他の停止を消さない。durable recovery stop は対象復旧のための送信だけを通し、ack 保存まで維持する。budget gate は閾値を跨ぐ計上訂正など、その理由に対応する根拠で別に解除する。`attentionAttempt` は旧比較用の最初の attention の導出射影であり正本ではない。`batchAvailabilityUpdated` は active batch lease・attempt・世代を照合する。旧無相関 `availabilityUpdated` は no-op で、旧 oracle は unsupported → 後続 unmapped とする。旧 gate 語彙は scope を持たないため `StopGate.toGate_ofGate` の往復は durable に限定する。
 
@@ -389,7 +389,7 @@ interrupt 固有の順序台帳・trigger 先行・中断 batch の再送は廃�
 | 同一 batch の復旧、明示 reset / 自動非 reset | `dispatchCommit`、`batchReconnectRequested` / `reconnectResult`、`normalCommitted`〜`autoRetry` | 外側が operation / batch / prior / generation を供給する保証 |
 | stale、他の停止と durable ack | `batchAvailabilityUpdated`、`multipleStops`、`durableRecoveryStart`〜`durableRecoveryAck` | 全状態の証明、driver callback の相関供給 |
 | B1: 3 単位目の通常成功と停止の局所解除 | `InboxBudget.stepDetailed` の normal finished、`b1Start100`〜`b1NextInvoked`、`b1FinishedWithOtherStops` | 後者の他 gate / stop は注入状態での有限例。全 trace や runtime 到達性は未証明。履歴・計上は維持 |
-| cancel 対象照合、fallback、durable ack | `interruptBegin` / `interruptConfirmed` / `interruptCancelFailed`、`cancelFailed`、`DispatchRecoveryBudgetChecks` | driver の対象・terminal 結果の相関、保存 / restart と deferred application、一般 trace の証明 |
+| cancel 対象照合、fallback、durable ack | `interruptBegin` / `interruptConfirmed` / `interruptCancelFailed`、`cancelFailed`、`DispatchRecovery/ComparisonChecks.lean` | driver の対象・terminal 結果の相関、保存 / restart と deferred application、一般 trace の証明 |
 | member / 内容の保持 | `InboxBudget.Batch` と `queuedContents` / `inboxPayloads`、`collidingDurableAck` | opaque payload と正規化 table の一般不変条件 |
 | worker failure 通知 | `workerFailuresDelivered` と matching completed の有限例 | 完了分類の caller、実際の通知整理、durable restore の種別情報は未接続 |
 | 起動 prompt、非 TTY、永続 commit | 下部に投影しない | 各実行層で別途接続・確認が必要 |
@@ -487,7 +487,7 @@ schedule は send 要求と違い、lease・availability・attention を直接�
 
 ## retry budget と inbox gate（#1105）
 
-【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
+【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
@@ -539,7 +539,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 ### 上部6規則への支援と差
 
-【対応仮定つき有限検査】[`RetryBudgetBridgeChecks.lean`](Ensemble/Bridges/RetryBudgetBridgeChecks.lean) は `Flow/RetryBudget` の述語を実際に評価する。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めない。
+【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Ensemble/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
 
 | 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
 |---|---|---|

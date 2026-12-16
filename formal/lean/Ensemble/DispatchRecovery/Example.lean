@@ -1,4 +1,4 @@
-import Ensemble.Flow.DispatchRecovery
+import Ensemble.DispatchRecovery.Interface
 
 /-! # ADR 0098 / 0099 の有限例
 

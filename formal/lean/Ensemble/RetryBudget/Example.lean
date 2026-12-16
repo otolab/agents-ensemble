@@ -1,4 +1,4 @@
-import Ensemble.Flow.RetryBudget
+import Ensemble.RetryBudget.Interface
 
 /-! # budget と停止条件の有限例
 

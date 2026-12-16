@@ -49,6 +49,44 @@
 
 範囲・条件・実 runner との未接続は [BRIDGE](BRIDGE.md#1-report-の-send-後の-ack1228)。既存 `Flow/` 等の分け直しは #1230。
 
+### 理想スライス：retry budget（#1093）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) | 自動 send の計上と独立した停止理由の将来上部条件 |
+| [`Ensemble/RetryBudget/Example.lean`](Ensemble/RetryBudget/Example.lean) | 例示 relation・有限履歴・負例と、任意 relation への条件付き帰結 `safetyOfBoundary` |
+| [`Ensemble/RetryBudget/ComparisonChecks.lean`](Ensemble/RetryBudget/ComparisonChecks.lean) | 上部条件と下部 `InboxBudgetChecks` fixture の部分射影・有限比較・差の定理 |
+
+外形と例は子による詳細化を示さない。比較には event・attempt・通知等の対応仮定があり、下部による置き換えや runtime 適合の証明ではない。再分類関係、DispatchRecovery view や既存 Flow との接続も未証明。各条件と比較範囲は [スライスの読み方](Ensemble/Flow/README.md#retrybudget1093) と [対応表](BRIDGE.md#retry-budget-と-inbox-gate1105) を参照する。
+
+| 対象の直接 import | 区分 |
+|---|---|
+| `Interface` → 標準ライブラリ | 上部外形。下部を import しない |
+| `Example` → `Interface` | 外形の例と条件付き帰結 |
+| `ComparisonChecks` → `Interface` | 比較する上部の条件 |
+| `ComparisonChecks` → [`Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) | 下部 fixture への層間接続 |
+
+この表は RetryBudget の直接依存に限る。上部内部の木と層間接続は区別し、Packages への参照自体を上部内部の階層飛び越しとは数えない。全域の import・循環・複数親の検査結果ではない。
+
+### 理想スライス：dispatch の reconnect と中断（#1117・#1180）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/DispatchRecovery/Interface.lean`](Ensemble/DispatchRecovery/Interface.lean) | reconnect・照合済み取消・budget 訂正等の条件と、外形から導く任意 relation の帰結 |
+| [`Ensemble/DispatchRecovery/Example.lean`](Ensemble/DispatchRecovery/Example.lean) | 一段の例示 relation と有限例・負例、任意 relation に前提を置く例 |
+| [`Ensemble/DispatchRecovery/ComparisonChecks.lean`](Ensemble/DispatchRecovery/ComparisonChecks.lean) | 下部局所検査、部分射影・owner 根拠の対応候補、上部条件との有限比較 |
+
+比較は下部 fixture の有限入力・人工状態を含み、lease・trigger・因果の照合や全 View・全遷移の置き換え、runtime 到達を示さない。子による詳細化、RetryBudget や旧 Flow との view の接続は未証明。条件と範囲は [スライスの読み方](Ensemble/Flow/README.md) と [対応表](BRIDGE.md) を参照する。
+
+| 対象の直接 import | 区分 |
+|---|---|
+| `Interface` → `Ensemble.Vocabulary` | 上部外形が使う共有型 |
+| `Example` → `Interface` | 外形の例と条件付き帰結 |
+| `ComparisonChecks` → `Interface` | 比較する上部条件 |
+| `ComparisonChecks` → [`Packages/core/src/conductor/transition-core/ContractChecks.lean`](Packages/core/src/conductor/transition-core/ContractChecks.lean) | 下部 fixture への層間接続 |
+
+この表は DispatchRecovery の直接依存に限り、全域の import・循環・複数親の検査結果ではない。Packages の辺は上部内部の木の辺と区別する。
+
 ### 理想スライス：shutdown と dispatch（#1073）
 
 | ファイル | 役割 |
@@ -94,10 +132,6 @@
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
-| `DispatchRecovery.lean` | reconnect と interrupt の将来上部条件 | 後 | #1117 |
-| `DispatchRecoveryExamples.lean` | reconnect / interrupt の有限例・負例 | 後 | #1117 #1149 |
-| `RetryBudget.lean` | 自動 send budget と inbox 停止の条件 | 後 | #1093 |
-| `RetryBudgetExamples.lean` | `RetryBudget` の例 | 後 | #1093 |
 
 ### 外部接続モデル：`Ensemble/Agent/`
 
@@ -115,7 +149,6 @@
 | [Ensemble/Bridges/ConductorCore.md](Ensemble/Bridges/ConductorCore.md) | conductor core の現行構成・承認済み変更 | #897 #1127 |
 | `Ensemble/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |
 | `Ensemble/Oracle/InboxBudgetTrace.lean` | inbox gate と budget の fixture 変換。上の executable が読む | #1105 |
-| `Ensemble/Bridges/RetryBudgetBridgeChecks.lean` | `RetryBudget` と下部 `InboxBudget` の有限比較。上部と下部を両方 import する | #1105 #1125 |
 | `Ensemble/Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | 明示入力による Flow 比較と旧 snapshot 純粋候補。正規実行や外部成功ではない | #1127 |
 | `Ensemble/Bridges/Conductor{Availability,Attention}ComparisonChecks.lean` | 正規値を渡す比較候補の保持と固定例 | #1127 |
 | `Ensemble/Bridges/ConductorComparisonAxioms.lean` | 比較・正規局所定理の公理監査。通常 import はしない | #1127 |

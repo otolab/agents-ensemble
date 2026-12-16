@@ -1,4 +1,4 @@
-import Ensemble.Flow.RetryBudget
+import Ensemble.RetryBudget.Interface
 import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 
 /-!

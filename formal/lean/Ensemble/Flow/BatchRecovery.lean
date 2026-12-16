@@ -5,7 +5,7 @@ import Ensemble.Flow.Core
 結果不明のまま process が再起動した batch を、同じ batch ID・同じ member で再送する関係
 `BatchRecoveryStep` と、その観測 coverage。source は直近の unknown attempt に限る。
 ADR 0098 / 0099 の reconnect・interrupt による再 dispatch は表現しない。それらは
-`Flow/DispatchRecovery.lean` が扱い、両者の trace 接続は未証明である。
+`DispatchRecovery/Interface.lean` が扱い、両者の trace 接続は未証明である。
 -/
 
 namespace Ensemble.Flow
@@ -54,7 +54,7 @@ def LastUnknownBatchAttemptNotOperatorResend
 
 /--
 recovery source は unknown に限定される。ADR 0098 / 0099 の reconnect・interrupt
-経路にはそのまま適用しない。`Flow/DispatchRecovery.lean` との接続は未証明。
+経路にはそのまま適用しない。`DispatchRecovery/Interface.lean` との接続は未証明。
 
 batch recovery event の観測と状態変更が、初回に記録した全 member に一対一で対応する。
 observation list の順序は問わないが、`List.Perm` により欠落・追加・重複・ID 差し替えを許さない。

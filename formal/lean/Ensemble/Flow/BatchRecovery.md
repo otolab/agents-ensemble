@@ -2,7 +2,7 @@
 
 この文書は、delivery-unknown となった logical batch を、process 再起動後に同じ ID・member で再送開始する抽象契約を説明する。根拠は Issue #918 と accepted ADR 0088 §4 である。
 
-> **範囲:** source は直近の unknown attempt に限る。ADR 0098 / 0099 の reconnect / interrupt による再 dispatch はこの relation では表さず、[`DispatchRecovery.lean`](DispatchRecovery.lean) が扱う。unknown-only の source 条件を reconnect / interrupt の経路に課さない。両者の trace 接続は未証明。対応は [上部スライスの対応表](README.md) を参照。
+> **範囲:** source は直近の unknown attempt に限る。ADR 0098 / 0099 の reconnect / interrupt による再 dispatch はこの relation では表さず、[`DispatchRecovery/Interface.lean`](../DispatchRecovery/Interface.lean) が扱う。unknown-only の source 条件を reconnect / interrupt の経路に課さない。両者の trace 接続は未証明。対応は [上部スライスの対応表](README.md) を参照。
 
 ## ファイル
 

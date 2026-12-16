@@ -8,7 +8,7 @@
 
 ### #1180 における現行範囲
 
-`Ensemble/Flow/DispatchRecovery.lean` は書き直し後の ADR 0099 の条件付き上部性質、`DispatchRecoveryExamples.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`formal/TypedRestore.lean` と `Ensemble/Bridges/TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。`DispatchRecoveryBudgetChecks.lean` は下部の有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
+`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`formal/TypedRestore.lean` と `Ensemble/Bridges/TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。`Ensemble/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
 
 ## 要点
 
