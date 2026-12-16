@@ -487,7 +487,7 @@ schedule は send 要求と違い、lease・availability・attention を直接�
 
 ## retry budget と inbox gate（#1105）
 
-【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`Flow/RetryBudget.lean`](Ensemble/Flow/RetryBudget.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
+【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
@@ -539,7 +539,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 ### 上部6規則への支援と差
 
-【対応仮定つき有限検査】[`RetryBudgetBridgeChecks.lean`](Ensemble/Bridges/RetryBudgetBridgeChecks.lean) は `Flow/RetryBudget` の述語を実際に評価する。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めない。
+【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Ensemble/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
 
 | 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
 |---|---|---|

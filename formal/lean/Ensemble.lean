@@ -15,13 +15,13 @@ import Ensemble.Flow.DispatchRecovery
 import Ensemble.Flow.DispatchRecoveryExamples
 import Ensemble.SessionResume.Interface
 import Ensemble.Shutdown.Interface
-import Ensemble.Flow.RetryBudget
+import Ensemble.RetryBudget.Interface
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
 import Ensemble.Bridges.ConductorAttentionComparisonChecks
-import Ensemble.Bridges.RetryBudgetBridgeChecks
+import Ensemble.RetryBudget.ComparisonChecks
 import Ensemble.Bridges.DispatchRecoveryBudgetChecks
 import Ensemble.Bridges.TypedRestoreChecks
-import Ensemble.Flow.RetryBudgetExamples
+import Ensemble.RetryBudget.Example
 import Ensemble.Shutdown.Example
 import Ensemble.SessionResume.Example
 import Ensemble.Bridges.ConductorDispatchLifecycleChecks

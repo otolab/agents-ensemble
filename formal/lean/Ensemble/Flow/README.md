@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown と SessionResume は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -134,4 +134,4 @@ backend の前提は、入力が LLM 処理前に conductor の session log に�
 
 ## RetryBudget（#1093）
 
-#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[`RetryBudgetExamples.lean`](RetryBudgetExamples.lean) の例はモデル内の有限履歴・負例であり、実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。既存 Flow・#855・下部との接続も未検証。
+#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[理想外形](../RetryBudget/Interface.lean)を満たす[例](../RetryBudget/Example.lean)はモデル内の有限履歴・負例であり、任意 relation に対する前提付き帰結 `safetyOfBoundary` も含む。実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。[比較・検査](../RetryBudget/ComparisonChecks.lean)は下部 fixture との部分射影と有限比較であり、下部による置き換えの証明ではない。子による詳細化、既存 Flow・#855・下部との一般的な接続も未検証。
