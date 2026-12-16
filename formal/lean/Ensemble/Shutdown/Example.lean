@@ -1,4 +1,4 @@
-import Ensemble.Flow.Shutdown
+import Ensemble.Shutdown.Interface
 
 /-! # shutdown 条件の例示 relation と有限履歴
 

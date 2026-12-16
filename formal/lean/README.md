@@ -49,6 +49,15 @@
 
 範囲・条件・実 runner との未接続は [BRIDGE](BRIDGE.md#1-report-の-send-後の-ack1228)。既存 `Flow/` 等の分け直しは #1230。
 
+### 理想スライス：shutdown と dispatch（#1073）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/Shutdown/Interface.lean`](Ensemble/Shutdown/Interface.lean) | 一 attempt に関する独立した理想の条件 |
+| [`Ensemble/Shutdown/Example.lean`](Ensemble/Shutdown/Example.lean) | 条件を満たす例示 relation、有限履歴と帰結 |
+
+外形と充足例はあるが、子モジュールによる詳細化と下部による置き換えは未接続。例示 relation は下部モデルではない。範囲と既存 Flow・runtime との未接続は [上部スライスの読み方](Ensemble/Flow/README.md) を参照する。
+
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
 | ファイル | 役割 | Issue |
@@ -80,8 +89,6 @@
 | `DispatchRecoveryExamples.lean` | reconnect / interrupt の有限例・負例 | 後 | #1117 #1149 |
 | `SessionResume.lean` | 停止から Issue session 再開までの性質 | 後 | #1031 |
 | `SessionResumeProof.lean` | `SessionResume` の例と証明 | 後 | #1031 |
-| `Shutdown.lean` | shutdown と dispatch の性質 | 後 | #1073 |
-| `ShutdownExamples.lean` | `Shutdown` の例 | 後 | #1073 |
 | `RetryBudget.lean` | 自動 send budget と inbox 停止の条件 | 後 | #1093 |
 | `RetryBudgetExamples.lean` | `RetryBudget` の例 | 後 | #1093 |
 
