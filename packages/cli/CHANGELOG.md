@@ -1,5 +1,16 @@
 # @agents-ensemble/cli
 
+## 0.29.10
+
+### Patch Changes
+
+- 9bb9cc9: Pi conductor と operator-agent で、compaction の発動ラインと直近の保持量を token 数で設定できるようにします。
+- 06d1dfe: Show each worker's recorded ACP input and output token totals in the Workers pane during an issue session.
+- Updated dependencies [9bb9cc9]
+- Updated dependencies [06d1dfe]
+  - @agents-ensemble/core@0.29.10
+  - @agents-ensemble/operator-agent@0.9.10
+
 ## 0.29.9
 
 ### Patch Changes
