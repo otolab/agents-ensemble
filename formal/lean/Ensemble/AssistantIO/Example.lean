@@ -1,4 +1,4 @@
-import Ensemble.Flow.AssistantIOProof
+import Ensemble.AssistantIO.Proof
 
 /-! # assistant 入出力の有限履歴
 

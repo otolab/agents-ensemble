@@ -1,4 +1,4 @@
-import Ensemble.Flow.AssistantIO
+import Ensemble.AssistantIO.Model
 
 /-! # assistant 入出力の性質の証明 -/
 namespace Ensemble.Flow.AssistantIO
