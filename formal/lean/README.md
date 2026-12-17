@@ -28,12 +28,26 @@
 | [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) | 形式モデルの導入 |
 | [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md) | 三層の導入、下部の命名 |
 | [ADR 0100](../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) | 下部の置き場 |
+| [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) | 上部の最上部と作業の場の構造案 |
 
 ## 構成と役割
 
 上部・中間・下部の三層に分ける。下部は、モジュールごとに実態に合わせた記述の 1 本だけを置く。
 
 時期は、三層の方式を決めた時点（ADR 0092）の前か後か。詳細は [INVENTORY.md](INVENTORY.md)。
+
+### 上部の最上部：構造の骨組み（#1248）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/Interface.lean`](Ensemble/Interface.lean) | 最上部の独立した外形と仮定・保証の置き場 |
+| [`Ensemble/Wiring.lean`](Ensemble/Wiring.lean) | 入口とコアの組・配線・未接続の置き場。配線の詳細と証明はない |
+| [`Ensemble/Commands/`](Ensemble/Commands/) | 4群に分けたサブコマンド外形の仮置き場。群の契約階層は未決 |
+| [`Ensemble/Communication/`](Ensemble/Communication/) | 場の制御口と secret の受け渡し口の仮置き場。通信口の外形文面は未決 |
+| [`Ensemble/Core/Interface.lean`](Ensemble/Core/Interface.lean) | 作業の場の外形の置き場 |
+| [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
+
+既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
 
 ### 三層の試行：1 report の send 後の ack（#1228）
 

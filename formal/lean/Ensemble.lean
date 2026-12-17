@@ -1,3 +1,4 @@
+import Ensemble.Wiring
 import Ensemble.Flow.Properties
 import Ensemble.Flow.AgentBoundary
 import Ensemble.WatchAck.Checks
