@@ -290,7 +290,8 @@ function fitWorkerStatusLine(
 
   const statusSuffix = `: ${safeWorker.status}`;
   if (width <= stringWidth(statusSuffix)) {
-    return truncateWorkerStatusLine(line, width);
+    const truncated = truncateWorkerStatusLine(line, width);
+    return `${truncated}${' '.repeat(Math.max(0, width - stringWidth(truncated)))}`;
   }
   const displayName = formatWorkerDisplayName(safeName, safeWorker.kind);
   const displayNameWidth = width - stringWidth(statusSuffix);

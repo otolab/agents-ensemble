@@ -1680,7 +1680,18 @@ describe('IssueSessionTui', () => {
     unmount();
   });
 
-  it.each([40, 24, 12, 8])('keeps a single worker row at %i columns when usage competes with Unicode text', (columns) => {
+  it.each([25, 26])('right-aligns usage after truncating a wide worker name at %i columns', (columns) => {
+    const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={0} terminalColumns={columns} workers={{
+      '日本語名前': { kind: 'implementer', status: 'running', acpTokenTotals: { inputTokens: 0, outputTokens: 0 } },
+    }} /></Box>);
+    const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+    expect(rows).toHaveLength(1);
+    expect(stringWidth(rows[0]!)).toBe(columns);
+    expect(rows[0]).toMatch(/in 0 \/ out 0 │$/);
+    unmount();
+  });
+
+  it.each([40, 24, 12, 8, 6, 5])('keeps a single worker row at %i columns when usage competes with Unicode text', (columns) => {
     const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={0} terminalColumns={columns} workers={{
       '長い名前のworker': { kind: 'implementer', status: 'running', activity: '編集中の作業', acpTokenTotals: { inputTokens: 12300, outputTokens: 456 } },
     }} /></Box>);
