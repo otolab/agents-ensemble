@@ -308,8 +308,7 @@ function fitWorkerStatusLine(
   return `${fittedLine}${' '.repeat(Math.max(0, width - fittedWidth))}`;
 }
 
-function formatWorkerTokenCount(value: number | null): string {
-  if (value === null) return '?';
+function formatWorkerTokenCount(value: number): string {
   const units = ['', 'k', 'M', 'B', 'T'];
   let scaled = value;
   let unit = 0;
@@ -326,7 +325,7 @@ function formatWorkerTokenCount(value: number | null): string {
 }
 
 function fitWorkerLineWithUsage(worker: WorkerDisplayState, width: number, fitStatus: (width: number) => string): string {
-  if (!worker.tokenTotals) return fitStatus(width);
+  if (!worker.tokenTotals || worker.tokenTotals.inputTokens === null || worker.tokenTotals.outputTokens === null) return fitStatus(width);
   const usage = `in ${formatWorkerTokenCount(worker.tokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.tokenTotals.outputTokens)}`;
   if (stringWidth(usage) > width) {
     return width <= 1 ? '…' : `…${usage.slice(-(width - 1))}`;

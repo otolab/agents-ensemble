@@ -1663,7 +1663,7 @@ describe('IssueSessionTui', () => {
     expect(frame).toContain('impl (implementer): running (editing files)');
   });
 
-  it('right-aligns ACP totals, unknown fields and zero without affecting other rows', () => {
+  it('right-aligns ACP totals and hides unknown totals without affecting other rows', () => {
     const { lastFrame, unmount } = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
       conductor: { kind: 'conductor', status: 'idle' },
       '日本語worker': { kind: 'implementer', status: 'running', activity: '編集中', tokenTotals: { inputTokens: 12345, outputTokens: 999950 } },
@@ -1673,11 +1673,29 @@ describe('IssueSessionTui', () => {
     const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
     expect(rows).toHaveLength(4);
     expect(rows.find((line) => line.includes('日本語worker'))).toMatch(/in 12\.3k \/ out 1M\s*│$/);
-    expect(rows.find((line) => line.includes('reviewer: idle'))).toMatch(/in \? \/ out 0\s*│$/);
+    expect(rows.find((line) => line.includes('reviewer: idle'))).not.toMatch(/in |out |\?/);
     expect(rows.find((line) => line.includes('sleeping'))).not.toContain('in ');
     expect(rows.find((line) => line.includes('conductor'))).not.toContain('in ');
     expect(rows.every((line) => stringWidth(line) === 80)).toBe(true);
     unmount();
+  });
+
+  it.each([
+    { inputTokens: null, outputTokens: 7 },
+    { inputTokens: 7, outputTokens: null },
+    { inputTokens: null, outputTokens: null },
+  ])('hides unknown conductor totals in ordinary and retry status: %j', (tokenTotals) => {
+    for (const conductorStatus of [undefined, { text: 'retrying 日本語', since: 1000 }]) {
+      const { lastFrame, unmount } = render(<Box width={40}><WorkerStatusPane now={4000} terminalColumns={40}
+        conductorStatus={conductorStatus}
+        workers={{ conductor: { kind: 'conductor', status: 'running', tokenTotals } }} /></Box>);
+      const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain('conductor:');
+      expect(rows[0]).not.toMatch(/in |out |\?/);
+      expect(stringWidth(rows[0]!)).toBe(40);
+      unmount();
+    }
   });
 
   it.each([undefined, 'thinking', 'retrying 日本語'])('shows conductor totals alongside status %s', (text) => {
