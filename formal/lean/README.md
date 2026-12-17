@@ -12,7 +12,7 @@
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部契約の有限 trace 照合。手順、範囲、ズレ |
 | [Packages/README.md](Packages/README.md) | 下部の索引。ソースモジュールとの対応 |
 | [Ensemble/Flow/README.md](Ensemble/Flow/README.md) | 上部スライスの読み方 |
-| [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 再起動後の batch recovery の抽象契約 |
+| [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | unknown-only の再起動後 batch recovery の抽象契約 |
 | [Ensemble/Bridges/Composition.md](Ensemble/Bridges/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
 | [Ensemble/Bridges/OperatorDispatch.md](Ensemble/Bridges/OperatorDispatch.md) | operator-agent の限定実行モデル |
 | [Ensemble/Bridges/ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) | operator-agent の二者とスレッドの上部草案・既存機能の対応と未接続 |
@@ -47,7 +47,7 @@
 | [`Ensemble/Core/Interface.lean`](Ensemble/Core/Interface.lean) | 作業の場の外形の置き場 |
 | [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
 
-既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
+既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。旧 `Flow/Core.lean` は旧 dispatch view の型・実行基盤で、作業の場の外形の置き場 `Ensemble/Core/Interface.lean` とは別である。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
 
 ### 三層の試行：1 report の send 後の ack（#1228）
 
@@ -164,14 +164,16 @@ Agents・Read・Sync は基底モデルを再利用するが、基底の子に�
 
 ### 上部：`Ensemble/Flow/`
 
+Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow の条件・具体 relation・直接利用元の証明と仮定、未接続の読み方は [上部スライスの索引](Ensemble/Flow/README.md#旧-flow-と-batch-recovery) を参照。
+
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
 | `AgentSession.lean` / `AgentSessionChecks.lean` | Agent に求める session の具体モデル。Checks は一般定理と有限例が混在。`PromptHistorySpec` は `AgentBoundary.PromptSpec` に依存し、外部 Agent 側か Ensemble 側か所属未決。Boundary / Pi 段で配置を検討 | 後 | #1213 |
-| `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
+| `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の型・実行基盤、選択と公平性の前提、任意 relation に課す性質の文面 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |
 | `ItemObservationAxioms.lean` | 上の20定理の公理出力。通常入口・Lean CI では個別実行しない | 後 | #1163 |
-| `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
+| `BatchRecovery.lean` | batch recovery（ADR 0088 §4）の relation と coverage。再起動 recovery の source は unknown のみで、reconnect / interrupt の経路は対象外。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |
 
