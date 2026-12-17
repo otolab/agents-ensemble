@@ -4,7 +4,7 @@
 
 ## 置き場
 
-dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。既存の上部モデルの多くは `formal/lean/Ensemble/Flow/` にあり、shutdown、Issue session の再開、retry budget、dispatch recovery の理想スライスはそれぞれ `formal/lean/Ensemble/Shutdown/`、`formal/lean/Ensemble/SessionResume/`、`formal/lean/Ensemble/RetryBudget/`、`formal/lean/Ensemble/DispatchRecovery/` に切り離している。assistant 入出力と取込みの具体設計モデルは兄弟位置の `formal/lean/Ensemble/AssistantIO/` と `formal/lean/Ensemble/AssistantIngest/` にあり、独立外形は未分離である。下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library は、共有・上部・中間を含む `Ensemble` と、下部の `Packages` に分かれる。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
+dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/` にまとめて置き、Lake project の root も `formal/lean/` である。既存の上部モデルの多くは `formal/lean/Ensemble/Flow/` にあり、shutdown、Issue session の再開、retry budget、dispatch recovery の理想スライスはそれぞれ `formal/lean/Ensemble/Shutdown/`、`formal/lean/Ensemble/SessionResume/`、`formal/lean/Ensemble/RetryBudget/`、`formal/lean/Ensemble/DispatchRecovery/` に切り離している。assistant 入出力と取込みの具体設計モデルは兄弟位置の `formal/lean/Ensemble/AssistantIO/` と `formal/lean/Ensemble/AssistantIngest/` にあり、独立外形は未分離である。下部の契約は `formal/lean/Packages/` に、TypeScript のソースと同じディレクトリ構造で置く（`packages/xxx/src/yyy/index.ts` に対する下部は `formal/lean/Packages/xxx/src/yyy/` の下）。Lake の library は、共有・上部・中間を含む `Ensemble`、外部の `External`、共有型の `ContractTypes`、下部の `Packages` に分かれる。Lean の project 設定は pnpm workspace には参加せず、`packages/*` の既存 workspace 構成にも影響しない。設計判断と段階は [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) を参照する。契約ベースの三層（上部・下部・中間）の導入と、下部の命名・ビルドは [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md)（置き場は 2026-12-09 に変更した。ADR 0092 §5 の「ソースの隣・root はリポジトリルート」は現状と合わない。経緯は [revision-notes の N-14](../../docs/contract-layers/revision-notes.md)）、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md)、作業の観点はスキル [`.agents/skills/contract-layers/`](../../.agents/skills/contract-layers/SKILL.md) を参照する。
 
 ## 共有と中間
 
@@ -38,7 +38,7 @@ lake build
 lake build --wfail
 ```
 
-PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。現在の tree で TS と下部契約を照合する有限 trace suite は通常 CI の対象外である。実行方法と比較範囲は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照する。
+PR と main push の CI は独立した Lean job で `lake build --wfail` を実行し、既定 target の `Ensemble`・`External`・`ContractTypes`・`Packages`・`conductorTrace` を検査する。コンパイル、`#guard`、警告を検出するものであり、TS 実装と Lean 契約の一般的な一致は保証しない。`BRIDGE.md` の `unmapped` や上下のズレは失敗条件にしない。現在の tree で TS と下部契約を照合する有限 trace suite は通常 CI の対象外である。実行方法と比較範囲は [TRACE-COMPARISON.md](TRACE-COMPARISON.md) を参照する。
 
 transition core の JSON wire を TypeScript と Lean の間で往復する fixture test は、CI の Lean job でも実行する。ローカルでは上記 build 後に次のように明示して実行する（通常の Vitest 実行では Lean が必須にならないよう skip される）。これは有限例の照合であり、全域証明ではない。値域・保証範囲と未証明事項は [BRIDGE.md](BRIDGE.md) を参照する。
 

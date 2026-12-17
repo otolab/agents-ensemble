@@ -1,13 +1,9 @@
 name = "Ensemble"
 version = "0.1.0"
-defaultTargets = ["Ensemble", "Agent", "External", "ContractTypes", "Packages", "conductorTrace"]
+defaultTargets = ["Ensemble", "External", "ContractTypes", "Packages", "conductorTrace"]
 
 [[lean_lib]]
 name = "Ensemble"
-srcDir = "."
-
-[[lean_lib]]
-name = "Agent"
 srcDir = "."
 
 [[lean_lib]]
@@ -16,6 +12,8 @@ srcDir = "."
 roots = [
   "External.DecisionMaker",
   "External.Runtime",
+  "External.Runtime.Prompt.Interface",
+  "External.Runtime.Prompt.Example",
   "External.TargetAndEnvironment",
   "External.Storage",
 ]
