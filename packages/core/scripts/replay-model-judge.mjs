@@ -9,6 +9,11 @@ import { parseArgs } from 'node:util';
 
 const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const usage = `Usage: node packages/core/scripts/replay-model-judge.mjs --session FILE (--id ID... | --ids-file FILE) [options]
+   or: node packages/core/scripts/replay-model-judge.mjs --judge-json FILE (--issue-url URL | --github-repo OWNER/REPO) --worker-session NAME=GENERATION:SESSION_ID... [options]
+  --inputs FILE     JSON array of {sessionId, toolCallId, input} child overrides
+  --tool NAME       select judge records by tool name (judge-json mode)
+  --defer-reason R  select judge records by defer reason (judge-json mode)
+  --repo-root DIR   clone for session lookup (default: current directory)
   --repo DIR        checkout to build and replay (default: script checkout)
   --agent-dir DIR   Pi auth.json and models.json directory (default: PI_CODING_AGENT_DIR or ~/.ensemble/pi)
   --config FILE     judge config (default: <agent-dir>/extensions/ensemble-model-judge/config.json)
@@ -30,16 +35,30 @@ function positiveInt(value, label) {
 export function parseOptions(args, env = process.env) {
   const { values } = parseArgs({ args, options: {
     help: { type: 'boolean' }, session: { type: 'string' }, id: { type: 'string', multiple: true },
-    'ids-file': { type: 'string' }, repo: { type: 'string' }, 'agent-dir': { type: 'string' }, config: { type: 'string' },
+    'ids-file': { type: 'string' }, 'judge-json': { type: 'string' }, 'issue-url': { type: 'string' },
+    'github-repo': { type: 'string' }, 'repo-root': { type: 'string' },
+    'worker-session': { type: 'string', multiple: true }, tool: { type: 'string' }, 'defer-reason': { type: 'string' },
+    inputs: { type: 'string' }, repo: { type: 'string' }, 'agent-dir': { type: 'string' }, config: { type: 'string' },
     provider: { type: 'string' }, model: { type: 'string' }, 'timeout-ms': { type: 'string' },
     'max-tokens': { type: 'string' }, reasoning: { type: 'string' }, repeat: { type: 'string' },
     concurrency: { type: 'string' }, out: { type: 'string' },
   } });
   if (values.help) return { help: true };
-  if (!values.session || (!values.id?.length && !values['ids-file'])) throw new Error('specify --session and at least one --id or --ids-file');
+  const judgeMode = !!values['judge-json'];
+  if (judgeMode) {
+    if (values.session || values.id?.length || values['ids-file']) throw new Error('judge-json and session modes are mutually exclusive');
+    if ((!values['issue-url'] && !values['github-repo']) || !values['worker-session']?.length) throw new Error('judge-json requires scope and --worker-session');
+  } else {
+    if (!values.session || (!values.id?.length && !values['ids-file'])) throw new Error('specify --session and at least one --id or --ids-file');
+    if (values['issue-url'] || values['github-repo'] || values['worker-session']?.length || values.tool || values['defer-reason'] || values['repo-root']) throw new Error('session lookup options require --judge-json');
+  }
   const agentDir = resolve(values['agent-dir'] ?? (env.PI_CODING_AGENT_DIR || join(homedir(), '.ensemble/pi')));
   return {
-    session: resolve(values.session), ids: values.id ?? [], idsFile: values['ids-file'],
+    session: values.session ? resolve(values.session) : undefined, ids: values.id ?? [], idsFile: values['ids-file'],
+    judgeJson: values['judge-json'] ? resolve(values['judge-json']) : undefined,
+    issueUrl: values['issue-url'], githubRepo: values['github-repo'], repoRoot: resolve(values['repo-root'] ?? process.cwd()),
+    workerSessions: values['worker-session'] ?? [], tool: values.tool, deferReason: values['defer-reason'],
+    inputsFile: values.inputs ? resolve(values.inputs) : undefined,
     repo: resolve(values.repo ?? scriptRoot), agentDir,
     config: resolve(values.config ?? join(agentDir, 'extensions/ensemble-model-judge/config.json')),
     repeat: positiveInt(values.repeat ?? '1', 'repeat'), concurrency: positiveInt(values.concurrency ?? '1', 'concurrency'),
@@ -69,8 +88,24 @@ export function effectiveConfig(source, overrides, parseConfig, maxBytes) {
   return parsed;
 }
 
-// Do not use SessionManager.open: it can migrate and rewrite the input file.
-export function selectCalls(source, ids, project) {
+export function parseChildInputs(source) {
+  let entries;
+  try { entries = JSON.parse(source); } catch { throw new Error('inputs file is not valid JSON'); }
+  if (!Array.isArray(entries)) throw new Error('inputs file must be a JSON array');
+  const seen = new Set();
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'input,sessionId,toolCallId'
+      || typeof item.sessionId !== 'string' || !item.sessionId.trim() || typeof item.toolCallId !== 'string' || !item.toolCallId.trim()
+      || !item.input || typeof item.input !== 'object' || Array.isArray(item.input)) throw new Error('invalid child input entry');
+    const key = JSON.stringify([item.sessionId, item.toolCallId]);
+    if (seen.has(key)) throw new Error('duplicate child input entry');
+    seen.add(key);
+  }
+  return entries;
+}
+
+// Never open a SessionManager on the source: it can migrate and rewrite it.
+export function selectCalls(source, ids, project, overrides = []) {
   let entries;
   try { entries = source.split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
   catch { throw new Error('session is not valid JSONL'); }
@@ -81,25 +116,32 @@ export function selectCalls(source, ids, project) {
   const wanted = new Set(ids);
   if (!wanted.size || [...wanted].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) throw new Error('IDs must be nonempty complete IDs');
   const byId = new Map();
-  const matches = new Map();
+  const direct = new Map();
+  const children = new Map();
+  const results = new Map();
   for (let i = 1; i < entries.length; i++) {
     const entry = entries[i];
     if (!entry || typeof entry.id !== 'string' || !entry.id || byId.has(entry.id)) throw new Error('session has missing or duplicate entry IDs');
     byId.set(entry.id, { entry, index: i });
-    if (entry.type !== 'message' || entry.message?.role !== 'assistant' || !Array.isArray(entry.message.content)) continue;
-    for (const part of entry.message.content) {
-      if (part?.type !== 'toolCall' || !wanted.has(part.id)) continue;
-      if (matches.has(part.id)) throw new Error(`ambiguous duplicate toolCallId: ${part.id}`);
-      matches.set(part.id, { entry, part });
+    const message = entry.type === 'message' ? entry.message : undefined;
+    if (message?.role === 'assistant' && Array.isArray(message.content)) for (const part of message.content) {
+      if (part?.type !== 'toolCall' || typeof part.id !== 'string') continue;
+      const matches = direct.get(part.id) ?? []; matches.push({ entry, part }); direct.set(part.id, matches);
+    }
+    if (message?.role === 'toolResult' && typeof message.toolCallId === 'string') {
+      const matches = results.get(message.toolCallId) ?? []; matches.push(entry); results.set(message.toolCallId, matches);
+    }
+    if (message?.role === 'toolResult' && message.nestedCalls !== undefined) {
+      if (!message.nestedCalls || !Array.isArray(message.nestedCalls.calls)) throw new Error('invalid nestedCalls record');
+      for (const part of message.nestedCalls.calls) {
+        if (!part || typeof part.id !== 'string' || !part.id) throw new Error('invalid nested call ID');
+        const matches = children.get(part.id) ?? []; matches.push({ entry, part }); children.set(part.id, matches);
+      }
     }
   }
-  const calls = [];
-  const missing = [...wanted].filter(id => !matches.has(id));
-  for (const id of wanted) {
-    const found = matches.get(id);
-    if (!found) continue;
+  function branchTo(entry, id) {
     const branch = [];
-    let current = byId.get(found.entry.id);
+    let current = byId.get(entry.id);
     while (current) {
       branch.push(current.entry);
       const parent = current.entry.parentId;
@@ -108,12 +150,98 @@ export function selectCalls(source, ids, project) {
       if (!previous || previous.index >= current.index) throw new Error(`broken parent chain for toolCallId: ${id}`);
       current = previous;
     }
-    branch.reverse();
-    const input = project(branch, header.cwd, id, found.part.name, found.part.arguments);
+    return branch.reverse();
+  }
+  const calls = []; const missing = [];
+  for (const id of wanted) {
+    const roots = direct.get(id) ?? []; const nested = children.get(id) ?? [];
+    if (roots.length + nested.length > 1) throw new Error(`ambiguous duplicate toolCallId: ${id}`);
+    if (!roots.length && !nested.length) { missing.push(id); continue; }
+    const override = overrides.find(item => item.sessionId === header.id && item.toolCallId === id);
+    if (roots.length) {
+      if (override) throw new Error(`child input supplied for direct call: ${id}`);
+      const { entry, part } = roots[0];
+      const input = project(branchTo(entry, id), header.cwd, id, part.name, part.arguments);
+      if (!input) throw new Error(`cannot reconstruct judge input for toolCallId: ${id}`);
+      calls.push({ id, name: part.name, input, inputSource: 'transcript' });
+      continue;
+    }
+    const { entry: result, part } = nested[0];
+    const parentId = result.message.toolCallId;
+    const prefix = `${parentId}/`;
+    if (typeof parentId !== 'string' || !id.startsWith(prefix) || !/^[1-9]\d*$/.test(id.slice(prefix.length))) throw new Error(`not a direct child: ${id}`);
+    const parents = direct.get(parentId) ?? [];
+    if (parents.length !== 1 || (results.get(parentId) ?? []).length !== 1 || parents[0].part.name !== 'codemode' || !['toolUse', 'stop'].includes(parents[0].entry.message.stopReason)
+      || parents[0].part.argumentsError) throw new Error(`ambiguous or invalid codemode parent: ${id}`);
+    const resultBranch = branchTo(result, id);
+    if (!resultBranch.some(item => item.id === parents[0].entry.id)) throw new Error(`parent result is not descended from codemode call: ${id}`);
+    if (typeof part.name !== 'string' || !part.name.trim()) throw new Error(`missing child tool name: ${id}`);
+    if (override && (typeof header.id !== 'string' || !header.id)) throw new Error('session ID required for child inputs');
+    const raw = override ? override.input : part.arguments;
+    if (raw === undefined) throw new Error(`child input missing or omitted: ${id}`);
+    const input = project(branchTo(parents[0].entry, id), header.cwd, id, part.name, raw, true);
     if (!input) throw new Error(`cannot reconstruct judge input for toolCallId: ${id}`);
-    calls.push({ id, name: found.part.name, input });
+    calls.push({ id, name: part.name, input, inputSource: override ? 'user-json' : 'nested-request' });
   }
   return { calls, missing };
+}
+
+export async function selectJudgeRecords(data, options, inputs, project, readHistory) {
+  if (!data || typeof data !== 'object' || typeof data.conductorAgentId !== 'string' || !data.conductorAgentId.trim()
+    || !Array.isArray(data.records) || !Array.isArray(data.workers) || data.log?.status !== 'available') throw new Error('invalid or unavailable workers judge JSON');
+  if (data.log.ambiguousRequests > 0) throw new Error('workers judge reported ambiguous requests');
+  const selections = new Map(); const sessionIds = new Set();
+  for (const value of options.workerSessions) {
+    const match = /^([^=:]+)=([1-9]\d*):([^:]+)$/.exec(value);
+    if (!match || selections.has(match[1]) || sessionIds.has(match[3]) || match[1] !== match[1].trim() || match[3] !== match[3].trim()) throw new Error('invalid or duplicate --worker-session');
+    sessionIds.add(match[3]);
+    selections.set(match[1], { generation: positiveInt(match[2], 'generation'), sessionId: match[3] });
+  }
+  const records = data.records.filter(record => {
+    if (!record || typeof record !== 'object' || typeof record.worker !== 'string' || typeof record.toolCallId !== 'string'
+      || typeof record.requestId !== 'string' || !Array.isArray(record.deferReasons)) throw new Error('invalid workers judge record');
+    return (!options.tool || record.toolName === options.tool) && (!options.deferReason || record.deferReasons.includes(options.deferReason));
+  });
+  if (!records.length) throw new Error('no matching judge records');
+  const grouped = new Map(); const requestIds = new Set();
+  for (const record of records) {
+    if (!record.requestId.trim() || requestIds.has(record.requestId)) throw new Error('missing or duplicate request ID');
+    requestIds.add(record.requestId);
+    if (!selections.has(record.worker)) throw new Error(`missing --worker-session for ${record.worker}`);
+    if (record.ambiguous || !record.toolName) throw new Error(`ambiguous or incomplete judge record: ${record.requestId}`);
+    const group = grouped.get(record.worker) ?? []; group.push(record); grouped.set(record.worker, group);
+  }
+  const all = []; const owners = new Map(); const resolved = [];
+  for (const [worker, group] of grouped) {
+    const selected = selections.get(worker);
+    const status = data.workers.filter(item => item.worker === worker);
+    if (status.length !== 1 || status[0].status !== 'available' || status[0].incomplete) throw new Error(`unavailable or incomplete worker: ${worker}`);
+    const history = await readHistory({ repoRoot: options.repoRoot, conductorAgentId: data.conductorAgentId, workerName: worker,
+      issueUrl: options.issueUrl, githubRepo: options.githubRepo, generation: selected.generation, includeSourceFiles: true, includePiToolCalls: true });
+    if (history.status !== 'supported' || history.reader !== 'pi-acp-jsonl' || history.sourceFiles?.length !== 1 || !history.piToolCalls || history.piToolCalls.incomplete) throw new Error(`cannot resolve Pi transcript for ${worker}`);
+    const path = history.sourceFiles[0]; const source = await readFile(path, 'utf8');
+    let header; try { header = JSON.parse(source.split('\n')[0]); } catch { throw new Error(`invalid transcript header for ${worker}`); }
+    if (header.id !== selected.sessionId) throw new Error(`session ID mismatch for ${worker}`);
+    for (const id of history.piToolCalls.ids) {
+      const matches = owners.get(id) ?? []; matches.push(worker); owners.set(id, matches);
+    }
+    resolved.push({ worker, group, selected, path, source });
+  }
+  for (const { worker, group, selected, path, source } of resolved) {
+    for (const record of group) {
+      const matches = owners.get(record.toolCallId) ?? [];
+      if (matches.length !== 1 || matches[0] !== worker) throw new Error(`ambiguous or missing active-branch ID: ${record.toolCallId}`);
+    }
+    const { calls, missing } = selectCalls(source, group.map(record => record.toolCallId), project, inputs);
+    if (missing.length) throw new Error(`unmatched toolCallIds: ${missing.join(', ')}`);
+    for (const record of group) {
+      const call = calls.find(item => item.id === record.toolCallId);
+      if (!call || call.name !== record.toolName) throw new Error(`tool name mismatch: ${record.toolCallId}`);
+      all.push({ ...call, provenance: { conductorAgentId: data.conductorAgentId, issueUrl: options.issueUrl ?? null,
+        githubRepo: options.githubRepo ?? null, worker, generation: selected.generation, sessionId: selected.sessionId, sessionFile: path, requestId: record.requestId } });
+    }
+  }
+  return all;
 }
 
 function inside(root, target) {
@@ -186,6 +314,7 @@ export async function runReplay({ calls, repeat, concurrency, config, version, r
     const key = [result.outcome, result.reason ?? (result.outcome === 'defer' ? 'model_deferred' : 'verdict'), diagnostic?.kind, diagnostic?.failure ?? diagnostic?.stopReason].filter(Boolean).join(':');
     const row = {
       version, config, toolCallId: job.id, tool: job.name, iteration: job.iteration,
+      inputSource: job.inputSource, ...(job.provenance ? { provenance: job.provenance } : {}),
       inputSha256: createHash('sha256').update(JSON.stringify(job.input)).digest('hex'),
       outcome: result.outcome, reason: result.reason ?? null, classification,
       risk: result.risk_level ?? null, authorization: result.user_authorization ?? null,
@@ -260,9 +389,23 @@ async function main() {
   // Use one fixed projector across versions so judge comparisons receive the same input.
   const projector = await realpath(options.repo) === await realpath(scriptRoot) ? checkout : await loadCheckout(scriptRoot);
   const config = effectiveConfig(await readFile(options.config, 'utf8'), options.overrides, projector.config.parseJudgeConfiguration, projector.config.JUDGE_CONFIG_MAX_BYTES);
-  const { calls, missing } = selectCalls(await readFile(options.session, 'utf8'), ids, projector.context.projectJudgeContext);
-  if (missing.length) console.error(`Unmatched IDs (${missing.length}; codemode child IDs are not transcript calls):\n${missing.join('\n')}`);
+  const inputs = options.inputsFile ? parseChildInputs(await readFile(options.inputsFile, 'utf8')) : [];
+  let calls;
+  let missing = [];
+  if (options.judgeJson) {
+    const history = await import(pathToFileURL(join(scriptRoot, 'packages/core/dist/session/worker-session-history.js')).href);
+    calls = await selectJudgeRecords(JSON.parse(await readFile(options.judgeJson, 'utf8')), options, inputs, projector.context.projectJudgeContext, history.readWorkerSessionHistory);
+  } else {
+    const source = await readFile(options.session, 'utf8');
+    ({ calls, missing } = selectCalls(source, ids, projector.context.projectJudgeContext, inputs));
+    const sessionId = JSON.parse(source.split('\n').find(line => line.trim())).id ?? null;
+    calls = calls.map(call => ({ ...call, provenance: { sessionFile: options.session, sessionId } }));
+  }
+  if (missing.length) console.error(`Unmatched IDs (${missing.length}):\n${missing.join('\n')}`);
   if (!calls.length) throw new Error('no matching replayable tool calls');
+  for (const item of inputs) {
+    if (!calls.some(call => call.id === item.toolCallId && call.provenance?.sessionId === item.sessionId && call.inputSource === 'user-json')) throw new Error(`unused child input: ${item.sessionId} ${item.toolCallId}`);
+  }
   const secureWindowsDirectory = process.platform === 'win32' && !options.out
     ? (await import(pathToFileURL(join(scriptRoot, 'packages/core/dist/acp/pi-session-map.js')).href)).setWindowsOwnerOnlyAcl
     : undefined;
