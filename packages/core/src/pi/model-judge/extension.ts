@@ -58,16 +58,21 @@ function configuration(): JudgeConfiguration | undefined {
 /** Builtin worker link. Missing operation evidence defers; missing child dispatch is explicit. */
 export default function modelJudgeExtension(pi: ExtensionAPI): void {
   const sessions = new Map<string, { ctx: ExtensionContext; cache: ReturnType<typeof createChildDispatchCache> }>();
-  const bind = (ctx: ExtensionContext) => {
-    const sessionId = ctx.sessionManager.getSessionId();
-    if (!sessionId) return undefined;
-    let session = sessions.get(sessionId);
-    if (!session || session.ctx.sessionManager !== ctx.sessionManager || session.ctx.modelRegistry !== ctx.modelRegistry || session.ctx.cwd !== ctx.cwd) {
-      session?.cache.clear();
-      session = { ctx, cache: createChildDispatchCache() };
-      sessions.set(sessionId, session);
-    } else session.ctx = ctx;
+  // Only a run start can replace a binding. Object identity also marks the run,
+  // including when the same runner context is reused on a subsequent turn.
+  const startRun = (sessionId: string, ctx: ExtensionContext) => {
+    sessions.get(sessionId)?.cache.clear();
+    const session = { ctx, cache: createChildDispatchCache() };
+    sessions.set(sessionId, session);
     return session;
+  };
+  const boundSession = (ctx: ExtensionContext) => {
+    try {
+      const sessionId = ctx.sessionManager.getSessionId();
+      const session = sessionId ? sessions.get(sessionId) : undefined;
+      return session && session.ctx.sessionManager === ctx.sessionManager
+        && session.ctx.modelRegistry === ctx.modelRegistry && session.ctx.cwd === ctx.cwd ? session : undefined;
+    } catch { return undefined; }
   };
   const registrations = new Map<object, { sessionId: string; dispose: () => void }>();
   const failedSessions = new Map<string, RegistrationFailure>();
@@ -160,36 +165,32 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
   pi.on('before_agent_start', async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
-    const session = bind(ctx);
-    session?.cache.clear();
+    startRun(sessionId, ctx);
     promptUIs.set(sessionId, ctx.ui);
     const failure = failedSessions.get(sessionId);
     if (failure) await requestAcknowledgement(sessionId, failure);
   });
   pi.on('tool_call', async (event, ctx) => {
+    const stale = { block: true, reason: 'Operation has no current model judge session binding.' };
+    const session = boundSession(ctx);
+    if (!session) return stale;
     // If registration failed after before_agent_start, wait for its already
     // issued request without interpreting acknowledgement as tool permission.
-    let sessionId: string | undefined;
-    try { sessionId = ctx.sessionManager.getSessionId(); } catch { /* observation below still defers on missing context */ }
+    const sessionId = ctx.sessionManager.getSessionId();
     const pending = sessionId ? failedSessions.get(sessionId)?.pending : undefined;
     if (pending) {
       await pending;
+      // A new run may have replaced the binding while the notice was pending.
+      if (boundSession(ctx) !== session) return stale;
       if (ctx.signal?.aborted) return { block: true, reason: 'Operation cancelled while waiting for model judge connection notice.' };
     }
     try {
-      const session = bind(ctx);
-      if (session && event.parentToolCallId) {
+      if (event.parentToolCallId) {
         const projected = projectJudgeContext(ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, { placeholder: true }, true);
         session.cache.start(event.toolCallId, event.parentToolCallId, event.toolName, projected?.dispatch ?? { status: 'unavailable' });
       }
     } catch { /* The authorizer will defer or use unknown dispatch. */ }
   });
-  const boundSession = (ctx: ExtensionContext) => {
-    const sessionId = ctx.sessionManager.getSessionId();
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-    return session && session.ctx.sessionManager === ctx.sessionManager
-      && session.ctx.modelRegistry === ctx.modelRegistry && session.ctx.cwd === ctx.cwd ? session : undefined;
-  };
   pi.on('tool_execution_end', (event, ctx) => { boundSession(ctx)?.cache.end(event.toolCallId); });
   pi.on('agent_end', (_event, ctx) => { boundSession(ctx)?.cache.clear(); });
   pi.on('session_shutdown', () => {

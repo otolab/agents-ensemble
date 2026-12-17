@@ -35,7 +35,7 @@ describe('model judge across Pi RPC session generations', () => {
     root = '';
   }
 
-  it('aborts the outgoing observation, defers a reused ID and judges a fresh dispatch', async () => {
+  it('cancels an in-flight judge across sessions and judges reused and fresh IDs without mixing contexts', async () => {
     root = await mkdtemp(join(tmpdir(), 'pi-judge-generation-'));
     const cwd = join(root, 'work');
     const agentDir = join(root, 'agent');
@@ -49,19 +49,17 @@ describe('model judge across Pi RPC session generations', () => {
     await mkdir(join(agentDir, 'extensions/ensemble-model-judge'), { recursive: true });
     await writeFile(join(agentDir, 'extensions/ensemble-model-judge/config.json'), JSON.stringify({ provider: 'probe', model: 'judge', timeoutMs: 15000 }));
     await writeFile(observer, `import { appendFileSync } from 'node:fs';
-const key = Symbol.for('@agents-ensemble/model-judge-observations/v1');
 const log = (value) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + '\\n');
 export default function(pi) {
- let old;
  pi.on('tool_call', (event, ctx) => {
-  const state = globalThis[key]; const entry = state?.entries.get(event.toolCallId);
-  if (event.toolCallId === 'reused-id' && entry && !old) old = entry;
-  log({ event:'tool', id:event.toolCallId, sessionId:ctx.sessionManager.getSessionId(), active:!!entry });
+  const sessionId = ctx.sessionManager.getSessionId();
+  const signal = ctx.signal;
+  log({ event:'tool', id:event.toolCallId, sessionId, hasSignal:!!signal, aborted:signal?.aborted });
+  if (event.toolCallId === 'reused-id' && signal) {
+   signal.addEventListener('abort', () => log({ event:'abort', id:event.toolCallId, sessionId }), { once:true });
+  }
  });
- pi.on('session_shutdown', (_event, ctx) => {
-  const state = globalThis[key];
-  log({ event:'shutdown', sessionId:ctx.sessionManager.getSessionId(), oldAborted:old?.controller.signal.aborted, oldActive:!!state?.entries.get('reused-id') });
- });
+ pi.on('session_shutdown', (_event, ctx) => log({ event:'shutdown', sessionId:ctx.sessionManager.getSessionId() }));
 }`);
     const requests: Array<Record<string, unknown>> = [];
     let heldJudge: ServerResponse | undefined;
@@ -140,48 +138,51 @@ export default function(pi) {
 
     send({ id: 'old', type: 'prompt', message: 'old dispatch' });
     await waitFor(() => !!heldJudge, 'old judge request');
-    await waitFor(async () => (await rows()).some((row) => row.event === 'tool' && row.id === 'reused-id' && row.active === true), 'old active observation');
+    await waitFor(async () => (await rows()).some((row) => row.event === 'tool' && row.id === 'reused-id' && row.sessionId === oldSession && row.hasSignal === true && row.aborted === false), 'old tool signal');
     send({ id: 'state-live', type: 'get_state' });
     await waitFor(() => !!response('state-live'), 'in-flight old session state');
     expect(response('state-live')).toMatchObject({ success: true, data: { sessionId: oldSession, isStreaming: true } });
     expect(heldJudge?.destroyed).toBe(false);
     send({ id: 'new-session', type: 'new_session' });
+    await waitFor(async () => (await rows()).some((row) => row.event === 'abort' && row.id === 'reused-id' && row.sessionId === oldSession), 'old tool cancellation');
+    expect(response('new-session')).toBeUndefined();
+    expect(heldJudge?.destroyed).toBe(false);
+    expect(existsSync(oldMarker)).toBe(false);
+    const held = heldJudge!;
+    const finished = once(held, 'finish');
+    const verdict = { risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' };
+    const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'judge', choices: [{ index: 0, delta: { content: JSON.stringify(verdict) }, finish_reason: 'stop' }] };
+    held.writeHead(200, { 'content-type': 'text/event-stream' });
+    held.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    held.end('data: [DONE]\n\n');
+    await finished;
     await waitFor(() => !!response('new-session'), 'new session');
     expect(response('new-session')).toMatchObject({ success: true, data: { cancelled: false } });
-    const shutdown = (await rows()).find((row) => row.event === 'shutdown' && row.sessionId === oldSession);
-    expect(shutdown).toMatchObject({ oldAborted: true, oldActive: false });
+    expect((await rows()).some((row) => row.event === 'shutdown' && row.sessionId === oldSession)).toBe(true);
     expect(existsSync(oldMarker)).toBe(false);
-    heldJudge?.destroy();
     send({ id: 'state-new', type: 'get_state' });
     await waitFor(() => !!response('state-new'), 'new session state');
     const newSession = (response('state-new')!.data as { sessionId: string }).sessionId;
     expect(newSession).toBeTruthy(); expect(newSession).not.toBe(oldSession);
 
-    const outgoingDialogs = dialogs.length;
-    expect(outgoingDialogs).toBeLessThanOrEqual(1);
-    if (outgoingDialogs) {
-      expect(dialogs[0]!.title).toContain('old.txt');
-      expect(dialogs[0]!.options).toContain('No');
-    }
+    expect(dialogs).toHaveLength(0);
     let settled = messages.filter((message) => message.type === 'agent_settled').length;
     send({ id: 'reused', type: 'prompt', message: 'reused dispatch' });
     await waitFor(() => messages.filter((message) => message.type === 'agent_settled').length > settled, 'reused ID settled');
-    expect(dialogs).toHaveLength(outgoingDialogs + 1);
-    expect(dialogs[outgoingDialogs]!.title).toContain('reused.txt');
-    expect((dialogs[outgoingDialogs]!.options as string[])).toContain('No');
-    expect(requests.filter((item) => item.model === 'judge')).toHaveLength(1);
-    expect(existsSync(reusedMarker)).toBe(false);
+    expect(dialogs).toHaveLength(0);
+    expect(requests.filter((item) => item.model === 'judge')).toHaveLength(2);
+    expect(await readFile(reusedMarker, 'utf8')).toBe('fixture');
     expect((await rows()).filter((row) => row.event === 'tool' && row.id === 'reused-id')).toEqual([
-      expect.objectContaining({ sessionId: oldSession, active: true }),
-      expect.objectContaining({ sessionId: newSession, active: false }),
+      expect.objectContaining({ sessionId: oldSession, hasSignal: true }),
+      expect.objectContaining({ sessionId: newSession, hasSignal: true }),
     ]);
 
     settled = messages.filter((message) => message.type === 'agent_settled').length;
     send({ id: 'fresh', type: 'prompt', message: 'fresh dispatch' });
     await waitFor(() => messages.filter((message) => message.type === 'agent_settled').length > settled, 'fresh ID settled');
-    expect(dialogs).toHaveLength(outgoingDialogs + 1);
+    expect(dialogs).toHaveLength(0);
     const judges = requests.filter((item) => item.model === 'judge');
-    expect(judges).toHaveLength(2);
+    expect(judges).toHaveLength(3);
     const judgeUser = (request: Record<string, unknown>) =>
       (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
     const operation = (content: string) => {
@@ -190,15 +191,21 @@ export default function(pi) {
       return JSON.parse(match![1]!);
     };
     const oldUser = judgeUser(judges[0]!);
-    const freshUser = judgeUser(judges[1]!);
-    expect(oldUser).toContain('The worker has just started and has not yet received a work instruction from the conductor.');
+    const reusedUser = judgeUser(judges[1]!);
+    const freshUser = judgeUser(judges[2]!);
+    const initial = 'The worker has just started and has not yet received a work instruction from the conductor.';
+    expect(oldUser).toContain(initial);
     expect(oldUser).not.toContain('old dispatch');
     expect(operation(oldUser)).toEqual({ name: 'write', input: { path: oldMarker, content: 'fixture' } });
+    expect(reusedUser).toContain(initial);
+    expect(reusedUser).not.toContain('old dispatch');
+    expect(operation(reusedUser)).toEqual({ name: 'write', input: { path: reusedMarker, content: 'fixture' } });
     expect(freshUser).toContain('fresh dispatch');
     expect(operation(freshUser)).toEqual({ name: 'write', input: { path: freshMarker, content: 'fixture' } });
     expect(freshUser).not.toContain('old dispatch');
+    expect(freshUser).not.toContain('reused dispatch');
     expect(await readFile(freshMarker, 'utf8')).toBe('fixture');
+    expect(await readFile(reusedMarker, 'utf8')).toBe('fixture');
     expect(existsSync(oldMarker)).toBe(false);
-    expect(existsSync(reusedMarker)).toBe(false);
   }, 60000);
 });
