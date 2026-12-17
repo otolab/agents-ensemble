@@ -10,7 +10,7 @@ import { judgeBuiltinOperation } from './judge.js';
 import { setWindowsOwnerOnlyAcl } from '../../acp/pi-session-map.js';
 // The replay script is a developer tool, not part of the published TypeScript API.
 // @ts-expect-error JavaScript tool has no declarations.
-import { buildCore, createOutput, effectiveConfig, parseOptions, runReplay, selectCalls } from '../../../scripts/replay-model-judge.mjs';
+import { buildCore, createOutput, effectiveConfig, parseChildInputs, parseOptions, runReplay, selectCalls, selectJudgeRecords } from '../../../scripts/replay-model-judge.mjs';
 
 const config = { provider: 'fake', model: 'model', timeoutMs: 1000, maxTokens: 1024, reasoning: 'low' };
 const call = (id: string, name = 'read') => ({ type: 'toolCall', id, name, arguments: { path: 'example' } });
@@ -36,6 +36,86 @@ const answer = (text: string, stopReason = 'stop') => ({
 const verdict = JSON.stringify({ risk_level: 'low', user_authorization: 'high', rationale: 'Fixture reason.', outcome: 'allow' });
 
 describe('offline model judge replay', () => {
+  const childSession = (sessionId = 'session') => [
+    { type: 'session', version: 3, id: sessionId, cwd: '/work' },
+    { type: 'message', id: 'root', parentId: null, message: { role: 'user', content: 'startup' } },
+    { type: 'message', id: 'dispatch', parentId: 'root', message: { role: 'user', content: 'inspect files' } },
+    { type: 'message', id: 'parent', parentId: 'dispatch', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent-call', name: 'codemode', arguments: { code: 'await tools.read(...)' } }] } },
+    { type: 'message', id: 'steer', parentId: 'parent', message: { role: 'user', content: 'later steer' } },
+    { type: 'message', id: 'result', parentId: 'steer', message: { role: 'toolResult', toolCallId: 'parent-call', nestedCalls: { complete: true, calls: [{ id: 'parent-call/1', name: 'read', arguments: { path: 'saved.txt' }, status: 'ok' }] } } },
+  ];
+
+  it('replays a saved child through the real judge and captures response and thinking without changing inputs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-child-'));
+    try {
+      const source = jsonl(childSession());
+      const transcript = join(dir, 'session.jsonl'); const log = join(dir, 'review.jsonl');
+      await writeFile(transcript, source); await writeFile(log, 'review sentinel');
+      const { calls } = selectCalls(await readFile(transcript, 'utf8'), ['parent-call/1'], projectJudgeContext);
+      expect(calls[0]).toMatchObject({ inputSource: 'nested-request', input: { nested: true, dispatch: { content: 'inspect files' }, operation: { name: 'read', input: { path: 'saved.txt' } } } });
+      const registry = fakeRegistry(async () => answer(verdict));
+      const output = await createOutput(join(dir, 'result.jsonl'), []);
+      await runReplay({ calls, repeat: 1, concurrency: 1, config, version: {}, registry, judge: judgeBuiltinOperation, handle: output.handle });
+      await output.handle.close();
+      const row = JSON.parse(await readFile(output.path, 'utf8'));
+      expect(row).toMatchObject({ toolCallId: 'parent-call/1', inputSource: 'nested-request', responseText: verdict, outcome: 'allow', parts: [{ type: 'thinking', thinking: 'private thought' }, { type: 'text' }] });
+      const prompt = registry.streamSimple.mock.calls[0][1].systemPrompt;
+      expect(prompt).toContain('inspect files'); expect(prompt).not.toContain('later steer');
+      expect(prompt).toContain('nested tool call');
+      expect(await readFile(transcript, 'utf8')).toBe(source); expect(await readFile(log, 'utf8')).toBe('review sentinel');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('uses session-scoped user inputs and rejects missing or ambiguous child evidence', () => {
+    const entries = childSession();
+    const inputs = parseChildInputs(JSON.stringify([{ sessionId: 'session', toolCallId: 'parent-call/1', input: { path: 'override' } }, { sessionId: 'other', toolCallId: 'parent-call/1', input: { path: 'different' } }]));
+    expect(selectCalls(jsonl(entries), ['parent-call/1'], projectJudgeContext, inputs).calls[0]).toMatchObject({ inputSource: 'user-json', input: { operation: { input: { path: 'override' } } } });
+    expect(() => parseChildInputs(JSON.stringify([inputs[0], inputs[0]]))).toThrow('duplicate');
+    const missing = structuredClone(entries); delete (missing[5].message.nestedCalls.calls[0] as { arguments?: unknown }).arguments;
+    expect(() => selectCalls(jsonl(missing), ['parent-call/1'], projectJudgeContext)).toThrow('missing or omitted');
+    expect(selectCalls(jsonl(missing), ['parent-call/1'], projectJudgeContext, inputs).calls[0].inputSource).toBe('user-json');
+    const duplicate = structuredClone(entries); duplicate[5].message.nestedCalls.calls.push(duplicate[5].message.nestedCalls.calls[0]);
+    expect(() => selectCalls(jsonl(duplicate), ['parent-call/1'], projectJudgeContext)).toThrow('ambiguous duplicate');
+    const badParent = structuredClone(entries); badParent[5].parentId = 'dispatch';
+    expect(() => selectCalls(jsonl(badParent), ['parent-call/1'], projectJudgeContext)).toThrow('not descended');
+    const duplicateResult = [...structuredClone(entries), { ...structuredClone(entries[5]), id: 'other-result', message: { role: 'toolResult', toolCallId: 'parent-call' } }];
+    expect(() => selectCalls(jsonl(duplicateResult), ['parent-call/1'], projectJudgeContext)).toThrow('ambiguous or invalid codemode parent');
+    const broken = structuredClone(entries); broken[5].parentId = 'missing';
+    expect(() => selectCalls(jsonl(broken), ['parent-call/1'], projectJudgeContext)).toThrow('broken parent chain');
+    const grandchild = structuredClone(entries); grandchild[5].message.nestedCalls.calls[0].id = 'parent-call/1/1';
+    expect(() => selectCalls(jsonl(grandchild), ['parent-call/1/1'], projectJudgeContext)).toThrow('not a direct child');
+    const invalid = structuredClone(entries); invalid[5].message.nestedCalls.calls[0].arguments = {} as { path: string };
+    expect(() => selectCalls(jsonl(invalid), ['parent-call/1'], projectJudgeContext)).toThrow('cannot reconstruct');
+  });
+
+  it('resolves explicit worker generations, filters records and rejects identity conflicts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'replay-workers-'));
+    try {
+      const a = join(dir, 'a.jsonl'); const b = join(dir, 'b.jsonl');
+      await writeFile(a, jsonl(childSession('sid-a')));
+      const second = JSON.stringify(childSession('sid-b')).replaceAll('parent-call', 'other-call');
+      await writeFile(b, jsonl(JSON.parse(second)));
+      const record = (worker: string, id: string, name: string, reason: string) => ({ worker, toolCallId: id, requestId: `request-${worker}`, toolName: name, deferReasons: [reason], ambiguous: false });
+      const data = { conductorAgentId: 'conductor', log: { status: 'available' }, workers: [{ worker: 'a', status: 'available' }, { worker: 'b', status: 'available' }], records: [record('a', 'parent-call/1', 'read', 'model_deferred'), record('b', 'other-call/1', 'read', 'model_deferred'), record('a', 'parent-call/1', 'bash', 'timeout')] };
+      const options = { workerSessions: ['a=1:sid-a', 'b=2:sid-b'], repoRoot: dir, issueUrl: 'https://github.com/a/b/issues/1', tool: 'read', deferReason: 'model_deferred' };
+      const history = vi.fn(async ({ workerName, generation }: { workerName: string; generation: number }) => ({ status: 'supported', reader: 'pi-acp-jsonl', sourceFiles: [workerName === 'a' ? a : b], piToolCalls: { incomplete: false, ids: [workerName === 'a' ? 'parent-call/1' : 'other-call/1'] }, generation }));
+      const calls = await selectJudgeRecords(data, options, [], projectJudgeContext, history);
+      expect(calls).toHaveLength(2); expect(calls.map((item: { provenance: { generation: number } }) => item.provenance.generation)).toEqual([1, 2]);
+      expect(history.mock.calls.map(([arg]) => arg.generation)).toEqual([1, 2]);
+      await expect(selectJudgeRecords(data, { ...options, workerSessions: ['a=1:wrong', 'b=2:sid-b'] }, [], projectJudgeContext, history)).rejects.toThrow('session ID mismatch');
+      await expect(selectJudgeRecords(data, { ...options, workerSessions: ['a=1:sid-a'] }, [], projectJudgeContext, history)).rejects.toThrow('missing --worker-session');
+      await expect(selectJudgeRecords({ ...data, records: [{ ...data.records[0], ambiguous: true }] }, options, [], projectJudgeContext, history)).rejects.toThrow('ambiguous');
+      await expect(selectJudgeRecords({ ...data, records: [{ ...data.records[0], toolName: 'write' }] }, { ...options, tool: undefined }, [], projectJudgeContext, history)).rejects.toThrow('tool name mismatch');
+      await expect(selectJudgeRecords({ ...data, records: [data.records[0], data.records[0]] }, options, [], projectJudgeContext, history)).rejects.toThrow('duplicate request ID');
+      await expect(selectJudgeRecords({ ...data, log: { status: 'available', ambiguousRequests: 1 } }, options, [], projectJudgeContext, history)).rejects.toThrow('ambiguous requests');
+      const collidingHistory = vi.fn(async (args: { workerName: string; generation: number }) => {
+        const value = await history(args);
+        return args.workerName === 'b' ? { ...value, piToolCalls: { incomplete: false, ids: ['other-call/1', 'parent-call/1'] } } : value;
+      });
+      await expect(selectJudgeRecords(data, options, [], projectJudgeContext, collidingHistory)).rejects.toThrow('ambiguous or missing active-branch ID');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('selects the target branch, reports unmatched child IDs, and never mutates session data', () => {
     const before = jsonl(session);
     const { calls, missing } = select(session, ['full-call-id', 'full-call-id/1', 'other-session-id']);
@@ -43,6 +123,7 @@ describe('offline model judge replay', () => {
     expect(calls[0].input.dispatch.content).toBe('right branch');
     expect(missing).toEqual(['full-call-id/1', 'other-session-id']);
     expect(jsonl(session)).toBe(before);
+    expect(calls[0].inputSource).toBe('transcript');
     expect(select(session, ['only-missing']).calls).toEqual([]);
   });
 
@@ -61,6 +142,8 @@ describe('offline model judge replay', () => {
     expect(parsed).toEqual({ provider: 'fake', model: 'model', timeoutMs: 1000, maxTokens: 99 });
     expect(() => effectiveConfig(JSON.stringify(config), {}, (s: string) => { const { reasoning: _ignored, ...rest } = JSON.parse(s); return rest; }, JUDGE_CONFIG_MAX_BYTES)).toThrow('does not support');
     expect(() => parseOptions(['--session', 's', '--id', 'a', '--repeat', '0'], {})).toThrow('positive integer');
+    expect(() => parseOptions(['--judge-json', 'judge.json'], {})).toThrow('requires scope');
+    expect(() => parseOptions(['--judge-json', 'judge.json', '--issue-url', 'url', '--worker-session', 'a=1:id', '--session', 's', '--id', 'x'], {})).toThrow('mutually exclusive');
     expect(() => effectiveConfig(JSON.stringify(config), { reasoning: 'bad' }, parseJudgeConfiguration, JUDGE_CONFIG_MAX_BYTES)).toThrow('invalid');
   });
 

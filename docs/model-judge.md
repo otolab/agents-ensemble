@@ -150,7 +150,7 @@ const result = await judgeModelOperation({
 
 リポジトリ checkout の開発用スクリプト `packages/core/scripts/replay-model-judge.mjs` で、保存済み Pi worker session の直接 tool call を繰り返し判定し、設定や judge の版を比較できる。CLI 機能ではない。実行には Node.js、pnpm、各 checkout の依存インストールが必要。起動するたびに core を `tsc --build --force` で強制再生成してから読み込むため、ソース変更後に手動でビルドし直す必要はない。生成対象の dist や build cache は上書きされるが、checkout の clean や切替はしない。
 
-**実行すると、復元した dispatch・cwd・操作が選択した model provider に送信され、料金が発生し得る。** 送信先、入力データ、回数・並列数、料金を事前に確認する。結果には応答本文・thinking・ID 等の機密情報が含まれ得る。共有前に内容を確認し、不要になった結果は安全に削除する。通常の judge や review log と違い、このスクリプトは応答と thinking を記録する。
+**実行すると、復元した dispatch・cwd・操作が選択した model provider に送信され、料金が発生し得る。** 送信先、入力データ、回数・並列数、料金を事前に確認する。入力 JSON や workers judge JSON、結果には引数・path・ID・応答本文・thinking 等の機密情報が含まれ得る。各ファイルの保存先とアクセス権を確認し、共有前に内容を確認して、不要になった結果は安全に削除する。通常の judge や review log と違い、このスクリプトは応答と thinking を記録する。
 
 ```bash
 # 例: ID ファイルは 1 行に完全な toolCallId を 1 個。異なる session の ID を混ぜてもよい。
@@ -159,7 +159,36 @@ node packages/core/scripts/replay-model-judge.mjs \
   --agent-dir "$HOME/.ensemble/pi" --reasoning low --repeat 12 --concurrency 4
 ```
 
-単一 ID は `--id '完全なID'`（複数指定可）でも渡せる。不一致の ID は一覧と件数を表示し、一致する call があれば続行する。全件不一致、対象の曖昧な重複、branch の破損、入力復元失敗は非ゼロ終了する。codemode 子 call は独立した transcript entry を持たないため復元できない。子 ID の suffix を取り除いて親と取り違えることはしない。
+単一 ID は `--id '完全なID'`（複数指定可）でも渡せる。不一致の ID は一覧と件数を表示し、一致する call があれば続行する。全件不一致、対象の曖昧な重複、branch の破損、入力復元失敗は非ゼロ終了する。codemode の直接の子は、親 result の `nestedCalls` と親 assistant call を一意に照合して選ぶ。子 ID の suffix だけで親を推測せず、孫は対象外とする。
+
+子には既定で `nestedCalls` の **検証前の要求引数**を使う。これは `tool_call` hook の検証後入力ではなく、同じ値だった保証はない。記録は最大256件、引数は1件8 KiB・合計32 KiBに制限され、上限超過や親 result の未保存等で失われる。子の ID・親との対応が確認できても引数が欠けている場合はエラーにする。review log の `inputPreview` は要約であり、入力として復元しない。
+
+利用者が入力を知っている場合は `--inputs /path/to/inputs.json` を追加し、次の配列で子ごとに指定できる。`sessionId` は transcript header の ID、`toolCallId` は子の完全な ID。両方を指定することで異なる session の同じ ID を区別する。JSON の重複は拒否する。指定値は記録の引数に優先するが、実際の入力と一致する証明にはならない。ID と親子関係自体が保存記録から特定できない場合は、指定入力だけでは replay しない。
+
+```json
+[
+  { "sessionId": "worker-session-id", "toolCallId": "parent-id/1", "input": { "path": "README.md", "offset": 1, "limit": 20 } }
+]
+```
+
+各結果行の `inputSource` は `transcript`（直接 call）、`nested-request`（保存済みの子の要求引数）、`user-json`（利用者指定）を区別する。`provenance` には session path・ID 等を含む。いずれの出所も実際の hook 時点の入力との一致を保証しない。
+
+### workers judge JSON から対象を選ぶ
+
+```bash
+# 取得前後に generations を確認し、各 worker の番号と ACP session ID を控える
+ensemble session workers generations "$CONDUCTOR_ID" --issue-url "$ISSUE_URL" --worker implementer
+ensemble session workers judge "$CONDUCTOR_ID" --issue-url "$ISSUE_URL" \
+  --worker implementer --generation 2 --review-log "$REVIEW_LOG" --json > judge.json
+# generations を再確認してから実行
+node packages/core/scripts/replay-model-judge.mjs --judge-json judge.json \
+  --issue-url "$ISSUE_URL" --worker-session 'implementer=2:PI_SESSION_ID' \
+  --tool read --defer-reason model_deferred
+```
+
+`--repo-root` は session を探す clone（既定は現在 directory）。scope は `--issue-url` または `--github-repo owner/repo` を必須とする。複数 worker の場合は `--worker-session '名前=世代:ACP-session-ID'` を繰り返す。worker ごとに明示された世代の Pi transcript を既存の session history reader で解決し、header ID・active branch の ID と名前を照合する。結果行の `provenance` に scope、conductor ID、worker、世代、session ID、session path、request ID を残す。選択 record の worker 指定不足、曖昧な request / ID、読めない・不完全な transcript、世代や ID の不一致はエラーにする。`--tool` と `--defer-reason` は完全一致で、省略時は絞らない。`--inputs` も併用できる。
+
+**judge JSON 自体に取得時の generation や scope はない。** 現在の世代を自動選択せず、利用者が取得前後の `workers generations` と `workers judge` の指定を確認し、JSON と指定世代が対応すると判断できる場合に使う。取得後の restart や ID の再利用、ファイル間の競合を含め、照合だけで取得時の同時点性や一致を証明できない。分からなければ選択世代を明示して JSON を取り直す。workers judge は識別できた request のみを返し、欠落した操作は補えない。
 
 設定は既定で `<agent-dir>/extensions/ensemble-model-judge/config.json` を読む。agentDir は `--agent-dir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi` の順で選び、`--config` で別の設定ファイルを選べる。`--provider`、`--model`、`--timeout-ms`、`--max-tokens`、`--reasoning` または `JUDGE_PROVIDER`、`JUDGE_MODEL`、`JUDGE_TIMEOUT_MS`、`JUDGE_MAX_TOKENS`、`JUDGE_REASONING` で上書きできる。優先順は引数、環境変数、設定ファイル。`--reasoning none` または `JUDGE_REASONING=none` でファイルの reasoning を解除する。範囲と値は通常の judge 設定と同じ。`--help` で全オプションを表示する。
 
@@ -167,7 +196,7 @@ node packages/core/scripts/replay-model-judge.mjs \
 
 別版の比較では、利用者が準備し依存をインストールした別 checkout を `--repo /path/to/other-checkout` で指定する。スクリプトは checkout を作成・切替・書き戻ししない。比較の入力を揃えるため、入力復元はスクリプト自身の checkout の `projectJudgeContext`、判定は指定 checkout の `judgeBuiltinOperation` を使い、両方の commit・追跡済みファイルの変更有無・core source hash と復元入力の SHA-256 を各行に残す。core source hash は未追跡の source ファイルも含む。比較前に入力 hash と実効設定が一致することを確認する。hash も追跡情報であり、入力の秘密性を保証しない。指定版固有の入力復元方式を再現するものではない。内部 API が互換でない版は対象外であり、特に reasoning を Pi に渡さない旧版に reasoning を指定すると失敗する。旧版比較には `--reasoning none` を使える。
 
-セッションファイルは変更せず、対象 assistant entry までの parentId を辿って branch を作る。対応する session 形式は version 2 / 3。保存済みデータからは hook 時点の cwd・入力や、その時点までの steer を常に証明できないため、実際の判定入力と完全に一致する保証はない。permission chain を起動せず、実際の権限判断や review log に作用しない。
+セッションファイルは変更せず、対象 assistant entry までの parentId を辿って branch を作る。子の場合は親の assistant entry までの branch を使い、`nested=true` で判定する。実 judge は子の hook 時点の branch の最新 user message を使うため、親の呼出し後に届いた steer は replay に反映できない。cwd も session header の値による近似である。対応する session 形式は version 2 / 3。保存済みデータから hook 時点の cwd・検証後入力や steer を常に証明できないため、実際の判定入力と完全に一致する保証はない。permission chain を起動せず、実際の権限判断や review log に作用しない。
 
 ## テストと評価用データ
 

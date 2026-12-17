@@ -54,6 +54,10 @@ const CODEX_FIXTURE_PATH = fileURLToPath(
 const itWithCursorSqlite = (await hasCursorAcpSqliteSupport()) ? it : it.skip;
 
 import { SessionOwnership } from './session-ownership.js';
+import { readWorkerJudgeHistory } from './worker-judge-history.js';
+import { projectJudgeContext } from '../pi/model-judge/session-context.js';
+// @ts-expect-error Developer script has no TypeScript declarations.
+import { selectJudgeRecords } from '../../scripts/replay-model-judge.mjs';
 
 async function saveSessionResumeStore(path: string, store: Parameters<typeof saveOwnedSessionResumeStore>[1]): Promise<void> {
   const owner = await SessionOwnership.acquire(path);
@@ -647,6 +651,27 @@ describe('worker session history', () => {
     expect(JSON.stringify(result)).not.toContain('Abandoned branch');
     expect(JSON.stringify(result)).not.toContain('TOOL_SECRET');
     expect(JSON.stringify(result)).not.toContain('THINKING_SECRET');
+  });
+
+  it('feeds actual workers judge output into replay using the verified Pi source path', async () => {
+    const entries = (await readFile(FIXTURE_PATH, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    const parent = entries.find((entry) => entry.id === 'tool-call');
+    const call = parent.message.content.find((part: { type: string }) => part.type === 'toolCall');
+    call.name = 'codemode'; call.arguments = { code: 'await tools.read(...)' };
+    const result = entries.find((entry) => entry.id === 'tool-result');
+    result.message.nestedCalls = { complete: true, calls: [{ id: 'fixture-tool-call/1', name: 'read', arguments: { path: 'file.txt' }, status: 'ok' }] };
+    const transcript = `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+    const path = await writePiAcpSessionMap({ transcriptContent: transcript });
+    const log = join(tempRoot, 'review.jsonl');
+    const requestId = 'perm-00000000-0000-0000-0000-000000000001';
+    const review = `${JSON.stringify({ event: 'permission_request.waiting', requestId, toolCallId: 'fixture-tool-call/1', toolName: 'read' })}\n${JSON.stringify({ event: 'ensemble_model_judge.defer.model_deferred', requestId })}\n`;
+    await writeFile(log, review);
+    const data = await readWorkerJudgeHistory({ repoRoot, conductorAgentId: CONDUCTOR_AGENT_ID, githubRepo: 'otolab/agents-ensemble', reviewLog: log });
+    const calls = await selectJudgeRecords(data, { repoRoot, githubRepo: 'otolab/agents-ensemble', workerSessions: [`${WORKER_NAME}=1:${ACP_SESSION_ID}`], tool: 'read', deferReason: 'model_deferred' }, [], projectJudgeContext, readWorkerSessionHistory);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ inputSource: 'nested-request', provenance: { sessionFile: path, sessionId: ACP_SESSION_ID, requestId }, input: { nested: true, operation: { input: { path: 'file.txt' } } } });
+    expect(await readFile(path, 'utf8')).toBe(transcript);
+    expect(await readFile(log, 'utf8')).toBe(review);
   });
 
   it('reads builtin Pi transcripts from the repo and worker scoped user path', async () => {
