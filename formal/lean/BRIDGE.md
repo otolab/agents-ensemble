@@ -347,7 +347,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-5：interrupt 復元は廃止、部分入力の組立境界は維持
 
-`TypedRestore.lean` は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。`TypedRestoreChecks.lean` は有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。
+[`TypedRestore.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる。
 
 interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 restart 復元は対象外。#1174 で必要な保存元・freshness・各 owner の実 commit と部分失敗の設計を別途確認する。
 
