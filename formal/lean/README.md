@@ -113,7 +113,17 @@
 | [`Ensemble/AssistantIO/Proof.lean`](Ensemble/AssistantIO/Proof.lean) | 具体モデル上の性質の証明 |
 | [`Ensemble/AssistantIO/Example.lean`](Ensemble/AssistantIO/Example.lean) | 同じモデルの有限履歴と公理出力 |
 
-独立した外形は未分離で、Proof は子による詳細化ではない。`AssistantIngest` は Model の投稿表現と `resolve` を再利用するが、両遷移の組み立ては証明しない。実保存・通知・実行層との接続も未証明。範囲は [上部スライスの読み方](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
+独立した外形は未分離で、Proof は子による詳細化ではない。実保存・通知・実行層との接続も未証明。範囲は [上部スライスの読み方](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
+
+### 上部の具体設計モデル：assistant の取込み（#1220）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/AssistantIngest/Model.lean`](Ensemble/AssistantIngest/Model.lean) | 具体操作と性質が混在するモデル。独立外形は未分離 |
+| [`Ensemble/AssistantIngest/Proof.lean`](Ensemble/AssistantIngest/Proof.lean) | モデル上の4定理の証明であり、子による詳細化ではない |
+| [`Ensemble/AssistantIngest/Example.lean`](Ensemble/AssistantIngest/Example.lean) | 51 guard の有限例と、4定理の公理依存の出力。公理集合の機械的ゲートではない |
+
+AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`resolve` と derive された `BEq Post` を再利用するが、型だけの共有でも遷移の組み立てでもない。両モデルの `posts` は別 view であり同一スレッドの接続は未証明。実保存・実行層への適合も未証明。詳細は [上部スライス](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220)。
 
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
@@ -129,8 +139,7 @@
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
 | `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
-| `AgentSession.lean` / `AgentSessionChecks.lean` | session の送信・蓄積・取得・再開の理想モデルと有限例 | 後 | #1213 |
-| `AssistantIngest.lean` / `AssistantIngestProof.lean` / `AssistantIngestChecks.lean` | 報告の取込み計画・保存確認と ack の性質・証明と有限例 | 後 | #1220 |
+| `AgentSession.lean` / `AgentSessionChecks.lean` | Agent に求める session の具体モデル。Checks は一般定理と有限例が混在。`PromptHistorySpec` は `AgentBoundary.PromptSpec` に依存し、外部 Agent 側か Ensemble 側か所属未決。Boundary / Pi 段で配置を検討 | 後 | #1213 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |

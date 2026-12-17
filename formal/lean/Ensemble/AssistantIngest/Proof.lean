@@ -1,4 +1,4 @@
-import Ensemble.Flow.AssistantIngest
+import Ensemble.AssistantIngest.Model
 
 /-! # 取込みと ack の性質の証明 -/
 namespace Ensemble.Flow.AssistantIngest

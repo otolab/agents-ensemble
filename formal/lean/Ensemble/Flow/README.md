@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery、AssistantIO は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery、AssistantIO、AssistantIngest は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -14,13 +14,15 @@
 
 retry と compaction は確定列を消さずに model context を変えられる。保存要約は message 列とは別に保持する。理想モデルでは、列からの項目・編集・要約はそれぞれ確定記録を参照し、system prompt 等の外部項目は区別する。context の各項目の取得 API や、全 message を model に必ず渡す規則は定めない。[有限例](AgentSessionChecks.lean)は通常の送信から取得・再開までを一続きで示し、停止と context の差も検査する。`abortKeepsMessages` / `rejectKeepsMessages` は理想の一段での保持、`readAfterResume` は同じ選択を完全に読める場合の帰結である。
 
+この具体モデルの所属は外部 Agent 側か Ensemble 側か未決であり、Boundary / Pi 段で配置を検討する。Checks には一般定理と有限例が混在する。
+
 これは実装全経路や物理的な durability の証明ではない。理想モデルの段階を現実に常に識別できること、未保存なら未処理であること、厳密な重複排除や再送方法は要求しない。現実の障害と Pi の限定的な根拠は [対応表](../../BRIDGE.md#agent-session-の履歴1213) に分ける。
 
 ## assistant の入出力（#1220）
 
 [`AssistantIO/Model.lean`](../AssistantIO/Model.lean)、[`Proof.lean`](../AssistantIO/Proof.lean)、[`Example.lean`](../AssistantIO/Example.lean) は、thread ID の通知・本文再読、operator 候補優先、Agent の直列送信、OQ の直接参照、conductor 送信の attempt と結果を表す。Model は具体 `advance` とそれに依存する性質を含み、独立外形は未分離。Proof はこのモデル上の性質で、子による詳細化ではない。結果未記録と unknown を分け、保存失敗と送信 retry を混同しない。有限例はモデル内の経路であり、実際の保存・通知・送信の保証ではない。
 
-[`AssistantIngest.lean`](AssistantIngest.lean) は AssistantIO の投稿表現と `resolve` を再利用する。型だけの共有ではなく、両モデルの遷移の組み立てを証明するものでもない。[`AssistantIngestProof.lean`](AssistantIngestProof.lean)、[`AssistantIngestChecks.lean`](AssistantIngestChecks.lean) とともに、単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
+[`AssistantIngest/Model.lean`](../AssistantIngest/Model.lean) は上部の具体操作と性質を含み、独立外形は未分離。[`Proof.lean`](../AssistantIngest/Proof.lean) はモデル上の性質で子による詳細化ではなく、[`Example.lean`](../AssistantIngest/Example.lean) は有限例と4定理の公理依存の出力（公理集合の機械的ゲートではない）を含む。AssistantIO の子ではなく兄弟位置に置き、投稿表現と `resolve`、derive された `BEq Post` を再利用する。型だけの共有ではなく、両モデルの遷移の組み立てを証明するものでもない。両 view の `posts` が同一スレッドを表す接続も未証明。3ファイルは、単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
 
 ## スレッドを介した対話（#1188 草案）
 
