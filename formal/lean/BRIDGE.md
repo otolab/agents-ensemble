@@ -9,7 +9,7 @@
 
 | 部分 | 記述と示したこと | 限界 |
 |---|---|---|
-| Agent | [外形](Agent/Prompt/Interface.lean)は、正常成功の今回入力と提供された実際の最終応答が、開始前の列を prefix とする同じ論理列に順に記録されることを要求する。[例](Agent/Prompt/Example.lean)は充足可能性を示す。 | 選んだ成功時の記録部分のみを抽出し、#1210 全体の仕様との形式的な含意、実 Agent の適合、今回応答の実観測や生成の帰属は示していない。`Attempt` や `Spec` は実 call の忠実な供給を証明しない。 |
+| Agent runtime | [外形](External/Runtime/Prompt/Interface.lean)は、正常成功の今回入力と提供された実際の最終応答が、開始前の列を prefix とする同じ論理列に順に記録されることを要求する。[例](External/Runtime/Prompt/Example.lean)は充足可能性を示す。namespace は `Agent.Prompt` のまま。 | 選んだ成功時の記録部分のみを抽出し、#1210 全体の仕様との形式的な含意、実 Agent の適合、今回応答の実観測や生成の帰属は示していない。`Attempt` や `Spec` は実 call の忠実な供給を証明しない。新しい `External.Runtime.Mock` との対応も未接続。 |
 | 親の詳細化 | [Composition](Ensemble/WatchAck/Composition.lean) は attempt ID・入力・開始前の列を相関し、Agent の記録保証を使って理想の成功遷移を導く。send 子には retry を含めるが、親は ack 中の再送要求を拒否する。`forward` は各段が理想の一段または stutter になること、`noSendDuringAck` は send 発行が不可能なことを示す。 | この配線が全 send 発行経路を覆うのはモデルの構成上の事実であり、実 runner に同じ網羅性があることを示さない。成功イベントは相関と Agent 外形を満たす場合にのみモデル化し、違反時の実行は扱わない。 |
 | ack の置き換え | [Replacement](Ensemble/WatchAck/Ack/Replacement.lean) は既存下部 `OperatorAckContract.step` の phase・input・effect を ack 外形に射影し、`input_step` で受理だけでなく遷移と effect が外形に従うことを示す。[Concrete](Ensemble/WatchAck/Concrete.lean) は下部を組み込んだ親の対応保持、許された入力への遷移可能性 `ack_enabled`、親の一段と理想への `forward`、ack 中の再送禁止を示す。 | effect の実行、report と ack 対象の実相関、非同期の結果供給、実行時到達性と公平性は示さない。1 report を固定したモデルには実 ID の供給はない。下部の TS 全般の適合を新たに証明したものでもない。 |
 

@@ -1,7 +1,7 @@
 import Ensemble.WatchAck.Interface
 import Ensemble.WatchAck.Send.Interface
 import Ensemble.WatchAck.Ack.Interface
-import Agent.Prompt.Interface
+import External.Runtime.Prompt.Interface
 
 /-! # 親の配線と安全性
 

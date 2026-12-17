@@ -1,5 +1,5 @@
 import Ensemble.WatchAck.Concrete
-import Agent.Prompt.Example
+import External.Runtime.Prompt.Example
 
 /-! # 具体例
 

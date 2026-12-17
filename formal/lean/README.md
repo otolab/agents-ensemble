@@ -54,7 +54,7 @@
 | ファイル | 役割 |
 |---|---|
 | [`ContractTypes.lean`](ContractTypes.lean) | 外形で共有する値の型 |
-| [`Agent/Prompt/Interface.lean`](Agent/Prompt/Interface.lean) / [`Example.lean`](Agent/Prompt/Example.lean) | 外部 Agent の成功時の記録保証と充足例 |
+| [`External/Runtime/Prompt/Interface.lean`](External/Runtime/Prompt/Interface.lean) / [`Example.lean`](External/Runtime/Prompt/Example.lean) | 外部 runtime の成功時の記録保証と充足例。namespace は `Agent.Prompt` のまま |
 | [`Ensemble/WatchAck/Interface.lean`](Ensemble/WatchAck/Interface.lean) | 独立した親の理想外形 |
 | [`Send/Interface.lean`](Ensemble/WatchAck/Send/Interface.lean) / [`Ack/Interface.lean`](Ensemble/WatchAck/Ack/Interface.lean) | 子の外形 |
 | [`Composition.lean`](Ensemble/WatchAck/Composition.lean) | 親の配線と理想への詳細化 |
