@@ -18,6 +18,7 @@
 | Pi conductor の初回セットアップ・認証 | [pi-conductor-setup.md](pi-conductor-setup.md) | backend、resource root、provider login、復旧の利用者向け正本。全体設定は [settings.md](settings.md)、resource の詳細は [config.md](config.md) |
 | 認証トークンの全体解決 | [settings.md](settings.md) | Pi の利用者向け導線は [pi-conductor-setup.md](pi-conductor-setup.md)、`config.yaml` の認証関連キーは [config.md](config.md) |
 | builtin Pi worker sandbox の限界 | [builtin-pi-worker-security-limits.md](builtin-pi-worker-security-limits.md) | 対象・設定・未検証事項 |
+| conductor メッセージの基本経路 | [conductor-message-flow.md](conductor-message-flow.md) | ソースから Agent 入力までの流れと判断への入口 |
 | conductor dispatch lifecycle | [conductor-dispatch-lifecycle.md](conductor-dispatch-lifecycle.md) | 状態の正本、現行遷移、関数対応、利用者保証、transition core / 実行層、conductor–operator event contract |
 | conductor send の再接続・失敗後の recovery 設計 | [conductor-auth-reconnect.md](conductor-auth-reconnect.md) | 認証設定そのものの正本ではない |
 | 現行の技術構成 | [architecture.md](architecture.md) | 判断の履歴は ADR |
@@ -62,6 +63,7 @@
 |------|------|
 | [architecture.md](architecture.md) | operator-agent、Cursor SDK / Pi conductor、ACP worker の現行技術アーキテクチャ |
 | [pi-codemode.md](pi-codemode.md) | 固定版 Pi の codemode の実行・観測境界と ensemble の利用構成 |
+| [conductor-message-flow.md](conductor-message-flow.md) | 情報の発生から conductor Agent に渡すまでの基本経路 |
 | [conductor-dispatch-lifecycle.md](conductor-dispatch-lifecycle.md) | conductor dispatch の状態所有者・関数対応・利用者保証・core / execution 境界 |
 | [contract-layers.md](contract-layers.md) | 契約ベースの三層（上部・下部・中間）による形式化とリファクタリングの方法論 |
 | [elements.md](elements.md) | skill、worker、profile、Issue、PR などの構成要素 |

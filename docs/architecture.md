@@ -481,6 +481,8 @@ worker / harness ──enqueue──►─────────────�
                                               conductor.agent.send
 ```
 
+ソースごとの生成・保持から Agent への送信までの詳細は [conductor メッセージの基本経路](conductor-message-flow.md) を参照する。
+
 - `WorkerSession` / `ConductorSession` が対。worker 由来・operator 由来のイベントは **1 本の列** に集約し、[ADR 0014](adr/0014-conductor-dispatch-batch-coalescing.md) に従い **1 束 = 1 `agent.send`**（束は 1 件のこともある。新規セッションの初回のみ system + ブリーフィング）
 - **resume の初回 dispatch**: backend の `resume(conductorAgentId)` が conductor transcript を復元するため、`--continue` / `--resume` では新規セッション用の initial send を行わない。Pi は毎回 compiled `systemPrompt` を再コンパイルして native system prompt に設定する。`WorkerSession` の attach 中に到着した `permission.pending` や `worker.completed` は `SessionEventQueue` に残り、復元後の最初のイベント束として SessionDriver が dispatch する。SessionResumeStore に driver のターン状態は保存せず、再起動時のカウンタは 0 から始める。
 - **conductor dispatch lifecycle と失敗後の recovery**: Issue の `SessionEventQueue` / selector と operator-agent の `OperatorDispatchQueue` / selector は分けたまま、各 workflow の priority・batching・hold・watch report retry を維持する。両者は `ConductorDispatchLifecycle` を共有し、send / reconnect の単一 lease、availability、settle、未確定結果後の operator confirmation を管理する。auth / transport error は同じ agent ID の reconnect を一度試すが、失敗した event batch は自動再送しない。shutdown signal は初回 `initialPrompt` を含む send の driver 待機を中断する。Issue Driver は lease 後の同期 callback による shutdown 再入を send 前に再確認しないため、その lease は送信開始へ進みうる。send 自体が後から settle しても、再接続や後続 dispatch は始めない。shutdown 中に resume が遅れて完了した場合は新 handle を install せず close する。`send()` reject は outcome unknown とし、raw error を保持せず agent を unavailable にする。後続 queue は `/recovery continue` まで dispatch しない。

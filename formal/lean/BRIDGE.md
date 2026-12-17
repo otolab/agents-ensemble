@@ -668,7 +668,9 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 ### reconnect（#1055）
 
-【旧比較の決定と見直し】この節の旧 Boolean lifecycle は現在の正規三状態を保証しない。reconnect と attention（confirmation gate）の独立、失敗 prompt の非再送は、ADR 0072 と上部 `ReleaseIndependent` に照らした**現行の決定の記録**であり、将来の意図を固定するものではない。独立性は [#1057](https://github.com/otolab/agents-ensemble/issues/1057) で見直しを議論中である。オペレータの方向は、`/reconnect` 成功時に失敗 batch を再送し、`/recovery continue` との二重操作をなくすこと。今回の局所契約・guard はその新しい方向を実装・決定したものではなく、見直し中の現行決定に対応する。
+【現行挙動と判断の区別】この節は旧 Boolean lifecycle の比較であり、現在の正規三状態を保証しない。現行 TS と旧 reconnect の局所モデルでは reconnect と attention（confirmation gate）は独立し、reconnect 自体は失敗 prompt を再送しない。条件を満たす batch 相関付き reconnect の下部モデルは、対象 recovery stop を解除しても attention を維持する（[#1118 の下部形状](#1118-の下部形状と未接続)）。これは runtime の一般的な到達性や再送経路の実装を示さない。
+
+一方、[ADR 0098](../../docs/adr/0098-reconnect-batch-recovery.md) は通常 batch の相関済み reconnect 後の復旧送信を定め、[DispatchRecovery 上部規則](Ensemble/DispatchRecovery/Interface.lean)は条件を記す。旧判断と衝突する範囲の優先関係は [#1117 の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7533661978)を参照する。ADR の Status、判断の効力、下部の局所例と runtime の実装状況を同一視しない。上部・下部の一般的な接続や runtime 適合は未証明。
 
 【上部仕様】先に照らしたのは `ReconnectRestoresAvailability`（成功した結果の**直後**に available）、`ReconnectResumes`（成功後、dispatch まで継続 eligibility と scheduler 弱公平性を仮定した無限実行の進行性）、`ReleaseIndependent` の reconnect 要求による hold・attention 保持と他の解除操作による lease・pending reconnect 保持である。成功自体、成功後の availability の永続、他 gate の解除、send 完了や配送は含まない。
 
