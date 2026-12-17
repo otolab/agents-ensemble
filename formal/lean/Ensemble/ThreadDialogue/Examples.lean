@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogue
+import Ensemble.ThreadDialogue.Model
 
 /-! # 対話の上部契約を確かめる有限履歴
 

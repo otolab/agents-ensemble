@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogue
+import Ensemble.ThreadDialogue.Model
 
 /-! # 独立した二つの Agent と外部の共有スレッド（#1188 草案）
 

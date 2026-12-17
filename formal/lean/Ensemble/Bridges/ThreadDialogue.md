@@ -1,6 +1,6 @@
 # スレッドを介した対話と下部の接点（#1188・#1205）
 
-上部 [`ThreadDialogue.lean`](../Flow/ThreadDialogue.lean) は共有スレッドの意味上の view、[`ThreadDialogueAgents.lean`](../Flow/ThreadDialogueAgents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
+上部 [`ThreadDialogue/Model.lean`](../ThreadDialogue/Model.lean) は共有スレッドの具体 view と性質を含み独立外形は未分離、[`ThreadDialogue/Agents.lean`](../ThreadDialogue/Agents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
 
 ```text
 user ⇄ [operator: LLM + harness] ⇄ 共有スレッド ⇄ [assistant: LLM + harness]
