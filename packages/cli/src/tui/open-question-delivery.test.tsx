@@ -174,20 +174,21 @@ it.each(['pane', 'stream'] as const)('delivers TUI answers once through the %s h
   }
 }, 30_000);
 
-it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core and the %s TUI', async (layout) => {
+it.each(['pane', 'stream'] as const)('shows measured conductor and worker totals through core and the %s TUI', async (layout) => {
   tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-worker-usage-'));
   vi.stubEnv('HOME', tempRoot);
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
   vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
   let tools: ConductorAgentCreateOptions['customTools'];
-  mocks.send.mockReset().mockResolvedValue({ runId: 'run', status: 'finished', result: 'done' });
+  mocks.send.mockReset().mockResolvedValue({ runId: 'run', status: 'finished', result: 'done', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 500, cacheWriteTokens: 20 } });
   mocks.close.mockReset().mockResolvedValue(undefined);
   mocks.resume.mockReset().mockImplementation(async (options) => {
     tools = options.customTools;
     return { agentId: 'usage-test', send: mocks.send, close: mocks.close, getUsage: vi.fn().mockResolvedValue({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }) };
   });
   const host = createIssueSessionTuiHost(undefined, { env: { ENSEMBLE_TUI_LAYOUT: layout } });
+  const viewModel = (mocks.element!.props as { viewModel: TuiViewModel }).viewModel;
   const logger = new SessionLogger({ issueUrl, repoRoot: tempRoot });
   logger.subscribe(host.telemetrySink);
   logger.subscribe(createSessionDisplaySink({ backend: host.displayBackend }));
@@ -203,6 +204,7 @@ it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core 
     promptSession: vi.fn(async (_id: string, prompt: string) => {
       if (prompt === 'estimated') return { stopReason: 'end_turn', responseText: 'estimated response' };
       if (prompt === 'measured') return { stopReason: 'end_turn', usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 999 } };
+      if (prompt === 'invalid') return { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: -1 } };
       return { stopReason: 'end_turn', usage: { inputTokens: 12000, outputTokens: 0 } };
     }),
     cancelSession: vi.fn(), close: vi.fn().mockResolvedValue(undefined),
@@ -218,11 +220,37 @@ it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core 
   });
   try {
     await vi.waitFor(() => { expect(api).toBeDefined(); expect(tools).toBeDefined(); });
+    await vi.waitFor(() => expect(tui.lastFrame()).toMatch(/conductor:.*in 620 \/ out 10/));
     await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'estimated' });
     await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12k / out 0'));
     await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'measured' });
-    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12.3k / out 50'));
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 13.3k / out 50'));
     expect(tui.lastFrame()).not.toContain('999');
+    const expectWorkerUsageHidden = (outputTokens: number) => {
+      expect(viewModel.getSnapshot().displayState.workers.impl?.tokenTotals).toEqual({ inputTokens: null, outputTokens });
+      const workerRow = (tui.lastFrame() ?? '').split('\n').find((line) => line.includes('impl (implementer)'));
+      expect(workerRow).toBeDefined();
+      expect(workerRow).not.toMatch(/in \S+ \/ out|\?/);
+    };
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'invalid' });
+    await vi.waitFor(() => expectWorkerUsageHidden(51));
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'measured' });
+    await vi.waitFor(() => expectWorkerUsageHidden(101));
+
+    mocks.send.mockResolvedValue({ runId: 'invalid-conductor', status: 'finished', result: 'done', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, cacheReadTokens: -1 } });
+    api!.submit('invalidate conductor usage');
+    await vi.waitFor(() => expect(viewModel.getSnapshot().displayState.workers.conductor?.tokenTotals?.inputTokens).toBeNull());
+    const afterInvalid = viewModel.getSnapshot().displayState.workers.conductor!.tokenTotals!.outputTokens!;
+    const expectConductorUsageHidden = () => {
+      const row = (tui.lastFrame() ?? '').split('\n').find((line) => line.includes('conductor:'));
+      expect(row).toBeDefined();
+      expect(row).not.toMatch(/in \S+ \/ out|\?/);
+    };
+    await vi.waitFor(expectConductorUsageHidden);
+    mocks.send.mockResolvedValue({ runId: 'valid-conductor', status: 'finished', result: 'done', usage: { inputTokens: 1, outputTokens: 10, totalTokens: 11 } });
+    api!.submit('valid conductor usage');
+    await vi.waitFor(() => expect(viewModel.getSnapshot().displayState.workers.conductor?.tokenTotals).toEqual({ inputTokens: null, outputTokens: afterInvalid + 10 }));
+    await vi.waitFor(expectConductorUsageHidden);
   } finally {
     api?.submit('/exit');
     await session;

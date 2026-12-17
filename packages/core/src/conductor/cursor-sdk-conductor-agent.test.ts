@@ -19,6 +19,7 @@ vi.mock('@cursor/sdk', () => ({
 }));
 
 import { CursorSdkConductorAgent } from './cursor-sdk-conductor-agent.js';
+import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
 
 describe('CursorSdkConductorAgent', () => {
   beforeEach(() => {
@@ -454,6 +455,18 @@ describe('CursorSdkConductorAgent', () => {
         },
       }),
     );
+  });
+
+  it.each([null, 'invalid', -1, NaN, Infinity])('validates Cursor usage for display: %s', async (cacheReadTokens) => {
+    const agent = { agentId: 'agent-1', send, reload: vi.fn(), getUsage: vi.fn(), [Symbol.asyncDispose]: vi.fn() };
+    createAgent.mockResolvedValue(agent);
+    send.mockResolvedValue({ id: 'run', wait, usage: undefined });
+    wait.mockResolvedValue({ status: 'finished', result: 'done', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5, cacheReadTokens } });
+    const conductor = await CursorSdkConductorAgent.create({ cwd: '/repo', systemPrompt: 'system', modelId: 'model-1' });
+    const result = await conductor.send('test');
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({ runId: result.runId, status: result.status, usage: result.usage });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: 3 });
   });
 
   it('cancels the active Cursor run', async () => {

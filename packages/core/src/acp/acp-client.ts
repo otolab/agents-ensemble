@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
+import { setDisplayUsageValidity, validateDisplayUsage } from '../usage/display-usage-validation.js';
 import type { AcpProcessDiagnostic, AcpProcessObserver } from './acp-process-diagnostics.js';
 import { JsonRpcPeer, JsonRpcTransportError } from './json-rpc-peer.js';
 import type { JsonRpcNotification, JsonRpcRequest } from './json-rpc.js';
@@ -402,7 +403,7 @@ function errorMessage(error: unknown): string {
 
 function normalizeAcpUsage(usage: AcpWireUsage): LlmUsageSnapshot {
   const piAcp = normalizePiAcpUsageMetadata(usage._meta);
-  return {
+  const normalized: LlmUsageSnapshot = {
     ...(piAcp ? { piAcp } : {}),
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
@@ -419,6 +420,13 @@ function normalizeAcpUsage(usage: AcpWireUsage): LlmUsageSnapshot {
       ? { reasoningTokens: usage.thoughtTokens }
       : {}),
   };
+  setDisplayUsageValidity(normalized, validateDisplayUsage({
+    input: usage.inputTokens,
+    output: usage.outputTokens,
+    cacheRead: usage.cachedReadTokens,
+    cacheWrite: usage.cachedWriteTokens,
+  }));
+  return normalized;
 }
 
 function normalizePiAcpUsageMetadata(meta: unknown): LlmUsageSnapshot['piAcp'] {

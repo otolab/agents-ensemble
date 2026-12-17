@@ -134,6 +134,25 @@ describe('AcpClient', () => {
     await client.close();
   });
 
+  it.each([null, 'bad'])('retains invalid wire cache validity without adding it to recorded usage: %s', async (bad) => {
+    const streams = createInProcessStreamPair();
+    startFakeAcpServer({
+      readable: streams.serverReadable, writable: streams.serverWritable,
+      onPrompt: () => ({ stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 3, cachedReadTokens: bad as unknown as number } }),
+    });
+    const client = AcpClient.create({ readable: streams.clientReadable, writable: streams.clientWritable });
+    await client.connect();
+    const session = await client.newSession('/tmp');
+    const result = await client.prompt(session, 'hello');
+    expect(result.usage).toEqual({ inputTokens: 2, outputTokens: 3 });
+    const tracker = new SessionUsageTracker();
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: result });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } } });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: null, outputTokens: 4 });
+    expect(tracker.getSessionSummary().byAgent.workers.a?.tokens).toMatchObject({ inputTokens: 3, outputTokens: 4 });
+    await client.close();
+  });
+
   it.each([
     null, [], 'bad', {}, { piAcp: null }, { piAcp: [] },
     { piAcp: { usageComplete: true, measuredMessages: 1, unmeasuredMessages: 1 } },

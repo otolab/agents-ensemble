@@ -1,6 +1,7 @@
 import type { PromptResult } from '../acp/types.js';
 import type { ConductorTokenUsage } from '../conductor/conductor-agent.js';
 import { estimateTokenUsageFromText } from './estimate-token-usage.js';
+import { getDisplayUsageValidity, validateDisplayUsage, type DisplayUsageValidity } from './display-usage-validation.js';
 import type {
   LlmTokenCounts,
   LlmUsageRecord,
@@ -24,6 +25,7 @@ let roundCounter = 0;
 
 export class SessionUsageTracker {
   private readonly rounds: SessionUsageRound[] = [];
+  private readonly displayValidity = new WeakMap<SessionUsageRound, DisplayUsageValidity>();
   private readonly contextLimitTokens?: number;
   private readonly trackCompactions: boolean;
   private compactionCount = 0;
@@ -55,6 +57,7 @@ export class SessionUsageTracker {
       usage,
       recordedAt: Date.now(),
     };
+    if (input.usage) this.displayValidity.set(round, displayValidityFor(input.usage));
     this.rounds.push(round);
     return round;
   }
@@ -84,6 +87,9 @@ export class SessionUsageTracker {
       usage,
       recordedAt: Date.now(),
     };
+    if (input.promptResult.usage != null) {
+      this.displayValidity.set(round, displayValidityFor(input.promptResult.usage));
+    }
     this.rounds.push(round);
     return round;
   }
@@ -143,25 +149,36 @@ export class SessionUsageTracker {
     };
   }
 
-  /** ACP-only worker totals for the current run; a missing counter makes that total unknown. */
+  /** ACP-only worker totals for display in the current run. */
   getWorkerAcpTokenTotals(name: string): { inputTokens: number | null; outputTokens: number | null } | null {
-    const records = this.rounds.flatMap((round) =>
-      round.agentKind === 'worker' && round.agentName === name && round.usage?.source === 'acp'
-        ? [round.usage]
-        : [],
-    );
-    if (records.length === 0) return null;
+    return this.getDisplayTokenTotals((round) =>
+      round.agentKind === 'worker' && round.agentName === name && round.usage?.source === 'acp');
+  }
 
-    const sum = (key: 'inputTokens' | 'outputTokens'): number | null => {
-      let total = 0;
-      for (const record of records) {
-        const value = record[key];
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
-        total += value;
-      }
-      return Number.isFinite(total) ? total : null;
+  /** SDK-only conductor totals for display in the current run. */
+  getConductorSdkTokenTotals(): { inputTokens: number | null; outputTokens: number | null } | null {
+    return this.getDisplayTokenTotals((round) => round.agentKind === 'conductor' && round.usage?.source === 'sdk');
+  }
+
+  private getDisplayTokenTotals(filter: (round: SessionUsageRound) => boolean): { inputTokens: number | null; outputTokens: number | null } | null {
+    const rounds = this.rounds.filter(filter);
+    if (rounds.length === 0) return null;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let inputValid = true;
+    let outputValid = true;
+    for (const round of rounds) {
+      const usage = round.usage!;
+      const validity = this.displayValidity.get(round)!;
+      inputValid &&= validity.input;
+      outputValid &&= validity.output;
+      if (validity.input) inputTokens += usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+      if (validity.output) outputTokens += usage.outputTokens;
+    }
+    return {
+      inputTokens: inputValid && Number.isFinite(inputTokens) ? inputTokens : null,
+      outputTokens: outputValid && Number.isFinite(outputTokens) ? outputTokens : null,
     };
-    return { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens') };
   }
 
   /** Copy the recorded rounds into source/model groups without retaining tracker references. */
@@ -238,6 +255,18 @@ export class SessionUsageTracker {
       percent,
     };
   }
+}
+
+function displayValidityFor(usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }): DisplayUsageValidity {
+  const raw = getDisplayUsageValidity(usage);
+  const normalized = validateDisplayUsage({
+    input: usage.inputTokens, output: usage.outputTokens,
+    cacheRead: usage.cacheReadTokens, cacheWrite: usage.cacheWriteTokens,
+  });
+  return {
+    input: normalized.input && (raw?.input ?? true),
+    output: normalized.output && (raw?.output ?? true),
+  };
 }
 
 function summarizeCacheStats(

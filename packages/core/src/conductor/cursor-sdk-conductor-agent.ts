@@ -28,6 +28,7 @@ import { formatConductorToolName } from './conductor-tool-name.js';
 import { toSdkCustomTools } from './conductor-tool-sdk-adapter.js';
 import { resolveConductorModelId } from './resolve-conductor-model-id.js';
 import { resolveMcpServerConfigMapPlaceholders } from '../mcp/load-mcp-config.js';
+import { setDisplayUsageValidity, validateDisplayUsage } from '../usage/display-usage-validation.js';
 
 /** Cursor built-in tools that can directly inspect or modify a repository. */
 const CURSOR_CODING_TOOLS: ToolName[] = [
@@ -353,7 +354,7 @@ function toConductorTokenUsage(usage: {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 }): ConductorTokenUsage {
-  return {
+  const result: ConductorTokenUsage = {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     totalTokens: usage.totalTokens,
@@ -361,4 +362,9 @@ function toConductorTokenUsage(usage: {
     cacheReadTokens: usage.cacheReadTokens,
     cacheWriteTokens: usage.cacheWriteTokens,
   };
+  setDisplayUsageValidity(result, validateDisplayUsage({
+    input: usage.inputTokens, output: usage.outputTokens,
+    cacheRead: usage.cacheReadTokens, cacheWrite: usage.cacheWriteTokens,
+  }));
+  return result;
 }

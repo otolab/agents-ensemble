@@ -1663,26 +1663,68 @@ describe('IssueSessionTui', () => {
     expect(frame).toContain('impl (implementer): running (editing files)');
   });
 
-  it('right-aligns ACP totals, unknown fields and zero without affecting other rows', () => {
+  it('right-aligns ACP totals and hides unknown totals without affecting other rows', () => {
     const { lastFrame, unmount } = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
       conductor: { kind: 'conductor', status: 'idle' },
-      '日本語worker': { kind: 'implementer', status: 'running', activity: '編集中', acpTokenTotals: { inputTokens: 12345, outputTokens: 999950 } },
-      reviewer: { kind: 'reviewer', status: 'idle', acpTokenTotals: { inputTokens: null, outputTokens: 0 } },
+      '日本語worker': { kind: 'implementer', status: 'running', activity: '編集中', tokenTotals: { inputTokens: 12345, outputTokens: 999950 } },
+      reviewer: { kind: 'reviewer', status: 'idle', tokenTotals: { inputTokens: null, outputTokens: 0 } },
       sleeping: { kind: 'reviewer', status: 'sleep' },
     }} /></Box>);
     const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
     expect(rows).toHaveLength(4);
     expect(rows.find((line) => line.includes('日本語worker'))).toMatch(/in 12\.3k \/ out 1M\s*│$/);
-    expect(rows.find((line) => line.includes('reviewer: idle'))).toMatch(/in \? \/ out 0\s*│$/);
+    expect(rows.find((line) => line.includes('reviewer: idle'))).not.toMatch(/in |out |\?/);
     expect(rows.find((line) => line.includes('sleeping'))).not.toContain('in ');
     expect(rows.find((line) => line.includes('conductor'))).not.toContain('in ');
     expect(rows.every((line) => stringWidth(line) === 80)).toBe(true);
     unmount();
   });
 
+  it.each([
+    { inputTokens: null, outputTokens: 7 },
+    { inputTokens: 7, outputTokens: null },
+    { inputTokens: null, outputTokens: null },
+  ])('hides unknown conductor totals in ordinary and retry status: %j', (tokenTotals) => {
+    for (const conductorStatus of [undefined, { text: 'retrying 日本語', since: 1000 }]) {
+      const { lastFrame, unmount } = render(<Box width={40}><WorkerStatusPane now={4000} terminalColumns={40}
+        conductorStatus={conductorStatus}
+        workers={{ conductor: { kind: 'conductor', status: 'running', tokenTotals } }} /></Box>);
+      const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain('conductor:');
+      expect(rows[0]).not.toMatch(/in |out |\?/);
+      expect(stringWidth(rows[0]!)).toBe(40);
+      unmount();
+    }
+  });
+
+  it.each([undefined, 'thinking', 'retrying 日本語'])('shows conductor totals alongside status %s', (text) => {
+    const { lastFrame, unmount } = render(<Box width={80}><WorkerStatusPane now={4000} terminalColumns={80}
+      conductorStatus={text ? { text, since: 1000 } : undefined}
+      workers={{ conductor: { kind: 'conductor', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7 } } }} /></Box>);
+    const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(text ?? 'thinking');
+    if (text) expect(rows[0]).toContain('(3s)');
+    expect(rows[0]).toMatch(/in 12\.3k \/ out 7\s*│$/);
+    expect(stringWidth(rows[0]!)).toBe(80);
+    unmount();
+  });
+
+  it.each([40, 24, 12, 8, 6, 5])('keeps conductor status with usage within %i columns', (columns) => {
+    const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={4000} terminalColumns={columns}
+      conductorStatus={{ text: 'retrying 日本語の処理', since: 1000 }}
+      workers={{ conductor: { kind: 'conductor', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7 } } }} /></Box>);
+    const lines = (lastFrame() ?? '').split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines.every((line) => stringWidth(line) <= columns)).toBe(true);
+    if (columns >= 24) expect(lines[1]).toContain('in 12.3k / out 7');
+    unmount();
+  });
+
   it.each([25, 26])('right-aligns usage after truncating a wide worker name at %i columns', (columns) => {
     const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={0} terminalColumns={columns} workers={{
-      '日本語名前': { kind: 'implementer', status: 'running', acpTokenTotals: { inputTokens: 0, outputTokens: 0 } },
+      '日本語名前': { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 0, outputTokens: 0 } },
     }} /></Box>);
     const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
     expect(rows).toHaveLength(1);
@@ -1693,7 +1735,7 @@ describe('IssueSessionTui', () => {
 
   it.each([40, 24, 12, 8, 6, 5])('keeps a single worker row at %i columns when usage competes with Unicode text', (columns) => {
     const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={0} terminalColumns={columns} workers={{
-      '長い名前のworker': { kind: 'implementer', status: 'running', activity: '編集中の作業', acpTokenTotals: { inputTokens: 12300, outputTokens: 456 } },
+      '長い名前のworker': { kind: 'implementer', status: 'running', activity: '編集中の作業', tokenTotals: { inputTokens: 12300, outputTokens: 456 } },
     }} /></Box>);
     const frame = lastFrame() ?? '';
     const lines = frame.split('\n');

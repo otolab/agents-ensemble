@@ -308,8 +308,7 @@ function fitWorkerStatusLine(
   return `${fittedLine}${' '.repeat(Math.max(0, width - fittedWidth))}`;
 }
 
-function formatWorkerTokenCount(value: number | null): string {
-  if (value === null) return '?';
+function formatWorkerTokenCount(value: number): string {
   const units = ['', 'k', 'M', 'B', 'T'];
   let scaled = value;
   let unit = 0;
@@ -325,17 +324,16 @@ function formatWorkerTokenCount(value: number | null): string {
   return unit === 0 ? String(scaled) : `${scaled.toFixed(1).replace(/\.0$/, '')}${units[unit]}`;
 }
 
-function fitWorkerLineWithUsage(name: string, worker: WorkerDisplayState, width: number): string {
-  if (worker.kind === 'conductor' || !worker.acpTokenTotals) {
-    return fitWorkerStatusLine(name, worker, width);
-  }
-  const usage = `in ${formatWorkerTokenCount(worker.acpTokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.acpTokenTotals.outputTokens)}`;
+function fitWorkerLineWithUsage(worker: WorkerDisplayState, width: number, fitStatus: (width: number) => string): string {
+  if (!worker.tokenTotals || worker.tokenTotals.inputTokens === null || worker.tokenTotals.outputTokens === null) return fitStatus(width);
+  const usage = `in ${formatWorkerTokenCount(worker.tokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.tokenTotals.outputTokens)}`;
   if (stringWidth(usage) > width) {
     return width <= 1 ? '…' : `…${usage.slice(-(width - 1))}`;
   }
   const leftWidth = width - stringWidth(usage);
   if (leftWidth <= 1) return `${' '.repeat(leftWidth)}${usage}`;
-  return `${fitWorkerStatusLine(name, worker, leftWidth - 1)} ${usage}`;
+  const status = fitStatus(leftWidth - 1);
+  return `${status}${' '.repeat(Math.max(0, leftWidth - 1 - stringWidth(status)))} ${usage}`;
 }
 
 function sortWorkerEntries(
@@ -399,9 +397,14 @@ export function WorkerStatusPane({
         <Text dimColor>(待機中)</Text>
       ) : (
         entries.map(([name, worker]) => (
-          <Text key={name}>{name === 'conductor' && conductorStatus
-            ? `${truncateWorkerStatusLine(`conductor: ${stripWorkerAnsiSequences(conductorStatus.text)}`, Math.max(1, statusLineWidth - ` (${Math.max(0, Math.floor((now - conductorStatus.since) / 1000))}s)`.length))} (${Math.max(0, Math.floor((now - conductorStatus.since) / 1000))}s)`
-            : fitWorkerLineWithUsage(name, worker, statusLineWidth)}</Text>
+          <Text key={name}>{fitWorkerLineWithUsage(worker, statusLineWidth, (width) => {
+            if (name !== 'conductor' || !conductorStatus) return fitWorkerStatusLine(name, worker, width);
+            const elapsed = ` (${Math.max(0, Math.floor((now - conductorStatus.since) / 1000))}s)`;
+            const label = `conductor: ${stripWorkerAnsiSequences(conductorStatus.text)}`;
+            return width > stringWidth(elapsed)
+              ? `${truncateWorkerStatusLine(label, width - stringWidth(elapsed))}${elapsed}`
+              : truncateWorkerStatusLine(`${label}${elapsed}`, width);
+          })}</Text>
         ))
       )}
     </TitledBorderPane>

@@ -362,13 +362,26 @@ describe('reduceDisplayState', () => {
       type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'harness' },
       acpTokenTotals: { inputTokens: 0, outputTokens: null },
     });
-    expect(state.workers.implementer).toMatchObject({ status: 'running', acpTokenTotals: { inputTokens: 0, outputTokens: null } });
+    expect(state.workers.implementer).toMatchObject({ status: 'running', tokenTotals: { inputTokens: 0, outputTokens: null } });
     state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'new', state: 'failed' });
     state = reduceDisplayState(state, { type: 'harness.worker.prompt.started', name: 'implementer', kind: 'implementer', workerId: 'new', source: 'conductor' });
     state = reduceDisplayState(state, { type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'conductor' }, acpTokenTotals: { inputTokens: 15, outputTokens: null } });
-    expect(state.workers.implementer).toMatchObject({ status: 'idle', acpTokenTotals: { inputTokens: 15, outputTokens: null } });
+    expect(state.workers.implementer).toMatchObject({ status: 'idle', tokenTotals: { inputTokens: 15, outputTokens: null } });
     state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'new', state: 'idle' });
-    expect(state.workers.implementer?.acpTokenTotals).toEqual({ inputTokens: 15, outputTokens: null });
+    expect(state.workers.implementer?.tokenTotals).toEqual({ inputTokens: 15, outputTokens: null });
+  });
+
+  it('updates invalidated conductor and worker totals without losing them on status changes', () => {
+    let state = reduceDisplayState(INITIAL_SESSION_DISPLAY_STATE, { type: 'conductor.send.started', sendCount: 1 });
+    state = reduceDisplayState(state, { type: 'conductor.send', sendCount: 1, runId: '1', status: 'finished', workerDispatches: 0, workerFailures: 0, sdkTokenTotals: { inputTokens: 10, outputTokens: 2 } });
+    state = reduceDisplayState(state, { type: 'conductor.send.started', sendCount: 2 });
+    expect(state.workers.conductor?.tokenTotals).toEqual({ inputTokens: 10, outputTokens: 2 });
+    state = reduceDisplayState(state, { type: 'conductor.send', sendCount: 2, runId: '2', status: 'error', workerDispatches: 0, workerFailures: 0, sdkTokenTotals: { inputTokens: null, outputTokens: 3 } });
+    expect(state.workers.conductor?.tokenTotals).toEqual({ inputTokens: null, outputTokens: 3 });
+    state = reduceDisplayState(state, { type: 'harness.session.workers', workers: [{ name: 'implementer', kind: 'implementer' }] });
+    state = reduceDisplayState(state, { type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'harness' }, acpTokenTotals: { inputTokens: 5, outputTokens: 2 } });
+    state = reduceDisplayState(state, { type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'harness' }, acpTokenTotals: { inputTokens: null, outputTokens: 2 } });
+    expect(state.workers.implementer?.tokenTotals).toEqual({ inputTokens: null, outputTokens: 2 });
   });
 
   it('keeps running across preempt cancel without completed', () => {

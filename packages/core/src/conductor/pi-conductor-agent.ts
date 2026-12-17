@@ -98,6 +98,7 @@ import {
 import { createCompactionBranchSession, disposeCompactionBranchSession } from '../pi-extensions/chunked-compaction/branch-session.js';
 import { aggregateCompactionProviderUsage } from '../pi-extensions/chunked-compaction/provider-usage.js';
 import { createWorkUnitReminderExtension, createWorkUnitReminderState, type WorkUnitReminderState } from './pi-work-unit-reminder.js';
+import { getDisplayUsageValidity, setDisplayUsageValidity, validateDisplayUsage } from '../usage/display-usage-validation.js';
 
 // The session reuses its options on in-process reconnect; release state with them.
 const workUnitReminderStates = new WeakMap<ConductorAgentCreateOptions, Map<string, WorkUnitReminderState>>();
@@ -2012,13 +2013,18 @@ function statusFromStopReason(
 }
 
 function toConductorTokenUsage(usage: AssistantMessage['usage']): ConductorTokenUsage {
-  return {
+  const result: ConductorTokenUsage = {
     inputTokens: usage.input,
     outputTokens: usage.output,
     totalTokens: usage.totalTokens,
     cacheReadTokens: usage.cacheRead,
     cacheWriteTokens: usage.cacheWrite,
   };
+  setDisplayUsageValidity(result, validateDisplayUsage({
+    input: usage.input, output: usage.output,
+    cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+  }));
+  return result;
 }
 
 function toConductorCompactionUsage(
@@ -2043,7 +2049,7 @@ function addConductorTokenUsage(
   const next = toConductorTokenUsage(usage);
   if (!current) return next;
 
-  return {
+  const result: ConductorTokenUsage = {
     inputTokens: current.inputTokens + next.inputTokens,
     outputTokens: current.outputTokens + next.outputTokens,
     totalTokens: current.totalTokens + next.totalTokens,
@@ -2052,6 +2058,13 @@ function addConductorTokenUsage(
     cacheWriteTokens:
       (current.cacheWriteTokens ?? 0) + (next.cacheWriteTokens ?? 0),
   };
+  const previousValidity = getDisplayUsageValidity(current)!;
+  const nextValidity = getDisplayUsageValidity(next)!;
+  setDisplayUsageValidity(result, {
+    input: previousValidity.input && nextValidity.input,
+    output: previousValidity.output && nextValidity.output,
+  });
+  return result;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

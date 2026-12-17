@@ -3561,8 +3561,10 @@ async function runConductorSessionWithStartupGuard(
           mode: 'conductor',
         });
       }
+      const sdkTokenTotals = sessionUsageTracker.getConductorSdkTokenTotals();
       sessionLogger.emit({
         type: 'conductor.send',
+        ...(sdkTokenTotals ? { sdkTokenTotals } : {}),
         sendCount: info.sendCount,
         runId: info.runId,
         status: info.status,
