@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery、AssistantIO、AssistantIngest と ThreadDialogue の基底・Agents 4本は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery、AssistantIO、AssistantIngest と ThreadDialogue の8本は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -28,7 +28,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ### 対象: operator-agent の構造と外部境界
 
-[`ThreadDialogue/Model.lean`](../ThreadDialogue/Model.lean) は #1187 の共有スレッドを表す具体上部 view と性質を含み、独立外形は未分離。[`Examples.lean`](../ThreadDialogue/Examples.lean) には一般定理・有限 witness・`Decidable Enabled` instance が混在する。[`ThreadDialogue/Agents.lean`](../ThreadDialogue/Agents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈の具体モデルと性質を重ねる。[`AgentsExamples.lean`](../ThreadDialogue/AgentsExamples.lean) は一般定理・有限 witness・判定 instance を含む。[`ThreadDialogueRead.lean`](ThreadDialogueRead.lean) は稼働中の operator の投稿単位の既読を重ねる。[`ThreadDialogueSync.lean`](ThreadDialogueSync.lean) は四種の同期書込みについて基底の成功遷移を再利用し、保存失敗と停止を区別する。Read・Sync の合成は未証明。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。Agents / Read / Sync は基底を再利用するが、基底の子による詳細化ではない。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は本文に Read 宣言の明示参照がないが、暗黙の効果は未検証で保持する。Agents の外部 Agent 側への所属は未決。外部 Agent 適合・下部置換・runtime 適合も未証明。conductor 内部は対象外。
+[`ThreadDialogue/Model.lean`](../ThreadDialogue/Model.lean) は #1187 の共有スレッドを表す具体上部 view と性質を含み、独立外形は未分離。[`Examples.lean`](../ThreadDialogue/Examples.lean) には一般定理・有限 witness・`Decidable Enabled` instance が混在する。[`ThreadDialogue/Agents.lean`](../ThreadDialogue/Agents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈の具体モデルと性質を重ねる。[`AgentsExamples.lean`](../ThreadDialogue/AgentsExamples.lean) は一般定理・有限 witness・判定 instance を含む。[`ThreadDialogue/Read.lean`](../ThreadDialogue/Read.lean) は稼働中の operator の投稿単位の既読を重ねる。[`ThreadDialogue/Sync.lean`](../ThreadDialogue/Sync.lean) は四種の同期書込みについて基底の成功遷移を再利用し、保存失敗と停止を区別する。Read・Sync の合成は未証明。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。Agents / Read / Sync は基底を再利用するが、基底の子による詳細化ではない。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は本文に Read 宣言の明示参照がないが、暗黙の効果は未検証で保持する。Agents の外部 Agent 側への所属は未決。外部 Agent 適合・下部置換・runtime 適合も未証明。conductor 内部は対象外。
 
 この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映し、#1188 の inq-14 で上部の日本語性質文面全体に合意を得た。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
 
@@ -45,7 +45,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 | `Agents.SendConsumesDecision` / `SuccessNeedsAttempt` | Agent 観測経路では送信が一回の LLM 呼び出しの判断を消費する。`independentContextsWitness` は出所付き通常文と構成された宛先・内容の対応を示す。元スレッドは任意であり、受領・出所照合は harness 全送信の gate ではない。成功は UDS queue 受付までで、処理完了ではない。 |
 | `UnknownIsReturned` / `UnknownDoesNotSettle` / `NoAutoReplayUnknown` | 不明観測は成功・失敗とせず異常な tool 結果を記録・返却し、不明試行の harness 自動再送を禁止する。`noAutoReplayInRun` はモデルの任意有限履歴を対象とする。`unknownThenNewCallWitness` は不明後の自動再送拒否と、新たな LLM 判断による同内容送信を対に示す。operator 相談は LLM の方針で、実行や必達を保証しない。 |
 | `Sync.Step` | 有効な四種の書込みの success は保存完了の外部観測を要して基底の成功遷移を使い、失敗・停止は view を保つ。追記 success 直後の pull は更新を観測する。基底の route / recordUnknown、Read slice や下部との合成は未証明。 |
-| `Read.ReadOnPull` | 稼働中の operator の pull は、その時点のスレッドの相手投稿を既読にする。自己投稿は未読対象外で、自己投稿は過去の相手未読を消さない。位置の保存は best effort で、記録されなければ再開後に未読が再出現しうる。`ThreadDialogueReadChecks` は保存あり・なしの経路を示す。 |
+| `Read.ReadOnPull` | 稼働中の operator の pull は、その時点のスレッドの相手投稿を既読にする。自己投稿は未読対象外で、自己投稿は過去の相手未読を消さない。位置の保存は best effort で、記録されなければ再開後に未読が再出現しうる。`ReadChecks` は保存あり・なしの経路を示す。 |
 | `RestartPreserves` | 基底 view は保存済み本体と位置を保持し、基底の一時状態を消す。`Read` slice は再開時に保存位置から稼働中の位置を復元する。`restartFacts` は一経路であり保存実装や媒体回収の保証ではない。`positionMayLag` は保存位置が遅れる基底の例。 |
 
 [inq-13 の決定](https://github.com/otolab/agents-ensemble/issues/1188#issuecomment-7690860435) により、inq-5 の「operator の判断に戻す」は強制された許可 gate ではなく、保証しない LLM 方針に変更された。`autoReplayUnknown` は不明となった同じ試行を harness が新しい LLM 呼び出しなしに送り直す**試み**を表し、この事象は拒否する。実際の試行・結果・自動操作を正しくこの事象に対応付けることは外部責務であり、具体的な試行 ID と相関は [#1193](https://github.com/otolab/agents-ensemble/issues/1193) に未接続。`send` は新しい LLM 呼び出しからの送信として区別する。本文一致や元書き込み ID による拒否、重複排除、送信前の明確な失敗時の retry 方針は定めない。`lastUnknown` は一つの結果の観測であり、保存方式・複数試行の台帳ではない。

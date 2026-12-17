@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogueRead
+import Ensemble.ThreadDialogue.Read
 import Ensemble.ThreadDialogue.Examples
 
 /-! # 稼働中既読の有限例

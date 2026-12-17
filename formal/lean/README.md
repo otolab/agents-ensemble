@@ -133,8 +133,11 @@ AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`res
 | [`Ensemble/ThreadDialogue/Examples.lean`](Ensemble/ThreadDialogue/Examples.lean) | モデル上の一般定理・有限 witness・`Decidable Enabled` instance の混在 |
 | [`Ensemble/ThreadDialogue/Agents.lean`](Ensemble/ThreadDialogue/Agents.lean) | 基底を再利用する二者の観測文脈の具体モデルと性質。所属未決 |
 | [`Ensemble/ThreadDialogue/AgentsExamples.lean`](Ensemble/ThreadDialogue/AgentsExamples.lean) | 観測モデル上の一般定理・有限 witness・判定 instance の混在 |
+| [`Ensemble/ThreadDialogue/Read.lean`](Ensemble/ThreadDialogue/Read.lean) / [`ReadChecks.lean`](Ensemble/ThreadDialogue/ReadChecks.lean) | operator の投稿単位の既読、best effort の保存・再開と有限例・判定 instance |
+| [`Ensemble/ThreadDialogue/Sync.lean`](Ensemble/ThreadDialogue/Sync.lean) | 既存成功遷移を再利用する同期保存の上部 slice・有限例 |
+| [`Ensemble/ThreadDialogue/Axioms.lean`](Ensemble/ThreadDialogue/Axioms.lean) | 基底42定理・Agents 4定理の公理出力。通常入口・Lean CI では個別実行しない |
 
-Agents・Read・Sync は基底モデルを再利用するが、基底の子による詳細化ではない。Read / ReadChecks / Sync / Axioms はまだ `Flow/` にあり、Agents の外部 Agent 側への所属は未決。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は明示的な Read 宣言の参照がないが、暗黙の効果は未検証で保持している。Read / Sync の合成、外部 Agent 適合・下部置換・runtime 適合は未証明。詳細は [上部スライス](Ensemble/Flow/README.md#スレッドを介した対話1188-草案) と [静的対応](Ensemble/Bridges/ThreadDialogue.md)。
+Agents・Read・Sync は基底モデルを再利用するが、基底の子による詳細化ではない。Agents の外部 Agent 側への所属は未決。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は明示的な Read 宣言の参照がないが、暗黙の効果は未検証で保持している。Read / Sync の合成、外部 Agent 適合・下部置換・runtime 適合は未証明。詳細は [上部スライス](Ensemble/Flow/README.md#スレッドを介した対話1188-草案) と [静的対応](Ensemble/Bridges/ThreadDialogue.md)。
 
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
@@ -153,9 +156,6 @@ Agents・Read・Sync は基底モデルを再利用するが、基底の子に�
 | `AgentSession.lean` / `AgentSessionChecks.lean` | Agent に求める session の具体モデル。Checks は一般定理と有限例が混在。`PromptHistorySpec` は `AgentBoundary.PromptSpec` に依存し、外部 Agent 側か Ensemble 側か所属未決。Boundary / Pi 段で配置を検討 | 後 | #1213 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |
-| `ThreadDialogueRead.lean` / `ThreadDialogueReadChecks.lean` | operator の投稿単位の既読、best effort の保存・再開と有限例 | 後 | #1205 |
-| `ThreadDialogueSync.lean` | 既存成功遷移を再利用する同期保存の上部 slice・有限例 | 後 | #1205 |
-| `ThreadDialogueAxioms.lean` | 基底42定理・Agents 4定理の公理出力。通常入口・Lean CI では個別実行しない | 後 | #1188 |
 | `ItemObservationAxioms.lean` | 上の20定理の公理出力。通常入口・Lean CI では個別実行しない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |

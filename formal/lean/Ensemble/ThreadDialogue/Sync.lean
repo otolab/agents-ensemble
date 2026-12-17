@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogueRead
+import Ensemble.ThreadDialogue.Read
 import Ensemble.ThreadDialogue.Examples
 
 /-! # 同期書込みの上部 slice（#1205）
