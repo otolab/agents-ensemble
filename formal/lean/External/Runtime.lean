@@ -10,9 +10,12 @@ namespace External.Runtime
 
 /-- 任意の runtime の振る舞いと、その仮定の置き場。仮定の内容は未形式化。 -/
 structure Mock where
-  /-- runtime の振る舞い。内容は未形式化。 -/
+  /-- send、ターンの記録、resume に関わる runtime の振る舞いの型。内容は未形式化。 -/
   Behavior : Type
-  /-- 振る舞いに求める仮定の置き場。 -/
+  /--
+  上記の send の終了または失敗、成功ターンの記録、resume の復元または失敗という
+  ADR の runtime 仮定を置くための述語。具体的な命題としてはまだ書かれていない。
+  -/
   assumptions : Behavior → Prop
 
 end External.Runtime

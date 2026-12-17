@@ -7,9 +7,12 @@ namespace External.Storage
 
 /-- 保存の振る舞いと、それに求める仮定の置き場。 -/
 structure Mock where
-  /-- OS・FS の振る舞い。内容は未形式化。 -/
+  /-- 記録の保存・更新・読取に関わる OS・FS の振る舞いの型。内容は未形式化。 -/
   Behavior : Type
-  /-- 保存に求める仮定の置き場。 -/
+  /--
+  保存済み記録の停止後の可読性と、更新が前か後のどちらかで残るという ADR の仮定を
+  置くための述語。具体的な命題としてはまだ書かれていない。
+  -/
   assumptions : Behavior → Prop
 
 end External.Storage

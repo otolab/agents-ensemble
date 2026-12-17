@@ -7,9 +7,12 @@ namespace External.TargetAndEnvironment
 
 /-- 対象・設定・資格情報と、それらへの仮定の置き場。 -/
 structure Mock where
-  /-- 外部の対象と環境。内容は未形式化。 -/
+  /-- Issue・PR または workspace、および設定・資格情報に関わる外部の状況の型。 -/
   Behavior : Type
-  /-- 対象と環境に求める仮定の置き場。 -/
+  /--
+  対象と、用意された設定・資格情報が場の作成時に使えるという ADR の仮定を置くための
+  述語。具体的な命題としてはまだ書かれていない。
+  -/
   assumptions : Behavior → Prop
 
 end External.TargetAndEnvironment
