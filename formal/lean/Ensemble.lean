@@ -8,7 +8,7 @@ import Ensemble.Flow.ThreadDialogueReadChecks
 import Ensemble.Flow.ThreadDialogueSync
 import Ensemble.Flow.ThreadDialogueAgentExamples
 import Ensemble.AssistantIO.Example
-import Ensemble.Flow.AssistantIngestChecks
+import Ensemble.AssistantIngest.Example
 import Ensemble.Flow.ItemObservationExamples
 import Ensemble.Flow.BatchRecoveryExamples
 import Ensemble.DispatchRecovery.Interface
