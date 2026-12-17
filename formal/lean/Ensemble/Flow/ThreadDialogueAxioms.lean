@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogueExamples
+import Ensemble.ThreadDialogue.Examples
 import Ensemble.Flow.ThreadDialogueAgentExamples
 
 /-! # 対話の例と局所性質の公理確認 -/

@@ -1,5 +1,5 @@
 import Ensemble.Flow.ThreadDialogueAgents
-import Ensemble.Flow.ThreadDialogueExamples
+import Ensemble.ThreadDialogue.Examples
 
 /-! # 二つの Agent の文脈と共有媒体の有限例
 
