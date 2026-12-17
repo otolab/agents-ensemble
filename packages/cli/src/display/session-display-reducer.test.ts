@@ -353,6 +353,24 @@ describe('reduceDisplayState', () => {
     expect(state.workers.implementer?.status).toBe('running');
   });
 
+  it('retains ACP totals across init, lifecycle changes and worker recreation', () => {
+    let state = reduceDisplayState(INITIAL_SESSION_DISPLAY_STATE, {
+      type: 'harness.session.workers', workers: [{ name: 'implementer', kind: 'implementer' }],
+    });
+    state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'old', state: 'processing' });
+    state = reduceDisplayState(state, {
+      type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'harness' },
+      acpTokenTotals: { inputTokens: 0, outputTokens: null },
+    });
+    expect(state.workers.implementer).toMatchObject({ status: 'running', acpTokenTotals: { inputTokens: 0, outputTokens: null } });
+    state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'new', state: 'failed' });
+    state = reduceDisplayState(state, { type: 'harness.worker.prompt.started', name: 'implementer', kind: 'implementer', workerId: 'new', source: 'conductor' });
+    state = reduceDisplayState(state, { type: 'worker.round', dispatch: { ...TEST_DISPATCH, source: 'conductor' }, acpTokenTotals: { inputTokens: 15, outputTokens: null } });
+    expect(state.workers.implementer).toMatchObject({ status: 'idle', acpTokenTotals: { inputTokens: 15, outputTokens: null } });
+    state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'new', state: 'idle' });
+    expect(state.workers.implementer?.acpTokenTotals).toEqual({ inputTokens: 15, outputTokens: null });
+  });
+
   it('keeps running across preempt cancel without completed', () => {
     let state = reduceDisplayState(INITIAL_SESSION_DISPLAY_STATE, {
       type: 'harness.session.workers',

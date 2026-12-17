@@ -7,6 +7,8 @@ export interface WorkerDisplayState {
   status: WorkerDisplayStatus;
   /** processing 中の活動ヒント（例: `calling: Shell`）。 */
   activity?: string;
+  /** この run で記録した ACP usage の累計。null は未取得。 */
+  acpTokenTotals?: { inputTokens: number | null; outputTokens: number | null };
 }
 
 export interface DispatchHoldDisplayState {

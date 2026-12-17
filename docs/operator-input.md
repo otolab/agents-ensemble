@@ -204,6 +204,8 @@ question がないときの pane / stream の Operator input は、通常時・p
 
 conductor の状態行は通知を受けて処理中・tool 実行・Pi の compaction / retry と経過秒数を表示します。compaction / retry の失敗は活動ログにも残ります。Pi compaction が3回続けて失敗すると、活動ログに `[harness]` 警告を1度表示します。成功または中断で連続失敗の状態を解除し、その後あらためて3回続けて失敗した場合は再度警告します。状態は通知に基づいて更新します。進行中の provider retry、summarization retry、compaction の順で優先表示し、重なった状態から復帰しても元の開始時刻から経過時間を数えます。失敗後も別の処理が進行中ならその状態を表示し、進行中の処理がなくなると直近の失敗を表示します。send 終了時には待機中に戻ります。
 
+Workers ペインの各 worker 行の右端には、この実行中に記録した ACP 報告の input / output token 累計を `in 12.3k / out 4.5k` のように表示します。init を含む完了ラウンドが対象で、推定値、cache、reasoning の値は表示しません。ACP 報告がなければ欄を出さず、報告されたゼロは `0` と表示します。片方の値が欠けて累計できないときはその側を `?` と表示します。端末幅が足りなければ右側を優先して左側を省略し、さらに狭いときは右側も省略します。行は折り返しません。表示は今回の実行の記録分に限り、resume 前の履歴や失敗などで未記録の消費は含みません。ACP の報告が部分的な場合もあり、実際の全消費量は保証されません。値の意味と制約は [token-usage-semantics.md](token-usage-semantics.md) を参照してください。
+
 Workers ペインの高さは内容駆動です。conductor と登録 worker の各状態行、または worker 未登録時の待機表示に合わせて高さを取り、端末内では Open questions・Operator input と Orchestration の最低高さを保てる範囲が上限になります。短い端末や worker 数が多い場合、枠に収まらない状態行はクリップされます。Workers ペイン内のスクロールは行いません。
 
 活動ログは投稿本文の明示的な改行と段落間の空行を表示行として保ち、端末幅に合わせて各行を折り返します。複数行の投稿ではラベルを独立行に置き、本文を次の行から表示します。これは pane と stream の両方に適用されます。pane は可視行数を超えた過去ログをスクロールで確認でき、stream は端末 scrollback に追記します。

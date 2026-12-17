@@ -54,6 +54,8 @@ import { flushInkStdin } from './ink-test-keys.js';
 import { runConductorSession } from '../../../core/src/conductor/conductor-session.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../../../core/src/config/defaults.js';
 import type { OperatorInputBindingApi } from '../../../core/src/conductor/operator-input-binding.js';
+import type { ConductorAgentCreateOptions } from '../../../core/src/conductor/conductor-agent.js';
+import type { AcpBridge } from '../../../core/src/acp/acp-bridge.js';
 import { PermissionPipeline } from '../../../core/src/permission/permission-pipeline.js';
 import { resolveEnsemblePaths } from '../../../core/src/ensemble-paths.js';
 import { saveSessionResumeStore, SESSION_RESUME_STORE_VERSION } from '../../../core/src/session/session-resume-store.js';
@@ -166,6 +168,63 @@ it.each(['pane', 'stream'] as const)('delivers TUI answers once through the %s h
     expect(mocks.resume).toHaveBeenCalledTimes(1);
   } finally {
     api?.submit('/close');
+    await session;
+    tui.unmount();
+    host.dispose();
+  }
+}, 30_000);
+
+it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core and the %s TUI', async (layout) => {
+  tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-worker-usage-'));
+  vi.stubEnv('HOME', tempRoot);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
+  vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
+  Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+  let tools: ConductorAgentCreateOptions['customTools'];
+  mocks.send.mockReset().mockResolvedValue({ runId: 'run', status: 'finished', result: 'done' });
+  mocks.close.mockReset().mockResolvedValue(undefined);
+  mocks.resume.mockReset().mockImplementation(async (options) => {
+    tools = options.customTools;
+    return { agentId: 'usage-test', send: mocks.send, close: mocks.close, getUsage: vi.fn().mockResolvedValue({ usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }, runs: [] }) };
+  });
+  const host = createIssueSessionTuiHost(undefined, { env: { ENSEMBLE_TUI_LAYOUT: layout } });
+  const logger = new SessionLogger({ issueUrl, repoRoot: tempRoot });
+  logger.subscribe(host.telemetrySink);
+  logger.subscribe(createSessionDisplaySink({ backend: host.displayBackend }));
+  const tui = render(mocks.element!);
+  let api: OperatorInputBindingApi | undefined;
+  const config = {
+    ...DEFAULT_ENSEMBLE_CONFIG,
+    conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, backend: 'cursor' as const },
+    session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+  };
+  const bridge = {
+    newSession: vi.fn().mockResolvedValue('session-worker'),
+    promptSession: vi.fn(async (_id: string, prompt: string) => {
+      if (prompt === 'estimated') return { stopReason: 'end_turn', responseText: 'estimated response' };
+      if (prompt === 'measured') return { stopReason: 'end_turn', usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 999 } };
+      return { stopReason: 'end_turn', usage: { inputTokens: 12000, outputTokens: 0 } };
+    }),
+    cancelSession: vi.fn(), close: vi.fn().mockResolvedValue(undefined),
+  } as unknown as AcpBridge;
+  const session = runConductorSession({
+    issueUrl, repoRoot: tempRoot, profile: { workers: [{ name: 'impl', kind: 'implementer' }] },
+    ensembleConfig: config, defaultAcp: { defaultAcpCommand: process.execPath },
+    workerWorktree: { path: tempRoot, branch: 'main', issue: { owner: 'org', repo: 'repo', number: 1, url: issueUrl }, inRepo: true },
+    connectAcp: vi.fn().mockResolvedValue(bridge), permissionPipeline: new PermissionPipeline({}),
+    disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true,
+    maxTurns: 50, registerProcessSignalHandlers: false, waitForOperatorExit: true, sessionLogger: logger,
+    bindOperatorInput: (binding) => { api = binding; return host.bindOperatorInput(binding); },
+  });
+  try {
+    await vi.waitFor(() => { expect(api).toBeDefined(); expect(tools).toBeDefined(); });
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'estimated' });
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12k / out 0'));
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'measured' });
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12.3k / out 50'));
+    expect(tui.lastFrame()).not.toContain('999');
+  } finally {
+    api?.submit('/exit');
     await session;
     tui.unmount();
     host.dispose();

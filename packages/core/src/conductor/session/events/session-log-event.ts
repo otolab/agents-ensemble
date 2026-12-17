@@ -193,6 +193,8 @@ export interface PermissionCleanupEvent {
 export interface WorkerRoundLogEvent {
   type: 'worker.round';
   dispatch: WorkerRoundOutcome;
+  /** Recorded ACP-only worker totals for this run; null counters are unknown. */
+  acpTokenTotals?: { inputTokens: number | null; outputTokens: number | null };
 }
 
 export interface WorkerFailedLogEvent {
