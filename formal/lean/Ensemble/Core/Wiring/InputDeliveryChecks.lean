@@ -50,30 +50,30 @@ def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
 
 /- ADR 0099 の全更新を各状態から検査する。send 結果不明は状態 unknown と別。 -/
 #guard ([OperationStatus.succeeded, .failed, .unknown].all fun s =>
-  afterOperation s .sendSucceeded == .succeeded &&
-  afterOperation s .sendFailed == .failed && afterOperation s .sendUnknown == .failed &&
-  afterOperation s .interruptCancelled == s &&
+  afterSendResult s .succeeded == .succeeded &&
+  afterSendResult s .failed == .failed && afterSendResult s .unknown == .failed &&
+  afterSendResult s .cancelled == s && afterOperation s .cancelReturned == s &&
   afterOperation s .reconnectSucceeded == .unknown && afterOperation s .reconnectFailed == .failed &&
   afterOperation s (.availability true) == .unknown && afterOperation s (.availability false) == .failed &&
   afterOperation s .restart == .unknown)
 #guard operationStatus ([] : List (Event Nat Nat Nat)) == .unknown
 #guard maySend .succeeded && maySend .unknown && !(maySend .failed)
 
-/- 後着を反映し、reconnect 成功を send 成功とはしない。 -/
-#guard operationStatus ([.operation .sendFailed, .operation .reconnectSucceeded] :
-  List (Event Nat Nat Nat)) == .unknown
-#guard operationStatus ([.operation .reconnectSucceeded, .operation .sendFailed] :
-  List (Event Nat Nat Nat)) == .failed
-#guard operationStatus ([.operation .sendUnknown, .operation .interruptCancelled] :
-  List (Event Nat Nat Nat)) == .failed
-#guard operationStatus ([.operation .sendSucceeded, .operation .interruptCancelled] :
-  List (Event Nat Nat Nat)) == .succeeded
-#guard operationStatus ([.operation .sendFailed, .operation (.availability true)] :
-  List (Event Nat Nat Nat)) == .unknown
-#guard operationStatus ([.operation .sendSucceeded, .operation (.availability false)] :
-  List (Event Nat Nat Nat)) == .failed
-#guard operationStatus ([.operation .sendFailed, .operation .restart] :
-  List (Event Nat Nat Nat)) == .unknown
+/- 返却と reconnect の両到着順。返却は引渡し（位置 1）を参照する。 -/
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .failed,
+  .operation .reconnectSucceeded] == .unknown
+#guard operationStatus [committed, .handedOff handoff, .operation .reconnectSucceeded,
+  .sendReturned 1 .failed] == .failed
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .unknown,
+  .operation .cancelReturned] == .failed
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .succeeded,
+  .operation .cancelReturned] == .succeeded
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .failed,
+  .operation (.availability true)] == .unknown
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .succeeded,
+  .operation (.availability false)] == .failed
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .failed,
+  .operation .restart] == .unknown
 
 /- 保留・先行記録・一対象の宛先を各引渡しの直前に照らす。 -/
 #guard handoffConditions 10 [committed] handoff
@@ -90,18 +90,52 @@ def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
 #guard !(checkHandoffs 10 [] [.handedOff handoff, committed])
 #guard !(checkHandoffs 10 [] [committed, .handedOff handoffHeld])
 
-/- failed の時点では渡せず、成功した reconnect の後には条件を満たしうる。 -/
-#guard !(checkHandoffs 10 [] [committed, .operation .sendFailed, .handedOff handoff])
-#guard !(checkHandoffs 10 [] [committed, .operation .sendUnknown, .handedOff handoff])
-#guard !(checkHandoffs 10 []
-  [committed, .operation .sendFailed, .handedOff handoff, .operation .reconnectSucceeded])
+/- 返却までは重ねない。返却後も 3 状態の条件は独立に必要。 -/
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .handedOff handoff])
 #guard checkHandoffs 10 []
-  [committed, .operation .sendFailed, .operation .reconnectSucceeded, .handedOff handoff]
+  [committed, .handedOff handoff, .sendReturned 1 .succeeded, .handedOff handoff]
 #guard !(checkHandoffs 10 []
-  [committed, .operation .reconnectSucceeded, .operation .sendFailed, .handedOff handoff])
+  [committed, .handedOff handoff, .sendReturned 1 .failed, .handedOff handoff])
 #guard !(checkHandoffs 10 []
-  [committed, .handedOff handoff, .operation .sendFailed, .handedOff handoff])
-#guard checkHandoffs 10 [] [committed, .operation .sendSucceeded, .handedOff handoff]
+  [committed, .handedOff handoff, .sendReturned 1 .unknown, .handedOff handoff])
+#guard checkHandoffs 10 [] [committed, .handedOff handoff, .sendReturned 1 .unknown,
+  .operation .reconnectSucceeded, .handedOff handoff]
+
+/- 取消操作だけでは解けない。照合済み対象 send の cancelled 返却は解き、状態を変えない。 -/
+#guard !(checkHandoffs 10 []
+  [committed, .handedOff handoff, .operation .cancelReturned, .handedOff handoff])
+#guard checkHandoffs 10 []
+  [committed, .handedOff handoff, .operation .cancelReturned,
+   .sendReturned 1 .cancelled, .handedOff handoff]
+#guard operationStatus [committed, .operation (.availability false), .handedOff handoff,
+  .sendReturned 2 .cancelled] == .failed
+
+/- 自動 reconnect は新ターンでも send の返却でもない。返却後の復旧 send は新引渡し。 -/
+#guard !(checkHandoffs 10 []
+  [committed, .handedOff handoff, .operation .reconnectSucceeded, .handedOff handoff])
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff,
+  .operation .reconnectSucceeded, .sendReturned 1 .failed, .handedOff handoff])
+#guard checkHandoffs 10 [] [committed, .handedOff handoff, .sendReturned 1 .failed,
+  .operation .reconnectSucceeded, .handedOff handoff]
+#guard !(checkHandoffs 10 []
+  [committed, .handedOff handoff, .operation .restart, .handedOff handoff])
+#guard operationStatus [committed, .handedOff handoff, .operation .restart] == .unknown
+#guard checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .sendReturned 1 .succeeded, .handedOff handoff]
+
+/- 記録位置、未来、別の引渡しや既に返却した古い引渡しへの参照では解けない。 -/
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .sendReturned 0 .succeeded] handoff)
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .sendReturned 3 .succeeded] handoff)
+#guard !(handoffConditions 10 [committed, .sendReturned 2 .succeeded, .handedOff handoff] handoff)
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .sendReturned 1 .succeeded,
+  .handedOff handoff, .sendReturned 1 .succeeded] handoff)
+#guard (traceState [committed, .handedOff handoff, .handedOff handoff,
+  .sendReturned 1 .succeeded]).outstanding == [2]
+#guard operationStatus [committed, .handedOff handoff, .operation (.availability false),
+  .sendReturned 0 .succeeded] == .failed
+/- 未返却の不明は返却済み unknown とは違い、reconnect 成功でも解けない。 -/
+#guard !(handoffConditions 10 [committed, .handedOff handoff,
+  .operation .reconnectSucceeded] handoff)
 
 /- 報告を同じ入力・履歴・席・要求・種類の出来事に結び付ける。 -/
 #guard reportMatchesHistory (history [committed, .handedOff handoff]) dependent handedOffReport
@@ -123,9 +157,10 @@ def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
 #guard !(reportMatchesHistory (history [.handedOff { handoff with messages := [immediate] }])
   dependent handedOffReport)
 
-/-- 記録、失敗、reconnect 成功、引渡しを受理順に持つ履歴。 -/
+/-- 記録、引渡し、失敗返却、reconnect 成功、復旧引渡しを受理順に持つ履歴。 -/
 def safeHistory : History Nat Nat Nat := history
-  [committed, .operation .sendFailed, .operation .reconnectSucceeded, .handedOff handoff]
+  [committed, .handedOff handoff, .sendReturned 1 .failed,
+   .operation .reconnectSucceeded, .handedOff handoff]
 
 /-- 先行記録と reconnect 成功を含む、安全な引渡しの有限例。 -/
 theorem safeTrace : HandoffsSafe safeHistory := by

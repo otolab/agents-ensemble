@@ -1,9 +1,9 @@
 /-! # conductor の席への入力：属性と履歴に基づく安全性
 
 一つの conductor 配送対象について、入力の記録確定・引渡しと操作結果を一つの履歴に置く。
-各引渡しは履歴の届け先と入力の属性に合い、直前の状態が送信可能であることを要する。
-履歴には、その届け先・試行に相関して受理済みの操作結果だけが入る境界とする。
-この境界は相関処理や実物への適合を証明しない。 -/
+各引渡しは履歴の届け先と入力の属性に合い、直前の操作状態が送信可能で、
+先行する引渡しが返却済みであることを要する（ADR 0104）。完全なモデル履歴を対象とする。
+結果の実物との相関供給、履歴の完全性や実物への適合は証明しない。 -/
 
 namespace Ensemble.Core.Wiring.InputDelivery
 
@@ -48,17 +48,28 @@ inductive OperationStatus where
   | succeeded | failed | unknown
   deriving DecidableEq, BEq, Repr
 
-/-- 受理された操作結果・相関済み報告と restart。 -/
-inductive Operation where
-  | sendSucceeded | sendFailed | sendUnknown | interruptCancelled
-  | reconnectSucceeded | reconnectFailed | availability (available : Bool) | restart
+/-- 対象 send 自体の返却。unknown は返却済みだが結果が不明な場合である。
+cancelled は interrupt の対象と照合済みの send の終わりであり、取消操作の返却ではない。
+その因果の実物側の照合は、この値の供給境界であって証明しない。 -/
+inductive SendResult where
+  | succeeded | failed | unknown | cancelled
   deriving DecidableEq, BEq, Repr
 
-/-- ADR 0099 の更新。send の結果不明は状態の `failed` に記録する。 -/
+/-- 制御操作の結果・相関済み報告と restart。取消操作の返却は send の終わりではない。 -/
+inductive Operation where
+  | cancelReturned | reconnectSucceeded | reconnectFailed
+  | availability (available : Bool) | restart
+  deriving DecidableEq, BEq, Repr
+
+/-- ADR 0099 の send 結果による更新。 -/
+def afterSendResult (status : OperationStatus) : SendResult → OperationStatus
+  | .succeeded => .succeeded
+  | .failed | .unknown => .failed
+  | .cancelled => status
+
+/-- ADR 0099 の制御操作・報告による更新。 -/
 def afterOperation (status : OperationStatus) : Operation → OperationStatus
-  | .sendSucceeded => .succeeded
-  | .sendFailed | .sendUnknown => .failed
-  | .interruptCancelled => status
+  | .cancelReturned => status
   | .reconnectSucceeded | .availability true | .restart => .unknown
   | .reconnectFailed | .availability false => .failed
 
@@ -72,10 +83,12 @@ structure Handoff (MessageId Seat Request : Type) where
   holding : Bool
   deriving DecidableEq, BEq, Repr
 
-/-- 記録確定、引渡し、受理された操作結果を受理順に並べる。 -/
+/-- 返却は対象引渡しの履歴中の位置（0 始まり）を参照する。
+制御操作の結果は受理済みであり、send の返却とは別に記録する。 -/
 inductive Event (MessageId Seat Request : Type) where
   | recordCommitted (message : Message MessageId Seat Request)
   | handedOff (handoff : Handoff MessageId Seat Request)
+  | sendReturned (handoffIndex : Nat) (result : SendResult)
   | operation (operation : Operation)
   deriving DecidableEq, BEq, Repr
 
@@ -85,12 +98,34 @@ structure History (MessageId Seat Request : Type) where
   events : List (Event MessageId Seat Request)
   deriving DecidableEq, BEq, Repr
 
+/-- 履歴から計算する状態。未終結は自由な入力ではなく引渡しの位置である。 -/
+structure TraceState where
+  nextIndex : Nat := 0
+  outstanding : List Nat := []
+  status : OperationStatus := .unknown
+  deriving DecidableEq, BEq, Repr
+
+/-- 先行する未終結の引渡しに一致する返却だけを受理する。
+未来、引渡しでない位置、既に返却した引渡しの参照は状態を変えない。
+複数の未終結も保持するので、不正な引渡しが先行する未終結を消さない。 -/
+def traceState {MessageId Seat Request : Type}
+    (events : List (Event MessageId Seat Request)) : TraceState :=
+  events.foldl (fun state event =>
+    let next := { state with nextIndex := state.nextIndex + 1 }
+    match event with
+    | .handedOff _ => { next with outstanding := state.nextIndex :: state.outstanding }
+    | .sendReturned index result =>
+        if state.outstanding.contains index then
+          { next with outstanding := state.outstanding.erase index
+                      status := afterSendResult state.status result }
+        else next
+    | .operation operation => { next with status := afterOperation state.status operation }
+    | .recordCommitted _ => next) {}
+
 /-- 操作結果を受理順に反映し、起動時には unknown とする。 -/
 def operationStatus {MessageId Seat Request : Type}
     (events : List (Event MessageId Seat Request)) : OperationStatus :=
-  events.foldl (fun status event => match event with
-    | .operation operation => afterOperation status operation
-    | _ => status) .unknown
+  (traceState events).status
 
 /-- 指定した先行履歴に含まれる記録確定。 -/
 def committedBefore {MessageId Seat Request : Type} :
@@ -99,7 +134,7 @@ def committedBefore {MessageId Seat Request : Type} :
   | .recordCommitted message :: rest => message :: committedBefore rest
   | _ :: rest => committedBefore rest
 
-/-- 各引渡しの必要条件。停止理由は保留と操作状態、先行記録は別の安全条件。 -/
+/-- 各引渡しの必要条件。直前の3状態と未終結の有無は独立に調べる。 -/
 def handoffConditions {MessageId Seat Request : Type}
     [DecidableEq MessageId] [DecidableEq Seat] [DecidableEq Request]
     (destination : Seat) (before : List (Event MessageId Seat Request))
@@ -107,6 +142,7 @@ def handoffConditions {MessageId Seat Request : Type}
   let r := requirements handoff.messages
   decide (handoff.destination = destination) && oneDestination destination handoff.messages &&
     (!handoff.holding || r.holdIndependent) && maySend (operationStatus before) &&
+    (traceState before).outstanding.isEmpty &&
     r.recordsBeforeHandoff.all (fun message =>
       (committedBefore before).any (fun recorded => decide (recorded = message)))
 
@@ -121,7 +157,7 @@ def checkHandoffs {MessageId Seat Request : Type}
        | .handedOff handoff => handoffConditions destination before handoff
        | _ => true) && checkHandoffs destination (before ++ [event]) rest
 
-/-- 履歴の各引渡しが、席・属性・直前の操作状態に関する必要条件を満たす。 -/
+/-- 履歴の各引渡しが、席・属性・直前の操作状態と直列性の必要条件を満たす。 -/
 def HandoffsSafe {MessageId Seat Request : Type}
     [DecidableEq MessageId] [DecidableEq Seat] [DecidableEq Request]
     (history : History MessageId Seat Request) : Prop :=

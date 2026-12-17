@@ -1,6 +1,6 @@
 # Flow / Bridges の扱い候補
 
-[`InputDelivery.lean`](InputDelivery.lean) は、引渡しの宛先・保留・先行記録・操作状態と、引渡し／記録報告の対応を扱う。以下はこれに照らした各ファイルの候補と理由であり、所属・吸収・削除の決定ではない。共通の限界は [README](README.md#限界と未決) にまとめる。パスは `formal/lean/Ensemble/` からの相対。[既存の行き先候補表](../PLACEMENT-CANDIDATES.md)と併読する。
+[`InputDelivery.lean`](InputDelivery.lean) は、引渡しの宛先・保留・先行記録・操作状態・直列性と、引渡し／記録報告の対応を扱う。以下はこれに照らした各ファイルの候補と理由であり、所属・吸収・削除の決定ではない。共通の限界は [README](README.md#限界と未決) にまとめる。パスは `formal/lean/Ensemble/` からの相対。[既存の行き先候補表](../PLACEMENT-CANDIDATES.md)と併読する。
 
 **比較**は conductor 側の対応を調べる候補、**分けて保持**は本外形が扱わない対象を持つ候補、**対象外として保持**は Ensemble 外を表す。混在ファイルの外側と operator-agent 側の hold / selection は材料・共有対象にしない。
 

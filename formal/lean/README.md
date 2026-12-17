@@ -32,6 +32,7 @@
 | [ADR 0100](../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) | 下部の置き場 |
 | [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) | 上部の最上部と作業の場の構造案 |
 | [ADR 0103](../../docs/adr/0103-core-seats-and-records.md) | コアの席・場の記録・配線の構造案 |
+| [ADR 0104](../../docs/adr/0104-serial-conversation-turns.md) | 一会話一ターンの呼出し境界 |
 
 ## 構成と役割
 
