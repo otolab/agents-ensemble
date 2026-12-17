@@ -80,13 +80,29 @@ Ensemble 設定は選択された user config → project config の順に読み
 
 conductor の `conductor.pi.compaction` と operator-agent の `common.pi.compaction` で、ensemble の compaction を設定します。operator-agent は `profiles.<name>.pi.compaction` で項目ごとに上書きできます。`model` に物理 `provider/model` を指定すると、3段すべての fork にそのモデルを使います。省略時は直近 assistant 履歴のモデル、履歴に該当する応答がなければ live session のモデルを使います。実行時の状態によって解決できない場合や virtual model の場合は失敗します。指定モデルの custom 定義には `contextWindow` と `maxTokens` を明示してください。fork の thinking level は対象モデルに合わせて Pi が調整します。モデルの指定や呼び出しに失敗しても、本体モデルへ自動で切り替えません。
 
+compaction の量とタイミングは、次の3つの値で調整できます。いずれも token 数です。
+
+| 設定 | 意味 |
+|---|---|
+| Pi `settings.json` の `compaction.reserveTokens` | context window の残り余白。Pi 標準の壁として run の途中にも適用される。ensemble は値を変換しない |
+| `compaction.thresholds.highMark` | run 終端の context がこの値を**超えた**ときに圧縮するライン |
+| `compaction.thresholds.lowMark` | Pi の `keepRecentTokens` に渡す、直近の履歴を残す目安 |
+
+thresholds は conductor では `conductor.pi.compaction.thresholds`、operator-agent では `common.pi.compaction.thresholds` または `profiles.<name>.pi.compaction.thresholds` に置きます。各値は 0 以上の安全な整数で、片方だけの指定もできます。user → project、common → profile で値ごとに上書きし、解決後に `lowMark >= highMark` なら設定エラーです。両方未指定なら従来どおりです。
+
+`highMark` は Pi の `agent_end` 内では圧縮せず、retry、標準 compaction、queued continuation が終わった `agent_settled` で最新 usage を確認します。値が一致した場合や、直前の圧縮後など usage が不明の場合は発動しません。同じ終端で Pi の標準 compaction が試行された場合も重ねて発動しません。Pi の `ctx.compact()` を使うため reason は `manual` と記録されますが、開始時に `highMark` による自動発動であることも表示します。圧縮が失敗しても同じ終端では再試行せず、次の run 終端では改めて判定します。`highMark` が小さすぎる場合、次の応答でも超過して run ごとに圧縮されることがあります。
+
+`highMark >= contextWindow - reserveTokens` の場合は、実効モデルと値を示す警告を出します。モデル切替や virtual model の routing 後も評価し、同じ組み合わせの警告は繰り返しません。virtual model の窓は直近の routed model、reserve は Pi と同じ selected model の設定を使います。
+
+`lowMark` は settings.json の通常 `keepRecentTokens` と `modelOverrides` 内の同項目より優先され、highMark による圧縮だけでなく、Pi の標準自動・手動 compaction にも適用されます。`reserveTokens` や model override の他の値は変えません。保持位置は Pi の cut に従うため、正確に指定 token 数だけ残る保証ではありません。`compaction.enabled: false` は ensemble の要約を Pi 標準に委譲しますが、thresholds は有効です。Pi settings の `compaction.enabled` は Pi 標準の自動圧縮を制御し、highMark からの manual API の発動とは別です。
+
 `maxWorkReferences` は checkpoint の Work References に載せる作業単位の上限です。既定は 5 件、0 は非表示で、0 以上の安全な整数を指定します。conductor は `conductor.pi.compaction.maxWorkReferences`、operator-agent は `common.pi.compaction.maxWorkReferences` および `profiles.<name>.pi.compaction.maxWorkReferences` に設定します。project / profile は対応する user / common の値を上書きします。cut より前に開始した単位から新しい順に選び、開始 entry ID と開始時の `statusLine` を載せます。これは cut 時点の最新状態ではありません。曖昧な tool call ID のため一覧を特定できないときは参照を推測せず compaction を続け、参照不能と表示します。state 診断では `disabled` / `empty` / `unavailable` / `included` と件数を区別します。それ以外の参照生成エラーは compaction の失敗として扱います。
 
 既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。checkpoint 全体の約10,000 tokens を目安に、段ごとの出力目標を Topics 5,000、Continuation 3,000、明示指示 2,000 tokens とします。段の判定値が目標を超えたら、元入力と初回指示を保ったまま、過去の結果と縮小指示を末尾に積んで再生成します。初回を含め最大3回です。3回目も超過した場合は後続段を止め、最後の採用可能な候補を不完全 checkpoint に残します。
 
-ensemble 側の compaction 入力・state 診断と `extract_session_range` の分割予算には `gpt-tokenizer` の `o200k_base` による共通の文字列推定を使います。compaction の出力予約にはこの入力推定と Pi 既存の context margin / clamp を使い、利用可能な過去の assistant usage は Pi の基準に従って優先します。画像は Pi の既存予約を用いた概算です。provider 固有の framing・tokenizer・画像 token は一致を保証せず、provider usage の実測値とは別です。Pi 内部の compaction 発動・cut と adapter 内部の推定・thinking 調整は変更しないため、送信時の上限が ensemble の入力推定だけで決まるわけではありません。usage がない場合の他 backend の UTF-8 byte 近似も変更しません。
+ensemble 側の compaction 入力・state 診断と `extract_session_range` の分割予算には `gpt-tokenizer` の `o200k_base` による共通の文字列推定を使います。compaction の出力予約にはこの入力推定と Pi 既存の context margin / clamp を使い、利用可能な過去の assistant usage は Pi の基準に従って優先します。画像は Pi の既存予約を用いた概算です。provider 固有の framing・tokenizer・画像 token は一致を保証せず、provider usage の実測値とは別です。Pi 標準の compaction 発動・cut と adapter 内部の推定・thinking 調整は変更しないため、送信時の上限が ensemble の入力推定だけで決まるわけではありません。usage がない場合の他 backend の UTF-8 byte 近似も変更しません。
 
-旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。3段は同じ前 checkpoint と cut 前の新しい原文を読み、保持 suffix は読みません。Topics は自由文で、旧形式の Topics を含む前 checkpoint の有用な内容を引き継ぎます。旧 checkpoint に過去に混入した時点の修復・破棄・巻き戻しは行いません。そのため旧要約に混入済みの情報は引き続き残り得ます。新しく読む原文は cut より前に限定し、保持部分の後の完了・取消・指示変更は checkpoint に先取りせず、保持原文で確認します。本体の履歴・保持は変更せず、`keepRecentTokens` の独自既定値は設けません。Pi の設定・既定値に従います。3段の共通 prefix は cache に利用できますが、cache hit は保証せず段ごとに観測します。checkpoint の見出しはコードが生成し、Topics と Continuation の下に Work References・Explicit Instructions・Files を配置します。Files の累積と既存の上限は変更しません。
+旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。3段は同じ前 checkpoint と cut 前の新しい原文を読み、保持 suffix は読みません。Topics は自由文で、旧形式の Topics を含む前 checkpoint の有用な内容を引き継ぎます。旧 checkpoint に過去に混入した時点の修復・破棄・巻き戻しは行いません。そのため旧要約に混入済みの情報は引き続き残り得ます。新しく読む原文は cut より前に限定し、保持部分の後の完了・取消・指示変更は checkpoint に先取りせず、保持原文で確認します。本体の履歴・保持方式は変更せず、`keepRecentTokens` の独自既定値は設けません。`lowMark` 未指定時は Pi の設定・既定値に従います。3段の共通 prefix は cache に利用できますが、cache hit は保証せず段ごとに観測します。checkpoint の見出しはコードが生成し、Topics と Continuation の下に Work References・Explicit Instructions・Files を配置します。Files の累積と既存の上限は変更しません。
 
 大きさの判定には取得できた provider の output usage を優先します。これは reasoning を含む場合があり、保存される本文の token 数とは限りません。取得できない場合は ASCII 4文字を1 token、それ以外の Unicode code point を1 token とする近似を使います。モデル固有の tokenizer や非表示の reasoning は数えないため、いずれも本文の厳密な上限は保証しません。判定値と計測元は段別ログで確認できます。
 
@@ -113,6 +129,9 @@ common:
       # model: provider/summary-model
       stageMaxTokens:
         continuation: 9000
+      thresholds:
+        highMark: 100000
+        lowMark: 40000
 profiles:
   personal:
     include:
@@ -128,6 +147,8 @@ profiles:
       # common の設定を項目ごとに上書きする
       compaction:
         enabled: false
+        thresholds:
+          lowMark: 30000
         stageMaxTokens:
           topics: 15000
     mcp:
@@ -775,7 +796,7 @@ conductor は Pi 1.x の `createAgentSession` / `DefaultResourceLoader` を head
 | `apiKey` | `auth-fallback` | 通常の scalar 値は Pi `ModelRuntime` が key を返さなかった場合の最終 fallback です。`!command` は settings 候補として `apiKeys[provider]` より先に選ばれ、request 用の provider 設定として Pi runtime に登録されます。ただし、非 command の `apiKeys[provider]` がある場合は、その runtime override が先に解決されます。 |
 | `apiKeys` | `auth-fallback` | `apiKeys[provider]` の非 command 値は `ModelRuntime.setRuntimeApiKey` で runtime override として登録し、user `auth.json` より先に使います。`!command` は runtime override ではなく、scalar `apiKey` がない場合に settings 候補として選ばれ、request 用の provider 設定として登録されます。 |
 | `extensions` / `skills` / `prompts` / `themes` | `resource-path` | 各 resource root を基準に追加で読む path。通常の `extensions/` 等の discovery と併用します。 |
-| `compaction.*` | `settings-manager-override` | Pi の `AgentSession` が行う manual / automatic compaction。`enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides` だけを user → project の deep merge 結果から `SettingsManager` へ渡します。 |
+| `compaction.*` | `settings-manager-override` | Pi の `AgentSession` が行う manual / automatic compaction。`enabled`、`reserveTokens`、`keepRecentTokens`、`modelOverrides` だけを user → project の deep merge 結果から `SettingsManager` へ渡します。config の `lowMark` は通常値と model override の `keepRecentTokens` に優先します。 |
 | `branchSummary.*` | `settings-manager-override` | Pi の branch summary。`reserveTokens` / `skipPrompt` だけを `compaction.*` と同じ merge 結果から `SettingsManager` へ渡します。 |
 
 `settings.json` の `compaction.modelOverrides` は、Pi の `SettingsManager` が参照するモデル別の token 設定です。キーは `provider/id` 形式で、たとえば `"myprovider/my-model"` のように指定します。`"my-model"` のように provider を省いたキーは一致せず、設定は適用されません。既知の Pi model に一致しないキーがあると、conductor 起動時に警告します。

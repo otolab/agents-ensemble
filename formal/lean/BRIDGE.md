@@ -9,7 +9,7 @@
 
 | 部分 | 記述と示したこと | 限界 |
 |---|---|---|
-| Agent | [外形](Agent/Prompt/Interface.lean)は、正常成功の今回入力と提供された実際の最終応答が、開始前の列を prefix とする同じ論理列に順に記録されることを要求する。[例](Agent/Prompt/Example.lean)は充足可能性を示す。 | 選んだ成功時の記録部分のみを抽出し、#1210 全体の仕様との形式的な含意、実 Agent の適合、今回応答の実観測や生成の帰属は示していない。`Attempt` や `Spec` は実 call の忠実な供給を証明しない。 |
+| Agent runtime | [外形](External/Runtime/Prompt/Interface.lean)は、正常成功の今回入力と提供された実際の最終応答が、開始前の列を prefix とする同じ論理列に順に記録されることを要求する。[例](External/Runtime/Prompt/Example.lean)は充足可能性を示す。namespace は `Agent.Prompt` のまま。 | 選んだ成功時の記録部分のみを抽出し、#1210 全体の仕様との形式的な含意、実 Agent の適合、今回応答の実観測や生成の帰属は示していない。`Attempt` や `Spec` は実 call の忠実な供給を証明しない。新しい `External.Runtime.Mock` との対応も未接続。 |
 | 親の詳細化 | [Composition](Ensemble/WatchAck/Composition.lean) は attempt ID・入力・開始前の列を相関し、Agent の記録保証を使って理想の成功遷移を導く。send 子には retry を含めるが、親は ack 中の再送要求を拒否する。`forward` は各段が理想の一段または stutter になること、`noSendDuringAck` は send 発行が不可能なことを示す。 | この配線が全 send 発行経路を覆うのはモデルの構成上の事実であり、実 runner に同じ網羅性があることを示さない。成功イベントは相関と Agent 外形を満たす場合にのみモデル化し、違反時の実行は扱わない。 |
 | ack の置き換え | [Replacement](Ensemble/WatchAck/Ack/Replacement.lean) は既存下部 `OperatorAckContract.step` の phase・input・effect を ack 外形に射影し、`input_step` で受理だけでなく遷移と effect が外形に従うことを示す。[Concrete](Ensemble/WatchAck/Concrete.lean) は下部を組み込んだ親の対応保持、許された入力への遷移可能性 `ack_enabled`、親の一段と理想への `forward`、ack 中の再送禁止を示す。 | effect の実行、report と ack 対象の実相関、非同期の結果供給、実行時到達性と公平性は示さない。1 report を固定したモデルには実 ID の供給はない。下部の TS 全般の適合を新たに証明したものでもない。 |
 
@@ -224,7 +224,7 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 #1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
-上部 [`ThreadDialogue.lean`](Ensemble/Flow/ThreadDialogue.lean) と [`ThreadDialogueAgents.lean`](Ensemble/Flow/ThreadDialogueAgents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue/Model.lean`](Ensemble/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](Ensemble/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|
@@ -347,7 +347,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-5：interrupt 復元は廃止、部分入力の組立境界は維持
 
-`TypedRestore.lean` は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。`TypedRestoreChecks.lean` は有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。
+[`TypedRestore.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる。
 
 interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 restart 復元は対象外。#1174 で必要な保存元・freshness・各 owner の実 commit と部分失敗の設計を別途確認する。
 

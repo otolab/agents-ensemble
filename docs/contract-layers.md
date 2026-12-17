@@ -863,7 +863,7 @@ Lean では、「条件 C の下で、下部（の組）は上部のモジュー
 | 書きにくかった箇所、こんがらがっていた箇所（仮置き） | 契約の該当する定義の docstring。直した経緯は作業記録 | 各モジュールの `Contract.lean`、親 Issue |
 | この周が、何を直すための材料を得るのか（仮置き） | 作業記録の冒頭 | 親 Issue の冒頭 |
 | 分類の案と根拠、裁定の経緯、凍結中に溜めた A、数の推移、方法と合わなかった点 | 作業記録 | 親 Issue |
-| 外部モジュールに置く仮定と、その理由 | 仮定を置いた上部の Lean の docstring。依存を決めた判断は ADR | `formal/lean/Ensemble/Flow/`（`formal/lean/Agent/` などへ移す予定。[10章](#10-未決事項と次の調査)）、[`docs/adr/`](adr/README.md) |
+| 外部モジュールに置く仮定と、その理由 | 仮定を置いた上部の Lean の docstring。依存を決めた判断は ADR | `formal/lean/External/`、既存の `formal/lean/Ensemble/Flow/` 等。[10章](#10-未決事項と次の調査)、[`docs/adr/`](adr/README.md) |
 | 方式そのものの判断 | ADR | [`docs/adr/`](adr/README.md) |
 
 方法と合わなかった点は、一区切りごとにこの文書へ反映します。
@@ -959,7 +959,7 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 - **直す周の手順**: 6章の「[直す周](#直す周契約を固定してコードを直す)」は、#1219 の途中で書いた仮置きです。手順書に分けるか、着手と終わりの読み方をどう書くかは、#1219 で 1 周した結果で決めます（N-27）。
 - **実装する周の手順と、実装前の下部の置き場**: 6章の「[実装する周](#実装する周契約を固定してコードを書く)」は仮置きです。対応する TS がない下部の置き場と、コードを書いた後に置き場をどう揃えるかは、[CONVENTIONS.md](../formal/lean/CONVENTIONS.md) に反映していません（N-18、N-28）。
 
-- **モジュールの契約の置き場**: agents-ensemble では、`formal/lean/Ensemble/` をシステム（理想の契約）とし、その下に内部モジュールのディレクトリを木で並べる方向で合意しました（2026-12-16）。外部モジュールの Agent は、`formal/lean/Agent/` として `Ensemble/` と同じ階層に置き、Pi などの実物の候補をその下に置きます。つなぐ型の層もトップレベルに出します。既存の `Flow/` の各ファイル（[AgentBoundary.lean](../formal/lean/Ensemble/Flow/AgentBoundary.lean) など）は理想の契約とモジュールの契約が混ざっており、`Bridges/` の置き換えとあわせて、この木へ移す必要があります（[#1230](https://github.com/otolab/agents-ensemble/issues/1230)）。ディレクトリの型は、[#1228](https://github.com/otolab/agents-ensemble/issues/1228) の試行で 1 モジュール分作ってから固めます。置き場の規約（[CONVENTIONS.md](../formal/lean/CONVENTIONS.md)）と ADR 0100 の範囲にも関わります。
+- **モジュールの契約の置き場**: agents-ensemble では、`formal/lean/Ensemble/` をシステム（理想の契約）とし、その下に内部モジュールのディレクトリを木で並べる方向で合意しました（2026-12-16）。外部の仮定は `formal/lean/External/` に集め、`Ensemble/` と同じ階層に置きます（[ADR 0102](adr/0102-uppermost-contract-structure.md)）。Agent の prompt 外形と充足例は `External/Runtime/Prompt/` にあり、namespace は `Agent.Prompt` のままです。Pi などの実物の候補の最終配置と外部モックとの接続は未決です。つなぐ型の層もトップレベルに出します。既存の `Flow/` の各ファイル（[AgentBoundary.lean](../formal/lean/Ensemble/Flow/AgentBoundary.lean) など）は理想の契約とモジュールの契約が混ざっており、`Bridges/` の置き換えとあわせて、この木へ移す必要があります（[#1230](https://github.com/otolab/agents-ensemble/issues/1230)）。ディレクトリの型は、[#1228](https://github.com/otolab/agents-ensemble/issues/1228) の試行で 1 モジュール分作ってから固めます。置き場の規約（[CONVENTIONS.md](../formal/lean/CONVENTIONS.md)）と ADR 0100 の範囲にも関わります。
 - **ADR 0092 との関係**: 三層の定義を変えたので、[ADR 0092](adr/0092-contract-based-three-layer-formalization.md) を supersede する新しい ADR が要るかを決めます。
 - **進行の性質**: 詳細化は当面安全性に限りました。進行の性質（いつか届く）を、どの段階で、どの公平性の仮定の下で扱うかは未決です。
 - **詳細化と置き換えの試作**: 3章と5章の書き方は、まだ 1 つの関心事でも通していません。小さな関心事で 1 つ試し、この文書を書き換えます。
@@ -977,6 +977,7 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 | 2026-12-16 | コードを直す周を独立させた（[誤解と修正案](contract-layers/revision-notes.md) N-27）。冒頭と 1章に出発点を書き、目的を「こんがらがりを解き、直せる形にすること。契約は足場と材料」に改め、契約を書く周と直す周の 2 種類を置いた。一区切りの条件に、こんがらがりが一箇所解けていることを足した（1章）。考え方 3 を契約を書く・比べる周に限った（2章）。6章に「直す周」を足し、次の手の表に 2 行足した。7章で、直す周の成果を書いた。[スキル](../.agents/skills/contract-layers/SKILL.md)も合わせた |
 | 2026-12-17 | 下部のモデルだけがあり、対応するコードがまだない場合を出発点に加え、契約を固定してコードを書く周（実装する周）を 6章に足した（[誤解と修正案](contract-layers/revision-notes.md) N-28）。1章、考え方 5 の表、4章、次の手の表、7章、10章を合わせた。[スキル](../.agents/skills/contract-layers/SKILL.md)に作業ファイル `implement.md` を足した |
 | 2026-12-17 | 3章に「最上部を決める」を足した（[誤解と修正案](contract-layers/revision-notes.md) N-29）。最上部は人と対話して決め、ADR とモック構造を残すとし、降りる順序と、人と確かめる観点（浅く切る、入口の束とコア、切り離すもの、システムの外に置くもの、意思決定者、外部の仮定の表、通信のインタフェースも入口に数えること、ユースケース）を書いた。関心事のスライスを、最上部の外形の上の性質とし、「理想の契約」と書き方の原則 1 を合わせた。[スキル](../.agents/skills/contract-layers/SKILL.md)の `write-contracts.md` に手順を足した |
+| 2026-12-17 | ADR 0102 の外部仮定の集約方針と Agent prompt 外形・例の現所在を 7・10章に反映。Pi の最終配置・外部モックとの接続は未決のまま（#1230） |
 
 **章番号の対応**
 

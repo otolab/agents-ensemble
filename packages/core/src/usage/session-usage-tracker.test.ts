@@ -74,6 +74,26 @@ describe('SessionUsageTracker', () => {
     expect(summary.byAgent.conductor.tokens?.inputTokens).toBe(6);
   });
 
+  it('projects only recorded ACP totals by worker and preserves unknown counters', () => {
+    const tracker = new SessionUsageTracker();
+    const record = (name: string, usage?: { inputTokens: number; outputTokens: number }, kind = 'implementer') =>
+      tracker.recordWorkerRound({ name, kind, prompt: 'estimated input', promptResult: { stopReason: 'end_turn', responseText: 'estimated output', ...(usage ? { usage } : {}) } });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toBeNull();
+    record('a');
+    expect(tracker.getWorkerAcpTokenTotals('a')).toBeNull();
+    record('a', { inputTokens: 0, outputTokens: 0 });
+    record('b', { inputTokens: 500, outputTokens: 30 });
+    record('a', { inputTokens: 12000, outputTokens: 20 }, 'new-kind');
+    record('a');
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: 12000, outputTokens: 20 });
+    expect(tracker.getWorkerAcpTokenTotals('b')).toEqual({ inputTokens: 500, outputTokens: 30 });
+    record('a', { inputTokens: 1, outputTokens: undefined as unknown as number });
+    record('a', { inputTokens: 2, outputTokens: 50 });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: 12003, outputTokens: null });
+    record('b', { inputTokens: null as unknown as number, outputTokens: 0 });
+    expect(tracker.getWorkerAcpTokenTotals('b')).toEqual({ inputTokens: null, outputTokens: 30 });
+  });
+
   it('prefers ACP usage when worker prompt reports it', () => {
     const tracker = new SessionUsageTracker();
 

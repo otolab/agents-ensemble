@@ -1,12 +1,13 @@
+import Ensemble.Wiring
 import Ensemble.Flow.Properties
 import Ensemble.Flow.AgentBoundary
 import Ensemble.WatchAck.Checks
 import Ensemble.Flow.AgentSessionChecks
 import Ensemble.Agent.Pi.ContractChecks
-import Ensemble.Flow.ThreadDialogueExamples
-import Ensemble.Flow.ThreadDialogueReadChecks
-import Ensemble.Flow.ThreadDialogueSync
-import Ensemble.Flow.ThreadDialogueAgentExamples
+import Ensemble.ThreadDialogue.Examples
+import Ensemble.ThreadDialogue.ReadChecks
+import Ensemble.ThreadDialogue.Sync
+import Ensemble.ThreadDialogue.AgentsExamples
 import Ensemble.AssistantIO.Example
 import Ensemble.AssistantIngest.Example
 import Ensemble.Flow.ItemObservationExamples
@@ -20,7 +21,7 @@ import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
 import Ensemble.Bridges.ConductorAttentionComparisonChecks
 import Ensemble.RetryBudget.ComparisonChecks
 import Ensemble.DispatchRecovery.ComparisonChecks
-import Ensemble.Bridges.TypedRestoreChecks
+import «core».src.conductor.«transition-core».formal.TypedRestoreChecks
 import Ensemble.RetryBudget.Example
 import Ensemble.Shutdown.Example
 import Ensemble.SessionResume.Example

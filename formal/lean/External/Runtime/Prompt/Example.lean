@@ -1,4 +1,4 @@
-import Agent.Prompt.Interface
+import External.Runtime.Prompt.Interface
 
 /-! # Agent 外形を満たす例 -/
 namespace Agent.Prompt

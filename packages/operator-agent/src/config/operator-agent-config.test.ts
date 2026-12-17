@@ -135,6 +135,22 @@ describe('operator-agent config', () => {
     }
   });
 
+  it('validates and merges operator thresholds', () => {
+    for (const key of ['highMark', 'lowMark']) {
+      for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100', NaN, Infinity]) {
+        for (const config of [
+          { common: { pi: { compaction: { thresholds: { [key]: value } } } }, profiles: {} },
+          { profiles: { work: { pi: { compaction: { thresholds: { [key]: value } } } } } },
+        ]) expect(() => parseOperatorAgentConfiguration({ version: 1, ...config })).toThrow(`thresholds.${key}`);
+      }
+    }
+    for (const thresholds of [null, [], 1, { typo: 1 }]) {
+      expect(() => parseOperatorAgentConfiguration({ version: 1, common: { pi: { compaction: { thresholds } } }, profiles: {} })).toThrow(/thresholds/);
+    }
+    expect(resolveOperatorAgentPiCompaction({ thresholds: { highMark: 100 } }, { thresholds: { lowMark: 0 } })).toEqual({ enabled: true, thresholds: { highMark: 100, lowMark: 0 } });
+    expect(() => resolveOperatorAgentPiCompaction({ thresholds: { highMark: 100 } }, { thresholds: { lowMark: 100 } })).toThrow(/lowMark.*less than highMark/);
+  });
+
   it('validates and merges operator work reference limits, including zero', () => {
     for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
       for (const config of [

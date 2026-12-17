@@ -143,6 +143,27 @@ export class SessionUsageTracker {
     };
   }
 
+  /** ACP-only worker totals for the current run; a missing counter makes that total unknown. */
+  getWorkerAcpTokenTotals(name: string): { inputTokens: number | null; outputTokens: number | null } | null {
+    const records = this.rounds.flatMap((round) =>
+      round.agentKind === 'worker' && round.agentName === name && round.usage?.source === 'acp'
+        ? [round.usage]
+        : [],
+    );
+    if (records.length === 0) return null;
+
+    const sum = (key: 'inputTokens' | 'outputTokens'): number | null => {
+      let total = 0;
+      for (const record of records) {
+        const value = record[key];
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+        total += value;
+      }
+      return Number.isFinite(total) ? total : null;
+    };
+    return { inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens') };
+  }
+
   /** Copy the recorded rounds into source/model groups without retaining tracker references. */
   getRecordedUsageGroups(): RecordedUsageGroup[] {
     const groups = new Map<string, { group: Omit<RecordedUsageGroup, 'tokens'>; records: LlmUsageRecord[] }>();

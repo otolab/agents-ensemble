@@ -28,6 +28,7 @@
 | [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) | 形式モデルの導入 |
 | [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md) | 三層の導入、下部の命名 |
 | [ADR 0100](../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) | 下部の置き場 |
+| [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) | 上部の最上部と作業の場の構造案 |
 
 ## 構成と役割
 
@@ -35,12 +36,25 @@
 
 時期は、三層の方式を決めた時点（ADR 0092）の前か後か。詳細は [INVENTORY.md](INVENTORY.md)。
 
+### 上部の最上部：構造の骨組み（#1248）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/Interface.lean`](Ensemble/Interface.lean) | 最上部の独立した外形と仮定・保証の置き場 |
+| [`Ensemble/Wiring.lean`](Ensemble/Wiring.lean) | 入口とコアの組・配線・未接続の置き場。配線の詳細と証明はない |
+| [`Ensemble/Commands/`](Ensemble/Commands/) | 4群に分けたサブコマンド外形の仮置き場。群の契約階層は未決 |
+| [`Ensemble/Communication/`](Ensemble/Communication/) | 場の制御口と secret の受け渡し口の仮置き場。通信口の外形文面は未決 |
+| [`Ensemble/Core/Interface.lean`](Ensemble/Core/Interface.lean) | 作業の場の外形の置き場 |
+| [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
+
+既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
+
 ### 三層の試行：1 report の send 後の ack（#1228）
 
 | ファイル | 役割 |
 |---|---|
 | [`ContractTypes.lean`](ContractTypes.lean) | 外形で共有する値の型 |
-| [`Agent/Prompt/Interface.lean`](Agent/Prompt/Interface.lean) / [`Example.lean`](Agent/Prompt/Example.lean) | 外部 Agent の成功時の記録保証と充足例 |
+| [`External/Runtime/Prompt/Interface.lean`](External/Runtime/Prompt/Interface.lean) / [`Example.lean`](External/Runtime/Prompt/Example.lean) | 外部 runtime の成功時の記録保証と充足例。namespace は `Agent.Prompt` のまま |
 | [`Ensemble/WatchAck/Interface.lean`](Ensemble/WatchAck/Interface.lean) | 独立した親の理想外形 |
 | [`Send/Interface.lean`](Ensemble/WatchAck/Send/Interface.lean) / [`Ack/Interface.lean`](Ensemble/WatchAck/Ack/Interface.lean) | 子の外形 |
 | [`Composition.lean`](Ensemble/WatchAck/Composition.lean) | 親の配線と理想への詳細化 |
@@ -125,6 +139,20 @@
 
 AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`resolve` と derive された `BEq Post` を再利用するが、型だけの共有でも遷移の組み立てでもない。両モデルの `posts` は別 view であり同一スレッドの接続は未証明。実保存・実行層への適合も未証明。詳細は [上部スライス](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220)。
 
+### 上部の具体設計モデル：スレッドを介した対話（#1188）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/ThreadDialogue/Model.lean`](Ensemble/ThreadDialogue/Model.lean) | 共有 view の具体 `Enabled` / `next` / `Step` / `Run` と性質。独立外形は未分離 |
+| [`Ensemble/ThreadDialogue/Examples.lean`](Ensemble/ThreadDialogue/Examples.lean) | モデル上の一般定理・有限 witness・`Decidable Enabled` instance の混在 |
+| [`Ensemble/ThreadDialogue/Agents.lean`](Ensemble/ThreadDialogue/Agents.lean) | 基底を再利用する二者の観測文脈の具体モデルと性質。所属未決 |
+| [`Ensemble/ThreadDialogue/AgentsExamples.lean`](Ensemble/ThreadDialogue/AgentsExamples.lean) | 観測モデル上の一般定理・有限 witness・判定 instance の混在 |
+| [`Ensemble/ThreadDialogue/Read.lean`](Ensemble/ThreadDialogue/Read.lean) / [`ReadChecks.lean`](Ensemble/ThreadDialogue/ReadChecks.lean) | operator の投稿単位の既読、best effort の保存・再開と有限例・判定 instance |
+| [`Ensemble/ThreadDialogue/Sync.lean`](Ensemble/ThreadDialogue/Sync.lean) | 既存成功遷移を再利用する同期保存の上部 slice・有限例 |
+| [`Ensemble/ThreadDialogue/Axioms.lean`](Ensemble/ThreadDialogue/Axioms.lean) | 基底42定理・Agents 4定理の公理出力。通常入口・Lean CI では個別実行しない |
+
+Agents・Read・Sync は基底モデルを再利用するが、基底の子による詳細化ではない。Agents の外部 Agent 側への所属は未決。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は明示的な Read 宣言の参照がないが、暗黙の効果は未検証で保持している。Read / Sync の合成、外部 Agent 適合・下部置換・runtime 適合は未証明。詳細は [上部スライス](Ensemble/Flow/README.md#スレッドを介した対話1188-草案) と [静的対応](Ensemble/Bridges/ThreadDialogue.md)。
+
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
 | ファイル | 役割 | Issue |
@@ -142,10 +170,6 @@ AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`res
 | `AgentSession.lean` / `AgentSessionChecks.lean` | Agent に求める session の具体モデル。Checks は一般定理と有限例が混在。`PromptHistorySpec` は `AgentBoundary.PromptSpec` に依存し、外部 Agent 側か Ensemble 側か所属未決。Boundary / Pi 段で配置を検討 | 後 | #1213 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |
-| `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
-| `ThreadDialogueRead.lean` / `ThreadDialogueReadChecks.lean` | operator の投稿単位の既読、best effort の保存・再開と有限例 | 後 | #1205 |
-| `ThreadDialogueSync.lean` | 既存成功遷移を再利用する同期保存の上部 slice・有限例 | 後 | #1205 |
-| `ThreadDialogueAxioms.lean` | 上の定理の公理確認。`Ensemble.lean` から読まない | 後 | #1188 |
 | `ItemObservationAxioms.lean` | 上の20定理の公理出力。通常入口・Lean CI では個別実行しない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
@@ -182,7 +206,7 @@ AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`res
 
 | モジュール | 役割 | Issue |
 |---|---|---|
-| `core/src/conductor/transition-core/` | conductor の遷移コア | #955 #956 #1030 |
+| `core/src/conductor/transition-core/` | conductor の遷移コア。`formal/TypedRestore.lean` は部分復元の組立候補、`formal/TypedRestoreChecks.lean` は下部局所有限検査。対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる | #955 #956 #1030 |
 | `operator-agent/src/thread-storage/` | 実装前のスレッド保存と投稿 ID・ref の仮の責務パス。TS の配置は未決 | #1205 #1220 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |

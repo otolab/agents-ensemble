@@ -1,4 +1,4 @@
-import type { CompactionStageMaxTokens } from '../config/types.js';
+import type { CompactionStageMaxTokens, CompactionThresholds } from '../config/types.js';
 import type { McpServerConfigMap } from '../mcp/load-mcp-config.js';
 import type { ConductorToolSet } from './conductor-tool.js';
 
@@ -18,6 +18,7 @@ export interface ConductorPiCompactionOptions {
   stageMaxTokens?: CompactionStageMaxTokens;
   /** Maximum recent work-unit references; zero disables them. */
   maxWorkReferences?: number;
+  thresholds?: CompactionThresholds;
 }
 
 /** Pi retry lifecycle events. Summarization completion does not report an outcome. */
@@ -30,7 +31,7 @@ export type ConductorRetryEvent =
 export type ConductorCompactionEvent =
   | { type: 'stage'; reason: 'manual' | 'threshold' | 'overflow'; requestedMaxTokens: number; diagnostic: import('../pi-extensions/chunked-compaction/state-update.js').CompactionStageDiagnostic }
   | { type: 'state'; reason: 'manual' | 'threshold' | 'overflow'; estimatedTokens: number; targetTokens: number; targetRatio: number; workReferences?: { outcome: 'disabled' | 'empty' | 'unavailable' | 'included'; count: number } }
-  | { type: 'start'; reason: 'manual' | 'threshold' | 'overflow' }
+  | { type: 'start'; reason: 'manual' | 'threshold' | 'overflow'; trigger?: 'highMark' }
   | {
       type: 'input';
       reason: 'manual' | 'threshold' | 'overflow';

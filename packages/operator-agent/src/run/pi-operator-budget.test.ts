@@ -110,4 +110,51 @@ describe('operator compaction budgets from configuration to provider request', (
       vi.unstubAllGlobals();
     }
   }, 30000);
+
+  it('propagates merged thresholds through operator config to a real highMark compaction', async () => {
+    const userRoot = join(fixture.repoRoot, '.ensemble');
+    await writeFile(join(userRoot, 'operator-agents.config.yaml'), [
+      'version: 1', 'defaultProfile: smoke', 'common:', '  conductor:',
+      '    backend: pi', '    model: anthropic/claude-sonnet-4-6', '    reasoning: off',
+      '  pi:', '    agentDir: pi-user', '    compaction:', '      thresholds:', '        highMark: 1',
+      'profiles:', '  smoke:', '    pi:', '      projectDir: pi-project', '      compaction:',
+      '        thresholds:', '          lowMark: 0', '',
+    ].join('\n'));
+    const bodies: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length > 4) throw new Error('Unexpected request');
+      return new Response(textSse(['answer', 'topics', 'continuation', 'instructions'][bodies.length - 1]!), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const input = createInteractiveInput(); const output = createOutput();
+    const run = runOperatorAgent({ repoRoot: fixture.repoRoot, newSession: true }, {
+      stdin: input, stdout: output, userEnsembleRoot: userRoot, autoDiscoverSessions: false,
+      agentFactory: {
+        create: async options => {
+          expect(options.piCompaction?.thresholds).toEqual({ highMark: 1, lowMark: 0 });
+          await mkdir(options.pi!.projectDir!, { recursive: true });
+          await writeFile(join(options.pi!.projectDir!, 'settings.json'), JSON.stringify({ compaction: { enabled: false, reserveTokens: 100, keepRecentTokens: 999, modelOverrides: { 'anthropic/claude-sonnet-4-6': { reserveTokens: 200, keepRecentTokens: 888 } } } }));
+          const agent = await PiConductorAgent.create({ ...options, apiKey: 'fixture-only' });
+          try {
+            const session = (agent as unknown as { session: AgentSession }).session;
+            expect(session.settingsManager.getCompactionSettings(session.model)).toMatchObject({ reserveTokens: 200, keepRecentTokens: 0 });
+            session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'earlier question' }], timestamp: Date.now() - 1000 });
+            session.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() - 900 });
+            session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'more history' }], timestamp: Date.now() - 800 });
+            session.refreshContext();
+            expect(await agent.send('question')).toMatchObject({ status: 'finished', result: 'answer' });
+            expect(session.sessionManager.getEntries().filter(entry => entry.type === 'compaction')).toHaveLength(1);
+          } finally { await agent.close(); }
+          return createFakeAgent({ send: async () => ({ runId: 'unused', status: 'completed', result: '' }) });
+        },
+        resume: async () => { throw new Error('not used'); },
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(output.capturedText()).toContain('user>'));
+      input.write('/exit\r'); await run;
+      expect(bodies).toHaveLength(4);
+      expect(output.capturedText()).toContain('highMark による自動発動');
+    } finally { input.destroy(); vi.unstubAllGlobals(); }
+  }, 30000);
 });

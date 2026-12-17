@@ -44,6 +44,7 @@ import { estimateAgentMessageTokens } from '../token-estimation.js';
 import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
+import { createPiHighMark } from './pi-high-mark.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
 import { withPiTranscriptPointerLock, type LockedPiTranscriptPointer } from './pi-transcript-lock.js';
@@ -1115,7 +1116,11 @@ async function createPiConductorSessionLocked(
     loadPromptResources: piPromptResources,
     loadSkillContents: !piSkills,
   });
-  const headlessSettingsOverrides = getPiHeadlessSettingsManagerOverrides(resources.settings);
+  const thresholds = options.piCompaction?.thresholds;
+  if (thresholds?.lowMark !== undefined && thresholds.highMark !== undefined && thresholds.lowMark >= thresholds.highMark) {
+    throw new Error('pi.compaction.thresholds.lowMark must be less than highMark');
+  }
+  const headlessSettingsOverrides = getPiHeadlessSettingsManagerOverrides(resources.settings, thresholds?.lowMark);
   const authContext = await createPiConductorAuthContext(options, resources);
   const commandAuthRequestGate: PiCommandAuthRequestGate = { active: false };
   const resolved = await resolvePiModelConfigFromResources(
@@ -1240,6 +1245,18 @@ async function createPiConductorSessionLocked(
     reminderState = states.get(agentId) ?? createWorkUnitReminderState();
     states.set(agentId, reminderState);
   }
+  const highMark = thresholds?.highMark === undefined ? undefined : createPiHighMark({
+    highMark: thresholds.highMark,
+    settings: settingsManager,
+    getSession: () => session,
+    warn: message => {
+      try {
+        const safe = escapeTerminalControlCharacters(message);
+        if (options.onWarning) options.onWarning(safe);
+        else console.warn(safe);
+      } catch { /* observational */ }
+    },
+  });
   const warnMcp = createPiMcpWarningReporter(options);
   const onMcpExtensionError = (error: { extensionPath: string; event: string; error: string }) => {
     if (error.extensionPath.includes('mcp')) {
@@ -1275,6 +1292,7 @@ async function createPiConductorSessionLocked(
             createToolSearchExtension(),
           ]
         : []),
+      ...(highMark ? [highMark.extension] : []),
       // Compatibility decision: disabled delegates to Pi, without ensemble's
       // prompts or split-turn merge. See https://github.com/otolab/agents-ensemble/issues/1004#issuecomment-7368296096
       ...(options.piCompaction?.enabled === false
@@ -1295,7 +1313,11 @@ async function createPiConductorSessionLocked(
                     forkSettings.setProjectTrusted(settingsManager.isProjectTrusted());
                     forkSettings.setCompactionEnabled(false);
                     forkSettings.setRetryEnabled(false);
-                    const loader = new DefaultResourceLoader({ ...resourceLoaderOptions, settingsManager: forkSettings });
+                    const loader = new DefaultResourceLoader({
+                      ...resourceLoaderOptions,
+                      settingsManager: forkSettings,
+                      extensionFactories: resourceLoaderOptions.extensionFactories.filter(factory => factory !== highMark?.extension),
+                    });
                     await loader.reload();
                     const { session: fork } = await createAgentSession({
                       ...sessionInputs, model: compactionModel ?? main.model, thinkingLevel: main.thinkingLevel,
@@ -1363,6 +1385,7 @@ async function createPiConductorSessionLocked(
       session,
       piInternalExtensions ? options.mcpServers : undefined,
     );
+    highMark?.checkWall();
     const agent = new PiConductorAgent(
       session,
       resources,
@@ -1378,7 +1401,11 @@ async function createPiConductorSessionLocked(
       options.onStreamText,
       options.onContextCompaction,
       options.onRetryEvent,
-      options.onCompactionEvent,
+      options.onCompactionEvent && (event => options.onCompactionEvent?.(
+        event.type === 'start' && event.reason === 'manual' && highMark?.isTriggering()
+          ? { ...event, trigger: 'highMark' }
+          : event,
+      )),
       chunkedCompactionFailureState,
     );
     if (resumeWork) {

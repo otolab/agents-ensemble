@@ -34,7 +34,7 @@ export function createTuiTelemetrySink(
       failureStatus = undefined;
     }
     if (event.type === 'conductor.compaction') {
-      if (event.event.type === 'start') compactionStatus = status(`compacting (${event.event.reason})`);
+      if (event.event.type === 'start') compactionStatus = status(`compacting (${event.event.reason}${event.event.trigger === 'highMark' ? ', highMark' : ''})`);
       else if (event.event.type === 'end') {
         compactionStatus = undefined;
         if (event.event.outcome === 'failed') failureStatus = status('compaction failed');

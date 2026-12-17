@@ -213,6 +213,16 @@ describe('parseEnsembleConfig', () => {
     expect(parseEnsembleConfig({ conductor: { pi: { compaction: { stageMaxTokens: { [stage]: 1234 } } } } })).toMatchObject({ conductor: { pi: { compaction: { stageMaxTokens: { [stage]: 1234 } } } } });
   });
 
+  it.each(['highMark', 'lowMark'])('validates conductor thresholds.%s', key => {
+    for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '100', NaN, Infinity]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { thresholds: { [key]: value } } } } })).toThrow(`thresholds.${key}`);
+    }
+    expect(parseEnsembleConfig({ conductor: { pi: { compaction: { thresholds: { [key]: 0 } } } } })).toMatchObject({ conductor: { pi: { compaction: { thresholds: { [key]: 0 } } } } });
+    for (const thresholds of [null, [], 1, { typo: 1 }]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { thresholds } } } })).toThrow(/thresholds/);
+    }
+  });
+
   it('validates the conductor work reference limit', () => {
     for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
       expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { maxWorkReferences: value } } } })).toThrow(/maxWorkReferences/);
@@ -408,6 +418,14 @@ describe('loadEnsembleConfig', () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        topics: 11000\n        continuation: 5000\n');
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        continuation: 7000\n        instructions: 3000\n');
     expect((await loadConfig()).conductor.pi?.compaction?.stageMaxTokens).toEqual({ topics: 11000, continuation: 7000, instructions: 3000 });
+  });
+
+  it('merges thresholds independently and validates the merged result', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    compaction:\n      thresholds:\n        highMark: 100\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    compaction:\n      thresholds:\n        lowMark: 50\n');
+    expect((await loadConfig()).conductor.pi?.compaction?.thresholds).toEqual({ highMark: 100, lowMark: 50 });
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    compaction:\n      thresholds:\n        lowMark: 100\n');
+    await expect(loadConfig()).rejects.toThrow(/lowMark.*less than highMark/);
   });
 
   it('loads user config only', async () => {

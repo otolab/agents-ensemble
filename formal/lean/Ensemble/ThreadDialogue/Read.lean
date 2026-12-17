@@ -1,4 +1,4 @@
-import Ensemble.Flow.ThreadDialogue
+import Ensemble.ThreadDialogue.Model
 
 /-! # 稼働中の operator の既読（#1205）
 

@@ -32,6 +32,11 @@ export interface CompactionStageMaxTokens {
   instructions?: number;
 }
 
+export interface CompactionThresholds {
+  highMark?: number;
+  lowMark?: number;
+}
+
 export interface EnsemblePiCompactionConfig {
   /** Defaults to enabled. */
   enabled?: boolean;
@@ -41,6 +46,7 @@ export interface EnsemblePiCompactionConfig {
   stageMaxTokens?: CompactionStageMaxTokens;
   /** Maximum recent work-unit references; zero disables them. */
   maxWorkReferences?: number;
+  thresholds?: CompactionThresholds;
 }
 
 /** Model catalog entry after all config layers have been merged. */

@@ -1702,6 +1702,52 @@ describe('runConductorSession resume / shutdown', () => {
     ).rejects.toThrow('stop after canonical store flush');
   });
 
+  it('emits ACP-only worker totals after init and mixed-source rounds', async () => {
+    let tools: ConductorAgentCreateOptions['customTools'];
+    let api: OperatorInputBindingApi | undefined;
+    mockCreate.mockImplementationOnce(async (options) => {
+      tools = options.customTools;
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ready' });
+    const events: SessionLogEvent[] = [];
+    const sessionLogger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    sessionLogger.subscribe((event) => events.push(event));
+    const bridge = {
+      newSession: vi.fn().mockResolvedValue('worker-session'),
+      promptSession: vi.fn(async (_id: string, prompt: string) => {
+        if (prompt === 'estimated') return { stopReason: 'end_turn', responseText: 'estimated text' };
+        if (prompt === 'measured') return { stopReason: 'end_turn', usage: { inputTokens: 50, outputTokens: 6 } };
+        return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 0 } };
+      }),
+      cancelSession: vi.fn(), close: vi.fn().mockResolvedValue(undefined),
+    } as unknown as AcpBridge;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: { workers: [{ name: 'worker', kind: 'implementer' }] },
+      defaultAcp: { defaultAcpCommand: process.execPath },
+      workerWorktree: { path: repoRoot, branch: 'main', issue: TEST_ISSUE, inRepo: true },
+      connectAcp: vi.fn().mockResolvedValue(bridge), permissionPipeline: new PermissionPipeline({}),
+      disableGitHubMonitor: true, disablePermissionDeadlockMonitor: true,
+      registerProcessSignalHandlers: false, waitForOperatorExit: true, maxTurns: 50,
+      sessionLogger, bindOperatorInput: (binding) => { api = binding; },
+    });
+    const rounds = () => events.filter((event): event is Extract<SessionLogEvent, { type: 'worker.round' }> => event.type === 'worker.round');
+    try {
+      await vi.waitFor(() => { expect(api).toBeDefined(); expect(tools).toBeDefined(); expect(rounds()).toHaveLength(1); });
+      expect(rounds()[0]).toMatchObject({ dispatch: { source: 'harness' }, acpTokenTotals: { inputTokens: 100, outputTokens: 0 } });
+      await tools!.prompt_worker!.execute({ worker: 'worker', instruction: 'estimated' });
+      await vi.waitFor(() => expect(rounds()).toHaveLength(2));
+      expect(rounds()[1]?.acpTokenTotals).toEqual({ inputTokens: 100, outputTokens: 0 });
+      await tools!.prompt_worker!.execute({ worker: 'worker', instruction: 'measured' });
+      await vi.waitFor(() => expect(rounds()).toHaveLength(3));
+      expect(rounds()[2]?.acpTokenTotals).toEqual({ inputTokens: 150, outputTokens: 6 });
+    } finally {
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
   it('observes real worker rounds, permissions and failure through operator listing', async () => {
     const { createListOperatorSessionsTool } = await import('../../../operator-agent/src/tools/list-operator-sessions-tool.js');
     const { createOperatorWatchPool } = await import('../../../operator-agent/src/watch/operator-watch-pool.js');

@@ -89,6 +89,7 @@ export function getPiHeadlessSetting(
 /** Return the Pi SettingsManager payload allowed by the headless contract. */
 export function getPiHeadlessSettingsManagerOverrides(
   settings: Record<string, unknown>,
+  lowMark?: number,
 ): PiHeadlessSettingsManagerOverrides {
   const overrides: PiHeadlessSettingsManagerOverrides = {};
   for (const definition of PI_HEADLESS_SETTING_DEFINITIONS) {
@@ -106,6 +107,15 @@ export function getPiHeadlessSettingsManagerOverrides(
       );
     }
     overrides[definition.key] = filtered;
+  }
+  if (lowMark !== undefined) {
+    const compaction = isRecord(overrides.compaction) ? overrides.compaction : {};
+    const models = isRecord(compaction.modelOverrides) ? compaction.modelOverrides : undefined;
+    overrides.compaction = {
+      ...compaction,
+      keepRecentTokens: lowMark,
+      ...(models ? { modelOverrides: Object.fromEntries(Object.entries(models).map(([key, value]) => [key, { ...(isRecord(value) ? value : {}), keepRecentTokens: lowMark }])) } : {}),
+    };
   }
   return overrides;
 }
