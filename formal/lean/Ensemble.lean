@@ -1,5 +1,6 @@
 import Ensemble.Wiring
 import Ensemble.Core.Wiring
+import Ensemble.Core.Wiring.InputDeliveryChecks
 import Ensemble.Flow.Properties
 import Ensemble.Flow.AgentBoundary
 import Ensemble.WatchAck.Checks
