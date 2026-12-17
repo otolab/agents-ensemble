@@ -33,7 +33,7 @@ function setWorkerStatus(
   const worker = {
     kind, status,
     ...(nextActivity ? { activity: nextActivity } : {}),
-    ...(current?.acpTokenTotals ? { acpTokenTotals: current.acpTokenTotals } : {}),
+    ...(current?.tokenTotals ? { tokenTotals: current.tokenTotals } : {}),
   };
 
   return {
@@ -116,7 +116,7 @@ export function reduceDisplayState(
         ...next,
         workers: {
           ...next.workers,
-          [name]: { ...worker, acpTokenTotals: event.acpTokenTotals },
+          [name]: { ...worker, tokenTotals: event.acpTokenTotals },
         },
       };
     }
@@ -127,6 +127,15 @@ export function reduceDisplayState(
       return state;
     case 'conductor.send': {
       let nextState = setWorkerStatus(state, 'conductor', 'conductor', 'idle');
+      if (event.sdkTokenTotals) {
+        nextState = {
+          ...nextState,
+          workers: {
+            ...nextState.workers,
+            conductor: { ...nextState.workers.conductor!, tokenTotals: event.sdkTokenTotals },
+          },
+        };
+      }
       if (event.status === 'finished' && event.result?.trim()) {
         const output = event.result.trim();
         if (nextState.conductorOutput === output) {

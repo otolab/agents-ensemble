@@ -174,14 +174,14 @@ it.each(['pane', 'stream'] as const)('delivers TUI answers once through the %s h
   }
 }, 30_000);
 
-it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core and the %s TUI', async (layout) => {
+it.each(['pane', 'stream'] as const)('shows measured conductor and worker totals through core and the %s TUI', async (layout) => {
   tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-worker-usage-'));
   vi.stubEnv('HOME', tempRoot);
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
   vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
   let tools: ConductorAgentCreateOptions['customTools'];
-  mocks.send.mockReset().mockResolvedValue({ runId: 'run', status: 'finished', result: 'done' });
+  mocks.send.mockReset().mockResolvedValue({ runId: 'run', status: 'finished', result: 'done', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 500, cacheWriteTokens: 20 } });
   mocks.close.mockReset().mockResolvedValue(undefined);
   mocks.resume.mockReset().mockImplementation(async (options) => {
     tools = options.customTools;
@@ -203,6 +203,7 @@ it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core 
     promptSession: vi.fn(async (_id: string, prompt: string) => {
       if (prompt === 'estimated') return { stopReason: 'end_turn', responseText: 'estimated response' };
       if (prompt === 'measured') return { stopReason: 'end_turn', usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 999 } };
+      if (prompt === 'invalid') return { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: -1 } };
       return { stopReason: 'end_turn', usage: { inputTokens: 12000, outputTokens: 0 } };
     }),
     cancelSession: vi.fn(), close: vi.fn().mockResolvedValue(undefined),
@@ -218,11 +219,16 @@ it.each(['pane', 'stream'] as const)('shows ACP-only worker totals through core 
   });
   try {
     await vi.waitFor(() => { expect(api).toBeDefined(); expect(tools).toBeDefined(); });
+    await vi.waitFor(() => expect(tui.lastFrame()).toMatch(/conductor:.*in 620 \/ out 10/));
     await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'estimated' });
     await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12k / out 0'));
     await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'measured' });
-    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 12.3k / out 50'));
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in 13.3k / out 50'));
     expect(tui.lastFrame()).not.toContain('999');
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'invalid' });
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in ? / out 51'));
+    await tools!.prompt_worker!.execute({ worker: 'impl', instruction: 'measured' });
+    await vi.waitFor(() => expect(tui.lastFrame()).toContain('in ? / out 101'));
   } finally {
     api?.submit('/exit');
     await session;

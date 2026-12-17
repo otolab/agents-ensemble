@@ -155,6 +155,8 @@ export interface ConductorSendEvent {
   error?: { message: string; code?: string };
   workerDispatches: number;
   workerFailures: number;
+  /** Recorded SDK-only conductor totals for this run; null counters are unknown. */
+  sdkTokenTotals?: { inputTokens: number | null; outputTokens: number | null };
 }
 
 /** conductor から worker へ prompt_worker で送った prompt の要約。 */

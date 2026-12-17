@@ -94,6 +94,55 @@ describe('SessionUsageTracker', () => {
     expect(tracker.getWorkerAcpTokenTotals('b')).toEqual({ inputTokens: null, outputTokens: 30 });
   });
 
+  it('sums reported cache buckets for SDK and ACP without estimated rounds', () => {
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({ runId: '1', status: 'finished', usage: { inputTokens: 12, outputTokens: 2, totalTokens: 14, cacheReadTokens: 68, cacheWriteTokens: 23 } });
+    tracker.recordConductorRound({ runId: '2', status: 'error', usage: { inputTokens: 1, outputTokens: 3, totalTokens: 4 } });
+    tracker.recordConductorRound({ runId: '3', status: 'finished' });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: 'estimated', promptResult: { stopReason: 'end_turn', responseText: 'estimated' } });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toBeNull();
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 0, cacheReadTokens: 5 } } });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 4, cacheWriteTokens: 6 } } });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: 104, outputTokens: 5 });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: 16, outputTokens: 4 });
+    expect(tracker.getSessionSummary().byAgent.conductor.tokens).toMatchObject({ inputTokens: 13, outputTokens: 5, cacheReadTokens: 68, cacheWriteTokens: 23 });
+  });
+
+  it.each([null, 'bad', -1, NaN, Infinity])('keeps invalid cache input unknown after later valid rounds: %s', (bad) => {
+    const tracker = new SessionUsageTracker();
+    const usage = { inputTokens: 2, outputTokens: 3, totalTokens: 5, cacheReadTokens: bad as number };
+    tracker.recordConductorRound({ runId: '1', status: 'finished', usage });
+    tracker.recordConductorRound({ runId: '2', status: 'finished', usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 } });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage } });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } } });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: 4 });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: null, outputTokens: 4 });
+  });
+
+  it.each([undefined, null, 'bad', -1, NaN, Infinity])('keeps missing or invalid required input unknown: %s', (bad) => {
+    const tracker = new SessionUsageTracker();
+    const usage = { inputTokens: bad as number, outputTokens: 1, totalTokens: 1 };
+    tracker.recordConductorRound({ runId: '1', status: 'finished', usage });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage } });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: 1 });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: null, outputTokens: 1 });
+  });
+
+  it.each([undefined, null, 'bad', -1, NaN, Infinity])('keeps missing or invalid required output unknown: %s', (bad) => {
+    const tracker = new SessionUsageTracker();
+    const usage = { inputTokens: 1, outputTokens: bad as number, totalTokens: 1 };
+    tracker.recordConductorRound({ runId: '1', status: 'finished', usage });
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage } });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: 1, outputTokens: null });
+    expect(tracker.getWorkerAcpTokenTotals('a')).toEqual({ inputTokens: 1, outputTokens: null });
+  });
+
+  it('rejects overflow of either display total', () => {
+    const tracker = new SessionUsageTracker();
+    for (let i = 0; i < 2; i++) tracker.recordConductorRound({ runId: String(i), status: 'finished', usage: { inputTokens: Number.MAX_VALUE, outputTokens: Number.MAX_VALUE, totalTokens: 0 } });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: null });
+  });
+
   it('prefers ACP usage when worker prompt reports it', () => {
     const tracker = new SessionUsageTracker();
 

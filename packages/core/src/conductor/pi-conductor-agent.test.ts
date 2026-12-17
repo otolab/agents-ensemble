@@ -124,6 +124,7 @@ import { loadPiResources } from './pi-resource-loader.js';
 import { isConductorAgentFactoryCleanupIncomplete } from './conductor-agent-factory-cleanup.js';
 import { runConductorSession } from './conductor-session.js';
 import { SessionLogger } from './session/session-logger.js';
+import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../config/defaults.js';
 import { computeResumeFeasibilityConfigDigest } from '../config/ensemble-config-digest.js';
@@ -884,6 +885,23 @@ describe('PiConductorAgent', () => {
         cacheWriteTokens: 2,
       },
     });
+    await conductor.close();
+  });
+
+  it('preserves invalid Pi message validity across arithmetic aggregation', async () => {
+    const conductor = await createPiAgent({ cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' });
+    const first = { role: 'assistant', content: [{ type: 'text', text: 'first' }], model: 'm', stopReason: 'stop', usage: { input: 2, output: 1, totalTokens: 3, cacheRead: -1, cacheWrite: 0 } };
+    const last = { role: 'assistant', content: [{ type: 'text', text: 'last' }], model: 'm', stopReason: 'stop', usage: { input: 4, output: 2, totalTokens: 6, cacheRead: 10, cacheWrite: 0 } };
+    fakeSession.prompt.mockImplementation(async () => {
+      fakeSession.state.messages = [first, last];
+      sessionListener?.({ type: 'agent_end', messages: [first, last], willRetry: false });
+    });
+    const result = await conductor.send('test');
+    expect(result.usage?.cacheReadTokens).toBe(9);
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({ runId: result.runId, status: result.status, usage: result.usage });
+    expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: 3 });
+    expect(tracker.getSessionSummary().byAgent.conductor.tokens?.cacheReadTokens).toBe(9);
     await conductor.close();
   });
 
