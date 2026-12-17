@@ -1,107 +1,153 @@
 import Ensemble.Core.Wiring.InputDelivery
 
-/-! # 属性の合成を読むための有限例
+/-! # 一対象の履歴に関する有限例
 
-由来は例の注釈であり、上部の入力型や合成には入れない。これらは具体値の検査であって、
-実装・runtime の配送、上部の詳細化や置き換えの証明ではない。 -/
-
+例の由来は属性の入力ではない。履歴の出来事はモデル内の事実である。 -/
 namespace Ensemble.Core.Wiring.InputDelivery.Checks
 
-/-- 例にだけ由来を添える。由来から属性を導出しない。 -/
+/-- 例にだけ由来を添える。 -/
 structure Fixture where
   origin : String
   message : Message Nat Nat Nat
   deriving BEq, DecidableEq
 
-/-- 保留中も候補になりうる、記録を前提としない入力。 -/
-def immediate : Message Nat Nat Nat :=
-  ⟨1, 10, none, .eligibleDuringHold, .noPrecondition⟩
+/-- 保留中も候補になりうる入力。 -/
+def immediate : Message Nat Nat Nat := ⟨1, 10, none, .eligibleDuringHold, .noPrecondition⟩
 
-/-- 異なる入力 ID でも、同じ扱いの属性を持つ入力。 -/
-def anotherImmediate : Message Nat Nat Nat :=
-  ⟨3, 10, none, .eligibleDuringHold, .noPrecondition⟩
+/-- 異なる ID で、同じ扱いの属性を持つ入力。 -/
+def anotherImmediate : Message Nat Nat Nat := ⟨3, 10, none, .eligibleDuringHold, .noPrecondition⟩
 
-/-- 同じ経路であっても、記録と現在の要求に依存し、保留には従う入力。 -/
-def dependent : Message Nat Nat Nat :=
-  ⟨2, 10, some 20, .deferDuringHold, .beforeHandoff⟩
+/-- 保留に従い、引渡し前の記録を要する入力。 -/
+def dependent : Message Nat Nat Nat := ⟨2, 10, some 20, .deferDuringHold, .beforeHandoff⟩
 
-/-- 別の経路から同じ属性を持つ入力が来たという例。 -/
+/-- 入口 A からの入力。 -/
 def fromFirst : Fixture := ⟨"入口 A", immediate⟩
-
-/-- 属性と宛先は同じで、由来だけが違う例。 -/
+/-- 入口 B から、同じ扱いの属性を持つ入力。 -/
 def fromSecond : Fixture := ⟨"入口 B", anotherImmediate⟩
-
-/-- 最初の入口から、異なる属性を持つ入力が来たという例。 -/
+/-- 入口 A から、異なる扱いの属性を持つ入力。 -/
 def fromFirstDependent : Fixture := ⟨"入口 A", dependent⟩
 
-/-- この例では要求 20 の現在の有効性は分からない。 -/
-def unknownRequest (_ : Nat) : Validity := .unknown
-
-/-- 保留解除後、記録済みの入力を同じ席へ渡す例。 -/
-def handoffUnknown : Handoff Nat Nat Nat := ⟨10, [immediate, dependent], false, unknownRequest⟩
-
-/-- 同じ入力を保留中に渡そうとする例。 -/
-def handoffHeld : Handoff Nat Nat Nat := ⟨10, [immediate, dependent], true, unknownRequest⟩
-
-/-- 対応する入力の記録確定。これは具体モデル内の出来事であり、実保存ではない。 -/
+/-- 一つの席への、保留されていない batch。 -/
+def handoff : Handoff Nat Nat Nat := ⟨10, [immediate, dependent], false⟩
+/-- 同じ batch を保留中に引き渡そうとする例。 -/
+def handoffHeld : Handoff Nat Nat Nat := ⟨10, [immediate, dependent], true⟩
+/-- モデル内での記録確定。 -/
 def committed : Event Nat Nat Nat := .recordCommitted dependent
+/-- 席 10 の配送履歴を組む。 -/
+def history (events : List (Event Nat Nat Nat)) : History Nat Nat Nat := ⟨10, events⟩
+/-- 例の引渡し報告。 -/
+def handedOffReport : Report Nat Nat Nat := ⟨2, 10, some 20, .handedOff⟩
+/-- 例の記録報告。 -/
+def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
 
-/-- 対応する入力・席・要求についての引渡し報告。 -/
-def goodReport : Report Nat Nat Nat := ⟨2, 10, some 20, .handedOff⟩
-
+/- 由来で分けず、属性から batch の要件を合成する。 -/
 #guard fromFirst.origin != fromSecond.origin
 #guard requirements [fromFirst.message] == requirements [fromSecond.message]
 #guard fromFirst.origin == fromFirstDependent.origin
 #guard requirements [fromFirst.message] != requirements [fromFirstDependent.message]
-#guard (requirements [immediate, dependent]).holdIndependent == false
+#guard !(requirements [immediate, dependent]).holdIndependent
 #guard (requirements [immediate, dependent]).recordsBeforeHandoff == [dependent]
-#guard (requirements [immediate, dependent]).currentRequests == [20]
-#guard oneDestination 10 [immediate, dependent]
-#guard !(oneDestination 11 [immediate, dependent])
-#guard !(oneDestination 10 ([] : List (Message Nat Nat Nat)))
 
-/- 同じ引渡しとその前の記録を照らす。モデル内の可能性であり実配送ではない。 -/
-#guard handoffConditions [committed] handoffUnknown
-#guard !(handoffConditions [committed] handoffHeld)
-#guard handoffConditions [] { handoffHeld with messages := [immediate] }
-#guard !(handoffConditions [] handoffUnknown)
-#guard !(handoffConditions [.recordCommitted immediate] handoffUnknown)
-#guard !(handoffConditions [committed] { handoffUnknown with destination := 11 })
-#guard !(handoffConditions [committed] { handoffUnknown with messages := [] })
-#guard handoffUnknown.validity 20 == .unknown
-#guard handoffUnknown.validity 20 != .valid
-#guard handoffConditions [committed] { handoffUnknown with validity := fun _ => .invalid }
+/- ADR 0099 の全更新を各状態から検査する。send 結果不明は状態 unknown と別。 -/
+#guard ([OperationStatus.succeeded, .failed, .unknown].all fun s =>
+  afterOperation s .sendSucceeded == .succeeded &&
+  afterOperation s .sendFailed == .failed && afterOperation s .sendUnknown == .failed &&
+  afterOperation s .interruptCancelled == s &&
+  afterOperation s .reconnectSucceeded == .unknown && afterOperation s .reconnectFailed == .failed &&
+  afterOperation s (.availability true) == .unknown && afterOperation s (.availability false) == .failed &&
+  afterOperation s .restart == .unknown)
+#guard operationStatus ([] : List (Event Nat Nat Nat)) == .unknown
+#guard maySend .succeeded && maySend .unknown && !(maySend .failed)
 
-/- 記録が引渡し後だけなら先行履歴には存在しない。 -/
-#guard committedBefore ([.handedOff handoffUnknown] : List (Event Nat Nat Nat)) == []
-#guard checkHandoffs [] [committed, .handedOff handoffUnknown]
-#guard !(checkHandoffs [] [.handedOff handoffUnknown, committed])
-#guard !(checkHandoffs [] [committed, .handedOff handoffHeld])
+/- 後着を反映し、reconnect 成功を send 成功とはしない。 -/
+#guard operationStatus ([.operation .sendFailed, .operation .reconnectSucceeded] :
+  List (Event Nat Nat Nat)) == .unknown
+#guard operationStatus ([.operation .reconnectSucceeded, .operation .sendFailed] :
+  List (Event Nat Nat Nat)) == .failed
+#guard operationStatus ([.operation .sendUnknown, .operation .interruptCancelled] :
+  List (Event Nat Nat Nat)) == .failed
+#guard operationStatus ([.operation .sendSucceeded, .operation .interruptCancelled] :
+  List (Event Nat Nat Nat)) == .succeeded
+#guard operationStatus ([.operation .sendFailed, .operation (.availability true)] :
+  List (Event Nat Nat Nat)) == .unknown
+#guard operationStatus ([.operation .sendSucceeded, .operation (.availability false)] :
+  List (Event Nat Nat Nat)) == .failed
+#guard operationStatus ([.operation .sendFailed, .operation .restart] :
+  List (Event Nat Nat Nat)) == .unknown
 
-/- 報告は同じ出来事の入力・席・要求に対応しなければならない。 -/
-#guard reportMatchesHandoff dependent handoffUnknown goodReport
-#guard !(reportMatchesHandoff dependent handoffUnknown { goodReport with message := 3 })
-#guard !(reportMatchesHandoff dependent handoffUnknown { goodReport with destination := 11 })
-#guard !(reportMatchesHandoff dependent handoffUnknown { goodReport with request := some 21 })
-#guard !(reportMatchesHandoff dependent { handoffUnknown with messages := [immediate] } goodReport)
-#guard !(reportMatchesHandoff dependent handoffUnknown { goodReport with kind := .attempted })
-#guard reportMatchesTrace [committed, .handedOff handoffUnknown] dependent goodReport
-#guard !(reportMatchesTrace [committed] dependent goodReport)
-#guard !(reportMatchesTrace [committed, .handedOff handoffUnknown] dependent
-  { goodReport with request := some 21 })
+/- 保留・先行記録・一対象の宛先を各引渡しの直前に照らす。 -/
+#guard handoffConditions 10 [committed] handoff
+#guard !(handoffConditions 10 [committed] handoffHeld)
+#guard handoffConditions 10 [] { handoffHeld with messages := [immediate] }
+#guard !(handoffConditions 10 [] handoff)
+#guard !(handoffConditions 10 [.recordCommitted immediate] handoff)
+#guard !(handoffConditions 10 [committed] { handoff with destination := 11 })
+#guard !(handoffConditions 11 [committed] handoff)
+#guard !(handoffConditions 10 [committed] { handoff with messages := [] })
+#guard !(handoffConditions 10 [committed]
+  { handoff with messages := [immediate, { dependent with destination := 11 }] })
+#guard checkHandoffs 10 [] [committed, .handedOff handoff]
+#guard !(checkHandoffs 10 [] [.handedOff handoff, committed])
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoffHeld])
 
-/-- 記録が先行し、保留解除後に実際の引渡しを含む履歴は安全性条件を満たす有限例。 -/
-theorem safeTrace : HandoffsRespectAttributes [committed, .handedOff handoffUnknown] := by
-  unfold HandoffsRespectAttributes
+/- failed の時点では渡せず、成功した reconnect の後には条件を満たしうる。 -/
+#guard !(checkHandoffs 10 [] [committed, .operation .sendFailed, .handedOff handoff])
+#guard !(checkHandoffs 10 [] [committed, .operation .sendUnknown, .handedOff handoff])
+#guard !(checkHandoffs 10 []
+  [committed, .operation .sendFailed, .handedOff handoff, .operation .reconnectSucceeded])
+#guard checkHandoffs 10 []
+  [committed, .operation .sendFailed, .operation .reconnectSucceeded, .handedOff handoff]
+#guard !(checkHandoffs 10 []
+  [committed, .operation .reconnectSucceeded, .operation .sendFailed, .handedOff handoff])
+#guard !(checkHandoffs 10 []
+  [committed, .handedOff handoff, .operation .sendFailed, .handedOff handoff])
+#guard checkHandoffs 10 [] [committed, .operation .sendSucceeded, .handedOff handoff]
+
+/- 報告を同じ入力・履歴・席・要求・種類の出来事に結び付ける。 -/
+#guard reportMatchesHistory (history [committed, .handedOff handoff]) dependent handedOffReport
+#guard reportMatchesHistory (history [committed, .handedOff handoff]) dependent recordedReport
+#guard !(reportMatchesHistory (history [committed]) dependent handedOffReport)
+#guard !(reportMatchesHistory (history [.handedOff handoff]) dependent recordedReport)
+#guard !(reportMatchesHistory (history [committed, .handedOff handoff]) dependent
+  { handedOffReport with message := 3 })
+#guard !(reportMatchesHistory (history [committed, .handedOff handoff]) dependent
+  { handedOffReport with destination := 11 })
+#guard !(reportMatchesHistory (history [committed, .handedOff handoff]) dependent
+  { handedOffReport with request := some 21 })
+#guard !(reportMatchesHistory (history [.recordCommitted immediate]) dependent recordedReport)
+#guard !(reportMatchesHistory (history [committed]) dependent { recordedReport with request := none })
+#guard !(reportMatchesHistory (⟨11, [committed, .handedOff handoff]⟩ : History Nat Nat Nat)
+  dependent handedOffReport)
+#guard !(reportMatchesHistory (history [.handedOff { handoff with destination := 11 }])
+  dependent handedOffReport)
+#guard !(reportMatchesHistory (history [.handedOff { handoff with messages := [immediate] }])
+  dependent handedOffReport)
+
+/-- 記録、失敗、reconnect 成功、引渡しを受理順に持つ履歴。 -/
+def safeHistory : History Nat Nat Nat := history
+  [committed, .operation .sendFailed, .operation .reconnectSucceeded, .handedOff handoff]
+
+/-- 先行記録と reconnect 成功を含む、安全な引渡しの有限例。 -/
+theorem safeTrace : HandoffsSafe safeHistory := by
+  unfold HandoffsSafe
   decide
 
-/-- 例に与える他の観測。引渡しの根拠には使わない。 -/
-def noOtherEvidence : Evidence := ⟨False, False, False, False, False, False, False⟩
+/-- 同じ履歴の引渡し・記録確定を根拠とする二つの報告の有限例。 -/
+theorem supportedReports :
+    reportMatchesHistory safeHistory dependent handedOffReport = true ∧
+    reportMatchesHistory safeHistory dependent recordedReport = true := by
+  decide
 
-/-- 同じ入力・席・要求の報告は、同じ履歴上の引渡しに対応する。 -/
-theorem supportedReport :
-    ReportSupported [committed, .handedOff handoffUnknown] dependent noOtherEvidence goodReport := by
-  simp [ReportSupported, goodReport, dependent, reportMatchesTrace, reportMatchesHandoff,
-    committed, handoffUnknown, immediate] <;> decide
+/-- 二つの報告を出す有限例は、引渡しと報告の安全性を共に満たす。 -/
+theorem safeDelivery : DeliverySafety safeHistory
+    (fun message report => message = dependent ∧
+      (report = handedOffReport ∨ report = recordedReport)) := by
+  constructor
+  · exact safeTrace
+  · intro message report h
+    rcases h with ⟨rfl, h⟩
+    rcases h with rfl | rfl
+    · exact supportedReports.1
+    · exact supportedReports.2
 
 end Ensemble.Core.Wiring.InputDelivery.Checks
