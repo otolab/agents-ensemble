@@ -105,6 +105,16 @@
 
 外形と充足例はあるが、子モジュールによる詳細化と下部による置き換えは未接続。例示 relation は下部モデルではない。保存・runtime の適合は未検証。範囲と既存 Flow との未接続は [上部スライスの読み方](Ensemble/Flow/README.md) を参照する。
 
+### 上部の具体設計モデル：assistant の入出力（#1220）
+
+| ファイル | 役割 |
+|---|---|
+| [`Ensemble/AssistantIO/Model.lean`](Ensemble/AssistantIO/Model.lean) | 具体 `advance` と、それに直接依存する性質 |
+| [`Ensemble/AssistantIO/Proof.lean`](Ensemble/AssistantIO/Proof.lean) | 具体モデル上の性質の証明 |
+| [`Ensemble/AssistantIO/Example.lean`](Ensemble/AssistantIO/Example.lean) | 同じモデルの有限履歴と公理出力 |
+
+独立した外形は未分離で、Proof は子による詳細化ではない。`AssistantIngest` は Model の投稿表現と `resolve` を再利用するが、両遷移の組み立ては証明しない。実保存・通知・実行層との接続も未証明。範囲は [上部スライスの読み方](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
+
 ### 共有：`Ensemble/Vocabulary.lean`、`Ensemble/Shared/`
 
 | ファイル | 役割 | Issue |
@@ -120,15 +130,14 @@
 |---|---|---|---|
 | `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
 | `AgentSession.lean` / `AgentSessionChecks.lean` | session の送信・蓄積・取得・再開の理想モデルと有限例 | 後 | #1213 |
-| `AssistantIO.lean` / `AssistantIOProof.lean` / `AssistantIOChecks.lean` | assistant の通知・送信・OQ 応答の性質・証明と有限例 | 後 | #1220 |
 | `AssistantIngest.lean` / `AssistantIngestProof.lean` / `AssistantIngestChecks.lean` | 報告の取込み計画・保存確認と ack の性質・証明と有限例 | 後 | #1220 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の基盤・選択条件・性質 | 前 | #854 #855 #1126 |
-| `ItemObservations.lean` / `ItemObservationExamples.lean` | 項目観測と attempt 完了記録の一段条件・例 | 後 | #1163 |
+| `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |
 | `ThreadDialogue.lean` / `ThreadDialogueExamples.lean` | operator-agent の二者とスレッドの性質草案・有限履歴 | 後 | #1188 |
 | `ThreadDialogueRead.lean` / `ThreadDialogueReadChecks.lean` | operator の投稿単位の既読、best effort の保存・再開と有限例 | 後 | #1205 |
 | `ThreadDialogueSync.lean` | 既存成功遷移を再利用する同期保存の上部 slice・有限例 | 後 | #1205 |
 | `ThreadDialogueAxioms.lean` | 上の定理の公理確認。`Ensemble.lean` から読まない | 後 | #1188 |
-| `ItemObservationAxioms.lean` | 上の例の公理確認。`Ensemble.lean` から読まない | 後 | #1163 |
+| `ItemObservationAxioms.lean` | 上の20定理の公理出力。通常入口・Lean CI では個別実行しない | 後 | #1163 |
 | `BatchRecovery.lean` | 再起動後の batch recovery（ADR 0088 §4）の relation と coverage。説明は [BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 前 | #918 #1126 |
 | `BatchRecoveryExamples.lean` | `BatchRecovery` の有限例・負例 | 前 | #918 #1126 |
 | `BatchRecoveryAxioms.lean` | 上の公理確認。`Ensemble.lean` から読まない | 前 | #918 |

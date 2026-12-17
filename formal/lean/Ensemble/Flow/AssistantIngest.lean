@@ -1,4 +1,4 @@
-import Ensemble.Flow.AssistantIO
+import Ensemble.AssistantIO.Model
 
 /-! # watch 報告の取込みと ack（#1220）
 

@@ -1,6 +1,6 @@
 # 上部スライスの読み方
 
-> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
+> 既存の上部スライスごとに、何を述べ、何を述べないかを置く。Shutdown、SessionResume、RetryBudget、DispatchRecovery、AssistantIO は `Flow/` から切り離している。一覧は [formal/lean/README.md](../../README.md)。
 
 ## Pi への送信（#1210）
 
@@ -18,9 +18,9 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ## assistant の入出力（#1220）
 
-[`AssistantIO.lean`](AssistantIO.lean)、[`AssistantIOProof.lean`](AssistantIOProof.lean)、[`AssistantIOChecks.lean`](AssistantIOChecks.lean) は、thread ID の通知・本文再読、operator 候補優先、Agent の直列送信、OQ の直接参照、conductor 送信の attempt と結果を表す。結果未記録と unknown を分け、保存失敗と送信 retry を混同しない。有限例はモデル内の経路であり、実際の保存・通知・送信の保証ではない。
+[`AssistantIO/Model.lean`](../AssistantIO/Model.lean)、[`Proof.lean`](../AssistantIO/Proof.lean)、[`Example.lean`](../AssistantIO/Example.lean) は、thread ID の通知・本文再読、operator 候補優先、Agent の直列送信、OQ の直接参照、conductor 送信の attempt と結果を表す。Model は具体 `advance` とそれに依存する性質を含み、独立外形は未分離。Proof はこのモデル上の性質で、子による詳細化ではない。結果未記録と unknown を分け、保存失敗と送信 retry を混同しない。有限例はモデル内の経路であり、実際の保存・通知・送信の保証ではない。
 
-[`AssistantIngest.lean`](AssistantIngest.lean)、[`AssistantIngestProof.lean`](AssistantIngestProof.lean)、[`AssistantIngestChecks.lean`](AssistantIngestChecks.lean) は単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
+[`AssistantIngest.lean`](AssistantIngest.lean) は AssistantIO の投稿表現と `resolve` を再利用する。型だけの共有ではなく、両モデルの遷移の組み立てを証明するものでもない。[`AssistantIngestProof.lean`](AssistantIngestProof.lean)、[`AssistantIngestChecks.lean`](AssistantIngestChecks.lean) とともに、単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
 
 ## スレッドを介した対話（#1188 草案）
 
@@ -79,7 +79,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ### 項目の観測と完了記録（#1163）
 
-`ItemObservations.lean` は削除した `ObservationConsistent` の dispatch 節や包括的な枠を戻さず、以下の一段の条件を独立して述べる。`Observation` は遷移の出力であり履歴ではない。完了観測は新設していない。
+`ItemObservations.lean` は旧 `Core` の `State`・`Event`・`Observation`・`Transition` を使う旧 view 上の一段条件であり、独立外形や親子の組み立てではない。`Core` は `Shared/BatchLedger` を import し、完了相関は同台帳の `LastStartedBatchAttempt` を使う。三ファイルは Core の配置を決める段階でまとめて扱い、今回は移動しない。削除した `ObservationConsistent` の dispatch 節や包括的な枠は戻さない。`Observation` は遷移の出力であり履歴ではなく、完了観測も新設していない。
 
 | 性質 | 対象と限界 |
 |---|---|
@@ -88,7 +88,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 | `WatchRetryConsistent` | `WatchRetryScope` が指定する watch report の再待機と requeued が双方向に対応する。scope は事前状態・event・ID から与え、観測や事後状態から作らない。対象外には何も課さず、常に偽なら空虚に成立する。分類の根拠・網羅性と retry の経路条件は別の未検証責務であり、旧来の「同じ遷移の非 completed result」を全 workflow に課さない。 |
 | `CompletionRecordConsistent` | 既存の attempt 完了を保持し、新規記録と受理済み・相関済み completed result event を対応させる。`ResultAcceptance` は事前状態と event による外部の受理分類で、誤分類・常時偽を防ぐ実装との接続は未検証。`CorrelatedCompletedResult` は単独 send では同じ send lease、batch では同じ batch record と直近未確定 attempt を要求する。未受理や相関しない event の no-op は許す。delivery ack や provider の完了ではない。 |
 
-`ItemObservationExamples.lean` は人工的な一段 relation について、両方向の欠落、scope 外、kind 違い、相関・受理・完了保持を確かめる。これは runtime の到達性や一般的な適合証明ではない。`ItemObservationAxioms.lean` は例の公理確認用。batch 全体の保存確定と破棄は `DispatchRecovery.DiscardAfterCommit`。interrupt の取消・非再送は同 view の `CancelTermination` / `StartCorrelation` が扱うが、新旧 view の射影は未接続。複数の具体段を一段に写す方法、ID、受理地点、保存・実行層も未接続である。
+`ItemObservationExamples.lean` は人工的な一段 relation について、両方向の欠落、scope 外、kind 違い、相関・受理・完了保持を確かめる。これは runtime の到達性や一般的な適合証明ではない。`ItemObservationAxioms.lean` は20定理の `#print axioms` 出力であり、公理宣言や出力集合の機械的ゲートではない。通常の `Ensemble.lean` 入口と Lean CI の `lake build --wfail` では個別実行しない。batch 全体の保存確定と破棄は `DispatchRecovery.DiscardAfterCommit`。interrupt の取消・非再送は同 view の `CancelTermination` / `StartCorrelation` が扱うが、新旧 view の射影は未接続。複数の具体段を一段に写す方法、ID、受理地点、保存・実行層も未接続である。
 
 ## DispatchRecovery（#1117・#1180）
 

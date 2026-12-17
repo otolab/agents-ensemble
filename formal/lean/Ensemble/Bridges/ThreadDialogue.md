@@ -35,9 +35,9 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 
 ## assistant の入出力（#1220）
 
-上部 `AssistantIO` は通知に thread ID だけを持たせ、保存済みスレッドの再読と内容取得を分ける。通知喪失後も再読できる例、operator 待機候補優先と Agent send 一本、OQ の直接 ref、送信前 attempt と三種類の結果を別段で示す。自然文からの送信先・内容の選択は assistant の判断として外から与え、意味判断の正しさや判断の発生を保証しない。通常文に依頼メタデータは要求しない。成功・失敗・unknown は外部観測であり、一般 message の受付と OQ 回答 API の結果は同義ではない。結果投稿がないことは unknown の観測ではなく、停止後に旧 attempt を再送せず、新しい判断を妨げない。
+上部 `AssistantIO` の `Model` は具体 `advance` と性質を含み、独立外形は未分離。`Proof` はこのモデル上の性質であり、子による詳細化ではない。通知に thread ID だけを持たせ、保存済みスレッドの再読と内容取得を分ける。通知喪失後も再読できる例、operator 待機候補優先と Agent send 一本、OQ の直接 ref、送信前 attempt と三種類の結果を別段で示す。自然文からの送信先・内容の選択は assistant の判断として外から与え、意味判断の正しさや判断の発生を保証しない。通常文に依頼メタデータは要求しない。成功・失敗・unknown は外部観測であり、一般 message の受付と OQ 回答 API の結果は同義ではない。結果投稿がないことは unknown の観測ではなく、停止後に旧 attempt を再送せず、新しい判断を妨げない。
 
-`AssistantIngest` は単一制御を前提に、報告と本文を含む計画を保存し、投稿ごとに全 payload の一致を確認して完了を積む。再配送は既存計画に合流し、各報告の非空の対象がすべて保存済みの場合だけ ack を開始する。計画に入らない報告の必達や記録は保証しない。`sources` が一件保存されたことは全投稿完了の証拠ではない。計画・完了を回収しないモデルであり、保持期限や実保存・安定 ID・ID 衝突回避は **unmapped**。保存済み状態を直接扱うこの slice と下部保存契約の合成や runtime 適合は証明していない。
+`AssistantIngest` は `AssistantIO.Model` の投稿表現と `resolve` を再利用する。型だけの共有ではなく、この import は両モデルの遷移の組み立てを示さない。単一制御を前提に、報告と本文を含む計画を保存し、投稿ごとに全 payload の一致を確認して完了を積む。再配送は既存計画に合流し、各報告の非空の対象がすべて保存済みの場合だけ ack を開始する。計画に入らない報告の必達や記録は保証しない。`sources` が一件保存されたことは全投稿完了の証拠ではない。計画・完了を回収しないモデルであり、保持期限や実保存・安定 ID・ID 衝突回避は **unmapped**。保存済み状態を直接扱うこの slice と下部保存契約の合成や runtime 適合は証明していない。
 
 hold・選択・focus・queue/batch・ack は assistant harness の責務。`AssistantIO` は待機候補の選択と単一 Agent 送信を表すが、hold・focus・batch 政策そのものはモデル化していない。下部の `OperatorHoldContract.step` は二つの gate と OR edge、`OperatorSelectionContract.selectPriority` は外部候補の局所選択、`OperatorAckContract.step` は一回の ack と retry 要求であり、通知・投稿・保存前後の順序・全体の直列化を保証しない。`AgentBoundary.AgentUse.serialPrompt` は呼出側の義務、`AgentHarnessContract` は一呼出の slice であり、assistant 全体の直列化の実接続は **unmapped**。
 
