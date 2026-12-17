@@ -24,7 +24,7 @@
 | 文書 | 内容 |
 |---|---|
 | [docs/contract-layers.md](../../docs/contract-layers.md) | 三層の方法論 |
-| [スキル contract-layers](../../.agents/skills/contract-layers/SKILL.md) | 作業の観点 |
+| [スキル contract-layers](../../.agents/skills/contract-layers/SKILL.md) | 三層の位置づけと、作業ごとの進め方 |
 | [ADR 0086](../../docs/adr/0086-lean-formal-model-for-dispatch-flow.md) | 形式モデルの導入 |
 | [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md) | 三層の導入、下部の命名 |
 | [ADR 0100](../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) | 下部の置き場 |
