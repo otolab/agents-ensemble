@@ -2,10 +2,10 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
-import { judgeBuiltinOperation, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
+import { judgeBuiltinOperation, JUDGE_INPUT_LIMITS, type InvalidResponseDiagnostic, type JudgeUsage } from './judge.js';
 import { JUDGE_CONFIG_MAX_BYTES, parseJudgeConfiguration, type JudgeConfiguration } from './configuration.js';
-import { createObservationTracker } from './observation.js';
-import { projectJudgeContext } from './session-context.js';
+import { createChildDispatchCache } from './observation.js';
+import { hasDirectCodemodeParent, projectJudgeContext, projectOperation, type BuiltinJudgeInput } from './session-context.js';
 
 const NAME = 'ensemble-model-judge';
 const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-model-judge registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
@@ -14,7 +14,7 @@ const ACKNOWLEDGE = 'Acknowledge receipt';
 // Classifications are event names so the review detail-width cap cannot
 // truncate them. Only a validated permission ID and safe numeric details follow.
 const DEFER_REASONS = new Set([
-  'forwarded', 'observation_unavailable', 'configuration_unavailable', 'observation_invalidated',
+  'forwarded', 'observation_unavailable', 'configuration_unavailable',
   'model_deferred', 'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
   'invalid_configuration', 'model_failure', 'invalid_response', 'timeout', 'aborted',
 ]);
@@ -55,10 +55,21 @@ function configuration(): JudgeConfiguration | undefined {
   } catch { return undefined; }
 }
 
-/** Builtin worker link. Missing/ambiguous evidence always defers. */
+/** Builtin worker link. Missing operation evidence defers; missing child dispatch is explicit. */
 export default function modelJudgeExtension(pi: ExtensionAPI): void {
-  const tracker = createObservationTracker();
-  const registrations = new Map<object, () => void>();
+  const sessions = new Map<string, { ctx: ExtensionContext; cache: ReturnType<typeof createChildDispatchCache> }>();
+  const bind = (ctx: ExtensionContext) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (!sessionId) return undefined;
+    let session = sessions.get(sessionId);
+    if (!session || session.ctx.sessionManager !== ctx.sessionManager || session.ctx.modelRegistry !== ctx.modelRegistry || session.ctx.cwd !== ctx.cwd) {
+      session?.cache.clear();
+      session = { ctx, cache: createChildDispatchCache() };
+      sessions.set(sessionId, session);
+    } else session.ctx = ctx;
+    return session;
+  };
+  const registrations = new Map<object, { sessionId: string; dispose: () => void }>();
   const failedSessions = new Map<string, RegistrationFailure>();
   const failedServices = new Map<object, RegistrationFailure>();
   const promptUIs = new Map<string, ExtensionContext['ui']>();
@@ -87,27 +98,55 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       failedSessions.set(sessionId, failed);
       return;
     }
-    if (registrations.has(service)) return;
+    const existing = registrations.get(service);
+    if (existing) {
+      if (existing.sessionId !== sessionId) {
+        sessions.get(existing.sessionId)?.cache.clear();
+        sessions.delete(existing.sessionId);
+        existing.sessionId = sessionId;
+      }
+      return;
+    }
     try {
+      const binding = { sessionId, dispose: () => {} };
       const dispose = service.registerAuthorizer(NAME, async (details, _query, log) => {
         const requestId = details.requestId;
         if (details.forwarding) return defer(log, 'forwarded', undefined, { requestId });
-        const observation = tracker.get(details.toolCallId);
+        const session = sessions.get(binding.sessionId);
+        const snapshot = details.execution;
+        let input: BuiltinJudgeInput | undefined;
+        try {
+          if (!session || session.ctx.sessionManager.getSessionId() !== binding.sessionId
+            || !snapshot || !details.toolCallId || snapshot.executionId !== details.toolCallId
+            || snapshot.toolName !== details.toolName || snapshot.input.status !== 'available'
+            || typeof snapshot.input.payload !== 'string' || Buffer.byteLength(snapshot.input.payload) > JUDGE_INPUT_LIMITS.operationBytes) {
+            return defer(log, 'observation_unavailable', undefined, { requestId });
+          }
+          const rawInput: unknown = JSON.parse(snapshot.input.payload);
+          const branch = session.ctx.sessionManager.getBranch();
+          if (snapshot.parent.status === 'root') {
+            input = projectJudgeContext(branch, session.ctx.cwd, snapshot.executionId, snapshot.toolName, rawInput);
+          } else if (snapshot.parent.status === 'known' && snapshot.parent.executionId !== snapshot.executionId
+            && hasDirectCodemodeParent(branch, snapshot.parent.executionId)) {
+            const operation = projectOperation(session.ctx.cwd, snapshot.toolName, rawInput);
+            if (operation) input = { operation, cwd: session.ctx.cwd, nested: true, dispatch: session.cache.get(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName) };
+          }
+        } catch { /* Missing or invalid evidence defers. */ }
         const config = configuration();
-        if (!observation?.input || details.toolName !== observation.toolName) return defer(log, 'observation_unavailable', undefined, { requestId });
+        if (!input) return defer(log, 'observation_unavailable', undefined, { requestId });
         if (!config) return defer(log, 'configuration_unavailable', undefined, { requestId });
         let diagnostic: InvalidResponseDiagnostic | undefined;
         let usage: JudgeUsage | undefined;
         const start = performance.now();
-        const result = await judgeBuiltinOperation(observation.input, {
-          ...config, registry: observationRegistry.get(observation)!, signal: observation.controller.signal,
+        const result = await judgeBuiltinOperation(input, {
+          ...config, registry: session!.ctx.modelRegistry,
         }, (value) => { diagnostic = value; }, (value) => { usage = value; });
         const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
-        if (tracker.get(details.toolCallId) !== observation || observation.controller.signal.aborted) return defer(log, 'observation_invalidated', undefined, context);
         if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic, context);
         return result.outcome === 'deny' ? { kind: 'deny', reason: result.rationale } : { kind: 'allow' };
       });
-      registrations.set(service, dispose);
+      binding.dispose = dispose;
+      registrations.set(service, binding);
     } catch {
       // A foreign link cannot be queried or removed through the public API.
       // Latch this generation as unconnected; a repeated ready is not recovery.
@@ -121,11 +160,12 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
   pi.on('before_agent_start', async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
+    const session = bind(ctx);
+    session?.cache.clear();
     promptUIs.set(sessionId, ctx.ui);
     const failure = failedSessions.get(sessionId);
     if (failure) await requestAcknowledgement(sessionId, failure);
   });
-  const observationRegistry = new WeakMap<object, Parameters<typeof judgeBuiltinOperation>[1]['registry']>();
   pi.on('tool_call', async (event, ctx) => {
     // If registration failed after before_agent_start, wait for its already
     // issued request without interpreting acknowledgement as tool permission.
@@ -136,20 +176,26 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       await pending;
       if (ctx.signal?.aborted) return { block: true, reason: 'Operation cancelled while waiting for model judge connection notice.' };
     }
-    let input: ReturnType<typeof projectJudgeContext>;
     try {
-      input = projectJudgeContext(
-        ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, event.input, !!event.parentToolCallId,
-      );
-    } catch { input = undefined; }
-    tracker.start(event.toolCallId, input, ctx.signal, event.toolName, event.parentToolCallId);
-    const observation = tracker.get(event.toolCallId);
-    if (observation) observationRegistry.set(observation, ctx.modelRegistry);
+      const session = bind(ctx);
+      if (session && event.parentToolCallId) {
+        const projected = projectJudgeContext(ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, { placeholder: true }, true);
+        session.cache.start(event.toolCallId, event.parentToolCallId, event.toolName, projected?.dispatch ?? { status: 'unavailable' });
+      }
+    } catch { /* The authorizer will defer or use unknown dispatch. */ }
   });
-  pi.on('tool_execution_end', (event) => { tracker.end(event.toolCallId); });
+  const boundSession = (ctx: ExtensionContext) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const session = sessionId ? sessions.get(sessionId) : undefined;
+    return session && session.ctx.sessionManager === ctx.sessionManager
+      && session.ctx.modelRegistry === ctx.modelRegistry && session.ctx.cwd === ctx.cwd ? session : undefined;
+  };
+  pi.on('tool_execution_end', (event, ctx) => { boundSession(ctx)?.cache.end(event.toolCallId); });
+  pi.on('agent_end', (_event, ctx) => { boundSession(ctx)?.cache.clear(); });
   pi.on('session_shutdown', () => {
-    tracker.clear();
-    for (const dispose of registrations.values()) dispose();
+    for (const session of sessions.values()) session.cache.clear();
+    sessions.clear();
+    for (const registration of registrations.values()) registration.dispose();
     registrations.clear();
     failedSessions.clear();
     failedServices.clear();

@@ -17,22 +17,31 @@ function fixture() {
   const review = vi.fn();
   const service = { registerAuthorizer: vi.fn((_name, handler) => { authorize = handler; return dispose; }) };
   mocks.getService.mockReturnValue(service);
-  const pi = { on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, handler),
-    events: { on: (name: string, handler: (...args: any[]) => unknown) => events.set(name, handler) } } as unknown as ExtensionAPI;
+  const snapshots = new Map<string, unknown>();
+  let lastCtx: any;
+  const branch: any[] = [{ type: 'message', parentId: null, message: { role: 'user', content: 'dispatch-secret' } }];
+  const observeCtx = { sessionManager: { getSessionId: () => 'session', getBranch: () => branch }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+  const pi = { on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, (...args: any[]) => {
+    if (name === 'tool_call' && args[1]?.sessionManager?.getBranch) {
+      const [event, ctx] = args;
+      ctx.sessionManager.getSessionId ??= () => 'session';
+      lastCtx = ctx;
+      snapshots.set(event.toolCallId, { executionId: event.toolCallId, toolName: event.toolName,
+        parent: event.parentToolCallId ? { status: 'known', executionId: event.parentToolCallId } : { status: 'root' },
+        input: { status: 'available', payload: JSON.stringify(event.input) } });
+    }
+    if (name === 'tool_execution_end' && !args[1]) args[1] = lastCtx;
+    return handler(...args);
+  }), events: { on: (name: string, handler: (...args: any[]) => unknown) => events.set(name, handler) } } as unknown as ExtensionAPI;
   modelJudgeExtension(pi);
   events.get('permissions:ready')!({ sessionId: 'session' });
-  return { handlers, events, service, dispose, review, authorize: (details: unknown) => authorize!({ toolName: 'write', ...(details as object) }, {}, { review }) };
+  return { handlers, events, service, dispose, review, branch, observeCtx, authorize: (details: any) => authorize!({ toolName: 'write', execution: snapshots.get(details.toolCallId), ...details }, {}, { review }) };
 }
 
 function observe(f: ReturnType<typeof fixture>, id = 'observed') {
   const input = { path: 'operation-secret' };
-  const branch = [
-    { type: 'message', parentId: null, message: { role: 'user', content: 'dispatch-secret' } },
-    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'write', arguments: input }] } },
-  ];
-  f.handlers.get('tool_call')!({ toolCallId: id, toolName: 'write', input }, {
-    sessionManager: { getBranch: () => branch }, cwd: '/work', signal: new AbortController().signal, modelRegistry: {},
-  });
+  f.branch.push({ type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'write', arguments: input }] } });
+  f.handlers.get('tool_call')!({ toolCallId: id, toolName: 'write', input }, f.observeCtx);
 }
 
 describe('model judge extension input admission', () => {
@@ -47,7 +56,164 @@ describe('model judge extension input admission', () => {
     vi.stubEnv('PI_CODING_AGENT_DIR', root);
     mocks.judge.mockResolvedValue({ outcome: 'allow' });
   });
-  afterEach(async () => { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+  it('judges a child after a parent defer and more than 120 seconds of human waiting', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'call child' } }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    await f.handlers.get('tool_call')!({ toolCallId: 'parent', toolName: 'codemode', input: { code: 'call child' } }, ctx);
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer' });
+    expect(await f.authorize({ toolCallId: 'parent', toolName: 'codemode' })).toEqual({ kind: 'defer' });
+    vi.advanceTimersByTime(121_000);
+    await f.handlers.get('tool_call')!({ toolCallId: 'child', parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } }, ctx);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' }); // another gate
+    expect(mocks.judge.mock.calls[1]![0]).toMatchObject({ dispatch: { content: 'dispatch' }, operation: { name: 'write', input: { path: 'file' } } });
+    vi.advanceTimersByTime(120_000);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls[3]![0].dispatch).toEqual({ status: 'unavailable' });
+  });
+
+  it('uses snapshot input and hook-time child dispatch rather than later branch or hook input', async () => {
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'hook dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+    await f.handlers.get('tool_call')!({ toolCallId: 'child', parentToolCallId: 'parent', toolName: 'write', input: { path: 'hook' } }, ctx);
+    branch.push({ type: 'message', message: { role: 'user', content: 'later dispatch' } });
+    const execution = { executionId: 'child', toolName: 'write', parent: { status: 'known', executionId: 'parent' }, input: { status: 'available', payload: '{"path":"snapshot"}' } };
+    expect(await f.authorize({ toolCallId: 'child', execution })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0]).toMatchObject({ dispatch: { content: 'hook dispatch' }, operation: { input: { path: 'snapshot' } } });
+  });
+
+  it('keeps only child dispatch across abort, and removes it on child end', async () => {
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const controller = new AbortController();
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: controller.signal };
+    const event = { toolCallId: 'child', parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } };
+    await f.handlers.get('tool_call')!(event, ctx);
+    controller.abort();
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ content: 'dispatch' });
+    expect(mocks.judge.mock.calls.at(-1)![1]).not.toHaveProperty('signal');
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'child' }, ctx);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+  });
+
+  it('rebinds a reused service at session switch and clears dispatch between runs and shutdown', async () => {
+    const f = fixture(); let sessionId = 'session';
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'first dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => sessionId }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+    const child = (id: string) => ({ toolCallId: id, parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } });
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    await f.handlers.get('tool_call')!(child('old'), ctx);
+    expect(await f.authorize({ toolCallId: 'old' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ content: 'first dispatch' });
+    f.handlers.get('agent_end')!({}, ctx);
+    branch[1]!.message!.content = 'next dispatch';
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    expect(await f.authorize({ toolCallId: 'old' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+    await f.handlers.get('tool_call')!(child('new'), ctx);
+    expect(await f.authorize({ toolCallId: 'new' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ content: 'next dispatch' });
+    sessionId = 'other';
+    expect(await f.authorize({ toolCallId: 'new' })).toEqual({ kind: 'defer' });
+    f.events.get('permissions:ready')!({ sessionId });
+    expect(f.service.registerAuthorizer).toHaveBeenCalledTimes(1);
+    await f.handlers.get('before_agent_start')!({}, ctx);
+    expect(await f.authorize({ toolCallId: 'new' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+    await f.handlers.get('tool_call')!(child('next-session'), ctx);
+    expect(await f.authorize({ toolCallId: 'next-session' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ content: 'next dispatch' });
+    f.handlers.get('session_shutdown')!();
+    expect(f.dispose).toHaveBeenCalledOnce();
+    expect(await f.authorize({ toolCallId: 'next-session' })).toEqual({ kind: 'defer' });
+  });
+
+  it('defers invalid snapshots and detects parent mismatches without guessing IDs', async () => {
+    const f = fixture(); observe(f);
+    const rootSnapshot = { executionId: 'observed', toolName: 'write', parent: { status: 'root' }, input: { status: 'available', payload: JSON.stringify({ path: 'operation-secret' }) } };
+    for (const execution of [undefined, { ...rootSnapshot, executionId: 'other' }, { ...rootSnapshot, toolName: 'bash' },
+      { ...rootSnapshot, parent: { status: 'unavailable' } }, { ...rootSnapshot, parent: { status: 'known', executionId: 'missing' } },
+      { ...rootSnapshot, input: { status: 'unavailable' } }, { ...rootSnapshot, input: { status: 'available', payload: '{' } },
+      { ...rootSnapshot, input: { status: 'available', payload: 'x'.repeat(32_769) } },
+      { ...rootSnapshot, input: { status: 'available', payload: '{"path":"different"}' } }]) {
+      expect(await f.authorize({ toolCallId: 'observed', execution })).toEqual({ kind: 'defer' });
+    }
+    expect(mocks.judge).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a rebound session from a stale context end', async () => {
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const context = () => ({ sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal });
+    const old = context(); const current = context();
+    await f.handlers.get('before_agent_start')!({}, old);
+    await f.handlers.get('before_agent_start')!({}, current);
+    await f.handlers.get('tool_call')!({ toolCallId: 'child', parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } }, current);
+    f.handlers.get('tool_execution_end')!({ toolCallId: 'child' }, old);
+    f.handlers.get('agent_end')!({}, old);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ content: 'dispatch' });
+  });
+
+  it('sends unknown dispatch to the judge when the child cache is full', async () => {
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+    for (let i = 0; i <= 500; i++) await f.handlers.get('tool_call')!({ toolCallId: `child-${i}`, parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } }, ctx);
+    expect(await f.authorize({ toolCallId: 'child-500' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+    f.handlers.get('session_shutdown')!();
+  });
+
+  it('uses unknown dispatch for detected duplicate child hooks and after run cleanup', async () => {
+    const f = fixture();
+    const branch = [
+      { type: 'message', parentId: null, message: { role: 'user', content: 'initial' } },
+      { type: 'message', message: { role: 'user', content: 'dispatch' } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'parent', name: 'codemode', arguments: { code: 'x' } }] } },
+    ];
+    const ctx = { sessionManager: { getBranch: () => branch, getSessionId: () => 'session' }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
+    const event = { toolCallId: 'child', parentToolCallId: 'parent', toolName: 'write', input: { path: 'file' } };
+    await f.handlers.get('tool_call')!(event, ctx);
+    await f.handlers.get('tool_call')!(event, ctx);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+    f.handlers.get('agent_end')!({}, ctx);
+    expect(await f.authorize({ toolCallId: 'child' })).toEqual({ kind: 'allow' });
+    expect(mocks.judge.mock.calls.at(-1)![0].dispatch).toEqual({ status: 'unavailable' });
+  });
 
   it('does not inspect unrelated tool-result data', async () => {
     const f = fixture();
@@ -134,7 +300,7 @@ describe('model judge extension input admission', () => {
     mocks.judge.mockResolvedValue({ outcome: 'allow' });
     expect(await f.authorize({ toolCallId: 'parent/1' })).toEqual({ kind: 'allow' }); // another gate
     f.handlers.get('tool_execution_end')!({ toolCallId: 'parent' });
-    expect(await f.authorize({ toolCallId: 'parent/1' })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'parent/1' })).toEqual({ kind: 'allow' });
   });
 
   it('defers without a model request when the live branch cannot be read', async () => {
@@ -201,7 +367,7 @@ describe('model judge extension input admission', () => {
     expect(JSON.stringify(f.review.mock.calls)).not.toContain('secret');
   });
 
-  it('does not log a late diagnostic when the observation is invalidated', async () => {
+  it('logs a late diagnostic independently of execution end', async () => {
     const f = fixture(); observe(f);
     let finish!: () => void;
     mocks.judge.mockImplementation((_input, _options, report) => new Promise(resolve => {
@@ -210,7 +376,10 @@ describe('model judge extension input admission', () => {
     const pending = f.authorize({ toolCallId: 'observed' });
     f.handlers.get('tool_execution_end')!({ toolCallId: 'observed' }); finish();
     expect(await pending).toEqual({ kind: 'defer' });
-    expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }]]);
+    expect(f.review.mock.calls).toEqual([
+      ['ensemble_model_judge.defer.invalid_response', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }],
+      ['ensemble_model_judge.invalid_response.non_stop.length', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }],
+    ]);
   });
 
   it('logs model defer and replaces unknown API reasons', async () => {
@@ -224,15 +393,15 @@ describe('model judge extension input admission', () => {
     ]);
   });
 
-  it('logs invalidated observation rather than using a late verdict', async () => {
+  it('leaves execution cancellation to Pi even when a verdict arrives late', async () => {
     const f = fixture(); observe(f);
     let finish!: (value: unknown) => void;
     mocks.judge.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const pending = f.authorize({ toolCallId: 'observed' });
     f.handlers.get('tool_execution_end')!({ toolCallId: 'observed' });
     finish({ outcome: 'allow' });
-    expect(await pending).toEqual({ kind: 'defer' });
-    expect(f.review.mock.calls).toEqual([['ensemble_model_judge.defer.observation_invalidated', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }]]);
+    expect(await pending).toEqual({ kind: 'allow' });
+    expect(f.review).not.toHaveBeenCalled();
   });
 
   it('keeps defer unchanged if review logging throws', async () => {

@@ -46,7 +46,7 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
     await cleanupPiPermissionResources(resources);
   });
 
-  it.each(['cancelled', 'deny', 'allow'] as const)('resolves cancelled work with %s without consuming another pending', async (decision) => {
+  it.each(['cancelled', 'deny', 'allow'] as const)('does not execute a preempted late allow or consume another pending before its %s decision', async (decision) => {
     root = await mkdtemp(join(tmpdir(), 'pi-judge-conductor-'));
     const repo = join(root, 'repo'); const cwd = join(root, 'linked');
     const agentDir = join(root, 'agent'); const home = join(root, 'home'); const template = join(root, 'git-template');
@@ -63,7 +63,7 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
     let otherArrived!: () => void;
     const otherReady = new Promise<void>((resolve) => { otherArrived = resolve; releaseOther = resolve; });
     const serverErrors: unknown[] = [];
-    let preempted = false;
+    let preempted = false; let originalJudgeReplied = false;
     server = createServer((request, response) => {
       void (async () => {
         let body = ''; for await (const chunk of request) body += String(chunk);
@@ -92,6 +92,7 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
         response.write(`data: ${JSON.stringify(chunk)}\n\n`);
         if (call) response.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
         response.end('data: [DONE]\n\n');
+        if (parsed.model === 'judge' && body.includes(original)) originalJudgeReplied = true;
       })().catch((error) => { serverErrors.push(error); shutdown?.abort(); response.destroy(); });
     });
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -103,15 +104,20 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
     const logger = new SessionLogger({ issueUrl: issue.url, repoRoot: root });
     const pending: Pending[] = []; const rounds: Round[] = [];
     const prompts: Array<{ worker: string; prompt: string; session: string; phase: 'start' | 'finish'; stopReason?: string }> = [];
+    let nextFinished!: () => void;
+    const nextReady = new Promise<void>((resolve) => { nextFinished = resolve; });
     unsubscribe = logger.subscribe((event) => {
       if (event.type === 'permission.pending') {
         pending.push(event);
         if (JSON.stringify(event.permission.request.raw).includes('other-marker')) otherArrived();
       }
-      if (event.type === 'worker.round') rounds.push(event);
+      if (event.type === 'worker.round') {
+        rounds.push(event);
+        if (event.dispatch.name === 'target' && event.dispatch.prompt === 'NEXT FIXTURE TASK' && event.dispatch.promptResult.stopReason === 'end_turn') nextFinished();
+      }
     });
     const pipeline = new PermissionPipeline({ policy: { allowReadOnlyTools: false } });
-    let sendCount = 0; let originalId: string | undefined; let otherId: string | undefined;
+    let sendCount = 0; let otherId: string | undefined; let otherResolved = false;
     const fake: ConductorAgent = {
       agentId: 'fixture-conductor',
       async send(message) {
@@ -124,20 +130,24 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
           const event = pending.find((item) => item.permission.id === id);
           if (!id || !event) throw new Error(`unknown pending: ${message}`);
           const raw = JSON.stringify(event.permission.request.raw);
-          if (raw.includes('other-marker')) otherId = id;
-          else if (raw.includes('cancelled-marker')) {
-            originalId = id;
-            expect(preempted).toBe(true);
-            expect(otherId).toBeDefined();
-            expect(pipeline.pending.get(otherId!)).toBeDefined();
-            const resolved = await tools!.resolve_permission!.execute({ requestId: id, decision });
-            expect(resolved.structuredContent).toMatchObject({ requestId: id, decision });
-            if (decision === 'allow') expect(resolved.structuredContent?.name).toBe('Yes');
-            if (decision === 'deny') expect(resolved.structuredContent?.name).toBe('No');
-            expect(pipeline.pending.get(id)).toBeUndefined();
-            expect(pipeline.pending.get(otherId!)).toBeDefined();
-            await tools!.resolve_permission!.execute({ requestId: otherId, decision: 'cancelled' });
-          } else throw new Error(`unexpected pending: ${raw}`);
+          if (!raw.includes('other-marker')) throw new Error(`unexpected pending: ${raw}`);
+          otherId = id;
+          // The old judge eventually allows, so Pi handles the cancelled call
+          // without an old human permission. Wait for the next real worker round
+          // before deciding the unrelated pending request.
+          await nextReady;
+          expect(preempted).toBe(true);
+          expect(originalJudgeReplied).toBe(true);
+          expect(existsSync(original)).toBe(false);
+          expect(await readFile(next, 'utf8')).toBe('fixture-marker');
+          expect(pipeline.pending.get(id)).toBeDefined();
+          expect(existsSync(other)).toBe(false);
+          const resolved = await tools!.resolve_permission!.execute({ requestId: id, decision });
+          expect(resolved.structuredContent).toMatchObject({ requestId: id, decision });
+          if (decision === 'allow') expect(resolved.structuredContent?.name).toBe('Yes');
+          if (decision === 'deny') expect(resolved.structuredContent?.name).toBe('No');
+          expect(pipeline.pending.get(id)).toBeUndefined();
+          otherResolved = true;
         }
         return { runId: `fixture-${sendCount}`, status: 'finished', result: 'fixture conductor response' };
       },
@@ -178,10 +188,12 @@ describe.skipIf(process.platform === 'win32')('builtin model judge cancellation 
     expect(serverErrors).toEqual([]);
     expect(result.workerFailures).toEqual([]);
     expect(preempted).toBe(true);
-    expect(originalId).toBeDefined(); expect(otherId).toBeDefined(); expect(originalId).not.toBe(otherId);
+    expect(otherId).toBeDefined(); expect(otherResolved).toBe(true);
+    expect(pending.filter((event) => JSON.stringify(event.permission.request.raw).includes('cancelled-marker'))).toEqual([]);
     expect(pipeline.pending.size).toBe(0);
     expect(existsSync(original)).toBe(false);
-    expect(existsSync(other)).toBe(false);
+    if (decision === 'allow') expect(await readFile(other, 'utf8')).toBe('fixture-marker');
+    else expect(existsSync(other)).toBe(false);
     expect(await readFile(next, 'utf8')).toBe('fixture-marker');
     const originalFinish = prompts.findIndex((entry) => entry.worker === 'target' && entry.prompt === 'ORIGINAL FIXTURE TASK' && entry.phase === 'finish');
     const nextStart = prompts.findIndex((entry) => entry.worker === 'target' && entry.prompt === 'NEXT FIXTURE TASK' && entry.phase === 'start');

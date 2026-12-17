@@ -41,6 +41,14 @@ describe('builtin one-operation judge', () => {
     expect(context.messages).toHaveLength(1);
     expect(context.messages[0].content).not.toContain('Inspect project');
   });
+  it('explicitly marks an unavailable child dispatch without inventing a user message', async () => {
+    const { registry, stream } = registryFor(async () => message(JSON.stringify(valid)));
+    expect(await judgeBuiltinOperation({ dispatch: { status: 'unavailable' }, cwd: '/work', operation: { name: 'read', input: { path: 'file' } }, nested: true }, options(registry))).toEqual(valid);
+    const context = stream.mock.calls[0][1] as unknown as { systemPrompt: string };
+    expect(context.systemPrompt).toContain('The dispatch could not be obtained');
+    expect(context.systemPrompt).toContain('user authorization is unknown');
+    expect(context.systemPrompt).toContain('"path":"file"');
+  });
   it('never sends an oversized current input', async () => {
     const { registry, stream } = registryFor(async () => message(JSON.stringify(valid)));
     expect((await judgeBuiltinOperation({ dispatch: { content: 'write' }, cwd: '/work', operation: { name: 'write', input: { path: 'p', content: 'x'.repeat(33_000) } } }, options(registry))).outcome).toBe('defer');
