@@ -37,7 +37,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 ### 公開 API と builtin 接続の入力
 
-公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、最新 dispatch、cwd、現在操作の全文だけを渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
+公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、取得できた dispatch、cwd、現在操作の全文だけを渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
 
 ## 比較と出典
 
@@ -77,7 +77,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 - 設定後、確認用の安全な操作を worker に依頼する。permission-system の policy がその操作を `ask` とし、chain が judge に到達することが必要。明示的な policy allow/deny は chain を通らない。
 - review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。保存 session との照合には [`ensemble session workers judge`](cli/README.md#保存済み-session-の閲覧) を使える。指定ログ内で識別できた permission request のみを集計し、完全な実績とはみなさない。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。`invalid_response` では追加の `ensemble_model_judge.invalid_response.<内訳>.<stopReason>` も記録する。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
-- 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`observation_invalidated`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
+- 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
 - `invalid_response` の内訳は `non_stop`（`stop` 以外で終了）、`tool_call.stop`（正常終了だが tool call が混入）、`invalid_verdict.stop`（正常終了だが判定 JSON を取得・検証できない）。`non_stop` の `stopReason` は `pending` / `length` / `toolUse` / `aborted` / `deferred` / `unknown` の固定値で、`length` は出力上限に達した手がかりになるが、それだけでは推論消費が原因とは分からない。`error` は従来どおり `model_failure`、judge の timeout は `timeout` である。非 `stop` と tool call が重なれば `non_stop` を記録する。
 - `invalid_verdict.stop` には、さらに `ensemble_model_judge.invalid_verdict.stop.<理由>` が追加される。理由は `too_large`、`extraction`（オブジェクトが不完全・0個・複数）、`json_or_duplicate`、`schema`、または `unknown`。既存の検査順で最初に検出された理由であり、後続の不正の有無は分からない。
 - 各 judge 診断行には、利用可能な範囲で数値 `requestedOutputLimit`（Pi に渡す、または判定前に失敗した場合は渡す予定だった `maxTokens`）、`elapsedMs`、`usageOutput`、`usageReasoning` を付ける。`elapsedMs` は builtin 判定関数の呼出し直前から結果取得までの単調時計による整数ミリ秒で、入力準備・モデル検索・待機を含む。未呼出し時は上限・時間を付けない。usage は Pi の provider / adapter が返す output / reasoning で、欠損・不正な数値は省略する。ただし adapter が欠損を 0 にする場合があり、特に reasoning の 0 は推論未使用の証拠ではない。reasoning は Pi の型では output の内数で、加算しない。provider ごとに計上の意味が異なり、課金額や上限到達の証明ではない。
@@ -90,27 +90,27 @@ judge が追加する診断行には固定の理由・診断種別、上記数�
 
 builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
 
-通常の builtin ACP と信頼済み拡張での運用を前提に、branch の user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。直接呼出しと親 `codemode` は、branch 全体で今回の ID を持つ assistant call がちょうど一つであることを確認し、`tool_call` hook 時点の tool 名・引数と照合する。その call より前の直近 user message を dispatch とし、call より後の steer 等は根拠にしない。
+通常の builtin ACP と信頼済み拡張、同じ session・runner に束縛された context を前提に、branch の user message を conductor からの dispatch として扱う。RPC や拡張など user message の出自を証明するものではない。操作は permission-system の `details.execution` snapshot から取得し、ask の ID・tool 名と照合する。直接呼出しと親 `codemode` は、branch 全体で今回の ID を持つ assistant call がちょうど一つであることを確認し、その tool 名・元引数とも照合する。その call より前の直近 user message を dispatch とし、call より後の steer 等は根拠にしない。
 
-`codemode` の直接の子は transcript 上に独立した call がないため、live の親・子 ID と tool 名、検証後入力の不変 snapshot を permission-system の ask と照合する。子の dispatch は親 call を辿らず、子の `tool_call` hook 時点の branch の最新 user message とする。このため、親 call より後に届いた user message が子の根拠になる場合がある。親と子は別操作であり、親の判定結果は子を許可しない。親の入力が大きすぎても、親の live 観測が有効なら小さい子の判定を妨げない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
+`codemode` の直接の子は transcript 上に独立した call がない。snapshot が明示する親 ID を branch 上の一意な直接 `codemode` call と照合し、ID の接頭辞から親を推測しない。子の dispatch は子の `tool_call` hook 時点の branch の最新 user message とする。このため、親 call より後に届いた user message が子の根拠になる場合がある。親と子は別操作であり、親の判定結果は子を許可しない。親の入力や live 観測は子の判定に要求しない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。snapshot は permission handler 時点の入力であり、後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 
-いずれも dispatch の**選択**では compaction を越えて branch 上の原文を使う。一方、選択までの探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合は defer する。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
+dispatch の**選択**では compaction を越えて branch 上の原文を使う。一方、選択までの探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合、直接 call は defer し、子は dispatch 不明として扱う。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
 
 選択された user が raw branch の最初の user で、履歴の先頭まで確認できる場合は、起動直後で conductor の作業指示はまだなく、この操作を承認する dispatch も存在しない旨の短い文を渡す。起動 prompt の本文は judge に送らず、本文が 32 KiB を超えていても置換できる。構造が不正な content や履歴の先頭を確認できない場合は defer する。置換は最初の user という位置による判断であり、目印や出自の認証ではない。起動 prompt 以外でも最初の user は置換され、目印のない既存 session にも同様に適用する。先行 user の有無を確かめる位置チェックは、dispatch の選択とは別に上記の停止対象を越えるが、過去の user 本文や tool result を読み取らず、別の user を dispatch に選び直さない。
 
 この方式は、通常の新規起動だけでなく、新 session への recovery で最初に送る確認指示も短文に置き換える。recovery は今後廃止予定のため、今回の修正では特別な識別を設けない。旧履歴に続いて送られる通常の resume 指示は、そのまま判定に使う。短文は outcome を指定せず、judge は危険度・承認度と情報の十分性を評価する。承認根拠がなくても low の操作は原則 allow であり、起動直後の全操作を停止する仕組みではない。
 
-builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めず defer する。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。dispatch を特定できない、現在入力が欠落・表現不能、直接 call や live 親子の相関が不明、abort 等の場合も defer する。直接の codemode 子以外の深いネストは扱わない。
+builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd はそれぞれ32 KiBまでで、超過時は切り詰めない。2〜3 KB は必要文脈の目安であり、現在操作の byte 上限やサイズ保証ではない。巨大な過去結果や `nestedCalls` があるだけでは後続操作を拒否しない。操作 snapshot が欠落・不正・表現不能・不一致・超過、直接 call の相関や dispatch が不明、子の明示親を照合できない場合は defer する。直接の codemode 子以外の深いネストは扱わない。
 
-**正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。重複した toolCallId は同名 authorizer 登録とは別の相関不良で、判定しない。
+**正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。
 
-短寿命の観測は tool 終了・abort・session shutdown または 120 秒で破棄する。process 内では使用済み ID の tombstone を忘れず、ID は 512 bytes 以下、同時観測は 500 件、保存する ID は最大 4,096 件に制限する。上限到達時は古い ID を消して再利用せず、新しい観測を defer する。同時観測の上限で確保できなかった ID も tombstone として残る。tombstone は遅延イベントや ID 再利用の誤相関を避けるための制限であり、長寿命 process は保存 ID の上限に達して再起動が必要になる場合がある。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
+子 dispatch のみを session・run に束縛した cache に保持し、120 秒・最大 500 件、ID は 512 bytes 以下とする。子の終了、run の `agent_end`、session shutdown でも回収する。検知した同時重複は終了通知がどちらの call か識別できないため、曖昧なまま期限または run の終了まで保持する。期限切れ、容量超過、取得失敗や検知した同時重複・相関不一致では dispatch 不明となるが、操作 snapshot が有効なら、架空の user 発言は作らず、承認根拠不明を明示してモデルに通常判定を求める。結果は固定しない。親の長い承認待ちは子の操作入力を失わせない。取消と tool 実行可否は Pi が扱い、judge の timeout は維持する。検知不能な ID 再利用や全通知欠落までの誤相関・回収を保証しない。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 
 同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は、接続失敗を保持し、既存の permission request として conductor に通知する。通知は chain の設定にかかわらず登録失敗そのものを伝え、Pi session ID と原因・対処を含む。`Acknowledge receipt` は受領確認にすぎず、judge の接続成功や操作の許可ではない。正規 judge の代わりに別 authorizer の結果を正規 judge の判定として扱わず、競合する extension と permission 設定を修正して worker を再起動する。後続の同名登録失敗は既存の正規 judge を置換しない。
 
 通知が pending の間、conductor は対象 request を `resolve_permission` で `select`（`Acknowledge receipt` の optionId）または `cancelled` と明示解消する。取消しや shutdown だけで pending が自動解消すると仮定しない。通知受領後も接続失敗状態は維持し、同一 service からの重複 ready や後続 turn で再通知しない。受領せず cancelled になった場合は次の turn で再通知する。通知の受領後に操作が実行される場合も、既存 sandbox・permission-system の判断が適用される。親の登録名を他者が先に占有した場合、serving 側の chain はその別 authorizer を呼び得るため、転送された子操作が必ず defer または確認される保証はない。通知は別 authorizer の挙動を制限しない。
 
-正常に登録された judge の実行中に取消した場合も、登録失敗通知とは別の通常の操作 permission が後から pending になり得る。その場合の対象 request の特定・明示解消と後続 prompt の待機については、[取消し後の通常 permission](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照する。
+正常に登録された judge の実行中に取消した場合、judge の遅い `allow` 自体は Pi の実行を意味しない。Pi は hook から戻った時点で signal が取消済みなら通常の tool 実行を行わない。ただし取消確認後の race や signal を無視する任意の tool まで保証するものではない。judge が defer した場合など、登録失敗通知とは別の通常の操作 permission が後から pending になり得る。その場合の対象 request の特定・明示解消と後続 prompt の待機については、[取消し後の通常 permission](builtin-pi-worker-restrictions.md#取消し後の通常-permission) を参照する。
 
 ## 呼出し
 

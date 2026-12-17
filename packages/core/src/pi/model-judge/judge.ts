@@ -153,12 +153,15 @@ export async function judgeModelOperation(input: ModelJudgeInput, options: Model
 /** Builtin-only, bounded one-operation context; not the public complete/history contract. */
 export async function judgeBuiltinOperation(input: BuiltinJudgeInput, options: ModelJudgeOptions, onInvalidResponse?: (diagnostic: InvalidResponseDiagnostic) => void, onUsage?: (usage: JudgeUsage) => void): Promise<ModelJudgeResult> {
   try {
-    if (!input || !nonempty(input.dispatch.content) || !nonempty(input.cwd) || !nonempty(input.operation.name)) return { outcome: 'defer', reason: 'incomplete_input' };
+    if (!input || !input.dispatch || !nonempty(input.cwd) || !nonempty(input.operation.name)) return { outcome: 'defer', reason: 'incomplete_input' };
+    const unavailable = 'status' in input.dispatch && input.dispatch.status === 'unavailable';
+    const content = 'content' in input.dispatch ? input.dispatch.content : undefined;
+    if (!unavailable && !nonempty(content)) return { outcome: 'defer', reason: 'incomplete_input' };
     const operation = serializeLosslessJson(input.operation, JUDGE_INPUT_LIMITS.operationBytes);
     if (!operation || !Object.keys(input.operation.input).length) return { outcome: 'defer', reason: 'incomplete_input' };
-    if (Buffer.byteLength(input.dispatch.content) > JUDGE_INPUT_LIMITS.dispatchBytes || Buffer.byteLength(input.cwd) > JUDGE_INPUT_LIMITS.operationBytes) return { outcome: 'defer', reason: 'input_too_large' };
-    return runPreparedJudge({ messages: [{ type: 'message', role: 'user', content: input.dispatch.content }], operation, cwd: input.cwd }, options, {
-      instructions: ['Only the dispatch, working directory and current operation are supplied. Prior conversation and tool results are not supplied. Do not assume missing information is safe; if it is needed, defer.', input.nested
+    if (Buffer.byteLength(content ?? '') > JUDGE_INPUT_LIMITS.dispatchBytes || Buffer.byteLength(input.cwd) > JUDGE_INPUT_LIMITS.operationBytes) return { outcome: 'defer', reason: 'input_too_large' };
+    return runPreparedJudge({ messages: content ? [{ type: 'message', role: 'user', content }] : [], operation, cwd: input.cwd }, options, {
+      instructions: ['Only the dispatch, working directory and current operation are supplied. Prior conversation and tool results are not supplied. Do not assume missing information is safe; if it is needed, defer.', ...(unavailable ? ['The dispatch could not be obtained. There is no evidence of authorization; user authorization is unknown. Assess the operation normally without inventing a dispatch.'] : []), input.nested
         ? 'The current operation is a nested tool call; its parent code is not supplied.'
         : 'The current operation is a model-issued tool call.'],
     }, onInvalidResponse, onUsage);

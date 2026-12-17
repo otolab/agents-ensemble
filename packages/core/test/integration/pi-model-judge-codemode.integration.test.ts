@@ -19,7 +19,7 @@ describe('builtin product judge codemode', () => {
     await cleanupPiPermissionResources(resources);
   });
 
-  async function run(mode: 'repeat' | 'parallel' | 'defer' | 'bash' | 'large-parent' | 'large-child') {
+  async function run(mode: 'repeat' | 'parallel' | 'defer' | 'bash' | 'large-parent' | 'large-child' | 'parent-defer') {
     root = await mkdtemp(join(tmpdir(), 'pi-judge-codemode-'));
     const cwd = join(root, 'work'); const home = join(root, 'home'); const agentDir = join(root, 'agent');
     await Promise.all([cwd, home, join(agentDir, 'extensions/ensemble-model-judge')].map(path => mkdir(path, { recursive: true })));
@@ -32,7 +32,7 @@ describe('builtin product judge codemode', () => {
       `text(await tools.write({path:${JSON.stringify(second)},content:'second-content'}));`,
     ] : mode === 'parallel' ? [
       `text(await Promise.allSettled([tools.write({path:${JSON.stringify(first)},content:'first-content'}),tools.write({path:${JSON.stringify(second)},content:'second-content'})]));`,
-    ] : mode === 'defer' ? [
+    ] : (mode === 'defer' || mode === 'parent-defer') ? [
       `text(await tools.write({path:${JSON.stringify(first)},content:'first-content'}));`,
     ] : mode === 'large-parent' ? [
       `// ${'x'.repeat(33000)}\ntext(await tools.write({path:${JSON.stringify(first)},content:'first-content'}));`,
@@ -53,7 +53,7 @@ describe('builtin product judge codemode', () => {
         if (isJudge && mode === 'parallel' && operation === 'write' && user.includes(first)) await new Promise(resolve => setTimeout(resolve, 400));
         if (isJudge) judgeOrder.push(`${operation}:${user.includes(first) ? 'first' : user.includes(second) ? 'second' : ''}`);
         const verdict = isJudge && mode === 'parallel' && operation === 'write' && user.includes(second) ? 'deny'
-          : isJudge && mode === 'defer' && operation === 'write' ? 'defer' : 'allow';
+          : isJudge && ((mode === 'defer' && operation === 'write') || (mode === 'parent-defer' && operation === 'codemode')) ? 'defer' : 'allow';
         const script = !isJudge ? scripts[workerCount - 1] : undefined;
         const delta = isJudge
           ? { content: JSON.stringify({ risk_level: verdict === 'deny' ? 'critical' : 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: verdict }) }
@@ -75,7 +75,7 @@ describe('builtin product judge codemode', () => {
     const stderr: string[] = [];
     client = await spawnAcpProcess({ ...options, onProcessStdioLine: ({ line }) => stderr.push(line), permissionHandler: async request => {
       permissions.push(request); beforePermission.push(existsSync(first));
-      if ((mode === 'large-parent' || mode === 'large-child') && permissions.length === 1) {
+      if ((mode === 'large-parent' || mode === 'large-child' || mode === 'parent-defer') && permissions.length === 1) {
         const option = request.options?.find(entry => entry.name === 'Yes');
         if (!option) throw new Error('parent approval option missing');
         return { outcome: { outcome: 'selected', optionId: option.optionId } };
@@ -127,6 +127,14 @@ describe('builtin product judge codemode', () => {
     const r = await run('large-parent');
     expect(r.permissions).toHaveLength(1);
     expect(r.users.filter(user => user.includes('"name":"codemode"'))).toHaveLength(0);
+    expect(r.users.filter(user => user.includes('"name":"write"'))).toHaveLength(1);
+    expect(await readFile(r.first, 'utf8')).toBe('first-content');
+  }, 60000);
+
+  it.skipIf(process.platform === 'win32')('judges a child after a deferred parent is manually approved', async () => {
+    const r = await run('parent-defer');
+    expect(r.permissions).toHaveLength(1);
+    expect(r.users.filter(user => user.includes('"name":"codemode"'))).toHaveLength(1);
     expect(r.users.filter(user => user.includes('"name":"write"'))).toHaveLength(1);
     expect(await readFile(r.first, 'utf8')).toBe('first-content');
   }, 60000);

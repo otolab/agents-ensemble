@@ -6,10 +6,37 @@ import { serializeLosslessJson } from './json-projection.js';
 
 /** Internal context, deliberately distinct from the public complete/history assertion. */
 export interface BuiltinJudgeInput {
-  dispatch: { content: string };
+  dispatch: { content: string } | { status: 'unavailable' };
   cwd: string;
   operation: { name: string; input: JsonObject };
   nested?: boolean;
+}
+
+/** A child must name exactly one direct codemode call in the current branch. */
+export function hasDirectCodemodeParent(branch: readonly SessionEntry[], parentId: string): boolean {
+  try {
+    if (!parentId) return false;
+    let matches = 0;
+    for (const entry of branch) {
+      if (entry.type !== 'message' || entry.message.role !== 'assistant') continue;
+      const field = ownData(entry.message, 'content');
+      if (!field?.present || !Array.isArray(field.value) || types.isProxy(field.value)) return false;
+      for (let i = 0; i < field.value.length; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(field.value, String(i));
+        if (!descriptor || !('value' in descriptor)) return false;
+        const part: unknown = descriptor.value;
+        if (!part || typeof part !== 'object') continue;
+        const type = ownData(part, 'type'); const id = ownData(part, 'id');
+        if (!type || !id) return false;
+        if (type.present && type.value === 'toolCall' && id.present && id.value === parentId) {
+          const name = ownData(part, 'name');
+          if (!name?.present || name.value !== 'codemode' || !['toolUse', 'stop'].includes(entry.message.stopReason)) return false;
+          matches++;
+        }
+      }
+    }
+    return matches === 1;
+  } catch { return false; }
 }
 
 function freezeJson(value: unknown): void {
@@ -71,18 +98,29 @@ function isFirstUser(branch: readonly SessionEntry[], userIndex: number): boolea
   return parent?.present && parent.value === null ? true : undefined;
 }
 
+export function projectOperation(cwd: string, name: string, rawInput: unknown): BuiltinJudgeInput['operation'] | undefined {
+  try {
+    if (!name.trim() || !cwd.trim() || Buffer.byteLength(cwd) > JUDGE_INPUT_LIMITS.operationBytes) return undefined;
+    const serialized = serializeLosslessJson(rawInput, JUDGE_INPUT_LIMITS.operationBytes);
+    if (serialized === undefined) return undefined;
+    const input: JsonObject = JSON.parse(serialized);
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length === 0
+      || serializeLosslessJson({ name, input }, JUDGE_INPUT_LIMITS.operationBytes) === undefined) return undefined;
+    freezeJson(input);
+    return Object.freeze({ name, input });
+  } catch { return undefined; }
+}
+
 /** Select the dispatch and current operation without reading historical result payloads. */
 export function projectJudgeContext(
   branch: readonly SessionEntry[], cwd: string, toolCallId: string, name: string, rawInput: unknown,
   nested = false,
 ): BuiltinJudgeInput | undefined {
   try {
-    if (!toolCallId || !name.trim() || !cwd.trim() || Buffer.byteLength(cwd) > JUDGE_INPUT_LIMITS.operationBytes) return undefined;
-    const serialized = serializeLosslessJson(rawInput, JUDGE_INPUT_LIMITS.operationBytes);
-    if (serialized === undefined) return undefined;
-    const input: JsonObject = JSON.parse(serialized);
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length === 0
-      || serializeLosslessJson({ name, input }, JUDGE_INPUT_LIMITS.operationBytes) === undefined) return undefined;
+    if (!toolCallId) return undefined;
+    const operation = projectOperation(cwd, name, rawInput);
+    if (!operation) return undefined;
+    const input = operation.input;
     // Child calls have no transcript entry. Direct calls must be uniquely
     // correlated across the whole branch before selecting their dispatch.
     let callIndex = branch.length;
