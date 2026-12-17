@@ -1,8 +1,12 @@
 # AGENTS.md
 
-このリポジトリで作業・レビューするエージェント（および人間）向けの索引。
+このリポジトリで作業・レビューするエージェント向けの索引。
 
 文書の種類と更新ルールは [docs/documentation-policy.md](docs/documentation-policy.md) を正本とする。
+
+## 文書検索
+
+必要な文書を探す場合は、ローカルのベクトル文書検索エンジンsearch-docsを導入しているのでこれを1st choiceとして利用すること。
 
 ## システムの正本
 
@@ -36,6 +40,6 @@
 |------|------|
 | [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。契約を書く・組み替える、引き上げる、契約を固定して TypeScript の実装やテストの期待値を直す、契約を移す・整理する、成果をレビューする、それらの Issue を conductor として割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけを読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers.md](docs/contract-layers.md) |
 
-## PR 完結性と認証統合
+## temporary directory
 
-PR は受け入れ条件だけでなく、変更が及ぶ利用者向け文書・運用導線まで完結させる。Pi backend の `ensemble auth` 統合は [Issue #356](https://github.com/otolab/agents-ensemble/issues/356) で実装済みであり、この PR は既存の backend 分岐を再利用する。builtin Pi worker の認証 root は `conductor.pi.agentDir` と揃える。実効 Pi root と旧保存先からの移行は [config.md](docs/config.md#pi-worker-runtime) を参照する。ただし受け入れ条件は Issue の目的のためにある。是正が PR の範囲やコストに見合わないときは、条件を黙って緩めず、オペレータに諮る。レビュー時の判断基準は [PR レビュー手順](docs/prompts/pr-review.md) を参照する。
+一時的な作業領域として、 `.tmp/` の下にディレクトリを作成して使うこと。
