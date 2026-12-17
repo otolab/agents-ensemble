@@ -42,6 +42,14 @@ conductor:
     #   model: provider/summary-model
     #   stageMaxTokens:
     #     continuation: 6144  # 段ごとの設定と制約は docs/config.md を参照
+    #   thresholds:
+    #     highMark: 100000 # run 終端で超過すると圧縮（Pi の reason は manual）
+    #     lowMark: 40000   # 直近に残す量。Pi の keepRecentTokens より優先
+    # highMark は retry / continuation 後の agent_settled で判定します。
+    # lowMark は settings.json の modelOverrides を含む保持量を上書きし、
+    # Pi の標準自動・手動圧縮にも効きます。片側だけでも指定できます。
+    # Pi settings.json の reserveTokens は run 途中にも効く壁として維持します。
+    # lowMark >= highMark はエラー、highMark が壁以上なら警告します。
     # 旧 chunkedCompaction の enabled / stageMaxTokens は compaction に移し、chunkTokens は削除してください。
     # models.json の apiKey: "!..." で使うキャッシュ helper と旧
     # ~/.ensemble/pi/cached-auth.sh からの移行は docs/pi-conductor-setup.md を参照。

@@ -123,6 +123,9 @@ export function formatHarnessLogBody(
       return undefined;
     case 'conductor.compaction': {
       const compaction = event.event;
+      if (compaction.type === 'start' && compaction.trigger === 'highMark') {
+        return 'conductor.compaction start reason=manual trigger=highMark';
+      }
       if (compaction.type === 'input') {
         return [
           'conductor.compaction input',

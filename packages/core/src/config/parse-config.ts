@@ -187,7 +187,21 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
         stageMaxTokens[key] = value;
       }
     }
-    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}) };
+    let thresholds: NonNullable<EnsembleConductorPiConfig['compaction']>['thresholds'];
+    if (rawCompaction.thresholds !== undefined) {
+      const source = 'conductor.pi.compaction.thresholds';
+      const record = readObject(rawCompaction.thresholds);
+      if (!record) throw new Error(`${source} must be an object`);
+      thresholds = {};
+      for (const [key, value] of Object.entries(record)) {
+        if (key !== 'highMark' && key !== 'lowMark') throw new Error(`${source}.${key} is not recognized`);
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+          throw new Error(`${source}.${key} must be a non-negative safe integer`);
+        }
+        thresholds[key] = value;
+      }
+    }
+    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}), ...(thresholds !== undefined ? { thresholds } : {}) };
   }
   if (agentDir === undefined && projectDir === undefined && extraction === undefined && compaction === undefined) return undefined;
   return {

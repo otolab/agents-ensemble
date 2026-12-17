@@ -138,6 +138,10 @@ export async function loadEnsembleConfig(
   }
 
   assertCompleteModels(merged);
+  const thresholds = merged.conductor.pi?.compaction?.thresholds;
+  if (thresholds?.lowMark !== undefined && thresholds.highMark !== undefined && thresholds.lowMark >= thresholds.highMark) {
+    throw new Error('conductor.pi.compaction.thresholds.lowMark must be less than highMark');
+  }
   const resolved = merged as EnsembleConfig;
   // The default BYO runtime is represented by omission so pre-existing
   // resolved-config digests remain stable. Keep explicit BYO values through

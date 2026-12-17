@@ -244,6 +244,52 @@ describe('Pi headless settings with the real SDK', () => {
     expectSettings(resumedSession, 11_001, 12_001, 13_001, true, false);
   });
 
+  it('preserves reserve settings and gives lowMark precedence over model overrides through reload and resume', async () => {
+    await setupFixture();
+    await writeJson(join(agentDir, 'settings.json'), {
+      compaction: { modelOverrides: { 'fixture/fixture-model': { reserveTokens: 700, keepRecentTokens: 900 } } },
+    });
+    await writeJson(join(ensembleProjectDir, 'settings.json'), {
+      compaction: { enabled: false, reserveTokens: 500, keepRecentTokens: 600, modelOverrides: { 'fixture/fixture-model': { keepRecentTokens: 800 } } },
+    });
+    const options = { ...createOptions(), piCompaction: { thresholds: { lowMark: 42 } } };
+    const agent = await PiConductorAgent.create(options); agents.push(agent);
+    const session = getSession(agent);
+    const verify = (s: AgentSession) => {
+      expect(s.settingsManager.getCompactionSettings(s.model)).toEqual({ enabled: false, reserveTokens: 700, keepRecentTokens: 42 });
+      expect(s.settingsManager.getSettings().compaction).toMatchObject({ reserveTokens: 500, keepRecentTokens: 42, modelOverrides: { 'fixture/fixture-model': { reserveTokens: 700, keepRecentTokens: 42 } } });
+    };
+    verify(session);
+    await agent.reload(); verify(session);
+    session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'persist' }], timestamp: Date.now() });
+    await agent.close();
+    const resumed = await PiConductorAgent.resume(agent.agentId, options); agents.push(resumed);
+    verify(getSession(resumed));
+  });
+
+  it('triggers a real forked work-state compaction at highMark without recursively compacting its forks', async () => {
+    await setupFixture();
+    await writeJson(join(ensembleProjectDir, 'settings.json'), { compaction: { enabled: false, reserveTokens: 100, keepRecentTokens: 500 } });
+    const events: import('../../src/conductor/conductor-agent.js').ConductorCompactionEvent[] = [];
+    const agent = await PiConductorAgent.create({ ...createOptions(), piCompaction: { thresholds: { highMark: 1, lowMark: 0 } }, onCompactionEvent: event => events.push(event) });
+    agents.push(agent);
+    const session = getSession(agent);
+    session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'earlier task' }], timestamp: Date.now() - 1000 });
+    session.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }], api: 'openai-completions', provider: 'fixture', model: 'fixture-model', usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() - 900 });
+    session.sessionManager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'more history' }], timestamp: Date.now() - 800 });
+    session.refreshContext();
+    const stream = vi.spyOn(ModelRuntime.prototype, 'streamSimple')
+      .mockImplementationOnce(() => createSummaryStream('answer'))
+      .mockImplementationOnce(() => createSummaryStream('topics'))
+      .mockImplementationOnce(() => createSummaryStream('continuation'))
+      .mockImplementationOnce(() => createSummaryStream('instructions'));
+    expect(await agent.send('current question')).toMatchObject({ status: 'finished', result: 'answer' });
+    expect(stream).toHaveBeenCalledTimes(4);
+    expect(events.filter(e => e.type === 'start')).toEqual([{ type: 'start', reason: 'manual', trigger: 'highMark' }]);
+    expect(events.filter(e => e.type === 'end')).toMatchObject([{ type: 'end', reason: 'manual', outcome: 'success' }]);
+    expect(session.sessionManager.getEntries().filter(entry => entry.type === 'compaction')).toHaveLength(1);
+  });
+
   it('does not execute a settings apiKeys command until a real provider request', async () => {
     await setupFixture();
     const markerPath = join(cwd, 'command-ran');
