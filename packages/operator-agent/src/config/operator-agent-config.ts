@@ -383,11 +383,18 @@ export function resolveOperatorAgentPiCompaction(
   const stageMaxTokens = common?.stageMaxTokens !== undefined || profile?.stageMaxTokens !== undefined
     ? { ...common?.stageMaxTokens, ...profile?.stageMaxTokens }
     : undefined;
+  const thresholds = common?.thresholds !== undefined || profile?.thresholds !== undefined
+    ? { ...common?.thresholds, ...profile?.thresholds }
+    : undefined;
+  if (thresholds?.lowMark !== undefined && thresholds.highMark !== undefined && thresholds.lowMark >= thresholds.highMark) {
+    throw new Error('operator-agent pi.compaction.thresholds.lowMark must be less than highMark');
+  }
   return {
     enabled: profile?.enabled ?? common?.enabled ?? true,
     ...(model !== undefined ? { model } : {}),
     ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
+    ...(thresholds !== undefined ? { thresholds } : {}),
   };
 }
 
@@ -504,7 +511,7 @@ function parseProfilePi(
 
 function parsePiCompaction(value: unknown, source: string): ConductorPiCompactionOptions {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens', 'maxWorkReferences'], source);
+  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens', 'maxWorkReferences', 'thresholds'], source);
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
     throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
   }
@@ -531,11 +538,27 @@ function parsePiCompaction(value: unknown, source: string): ConductorPiCompactio
       stageMaxTokens[key] = value;
     }
   }
+  let thresholds: ConductorPiCompactionOptions['thresholds'];
+  if (record.thresholds !== undefined) {
+    const thresholdSource = `${source}.thresholds`;
+    const values = asRecord(record.thresholds, thresholdSource);
+    assertOnlyKeys(values, ['highMark', 'lowMark'], thresholdSource);
+    thresholds = {};
+    for (const key of ['highMark', 'lowMark'] as const) {
+      const value = values[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error(`Invalid ${thresholdSource}.${key}: expected a non-negative safe integer.`);
+      }
+      thresholds[key] = value;
+    }
+  }
   return {
     ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
+    ...(thresholds !== undefined ? { thresholds } : {}),
   };
 }
 

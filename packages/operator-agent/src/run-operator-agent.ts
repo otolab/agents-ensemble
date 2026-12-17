@@ -355,7 +355,7 @@ export async function runOperatorAgent(
                 `operator: compaction 入力診断（${reason}、対象 ${event.messagesToSummarize} 件、推定 ${event.estimatedTokens} tokens、圧縮前 ${event.tokensBefore} tokens、分割ターン ${event.isSplitTurn ? 'あり' : 'なし'}）`,
               );
             } else if (event.type === 'start') {
-              ttyChannels.harness(`operator: compaction 開始（${reason}）`);
+              ttyChannels.harness(`operator: compaction 開始（${event.trigger === 'highMark' ? 'highMark による自動発動、Pi reason=manual' : reason}）`);
             } else if (event.type === 'stage') {
               const d = event.diagnostic;
               const fields = [`stage=${d.stage}`, `outcome=${d.outcome}`, `elapsedMs=${d.elapsedMs}`, `sdkRequestedMaxTokens=${event.requestedMaxTokens}`];

@@ -68,6 +68,7 @@ describe('session-log-lines', () => {
     expect(success).toContain('cacheWrite=2');
     expect(formatHarnessLogBody({ type: 'conductor.retry', event: { type: 'auto_retry_end', success: false, attempt: 2, finalError: 'failed' } })).toContain('retry failed');
     expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'start', reason: 'overflow' } })).toBeUndefined();
+    expect(formatHarnessLogBody({ type: 'conductor.compaction', event: { type: 'start', reason: 'manual', trigger: 'highMark' } })).toBe('conductor.compaction start reason=manual trigger=highMark');
   });
 
   it('reports a completed compaction separately from a failed generation stage', () => {
