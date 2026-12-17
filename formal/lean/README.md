@@ -11,6 +11,7 @@
 | [BRIDGE.md](BRIDGE.md) | 中間。上部・下部・実装の対応表と未接続 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部契約の有限 trace 照合。手順、範囲、ズレ |
 | [Packages/README.md](Packages/README.md) | 下部の索引。ソースモジュールとの対応 |
+| [Ensemble/Core/PLACEMENT-CANDIDATES.md](Ensemble/Core/PLACEMENT-CANDIDATES.md) | 既存断片の席・記録・配線などへの行き先候補と未定 |
 | [Ensemble/Flow/README.md](Ensemble/Flow/README.md) | 上部スライスの読み方 |
 | [Ensemble/Flow/BatchRecovery.md](Ensemble/Flow/BatchRecovery.md) | 再起動後の batch recovery の抽象契約 |
 | [Ensemble/Bridges/Composition.md](Ensemble/Bridges/Composition.md) | 合成モデルと TS 関数の対応、抽象化、未判定の性質 |
@@ -29,6 +30,7 @@
 | [ADR 0092](../../docs/adr/0092-contract-based-three-layer-formalization.md) | 三層の導入、下部の命名 |
 | [ADR 0100](../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) | 下部の置き場 |
 | [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) | 上部の最上部と作業の場の構造案 |
+| [ADR 0103](../../docs/adr/0103-core-seats-and-records.md) | コアの席・場の記録・配線の構造案 |
 
 ## 構成と役割
 
@@ -44,7 +46,10 @@
 | [`Ensemble/Wiring.lean`](Ensemble/Wiring.lean) | 入口とコアの組・配線・未接続の置き場。配線の詳細と証明はない |
 | [`Ensemble/Commands/`](Ensemble/Commands/) | 4群に分けたサブコマンド外形の仮置き場。群の契約階層は未決 |
 | [`Ensemble/Communication/`](Ensemble/Communication/) | 場の制御口と secret の受け渡し口の仮置き場。通信口の外形文面は未決 |
-| [`Ensemble/Core/Interface.lean`](Ensemble/Core/Interface.lean) | 作業の場の外形の置き場 |
+| [`Ensemble/Core/Interface.lean`](Ensemble/Core/Interface.lean) | 作業の場の独立した外形の置き場 |
+| [`Ensemble/Core/Seat.lean`](Ensemble/Core/Seat.lean) | 席・ロール・つなぎの骨組み |
+| [`Ensemble/Core/Record.lean`](Ensemble/Core/Record.lean) | 場の記録の骨組み |
+| [`Ensemble/Core/Wiring.lean`](Ensemble/Core/Wiring.lean) | コアの子と配線、6操作の責務の骨組み |
 | [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
 
 既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
