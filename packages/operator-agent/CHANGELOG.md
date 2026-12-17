@@ -1,5 +1,12 @@
 # @agents-ensemble/operator-agent
 
+## 0.9.11
+
+### Patch Changes
+
+- Updated dependencies [f2048ab]
+  - @agents-ensemble/core@0.29.11
+
 ## 0.9.10
 
 ### Patch Changes

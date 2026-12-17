@@ -1,5 +1,14 @@
 # @agents-ensemble/cli
 
+## 0.29.11
+
+### Patch Changes
+
+- f2048ab: Workers ペインに conductor の実測 token 累計を表示し、in に報告された cache read / write を含める。
+- Updated dependencies [f2048ab]
+  - @agents-ensemble/core@0.29.11
+  - @agents-ensemble/operator-agent@0.9.11
+
 ## 0.29.10
 
 ### Patch Changes
