@@ -192,7 +192,7 @@ Agents・Read・Sync は基底モデルを再利用するが、基底の子に�
 
 | モジュール | 役割 | Issue |
 |---|---|---|
-| `core/src/conductor/transition-core/` | conductor の遷移コア | #955 #956 #1030 |
+| `core/src/conductor/transition-core/` | conductor の遷移コア。`formal/TypedRestore.lean` は部分復元の組立候補、`formal/TypedRestoreChecks.lean` は下部局所有限検査。対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる | #955 #956 #1030 |
 | `operator-agent/src/thread-storage/` | 実装前のスレッド保存と投稿 ID・ref の仮の責務パス。TS の配置は未決 | #1205 #1220 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |
