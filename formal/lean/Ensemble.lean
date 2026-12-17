@@ -6,7 +6,7 @@ import Ensemble.Agent.Pi.ContractChecks
 import Ensemble.ThreadDialogue.Examples
 import Ensemble.Flow.ThreadDialogueReadChecks
 import Ensemble.Flow.ThreadDialogueSync
-import Ensemble.Flow.ThreadDialogueAgentExamples
+import Ensemble.ThreadDialogue.AgentsExamples
 import Ensemble.AssistantIO.Example
 import Ensemble.AssistantIngest.Example
 import Ensemble.Flow.ItemObservationExamples
