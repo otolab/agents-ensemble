@@ -67,21 +67,35 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 ## 旧 Flow と batch recovery
 
-旧 Flow view の名前空間は `Ensemble.Flow` のまま。reconnect / interrupt の照合入口は `DispatchRecovery.lean` である。ADR 0098 / 0099 と衝突する旧規則（通常 failed 後の再 dispatch を禁じる `NoAutomaticInputReplay` とその証明、`ObservationConsistent`）は削除した。互換入口だった `Spec.lean` も無い。
+旧 Flow view の名前空間は `Ensemble.Flow` のまま。reconnect / interrupt の照合入口は [`DispatchRecovery/Interface.lean`](../DispatchRecovery/Interface.lean) である。ADR 0098 / 0099 と衝突する旧規則（通常 failed 後の再 dispatch を禁じる `NoAutomaticInputReplay` とその証明、`ObservationConsistent`）は削除した。互換入口だった `Spec.lean` も無い。
 
-| 置き場 | 内容 |
+| 読順・置き場 | 内容 |
 |---|---|
-| [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。新 view の共通型ではない。 |
-| [`RecoveryEligibility.lean`](RecoveryEligibility.lean) | 旧 view の回復 event、選択可能性と公平性の前提。 |
-| [`Properties.lean`](Properties.lean) | 旧 view における保持、解除の独立性、条件付き進行などの性質。 |
-| [`ItemObservations.lean`](ItemObservations.lean) / [`ItemObservationExamples.lean`](ItemObservationExamples.lean) | 項目の受理・破棄・watch report 再投入と attempt 完了記録の一段条件と例。 |
-| [`BatchRecovery.lean`](BatchRecovery.lean) / [`BatchRecoveryExamples.lean`](BatchRecoveryExamples.lean) | 再起動後の unknown batch を同じ ID・member で再送する relation、coverage の証明と例。[BatchRecovery.md](BatchRecovery.md) に範囲を記す。 |
+| [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。`Shared/BatchLedger` を使い、新 view の共通型ではない。 |
+| [`RecoveryEligibility.lean`](RecoveryEligibility.lean) / [`Properties.lean`](Properties.lean) | 回復 event・選択可能性・弱公平性の前提と、任意の遷移 relation に課す条件付き性質の文面。定義だけでは具体モデルの成立証明ではない。 |
+| [`ItemObservations.lean`](ItemObservations.lean) / [`ItemObservationExamples.lean`](ItemObservationExamples.lean) / [`ItemObservationAxioms.lean`](ItemObservationAxioms.lean) | 旧 view 上の項目観測・完了記録の一段条件、例、20定理の公理出力。例は通常入口から読み、公理出力は個別実行する。 |
+| [`BatchRecovery.lean`](BatchRecovery.lean) / [`BatchRecoveryExamples.lean`](BatchRecoveryExamples.lean) / [`BatchRecoveryAxioms.lean`](BatchRecoveryAxioms.lean) | 再起動後の unknown batch の具体 relation・coverage の証明、有限例、公理出力。[BatchRecovery.md](BatchRecovery.md) は同じ ID・member の再送と unknown-only source の範囲を説明する。 |
+
+旧 `Flow/Core.lean` は旧 dispatch view の型と実行基盤であり、作業の場の外形の置き場である新 [`Ensemble/Core/Interface.lean`](../Core/Interface.lean) とは別。両者の親子詳細化は示していない。同じ `Flow/` にある [Agent Boundary](#pi-への送信1210) と [Agent Session](#agent-session-の履歴1213) も別の関心事であり、Session の所属は未決。
 
 旧 view の `Transition` / `Run` は具体 relation を連結するが、旧状態・event に固定される。新 view との trace 接続、旧証明の新 view への適用や runtime 適合は未証明。`BatchRecoveryStep` の unknown-only source を reconnect / interrupt の経路へ重ねて課さない。
 
+### 性質の文面と直接利用元
+
+[`Properties.lean`](Properties.lean) の9性質は指定された初期条件や `step` に対する文面である。直接利用元の結果を、次の強さで読む。
+
+| 文面のまとまり | 利用元の範囲 |
+|---|---|
+| `RecoveryPossible` / `ReconnectRestoresAvailability` | 前者は到達可能な pending 項目ごとの有限回復経路の存在であり、実行や成功の保証ではない。後者は reconnect 成功後の availability を要求する。`CompositionChecks` の [具体定理](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/CompositionChecks.lean#L235-L253) は running・pending・matching lease 等を条件とし、抽象命題全体への接続ではない。 |
+| `ScheduledDispatches` / `HoldExemptDelivered` / `ReconnectResumes` | [ConcreteTrace](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/ConcreteTrace.lean#L100-L143) は任意の `step` で同一遷移の選択後 dispatch を**仮定**し、継続 eligibility と弱公平性の下で後二者へ含意を移す。選択・send の実進行や時間上限は示さない。 |
+| `NoEventLoss` / `AcceptedEventRetained` | [ConcreteTrace](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/ConcreteTrace.lean#L47-L90) は射影先の命題を**仮定**し、具体有限実行へ保持を移す。射影先で命題が成立することや永続化は証明しない。具体 run の射影は一方向で、射影遷移の連結を逆に具体 run とみなせない。 |
+| `ResumeWatchPreservesReportHold` / `ReleaseIndependent` | [CompositionChecks](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/CompositionChecks.lean#L259-L278) は resume-watch のみの `resumeModel` の射影遷移で前者を証明。[ObservedHistoryReleaseChecks](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/ObservedHistoryReleaseChecks.lean#L39-L109) は限定履歴と候補観測の有限検査であり、後者の全遷移についての証明ではない。 |
+
+[FairExecution](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/FairExecution.lean#L126-L142) は限定した `projectedStep model` で `ScheduledDispatches` と、それからの `HoldExemptDelivered` を証明する。成功 witness の対象は dispatch 後に pending でなくなり、[どの suffix でも](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/FairExecution.lean#L206-L217) `SchedulerFair` の常時 eligible 前提が偽なので、公平性は空虚に成立する。[対照モデル](https://github.com/otolab/agents-ensemble/blob/bf7400a0215621a2eb80f702c1d8523688a46fe5/formal/lean/Ensemble/Bridges/FairExecutionChecks.lean#L7-L68) では常時 eligible で公平に選択しても dispatch は起きず、`HoldExemptDelivered` は不成立。対照は `ScheduledDispatches` を満たさず、Composition / TS の経路ではない。どちらも runtime の進行を証明しない。
+
 ### 項目の観測と完了記録（#1163）
 
-`ItemObservations.lean` は旧 `Core` の `State`・`Event`・`Observation`・`Transition` を使う旧 view 上の一段条件であり、独立外形や親子の組み立てではない。`Core` は `Shared/BatchLedger` を import し、完了相関は同台帳の `LastStartedBatchAttempt` を使う。三ファイルは Core の配置を決める段階でまとめて扱い、今回は移動しない。削除した `ObservationConsistent` の dispatch 節や包括的な枠は戻さない。`Observation` は遷移の出力であり履歴ではなく、完了観測も新設していない。
+`ItemObservations.lean` は旧 `Core` の `State`・`Event`・`Observation`・`Transition` を使う旧 view 上の一段条件であり、独立外形や親子の組み立てではない。`Core` は `Shared/BatchLedger` を import し、完了相関は同台帳の `LastStartedBatchAttempt` を使う。三ファイルは旧 Core の型を使い、今回は移動しない。削除した `ObservationConsistent` の dispatch 節や包括的な枠は戻さない。`Observation` は遷移の出力であり履歴ではなく、完了観測も新設していない。
 
 | 性質 | 対象と限界 |
 |---|---|
