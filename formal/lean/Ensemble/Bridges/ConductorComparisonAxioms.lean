@@ -1,5 +1,5 @@
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
-import Ensemble.Bridges.ConductorAttentionComparisonChecks
+import Ensemble.Bridges.ConductorStopComparisonChecks
 import core.src.conductor.«transition-core».formal.InboxBudgetChecks
 import core.src.conductor.«transition-core».formal.AttemptAllocator
 import core.src.conductor.«transition-core».formal.History
@@ -43,8 +43,6 @@ import core.src.conductor.«transition-core».formal.Recovery
 #print axioms ConductorTransitionContract.Shutdown.observed_preserves
 #print axioms ConductorTransitionContract.Shutdown.observed_gates
 #print axioms ConductorTransitionContract.Shutdown.shutdown_blocks_new_requests
-#print axioms ConductorTransitionContract.Recovery.matchingConfirmation
-#print axioms ConductorTransitionContract.Recovery.confirmationBlockedByLease
 #print axioms ConductorTransitionContract.Recovery.matchingReconnectResult
 #print axioms ConductorTransitionContract.Recovery.staleReconnectResult
 #print axioms ConductorTransitionContract.Recovery.availabilityUncorrelated
@@ -73,10 +71,10 @@ import core.src.conductor.«transition-core».formal.Recovery
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.beforeStartPreservesHold
 #print axioms Ensemble.ToBe.ConductorAvailabilityChecks.restoreBeforeStartAgainPreservesHold
 
-/-! ConductorAttentionChecks: 正規 attention と純粋候補の局所確認. -/
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartRestorePreservesAttention
-#print axioms Ensemble.ToBe.ConductorAttentionChecks.beforeStartAgainPreservesAttention
-#print axioms ConductorTransitionContract.Recovery.normalMatchingUnknownAttention
+/-! ConductorStopChecks: 正規 batch 復旧停止と純粋候補の局所確認. -/
+#print axioms Ensemble.ToBe.ConductorStopChecks.beforeStartRestorePreservesStops
+#print axioms Ensemble.ToBe.ConductorStopChecks.beforeStartAgainPreservesStops
+#print axioms ConductorTransitionContract.Recovery.normalMatchingUnknown
 
 /-! inq11: 単一 finite ledger と重複 restore の局所保証. -/
 #print axioms ConductorTransitionContract.InboxBudget.budgetLookup_set_self

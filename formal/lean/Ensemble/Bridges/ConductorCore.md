@@ -1,5 +1,7 @@
 # conductor core の統合と Flow 比較（#1127）
 
+**#1238:** 以下は #1127 時点の移行記録。現行下部の attempt attention / confirmation は除去し、batch recovery stop と他の gate は維持する。旧名称や当時の定理の現存を示さない。TS は同時には変更していない。
+
 ## 現行構成
 
 独立した旧 `State` / `Event` / `step`、全旧 writer と保存欄は退役した。正規 `ConductorState` / `stepConductor` が唯一の実行境界で、旧 step を並行実行しない。

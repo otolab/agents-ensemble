@@ -30,14 +30,14 @@ private def interrupted : System := run reportSending [.operatorRequestStop, .op
   stopped.operatorRetryExit == some .stopped && failed.operatorRetryExit == some .exception &&
   stopped.operator.queue.held.isEmpty && stoppedDirect.operator.queue.pending.isEmpty &&
   interrupted.operator.stopped && interrupted.operator.lifecycle.activeLease.isNone &&
-  interrupted.operator.lifecycle.confirmationRequired
+  interrupted.operator.lifecycle.agentStatus == .failed
 ))
 
 /-- 固定した具体例の二項目と attempt に、任意の異なる抽象 ID を割り当てる。 -/
 private def view (s : System) (reportId inputId attempt : Nat) (reportPending userPresent : Bool) : State where
   lease := s.operator.lifecycle.activeLease.map (fun _ => .send attempt)
   available := s.operator.lifecycle.available
-  attention := s.operator.lifecycle.pendingAttemptId.isSome
+  attention := false
   dispatchHold := false
   conversationHold := s.operator.queue.conversationHold
   reportHold := s.operator.queue.reportHold

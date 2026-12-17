@@ -90,22 +90,13 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
   !r.queue.conversationHold && r.queue.held.isEmpty && r.queue.pending.length == 1
 ))
 
-/- 表示後に attempt が変化すると暗黙 continue は古い対象を照合する。 -/
-#guard (decide (
-  let r : Runner := { lifecycle := { pendingAttemptId := some "1" } }
-  let r := r.recoveryList
-  let r := { r with lifecycle := { r.lifecycle with pendingAttemptId := some "2" } }
-  let (r, stale) := r.recoveryContinue none
-  let (r, fresh) := r.recoveryContinue (some "2")
-  !stale && fresh && r.lifecycle.pendingAttemptId.isNone
-))
-
-/- commit の不成立と例外はどちらも lease を解放するが、例外だけ停止する。 -/
+/- commit の不成立と例外はいずれも未送信として lease を解放する。 -/
 #guard (decide (
   let (r, lease) := ({} : Runner).beginSend 1
   let rejected := (r.settleBeforeSend lease.get! .rejected).toOption.get!
   let failed := (r.settleBeforeSend lease.get! .error).toOption.get!
-  rejected.lifecycle.canDispatch && !rejected.stopped && failed.lifecycle.confirmationRequired && failed.stopped
+  rejected.lifecycle.canDispatch && !rejected.stopped && failed.lifecycle.canDispatch && !failed.stopped &&
+    failed.lifecycle.agentStatus == r.lifecycle.agentStatus && failed.lifecycle.lastFailure == r.lifecycle.lastFailure
 ))
 
 /- 空の report ID は arrival を request key とし、in-flight に記録しない。 -/
@@ -130,13 +121,13 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
   blocked.isNone && selected.isSome
 ))
 
-/- 未完了 user send は入力を再投入せず、hold と確認待ちを保持する。 -/
+/- 未完了 user send は入力を再投入せず、hold と failed を保持する。 -/
 #guard (decide (
   let user : Event := { id := 1, user := true }
   let (r, lease) := ({} : Runner).beginSend 1
   let r := { r with queue := { conversationHold := true }, batch := [user] }
   let (r, _) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .incompleteStatus, captureFailure := false } {} 0
-  r.queue.conversationHold && r.queue.pending.isEmpty && r.lifecycle.confirmationRequired && r.ack == .idle
+  r.queue.conversationHold && r.queue.pending.isEmpty && r.lifecycle.agentStatus == .failed && r.ack == .idle
 ))
 
 /- 再選択で continuation の使用が変われば、元 batch の値も更新する。 -/
@@ -183,15 +174,15 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
     failure.bind (fun x => x.result.toOption) == some false && !incomplete.stopped && incomplete.retryPending && incomplete.queue.conversationHold
 ))
 
-/- send の待機中断では確認待ちとして lease を確定し、次の処理を開始しない。 -/
+/- send の待機中断では結果不明として lease を確定し、次の処理を開始しない。 -/
 #guard (decide (
   let (r, lease) := ({} : Runner).beginSend 1
   let r := r.interruptSend
   let (_, next) := r.beginSend 2
-  lease.isSome && r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired && next.isNone
+  lease.isSome && r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.agentStatus == .failed && next.isNone
 ))
 
-/- inbox commit 失敗後も lease を確定・確認待ちにし、retry せず停止する。 -/
+/- inbox commit 失敗後の process-local 結果。内容保全と batch stop の接続は対象外。 -/
 #guard (decide (
   let user : Event := { id := 1, user := true }
   let q := ({} : Queue).submitUser user
@@ -201,12 +192,11 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
   let r := { r with queue, batch := batch.get!.events }
   let (r, result) := r.settleSend { lease := lease.get!, workflow := .operatorAgent, status := .other, failureClass := .transport, hasInbox := true, hasReservation := true, commitValid := false } {} 100
   let (_, nextSend) := r.beginSend 2
-  let (continued, confirmed) := r.recoveryContinue none
   result.any (fun x => x.settlementIssue == some .commitRejected && x.result.toOption == some false) &&
-    r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.confirmationRequired &&
+    r.stopped && r.lifecycle.activeLease.isNone && r.lifecycle.agentStatus == .failed &&
     r.queue.conversationHold && r.queue.pending.isEmpty && r.ack == .idle &&
     !r.retryPending && r.retryStoredAt.isNone && nextSend.isNone &&
-    r.finishRetryRecord true == r && r.finishRetryRecord false == r && continued == r && !confirmed
+    r.finishRetryRecord true == r && r.finishRetryRecord false == r
 ))
 
 /- 停止後に report を含む retry 待ちを仮に与えても保存結果で再投入しない。
@@ -230,9 +220,8 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
   let inbox : Inbox := { snapshots := ["1"] }
   let (send, sendLease) := r.beginSend 1
   let (reconnect, reconnectLease) := r.beginReconnect 2
-  let (continued, ok) := r.recoveryContinue none
   send == r && sendLease.isNone && reconnect == r && reconnectLease.isNone &&
-    r.requestReconnect == r && r.recoveryList == r && continued == r && !ok &&
+    r.requestReconnect == r &&
     r.recoveryClear inbox "1" == inbox && r.finishRetryRecord true == r &&
     r.ackResult true 0 == r && r.advanceAck 0 false == r && r.finishAcknowledged == r && r.interruptSend == r
 ))
@@ -254,14 +243,14 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
   r.ack == .stopped && r.finishAcknowledged.queue.conversationHold
 ))
 
-/- send 失敗後の reconnect は確認待ちを解除しない。 -/
+/- send 失敗後の reconnect 成功は unknown であり、次 send の成功ではない。 -/
 #guard (decide (
   let (s, lease) := ({} : Lifecycle).beginSend 1
-  let failed := (s.settleSend lease.get! { completed := false, agentAvailable := some false }).toOption.get!
+  let failed := (s.settleSend lease.get! { result := .failed }).toOption.get!
   let r : Runner := { lifecycle := failed }
   let (r, reconnect) := r.requestReconnect.beginReconnect 2
   let r := (r.settleReconnect reconnect.get! true).toOption.get!
-  r.lifecycle.available && r.lifecycle.confirmationRequired && r.pendingReconnects == 0
+  r.lifecycle.agentStatus == .unknown && r.lifecycle.available && r.pendingReconnects == 0
 ))
 
 /- 永続 refresh はローカル期限を保持し、別 session を先に選ぶ。 -/
@@ -293,6 +282,6 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
 #eval (let q := ({} : Queue).submitUser { id := 1, user := true }; (q.resumeWatch).1.isHeld)
 #eval (let q := (({} : Queue).setHold true).1; let q := q.submitUser { id := 1, user := true }; (q.resumeWatch).1.isHeld)
 #eval (let q := ({} : Queue).submitUser { id := 1, user := true }; let r : Runner := { queue := { q with pending := [] }, batch := q.pending, ack := .acknowledged }; r.finishAcknowledged.queue.isHeld)
-#eval (let (s, lease) := ({} : Lifecycle).beginSend 1; let s := (s.settleSend lease.get! { completed := false, agentAvailable := some false }).toOption.get!; let r : Runner := { lifecycle := s }; let (r, l) := r.requestReconnect.beginReconnect 2; ((r.settleReconnect l.get! true).toOption.get!).lifecycle.state)
+#eval (let (s, lease) := ({} : Lifecycle).beginSend 1; let s := (s.settleSend lease.get! { result := .failed }).toOption.get!; let r : Runner := { lifecycle := s }; let (r, l) := r.requestReconnect.beginReconnect 2; ((r.settleReconnect l.get! true).toOption.get!).lifecycle.state)
 
 end Ensemble.Bridges.OperatorDispatch

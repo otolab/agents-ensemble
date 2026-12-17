@@ -52,9 +52,9 @@ theorem stopped_history_not_recoverable :
   rw [History.state_advance] at eligible
   exact ⟨future, eligible⟩
 
-/-- 稼働中の具体履歴は recovery continue で回復できる。 -/
+/-- 稼働中の具体履歴は reconnect 成功後に回復できる。 -/
 theorem live_history_recoverable : ConcreteRecovery ⟨.live, []⟩ := by
-  refine ⟨[.recoveryContinue], ?_⟩
+  refine ⟨[.requestReconnect, .beginReconnect 7, .reconnectResult true], ?_⟩
   exact spliced_target_eligible
 
 /-- 同じ観測を持つ到達履歴について、固定 Transition の回復可能性は区別できない。 -/
@@ -82,8 +82,8 @@ theorem no_fixed_transition_exact_correspondence :
 ## 射影された経路は停止済みの具体状態へ持ち上げられない
 
 上の停止状態と、requestStop なしで同じ user failure / retry 保存成功に至った
-稼働中状態は、`observeExample` では一致する。稼働中の状態では recovery continue
-が confirmation を解除し、input 2 が eligible になる。停止済み状態では同じ具体
+稼働中状態は、`observeExample` では一致する。稼働中の状態では reconnect 成功により
+三状態が unknown となり、input 2 が eligible になる。停止済み状態では同じ具体
 操作が no-op であり、`StoppedRecovery.no_concrete_eligible_recovery` が任意長の
 対象操作列の後も候補観測上の `Eligible` に至らないことを示す。これは transport
 が実際に send を受け付けるかを直接判定する述語ではない。

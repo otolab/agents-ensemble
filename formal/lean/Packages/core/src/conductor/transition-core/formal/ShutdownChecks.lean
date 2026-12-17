@@ -21,7 +21,7 @@ private def observedAgain := stepConductor observed.state .executionShutdownObse
 #guard observed.actions.length == 1 && observedAgain.actions.length == 1
 #guard observed.state.started == some 7
 #guard (stepConductor observed.state (.reconnectRequested 8)).actions.isEmpty
-private def completed := (stepConductor started (.sendResult 7 .completed false none none)).state
+private def completed := (stepConductor started (.sendResult 7 .completed none none)).state
 #guard modes.all fun mode => (stepConductor completed (.shutdownRequested mode)).state.lastResult == some (7, .completed)
 #guard (stepConductor completed .executionShutdownObserved).state.lastResult == some (7, .completed)
 

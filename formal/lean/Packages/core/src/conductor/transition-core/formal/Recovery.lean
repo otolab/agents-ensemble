@@ -1,27 +1,9 @@
 import «core».src.conductor.«transition-core».formal.Send
 
-/-! # 正規 confirmation / reconnect / availability の一段性質
+/-! # 正規 send result / reconnect / availability の一段性質
 
-全入力は caller の実 ID と外部成否を受け取る。実 provider の成功や session の連続実行、
-省略された confirmation ID の推測は含まない。 -/
+全入力は caller の実 ID と外部成否を受け取る。実 provider の成功や session の連続実行は含まない。 -/
 namespace ConductorTransitionContract.Recovery
-
-/-- 明示 attempt が一致し、正規 lease が空なら attention を解除する。 -/
-theorem matchingConfirmation {Payload : Type} {serializable : Payload → Prop} {Id : Type}
-    [DecidableEq Id] (s : ConductorState Payload serializable Id) (attempt : Id)
-    (hLease : s.lease = none) (hAttention : .attention attempt ∈ s.stops) :
-    (stepConductor s (.recoveryConfirm attempt)).state = { s with stops := clearAttention s.stops attempt } ∧
-    (stepConductor s (.recoveryConfirm attempt)).actions = [] := by
-  simp [stepConductor, stepConductorWithBlocked, hLease, hAttention]
-
-/-- 正規 active lease 中、confirmation は一致しても変更されない。 -/
-theorem confirmationBlockedByLease {Payload : Type} {serializable : Payload → Prop} {Id : Type}
-    [DecidableEq Id] (s : ConductorState Payload serializable Id) (attempt : Id)
-    (hLease : s.lease.isSome = true) :
-    stepConductor s (.recoveryConfirm attempt) = { state := s, actions := [] } := by
-  cases h : s.lease with
-  | none => simp [h] at hLease
-  | some lease => simp [stepConductor, stepConductorWithBlocked, h]
 
 /-- 正規 reconnect lease と一致する外部結果は lease と availability に反映する。 -/
 theorem matchingReconnectResult {Payload : Type} {serializable : Payload → Prop} {Id : Type}
@@ -65,15 +47,14 @@ theorem updateOnlyAvailability {Payload : Type} {serializable : Payload → Prop
     (s : ConductorState Payload serializable Id) (value : Bool) :
     updateAgentAvailability s value = { s with agentStatus := agentAfterReconnect s.agentStatus value } := rfl
 
-/-- matching normal unknown は確認を要する場合に attention を設定し lease を解放する。 -/
-theorem normalMatchingUnknownAttention
+/-- matching normal unknown は failed を記録し、既存 batch stop を変えず lease を解放する。 -/
+theorem normalMatchingUnknown
     (s : ConductorState Unit (fun _ => True) Ensemble.Vocabulary.AttemptId)
     (attempt : Ensemble.Vocabulary.AttemptId)
     (payload : BoundaryPayload Unit (fun _ => True))
     (hLease : s.lease = some (.send attempt payload)) :
-    let next := (stepConductor s (.sendResult attempt .unknown true none none)).state
-    next.stops.contains (.attention attempt) = true ∧ next.lease = none := by
-  by_cases h : .attention attempt ∈ s.stops <;>
-    simp [stepConductor, stepConductorWithBlocked, hLease, addAttention, h]
+    let next := (stepConductor s (.sendResult attempt .unknown none none)).state
+    next.agentStatus = .failed ∧ next.stops = s.stops ∧ next.lease = none := by
+  simp [stepConductor, stepConductorWithBlocked, hLease, agentAfterSend]
 
 end ConductorTransitionContract.Recovery

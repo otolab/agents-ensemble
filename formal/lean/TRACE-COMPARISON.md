@@ -1,5 +1,7 @@
 # conductor 下部契約：有限 trace の再生とズレ
 
+**#1238 下部変更中:** 以下の TS / Lean 比較件数と attention / confirmation の射影は当時の記録で、現在の下部 Oracle と未変更の TS の一致を示さない。現在の Oracle は attention 初期値を写さず、旧 confirmation event を未対応とし、send の非完了を failed / unknown の候補に分ける。adapter / fixture の更新と再実行は TS 段階の課題。
+
 [Issue #899 の方針](https://github.com/otolab/agents-ensemble/issues/899#issuecomment-7332034767)に従い、期待する境界と TS の観測を、既存 `Packages` 下部契約が実際に計算できる射影と分けて記録する。対象契約に記述がないことは、Lean 言語で記述できないことを意味しない。この文書と fixture は契約の変更や新しい裁定ではない。
 
 ## 凍結と実行

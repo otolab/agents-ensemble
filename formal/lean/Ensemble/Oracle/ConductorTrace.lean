@@ -69,7 +69,6 @@ def conductorStateJson (s : ConductorState Json jsonAssumption) (failureClass : 
       | .batchReconnect a _ _ _ _ => Json.mkObj [("kind", toJson "unsupportedBatchReconnect"), ("attempt", toJson a)]
       | .reconnect a => Json.mkObj [("kind", toJson "reconnect"), ("attempt", toJson a)]) s.lease),
     ("agentAvailable", toJson s.agentAvailable),
-    ("attentionAttempt", optionalJson toJson s.attentionAttempt),
     ("started", optionalJson toJson s.started),
     ("lastFailureClass", optionalJson id failureClass),
     ("shutdown", toJson (isShutdown s)),
@@ -221,16 +220,13 @@ def holdItems (refs values : Json) : Except String (List (HoldItem Nat)) := do
   (ids.zip items).mapM fun (id, item) => holdItem ⟨id⟩ item
 
 /-- fixture の部分初期状態を conductor 契約の初期射影に変換する。 -/
-def initialConductor (ids initial : Json) (mapping : Option Json) :
+def initialConductor (_ids initial : Json) (mapping : Option Json) :
     Except String (ConductorState Json jsonAssumption × Bool) := do
   let available ← match initial.getObjVal? "agentAvailable" with
     | .ok v => fromJson? v
     | .error _ => pure true
   if present initial "lease" then throw "initial lease is not supported"
-  let attention ← match initial.getObjVal? "attentionAttemptId" with
-    | .ok (.str id) => some <$> attemptId ids id
-    | .ok .null | .error _ => pure none
-    | .ok _ => throw "invalid initial attention"
+  if present initial "attentionAttemptId" then throw "legacy attention state is not mapped"
   let inboxBlocked ← match initial.getObjVal? "durableInbox" with
     | .error _ => pure false
     | .ok inbox => match inbox.getObjVal? "stopGates" with
@@ -259,7 +255,7 @@ def initialConductor (ids initial : Json) (mapping : Option Json) :
         | .ok value => fromJson? value
         | .error _ => pure 0
       pure { queue := queue, held := held, enabled := enabled, autonomousTurns := turns }
-  return ({ lease := none, agentStatus := if available then .unknown else .failed, stops := attention.toList.map ConductorStop.attention,
+  return ({ lease := none, agentStatus := if available then .unknown else .failed, stops := [],
             shutdownMode := shutdownMode, executionShutdownObserved := executionStopped,
             hold := hold }, inboxBlocked)
 
@@ -305,9 +301,6 @@ def conductorStep (ids event : Json) (mapping : Option Json) (_index : Nat)
   else if kind == "send.result" then
     let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
     let completed ← event.getObjValAs? Bool "completed"
-    let confirm ← match event.getObjVal? "requiresConfirmation" with
-      | .ok value => fromJson? value
-      | .error _ => pure true
     let available ← match event.getObjVal? "agentAvailable" with
       | .ok value => some <$> fromJson? value
       | .error _ => pure none
@@ -315,10 +308,10 @@ def conductorStep (ids event : Json) (mapping : Option Json) (_index : Nat)
       | .ok .null | .error _ => none
       | .ok value => some (payload value)
     if completed then
-      return some [stepConductor state (.sendResult attempt .completed confirm available failureClass)]
-    let failed := stepConductor state (.sendResult attempt .failed confirm available failureClass)
+      return some [stepConductor state (.sendResult attempt .completed available failureClass)]
+    let failed := stepConductor state (.sendResult attempt .failed available failureClass)
     if failed.observations.isEmpty then return some [failed]
-    let unknown := stepConductor state (.sendResult attempt .unknown confirm available failureClass)
+    let unknown := stepConductor state (.sendResult attempt .unknown available failureClass)
     return some [failed, unknown]
   else if kind == "reconnect.requested" then
     let attempt ← attemptId ids (← event.getObjValAs? String "attemptId")
@@ -330,12 +323,6 @@ def conductorStep (ids event : Json) (mapping : Option Json) (_index : Nat)
   else if kind == "agent.availability" then
     -- 旧 fixture に batch / attempt / generation がなく、相関を捏造しない。
     return none
-  else if kind == "recovery.confirm" then
-    match event.getObjVal? "expectedAttemptId" with
-    | .ok (.str id) =>
-        let attempt ← attemptId ids id
-        return some [stepConductor state (.recoveryConfirm attempt)]
-    | _ => return none
   else return none
 
 /--
