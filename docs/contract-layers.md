@@ -5,7 +5,7 @@
 動いているが、こんがらがっていて直しにくいシステムに Lean 4 の形式化と検証を持ち込み、設計を Lean の上で解きほぐして、実装を直す（リファクタリングする）ための方法をまとめます。
 
 - **対象読者**: 既存の TypeScript コードを Lean と突き合わせながら整理する人と AI エージェント。Lean の契約を書く人だけでなく、契約を足場にコードを直す人も含みます。Lean を自分で書けることは前提にしません。
-- **位置づけ**: 形式化の方法論の正本です。agents-ensemble への導入の判断と当てはめ（置き場、命名、ビルド、既存資産の扱い）は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が決めます。置き場だけは [ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md) が改めました。日々の作業の観点は、スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) にあります。
+- **位置づけ**: 形式化の方法論の正本です。agents-ensemble への導入の判断と当てはめ（置き場、命名、ビルド、既存資産の扱い）は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md) が決めます。置き場だけは [ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md) が改めました。この文書を作業ごとの手順に落としたものは、スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) にあります。
 - **確定度**: 現時点で考えた限りの版であり、これで終わりではありません。パイロットを 1 周回した結果で書き換える想定です。2026-12-16 に三層の定義を書き直しました（[更新履歴](#更新履歴)）。スキルと手順書も同じ日に追随させました。食い違うときは、この文書を正とします。
 - **具体例**: agents-ensemble（`conductor` と `operator-agent` の dispatch 周辺）を題材にします。方法そのものは特定のシステムに依存しません。以前の方針（[ADR 0086](adr/0086-lean-formal-model-for-dispatch-flow.md) など）から変えた点は[9章](#9-以前の方針から変えた点)に並べます。
 
@@ -17,7 +17,7 @@
 |---|---|---|
 | 本体 | 目的、考え方、三層の定義、進め方と次の手の決め方、結果の読み方と記録の置き場 | この文書 |
 | 手順書 | ある局面で、何をどの順にするか。理由と、残す記録 | [`docs/contract-layers/`](contract-layers/README.md)（[導入](contract-layers/adoption.md)、[契約の引き上げ](contract-layers/vertical-raise.md)） |
-| 観点 | 作業中に自分へ向ける問い | スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
+| 作業ごとの進め方 | 作業（契約を書く、引き上げる、コードを直す、移す、レビューする、割り振る）の中で三層をどう位置づけ、何をどの順にするか。作業中に自分へ向ける問い | スキル [`.agents/skills/contract-layers/`](../.agents/skills/contract-layers/SKILL.md) |
 | 誤解と修正案 | 動かしてみて分かった誤解と、この文書と手順書を直す前の材料 | [`docs/contract-layers/revision-notes.md`](contract-layers/revision-notes.md) |
 | 導入の判断 | このシステムでの置き場、命名、ビルド | [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)。置き場は [ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md) |
 

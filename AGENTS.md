@@ -23,7 +23,7 @@
 | [docs/prompts/worker-bootstrap.md](docs/prompts/worker-bootstrap.md) | worker 起動プロンプトのパターン例 |
 | [docs/prompts/release.md](docs/prompts/release.md) | changeset・Release PR・npm 公開 |
 | [docs/contract-layers.md](docs/contract-layers.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする方法論（出発点・目的・考え方・進め方）。局面ごとの手順書は [docs/contract-layers/](docs/contract-layers/README.md) |
-| [.agents/skills/contract-layers/SKILL.md](.agents/skills/contract-layers/SKILL.md) | 上記の作業スキル。契約を書く・組み替える作業と、契約を固定してコードを直す作業で使う |
+| [.agents/skills/contract-layers/SKILL.md](.agents/skills/contract-layers/SKILL.md) | 上記を作業ごとの手順に落としたスキル。三層の概念と位置づけを `SKILL.md` に、作業ごとの進め方を個別のファイルに置く |
 | [docs/development.md](docs/development.md) | 開発環境・テスト・ブランチ運用の注意 |
 
 作業の記録・受け入れ条件は **GitHub Issue** を正本とする。
@@ -34,8 +34,7 @@
 
 | スキル | 使う場面 |
 |------|------|
-| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約を足場に設計し直し、リファクタリングする作業。formal/lean/ に契約（上部・下部・中間）を書く・組み替える作業も、その契約を固定して TypeScript の実装を直す・テストの期待値を決める・レビューする作業も含む。方法論の正本は [docs/contract-layers.md](docs/contract-layers.md) |
-| [contract-layers-conductor](.agents/skills/contract-layers-conductor/SKILL.md) | contract-layers の方法論に基づく Issue を conductor として割り振り・見届けるとき。Issue がどの周（契約を書く周か、契約を固定してコードを直す周か）の作業かを読み、作業者に求める成果、人へ返す判断、成果の読み方を扱う |
+| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。契約を書く・組み替える、引き上げる、契約を固定して TypeScript の実装やテストの期待値を直す、契約を移す・整理する、成果をレビューする、それらの Issue を conductor として割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけを読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers.md](docs/contract-layers.md) |
 
 ## PR 完結性と認証統合
 

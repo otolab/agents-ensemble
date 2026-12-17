@@ -92,7 +92,7 @@
 | [prompts/issue-workflow.md](prompts/issue-workflow.md) | Issue 作業フローの参考フレーム |
 | [prompts/worker-bootstrap.md](prompts/worker-bootstrap.md) | worker 起動プロンプトのパターン例 |
 | [prompts/release.md](prompts/release.md) | changeset・Release PR・npm 公開 |
-| [../.agents/skills/contract-layers/SKILL.md](../.agents/skills/contract-layers/SKILL.md) | 契約ベースの三層リファクタリングの観点（上部・下部・中間） |
+| [../.agents/skills/contract-layers/SKILL.md](../.agents/skills/contract-layers/SKILL.md) | 契約ベースの三層リファクタリングの作業スキル（三層の位置づけと、作業ごとの進め方） |
 
 ## 参考
 
