@@ -6,7 +6,7 @@ import {
   type TuiViewModel,
   type TuiViewSnapshot,
 } from './tui-view-model.js';
-import type { WorkerDisplayStatus } from '../display/session-display-state.js';
+import type { WorkerDisplayState, WorkerDisplayStatus } from '../display/session-display-state.js';
 import { formatWorkerDisplayName } from './worker-display-name.js';
 import {
   formatIssueLabel,
@@ -289,6 +289,9 @@ function fitWorkerStatusLine(
   }
 
   const statusSuffix = `: ${safeWorker.status}`;
+  if (width <= stringWidth(statusSuffix)) {
+    return truncateWorkerStatusLine(line, width);
+  }
   const displayName = formatWorkerDisplayName(safeName, safeWorker.kind);
   const displayNameWidth = width - stringWidth(statusSuffix);
   let fittedLine = `${truncateWorkerStatusLine(displayName, displayNameWidth)}${statusSuffix}`;
@@ -302,6 +305,36 @@ function fitWorkerStatusLine(
 
   const fittedWidth = stringWidth(fittedLine);
   return `${fittedLine}${' '.repeat(Math.max(0, width - fittedWidth))}`;
+}
+
+function formatWorkerTokenCount(value: number | null): string {
+  if (value === null) return '?';
+  const units = ['', 'k', 'M', 'B', 'T'];
+  let scaled = value;
+  let unit = 0;
+  while (scaled >= 1000 && unit < units.length - 1) {
+    scaled /= 1000;
+    unit++;
+  }
+  // Do not show 1000k at a rounding boundary.
+  if (unit > 0 && scaled >= 999.95 && unit < units.length - 1) {
+    scaled /= 1000;
+    unit++;
+  }
+  return unit === 0 ? String(scaled) : `${scaled.toFixed(1).replace(/\.0$/, '')}${units[unit]}`;
+}
+
+function fitWorkerLineWithUsage(name: string, worker: WorkerDisplayState, width: number): string {
+  if (worker.kind === 'conductor' || !worker.acpTokenTotals) {
+    return fitWorkerStatusLine(name, worker, width);
+  }
+  const usage = `in ${formatWorkerTokenCount(worker.acpTokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.acpTokenTotals.outputTokens)}`;
+  if (stringWidth(usage) > width) {
+    return width <= 1 ? '…' : `…${usage.slice(-(width - 1))}`;
+  }
+  const leftWidth = width - stringWidth(usage);
+  if (leftWidth <= 1) return `${' '.repeat(leftWidth)}${usage}`;
+  return `${fitWorkerStatusLine(name, worker, leftWidth - 1)} ${usage}`;
 }
 
 function sortWorkerEntries(
@@ -367,7 +400,7 @@ export function WorkerStatusPane({
         entries.map(([name, worker]) => (
           <Text key={name}>{name === 'conductor' && conductorStatus
             ? `${truncateWorkerStatusLine(`conductor: ${stripWorkerAnsiSequences(conductorStatus.text)}`, Math.max(1, statusLineWidth - ` (${Math.max(0, Math.floor((now - conductorStatus.since) / 1000))}s)`.length))} (${Math.max(0, Math.floor((now - conductorStatus.since) / 1000))}s)`
-            : fitWorkerStatusLine(name, worker, statusLineWidth)}</Text>
+            : fitWorkerLineWithUsage(name, worker, statusLineWidth)}</Text>
         ))
       )}
     </TitledBorderPane>

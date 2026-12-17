@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./operator-text-area.js', () => import('./operator-text-area.test-double.js'));
 
 import React from 'react';
+import { Box } from 'ink';
 import { EventEmitter } from 'node:events';
 import { cleanup, render } from 'ink-testing-library';
 import stringWidth from 'string-width';
-import { IssueSessionTui } from './issue-session-tui.js';
+import { IssueSessionTui, WorkerStatusPane } from './issue-session-tui.js';
 import { createTuiViewModel } from './tui-view-model.js';
 import { createTuiTelemetrySink } from './create-tui-telemetry-sink.js';
 import { SessionLogger } from '@agents-ensemble/core';
@@ -1660,6 +1661,36 @@ describe('IssueSessionTui', () => {
     expect(frame).toContain('implementer: running (calling: Shell)');
     expect(frame).not.toContain('implementer (implementer)');
     expect(frame).toContain('impl (implementer): running (editing files)');
+  });
+
+  it('right-aligns ACP totals, unknown fields and zero without affecting other rows', () => {
+    const { lastFrame, unmount } = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
+      conductor: { kind: 'conductor', status: 'idle' },
+      '日本語worker': { kind: 'implementer', status: 'running', activity: '編集中', acpTokenTotals: { inputTokens: 12345, outputTokens: 999950 } },
+      reviewer: { kind: 'reviewer', status: 'idle', acpTokenTotals: { inputTokens: null, outputTokens: 0 } },
+      sleeping: { kind: 'reviewer', status: 'sleep' },
+    }} /></Box>);
+    const rows = extractTuiPaneFrameStats(lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+    expect(rows).toHaveLength(4);
+    expect(rows.find((line) => line.includes('日本語worker'))).toMatch(/in 12\.3k \/ out 1M\s*│$/);
+    expect(rows.find((line) => line.includes('reviewer: idle'))).toMatch(/in \? \/ out 0\s*│$/);
+    expect(rows.find((line) => line.includes('sleeping'))).not.toContain('in ');
+    expect(rows.find((line) => line.includes('conductor'))).not.toContain('in ');
+    expect(rows.every((line) => stringWidth(line) === 80)).toBe(true);
+    unmount();
+  });
+
+  it.each([40, 24, 12, 8])('keeps a single worker row at %i columns when usage competes with Unicode text', (columns) => {
+    const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={0} terminalColumns={columns} workers={{
+      '長い名前のworker': { kind: 'implementer', status: 'running', activity: '編集中の作業', acpTokenTotals: { inputTokens: 12300, outputTokens: 456 } },
+    }} /></Box>);
+    const frame = lastFrame() ?? '';
+    const lines = frame.split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines.every((line) => stringWidth(line) <= columns)).toBe(true);
+    if (columns >= 24) expect(frame).toContain('in 12.3k / out 456');
+    else expect(frame).toContain('…');
+    unmount();
   });
 
   it('clears running worker activity on idle transitions within a narrow Workers pane', async () => {

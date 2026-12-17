@@ -30,7 +30,11 @@ function setWorkerStatus(
     return state;
   }
 
-  const worker = { kind, status, ...(nextActivity ? { activity: nextActivity } : {}) };
+  const worker = {
+    kind, status,
+    ...(nextActivity ? { activity: nextActivity } : {}),
+    ...(current?.acpTokenTotals ? { acpTokenTotals: current.acpTokenTotals } : {}),
+  };
 
   return {
     ...state,
@@ -102,16 +106,19 @@ export function reduceDisplayState(
     case 'worker.round': {
       const { name, kind, source } = event.dispatch;
       const current = state.workers[name];
-      if (source === 'harness') {
-        return state;
+      let next = state;
+      if (source !== 'harness' && (current?.status === 'running' || (!current && source === 'conductor'))) {
+        next = setWorkerStatus(state, name, kind, WORKER_IDLE);
       }
-      if (current?.status === 'running') {
-        return setWorkerStatus(state, name, kind, WORKER_IDLE);
-      }
-      if (!current && source === 'conductor') {
-        return setWorkerStatus(state, name, kind, WORKER_IDLE);
-      }
-      return state;
+      const worker = next.workers[name];
+      if (!worker || !event.acpTokenTotals) return next;
+      return {
+        ...next,
+        workers: {
+          ...next.workers,
+          [name]: { ...worker, acpTokenTotals: event.acpTokenTotals },
+        },
+      };
     }
     case 'worker.failed':
       // This inbox notification is asynchronous and may arrive after a newer

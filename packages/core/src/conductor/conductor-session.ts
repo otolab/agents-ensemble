@@ -1405,7 +1405,12 @@ async function runConductorSessionWithStartupGuard(
         prompt: result.prompt,
         promptResult: result.promptResult,
       });
-      sessionLogger.emit({ type: 'worker.round', dispatch: result });
+      const acpTokenTotals = sessionUsageTracker.getWorkerAcpTokenTotals(result.name);
+      sessionLogger.emit({
+        type: 'worker.round',
+        dispatch: result,
+        ...(acpTokenTotals ? { acpTokenTotals } : {}),
+      });
       const attached = workerSession.runtime.getAttached(result.name);
       const savedWorker = workerSessions.get(result.name);
       if (savedWorker && savedWorker.acpSessionId !== result.acpSessionId) {
