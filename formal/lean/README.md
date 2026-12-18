@@ -33,6 +33,7 @@
 | [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) | 上部の最上部と作業の場の構造案 |
 | [ADR 0103](../../docs/adr/0103-core-seats-and-records.md) | コアの席・場の記録・配線の構造案 |
 | [ADR 0104](../../docs/adr/0104-serial-conversation-turns.md) | 一会話一ターンの呼出し境界 |
+| [ADR 0105](../../docs/adr/0105-operator-agent-uppermost-structure.md) | operator-agent の入口・二会話・共通ハーネスの構造案 |
 
 ## 構成と役割
 
@@ -56,6 +57,22 @@
 | [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
 
 既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。旧 `Flow/Core.lean` は旧 dispatch view の型・実行基盤で、作業の場の外形の置き場 `Ensemble/Core/Interface.lean` とは別である。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
+
+### operator-agent の最上部：構造の骨組み（#1277）
+
+`OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組みを import する。詳細な契約・子による詳細化・既存モデルとの置換・実 runtime 適合はいずれも未接続である。
+
+| ファイル | 役割 |
+|---|---|
+| [`OperatorAgent/Interface.lean`](OperatorAgent/Interface.lean) | システムの独立した最上部外形の置き場 |
+| [`OperatorAgent/Entry/Human.lean`](OperatorAgent/Entry/Human.lean) | 人の起動・対話・明示操作の入口の置き場 |
+| [`OperatorAgent/Core/Interface.lean`](OperatorAgent/Core/Interface.lean) | 本体の独立した外形の置き場 |
+| [`OperatorAgent/Core/Wiring.lean`](OperatorAgent/Core/Wiring.lean) | 二 instance・役割別接続・共有媒体・外部相手の置き場 |
+| [`OperatorAgent/Harness/Interface.lean`](OperatorAgent/Harness/Interface.lean) | 共通ハーネスの入力・予定操作・観測・対象固定の型と仮定／保証の置き場 |
+| [`OperatorAgent/Thread/Interface.lean`](OperatorAgent/Thread/Interface.lean) | 共有スレッドの外形の置き場 |
+| [`OperatorAgent/Wiring.lean`](OperatorAgent/Wiring.lean) | 最上部の入口と本体の配線の置き場 |
+
+既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、参照の寿命、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。
 
 ### 三層の試行：1 report の send 後の ack（#1228）
 
