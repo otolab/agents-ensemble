@@ -21,6 +21,7 @@ import {
   pidNamespaceIdentity,
   processStartIdentity as helperProcessStartIdentity,
   processState,
+  readValidToken,
   requirePidNamespaceIdentity,
 } from './cached-auth.mjs';
 
@@ -94,7 +95,7 @@ function run(cacheDir, command, options = {}) {
   ];
   return spawnSync(process.execPath, args, {
     encoding: 'utf8',
-    ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+    env: { ...process.env, ENSEMBLE_PI_AUTH_CACHE_TTL_MS: undefined, ...options.env },
   });
 }
 
@@ -161,7 +162,91 @@ test('runs a miss command and atomically saves its normalized stdout and metadat
   assert.equal(await readFile(marker, 'utf8'), 'run\n');
 });
 
-test('applies TTL expiry and reuses a still-valid JWT without a Python helper', async (t) => {
+test('uses JWT expiry and an optional TTL as independent cache limits', async (t) => {
+  const root = await makeTempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = { token: join(root, 'token'), meta: join(root, 'meta') };
+  const now = 1_700_000_000_000;
+  const jwt = (exp) => `header.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.signature`;
+  const freshJwt = jwt(now / 1_000 + 3_600);
+  await writeFile(paths.token, freshJwt);
+  await writeFile(paths.meta, `${now - 600_000}\n`);
+
+  assert.equal(readValidToken(paths, undefined, now), freshJwt); // older than five minutes
+  assert.equal(readValidToken(paths, 600_001, now), freshJwt);
+  assert.equal(readValidToken(paths, 600_000, now), undefined);
+  assert.equal(readValidToken(paths, 0, now), undefined);
+
+  for (const [secondsLeft, expected] of [[301, true], [300, false], [299, false]]) {
+    const token = jwt(now / 1_000 + secondsLeft);
+    await writeFile(paths.token, token);
+    await writeFile(paths.meta, `${now}\n`);
+    assert.equal(readValidToken(paths, undefined, now), expected ? token : undefined);
+    assert.equal(readValidToken(paths, 600_000, now), expected ? token : undefined);
+  }
+  // A fractional current second must not extend the 300-second margin.
+  await writeFile(paths.token, jwt(now / 1_000 + 301));
+  assert.equal(readValidToken(paths, undefined, now + 999), jwt(now / 1_000 + 301));
+  assert.equal(readValidToken(paths, undefined, now + 1_000), undefined);
+
+  await writeFile(paths.token, 'opaque-token');
+  await writeFile(paths.meta, `${now - 299_999}\n`);
+  assert.equal(readValidToken(paths, undefined, now), 'opaque-token');
+  assert.equal(readValidToken(paths, 300_000, now), 'opaque-token');
+  assert.equal(readValidToken(paths, 299_999, now), undefined);
+  await writeFile(paths.meta, `${now - 300_000}\n`);
+  assert.equal(readValidToken(paths, undefined, now), undefined);
+  assert.equal(readValidToken(paths, 600_000, now), 'opaque-token');
+  assert.equal(readValidToken(paths, 0, now), undefined);
+});
+
+test('applies TTL options through the CLI and environment', async (t) => {
+  const root = await makeTempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = join(root, 'cache');
+  const marker = join(root, 'runs');
+  const jwt = `header.${Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 3_600 }),
+  ).toString('base64url')}.signature`;
+  const command = markerCommand(marker, jwt);
+
+  for (let i = 0; i < 2; i += 1) {
+    const result = run(cacheDir, command, { ttlMs: 0 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, jwt);
+  }
+  assert.equal(await readFile(marker, 'utf8'), 'run\nrun\n');
+  await writeFile(join(cacheDir, 'default.meta'), `${Date.now() - 600_000}\n`);
+  const hit = run(cacheDir, markerCommand(marker, 'wrong-token'));
+  assert.equal(hit.status, 0, hit.stderr);
+  assert.equal(hit.stdout, jwt);
+  const envRefresh = run(cacheDir, command, { env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: '0' } });
+  assert.equal(envRefresh.status, 0, envRefresh.stderr);
+  const cliOverride = run(cacheDir, markerCommand(marker, 'wrong-token'), {
+    ttlMs: 300_000,
+    env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: '0' },
+  });
+  assert.equal(cliOverride.status, 0, cliOverride.stderr);
+  assert.equal(cliOverride.stdout, jwt);
+  const cliZero = run(cacheDir, command, {
+    ttlMs: 0,
+    env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: '300000' },
+  });
+  assert.equal(cliZero.status, 0, cliZero.stderr);
+  const nearExpiryJwt = `header.${Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 299 }),
+  ).toString('base64url')}.signature`;
+  await writeFile(join(cacheDir, 'default.token'), nearExpiryJwt);
+  const nearExpiryRefresh = run(cacheDir, command, { ttlMs: 300_000 });
+  assert.equal(nearExpiryRefresh.status, 0, nearExpiryRefresh.stderr);
+  assert.equal(nearExpiryRefresh.stdout, jwt);
+  const invalidEnv = run(cacheDir, command, { env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: 'invalid' } });
+  assert.equal(invalidEnv.status, 2);
+  assert.match(invalidEnv.stderr, /--ttl-ms must be a non-negative integer/);
+  assert.equal(await readFile(marker, 'utf8'), 'run\nrun\nrun\nrun\nrun\n');
+});
+
+test('CLI applies the fallback and specified TTL to cached tokens', async (t) => {
   const root = await makeTempDir();
   t.after(() => rm(root, { recursive: true, force: true }));
   const cacheDir = join(root, 'cache');
@@ -170,21 +255,21 @@ test('applies TTL expiry and reuses a still-valid JWT without a Python helper', 
   const jwt = `header.${Buffer.from(
     JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 3_600 }),
   ).toString('base64url')}.signature`;
-  await writeFile(join(cacheDir, 'default.token'), jwt);
-  await writeFile(join(cacheDir, 'default.meta'), `${Date.now() - 60_000}\n`);
-
-  const jwtHit = run(cacheDir, markerCommand(marker, 'wrong-token'), { ttlMs: 0 });
-  assert.equal(jwtHit.status, 0, jwtHit.stderr);
-  assert.equal(jwtHit.stdout, jwt);
-  await assert.rejects(readFile(marker));
-
-  await writeFile(join(cacheDir, 'default.token'), 'opaque-token');
-  const expiredTtl = run(cacheDir, markerCommand(marker, 'refreshed-token'), {
-    ttlMs: 1,
-  });
-  assert.equal(expiredTtl.status, 0, expiredTtl.stderr);
-  assert.equal(expiredTtl.stdout, 'refreshed-token');
-  assert.equal(await readFile(marker, 'utf8'), 'run\n');
+  const cases = [
+    { token: 'opaque', age: 60_000, options: {}, hit: true },
+    { token: 'opaque', age: 360_000, options: {}, hit: false },
+    { token: 'opaque', age: 360_000, options: { ttlMs: 600_000 }, hit: true },
+    { token: jwt, age: 120_000, options: { env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: '60000' } }, hit: false },
+    { token: jwt, age: 120_000, options: { env: { ENSEMBLE_PI_AUTH_CACHE_TTL_MS: '600000' } }, hit: true },
+  ];
+  for (const { token, age, options, hit } of cases) {
+    await writeFile(join(cacheDir, 'default.token'), token);
+    await writeFile(join(cacheDir, 'default.meta'), `${Date.now() - age}\n`);
+    const result = run(cacheDir, markerCommand(marker, 'refreshed'), options);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, hit ? token : 'refreshed');
+  }
+  assert.equal(await readFile(marker, 'utf8'), 'run\nrun\n');
 });
 
 test('separates cache keys and --clear removes only the selected key', async (t) => {

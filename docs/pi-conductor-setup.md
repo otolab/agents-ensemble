@@ -429,11 +429,11 @@ realpath "./node_modules/@agents-ensemble/cli/scripts/pi/cached-auth.mjs"
 
 | 項目 | 説明 |
 |------|------|
-| `--ttl-ms` | この間隔より短い再実行では内側コマンドをスキップ（既定 `300000` = 5 分）。`ENSEMBLE_PI_AUTH_CACHE_TTL_MS` でも指定可。TTL を過ぎても JWT の `exp` が約 5 分より先なら再利用します。 |
+| `--ttl-ms` | キャッシュ再利用の上限をミリ秒で指定します。`0` は毎回取得します。`ENSEMBLE_PI_AUTH_CACHE_TTL_MS` でも指定でき、両方ある場合は CLI が優先します。空の環境変数は未指定として扱います。未指定時は JWT の `exp` を基準にし、`exp` が読めない場合だけ 5 分を既定とします。 |
 | `--cache-dir` | キャッシュの置き場（**スコープの本体**）。既定は `~/.ensemble/pi/cache/auth` または `ENSEMBLE_PI_AUTH_CACHE_DIR`。 |
 | `--cache-key` | 同一 `--cache-dir` 内で複数 credential を分けたいときだけ指定。未指定は `default`（内側コマンド行はキーに含めない）。 |
 | `--` | 以降の argv を内側コマンドへ渡します。helper は shell を介さず、そのコマンドを直接起動します。 |
-| JWT | stdout が JWT のとき、TTL に加え `exp` を Node.js で判定します。`python3` は不要です。 |
+| JWT | `exp` が読める場合、TTL の指定にかかわらず、現在時刻の 300 秒より先であることを再利用の条件とします。署名は検証しません。`exp` が読めない場合は指定 TTL（未指定なら 5 分）だけで判定します。`python3` は不要です。 |
 | クリア | 同じ `--cache-dir`（と `--cache-key`）で `--clear -- gcloud …`。`--clear` でも `--` と内側コマンドは必要です。`gcloud auth login` 後に実行するとよいです。 |
 
 Worker（Codex）側は `~/.codex/config.toml` の `refresh_interval_ms` で同様の抑制ができます。Pi conductor だけ直 `!gcloud` のままにしないでください。
@@ -451,6 +451,12 @@ macOS の process start identity は `ps -o lstart=` から得るため秒単位
 `scripts/pi/cached-auth.sh` は非推奨の互換 wrapper です。同じディレクトリに `cached-auth.mjs` がある場合だけ Node helper へ委譲します。Pi は Node.js が前提のため、bash 版単独の Node-less fallback は提供しません。
 
 `~/.ensemble/pi/cached-auth.sh` を以前コピーして使っている場合、そのコピーは自動更新されません。`models.json` の `apiKey` を新しい `cached-auth.mjs` の絶対パスへ変更してください。ホーム配下のコピーを続ける場合は、`cached-auth.mjs` を同じ場所へコピーし、`apiKey` のパスも `.mjs` に変えます。既定 cache-dir と key が同じなら、既存の `~/.ensemble/pi/cache/auth/default.token` / `default.meta` は再利用されます。新しい entrypoint で読めることを確認してから旧 shell コピーを削除できます。
+
+以前配置した `~/.ensemble/pi/cached-auth.mjs` も自動更新されません。新しい動作を使うには、`apiKey` を更新済みの repository / npm package の helper へ変更するか、同じ cache-dir を使う helper が動いていないことを確認してから、更新済みのコピーを配置してください。たとえば repository root から次のように更新できます（既存ファイルを上書きします）。
+
+```bash
+cp scripts/pi/cached-auth.mjs "$HOME/.ensemble/pi/cached-auth.mjs"
+```
 
 #### macOS で hit 時間を測る
 
