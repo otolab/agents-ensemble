@@ -6,6 +6,7 @@ import { judgeBuiltinOperation, JUDGE_INPUT_LIMITS, type InvalidResponseDiagnost
 import { JUDGE_CONFIG_MAX_BYTES, parseJudgeConfiguration, type JudgeConfiguration } from './configuration.js';
 import { createChildDispatchCache } from './observation.js';
 import { hasDirectCodemodeParent, projectJudgeContext, projectOperation, type BuiltinJudgeInput } from './session-context.js';
+import { createPermissionMemory, memoryMatchesOperation } from './permission-memory.js';
 
 const NAME = 'ensemble-model-judge';
 const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-model-judge registration failed. Check conflicting extensions and permission configuration, then restart the worker. Acknowledgement only confirms receipt; it does not establish the judge connection or authorize any operation.';
@@ -57,12 +58,23 @@ function configuration(): JudgeConfiguration | undefined {
 
 /** Builtin worker link. Missing operation evidence defers; missing child dispatch is explicit. */
 export default function modelJudgeExtension(pi: ExtensionAPI): void {
-  const sessions = new Map<string, { ctx: ExtensionContext; cache: ReturnType<typeof createChildDispatchCache> }>();
+  type Memory = ReturnType<typeof createPermissionMemory>;
+  type Snapshot = ReturnType<Memory['snapshot']>;
+  const memories = new Map<string, { ctx: ExtensionContext; memory: Memory }>();
+  const memoryFor = (sessionId: string, ctx: ExtensionContext): Memory => {
+    const old = memories.get(sessionId);
+    if (old && old.ctx.sessionManager === ctx.sessionManager && old.ctx.modelRegistry === ctx.modelRegistry && old.ctx.cwd === ctx.cwd) return old.memory;
+    old?.memory.reset();
+    const memory = createPermissionMemory();
+    memories.set(sessionId, { ctx, memory });
+    return memory;
+  };
+  const sessions = new Map<string, { ctx: ExtensionContext; cache: ReturnType<typeof createChildDispatchCache<Snapshot>>; memory: Memory }>();
   // Only a run start can replace a binding. Object identity also marks the run,
   // including when the same runner context is reused on a subsequent turn.
   const startRun = (sessionId: string, ctx: ExtensionContext) => {
     sessions.get(sessionId)?.cache.clear();
-    const session = { ctx, cache: createChildDispatchCache() };
+    const session = { ctx, cache: createChildDispatchCache<Snapshot>(), memory: memoryFor(sessionId, ctx) };
     sessions.set(sessionId, session);
     return session;
   };
@@ -108,6 +120,8 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       if (existing.sessionId !== sessionId) {
         sessions.get(existing.sessionId)?.cache.clear();
         sessions.delete(existing.sessionId);
+        memories.get(existing.sessionId)?.memory.reset();
+        memories.delete(existing.sessionId);
         existing.sessionId = sessionId;
       }
       return;
@@ -131,10 +145,17 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
           const branch = session.ctx.sessionManager.getBranch();
           if (snapshot.parent.status === 'root') {
             input = projectJudgeContext(branch, session.ctx.cwd, snapshot.executionId, snapshot.toolName, rawInput);
+            const memory = session.memory.snapshot();
+            if (input && memoryMatchesOperation(branch, memory, snapshot.executionId, false)) {
+              const text = session.memory.current(memory);
+              if (text) input = { ...input, permissionMemory: text };
+            }
           } else if (snapshot.parent.status === 'known' && snapshot.parent.executionId !== snapshot.executionId
             && hasDirectCodemodeParent(branch, snapshot.parent.executionId)) {
             const operation = projectOperation(session.ctx.cwd, snapshot.toolName, rawInput);
-            if (operation) input = { operation, cwd: session.ctx.cwd, nested: true, dispatch: session.cache.get(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName) };
+            const memory = session.cache.getMemory(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName);
+            const text = session.memory.current(memory);
+            if (operation) input = { operation, cwd: session.ctx.cwd, nested: true, dispatch: session.cache.get(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName), ...(text ? { permissionMemory: text } : {}) };
           }
         } catch { /* Missing or invalid evidence defers. */ }
         const config = configuration();
@@ -162,6 +183,30 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       void requestAcknowledgement(sessionId, failure);
     }
   });
+  pi.on('session_start', (_event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (sessionId) memoryFor(sessionId, ctx).reset();
+  });
+  pi.on('input', (event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const existing = sessionId ? memories.get(sessionId) : undefined;
+    if (sessionId && (!existing || (existing.ctx.sessionManager === ctx.sessionManager && existing.ctx.modelRegistry === ctx.modelRegistry && existing.ctx.cwd === ctx.cwd))) {
+      memoryFor(sessionId, ctx).input(event.text, event.images);
+    }
+    return { action: 'continue' };
+  });
+  pi.on('message_start', (event, ctx) => {
+    if (event.message.role !== 'user') return;
+    const session = boundSession(ctx);
+    if (!session) return;
+    try { session.memory.receive(event.message, ctx.sessionManager.getBranch(), ctx, configuration()); }
+    catch { session.memory.reset(); }
+  });
+  pi.on('session_tree', (_event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const existing = sessionId ? memories.get(sessionId) : undefined;
+    if (existing?.ctx.sessionManager === ctx.sessionManager) existing.memory.reset();
+  });
   pi.on('before_agent_start', async (_event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
     if (!sessionId) return;
@@ -186,16 +231,22 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     }
     try {
       if (event.parentToolCallId) {
-        const projected = projectJudgeContext(ctx.sessionManager.getBranch(), ctx.cwd, event.toolCallId, event.toolName, { placeholder: true }, true);
-        session.cache.start(event.toolCallId, event.parentToolCallId, event.toolName, projected?.dispatch ?? { status: 'unavailable' });
+        const branch = ctx.sessionManager.getBranch();
+        const projected = projectJudgeContext(branch, ctx.cwd, event.toolCallId, event.toolName, { placeholder: true }, true);
+        const memory = session.memory.snapshot();
+        const matched = projected && memoryMatchesOperation(branch, memory, event.toolCallId, true) ? memory : undefined;
+        session.cache.start(event.toolCallId, event.parentToolCallId, event.toolName, projected?.dispatch ?? { status: 'unavailable' }, matched);
       }
     } catch { /* The authorizer will defer or use unknown dispatch. */ }
   });
   pi.on('tool_execution_end', (event, ctx) => { boundSession(ctx)?.cache.end(event.toolCallId); });
   pi.on('agent_end', (_event, ctx) => { boundSession(ctx)?.cache.clear(); });
+  pi.on('agent_settled', (_event, ctx) => { boundSession(ctx)?.memory.settle(); });
   pi.on('session_shutdown', () => {
     for (const session of sessions.values()) session.cache.clear();
     sessions.clear();
+    for (const entry of memories.values()) entry.memory.reset();
+    memories.clear();
     for (const registration of registrations.values()) registration.dispose();
     registrations.clear();
     failedSessions.clear();

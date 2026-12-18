@@ -242,6 +242,7 @@ jobs:
             --config vitest.config.integration.ts \
             --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge.json" \
             test/integration/pi-model-judge-product.integration.test.ts \
+            test/integration/pi-model-judge-memory.integration.test.ts \
             test/integration/pi-model-judge-codemode.integration.test.ts \
             test/integration/pi-judge-escalation-conductor.integration.test.ts \
             test/integration/pi-judge-escalation-cancellation.integration.test.ts \
@@ -256,6 +257,8 @@ jobs:
               const tests = a.filter(t => t.fullName.includes(name));
               if (tests.length !== expected || tests.some(t => t.status !== "passed")) throw new Error(`${name}: ${tests.map(t => t.status).join(", ")}`);
             }
+            const memory = a.filter(t => t.fullName.includes("builtin worker permission memory"));
+            if (memory.length !== 1 || memory.some(t => t.status !== "passed")) throw new Error(`Unexpected memory results: ${memory.map(t => t.status).join(", ")}`);
             const codemode = a.filter(t => t.fullName.includes("builtin product judge codemode"));
             if (codemode.length !== 7 || codemode.filter(t => t.status === "passed").length !== 6 || codemode.filter(t => t.status === "skipped" && t.fullName.includes("bash child")).length !== 1) throw new Error(`Unexpected codemode results: ${codemode.map(t => `${t.fullName}: ${t.status}`).join("; ")}`);
             const product = a.filter(t => t.fullName.includes("builtin Pi model judge product wrapper"));

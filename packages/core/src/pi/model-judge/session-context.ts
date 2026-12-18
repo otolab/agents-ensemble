@@ -10,6 +10,7 @@ export interface BuiltinJudgeInput {
   cwd: string;
   operation: { name: string; input: JsonObject };
   nested?: boolean;
+  permissionMemory?: string;
 }
 
 /** A child must name exactly one direct codemode call in the current branch. */
