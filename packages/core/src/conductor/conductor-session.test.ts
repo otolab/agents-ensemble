@@ -469,6 +469,61 @@ describe('runConductorSession resume / shutdown', () => {
     expect(JSON.stringify(result.closing)).not.toContain('prequeued secret');
   });
 
+  it('preserves closing metadata and teardown receipts if the completion observer throws', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      permissionPipeline: new PermissionPipeline(), registerProcessSignalHandlers: false,
+      disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      bindOperatorInput: api => { expect(api.submit('private queued input')).toBe(true); },
+      onSendComplete: () => { throw new Error('observer failed'); },
+    });
+    let failure: unknown;
+    try { await session; } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure).toMatchObject({ closing: {
+      operatorQueue: 1, workerStop: { targeted: 0, unconfirmed: 0 }, connectionClose: 'confirmed',
+    } });
+    expect(JSON.stringify((failure as AggregateError & { closing: unknown }).closing)).not.toContain('private queued input');
+  });
+
+  it('preserves closing metadata when a teardown observer throws', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    logger.subscribe(event => { if (event.type === 'harness.teardown.phase' && event.phase === 'conductor') throw new Error('observer failure'); });
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, sessionLogger: logger,
+      permissionPipeline: new PermissionPipeline(), registerProcessSignalHandlers: false,
+      disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+    });
+    await expect(session).rejects.toMatchObject({ closing: { workerStop: { targeted: 0, unconfirmed: 0 }, connectionClose: 'confirmed' } });
+  });
+
+  it('preserves both execution and cleanup errors during closing', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    vi.spyOn(logger, 'finish').mockImplementation(() => { throw new Error('execution failure'); });
+    logger.subscribe(event => { if (event.type === 'harness.teardown.phase' && event.phase === 'conductor') throw new Error('cleanup failure'); });
+    let failure: unknown;
+    try {
+      await runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, sessionLogger: logger,
+        permissionPipeline: new PermissionPipeline(), registerProcessSignalHandlers: false,
+        disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      });
+    } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(logger.finish).toHaveBeenCalled();
+    const errors = (failure as AggregateError).errors;
+    expect(errors[0].message).toBe('execution failure');
+    expect(errors[1]).toBeInstanceOf(AggregateError);
+    expect(errors[1].errors[0].message).toBe('cleanup failure');
+    expect(failure).toMatchObject({ closing: { teardownConfirmed: false } });
+  });
+
   it.each([['success', false, true], ['failure', true, true], ['shared', false, false]] as const)(
     'tracks active worker stop and separate close (%s)', async (_case, closeFailure, ownsWorkerAcpConnections) => {
     stubUnusedControlServer();

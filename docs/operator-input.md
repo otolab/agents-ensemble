@@ -115,7 +115,7 @@ ensemble issue 42 受け入れ条件を確認して実装してください
 ensemble issue https://github.com/org/repo/issues/42 "まずテストから始めてください"
 ```
 
-セッションの operator input binding 直後に `api.submit(message)` を 1 回だけ呼ぶため、TTY（Ink TUI）と非 TTY のどちらでも、手入力を待たずに `operator.message` として conductor へ届きます。TTY では初回メッセージの有無に関わらず通常の binding として扱い、`session.post_loop_wait` から `/close` または `/exit` まで待機します（`--no-wait` または `session.postLoop.wait: false` を除く）。メッセージ未指定時の TTY 入力の挙動も変わりません。
+セッションの operator input binding 直後に `api.submit(message)` を 1 回だけ呼ぶため、TTY（Ink TUI）と非 TTY のどちらでも、手入力を待たずに `operator.message` として queue に受理されます。受付は配送確認ではなく、有限上限に達した非 TUI では初回 bootstrap と別 queue に残る場合があります。TTY では初回メッセージの有無に関わらず通常の binding として扱い、`session.post_loop_wait` から `/close` または `/exit` まで待機します（`--no-wait` または `session.postLoop.wait: false` を除く）。メッセージ未指定時の TTY 入力の挙動も変わりません。
 
 非 TTY の単発注入は追加入力を提供しないため、終了契約も通常の TTY 入力と異なります。初回メッセージを処理した conductor の `error` は再入力を待たずにエラー終了し、SDK の `cancelled` も terminal status（`stopReason: cancelled`）として終了します。`ask_human` による未回答 open question、または未解決の permission が残った場合も、回答を待つ post-loop へは移らず、その時点でセッションを終了します。dispatch hold 中にこれらの停止条件へ到達した場合も release を待ちません。未回答 question は終了結果と canonical slug 配下の Open Question YAML / SessionResumeStore に保存します。未解決 permission は終了処理で拒否されます。TTY の初回メッセージはこの単発終了契約を使わず、post-loop 待機中に追加入力で処理できます。
 
@@ -310,6 +310,8 @@ ensemble issue <url> --max-turns 10   # 上限 10
 ensemble issue <url> --max-turns 0    # 無制限
 ensemble issue <url> --no-max-turns   # 無制限
 ```
+
+有限上限に達した非 TUI は追加入力を拒否して停止へ移行します。旧 prompt・停止応答・開始済 attach/init に共通60秒を適用し、接続 close と force teardown は別に待ちます。停止・収束と接続 close・teardown を確認できれば exit 0、未確認や closing 中の例外は 2 です。0 は全入力の配送や Issue 解決を意味しません。受付済み入力の所在は本文なしで stderr に表示され、process-local な queue / held は終了後に失われ得ます。
 
 無制限時は `OperatorInputContext.maxTurns` が `null` となります。`autonomousTurns` / `maxTurns` は View がコンテキストとして受け取りますが、現在の Operator input hint には自律ターン数を表示しません。
 

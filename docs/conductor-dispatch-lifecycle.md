@@ -86,9 +86,9 @@ dispatch hold は自動解除しない。`permission.pending` と通常 trigger 
 
 自律ターンは、当該 prompt の正常完了を backend が観測したときだけ加算する。Pi は今回の開始・最終 run の正常 stop・非取消 settle と prompt の resolve を用い、履歴 fallback や `agent_end` 単独から成功を推測しない。Cursor は SDK `run.wait()` の `finished` を用いる。これは既存の lifecycle 完了 status と別の計上用観測であり、provider の副作用や形式的な runtime 適合の証明ではない。結果不明、失敗、取消、未呼出し、shutdown 後の遅着は加算せず、復旧送信も正常完了した場合のみ加算する。reconnect / `conductor.recovery.report` だけの制御通知は従来どおり免除する。
 
-operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後 graceful down は未完成である（[ADR 0105](adr/0105-autonomous-turn-limit-graceful-down.md)、[ADR 0106](adr/0106-turn-reset-and-stop-confirmation.md)）。
+operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後は graceful down に移行する（[ADR 0105](adr/0105-autonomous-turn-limit-graceful-down.md)、[ADR 0106](adr/0106-turn-reset-and-stop-confirmation.md)）。
 
-### 上限到達時の admission 境界（実装途中）
+### 上限到達時の admission と停止境界
 
 `SessionClosingGate` は `running → closing` の一方向状態と monotonic な開始時刻・60秒の期限を所有する。driver は有限上限への到達時、内部計上の反映と同じ同期区間で gate を閉じ、既存の lease settle 後に完了通知を発行する。resume 時点ですでに上限に達していれば bootstrap 判定や queue 選択の前に閉じる。明示的な `useTui: false` にのみ適用し、TUI・無制限・直接呼び出しの未指定は既存動作を維持する。
 
@@ -106,7 +106,7 @@ permission の否決対象は、停止 prompt を含め ACP にエスカレー�
 
 共通 60 秒は gate 閉鎖から旧 prompt の終結・停止応答・開始済 attach / init の収束を待つ期限であり、全 worker に並列適用する。期限後の応答で判断を成功に変更せず、未確認時は既存の force teardown に進む。接続 close と force teardown に要する時間はこの期限とは別であり、CLI 全体が 60 秒以内に終了する保証はない。
 
-`closing.workerStop` は対象・確認・未確認数、timeout、attach / init 収束を表し、`closing.connectionClose` は接続 close の別結果である。共有 bridge や close 失敗は確認済みとせず、close 失敗で session が例外終了する場合は teardown の AggregateError に `closing` を保持する。これらは未配送の保証でも Issue 解決や外部副作用の完了証拠でもない。CLI の exit 0/2 と未配送表示、非 TUI 全プロセス検証は未実装であり、従来の exit code を graceful 停止確認と解釈しない。
+`closing.workerStop` は対象・確認・未確認数、timeout、attach / init 収束を表し、`closing.connectionClose` は接続 close の別結果である。共有 bridge や close 失敗は確認済みとせず、close 失敗で session が例外終了する場合は teardown の AggregateError に `closing` を保持する。`closing.teardownConfirmed` は他の teardown 失敗も区別する。CLI は全停止・収束と接続 close・teardown を確認できた場合に 0、未確認や closing 中の例外では 2 を返す。stderr の `[closing]` は gate 時点と teardown 前の所在・件数を本文なしで示す。これらは配送保証でも Issue 解決や外部副作用の完了証拠でもない。非 TUI 子 process の検査は fake provider / ACP に限り、実 provider・全子孫 process・TUI PTY の非退行は証明しない。
 
 照合済み reconnect 後の normal recovery も、保持された全 member に既存 turn 条件を適用する。保持順のうち条件を満たす最初の batch を元の ID・member のまま選び、hold / gate / capacity を迂回しない。元 batch が上限で待つ間は通常 selector の既定例外を選べる。復旧も通常候補も選べないときは既存 idle loop policy に従い、継続なら変更通知を待ち、停止なら保持 batch が未配達で process 終了後に復元されないことを警告する。直近 send に由来する loop 結果と、保持 batch の配達は別である。TUI や本文 inspection の有無を turn 条件や停止判定に使わない（既存の capacity 判定は別）。非TUI 全体の終了仕様を新たに定めるものではない。これは Driver の局所実装であり、固定下部が復旧 batch に turn 条件を適用すると証明したものではない。
 

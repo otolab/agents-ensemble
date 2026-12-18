@@ -78,7 +78,7 @@ conductor が実際に返した応答なので対話チャネル（`conductor>` 
 
 | 内容 | 条件 |
 |------|------|
-| `operator> …` / `conductor> …` | 非 TTY + 有効な CLI 初回メッセージ（新規セッション） / env: string backend。非 TUI の対話ログに付く話者ラベル |
+| `conductor> …` | 非 TTY + 有効な CLI 初回メッセージ（新規セッション） / env: string backend。operator 入力本文は stdout に echo しない |
 | **SessionSummary** JSON | 非 TTY 終了時（`--summary-format auto` 既定）。e2e / パイプ向け |
 
 TTY の Ink TUI では Operator input 欄の入力プロンプトを pane / stream 内に `> ` と表示します。これは対話ログの `operator>` / `conductor>` という話者ラベルとは別の表示です。非 TTY では DisplaySink は noop backend（または有効な CLI 初回メッセージ（新規セッション） / env 時のみ string backend）です。`--continue` / `--resume` で無視された CLI メッセージは単発メッセージに数えず、message なしと同じ noop backend になります。stdout は **終了サマリ JSON**（`--summary-format auto` 既定）。TTY では Ink TUI が対話を表示する（stdout への逐次 `write` は行わない）。
@@ -92,6 +92,7 @@ TTY の Ink TUI では Operator input 欄の入力プロンプトを pane / stre
 | `[operator answer]` | `escalation.recorded` → ObservationSink | **非 TTY のみ** |
 | `[worktree]` | `session.worktree.notice` → ObservationSink | **非 TTY のみ** |
 | `[continue]` | `session.continue` → ObservationSink | **非 TTY のみ** |
+| `[closing]` | 上限停止の結果と gate / teardown 前の所在・件数（本文なし） | 非 TUI の有限上限到達時 |
 | （終了サマリ） | `formatIssueSessionSummaryText`（`writeIssueSessionSummary`） | **TTY のみ**（`--summary-format auto` または `text`）。Ink unmount 後 |
 
 非 TTY の open question の回答観測は回答全文を残し、`yes_no` には `assent=yes|no|unclear`、`choice` には回答から一意に解決できた場合だけ `selectedChoice` を付けます。自由記述や曖昧な label では `selectedChoice` を付けません。`approved` は permission に関連付いた yes/no のみ出力します。choice 質問の登録観測には ID と label を表示します。

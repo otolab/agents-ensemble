@@ -401,8 +401,10 @@ export interface ConductorSessionResult {
     recoverySnapshots: number;
     recoveryInputCount: number;
     workerInstructions: { resident: number; attaching: number };
+    workerInstructionsBeforeTeardown: { resident: number; attaching: number };
     workerStop?: WorkerClosingSummary;
     connectionClose: 'confirmed' | 'unconfirmed';
+    teardownConfirmed: boolean;
   };
 }
 
@@ -1648,7 +1650,8 @@ async function runConductorSessionWithStartupGuard(
   let workerInstructionsAtClosing: { resident: number; attaching: number } | undefined;
   let closingWork: Promise<WorkerClosingSummary> | undefined;
   let closingResult: NonNullable<ConductorSessionResult['closing']> | undefined;
-  const closingOutcome: { workerStop?: WorkerClosingSummary; connectionClose: 'confirmed' | 'unconfirmed' } = { connectionClose: 'unconfirmed' };
+  let closingFailure: { error: unknown } | undefined;
+  const closingOutcome: { workerStop?: WorkerClosingSummary; connectionClose: 'confirmed' | 'unconfirmed'; teardownConfirmed: boolean } = { connectionClose: 'unconfirmed', teardownConfirmed: false };
   const closeForAutonomousTurnLimit = () => {
     closingGate!.closeAtAutonomousTurnLimit();
     workerSession.runtime.beginClosing(closingGate!.closing!.deadline);
@@ -3036,6 +3039,24 @@ async function runConductorSessionWithStartupGuard(
     return { usageSnapshot, modelsSnapshot };
   }
 
+  function captureClosingSnapshot(): NonNullable<ConductorSessionResult['closing']> | undefined {
+    const state = closingGate?.closing;
+    if (!state) return undefined;
+    const snapshots = recoveryInbox.list();
+    return {
+      state,
+      operatorQueue: eventQueue.snapshot().filter(event => event.type === 'operator.message').length,
+      operatorHeld: visibleHeldEvents(dispatchHoldState).filter(event => event.type === 'operator.message').length,
+      retainedBatches: dispatchLifecycle.normalOwnedBatchSummaries(),
+      unsentAttention: [...unsentAttention],
+      recoverySnapshots: snapshots.length,
+      recoveryInputCount: snapshots.reduce((sum, snapshot) => sum + snapshot.inputCount, 0),
+      workerInstructions: workerInstructionsAtClosing ?? workerSession.runtime.pendingInstructionCounts(),
+      workerInstructionsBeforeTeardown: workerSession.runtime.pendingInstructionCounts(),
+      ...closingOutcome,
+    };
+  }
+
   try {
     if (workers.length > 0 && !activeLazyWorkers) {
       sessionLogger.emit({
@@ -3676,19 +3697,8 @@ async function runConductorSessionWithStartupGuard(
         operatorRequestedClose ||
         shutdownSignal.aborted;
       // Capture admission ownership without message bodies before cost I/O.
-      const closingState = closingGate?.closing;
-      const recoverySnapshots = closingState ? recoveryInbox.list() : [];
-      const closing = closingState ? {
-        state: closingState,
-        operatorQueue: eventQueue.snapshot().filter(event => event.type === 'operator.message').length,
-        operatorHeld: visibleHeldEvents(dispatchHoldState).filter(event => event.type === 'operator.message').length,
-        retainedBatches: dispatchLifecycle.normalOwnedBatchSummaries(),
-        unsentAttention: [...unsentAttention],
-        recoverySnapshots: recoverySnapshots.length,
-        recoveryInputCount: recoverySnapshots.reduce((sum, snapshot) => sum + snapshot.inputCount, 0),
-        workerInstructions: workerInstructionsAtClosing ?? workerSession.runtime.pendingInstructionCounts(),
-        ...closingOutcome,
-      } : undefined;
+      const closing = captureClosingSnapshot();
+      if (closing) closingResult = closing;
       // Capture tokens, source and models in one synchronous turn before cost I/O.
       const { usageSnapshot, modelsSnapshot } = captureUsageSnapshot();
       const sessionUsage = await enrichSessionUsageWithCost(
@@ -3712,7 +3722,6 @@ async function runConductorSessionWithStartupGuard(
             ? sessionUsage
             : undefined,
       }), ...(closing ? { closing } : {}) };
-      if (closing) closingResult = closing;
       return snapshot;
     }
   } catch (error) {
@@ -3721,9 +3730,23 @@ async function runConductorSessionWithStartupGuard(
     if (!recordedUsageRun && !workspaceSession) {
       try { captureUsageSnapshot(); } catch { /* best effort */ }
     }
+    if (closingGate?.closing) {
+      closingFailure = { error };
+      closingResult ??= captureClosingSnapshot();
+      const failure = new AggregateError([error], 'Session failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingResult });
+      throw failure;
+    }
     throw error;
   } finally {
+    try {
     startClosingWork();
+    // Refresh ownership immediately before teardown; buildResult may have awaited cost I/O.
+    const finalClosingSnapshot = captureClosingSnapshot();
+    if (finalClosingSnapshot) {
+      if (closingResult) Object.assign(closingResult, finalClosingSnapshot);
+      else closingResult = finalClosingSnapshot;
+    }
     await sessionExtraction?.dispose();
     sessionHistory?.dispose();
     disposeOperatorInput?.();
@@ -4032,7 +4055,14 @@ async function runConductorSessionWithStartupGuard(
       conductorFailureLog.close();
       if (teardownCompleted && !cleanupFailed) {
         ownershipLifecycle.markSafeToRelease();
+        if (closingResult) closingResult.teardownConfirmed = true;
       }
+    }
+    } catch (error) {
+      if (!closingResult || (!closingFailure && error instanceof AggregateError && 'closing' in error)) throw error;
+      const failure = new AggregateError(closingFailure ? [closingFailure.error, error] : [error], 'Session cleanup failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingResult });
+      throw failure;
     }
   }
 }
