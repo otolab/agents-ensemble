@@ -946,9 +946,9 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 
 - **Lake のビルド構成**: 上部と下部を 1 つの Lake パッケージでビルドします。root は `formal/lean/` です（[ADR 0100](adr/0100-lean-lower-contracts-under-formal-lean.md)）。この配置で、`lake build --wfail` が通ることと、lean-lsp-mcp で下部のファイルの診断が取れることを確かめました（2026-12-09）。
 - **パイロットモジュールの選定**: 作業の Issue で決めます。巨大な `index.ts` を持つモジュールは、契約化の前に export の分割が要ります。
-- **既存の対応表との関係**: `formal/lean/Ensemble/Bridges/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と `BRIDGE.md` の役割分担は未整理です。
+- **既存の対応表との関係**: `formal/lean/Bridges/Composition.md`、`OperatorDispatch.md`、`ConductorQueue.lean` 先頭の表と `BRIDGE.md` の役割分担は未整理です。
 - **既存の作業・資産との再整理**: 次の 2 点は、いま進めている Lean の作業が終わった時点でまとめて整理し直します。それまでは個別に手を入れません。
-  - #1130 では既存の限定反例を対応する中間モデルに移した（[移行記録](../formal/lean/Ensemble/Bridges/DispatchMigration.md)）。「現行がどう動くか」の確認には引き続き TS 側のテストと実行トレースが必要です。
+  - #1130 では既存の限定反例を対応する中間モデルに移した（[移行記録](../formal/lean/Bridges/DispatchMigration.md)）。「現行がどう動くか」の確認には引き続き TS 側のテストと実行トレースが必要です。
   - プライベート関数のユニットテストを足場として扱う方針と、[testing-strategy.md](testing-strategy.md) との整合。
 - **事例の追検証**: 8章の 4 例は、runner 全体をつなぐ runtime のテストやトレースでの確認が残っています。retry 期限の方針は決定済みですが、実装と検証は [#1043](https://github.com/otolab/agents-ensemble/issues/1043) で行います。
 

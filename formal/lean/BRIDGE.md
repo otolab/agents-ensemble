@@ -1,6 +1,6 @@
 # 下部契約の対応表
 
-**#1238 下部変更中:** 正規 Lean から attempt attention / confirmation を除去し、batch recovery stop・inbox gate・hold は維持する。三状態は send と相関済み reconnect 等で更新し、reconnect 成功は unknown であり send 成功ではない。旧 attention / confirmation を現行 Lean として記述する以下の過去の比較は、その時点の記録であり現行下部には適用しない。TS はこの段階では未変更、Oracle の旧 fixture 射影との一致も未検証。詳細・有限比較は `Ensemble/Bridges/NoBatchReconnectComparison.lean` を参照。
+**#1238 下部変更中:** 正規 Lean から attempt attention / confirmation を除去し、batch recovery stop・inbox gate・hold は維持する。三状態は send と相関済み reconnect 等で更新し、reconnect 成功は unknown であり send 成功ではない。旧 attention / confirmation を現行 Lean として記述する以下の過去の比較は、その時点の記録であり現行下部には適用しない。TS はこの段階では未変更、Oracle の旧 fixture 射影との一致も未検証。詳細・有限比較は `Bridges/NoBatchReconnectComparison.lean` を参照。
 
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
@@ -25,7 +25,7 @@
 
 ## Agent session の履歴（#1213）
 
-[`AgentSession.lean`](Ensemble/Flow/AgentSession.lean) は `ensemble session` 等が参照する履歴を中心とした **Agent への理想的な要求**であり、Pi の実装適合を公理化しない。送信、入力の確定、入力を含む context での LLM ターン、assistant の tool 呼出し・tool 結果・応答の確定、選択 branch の列取得、介在変更のない再開を一続きにする。具体例は [`AgentSessionChecks.lean`](Ensemble/Flow/AgentSessionChecks.lean)。これは実在 API の呼出し順や全 trace の仕様ではなく、実行時到達・Pi の一般適合を証明しない。
+[`AgentSession.lean`](External/Runtime/AgentSession.lean) は `ensemble session` 等が参照する履歴を中心とした **Agent への理想的な要求**であり、Pi の実装適合を公理化しない。送信、入力の確定、入力を含む context での LLM ターン、assistant の tool 呼出し・tool 結果・応答の確定、選択 branch の列取得、介在変更のない再開を一続きにする。具体例は [`AgentSessionChecks.lean`](External/Runtime/AgentSessionChecks.lean)。これは実在 API の呼出し順や全 trace の仕様ではなく、実行時到達・Pi の一般適合を証明しない。
 
 理想の `messages` は #1210 と同じ確定済み message の値の列で、本文の重複を許す。管理 entry と保存された compaction 要約は通常 message と混ぜない。`readMessages` は同一 session・選択 branch を完全に読めるとき列を返す。選択違いや読取不能は `none`、空の履歴は `some []`。`resume` は同じ選択に対し、外部の介在変更がなく読取・再開が可能な場合の理想操作である。実際の障害判定や session の同一性の供給、外部 resource の解放や物理的耐久性は示さない。
 
@@ -44,7 +44,7 @@
 
 ## Pi との接続面（#1210）
 
-境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](External/Runtime/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
+境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](External/Runtime/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
 この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 
@@ -136,9 +136,9 @@ file-backed manager でも `_persist` は最初の user / assistant まで setup
 
 この表は将来の接続責務であり、現 runtime の適合や利用者保証の実現を示さない。GitHub の再提示と回答 intent の保存境界は Agent 契約から導けない。旧 worktree の[GitHub 相関](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7728238182)と[回答 intent](https://github.com/otolab/agents-ensemble/issues/1173#issuecomment-7728694529)は限定的な観測と未完の材料である。
 
-[Agent session の理想モデル](Ensemble/Flow/AgentSession.lean) は、ADR 0099 の前提に対応する要求を表す。理想 `step` では `send` 後の `saveInput` が入力を `messages` に追加して `inputSaved` とし、`start` はその段階で入力を含む妥当な context に限る。したがって idle からの有効な通常操作列では、モデル上の LLM ターン開始より入力確定が先になる。任意の人工初期状態について、それ以前の `saveInput` の実行を推定するものではない。
+[Agent session の理想モデル](External/Runtime/AgentSession.lean) は、ADR 0099 の前提に対応する要求を表す。理想 `step` では `send` 後の `saveInput` が入力を `messages` に追加して `inputSaved` とし、`start` はその段階で入力を含む妥当な context に限る。したがって idle からの有効な通常操作列では、モデル上の LLM ターン開始より入力確定が先になる。任意の人工初期状態について、それ以前の `saveInput` の実行を推定するものではない。
 
-[AgentSessionChecks.lean](Ensemble/Flow/AgentSessionChecks.lean) の `abortKeepsMessages` / `rejectKeepsMessages` は、任意の理想状態 `s` と `t` について、それぞれ `step s .abort = some t` / `step s .reject = some t` を仮定し、`t.messages = s.messages` を示す**一段の定理**である。モデルの `abort` / `reject` は取消 API の呼出しではなく対象 prompt の決着を表す。確定後の入力を含む列については、その一段で確定済み message が消えないという対応になる。確定後の tool 等を含む有限操作列は同ファイルの `partialActions` 例で検査している。これらは `AbortSpec` 単独から入力保存を導くものでも、全 runtime trace の保存証明でもない。理想 `messages` と実 session log、今回 call / terminal の相関を接続する責務は実行層に残り、具体 Agent の適合、実際の確定段階の観測、未保存なら未処理であることや物理 crash durability は別である。
+[AgentSessionChecks.lean](External/Runtime/AgentSessionChecks.lean) の `abortKeepsMessages` / `rejectKeepsMessages` は、任意の理想状態 `s` と `t` について、それぞれ `step s .abort = some t` / `step s .reject = some t` を仮定し、`t.messages = s.messages` を示す**一段の定理**である。モデルの `abort` / `reject` は取消 API の呼出しではなく対象 prompt の決着を表す。確定後の入力を含む列については、その一段で確定済み message が消えないという対応になる。確定後の tool 等を含む有限操作列は同ファイルの `partialActions` 例で検査している。これらは `AbortSpec` 単独から入力保存を導くものでも、全 runtime trace の保存証明でもない。理想 `messages` と実 session log、今回 call / terminal の相関を接続する責務は実行層に残り、具体 Agent の適合、実際の確定段階の観測、未保存なら未処理であることや物理 crash durability は別である。
 
 ### Issue owner・保存・復元の接続設計
 
@@ -224,9 +224,9 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 ## スレッドを介した二者の対話（#1188・#1205）
 
-#1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
+#1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
-上部 [`ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|
@@ -250,7 +250,7 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 `CallId` は一 model 内の tool 呼出識別子。新規要求の検査、抽象 ID 発行、waiting 記録、未返却 `(call, attempt)` と使用済み call の登録、ID 付き送信要求は一遷移であり、拒否に部分更新・送信 effect はない。初回結果は骨格が相関し、元 model が稼働中なら実行中 context、終了後なら後続入力へ取り込む。結果返却で未返却対応だけを消し、使用済み call は model 終了まで残して同 model 内の再要求を拒否する。終了時には両者を消し、試行記録と allocator は保持する。次 model は同番号を使えるが古い attempt の結果は混ぜない。不明既報後の遅延確定を記録のみに反映する意識的な判断は別である。
 
-再送判断は waiting / unknown / failed / accepted / missing を区別し送信しない。failed retry 実行は未モデル化で、禁止や全 tool API の完成を意味しない。hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。owner ごとの allocator の実管理、実 ID 対応・再起動後の衝突回避、結果の真正性、自動操作の分類、I/O と保存の atomicity、結果到着・処理完了は外側に残る。詳細は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) を参照。
+再送判断は waiting / unknown / failed / accepted / missing を区別し送信しない。failed retry 実行は未モデル化で、禁止や全 tool API の完成を意味しない。hold、selection、watch ack の既存局所契約は政策の材料であり、新下部への実行時接続を保証しない。owner ごとの allocator の実管理、実 ID 対応・再起動後の衝突回避、結果の真正性、自動操作の分類、I/O と保存の atomicity、結果到着・処理完了は外側に残る。詳細は [ThreadDialogue.md](Bridges/ThreadDialogue.md) を参照。
 
 ## #1172 の規則分類（#1180）
 
@@ -332,7 +332,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-2：閾値訂正と独立 gate は維持
 
-計上訂正による解除は、閾値以上から未満に跨いだ場合だけ。[`DispatchRecovery/ComparisonChecks.lean`](Ensemble/DispatchRecovery/ComparisonChecks.lean) は下部 [`ContractChecks.lean`](Packages/core/src/conductor/transition-core/ContractChecks.lean) の fixture を使い、durable の 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
+計上訂正による解除は、閾値以上から未満に跨いだ場合だけ。[`DispatchRecovery/ComparisonChecks.lean`](Bridges/DispatchRecovery/ComparisonChecks.lean) は下部 [`ContractChecks.lean`](Packages/core/src/conductor/transition-core/ContractChecks.lean) の fixture を使い、durable の 3→2、未計上 3→3、人工状態 4→3、他 gate の保持を有限検査する。通知訂正は要求であり受領ではない。durable recovery と budget は別理由であり、取消後は ack gate と、存在する対象 recovery stop を ack 保存成功まで保つ。
 
 [#1180 セッション inq-2](https://github.com/otolab/agents-ensemble/issues/1180#issuecomment-7684442582) は別の寿命終了根拠として normal の照合済み取消で対象 budget gate を解除する。上部 `NormalCancelEvidence` / `CancelTermination` と下部 `InboxBudget.interruptConfirmed` はこれを表し、未計上・非閾値跨ぎでも他 gate を保つ。`DispatchRecovery/Example.lean`、`ContractChecks` と `DispatchRecovery/ComparisonChecks.lean` の有限例は局所条件・人工入力を示し、上下の全遷移の refinement や runtime 到達性・実際の照合供給を示さない。旧 #1172 の ADR 0101 番号付き判断とは区別する。trigger 先行、回復 gate の interrupt 例外、因果鎖と中断 batch の再送は廃止した。
 
@@ -349,7 +349,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-5：interrupt 復元は廃止、部分入力の組立境界は維持
 
-[`TypedRestore.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる。
+[`TypedRestore.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks`。
 
 interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 restart 復元は対象外。#1174 で必要な保存元・freshness・各 owner の実 commit と部分失敗の設計を別途確認する。
 
@@ -497,7 +497,7 @@ schedule は send 要求と違い、lease・availability・attention を直接�
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
-#1127 では旧草案の独立 `State` / `Event` / `step` と全 writer / 保存欄を実除去し、`ConductorState` / `stepConductor` を正規実行境界とした。旧 item kind / status・lease metadata・history / source を正規入力から捏造せず、旧 state / event の adapter や二重実行はない。正規 inbox の accept と明示 commit、select / preflight / start / invocation、result / ack / discard を区別する。旧比較は明示入力と純粋候補に限定し、実行受理や Flow 全体対応とはしない。既存 `inboxAcceptUnclassified` は persist 要求のみで、classified commit 結果から item や accepted を生成しない未接続の予約として残る。詳細・旧名は [ConductorCore.md](Ensemble/Bridges/ConductorCore.md#現行構成) と [最終旧名表](historical/LegacyReducerInvariant1127.md)。
+#1127 では旧草案の独立 `State` / `Event` / `step` と全 writer / 保存欄を実除去し、`ConductorState` / `stepConductor` を正規実行境界とした。旧 item kind / status・lease metadata・history / source を正規入力から捏造せず、旧 state / event の adapter や二重実行はない。正規 inbox の accept と明示 commit、select / preflight / start / invocation、result / ack / discard を区別する。旧比較は明示入力と純粋候補に限定し、実行受理や Flow 全体対応とはしない。既存 `inboxAcceptUnclassified` は persist 要求のみで、classified commit 結果から item や accepted を生成しない未接続の予約として残る。詳細・旧名は [ConductorCore.md](Bridges/ConductorCore.md#現行構成) と [最終旧名表](historical/LegacyReducerInvariant1127.md)。
 
 ### 状態・入力・観測の責務
 
@@ -545,7 +545,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 ### 上部6規則への支援と差
 
-【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Ensemble/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
+【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Bridges/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
 
 | 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
 |---|---|---|
@@ -613,7 +613,7 @@ ID 表現の C は下記の **fixture 境界に限定して**明示する。一�
 
 #### fixture ID の対応と条件（#1152）
 
-【静的対応】[`TraceIdentity.lean`](Ensemble/Oracle/TraceIdentity.lean) と [`trace-identities.ts`](../../packages/core/test/conductor-trace/trace-identities.ts) は異なる境界型を用い、実際の oracle 入力と TS 観測射影の各 lookup を通す。TS reducer への入力文字列そのものは変えず、Lean 側で初期状態と入力 event を写す。TS の state / action / observation は比較射影で写す。fixture と expected wire の形式は不変。
+【静的対応】[`TraceIdentity.lean`](Bridges/Oracle/TraceIdentity.lean) と [`trace-identities.ts`](../../packages/core/test/conductor-trace/trace-identities.ts) は異なる境界型を用い、実際の oracle 入力と TS 観測射影の各 lookup を通す。TS reducer への入力文字列そのものは変えず、Lean 側で初期状態と入力 event を写す。TS の state / action / observation は比較射影で写す。fixture と expected wire の形式は不変。
 
 | 種別 / scope | 対象 field（現在の対応射影に限る） | 対応 |
 |---|---|---|
@@ -710,7 +710,7 @@ TypeScript の `hasItemId` は `pendingItems`、`pendingAcceptances`、`discarde
 
 **全 held 領域 D:** 選択前に hold OFF、通常 queue 空、held 非空・全件 worker、turn 上限未達（`maxTurns = 0` は無制限）、shutdown / inbox gate が開いている場合。D は事前状態だけから判定し、選択の結果を入力に与えない。領域内では held 全件を順序どおり選択し、選択と scheduled observation を比較する。TS の通常 queue と held 間の競合は queue 空の条件により発生しない。#1071 の `holdSelect` 射影では、held が部分的に送信可能な場合、他種 held、競合や continuation を含む一般選択は領域外であり、`selectionUnmodelled` 印で表す。#1119 の一般選択は別の入力 `dispatchSchedule` として同じ状態へ接続した。hold 中は held を選ばない局所条件を `selectionWithHeldSuppressed` 印に残し、通常 queue の結果は未記述とする。これらは TS の action や選択なしとは解釈しない。shutdown / inbox gate では結果のない選択 action を表すが、今回の trace adapter はその gate を比較領域に含めない。別に hold ON・通常 queue が単独の trigger permission stall・shutdown / inbox gate が開いている狭い領域を扱う。stall の選択は held を解除・消費しない。`maxTurns` は非負整数として写せる場合に限る。
 
-【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。旧 ToBe 草案は解除時に held を空にしていたが、[#1127 inq-7](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538795083) の承認により保持へ変更した。inq15 で旧 held 欄・writer と、解除後も held ID を除外する旧 selector / schedule を退役した。正規の条件付き held 選択と Flow `Eligible` の接続は未証明。`ReleaseIndependent` は解除時の held 消去を要求しない。詳細と旧保証の範囲は [ConductorCore.md](Ensemble/Bridges/ConductorCore.md) を参照。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
+【上部との未接続】TS の解除は held を残し、選択後も保持する。上部 held にそのまま写すと解除後の `Eligible` と held 選択の対応がつかない。これは保持と阻害の意味上の射影未接続であり、C と分類しない。一般の ID・参照同一性の境界論点とは別に扱う（[#1030 訂正](https://github.com/otolab/agents-ensemble/issues/1030#issuecomment-7507524849)）。旧 ToBe 草案は解除時に held を空にしていたが、[#1127 inq-7](https://github.com/otolab/agents-ensemble/issues/1127#issuecomment-7538795083) の承認により保持へ変更した。inq15 で旧 held 欄・writer と、解除後も held ID を除外する旧 selector / schedule を退役した。正規の条件付き held 選択と Flow `Eligible` の接続は未証明。`ReleaseIndependent` は解除時の held 消去を要求しない。詳細と旧保証の範囲は [ConductorCore.md](Bridges/ConductorCore.md) を参照。retry・frozen・report / conversation hold・pending reconnect、項目の受理・永続化、Flow item / ID・dispatch 観測や scheduler との対応がないため、`Eligible` の全項目・`ReleaseIndependent` の全解除操作・`HoldExemptDelivered` の全実行は **unmapped**。
 
 #### 有限 guard と既存 TS test の対応
 
@@ -783,7 +783,7 @@ marker 失敗は checked transition の state 代入前で、runner は agent �
 |---|---|
 | `ResumeWatchPreservesReportHold` | `/resume-watch` は実行層から `setConversationHold(false)` を呼ぶ。下部の gate 更新は手動 gate を保持するが、上部の操作全体・観測・trace への接続は `unmapped`。 |
 | operator の `ReleaseIndependent` | 二つの gate は局所的に独立だが、retry、frozen、他主体の lease 等は下部に含まれず、上部の性質全体は `unmapped`。 |
-| `held` の粒度 | operator は最後の gate 解除で物理 held report を pending に戻す。Flow の抽象 `held` と物理 queue を直接同一視しない。既存の [`Composition.md`](Ensemble/Bridges/Composition.md) は operator 物理 held を隠す候補観測を記録しているが、全操作の観測忠実性は未証明。 |
+| `held` の粒度 | operator は最後の gate 解除で物理 held report を pending に戻す。Flow の抽象 `held` と物理 queue を直接同一視しない。既存の [`Composition.md`](Bridges/Composition.md) は operator 物理 held を隠す候補観測を記録しているが、全操作の観測忠実性は未証明。 |
 | selection・送信・ack・保存 | `unmapped`。gate 操作から配信の成功・停止後の回復を導かない。#855 の命題も変更しない。 |
 
 `ContractChecks.lean` の4行の表は4 state × 2 setter × 2 boolean 値の16単一遷移を固定値で計算する。`index.test.ts` は同じ表を TS で検査する。Boolean の組合せには網羅的だが、任意 trace・queue・TS/Lean の機械的同値性の証明ではない。型付き TS 呼出しの値と tag を前提とし、不正な JavaScript 値の実行時拒否は追加していない。queue と縦経路のテストは有限の runtime 観測であり、実 provider・process 間の保証ではない。
@@ -797,7 +797,7 @@ marker 失敗は checked transition の state 代入前で、runner は agent �
 | 候補の順序 | 外側の `selectOperatorDispatchBatch` は現行どおり分岐ごとに filter / stable sort し、元候補の位置を射影する。同一候補が複数の列に現れてよく、dedup しない。focus / continuation の一致は元候補順。`reportType === 'open_question'` と `priority === 'open_question'` は別条件。 |
 | 候補構築・実参照 | queue / selector が session grouping、時刻、ready latch と deadline metadata、frozen retry、実参照、UTF-8 byte 制限、選択後の current 判定を持つ。ready user があっても候補構築の latch は従来どおり行い、byte 超過時に report へ fallback しない。counterfactual の latch は別の WeakSet を使う。 |
 | `ScheduledDispatches` 等の上部性質 | 局所 core は選択後の commit・send 開始・結果・観測・公平性を扱わず `unmapped`。#855 の全体性質、主体間 event contract、保存や停止の保証は導かない。 |
-| frozen / retry | session ごとの候補と ready 期限は外部で準備する。上部 `frozen` / 単一 `retry` と operator の session ごとの意味・期限は粒度が異なり、全体の観測対応は未接続。既存 [`Composition.md`](Ensemble/Bridges/Composition.md) も参照。 |
+| frozen / retry | session ごとの候補と ready 期限は外部で準備する。上部 `frozen` / 単一 `retry` と operator の session ごとの意味・期限は粒度が異なり、全体の観測対応は未接続。既存 [`Composition.md`](Bridges/Composition.md) も参照。 |
 
 `ContractChecks.lean` の12個の `#guard` と `index.test.ts` の対応表は、分岐優先と重複位置等の固定有限例であり、全入力・全 trace の TS/Lean 同値性ではない。TypeScript の位置は `number`、Lean は `Nat` で、不正な外部生成値を拒否する validator はない。実行層が同じ候補配列から生成した有効な位置の射影を前提とする。候補順の正本は外側であり、Lean は時計や sort の数値意味をモデル化しない。
 

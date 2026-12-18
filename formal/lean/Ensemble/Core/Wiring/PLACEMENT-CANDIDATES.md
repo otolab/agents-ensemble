@@ -1,6 +1,6 @@
 # Flow / Bridges の扱い候補
 
-[`InputDelivery.lean`](InputDelivery.lean) は、引渡しの宛先・保留・先行記録・操作状態・直列性と、引渡し／記録報告の対応を扱う。以下はこれに照らした各ファイルの候補と理由であり、所属・吸収・削除の決定ではない。共通の限界は [README](README.md#限界と未決) にまとめる。パスは `formal/lean/Ensemble/` からの相対。[既存の行き先候補表](../PLACEMENT-CANDIDATES.md)と併読する。
+[`InputDelivery.lean`](InputDelivery.lean) は、引渡しの宛先・保留・先行記録・操作状態・直列性と、引渡し／記録報告の対応を扱う。以下はこれに照らした各ファイルの候補と理由であり、所属・吸収・削除の決定ではない。共通の限界は [README](README.md#限界と未決) にまとめる。旧棚卸し時のパスは `formal/lean/Ensemble/` からの相対。現在 `Bridges/` は独立した中間層、Session は `External/Runtime/` にある。[既存の行き先候補表](../PLACEMENT-CANDIDATES.md)と併読する。
 
 **比較**は conductor 側の対応を調べる候補、**分けて保持**は本外形が扱わない対象を持つ候補、**対象外として保持**は Ensemble 外を表す。混在ファイルの外側と operator-agent 側の hold / selection は材料・共有対象にしない。
 
@@ -10,8 +10,8 @@
 
 | ファイル | 扱い候補と理由 |
 |---|---|
-| `Flow/AgentSession.lean` | **分けて保持**：入力確定・会話履歴・resume を扱う。 |
-| `Flow/AgentSessionChecks.lean` | **分けて保持**：AgentSession の履歴・context の有限例。 |
+| `External/Runtime/AgentSession.lean` | **External 内部**：入力確定・会話履歴・resume を扱う。 |
+| `External/Runtime/AgentSessionChecks.lean` | **External 内部**：AgentSession の履歴・context の有限例。 |
 | `Flow/BatchRecovery.lean` | **比較**：batch 再起動復旧の属性・記録との関係を照らす。 |
 | `Flow/BatchRecovery.md` | **比較**：上記の再送と観測の説明。 |
 | `Flow/BatchRecoveryAxioms.lean` | **分けて保持**：BatchRecovery の定理の公理監査。 |
@@ -24,7 +24,7 @@
 | `Flow/README.md` | **分けて保持**：旧スライス全体の説明。 |
 | `Flow/RecoveryEligibility.lean` | **比較**：旧 eligibility と入力属性・保留条件を照らす。 |
 
-## Bridges（36）
+## Bridges（旧棚卸し時の候補）
 
 | ファイル | 扱い候補と理由 |
 |---|---|
