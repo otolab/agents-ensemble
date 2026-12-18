@@ -4,7 +4,7 @@
 idle、書込みと再読込は別の観測である。前半は旧候補と観測条件、後半は合意された採用契約。
 採用契約は Agent の義務の宣言であり、Pi が一般に適合するという公理ではない。
 -/
-namespace Ensemble.Flow.AgentBoundary
+namespace External.Runtime.AgentBoundary
 
 /-- 一つの prompt または abort の Promise。resolve は成功応答を意味しない。 -/
 inductive PromiseState where
@@ -349,4 +349,4 @@ theorem drainFifo (mode : QueueMode) (queue : List Nat) :
     (drain mode queue).1 ++ (drain mode queue).2 = queue := by
   cases mode <;> cases queue <;> simp [drain]
 
-end Ensemble.Flow.AgentBoundary
+end External.Runtime.AgentBoundary

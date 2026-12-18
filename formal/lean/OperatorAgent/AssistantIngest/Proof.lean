@@ -1,7 +1,7 @@
-import Ensemble.AssistantIngest.Model
+import OperatorAgent.AssistantIngest.Model
 
 /-! # 取込みと ack の性質の証明 -/
-namespace Ensemble.Flow.AssistantIngest
+namespace OperatorAgent.AssistantIngest
 
 /-- ack の開始には対象投稿の保存確認が必要。 -/
 theorem ackNeedsEvidence : AckNeedsEvidence := by
@@ -31,4 +31,4 @@ theorem unplannedNoAck : UnplannedNoAck := by
   intro s report missing
   simp [canAck, missing]
 
-end Ensemble.Flow.AssistantIngest
+end OperatorAgent.AssistantIngest

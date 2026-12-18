@@ -1,4 +1,4 @@
-import Ensemble.AssistantIO.Model
+import OperatorAgent.AssistantIO.Model
 
 /-! # watch 報告の取込みと ack（#1220）
 
@@ -8,9 +8,9 @@ import Ensemble.AssistantIO.Model
 計画保存・投稿保存の観測と実装への接続は未検証。書込みエラー後の未保存部分は
 assistant の判断を受けて更新し、保存済み投稿や report の同一性を保つ。
 -/
-namespace Ensemble.Flow.AssistantIngest
+namespace OperatorAgent.AssistantIngest
 
-open Ensemble.Flow.AssistantIO
+open OperatorAgent.AssistantIO
 
 /-- 一つの投稿と、その内容を生む報告の抽象 ID。分割と統合を許す。 -/
 structure PlannedPost where
@@ -212,4 +212,4 @@ def ConfirmMonotone : Prop :=
 def UnplannedNoAck : Prop :=
   ∀ (s : View) (report : Nat), planFor s report = none → canAck s report = false
 
-end Ensemble.Flow.AssistantIngest
+end OperatorAgent.AssistantIngest

@@ -8,7 +8,7 @@ import Ensemble.Bridges.PiAgent
 namespace Ensemble.Agent.Pi.Checks
 open Ensemble.Agent.Pi
 open Ensemble.Bridges.PiAgent
-open Ensemble.Flow.AgentBoundary
+open External.Runtime.AgentBoundary
 
 /-- 明示した利用条件。これだけで settled・書込み・再 open は導かれない。 -/
 def controlled : UseConditions := ⟨true, true, true, true, true, true⟩
@@ -223,8 +223,8 @@ def unrelatedView : View := (project unrelatedAbort 1 controlled).getD
 theorem unrelatedAbortNotBothAwaited : ¬ BothAwaited unrelatedView := by
   intro h
   have h' := h.1
-  change (none : Option Ensemble.Flow.AgentBoundary.PromiseState) = some .resolved ∨
-    none = some Ensemble.Flow.AgentBoundary.PromiseState.rejected at h'
+  change (none : Option External.Runtime.AgentBoundary.PromiseState) = some .resolved ∨
+    none = some External.Runtime.AgentBoundary.PromiseState.rejected at h'
   simp at h'
 
 /-- 両 Promise を await した例でも queue が空とは限らない。 -/
