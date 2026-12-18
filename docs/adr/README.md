@@ -178,6 +178,8 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0104](0104-serial-conversation-turns.md) | 席の会話へのターンを直列に呼び出す | proposed（[#1264](https://github.com/otolab/agents-ensemble/issues/1264)） |
 | [0105](0105-operator-agent-uppermost-structure.md) | operator-agent を人の入口と二会話の本体に分ける | proposed（[#1277](https://github.com/otolab/agents-ensemble/issues/1277)） |
 | [0106](0106-run-isolated-worktree.md) | `ensemble run` で worker の worktree 隔離を選べるようにする | accepted（ADR 0085 の worktree 方針を部分 supersede） |
+| [0107](0107-autonomous-turn-limit-graceful-down.md) | 自律ターン上限の計上と非 TUI の graceful down | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275) の設計判断。reset と停止確認は [0108](0108-turn-reset-and-stop-confirmation.md) を参照） |
+| [0108](0108-turn-reset-and-stop-confirmation.md) | 自律ターン reset の制御境界と停止確認 | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275)。実装状況は同 Issue を参照） |
 
 ## 追加するとき
 

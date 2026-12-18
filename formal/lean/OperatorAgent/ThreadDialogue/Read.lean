@@ -1,4 +1,4 @@
-import Ensemble.ThreadDialogue.Model
+import OperatorAgent.ThreadDialogue.Model
 
 /-! # 稼働中の operator の既読（#1205）
 
@@ -8,7 +8,7 @@ import Ensemble.ThreadDialogue.Model
 `Step` は pull と同時に位置を保存する場合も表す。物理 I/O や媒体回収を表さず、
 この位置は投稿 ID、処理完了、配送や意味理解の証拠ではない。
 -/
-namespace Ensemble.Flow.ThreadDialogue.Read
+namespace OperatorAgent.ThreadDialogue.Read
 
 /-- 稼働中の view と、スレッド別の読み出し済み prefix の長さ。 -/
 structure View where
@@ -108,4 +108,4 @@ theorem readOnPull (s : View) (e : ThreadDialogue.Event) (t : View)
 #print axioms nonPullKeepsPositions
 #print axioms readOnPull
 
-end Ensemble.Flow.ThreadDialogue.Read
+end OperatorAgent.ThreadDialogue.Read

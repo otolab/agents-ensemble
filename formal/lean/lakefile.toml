@@ -16,6 +16,7 @@ srcDir = "."
 roots = [
   "External.DecisionMaker",
   "External.Runtime",
+  "External.Runtime.AgentBoundary",
   "External.Runtime.Prompt.Interface",
   "External.Runtime.Prompt.Example",
   "External.TargetAndEnvironment",

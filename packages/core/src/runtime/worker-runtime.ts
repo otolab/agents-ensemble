@@ -22,6 +22,8 @@ import {
 } from '../dispatch/worker-acp-session.js';
 import type { WorkerPromptSource } from '../dispatch/worker-dispatch.js';
 import type { ResolvedProfileMaterial } from '../profile/types.js';
+import { deny } from '../permission/permission-broker.js';
+import { parsePermissionRequest } from '../permission/permission-request.js';
 import { ConductorInbox } from './conductor-inbox.js';
 import type {
   SendWorkerMessageOptions,
@@ -46,6 +48,8 @@ import type {
 
 export interface WorkerRuntimeOptions {
   inbox: ConductorInbox;
+  /** Session admission barrier; does not cancel or track running prompts. */
+  isClosing?: () => boolean;
   /** harness 表示で workspace パスを repo 相対に要約する際の基準。 */
   repoRoot?: string;
   userInstructions?: ResolvedProfileMaterial;
@@ -68,7 +72,31 @@ export interface WorkerRuntimeOptions {
   onWorkerState?: (event: WorkerStateTelemetry) => void;
 }
 
+interface ActiveWorkerRound {
+  readonly source: WorkerPromptSource;
+  readonly done: Promise<void>;
+  finish(): void;
+  promptPending: boolean;
+  settled: boolean;
+}
+
+interface ClosingTarget {
+  resident: ResidentWorker;
+  round: ActiveWorkerRound;
+}
+
+export interface WorkerClosingSummary {
+  targeted: number;
+  confirmed: number;
+  unconfirmed: number;
+  timedOut: boolean;
+  initializationConfirmed: boolean;
+}
+
+const STOP_WORKER_PROMPT = '新しい業務を開始せず、現在の状態と未完了事項を報告して終了してください。';
+
 interface ResidentWorker {
+  activeRound?: ActiveWorkerRound;
   workerId: string;
   started: WorkerStartedInfo;
   attached: AttachedWorker;
@@ -164,8 +192,78 @@ export class WorkerRuntime {
   private acpTransitionsInFlight = 0;
   private acpCleanupUnconfirmed = false;
   private forceShutdownRequested = false;
+  private closing: { deadline: number; targets: ClosingTarget[]; recoveryUnconfirmed: number; expired: boolean; work?: Promise<WorkerClosingSummary> } | undefined;
 
   constructor(private readonly options: WorkerRuntimeOptions) {}
+
+  private isClosing(): boolean {
+    return this.closing !== undefined || this.options.isClosing?.() === true;
+  }
+
+  /** Synchronous admission change and snapshot. Does not cancel or send. */
+  beginClosing(deadline: number): void {
+    if (this.closing) return;
+    const targets: ClosingTarget[] = [];
+    let recoveryUnconfirmed = 0;
+    for (const resident of this.residents.values()) {
+      const round = resident.activeRound;
+      if (!round || round.source !== 'conductor' || !round.promptPending) continue;
+      if (resident.sessionRecoveryInProgress || resident.sessionRecoveryPhase) recoveryUnconfirmed++;
+      else targets.push({ resident, round });
+    }
+    this.closing = { deadline, targets, recoveryUnconfirmed, expired: false };
+  }
+
+  /** Starts parallel cancellation/stop prompts after the conductor lease settles. */
+  startClosingWork(): Promise<WorkerClosingSummary> {
+    const closing = this.closing;
+    if (!closing) throw new Error('Worker closing has not started.');
+    if (closing.work) return closing.work;
+    const beforeDeadline = () => !closing.expired && performance.now() < closing.deadline;
+    const stop = async ({ resident, round }: ClosingTarget): Promise<boolean> => {
+      if (!beforeDeadline()) return false;
+      try {
+        if (!round.settled && !resident.cancelInFlight) {
+          resident.cancelInFlight = true;
+          cancelWorkerAcpPrompt(resident.attached.session);
+        }
+        await round.done;
+        if (!beforeDeadline()) return false;
+        const result = await this.runAttachedPrompt(resident, STOP_WORKER_PROMPT, undefined, true);
+        return beforeDeadline() && result.promptResult.stopReason === 'end_turn';
+      } catch { return false; }
+    };
+    closing.work = (async () => {
+      const outcomes = closing.targets.map(() => false);
+      const stopResults = closing.targets.map((target, index) => stop(target).then(confirmed => {
+        if (beforeDeadline()) outcomes[index] = confirmed;
+        return confirmed;
+      }));
+      let initializationConfirmed = false;
+      const idle = this.waitForIdle().then(() => {
+        if (beforeDeadline()) initializationConfirmed = true;
+      });
+      const work = Promise.all([Promise.all(stopResults), idle]);
+      const remaining = Math.max(0, closing.deadline - performance.now());
+      let timer: ReturnType<typeof scheduleTimeout> | undefined;
+      const outcome = await Promise.race([
+        work.then(([results]) => results),
+        new Promise<undefined>(resolve => { timer = scheduleTimeout(() => resolve(undefined), remaining); }),
+      ]);
+      if (timer) cancelTimeout(timer);
+      const timedOut = outcome === undefined || performance.now() >= closing.deadline;
+      if (timedOut) closing.expired = true;
+      const confirmed = outcomes.filter(Boolean).length;
+      return {
+        targeted: closing.targets.length + closing.recoveryUnconfirmed,
+        confirmed,
+        unconfirmed: closing.targets.length - confirmed + closing.recoveryUnconfirmed,
+        timedOut,
+        initializationConfirmed,
+      };
+    })();
+    return closing.work;
+  }
 
   /** 進行中の prompt / permission 待ち数 + attach 中（conductor ループ用）。 */
   get runningCount(): number {
@@ -272,6 +370,26 @@ export class WorkerRuntime {
     return undefined;
   }
 
+  /** Shared bridges and unfinished attach/close cannot establish an owned close receipt. */
+  closingConnectionsConfirmable(): boolean {
+    if (this.attachInFlight > 0 || this.acpTransitionsInFlight > 0 || this.acpCleanupUnconfirmed) return false;
+    const sessions = [
+      ...[...this.residents.values()].map(resident => resident.attached.session),
+      ...[...this.restarting.values()].flatMap(candidate => candidate ? [candidate.session] : []),
+      ...[...this.recreating.values()].flatMap(candidate => candidate ? [candidate.session] : []),
+      ...[...this.failedWorkers.values()].flatMap(failed => failed.cleanupSession ? [failed.cleanupSession] : []),
+    ];
+    return sessions.every(session => session.ownsBridge);
+  }
+
+  /** Undelivered instructions by owner, without instruction bodies. */
+  pendingInstructionCounts(): { resident: number; attaching: number } {
+    return {
+      resident: [...this.residents.values()].reduce((n, r) => n + r.queue.length + (r.preemptInstruction ? 1 : 0), 0),
+      attaching: [...this.attaching.values()].reduce((n, a) => n + a.queue.length + (a.preemptInstruction ? 1 : 0), 0),
+    };
+  }
+
   getWorkerStatus(name: string): WorkerStatusDetail | undefined {
     const started = this.configuredWorkers.get(name);
     if (!started) {
@@ -304,6 +422,7 @@ export class WorkerRuntime {
   }
 
   start(params: WorkerStartParams, options?: { lazy?: boolean }): string {
+    if (this.isClosing()) throw new Error('Worker start is unavailable during shutdown.');
     if (this.configuredWorkers.has(params.name)) {
       throw new Error(`Worker "${params.name}" is already registered`);
     }
@@ -332,6 +451,9 @@ export class WorkerRuntime {
     instruction: string,
     options?: SendWorkerMessageOptions,
   ): SendWorkerMessageResult {
+    if (this.isClosing()) {
+      return { status: 'error', worker: name, message: 'Worker instructions are unavailable during shutdown.' };
+    }
     if (this.recreationRequired.has(name)) {
       return { status: 'error', worker: name, message: `Worker "${name}" must be recreated before receiving instructions.` };
     }
@@ -598,7 +720,7 @@ export class WorkerRuntime {
     const started = this.configuredWorkers.get(name);
     if (!started) throw new Error(`Worker "${name}" is not registered.`);
     if (
-      this.forceShutdownRequested ||
+      this.forceShutdownRequested || this.isClosing() ||
       this.restarting.has(name) ||
       this.recreating.has(name) ||
       this.confirmingHandoffs.has(name) ||
@@ -656,7 +778,7 @@ export class WorkerRuntime {
       // Drain completed rounds before the same ID is reinstalled. This prevents
       // a queued completion from the old bridge from racing the durable update.
       await this.options.inbox.drain();
-      if (this.forceShutdownRequested) throw new Error('Shutdown interrupted worker restart.');
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker restart.');
 
       const cleanupSession = previous?.attached.session ?? failed?.cleanupSession;
       if (cleanupSession) {
@@ -665,14 +787,14 @@ export class WorkerRuntime {
         this.residents.delete(name);
       }
       if (failed) failed.cleanupSession = undefined;
-      if (this.forceShutdownRequested) throw new Error('Shutdown interrupted worker restart.');
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker restart.');
 
       candidate = await this.attachStartedWorker(started, false, sessionId);
       this.restarting.set(name, candidate);
       if (candidate.session.sessionId !== sessionId) {
         throw new Error(`Worker "${name}" returned an unexpected ACP session ID during strict restart.`);
       }
-      if (this.forceShutdownRequested) throw new Error('Shutdown interrupted worker restart.');
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker restart.');
 
       await this.options.onWorkerSessionRestarted?.({
         workerId: started.workerId,
@@ -681,7 +803,7 @@ export class WorkerRuntime {
         acpSessionId: sessionId,
         acpCwd: candidate.session.acpCwd,
       });
-      if (this.forceShutdownRequested) {
+      if (this.forceShutdownRequested || this.isClosing()) {
         throw new Error('Worker restart was saved during shutdown; resume from the saved session.');
       }
 
@@ -758,7 +880,7 @@ export class WorkerRuntime {
     const previous = this.residents.get(name);
     const failed = this.failedWorkers.get(name);
     if (!started || !previousSessionId.trim()) throw new Error(`No saved worker session for "${name}".`);
-    if (this.forceShutdownRequested || this.recreating.has(name) || this.restarting.has(name) || this.confirmingHandoffs.has(name) || this.attaching.has(name) ||
+    if (this.forceShutdownRequested || this.isClosing() || this.recreating.has(name) || this.restarting.has(name) || this.confirmingHandoffs.has(name) || this.attaching.has(name) ||
         failed?.cleanupSession ||
         (previous && (previous.state !== 'idle' || previous.queue.length > 0 || previous.preemptInstruction))) {
       throw new Error(`Worker "${name}" is busy or shutting down.`);
@@ -775,7 +897,7 @@ export class WorkerRuntime {
     try {
       candidate = await this.attachStartedWorker(started, false);
       this.recreating.set(name, candidate);
-      if (this.forceShutdownRequested) throw new Error('Shutdown interrupted worker recreation.');
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker recreation.');
       const recovery: WorkerSessionRecovery = {
         reason: 'explicit', previousSessionId, newSessionId: candidate.session.sessionId,
       };
@@ -789,17 +911,18 @@ export class WorkerRuntime {
       const bootstrap = await this.runAttachedPrompt(resident, buildWorkerAttachPrompt(
         this.workerAttachOptions(started, false), candidate.session,
       ));
-      if (this.forceShutdownRequested) throw new Error('Shutdown interrupted worker recreation.');
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker recreation.');
       if (bootstrap.promptResult.stopReason !== 'end_turn' || !bootstrap.promptResult.responseText?.trim()) {
         throw new Error(`Worker "${name}" recovery bootstrap did not produce a complete handoff report`);
       }
       commitAttempted = true;
       await this.completeWorkerSessionRecovery(resident, bootstrap);
+      if (this.forceShutdownRequested || this.isClosing()) throw new Error('Shutdown interrupted worker recreation.');
       committed = true;
       this.recreationRequired.delete(name);
       this.handoffReports.set(name, { sessionId: candidate.session.sessionId, report: bootstrap.promptResult.responseText!.trim() });
       this.handoffTokens.delete(name);
-      if (this.forceShutdownRequested) {
+      if (this.forceShutdownRequested || this.isClosing()) {
         await this.closeTrackedAcpSession(candidate.session);
         throw new Error('Worker recreation was saved during shutdown; resume from the saved session.');
       }
@@ -818,7 +941,7 @@ export class WorkerRuntime {
       }
       return bootstrap.promptResult.responseText ?? '';
     } catch (error) {
-      if (!committed && !this.forceShutdownRequested) {
+      if (!committed && !this.forceShutdownRequested && !this.isClosing()) {
         const failureSessionId =
           candidate?.session.sessionId ?? failedAcpSessionId(error);
         const failureStage = candidate ? 'init' : 'attach';
@@ -1001,6 +1124,7 @@ export class WorkerRuntime {
           : started.acpFingerprint ? 'external' : 'unknown',
       },
       ownsBridge: this.options.ownsWorkerAcpConnections,
+      shouldStop: () => this.isClosing(),
       permissionHandler: this.options.inbox.createPermissionHandler(
         started.workerId,
       ),
@@ -1056,7 +1180,7 @@ export class WorkerRuntime {
   ): Promise<WorkerSessionRecovery | undefined> {
     const previousSession = resident.attached.session;
     if (
-      this.forceShutdownRequested ||
+      this.forceShutdownRequested || this.isClosing() ||
       !previousSession.resumed ||
       resident.sessionRecoveryAttempted
     ) {
@@ -1066,13 +1190,13 @@ export class WorkerRuntime {
     resident.sessionRecoveryAttempted = true;
     const previousSessionId = previousSession.sessionId;
     await this.closeTrackedAcpSession(previousSession);
-    if (this.forceShutdownRequested) return undefined;
+    if (this.forceShutdownRequested || this.isClosing()) return undefined;
 
     const replacement = await this.attachStartedWorker(
       resident.started,
       false,
     );
-    if (this.forceShutdownRequested) {
+    if (this.forceShutdownRequested || this.isClosing()) {
       await this.closeTrackedAcpSession(replacement.session);
       return undefined;
     }
@@ -1092,13 +1216,15 @@ export class WorkerRuntime {
     resident: ResidentWorker,
     prompt: string,
     onToolActivityObserved?: () => void,
+    denyEscalatedPermissions = false,
   ) {
     const attached = resident.attached;
     return runAttachedWorkerPrompt(attached, prompt, {
-      permissionHandler: this.options.inbox.createPermissionHandler(
-        resident.workerId,
-        attached.session,
-      ),
+      // This handler receives only ACP session/request_permission requests;
+      // decisions made inside the worker never pass through it.
+      permissionHandler: denyEscalatedPermissions
+        ? params => deny(parsePermissionRequest(params))
+        : this.options.inbox.createPermissionHandler(resident.workerId, attached.session),
       onUpdate: (update) => {
         const sessionUpdate = update.update?.sessionUpdate;
         if (typeof sessionUpdate === 'string' && sessionUpdate.length > 0) {
@@ -1139,6 +1265,7 @@ export class WorkerRuntime {
       resident,
       resident.pendingSessionRecovery,
     );
+    if (this.isClosing()) return;
     this.handoffPending.add(resident.started.name);
     const discarded = resident.queue.length + (resident.preemptInstruction ? 1 : 0);
     if (discarded) {
@@ -1169,7 +1296,7 @@ export class WorkerRuntime {
       const result = await this.runAttachedPrompt(resident, prompt, () => {
         toolActivityObserved = true;
       });
-      if (resident.pendingSessionRecovery && !this.forceShutdownRequested) {
+      if (resident.pendingSessionRecovery && !this.forceShutdownRequested && !this.isClosing()) {
         await this.completeWorkerSessionRecovery(resident, result);
       }
       return {
@@ -1181,7 +1308,7 @@ export class WorkerRuntime {
         !isUnrecoverableAcpSessionHistoryError(error) ||
         !resident.attached.session.resumed ||
         resident.sessionRecoveryAttempted ||
-        this.forceShutdownRequested
+        this.forceShutdownRequested || this.isClosing()
       ) {
         throw error;
       }
@@ -1190,7 +1317,7 @@ export class WorkerRuntime {
       resident.sessionRecoveryPhase = 'preparing';
       try {
         const recovery = await this.recoverUnreadableResumedSession(resident);
-        if (!recovery || this.forceShutdownRequested) throw error;
+        if (!recovery || this.forceShutdownRequested || this.isClosing()) throw error;
 
         resident.sessionRecoveryPhase = 'bootstrap';
         const bootstrapPrompt = buildWorkerAttachPrompt(
@@ -1201,7 +1328,7 @@ export class WorkerRuntime {
           resident,
           bootstrapPrompt,
         );
-        if (this.forceShutdownRequested) {
+        if (this.forceShutdownRequested || this.isClosing()) {
           return { result: bootstrapResult, superseded: false };
         }
         await this.completeWorkerSessionRecovery(resident, bootstrapResult);
@@ -1264,7 +1391,7 @@ export class WorkerRuntime {
         return;
       }
 
-      if (!attached.session.recovery) {
+      if (!attached.session.recovery && !this.isClosing()) {
         try {
           await this.options.onWorkerSessionAttached?.({
             workerId: started.workerId,
@@ -1304,6 +1431,7 @@ export class WorkerRuntime {
       };
       this.residents.set(started.name, resident);
       this.attaching.delete(started.name);
+      if (this.isClosing()) return;
 
       const prompt = buildWorkerAttachPrompt(
         this.workerAttachOptions(started),
@@ -1314,7 +1442,18 @@ export class WorkerRuntime {
     } catch (error) {
       this.residents.delete(started.name);
       this.attaching.delete(started.name);
-      if (this.forceShutdownRequested) {
+      if (this.forceShutdownRequested && !this.isClosing()) return;
+      if (this.isClosing()) {
+        if (attached) {
+          try { await this.closeTrackedAcpSession(attached.session); }
+          catch {
+            this.acpCleanupUnconfirmed = true;
+            this.failedWorkers.set(started.name, { workerId: started.workerId, name: started.name, kind: started.kind,
+              failureStage: 'attach', error: 'ACP cleanup was not confirmed during shutdown.', cleanupSession: attached.session });
+          }
+        } else if (!(error instanceof Error && error.message === 'Worker attach interrupted by shutdown.')) {
+          this.acpCleanupUnconfirmed = true;
+        }
         return;
       }
       const failureError = error;
@@ -1383,6 +1522,9 @@ export class WorkerRuntime {
     prompt: string,
     source: WorkerPromptSource,
   ): Promise<void> {
+    let finishRound!: () => void;
+    const round: ActiveWorkerRound = { source, promptPending: false, settled: false, done: new Promise<void>(resolve => { finishRound = resolve; }), finish: () => finishRound() };
+    resident.activeRound = round;
     resident.state = 'processing';
     resident.cancelInFlight = false;
     this.processing.set(resident.workerId, resident.started);
@@ -1408,13 +1550,16 @@ export class WorkerRuntime {
     let lazyInitFailed = false;
     let sessionRecoveryFailed = false;
     try {
+      if (this.isClosing()) return;
+      round.promptPending = true;
       const promptOutcome = await this.runPromptWithSessionRecovery(
         resident,
         prompt,
         source,
       );
+      round.promptPending = false;
       const result = promptOutcome.result;
-      if (this.forceShutdownRequested) {
+      if (this.forceShutdownRequested || this.isClosing()) {
         return;
       }
       if (isLazyInit && result.promptResult.stopReason === 'cancelled') {
@@ -1449,6 +1594,7 @@ export class WorkerRuntime {
         }
       }
     } catch (error) {
+      if (this.isClosing()) return;
       if (isLazyInit && !this.forceShutdownRequested) {
         const queuedCount =
           resident.queue.length + (resident.preemptInstruction ? 1 : 0);
@@ -1587,6 +1733,14 @@ export class WorkerRuntime {
         resident.lazyInitInFlight = false;
       }
       this.finishPromptRound(resident.workerId);
+      round.promptPending = false;
+      if (resident.activeRound === round) resident.activeRound = undefined;
+      round.settled = true;
+      round.finish();
+      if (this.isClosing()) {
+        resident.state = 'idle';
+        return;
+      }
       if (this.forceShutdownRequested) {
         resident.queue.length = 0;
         resident.preemptInstruction = undefined;

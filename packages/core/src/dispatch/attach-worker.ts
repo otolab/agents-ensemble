@@ -45,6 +45,7 @@ export interface AttachWorkerOptions {
   connectAcp?: ConnectWorkerAcpFn;
   permissionHandler?: PermissionHandler;
   ownsBridge?: boolean;
+  shouldStop?: () => boolean;
 }
 
 export interface AttachedWorker {
@@ -72,6 +73,7 @@ export async function attachWorker(
     spawn: mergeWorkerSpawn(options.spawn, options.name),
     permissionHandler: options.permissionHandler,
     ownsBridge: options.ownsBridge,
+    shouldStop: options.shouldStop,
   });
 
   return {

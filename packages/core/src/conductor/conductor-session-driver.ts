@@ -139,6 +139,8 @@ export interface ConductorSessionDriverOptions {
   openQuestions: OpenQuestionRegistry;
   shutdownSignal: AbortSignal;
   maxTurns: number;
+  /** Synchronous state-only admission barrier; must not start shutdown work or notify observers. */
+  onAutonomousTurnLimit?: () => void;
   /** 次の既存入力に追記する、profile 単位の振り返り。 */
   reflection?: ProfileConductorReflection;
   continueOnConductorError: boolean;
@@ -239,6 +241,14 @@ export async function runConductorSessionDriver(
   let sendCount = options.resumeStore?.sendCount ?? 0;
   let lastDispatchesThisTurn = options.resumeStore?.lastDispatchesThisTurn ?? 0;
   let autonomousTurns = options.resumeStore?.autonomousTurns ?? 0;
+  let turnLimitTransitioned = false;
+  const transitionAtTurnLimit = () => {
+    if (!turnLimitTransitioned && options.onAutonomousTurnLimit &&
+        isMaxTurnsLimited(options.maxTurns) && autonomousTurns >= options.maxTurns) {
+      turnLimitTransitioned = true;
+      options.onAutonomousTurnLimit();
+    }
+  };
   // Pending reflection belongs to this driver execution, not the persisted session.
   let reflectionPending = false;
   const reachedReflectionBoundary = (before: number, after: number): boolean =>
@@ -434,6 +444,11 @@ export async function runConductorSessionDriver(
     };
   }
 
+  transitionAtTurnLimit();
+  if (turnLimitTransitioned) {
+    return { stopReason, sendCount, lastSendResult, autonomousTurns, lastDispatchesThisTurn };
+  }
+
   if (options.cursorBootstrapState && !options.skipInitialSend) {
     try {
       await waitForCursorBootstrapDecision({
@@ -481,6 +496,7 @@ export async function runConductorSessionDriver(
     let initialReconnectLease: ConductorReconnectLease | undefined;
     let initialToolCallStarted = false;
     let initialNotificationError: unknown;
+    let initialCompletion: ConductorSendCompleteInfo | undefined;
     let initialTerminal = false;
     let initialAbandoned = false;
     let freezeInitialLateCounts = () => {};
@@ -537,7 +553,10 @@ export async function runConductorSessionDriver(
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
       sendCount: 0,
-      autonomousTurns: 1,
+      turnsAfterResult: (result) =>
+        result.status === 'finished' && result.promptCompleted === true
+          ? autonomousTurns + 1
+          : autonomousTurns,
       dispatchSource: 'initial',
       githubUpdateIds: [],
       beforeSend: () => {
@@ -561,7 +580,9 @@ export async function runConductorSessionDriver(
         lastDispatchesThisTurn = info.conductorDispatchesThisTurn;
         reflectionPending = reachedReflectionBoundary(autonomousTurns, info.autonomousTurns);
         autonomousTurns = info.autonomousTurns;
-        options.onSendComplete(info);
+        transitionAtTurnLimit();
+        if (turnLimitTransitioned) initialCompletion = info;
+        else options.onSendComplete(info);
       },
     }).then((result) => {
       if (initialAbandoned) return result;
@@ -571,6 +592,9 @@ export async function runConductorSessionDriver(
         throw new Error('Initial conductor prompt was rejected before backend invocation; it was not sent.');
       }
       const settled = initialTerminal ? undefined : settleInitial(result);
+      if (initialCompletion) {
+        try { options.onSendComplete(initialCompletion); } catch (error) { noteInitialError(error); }
+      }
       if (initialNotificationError || settled?.settlementIssue) {
         throw postSendNotificationFailure(result, initialNotificationError ?? settled?.settlementIssue, settled?.recoveryLocation);
       }
@@ -623,6 +647,8 @@ export async function runConductorSessionDriver(
       stopReason = 'interrupted';
       break;
     }
+    if (!inFlightSend) transitionAtTurnLimit();
+    if (turnLimitTransitioned && !inFlightSend) break;
 
     if (options.cursorBootstrapState && cursorBootstrapNeedsDecision()) {
       try {
@@ -682,6 +708,7 @@ export async function runConductorSessionDriver(
       inFlightOnShutdown = undefined;
       if (result.invocation === 'not-invoked') continue;
       lastSendResult = result;
+      if (turnLimitTransitioned) break;
       if (interruptedResults.has(result)) { interruptedResults.delete(result); continue; }
       if (recoveredResults.has(result)) { recoveredResults.delete(result); continue; }
       // A retained recovery must be evaluated before the idle stop policy.
@@ -865,6 +892,7 @@ export async function runConductorSessionDriver(
     }
     const batchCorrelation = lifecycle.normalSendCorrelation(lease);
     let sendNotificationError: unknown;
+    let sendCompletion: ConductorSendCompleteInfo | undefined;
     let sendTerminal = false;
     let sendAbandoned = false;
     let freezeLateCounts = () => {};
@@ -884,10 +912,6 @@ export async function runConductorSessionDriver(
     }
     if (selected) dispatchBatchState = markContinuationConsumed(dispatchBatchState, selected);
     assertBoundaryValue(lease.payload);
-    const autonomousTurnsAfter = autonomousTurnsAfterConductorBatch(
-      batch,
-      autonomousTurns,
-    );
     const { workerDispatches, workerFailures } = countWorkerOutcomesInBatch(batch);
     options.onOperatorDispatched?.(batch);
     options.onConductorInbound?.({
@@ -942,7 +966,14 @@ export async function runConductorSessionDriver(
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
       sendCount,
-      autonomousTurns: autonomousTurnsAfter,
+      turnsAfterResult: (result, sendCalled) => {
+        if (hadOperatorMessage && sendCalled) {
+          return autonomousTurnsAfterConductorBatch(batch, autonomousTurns);
+        }
+        return result.status === 'finished' && result.promptCompleted === true
+          ? autonomousTurnsAfterConductorBatch(batch, autonomousTurns)
+          : autonomousTurns;
+      },
       dispatchSource: dispatchResult.sourceKey,
       onNotificationError: noteSendError,
       onLateSendComplete: options.onLateSendComplete,
@@ -981,7 +1012,9 @@ export async function runConductorSessionDriver(
         lastDispatchesThisTurn = info.conductorDispatchesThisTurn;
         reflectionPending = reachedReflectionBoundary(autonomousTurns, info.autonomousTurns);
         autonomousTurns = info.autonomousTurns;
-        options.onSendComplete(info);
+        transitionAtTurnLimit();
+        if (turnLimitTransitioned) sendCompletion = info;
+        else options.onSendComplete(info);
       },
     }).then(async (result) => {
       if (sendAbandoned) return result;
@@ -1017,6 +1050,9 @@ export async function runConductorSessionDriver(
         ...(attemptReconnect ? { automaticReconnect: attemptReconnect } : {}),
       });
       sendTerminal = true;
+      if (sendCompletion) {
+        try { options.onSendComplete(sendCompletion); } catch (error) { noteSendError(error); }
+      }
       const ownedCommitFailure = settled.settlementIssue === 'recovery-commit-failed' &&
         settled.recoveryLocation !== undefined && batchCorrelation !== undefined &&
         lifecycle.inspectNormalBatch(batchCorrelation.batchId, lease.attemptId) !== undefined;
@@ -1100,7 +1136,7 @@ function runEventConductorSend(input: {
   workerDispatches: WorkerDispatchResult[];
   workerFailures: WorkerFailureRecord[];
   sendCount: number;
-  autonomousTurns: number;
+  turnsAfterResult: (result: ConductorSendResult, sendCalled: boolean) => number;
   dispatchSource?: string;
   githubUpdateIds: string[];
   workerOutcomeDispatches?: number;
@@ -1139,12 +1175,14 @@ function runEventConductorSend(input: {
   });
 
   input.beforeSend();
+  let sendCalled = false;
   return sendConductorWithReconnect(
     input.conductorHandle,
     input.message,
     {
       ...input.sendReconnect,
       signal: input.signal,
+      onAgentSendCall: () => { sendCalled = true; },
       history: {
         sendCount: nextSendCount,
         ...(input.dispatchSource ? { dispatchSource: input.dispatchSource } : {}),
@@ -1201,7 +1239,7 @@ function runEventConductorSend(input: {
       workerDispatches: input.workerOutcomeDispatches ?? conductorDispatches,
       workerFailures: input.workerOutcomeFailures ?? conductorFailures,
       conductorDispatchesThisTurn: conductorDispatches + conductorFailures,
-      autonomousTurns: input.autonomousTurns,
+      autonomousTurns: input.turnsAfterResult(sendResult, sendCalled),
       githubUpdateIds: input.githubUpdateIds,
     });
     } catch (error) { input.onNotificationError(error); }

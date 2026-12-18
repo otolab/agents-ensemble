@@ -5,7 +5,7 @@
 conductor への外部送信は別の操作である。保存・通知・外部操作の実行、ID 供給、実際の
 試行相関、reopen と実保存への接続は未接続。watch 取込みと ack は別途扱う。
 -/
-namespace Ensemble.Flow.AssistantIO
+namespace OperatorAgent.AssistantIO
 
 /-- スレッドとスレッド内の投稿を識別する抽象参照。実 ID との対応は未接続。 -/
 structure PostRef where
@@ -236,4 +236,4 @@ def NoNonQuestionAnswer : Prop :=
 def StopKeepsPosts : Prop :=
   ∀ (s t : View), Step s .stop t → t.posts = s.posts ∧ t.freshAttempts = []
 
-end Ensemble.Flow.AssistantIO
+end OperatorAgent.AssistantIO

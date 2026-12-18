@@ -109,10 +109,13 @@ export class CursorSdkConductorAgent implements ConductorAgent {
       pendingRunId.value = run.id;
       this.activeRun = run;
       try {
+        // Cursor's public run.wait() terminal result, not the generic status
+        // returned by another backend, is this backend's completion evidence.
         const result = await run.wait();
         return {
           runId: run.id,
           status: result.status,
+          promptCompleted: result.status === 'finished',
           result: typeof result.result === 'string' ? result.result : undefined,
           error: result.error
             ? { message: result.error.message, code: result.error.code }

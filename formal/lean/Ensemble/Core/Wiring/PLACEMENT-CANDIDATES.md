@@ -4,11 +4,12 @@
 
 **比較**は conductor 側の対応を調べる候補、**分けて保持**は本外形が扱わない対象を持つ候補、**対象外として保持**は Ensemble 外を表す。混在ファイルの外側と operator-agent 側の hold / selection は材料・共有対象にしない。
 
-## Flow（14）
+旧 `Flow/AgentBoundary.lean` は `External/Runtime/AgentBoundary.lean` へ移動済み。prompt 決着・記録・abort は引き続き本外形と分ける。
+
+## Flow（13）
 
 | ファイル | 扱い候補と理由 |
 |---|---|
-| `Flow/AgentBoundary.lean` | **分けて保持**：prompt 決着・記録・abort は席と runtime の境界。 |
 | `Flow/AgentSession.lean` | **分けて保持**：入力確定・会話履歴・resume を扱う。 |
 | `Flow/AgentSessionChecks.lean` | **分けて保持**：AgentSession の履歴・context の有限例。 |
 | `Flow/BatchRecovery.lean` | **比較**：batch 再起動復旧の属性・記録との関係を照らす。 |

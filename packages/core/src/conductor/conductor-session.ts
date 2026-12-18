@@ -67,6 +67,8 @@ import {
   type SessionWorkerSpec,
 } from '../profile/types.js';
 import { WorkerSession } from '../runtime/worker-session.js';
+import type { WorkerClosingSummary } from '../runtime/worker-runtime.js';
+import { SessionClosingGate, type SessionClosingState } from './session/session-closing-gate.js';
 import {
   ToolCallSnapshotRegistry,
   type StoredToolCallSnapshot,
@@ -287,6 +289,8 @@ export interface RunConductorSessionOptions {
   /** CLI / caller override. Environment and merged config are resolved when omitted. */
   reasoning?: string;
   maxTurns?: number;
+  /** Actual CLI TUI selection. Omitted by direct callers to retain existing policy. */
+  useTui?: boolean;
   permissionPolicy?: PermissionPolicyRules;
   permissionPipeline?: PermissionPipeline;
   /**
@@ -390,6 +394,21 @@ export interface ConductorSessionResult {
   sessionUsage?: SessionUsageSummary;
   /** 終了時点の conductor / worker モデル構成。 */
   sessionModels: SessionModelsSummary;
+  /** Interim admission snapshot, not worker-stop or delivery confirmation. */
+  closing?: {
+    state: SessionClosingState;
+    operatorQueue: number;
+    operatorHeld: number;
+    retainedBatches: Array<{ batchId: string; status: string; operatorInputCount: number }>;
+    unsentAttention: Array<{ id: string; eventCount: number; operatorInputCount: number }>;
+    recoverySnapshots: number;
+    recoveryInputCount: number;
+    workerInstructions: { resident: number; attaching: number };
+    workerInstructionsBeforeTeardown: { resident: number; attaching: number };
+    workerStop?: WorkerClosingSummary;
+    connectionClose: 'confirmed' | 'unconfirmed';
+    teardownConfirmed: boolean;
+  };
 }
 
 const OPEN_QUESTION_CONTROL_DRAIN_TIMEOUT_MS = 5_000;
@@ -1317,8 +1336,10 @@ async function runConductorSessionWithStartupGuard(
   let toolCallHistoryLimitWarningEmitted = false;
   let toolCallHistoryOversizeWarningEmitted = false;
 
+  let closingGate: SessionClosingGate | undefined;
   const workerSession = new WorkerSession({
     issueUrl: options.issueUrl,
+    isClosing: () => closingGate?.closing !== undefined,
     repoRoot: options.repoRoot,
     ...(workerWorktree ? { worktree: workerWorktree } : {}),
     workers,
@@ -1351,7 +1372,7 @@ async function runConductorSessionWithStartupGuard(
       ? { ownsWorkerAcpConnections: options.ownsWorkerAcpConnections }
       : {}),
     decidePermission: (request, workerId, requestId) => {
-      if (teardownStarted) {
+      if (teardownStarted || closingGate?.closing) {
         const workerLabel =
           workerSession.runtime.resolveWorkerLabel(workerId) ?? workerId;
         sessionLogger.emit({
@@ -1398,6 +1419,8 @@ async function runConductorSessionWithStartupGuard(
             ...(presentation.rawIsInputRedacted ? { rawIsInputRedacted: true as const } : {}),
             ...(inputRetrieval ? { inputRetrieval } : {}),
           });
+          // The observer above may synchronously reenter and close the gate.
+          if (closingGate?.closing || !permissionPipeline.pending.get(pending.id)) return;
           eventQueue.enqueue({
             type: 'permission.pending',
             permission: shown,
@@ -1648,6 +1671,38 @@ async function runConductorSessionWithStartupGuard(
       });
     },
   });
+  closingGate = new SessionClosingGate(permissionPipeline, workerSession.inbox);
+  let workerInstructionsAtClosing: { resident: number; attaching: number } | undefined;
+  let closingWork: Promise<WorkerClosingSummary> | undefined;
+  let closingResult: NonNullable<ConductorSessionResult['closing']> | undefined;
+  let closingFailure: { error: unknown } | undefined;
+  let closingSnapshotUnavailable = false;
+  const closingCleanupErrors: unknown[] = [];
+  const closingOutcome: { workerStop?: WorkerClosingSummary; connectionClose: 'confirmed' | 'unconfirmed'; teardownConfirmed: boolean } = { connectionClose: 'unconfirmed', teardownConfirmed: false };
+  const closeForAutonomousTurnLimit = () => {
+    closingGate!.closeAtAutonomousTurnLimit();
+    workerSession.runtime.beginClosing(closingGate!.closing!.deadline);
+    workerInstructionsAtClosing ??= workerSession.runtime.pendingInstructionCounts();
+  };
+  const startClosingWork = () => {
+    if (closingGate?.closing) closingWork ??= workerSession.runtime.startClosingWork();
+  };
+  // Only the autonomous-limit closing path continues after cleanup failures.
+  const cleanupSync = (operation: () => void) => {
+    try { operation(); } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingCleanupErrors.push(error);
+    }
+  };
+  const cleanupAsync = async (operation: () => Promise<unknown>) => {
+    try { await operation(); } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingCleanupErrors.push(error);
+    }
+  };
+  const closingErrorMetadata = () => !closingSnapshotUnavailable && closingResult ? closingResult : (closingGate?.closing
+    ? { state: closingGate.closing, snapshotUnavailable: true as const, ...closingOutcome }
+    : undefined);
   startupCleanup.add(() => workerSession.stop({ force: true }));
 
   const recordAnsweredQuestion = (answered: OpenQuestion) => {
@@ -1725,8 +1780,9 @@ async function runConductorSessionWithStartupGuard(
         required: ['worker'],
       },
       async execute(args) {
-        if (teardownStarted) throw new Error('Worker restart is unavailable during shutdown.');
+        if (teardownStarted || closingGate?.closing) throw new Error('Worker restart is unavailable during shutdown.');
         await workerFailureHistoryWriteQueue;
+        if (teardownStarted || closingGate?.closing) throw new Error('Worker restart is unavailable during shutdown.');
         if (recoverySaveUncertain) throw new Error('Worker session save outcome is unknown. Stop and inspect the saved current session ID and generation history before restarting.');
         const name = String(args.worker ?? '').trim();
         const currentSessionId = workerSessions.get(name)?.acpSessionId;
@@ -1764,8 +1820,9 @@ async function runConductorSessionWithStartupGuard(
         required: ['worker'],
       },
       async execute(args) {
-        if (teardownStarted) throw new Error('Worker recreation is unavailable during shutdown.');
+        if (teardownStarted || closingGate?.closing) throw new Error('Worker recreation is unavailable during shutdown.');
         await workerFailureHistoryWriteQueue;
+        if (teardownStarted || closingGate?.closing) throw new Error('Worker recreation is unavailable during shutdown.');
         if (recoverySaveUncertain) throw new Error('Worker session save outcome is unknown. Stop and inspect the saved current session ID and generation history before recreating.');
         const name = String(args.worker ?? '').trim();
         const previous = workerSessions.get(name);
@@ -1812,6 +1869,7 @@ async function runConductorSessionWithStartupGuard(
         required: ['worker', 'token'],
       },
       async execute(args) {
+        if (teardownStarted || closingGate?.closing) throw new Error('Worker handoff confirmation is unavailable during shutdown.');
         const name = String(args.worker ?? '').trim();
         await workerSession.runtime.confirmWorkerHandoff(name, String(args.token ?? ''));
         return { content: [{ type: 'text', text: `Handoff confirmed for worker "${name}".` }] };
@@ -1998,7 +2056,13 @@ async function runConductorSessionWithStartupGuard(
         }
       : {}),
     ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
-    customTools: conductorToolRegistry.toRecord(),
+    customTools: Object.fromEntries(conductorToolRegistry.list().map(tool => [tool.name, {
+      ...tool,
+      execute: async (args: Parameters<typeof tool.execute>[0], signal?: AbortSignal) => {
+        if (closingGate?.closing) throw new Error('Conductor tools are unavailable while the session is closing.');
+        return tool.execute(args, signal);
+      },
+    }])),
     ...(conductorBackend === 'pi'
       ? {
           onContextCompaction: () =>
@@ -2750,6 +2814,8 @@ async function runConductorSessionWithStartupGuard(
     options.operatorCanInspectRecovery === true;
   let operatorRequestedExit = false;
   let operatorRequestedClose = false;
+  let closingInputNoticeEmitted = false;
+  const unsentAttention: Array<{ id: string; eventCount: number; operatorInputCount: number }> = [];
   let retainedBatchInspection: { id: string; batchId: string; attemptId: string; snapshotLocation: RetainedBatchInspection['snapshotLocation'] } | undefined;
   const getRetainedBatchInspection = (id: string): RetainedBatchInspection | undefined => {
     if (!operatorCanInspectRecovery || retainedBatchInspection?.id !== id) return undefined;
@@ -2762,6 +2828,7 @@ async function runConductorSessionWithStartupGuard(
   ): boolean => {
     if (
       !operatorCanInspectRecovery ||
+      closingGate?.closing !== undefined ||
       !cursorBootstrapState ||
       cursorBootstrapState.status !== 'unknown'
     ) {
@@ -2820,6 +2887,7 @@ async function runConductorSessionWithStartupGuard(
     onEscalated?: (record: EscalationRecord) => void;
     onOperatorMessageQueued?: (event: OperatorMessageEvent) => void;
   }): boolean => {
+    if (closingGate?.closing) return false;
     const delivery = input.delivery ?? 'next';
     let queued: OperatorMessageEvent | undefined;
     const received = submitOperatorInput({
@@ -2843,6 +2911,7 @@ async function runConductorSessionWithStartupGuard(
     message: string;
     delivery?: OperatorMessageDelivery;
   }): boolean => {
+    if (closingGate?.closing) return false;
     const delivery = input.delivery ?? 'next';
     let queued: OperatorMessageEvent | undefined;
     const received = enqueueOperatorMessageEvent({
@@ -2861,7 +2930,7 @@ async function runConductorSessionWithStartupGuard(
   const requestOperatorShutdown = (
     mode: OperatorSessionShutdownMode,
   ): boolean => {
-    if (teardownStarted || operatorRequestedExit || operatorRequestedClose) {
+    if (teardownStarted || closingGate?.closing || operatorRequestedExit || operatorRequestedClose) {
       return false;
     }
 
@@ -2894,6 +2963,13 @@ async function runConductorSessionWithStartupGuard(
   if (options.bindOperatorInput) {
     const bindingDispose = options.bindOperatorInput({
       submit: (message, submitOptions) => {
+        if (closingGate?.closing) {
+          if (!closingInputNoticeEmitted) {
+            closingInputNoticeEmitted = true;
+            sessionLogger.emit({ type: 'harness.warning', message: 'Operator input rejected: the session is closing.' });
+          }
+          return false;
+        }
         if (hasConflictingOperatorInputSubmitOptions(submitOptions)) {
           // 型の外から渡された曖昧な併記は、副作用の前に拒否する。
           sessionLogger.emit({
@@ -2965,7 +3041,7 @@ async function runConductorSessionWithStartupGuard(
               recoveryInbox.get(recoveryId),
           }
         : {}),
-      clearRecoverySnapshot: (recoveryId) => recoveryInbox.remove(recoveryId),
+      clearRecoverySnapshot: (recoveryId) => closingGate?.closing ? false : recoveryInbox.remove(recoveryId),
       listRetainedRecoveryBatches: () => {
         const batch = retainedBatchInspection && getRetainedBatchInspection(retainedBatchInspection.id);
         if (!batch) return [];
@@ -2974,7 +3050,7 @@ async function runConductorSessionWithStartupGuard(
       },
       ...(operatorCanInspectRecovery ? { getRetainedRecoveryBatch: getRetainedBatchInspection } : {}),
       clearRetainedRecoveryBatch: (id) => {
-        if (retainedBatchInspection?.id !== id) return false;
+        if (closingGate?.closing || retainedBatchInspection?.id !== id) return false;
         retainedBatchInspection = undefined;
         return true;
       },
@@ -3017,6 +3093,24 @@ async function runConductorSessionWithStartupGuard(
       };
     }
     return { usageSnapshot, modelsSnapshot };
+  }
+
+  function captureClosingSnapshot(): NonNullable<ConductorSessionResult['closing']> | undefined {
+    const state = closingGate?.closing;
+    if (!state) return undefined;
+    const snapshots = recoveryInbox.list();
+    return {
+      state,
+      operatorQueue: eventQueue.snapshot().filter(event => event.type === 'operator.message').length,
+      operatorHeld: visibleHeldEvents(dispatchHoldState).filter(event => event.type === 'operator.message').length,
+      retainedBatches: dispatchLifecycle.normalOwnedBatchSummaries(),
+      unsentAttention: [...unsentAttention],
+      recoverySnapshots: snapshots.length,
+      recoveryInputCount: snapshots.reduce((sum, snapshot) => sum + snapshot.inputCount, 0),
+      workerInstructions: workerInstructionsAtClosing ?? workerSession.runtime.pendingInstructionCounts(),
+      workerInstructionsBeforeTeardown: workerSession.runtime.pendingInstructionCounts(),
+      ...closingOutcome,
+    };
   }
 
   try {
@@ -3155,7 +3249,7 @@ async function runConductorSessionWithStartupGuard(
           workStatus: classifySessionWorkStatus({
             conductorSending: conductorSendCount > 0,
             workers,
-            shuttingDown: teardownStarted,
+            shuttingDown: teardownStarted || closingGate?.closing !== undefined,
             pendingWorkerFailures: pendingWorkerFailures.size > 0,
             unresolvedPermissions:
               workerSession.inbox.pendingPermissionCount !== permissionPipeline.pending.size,
@@ -3163,7 +3257,7 @@ async function runConductorSessionWithStartupGuard(
         };
       },
       sendOperatorMessage: ({ text, delivery }) => {
-        if (teardownStarted) {
+        if (teardownStarted || closingGate?.closing) {
           throw new OpenQuestionControlOperationError(
             -32000,
             'The session is shutting down.',
@@ -3174,7 +3268,7 @@ async function runConductorSessionWithStartupGuard(
       requestOperatorShutdown: ({ mode }) =>
         requestOperatorShutdown(mode),
       answerOpenQuestion: async ({ questionId, answer }) => {
-        if (teardownStarted) {
+        if (teardownStarted || closingGate?.closing) {
           throw new OpenQuestionControlOperationError(
             -32000,
             'The session is shutting down.',
@@ -3263,6 +3357,7 @@ async function runConductorSessionWithStartupGuard(
           }
         });
         if (!accepted || !answered || answered.status !== 'answered') {
+          if (closingGate?.closing) throw new OpenQuestionControlOperationError(-32000, 'The session is shutting down.');
           throw new OpenQuestionControlOperationError(
             -32004,
             'Open Question could not be answered.',
@@ -3329,6 +3424,7 @@ async function runConductorSessionWithStartupGuard(
       openQuestions,
       shutdownSignal: driverShutdownSignal,
       maxTurns,
+      ...(options.useTui === false ? { onAutonomousTurnLimit: closeForAutonomousTurnLimit } : {}),
       reflection: activeProfile.conductor?.reflection,
       continueOnConductorError,
       stopOnUnansweredInput: options.stopOnUnansweredInput,
@@ -3469,7 +3565,8 @@ async function runConductorSessionWithStartupGuard(
         });
       },
       // Isolation-only: identify receipts by reference without reading rejected values.
-      onUnsentDispatchBatch: ({ events, error }) => {
+      onUnsentDispatchBatch: ({ events, summary, error }) => {
+        unsentAttention.push({ id: summary.id, eventCount: summary.eventCount, operatorInputCount: summary.operatorInputCount });
         try {
           sessionLogger.emit({ type: 'harness.warning', message: error.message });
         } finally {
@@ -3510,6 +3607,7 @@ async function runConductorSessionWithStartupGuard(
         options.onOpenQuestionEnqueued?.(question);
       },
     });
+    startClosingWork();
     stopReason = driverResult.stopReason;
     sendCount = driverResult.sendCount;
     autonomousTurns = driverResult.autonomousTurns;
@@ -3654,6 +3752,9 @@ async function runConductorSessionWithStartupGuard(
         operatorRequestedExit ||
         operatorRequestedClose ||
         shutdownSignal.aborted;
+      // Capture admission ownership without message bodies before cost I/O.
+      const closing = captureClosingSnapshot();
+      if (closing) closingResult = closing;
       // Capture tokens, source and models in one synchronous turn before cost I/O.
       const { usageSnapshot, modelsSnapshot } = captureUsageSnapshot();
       const sessionUsage = await enrichSessionUsageWithCost(
@@ -3665,7 +3766,7 @@ async function runConductorSessionWithStartupGuard(
               return usage.cost;
             },
       );
-      return sessionLogger.snapshot({
+      const snapshot = { ...sessionLogger.snapshot({
         agentId: conductorHandle.conductor.agentId,
         escalations,
         openQuestions: openQuestions.list(),
@@ -3676,7 +3777,8 @@ async function runConductorSessionWithStartupGuard(
           sessionUsage.compactionCount != null
             ? sessionUsage
             : undefined,
-      });
+      }), ...(closing ? { closing } : {}) };
+      return snapshot;
     }
   } catch (error) {
     // If the driver failed before producing a summary, capture what is available
@@ -3684,13 +3786,34 @@ async function runConductorSessionWithStartupGuard(
     if (!recordedUsageRun && !workspaceSession) {
       try { captureUsageSnapshot(); } catch { /* best effort */ }
     }
+    if (closingGate?.closing) {
+      closingFailure = { error };
+      cleanupSync(() => { closingResult ??= captureClosingSnapshot(); });
+      const failure = new AggregateError([error], 'Session failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
+      throw failure;
+    }
     throw error;
   } finally {
-    await sessionExtraction?.dispose();
-    sessionHistory?.dispose();
-    disposeOperatorInput?.();
+    try {
+    cleanupSync(startClosingWork);
+    // Refresh ownership immediately before teardown; buildResult may have awaited cost I/O.
+    try {
+      const finalClosingSnapshot = captureClosingSnapshot();
+      if (finalClosingSnapshot) {
+        if (closingResult) Object.assign(closingResult, finalClosingSnapshot);
+        else closingResult = finalClosingSnapshot;
+      }
+    } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingSnapshotUnavailable = true;
+      closingCleanupErrors.push(error);
+    }
+    await cleanupAsync(async () => { await sessionExtraction?.dispose(); });
+    cleanupSync(() => sessionHistory?.dispose());
+    cleanupSync(() => disposeOperatorInput?.());
     disposeOperatorInput = undefined;
-    recoveryInbox.dispose();
+    cleanupSync(() => recoveryInbox.dispose());
     const lifecycle: SessionLifecycle = operatorRequestedClose
       ? 'closed'
       : operatorRequestedExit
@@ -3704,13 +3827,13 @@ async function runConductorSessionWithStartupGuard(
       idlePhaseTimer = undefined;
     }
     for (const receipt of pendingOpenQuestionDispatchReceipts) {
-      receipt.reject(
+      cleanupSync(() => receipt.reject(
         new OpenQuestionControlOperationError(
           -32005,
           'The answer was recorded and persisted, but the conductor session stopped before notification completed. The outcome is unknown; do not resubmit the answer and inspect the session state.',
           RECORDED_ANSWER_UNKNOWN_DISPATCH,
         ),
-      );
+      ));
     }
     pendingOpenQuestionDispatchReceipts.clear();
     const forceShutdown =
@@ -3722,7 +3845,7 @@ async function runConductorSessionWithStartupGuard(
     let teardownCompleted = false;
     let cleanupFailed = false;
 
-    unregisterProcessSignalHandlers();
+    cleanupSync(unregisterProcessSignalHandlers);
 
     let teardownSignalCount = 0;
     const onTeardownSignal = () => {
@@ -3738,11 +3861,11 @@ async function runConductorSessionWithStartupGuard(
         process.exit(130);
       }
     };
-    process.on('SIGINT', onTeardownSignal);
-    process.on('SIGTERM', onTeardownSignal);
+    cleanupSync(() => process.on('SIGINT', onTeardownSignal));
+    cleanupSync(() => process.on('SIGTERM', onTeardownSignal));
 
     const emitTeardownPhase = (phase: string) => {
-      sessionLogger.emit({ type: 'harness.teardown.phase', phase });
+      cleanupSync(() => sessionLogger.emit({ type: 'harness.teardown.phase', phase }));
     };
 
     try {
@@ -3753,14 +3876,15 @@ async function runConductorSessionWithStartupGuard(
         const phaseStart = Date.now();
         try {
           await activeSecretControlServer.close();
-        } catch {
+        } catch (error) {
           cleanupFailed = true;
-          sessionLogger.emit({
+          if (closingGate?.closing) closingCleanupErrors.push(error);
+          cleanupSync(() => sessionLogger.emit({
             type: 'harness.warning',
             message: 'One-time secret IPC cleanup failed.',
-          });
+          }));
         }
-        clearOneTimeSecretWorkerEnvironment(workers);
+        cleanupSync(() => clearOneTimeSecretWorkerEnvironment(workers));
         secretWorkerTokens.clear();
         teardownPhases.oneTimeSecretControl = Date.now() - phaseStart;
       }
@@ -3774,28 +3898,29 @@ async function runConductorSessionWithStartupGuard(
           await activeControlServer.close();
         } catch (error) {
           cleanupFailed = true;
+          if (closingGate?.closing) closingCleanupErrors.push(error);
           const detail = error instanceof Error ? error.message : String(error);
-          sessionLogger.emit({
+          cleanupSync(() => sessionLogger.emit({
             type: 'harness.warning',
             message: `Open Question control socket cleanup failed: ${detail}`,
-          });
+          }));
         }
         teardownPhases.openQuestionControl = Date.now() - phaseStart;
       }
       if (dispatchHoldReminderMonitor) {
         emitTeardownPhase('dispatchHoldReminderMonitor');
-        dispatchHoldReminderMonitor.stop();
+        cleanupSync(() => dispatchHoldReminderMonitor!.stop());
       }
       if (permissionDeadlockMonitor) {
         emitTeardownPhase('permissionDeadlockMonitor');
-        permissionDeadlockMonitor.stop();
+        cleanupSync(() => permissionDeadlockMonitor!.stop());
       }
       if (githubMonitor && !operatorRequestedClose) {
-        githubMonitor.flush();
+        cleanupSync(() => githubMonitor!.flush());
       }
       // Stop active prompts before closing ACP bridges. Requests that arrive
       // after this point are rejected by the teardown guard above.
-      workerSession.runtime.cancelAllActivePrompts();
+      if (!closingGate?.closing) workerSession.runtime.cancelAllActivePrompts();
       if (operatorRequestedClose) {
         // A worker's ACP session exists before its first prompt completes, so
         // snapshot resumable attached sessions before force shutdown. Recovery
@@ -3822,20 +3947,16 @@ async function runConductorSessionWithStartupGuard(
           workerSessions.set(attached.name, updatedWorker);
         }
       }
-      const rejectedPendingPermissions = rejectAllPendingPermissions(
-        permissionPipeline,
-        workerSession.inbox,
-      );
-      if (rejectedPendingPermissions.length > 0) {
-        sessionLogger.emit({
-          type: 'permission.cleanup',
-          reason: 'teardown',
-          entries: rejectedPendingPermissions.map(({ id, workerId }) => ({
-            id,
-            workerId,
-          })),
-        });
-      }
+      cleanupSync(() => {
+        const rejectedPendingPermissions = rejectAllPendingPermissions(permissionPipeline, workerSession.inbox);
+        if (rejectedPendingPermissions.length > 0) {
+          sessionLogger.emit({
+            type: 'permission.cleanup',
+            reason: 'teardown',
+            entries: rejectedPendingPermissions.map(({ id, workerId }) => ({ id, workerId })),
+          });
+        }
+      });
 
       let githubMonitorStopped = false;
       if (githubMonitor && operatorRequestedClose) {
@@ -3853,9 +3974,10 @@ async function runConductorSessionWithStartupGuard(
         await flushSessionResumeStore();
         teardownPhases.flushSessionResumeStore = Date.now() - phaseStart;
       } catch (error) {
-        reportResumeStoreFlushFailure(error);
+        if (closingGate?.closing) closingCleanupErrors.push(error);
+        cleanupSync(() => reportResumeStoreFlushFailure(error));
       }
-      await flushToolCallHistoryBestEffort();
+      await cleanupAsync(() => flushToolCallHistoryBestEffort());
 
       const runGithubMonitorStop = async (): Promise<void> => {
         if (!githubMonitor || githubMonitorStopped) {
@@ -3871,7 +3993,33 @@ async function runConductorSessionWithStartupGuard(
       const runWorkerStop = async (): Promise<void> => {
         emitTeardownPhase('workers');
         const phaseStart = Date.now();
-        await workerSession.stop({ force: forceShutdown });
+        if (closingGate?.closing) {
+          let summary: WorkerClosingSummary | undefined;
+          if (closingWork) {
+            await cleanupAsync(async () => { summary = await closingWork; });
+          }
+          if (summary) {
+            closingOutcome.workerStop = summary;
+            if (closingResult) closingResult.workerStop = summary;
+          }
+          const force = forceShutdown || !summary || summary.timedOut || summary.unconfirmed > 0 || !summary.initializationConfirmed;
+          let closeConfirmable = false;
+          cleanupSync(() => { closeConfirmable = workerSession.runtime.closingConnectionsConfirmable(); });
+          try {
+            await workerSession.stop({ force });
+            if (closeConfirmable) {
+              closingOutcome.connectionClose = 'confirmed';
+              if (closingResult) closingResult.connectionClose = 'confirmed';
+            }
+          } catch (error) {
+            cleanupFailed = true;
+            if (!force) await cleanupAsync(() => workerSession.stop({ force: true }));
+            cleanupSync(() => sessionLogger.emit({ type: 'harness.warning', message: 'Worker ACP close could not be confirmed during closing.' }));
+            throw error;
+          }
+        } else {
+          await workerSession.stop({ force: forceShutdown });
+        }
         teardownPhases.workers = Date.now() - phaseStart;
       };
 
@@ -3884,6 +4032,11 @@ async function runConductorSessionWithStartupGuard(
         teardownPhases.conductor = Date.now() - phaseStart;
       };
 
+      const shutdownFailure = (errors: unknown[]): AggregateError => {
+        const failure = new AggregateError(errors, 'Session shutdown failed or worker ACP shutdown is unconfirmed; ownership is retained until process exit; restart the owning process before resuming.');
+        if (closingResult) Object.defineProperty(failure, 'closing', { value: closingResult });
+        return failure;
+      };
       if (forceShutdown) {
         const results = await Promise.allSettled([
           runGithubMonitorStop(),
@@ -3892,7 +4045,8 @@ async function runConductorSessionWithStartupGuard(
         ]);
         const failures = results.filter((result) => result.status === 'rejected');
         if (failures.length) {
-          throw new AggregateError(failures.map((failure) => failure.reason), 'Session shutdown failed or worker ACP shutdown is unconfirmed; ownership is retained until process exit; restart the owning process before resuming.');
+          if (closingGate?.closing) closingCleanupErrors.push(...failures.map((failure) => failure.reason));
+          else throw shutdownFailure(failures.map((failure) => failure.reason));
         }
       } else {
         const failures: unknown[] = [];
@@ -3904,7 +4058,7 @@ async function runConductorSessionWithStartupGuard(
         // A monitor stop callback can synchronously dispatch a worker prompt.
         // Cancel that prompt before WorkerRuntime waits for idle and closes
         // the ACP bridge.
-        workerSession.runtime.cancelAllActivePrompts();
+        if (!closingGate?.closing) workerSession.runtime.cancelAllActivePrompts();
         try {
           await runWorkerStop();
         } catch (error) {
@@ -3915,19 +4069,22 @@ async function runConductorSessionWithStartupGuard(
         } catch (error) {
           failures.push(error);
         }
-        if (failures.length) throw new AggregateError(failures, 'Session shutdown failed or worker ACP shutdown is unconfirmed; ownership is retained until process exit; restart the owning process before resuming.');
+        if (failures.length) {
+          if (closingGate?.closing) closingCleanupErrors.push(...failures);
+          else throw shutdownFailure(failures);
+        }
       }
 
       // ACP updates can arrive while cancellation and bridge shutdown settle.
       // Flush once more after all workers stop to capture their final snapshot.
-      await flushToolCallHistoryBestEffort();
+      await cleanupAsync(() => flushToolCallHistoryBestEffort());
 
-      sessionLogger.emit({
+      cleanupSync(() => sessionLogger.emit({
         type: 'harness.teardown',
         force: forceShutdown,
         durationMs: Date.now() - teardownStartedAt,
         phases: teardownPhases,
-      });
+      }));
 
       if (
         operatorRequestedExit &&
@@ -3952,26 +4109,49 @@ async function runConductorSessionWithStartupGuard(
           const snapshot = recordedUsageRun;
           await owner.runWrite((lease) => saveSessionUsageRun(path, snapshot, owner, lease));
         } catch (error) {
+          if (closingGate?.closing) closingCleanupErrors.push(error);
           const detail = error instanceof Error ? error.message : String(error);
           try {
             sessionLogger.emit({ type: 'harness.warning', message: `usage 履歴を保存できませんでした。今回の run は集計に含まれない場合があります。 error=${detail}` });
-          } catch { /* A failing observer must not interrupt teardown. */ }
+          } catch (observerError) {
+            if (closingGate?.closing) closingCleanupErrors.push(observerError);
+          }
         }
       }
-      try {
+      if (closingGate?.closing) {
         emitTeardownPhase('flushSessionResumeStore');
-        await sessionStateWriteQueue;
-        await flushSessionResumeStore(lifecycle);
-      } catch (error) {
-        cleanupFailed = true;
-        reportResumeStoreFlushFailure(error);
+        await cleanupAsync(async () => { await sessionStateWriteQueue; });
+        await cleanupAsync(() => flushSessionResumeStore(lifecycle));
+      } else {
+        try {
+          emitTeardownPhase('flushSessionResumeStore');
+          await sessionStateWriteQueue;
+          await flushSessionResumeStore(lifecycle);
+        } catch (error) {
+          cleanupFailed = true;
+          reportResumeStoreFlushFailure(error);
+        }
       }
-      process.off('SIGINT', onTeardownSignal);
-      process.off('SIGTERM', onTeardownSignal);
-      conductorFailureLog.close();
-      if (teardownCompleted && !cleanupFailed) {
+      cleanupSync(() => process.off('SIGINT', onTeardownSignal));
+      cleanupSync(() => process.off('SIGTERM', onTeardownSignal));
+      cleanupSync(() => conductorFailureLog.close());
+      if (teardownCompleted && !cleanupFailed && closingCleanupErrors.length === 0) {
         ownershipLifecycle.markSafeToRelease();
+        if (closingResult) closingResult.teardownConfirmed = true;
+        closingOutcome.teardownConfirmed = true;
       }
+    }
+    if (closingCleanupErrors.length > 0) {
+      const errors = closingFailure ? [closingFailure.error, ...closingCleanupErrors] : closingCleanupErrors;
+      const failure = new AggregateError(errors, 'Session cleanup failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
+      throw failure;
+    }
+    } catch (error) {
+      if (!closingGate?.closing || (error instanceof AggregateError && 'closing' in error)) throw error;
+      const failure = new AggregateError(closingFailure ? [closingFailure.error, error] : [error], 'Session cleanup failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
+      throw failure;
     }
   }
 }

@@ -1,4 +1,4 @@
-import Ensemble.Flow.AgentBoundary
+import External.Runtime.AgentBoundary
 
 /-! # Agent session の理想的な流れ（#1213）
 
@@ -13,7 +13,7 @@ reject でも確定済み prefix を保持する。現実にその段階を常�
 -/
 namespace Ensemble.Flow.AgentSession
 
-open Ensemble.Flow.AgentBoundary
+open External.Runtime.AgentBoundary
 
 /-- 取得する session と、その中で選択された branch の抽象識別。Pi の公開 ID ではない。 -/
 structure Selection where

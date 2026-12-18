@@ -94,6 +94,20 @@ function createFakeConductorRunIssueSession(
 }
 
 describe('executeIssueCommand CLI version wiring', () => {
+  it.each([[false, false, false], [true, false, false], [false, true, false], [true, true, true]])(
+    'passes actual TUI selection for interactive=%s tty=%s', async (interactive, tty, useTui) => {
+      const runIssueSession = vi.fn().mockResolvedValue({ stopReason: 'completed' });
+      await executeIssueCommand(issueUrl, baseOptions, {
+        isOperatorInputInteractive: () => interactive,
+        isOperatorInputTty: () => tty,
+        runIssueSession,
+        loadProfile: vi.fn().mockResolvedValue({ profile: { workers: [] }, profilePath: '/tmp/profile.yaml' }),
+        SessionLogger: vi.fn().mockImplementation(() => ({ subscribe: vi.fn() })),
+      });
+      expect(runIssueSession).toHaveBeenCalledWith(expect.objectContaining({ useTui }));
+    },
+  );
+
   it('passes the CLI package version to a new core session', async () => {
     const runIssueSession = vi.fn().mockResolvedValue({ stopReason: 'completed' });
     const loadProfile = vi.fn().mockResolvedValue({

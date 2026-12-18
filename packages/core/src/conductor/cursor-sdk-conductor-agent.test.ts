@@ -469,6 +469,22 @@ describe('CursorSdkConductorAgent', () => {
     expect(tracker.getConductorSdkTokenTotals()).toEqual({ inputTokens: null, outputTokens: 3 });
   });
 
+  it.each([
+    ['finished', true],
+    ['error', false],
+    ['cancelled', false],
+  ] as const)('uses run.wait %s as completion evidence', async (status, expected) => {
+    createAgent.mockResolvedValue({ agentId: 'agent-1', send, [Symbol.asyncDispose]: vi.fn() });
+    send.mockResolvedValue({ id: 'run', wait, usage: undefined });
+    wait.mockResolvedValue({ status });
+    const conductor = await CursorSdkConductorAgent.create({ cwd: '/repo', systemPrompt: 'system', modelId: 'model-1' });
+    try {
+      const result = await conductor.send('test');
+      expect(result.status).toBe(status);
+      expect(result.promptCompleted).toBe(expected);
+    } finally { await conductor.close(); }
+  });
+
   it('does not infer provider invocation from a run-level error', async () => {
     createAgent.mockResolvedValue({ agentId: 'agent-1', send, [Symbol.asyncDispose]: vi.fn() });
     send.mockResolvedValue({ id: 'run', wait, usage: undefined });

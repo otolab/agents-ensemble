@@ -90,6 +90,27 @@ function createDeferred<T>(): {
 }
 
 describe('WorkerRuntime', () => {
+  it('rejects new work and start after the session gate, retaining attaching instruction counts', async () => {
+    const inbox = new ConductorInbox();
+    const connected = createDeferred<AcpBridge>();
+    let closing = false;
+    const runtime = new WorkerRuntime({ inbox, connectAcp: () => connected.promise, isClosing: () => closing });
+    const params = { name: 'ping-1', kind: 'ping', issueUrl: TEST_WORKTREE.issue.url,
+      worktree: TEST_WORKTREE, sessionState: { workers: [{ name: 'ping-1', kind: 'ping' }], kinds: ['ping'] } };
+    runtime.start(params, { lazy: true });
+    expect(runtime.sendWorkerMessage('ping-1', 'first secret').status).toBe('sent');
+    expect(runtime.sendWorkerMessage('ping-1', 'second secret').status).toBe('queued');
+    closing = true;
+    expect(runtime.sendWorkerMessage('ping-1', 'rejected').status).toBe('error');
+    expect(() => runtime.start({ ...params, name: 'new-worker' })).toThrow('shutdown');
+    expect(runtime.pendingInstructionCounts()).toEqual({ resident: 0, attaching: 2 });
+    // The existing force path reports an in-flight attach as unconfirmed.
+    const shutdown = expect(runtime.shutdown({ force: true })).rejects.toThrow('Worker ACP shutdown failed');
+    connected.resolve(createMockBridge(vi.fn().mockResolvedValue(undefined)));
+    await shutdown;
+    await runtime.waitForIdle();
+  });
+
   it('keeps a restarted worker unaffected by an old attempt diagnostic', async () => {
     const inbox = new ConductorInbox();
     const failures: string[] = [];

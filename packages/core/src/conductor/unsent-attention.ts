@@ -10,6 +10,7 @@ export interface UnsentAttentionSummary {
   outcome: 'not-sent';
   location: 'process-memory';
   eventCount: number;
+  operatorInputCount: number;
   frozenBatchId?: string;
 }
 
@@ -33,6 +34,7 @@ export function retainUnsentAttention(input: {
     outcome: 'not-sent',
     location: 'process-memory',
     eventCount: input.references.length,
+    operatorInputCount: input.inputTexts.length,
     ...(input.frozenBatchId ? { frozenBatchId: input.frozenBatchId } : {}),
   };
   retained.set(summary.id, { summary, references: [...input.references], inputTexts: [...input.inputTexts] });

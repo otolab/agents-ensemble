@@ -55,6 +55,8 @@ export interface WorkerSessionOptions {
   /** integration の共有 bridge 注入時は false（既定 true）。 */
   ownsWorkerAcpConnections?: boolean;
   permissionPipeline?: PermissionPipeline;
+  /** Internal session admission barrier shared with the runtime. */
+  isClosing?: () => boolean;
   decidePermission?: (
     request: PermissionRequest,
     workerId: string,
@@ -112,6 +114,7 @@ export class WorkerSession {
 
     this.runtime = new WorkerRuntime({
       inbox: this.inbox,
+      isClosing: options.isClosing,
       ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}),
       ...(options.userInstructions
         ? { userInstructions: options.userInstructions }

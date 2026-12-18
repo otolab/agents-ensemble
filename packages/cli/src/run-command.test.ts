@@ -70,6 +70,7 @@ describe('run-command', () => {
       issueUrl: 'workspace://smoke',
       workerWorktreeMode: 'in_repo',
       disableGitHubMonitor: true,
+      useTui: false,
       profile: expect.objectContaining({
         workers: expect.arrayContaining([
           expect.objectContaining({ kind: 'explore' }),

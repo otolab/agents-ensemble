@@ -1,5 +1,5 @@
-import Ensemble.ThreadDialogue.Read
-import Ensemble.ThreadDialogue.Examples
+import OperatorAgent.ThreadDialogue.Read
+import OperatorAgent.ThreadDialogue.Examples
 
 /-! # 同期書込みの上部 slice（#1205）
 
@@ -7,7 +7,7 @@ import Ensemble.ThreadDialogue.Examples
 観測は外部前提であり物理 I/O の証明ではない。選択・通知や既読の他 slice との合成、
 route / recordUnknown の実行層対応、下部への refinement は未証明。
 -/
-namespace Ensemble.Flow.ThreadDialogue.Sync
+namespace OperatorAgent.ThreadDialogue.Sync
 
 /-- 同期保存の上部 slice が扱う四種のスレッド操作。 -/
 inductive Action where
@@ -91,4 +91,4 @@ example : Step Examples.initial appendAction false .persistenceFailed Examples.i
 #print axioms stoppedKeepsView
 #print axioms appendImmediatelyReadable
 
-end Ensemble.Flow.ThreadDialogue.Sync
+end OperatorAgent.ThreadDialogue.Sync

@@ -30,6 +30,7 @@ import { selectSessionDisplayBackend } from './display/select-session-display-ba
 import { createHarnessSink, createObservationSink } from './session-sinks.js';
 import { createIssueSessionTuiHost } from './tui/create-issue-session-tui-host.js';
 import { readCliPackageVersion } from './cli-version.js';
+import { closingExitCode } from './closing-summary.js';
 import {
   normalizeInitialOperatorMessage,
   resolveInitialOperatorMessage,
@@ -79,9 +80,9 @@ export interface RunCommandDeps {
 }
 
 export function runCommandExitCode(
-  result: Pick<ConductorSessionResult, 'stopReason'>,
+  result: Pick<ConductorSessionResult, 'stopReason'> & Partial<Pick<ConductorSessionResult, 'closing'>>,
 ): number {
-  return result.stopReason === 'error' ? 2 : 0;
+  return closingExitCode(result);
 }
 
 export function resolveRunSessionMaxTurns(
@@ -294,6 +295,7 @@ async function executeRunCommandWithGate(
         ? { reasoning: conductorReasoning }
         : {}),
       maxTurns,
+      useTui,
       workerWorktreeMode: 'in_repo',
       ...(options.worktree !== undefined
         ? { workspaceWorktreeOverride: parseWorktreeMode(options.worktree) }
