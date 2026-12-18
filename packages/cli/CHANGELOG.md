@@ -1,5 +1,20 @@
 # @agents-ensemble/cli
 
+## 0.30.0
+
+### Minor Changes
+
+- 6c7f64b: conductor の再接続後は保持した元の入力を再試行し、二重停止となっていた `/recovery continue` と関連 API を削除する。`/recovery list`・`show`・`clear` は引き続き利用できる。
+
+### Patch Changes
+
+- add4b91: Pi の cached-auth で、指定した TTL をキャッシュ再利用の上限として扱い、未指定時は JWT の有効期限を基準にする。
+- Updated dependencies [6c7f64b]
+- Updated dependencies [bce7a76]
+- Updated dependencies [cf6286a]
+  - @agents-ensemble/core@0.30.0
+  - @agents-ensemble/operator-agent@0.9.13
+
 ## 0.29.12
 
 ### Patch Changes

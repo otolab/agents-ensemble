@@ -1,5 +1,16 @@
 # @agents-ensemble/core
 
+## 0.30.0
+
+### Minor Changes
+
+- 6c7f64b: conductor の再接続後は保持した元の入力を再試行し、二重停止となっていた `/recovery continue` と関連 API を削除する。`/recovery list`・`show`・`clear` は引き続き利用できる。
+
+### Patch Changes
+
+- bce7a76: Accumulate explicit session permissions from conductor dispatches for builtin Pi worker model judgment, with nonblocking fallback when updates are unavailable.
+- cf6286a: Keep the retained conversation below the effective Pi compaction token target, including when a recent tool result is unusually large.
+
 ## 0.29.12
 
 ### Patch Changes
