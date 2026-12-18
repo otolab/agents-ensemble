@@ -155,7 +155,11 @@ export async function runTtyConversation(options: {
   let recoveryCapacityNoticeSent = false;
   // The queue's provisional commit retains these exact user references while
   // an incomplete send is reconnected and retried; snapshots are not input.
-  let retryUser: { batch: OperatorDispatchBatch; commit: ReturnType<typeof beginProvisionalUserCommit> } | undefined;
+  let retryUser: {
+    batch: OperatorDispatchBatch;
+    commit: ReturnType<typeof beginProvisionalUserCommit>;
+    previous?: { attemptId: string; outcome: 'failed' | 'unknown' };
+  } | undefined;
   let shownHoldStatus = formatReportHoldStatus(options.dispatchQueue);
   const stopping = new Promise<void>((resolve) => {
     stop = resolve;
@@ -615,9 +619,13 @@ export async function runTtyConversation(options: {
           assertConductorDispatchValue(lease.payload);
           if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before send.');
           if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
-          const prompt = options.backend === 'cursor' && !cursorBootstrapComplete
-            ? `${options.systemPrompt}\n\n## User message\n\n${batch.payload ?? formatOperatorDispatchBatch(batch.events)}`
-            : batch.payload ?? formatOperatorDispatchBatch(batch.events);
+          const replayNotice = retryingUser?.previous
+            ? `## 再接続後の復旧（harness）\n\n先行 attempt ${retryingUser.previous.attemptId} の送信結果は${retryingUser.previous.outcome === 'failed' ? '失敗' : '不明'}です。同じ batch を復旧送信しています。\n\n`
+            : '';
+          const body = batch.payload ?? formatOperatorDispatchBatch(batch.events);
+          const prompt = replayNotice + (options.backend === 'cursor' && !cursorBootstrapComplete
+            ? `${options.systemPrompt}\n\n## User message\n\n${body}`
+            : body);
           setStatus('処理中');
           writeChannelLine('harness', 'operator: 処理中');
           // Synchronous callbacks above may have changed the shared values.
@@ -625,8 +633,8 @@ export async function runTtyConversation(options: {
           if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before send.');
           if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
           const currentMessage = batch.payload ?? formatOperatorDispatchBatch(batch.events);
-          const currentPrompt = options.backend === 'cursor' && !cursorBootstrapComplete
-            ? `${options.systemPrompt}\n\n## User message\n\n${currentMessage}` : currentMessage;
+          const currentPrompt = replayNotice + (options.backend === 'cursor' && !cursorBootstrapComplete
+            ? `${options.systemPrompt}\n\n## User message\n\n${currentMessage}` : currentMessage);
           if (prompt !== currentPrompt) throw new Error('Dispatch content changed after prompt preparation.');
           const currentInputs = batch.events.flatMap(event => event.type === 'user' ? [event.text] : []);
           if (currentInputs.length !== operatorInputTexts.length || currentInputs.some((value, i) => value !== operatorInputTexts[i])) {
@@ -648,7 +656,7 @@ export async function runTtyConversation(options: {
             reportIds: events.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []),
             eventTypes: events.map(event => event.type === 'user' ? 'operator.message' : `watch.${event.reportType}`),
           };
-          if (provisionalUser) retryUser = { batch, commit: provisionalUser };
+          if (provisionalUser) retryUser = { batch, commit: provisionalUser, ...(retryingUser?.previous ? { previous: retryingUser.previous } : {}) };
           return value;
         } catch {
           agentSendInFlight = false;
@@ -884,6 +892,9 @@ export async function runTtyConversation(options: {
           throw operatorPostSendFailure(result, 'Operator send completed and committed report IDs were acknowledged, but payload/identity validation or notification failed; stop and inspect before resuming.', notificationError ?? settled.settlementIssue);
         }
       } else {
+        if (selectedWasUser && retryUser?.batch === batch && settled.outcome !== 'completed') {
+          retryUser = { ...retryUser, previous: { attemptId: lease.attemptId, outcome: settled.outcome } };
+        }
         const ownedCommitFailure = settled.settlementIssue === 'recovery-commit-failed' &&
           settled.recoveryLocation !== undefined &&
           (selectedWasUser ? retryUser?.batch === batch : !identityInvalid);

@@ -683,7 +683,6 @@ describe('runOperatorAgent', () => {
       await status('reconnecting');
       resolveAutomatic();
       await status('待機中');
-      input.write('/recovery continue\r');
       input.write('again\r');
       await vi.waitFor(() => expect(output.capturedText()).toContain('status=send_rejected'));
       await status('待機中');

@@ -204,23 +204,17 @@ describe('runIssueSession', () => {
     expect(result.lastError?.message).toBe('Model Blocked');
   });
 
-  it('waits for explicit recovery confirmation before dispatching later input', async () => {
-    mockSend
-      .mockResolvedValueOnce({
-        runId: 'run-1',
-        status: 'error',
-        error: { message: 'Model Blocked' },
-      })
-      .mockResolvedValueOnce({
-        runId: 'run-2',
-        status: 'finished',
-        result: 'recovered',
-      });
-
-    const operator = createTestOperatorInputBinding(
-      () => 'retry with another model',
-      { submitOnBind: false },
-    );
+  it('reconnects after an incomplete no-batch initial send and includes bootstrap with the next input', async () => {
+    mockSend.mockResolvedValueOnce({ runId: 'run-1', status: 'error', error: { message: 'Model Blocked' } });
+    const resumedSend = vi.fn().mockResolvedValue({ runId: 'run-2', status: 'finished', result: 'recovered' });
+    let releaseResume!: () => void;
+    const resumeGate = new Promise<void>(resolve => { releaseResume = resolve; });
+    const resume = vi.fn(async () => {
+      await resumeGate;
+      return { agentId: 'agent-test', send: resumedSend, close: vi.fn(), getUsage: createMockConductorGetUsage() };
+    });
+    mockCreateCursorSdkConductorAgentFactory.mockReturnValue({ create: mockCreate, resume });
+    const shutdown = new AbortController();
     let bindingApi: OperatorInputBindingApi | undefined;
     const sessionPromise = runIssueSession({
       issueUrl: TEST_ISSUE.url,
@@ -229,23 +223,38 @@ describe('runIssueSession', () => {
       permissionPipeline: new PermissionPipeline({}),
       continueOnConductorError: true,
       operatorCanInspectRecovery: true,
-      bindOperatorInput: (api) => {
-        bindingApi = api;
-        operator.bindOperatorInput(api);
-      },
+      shutdownSignal: shutdown.signal,
+      bindOperatorInput: api => { bindingApi = api; },
     });
-
-    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
-    expect(operator.trySubmit()).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(mockSend).toHaveBeenCalledOnce();
-    expect(bindingApi?.continueAfterRecovery?.()).toBe(true);
-
-    const result = await sessionPromise;
-    expect(mockSend).toHaveBeenCalledTimes(2);
-    expect(String(mockSend.mock.calls[1]![0])).toContain('retry with another model');
-    expect(result.stopReason).toBe('completed');
-    expect(result.lastResult).toBe('recovered');
+    try {
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(bindingApi?.getCursorBootstrapStatus?.()).toBe('incomplete'));
+      expect(bindingApi!.submit('retry with another model')).toBe(true);
+      await vi.waitFor(() => expect(bindingApi!.getContext().queuedMessages?.map(item => item.text)).toContain('retry with another model'));
+      expect(mockSend).toHaveBeenCalledOnce();
+      expect(resumedSend).not.toHaveBeenCalled();
+      expect(bindingApi!.submit('/reconnect')).toBe(true);
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce());
+      expect(mockSend).toHaveBeenCalledOnce();
+      expect(resumedSend).not.toHaveBeenCalled();
+      expect(bindingApi!.listRecoverySnapshots?.()).toEqual([]);
+      releaseResume();
+      await vi.waitFor(() => expect(resumedSend).toHaveBeenCalledOnce());
+      const initialPrompt = String(mockSend.mock.calls[0]![0]);
+      const prompt = String(resumedSend.mock.calls[0]![0]);
+      expect(initialPrompt).toContain('Test issue body for conductor.');
+      expect(prompt).toContain(initialPrompt);
+      expect(prompt).toContain('## 今回のセッションイベント');
+      expect(prompt).toContain('retry with another model');
+      expect(prompt.match(/Test issue body for conductor\./gu)).toHaveLength(1);
+      const result = await sessionPromise;
+      expect(result.stopReason).toBe('completed');
+      expect(result.lastResult).toBe('recovered');
+    } finally {
+      releaseResume();
+      shutdown.abort();
+      await sessionPromise;
+    }
   });
 
   it('stops on conductor error when continueOnConductorError is false', async () => {

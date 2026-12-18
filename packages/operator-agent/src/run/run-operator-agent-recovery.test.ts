@@ -332,7 +332,9 @@ describe('runOperatorAgent', () => {
       expect(sentPrompts[0]).toContain('## User message');
       expect(sentPrompts[0]).toContain(authoredInput);
       await vi.waitFor(() => expect(automaticResumeSend).toHaveBeenCalledOnce());
-      expect(sentPrompts[1]).toBe(sentPrompts[0]);
+      expect(sentPrompts[1]).toContain('## 再接続後の復旧（harness）');
+      expect(sentPrompts[1]).toContain('送信結果は不明');
+      expect(sentPrompts[1]).toContain(sentPrompts[0]);
       expect(stdout.capturedText()).toContain('source=automatic');
 
       input.write('/recovery list\n');
@@ -601,7 +603,9 @@ describe('runOperatorAgent', () => {
       await reportAcknowledged;
       expect(resumedSend).toHaveBeenCalledTimes(3);
       expect(sentPrompts).toHaveLength(4);
-      expect(sentPrompts[1]).toBe(sentPrompts[0]);
+      expect(sentPrompts[1]).toContain('## 再接続後の復旧（harness）');
+      expect(sentPrompts[1]).toContain('送信結果は不明');
+      expect(sentPrompts[1]).toContain(sentPrompts[0]);
       expect(sentPrompts[1]).toContain(failedInput);
       expect(sentPrompts[1]).not.toContain(followupInput);
       expect(sentPrompts[2]).toContain(followupInput);

@@ -49,13 +49,68 @@ describe('runTtyConversation reservation', () => {
       releaseReconnect();
       await vi.waitFor(() => expect(retried).toHaveBeenCalledTimes(2));
       expect(reconnect).toHaveBeenCalledOnce();
-      expect(retried.mock.calls[0]![0]).toBe(first.mock.calls[0]![0]);
+      expect(retried.mock.calls[0]![0]).toContain('## 再接続後の復旧（harness）');
+      expect(retried.mock.calls[0]![0]).toContain('送信結果は不明');
+      expect(retried.mock.calls[0]![0]).toContain(first.mock.calls[0]![0]);
       expect(retried.mock.calls[1]![0]).toContain('later');
       expect(retried.mock.calls[1]![0]).not.toContain('original');
       expect(beginSend.mock.calls[0]![0].batch.events[0]).toBe(original);
       expect(beginSend.mock.calls[1]![0].batch.events[0]).toBe(original);
       input.write('/exit\n'); await conversation;
     } finally { releaseReconnect(); watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('uses only the latest failed or unknown result as a prefix on repeated retries', async () => {
+    const queue = createOperatorDispatchQueue();
+    queue.enqueueUser('original retry text');
+    const original = queue.selectBatch({ continuationConsumed: false })!.events[0];
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const beginSend = vi.spyOn(lifecycle, 'beginSend');
+    const inbox = new ConductorRecoveryInbox();
+    const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const root = await mkdtemp(join(tmpdir(), 'operator-retry-notice-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot: root, dispatchQueue: queue, autoDiscoverSessions: false });
+    const first = vi.fn(async (_prompt: string) => ({ runId: 'first', status: 'error' as const, failureOutcome: 'failed' as const, error: { code: 'auth', message: 'auth failed' } }));
+    const second = vi.fn(async (_prompt: string) => { throw new Error('provider outcome unknown'); });
+    const third = vi.fn(async (_prompt: string) => ({ runId: 'done', status: 'completed' as const, result: 'done' }));
+    const resume = vi.fn()
+      .mockResolvedValueOnce(createFakeAgent({ send: second }))
+      .mockResolvedValueOnce(createFakeAgent({ send: third }));
+    const previousExitCode = process.exitCode;
+    const conversation = runTtyConversation({
+      agentHandle: { conductor: createFakeAgent({ send: first }), factory: { create: vi.fn(), resume }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+      backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+      ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+      piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+      operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+    });
+    try {
+      await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
+      expect(queue.enqueueUser('later retry input')).toBe(true);
+      await vi.waitFor(() => expect(lifecycle.agentStatus).toBe('failed'));
+      input.write('/reconnect\n');
+      await vi.waitFor(() => expect(third).toHaveBeenCalledTimes(2));
+      const firstPrompt = first.mock.calls[0]![0];
+      const secondPrompt = second.mock.calls[0]![0];
+      const thirdPrompt = third.mock.calls[0]![0];
+      expect(secondPrompt).toContain('先行 attempt 1 の送信結果は失敗');
+      expect(secondPrompt.endsWith(firstPrompt)).toBe(true);
+      expect(thirdPrompt).toContain('先行 attempt 3 の送信結果は不明');
+      expect(thirdPrompt.endsWith(firstPrompt)).toBe(true);
+      expect(thirdPrompt.match(/## 再接続後の復旧（harness）/gu)).toHaveLength(1);
+      expect(thirdPrompt).not.toContain('送信結果は失敗');
+      expect(third.mock.calls[1]![0]).toContain('later retry input');
+      expect(third.mock.calls[1]![0]).not.toContain('original retry text');
+      for (const index of [0, 1, 2]) expect(beginSend.mock.calls[index]![0].batch.events[0]).toBe(original);
+    } finally {
+      input.write('\u0003');
+      try { await conversation; }
+      finally {
+        process.exitCode = previousExitCode;
+        watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(root, { recursive: true, force: true });
+      }
+    }
   });
 
   it('marks every committed user occurrence before entering send and ignores a late result after stop', async () => {
