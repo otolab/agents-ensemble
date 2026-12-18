@@ -71,6 +71,7 @@ import {
   autonomousTurnsAfterConductorBatch,
   allowIdleOperatorMessages,
   buildIssueLoopStopInput,
+  canDispatchConductorSend,
   decideIssueLoopDriver,
   isMaxTurnsLimited,
   type IssueLoopStopInput,
@@ -205,6 +206,8 @@ export interface ConductorSessionDriverOptions {
     snapshot?: ConductorRecoverySnapshotSummary;
   }) => void;
   onRecoveryCapacityBlocked?: () => void;
+  /** Observational only: a retained batch is blocked by the autonomous turn policy. */
+  onRecoveryTurnBlocked?: (input: { batchId: string; stopped: boolean }) => void;
   /** Observational only: the batch remains owned by the lifecycle. */
   onRetainedNormalBatch?: (input: { batchId: string; attemptId: string; snapshotLocation: 'not-installed' | 'installed' | 'indeterminate' }) => void;
 }
@@ -681,6 +684,8 @@ export async function runConductorSessionDriver(
       lastSendResult = result;
       if (interruptedResults.has(result)) { interruptedResults.delete(result); continue; }
       if (recoveredResults.has(result)) { recoveredResults.delete(result); continue; }
+      // A retained recovery must be evaluated before the idle stop policy.
+      if (lifecycle.normalRecovery()) continue;
 
       const loopState = buildIssueLoopStopInput({
         autonomousTurns,
@@ -714,7 +719,7 @@ export async function runConductorSessionDriver(
       break;
     }
 
-    let dispatchResult: DispatchBatchResult | undefined;
+    let dispatchResult: DispatchBatchResult | 'loop-stopped' | undefined;
     try {
       dispatchResult = await waitForDispatchBatch({
         eventQueue: options.eventQueue,
@@ -730,6 +735,14 @@ export async function runConductorSessionDriver(
         onDispatchHoldChanged: options.onDispatchHoldChanged,
         onOperatorQueueChanged: options.onOperatorQueueChanged,
         onRecoveryCapacityBlocked: options.onRecoveryCapacityBlocked,
+        onRecoveryTurnBlocked: options.onRecoveryTurnBlocked,
+        shouldBreakForTurnBlocked: () => shouldBreakAfterLoopState(buildIssueLoopStopInput({
+          autonomousTurns, maxTurns: options.maxTurns, lastSendResult,
+          dispatchesThisTurn: lastDispatchesThisTurn, workerSession: options.workerSession,
+          permissionPipeline: options.permissionPipeline, openQuestions: options.openQuestions,
+          continueOnConductorError: options.continueOnConductorError,
+          stopOnUnansweredInput: options.stopOnUnansweredInput,
+        }), 'idle'),
         onInvalidReservationSelection: ({ events, inputTexts, fromHeldEvents }) => {
           const summary = retainUnsentAttention({ workflow: 'issue', references: events, inputTexts, reason: 'invalid-boundary-before-send' });
           const rejection = new Error(`Conductor batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore it.`);
@@ -761,6 +774,7 @@ export async function runConductorSessionDriver(
       throw error;
     }
 
+    if (dispatchResult === 'loop-stopped') break;
     if (!dispatchResult) {
       continue;
     }
@@ -1230,11 +1244,14 @@ async function waitForDispatchBatch(input: {
   onDispatchHoldChanged?: (change: DispatchHoldChange) => void;
   onOperatorQueueChanged?: () => void;
   onRecoveryCapacityBlocked?: () => void;
+  onRecoveryTurnBlocked?: (input: { batchId: string; stopped: boolean }) => void;
+  shouldBreakForTurnBlocked: () => Promise<boolean>;
   onInvalidReservationSelection: (input: { events: ConductorSessionEvent[]; inputTexts: string[]; fromHeldEvents: boolean }) => void;
   isPermissionPending?: (requestId: string) => boolean;
   canDispatchIdleOperatorMessage: () => boolean;
-}): Promise<DispatchBatchResult | undefined> {
+}): Promise<DispatchBatchResult | 'loop-stopped' | undefined> {
   let capacityNoticeSent = false;
+  let turnNoticeBatchId: string | undefined;
   for (;;) {
     if (!input.lifecycle.canDispatch) {
       const queuedReconnects = input.eventQueue
@@ -1338,7 +1355,10 @@ async function waitForDispatchBatch(input: {
       };
     };
 
-    const recovery = input.lifecycle.normalRecovery();
+    const oldestRecovery = input.lifecycle.normalRecovery();
+    const recovery = input.lifecycle.normalRecovery(members => members.every(event =>
+      canDispatchConductorSend(event, input.autonomousTurns, input.maxTurns)));
+    const turnBlocked = oldestRecovery !== undefined && recovery === undefined;
     if (recovery && (!input.dispatchHoldState.dispatchHold || recovery.holdClass !== 'ordinary')) {
       const dispatch = prepareDispatch({ events: [...recovery.members], sourceKey: recovery.sourceKey, recoveryBatchId: recovery.batchId });
       if (dispatch) return dispatch;
@@ -1358,6 +1378,38 @@ async function waitForDispatchBatch(input: {
       continue;
     }
 
+    if (turnBlocked) {
+      // Subscribe before the asynchronous stop check so arrivals during an
+      // inbox drain cannot be missed. Re-select if anything changed.
+      const cancelWait = new AbortController();
+      let changed = false;
+      const change = waitForDispatchChange({ ...input, signal: AbortSignal.any([input.signal, cancelWait.signal]) })
+        .then(() => { changed = true; return undefined; }, error =>
+          cancelWait.signal.aborted && !input.signal.aborted ? undefined : error);
+      try {
+        const stopped = await input.shouldBreakForTurnBlocked();
+        if (input.signal.aborted) throw new DOMException('Conductor dispatch wait aborted', 'AbortError');
+        if (changed) continue;
+        if (stopped) {
+          // The loop stop decision is committed before reporting it.
+          input.onRecoveryTurnBlocked?.({ batchId: oldestRecovery.batchId, stopped: true });
+          return 'loop-stopped';
+        }
+        if (turnNoticeBatchId !== oldestRecovery.batchId) {
+          turnNoticeBatchId = oldestRecovery.batchId;
+          input.onRecoveryTurnBlocked?.({ batchId: oldestRecovery.batchId, stopped: false });
+        }
+        // The waiting observer may synchronously enqueue another eligible event.
+        await Promise.resolve();
+        if (changed) continue;
+        const error = await change;
+        if (error !== undefined) throw error;
+      } finally {
+        cancelWait.abort();
+        await change;
+      }
+      continue;
+    }
     await waitForDispatchChange(input);
   }
 }

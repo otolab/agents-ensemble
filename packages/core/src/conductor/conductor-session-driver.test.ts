@@ -7,6 +7,8 @@ import type { ConductorAgentHandle } from './conductor-send-reconnect.js';
 import type { CursorBootstrapState } from './cursor-bootstrap-state.js';
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
+import { formatRecoveryTurnBlockedWarning } from './recovery-turn-notice.js';
+import type { ConductorCoreState } from './transition-core/index.js';
 import { enqueueOperatorMessage } from './submit-operator-input.js';
 import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSessionDriver, type ConductorDispatchPayload } from './conductor-session-driver.js';
@@ -132,6 +134,260 @@ describe('runConductorSessionDriver', () => {
   afterEach(() => {
     mockResume.mockReset();
     mockCreate.mockReset();
+  });
+
+  it('holds a recovered worker at max turns while eligible permission and operator input proceed', async () => {
+    const queue = new SessionEventQueue();
+    const worker: SessionEvent = { type: 'worker.completed', result: { name: 'worker', acpSessionId: 'session-1', status: 'finished', result: 'original worker body' } };
+    const later: SessionEvent = { type: 'worker.completed', result: { name: 'later', acpSessionId: 'session-2', status: 'finished', result: 'later worker body' } };
+    queue.enqueue(worker);
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const openQuestions = new OpenQuestionRegistry();
+    const pipeline = new PermissionPipeline({});
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValue({ runId: 'first', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const resumedSend = vi.fn().mockResolvedValue({ runId: 'next', status: 'finished', result: 'ok' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValue({ agentId: 'agent-1', send: resumedSend, close: vi.fn() });
+    const blocked = vi.fn();
+    const dispatched = vi.fn();
+    const driver = runConductorSessionDriver({ ...createDriverOptions({ eventQueue: queue, conductor: original, openQuestions, permissionPipeline: pipeline, maxTurns: 1 }),
+      skipInitialSend: true, continueOnConductorError: true, continueAfterIssueLoopStop: true,
+      dispatchLifecycle: lifecycle, shutdownSignal: shutdown.signal, onRecoveryTurnBlocked: blocked, onOperatorDispatched: dispatched });
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith({ batchId: 'normal-1', stopped: false }));
+      expect(openQuestions.listOpen().some(q => q.source === 'max_turns')).toBe(true);
+      expect(lifecycle.agentStatus).toBe('unknown');
+      const recovery = lifecycle.normalRecovery()!;
+      expect(recovery.batchId).toBe('normal-1');
+      expect(recovery.members).toEqual([worker]);
+      expect(lifecycle.originalMember(recovery.members[0]!)).toBe(worker);
+      expect(resumedSend).not.toHaveBeenCalled();
+      queue.enqueue(later);
+      const permission = createPendingPermissionEvent(pipeline, 'permission-at-limit');
+      queue.enqueue(permission);
+      await vi.waitFor(() => expect(resumedSend).toHaveBeenCalledTimes(1));
+      expect(String(resumedSend.mock.calls[0]![0])).toContain('permission.pending');
+      expect(lifecycle.normalRecovery()?.batchId).toBe('normal-1');
+      expect(queue.snapshot()).toContain(later);
+      queue.enqueue({ type: 'operator.message', text: 'continue after limit', delivery: 'next' });
+      await vi.waitFor(() => expect(resumedSend).toHaveBeenCalledTimes(3));
+      expect(String(resumedSend.mock.calls[1]![0])).toContain('continue after limit');
+      expect(String(resumedSend.mock.calls[2]![0])).toContain('original worker body');
+      expect(String(resumedSend.mock.calls[2]![0])).not.toContain('later worker body');
+      expect(dispatched.mock.calls[3]![0][0]).toBe(recovery.members[0]);
+      expect(queue.snapshot()).toContain(later);
+    } finally { shutdown.abort(); await driver; }
+  });
+
+  it('retries an eligible permission after its automatic reconnect while an older worker is turn-blocked', async () => {
+    const queue = new SessionEventQueue();
+    const worker: SessionEvent = { type: 'worker.completed', result: { name: 'worker', acpSessionId: 'session-1', status: 'finished', result: 'original worker' } };
+    queue.enqueue(worker);
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const pipeline = new PermissionPipeline({});
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValue({ runId: 'worker-failed', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const permissionSend = vi.fn().mockResolvedValue({ runId: 'permission-failed', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const retryResult = deferred<{ runId: string; status: 'finished' }>();
+    const permissionRetry = vi.fn().mockImplementationOnce(() => retryResult.promise)
+      .mockResolvedValue({ runId: 'later', status: 'finished' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValueOnce({ agentId: 'agent-1', send: permissionSend, close: vi.fn() })
+      .mockResolvedValueOnce({ agentId: 'agent-1', send: permissionRetry, close: vi.fn() });
+    const blocked = vi.fn();
+    const matchingApplied = deferred<void>();
+    const automaticReconnectSucceeded = lifecycle.automaticReconnectSucceeded.bind(lifecycle);
+    let matchingState: ConductorCoreState | undefined;
+    const applied = vi.spyOn(lifecycle, 'automaticReconnectSucceeded').mockImplementation(correlation => {
+      automaticReconnectSucceeded(correlation);
+      if (correlation.batchId === 'normal-2') {
+        matchingState = (lifecycle as unknown as { coreState: ConductorCoreState }).coreState;
+        matchingApplied.resolve();
+      }
+    });
+    const begin = vi.spyOn(lifecycle, 'beginNormalSend');
+    const dispatched = vi.fn();
+    const options = createDriverOptions({ eventQueue: queue, conductor: original, permissionPipeline: pipeline, maxTurns: 1 });
+    const driver = runConductorSessionDriver({ ...options,
+      skipInitialSend: true, continueOnConductorError: true, continueAfterIssueLoopStop: true,
+      dispatchLifecycle: lifecycle, shutdownSignal: shutdown.signal, onRecoveryTurnBlocked: blocked, onOperatorDispatched: dispatched });
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalled());
+      const later: SessionEvent = { type: 'worker.completed', result: { name: 'later', acpSessionId: 'session-2', status: 'finished', result: 'later worker' } };
+      queue.enqueue(later);
+      const permission = createPendingPermissionEvent(pipeline, 'permission-retry');
+      queue.enqueue(permission);
+      await matchingApplied.promise;
+      expect(applied.mock.calls[1]![0]).toEqual({ batchId: 'normal-2', attemptId: '2', generation: 1 });
+      const state = matchingState!;
+      expect(state.agentStatus).toBe('unknown');
+      expect(state.durableInbox.stopGates).toEqual([]);
+      expect(state.durableInbox.batches.map(batch => [batch.id, batch.status, batch.lastAttemptId, batch.restartRecoveryAvailable])).toEqual([
+        ['normal-1', 'deliveryUnknown', '1', true], ['normal-2', 'deliveryUnknown', '2', true],
+      ]);
+      const workerBudget = state.durableInbox.budget.find(entry => entry.batch.id === 'normal-1')?.value;
+      const workerGeneration = state.durableInbox.generations.find(entry => entry.batch.id === 'normal-1')?.value;
+      await vi.waitFor(() => expect(permissionRetry).toHaveBeenCalledOnce());
+      const current = (lifecycle as unknown as { coreState: ConductorCoreState }).coreState;
+      expect(current.durableInbox.budget.find(entry => entry.batch.id === 'normal-1')?.value).toBe(workerBudget);
+      expect(current.durableInbox.generations.find(entry => entry.batch.id === 'normal-1')?.value).toBe(workerGeneration);
+      expect(begin.mock.calls[2]![4]).toBe('normal-2');
+      const retryLease = begin.mock.results[2]!.value!;
+      expect(retryLease.attemptId).not.toBe('2');
+      expect(lifecycle.normalSendCorrelation(retryLease)).toEqual({ batchId: 'normal-2', attemptId: retryLease.attemptId, generation: 1 });
+      const permissionMember = begin.mock.calls[2]![2][0]!;
+      expect(lifecycle.originalMember(permissionMember)).toBe(permission);
+      expect(String(permissionRetry.mock.calls[0]![0])).toContain('permission.pending');
+      expect(lifecycle.normalRecovery()?.batchId).toBe('normal-1');
+      expect(lifecycle.originalMember(lifecycle.normalRecovery()!.members[0]!)).toBe(worker);
+      retryResult.resolve({ runId: 'permission-retried', status: 'finished' });
+      await vi.waitFor(() => expect(lifecycle.inspectNormalBatch('normal-2', '2')).toBeUndefined());
+      expect(permissionRetry).toHaveBeenCalledTimes(1);
+      queue.enqueue({ type: 'operator.message', text: 'reset turn', delivery: 'next' });
+      await vi.waitFor(() => expect(permissionRetry).toHaveBeenCalledTimes(3));
+      expect(String(permissionRetry.mock.calls[1]![0])).toContain('reset turn');
+      expect(String(permissionRetry.mock.calls[2]![0])).toContain('original worker');
+      expect(String(permissionRetry.mock.calls[2]![0])).not.toContain('later worker');
+      expect(begin.mock.calls[4]![4]).toBe('normal-1');
+      expect(queue.snapshot()).toContain(later);
+      await vi.waitFor(() => expect(lifecycle.normalRecovery()).toBeUndefined());
+      queue.enqueue({ type: 'operator.message', text: 'reset for later', delivery: 'next' });
+      await vi.waitFor(() => expect(permissionRetry).toHaveBeenCalledTimes(5));
+      expect(String(permissionRetry.mock.calls[3]![0])).toContain('reset for later');
+      expect(String(permissionRetry.mock.calls[4]![0])).toContain('later worker');
+    } finally { retryResult.resolve({ runId: 'cleanup', status: 'finished' }); shutdown.abort(); await driver; }
+  });
+
+  it('reports a retained batch when the existing error policy stops at max turns', async () => {
+    const queue = new SessionEventQueue();
+    const worker: SessionEvent = { type: 'worker.completed', result: { name: 'worker', acpSessionId: 'session-1', status: 'finished', result: 'private worker body' } };
+    queue.enqueue(worker);
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValue({ runId: 'first', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const resumedSend = vi.fn().mockResolvedValue({ runId: 'retry', status: 'finished' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValue({ agentId: 'agent-1', send: resumedSend, close: vi.fn() });
+    const blocked = vi.fn();
+    const result = await awaitDriverWithTimeout(runConductorSessionDriver({ ...createDriverOptions({ eventQueue: queue, conductor: original, maxTurns: 1, stopOnUnansweredInput: true }),
+      skipInitialSend: true, continueOnConductorError: false, operatorCanInspectRecovery: false,
+      shutdownSignal: shutdown.signal, dispatchLifecycle: lifecycle, onRecoveryTurnBlocked: blocked }), shutdown);
+    expect(result.stopReason).toBe('error');
+    expect(blocked).toHaveBeenCalledWith({ batchId: 'normal-1', stopped: true });
+    expect(JSON.stringify(blocked.mock.calls)).not.toContain('private worker body');
+    expect(resumedSend).not.toHaveBeenCalled();
+    expect(lifecycle.agentStatus).toBe('unknown');
+    expect(lifecycle.originalMember(lifecycle.normalRecovery()!.members[0]!)).toBe(worker);
+  });
+
+  it('reports an undelivered retained batch even if the existing loop result is completed', async () => {
+    const queue = new SessionEventQueue();
+    const worker: SessionEvent = { type: 'worker.completed', result: { name: 'worker', acpSessionId: 'session-1', status: 'finished', result: 'worker' } };
+    queue.enqueue(worker);
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const pipeline = new PermissionPipeline({});
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValue({ runId: 'failed', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const resumed = vi.fn().mockResolvedValue({ runId: 'permission', status: 'finished' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValue({ agentId: 'agent-1', send: resumed, close: vi.fn() });
+    const blocked = vi.fn();
+    const driver = runConductorSessionDriver({ ...createDriverOptions({ eventQueue: queue, conductor: original, permissionPipeline: pipeline, maxTurns: 1, stopOnUnansweredInput: true }),
+      skipInitialSend: true, continueOnConductorError: true, shutdownSignal: shutdown.signal,
+      dispatchLifecycle: lifecycle, onRecoveryTurnBlocked: blocked });
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith({ batchId: 'normal-1', stopped: false }));
+      queue.enqueue(createPendingPermissionEvent(pipeline, 'completed-while-worker-held'));
+      const result = await awaitDriverWithTimeout(driver, shutdown);
+      expect(result.stopReason).toBe('completed');
+      expect(result.lastSendResult.status).toBe('finished');
+      expect(blocked).toHaveBeenLastCalledWith({ batchId: 'normal-1', stopped: true });
+      const warning = formatRecoveryTurnBlockedWarning('normal-1', true);
+      expect(warning).toContain('配達は確認されておらず');
+      expect(warning).toContain('process 終了後に保持 batch は復元されません');
+      expect(resumed).toHaveBeenCalledOnce();
+      expect(lifecycle.originalMember(lifecycle.normalRecovery()!.members[0]!)).toBe(worker);
+    } finally { shutdown.abort(); await driver; }
+  });
+
+  it('waits without spinning on an ineligible queue and retains hold through operator input', async () => {
+    const queue = new SessionEventQueue();
+    const worker: SessionEvent = { type: 'worker.completed', result: { name: 'worker', acpSessionId: 'session-1', status: 'finished', result: 'original worker' } };
+    const later: SessionEvent = { type: 'worker.completed', result: { name: 'later', acpSessionId: 'session-2', status: 'finished', result: 'held worker' } };
+    queue.enqueue(worker);
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const hold = createDispatchHoldState();
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValue({ runId: 'failed', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const resumed = vi.fn().mockResolvedValue({ runId: 'resumed', status: 'finished' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValue({ agentId: 'agent-1', send: resumed, close: vi.fn() });
+    const blocked = vi.fn();
+    let subscriptions = 0;
+    const subscribe = lifecycle.subscribe.bind(lifecycle);
+    vi.spyOn(lifecycle, 'subscribe').mockImplementation(listener => { subscriptions++; return subscribe(listener); });
+    const driver = runConductorSessionDriver({ ...createDriverOptions({ eventQueue: queue, conductor: original, maxTurns: 1 }),
+      skipInitialSend: true, continueOnConductorError: true, continueAfterIssueLoopStop: true,
+      shutdownSignal: shutdown.signal, dispatchLifecycle: lifecycle, dispatchHoldState: hold, onRecoveryTurnBlocked: blocked });
+    try {
+      await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith({ batchId: 'normal-1', stopped: false }));
+      const before = subscriptions;
+      hold.dispatchHold = true;
+      queue.enqueue(later);
+      lifecycle.wake();
+      await vi.waitFor(() => {
+        expect(visibleHeldEvents(hold)).toContain(later);
+        expect(subscriptions).toBeGreaterThan(before);
+      });
+      const waiting = subscriptions;
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(subscriptions).toBe(waiting);
+      expect(resumed).not.toHaveBeenCalled();
+      queue.enqueue({ type: 'operator.message', text: 'resume under hold', delivery: 'next' });
+      await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce());
+      expect(hold.dispatchHold).toBe(true);
+      expect(lifecycle.normalRecovery()?.batchId).toBe('normal-1');
+      hold.dispatchHold = false;
+      lifecycle.wake();
+      await vi.waitFor(() => expect(resumed).toHaveBeenCalledTimes(2));
+      expect(String(resumed.mock.calls[1]![0])).toContain('original worker');
+      expect(visibleHeldEvents(hold)).toContain(later);
+    } finally { shutdown.abort(); await driver; }
+  });
+
+  it.each([false, true])('applies the CLI-default loop policy at the turn limit with inspection=%s', async (operatorCanInspectRecovery) => {
+    const queue = new SessionEventQueue();
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const shutdown = new AbortController();
+    const first = vi.fn().mockResolvedValueOnce({ runId: 'initial', status: 'running' })
+      .mockResolvedValueOnce({ runId: 'one', status: 'running' })
+      .mockResolvedValueOnce({ runId: 'two', status: 'running' })
+      .mockResolvedValueOnce({ runId: 'three', status: 'running' })
+      .mockResolvedValueOnce({ runId: 'failed', status: 'error', error: { code: 'transport', message: 'network error' } });
+    const retry = vi.fn().mockResolvedValue({ runId: 'retry', status: 'finished' });
+    const original = { agentId: 'agent-1', send: first, close: vi.fn() } as unknown as ConductorAgent;
+    mockResume.mockResolvedValue({ agentId: 'agent-1', send: retry, close: vi.fn() });
+    const blocked = vi.fn();
+    const applied = vi.spyOn(lifecycle, 'automaticReconnectSucceeded');
+    const options = createDriverOptions({ eventQueue: queue, conductor: original, maxTurns: 5 });
+    const driver = runConductorSessionDriver({ ...options, operatorCanInspectRecovery,
+      shutdownSignal: shutdown.signal, dispatchLifecycle: lifecycle, onRecoveryTurnBlocked: blocked });
+    try {
+      await vi.waitFor(() => expect(options.onSendComplete).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 4; i++) {
+        queue.enqueue({ type: 'worker.completed', result: { name: `worker-${i}`, acpSessionId: `session-${i}`, status: 'finished', result: 'worker' } });
+        await vi.waitFor(() => expect(options.onSendComplete).toHaveBeenCalledTimes(i + 2));
+      }
+      const result = await awaitDriverWithTimeout(driver, shutdown);
+      expect(blocked).toHaveBeenCalledWith({ batchId: 'normal-5', stopped: true });
+      expect(applied).toHaveBeenCalledWith({ batchId: 'normal-5', attemptId: '5', generation: 1 });
+      expect(result.stopReason).toBe('error');
+      expect(result.lastSendResult.status).toBe('error');
+      expect(retry).not.toHaveBeenCalled();
+      expect(lifecycle.agentStatus).toBe('unknown');
+      expect(lifecycle.normalRecovery()?.batchId).toBe('normal-5');
+    } finally { shutdown.abort(); await driver; }
   });
 
   it('retries the same normal members after a correlated automatic reconnect without a TTY', async () => {

@@ -357,7 +357,7 @@ CLI の通常 TTY 経路は Ink の Operator input で、そこから送信さ�
 | `permission.stall` | dispatch（低優先度。`operator.message` / `permission.pending` を先に選択） | dispatch（permission 回復用の例外。`operator.message` / `permission.pending` の後） |
 | `github.update` | dispatch。状況把握ターンとして自律ターンを 1 消費 | enqueue のみ。dispatch しない |
 
-自律ループ稼働中（post-loop 前）も同じ経路で処理する。GitHub 更新の種類による `notifyResume` 条件分岐は持たない（#160）。
+自律ループ稼働中（post-loop 前）も同じ経路で処理する。GitHub 更新の種類による `notifyResume` 条件分岐は持たない（#160）。復旧対象の normal batch も既存 turn 条件を満たすまで保持し、通常 selector の例外を先に処理できる。実行可能な候補がないときは既存の loop 停止・継続判定に従う。停止時は、直近 send の loop 結果とは別に、未配達 batch と process 終了後の保持喪失を警告する。この共通経路は非TUI 全体の終了仕様を確定するものではない。
 
 ### `/reconnect` — conductor transport の手動再接続
 

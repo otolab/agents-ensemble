@@ -349,10 +349,15 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     this.notify();
   }
 
-  normalRecovery(): { batchId: string; sourceKey: string; members: readonly ConductorSessionEvent[]; holdClass: string } | undefined {
-    const batch = this.coreState.durableInbox.batches.find(item => item.scope === 'normal' && item.status === 'deliveryUnknown' && item.restartRecoveryAvailable);
-    if (!batch || !batch.sourceKey || !Array.isArray(batch.selectedMembers)) return undefined;
-    return { batchId: batch.id, sourceKey: batch.sourceKey, members: batch.selectedMembers as unknown as readonly ConductorSessionEvent[], holdClass: batch.holdClass };
+  normalRecovery(eligible?: (members: readonly ConductorSessionEvent[]) => boolean): { batchId: string; sourceKey: string; members: readonly ConductorSessionEvent[]; holdClass: string } | undefined {
+    for (const batch of this.coreState.durableInbox.batches) {
+      if (batch.scope !== 'normal' || batch.status !== 'deliveryUnknown' || !batch.restartRecoveryAvailable ||
+          !batch.sourceKey || !Array.isArray(batch.selectedMembers)) continue;
+      const members = batch.selectedMembers as unknown as readonly ConductorSessionEvent[];
+      if (eligible && !eligible(members)) continue;
+      return { batchId: batch.id, sourceKey: batch.sourceKey, members, holdClass: batch.holdClass };
+    }
+    return undefined;
   }
 
   /** Inspect the owning batch without changing its recovery eligibility or identity. */

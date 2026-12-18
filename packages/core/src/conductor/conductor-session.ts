@@ -144,6 +144,7 @@ import {
   runConductorSessionDriver,
   type ConductorDispatchPayload,
 } from './conductor-session-driver.js';
+import { formatRecoveryTurnBlockedWarning } from './recovery-turn-notice.js';
 import { isOperatorExitCommand } from './operator-exit.js';
 import { isOperatorCloseCommand } from './operator-close.js';
 import { isOperatorReconnectCommand } from './operator-reconnect.js';
@@ -3421,6 +3422,12 @@ async function runConductorSessionWithStartupGuard(
           message: operatorCanInspectRecovery
             ? 'recovery inbox の容量が上限に達しました。入力は queue に残して dispatch を待っています。/recovery clear <id> で空きを作るか、TTL 経過後に続行します。'
             : 'recovery inbox の容量が上限に達しました。入力を保持したまま dispatch を待っています。この実行環境では本文を確認できません。',
+        });
+      },
+      onRecoveryTurnBlocked: ({ batchId, stopped }) => {
+        sessionLogger.emit({
+          type: 'harness.warning',
+          message: formatRecoveryTurnBlockedWarning(batchId, stopped),
         });
       },
       // Isolation-only: identify receipts by reference without reading rejected values.

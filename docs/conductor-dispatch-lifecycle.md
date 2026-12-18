@@ -84,6 +84,8 @@ provisional queue removal は開始時に queue listener を通知し、finish �
 
 dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent status、batch の stop gate、worker / permission / open question の状態は別々に判定する。
 
+照合済み reconnect 後の normal recovery も、保持された全 member に既存 turn 条件を適用する。保持順のうち条件を満たす最初の batch を元の ID・member のまま選び、hold / gate / capacity を迂回しない。元 batch が上限で待つ間は通常 selector の既定例外を選べる。復旧も通常候補も選べないときは既存 idle loop policy に従い、継続なら変更通知を待ち、停止なら保持 batch が未配達で process 終了後に復元されないことを警告する。直近 send に由来する loop 結果と、保持 batch の配達は別である。TUI や本文 inspection の有無を turn 条件や停止判定に使わない（既存の capacity 判定は別）。非TUI 全体の終了仕様を新たに定めるものではない。これは Driver の局所実装であり、固定下部が復旧 batch に turn 条件を適用すると証明したものではない。
+
 fake agent と barrier により、再接続と同じ batch の復旧 send、後続 queue、hold と snapshot 所在の一部経路を検査している。接続成功後も他の gate により待つ場合がある。有限テストは実 provider の全障害、無期限の公平性や再開期限を証明しない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。
 
 ## TypeScript の関数対応
