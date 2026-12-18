@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SDKCustomTool } from '@cursor/sdk';
 import yaml from 'js-yaml';
 import { runConductorSession } from '../../src/conductor/conductor-session.js';
+import * as conductorSessionDriver from '../../src/conductor/conductor-session-driver.js';
+import { WorkerSession } from '../../src/runtime/worker-session.js';
 import {
   SessionLogger,
   type SessionLogEvent,
@@ -25,6 +27,7 @@ import { PermissionPipeline } from '../../src/permission/permission-pipeline.js'
 import type { Profile } from '../../src/profile/types.js';
 import { loadProfileFromFile } from '../../src/profile/load-profile.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
+import * as sessionResumeStoreModule from '../../src/session/session-resume-store.js';
 import {
   loadSessionResumeStore,
   saveSessionResumeStore as saveOwnedSessionResumeStore,
@@ -333,6 +336,15 @@ describe('session resume integration', () => {
     const briefPath = join(repoRoot, 'brief.md');
     await writeFile(briefPath, 'Test isolation');
     const worktreePath = join(await realpath(repoRoot), '.ensemble', 'worktrees', 'run-isolated-test');
+    const storePath = resolveEnsemblePaths({ repoRoot }).workspaceSessionResumeStorePath('isolated-test', RESUME_AGENT_ID);
+    const startWorkersOriginal = WorkerSession.prototype.startWorkers;
+    const snapshotsAtWorkerStart: unknown[] = [];
+    vi.spyOn(WorkerSession.prototype, 'startWorkers').mockImplementation(function (this: WorkerSession) {
+      if (snapshotsAtWorkerStart.length === 0) {
+        snapshotsAtWorkerStart.push(JSON.parse(readFileSync(storePath, 'utf8')));
+      }
+      return startWorkersOriginal.call(this);
+    });
     let workerWrote = false;
     const bridge = await createInProcessAcpBridge(async ({ prompt }) => {
       if (JSON.stringify(prompt).includes('edit the worktree')) {
@@ -376,13 +388,13 @@ describe('session resume integration', () => {
     };
     const options = { repoRoot, conductorCwd: repoRoot, name: 'isolated-test', maxTurns: 3 };
     expect((await executeRunCommand({ ...options, briefPath, worktree: 'isolated' }, deps)).stopReason).toBe('completed');
+    expect(snapshotsAtWorkerStart[0]).toEqual(expect.objectContaining({ workspaceWorktreeMode: 'isolated' }));
     expect(await readFile(join(worktreePath, 'tracked'), 'utf8')).toBe('dirty worktree');
     expect(await readFile(join(repoRoot, 'tracked'), 'utf8')).toBe('dirty original');
     if (!lazy) {
       expect(newSession).toHaveBeenCalledWith(worktreePath);
       expect(workerWrote).toBe(true);
     }
-    const storePath = resolveEnsemblePaths({ repoRoot }).workspaceSessionResumeStorePath('isolated-test', RESUME_AGENT_ID);
     expect((await loadSessionResumeStore(storePath))?.workspaceWorktreeMode).toBe('isolated');
     firstRun = false;
     await expect(executeRunCommand({ ...options, resume: RESUME_AGENT_ID, worktree: 'in-repo' }, deps)).rejects.toThrow(/saved mode is isolated/);
@@ -402,6 +414,62 @@ describe('session resume integration', () => {
       await expect(executeRunCommand({ ...options, resume: RESUME_AGENT_ID }, deps)).rejects.toThrow(/record is missing/);
       expect(await readFile(join(worktreePath, 'tracked'), 'utf8')).toBe('dirty worktree');
     }
+  });
+
+  it.each([false, true])('fails before starting an isolated session when the initial session store write fails (lazy=%s)', async (lazy) => {
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'user'));
+    await runGit(['init'], repoRoot);
+    await runGit(['config', 'user.email', 'test@example.com'], repoRoot);
+    await runGit(['config', 'user.name', 'test'], repoRoot);
+    await writeFile(join(repoRoot, 'tracked'), 'committed');
+    await runGit(['add', 'tracked'], repoRoot);
+    await runGit(['commit', '-m', 'initial'], repoRoot);
+    await writeFile(join(repoRoot, 'tracked'), 'dirty original');
+    const briefPath = join(repoRoot, 'brief.md');
+    await writeFile(briefPath, 'Test isolation');
+    const worktreePath = join(await realpath(repoRoot), '.ensemble', 'worktrees', 'run-save-failure');
+    const storePath = resolveEnsemblePaths({ repoRoot }).workspaceSessionResumeStorePath('save-failure', RESUME_AGENT_ID);
+    const recordPath = join(repoRoot, 'user', 'workspaces', 'save-failure', 'worktree', 'isolated.json');
+    const bridge = await createInProcessAcpBridge();
+    const newSession = vi.spyOn(bridge, 'newSession');
+    const promptSession = vi.spyOn(bridge, 'promptSession');
+    const connectAcp = vi.fn(async () => bridge);
+    const startWorkers = vi.spyOn(WorkerSession.prototype, 'startWorkers');
+    const driver = vi.spyOn(conductorSessionDriver, 'runConductorSessionDriver');
+    const save = vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore')
+      .mockRejectedValue(new Error('injected session store failure'));
+    const deps = {
+      runConductorSession: (options: Parameters<typeof runConductorSession>[0]) => runConductorSession({
+        ...options,
+        defaultAcp: IN_PROCESS_DEFAULT_ACP,
+        connectAcp,
+        ownsWorkerAcpConnections: false,
+      }),
+      loadProfile: async () => ({ profile: PING_PROFILE_BASE, profilePath: '' }),
+      loadEnsembleConfig: async () => ({ ...DEFAULT_ENSEMBLE_CONFIG, session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: lazy } }),
+      isOperatorInputInteractive: () => false,
+      isOperatorInputTty: () => false,
+      isOperatorRecoveryInspectionTty: () => false,
+      writeStderr: () => {},
+    };
+
+    await expect(executeRunCommand({ repoRoot, conductorCwd: repoRoot, name: 'save-failure', briefPath, worktree: 'isolated' }, deps))
+      .rejects.toThrow(/initial session snapshot could not be saved: injected session store failure/);
+    expect(save).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(storePath, expect.objectContaining({ workspaceWorktreeMode: 'isolated' }), expect.anything(), expect.anything());
+    expect(startWorkers).not.toHaveBeenCalled();
+    expect(driver).not.toHaveBeenCalled();
+    expect(connectAcp).not.toHaveBeenCalled();
+    expect(newSession).not.toHaveBeenCalled();
+    expect(promptSession).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await loadSessionResumeStore(storePath)).toBeUndefined();
+    expect(await readFile(join(repoRoot, 'tracked'), 'utf8')).toBe('dirty original');
+    expect(await readFile(join(worktreePath, 'tracked'), 'utf8')).toBe('committed');
+    expect(JSON.parse(await readFile(recordPath, 'utf8'))).toEqual({
+      repoRoot: await realpath(repoRoot), path: worktreePath, branch: 'ensemble/run-save-failure',
+    });
+    expect((await runGit(['worktree', 'list', '--porcelain'], repoRoot)).stdout).toContain(`worktree ${worktreePath}`);
   });
 
   it.each(['interrupted', 'error'] as const)('retains an isolated worktree on %s', async (termination) => {

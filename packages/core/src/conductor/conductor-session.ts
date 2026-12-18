@@ -2879,6 +2879,18 @@ async function runConductorSessionWithStartupGuard(
     return true;
   };
 
+  // A run's workspace mapping does not contain the session mode or conductor
+  // resume state. Persist those before workers or the driver can do any work,
+  // while the startup guard still owns cleanup if this write fails.
+  if (workspaceSession && workspaceWorktreeMode === 'isolated') {
+    try {
+      await flushSessionResumeStore();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Cannot start isolated workspace session: initial session snapshot could not be saved: ${detail}`, { cause: error });
+    }
+  }
+
   if (options.bindOperatorInput) {
     const bindingDispose = options.bindOperatorInput({
       submit: (message, submitOptions) => {

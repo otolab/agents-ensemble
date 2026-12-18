@@ -34,7 +34,7 @@ isolated の新規 branch は、Issue と同じく origin の既定 branch を f
 
 worktree と branch の対応は workspace に保存します。`--continue` / `--resume` は保存モードを引き継ぎ、指定が矛盾すれば失敗します。旧 session は in-repo として再開します。`workspace-rename` 後も元の path・branch を再利用し、旧 slug の worktree を別 workspace が勝手に採用することはありません。worktree が削除・変更されて照合できない場合は別名で作り直さず失敗します。
 
-run の isolated worktree は `/exit` を含め、いずれの終了時にも自動削除しません。不要になったら変更と branch の内容を確認したうえで利用者が管理してください。作成後に対応情報を保存できなかった場合も worktree は残ります。詳細は [ADR 0106](../adr/0106-run-isolated-worktree.md) を参照してください。
+run の isolated worktree は `/exit` を含め、いずれの終了時にも自動削除しません。不要になったら変更と branch の内容を確認したうえで利用者が管理してください。worktree 作成後に workspace の対応情報を保存できなければ起動は失敗し、worktree は残ります。対応情報とは別の session store には mode を含む初回 snapshot を保存します。これに失敗した場合も worker と conductor の作業を開始せず、worktree と対応情報を残します。開始後の通常の session store flush は引き続き best effort で、必須の更新には個別の失敗処理があります。詳細は [ADR 0106](../adr/0106-run-isolated-worktree.md) を参照してください。
 
 旧バージョンで保存された prompt 世代不明の workspace worker は、初回再開時に新しい ACP session へ一度切り替わります。旧 session と履歴は保持されますが、会話は新 session に自動継承されません。conductor が handoff を確認するまで新しい作業指示は保留されます。切替後は通常の session 再開を使います。切替の初期化に失敗した場合は旧 session の保存情報から再試行します。保存結果が不明な場合は停止し、保存された session ID と履歴を確認してから再開します。
 
