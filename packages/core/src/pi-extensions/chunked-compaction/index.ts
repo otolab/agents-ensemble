@@ -10,6 +10,7 @@ import type { CompactionStageMaxTokens } from '../../config/types.js';
 import type { ConductorCompactionEvent } from '../../conductor/conductor-agent.js';
 import { buildCompactionForkContext } from './fork-context.js';
 import { assertCompactionBranch, buildWorkStateScope, WorkStateScopeError } from './scope.js';
+import { adjustCompactionCut } from './adjust-cut.js';
 import { CompactionStageError, runCompactionStateUpdate } from './state-update.js';
 import { runCompactionSessionStage } from './session-stage.js';
 import { disposeCompactionBranchSession } from './branch-session.js';
@@ -47,8 +48,7 @@ export function createForkedWorkStateCompactionExtension(options: {
     pi.on('session_before_compact', async (event, context) => {
       pending = undefined;
       if (options.failureState) options.failureState.stages = [];
-      const { preparation } = event;
-      if (!preparation.messagesToSummarize.length && !preparation.turnPrefixMessages.length) return undefined;
+      if (!event.preparation.messagesToSummarize.length && !event.preparation.turnPrefixMessages.length) return undefined;
       try {
         const session = options.getSession();
         if (!session) throw new Error('Missing Pi session.');
@@ -56,6 +56,7 @@ export function createForkedWorkStateCompactionExtension(options: {
         const leafId = branch.at(-1)?.id;
         if (!leafId) throw new Error('Missing active branch leaf.');
         assertCompactionBranch(session, branch);
+        const preparation = adjustCompactionCut(branch, event.preparation);
         // Used only to map Pi's cut to real branch entries, not as a substitute
         // for the forked session's request pipeline.
         const fork = await buildCompactionForkContext({ session, branch, modelRegistry: context.modelRegistry, signal: event.signal, model: options.model });
@@ -94,7 +95,7 @@ export function createForkedWorkStateCompactionExtension(options: {
         assertCompactionBranch(session, branch);
         const { readFiles, modifiedFiles } = getFileLists(preparation.fileOps, previousExtensionFileLists(event));
         const projected = buildSessionProjection(branch).entries;
-        const cut = projected.findIndex(entry => entry.sourceEntry.id === preparation.firstKeptEntryId);
+        const cut = preparation.firstKeptEntryId === null ? projected.length : projected.findIndex(entry => entry.sourceEntry.id === preparation.firstKeptEntryId);
         const latestUserBeforeCut = cut >= 0
           ? projected.slice(0, cut).reverse().find(entry => entry.messages.some(message => message.role === 'user'))?.sourceEntry.id
           : undefined;
@@ -108,7 +109,10 @@ export function createForkedWorkStateCompactionExtension(options: {
         const usage = result.usages.reduce<Usage | undefined>((total, item) => combineUsage(total, item), undefined);
         pending = { summary, workReferences: { outcome: references.outcome, count: references.entries.length } };
         if (options.failureState) delete options.failureState.errorMessage;
-        return { compaction: { summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore, ...(usage ? { usage } : {}), details: { readFiles, modifiedFiles } } };
+        // Pi's extension result type requires string, but its appendCompaction
+        // accepts null and persists the new compaction's own ID for an empty tail.
+        const firstKeptEntryId = preparation.firstKeptEntryId as string;
+        return { compaction: { summary, firstKeptEntryId, tokensBefore: preparation.tokensBefore, ...(usage ? { usage } : {}), details: { readFiles, modifiedFiles } } };
       } catch (error) {
         if (!event.signal.aborted && options.failureState) {
           options.failureState.errorMessage = error instanceof CompactionStageError || error instanceof WorkStateScopeError ? error.message : 'Work-state compaction preparation failed.';

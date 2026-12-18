@@ -86,7 +86,7 @@ compaction の量とタイミングは、次の3つの値で調整できます�
 |---|---|
 | Pi `settings.json` の `compaction.reserveTokens` | context window の残り余白。Pi 標準の壁として run の途中にも適用される。ensemble は値を変換しない |
 | `compaction.thresholds.highMark` | run 終端の context がこの値を**超えた**ときに圧縮するライン |
-| `compaction.thresholds.lowMark` | Pi の `keepRecentTokens` に渡す、直近の履歴を残す目安 |
+| `compaction.thresholds.lowMark` | Pi の `keepRecentTokens` に渡す、直近の履歴を残す基準 |
 
 thresholds は conductor では `conductor.pi.compaction.thresholds`、operator-agent では `common.pi.compaction.thresholds` または `profiles.<name>.pi.compaction.thresholds` に置きます。各値は 0 以上の安全な整数で、片方だけの指定もできます。user → project、common → profile で値ごとに上書きし、解決後に `lowMark >= highMark` なら設定エラーです。両方未指定なら従来どおりです。
 
@@ -94,15 +94,15 @@ thresholds は conductor では `conductor.pi.compaction.thresholds`、operator-
 
 `highMark >= contextWindow - reserveTokens` の場合は、実効モデルと値を示す警告を出します。モデル切替や virtual model の routing 後も評価し、同じ組み合わせの警告は繰り返しません。virtual model の窓は直近の routed model、reserve は Pi と同じ selected model の設定を使います。
 
-`lowMark` は settings.json の通常 `keepRecentTokens` と `modelOverrides` 内の同項目より優先され、highMark による圧縮だけでなく、Pi の標準自動・手動 compaction にも適用されます。`reserveTokens` や model override の他の値は変えません。保持位置は Pi の cut に従うため、正確に指定 token 数だけ残る保証ではありません。`compaction.enabled: false` は ensemble の要約を Pi 標準に委譲しますが、thresholds は有効です。Pi settings の `compaction.enabled` は Pi 標準の自動圧縮を制御し、highMark からの manual API の発動とは別です。
+`lowMark` は settings.json の通常 `keepRecentTokens` と `modelOverrides` 内の同項目より優先され、highMark による圧縮だけでなく、Pi の標準自動・手動 compaction にも適用されます。`reserveTokens` や model override の他の値は変えません。ensemble の要約が実行される場合、保持原文の Pi と同じ token 見積りは、実効 `keepRecentTokens` が正ならその値未満、0 なら保持なしになります。tool call と結果を分けない境界で調整するため、残る量は指定値より少なくなることがあり、見積りと実際の token 数も一致するとは限りません。`compaction.enabled: false` は ensemble の要約を Pi 標準に委譲し、保持位置は Pi 標準に従いますが、thresholds は有効です。Pi settings の `compaction.enabled` は Pi 標準の自動圧縮を制御し、highMark からの manual API の発動とは別です。
 
 `maxWorkReferences` は checkpoint の Work References に載せる作業単位の上限です。既定は 5 件、0 は非表示で、0 以上の安全な整数を指定します。conductor は `conductor.pi.compaction.maxWorkReferences`、operator-agent は `common.pi.compaction.maxWorkReferences` および `profiles.<name>.pi.compaction.maxWorkReferences` に設定します。project / profile は対応する user / common の値を上書きします。cut より前に開始した単位から新しい順に選び、開始 entry ID と開始時の `statusLine` を載せます。これは cut 時点の最新状態ではありません。曖昧な tool call ID のため一覧を特定できないときは参照を推測せず compaction を続け、参照不能と表示します。state 診断では `disabled` / `empty` / `unavailable` / `included` と件数を区別します。それ以外の参照生成エラーは compaction の失敗として扱います。
 
 既定の有効時は、Pi の cut と直近保持を使い、前回 checkpoint と新しい履歴から Topics・最新 Continuation・明示指示を更新します。checkpoint 全体の約10,000 tokens を目安に、段ごとの出力目標を Topics 5,000、Continuation 3,000、明示指示 2,000 tokens とします。段の判定値が目標を超えたら、元入力と初回指示を保ったまま、過去の結果と縮小指示を末尾に積んで再生成します。初回を含め最大3回です。3回目も超過した場合は後続段を止め、最後の採用可能な候補を不完全 checkpoint に残します。
 
-ensemble 側の compaction 入力・state 診断と `extract_session_range` の分割予算には `gpt-tokenizer` の `o200k_base` による共通の文字列推定を使います。compaction の出力予約にはこの入力推定と Pi 既存の context margin / clamp を使い、利用可能な過去の assistant usage は Pi の基準に従って優先します。画像は Pi の既存予約を用いた概算です。provider 固有の framing・tokenizer・画像 token は一致を保証せず、provider usage の実測値とは別です。Pi 標準の compaction 発動・cut と adapter 内部の推定・thinking 調整は変更しないため、送信時の上限が ensemble の入力推定だけで決まるわけではありません。usage がない場合の他 backend の UTF-8 byte 近似も変更しません。
+ensemble 側の compaction 入力・state 診断と `extract_session_range` の分割予算には `gpt-tokenizer` の `o200k_base` による共通の文字列推定を使います。compaction の出力予約にはこの入力推定と Pi 既存の context margin / clamp を使い、利用可能な過去の assistant usage は Pi の基準に従って優先します。画像は Pi の既存予約を用いた概算です。provider 固有の framing・tokenizer・画像 token は一致を保証せず、provider usage の実測値とは別です。Pi 標準の compaction 発動条件と adapter 内部の推定・thinking 調整は変更しないため、送信時の上限が ensemble の入力推定だけで決まるわけではありません。ensemble の要約時は Pi の cut を出発点に上記の保持量を満たす境界まで進めます。usage がない場合の他 backend の UTF-8 byte 近似も変更しません。
 
-旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。3段は同じ前 checkpoint と cut 前の新しい原文を読み、保持 suffix は読みません。Topics は自由文で、旧形式の Topics を含む前 checkpoint の有用な内容を引き継ぎます。旧 checkpoint に過去に混入した時点の修復・破棄・巻き戻しは行いません。そのため旧要約に混入済みの情報は引き続き残り得ます。新しく読む原文は cut より前に限定し、保持部分の後の完了・取消・指示変更は checkpoint に先取りせず、保持原文で確認します。本体の履歴・保持方式は変更せず、`keepRecentTokens` の独自既定値は設けません。`lowMark` 未指定時は Pi の設定・既定値に従います。3段の共通 prefix は cache に利用できますが、cache hit は保証せず段ごとに観測します。checkpoint の見出しはコードが生成し、Topics と Continuation の下に Work References・Explicit Instructions・Files を配置します。Files の累積と既存の上限は変更しません。
+旧 `chunkedCompaction` は受理しません。`enabled` と `stageMaxTokens` を `compaction` に移し、無効だった `chunkTokens` は削除してください。3段は同じ前 checkpoint と cut 前の新しい原文を読み、保持 suffix は読みません。Topics は自由文で、旧形式の Topics を含む前 checkpoint の有用な内容を引き継ぎます。旧 checkpoint に過去に混入した時点の修復・破棄・巻き戻しは行いません。そのため旧要約に混入済みの情報は引き続き残り得ます。新しく読む原文は cut より前に限定し、保持部分の後の完了・取消・指示変更は checkpoint に先取りせず、保持原文で確認します。履歴は保持し、`keepRecentTokens` の独自既定値は設けません。`lowMark` 未指定時も Pi の実効設定・既定値を保持量の基準にします。3段の共通 prefix は cache に利用できますが、cache hit は保証せず段ごとに観測します。checkpoint の見出しはコードが生成し、Topics と Continuation の下に Work References・Explicit Instructions・Files を配置します。Files の累積と既存の上限は変更しません。
 
 大きさの判定には取得できた provider の output usage を優先します。これは reasoning を含む場合があり、保存される本文の token 数とは限りません。取得できない場合は ASCII 4文字を1 token、それ以外の Unicode code point を1 token とする近似を使います。モデル固有の tokenizer や非表示の reasoning は数えないため、いずれも本文の厳密な上限は保証しません。判定値と計測元は段別ログで確認できます。
 

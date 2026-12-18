@@ -208,6 +208,7 @@ describe('PiConductorAgent', () => {
         return vi.fn();
       }),
       prompt: vi.fn(),
+      compact: vi.fn(),
       reload: vi.fn().mockResolvedValue(undefined),
       bindExtensions: vi.fn().mockResolvedValue(undefined),
       abort: vi.fn().mockResolvedValue(undefined),

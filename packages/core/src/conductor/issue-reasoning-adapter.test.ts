@@ -146,7 +146,7 @@ describe('Issue startup conductor reasoning backend wiring', () => {
     mockPiSessionManagerFindById.mockReset();
     mockPiSessionManagerOpen.mockReset();
     mockPiCreateAgentSession.mockReset();
-    mockPiCreateAgentSession.mockResolvedValue({ session: fakePiSession });
+    mockPiCreateAgentSession.mockResolvedValue({ session: Object.assign(fakePiSession, { compact: vi.fn() }) });
     mockPiGetModel.mockReset();
     mockPiGetModel.mockReturnValue({
       id: 'model-1',
@@ -503,7 +503,7 @@ describe('operator-agent conductor reasoning backend wiring', () => {
     mockPiSessionManagerOpen.mockReset();
     mockPiSessionManagerOpen.mockReturnValue(fakePiSessionManager);
     mockPiCreateAgentSession.mockReset();
-    mockPiCreateAgentSession.mockResolvedValue({ session: fakePiSession });
+    mockPiCreateAgentSession.mockResolvedValue({ session: Object.assign(fakePiSession, { compact: vi.fn() }) });
     mockPiGetModel.mockReset();
     mockPiGetModel.mockReturnValue({
       id: 'model-1',
