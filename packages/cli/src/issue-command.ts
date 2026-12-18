@@ -224,7 +224,7 @@ export async function executeIssueCommand(
     createSessionDisplaySink({
       backend:
         tuiHost?.displayBackend ??
-        selectSessionDisplayBackend({ interactive: interactive && !useTui, redactOperatorInput: !tty }),
+        selectSessionDisplayBackend({ interactive: interactive && !useTui }),
       onOpenQuestionEnqueued: tuiHost?.notifyReprompt ?? notifyOperatorInputReprompt,
     }),
   );

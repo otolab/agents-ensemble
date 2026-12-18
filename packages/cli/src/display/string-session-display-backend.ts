@@ -6,8 +6,6 @@ import type { SessionDisplayBackend } from './session-display-backend.js';
 export interface StringSessionDisplayBackendOptions {
   /** デフォルト: `process.stdout.write` */
   writeStdout?: (text: string) => void;
-  /** Non-TTY input may be undelivered; never echo its body. */
-  redactOperatorInput?: boolean;
 }
 
 function isDialogueEvent(
@@ -25,7 +23,7 @@ export function createStringSessionDisplayBackend(
 
   return {
     render(_state, _previousState, event) {
-      if (isDialogueEvent(event) && !(options.redactOperatorInput && event.type === 'operator.input')) {
+      if (isDialogueEvent(event)) {
         dialogueSink(event);
       }
     },

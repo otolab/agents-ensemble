@@ -19,7 +19,6 @@ export function selectSessionDisplayBackend(
   if (options.interactive) {
     return createStringSessionDisplayBackend({
       writeStdout: options.writeStdout,
-      redactOperatorInput: options.redactOperatorInput,
     });
   }
   return noopBackend;

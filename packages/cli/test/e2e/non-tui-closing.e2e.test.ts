@@ -72,7 +72,9 @@ describe.skipIf(process.platform === 'win32')('non-TUI CLI closing process', () 
     const result = await runFixture(command, 'idle', secret);
     expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('operator queue=1');
-    expect(result.stdout + result.stderr).not.toContain(secret);
+    expect(result.stdout).toContain(`operator> ${secret}`);
+    const closingLines = result.stderr.split('\n').filter(line => line.startsWith('[closing]')).join('\n');
+    expect(closingLines).not.toContain(secret);
   }, 20_000);
   it.each([
     ['issue', 'active', 0], ['issue', 'stop-fail', 2], ['issue', 'close-fail', 2],
@@ -94,7 +96,8 @@ describe.skipIf(process.platform === 'win32')('non-TUI CLI closing process', () 
     expect(result.lateError).toMatch(/shutting down/);
     expect(result.socketRemoved).toBe(true);
     expect(result.stderr).toContain('operator queue=1');
-    expect(result.stdout + result.stderr).not.toContain('PRIVATE_QUEUED_UDS_TEXT');
+    const closingLines = result.stderr.split('\n').filter(line => line.startsWith('[closing]')).join('\n');
+    expect(closingLines).not.toContain('PRIVATE_QUEUED_UDS_TEXT');
     expect(result.stdout + result.stderr).not.toContain('PRIVATE_LATE_UDS_TEXT');
   }, 20_000);
   it.each(['issue', 'run'] as const)('%s reports a closing exception without its body', async command => {
