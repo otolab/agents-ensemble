@@ -35,6 +35,9 @@ const justification = 'Write the isolated fixture marker.';
 const normalize = (value: string) => value.replace(/\s+/gu, ' ');
 type Case = 'retry-allow' | 'retry-deny' | 'retry-policy-allow' | 'retry-policy-deny' | 'grant-allow' | 'runner-unavailable' | 'retry-judge-allow' | 'grant-judge-allow';
 type PendingEvent = Extract<SessionLogEvent, { type: 'permission.pending' }>;
+type ModelRequest = { model: string; messages: Array<{ role: string; content: string }> };
+const isMemoryUpdate = (request: ModelRequest) => request.model === 'sandbox-judge' &&
+  request.messages.some((message) => message.role === 'system' && message.content?.startsWith('Update a memory'));
 
 describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXTURE_ROOT || !process.env.ENSEMBLE_TEST_CORE_STAGE)(
   'real builtin Pi sandbox through ConductorSession', () => {
@@ -115,10 +118,15 @@ describe.skipIf(process.platform !== 'darwin' || !process.env.ENSEMBLE_TEST_FIXT
             let body = '';
             for await (const chunk of request) body += String(chunk);
             requests.push(body);
-            if ((JSON.parse(body) as { model?: string }).model === 'sandbox-judge') {
-              judgeCalls++;
-              judgePhases.push(calls);
-              const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' }) }, finish_reason: 'stop' }] };
+            const parsed = JSON.parse(body) as ModelRequest;
+            if (parsed.model === 'sandbox-judge') {
+              const update = isMemoryUpdate(parsed);
+              if (!update) {
+                judgeCalls++;
+                judgePhases.push(calls);
+              }
+              const result = update ? { permissions: '' } : { risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' };
+              const chunk = { id: 'judge-fixture', object: 'chat.completion.chunk', created: 1, model: 'sandbox-judge', choices: [{ index: 0, delta: { content: JSON.stringify(result) }, finish_reason: 'stop' }] };
               response.writeHead(200, { 'content-type': 'text/event-stream' });
               response.write(`data: ${JSON.stringify(chunk)}\n\n`);
               response.end('data: [DONE]\n\n');
@@ -381,8 +389,9 @@ export default function(pi) {
         if (judgeEnabled) {
           expect(judgePhases).toEqual(scenario.startsWith('grant-') ? [2, 3, 3, 4] : [2, 3]);
           expect(judgeCalls).toBe(judgePhases.length);
-          const judgeRequests = requests.map((body) => JSON.parse(body) as { model: string; messages: Array<{ role: string; content: string }> })
-            .filter((request) => request.model === 'sandbox-judge');
+          const modelRequests = requests.map((body) => JSON.parse(body) as ModelRequest);
+          expect(modelRequests.filter(isMemoryUpdate).length).toBeGreaterThan(0);
+          const judgeRequests = modelRequests.filter((request) => request.model === 'sandbox-judge' && !isMemoryUpdate(request));
           const expectedOperations = scenario.startsWith('grant-') ? [
             { name: 'bash', input: { command } },
             { name: 'sandbox_grant_write', input: { path: target, justification } },
