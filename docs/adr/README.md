@@ -175,6 +175,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0101](0101-dispatch-budget-gate-boundaries.md) | dispatch budget 訂正と gate の終了境界 | proposed（[#1172](https://github.com/otolab/agents-ensemble/issues/1172) の inq-1/2/3） |
 | [0102](0102-uppermost-contract-structure.md) | 上部の最上部を入口の束と作業の場に分ける | proposed（[#1248](https://github.com/otolab/agents-ensemble/issues/1248)） |
 | [0103](0103-core-seats-and-records.md) | コアの下側を席と場の記録に分ける | proposed（[#1259](https://github.com/otolab/agents-ensemble/issues/1259)） |
+| [0104](0104-serial-conversation-turns.md) | 席の会話へのターンを直列に呼び出す | proposed（[#1264](https://github.com/otolab/agents-ensemble/issues/1264)） |
 
 ## 追加するとき
 

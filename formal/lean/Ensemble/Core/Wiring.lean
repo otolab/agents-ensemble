@@ -1,6 +1,7 @@
 import Ensemble.Core.Interface
 import Ensemble.Core.Seat
 import Ensemble.Core.Record
+import Ensemble.Core.Wiring.InputDelivery
 import External.DecisionMaker
 import External.Runtime
 import External.TargetAndEnvironment
@@ -28,4 +29,5 @@ import External.Storage
 の所属は一括で決めない。
 
 表は遷移順序や失敗処理、停止越しの要求・権限・回答先の有効性を定めない。
+入力配送の属性を中心にした初稿は `Wiring/InputDelivery.lean` に置く。
 import は構造の参照であり、詳細化・置き換え・実装適合の証明ではない。 -/
