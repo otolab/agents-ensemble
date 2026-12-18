@@ -1,5 +1,11 @@
 # @agents-ensemble/core
 
+## 0.29.12
+
+### Patch Changes
+
+- d1ec1dc: Keep judging codemode child calls after a long parent permission wait, and explicitly mark an unavailable child dispatch instead of discarding the operation.
+
 ## 0.29.11
 
 ### Patch Changes
