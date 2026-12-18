@@ -63,6 +63,7 @@ import {
   ONE_TIME_SECRET_ENV,
 } from '../session/one-time-secret-control.js';
 import { WorkerSession } from '../runtime/worker-session.js';
+import { WorkerRuntime } from '../runtime/worker-runtime.js';
 import { ConductorInbox } from '../runtime/conductor-inbox.js';
 import * as sessionResumeStoreModule from '../session/session-resume-store.js';
 import { loadSessionStateStore } from '../session/session-state-store.js';
@@ -519,9 +520,132 @@ describe('runConductorSession resume / shutdown', () => {
     expect(logger.finish).toHaveBeenCalled();
     const errors = (failure as AggregateError).errors;
     expect(errors[0].message).toBe('execution failure');
-    expect(errors[1]).toBeInstanceOf(AggregateError);
-    expect(errors[1].errors[0].message).toBe('cleanup failure');
+    expect(errors[1].message).toBe('cleanup failure');
     expect(failure).toMatchObject({ closing: { teardownConfirmed: false } });
+  });
+
+  it.each(['disposer', 'workers', 'conductor', 'flushSessionResumeStore', 'combined'] as const)(
+    'continues closing after %s cleanup failures', async mode => {
+      const socketClose = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(openQuestionControlModule, 'startOpenQuestionControlServer').mockResolvedValue({
+        socketPath: '/unused/test.sock', quiesce: async () => {}, close: socketClose,
+      });
+      mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+      const stop = vi.spyOn(WorkerSession.prototype, 'stop');
+      const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+      logger.subscribe(event => {
+        if (event.type === 'harness.teardown.phase' && (mode === event.phase || (mode === 'combined' && ['workers', 'conductor'].includes(event.phase)))) {
+          throw new Error(`phase-${event.phase}`);
+        }
+      });
+      let failure: unknown;
+      try {
+        await runConductorSession({
+          issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, sessionLogger: logger,
+          permissionPipeline: new PermissionPipeline(), registerProcessSignalHandlers: false,
+          disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+          bindOperatorInput: () => () => { if (mode === 'disposer' || mode === 'combined') throw new Error('disposer-failure'); },
+        });
+      } catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(AggregateError);
+      const messages = (failure as AggregateError).errors.map(error => error.message);
+      if (mode === 'disposer' || mode === 'combined') expect(messages).toContain('disposer-failure');
+      if (mode === 'workers' || mode === 'combined') expect(messages).toContain('phase-workers');
+      if (mode === 'conductor' || mode === 'combined') expect(messages).toContain('phase-conductor');
+      if (mode === 'flushSessionResumeStore') expect(messages).toContain('phase-flushSessionResumeStore');
+      expect(socketClose).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(mockClose).toHaveBeenCalledOnce();
+      expect(failure).toMatchObject({ closing: { connectionClose: 'confirmed', teardownConfirmed: false } });
+    },
+  );
+
+  it('continues after socket cleanup and warning observer both fail', async () => {
+    const socketClose = vi.fn().mockRejectedValue(new Error('socket-close-failure'));
+    vi.spyOn(openQuestionControlModule, 'startOpenQuestionControlServer').mockResolvedValue({
+      socketPath: '/unused/test.sock', quiesce: async () => {}, close: socketClose,
+    });
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const stop = vi.spyOn(WorkerSession.prototype, 'stop');
+    const logger = new SessionLogger({ issueUrl: TEST_ISSUE.url, repoRoot });
+    logger.subscribe(event => { if (event.type === 'harness.warning' && event.message.startsWith('Open Question control socket cleanup failed')) throw new Error('warning-failure'); });
+    let failure: unknown;
+    try {
+      await runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, sessionLogger: logger,
+        permissionPipeline: new PermissionPipeline(), registerProcessSignalHandlers: false,
+        disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      });
+    } catch (error) { failure = error; }
+    expect((failure as AggregateError).errors.map(error => error.message)).toEqual(expect.arrayContaining(['socket-close-failure', 'warning-failure']));
+    expect(socketClose).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(mockClose).toHaveBeenCalledOnce();
+    expect(failure).toMatchObject({ closing: { teardownConfirmed: false } });
+  });
+
+  it('continues close with unavailable snapshot and reports stop as unknown when it fails', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const counts = WorkerRuntime.prototype.pendingInstructionCounts;
+    let calls = 0;
+    vi.spyOn(WorkerRuntime.prototype, 'pendingInstructionCounts').mockImplementation(function (this: WorkerRuntime) {
+      if (++calls > 1) throw new Error('snapshot failure');
+      return counts.call(this);
+    });
+    vi.spyOn(WorkerRuntime.prototype, 'startClosingWork').mockRejectedValue(new Error('stop tracking failure'));
+    const stop = vi.spyOn(WorkerSession.prototype, 'stop');
+    let failure: unknown;
+    try {
+      await runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline(),
+        registerProcessSignalHandlers: false, disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      });
+    } catch (error) { failure = error; }
+    expect(failure).toMatchObject({ closing: { snapshotUnavailable: true, teardownConfirmed: false } });
+    expect((failure as AggregateError).errors.map(error => error.message)).toEqual(expect.arrayContaining(['snapshot failure', 'stop tracking failure']));
+    expect(stop).toHaveBeenCalledWith({ force: true });
+    expect(mockClose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps close unconfirmed when forced retry succeeds after a failed stop', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const originalStop = WorkerSession.prototype.stop;
+    let calls = 0;
+    const stop = vi.spyOn(WorkerSession.prototype, 'stop').mockImplementation(function (this: WorkerSession, options) {
+      if (++calls === 1) return Promise.reject(new Error('first close failed'));
+      return originalStop.call(this, options);
+    });
+    let failure: unknown;
+    try {
+      await runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline(),
+        registerProcessSignalHandlers: false, disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      });
+    } catch (error) { failure = error; }
+    expect((failure as AggregateError).errors.map(error => error.message)).toContain('first close failed');
+    expect(stop).toHaveBeenNthCalledWith(2, { force: true });
+    expect(mockClose).toHaveBeenCalledOnce();
+    expect(failure).toMatchObject({ closing: { connectionClose: 'unconfirmed', teardownConfirmed: false } });
+  });
+
+  it('forces worker teardown if starting the closing work throws', async () => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    vi.spyOn(WorkerRuntime.prototype, 'startClosingWork').mockImplementation(() => { throw new Error('start stop failure'); });
+    const stop = vi.spyOn(WorkerSession.prototype, 'stop');
+    let failure: unknown;
+    try {
+      await runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, permissionPipeline: new PermissionPipeline(),
+        registerProcessSignalHandlers: false, disableGitHubMonitor: true, maxTurns: 1, useTui: false,
+      });
+    } catch (error) { failure = error; }
+    expect((failure as AggregateError).errors.map(error => error.message)).toContain('start stop failure');
+    expect(failure).toMatchObject({ closing: { teardownConfirmed: false } });
+    expect(stop).toHaveBeenCalledWith({ force: true });
+    expect(mockClose).toHaveBeenCalledOnce();
   });
 
   it.each([['success', false, true], ['failure', true, true], ['shared', false, false]] as const)(
@@ -564,7 +688,7 @@ describe('runConductorSession resume / shutdown', () => {
     }
     expect(bridge.cancelSession).toHaveBeenCalledOnce();
     expect(bridge.promptSession).toHaveBeenCalledTimes(3);
-    expect(bridge.close).toHaveBeenCalledTimes(ownsWorkerAcpConnections ? 1 : 0);
+    expect(bridge.close).toHaveBeenCalledTimes(ownsWorkerAcpConnections ? (closeFailure ? 2 : 1) : 0);
   });
 
   it('denies existing and reentrant ACP permissions through the session transition', async () => {

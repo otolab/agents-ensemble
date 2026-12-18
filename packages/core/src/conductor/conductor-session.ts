@@ -1651,6 +1651,8 @@ async function runConductorSessionWithStartupGuard(
   let closingWork: Promise<WorkerClosingSummary> | undefined;
   let closingResult: NonNullable<ConductorSessionResult['closing']> | undefined;
   let closingFailure: { error: unknown } | undefined;
+  let closingSnapshotUnavailable = false;
+  const closingCleanupErrors: unknown[] = [];
   const closingOutcome: { workerStop?: WorkerClosingSummary; connectionClose: 'confirmed' | 'unconfirmed'; teardownConfirmed: boolean } = { connectionClose: 'unconfirmed', teardownConfirmed: false };
   const closeForAutonomousTurnLimit = () => {
     closingGate!.closeAtAutonomousTurnLimit();
@@ -1660,6 +1662,22 @@ async function runConductorSessionWithStartupGuard(
   const startClosingWork = () => {
     if (closingGate?.closing) closingWork ??= workerSession.runtime.startClosingWork();
   };
+  // Only the autonomous-limit closing path continues after cleanup failures.
+  const cleanupSync = (operation: () => void) => {
+    try { operation(); } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingCleanupErrors.push(error);
+    }
+  };
+  const cleanupAsync = async (operation: () => Promise<unknown>) => {
+    try { await operation(); } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingCleanupErrors.push(error);
+    }
+  };
+  const closingErrorMetadata = () => !closingSnapshotUnavailable && closingResult ? closingResult : (closingGate?.closing
+    ? { state: closingGate.closing, snapshotUnavailable: true as const, ...closingOutcome }
+    : undefined);
   startupCleanup.add(() => workerSession.stop({ force: true }));
 
   const recordAnsweredQuestion = (answered: OpenQuestion) => {
@@ -3732,26 +3750,32 @@ async function runConductorSessionWithStartupGuard(
     }
     if (closingGate?.closing) {
       closingFailure = { error };
-      closingResult ??= captureClosingSnapshot();
+      cleanupSync(() => { closingResult ??= captureClosingSnapshot(); });
       const failure = new AggregateError([error], 'Session failed during autonomous-turn-limit closing.');
-      Object.defineProperty(failure, 'closing', { value: closingResult });
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
       throw failure;
     }
     throw error;
   } finally {
     try {
-    startClosingWork();
+    cleanupSync(startClosingWork);
     // Refresh ownership immediately before teardown; buildResult may have awaited cost I/O.
-    const finalClosingSnapshot = captureClosingSnapshot();
-    if (finalClosingSnapshot) {
-      if (closingResult) Object.assign(closingResult, finalClosingSnapshot);
-      else closingResult = finalClosingSnapshot;
+    try {
+      const finalClosingSnapshot = captureClosingSnapshot();
+      if (finalClosingSnapshot) {
+        if (closingResult) Object.assign(closingResult, finalClosingSnapshot);
+        else closingResult = finalClosingSnapshot;
+      }
+    } catch (error) {
+      if (!closingGate?.closing) throw error;
+      closingSnapshotUnavailable = true;
+      closingCleanupErrors.push(error);
     }
-    await sessionExtraction?.dispose();
-    sessionHistory?.dispose();
-    disposeOperatorInput?.();
+    await cleanupAsync(async () => { await sessionExtraction?.dispose(); });
+    cleanupSync(() => sessionHistory?.dispose());
+    cleanupSync(() => disposeOperatorInput?.());
     disposeOperatorInput = undefined;
-    recoveryInbox.dispose();
+    cleanupSync(() => recoveryInbox.dispose());
     const lifecycle: SessionLifecycle = operatorRequestedClose
       ? 'closed'
       : operatorRequestedExit
@@ -3765,13 +3789,13 @@ async function runConductorSessionWithStartupGuard(
       idlePhaseTimer = undefined;
     }
     for (const receipt of pendingOpenQuestionDispatchReceipts) {
-      receipt.reject(
+      cleanupSync(() => receipt.reject(
         new OpenQuestionControlOperationError(
           -32005,
           'The answer was recorded and persisted, but the conductor session stopped before notification completed. The outcome is unknown; do not resubmit the answer and inspect the session state.',
           RECORDED_ANSWER_UNKNOWN_DISPATCH,
         ),
-      );
+      ));
     }
     pendingOpenQuestionDispatchReceipts.clear();
     const forceShutdown =
@@ -3783,7 +3807,7 @@ async function runConductorSessionWithStartupGuard(
     let teardownCompleted = false;
     let cleanupFailed = false;
 
-    unregisterProcessSignalHandlers();
+    cleanupSync(unregisterProcessSignalHandlers);
 
     let teardownSignalCount = 0;
     const onTeardownSignal = () => {
@@ -3799,11 +3823,11 @@ async function runConductorSessionWithStartupGuard(
         process.exit(130);
       }
     };
-    process.on('SIGINT', onTeardownSignal);
-    process.on('SIGTERM', onTeardownSignal);
+    cleanupSync(() => process.on('SIGINT', onTeardownSignal));
+    cleanupSync(() => process.on('SIGTERM', onTeardownSignal));
 
     const emitTeardownPhase = (phase: string) => {
-      sessionLogger.emit({ type: 'harness.teardown.phase', phase });
+      cleanupSync(() => sessionLogger.emit({ type: 'harness.teardown.phase', phase }));
     };
 
     try {
@@ -3814,14 +3838,15 @@ async function runConductorSessionWithStartupGuard(
         const phaseStart = Date.now();
         try {
           await activeSecretControlServer.close();
-        } catch {
+        } catch (error) {
           cleanupFailed = true;
-          sessionLogger.emit({
+          if (closingGate?.closing) closingCleanupErrors.push(error);
+          cleanupSync(() => sessionLogger.emit({
             type: 'harness.warning',
             message: 'One-time secret IPC cleanup failed.',
-          });
+          }));
         }
-        clearOneTimeSecretWorkerEnvironment(workers);
+        cleanupSync(() => clearOneTimeSecretWorkerEnvironment(workers));
         secretWorkerTokens.clear();
         teardownPhases.oneTimeSecretControl = Date.now() - phaseStart;
       }
@@ -3835,24 +3860,25 @@ async function runConductorSessionWithStartupGuard(
           await activeControlServer.close();
         } catch (error) {
           cleanupFailed = true;
+          if (closingGate?.closing) closingCleanupErrors.push(error);
           const detail = error instanceof Error ? error.message : String(error);
-          sessionLogger.emit({
+          cleanupSync(() => sessionLogger.emit({
             type: 'harness.warning',
             message: `Open Question control socket cleanup failed: ${detail}`,
-          });
+          }));
         }
         teardownPhases.openQuestionControl = Date.now() - phaseStart;
       }
       if (dispatchHoldReminderMonitor) {
         emitTeardownPhase('dispatchHoldReminderMonitor');
-        dispatchHoldReminderMonitor.stop();
+        cleanupSync(() => dispatchHoldReminderMonitor!.stop());
       }
       if (permissionDeadlockMonitor) {
         emitTeardownPhase('permissionDeadlockMonitor');
-        permissionDeadlockMonitor.stop();
+        cleanupSync(() => permissionDeadlockMonitor!.stop());
       }
       if (githubMonitor && !operatorRequestedClose) {
-        githubMonitor.flush();
+        cleanupSync(() => githubMonitor!.flush());
       }
       // Stop active prompts before closing ACP bridges. Requests that arrive
       // after this point are rejected by the teardown guard above.
@@ -3883,20 +3909,16 @@ async function runConductorSessionWithStartupGuard(
           workerSessions.set(attached.name, updatedWorker);
         }
       }
-      const rejectedPendingPermissions = rejectAllPendingPermissions(
-        permissionPipeline,
-        workerSession.inbox,
-      );
-      if (rejectedPendingPermissions.length > 0) {
-        sessionLogger.emit({
-          type: 'permission.cleanup',
-          reason: 'teardown',
-          entries: rejectedPendingPermissions.map(({ id, workerId }) => ({
-            id,
-            workerId,
-          })),
-        });
-      }
+      cleanupSync(() => {
+        const rejectedPendingPermissions = rejectAllPendingPermissions(permissionPipeline, workerSession.inbox);
+        if (rejectedPendingPermissions.length > 0) {
+          sessionLogger.emit({
+            type: 'permission.cleanup',
+            reason: 'teardown',
+            entries: rejectedPendingPermissions.map(({ id, workerId }) => ({ id, workerId })),
+          });
+        }
+      });
 
       let githubMonitorStopped = false;
       if (githubMonitor && operatorRequestedClose) {
@@ -3914,9 +3936,10 @@ async function runConductorSessionWithStartupGuard(
         await flushSessionResumeStore();
         teardownPhases.flushSessionResumeStore = Date.now() - phaseStart;
       } catch (error) {
-        reportResumeStoreFlushFailure(error);
+        if (closingGate?.closing) closingCleanupErrors.push(error);
+        cleanupSync(() => reportResumeStoreFlushFailure(error));
       }
-      await flushToolCallHistoryBestEffort();
+      await cleanupAsync(() => flushToolCallHistoryBestEffort());
 
       const runGithubMonitorStop = async (): Promise<void> => {
         if (!githubMonitor || githubMonitorStopped) {
@@ -3932,12 +3955,18 @@ async function runConductorSessionWithStartupGuard(
       const runWorkerStop = async (): Promise<void> => {
         emitTeardownPhase('workers');
         const phaseStart = Date.now();
-        if (closingWork) {
-          const summary = await closingWork;
-          closingOutcome.workerStop = summary;
-          if (closingResult) closingResult.workerStop = summary;
-          const force = forceShutdown || summary.timedOut || summary.unconfirmed > 0 || !summary.initializationConfirmed;
-          const closeConfirmable = workerSession.runtime.closingConnectionsConfirmable();
+        if (closingGate?.closing) {
+          let summary: WorkerClosingSummary | undefined;
+          if (closingWork) {
+            await cleanupAsync(async () => { summary = await closingWork; });
+          }
+          if (summary) {
+            closingOutcome.workerStop = summary;
+            if (closingResult) closingResult.workerStop = summary;
+          }
+          const force = forceShutdown || !summary || summary.timedOut || summary.unconfirmed > 0 || !summary.initializationConfirmed;
+          let closeConfirmable = false;
+          cleanupSync(() => { closeConfirmable = workerSession.runtime.closingConnectionsConfirmable(); });
           try {
             await workerSession.stop({ force });
             if (closeConfirmable) {
@@ -3946,7 +3975,8 @@ async function runConductorSessionWithStartupGuard(
             }
           } catch (error) {
             cleanupFailed = true;
-            sessionLogger.emit({ type: 'harness.warning', message: 'Worker ACP close could not be confirmed during closing.' });
+            if (!force) await cleanupAsync(() => workerSession.stop({ force: true }));
+            cleanupSync(() => sessionLogger.emit({ type: 'harness.warning', message: 'Worker ACP close could not be confirmed during closing.' }));
             throw error;
           }
         } else {
@@ -3977,7 +4007,8 @@ async function runConductorSessionWithStartupGuard(
         ]);
         const failures = results.filter((result) => result.status === 'rejected');
         if (failures.length) {
-          throw shutdownFailure(failures.map((failure) => failure.reason));
+          if (closingGate?.closing) closingCleanupErrors.push(...failures.map((failure) => failure.reason));
+          else throw shutdownFailure(failures.map((failure) => failure.reason));
         }
       } else {
         const failures: unknown[] = [];
@@ -4000,19 +4031,22 @@ async function runConductorSessionWithStartupGuard(
         } catch (error) {
           failures.push(error);
         }
-        if (failures.length) throw shutdownFailure(failures);
+        if (failures.length) {
+          if (closingGate?.closing) closingCleanupErrors.push(...failures);
+          else throw shutdownFailure(failures);
+        }
       }
 
       // ACP updates can arrive while cancellation and bridge shutdown settle.
       // Flush once more after all workers stop to capture their final snapshot.
-      await flushToolCallHistoryBestEffort();
+      await cleanupAsync(() => flushToolCallHistoryBestEffort());
 
-      sessionLogger.emit({
+      cleanupSync(() => sessionLogger.emit({
         type: 'harness.teardown',
         force: forceShutdown,
         durationMs: Date.now() - teardownStartedAt,
         phases: teardownPhases,
-      });
+      }));
 
       if (
         operatorRequestedExit &&
@@ -4036,32 +4070,48 @@ async function runConductorSessionWithStartupGuard(
           const snapshot = recordedUsageRun;
           await owner.runWrite((lease) => saveSessionUsageRun(path, snapshot, owner, lease));
         } catch (error) {
+          if (closingGate?.closing) closingCleanupErrors.push(error);
           const detail = error instanceof Error ? error.message : String(error);
           try {
             sessionLogger.emit({ type: 'harness.warning', message: `usage 履歴を保存できませんでした。今回の run は集計に含まれない場合があります。 error=${detail}` });
-          } catch { /* A failing observer must not interrupt teardown. */ }
+          } catch (observerError) {
+            if (closingGate?.closing) closingCleanupErrors.push(observerError);
+          }
         }
       }
-      try {
+      if (closingGate?.closing) {
         emitTeardownPhase('flushSessionResumeStore');
-        await sessionStateWriteQueue;
-        await flushSessionResumeStore(lifecycle);
-      } catch (error) {
-        cleanupFailed = true;
-        reportResumeStoreFlushFailure(error);
+        await cleanupAsync(async () => { await sessionStateWriteQueue; });
+        await cleanupAsync(() => flushSessionResumeStore(lifecycle));
+      } else {
+        try {
+          emitTeardownPhase('flushSessionResumeStore');
+          await sessionStateWriteQueue;
+          await flushSessionResumeStore(lifecycle);
+        } catch (error) {
+          cleanupFailed = true;
+          reportResumeStoreFlushFailure(error);
+        }
       }
-      process.off('SIGINT', onTeardownSignal);
-      process.off('SIGTERM', onTeardownSignal);
-      conductorFailureLog.close();
-      if (teardownCompleted && !cleanupFailed) {
+      cleanupSync(() => process.off('SIGINT', onTeardownSignal));
+      cleanupSync(() => process.off('SIGTERM', onTeardownSignal));
+      cleanupSync(() => conductorFailureLog.close());
+      if (teardownCompleted && !cleanupFailed && closingCleanupErrors.length === 0) {
         ownershipLifecycle.markSafeToRelease();
         if (closingResult) closingResult.teardownConfirmed = true;
+        closingOutcome.teardownConfirmed = true;
       }
     }
+    if (closingCleanupErrors.length > 0) {
+      const errors = closingFailure ? [closingFailure.error, ...closingCleanupErrors] : closingCleanupErrors;
+      const failure = new AggregateError(errors, 'Session cleanup failed during autonomous-turn-limit closing.');
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
+      throw failure;
+    }
     } catch (error) {
-      if (!closingResult || (!closingFailure && error instanceof AggregateError && 'closing' in error)) throw error;
+      if (!closingGate?.closing || (error instanceof AggregateError && 'closing' in error)) throw error;
       const failure = new AggregateError(closingFailure ? [closingFailure.error, error] : [error], 'Session cleanup failed during autonomous-turn-limit closing.');
-      Object.defineProperty(failure, 'closing', { value: closingResult });
+      Object.defineProperty(failure, 'closing', { value: closingErrorMetadata() });
       throw failure;
     }
   }

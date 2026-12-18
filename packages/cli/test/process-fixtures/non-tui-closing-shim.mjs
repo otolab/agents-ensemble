@@ -9,8 +9,8 @@ import { createInterface } from 'node:readline';
 
 export { issueCommandExitCode, runCommandExitCode, listRunWorkspaces, formatRunWorkspaceListText };
 
-// Only the provider boundary is fake; command parsing, CLI action, session,
-// runtime, UDS server and process exit remain real.
+// Config, profile, brief, some GitHub responses, conductor and ACP are fake.
+// CLI parsing/action, session, runtime, UDS and process exit remain real.
 globalThis.fetch = async input => {
   const { pathname } = new URL(String(input));
   if (pathname === '/repos/org/repo/issues/1') return Response.json({ title: 'fixture', body: '', state: 'open', labels: [] });
@@ -32,7 +32,8 @@ async function socketPath() {
   if (!directory) throw new Error('fixture control socket missing');
   return join(process.env.TMPDIR, directory, 's.sock');
 }
-const withWorker = ['active', 'stop-fail', 'close-fail'].includes(mode);
+const cleanupFault = ['disposer', 'phase-workers', 'phase-conductor'].includes(mode);
+const withWorker = ['active', 'stop-fail', 'close-fail'].includes(mode) || cleanupFault;
 let finishWork;
 let workStarted;
 const started = new Promise(resolve => { workStarted = resolve; });
@@ -56,6 +57,7 @@ const conductor = {
   send: async () => {
     if (mode === 'ordinary-error') throw new Error('fixture ordinary error');
     if (withWorker) { await customTools.prompt_worker.execute({ worker: 'worker', instruction: 'fixture work' }); await started; }
+    if (cleanupFault) process.stdout.write(`FIXTURE_SOCKET ${await socketPath()}\n`);
     if (mode === 'uds') {
       process.stdout.write(`FIXTURE_BOOTSTRAP_SOCKET ${await socketPath()}\n`);
       await nextInput();
@@ -85,7 +87,14 @@ const deps = {
   isOperatorRecoveryInspectionTty: () => false,
 };
 function session(options) {
-  return runConductorSession({ ...options, ensembleConfig: config, mcpConfigOptions: { userEnsembleRoot: process.env.CLOSING_FIXTURE_HOME },
+  if (mode.startsWith('phase-')) options.sessionLogger.subscribe(event => {
+    if (event.type === 'harness.teardown.phase' && event.phase === mode.slice('phase-'.length)) throw new Error('PRIVATE_PHASE_FAILURE');
+  });
+  const bindOperatorInput = mode === 'disposer' ? api => {
+    const dispose = options.bindOperatorInput?.(api);
+    return () => { dispose?.(); throw new Error('PRIVATE_DISPOSER_FAILURE'); };
+  } : options.bindOperatorInput;
+  return runConductorSession({ ...options, bindOperatorInput, ensembleConfig: config, mcpConfigOptions: { userEnsembleRoot: process.env.CLOSING_FIXTURE_HOME },
     conductorAgentFactory: factory, connectAcp: async () => bridge, disableGitHubMonitor: true,
     disablePermissionDeadlockMonitor: true, registerProcessSignalHandlers: false,
     onSendComplete: () => { gated = true; if (mode === 'closing-exception') throw new Error('PRIVATE_CLOSING_EXCEPTION'); } });

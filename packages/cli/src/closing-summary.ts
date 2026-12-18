@@ -1,6 +1,8 @@
 import type { ConductorSessionResult } from '@agents-ensemble/core';
 
 type Closing = NonNullable<ConductorSessionResult['closing']>;
+type ClosingUnavailable = Pick<Closing, 'state' | 'workerStop' | 'connectionClose' | 'teardownConfirmed'> & { snapshotUnavailable: true };
+type ClosingMetadata = Closing | ClosingUnavailable;
 type ExitResult = Pick<ConductorSessionResult, 'stopReason'> & Partial<Pick<ConductorSessionResult, 'closing'>>;
 
 /** Stop response and connection close are independent receipts. */
@@ -15,9 +17,9 @@ export function closingExitCode(result: ExitResult): number {
 }
 
 /** Only errors explicitly carrying this session's closing snapshot use exit 2. */
-export function closingFromError(error: unknown): Closing | undefined {
+export function closingFromError(error: unknown): ClosingMetadata | undefined {
   if (!(error instanceof AggregateError)) return undefined;
-  const closing = (error as AggregateError & { closing?: Closing }).closing;
+  const closing = (error as AggregateError & { closing?: ClosingMetadata }).closing;
   return closing?.state?.reason === 'autonomous-turn-limit' ? closing : undefined;
 }
 
@@ -26,7 +28,17 @@ function safeId(value: string): string {
 }
 
 /** Metadata only: no operator input, permission input or worker response text. */
-export function formatClosingSummary(closing: Closing): string {
+export function formatClosingSummary(closing: ClosingMetadata): string {
+  if ('snapshotUnavailable' in closing) {
+    const stop = closing.workerStop;
+    return [
+      '[closing] autonomous-turn-limit: 通常業務を停止しました。',
+      '[closing] 所在 snapshot: 取得不能（配送状態は不明）',
+      stop ? `[closing] worker stop: 対象=${stop.targeted}, 確認=${stop.confirmed}, 未確認=${stop.unconfirmed}, timeout=${stop.timedOut}, runtime 収束=${stop.initializationConfirmed}` : '[closing] worker stop: 未確認',
+      `[closing] connection close: ${closing.connectionClose}, teardown 確認=${closing.teardownConfirmed}`,
+      '[closing] 停止確認は配送・Issue 解決・副作用完了の保証ではありません。',
+    ].join('\n');
+  }
   const lines = [
     '[closing] autonomous-turn-limit: 通常業務を停止しました。',
     `[closing] teardown 前 snapshot: operator queue=${closing.operatorQueue}, held=${closing.operatorHeld}`,

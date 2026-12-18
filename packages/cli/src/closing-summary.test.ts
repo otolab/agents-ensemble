@@ -40,6 +40,17 @@ describe('autonomous-turn-limit CLI result', () => {
     expect(closingFromError(error)).toBeDefined();
   });
 
+  it('reports an unavailable snapshot without inventing counts', () => {
+    const error = new AggregateError([], 'failure');
+    Object.defineProperty(error, 'closing', { value: { state: closing.state, snapshotUnavailable: true, connectionClose: 'unconfirmed', teardownConfirmed: false } });
+    const metadata = closingFromError(error);
+    expect(metadata).toBeDefined();
+    const text = formatClosingSummary(metadata!);
+    expect(text).toContain('所在 snapshot: 取得不能');
+    expect(text).toContain('worker stop: 未確認');
+    expect(text).not.toContain('queue=0');
+  });
+
   it('prints ownership metadata without copying body fields, distinguishing time and unknown', () => {
     const withBodies = { ...closing, operatorText: 'secret-operator', permissionInput: 'secret-permission', stopResponse: 'secret-stop' };
     const text = formatClosingSummary(withBodies);

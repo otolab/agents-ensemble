@@ -30,16 +30,17 @@ async function runFixture(command: 'issue' | 'run', mode: string, message?: stri
   args.push('--repo-root', repo, '--conductor-cwd', repo, '--max-turns', '1');
   if (command === 'issue') args.push('--worktree', 'in_repo', '--no-github-monitor');
   try {
-    return await new Promise<{ code: number | null; stdout: string; stderr: string; before?: boolean; lateError?: string; socketRemoved?: boolean }>((ok, fail) => {
+    return await new Promise<{ code: number | null; stdout: string; stderr: string; before?: boolean; lateError?: string; socketExisted?: boolean; socketRemoved?: boolean }>((ok, fail) => {
       const child = spawn(process.execPath, [loader, ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: {
         ...process.env, TMPDIR: root, HOME: home, CLOSING_FIXTURE_HOME: home, CLOSING_FIXTURE_MODE: mode, GITHUB_TOKEN: 'fixture-token',
       } });
       let stdout = ''; let stderr = ''; let lines = '';
-      let before: boolean | undefined; let lateError: string | undefined; let socketPath: string | undefined;
+      let before: boolean | undefined; let lateError: string | undefined; let socketPath: string | undefined; let socketExisted: boolean | undefined;
       child.stdout.setEncoding('utf8').on('data', chunk => {
         stdout += chunk; lines += chunk;
         const parts = lines.split('\n'); lines = parts.pop()!;
         for (const line of parts) {
+          if (line.startsWith('FIXTURE_SOCKET ')) { socketPath = line.slice('FIXTURE_SOCKET '.length); socketExisted = existsSync(socketPath); }
           if (line.startsWith('FIXTURE_BOOTSTRAP_SOCKET ')) {
             socketPath = line.slice('FIXTURE_BOOTSTRAP_SOCKET '.length);
             void rpc(socketPath, 'PRIVATE_QUEUED_UDS_TEXT').then(reply => { before = reply.result?.queued; child.stdin.write('continue\n'); }, fail);
@@ -53,7 +54,7 @@ async function runFixture(command: 'issue' | 'run', mode: string, message?: stri
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
       const timer = setTimeout(() => { child.kill('SIGKILL'); fail(new Error(`child timed out: ${stdout}\n${stderr}`)); }, 15_000);
       child.on('error', error => { clearTimeout(timer); fail(error); });
-      child.on('close', code => { clearTimeout(timer); ok({ code, stdout, stderr, before, lateError, socketRemoved: socketPath === undefined ? undefined : !existsSync(socketPath) }); });
+      child.on('close', code => { clearTimeout(timer); ok({ code, stdout, stderr, before, lateError, socketExisted, socketRemoved: socketPath === undefined ? undefined : !existsSync(socketPath) }); });
       if (mode !== 'uds') child.stdin.end();
     });
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -85,9 +86,23 @@ describe.skipIf(process.platform === 'win32')('non-TUI CLI closing process', () 
     expect(result.stdout).toContain('FIXTURE_CANCEL');
     expect(result.stdout).toContain('FIXTURE_STOP_PROMPT');
     expect(result.stdout).toContain('FIXTURE_CLOSE');
-    if (mode === 'stop-fail') expect(result.stdout).toContain('FIXTURE_FORCE_TEARDOWN');
+    if (mode === 'stop-fail' || mode === 'close-fail') expect(result.stdout).toContain('FIXTURE_FORCE_TEARDOWN');
     else expect(result.stdout).not.toContain('FIXTURE_FORCE_TEARDOWN');
     expect(result.stdout + result.stderr).not.toContain('PRIVATE_STOP_RESPONSE');
+  }, 20_000);
+  it.each([
+    ['issue', 'disposer'], ['issue', 'phase-workers'], ['issue', 'phase-conductor'],
+    ['run', 'disposer'], ['run', 'phase-workers'], ['run', 'phase-conductor'],
+  ] as const)('%s naturally exits after %s cleanup failure', async (command, mode) => {
+    const result = await runFixture(command, mode);
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.socketExisted).toBe(true);
+    expect(result.socketRemoved).toBe(true);
+    expect(result.stdout).toContain('FIXTURE_CLOSE');
+    expect(result.stdout).toContain('FIXTURE_CONDUCTOR_CLOSE');
+    expect(result.stderr).toContain('[closing]');
+    expect(result.stdout + result.stderr).not.toContain('PRIVATE_PHASE_FAILURE');
+    expect(result.stdout + result.stderr).not.toContain('PRIVATE_DISPOSER_FAILURE');
   }, 20_000);
   it.each(['issue', 'run'] as const)('%s rejects a late UDS input and removes the socket', async command => {
     const result = await runFixture(command, 'uds');
