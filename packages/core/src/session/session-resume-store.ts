@@ -245,6 +245,8 @@ export interface SessionResumeStore {
   createdHarnessCliVersion?: string;
   /** Conductor SDK session を作成した working directory。 */
   conductorCwd?: string;
+  /** Workspace session の worker worktree mode。欠落した旧 store は in-repo。 */
+  workspaceWorktreeMode?: 'isolated' | 'in_repo';
   /** Cursor local run API で bootstrap run を除外する ID。bootstrap の成否は示さない。 */
   cursorBootstrapRunId?: string;
   /** Cursor の compiled prompt の完了状態。欠落した旧形式は unknown。本文は保存しない。 */
@@ -1331,6 +1333,10 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     throw new Error('Invalid session resume store: conductorAgentId');
   }
   const conductorBackend = parseConductorBackend(record.conductorBackend);
+  if (record.workspaceWorktreeMode !== undefined &&
+      record.workspaceWorktreeMode !== 'isolated' && record.workspaceWorktreeMode !== 'in_repo') {
+    throw new Error('Invalid session resume store: workspaceWorktreeMode');
+  }
   if (
     record.createdHarnessCliVersion !== undefined &&
     typeof record.createdHarnessCliVersion !== 'string'
@@ -1540,6 +1546,9 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
       : {}),
     ...(typeof record.conductorCwd === 'string'
       ? { conductorCwd: record.conductorCwd }
+      : {}),
+    ...(record.workspaceWorktreeMode === 'isolated' || record.workspaceWorktreeMode === 'in_repo'
+      ? { workspaceWorktreeMode: record.workspaceWorktreeMode }
       : {}),
     ...(typeof record.cursorBootstrapRunId === 'string'
       ? { cursorBootstrapRunId: record.cursorBootstrapRunId }

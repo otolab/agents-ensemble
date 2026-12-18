@@ -18,6 +18,7 @@ import {
   listWorkspaceSlugEntries,
   acquireSessionMigrationReadLock,
 } from '@agents-ensemble/core';
+import { parseWorktreeMode } from './parse-worktree-mode.js';
 import { bindAsyncOperatorInput, notifyOperatorInputReprompt } from './async-operator-input.js';
 import {
   isOperatorInputInteractive,
@@ -53,6 +54,7 @@ export interface RunCommandOptions {
   noMaxTurns?: boolean;
   noWait?: boolean;
   name?: string;
+  worktree?: string;
   defaultAcpCli?: string;
   defaultAcpCommand?: string;
   defaultAcpArgs?: string[];
@@ -248,7 +250,6 @@ async function executeRunCommandWithGate(
     }),
   );
 
-  sessionLogger.emit({ type: 'session.worktree.notice', mode: 'in_repo' });
   if (continuedFromResumeStore) {
     sessionLogger.emit({
       type: 'session.continue',
@@ -294,6 +295,9 @@ async function executeRunCommandWithGate(
         : {}),
       maxTurns,
       workerWorktreeMode: 'in_repo',
+      ...(options.worktree !== undefined
+        ? { workspaceWorktreeOverride: parseWorktreeMode(options.worktree) }
+        : {}),
       sessionLogger,
       disableGitHubMonitor: true,
       ...(options.permissionDeadlockStallMs !== undefined

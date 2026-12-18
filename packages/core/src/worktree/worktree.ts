@@ -391,7 +391,7 @@ async function currentBranch(repoRoot: string): Promise<string> {
 }
 
 /** 新規ブランチ用の start-point。取得できなければ undefined（ローカル HEAD にフォールバック）。 */
-async function resolveNewBranchStartPoint(
+export async function resolveNewBranchStartPoint(
   repoRoot: string,
 ): Promise<string | undefined> {
   const defaultBranch = await resolveOriginDefaultBranch(repoRoot);

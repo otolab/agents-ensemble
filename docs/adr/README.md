@@ -156,7 +156,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0082](0082-operator-watch-acknowledgement-retry.md) | operator-agent の watch report ack を send retry から分離 | accepted |
 | [0083](0083-operator-agent-session-report-scheduling.md) | operator-agent の session report 調停と利用機能の境界 | proposed |
 | [0084](0084-conductor-mcp-selection.md) | conductor MCP server の明示選択 | accepted |
-| [0085](0085-ensemble-run-workspaces-and-notes.md) | `ensemble run`、workspaces 永続化、Notes | accepted |
+| [0085](0085-ensemble-run-workspaces-and-notes.md) | `ensemble run`、workspaces 永続化、Notes | superseded in part → [0106](0106-run-isolated-worktree.md)（worktree を作らないという判断） |
 | [0086](0086-lean-formal-model-for-dispatch-flow.md) | 形式モデル（Lean 4）を dispatch フローの中間言語として導入する | proposed |
 | [0087](0087-conductor-dispatch-transition-core.md) | conductor dispatch transition core と実行層の分離 | superseded → [0092](0092-contract-based-three-layer-formalization.md) |
 | [0088](0088-conductor-durable-inbox-recovery-contract.md) | Issue workflow の durable inbox と recovery 契約 | superseded in part → [0091](0091-conductor-uncertain-send-retry-budget.md)（自動 send の retry-count と3回の意味）。後続の復旧は [0098](0098-reconnect-batch-recovery.md)、interrupt は [0099](0099-interrupt-dispatch-reordering.md) を参照。将来契約、runtime 未実装 |
@@ -177,6 +177,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0103](0103-core-seats-and-records.md) | コアの下側を席と場の記録に分ける | proposed（[#1259](https://github.com/otolab/agents-ensemble/issues/1259)） |
 | [0104](0104-serial-conversation-turns.md) | 席の会話へのターンを直列に呼び出す | proposed（[#1264](https://github.com/otolab/agents-ensemble/issues/1264)） |
 | [0105](0105-operator-agent-uppermost-structure.md) | operator-agent を人の入口と二会話の本体に分ける | proposed（[#1277](https://github.com/otolab/agents-ensemble/issues/1277)） |
+| [0106](0106-run-isolated-worktree.md) | `ensemble run` で worker の worktree 隔離を選べるようにする | accepted（ADR 0085 の worktree 方針を部分 supersede） |
 
 ## 追加するとき
 

@@ -28,7 +28,13 @@ rename 中のエラーでは元に戻すことを試みます。強制終了や�
 
 対応するバージョンのセッションと rename は排他しますが、旧バージョンや外部プロセス、Notes などの非協調操作は排他できません。移行中はそれらを起動しないでください。移行後のセッション記録は旧バージョンでは読めません。journal はプロセスの中断に備えるもので、電源断やストレージ障害後の整合性は保証しません。
 
-worker は既定で conductor と同じ cwd を共有し、isolated worktree は作りません。profile の `workers[].workspace` を指定した worker はそのディレクトリを使います。GitHub Issue の取得や monitor は使いません。
+新規 run の worker は既定で conductor cwd を共有します。`session.worktree` の設定値は run の既定を変えません。`ensemble run brief.md --worktree isolated` を指定すると、worker 全員を `<repo-root>/.ensemble/worktrees/run-<slug>` に隔離します。`--worktree in-repo` は既定と同じ動作です。isolated では profile の `workers[].workspace` は指定できません。conductor cwd は変わらず、worktree は OS sandbox ではありません。GitHub Issue の取得や monitor は使いません。
+
+isolated の新規 branch は、Issue と同じく origin の既定 branch を fetch して使い、remote がない、または fetch が失敗した場合はローカル HEAD を使います。元の未コミット変更はコピーしません。再利用・再開時には fetch しません。Git repo でない場合や作成・照合できない場合は理由を示して失敗し、in-repo へ切り替えません。
+
+worktree と branch の対応は workspace に保存します。`--continue` / `--resume` は保存モードを引き継ぎ、指定が矛盾すれば失敗します。旧 session は in-repo として再開します。`workspace-rename` 後も元の path・branch を再利用し、旧 slug の worktree を別 workspace が勝手に採用することはありません。worktree が削除・変更されて照合できない場合は別名で作り直さず失敗します。
+
+run の isolated worktree は `/exit` を含め、いずれの終了時にも自動削除しません。不要になったら変更と branch の内容を確認したうえで利用者が管理してください。作成後に対応情報を保存できなかった場合も worktree は残ります。詳細は [ADR 0106](../adr/0106-run-isolated-worktree.md) を参照してください。
 
 旧バージョンで保存された prompt 世代不明の workspace worker は、初回再開時に新しい ACP session へ一度切り替わります。旧 session と履歴は保持されますが、会話は新 session に自動継承されません。conductor が handoff を確認するまで新しい作業指示は保留されます。切替後は通常の session 再開を使います。切替の初期化に失敗した場合は旧 session の保存情報から再試行します。保存結果が不明な場合は停止し、保存された session ID と履歴を確認してから再開します。
 

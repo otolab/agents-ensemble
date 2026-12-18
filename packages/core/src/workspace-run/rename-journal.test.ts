@@ -33,6 +33,25 @@ describe('workspace rename journal', () => {
     expect((await readWorkspaceAnchor(f.cwd))?.slug).toBe('new');
   });
 
+  it('preserves workspace mode, prompt version and Pi homes across rename', async () => {
+    const f = await fixture();
+    const file = join(f.source, 'a.json');
+    const store = JSON.parse(await readFile(file, 'utf8'));
+    store.workspaceWorktreeMode = 'isolated';
+    store.workers.w.workspacePromptVersion = 1;
+    store.workers.w.piWorkerHome = join(f.root, 'worker-home');
+    store.workers.w.generations[0].piWorkerHome = join(f.root, 'old-home');
+    await writeFile(file, JSON.stringify(store));
+    const journal = await prepareRenameJournal(f.input);
+    await publishRenameJournal(f.userRoot, journal);
+    await applyRenameJournal(f.userRoot, journal);
+    const migrated = await loadSessionResumeStore(join(f.target, 'a.json'));
+    expect(migrated).toMatchObject({
+      workspaceWorktreeMode: 'isolated',
+      workers: { w: { workspacePromptVersion: 1, piWorkerHome: join(f.root, 'worker-home'), generations: [{ piWorkerHome: join(f.root, 'old-home') }] } },
+    });
+  });
+
   it('retains failure references and process diagnostics through rename', async () => {
     const f = await fixture();
     const file = join(f.source, 'a.json');
