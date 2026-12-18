@@ -30,11 +30,18 @@ export function startInboxProcessor(
   const unsubscribe = inbox.subscribe(async (message) => {
     if (message.type === 'permission.request') {
       try {
-        const decision = await options.decidePermission(
+        // A queued notification can outlive shutdown's synchronous denial.
+        if (!inbox.hasPermissionWaiter(message.id)) return;
+        const candidate = options.decidePermission(
           message.request,
           message.workerId,
           message.id,
         );
+        // Synchronous decisions commit immediately. Async decisions commit at
+        // fulfillment; a closing gate can deny them while they are pending.
+        const decision = candidate !== null && 'then' in candidate
+          ? await candidate
+          : candidate;
         if (decision !== null) {
           inbox.fulfillPermission(message.id, decision);
         }

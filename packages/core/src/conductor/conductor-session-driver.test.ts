@@ -160,6 +160,105 @@ describe('runConductorSessionDriver', () => {
     mockCreate.mockReset();
   });
 
+  it('transitions at the completed bootstrap before sending prequeued operator input', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'queued input', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'initial', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const options = createDriverOptions({ eventQueue, conductor, maxTurns: 1 });
+    const transition = vi.fn(() => { expect(eventQueue.snapshot()).toHaveLength(1); });
+    const result = await runConductorSessionDriver({ ...options, onAutonomousTurnLimit: transition });
+    expect(result.autonomousTurns).toBe(1);
+    expect(send).toHaveBeenCalledOnce();
+    expect(eventQueue.snapshot()).toHaveLength(1);
+    expect(options.openQuestions.listOpen()).toEqual([]);
+  });
+
+  it('finishes settling the current batch but starts no dispatch after the limit transition', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'worker.completed', result: { name: 'worker', acpSessionId: 's', status: 'finished', result: 'done' } });
+    const send = vi.fn().mockResolvedValue({ runId: 'worker', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const options = createDriverOptions({ eventQueue, conductor, maxTurns: 2 });
+    const transition = vi.fn(() => { expect(lifecycle.state).toBe('in_flight'); });
+    const complete = vi.fn((info: { autonomousTurns: number }) => {
+      expect(info.autonomousTurns).toBe(2);
+      expect(transition).toHaveBeenCalledOnce();
+      expect(lifecycle.state).toBe('ready');
+      eventQueue.enqueue({ type: 'operator.message', text: 'after', delivery: 'next' });
+    });
+    const result = await runConductorSessionDriver({ ...options, skipInitialSend: true, dispatchLifecycle: lifecycle,
+      resumeStore: { sendCount: 1, autonomousTurns: 1, lastSendResult: { runId: 'prior', status: 'finished', promptCompleted: true }, lastDispatchesThisTurn: 0 },
+      onAutonomousTurnLimit: transition, onSendComplete: complete,
+    });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(transition).toHaveBeenCalledOnce();
+    expect(result.autonomousTurns).toBe(2);
+    expect(result.lastSendResult.runId).toBe('worker');
+    expect(lifecycle.state).toBe('ready');
+    expect(send).toHaveBeenCalledOnce();
+    expect(eventQueue.snapshot()).toEqual([expect.objectContaining({ type: 'operator.message', text: 'after' })]);
+  });
+
+  it.each([true, false])('transitions before queued work / Cursor bootstrap at a resumed limit (skip initial=%s)', async (skipInitialSend) => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'queued', delivery: 'next' });
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const transition = vi.fn();
+    const result = await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }), skipInitialSend,
+      recoveryBackend: 'cursor', cursorBootstrapState: { status: 'unknown' },
+      resumeStore: { sendCount: 1, autonomousTurns: 1, lastSendResult: { runId: 'prior', status: 'finished' }, lastDispatchesThisTurn: 0 },
+      onAutonomousTurnLimit: transition,
+    });
+    expect(transition).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(result.autonomousTurns).toBe(1);
+    expect(eventQueue.snapshot()).toHaveLength(1);
+  });
+
+  it('does not close the turn-limit gate for a successful result arriving after shutdown', async () => {
+    const pending = deferred<{ runId: string; status: 'finished'; promptCompleted: true }>();
+    const send = vi.fn(() => pending.promise);
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    const transition = vi.fn();
+    const late = vi.fn();
+    const driver = runConductorSessionDriver({ ...createDriverOptions({ eventQueue: new SessionEventQueue(), conductor, maxTurns: 1 }),
+      shutdownSignal: shutdown.signal, onAutonomousTurnLimit: transition, onLateSendComplete: late });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    shutdown.abort();
+    const result = await driver;
+    pending.resolve({ runId: 'late', status: 'finished', promptCompleted: true });
+    await vi.waitFor(() => expect(late).toHaveBeenCalledOnce());
+    expect(result.autonomousTurns).toBe(0);
+    expect(transition).not.toHaveBeenCalled();
+  });
+
+  it('preserves retained unknown batches and reconnect input at a resumed limit', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.reconnect' });
+    const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
+    const members = [{ type: 'operator.message' as const, text: 'secret retained input', delivery: 'next' as const }];
+    const lease = lifecycle.beginNormalSend({ events: members, sourceKey: 'operator.message', operatorInputTexts: ['secret retained input'] }, 'operator.message', members, 'ordinary')!;
+    lifecycle.settleSend(lease, { outcome: 'unknown' });
+    const before = lifecycle.normalOwnedBatchSummaries();
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const transition = vi.fn();
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }), skipInitialSend: true, dispatchLifecycle: lifecycle,
+      resumeStore: { sendCount: 1, autonomousTurns: 1, lastSendResult: { runId: 'prior', status: 'finished' }, lastDispatchesThisTurn: 0 },
+      onAutonomousTurnLimit: transition,
+    });
+    expect(transition).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(eventQueue.snapshot()).toEqual([{ type: 'operator.reconnect' }]);
+    expect(lifecycle.normalOwnedBatchSummaries()).toEqual(before);
+    expect(before).toEqual([expect.objectContaining({ operatorInputCount: 1, status: 'deliveryUnknown' })]);
+    expect(JSON.stringify(before)).not.toContain('secret retained input');
+  });
+
   it.each([
     ['normal completion', { status: 'finished', promptCompleted: true }, 1],
     ['unknown completion', { status: 'finished', promptCompleted: undefined }, 0],
@@ -170,13 +269,16 @@ describe('runConductorSessionDriver', () => {
     const send = vi.fn().mockResolvedValue({ runId: 'initial', ...result });
     const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
     const traces: number[] = [];
-    const options = createDriverOptions({ eventQueue: new SessionEventQueue(), conductor });
+    const options = createDriverOptions({ eventQueue: new SessionEventQueue(), conductor, maxTurns: 1 });
+    const transition = vi.fn();
     await awaitDriverWithTimeout(runConductorSessionDriver({
       ...options,
       shutdownSignal: shutdown.signal,
+      onAutonomousTurnLimit: transition,
       onSendComplete: (info) => { traces.push(info.autonomousTurns); shutdown.abort(); },
     }), shutdown);
     expect(traces).toEqual([expected]);
+    expect(transition).toHaveBeenCalledTimes(expected);
   });
 
   it.each([
@@ -325,15 +427,18 @@ describe('runConductorSessionDriver', () => {
     const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
     const shutdown = new AbortController();
     const inbox = new ConductorRecoveryInbox();
-    const options = createDriverOptions({ eventQueue: queue, conductor });
+    const options = createDriverOptions({ eventQueue: queue, conductor, maxTurns: 3 });
+    const transition = vi.fn();
     try {
       const result = await awaitDriverWithTimeout(runConductorSessionDriver({ ...options, skipInitialSend: true,
         resumeStore: { sendCount: 2, autonomousTurns: 2, lastSendResult: { runId: 'prior', status: 'finished', promptCompleted: true }, lastDispatchesThisTurn: 0 },
         operatorCanInspectRecovery: true, recoveryInbox: inbox, shutdownSignal: shutdown.signal,
+        onAutonomousTurnLimit: transition,
         onUnsentDispatchBatch: () => shutdown.abort(),
       }), shutdown);
       expect(send).toHaveBeenCalledOnce();
       expect(options.onSendComplete).not.toHaveBeenCalled();
+      expect(transition).not.toHaveBeenCalled();
       expect(result.autonomousTurns).toBe(2);
     } finally { inbox.dispose(); }
   });

@@ -282,6 +282,7 @@ export async function executeIssueCommand(
         ? { reasoning: conductorReasoning }
         : {}),
       maxTurns,
+      useTui,
       workerWorktreeMode,
       sessionLogger,
       ...(githubMonitorEnabled ? {} : { disableGitHubMonitor: true }),

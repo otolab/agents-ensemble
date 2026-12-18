@@ -293,6 +293,7 @@ async function executeRunCommandWithGate(
         ? { reasoning: conductorReasoning }
         : {}),
       maxTurns,
+      useTui,
       workerWorktreeMode: 'in_repo',
       sessionLogger,
       disableGitHubMonitor: true,
