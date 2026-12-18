@@ -2,8 +2,8 @@
 
 一つの conductor 配送対象について、入力の記録確定・引渡しと操作結果を一つの履歴に置く。
 各引渡しは履歴の届け先と入力の属性に合い、直前の操作状態が送信可能で、
-先行する引渡しが返却済みであることを要する（ADR 0104）。完全なモデル履歴を対象とする。
-結果の実物との相関供給、履歴の完全性や実物への適合は証明しない。 -/
+先行する引渡しの終結を要する（ADR 0104）。完全なモデル履歴を対象とする。
+返却や resume による終結判明の実物との相関供給、履歴の完全性や実物への適合は証明しない。 -/
 
 namespace Ensemble.Core.Wiring.InputDelivery
 
@@ -55,9 +55,10 @@ inductive SendResult where
   | succeeded | failed | unknown | cancelled
   deriving DecidableEq, BEq, Repr
 
-/-- 制御操作の結果・相関済み報告と restart。取消操作の返却は send の終わりではない。 -/
+/-- 制御操作の受理済み結果・相関済み報告と restart。取消操作の返却は send の終わりではない。
+resume の失敗は reconnect の失敗とは別の観測である。 -/
 inductive Operation where
-  | cancelReturned | reconnectSucceeded | reconnectFailed
+  | cancelReturned | reconnectSucceeded | reconnectFailed | resumeFailed
   | availability (available : Bool) | restart
   deriving DecidableEq, BEq, Repr
 
@@ -67,11 +68,11 @@ def afterSendResult (status : OperationStatus) : SendResult → OperationStatus
   | .failed | .unknown => .failed
   | .cancelled => status
 
-/-- ADR 0099 の制御操作・報告による更新。 -/
+/-- ADR 0099 の制御操作・報告と、受理済み resume 失敗による更新。 -/
 def afterOperation (status : OperationStatus) : Operation → OperationStatus
   | .cancelReturned => status
   | .reconnectSucceeded | .availability true | .restart => .unknown
-  | .reconnectFailed | .availability false => .failed
+  | .reconnectFailed | .resumeFailed | .availability false => .failed
 
 /-- succeeded / unknown は送信しうるが、成功を意味しない。 -/
 def maySend (status : OperationStatus) : Bool := status != .failed
@@ -83,12 +84,20 @@ structure Handoff (MessageId Seat Request : Type) where
   holding : Bool
   deriving DecidableEq, BEq, Repr
 
-/-- 返却は対象引渡しの履歴中の位置（0 始まり）を参照する。
+/-- resume により対象ターンの終結とともに判明した記録の有無。 -/
+inductive RecordedPresence where
+  | present | absent
+  deriving DecidableEq, BEq, Repr
+
+/-- 対象引渡しは履歴中の位置（0 始まり）で参照する。
+resumeResolved は resume による対象ターンの終結と記録有無の判明であり、
+単なる記録の有無や汎用 resume 成功ではない。実物側での判明・相関供給は未証明。
 制御操作の結果は受理済みであり、send の返却とは別に記録する。 -/
 inductive Event (MessageId Seat Request : Type) where
   | recordCommitted (message : Message MessageId Seat Request)
   | handedOff (handoff : Handoff MessageId Seat Request)
   | sendReturned (handoffIndex : Nat) (result : SendResult)
+  | resumeResolved (handoffIndex : Nat) (recorded : RecordedPresence)
   | operation (operation : Operation)
   deriving DecidableEq, BEq, Repr
 
@@ -105,8 +114,9 @@ structure TraceState where
   status : OperationStatus := .unknown
   deriving DecidableEq, BEq, Repr
 
-/-- 先行する未終結の引渡しに一致する返却だけを受理する。
-未来、引渡しでない位置、既に返却した引渡しの参照は状態を変えない。
+/-- 先行する未終結の引渡しに一致する返却または resume 判明だけを受理する。
+先着が終結させ、同じ対象への後着は状態を変えない。未来、引渡しでない位置、
+既に終結した引渡しの参照も無視する。独立した操作結果は受理順に反映する。
 複数の未終結も保持するので、不正な引渡しが先行する未終結を消さない。 -/
 def traceState {MessageId Seat Request : Type}
     (events : List (Event MessageId Seat Request)) : TraceState :=
@@ -118,6 +128,10 @@ def traceState {MessageId Seat Request : Type}
         if state.outstanding.contains index then
           { next with outstanding := state.outstanding.erase index
                       status := afterSendResult state.status result }
+        else next
+    | .resumeResolved index _ =>
+        if state.outstanding.contains index then
+          { next with outstanding := state.outstanding.erase index }
         else next
     | .operation operation => { next with status := afterOperation state.status operation }
     | .recordCommitted _ => next) {}

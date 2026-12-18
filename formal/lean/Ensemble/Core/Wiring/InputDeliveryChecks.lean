@@ -54,6 +54,7 @@ def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
   afterSendResult s .failed == .failed && afterSendResult s .unknown == .failed &&
   afterSendResult s .cancelled == s && afterOperation s .cancelReturned == s &&
   afterOperation s .reconnectSucceeded == .unknown && afterOperation s .reconnectFailed == .failed &&
+  afterOperation s .resumeFailed == .failed &&
   afterOperation s (.availability true) == .unknown && afterOperation s (.availability false) == .failed &&
   afterOperation s .restart == .unknown)
 #guard operationStatus ([] : List (Event Nat Nat Nat)) == .unknown
@@ -122,6 +123,81 @@ def recordedReport : Report Nat Nat Nat := ⟨2, 10, some 20, .recorded⟩
 #guard operationStatus [committed, .handedOff handoff, .operation .restart] == .unknown
 #guard checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
   .sendReturned 1 .succeeded, .handedOff handoff]
+
+/- resume により終結と記録有無が判明したら、いずれの場合も次の引渡しが成立しうる。 -/
+#guard checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .present, .handedOff handoff]
+#guard checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .absent, .handedOff handoff]
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .present] == .unknown
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .absent] == .unknown
+
+/- 失敗した resume は終結しない。未判明は判明イベントを発生させない。 -/
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed, .handedOff handoff])
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed] == .failed
+#guard (traceState [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed]).outstanding == [1]
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .handedOff handoff])
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .operation .reconnectSucceeded, .handedOff handoff])
+
+/- 判明自体は状態を変えず、独立した失敗後は未終結が解けても送れない。 -/
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .operation .reconnectFailed, .resumeResolved 1 .present, .handedOff handoff])
+#guard (traceState [committed, .handedOff handoff, .operation .restart,
+  .operation .reconnectFailed, .resumeResolved 1 .present]).outstanding.isEmpty
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .operation .reconnectFailed, .resumeResolved 1 .present] == .failed
+#guard !(checkHandoffs 10 [] [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed, .resumeResolved 1 .absent, .handedOff handoff])
+#guard (traceState [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed, .resumeResolved 1 .absent]).outstanding.isEmpty
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .operation .resumeFailed, .resumeResolved 1 .absent] == .failed
+#guard operationStatus [committed, .handedOff handoff, .sendReturned 1 .succeeded,
+  .handedOff handoff, .resumeResolved 3 .absent] == .succeeded
+
+/- 判明の記録有無は recordCommitted や記録報告の根拠ではない。 -/
+#guard !(handoffConditions 10 [.handedOff { handoff with messages := [immediate] },
+  .resumeResolved 0 .present] handoff)
+#guard !(reportMatchesHistory (history [.handedOff handoff, .resumeResolved 0 .present])
+  dependent recordedReport)
+
+/- 判明の参照も、記録位置・未来・別／古い引渡し・重複では現在の未終結を解かない。 -/
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .resumeResolved 0 .present] handoff)
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .resumeResolved 3 .absent] handoff)
+#guard !(handoffConditions 10 [committed, .resumeResolved 2 .present, .handedOff handoff] handoff)
+#guard (traceState [committed, .handedOff handoff, .handedOff handoff,
+  .resumeResolved 1 .present]).outstanding == [2]
+#guard !(handoffConditions 10 [committed, .handedOff handoff, .resumeResolved 1 .present,
+  .handedOff handoff, .resumeResolved 1 .absent] handoff)
+#guard operationStatus [committed, .handedOff handoff, .operation (.availability false),
+  .resumeResolved 0 .present] == .failed
+
+/- 先着する終結を受理し、後着は状態も次の未終結も変えない。 -/
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .present, .sendReturned 1 .failed] == .unknown
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .sendReturned 1 .succeeded, .resumeResolved 1 .absent] == .succeeded
+#guard (traceState [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .present, .handedOff handoff, .sendReturned 1 .failed]).outstanding == [4]
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .present, .handedOff handoff, .sendReturned 1 .failed] == .unknown
+#guard (traceState [committed, .handedOff handoff, .operation .restart,
+  .sendReturned 1 .succeeded, .handedOff handoff, .resumeResolved 1 .absent]).outstanding == [4]
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .sendReturned 1 .succeeded, .handedOff handoff, .resumeResolved 1 .absent] == .succeeded
+
+/- 独立 reconnect / availability は、判明・返却とは別に受理順に更新する。 -/
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .absent, .operation .reconnectFailed, .operation .reconnectSucceeded] == .unknown
+#guard operationStatus [committed, .handedOff handoff, .operation .restart,
+  .resumeResolved 1 .absent, .operation (.availability true), .operation (.availability false)] == .failed
 
 /- 記録位置、未来、別の引渡しや既に返却した古い引渡しへの参照では解けない。 -/
 #guard !(handoffConditions 10 [committed, .handedOff handoff, .sendReturned 0 .succeeded] handoff)
