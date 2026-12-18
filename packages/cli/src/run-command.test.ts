@@ -99,6 +99,24 @@ describe('run-command', () => {
     expect(runConductorSession).toHaveBeenCalledWith(expect.objectContaining({ profile }));
   });
 
+  it.each([['isolated', 'isolated'], ['in-repo', 'in_repo']] as const)(
+    'passes an explicit worktree mode %s', async (worktree, expected) => {
+      const runConductorSession = vi.fn().mockResolvedValue({ stopReason: 'complete' });
+      await executeRunCommand({ repoRoot: '/tmp', conductorCwd: '/tmp', briefPath: 'brief.md', worktree }, {
+        resolveWorkspaceSlugKey: vi.fn().mockResolvedValue('smoke'),
+        readBriefFile: vi.fn().mockResolvedValue('brief'),
+        loadEnsembleConfig: vi.fn().mockResolvedValue(DEFAULT_ENSEMBLE_CONFIG),
+        loadProfile: vi.fn().mockResolvedValue({ profile: { workers: [] }, profilePath: '' }),
+        isOperatorInputInteractive: () => false,
+        isOperatorInputTty: () => false,
+        isOperatorRecoveryInspectionTty: () => false,
+        runConductorSession,
+        SessionLogger: vi.fn().mockImplementation(() => ({ subscribe: vi.fn(), emit: vi.fn() })),
+      });
+      expect(runConductorSession).toHaveBeenCalledWith(expect.objectContaining({ workspaceWorktreeOverride: expected }));
+    },
+  );
+
   it('maps stopReason to exit code', () => {
     expect(runCommandExitCode({ stopReason: 'complete' })).toBe(0);
     expect(runCommandExitCode({ stopReason: 'error' })).toBe(2);

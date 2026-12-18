@@ -88,6 +88,14 @@ function baseResumeStore(
 describe('SessionResumeStore', () => {
   let tempDir = '';
 
+  it('retains workspace mode and rejects malformed modes without changing legacy stores', () => {
+    const base = baseResumeStore({ conductorAgentId: 'workspace', issueUrl: 'workspace://test' });
+    expect(parseSessionResumeStore(base).workspaceWorktreeMode).toBeUndefined();
+    expect(parseSessionResumeStore({ ...base, workspaceWorktreeMode: 'isolated' }).workspaceWorktreeMode).toBe('isolated');
+    expect(parseSessionResumeStore({ ...base, workspaceWorktreeMode: 'in_repo' }).workspaceWorktreeMode).toBe('in_repo');
+    expect(() => parseSessionResumeStore({ ...base, workspaceWorktreeMode: 'other' })).toThrow(/workspaceWorktreeMode/);
+  });
+
   afterEach(async () => {
     try {
       if (tempDir) await rm(tempDir, { recursive: true, force: true });

@@ -42,9 +42,9 @@ async function atomicWrite(path: string, data: string): Promise<void> {
   } finally { await rm(tmp, { force: true }); }
 }
 
-const rootKeys = new Set(['version', 'conductorAgentId', 'conductorBackend', 'createdHarnessCliVersion', 'conductorCwd', 'cursorBootstrapRunId', 'cursorBootstrapComplete', 'lazyWorkers', 'harnessSocketPath', 'issueUrl', 'repoRoot', 'profile', 'profilePath', 'openQuestions', 'sequence', 'workers', 'workerFailures', 'workerProcessDiagnostics', 'githubMonitor', 'mcpConfigDigest', 'ensembleConfigDigestScheme', 'ensembleConfigDigest', 'acpModelConfigDigest', 'lifecycle', 'harnessPhase', 'modifiedAt', 'updatedAt']);
-const workerKeys = new Set(['acpSessionId', 'acpCwd', 'acpSpawn', 'originAcpCwd', 'originAcpSpawn', 'repoRoot', 'issueUrl', 'handoffPending', 'recreateRequired', 'generations']);
-const generationKeys = new Set(['acpSessionId', 'acpCwd', 'acpSpawn', 'repoRoot', 'issueUrl', 'replacedAt', 'reason', 'nextSessionId']);
+const rootKeys = new Set(['version', 'conductorAgentId', 'conductorBackend', 'createdHarnessCliVersion', 'conductorCwd', 'workspaceWorktreeMode', 'cursorBootstrapRunId', 'cursorBootstrapComplete', 'lazyWorkers', 'harnessSocketPath', 'issueUrl', 'repoRoot', 'profile', 'profilePath', 'openQuestions', 'sequence', 'workers', 'workerFailures', 'workerProcessDiagnostics', 'githubMonitor', 'mcpConfigDigest', 'ensembleConfigDigestScheme', 'ensembleConfigDigest', 'acpModelConfigDigest', 'lifecycle', 'harnessPhase', 'modifiedAt', 'updatedAt']);
+const workerKeys = new Set(['acpSessionId', 'acpCwd', 'piWorkerHome', 'acpSpawn', 'originAcpCwd', 'originAcpSpawn', 'repoRoot', 'issueUrl', 'handoffPending', 'workspacePromptVersion', 'recreateRequired', 'generations']);
+const generationKeys = new Set(['acpSessionId', 'acpCwd', 'piWorkerHome', 'acpSpawn', 'repoRoot', 'issueUrl', 'replacedAt', 'reason', 'nextSessionId']);
 const spawnKeys = new Set(['preset', 'command', 'args', 'piRuntime', 'envDigest', 'modelTag', 'model', 'reasoning', 'cursorFast', 'modelProviderDigest']);
 function checkKeys(value: Record<string, unknown>, allowed: Set<string>, description: string): void {
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`Unknown ${description} field "${key}"; rename refused.`);

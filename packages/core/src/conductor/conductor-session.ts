@@ -5,6 +5,7 @@ import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { acquireSessionMigrationReadLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { readWorkspaceAnchor } from '../workspace-run/slug-key.js';
+import { resolveWorkspaceWorktree } from '../workspace-run/workspace-worktree.js';
 import { stat } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
@@ -324,6 +325,8 @@ export interface RunConductorSessionOptions {
    * セッション開始時に 1 回だけ resolve し、全 worker が共有する。
    */
   workerWorktreeMode?: WorkerWorktreeMode;
+  /** Explicit run CLI override; omitted resumes the saved mode. */
+  workspaceWorktreeOverride?: WorkerWorktreeMode;
   /** テスト用。未指定時は `workerWorktreeMode` から resolve する。 */
   workerWorktree?: WorktreeRef;
   /** integration の共有 bridge 注入時は false。 */
@@ -701,6 +704,7 @@ async function runConductorSessionWithStartupGuard(
   let drainStartupResumeStoreWrites = async () => {};
   const pendingGitHubRecoveries: number[] = [];
   const conductorCwd = options.conductorCwd ?? process.cwd();
+  let workspaceWorktreeMode: WorkerWorktreeMode = options.workspaceWorktreeOverride ?? 'in_repo';
   let cursorBootstrapRunId: string | undefined;
   const cursorBootstrapState: CursorBootstrapState | undefined =
     conductorBackend === 'cursor' ? { status: 'incomplete' } : undefined;
@@ -725,6 +729,13 @@ async function runConductorSessionWithStartupGuard(
       lease,
     }));
     const loadedResumeStore = locatedResumeStore.resumeStore;
+    if (workspaceSession) {
+      const savedMode = loadedResumeStore.workspaceWorktreeMode ?? 'in_repo';
+      if (options.workspaceWorktreeOverride !== undefined && options.workspaceWorktreeOverride !== savedMode) {
+        throw new Error(`Cannot resume workspace with --worktree ${options.workspaceWorktreeOverride}: saved mode is ${savedMode}.`);
+      }
+      workspaceWorktreeMode = savedMode;
+    }
     activeResumeStoreVersion = loadedResumeStore.version;
     activeLocatedResumeStore = locatedResumeStore;
     // A resume keeps its origin version; a legacy store stays without one.
@@ -1212,21 +1223,35 @@ async function runConductorSessionWithStartupGuard(
     }),
   );
   let teardownStarted = false;
+  if (workspaceSession && workspaceWorktreeMode === 'isolated' &&
+      activeProfile.workers.some((worker) => worker.workspace !== undefined)) {
+    throw new Error('Cannot use workers[].workspace with --worktree isolated in a workspace session.');
+  }
   const workerWorktree =
     options.workerWorktree ??
-    (workers.length > 0
-      ? workspaceSession
-        ? { path: resolvePath(conductorCwd), branch: '', issue, inRepo: true }
-        : await resolveWorkerWorkspace(
-            options.repoRoot,
-            issue,
-            options.workerWorktreeMode ?? 'isolated',
-            {
-              resume: Boolean(options.resumeAgentId),
-              onNotice: reportResumeNotice,
-            },
-          )
-      : undefined);
+    (workspaceSession && workspaceWorktreeMode === 'isolated'
+      ? await resolveWorkspaceWorktree({
+          repoRoot: options.repoRoot,
+          slugKey: workspaceSession.slugKey,
+          issue,
+          resume: Boolean(options.resumeAgentId),
+        })
+      : workers.length > 0
+        ? workspaceSession
+          ? { path: resolvePath(conductorCwd), branch: '', issue, inRepo: true }
+          : await resolveWorkerWorkspace(
+              options.repoRoot,
+              issue,
+              options.workerWorktreeMode ?? 'isolated',
+              {
+                resume: Boolean(options.resumeAgentId),
+                onNotice: reportResumeNotice,
+              },
+            )
+        : undefined);
+  if (workspaceSession) {
+    sessionLogger.emit({ type: 'session.worktree.notice', mode: workspaceWorktreeMode });
+  }
 
   if (options.resumeAgentId) {
     const currentWorkers = new Map(
@@ -1284,7 +1309,7 @@ async function runConductorSessionWithStartupGuard(
       type: 'harness.worktree',
       path: workerWorktree.path,
       branch: workerWorktree.branch,
-      mode: options.workerWorktreeMode ?? 'isolated',
+      mode: workspaceSession ? workspaceWorktreeMode : options.workerWorktreeMode ?? 'isolated',
     });
   }
 
@@ -2295,6 +2320,7 @@ async function runConductorSessionWithStartupGuard(
         ? { createdHarnessCliVersion }
         : {}),
       conductorCwd,
+      ...(workspaceSession ? { workspaceWorktreeMode } : {}),
       ...(cursorBootstrapRunId
         ? { cursorBootstrapRunId }
         : {}),
@@ -2921,6 +2947,18 @@ async function runConductorSessionWithStartupGuard(
     abortAfterOpenQuestionDrain(operatorTerminationController);
     return true;
   };
+
+  // A run's workspace mapping does not contain the session mode or conductor
+  // resume state. Persist those before workers or the driver can do any work,
+  // while the startup guard still owns cleanup if this write fails.
+  if (workspaceSession && workspaceWorktreeMode === 'isolated') {
+    try {
+      await flushSessionResumeStore();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Cannot start isolated workspace session: initial session snapshot could not be saved: ${detail}`, { cause: error });
+    }
+  }
 
   if (options.bindOperatorInput) {
     const bindingDispose = options.bindOperatorInput({
@@ -4051,6 +4089,7 @@ async function runConductorSessionWithStartupGuard(
       if (
         operatorRequestedExit &&
         stopReason !== 'interrupted' &&
+        !workspaceSession &&
         workerWorktree &&
         !workerWorktree.inRepo
       ) {

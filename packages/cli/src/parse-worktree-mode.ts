@@ -6,6 +6,6 @@ export function parseWorktreeMode(value: string): WorkerWorktreeMode {
   if (normalized === 'isolated') return 'isolated';
   if (normalized === 'in-repo') return 'in_repo';
   throw new Error(
-    `Invalid --worktree: ${value}. Use isolated (default) or in-repo.`,
+    `Invalid --worktree: ${value}. Use isolated or in-repo.`,
   );
 }

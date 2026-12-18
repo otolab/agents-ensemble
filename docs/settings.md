@@ -150,6 +150,7 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 | worker ACP spawn env | `acp.env` | — | — | — | 選択された user config → project deep merge |
 | worker model tier / model・reasoning・Cursor fast | `workers[].modelTag` / `acp.tags`・`acp.models` | — | — | `default` tag | 明示された未登録 tag は warning 後に fallback。省略時の暗黙 `default` は warning なし。Cursor fast mode は tier と別設定 |
 | Issue worktree | `session.worktree` | — | `--worktree` | `isolated` | B |
+| run worktree | — | — | `--worktree` | 新規 run は `in-repo` | 明示指定、再開時は保存モード。`session.worktree` は適用しない |
 | worker ACP lazy attach | `session.lazyWorkers` | — | — | `false` | B |
 | 自律ターン上限（TTY） | `session.maxTurns.tty` | — | `--max-turns` / `--no-max-turns` | `0`（無制限） | B |
 | 自律ターン上限（非 TTY） | `session.maxTurns.nonTty` | — | `--max-turns` / `--no-max-turns` | `5` | B |
