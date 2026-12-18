@@ -4,6 +4,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext, SessionBeforeCompact
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./fork-context.js', () => ({ buildCompactionForkContext: vi.fn(async () => ({ prefix: { messages: [] }, model: {} })) }));
+vi.mock('./adjust-cut.js', () => ({ adjustCompactionCut: vi.fn((_branch, preparation) => preparation) }));
 vi.mock('./scope.js', () => ({
   assertCompactionBranch: vi.fn(),
   buildWorkStateScope: vi.fn(async () => ({ text: 'fixture', firstKeptMessageIndex: 0 })),

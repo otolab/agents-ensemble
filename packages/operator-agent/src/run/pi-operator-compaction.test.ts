@@ -65,6 +65,7 @@ it('delivers Pi SDK compaction events to operator activity while queued input pr
     state: { messages: [] }, sessionManager: manager,
     subscribe: vi.fn((callback: (event: AgentSessionEvent) => void) => { listener = callback; return () => {}; }),
     prompt: vi.fn(async (text: string) => { prompts.push(text); if (prompts.length === 1) await gate; }),
+    compact: vi.fn(),
     reload: vi.fn(async () => {}), bindExtensions: vi.fn(async () => {}),
     abort: vi.fn(async () => {}), dispose: vi.fn(),
   };

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Context, Message } from '@earendil-works/pi-ai';
-import { buildSessionProjection, type AgentSession, type SessionBeforeCompactEvent, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { buildSessionProjection, type AgentSession, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { AdjustedPreparation } from './adjust-cut.js';
 
 /** Safe, body-free reason for refusing to use an inconsistent cut. */
 export class WorkStateScopeError extends Error {
@@ -39,13 +40,13 @@ function entryRange(entries: readonly MappedEntry[]): { startEntryId: string; en
 export async function buildWorkStateScope(input: {
   session: AgentSession;
   branch: SessionEntry[];
-  preparation: SessionBeforeCompactEvent['preparation'];
+  preparation: AdjustedPreparation;
   prefix: Context;
 }): Promise<{ text: string; firstKeptMessageIndex: number }> {
   const { session, branch, preparation, prefix } = input;
   const projection = buildSessionProjection(branch);
   const entries = projection.entries;
-  const cut = entries.findIndex(entry => entry.sourceEntry.id === preparation.firstKeptEntryId);
+  const cut = preparation.firstKeptEntryId === null ? entries.length : entries.findIndex(entry => entry.sourceEntry.id === preparation.firstKeptEntryId);
   const previous = entries.findIndex(entry => entry.sourceEntry.type === 'compaction' && entry.messages.length > 0);
   const start = previous < 0 ? 0 : previous + 1;
   if (cut < start || cut < 0) throw new WorkStateScopeError('cut');
@@ -114,7 +115,7 @@ export async function buildWorkStateScope(input: {
     if (historyEnd === cut) throw new WorkStateScopeError('preparation');
   }
 
-  const firstKeptMessageIndex = mapped[cut]!.position - 1;
+  const firstKeptMessageIndex = cut === mapped.length ? converted.length : mapped[cut]!.position - 1;
   const metadata = {
     logicalPrefixMessages: firstKeptMessageIndex,
     splitTurn: preparation.isSplitTurn,

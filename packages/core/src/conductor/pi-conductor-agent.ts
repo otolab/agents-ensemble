@@ -91,6 +91,7 @@ import {
   type McpServerConfigMap,
 } from '../mcp/load-mcp-config.js';
 import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
+import { normalizeEmptyCompactionResult } from './pi-empty-compaction-result.js';
 import {
   createForkedWorkStateCompactionExtension,
   type ChunkedCompactionFailureState,
@@ -1377,6 +1378,7 @@ async function createPiConductorSessionLocked(
       },
     });
     session = result.session;
+    if (options.piCompaction?.enabled !== false) normalizeEmptyCompactionResult(session);
     await session.bindExtensions({
       mode: 'rpc',
       uiContext: createPiHeadlessExtensionUi(warnMcp),

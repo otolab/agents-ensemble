@@ -496,7 +496,7 @@ setInterval(() => {}, 60_000);
   it('merges a split turn into one checkpoint through the real Pi session', async () => {
     await setupFixture();
     await writeJson(join(ensembleProjectDir, 'settings.json'), {
-      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 1 },
+      compaction: { enabled: false, reserveTokens: 101, keepRecentTokens: 5 },
       retry: { enabled: false },
     });
     const agent = await PiConductorAgent.create(createOptions());

@@ -185,11 +185,14 @@ it.each([
     expect(bodies[1].system).toEqual(bodies[2].system);
     expect(bodies[1].tools).toEqual(bodies[2].tools);
     expect(JSON.stringify(bodies[1].messages.slice(0, -1))).toContain('Synthetic earlier work.');
-    expect(JSON.stringify(bodies[1].messages.slice(0, -1))).not.toContain('Synthetic recent work.');
+    expect(JSON.stringify(bodies[1].messages.slice(0, -1))).toContain('Synthetic recent work.');
     for (const body of bodies.slice(1)) {
       expect(JSON.stringify(body.messages.slice(0, -1))).toContain('Synthetic earlier work.');
-      expect(JSON.stringify(body.messages.slice(0, -1))).not.toContain('Synthetic recent work.');
+      expect(JSON.stringify(body.messages.slice(0, -1))).toContain('Synthetic recent work.');
     }
+    const saved = manager.getBranch().findLast(entry => entry.type === 'compaction')!;
+    expect(saved.firstKeptEntryId).toBe(saved.id);
+    expect(result.firstKeptEntryId).toBe(saved.id);
   }
   expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
   expect(main.autoCompactionEnabled).toBe(autoCompaction);
@@ -616,24 +619,42 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     expect(trailingUsage?.tokens).toBe(overflow ? 364_500 : 193_250); // Pi uses chars/4 after the latest usage.
     const beforeManual = structuredClone(main.sessionManager.getBranch());
     const result = await main.compact();
-    expect(result.summary).not.toContain('Incomplete checkpoint');
     expect(main.sessionManager.getBranch().slice(0, beforeManual.length)).toEqual(beforeManual);
-    expect(main.sessionManager.getBranch().at(-1)?.type).toBe('compaction');
-    expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
-    expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
+    const saved = main.sessionManager.getBranch().at(-1)!;
+    expect(saved.type).toBe('compaction');
+    if (overflow) {
+      expect(result.summary).toContain('Incomplete checkpoint');
+      expect(result.summary).toContain('topics stage failed (request-constraint');
+      expect(result.summary).toContain('## Topics\n(unavailable)');
+      expect(result.summary).toContain('## Continuation\n(unavailable)');
+      expect(saved.type === 'compaction' && saved.firstKeptEntryId).toBe(saved.id);
+      expect(result.firstKeptEntryId).toBe(saved.id);
+      const retained = main.sessionManager.buildSessionProjection().entries.slice(1).flatMap(entry => entry.messages);
+      expect(retained.reduce((sum, message) => sum + estimateTokens(message), 0)).toBe(0);
+      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['request-constraint']);
+      expect(events.find(event => event.type === 'stage')?.diagnostic).toMatchObject({ stage: 'topics', request: { maxTokens: 1, thinkingBudgetTokens: 1024 } });
+      expect(events.find(event => event.type === 'end')).toMatchObject({ incomplete: { stage: 'topics', outcome: 'request-constraint' } });
+      expect(requests.map(request => request.kind)).toEqual(['main', 'main']);
+    } else {
+      expect(result.summary).not.toContain('Incomplete checkpoint');
+      expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
+      expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
+    }
   } else {
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
     const compactions = main.sessionManager.getBranch().filter(entry => entry.type === 'compaction');
     expect(compactions).toHaveLength(1);
     const kept = main.sessionManager.getEntry(compactions[0]!.firstKeptEntryId);
-    expect(kept?.type === 'message' && kept.message.role).toBe('user');
-    const keptText = kept?.type === 'message' && kept.message.role === 'user' ? kept.message.content : '';
-    expect((typeof keptText === 'string' ? keptText : keptText.map(block => block.type === 'text' ? block.text : '').join('')).length).toBe(600_000);
+    expect(kept?.type === 'message' && kept.message.role).toBe('assistant');
+    const keptText = kept?.type === 'message' && kept.message.role === 'assistant' ? kept.message.content.map(block => block.type === 'text' ? block.text : '').join('') : '';
+    expect(keptText.length).toBe(nearLimit ? 57_000 : 37_200);
+    const suffix = main.sessionManager.buildSessionProjection().entries.slice(1).flatMap(entry => entry.messages);
+    expect(suffix.reduce((sum, message) => sum + estimateTokens(message), 0)).toBeLessThan(20_000);
     expect(requests.map(request => request.kind)).toEqual(['main', 'main', 'topics', 'continuation', 'instructions']);
     expect(main.sessionManager.getBranch().slice(0, firstBranch.length)).toEqual(firstBranch);
     expect((await conductor.send('Synthetic post-compaction continuation.')).status).toBe('finished');
   }
-  expect(capture.contexts).toHaveLength(3);
+  expect(capture.contexts).toHaveLength(overflow ? 1 : 3);
   for (const [index, context] of capture.contexts.entries()) {
     // Selected history invalidates provider usage for the original full prefix.
     const estimate = estimateContextTokens(context);
@@ -642,8 +663,9 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
   }
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
   for (const context of capture.contexts.slice(1)) expect(JSON.stringify(context.messages.slice(0, -1))).toBe(topicPrefix);
-  if (overflow) expect(topicPrefix).not.toContain('z'.repeat(1_000));
-  else expect(topicPrefix).not.toContain('x'.repeat(1_000));
+  expect(topicPrefix).toContain('x'.repeat(1_000));
+  if (overflow) expect(topicPrefix).toContain('z'.repeat(1_000));
+  else if (trailing) expect(topicPrefix).not.toContain('z'.repeat(1_000));
   expect(events.some(event => event.type === 'start' && event.reason === (trailing ? 'manual' : 'threshold'))).toBe(true);
   expect(main.sessionId).toBe(id); expect(main.sessionFile).toBe(file);
   expect(main.autoCompactionEnabled).toBe(true); expect(disposeMain).not.toHaveBeenCalled();
@@ -744,13 +766,14 @@ it('excludes retained completion, cancellation, and policy change from all stage
   main.refreshContext();
   const before = structuredClone(manager.getBranch());
   const result = await main.compact();
-  expect(result.firstKeptEntryId).toBe(retainedStart);
-  expect(before.findIndex(entry => entry.id === changes)).toBeGreaterThan(before.findIndex(entry => entry.id === result.firstKeptEntryId));
+  expect(result.firstKeptEntryId).toBe(changes);
+  expect(before.findIndex(entry => entry.id === changes)).toBeGreaterThan(before.findIndex(entry => entry.id === retainedStart));
   expect(before.findIndex(entry => entry.id === confirmation)).toBeGreaterThan(before.findIndex(entry => entry.id === changes));
   expect(kinds).toEqual(['main', 'topics', 'continuation', 'instructions']);
   expect(capture.contexts).toHaveLength(3);
   const topicPrefix = JSON.stringify(capture.contexts[0]!.messages.slice(0, -1));
   expect(topicPrefix).toContain('always use --strict');
+  expect(topicPrefix).toContain('x'.repeat(1_000));
   expect(topicPrefix).toContain('--safety');
   expect(topicPrefix).toContain('Prior topic.'); // Legacy JSON checkpoint is passed through as content.
   expect(topicPrefix).not.toContain('A completed. Cancel B.');
@@ -766,6 +789,7 @@ it('excludes retained completion, cancellation, and policy change from all stage
   expect(result.summary).not.toContain('B cancelled');
   expect(result.details).toMatchObject({ readFiles: ['old-read.ts'], modifiedFiles: ['old-edit.ts'] });
   const projectionIds = manager.buildSessionProjection().entries.map(entry => entry.sourceEntry.id);
+  expect(projectionIds).not.toContain(retainedStart);
   expect(projectionIds).toContain(changes); expect(projectionIds).toContain(confirmation);
 });
 
