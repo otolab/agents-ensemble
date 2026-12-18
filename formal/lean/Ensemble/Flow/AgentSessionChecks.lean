@@ -6,7 +6,7 @@ import Ensemble.Flow.AgentSession
 物理的な保存は証明しない。 -/
 namespace Ensemble.Flow.AgentSessionChecks
 
-open Ensemble.Flow.AgentBoundary Ensemble.Flow.AgentSession
+open External.Runtime.AgentBoundary Ensemble.Flow.AgentSession
 
 /-- 既存履歴のある session。 -/
 def initial : State := ⟨⟨1, 10⟩, [10], [], .idle, []⟩

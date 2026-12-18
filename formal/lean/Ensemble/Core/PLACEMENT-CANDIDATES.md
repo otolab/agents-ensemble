@@ -6,9 +6,9 @@
 
 パスは `formal/lean/Ensemble/` からの相対パス。各行の根拠は既存の[索引](../../README.md)と名前・役割から読める浅い手掛かりであり、個々の定義の所属分析ではない。例・検査・証明・記録文書は対象となるモデルに関わる候補を示すが、それ自体を子モジュールの外形とは扱わない。`Ensemble外` は operator-agent など木の外を指し、`External` は既存の外部仮定の相手を指す。
 
-対象は8スライス32ファイル、`Flow/` 14ファイル（Lean 12、Markdown 2）、`Bridges/` 36ファイル（Lean 30、Markdown 5、TSV 1）の計82ファイル。既存断片は未接続であり、この表では移動・改名・内容の変更をしない。
+対象は5スライス18ファイル、`Flow/` 13ファイル（Lean 11、Markdown 2）、`Bridges/` 36ファイル（Lean 30、Markdown 5、TSV 1）の計67ファイル。既存断片は未接続であり、この表では移動・改名・内容の変更をしない。旧 ThreadDialogue・AssistantIO・AssistantIngest は `OperatorAgent/` 下へ、旧 AgentBoundary は `External/Runtime/AgentBoundary.lean` へ移動したが、これにより新外形との接続や詳細化は決まらない。
 
-## 関心事のスライス（32）
+## 関心事のスライス（18）
 
 | ファイル | 種別 | 関わりそうな場所 | 6操作 | 根拠と留保 |
 |---|---|---|---|---|
@@ -30,26 +30,11 @@
 | `DispatchRecovery/ComparisonChecks.lean` | 中間・比較 | 席・記録・親の配線・未定 | 再開する | recovery と下部の比較。対応は部分的 |
 | `DispatchRecovery/Example.lean` | 例 | 席・記録・親の配線・未定 | 再開する | reconnect・中断の例。場の再開との対応は未確定 |
 | `DispatchRecovery/Interface.lean` | 上部外形 | 席・記録・親の配線・未定 | 再開する | dispatch recovery の条件。場の再開と同一とは決めない |
-| `ThreadDialogue/Agents.lean` | 具体モデル | Ensemble外・External・未定 | — | 対話の二者の観測。Agent 側の所属は未決 |
-| `ThreadDialogue/AgentsExamples.lean` | 例・検査 | Ensemble外・External・未定 | — | 二者の観測モデルの例。所属は未決 |
-| `ThreadDialogue/Axioms.lean` | 公理確認 | Ensemble外・未定 | — | 対話モデルの証明依存確認。子の外形ではない |
-| `ThreadDialogue/Examples.lean` | 例・検査 | Ensemble外・未定 | — | スレッド対話の例。コアへの対応は未定 |
-| `ThreadDialogue/Model.lean` | 具体モデル | Ensemble外・未定 | — | operator-agent のスレッド対話候補。境界は未定 |
-| `ThreadDialogue/Read.lean` | 具体モデル | Ensemble外・未定 | — | operator の既読・保存。場の記録読取と同一視しない |
-| `ThreadDialogue/ReadChecks.lean` | 検査 | Ensemble外・未定 | — | 既読モデルの検査。場の操作への対応は未定 |
-| `ThreadDialogue/Sync.lean` | スライス・検査 | Ensemble外・未定 | — | スレッドの同期保存。場の記録との対応は未定 |
-| `AssistantIO/Example.lean` | 例 | Ensemble外・未定 | — | assistant 入出力モデルの例。コアとの接続は未定 |
-| `AssistantIO/Model.lean` | 具体モデル | Ensemble外・未定 | — | assistant の入出力。独立外形は未分離 |
-| `AssistantIO/Proof.lean` | 証明 | Ensemble外・未定 | — | 具体モデルの性質。子による詳細化ではない |
-| `AssistantIngest/Example.lean` | 例 | Ensemble外・未定 | — | assistant 取込みモデルの例。コアとの接続は未定 |
-| `AssistantIngest/Model.lean` | 具体モデル | Ensemble外・未定 | — | assistant の取込み。独立外形は未分離 |
-| `AssistantIngest/Proof.lean` | 証明 | Ensemble外・未定 | — | 具体モデルの性質。子による詳細化ではない |
 
-## Flow（14）
+## Flow（13）
 
 | ファイル | 種別 | 関わりそうな場所 | 6操作 | 根拠と留保 |
 |---|---|---|---|---|
-| `Flow/AgentBoundary.lean` | 上部条件 | 席・External・未定 | — | prompt・応答観測と外部境界。所属は未決 |
 | `Flow/AgentSession.lean` | 具体モデル | 席・External・未定 | 再開する | agent session と履歴。場の再開と同一ではない |
 | `Flow/AgentSessionChecks.lean` | 検査 | 席・External・未定 | 再開する | agent session の検査。実物適合は未証明 |
 | `Flow/BatchRecovery.lean` | 上部関係 | 席・記録・親の配線・未定 | 再開する | batch の recovery。場全体の再開との対応は未定 |

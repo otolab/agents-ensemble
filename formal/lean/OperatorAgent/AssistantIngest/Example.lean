@@ -1,12 +1,12 @@
-import Ensemble.AssistantIngest.Proof
+import OperatorAgent.AssistantIngest.Proof
 
 /-! # 取込み計画の有限例
 
 保存観測と永続状態の抽象例であり、実際の保存や再配送を保証しない。
 -/
-namespace Ensemble.Flow.AssistantIngest.Checks
+namespace OperatorAgent.AssistantIngest.Checks
 
-open Ensemble.Flow.AssistantIO Ensemble.Flow.AssistantIngest
+open OperatorAgent.AssistantIO OperatorAgent.AssistantIngest
 
 /-- 計画更新の拒否理由を有限例で取り出す。 -/
 def updateError (result : Except UpdateError View) : Option UpdateError :=
@@ -161,4 +161,4 @@ def ackedChangedPlan : Plan := ⟨7, [7, 8], [⟨x, [7]⟩, ⟨movedY, [8]⟩,
 #print axioms confirmMonotone
 #print axioms unplannedNoAck
 
-end Ensemble.Flow.AssistantIngest.Checks
+end OperatorAgent.AssistantIngest.Checks

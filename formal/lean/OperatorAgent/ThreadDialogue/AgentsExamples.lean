@@ -1,11 +1,11 @@
-import Ensemble.ThreadDialogue.Agents
-import Ensemble.ThreadDialogue.Examples
+import OperatorAgent.ThreadDialogue.Agents
+import OperatorAgent.ThreadDialogue.Examples
 
 /-! # 二つの Agent の文脈と共有媒体の有限例
 
 モデル内の一経路であり、実行層への接続、配送の必達や意味理解の正しさを示さない。
 -/
-namespace Ensemble.Flow.ThreadDialogue.Agents.Examples
+namespace OperatorAgent.ThreadDialogue.Agents.Examples
 
 /-- 具体的な有限入力について、この slice の操作の前提を判定する。 -/
 instance (s : View) (e : Event) : Decidable (Enabled s e) := by
@@ -121,4 +121,4 @@ theorem unknownThenNewCallWitness :
     apply Run.cons (u := sentAgain) <;> first | (constructor <;> decide) | skip
   · decide
 
-end Ensemble.Flow.ThreadDialogue.Agents.Examples
+end OperatorAgent.ThreadDialogue.Agents.Examples

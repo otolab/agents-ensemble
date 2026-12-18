@@ -1,5 +1,5 @@
 import Ensemble.Agent.Pi.Contract
-import Ensemble.Flow.AgentBoundary
+import External.Runtime.AgentBoundary
 
 /-! # AgentSession 観測の上部への部分射影（#1210）
 
@@ -10,7 +10,7 @@ namespace Ensemble.Bridges.PiAgent
 open Ensemble.Agent.Pi
 
 /-- 下部 Promise から上部 Promise への局所的な語彙の対応。 -/
-def projectPromise : Ensemble.Agent.Pi.PromiseState → Ensemble.Flow.AgentBoundary.PromiseState
+def projectPromise : Ensemble.Agent.Pi.PromiseState → External.Runtime.AgentBoundary.PromiseState
   | .pending => .pending
   | .resolved => .resolved
   | .rejected => .rejected
@@ -36,7 +36,7 @@ def eligible (call : Call) (chain : List Nat) (wanted : Wanted) (entry : Entry) 
 それ以外は unknown。ID 差分や本文・役割だけで今回の帰属を決めない。assistant は raw 中の
 最初の相関済み entry を選び、最終応答や成功応答を選択するものではない。 -/
 def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
-    Ensemble.Flow.AgentBoundary.Evidence :=
+    External.Runtime.AgentBoundary.Evidence :=
   match s.selectedChain with
   | none => .unknown
   | some chain =>
@@ -49,8 +49,8 @@ def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
 /-- Pi の観測状態から指定 call の上部 view を作る。call がなければ none。
 abort は当該 call への外部相関根拠のみを移す。reopen は実観測のみを移し、未観測と失敗は
 上部で none にまとめる。利用条件は外から渡す。 -/
-def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditions) :
-    Option Ensemble.Flow.AgentBoundary.View := do
+def project (s : State) (id : Nat) (use : External.Runtime.AgentBoundary.UseConditions) :
+    Option External.Runtime.AgentBoundary.View := do
   let call ← s.calls.find? fun c => c.id == id
   let reopened := match s.reopen with
     | .read ids => some ids
@@ -70,7 +70,7 @@ def project (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.UseConditi
   }
 
 /-- 最終 assistant との相関は外部根拠。単に最初に見た assistant を選ばない。 -/
-def projectEnd : StopReason → Ensemble.Flow.AgentBoundary.RunEnd
+def projectEnd : StopReason → External.Runtime.AgentBoundary.RunEnd
   | .pending => .pending | .stop => .stop | .length => .length | .toolUse => .toolUse
   | .error => .error | .aborted => .aborted | .deferred => .deferred
 
@@ -78,10 +78,10 @@ def projectEnd : StopReason → Ensemble.Flow.AgentBoundary.RunEnd
 時点付きの列はそれぞれ別に与える。列から応答観測を作らず、Pi がその相関を提供する
 ことや各フィールドの忠実性を証明しない。selectedChain の直近 snapshot を決着時と
 自動的に同一視しない。 -/
-def projectAttempt (s : State) (id : Nat) (use : Ensemble.Flow.AgentBoundary.AgentUse)
+def projectAttempt (s : State) (id : Nat) (use : External.Runtime.AgentBoundary.AgentUse)
     (before atSettlement : List Nat) (input : Nat)
-    (provided actualFinal : Option (Nat × Ensemble.Flow.AgentBoundary.RunEnd))
-    (generatedAfterInput : List Nat) : Option Ensemble.Flow.AgentBoundary.PromptAttempt := do
+    (provided actualFinal : Option (Nat × External.Runtime.AgentBoundary.RunEnd))
+    (generatedAfterInput : List Nat) : Option External.Runtime.AgentBoundary.PromptAttempt := do
   let call ← s.calls.find? fun c => c.id == id
   return {
     use := use

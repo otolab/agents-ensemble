@@ -1,7 +1,7 @@
-import Ensemble.AssistantIO.Model
+import OperatorAgent.AssistantIO.Model
 
 /-! # assistant 入出力の性質の証明 -/
-namespace Ensemble.Flow.AssistantIO
+namespace OperatorAgent.AssistantIO
 
 /-- operator 候補が待機中なら、候補選択はその先頭を返す。 -/
 theorem operatorFirst : OperatorFirst := by
@@ -36,4 +36,4 @@ theorem stopKeepsPosts : StopKeepsPosts := by
   rcases h with ⟨_, rfl⟩
   exact ⟨rfl, rfl⟩
 
-end Ensemble.Flow.AssistantIO
+end OperatorAgent.AssistantIO

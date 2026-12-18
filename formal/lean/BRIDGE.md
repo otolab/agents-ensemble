@@ -44,7 +44,7 @@
 
 ## Pi との接続面（#1210）
 
-境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](Ensemble/Flow/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
+境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](External/Runtime/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Ensemble/Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
 この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 
@@ -226,7 +226,7 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 #1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
-上部 [`ThreadDialogue/Model.lean`](Ensemble/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](Ensemble/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
+上部 [`ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Ensemble/Bridges/ThreadDialogue.md) に置く。
 
 | 上部の関心 | 既存下部の局所的な接点 | unmapped・境界 |
 |---|---|---|

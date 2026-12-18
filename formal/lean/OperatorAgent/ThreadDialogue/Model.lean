@@ -21,7 +21,7 @@ inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映する�
 受信・追記・通知の生成と受領・依頼・送信試行・結果不明・成功の観測は別であり、
 最終的な進行や operator の返答は保証しない。
 -/
-namespace Ensemble.Flow.ThreadDialogue
+namespace OperatorAgent.ThreadDialogue
 
 /-- 判断と対話の主体、および受動的に整理・送信する主体。 -/
 inductive Actor where
@@ -429,4 +429,4 @@ def SuccessNeedsAttempt (s : View) (e : Event) : Prop :=
   | .observeSuccess origin request => s.volatile.attempts.contains (origin, request) = true
   | _ => True
 
-end Ensemble.Flow.ThreadDialogue
+end OperatorAgent.ThreadDialogue

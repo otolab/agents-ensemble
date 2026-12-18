@@ -1,4 +1,4 @@
-import Ensemble.ThreadDialogue.Model
+import OperatorAgent.ThreadDialogue.Model
 
 /-! # 独立した二つの Agent と外部の共有スレッド（#1188 草案）
 
@@ -19,7 +19,7 @@ LLM 履歴でもなく、両 Agent の外部の媒体である。別 OS process 
 結果不明試行の自動再送と、新たな LLM 呼び出しからの送信は別。試行の具体的な識別・相関は
 #1193 に未接続。通常文からの判断と送信を結ぶが、意味の正しさや配送は保証しない。
 -/
-namespace Ensemble.Flow.ThreadDialogue.Agents
+namespace OperatorAgent.ThreadDialogue.Agents
 
 /-- role に明示的に提示される入力。値は抽象的で、通信形式ではない。 -/
 inductive Input where
@@ -148,4 +148,4 @@ def SendConsumesDecision (s : View) (e : Event) (t : View) : Prop :=
       s.pendingSend = some (origin, request) ∧ t.pendingSend = none
   | _ => True
 
-end Ensemble.Flow.ThreadDialogue.Agents
+end OperatorAgent.ThreadDialogue.Agents

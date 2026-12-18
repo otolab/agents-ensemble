@@ -1,14 +1,14 @@
-import Ensemble.ThreadDialogue.Read
-import Ensemble.ThreadDialogue.Examples
+import OperatorAgent.ThreadDialogue.Read
+import OperatorAgent.ThreadDialogue.Examples
 
 /-! # 稼働中既読の有限例
 
 共有 view の実行可能な一段をつなぐ。停止・再開は確定済み抽象状態の範囲であり、
 実装・物理保存や媒体回収との対応は示さない。
 -/
-namespace Ensemble.Flow.ThreadDialogue.ReadChecks
+namespace OperatorAgent.ThreadDialogue.ReadChecks
 
-open Ensemble.Flow.ThreadDialogue
+open OperatorAgent.ThreadDialogue
 
 instance (s : Read.View) (e : Event) : Decidable (Read.Enabled s e) := by
   cases e <;> simp only [Read.Enabled] <;> infer_instance
@@ -59,4 +59,4 @@ example : Read.Enabled pulled (.recordPosition general 1) := by decide
 example : ¬ Read.Enabled pulled (.recordPosition general 3) := by decide
 #guard Read.unread (Read.next (Read.next recorded .stop) .restart) general == []
 
-end Ensemble.Flow.ThreadDialogue.ReadChecks
+end OperatorAgent.ThreadDialogue.ReadChecks

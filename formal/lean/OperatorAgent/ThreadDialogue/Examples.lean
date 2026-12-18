@@ -1,11 +1,11 @@
-import Ensemble.ThreadDialogue.Model
+import OperatorAgent.ThreadDialogue.Model
 
 /-! # 対話の上部契約を確かめる有限履歴
 
 例は上部の `Step` をそのまま使う。例示入力・状態は抽象的なものであり、runtime での
 到達、分類の妥当性、保存の成功や最終配送を証明しない。
 -/
-namespace Ensemble.Flow.ThreadDialogue.Examples
+namespace OperatorAgent.ThreadDialogue.Examples
 
 /-- 具体的な有限入力における操作の前提を判定する。 -/
 instance (s : View) (e : Event) : Decidable (Enabled s e) := by
@@ -505,4 +505,4 @@ theorem forbiddenRoles :
     ¬ Enabled initial (.create .assistant 3 33) ∧
     ¬ Enabled initial (.dialogue .assistant) := by decide
 
-end Ensemble.Flow.ThreadDialogue.Examples
+end OperatorAgent.ThreadDialogue.Examples

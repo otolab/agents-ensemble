@@ -55,12 +55,13 @@
 | [`Ensemble/Core/Wiring.lean`](Ensemble/Core/Wiring.lean) | コアの子と配線、6操作の責務の骨組み |
 | [`Ensemble/Core/Wiring/InputDelivery.lean`](Ensemble/Core/Wiring/InputDelivery.lean) / [`InputDeliveryChecks.lean`](Ensemble/Core/Wiring/InputDeliveryChecks.lean) | 属性に基づく入力配送の外形の初稿と有限例。詳細化・置き換え・実装適合は未接続 |
 | [`External/`](External/) | 意思決定者・runtime・対象と環境・保存の外部モックの置き場 |
+| [`External/Runtime/AgentBoundary.lean`](External/Runtime/AgentBoundary.lean) | 採用する外部 Agent の prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明（#1210） |
 
 既存の `Ensemble/` 直下の断片は、この木の子と決定したものではない。既存 Agent の外形・モデルと新しい外部モックも未接続。旧 `Flow/Core.lean` は旧 dispatch view の型・実行基盤で、作業の場の外形の置き場 `Ensemble/Core/Interface.lean` とは別である。配置案と対象外は [ADR 0102](../../docs/adr/0102-uppermost-contract-structure.md) を参照。
 
 ### operator-agent の最上部：構造の骨組み（#1277）
 
-`OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組みを import する。詳細な契約・子による詳細化・既存モデルとの置換・実 runtime 適合はいずれも未接続である。
+`OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、および既存モデルの例を集約 import する。集約は本体への接続ではない。詳細な契約・子による詳細化・既存モデルとの置換・実 runtime 適合はいずれも未接続である。
 
 | ファイル | 役割 |
 |---|---|
@@ -148,9 +149,9 @@
 
 | ファイル | 役割 |
 |---|---|
-| [`Ensemble/AssistantIO/Model.lean`](Ensemble/AssistantIO/Model.lean) | 具体 `advance` と、それに直接依存する性質 |
-| [`Ensemble/AssistantIO/Proof.lean`](Ensemble/AssistantIO/Proof.lean) | 具体モデル上の性質の証明 |
-| [`Ensemble/AssistantIO/Example.lean`](Ensemble/AssistantIO/Example.lean) | 同じモデルの有限履歴と公理出力 |
+| [`OperatorAgent/AssistantIO/Model.lean`](OperatorAgent/AssistantIO/Model.lean) | 具体 `advance` と、それに直接依存する性質 |
+| [`OperatorAgent/AssistantIO/Proof.lean`](OperatorAgent/AssistantIO/Proof.lean) | 具体モデル上の性質の証明 |
+| [`OperatorAgent/AssistantIO/Example.lean`](OperatorAgent/AssistantIO/Example.lean) | 同じモデルの有限履歴と公理出力 |
 
 独立した外形は未分離で、Proof は子による詳細化ではない。実保存・通知・実行層との接続も未証明。範囲は [上部スライスの読み方](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
 
@@ -158,9 +159,9 @@
 
 | ファイル | 役割 |
 |---|---|
-| [`Ensemble/AssistantIngest/Model.lean`](Ensemble/AssistantIngest/Model.lean) | 具体操作と性質が混在するモデル。独立外形は未分離 |
-| [`Ensemble/AssistantIngest/Proof.lean`](Ensemble/AssistantIngest/Proof.lean) | モデル上の4定理の証明であり、子による詳細化ではない |
-| [`Ensemble/AssistantIngest/Example.lean`](Ensemble/AssistantIngest/Example.lean) | 51 guard の有限例と、4定理の公理依存の出力。公理集合の機械的ゲートではない |
+| [`OperatorAgent/AssistantIngest/Model.lean`](OperatorAgent/AssistantIngest/Model.lean) | 具体操作と性質が混在するモデル。独立外形は未分離 |
+| [`OperatorAgent/AssistantIngest/Proof.lean`](OperatorAgent/AssistantIngest/Proof.lean) | モデル上の4定理の証明であり、子による詳細化ではない |
+| [`OperatorAgent/AssistantIngest/Example.lean`](OperatorAgent/AssistantIngest/Example.lean) | 51 guard の有限例と、4定理の公理依存の出力。公理集合の機械的ゲートではない |
 
 AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`resolve` と derive された `BEq Post` を再利用するが、型だけの共有でも遷移の組み立てでもない。両モデルの `posts` は別 view であり同一スレッドの接続は未証明。実保存・実行層への適合も未証明。詳細は [上部スライス](Ensemble/Flow/README.md#assistant-の入出力1220) と [対応表](Ensemble/Bridges/ThreadDialogue.md#assistant-の入出力1220)。
 
@@ -168,13 +169,13 @@ AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`res
 
 | ファイル | 役割 |
 |---|---|
-| [`Ensemble/ThreadDialogue/Model.lean`](Ensemble/ThreadDialogue/Model.lean) | 共有 view の具体 `Enabled` / `next` / `Step` / `Run` と性質。独立外形は未分離 |
-| [`Ensemble/ThreadDialogue/Examples.lean`](Ensemble/ThreadDialogue/Examples.lean) | モデル上の一般定理・有限 witness・`Decidable Enabled` instance の混在 |
-| [`Ensemble/ThreadDialogue/Agents.lean`](Ensemble/ThreadDialogue/Agents.lean) | 基底を再利用する二者の観測文脈の具体モデルと性質。所属未決 |
-| [`Ensemble/ThreadDialogue/AgentsExamples.lean`](Ensemble/ThreadDialogue/AgentsExamples.lean) | 観測モデル上の一般定理・有限 witness・判定 instance の混在 |
-| [`Ensemble/ThreadDialogue/Read.lean`](Ensemble/ThreadDialogue/Read.lean) / [`ReadChecks.lean`](Ensemble/ThreadDialogue/ReadChecks.lean) | operator の投稿単位の既読、best effort の保存・再開と有限例・判定 instance |
-| [`Ensemble/ThreadDialogue/Sync.lean`](Ensemble/ThreadDialogue/Sync.lean) | 既存成功遷移を再利用する同期保存の上部 slice・有限例 |
-| [`Ensemble/ThreadDialogue/Axioms.lean`](Ensemble/ThreadDialogue/Axioms.lean) | 基底42定理・Agents 4定理の公理出力。通常入口・Lean CI では個別実行しない |
+| [`OperatorAgent/ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) | 共有 view の具体 `Enabled` / `next` / `Step` / `Run` と性質。独立外形は未分離 |
+| [`OperatorAgent/ThreadDialogue/Examples.lean`](OperatorAgent/ThreadDialogue/Examples.lean) | モデル上の一般定理・有限 witness・`Decidable Enabled` instance の混在 |
+| [`OperatorAgent/ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) | 基底を再利用する二者の観測文脈の具体モデルと性質。外部 Agent 側との対応は未決 |
+| [`OperatorAgent/ThreadDialogue/AgentsExamples.lean`](OperatorAgent/ThreadDialogue/AgentsExamples.lean) | 観測モデル上の一般定理・有限 witness・判定 instance の混在 |
+| [`OperatorAgent/ThreadDialogue/Read.lean`](OperatorAgent/ThreadDialogue/Read.lean) / [`ReadChecks.lean`](OperatorAgent/ThreadDialogue/ReadChecks.lean) | operator の投稿単位の既読、best effort の保存・再開と有限例・判定 instance |
+| [`OperatorAgent/ThreadDialogue/Sync.lean`](OperatorAgent/ThreadDialogue/Sync.lean) | 既存成功遷移を再利用する同期保存の上部 slice・有限例 |
+| [`OperatorAgent/ThreadDialogue/Axioms.lean`](OperatorAgent/ThreadDialogue/Axioms.lean) | 基底42定理・Agents 4定理の公理出力。通常入口・Lean CI では個別実行しない |
 
 Agents・Read・Sync は基底モデルを再利用するが、基底の子による詳細化ではない。Agents の外部 Agent 側への所属は未決。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は明示的な Read 宣言の参照がないが、暗黙の効果は未検証で保持している。Read / Sync の合成、外部 Agent 適合・下部置換・runtime 適合は未証明。詳細は [上部スライス](Ensemble/Flow/README.md#スレッドを介した対話1188-草案) と [静的対応](Ensemble/Bridges/ThreadDialogue.md)。
 
@@ -193,7 +194,6 @@ Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow �
 
 | ファイル | 役割 | 時期 | Issue |
 |---|---|---|---|
-| `AgentBoundary.lean` | ensemble が採用する prompt 成功・応答観測・abort・論理永続列・注入契約と旧観測候補。Pi の一般適合は未証明 | 後 | #1210 |
 | `AgentSession.lean` / `AgentSessionChecks.lean` | Agent に求める session の具体モデル。Checks は一般定理と有限例が混在。`PromptHistorySpec` は `AgentBoundary.PromptSpec` に依存し、外部 Agent 側か Ensemble 側か所属未決。Boundary / Pi 段で配置を検討 | 後 | #1213 |
 | `Core.lean` / `RecoveryEligibility.lean` / `Properties.lean` | 旧 Flow view の型・実行基盤、選択と公平性の前提、任意 relation に課す性質の文面 | 前 | #854 #855 #1126 |
 | `ItemObservations.lean` / `ItemObservationExamples.lean` | 旧 Core view 上の項目観測と attempt 完了記録の一段条件・例。Core 段で配置を検討 | 後 | #1163 |

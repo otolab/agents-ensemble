@@ -1,12 +1,12 @@
-import Ensemble.AssistantIO.Proof
+import OperatorAgent.AssistantIO.Proof
 
 /-! # assistant 入出力の有限履歴
 
 同じ `advance` を順につないだ例であり、実装での進行や配送を示さない。
 -/
-namespace Ensemble.Flow.AssistantIO.Checks
+namespace OperatorAgent.AssistantIO.Checks
 
-open Ensemble.Flow.AssistantIO
+open OperatorAgent.AssistantIO
 
 /-- 有限列を途中失敗で止め、一続きの状態として計算する。 -/
 def run (s : View) : List Event → Option View
@@ -148,4 +148,4 @@ def recoveredResult := rearchivedResult.bind fun s => run s [
 #print axioms noNonQuestionAnswer
 #print axioms stopKeepsPosts
 
-end Ensemble.Flow.AssistantIO.Checks
+end OperatorAgent.AssistantIO.Checks
