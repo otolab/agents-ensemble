@@ -1,0 +1,24 @@
+import Bridges.ConductorAvailabilityComparisonChecks
+import Bridges.ConductorStopComparisonChecks
+import Bridges.NoBatchReconnectComparison
+import Bridges.RetryBudget.ComparisonChecks
+import Bridges.DispatchRecovery.ComparisonChecks
+import Bridges.PiAgentChecks
+import Bridges.ConductorDispatchLifecycleChecks
+import Bridges.ConductorQueueChecks
+import Bridges.OperatorDispatchChecks
+import Bridges.CompositionChecks
+import Bridges.RecoveryProjection
+import Bridges.StoppedRecovery
+import Bridges.HistoryRecovery
+import Bridges.ObservationAudit
+import Bridges.ObservedHistoryReplayChecks
+import Bridges.ObservedLoss
+import Bridges.DelayedRetry
+import Bridges.FairExecutionChecks
+import Bridges.ReconnectRecoveryChecks
+
+/-! # 比較・合成・射影とその検査
+
+Oracle の executable は独立した Lake target として扱う。
+-/

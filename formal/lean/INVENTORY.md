@@ -4,11 +4,11 @@
 
 ファイルの一覧は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
 
-以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Ensemble/Bridges/ConductorCore.md) と [旧 core 宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、旧 restore / gate trace の宣言は [対応表](historical/ConductorRestoreGateTrace1128.md) を参照する。以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
+以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Bridges/ConductorCore.md) と [旧 core 宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、旧 restore / gate trace の宣言は [対応表](historical/ConductorRestoreGateTrace1128.md) を参照する。以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 
-### #1180 における現行範囲
+### #1180 における範囲（当時）
 
-`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/src/conductor/transition-core/formal/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace `Ensemble.Bridges.TypedRestoreChecks` は配置先と異なる。`Ensemble/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
+`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/src/conductor/transition-core/formal/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は現在 `ConductorTransitionContract.TypedRestoreChecks`。`Bridges/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
 
 ## 要点
 
@@ -138,7 +138,7 @@ Flow/RetryBudget   ← ToBe/RetryBudgetExamples、Flow/RetryBudgetBridgeChecks
 
 ## 下部と ToBe の関係
 
-#1030 / #1032 の旧草案との差分調査を経て、#1127 で旧独立 reducer は退役した。下部は上部を import せず共有 Vocabulary / BatchLedger を利用する。純粋比較は中間にあり下部の型を参照する。旧 ID 省略 confirmation や hold 解除時の消去等を正規保証に読み替えない。未代替と旧名は `historical/LegacyReducerInvariant1127.md` と `Ensemble/Bridges/ConductorCore.md` を参照。
+#1030 / #1032 の旧草案との差分調査を経て、#1127 で旧独立 reducer は退役した。下部は上部を import せず共有 Vocabulary / BatchLedger を利用する。純粋比較は中間にあり下部の型を参照する。旧 ID 省略 confirmation や hold 解除時の消去等を正規保証に読み替えない。未代替と旧名は `historical/LegacyReducerInvariant1127.md` と `Bridges/ConductorCore.md` を参照。
 
 ## いま進めている作業との関係
 

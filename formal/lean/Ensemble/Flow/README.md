@@ -8,13 +8,13 @@
 
 ## Agent session の履歴（#1213）
 
-[`AgentSession.lean`](AgentSession.lean) は、`ensemble session` 等で履歴を読める理由を Agent に求める理想の流れとして記述する。送信された入力を同じ session の選択 branch に確定し、その入力を含む context で LLM のターンを開始する。assistant の tool 呼出し、tool 結果と応答を順に確定列へ追加し、利用側がその列を取得できる。介在変更がなく、対象を完全に読める条件では、同じ選択を再開して同じ履歴を読める。選択違いや読取不能は空の履歴とは区別する。対象は確定 message で、管理 entry や compaction 要約は通常 message と混ぜない。
+[`AgentSession.lean`](../../External/Runtime/AgentSession.lean) は、`ensemble session` 等で履歴を読める理由を Agent に求める理想の流れとして記述する。送信された入力を同じ session の選択 branch に確定し、その入力を含む context で LLM のターンを開始する。assistant の tool 呼出し、tool 結果と応答を順に確定列へ追加し、利用側がその列を取得できる。介在変更がなく、対象を完全に読める条件では、同じ選択を再開して同じ履歴を読める。選択違いや読取不能は空の履歴とは区別する。対象は確定 message で、管理 entry や compaction 要約は通常 message と混ぜない。
 
 理想モデルでは、入力確定前の abort / reject は今回の入力を追加せず、確定後は入力と途中の確定済み message を保持する。`abort` は要求ではなく対象 prompt の終了時点であり、中断応答があれば終了前に追加する。#1210 の `AbortSpec` は対象の最終 aborted 応答の保存を別に要求する。注入・extension の独立操作はこの局所モデルに含めず、#1210 の注入契約を変更・禁止しない。既存の `PromptSpec` と同じ前後の列を `PromptHistorySpec` で参照するが、上下の一般的な一致や実記録の供給は証明しない。
 
-retry と compaction は確定列を消さずに model context を変えられる。保存要約は message 列とは別に保持する。理想モデルでは、列からの項目・編集・要約はそれぞれ確定記録を参照し、system prompt 等の外部項目は区別する。context の各項目の取得 API や、全 message を model に必ず渡す規則は定めない。[有限例](AgentSessionChecks.lean)は通常の送信から取得・再開までを一続きで示し、停止と context の差も検査する。`abortKeepsMessages` / `rejectKeepsMessages` は理想の一段での保持、`readAfterResume` は同じ選択を完全に読める場合の帰結である。
+retry と compaction は確定列を消さずに model context を変えられる。保存要約は message 列とは別に保持する。理想モデルでは、列からの項目・編集・要約はそれぞれ確定記録を参照し、system prompt 等の外部項目は区別する。context の各項目の取得 API や、全 message を model に必ず渡す規則は定めない。[有限例](../../External/Runtime/AgentSessionChecks.lean)は通常の送信から取得・再開までを一続きで示し、停止と context の差も検査する。`abortKeepsMessages` / `rejectKeepsMessages` は理想の一段での保持、`readAfterResume` は同じ選択を完全に読める場合の帰結である。
 
-この具体モデルの所属は外部 Agent 側か Ensemble 側か未決であり、Boundary / Pi 段で配置を検討する。Checks には一般定理と有限例が混在する。
+この具体モデルと Checks は外部 Agent/runtime の内部として `External/Runtime/` に置く。Checks には一般定理と有限例が混在する。
 
 これは実装全経路や物理的な durability の証明ではない。理想モデルの段階を現実に常に識別できること、未保存なら未処理であること、厳密な重複排除や再送方法は要求しない。現実の障害と Pi の限定的な根拠は [対応表](../../BRIDGE.md#agent-session-の履歴1213) に分ける。
 
@@ -22,7 +22,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 [`AssistantIO/Model.lean`](../../OperatorAgent/AssistantIO/Model.lean)、[`Proof.lean`](../../OperatorAgent/AssistantIO/Proof.lean)、[`Example.lean`](../../OperatorAgent/AssistantIO/Example.lean) は、thread ID の通知・本文再読、operator 候補優先、Agent の直列送信、OQ の直接参照、conductor 送信の attempt と結果を表す。Model は具体 `advance` とそれに依存する性質を含み、独立外形は未分離。Proof はこのモデル上の性質で、子による詳細化ではない。結果未記録と unknown を分け、保存失敗と送信 retry を混同しない。有限例はモデル内の経路であり、実際の保存・通知・送信の保証ではない。
 
-[`AssistantIngest/Model.lean`](../../OperatorAgent/AssistantIngest/Model.lean) は上部の具体操作と性質を含み、独立外形は未分離。[`Proof.lean`](../../OperatorAgent/AssistantIngest/Proof.lean) はモデル上の性質で子による詳細化ではなく、[`Example.lean`](../../OperatorAgent/AssistantIngest/Example.lean) は有限例と4定理の公理依存の出力（公理集合の機械的ゲートではない）を含む。AssistantIO の子ではなく兄弟位置に置き、投稿表現と `resolve`、derive された `BEq Post` を再利用する。型だけの共有ではなく、両モデルの遷移の組み立てを証明するものでもない。両 view の `posts` が同一スレッドを表す接続も未証明。3ファイルは、単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
+[`AssistantIngest/Model.lean`](../../OperatorAgent/AssistantIngest/Model.lean) は上部の具体操作と性質を含み、独立外形は未分離。[`Proof.lean`](../../OperatorAgent/AssistantIngest/Proof.lean) はモデル上の性質で子による詳細化ではなく、[`Example.lean`](../../OperatorAgent/AssistantIngest/Example.lean) は有限例と4定理の公理依存の出力（公理集合の機械的ゲートではない）を含む。AssistantIO の子ではなく兄弟位置に置き、投稿表現と `resolve`、derive された `BEq Post` を再利用する。型だけの共有ではなく、両モデルの遷移の組み立てを証明するものでもない。両 view の `posts` が同一スレッドを表す接続も未証明。3ファイルは、単一取込み制御の下で、保存された計画に対する部分保存・再開・全 payload 照合・ack 条件を表す。全報告の記録・最終配送は保証せず、計画と完了根拠は回収しない。書込みエラーから assistant の判断、未保存部分の計画更新と保存へ進む有限例を置く。既保存投稿と報告を保ち、移動した投稿への ref が残る更新は拒否する。結果の archive 競合は元スレッドの reopen と保存を別段で表す。いずれも実操作の成功や判断の発生を保証しない。下部・実行層の接点は [ThreadDialogue.md](../../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。
 
 ## スレッドを介した対話（#1188 草案）
 
@@ -30,7 +30,7 @@ retry と compaction は確定列を消さずに model context を変えられ�
 
 [`ThreadDialogue/Model.lean`](../../OperatorAgent/ThreadDialogue/Model.lean) は #1187 の共有スレッドを表す具体上部 view と性質を含み、独立外形は未分離。[`Examples.lean`](../../OperatorAgent/ThreadDialogue/Examples.lean) には一般定理・有限 witness・`Decidable Enabled` instance が混在する。[`ThreadDialogue/Agents.lean`](../../OperatorAgent/ThreadDialogue/Agents.lean) はその上に、独立した会話履歴を持つ二つの LLM Agent(+harness) の入力・判断の観測文脈の具体モデルと性質を重ねる。[`AgentsExamples.lean`](../../OperatorAgent/ThreadDialogue/AgentsExamples.lean) は一般定理・有限 witness・判定 instance を含む。[`ThreadDialogue/Read.lean`](../../OperatorAgent/ThreadDialogue/Read.lean) は稼働中の operator の投稿単位の既読を重ねる。[`ThreadDialogue/Sync.lean`](../../OperatorAgent/ThreadDialogue/Sync.lean) は四種の同期書込みについて基底の成功遷移を再利用し、保存失敗と停止を区別する。Read・Sync の合成は未証明。operator はユーザー対話・スレッド操作、assistant は外部イベントとスレッド内容の入力・整理・記録と外部 conductor への送信を担う。共有スレッドは両 Agent の外部媒体であって共通 LLM 履歴ではない。Agents / Read / Sync は基底を再利用するが、基底の子による詳細化ではない。AgentsExamples・ReadChecks・Sync は基底 Examples の fixture や判定 instance も利用する。Sync の Read import は本文に Read 宣言の明示参照がないが、暗黙の効果は未検証で保持する。Agents の外部 Agent 側への所属は未決。外部 Agent 適合・下部置換・runtime 適合も未証明。conductor 内部は対象外。
 
-この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映し、#1188 の inq-14 で上部の日本語性質文面全体に合意を得た。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../Bridges/ThreadDialogue.md) に未接続として残す。
+この観測層は session 全体の状態機械ではなく、停止・再開時の Agent 履歴の復元も対象外。別 OS process は要求しない。受信イベントと送信先は抽象値で、受信元を識別せず、型で外部性を保証しない。実装の構成・接続や通知・通信の必達も保証しない。inq-1〜4・6、inq-9〜13 と inq-13 による inq-5 の変更を反映し、#1188 の inq-14 で上部の日本語性質文面全体に合意を得た。assistant が内容・分割・統合・記録先を判断し、general は未分類にも複数イベントにまたがるまとめにも使う。意味の適切さはモデルでは判定しない。自動記録先の選択と追記試行を別の段にし、選択時のアーカイブ除外と追記時の拒否を分ける。実際の判断・実行との接続は [中間の対応表](../../Bridges/ThreadDialogue.md) に未接続として残す。
 
 | 性質 | 条件と対応する例 |
 |---|---|
@@ -126,7 +126,7 @@ ADR 0099 の書き直しで interrupt 専用 held / ready、順序台帳、trigg
 
 [`DispatchRecovery/Example.lean`](../DispatchRecovery/Example.lean) は非空の一段 relation と有限状態で、取消の相関・終結・計上訂正、異対象拒否、fallback、通常 hold、ack gate、明示 reconnect の対象限定 reset・他 gate 維持、未完了 reconnect への lease 引継ぎ、defer、batch 不在の bootstrap と one-shot を例示する。`cancellationCorrelated` 等は各明記した条件の証明であり、全上部条件の同時成立、下部との refinement、runtime 到達、永続化や配信の証明ではない。任意 relation に `StartCorrelation` や `ReconnectOpportunity` を仮定した例も含む。名前空間は `Ensemble.ToBe.DispatchRecoveryExamples` を維持する。
 
-[`DispatchRecovery/ComparisonChecks.lean`](../DispatchRecovery/ComparisonChecks.lean) は下部 `ContractChecks` fixture の局所検査、durable gate と owner 根拠の部分射影・対応候補、上部の `InterruptBudgetCorrection` との有限比較を含む。全 View・全遷移の置き換えや runtime 到達の証明ではない。
+[`DispatchRecovery/ComparisonChecks.lean`](../../Bridges/DispatchRecovery/ComparisonChecks.lean) は下部 `ContractChecks` fixture の局所検査、durable gate と owner 根拠の部分射影・対応候補、上部の `InterruptBudgetCorrection` との有限比較を含む。全 View・全遷移の置き換えや runtime 到達の証明ではない。
 
 backend の前提は、入力が LLM 処理前に conductor の session log に記録され、cancel が LLM 処理だけを止めること。ensemble は send ごとに検証せず、provider の副作用や送達も保証しない。
 
@@ -152,4 +152,4 @@ backend の前提は、入力が LLM 処理前に conductor の session log に�
 
 ## RetryBudget（#1093）
 
-#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[理想外形](../RetryBudget/Interface.lean)を満たす[例](../RetryBudget/Example.lean)はモデル内の有限履歴・負例であり、任意 relation に対する前提付き帰結 `safetyOfBoundary` も含む。実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。[比較・検査](../RetryBudget/ComparisonChecks.lean)は下部 fixture との部分射影と有限比較であり、下部による置き換えの証明ではない。子による詳細化、既存 Flow・#855・下部との一般的な接続も未検証。
+#1093 の自動 send budget と inbox 停止に関する上部条件。ADR 0088 / 0091 の**将来契約**であり、durable inbox は現行 runtime に未実装。閾値は抽象化し、ADR の目安3単位は停止規則の docstring と有限例に記す。既計上 attempt に後から未呼び出しの根拠が得られる場合は、禁止せず未決の再分類関係に渡す。通常分類と境界の非干渉、未決関係への前提を分け、全履歴の `Safety` はこれらの前提の下でのみ述べる。再分類を安全な回復と証明したものではなく、その関係が未呼び出し除外を支えることも未証明。[理想外形](../RetryBudget/Interface.lean)を満たす[例](../RetryBudget/Example.lean)はモデル内の有限履歴・負例であり、任意 relation に対する前提付き帰結 `safetyOfBoundary` も含む。実装との対応、通知受領、選択後の必須実行、保存方式や crash をまたぐ保持を示さない。[比較・検査](../../Bridges/RetryBudget/ComparisonChecks.lean)は下部 fixture との部分射影と有限比較であり、下部による置き換えの証明ではない。子による詳細化、既存 Flow・#855・下部との一般的な接続も未検証。

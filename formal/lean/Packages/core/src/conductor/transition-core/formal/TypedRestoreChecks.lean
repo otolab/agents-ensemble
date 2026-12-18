@@ -1,7 +1,7 @@
 import «core».src.conductor.«transition-core».formal.TypedRestore
 
 /-! 確認済み unknown 部分入力の有限例。runtime の保存・検証・配線ではない。 -/
-namespace Ensemble.Bridges.TypedRestoreChecks
+namespace ConductorTransitionContract.TypedRestoreChecks
 open ConductorTransitionContract ConductorTransitionContract.TypedRestore
 
 private def keyA : Key := ⟨.durable, 1⟩
@@ -92,4 +92,4 @@ private def emptyInput : Input := {
 #guard (prepare initial emptyInput).installed.isSome
 #guard (prepare initial { emptyInput with contents := none }).installed.isNone
 
-end Ensemble.Bridges.TypedRestoreChecks
+end ConductorTransitionContract.TypedRestoreChecks

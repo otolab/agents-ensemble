@@ -1,6 +1,6 @@
 name = "Ensemble"
 version = "0.1.0"
-defaultTargets = ["Ensemble", "OperatorAgent", "External", "ContractTypes", "Packages", "conductorTrace"]
+defaultTargets = ["Ensemble", "OperatorAgent", "External", "Bridges", "ContractTypes", "Packages", "conductorTrace"]
 
 [[lean_lib]]
 name = "Ensemble"
@@ -17,11 +17,17 @@ roots = [
   "External.DecisionMaker",
   "External.Runtime",
   "External.Runtime.AgentBoundary",
+  "External.Runtime.AgentSession",
+  "External.Runtime.AgentSessionChecks",
   "External.Runtime.Prompt.Interface",
   "External.Runtime.Prompt.Example",
   "External.TargetAndEnvironment",
   "External.Storage",
 ]
+
+[[lean_lib]]
+name = "Bridges"
+srcDir = "."
 
 [[lean_lib]]
 name = "ContractTypes"
@@ -67,5 +73,5 @@ roots = [
 
 [[lean_exe]]
 name = "conductorTrace"
-root = "Ensemble.Oracle.ConductorTrace"
+root = "Bridges.Oracle.ConductorTrace"
 srcDir = "."

@@ -131,7 +131,7 @@ describe('shared finite trace fixture', () => {
   });
 
   it.skipIf(Boolean(lakeMissing))('compares a composed inbox and conductor trace', () => {
-    const lean = JSON.parse(run('lake', ['env', 'lean', 'Ensemble/Oracle/ComposedInboxExample.lean']));
+    const lean = JSON.parse(run('lake', ['env', 'lean', 'Bridges/Oracle/ComposedInboxExample.lean']));
     const fixture = readFixture();
     const budget = fixture.cases.find(c => c.id === 'budget-threshold-prefix-and-resend')!;
     const send = fixture.cases.find(c => c.id === 'send-lease-and-rejected-second-send')!;

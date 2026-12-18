@@ -2,7 +2,7 @@
 
 > **正本:** Issue workflow の conductor dispatch における状態の所在、遷移、利用者に説明できる契約。ソースから Agent までの基本経路は [conductor-message-flow.md](conductor-message-flow.md)、send failure と recovery inbox の詳細は [conductor-auth-reconnect.md](conductor-auth-reconnect.md)、入力操作は [operator-input.md](operator-input.md)、観測イベントの型と出力先は [harness-events.md](harness-events.md) を参照する。
 
-この文書は現行 TypeScript の transition core と実行層の責務・接続を記録する。Lean の下部契約は [Contract.lean](../formal/lean/Packages/core/src/conductor/transition-core/Contract.lean) の局所射影であり、TypeScript との機械的同値性、追加遷移の検証、上部への trace refinement や外部 provider まで届く性質の証明は主張しない。現行の限定モデル分析は [Composition.md](../formal/lean/Ensemble/Bridges/Composition.md)、共通の抽象的な性質は [Ensemble/Flow/](../formal/lean/Ensemble/Flow/README.md) を参照する。
+この文書は現行 TypeScript の transition core と実行層の責務・接続を記録する。Lean の下部契約は [Contract.lean](../formal/lean/Packages/core/src/conductor/transition-core/Contract.lean) の局所射影であり、TypeScript との機械的同値性、追加遷移の検証、上部への trace refinement や外部 provider まで届く性質の証明は主張しない。現行の限定モデル分析は [Composition.md](../formal/lean/Bridges/Composition.md)、共通の抽象的な性質は [Ensemble/Flow/](../formal/lean/Ensemble/Flow/README.md) を参照する。
 
 ## 将来契約の参照
 

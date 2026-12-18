@@ -4,9 +4,9 @@
 
 [ADR 0103](../../../../docs/adr/0103-core-seats-and-records.md) の席・場の記録・親の配線を、既存断片の検討先として照らす。これは**関わりそうな場所の候補**であり、木の子への所属、置き換えの成立、移動先の決定ではない。複数の候補や未定を残す。操作欄は関係しそうなコアの6操作であり、外部側のものは利用する入口との関係を含む。`—` は対応操作を未決としたもので、無関係と決めた意味ではない。
 
-パスは `formal/lean/Ensemble/` からの相対パス。各行の根拠は既存の[索引](../../README.md)と名前・役割から読める浅い手掛かりであり、個々の定義の所属分析ではない。例・検査・証明・記録文書は対象となるモデルに関わる候補を示すが、それ自体を子モジュールの外形とは扱わない。`Ensemble外` は operator-agent など木の外を指し、`External` は既存の外部仮定の相手を指す。
+旧棚卸し時のパスは `formal/lean/Ensemble/` からの相対パス。現在 `Bridges/` は `formal/lean/Bridges/`、Session は `formal/lean/External/Runtime/` にある。各行の根拠は既存の[索引](../../README.md)と名前・役割から読める浅い手掛かりであり、個々の定義の所属分析ではない。例・検査・証明・記録文書は対象となるモデルに関わる候補を示すが、それ自体を子モジュールの外形とは扱わない。`Ensemble外` は operator-agent など木の外を指し、`External` は既存の外部仮定の相手を指す。
 
-対象は5スライス18ファイル、`Flow/` 13ファイル（Lean 11、Markdown 2）、`Bridges/` 36ファイル（Lean 30、Markdown 5、TSV 1）の計67ファイル。既存断片は未接続であり、この表では移動・改名・内容の変更をしない。旧 ThreadDialogue・AssistantIO・AssistantIngest は `OperatorAgent/` 下へ、旧 AgentBoundary は `External/Runtime/AgentBoundary.lean` へ移動したが、これにより新外形との接続や詳細化は決まらない。
+対象は5スライス18ファイル、`Flow/` 13ファイル（Lean 11、Markdown 2）、`Bridges/` 36ファイル（Lean 30、Markdown 5、TSV 1）の計67ファイル。この数は旧棚卸し時のもので、Bridges の独立・Session の External 所属は決定済み。候補欄は新しい席や配線との関係を示し、移動先の未決を意味しない。旧 ThreadDialogue・AssistantIO・AssistantIngest は `OperatorAgent/` 下へ、旧 AgentBoundary は `External/Runtime/AgentBoundary.lean` へ移動したが、これにより新外形との接続や詳細化は決まらない。
 
 ## 関心事のスライス（18）
 
@@ -24,10 +24,10 @@
 | `WatchAck/Concrete.lean` | 具体例・証明 | Ensemble外・未定 | 観測する | ack の具体的な合成。所属は未定 |
 | `WatchAck/Interface.lean` | 上部外形 | 入口（観測）・Ensemble外・未定 | 観測する | watch report の send・ack。外部監督と観測入口を分けて検討 |
 | `WatchAck/Send/Interface.lean` | 上部外形 | Ensemble外・External・未定 | 観測する | report の send と runtime に関わる候補。境界は未決 |
-| `RetryBudget/ComparisonChecks.lean` | 中間・比較 | 席・親の配線・未定 | — | budget と下部の比較。特定の操作や置き換えは未定 |
+| `Bridges/RetryBudget/ComparisonChecks.lean` | 中間・比較 | 席・親の配線・未定 | — | budget と下部の比較。特定の操作や置き換えは未定 |
 | `RetryBudget/Example.lean` | 例 | 席・親の配線・未定 | — | 自動 send の budget の例。配線上の所属は未定 |
 | `RetryBudget/Interface.lean` | 上部外形 | 席・親の配線・未定 | — | 自動 send の budget。席の下側か配線かは未定 |
-| `DispatchRecovery/ComparisonChecks.lean` | 中間・比較 | 席・記録・親の配線・未定 | 再開する | recovery と下部の比較。対応は部分的 |
+| `Bridges/DispatchRecovery/ComparisonChecks.lean` | 中間・比較 | 席・記録・親の配線・未定 | 再開する | recovery と下部の比較。対応は部分的 |
 | `DispatchRecovery/Example.lean` | 例 | 席・記録・親の配線・未定 | 再開する | reconnect・中断の例。場の再開との対応は未確定 |
 | `DispatchRecovery/Interface.lean` | 上部外形 | 席・記録・親の配線・未定 | 再開する | dispatch recovery の条件。場の再開と同一とは決めない |
 
@@ -35,8 +35,8 @@
 
 | ファイル | 種別 | 関わりそうな場所 | 6操作 | 根拠と留保 |
 |---|---|---|---|---|
-| `Flow/AgentSession.lean` | 具体モデル | 席・External・未定 | 再開する | agent session と履歴。場の再開と同一ではない |
-| `Flow/AgentSessionChecks.lean` | 検査 | 席・External・未定 | 再開する | agent session の検査。実物適合は未証明 |
+| `External/Runtime/AgentSession.lean` | 具体モデル | External | 再開する | agent session と履歴。場の再開と同一ではない |
+| `External/Runtime/AgentSessionChecks.lean` | 検査 | External | 再開する | agent session の検査。実物適合は未証明 |
 | `Flow/BatchRecovery.lean` | 上部関係 | 席・記録・親の配線・未定 | 再開する | batch の recovery。場全体の再開との対応は未定 |
 | `Flow/BatchRecovery.md` | 説明文書 | 席・記録・親の配線・未定 | 再開する | batch recovery の説明でありモデルではない |
 | `Flow/BatchRecoveryAxioms.lean` | 公理確認 | 席・記録・親の配線・未定 | 再開する | batch recovery の証明依存確認。所属は未定 |
@@ -49,7 +49,7 @@
 | `Flow/README.md` | 索引・説明 | 未定 | — | 各スライスの読み方を示す文書でありモデルではない |
 | `Flow/RecoveryEligibility.lean` | 上部条件 | 席・記録・親の配線・未定 | 再開する | recovery の選択条件。場の再開への接続は未定 |
 
-## Bridges（36）
+## Bridges（旧棚卸し時の候補）
 
 中間の比較・射影・合成は、上部内部の子そのものとは限らない。候補欄は比較する関心事が関わりそうな場所を示す。
 
