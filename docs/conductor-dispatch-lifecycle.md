@@ -84,6 +84,10 @@ provisional queue removal は開始時に queue listener を通知し、finish �
 
 dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent status、batch の stop gate、worker / permission / open question の状態は別々に判定する。
 
+自律ターンは、当該 prompt の正常完了を backend が観測したときだけ加算する。Pi は今回の開始・最終 run の正常 stop・非取消 settle と prompt の resolve を用い、履歴 fallback や `agent_end` 単独から成功を推測しない。Cursor は SDK `run.wait()` の `finished` を用いる。これは既存の lifecycle 完了 status と別の計上用観測であり、provider の副作用や形式的な runtime 適合の証明ではない。結果不明、失敗、取消、未呼出し、shutdown 後の遅着は加算せず、復旧送信も正常完了した場合のみ加算する。reconnect / `conductor.recovery.report` だけの制御通知は従来どおり免除する。
+
+operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後 graceful down はまだ実装されていない（[ADR 0105](adr/0105-autonomous-turn-limit-graceful-down.md)、[ADR 0106](adr/0106-turn-reset-and-stop-confirmation.md)）。
+
 照合済み reconnect 後の normal recovery も、保持された全 member に既存 turn 条件を適用する。保持順のうち条件を満たす最初の batch を元の ID・member のまま選び、hold / gate / capacity を迂回しない。元 batch が上限で待つ間は通常 selector の既定例外を選べる。復旧も通常候補も選べないときは既存 idle loop policy に従い、継続なら変更通知を待ち、停止なら保持 batch が未配達で process 終了後に復元されないことを警告する。直近 send に由来する loop 結果と、保持 batch の配達は別である。TUI や本文 inspection の有無を turn 条件や停止判定に使わない（既存の capacity 判定は別）。非TUI 全体の終了仕様を新たに定めるものではない。これは Driver の局所実装であり、固定下部が復旧 batch に turn 条件を適用すると証明したものではない。
 
 fake agent と barrier により、再接続と同じ batch の復旧 send、後続 queue、hold と snapshot 所在の一部経路を検査している。接続成功後も他の gate により待つ場合がある。有限テストは実 provider の全障害、無期限の公平性や再開期限を証明しない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。

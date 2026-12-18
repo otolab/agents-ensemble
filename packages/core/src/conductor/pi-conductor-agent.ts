@@ -111,6 +111,11 @@ interface PiSendState {
   runId: string;
   callbacks?: ConductorSendCallbacks;
   finalMessage?: AssistantMessage;
+  completionStarted?: boolean;
+  completionMessage?: AssistantMessage;
+  completionWillRetry?: boolean;
+  completionSettled?: boolean;
+  completionExtraRun?: boolean;
   usage?: ConductorTokenUsage;
   history?: ConductorSendCallbacks['history'];
 }
@@ -455,6 +460,7 @@ export class PiConductorAgent implements ConductorAgent {
         {
           expandPromptTemplates: false,
           source: 'rpc',
+          preflightResult: (result) => { state.completionStarted = result === 'started'; },
         },
       );
     } catch (error) {
@@ -499,6 +505,10 @@ export class PiConductorAgent implements ConductorAgent {
     return {
       runId,
       status,
+      // Do not use the session-history fallback as evidence for this prompt.
+      promptCompleted: state.completionStarted === true &&
+        state.completionSettled === true && !state.completionExtraRun &&
+        state.completionMessage?.stopReason === 'stop' && state.completionWillRetry === false,
       result,
       ...(finalMessage.errorMessage
         ? { error: { message: finalMessage.errorMessage } }
@@ -761,8 +771,18 @@ export class PiConductorAgent implements ConductorAgent {
       }
     }
 
+    if (event.type === 'agent_settled' && activeSend?.completionStarted) {
+      if (activeSend.completionSettled !== undefined) activeSend.completionExtraRun = true;
+      activeSend.completionSettled = !event.aborted;
+    }
+
     if (event.type === 'agent_end' && activeSend) {
       activeSend.finalMessage = lastAssistantMessage(event.messages);
+      if (activeSend.completionStarted) {
+        if (activeSend.completionSettled !== undefined) activeSend.completionExtraRun = true;
+        activeSend.completionMessage = lastAssistantMessage(event.messages);
+        activeSend.completionWillRetry = event.willRetry;
+      }
       for (const message of event.messages) {
         if (message.role === 'assistant') {
           activeSend.usage = addConductorTokenUsage(

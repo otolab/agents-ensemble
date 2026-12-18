@@ -537,7 +537,10 @@ export async function runConductorSessionDriver(
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
       sendCount: 0,
-      autonomousTurns: 1,
+      turnsAfterResult: (result) =>
+        result.status === 'finished' && result.promptCompleted === true
+          ? autonomousTurns + 1
+          : autonomousTurns,
       dispatchSource: 'initial',
       githubUpdateIds: [],
       beforeSend: () => {
@@ -884,10 +887,6 @@ export async function runConductorSessionDriver(
     }
     if (selected) dispatchBatchState = markContinuationConsumed(dispatchBatchState, selected);
     assertBoundaryValue(lease.payload);
-    const autonomousTurnsAfter = autonomousTurnsAfterConductorBatch(
-      batch,
-      autonomousTurns,
-    );
     const { workerDispatches, workerFailures } = countWorkerOutcomesInBatch(batch);
     options.onOperatorDispatched?.(batch);
     options.onConductorInbound?.({
@@ -942,7 +941,14 @@ export async function runConductorSessionDriver(
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
       sendCount,
-      autonomousTurns: autonomousTurnsAfter,
+      turnsAfterResult: (result, sendCalled) => {
+        if (hadOperatorMessage && sendCalled) {
+          return autonomousTurnsAfterConductorBatch(batch, autonomousTurns);
+        }
+        return result.status === 'finished' && result.promptCompleted === true
+          ? autonomousTurnsAfterConductorBatch(batch, autonomousTurns)
+          : autonomousTurns;
+      },
       dispatchSource: dispatchResult.sourceKey,
       onNotificationError: noteSendError,
       onLateSendComplete: options.onLateSendComplete,
@@ -1100,7 +1106,7 @@ function runEventConductorSend(input: {
   workerDispatches: WorkerDispatchResult[];
   workerFailures: WorkerFailureRecord[];
   sendCount: number;
-  autonomousTurns: number;
+  turnsAfterResult: (result: ConductorSendResult, sendCalled: boolean) => number;
   dispatchSource?: string;
   githubUpdateIds: string[];
   workerOutcomeDispatches?: number;
@@ -1139,12 +1145,14 @@ function runEventConductorSend(input: {
   });
 
   input.beforeSend();
+  let sendCalled = false;
   return sendConductorWithReconnect(
     input.conductorHandle,
     input.message,
     {
       ...input.sendReconnect,
       signal: input.signal,
+      onAgentSendCall: () => { sendCalled = true; },
       history: {
         sendCount: nextSendCount,
         ...(input.dispatchSource ? { dispatchSource: input.dispatchSource } : {}),
@@ -1201,7 +1209,7 @@ function runEventConductorSend(input: {
       workerDispatches: input.workerOutcomeDispatches ?? conductorDispatches,
       workerFailures: input.workerOutcomeFailures ?? conductorFailures,
       conductorDispatchesThisTurn: conductorDispatches + conductorFailures,
-      autonomousTurns: input.autonomousTurns,
+      autonomousTurns: input.turnsAfterResult(sendResult, sendCalled),
       githubUpdateIds: input.githubUpdateIds,
     });
     } catch (error) { input.onNotificationError(error); }
