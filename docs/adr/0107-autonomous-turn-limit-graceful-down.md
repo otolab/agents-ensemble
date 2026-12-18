@@ -1,4 +1,4 @@
-# ADR 0105: 自律ターン上限の計上と非 TUI の graceful down
+# ADR 0107: 自律ターン上限の計上と非 TUI の graceful down
 
 - Status: accepted
 - Date: 2026-12-18

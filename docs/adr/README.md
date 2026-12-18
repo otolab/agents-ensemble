@@ -176,8 +176,9 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0102](0102-uppermost-contract-structure.md) | 上部の最上部を入口の束と作業の場に分ける | proposed（[#1248](https://github.com/otolab/agents-ensemble/issues/1248)） |
 | [0103](0103-core-seats-and-records.md) | コアの下側を席と場の記録に分ける | proposed（[#1259](https://github.com/otolab/agents-ensemble/issues/1259)） |
 | [0104](0104-serial-conversation-turns.md) | 席の会話へのターンを直列に呼び出す | proposed（[#1264](https://github.com/otolab/agents-ensemble/issues/1264)） |
-| [0105](0105-autonomous-turn-limit-graceful-down.md) | 自律ターン上限の計上と非 TUI の graceful down | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275) の設計判断。reset と停止確認は [0106](0106-turn-reset-and-stop-confirmation.md) を参照） |
-| [0106](0106-turn-reset-and-stop-confirmation.md) | 自律ターン reset の制御境界と停止確認 | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275)。実装状況は同 Issue を参照） |
+| [0105](0105-operator-agent-uppermost-structure.md) | operator-agent を人の入口と二会話の本体に分ける | proposed（[#1277](https://github.com/otolab/agents-ensemble/issues/1277)） |
+| [0107](0107-autonomous-turn-limit-graceful-down.md) | 自律ターン上限の計上と非 TUI の graceful down | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275) の設計判断。reset と停止確認は [0108](0108-turn-reset-and-stop-confirmation.md) を参照） |
+| [0108](0108-turn-reset-and-stop-confirmation.md) | 自律ターン reset の制御境界と停止確認 | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275)。実装状況は同 Issue を参照） |
 
 ## 追加するとき
 

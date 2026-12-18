@@ -25,7 +25,7 @@ judge は、**実行前の一つの tool 呼び出し**について、限られ�
 
 judge は限定的な文脈で一操作を自動判定し、未解決の確認は作業の全体文脈を持つ conductor が扱う。一般の `defer` 理由が conductor に届く保証はない。制限の層と承認経路は [builtin Pi worker の動作制限](builtin-pi-worker-restrictions.md)、sandbox の目的と限界は [sandbox の限界](builtin-pi-worker-security-limits.md)、設計判断は [ADR 0095](adr/0095-builtin-pi-worker-restriction-layers-and-escalation.md) を参照する。
 
-worker にとっての user は conductor であり、現行 judge が承認度の根拠とするのは **dispatch** である。assistant の発言や tool の出力は非信頼データで、ユーザの承認の根拠にはしない。これらにはプロンプトインジェクションが含まれ得る。[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は dispatch に加えて `AGENTS.md` を信頼できる根拠に挙げているが、現行接続は `AGENTS.md` を独立した承認根拠として取得・検証していない。dispatch に含まれた内容と、それ以外の `AGENTS.md` を同一視しない。
+worker にとっての user は conductor であり、builtin judge は直前の **dispatch** と、利用可能なら過去の dispatch から作ったセッション中有効な許可の蓄積を承認度の根拠とする。assistant の発言や tool の出力は非信頼データで、ユーザの承認の根拠にはしない。これらにはプロンプトインジェクションが含まれ得る。[#1003 の合意コメント](https://github.com/otolab/agents-ensemble/issues/1003#issuecomment-7368122653) は dispatch に加えて `AGENTS.md` を信頼できる根拠に挙げているが、現行接続は `AGENTS.md` を独立した承認根拠として取得・検証していない。dispatch に含まれた内容と、それ以外の `AGENTS.md` を同一視しない。
 
 judge の分類は補助的なモデル判断であり、安全性や指示遵守の保証ではない。応答の構造は検査するが、分類の正しさや、モデルが情報不足を必ず検出することは証明しない。deny の `rationale` は authorizer の `reason` として worker に伝える。プロンプトは秘密・認証情報・機微な入力を理由に再掲しないよう求めるが、それを保証するものではない。理由は worker の履歴や permission-system の決定記録に含まれ得るため、保存・共有には注意する。
 
@@ -37,7 +37,7 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 ### 公開 API と builtin 接続の入力
 
-公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、取得できた dispatch、cwd、現在操作の全文だけを渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
+公開 API は dispatch 以降の `history` を受け取り、省略・切詰めのない入力の申告として `complete: true` を要求する。builtin 接続はこれとは別の内部入力を使い、取得できた dispatch、cwd、現在操作の全文と、利用可能な許可蓄積を渡す。過去の assistant メッセージ、tool result と `nestedCalls` は取得・送信せず、その完全性を判定の前提にしない。モデルには提供範囲と、子操作では親コードがないことを伝える。親コード等の欠落が判断に必要なら defer するよう求めるが、モデルが不足を必ず検出できる保証はない。
 
 ## 比較と出典
 
@@ -94,6 +94,16 @@ builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system
 
 `codemode` の直接の子は transcript 上に独立した call がない。snapshot が明示する親 ID を branch 上の一意な直接 `codemode` call と照合し、ID の接頭辞から親を推測しない。子の dispatch は子の `tool_call` hook 時点の branch の最新 user message とする。このため、親 call より後に届いた user message が子の根拠になる場合がある。親と子は別操作であり、親の判定結果は子を許可しない。親の入力や live 観測は子の判定に要求しない。親子の実行・記録は [Pi codemode](pi-codemode.md) を参照する。snapshot は permission handler 時点の入力であり、後続の `tool_call` handler による入力変更は検知・再判定せず、実際の実行入力が判定時と不変であることを一般には保証しない。
 
+### セッション中の許可蓄積
+
+これは不要な defer を減らすための実験であり、builtin Pi worker のメモリ内だけで動く。worker が dispatch を受信するたび、直前までの蓄積と新しい dispatch だけを既存 judge 設定のモデルに送り、セッション中有効な明示許可を更新する。取消・範囲の変更も反映するようモデルに求める。assistant の発言や tool 出力は更新入力に含めない。モデルは信頼境界や指示を誤解し得るため、抽出・取消の正確さや安全性は保証しない。
+
+更新は非同期で、judge は待たない。未反映の受信済み dispatch がある間や更新に失敗した場合は蓄積なしで従来どおり判定する。不正な JSON、4 KiB を超える UTF-8 の蓄積、モデル不在・timeout 等は失敗として蓄積を破棄し、後続 dispatch から空で再開する。更新は既存の provider、model、timeout、出力上限、reasoning を共有し、dispatch ごとに追加の通信・費用が発生し得る。本文を review log に記録しないが、dispatch と蓄積は provider に送信され得る。送信先と機密情報に注意する。
+
+反映対象は worker が受信・観測した dispatch からであり、harness の配送待ちは対象外である。送信済みの判定を新しい dispatch で再試行せず、既に完了した判定にも取消を遡及しない。蓄積は対象操作の dispatch と一致すると確認できる場合だけ渡す。入力と配送の対応が曖昧な場合は蓄積を使わず、run が落ち着いた後に空から再開する。最初の user は起動用として蓄積にも使わない。session・branch 切替で破棄し、再起動や `--continue` / `--resume` では空から始める。過去の dispatch の再処理や永続保存はしない。
+
+### dispatch の選択と操作の観測
+
 dispatch の**選択**では compaction を越えて branch 上の原文を使う。一方、選択までの探索中に `context_edit`、`custom_message`、`branch_summary` に遭遇した場合、直接 call は defer し、子は dispatch 不明として扱う。compaction により worker が要約を見ている場合でも、judge は dispatch の原文を根拠にする。
 
 選択された user が raw branch の最初の user で、履歴の先頭まで確認できる場合は、起動直後で conductor の作業指示はまだなく、この操作を承認する dispatch も存在しない旨の短い文を渡す。起動 prompt の本文は judge に送らず、本文が 32 KiB を超えていても置換できる。構造が不正な content や履歴の先頭を確認できない場合は defer する。置換は最初の user という位置による判断であり、目印や出自の認証ではない。起動 prompt 以外でも最初の user は置換され、目印のない既存 session にも同様に適用する。先行 user の有無を確かめる位置チェックは、dispatch の選択とは別に上記の停止対象を越えるが、過去の user 本文や tool result を読み取らず、別の user を dispatch に選び直さない。
@@ -104,7 +114,7 @@ builtin 接続の通常の dispatch は32 KiB、現在操作の JSON と cwd は
 
 **正規 judge が受け取る** relay された要求も defer する。relay 中の子では chain を実行せず serving 側の chain が判断するため、親で正規 judge の登録が失敗した場合に正規 judge の defer が実行されるとは限らない。
 
-子 dispatch のみを session・run に束縛した cache に保持し、120 秒・最大 500 件、ID は 512 bytes 以下とする。子の終了、run の `agent_end`、session shutdown でも回収する。検知した同時重複は終了通知がどちらの call か識別できないため、曖昧なまま期限または run の終了まで保持する。期限切れ、容量超過、取得失敗や検知した同時重複・相関不一致では dispatch 不明となるが、操作 snapshot が有効なら、架空の user 発言は作らず、承認根拠不明を明示してモデルに通常判定を求める。結果は固定しない。親の長い承認待ちは子の操作入力を失わせない。取消と tool 実行可否は Pi が扱い、judge の timeout は維持する。検知不能な ID 再利用や全通知欠落までの誤相関・回収を保証しない。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
+子 dispatch と、その hook 時点で利用可能な許可蓄積を session・run に束縛した cache に保持し、120 秒・最大 500 件、ID は 512 bytes 以下とする。蓄積は判定までに新たな dispatch が観測された場合には使わない。子の終了、run の `agent_end`、session shutdown でも回収する。検知した同時重複は終了通知がどちらの call か識別できないため、曖昧なまま期限または run の終了まで保持する。期限切れ、容量超過、取得失敗や検知した同時重複・相関不一致では dispatch 不明となるが、操作 snapshot が有効なら、架空の user 発言は作らず、承認根拠不明を明示してモデルに通常判定を求める。結果は固定しない。親の長い承認待ちは子の操作入力を失わせない。取消と tool 実行可否は Pi が扱い、judge の timeout は維持する。検知不能な ID 再利用や全通知欠落までの誤相関・回収を保証しない。Pi RPC の reload と同一 process の session 切替、ACP adapter 再起動後の session load は別々に検証している。ACP の slash-command reload は完了せず、reload 後の judge 操作は保証していない。再開の検証結果を slash-command の完了保証として扱わない。
 
 同名の別 authorizer が先に登録され、正規 judge の登録に失敗した場合は、接続失敗を保持し、既存の permission request として conductor に通知する。通知は chain の設定にかかわらず登録失敗そのものを伝え、Pi session ID と原因・対処を含む。`Acknowledge receipt` は受領確認にすぎず、judge の接続成功や操作の許可ではない。正規 judge の代わりに別 authorizer の結果を正規 judge の判定として扱わず、競合する extension と permission 設定を修正して worker を再起動する。後続の同名登録失敗は既存の正規 judge を置換しない。
 
@@ -150,7 +160,7 @@ const result = await judgeModelOperation({
 
 リポジトリ checkout の開発用スクリプト `packages/core/scripts/replay-model-judge.mjs` で、保存済み Pi worker session の直接 tool call を繰り返し判定し、設定や judge の版を比較できる。CLI 機能ではない。実行には Node.js、pnpm、各 checkout の依存インストールが必要。起動するたびに core を `tsc --build --force` で強制再生成してから読み込むため、ソース変更後に手動でビルドし直す必要はない。生成対象の dist や build cache は上書きされるが、checkout の clean や切替はしない。
 
-**実行すると、復元した dispatch・cwd・操作が選択した model provider に送信され、料金が発生し得る。** 送信先、入力データ、回数・並列数、料金を事前に確認する。入力 JSON や workers judge JSON、結果には引数・path・ID・応答本文・thinking 等の機密情報が含まれ得る。各ファイルの保存先とアクセス権を確認し、共有前に内容を確認して、不要になった結果は安全に削除する。通常の judge や review log と違い、このスクリプトは応答と thinking を記録する。
+**実行すると、復元した dispatch・cwd・操作が選択した model provider に送信され、料金が発生し得る。** 許可蓄積はメモリ内だけにあり保存セッションから復元できないため、このスクリプトは実行時の蓄積を再現しない。送信先、入力データ、回数・並列数、料金を事前に確認する。入力 JSON や workers judge JSON、結果には引数・path・ID・応答本文・thinking 等の機密情報が含まれ得る。各ファイルの保存先とアクセス権を確認し、共有前に内容を確認して、不要になった結果は安全に削除する。通常の judge や review log と違い、このスクリプトは応答と thinking を記録する。
 
 ```bash
 # 例: ID ファイルは 1 行に完全な toolCallId を 1 個。異なる session の ID を混ぜてもよい。

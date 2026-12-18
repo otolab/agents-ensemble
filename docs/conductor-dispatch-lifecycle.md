@@ -86,7 +86,7 @@ dispatch hold は自動解除しない。`permission.pending` と通常 trigger 
 
 自律ターンは、当該 prompt の正常完了を backend が観測したときだけ加算する。Pi は今回の開始・最終 run の正常 stop・非取消 settle と prompt の resolve を用い、履歴 fallback や `agent_end` 単独から成功を推測しない。Cursor は SDK `run.wait()` の `finished` を用いる。これは既存の lifecycle 完了 status と別の計上用観測であり、provider の副作用や形式的な runtime 適合の証明ではない。結果不明、失敗、取消、未呼出し、shutdown 後の遅着は加算せず、復旧送信も正常完了した場合のみ加算する。reconnect / `conductor.recovery.report` だけの制御通知は従来どおり免除する。
 
-operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後は graceful down に移行する（[ADR 0105](adr/0105-autonomous-turn-limit-graceful-down.md)、[ADR 0106](adr/0106-turn-reset-and-stop-confirmation.md)）。
+operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後は graceful down に移行する（[ADR 0107](adr/0107-autonomous-turn-limit-graceful-down.md)、[ADR 0108](adr/0108-turn-reset-and-stop-confirmation.md)）。
 
 ### 上限到達時の admission と停止境界
 

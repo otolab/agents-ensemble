@@ -1,14 +1,14 @@
-# ADR 0106: 自律ターン reset の制御境界と停止確認
+# ADR 0108: 自律ターン reset の制御境界と停止確認
 
 - Status: accepted
 - Date: 2026-12-18
-- Related: [Issue #1275 の判断](https://github.com/otolab/agents-ensemble/issues/1275#issuecomment-7832225013), [ADR 0105](0105-autonomous-turn-limit-graceful-down.md)
+- Related: [Issue #1275 の判断](https://github.com/otolab/agents-ensemble/issues/1275#issuecomment-7832225013), [ADR 0107](0107-autonomous-turn-limit-graceful-down.md)
 
 ## Context
 
-ADR 0105 の「backend invocation の確認」は、operator 入力を Agent に渡す制御上の区切りについての判断である。provider の受理や実行を確認できることまで要求する読み方は、採用した意図より強い。また、停止応答の terminal 種別と接続 close の確認条件が残っていた。
+ADR 0107 の「backend invocation の確認」は、operator 入力を Agent に渡す制御上の区切りについての判断である。provider の受理や実行を確認できることまで要求する読み方は、採用した意図より強い。また、停止応答の terminal 種別と接続 close の確認条件が残っていた。
 
-この ADR はその二点を明確にする。ADR 0105 の他の判断と、現行 runtime の実装状況を変えるものではない。
+この ADR はその二点を明確にする。ADR 0107 の他の判断と、現行 runtime の実装状況を変えるものではない。
 
 ## Decision
 
@@ -18,4 +18,4 @@ operator 入力に対する reset は、入力を Agent に渡す制御上の区
 
 ## Consequences
 
-ADR 0105 の reset の適用条件と、未確認の場合の説明は上記の制御境界で読む。必要な結果分類が既存 API から得られることや、これらの終了制御が実装済みであることは、この判断だけでは示さない。分類できない場合は推測せず Issue に返す。
+ADR 0107 の reset の適用条件と、未確認の場合の説明は上記の制御境界で読む。必要な結果分類が既存 API から得られることや、これらの終了制御が実装済みであることは、この判断だけでは示さない。分類できない場合は推測せず Issue に返す。

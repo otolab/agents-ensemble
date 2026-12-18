@@ -276,7 +276,7 @@ export default function(pi) {
       await unlink(marker);
       expect((await client.prompt(session, 'Run the fixture operation after resume.')).stopReason).toBe('end_turn');
     }
-    const judges = requests.filter((item) => item.model === 'judge');
+    const judges = requests.filter((item) => item.model === 'judge' && (item.messages as Array<{ role: string; content: string }>).some((message) => message.role === 'system' && message.content.includes('### Proposed operation')));
     if (mode === 'collision-observe') {
       expect(await readFile(collisionMarker, 'utf8')).toBe('duplicate');
       expect(JSON.parse(await readFile(join(agentDir, 'extensions/pi-permission-system/config.json'), 'utf8'))).toMatchObject({ authorizerChain: ['ensemble-model-judge'] });
