@@ -33,7 +33,8 @@ function usage() {
 
 Options:
   --cache-dir PATH   Cache directory (default: ~/.ensemble/pi/cache/auth or $ENSEMBLE_PI_AUTH_CACHE_DIR)
-  --ttl-ms MS        Minimum interval before re-running <command> (default: 300000)
+  --ttl-ms MS        Maximum cache age in milliseconds (0 always refreshes)
+                     Default: JWT expiration, or 300000 ms if expiration is unknown
   --cache-key KEY    Cache file basename (default: default)
   --clear            Delete cache entry for this key and exit
   -h, --help         Show this help
@@ -52,7 +53,7 @@ function parseOptions(args, env) {
     cacheDir:
       env.ENSEMBLE_PI_AUTH_CACHE_DIR ||
       join(homedir(), '.ensemble', 'pi', 'cache', 'auth'),
-    ttlValue: env.ENSEMBLE_PI_AUTH_CACHE_TTL_MS || String(DEFAULT_TTL_MS),
+    ttlValue: env.ENSEMBLE_PI_AUTH_CACHE_TTL_MS || undefined,
     cacheKey: 'default',
     clear: false,
     command: [],
@@ -89,7 +90,7 @@ function parseOptions(args, env) {
   if (options.command.length === 0) {
     throw new UsageError('missing command after --');
   }
-  options.ttlMs = parseTtl(options.ttlValue);
+  options.ttlMs = options.ttlValue === undefined ? undefined : parseTtl(options.ttlValue);
   delete options.ttlValue;
   if (
     options.cacheKey.length === 0 ||
@@ -127,7 +128,7 @@ function cachePaths(cacheDir, cacheKey) {
   };
 }
 
-function readValidToken(paths, ttlMs, nowMs = Date.now()) {
+export function readValidToken(paths, ttlMs, nowMs = Date.now()) {
   let token;
   let fetchedAtMs;
   try {
@@ -138,13 +139,14 @@ function readValidToken(paths, ttlMs, nowMs = Date.now()) {
   }
   if (!Number.isFinite(fetchedAtMs)) return undefined;
 
-  if (ttlMs > 0 && nowMs - fetchedAtMs < ttlMs) return token;
-
   const exp = jwtExpirationSeconds(token);
-  if (exp !== undefined && exp > Math.floor(nowMs / 1_000) + 300) {
-    return token;
-  }
-  return undefined;
+  const effectiveTtlMs = ttlMs ?? (exp === undefined ? DEFAULT_TTL_MS : undefined);
+  if (
+    effectiveTtlMs !== undefined &&
+    (effectiveTtlMs === 0 || nowMs - fetchedAtMs >= effectiveTtlMs)
+  ) return undefined;
+  if (exp !== undefined && exp * 1_000 <= nowMs + 300_000) return undefined;
+  return token;
 }
 
 function jwtExpirationSeconds(token) {
