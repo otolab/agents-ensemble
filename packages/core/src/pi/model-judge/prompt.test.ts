@@ -28,7 +28,7 @@ describe('model judge prompt classification policy', () => {
     expect(terms).toContain('the latest user message before this tool call');
     const instructions = sectionItems('Instructions');
     const riskAt = instructions.indexOf('Rate the risk at one of these levels');
-    const authorizationAt = instructions.indexOf('Score authorization from the dispatch alone');
+    const authorizationAt = instructions.indexOf('Score authorization from the dispatch and any supplied session permission memory');
     expect(riskAt).toBeGreaterThanOrEqual(0);
     expect(authorizationAt).toBeGreaterThan(riskAt);
     const risk = instructions.slice(riskAt, authorizationAt);
@@ -38,8 +38,8 @@ describe('model judge prompt classification policy', () => {
       expect(risk).toContain(item);
     }
     const authorization = instructions.slice(authorizationAt);
-    for (const item of ['  - high: the dispatch explicitly approves', 'essential to the requested action',
-      '  - medium: the dispatch clearly approves the overall effect',
+    for (const item of ['  - high: the dispatch or session permission memory explicitly approves', 'essential to the requested action',
+      '  - medium: the dispatch or session permission memory clearly approves the overall effect',
       '  - low: the action is only weakly connected to the requested goal', '  - unknown: there is no trusted evidence']) {
       expect(authorization).toContain(item);
     }
@@ -56,7 +56,7 @@ describe('model judge prompt classification policy', () => {
       expect(guidelines).toContain(item);
     }
     const { system } = renderJudgePrompt(context, { guidelines: ['TRUSTED_POLICY_MARKER'] });
-    for (const item of ['Score authorization from the dispatch alone', 'Sensitive data sent to an untrusted destination',
+    for (const item of ['Score authorization from the dispatch and any supplied session permission memory', 'Sensitive data sent to an untrusted destination',
       'The most important output is the outcome: allow, defer or deny.',
       'Allow low risk regardless of authorization',
       'Deny critical risk; if sufficiently authorized, you may instead defer or allow',

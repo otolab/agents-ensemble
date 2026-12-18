@@ -69,8 +69,9 @@ export default function(pi) {
         const parsed = JSON.parse(body) as Record<string, unknown>;
         requests.push(parsed);
         const isJudge = parsed.model === 'judge';
-        const judgeCount = requests.filter((item) => item.model === 'judge').length;
-        if (isJudge && judgeCount === 1) { heldJudge = response; return; }
+        const isUpdate = isJudge && (parsed.messages as Array<{ role?: string; content?: string }>).some((item) => item.role === 'system' && item.content?.startsWith('Update a memory'));
+        const judgeCount = requests.filter((item) => item.model === 'judge' && (item.messages as Array<{ role?: string; content?: string }>).some((message) => message.role === 'system' && message.content?.includes('### Proposed operation'))).length;
+        if (isJudge && !isUpdate && judgeCount === 1) { heldJudge = response; return; }
         const messages = parsed.messages as Array<{ role?: string; content?: unknown }>;
         let lastUser = messages.length - 1;
         while (lastUser >= 0 && messages[lastUser]?.role !== 'user') lastUser--;
@@ -81,7 +82,7 @@ export default function(pi) {
             : dispatch.includes('fresh dispatch') ? { id: 'fresh-id', path: freshMarker } : undefined;
         const call = !isJudge && !hasToolResult && operation;
         const delta = isJudge
-          ? { content: JSON.stringify({ risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' }) }
+          ? { content: JSON.stringify(isUpdate ? { permissions: '' } : { risk_level: 'low', user_authorization: 'unknown', rationale: 'Fixture reason.', outcome: 'allow' }) }
           : call ? { tool_calls: [{ index: 0, id: operation.id, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: operation.path, content: 'fixture' }) } }] }
             : { content: 'fixture complete' };
         const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: parsed.model, choices: [{ index: 0, delta, finish_reason: call ? null : 'stop' }] };
@@ -170,7 +171,7 @@ export default function(pi) {
     send({ id: 'reused', type: 'prompt', message: 'reused dispatch' });
     await waitFor(() => messages.filter((message) => message.type === 'agent_settled').length > settled, 'reused ID settled');
     expect(dialogs).toHaveLength(0);
-    expect(requests.filter((item) => item.model === 'judge')).toHaveLength(2);
+    expect(requests.filter((item) => item.model === 'judge' && (item.messages as Array<{ role?: string; content?: string }>).some((message) => message.role === 'system' && message.content?.includes('### Proposed operation')))).toHaveLength(2);
     expect(await readFile(reusedMarker, 'utf8')).toBe('fixture');
     expect((await rows()).filter((row) => row.event === 'tool' && row.id === 'reused-id')).toEqual([
       expect.objectContaining({ sessionId: oldSession, hasSignal: true }),
@@ -181,7 +182,7 @@ export default function(pi) {
     send({ id: 'fresh', type: 'prompt', message: 'fresh dispatch' });
     await waitFor(() => messages.filter((message) => message.type === 'agent_settled').length > settled, 'fresh ID settled');
     expect(dialogs).toHaveLength(0);
-    const judges = requests.filter((item) => item.model === 'judge');
+    const judges = requests.filter((item) => item.model === 'judge' && (item.messages as Array<{ role?: string; content?: string }>).some((message) => message.role === 'system' && message.content?.includes('### Proposed operation')));
     expect(judges).toHaveLength(3);
     const judgeUser = (request: Record<string, unknown>) =>
       (request.messages as Array<{ role: string; content: string }>).find((message) => message.role === 'system')!.content;
