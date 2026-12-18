@@ -133,6 +133,10 @@ const { fakeSessions, createFakeAgentSession } = vi.hoisted(() => {
       this.finish('conductor-ok');
     }
 
+    async compact(): Promise<never> {
+      throw new Error('Compaction is not implemented by FakePiSession.');
+    }
+
     abort(): void {}
 
     dispose(): void {}
