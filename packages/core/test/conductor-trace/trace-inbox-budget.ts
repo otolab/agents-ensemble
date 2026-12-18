@@ -1,5 +1,6 @@
 import type { ConductorInboxCoreEffect, ConductorInboxCoreState } from '../../src/conductor/transition-core/index.js';
 import { IdentityMap, attemptId, itemId, batchId } from './trace-identities.js';
+import { ledgerGet } from '../../src/conductor/transition-core/conductor-inbox-transition-core.js';
 
 /** TS 側の観測射影のみ。遷移・適格性の判断には使わない。 */
 export function projectInboxBudget(ids: Record<string, number>, state: ConductorInboxCoreState,
@@ -35,12 +36,12 @@ export function projectInboxBudget(ids: Record<string, number>, state: Conductor
   return {
     state: {
       items: state.pendingItems.map(entry => ({ id: item(entry.id), exempt: entry.holdClass !== 'ordinary' })),
-      batches: state.batches.map(entry => ({ id: batch(entry.id), items: values(entry.itemIds),
-        exempt: entry.holdClass !== 'ordinary', phase: entry.status, units: entry.automaticRetryBudgetUnits,
+      batches: state.batches.filter(entry => entry.scope === 'durable').map(entry => ({ id: batch(entry.id), items: values(entry.itemIds),
+        exempt: entry.holdClass !== 'ordinary', phase: entry.status, units: ledgerGet(state.budget, { scope: entry.scope, id: entry.id }),
         recovery: entry.restartRecoveryAvailable ?? false,
         attempt: entry.sendAttempt ? { id: attempt(entry.sendAttempt.attemptId), origin: entry.sendAttempt.reason,
           invoked: entry.sendAttempt.invoked } : null })),
-      gates: state.stopGates.map(gate => ({ batch: batch(gate.batchId), reason: gate.kind })),
+      gates: state.stopGates.filter(gate => gate.scope === 'durable').map(gate => ({ batch: batch(gate.batchId), reason: gate.kind })),
       hold,
       discard: state.pendingDiscard ? { batch: batch(state.pendingDiscard.batchId), reason: state.pendingDiscard.gateKind } : null,
     },

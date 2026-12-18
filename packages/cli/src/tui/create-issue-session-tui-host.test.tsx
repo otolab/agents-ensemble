@@ -360,25 +360,24 @@ describe('createIssueSessionTuiHost', () => {
   it('forwards targeted recovery answers but handles untargeted recovery locally', () => {
     const host = createIssueSessionTuiHost();
     const submit = vi.fn(() => true);
-    const continueAfterRecoveryForAttempt = vi.fn(() => true);
+    const listRecoverySnapshots = vi.fn(() => []);
     const dispose = host.bindOperatorInput({
       submit,
       getContext: () => ({
         conductorTurn: 1, autonomousTurns: 0, maxTurns: null, openQuestions: [],
       }),
-      recoveryAttentionAttemptId: () => '12',
-      continueAfterRecoveryForAttempt,
+      listRecoverySnapshots,
     });
     const element = mockRender.mock.calls[0]?.[0] as {
       props: { onSubmit: (text: string, options?: { targetOpenQuestionId?: string }) => void };
     };
 
-    element.props.onSubmit('/recovery continue', { targetOpenQuestionId: 'inq-1' });
-    expect(submit).toHaveBeenCalledWith('/recovery continue', { targetOpenQuestionId: 'inq-1' });
-    expect(continueAfterRecoveryForAttempt).not.toHaveBeenCalled();
+    element.props.onSubmit('/recovery list', { targetOpenQuestionId: 'inq-1' });
+    expect(submit).toHaveBeenCalledWith('/recovery list', { targetOpenQuestionId: 'inq-1' });
+    expect(listRecoverySnapshots).not.toHaveBeenCalled();
 
-    element.props.onSubmit('/recovery continue');
-    expect(continueAfterRecoveryForAttempt).toHaveBeenCalledWith('12');
+    element.props.onSubmit('/recovery list');
+    expect(listRecoverySnapshots).toHaveBeenCalledOnce();
     expect(submit).toHaveBeenCalledTimes(1);
 
     dispose?.();
@@ -433,6 +432,8 @@ describe('createIssueSessionTuiHost', () => {
           contentBytes: 27,
         })),
         clearRecoverySnapshot: () => false,
+        listRetainedRecoveryBatches: () => [{ id: 'batch-recovery-13', batchId: 'normal-13', attemptId: '13', sourceKey: 'operator', itemIds: ['normal-13:0'], eventTypes: ['operator.message'], snapshotLocation: 'indeterminate' }],
+        getRetainedRecoveryBatch: () => ({ id: 'batch-recovery-13', batchId: 'normal-13', attemptId: '13', sourceKey: 'operator', itemIds: ['normal-13:0'], eventTypes: ['operator.message'], snapshotLocation: 'indeterminate', operatorInputTexts: ['private retained input'] }),
       };
       const renderedElement = mockRender.mock.calls[0]?.[0] as {
         props: {
@@ -458,6 +459,12 @@ describe('createIssueSessionTuiHost', () => {
         [],
       );
       expect(submit).not.toHaveBeenCalled();
+      renderedElement.props.onSubmit('/recovery list');
+      expect(renderedElement.props.viewModel.getSnapshot().recoveryInspection?.text).toContain('batch-recovery-13');
+      expect(renderedElement.props.viewModel.getSnapshot().recoveryInspection?.text).not.toContain('private retained input');
+      renderedElement.props.onSubmit('/recovery show batch-recovery-13');
+      expect(renderedElement.props.viewModel.getSnapshot().recoveryInspection?.text).toContain('private retained input');
+      expect(renderedElement.props.viewModel.getSnapshot().activityLog).toEqual([]);
 
       renderedElement.props.onSubmit('continue after checking current state');
       expect(submit).toHaveBeenCalledWith(

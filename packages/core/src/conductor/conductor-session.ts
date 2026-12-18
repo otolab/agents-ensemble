@@ -208,7 +208,7 @@ import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
-import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
+import { ConductorDispatchLifecycle, type RetainedBatchInspection } from './conductor-dispatch-lifecycle.js';
 import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
 import {
   enqueueOperatorMessage as enqueueOperatorMessageEvent,
@@ -621,8 +621,7 @@ async function runConductorSessionWithStartupGuard(
   const conductorMessages: OpenQuestionControlConductorMessage[] = [];
   const eventQueue = new SessionEventQueue();
   // A failed round becomes idle before its inbox notification is dispatched.
-  // Keep each failure until delivery succeeds or the operator confirms
-  // recovery from its unconfirmed delivery attempt.
+  // Keep each failure until a matching send completes.
   let nextWorkerFailureId = 0;
   const pendingWorkerFailures = new Set<number>();
   const unconfirmedWorkerFailures = new Map<string, Set<number>>();
@@ -2724,6 +2723,12 @@ async function runConductorSessionWithStartupGuard(
     options.operatorCanInspectRecovery === true;
   let operatorRequestedExit = false;
   let operatorRequestedClose = false;
+  let retainedBatchInspection: { id: string; batchId: string; attemptId: string; snapshotLocation: RetainedBatchInspection['snapshotLocation'] } | undefined;
+  const getRetainedBatchInspection = (id: string): RetainedBatchInspection | undefined => {
+    if (!operatorCanInspectRecovery || retainedBatchInspection?.id !== id) return undefined;
+    const batch = dispatchLifecycle.inspectNormalBatch(retainedBatchInspection.batchId, retainedBatchInspection.attemptId);
+    return batch ? { ...batch, id, snapshotLocation: retainedBatchInspection.snapshotLocation } : undefined;
+  };
   let disposeOperatorInput: (() => void) | undefined;
   const resolveCursorBootstrapUnknown = (
     assumption: CursorBootstrapAssumption,
@@ -2759,27 +2764,25 @@ async function runConductorSessionWithStartupGuard(
     return true;
   };
 
-  const onOperatorMessageQueued = (delivery: OperatorMessageDelivery): void => {
+  const onOperatorMessageQueued = (event: OperatorMessageEvent): void => {
     scheduleSessionResumeStoreFlush();
-    if (delivery !== 'interrupt') return;
+    if (event.delivery !== 'interrupt') return;
 
-    const cancel = conductorHandle.conductor.cancel;
-    if (!cancel) {
+    const result = dispatchLifecycle.requestInterrupt(event, (error) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      sessionLogger.emit({
+        type: 'harness.warning',
+        message:
+          `Operator interrupt cancellation request failed; a matching cancelled result will still be handled if observed: ${detail}`,
+      });
+    });
+    if (result === 'unsupported') {
       sessionLogger.emit({
         type: 'harness.warning',
         message:
           'Operator interrupt cancellation is unavailable; the message will use normal next dispatch.',
       });
-      return;
     }
-    void cancel.call(conductorHandle.conductor).catch((error: unknown) => {
-      const detail = error instanceof Error ? error.message : String(error);
-      sessionLogger.emit({
-        type: 'harness.warning',
-        message:
-          `Operator interrupt cancellation failed; the message will use normal next dispatch: ${detail}`,
-      });
-    });
   };
 
   const submitOperatorMessage = (input: {
@@ -2791,8 +2794,10 @@ async function runConductorSessionWithStartupGuard(
     onOperatorMessageQueued?: (event: OperatorMessageEvent) => void;
   }): boolean => {
     const delivery = input.delivery ?? 'next';
+    let queued: OperatorMessageEvent | undefined;
     const received = submitOperatorInput({
       ...input,
+      onOperatorMessageQueued: (event) => { queued = event; input.onOperatorMessageQueued?.(event); },
       delivery,
       conductorTurn: sendCount + 1,
       openQuestions,
@@ -2803,7 +2808,7 @@ async function runConductorSessionWithStartupGuard(
         input.onEscalated ?? ((record) => options.onEscalated?.(record)),
     });
     if (!received) return false;
-    onOperatorMessageQueued(delivery);
+    if (queued) onOperatorMessageQueued(queued);
     return true;
   };
 
@@ -2812,15 +2817,17 @@ async function runConductorSessionWithStartupGuard(
     delivery?: OperatorMessageDelivery;
   }): boolean => {
     const delivery = input.delivery ?? 'next';
+    let queued: OperatorMessageEvent | undefined;
     const received = enqueueOperatorMessageEvent({
       ...input,
+      onOperatorMessageQueued: (event) => { queued = event; },
       delivery,
       conductorTurn: sendCount + 1,
       eventQueue,
       sessionLogger,
     });
     if (!received) return false;
-    onOperatorMessageQueued(delivery);
+    if (queued) onOperatorMessageQueued(queued);
     return true;
   };
 
@@ -2846,19 +2853,6 @@ async function runConductorSessionWithStartupGuard(
   };
 
   if (options.bindOperatorInput) {
-    const continueAfterRecovery = (expectedAttemptId?: string): boolean => {
-      const gatedAttempt = dispatchLifecycle.pendingAttemptId;
-      const attempt = gatedAttempt ?? unconfirmedWorkerFailures.keys().next().value;
-      if (!attempt || (expectedAttemptId !== undefined && expectedAttemptId !== attempt)) return false;
-      if (gatedAttempt) {
-        if (!dispatchLifecycle.confirmRecovery(attempt)) return false;
-      } else if (dispatchLifecycle.state === 'in_flight' || dispatchLifecycle.state === 'reconnecting') {
-        return false;
-      }
-      for (const id of unconfirmedWorkerFailures.get(attempt) ?? []) pendingWorkerFailures.delete(id);
-      unconfirmedWorkerFailures.delete(attempt);
-      return true;
-    };
     const bindingDispose = options.bindOperatorInput({
       submit: (message, submitOptions) => {
         if (hasConflictingOperatorInputSubmitOptions(submitOptions)) {
@@ -2933,10 +2927,18 @@ async function runConductorSessionWithStartupGuard(
           }
         : {}),
       clearRecoverySnapshot: (recoveryId) => recoveryInbox.remove(recoveryId),
-      continueAfterRecovery: () => continueAfterRecovery(),
-      continueAfterRecoveryForAttempt: (attemptId) => continueAfterRecovery(attemptId),
-      recoveryAttentionAttemptId: () =>
-        dispatchLifecycle.pendingAttemptId ?? unconfirmedWorkerFailures.keys().next().value,
+      listRetainedRecoveryBatches: () => {
+        const batch = retainedBatchInspection && getRetainedBatchInspection(retainedBatchInspection.id);
+        if (!batch) return [];
+        const { operatorInputTexts: _inputs, ...summary } = batch;
+        return [summary];
+      },
+      ...(operatorCanInspectRecovery ? { getRetainedRecoveryBatch: getRetainedBatchInspection } : {}),
+      clearRetainedRecoveryBatch: (id) => {
+        if (retainedBatchInspection?.id !== id) return false;
+        retainedBatchInspection = undefined;
+        return true;
+      },
       ...(cursorBootstrapState && operatorCanInspectRecovery
         ? {
             getCursorBootstrapStatus: () => cursorBootstrapState.status,
@@ -3310,6 +3312,10 @@ async function runConductorSessionWithStartupGuard(
       onOperatorQueueChanged: () => {
         sessionLogger.emit({ type: 'operator.queue.changed' });
       },
+      onRetainedNormalBatch: ({ batchId, attemptId, snapshotLocation }) => {
+        retainedBatchInspection = { id: `batch-recovery-${attemptId}`, batchId, attemptId, snapshotLocation };
+        sessionLogger.emit({ type: 'harness.warning', message: `Recovery snapshot commit failed (${snapshotLocation}); the original batch remains owned for correlated recovery. Inspect /recovery list; reconnect does not confirm delivery.` });
+      },
       onWorkerFailuresDelivered: (events) => {
         for (const event of events) {
           const id = dispatchedFailureIds.get(event);
@@ -3333,7 +3339,8 @@ async function runConductorSessionWithStartupGuard(
       onOperatorDispatched: (events) => {
         for (const event of events) {
           if (event.type === 'worker.failed') {
-            const id = workerFailureIds.get(event.failure);
+            const original = dispatchLifecycle.originalMember(event);
+            const id = (original && dispatchedFailureIds.get(original)) ?? workerFailureIds.get(event.failure);
             if (id !== undefined) dispatchedFailureIds.set(event, id);
           }
           if (event.type === 'operator.message') {
@@ -3375,15 +3382,14 @@ async function runConductorSessionWithStartupGuard(
         sourceKey,
         status,
         failureClass,
-        confirmationRequired,
+        agentStatus,
         pendingOperatorMessageCount,
         snapshot,
-        agentAvailable,
       }) => {
         const recoveryAction = operatorCanInspectRecovery
           ? snapshot
             ? `入力を確認するには /recovery list の後に /recovery show ${snapshot.recoveryId} を実行してください。`
-            : 'この send に operator-authored input は含まれていません。'
+            : 'operator-authored input がないか、recovery snapshot を作成できませんでした。停止時は /recovery list を確認してください。'
           : 'この実行環境では recovery 本文を確認できません。同一 process 内でも取得できず、process 終了時に破棄されます。';
         const queueNotice =
           pendingOperatorMessageCount > 0
@@ -3391,23 +3397,19 @@ async function runConductorSessionWithStartupGuard(
               ? `未送信の operator message が ${pendingOperatorMessageCount} 件、既存 queue に残っています。`
               : `未送信の operator message ${pendingOperatorMessageCount} 件は既存 queue に残っていますが、非 TTY one-shot 終了時に破棄されます。必要なら状態を確認して再実行してください。`
             : undefined;
-        const confirmationNotice = confirmationRequired
-          ? operatorCanInspectRecovery
-            ? '状態を確認してから必要な続きを新しい指示で送り、後続 dispatch を再開するには /recovery continue を実行してください。'
-            : '失敗した入力は自動再送せず、後続 dispatch も停止しています。非 TTY では本文を確認できないため、状態を確かめてから安全な再開方法を判断してください。'
-          : unconfirmedWorkerFailures.has(attemptId)
-            ? '明示的な interrupt 入力を次に処理します。worker failure の通知結果は未確認です。/recovery list で attempt を確認し、/recovery continue で確認を記録してください。'
-            : '明示的な interrupt 入力が queue に残っているため、その入力を次に処理します。/recovery continue は不要です。';
+        const deliveryNotice = unconfirmedWorkerFailures.has(attemptId)
+          ? 'worker failure の通知結果は未確認です。送信や受領の成功は確認できていません。'
+          : '選択済み batch がある場合、再接続後に条件を満たすと同じ項目を復旧送信します。副作用が重複する可能性があります。';
         sessionLogger.emit({
           type: 'harness.warning',
           message: [
             `conductor send が未完了です (source=${escapeTerminalControlCharacters(sourceKey)}, attempt=${attemptId}, status=${escapeTerminalControlCharacters(status)}, failure=${failureClass}).`,
             recoveryAction,
             queueNotice,
-            agentAvailable
-              ? undefined
-              : 'agent は unavailable です。接続を直した後に /reconnect を実行してください。',
-            confirmationNotice,
+            agentStatus === 'failed'
+              ? 'agent は unavailable です。接続を直した後に /reconnect を実行してください。'
+              : undefined,
+            deliveryNotice,
           ]
             .filter((part): part is string => part !== undefined)
             .join(' '),

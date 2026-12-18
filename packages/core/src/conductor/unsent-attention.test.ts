@@ -3,6 +3,20 @@ import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
 import { getUnsentAttentionReferences, retainUnsentAttention } from './unsent-attention.js';
 
 describe('unsent attention inspection', () => {
+  it('shows a lease-free rejection without fabricating an attempt', () => {
+    const summary = retainUnsentAttention({
+      workflow: 'issue', references: ['invalid'], inputTexts: ['retained input'],
+      reason: 'invalid-boundary-before-send',
+    });
+    expect(summary.attemptId).toBeUndefined();
+    const listing = executeRecoveryInboxCommand(undefined, '/recovery list').inspection!.text;
+    const line = listing.split('\n').find(item => item.includes(summary.id));
+    expect(line).toContain('lease 未受理');
+    expect(line).not.toContain('attempt');
+    const held = executeRecoveryInboxCommand(undefined, `/recovery held-show ${summary.id}`, { canDisplaySensitiveContent: true });
+    expect(held.inspection!.text).toContain('retained input');
+  });
+
   it('keeps references out of metadata and shows secured input only on an explicit TTY request', () => {
     const rejected = { invalid: Infinity, toJSON: () => { throw new Error('must not serialize'); } };
     const summary = retainUnsentAttention({

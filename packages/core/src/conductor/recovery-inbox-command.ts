@@ -10,6 +10,7 @@ import type {
 } from './conductor-recovery-inbox.js';
 import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
 import { getUnsentAttentionInputTexts, listUnsentAttention } from './unsent-attention.js';
+import type { RetainedBatchInspection } from './conductor-dispatch-lifecycle.js';
 import type {
   CursorBootstrapAssumption,
   CursorBootstrapStatus,
@@ -21,10 +22,9 @@ export interface RecoveryInboxCommandApi {
     recoveryId: string,
   ) => ConductorRecoverySnapshot | undefined;
   clearRecoverySnapshot?: (recoveryId: string) => boolean;
-  continueAfterRecovery?: () => boolean;
-  /** Atomically compare the current attempt and confirm only on a match. */
-  continueAfterRecoveryForAttempt?: (expectedAttemptId: string) => boolean;
-  recoveryAttentionAttemptId?: () => string | undefined;
+  listRetainedRecoveryBatches?: () => Omit<RetainedBatchInspection, 'operatorInputTexts'>[];
+  getRetainedRecoveryBatch?: (id: string) => RetainedBatchInspection | undefined;
+  clearRetainedRecoveryBatch?: (id: string) => boolean;
   getCursorBootstrapStatus?: () => CursorBootstrapStatus;
   resolveCursorBootstrapUnknown?: (
     assumption: CursorBootstrapAssumption,
@@ -51,7 +51,6 @@ export interface ExecuteRecoveryInboxCommandOptions {
 
 const RECOVERY_COMMAND_PATTERN = /^[\t ]*\/recovery(?=$|[\t ])([\s\S]*)$/iu;
 const RECOVERY_SNAPSHOT_ID_PATTERN = /^conductor-recovery-\d+$/u;
-const displayedAttempts = new WeakMap<RecoveryInboxCommandApi, string | null>();
 
 /** Executes local-only recovery commands before text reaches a conductor. */
 export function executeRecoveryInboxCommand(
@@ -73,18 +72,14 @@ export function executeRecoveryInboxCommand(
   }
 
   if (command === 'list' && recoveryId === undefined) {
-    const attemptId = api?.recoveryAttentionAttemptId?.();
-    if (api) displayedAttempts.set(api, attemptId ?? null);
     return {
       handled: true,
       inspection: {
         title: 'Conductor recovery inbox',
-        text: [formatRecoverySnapshotList(
-          api?.listRecoverySnapshots?.(),
-          attemptId,
-          Boolean(api?.continueAfterRecoveryForAttempt),
+        text: [formatRecoverySnapshotList(api?.listRecoverySnapshots?.()), ...(api?.listRetainedRecoveryBatches?.() ?? []).map(batch =>
+          `${batch.id} · retained batch ${escapeTerminalControlCharacters(batch.batchId)} · attempt ${escapeTerminalControlCharacters(batch.attemptId)} · source ${escapeTerminalControlCharacters(batch.sourceKey)} · items ${batch.itemIds.map(id => escapeTerminalControlCharacters(id)).join(', ')} · snapshot ${batch.snapshotLocation} · process memory; /recovery show ${batch.id}`,
         ), ...listUnsentAttention().map(entry =>
-          `${entry.id} · attempt ${entry.attemptId} · ${entry.workflow} · 未送信 · 理由 ${entry.reason} · この process のメモリ (${entry.eventCount} 件)${entry.frozenBatchId ? ` · frozen batch ${entry.frozenBatchId}` : ''}。/recovery held-show ${entry.id} で入力を手動照合してください。参照は process 終了まで保持し、再送しません。restart では復元しません。`,
+          `${entry.id}${entry.attemptId !== undefined ? ` · attempt ${entry.attemptId}` : ' · lease 未受理'} · ${entry.workflow} · 未送信 · 理由 ${entry.reason} · この process のメモリ (${entry.eventCount} 件)${entry.frozenBatchId ? ` · frozen batch ${entry.frozenBatchId}` : ''}。/recovery held-show ${entry.id} で入力を手動照合してください。参照は process 終了まで保持し、再送しません。restart では復元しません。`,
         )].join('\n'),
       },
     };
@@ -99,40 +94,6 @@ export function executeRecoveryInboxCommand(
       text: inputs === undefined ? 'この process に保持されていません。' : inputs.length === 0
         ? 'operator input はありません。通知された元の入力元または frozen batch を照合してください。'
         : inputs.map(text => escapeTerminalControlCharacters(text, { preserveNewlines: true })).join('\n\n---\n\n') } };
-  }
-
-  if (command === 'continue' && extraArgs.length === 0 && (recoveryId === undefined || /^\d+$/u.test(recoveryId))) {
-    // Older bindings expose only the callback. They cannot identify an
-    // attempt, so preserve their original no-argument contract without
-    // pretending that attempt matching was performed.
-    if (api && !api.continueAfterRecoveryForAttempt) {
-      const legacyAllowed = !api.recoveryAttentionAttemptId && recoveryId === undefined;
-      const continued = legacyAllowed && (api.continueAfterRecovery?.() ?? false);
-      return {
-        handled: true,
-        inspection: {
-          title: 'Conductor recovery',
-          text: continued
-            ? '確認を受け付けました。この binding は attempt ID を提供しないため、対象の照合は binding に委ねられます。失敗した入力は再送しません。'
-            : '確認できませんでした。この binding は attempt ID の原子的な照合に対応していません。',
-        },
-      };
-    }
-    const attemptId = recoveryId ?? (api && displayedAttempts.has(api)
-      ? displayedAttempts.get(api) ?? undefined
-      : api?.recoveryAttentionAttemptId?.());
-    const continued = attemptId !== undefined &&
-      (api?.continueAfterRecoveryForAttempt?.(attemptId) ?? false);
-    if (api && attemptId !== undefined) displayedAttempts.set(api, attemptId);
-    return {
-      handled: true,
-      inspection: {
-        title: 'Conductor recovery',
-        text: continued
-          ? `attempt ${attemptId ?? '不明'} の確認を受け付けました。失敗した入力は再送しません。/recovery list で次の確認待ちを確認できます。`
-          : '対象の attempt は確認できません。状態が変わったか、送信・再接続中の可能性があります。/recovery list で再確認するか、/recovery continue <attemptId> で対象を明示してください。',
-      },
-    };
   }
 
   if (command === 'bootstrap') {
@@ -217,6 +178,26 @@ export function executeRecoveryInboxCommand(
     };
   }
 
+  if ((command === 'show' || command === 'clear') && recoveryId !== undefined && extraArgs.length === 0 && /^batch-recovery-\d+$/u.test(recoveryId)) {
+    if (command === 'clear') {
+      const removed = api?.clearRetainedRecoveryBatch?.(recoveryId) ?? false;
+      return { handled: true, inspection: { title: 'Conductor recovery inbox', text: removed
+        ? `Inspection ${recoveryId} を閉じました。保持 batch は破棄せず、配送確認や gate の解除も行いません。`
+        : `Inspection ${recoveryId} は見つかりません。` } };
+    }
+    if (!options.canDisplaySensitiveContent) {
+      return { handled: true, inspection: { title: 'Conductor recovery inbox', text: '本文は機密を含む可能性があるため、対話 TTY 上でのみ表示できます。' } };
+    }
+    const batch = api?.getRetainedRecoveryBatch?.(recoveryId);
+    return { handled: true, inspection: { title: `Sensitive retained batch · ${recoveryId}`, recoveryId,
+      ...(batch ? { sensitive: true } : {}), text: batch
+        ? [`batch ${escapeTerminalControlCharacters(batch.batchId)} · attempt ${escapeTerminalControlCharacters(batch.attemptId)} · snapshot ${batch.snapshotLocation}`,
+          `source ${escapeTerminalControlCharacters(batch.sourceKey)} · items ${batch.itemIds.map(id => escapeTerminalControlCharacters(id)).join(', ')} · events ${batch.eventTypes.map(type => escapeTerminalControlCharacters(type)).join(', ')}`,
+          'operator-authored input のみ表示します。送信や gate の解除は行いません。',
+          ...batch.operatorInputTexts.map(text => escapeTerminalControlCharacters(text, { preserveNewlines: true }))].join('\n')
+        : `Inspection ${recoveryId} は見つかりません。` } };
+  }
+
   if (
     (command === 'show' || command === 'clear') &&
     recoveryId !== undefined &&
@@ -275,11 +256,10 @@ export function executeRecoveryInboxCommand(
         '  /recovery show <recoveryId>',
         '  /recovery held-show <unsentId>',
         '  /recovery clear <recoveryId>',
-        '  /recovery continue [attemptId]',
         '  /recovery hide',
         '  /recovery bootstrap [assume-complete|assume-incomplete]',
         '',
-        'continue は現在の send 結果を確認した後に使ってください。失敗した入力は自動再送されません。',
+        '表示・clear は送信や配送確認ではありません。対象 batch は照合済み reconnect 後、条件を満たせば復旧送信されます。',
       ].join('\n'),
     },
   };
@@ -309,8 +289,6 @@ function formatCursorBootstrapStatus(
 
 function formatRecoverySnapshotList(
   snapshots: ConductorRecoverySnapshotSummary[] | undefined,
-  attentionAttemptId: string | undefined,
-  canConfirmAttempt: boolean,
 ): string {
   const maxBytes = CONDUCTOR_RECOVERY_TOTAL_BYTE_LIMIT / 1_048_576;
   const ttlMinutes = CONDUCTOR_RECOVERY_SNAPSHOT_TTL_MS / 60_000;
@@ -318,28 +296,20 @@ function formatRecoverySnapshotList(
     `最大${CONDUCTOR_RECOVERY_SNAPSHOT_LIMIT}件・合計${maxBytes} MiB、各dispatch ${CONDUCTOR_RECOVERY_INPUT_BYTE_LIMIT / 1_048_576} MiBまでを${ttlMinutes}分保持します。`,
     '失敗内容はoperator-authored inputだけです。本文は表示せず、失敗後に古いsnapshotを自動削除しません。',
   ];
-  const attentionNotice = attentionAttemptId
-    ? canConfirmAttempt
-      ? `attempt ${attentionAttemptId} の結果確認後に /recovery continue ${attentionAttemptId} を実行できます。`
-      : `attempt ${attentionAttemptId} は確認待ちですが、この binding は attempt ID の原子的な照合に対応していません。`
-    : undefined;
-
   if (!snapshots || snapshots.length === 0) {
     return [
       ...heading,
       '確認できる snapshot はありません。',
-      ...(attentionNotice ? [attentionNotice] : []),
     ].join('\n');
   }
 
   return [
     ...heading,
-    ...(attentionNotice ? [attentionNotice] : []),
     '容量が満杯の間は対象の入力をqueueに残してdispatchを待ちます。/recovery clear <id> またはTTL後に再開します。',
     '',
     ...snapshots.map((snapshot) =>
       [
-        `${snapshot.recoveryId}${snapshot.recoveryId.endsWith(`-${attentionAttemptId ?? ''}`) ? ' · confirmation pending' : ''} · ${snapshot.workflow} · ${snapshot.backend}`,
+        `${snapshot.recoveryId} · ${snapshot.workflow} · ${snapshot.backend}`,
         `  send #${snapshot.sendCount} · source: ${escapeTerminalControlCharacters(snapshot.sourceKey)}`,
         `  events: ${snapshot.eventTypes.map((eventType) => escapeTerminalControlCharacters(eventType)).join(', ')} · operator inputs: ${snapshot.inputCount}`,
         `  result: ${escapeTerminalControlCharacters(snapshot.status)} (${snapshot.failureClass}) · toolCallStarted: ${snapshot.toolCallStarted}`,

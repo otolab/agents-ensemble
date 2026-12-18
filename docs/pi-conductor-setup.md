@@ -532,7 +532,7 @@ Cursor backend の既存 `ensemble auth login`、`CURSOR_API_KEY`、model catalo
 
 ### 実行中の 401 / auth error
 
-Pi の auth-like error では harness が同じ agent ID の reconnect を一度試みます。transport failure も既知の transport signal に限って同じ reconnect を行います。**失敗した prompt は自動再送しません。** `send()` 自体が reject した場合は結果不明として扱い、raw error の本文を保存せず、手動 reconnect まで後続 dispatch を止めます。認証の解決方法は上記の `ensemble auth status` / `ensemble auth login` と、表示される provider 固有 hint を確認してください。
+Pi の auth-like error では harness が同じ agent ID の reconnect を一度試みます。transport failure も既知の transport signal に限って同じ reconnect を行います。通常 batch は対象に相関した reconnect 成功後、他の gate と予算が許せば同じ項目を復旧送信します。初回 prompt はこの batch 復旧の対象ではありません。`send()` 自体の reject は結果不明として扱い、raw error の本文を保存せず、手動 reconnect まで後続 dispatch を止めます。再送によって副作用が重複する可能性があります。認証の解決方法は上記の `ensemble auth status` / `ensemble auth login` と、表示される provider 固有 hint を確認してください。
 
 現行の Pi hint は credential source を判別しませんが、API key と OAuth の login 方法を分けて案内します。API key なら TTY の非表示 prompt または非 TTY の stdin 経路を選べます。
 
@@ -542,9 +542,9 @@ hint には次の情報が含まれます。
 - OAuth: TTY で `ensemble auth login --provider <provider-id>` を実行します。OpenAI のこの login は既定で OAuth を選びます。
 - `agentDir/auth.json`（既定 `~/.ensemble/pi/auth.json`）
 - Pi が認識する provider 固有の環境変数名（例: Anthropic は `ANTHROPIC_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`、OpenAI は `OPENAI_API_KEY`、GitHub Copilot は `COPILOT_GITHUB_TOKEN`）
-- 稼働中の対話 TTY では `/reconnect` で接続を回復し、`/recovery list` / `/recovery show <recoveryId>` で未完了になった operator input を確認します。失敗した内容は再送せず、現在の状態と副作用を確認してから必要な続きを新しい operator message として送ります。`/recovery continue` は後続 queue の gate を解放するだけです。
+- 稼働中の対話 TTY では `/reconnect` で接続を回復し、`/recovery list` / `/recovery show <recoveryId>` で保持された operator input を確認できます。表示や削除は送信しません。復旧送信や新しい指示の前後で、現在の状態と副作用を確認してください。
 
-自動 reconnect 中に旧 agent の `close()` が reject した場合は自動復旧を止めます。operator が明示的に `/reconnect` した場合は、同じ `agentId` の `resume` を試し、reject 済みの `close()` は繰り返しません。close failure を経たことと、旧 resource の解放が確認できないことを通知します。resume にも失敗した場合は、次の `/reconnect` で resume だけを再試行します。いずれの場合も失敗 input は再送せず、状態確認後の `/recovery continue` まで後続 dispatch を止めます。
+自動 reconnect 中に旧 agent の `close()` が reject した場合は自動復旧を止めます。operator が明示的に `/reconnect` した場合は、同じ `agentId` の `resume` を試し、reject 済みの `close()` は繰り返しません。close failure を経たことと、旧 resource の解放が確認できないことを通知します。resume にも失敗した場合は、次の `/reconnect` で resume だけを再試行します。通常 batch は成功後に対象を照合して復旧し、実際の hold や他の gate は引き続き尊重します。
 
 inbox は最大4件・30分・合計4 MiB、1 dispatch あたり1 MiBです。send 前の容量予約ができない場合は入力を既存 queue に残し、`/recovery clear <id>` または TTL 後まで dispatch を待ちます。failure 後に内容を切り詰めたり古い snapshot を削除したりしません。
 

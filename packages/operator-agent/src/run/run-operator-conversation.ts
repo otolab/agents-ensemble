@@ -149,14 +149,13 @@ export async function runTtyConversation(options: {
   let sendCount = 0;
   let agentSendInFlight = false;
   // A failed report remains gated until its lock-scoped retry is fully prepared.
-  let preparingReportRetry = false;
   let lastActualResult: ConductorSendResult | undefined;
   let primaryFailure: unknown;
   let hasPrimaryFailure = false;
-  const automaticReconnectResult: {
-    current?: ConductorRecoveryReconnect;
-  } = {};
   let recoveryCapacityNoticeSent = false;
+  // The queue's provisional commit retains these exact user references while
+  // an incomplete send is reconnected and retried; snapshots are not input.
+  let retryUser: { batch: OperatorDispatchBatch; commit: ReturnType<typeof beginProvisionalUserCommit> } | undefined;
   let shownHoldStatus = formatReportHoldStatus(options.dispatchQueue);
   const stopping = new Promise<void>((resolve) => {
     stop = resolve;
@@ -212,11 +211,6 @@ export async function runTtyConversation(options: {
       : {}),
     clearRecoverySnapshot: (recoveryId: string) =>
       options.recoveryInbox.remove(recoveryId),
-    continueAfterRecovery: () => !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(),
-    continueAfterRecoveryForAttempt: (expectedAttemptId: string) =>
-      !preparingReportRetry && options.dispatchLifecycle.confirmRecovery(expectedAttemptId),
-    recoveryAttentionAttemptId: () =>
-      options.dispatchLifecycle.pendingAttemptId,
   };
   const handleRecoveryCommand = (message: string): boolean => {
     const recoveryCommand = executeRecoveryInboxCommand(
@@ -276,9 +270,6 @@ export async function runTtyConversation(options: {
       inputEnding.abort();
       tui.setInputEnabled(false);
       writeChannelLine('observation', 'session ended.');
-      // An attention gate cannot drain pending input; /exit must still end the
-      // stopped session without treating those later inputs as sent.
-      if (options.dispatchLifecycle.confirmationRequired) requestStop();
       options.dispatchQueue.wake();
       return;
     }
@@ -352,8 +343,8 @@ export async function runTtyConversation(options: {
     while (true) {
       if (
         inputEnded &&
-        options.dispatchQueue.pendingUserCount === 0 &&
-        pendingReconnects === 0
+        pendingReconnects === 0 &&
+        (!options.dispatchLifecycle.canDispatch || (!retryUser && options.dispatchQueue.pendingUserCount === 0))
       ) {
         return exitContinuity;
       }
@@ -440,6 +431,7 @@ export async function runTtyConversation(options: {
         await idleCandidateMonitor.waitForGateRefresh();
       }
       if (
+        !retryUser &&
         inputEnded &&
         options.dispatchQueue.pendingUserCount === 0 &&
         pendingReconnects === 0
@@ -449,7 +441,8 @@ export async function runTtyConversation(options: {
       // Use the same clock reading for selection and the next deadline. A
       // deadline crossing between those operations must still wake this loop.
       const selectionTime = clock.now();
-      const batch = options.dispatchQueue.selectBatch(dispatchState, selectionTime);
+      const retryingUser = retryUser;
+      const batch = retryingUser?.batch ?? options.dispatchQueue.selectBatch(dispatchState, selectionTime);
       if (!batch) {
         const readyAt = options.dispatchQueue.nextReadyAt(selectionTime);
         const waitMs =
@@ -472,21 +465,20 @@ export async function runTtyConversation(options: {
         event.type === 'user' ? [event.text] : [],
       );
       let reservation: Extract<ReturnType<typeof options.recoveryInbox.reserve>, { ok: true }>['reservation'];
-      const holdUnsent = (attemptId: string, leaseToSettle?: NonNullable<ReturnType<typeof options.dispatchLifecycle.beginSend>>, reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed'): Error => {
+      const holdUnsent = (attemptId?: string, leaseToSettle?: NonNullable<ReturnType<typeof options.dispatchLifecycle.beginSend>>, reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed'): Error => {
+        if (retryUser?.batch === batch) retryUser = undefined;
         const frozenBatchId = committedReportBatchLocation(batch);
         const retainedEvents = committedReportReferences(batch) ?? selectedEvents;
         if (reason === 'pre-send-check-or-callback-failed') {
           try { assertConductorDispatchValue(batch); } catch { reason = 'invalid-boundary-before-send'; }
         }
-        const summary = retainUnsentAttention({ attemptId, workflow: 'operator', references: retainedEvents, inputTexts: operatorInputTexts, reason, ...(frozenBatchId ? { frozenBatchId } : {}) });
+        const summary = retainUnsentAttention({ ...(attemptId !== undefined ? { attemptId } : {}), workflow: 'operator', references: retainedEvents, inputTexts: operatorInputTexts, reason, ...(frozenBatchId ? { frozenBatchId } : {}) });
         const rejection = new Error(`Operator batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit${frozenBatchId ? `; frozen batch ${frozenBatchId}` : ''}). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore the held references.`);
         let cleanupError: unknown;
         try { detachRejectedOperatorSelection(options.dispatchQueue, retainedEvents); } catch (error) { cleanupError = error; }
         try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
-        try {
-          if (leaseToSettle) options.dispatchLifecycle.settleSend(leaseToSettle, { completed: false, requiresConfirmation: true });
-          else options.dispatchLifecycle.markUnleasedUnsentAttention();
-        } catch (error) { cleanupError ??= error; }
+        try { if (leaseToSettle) options.dispatchLifecycle.abortUnsent(leaseToSettle); }
+        catch (error) { cleanupError ??= error; }
         try { writeChannelLine('harness', rejection.message, { color: ANSI_RED }); } catch (error) { cleanupError ??= error; }
         if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
         return rejection;
@@ -498,7 +490,7 @@ export async function runTtyConversation(options: {
           : { ok: true, reservation: undefined };
       } catch (error) {
         try { assertConductorDispatchValue(batch); } catch {
-          const rejection = holdUnsent('unleased');
+          const rejection = holdUnsent();
           if (!options.operatorCanInspectRecovery) throw rejection;
           continue;
         }
@@ -532,7 +524,7 @@ export async function runTtyConversation(options: {
         lease = options.dispatchLifecycle.beginSend({ batch });
       } catch (error) {
         try { assertConductorDispatchValue(batch); } catch {
-          const rejection = holdUnsent('unleased');
+          const rejection = holdUnsent();
           if (!options.operatorCanInspectRecovery) throw rejection;
           continue;
         }
@@ -543,14 +535,15 @@ export async function runTtyConversation(options: {
         if (reservation) options.recoveryInbox.release(reservation);
         continue;
       }
-      let provisionalUser: ReturnType<typeof beginProvisionalUserCommit> | undefined;
+      let provisionalUser = retryingUser?.commit;
       const abortUnsent = (): Error | undefined => {
         let cleanupError: unknown;
+        if (retryUser?.batch === batch) retryUser = undefined;
         try { provisionalUser?.rollback(); } catch (error) { cleanupError = error; }
         try { if (reservation) options.recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
         try { options.dispatchLifecycle.abortUnsent(lease); } catch (error) { cleanupError ??= error; }
         try { assertConductorDispatchValue(batch); } catch {
-          const rejection = holdUnsent('unleased');
+          const rejection = holdUnsent(lease.attemptId);
           if (cleanupError !== undefined) Object.defineProperty(rejection, 'abortCleanupError', { value: cleanupError });
           return rejection;
         }
@@ -584,14 +577,18 @@ export async function runTtyConversation(options: {
       try {
         assertConductorDispatchValue(lease.payload);
         if (batch.sourceKey !== selectedSourceKey) throw new Error('Selected source changed before commit.');
-        if (selectedWasUser) provisionalUser = beginProvisionalUserCommit(options.dispatchQueue, batch, selectedUserEvents);
-        commitAttempted = true;
-        const result = await retryWatchLock(
-          () => options.watchPool.commitBatch(batch, dispatchState),
-          '送信準備',
-        );
-        commitStopped = result.stopped;
-        committed = result.stopped ? false : result.value;
+        if (retryingUser) {
+          committed = true; // The queue already committed these exact references.
+        } else {
+          if (selectedWasUser) provisionalUser = beginProvisionalUserCommit(options.dispatchQueue, batch, selectedUserEvents);
+          commitAttempted = true;
+          const result = await retryWatchLock(
+            () => options.watchPool.commitBatch(batch, dispatchState),
+            '送信準備',
+          );
+          commitStopped = result.stopped;
+          committed = result.stopped ? false : result.value;
+        }
       } catch {
         agentSendInFlight = false;
         const rejection = holdUnsent(lease.attemptId, lease, commitAttempted ? 'watch-commit-uncertain-before-send' : 'pre-send-check-or-callback-failed');
@@ -651,7 +648,7 @@ export async function runTtyConversation(options: {
             reportIds: events.flatMap(event => event.type === 'report' && event.reportId ? [event.reportId] : []),
             eventTypes: events.map(event => event.type === 'user' ? 'operator.message' : `watch.${event.reportType}`),
           };
-          provisionalUser?.finish();
+          if (provisionalUser) retryUser = { batch, commit: provisionalUser };
           return value;
         } catch {
           agentSendInFlight = false;
@@ -678,7 +675,8 @@ export async function runTtyConversation(options: {
         if (active) setStatus(`calling ${active.tool}`, active.since);
         else setStatus('処理中');
       };
-      automaticReconnectResult.current = undefined;
+      // This metadata belongs only to the lease captured by this send call.
+      let automaticReconnectResult: ConductorRecoveryReconnect | undefined;
       let result: ConductorSendResult | undefined;
       let retryReadyAt: number | undefined;
       const sendStartedAt = Date.now();
@@ -731,8 +729,7 @@ export async function runTtyConversation(options: {
                 );
               },
               onAuthReconnectComplete: ({ success, source, closeFailed }) => {
-                options.dispatchLifecycle.setAgentAvailable(success);
-                automaticReconnectResult.current = {
+                automaticReconnectResult = {
                   reason: 'auth',
                   succeeded: success,
                 };
@@ -755,8 +752,7 @@ export async function runTtyConversation(options: {
                 source,
                 closeFailed,
               }) => {
-                options.dispatchLifecycle.setAgentAvailable(success);
-                automaticReconnectResult.current = {
+                automaticReconnectResult = {
                   reason: 'transport',
                   succeeded: success,
                 };
@@ -796,6 +792,12 @@ export async function runTtyConversation(options: {
           noteNotificationError(() => idleCandidateMonitor.notifyActivityChanged());
         }
       }
+      if (result?.invocation === 'not-invoked') {
+        retryUser = undefined;
+        const rejection = holdUnsent(lease.attemptId, lease);
+        if (!options.operatorCanInspectRecovery) throw rejection;
+        continue;
+      }
       if (prepared.batchId) {
         const completedAt = Date.now();
         noteNotificationError(() => options.watchPool.recordSchedulingEvent?.({
@@ -806,7 +808,7 @@ export async function runTtyConversation(options: {
       }
       if (!result) {
         try { if (reservation) options.recoveryInbox.release(reservation); }
-        finally { options.dispatchLifecycle.settleSend(lease, { completed: false, requiresConfirmation: true }); }
+        finally { options.dispatchLifecycle.settleSend(lease, { outcome: 'unknown' }); }
         return exitContinuity;
       }
       lastActualResult = result;
@@ -821,7 +823,6 @@ export async function runTtyConversation(options: {
       const sendCompleted =
         result.status === 'finished' || result.status === 'completed';
       if (sendCompleted) cursorBootstrapComplete = true;
-      preparingReportRetry = !sendCompleted && !selectedWasUser;
       const settled = settleConductorDispatch({
         lifecycle: options.dispatchLifecycle,
         lease,
@@ -834,18 +835,18 @@ export async function runTtyConversation(options: {
         eventTypes: prepared.eventTypes,
         operatorInputTexts,
         result,
-        ...(automaticReconnectResult.current
-          ? { automaticReconnect: automaticReconnectResult.current }
+        ...(automaticReconnectResult
+          ? { automaticReconnect: automaticReconnectResult }
           : {}),
         toolCallStarted,
         captureFailure: options.operatorCanInspectRecovery,
-        requiresConfirmation: payloadInvalid || identityInvalid || preparingReportRetry || operatorInputTexts.length > 0,
-        ...(result.status === 'send_rejected'
-          ? { agentAvailable: false }
-          : {}),
       });
-      automaticReconnectResult.current = undefined;
       if (sendCompleted) {
+        try { provisionalUser?.finish(); }
+        catch (error) {
+          throw operatorPostSendFailure(result, 'Operator send completed, but the retained user selection could not be finalized.', error);
+        }
+        retryUser = undefined;
         const acknowledgement = await retryOperatorWatchAcknowledgement(
           () => acknowledgeCommittedReports(options.watchPool, prepared.reportIds, prepared.events),
           waitForAcknowledgementRetry,
@@ -883,8 +884,18 @@ export async function runTtyConversation(options: {
           throw operatorPostSendFailure(result, 'Operator send completed and committed report IDs were acknowledged, but payload/identity validation or notification failed; stop and inspect before resuming.', notificationError ?? settled.settlementIssue);
         }
       } else {
-        if (payloadInvalid || identityInvalid || notificationError || settled.settlementIssue) {
-          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.${frozenDetail}`, notificationError);
+        const ownedCommitFailure = settled.settlementIssue === 'recovery-commit-failed' &&
+          settled.recoveryLocation !== undefined &&
+          (selectedWasUser ? retryUser?.batch === batch : !identityInvalid);
+        if (payloadInvalid || identityInvalid || notificationError || settled.additionalSettlementIssues?.length ||
+            (settled.settlementIssue && !ownedCommitFailure)) {
+          throw operatorPostSendFailure(result, `Operator send did not complete (status=${result.status}); automatic retry stopped. Inspect recovery and frozen reports manually${settled.settlementIssue ? ` (${settled.settlementIssue})` : ''}.${frozenDetail}`, notificationError ?? settled.additionalSettlementIssues, settled.recoveryLocation);
+        }
+        // The callback belongs to this send's reconnect attempt. Commit its
+        // success to the lifecycle only after the send result has settled.
+        if (automaticReconnectResult?.succeeded) {
+          const reconnectLease = options.dispatchLifecycle.beginReconnect();
+          if (reconnectLease) options.dispatchLifecycle.settleReconnect(reconnectLease, true);
         }
         try {
         // The incomplete result was observed before cleanup or lock waits.
@@ -903,21 +914,15 @@ export async function runTtyConversation(options: {
           if (event.type === 'report') options.dispatchQueue.requeue(event, deadline);
           if (!selectedWasUser) assertCommittedReportBatch(options.watchPool, batch);
         }
-        if (preparingReportRetry && operatorInputTexts.length === 0) {
-          preparingReportRetry = false;
-          if (!options.dispatchLifecycle.confirmRecovery(lease.attemptId)) {
-            throw new Error('Report retry attention changed before it could be released.');
-          }
-        }
         if (operatorInputTexts.length > 0) {
           const recoveryDetails = options.operatorCanInspectRecovery
             ? settled.snapshot
-              ? `失敗した入力は ${settled.snapshot.recoveryId} として保持しています。/recovery show ${settled.snapshot.recoveryId} で確認し、状態確認後に /recovery continue を実行してください。`
+              ? `失敗した入力は ${settled.snapshot.recoveryId} として保持しています。/recovery show ${settled.snapshot.recoveryId} で確認してください。`
               : 'この入力の recovery snapshot は作成されていません。'
             : 'この実行環境では recovery 本文を確認できず、同一 process 内でも取得できません。';
           writeChannelLine(
             'harness',
-            `operator send が未完了です (status=${escapeTerminalControlCharacters(result.status)}, failure=${settled.failureClass ?? 'unknown'})。失敗した入力は queue に戻していません。${recoveryDetails}`,
+            `operator send が未完了です (status=${escapeTerminalControlCharacters(result.status)}, failure=${settled.failureClass ?? 'unknown'})。元の入力を保持し、再接続後に再試行します。${recoveryDetails}`,
             { color: ANSI_RED },
           );
         }
@@ -1019,9 +1024,10 @@ export async function runTtyConversation(options: {
   }
 }
 
-function operatorPostSendFailure(result: ConductorSendResult, message: string, cause: unknown): Error {
+function operatorPostSendFailure(result: ConductorSendResult, message: string, cause: unknown, recoveryLocation?: 'not-installed' | 'installed' | 'indeterminate'): Error {
   const error = new Error(message, { cause });
   Object.defineProperty(error, 'sendResult', { value: result });
+  if (recoveryLocation) Object.defineProperty(error, 'recoveryLocation', { value: recoveryLocation });
   return error;
 }
 

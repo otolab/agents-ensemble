@@ -65,6 +65,8 @@ export interface ConductorReconnectCallbacks {
     source?: 'automatic' | 'manual';
   }) => void;
   onReconnectComplete?: (input: ConductorReconnectCompleteInfo) => void;
+  /** Observers do not determine whether the reconnect operation succeeded. */
+  onReconnectNotificationError?: (error: unknown) => void;
 }
 
 /** Direct な options と `conductorOptions` wrapper の両方を受け付ける。 */
@@ -100,6 +102,10 @@ export interface ConductorSendReconnectOptions
   }) => void;
   onAuthReconnectComplete?: (input: ConductorReconnectCompleteInfo) => void;
   onTransportReconnectComplete?: (input: ConductorReconnectCompleteInfo) => void;
+  /** Called after the send result, immediately before starting automatic reconnect. */
+  onBeforeAutomaticReconnect?: (result: ConductorSendResult) => void;
+  /** Internal send-invocation scope, ended before any automatic reconnect. */
+  onSendInvocation?: (agent: ConductorAgent) => () => void;
   /** @deprecated Same-prompt automatic retry is disabled. */
   onAutomaticRetry?: (input: ConductorAutomaticRetryInfo) => void;
 }
@@ -116,7 +122,12 @@ export async function reconnectConductorAgent(
   const agentId = handle.conductor.agentId;
   const source = options.source ?? 'manual';
   throwIfReconnectAborted(options.signal);
-  options.onReconnectAttempt?.({ agentId, source });
+  const notify = (callback: () => void) => {
+    try { callback(); } catch (error) {
+      try { options.onReconnectNotificationError?.(error); } catch { /* observation only */ }
+    }
+  };
+  notify(() => options.onReconnectAttempt?.({ agentId, source }));
   let conductorOptions: ConductorAgentCreateOptions;
   const conductorAgentFactory = options.conductorAgentFactory;
   if ('conductorOptions' in options) {
@@ -125,6 +136,7 @@ export async function reconnectConductorAgent(
     const {
       onReconnectAttempt,
       onReconnectComplete,
+      onReconnectNotificationError,
       source: _source,
       signal: _signal,
       conductorAgentFactory: _conductorAgentFactory,
@@ -132,6 +144,7 @@ export async function reconnectConductorAgent(
     } = options;
     void onReconnectAttempt;
     void onReconnectComplete;
+    void onReconnectNotificationError;
     void _source;
     void _signal;
     void _conductorAgentFactory;
@@ -161,25 +174,25 @@ export async function reconnectConductorAgent(
       throwIfReconnectAborted(options.signal);
     }
     handle.conductor = resumedAgent;
-    options.onReconnectComplete?.({
+    notify(() => options.onReconnectComplete?.({
       agentId,
       success: true,
       source,
       ...(closeFailed ? { closeFailed: true } : {}),
-    });
+    }));
     return agentId;
   } catch (error) {
     if (options.signal?.aborted) {
       throw error;
     }
     const message = formatReconnectError(error);
-    options.onReconnectComplete?.({
+    notify(() => options.onReconnectComplete?.({
       agentId,
       success: false,
       source,
       error: message,
       ...(closeFailed ? { closeFailed: true } : {}),
-    });
+    }));
     throw error;
   }
 }
@@ -218,7 +231,12 @@ export async function sendConductorWithReconnect(
     onOutputPhase: options.onOutputPhase,
     history: options.history,
   };
-  const result = await handle.conductor.send(message, sendCallbacks);
+  const agent = handle.conductor;
+  const endInvocation = options.onSendInvocation?.(agent);
+  let result: ConductorSendResult;
+  try { result = await agent.send(message, sendCallbacks); }
+  finally { endInvocation?.(); }
+  if (result.invocation === 'not-invoked') return result;
   const reconnectReason = isConductorSendAuthError(result)
     ? 'auth'
     : isConductorSendTransportError(result)
@@ -235,6 +253,7 @@ export async function sendConductorWithReconnect(
     return result;
   }
 
+  options.onBeforeAutomaticReconnect?.(result);
   try {
     await reconnectConductorAgent(handle, {
       conductorAgentFactory: options.conductorAgentFactory,
@@ -243,6 +262,7 @@ export async function sendConductorWithReconnect(
       signal: reconnectSignal,
       onReconnectAttempt: resolveReconnectAttempt(options, reconnectReason),
       onReconnectComplete: resolveReconnectComplete(options, reconnectReason),
+      onReconnectNotificationError: options.onReconnectNotificationError,
     });
   } catch {
     return result;
@@ -289,6 +309,7 @@ export function sendOperatorWithReconnect<T extends BoundaryRoot & BoundaryCompa
       throw error;
     }
     const sendResult = await apply(send, conductor, args);
+    if (sendResult.invocation === 'not-invoked') return sendResult;
     const reconnectReason = isConductorSendAuthError(sendResult)
       ? 'auth'
       : isConductorSendTransportError(sendResult)
@@ -307,6 +328,7 @@ export function sendOperatorWithReconnect<T extends BoundaryRoot & BoundaryCompa
         signal: reconnectSignal,
         onReconnectAttempt: resolveReconnectAttempt(options, reconnectReason),
         onReconnectComplete: resolveReconnectComplete(options, reconnectReason),
+        onReconnectNotificationError: options.onReconnectNotificationError,
       });
     } catch {
       return sendResult;

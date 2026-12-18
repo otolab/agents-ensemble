@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { createConductorCoreState, stepConductorCore, createConductorInboxCoreState, stepConductorInboxCore, encodeBoundaryValue, decodeBoundaryValue } from '../../src/conductor/transition-core/index.js';
 import type { ConductorCoreEvent, ConductorCoreState, ConductorCoreTransition, ConductorInboxCoreEvent } from '../../src/conductor/transition-core/index.js';
 import { projectInboxBudget } from './trace-inbox-budget.js';
+import { ledgerGet } from '../../src/conductor/transition-core/conductor-inbox-transition-core.js';
 import { IdentityMap, attemptId, itemId, batchId, holdRefId, holdRefNat, validateIdentityTable, validateInputIdentityStrings, type HoldRef } from './trace-identities.js';
 
 /** Fixture-specific adapter; this is not an implementation or contract change. */
@@ -82,6 +83,11 @@ export function readFixture(path = FIXTURE): Fixture {
     for (const step of c.steps) {
       object(step, 'step'); object(step.event, 'event');
       if (typeof step.event.type !== 'string' || !step.event.type) throw new Error('missing event type');
+      if (step.event.type === 'send.result' &&
+          (!['completed', 'failed', 'unknown'].includes(String(step.event.outcome)) ||
+           step.event.completed !== (step.event.outcome === 'completed'))) {
+        throw new Error(`${c.id}: inconsistent send result projection`);
+      }
       validateInputIdentityStrings(step.event);
       const expected = decodeBoundaryValue(step.expected);
       object(expected, 'expected');
@@ -92,18 +98,22 @@ export function readFixture(path = FIXTURE): Fixture {
   return data as unknown as Fixture;
 }
 
-/** Only the four frozen TypeScript files are guarded against drift. */
+/** Pin the migration's reducer and comparison adapter sources against drift. */
 export function checkManifest(path = MANIFEST): void {
   const manifest: unknown = JSON.parse(readFileSync(path, 'utf8'));
   object(manifest, 'manifest');
   if (manifest.version !== 1 ||
-      manifest.sourceCommit !== '266ff40a30b9e667baf3a7c6e3e961ff0050d66f') throw new Error('invalid manifest');
+      manifest.sourceCommit !== '266ff40a30b9e667baf3a7c6e3e961ff0050d66f' ||
+      manifest.contractCommit !== 'd9dd044626654e0b6f85aa8cf69b6c2b8926db7b') throw new Error('invalid manifest');
   object(manifest.sha256, 'sha256');
   const required = [
     'packages/core/src/conductor/transition-core/conductor-transition-core.ts',
     'packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts',
     'packages/core/src/conductor/transition-core/boundary-value.ts',
     'packages/core/src/conductor/transition-core/index.ts',
+    'packages/core/test/conductor-trace/trace-replay.ts',
+    'packages/core/test/conductor-trace/trace-identities.ts',
+    'packages/core/test/conductor-trace/trace-inbox-budget.ts',
   ];
   if (Object.keys(manifest.sha256).length !== required.length) throw new Error('incomplete source manifest');
   for (const path of required) {
@@ -220,8 +230,7 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
         lease: !state.lease ? null : state.lease.kind === 'reconnect'
           ? { kind: 'reconnect', attempt: ids.attempt(attemptId(state.lease.attemptId)) }
           : { attempt: ids.attempt(attemptId(state.lease.attemptId)), payload: json(state.lease.payload) },
-        agentAvailable: state.agentAvailable,
-        attentionAttempt: state.attentionAttemptId === undefined ? null : ids.attempt(attemptId(state.attentionAttemptId)),
+        agentAvailable: state.agentStatus !== 'failed',
         started: state.sendStartedAttemptId === undefined ? null : ids.attempt(attemptId(state.sendStartedAttemptId)),
         lastFailureClass: state.lastFailureClass ?? null,
         shutdown: state.shutdownMode !== undefined || state.executionShutdownObserved === true,
@@ -238,9 +247,9 @@ export function project(c: TraceCase, event: ConductorCoreEvent, result: Conduct
     // Only the notice projection for one eligible batch; no claim about restored items,
     // delivery status, retry budget, persistence, or dispatch eligibility.
     if (inbox.batches.length !== 1 || inbox.stopGates.length || state.dispatchHold ||
-        !state.agentAvailable || state.attentionAttemptId !== undefined || state.shutdownMode !== undefined) return undefined;
+        state.agentStatus === 'failed' || state.shutdownMode !== undefined) return undefined;
     const batch = inbox.batches[0]!;
-    if (batch.automaticRetryBudgetUnits >= 3 || !['deliveryUnknown', 'sending'].includes(batch.status)) return undefined;
+    if (ledgerGet(inbox.budget, { scope: batch.scope, id: batch.id }) >= 3 || !['deliveryUnknown', 'sending'].includes(batch.status)) return undefined;
     const effects: Json[] = [];
     for (const effect of result.effects) {
       if (effect.kind !== 'action' || effect.action.type !== 'startInboxBatchSend') return undefined;
@@ -279,7 +288,7 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
     return;
   }
   if (c.projection === 'conductor') {
-    keys(state, ['lease', 'agentAvailable', 'attentionAttempt', 'started', 'lastFailureClass', 'shutdown', 'shutdownMode', 'executionShutdownObserved', 'inboxBlocked',
+    keys(state, ['lease', 'agentAvailable', 'started', 'lastFailureClass', 'shutdown', 'shutdownMode', 'executionShutdownObserved', 'inboxBlocked',
       ...(c.holdRefs ? ['dispatchHold', 'queue', 'held', 'autonomousTurns'] : [])], 'Lean conductor state');
     if (c.holdRefs) {
       if (typeof state.dispatchHold !== 'boolean') throw new Error('Lean dispatchHold');
@@ -288,7 +297,7 @@ function validateProjection(c: TraceCase, index: number, step: Record<string, un
       state.held.forEach(value => nat(value, 'Lean held reference'));
       nat(state.autonomousTurns, 'Lean autonomous turns');
     }
-    for (const key of ['attentionAttempt', 'started']) if (state[key] !== null) nat(state[key], 'Lean ' + key);
+    if (state.started !== null) nat(state.started, 'Lean started');
     if (state.lastFailureClass !== null && typeof state.lastFailureClass !== 'string') throw new Error('Lean failure class: expected string or null');
     if (state.shutdownMode !== null && !['close', 'exit', 'signal'].includes(String(state.shutdownMode))) throw new Error('Lean shutdown mode');
     for (const key of ['agentAvailable', 'shutdown', 'executionShutdownObserved', 'inboxBlocked']) {
@@ -398,12 +407,10 @@ function supportedEvent(c: TraceCase, event: ConductorCoreEvent): boolean {
     'inbox.send.preInvocationTransientFailure', 'inbox.send.result', 'inbox.sizePreflight.result',
     'inbox.deliveryAck.result', 'inbox.batch.discard', 'inbox.batch.discard.result',
   ].includes(event.type);
-  if (c.projection === 'conductor') return (!!c.holdRefs && (event.type === 'dispatchHold.set' ||
-    (event.type === 'dispatchHold.buffer' && event.queue.every(item => supportedHoldKinds.has(item.type))))) ||
+  if (c.projection === 'conductor') return (!!c.holdRefs && event.type === 'dispatchHold.set') ||
     event.type === 'send.requested' || event.type === 'send.started' ||
     event.type === 'send.result' || event.type === 'session.shutdown' || event.type === 'session.executionShutdownObserved' ||
-    event.type === 'reconnect.requested' || event.type === 'reconnect.result' ||
-    event.type === 'agent.availability' || (event.type === 'recovery.confirm' && event.expectedAttemptId !== undefined);
+    event.type === 'reconnect.requested' || event.type === 'reconnect.result';
   return event.type === 'inbox.accept' || event.type === 'inbox.restore' ||
     (event.type === 'inbox.batch.start' && event.reason === 'restartRecovery');
 }
@@ -429,8 +436,18 @@ export function parseLean(text: string, fixture: Fixture): LeanResult {
     for (let si = 0; si < c.steps.length; si++) {
       const step = c.steps[si];
       object(step, 'Lean output step');
-      const required = disconnected ? 'unmapped' :
-        supportedEvent(expected, expected.steps[si]!.event) ? 'calculated' : 'unsupported';
+      const event = expected.steps[si]!.event;
+      // The Lean fixture adapter cannot infer a generation for an attempt
+      // supplied in an old initial snapshot. Preserve that unsupported boundary.
+      const initialAttemptId = expected.projection === 'inboxBudget' &&
+        (event.type === 'inbox.send.invoked' || event.type === 'inbox.send.result') &&
+        expected.initial.durableInbox?.batches?.some(batch => batch.sendAttempt?.attemptId === event.attemptId)
+        ? event.attemptId : undefined;
+      const previousStep = si > 0 ? c.steps[si - 1] as { status?: string; state?: { batches?: Array<{ attempt?: { id?: number } | null }> } } : undefined;
+      const initialAttemptStillActive = initialAttemptId !== undefined && (si === 0 || (previousStep?.status === 'calculated' &&
+        previousStep.state?.batches?.some(batch => batch.attempt?.id === new IdentityMap(expected.ids).attempt(attemptId(initialAttemptId)))));
+      const required = disconnected ? 'unmapped' : initialAttemptStillActive ? 'unsupported' :
+        supportedEvent(expected, event) ? 'calculated' : 'unsupported';
       const domainSelection = !disconnected && !!expected.holdRefs && expected.steps[si]!.event.type === 'dispatch.schedule';
       if (domainSelection ? !['calculated', 'unsupported'].includes(String(step.status)) : step.status !== required) {
         throw new Error(`Lean output ${expected.id}:${si + 1}: expected ${required}, got ${String(step.status)}`);
@@ -470,10 +487,31 @@ export function parseLean(text: string, fixture: Fixture): LeanResult {
   return data as unknown as LeanResult;
 }
 
+/** Map the fixture's legacy durable budget values to scoped ledgers on the TS side.
+ * The same original input initializes Lean independently. Initial send attempts lack
+ * a contract generation, so their invocation/result remains unsupported by Lean. */
+function initialBudgetState(c: TraceCase) {
+  const inbox = c.initial.durableInbox;
+  if (!inbox) return createConductorInboxCoreState();
+  const legacy = (inbox.batches ?? []) as readonly (typeof inbox.batches[number] & { automaticRetryBudgetUnits: number })[];
+  const budget = legacy.map(batch => {
+    if (!Number.isSafeInteger(batch.automaticRetryBudgetUnits) || batch.automaticRetryBudgetUnits < 0) {
+      throw new Error('invalid initial durable budget');
+    }
+    return { batch: { scope: 'durable' as const, id: batch.id }, value: batch.automaticRetryBudgetUnits };
+  });
+  const batches = legacy.map(({ automaticRetryBudgetUnits: _units, ...batch }) => ({
+    ...batch, scope: 'durable' as const,
+    ...(batch.sendAttempt ? { sendAttempt: { ...batch.sendAttempt, generation: 0 } } : {}),
+  }));
+  const stopGates = (inbox.stopGates ?? []).map(gate => ({ ...gate, scope: 'durable' as const }));
+  return createConductorInboxCoreState({ ...inbox, batches, budget, stopGates });
+}
+
 /** Direct inbox replay: the fixture, not TS state, also initializes the Lean side. */
 function observeInboxBudget(c: TraceCase, lean: LeanCase | undefined,
   transform?: (value: { state: Json; effects: Json }, trace: string, step: number) => { state: Json; effects: Json }): Observation[] {
-  let state = createConductorInboxCoreState(c.initial.durableInbox);
+  let state = initialBudgetState(c);
   let hold = c.initial.dispatchHold ?? false;
   let disconnected = false;
   return c.steps.map((step, i) => {
@@ -550,7 +588,7 @@ export function observe(fixture: Fixture, lean?: LeanResult,
             : previousState.lease?.kind !== 'reconnect' || previousState.lease.attemptId !== step.event.attemptId
               ? '結果無視（matching reconnect lease なし）' : '結果観測なし（理由未確認）')
           : step.event.type === 'agent.availability'
-            ? (previousState.agentAvailable === state.agentAvailable ? '外部更新（値は不変）' : '外部更新（値が変化）')
+            ? (previousState.agentStatus === state.agentStatus ? '外部更新（値は不変）' : '外部更新（値が変化）')
             : undefined;
       // Use emitted observations, not a second implementation of reducer guards.
       for (const effect of transition.effects) {

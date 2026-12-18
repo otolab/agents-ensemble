@@ -13,6 +13,51 @@ import { runTtyConversation } from './run-operator-conversation.js';
 import type { OperatorAgentDispatchPayload } from './run-operator-agent-types.js';
 
 describe('runTtyConversation reservation', () => {
+  it('settles failed, matching reconnect and unknown before retrying the original user batch', async () => {
+    const queue = createOperatorDispatchQueue();
+    queue.enqueueUser('original');
+    const original = queue.selectBatch({ continuationConsumed: false })!.events[0];
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const inbox = new ConductorRecoveryInbox();
+    const beginSend = vi.spyOn(lifecycle, 'beginSend');
+    const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const root = await mkdtemp(join(tmpdir(), 'operator-reconnect-retry-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot: root, dispatchQueue: queue, autoDiscoverSessions: false });
+    let releaseReconnect!: () => void;
+    const reconnectGate = new Promise<void>(resolve => { releaseReconnect = resolve; });
+    const first = vi.fn(async (_prompt: string) => ({ runId: 'failed', status: 'error' as const, error: { code: 'auth', message: 'auth failed' } }));
+    const retried = vi.fn(async (_prompt: string) => ({ runId: 'ok', status: 'completed' as const, result: 'done' }));
+    const resume = vi.fn(async () => { await reconnectGate; return createFakeAgent({ send: retried }); });
+    const settleReconnect = lifecycle.settleReconnect.bind(lifecycle);
+    const reconnect = vi.spyOn(lifecycle, 'settleReconnect').mockImplementation((lease, success) => {
+      expect(lifecycle.agentStatus).toBe('failed');
+      const result = settleReconnect(lease, success);
+      expect(lifecycle.agentStatus).toBe('unknown');
+      return result;
+    });
+    try {
+      const conversation = runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send: first }), factory: { create: vi.fn(), resume }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce());
+      expect(queue.enqueueUser('later')).toBe(true);
+      releaseReconnect();
+      await vi.waitFor(() => expect(retried).toHaveBeenCalledTimes(2));
+      expect(reconnect).toHaveBeenCalledOnce();
+      expect(retried.mock.calls[0]![0]).toBe(first.mock.calls[0]![0]);
+      expect(retried.mock.calls[1]![0]).toContain('later');
+      expect(retried.mock.calls[1]![0]).not.toContain('original');
+      expect(beginSend.mock.calls[0]![0].batch.events[0]).toBe(original);
+      expect(beginSend.mock.calls[1]![0].batch.events[0]).toBe(original);
+      input.write('/exit\n'); await conversation;
+    } finally { releaseReconnect(); watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it('marks every committed user occurrence before entering send and ignores a late result after stop', async () => {
     const queue = createOperatorDispatchQueue();
     queue.enqueueUser('first'); queue.enqueueUser('second');
@@ -51,11 +96,10 @@ describe('runTtyConversation reservation', () => {
       expect(marker.mock.results[0]!.value.observation.members).toEqual([{ kind: 'user', position: 0 }, { kind: 'user', position: 1 }]);
       input.write('\u0003');
       await conversation;
-      const attempt = lifecycle.pendingAttemptId;
-      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(lifecycle.agentStatus).toBe('failed');
       release({ runId: 'late', status: 'finished' });
       await Promise.resolve(); await Promise.resolve();
-      expect(lifecycle.pendingAttemptId).toBe(attempt);
+      expect(lifecycle.agentStatus).toBe('failed');
       expect(send).toHaveBeenCalledOnce();
     } finally { release({ runId: 'late', status: 'finished' }); watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(userEnsembleRoot, { recursive: true, force: true }); }
   });
@@ -86,7 +130,7 @@ describe('runTtyConversation reservation', () => {
       await vi.waitFor(() => expect(lifecycle.state).toBe('unavailable'));
       expect(marker).toHaveBeenCalledOnce(); expect(send).toHaveBeenCalledOnce();
       expect(settle).not.toHaveBeenCalled(); // settleConductorDispatch claims the lease internally
-      expect(lifecycle.confirmationRequired).toBe(true);
+      expect(lifecycle.agentStatus).toBe('failed');
       expect(inbox.list()).toHaveLength(1);
       input.write('\u0003'); await conversation;
     } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(userEnsembleRoot, { recursive: true, force: true }); }
@@ -114,7 +158,41 @@ describe('runTtyConversation reservation', () => {
       });
       await vi.waitFor(() => expect(lifecycle.state).toBe('unavailable'));
       expect(marker).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
-      expect(lifecycle.confirmationRequired).toBe(true); expect(inbox.list()).toHaveLength(1);
+      expect(lifecycle.agentStatus).toBe('failed'); expect(inbox.list()).toHaveLength(1);
+      input.write('\u0003'); await conversation;
+    } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(userEnsembleRoot, { recursive: true, force: true }); }
+  });
+
+  it('aborts a pre-prompt rejection without recording a send or losing the selected input', async () => {
+    const queue = createOperatorDispatchQueue(); queue.enqueueUser('not invoked');
+    const selected = queue.selectBatch({ continuationConsumed: false })!.events[0]!;
+    const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
+    const abort = vi.spyOn(lifecycle, 'abortUnsent');
+    const inbox = new ConductorRecoveryInbox();
+    const send = vi.fn().mockResolvedValueOnce({ runId: 'closed', status: 'error', invocation: 'not-invoked' })
+      .mockResolvedValueOnce({ runId: 'later', status: 'finished' });
+    const input = createInteractiveInput(); input.isTTY = true;
+    const output = createOutput();
+    const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-pi-unsent-'));
+    const watchPool = await createOperatorWatchPool({ userEnsembleRoot, dispatchQueue: queue, autoDiscoverSessions: false });
+    try {
+      const conversation = runTtyConversation({
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
+        ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
+        piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
+        operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
+      });
+      await vi.waitFor(() => expect(abort).toHaveBeenCalledOnce());
+      expect(lifecycle.agentStatus).toBe('unknown');
+      expect(inbox.list()).toEqual([]);
+      const retained = listUnsentAttention().at(-1)!;
+      expect(retained.attemptId).toBe('1');
+      expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(selected);
+      input.write('later independent input\r');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(String(send.mock.calls[1]![0])).toContain('later independent input');
+      expect(String(send.mock.calls[1]![0])).not.toContain('not invoked');
       input.write('\u0003'); await conversation;
     } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(userEnsembleRoot, { recursive: true, force: true }); }
   });
@@ -126,6 +204,7 @@ describe('runTtyConversation reservation', () => {
     const inbox = new ConductorRecoveryInbox();
     const release = vi.spyOn(inbox, 'release');
     const settle = vi.spyOn(lifecycle, 'settleSend');
+    const abort = vi.spyOn(lifecycle, 'abortUnsent');
     vi.spyOn(lifecycle, 'markOperatorSendStarted').mockImplementation(() => { throw new Error('marker failed'); });
     const send = vi.fn();
     const input = createInteractiveInput(); input.isTTY = true;
@@ -140,10 +219,11 @@ describe('runTtyConversation reservation', () => {
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
       });
-      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      await vi.waitFor(() => expect(abort).toHaveBeenCalledOnce());
+      expect(lifecycle.state).toBe('ready');
       expect(send).not.toHaveBeenCalled();
       expect(queue.pendingUserCount).toBe(0);
-      expect(release).toHaveBeenCalledOnce(); expect(settle).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce(); expect(settle).not.toHaveBeenCalled();
       expect(getUnsentAttentionReferences(listUnsentAttention().at(-1)!.id)?.[0]).toBe(selected);
       input.write('\u0003'); await conversation;
     } finally { watchPool.close(); inbox.dispose(); input.destroy(); output.end(); await rm(userEnsembleRoot, { recursive: true, force: true }); }
@@ -186,7 +266,7 @@ describe('runTtyConversation reservation', () => {
       } catch (caught) { error = caught as typeof error; }
       expect(error?.sendResult).toBe(result);
       expect(send).toHaveBeenCalledOnce();
-      expect(lifecycle.state).toBe(status === 'finished' ? 'ready' : 'attention');
+      expect(lifecycle.state).toBe(status === 'finished' ? 'ready' : 'unavailable');
       if (status === 'finished') {
         expect(release).toHaveBeenCalledOnce();
         expect(commit).not.toHaveBeenCalled();
@@ -320,7 +400,7 @@ describe('runTtyConversation reservation', () => {
       expect(commitReservation).not.toHaveBeenCalled();
       expect(inbox.list()).toEqual([]);
       expect(lifecycle.state).toBe('ready');
-      expect(lifecycle.confirmationRequired).toBe(false);
+      expect(lifecycle.agentStatus).toBe('unknown');
       expect(send).not.toHaveBeenCalled();
       expect(queue.pendingUserCount).toBe(2);
       const remaining = queue.selectBatch({ continuationConsumed: false })!.events;
@@ -338,12 +418,12 @@ describe('runTtyConversation reservation', () => {
     }
   });
 
-  it('retains a selected user input mutated after commit but before send', async () => {
+  it('retains a rejected input and permits a later user input without confirmation', async () => {
     const queue = createOperatorDispatchQueue();
     expect(queue.enqueueUser('must remain recoverable')).toBe(true);
     const lifecycle = new ConductorDispatchLifecycle<OperatorAgentDispatchPayload>();
     const recoveryInbox = new ConductorRecoveryInbox();
-    const send = vi.fn();
+    const send = vi.fn((_message: string) => new Promise<never>(() => {}));
     const input = createInteractiveInput(); input.isTTY = true;
     const output = createOutput();
     const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'operator-presend-'));
@@ -354,10 +434,12 @@ describe('runTtyConversation reservation', () => {
     let batch: OperatorDispatchBatch | undefined;
     vi.spyOn(watchPool, 'commitBatch').mockImplementation(async (selected, state) => {
       const committed = await commitBatch(selected, state);
-      batch = selected;
-      expect(queue.enqueueUser('arrived while commit was pending')).toBe(true);
-      Object.assign(selected.events[0]!, { invalid: Infinity });
-      unsubscribe = recoveryInbox.subscribe(() => { throw new Error('release notification failed'); });
+      if (!batch) {
+        batch = selected;
+        expect(queue.enqueueUser('arrived while commit was pending')).toBe(true);
+        Object.assign(selected.events[0]!, { invalid: Infinity });
+        unsubscribe = recoveryInbox.subscribe(() => { unsubscribe(); throw new Error('release notification failed'); });
+      }
       return committed;
     });
     try {
@@ -368,25 +450,22 @@ describe('runTtyConversation reservation', () => {
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
       });
-      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       const retained = listUnsentAttention().at(-1)!;
       expect(retained.reason).toBe('invalid-boundary-before-send');
       expect(retained).toMatchObject({ attemptId: '1', outcome: 'not-sent', location: 'process-memory' });
       expect(retained.frozenBatchId).toBeUndefined();
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(batch!.events[0]);
-      expect(send).not.toHaveBeenCalled();
       expect(release).toHaveBeenCalledOnce();
-      expect(lifecycle.state).toBe('attention');
-      expect(lifecycle.canDispatch).toBe(false);
-      expect(queue.pendingUserCount).toBe(1);
-      const remaining = queue.selectBatch({ continuationConsumed: false })!;
-      expect(remaining.events.map(event => event.text)).toEqual(['arrived while commit was pending']);
+      expect(lifecycle.state).toBe('in_flight');
+      expect(queue.pendingUserCount).toBe(0);
+      expect(String(send.mock.calls[0]?.[0])).toContain('arrived while commit was pending');
+      expect(String(send.mock.calls[0]?.[0])).not.toContain('must remain recoverable');
       input.write(`/recovery held-show ${retained.id}\n`);
       await vi.waitFor(() => expect(output.capturedText()).toContain('must remain recoverable'));
-      expect(send).not.toHaveBeenCalled();
-      input.write('/exit\n');
+      expect(send).toHaveBeenCalledOnce();
+      input.write('\u0003');
       await conversation;
-      expect(queue.pendingUserCount).toBe(1);
     } finally { unsubscribe(); watchPool.close(); recoveryInbox.dispose(); input.destroy(); output.end(); }
   });
 
@@ -413,8 +492,9 @@ describe('runTtyConversation reservation', () => {
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
       });
-      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      await vi.waitFor(() => expect(getUnsentAttentionReferences(listUnsentAttention().at(-1)!.id)?.[0]).toBe(event));
       const retained = listUnsentAttention().at(-1)!;
+      expect(lifecycle.state).toBe('ready');
       expect(retained.reason).toBe('invalid-boundary-before-send');
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(event);
       expect(queue.pendingUserCount).toBe(0);
@@ -484,10 +564,10 @@ describe('runTtyConversation reservation', () => {
         piActivity: {}, dispatchQueue: queue, watchPool, recoveryInbox: inbox, dispatchLifecycle: lifecycle,
         operatorCanInspectRecovery: true, scheduling: resolveOperatorAgentScheduling({}), colorEnabled: false,
       });
-      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      await vi.waitFor(() => expect(getUnsentAttentionReferences(listUnsentAttention().at(-1)!.id)?.[0]).toBe(selected!.events[0]));
       expect(send).not.toHaveBeenCalled();
       expect(queue.pendingUserCount).toBe(0);
-      expect(lifecycle.state).toBe('attention');
+      expect(lifecycle.state).toBe('ready');
       const retained = listUnsentAttention().at(-1)!;
       expect(retained.reason).toBe('pre-send-check-or-callback-failed');
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(selected!.events[0]);
@@ -538,7 +618,7 @@ describe('runTtyConversation reservation', () => {
     };
     try {
       const conversation = runTtyConversation(options);
-      await vi.waitFor(() => expect(lifecycle.state).toBe('attention'));
+      await vi.waitFor(() => expect(getUnsentAttentionReferences(listUnsentAttention().at(-1)!.id)?.[0]).toBe(selected?.events[0]));
       const result = reserveSpy.mock.results[0]?.value;
       if (!result?.ok || !result.reservation || !selected) throw new Error('expected reserved selection');
       expect(releaseSpy).toHaveBeenCalledExactlyOnceWith(result.reservation);
@@ -547,7 +627,8 @@ describe('runTtyConversation reservation', () => {
       const retained = listUnsentAttention().at(-1)!;
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(selected.events[0]);
       expect(retained.reason).toBe('invalid-boundary-before-send');
-      expect(lifecycle.state).toBe('attention');
+      expect(retained.attemptId).toBeUndefined();
+      expect(lifecycle.state).toBe('ready');
       expect(send).not.toHaveBeenCalled();
       input.write('\u0003');
       await conversation;

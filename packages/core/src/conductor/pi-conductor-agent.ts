@@ -425,6 +425,7 @@ export class PiConductorAgent implements ConductorAgent {
       return {
         runId,
         status: 'error',
+        invocation: 'not-invoked',
         error: { message: 'Pi conductor agent is closed.' },
       };
     }
@@ -432,6 +433,7 @@ export class PiConductorAgent implements ConductorAgent {
       return {
         runId,
         status: 'error',
+        invocation: 'not-invoked',
         error: { message: 'Pi conductor agent already has a send in progress.' },
       };
     }

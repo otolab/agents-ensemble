@@ -24,13 +24,24 @@ export type ConductorInboxBatchStatus =
   | 'retryExhausted'
   | 'sizeBlocked';
 
+export type ConductorBatchScope = 'normal' | 'durable';
+export interface ConductorBatchKey { readonly scope: ConductorBatchScope; readonly id: string }
+export interface ConductorBudgetEntry { readonly batch: ConductorBatchKey; readonly value: number }
+export interface ConductorBudgetCharge {
+  readonly batch: ConductorBatchKey; readonly attemptId: string; readonly generation: number;
+  readonly excluded: boolean; readonly notified: boolean;
+}
+
 export interface ConductorInboxBatch {
   readonly id: string;
+  readonly scope: ConductorBatchScope;
+  /** Original selected data, owned until normal batch completion. */
+  readonly selectedMembers?: BoundaryValue;
+  readonly sourceKey?: string;
+  readonly lastAttemptId?: string;
   readonly itemIds: readonly string[];
   readonly holdClass: ConductorInboxHoldClass;
   readonly status: ConductorInboxBatchStatus;
-  /** Conservative automatic retry units; this is not a provider call count. */
-  readonly automaticRetryBudgetUnits: number;
   readonly restartRecoveryAvailable?: boolean;
   /**
    * Resume metadata forwarded only for a restart-recovery send.
@@ -38,8 +49,9 @@ export interface ConductorInboxBatch {
   readonly processResumeNotice?: BoundaryValue;
   readonly sendAttempt?: {
     readonly attemptId: string;
-    readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
+    readonly reason: 'initial' | 'restartRecovery' | 'reconnectRecovery' | 'operatorResend';
     readonly invoked: boolean;
+    readonly generation: number;
   };
 }
 
@@ -51,6 +63,7 @@ export type ConductorInboxStopGateKind =
 export interface ConductorInboxStopGate {
   readonly kind: ConductorInboxStopGateKind;
   readonly batchId: string;
+  readonly scope: ConductorBatchScope;
 }
 
 export interface ConductorInboxCoreState {
@@ -61,6 +74,11 @@ export interface ConductorInboxCoreState {
   /** Identity tombstones prevent a committed discard from being re-imported. */
   readonly discardedItemIds: readonly string[];
   readonly batches: readonly ConductorInboxBatch[];
+  /** Per-scoped-batch ledgers survive removal; generations change only on reset/restore. */
+  readonly budget: readonly ConductorBudgetEntry[];
+  readonly generations: readonly ConductorBudgetEntry[];
+  readonly charges: readonly ConductorBudgetCharge[];
+  readonly seenAttempts: readonly string[];
   readonly stopGates: readonly ConductorInboxStopGate[];
   readonly pendingDiscard?: {
     readonly batchId: string;
@@ -69,6 +87,7 @@ export interface ConductorInboxCoreState {
 }
 
 export type ConductorInboxCoreAction =
+  | { readonly type: 'correctRetryExhausted'; readonly batch: ConductorBatchKey; readonly attemptId: string }
   | { readonly type: 'persistInboxItem'; readonly item: ConductorInboxItem }
   | {
       readonly type: 'preflightInboxBatchSize';
@@ -80,7 +99,7 @@ export type ConductorInboxCoreAction =
       readonly attemptId: string;
       readonly batchId: string;
       readonly itemIds: readonly string[];
-      readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
+      readonly reason: 'initial' | 'restartRecovery' | 'reconnectRecovery' | 'operatorResend';
       /** Forwarded unchanged from the restored batch on restart recovery. */
       readonly processResumeNotice?: BoundaryValue;
     }
@@ -88,7 +107,7 @@ export type ConductorInboxCoreAction =
       readonly type: 'retryInboxSendBeforeInvocation';
       readonly batchId: string;
       readonly itemIds: readonly string[];
-      readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
+      readonly reason: 'initial' | 'restartRecovery' | 'reconnectRecovery' | 'operatorResend';
     }
   | {
       readonly type: 'persistInboxDeliveryAck';
@@ -174,11 +193,18 @@ export type ConductorInboxCoreEvent =
       readonly batchId: string;
       readonly itemIds: readonly string[];
     }
+  | { readonly type: 'inbox.normal.select'; readonly batchId: string; readonly itemIds: readonly string[];
+      readonly selectedMembers: BoundaryValue; readonly sourceKey: string; readonly holdClass: ConductorInboxHoldClass }
+  | { readonly type: 'inbox.explicitReconnect.success'; readonly batch: ConductorBatchKey; readonly attemptId: string; readonly generation: number }
+  | { readonly type: 'inbox.reconnect.success'; readonly batch: ConductorBatchKey; readonly attemptId: string; readonly generation: number }
+  | { readonly type: 'inbox.interrupt.confirmed'; readonly batch: ConductorBatchKey; readonly attemptId: string; readonly generation: number }
   | {
       readonly type: 'inbox.batch.start';
       readonly batchId: string;
+      readonly scope?: ConductorBatchScope;
+      readonly leaseId?: number;
       readonly attemptId: string;
-      readonly reason: 'initial' | 'restartRecovery' | 'operatorResend';
+      readonly reason: 'initial' | 'restartRecovery' | 'reconnectRecovery' | 'operatorResend';
     }
   | {
       readonly type: 'inbox.send.invoked';
@@ -231,6 +257,10 @@ export function createConductorInboxCoreState(
     pendingAcceptances: [],
     discardedItemIds: [],
     batches: [],
+    budget: [],
+    generations: [],
+    charges: [],
+    seenAttempts: [],
     stopGates: [],
     ...initial,
   };
@@ -287,29 +317,33 @@ export function stepConductorInboxCore(
       };
     }
     case 'inbox.restore': {
+      const restored = [...(event.deliveryUnknownBatches ?? []), ...(event.sizeBlockedBatches ?? [])];
+      if (new Set(restored.map(batch => batch.id)).size !== restored.length) return { state, effects: EMPTY_EFFECTS };
       const batches: ConductorInboxBatch[] = [
-        ...(event.deliveryUnknownBatches ?? []).map((batch) => ({
+        ...(event.deliveryUnknownBatches ?? []).map(({ automaticRetryBudgetUnits, ...batch }) => ({
           ...batch,
+          scope: 'durable' as const,
           holdClass: 'deliveryUnknown' as const,
           restartRecoveryAvailable:
-            batch.automaticRetryBudgetUnits <
+            automaticRetryBudgetUnits <
             AUTOMATIC_RETRY_BUDGET_THRESHOLD,
           status:
-            batch.automaticRetryBudgetUnits >=
+            automaticRetryBudgetUnits >=
             AUTOMATIC_RETRY_BUDGET_THRESHOLD
               ? ('retryExhausted' as const)
               : ('deliveryUnknown' as const),
         })),
-        ...(event.sizeBlockedBatches ?? []).map((batch) => ({
+        ...(event.sizeBlockedBatches ?? []).map(({ automaticRetryBudgetUnits: _units, ...batch }) => ({
           ...batch,
+          scope: 'durable' as const,
           status: 'sizeBlocked' as const,
         })),
       ];
       const stopGates = batches.flatMap<ConductorInboxStopGate>((batch) =>
         batch.status === 'retryExhausted'
-          ? [{ kind: 'retryExhausted', batchId: batch.id }]
+          ? [{ kind: 'retryExhausted', batchId: batch.id, scope: batch.scope }]
           : batch.status === 'sizeBlocked'
-            ? [{ kind: 'sizeBlocked', batchId: batch.id }]
+            ? [{ kind: 'sizeBlocked', batchId: batch.id, scope: batch.scope }]
             : [],
       );
       return {
@@ -318,8 +352,10 @@ export function stepConductorInboxCore(
           pendingItems: [...event.pendingItems],
           pendingAcceptances: [],
           discardedItemIds: [...(event.discardedItemIds ?? [])],
-          batches,
-          stopGates,
+          batches: [...state.batches.filter(batch => batch.scope === 'normal'), ...batches],
+          budget: restored.reduce((ledger, batch) => ledgerSet(ledger, { scope: 'durable', id: batch.id }, batch.automaticRetryBudgetUnits), state.budget),
+          generations: restored.reduce((ledger, batch) => ledgerSet(ledger, { scope: 'durable', id: batch.id }, ledgerGet(ledger, { scope: 'durable', id: batch.id }) + 1), state.generations),
+          stopGates: [...state.stopGates.filter(gate => gate.scope === 'normal'), ...stopGates],
           pendingDiscard: undefined,
         },
         effects: EMPTY_EFFECTS,
@@ -335,7 +371,7 @@ export function stepConductorInboxCore(
           state.pendingItems.some((item) => item.id === id),
         ) ||
         event.itemIds.some((id) =>
-          state.batches.some((batch) => batch.itemIds.includes(id)),
+          state.batches.some((batch) => batch.scope === 'durable' && batch.itemIds.includes(id)),
         ) ||
         (dispatchHold &&
           !event.itemIds.every((id) => {
@@ -352,13 +388,15 @@ export function stepConductorInboxCore(
       );
       const batch: ConductorInboxBatch = {
         id: event.batchId,
+        scope: 'durable',
         itemIds: [...event.itemIds],
         holdClass: holdClassForBatch(items),
         status: 'sizeChecking',
-        automaticRetryBudgetUnits: 0,
       };
       return {
-        state: { ...state, batches: [...state.batches, batch] },
+        state: { ...state, batches: [...state.batches, batch],
+          budget: ledgerSet(state.budget, batchKey(batch), 0),
+          generations: ledgerSet(state.generations, batchKey(batch), ledgerGet(state.generations, batchKey(batch)) + 1) },
         effects: [
           inboxAction({
             type: 'preflightInboxBatchSize',
@@ -373,12 +411,59 @@ export function stepConductorInboxCore(
         ],
       };
     }
+    case 'inbox.normal.select': {
+      const key: ConductorBatchKey = { scope: 'normal', id: event.batchId };
+      if (state.stopGates.length || findBatch(state, key.id, key.scope) || !event.itemIds.length ||
+          new Set(event.itemIds).size !== event.itemIds.length ||
+          state.batches.some(batch => batch.scope === 'normal' && batch.itemIds.some(id => event.itemIds.includes(id))) ||
+          (dispatchHold && !isHoldExempt(event.holdClass))) return { state, effects: EMPTY_EFFECTS };
+      const batch: ConductorInboxBatch = { ...key, itemIds: [...event.itemIds], holdClass: event.holdClass,
+        status: 'ready', selectedMembers: event.selectedMembers, sourceKey: event.sourceKey };
+      return { state: { ...state, batches: [...state.batches, batch],
+        budget: ledgerSet(state.budget, key, 0),
+        generations: ledgerSet(state.generations, key, ledgerGet(state.generations, key) + 1) }, effects: EMPTY_EFFECTS };
+    }
+    case 'inbox.explicitReconnect.success': {
+      const batch = findBatch(state, event.batch.id, event.batch.scope);
+      if (!batch || batch.lastAttemptId !== event.attemptId || ledgerGet(state.generations, event.batch) !== event.generation ||
+          (batch.status !== 'deliveryUnknown' && batch.status !== 'retryExhausted')) return { state, effects: EMPTY_EFFECTS };
+      const gates = removeStopGate(state.stopGates, 'retryExhausted', event.batch.id, event.batch.scope);
+      return { state: { ...replaceBatch(state, { ...batch, status: 'deliveryUnknown', restartRecoveryAvailable: true }),
+        budget: ledgerSet(state.budget, event.batch, 0), generations: ledgerSet(state.generations, event.batch, event.generation + 1), stopGates: gates }, effects: EMPTY_EFFECTS };
+    }
+    case 'inbox.reconnect.success': {
+      const batch = findBatch(state, event.batch.id, event.batch.scope);
+      if (!batch || batch.lastAttemptId !== event.attemptId || ledgerGet(state.generations, event.batch) !== event.generation ||
+          (batch.status !== 'deliveryUnknown' && batch.status !== 'retryExhausted') || ledgerGet(state.budget, event.batch) >= AUTOMATIC_RETRY_BUDGET_THRESHOLD) return { state, effects: EMPTY_EFFECTS };
+      return { state: replaceBatch(state, { ...batch, status: 'deliveryUnknown', restartRecoveryAvailable: true }), effects: EMPTY_EFFECTS };
+    }
+    case 'inbox.interrupt.confirmed': {
+      const batch = findBatch(state, event.batch.id, event.batch.scope);
+      const attempt = batch?.sendAttempt;
+      if (!batch || batch.status !== 'sending' || !attempt || attempt.attemptId !== event.attemptId ||
+          attempt.generation !== event.generation || ledgerGet(state.generations, event.batch) !== event.generation) return { state, effects: EMPTY_EFFECTS };
+      const charges = state.charges.filter(c => sameKey(c.batch, event.batch) && c.attemptId === event.attemptId && c.generation === event.generation);
+      const charged = attempt.invoked && attempt.reason !== 'operatorResend';
+      const units = ledgerGet(state.budget, event.batch);
+      if (charged && (units === 0 || charges.length !== 1 || charges[0]!.excluded)) return { state, effects: EMPTY_EFFECTS };
+      const next = charged ? { ...state,
+        budget: ledgerSet(state.budget, event.batch, units - 1),
+        charges: state.charges.map(c => c === charges[0] ? { ...c, excluded: true } : c),
+        stopGates: units - 1 < AUTOMATIC_RETRY_BUDGET_THRESHOLD ? removeStopGate(state.stopGates, 'retryExhausted', batch.id, batch.scope) : state.stopGates,
+      } : state;
+      const correction = charged && charges[0]!.notified && units >= AUTOMATIC_RETRY_BUDGET_THRESHOLD && units - 1 < AUTOMATIC_RETRY_BUDGET_THRESHOLD
+        ? [inboxAction({ type: 'correctRetryExhausted', batch: event.batch, attemptId: event.attemptId })] : EMPTY_EFFECTS;
+      if (batch.scope === 'normal') return { state: { ...removeBatchAndItems(next, batch), stopGates: removeStopGate(next.stopGates, 'retryExhausted', batch.id, batch.scope) }, effects: correction };
+      return { state: { ...replaceBatch(next, { ...batch, status: 'ackPending', sendAttempt: undefined }),
+        stopGates: addStopGate(next.stopGates, { kind: 'ackPending', batchId: batch.id, scope: batch.scope }) },
+        effects: [inboxAction({ type: 'persistInboxDeliveryAck', batchId: batch.id, itemIds: batch.itemIds }), ...correction] };
+    }
     case 'inbox.batch.start': {
-      const batch = findBatch(state, event.batchId);
+      const batch = findBatch(state, event.batchId, event.scope ?? 'durable');
       if (
         !batch ||
         !canStartBatch(state, batch, event.reason) ||
-        batch.sendAttempt !== undefined ||
+        batch.sendAttempt !== undefined || state.seenAttempts.includes(event.attemptId) ||
         (dispatchHold && !isHoldExempt(batch.holdClass))
       ) {
         return { state, effects: EMPTY_EFFECTS };
@@ -394,13 +479,14 @@ export function stepConductorInboxCore(
           attemptId: event.attemptId,
           reason: event.reason,
           invoked: false,
+          generation: ledgerGet(state.generations, batchKey(batch)),
         },
         ...(event.reason === 'restartRecovery'
           ? { restartRecoveryAvailable: false }
           : {}),
       };
       return {
-        state: replaceBatch(state, updatedBatch),
+        state: { ...replaceBatch(state, updatedBatch), seenAttempts: [...state.seenAttempts, event.attemptId] },
         effects: [
           inboxAction({
             type: 'startInboxBatchSend',
@@ -421,26 +507,13 @@ export function stepConductorInboxCore(
           candidate.sendAttempt?.attemptId === event.attemptId,
       );
       const active = batch?.sendAttempt;
-      if (!batch || !active || active.invoked) {
+      if (!batch || !active || active.invoked || active.generation !== ledgerGet(state.generations, batchKey(batch))) {
         return { state, effects: EMPTY_EFFECTS };
       }
-      const updatedBatch: ConductorInboxBatch = {
-        ...batch,
-        ...(active.reason === 'operatorResend'
-          ? {}
-          : {
-              automaticRetryBudgetUnits:
-                batch.automaticRetryBudgetUnits + 1,
-            }),
-        sendAttempt: { ...active, invoked: true },
-      };
+      const updatedBatch: ConductorInboxBatch = { ...batch, sendAttempt: { ...active, invoked: true } };
+      const charged = active.reason === 'operatorResend' ? { state, effects: EMPTY_EFFECTS } : chargeAttempt(state, batchKey(batch), active.attemptId);
       return {
-        state: {
-          ...state,
-          batches: state.batches.map((candidate) =>
-            candidate.id === batch.id ? updatedBatch : candidate,
-          ),
-        },
+        state: replaceBatch(charged.state, updatedBatch),
         effects: [
           inboxObservation({
             type: 'inbox.dispatched',
@@ -448,6 +521,7 @@ export function stepConductorInboxCore(
             batchId: updatedBatch.id,
             itemIds: updatedBatch.itemIds,
           }),
+          ...charged.effects,
         ],
       };
     }
@@ -465,11 +539,11 @@ export function stepConductorInboxCore(
         status:
           attempt.reason === 'initial'
             ? 'ready'
-            : attempt.reason === 'restartRecovery'
+            : attempt.reason === 'restartRecovery' || attempt.reason === 'reconnectRecovery'
               ? 'deliveryUnknown'
               : 'retryExhausted',
         sendAttempt: undefined,
-        ...(attempt.reason === 'restartRecovery'
+        ...(attempt.reason === 'restartRecovery' || attempt.reason === 'reconnectRecovery'
           ? { restartRecoveryAvailable: true }
           : {}),
       };
@@ -493,7 +567,7 @@ export function stepConductorInboxCore(
       const active = batch?.sendAttempt;
       if (
         !batch ||
-        !active ||
+        !active || active.generation !== ledgerGet(state.generations, batchKey(batch)) ||
         (!active.invoked && event.outcome !== 'deliveryUnknown')
       ) {
         return { state, effects: EMPTY_EFFECTS };
@@ -505,6 +579,8 @@ export function stepConductorInboxCore(
         return { state, effects: EMPTY_EFFECTS };
       }
       if (event.outcome === 'finished') {
+        if (batch.scope === 'normal') return { state: { ...removeBatchAndItems(state, batch),
+          stopGates: removeStopGate(state.stopGates, 'retryExhausted', batch.id, batch.scope) }, effects: EMPTY_EFFECTS };
         const updated = {
           ...batch,
           sendAttempt: undefined,
@@ -515,7 +591,7 @@ export function stepConductorInboxCore(
             ...replaceBatch(state, updated),
             stopGates: addStopGate(state.stopGates, {
               kind: 'ackPending',
-              batchId: batch.id,
+              batchId: batch.id, scope: batch.scope,
             }),
           },
           effects: [
@@ -527,17 +603,16 @@ export function stepConductorInboxCore(
           ],
         };
       }
-      const automaticRetryBudgetUnits =
-        active.reason !== 'operatorResend' && !active.invoked
-          ? batch.automaticRetryBudgetUnits + 1
-          : batch.automaticRetryBudgetUnits;
+      const charged = active.reason !== 'operatorResend' && !active.invoked
+        ? chargeAttempt(state, batchKey(batch), active.attemptId) : { state, effects: EMPTY_EFFECTS };
+      const automaticRetryBudgetUnits = ledgerGet(charged.state.budget, batchKey(batch));
       const retryExhausted =
         active.reason === 'operatorResend' ||
         event.outcome === 'operatorResendFailureConfirmed' ||
         automaticRetryBudgetUnits >= AUTOMATIC_RETRY_BUDGET_THRESHOLD;
       const updated = {
         ...batch,
-        automaticRetryBudgetUnits,
+        lastAttemptId: active.attemptId,
         sendAttempt: undefined,
         status: retryExhausted
           ? ('retryExhausted' as const)
@@ -545,23 +620,14 @@ export function stepConductorInboxCore(
       };
       return {
         state: {
-          ...replaceBatch(state, updated),
+          ...replaceBatch(charged.state, updated),
           stopGates: retryExhausted
-            ? addStopGate(state.stopGates, {
-                kind: 'retryExhausted',
-                batchId: batch.id,
-              })
-            : state.stopGates,
+            ? addStopGate(charged.state.stopGates, { kind: 'retryExhausted', batchId: batch.id, scope: batch.scope })
+            : charged.state.stopGates,
         },
-        effects: retryExhausted
-          ? [
-              inboxAction({
-                type: 'notifyInboxOperator',
-                reason: 'retryExhausted',
-                batchId: batch.id,
-              }),
-            ]
-          : EMPTY_EFFECTS,
+        effects: active.reason === 'operatorResend' && retryExhausted
+          ? [...charged.effects, inboxAction({ type: 'notifyInboxOperator', reason: 'retryExhausted', batchId: batch.id })]
+          : charged.effects,
       };
     }
     case 'inbox.sizePreflight.result': {
@@ -581,7 +647,7 @@ export function stepConductorInboxCore(
           ...replaceBatch(state, updated),
           stopGates: addStopGate(state.stopGates, {
             kind: 'sizeBlocked',
-            batchId: batch.id,
+            batchId: batch.id, scope: batch.scope,
           }),
         },
         effects: [
@@ -619,9 +685,8 @@ export function stepConductorInboxCore(
           ...removeBatchAndItems(state, batch),
           stopGates: state.stopGates.filter(
             (gate) =>
-              gate.batchId !== batch.id ||
-              (gate.kind !== 'ackPending' &&
-                gate.kind !== 'retryExhausted'),
+              gate.scope !== batch.scope || gate.batchId !== batch.id ||
+              (gate.kind !== 'ackPending' && gate.kind !== 'retryExhausted'),
           ),
         },
         effects: EMPTY_EFFECTS,
@@ -631,7 +696,7 @@ export function stepConductorInboxCore(
       const batch = findBatch(state, event.batchId);
       const gate = state.stopGates.find(
         (candidate) =>
-          candidate.kind === event.gateKind &&
+          candidate.kind === event.gateKind && candidate.scope === 'durable' &&
           candidate.batchId === event.batchId,
       );
       if (
@@ -691,11 +756,7 @@ export function stepConductorInboxCore(
             ...new Set([...state.discardedItemIds, ...batch.itemIds]),
           ],
           pendingDiscard: undefined,
-          stopGates: removeStopGate(
-            state.stopGates,
-            event.gateKind,
-            batch.id,
-          ),
+          stopGates: removeStopGate(state.stopGates, event.gateKind, batch.id, batch.scope),
         },
         effects: [
           inboxObservation({
@@ -733,22 +794,15 @@ function holdClassForBatch(
 function canStartBatch(
   state: ConductorInboxCoreState,
   batch: ConductorInboxBatch,
-  reason: 'initial' | 'restartRecovery' | 'operatorResend',
+  reason: 'initial' | 'restartRecovery' | 'reconnectRecovery' | 'operatorResend',
 ): boolean {
+  const own = (gate: ConductorInboxStopGate) => gate.batchId === batch.id && gate.scope === batch.scope;
   if (reason === 'operatorResend') {
-    return (
-      batch.status === 'retryExhausted' &&
-      state.stopGates.some(
-        (gate) =>
-          gate.kind === 'retryExhausted' && gate.batchId === batch.id,
-      ) &&
-      state.stopGates.every(
-        (gate) =>
-          gate.kind === 'retryExhausted' && gate.batchId === batch.id,
-      )
-    );
+    return batch.status === 'retryExhausted' && state.stopGates.some(gate => own(gate) && gate.kind === 'retryExhausted') &&
+      state.stopGates.every(gate => own(gate) && gate.kind === 'retryExhausted');
   }
-  if (state.stopGates.length > 0) return false;
+  if (state.stopGates.length > 0 && !(reason === 'reconnectRecovery' &&
+      state.stopGates.every(gate => own(gate) && gate.kind === 'retryExhausted'))) return false;
   return reason === 'initial'
     ? batch.status === 'ready'
     : batch.status === 'deliveryUnknown' &&
@@ -767,8 +821,9 @@ function hasItemId(state: ConductorInboxCoreState, id: string): boolean {
 function findBatch(
   state: ConductorInboxCoreState,
   batchId: string,
+  scope: ConductorBatchScope = 'durable',
 ): ConductorInboxBatch | undefined {
-  return state.batches.find((batch) => batch.id === batchId);
+  return state.batches.find((batch) => batch.id === batchId && batch.scope === scope);
 }
 
 function replaceBatch(
@@ -778,7 +833,7 @@ function replaceBatch(
   return {
     ...state,
     batches: state.batches.map((candidate) =>
-      candidate.id === batch.id ? batch : candidate,
+      candidate.id === batch.id && candidate.scope === batch.scope ? batch : candidate,
     ),
   };
 }
@@ -790,8 +845,8 @@ function removeBatchAndItems(
   const itemIds = new Set(batch.itemIds);
   return {
     ...state,
-    batches: state.batches.filter((candidate) => candidate.id !== batch.id),
-    pendingItems: state.pendingItems.filter((item) => !itemIds.has(item.id)),
+    batches: state.batches.filter((candidate) => candidate.id !== batch.id || candidate.scope !== batch.scope),
+    pendingItems: batch.scope === 'durable' ? state.pendingItems.filter((item) => !itemIds.has(item.id)) : state.pendingItems,
   };
 }
 
@@ -801,7 +856,7 @@ function addStopGate(
 ): ConductorInboxStopGate[] {
   return gates.some(
     (candidate) =>
-      candidate.kind === gate.kind && candidate.batchId === gate.batchId,
+      candidate.kind === gate.kind && candidate.batchId === gate.batchId && candidate.scope === gate.scope,
   )
     ? [...gates]
     : [...gates, gate];
@@ -811,10 +866,28 @@ function removeStopGate(
   gates: readonly ConductorInboxStopGate[],
   kind: ConductorInboxStopGateKind,
   batchId: string,
+  scope: ConductorBatchScope = 'durable',
 ): ConductorInboxStopGate[] {
   return gates.filter(
-    (gate) => gate.kind !== kind || gate.batchId !== batchId,
+    (gate) => gate.kind !== kind || gate.batchId !== batchId || gate.scope !== scope,
   );
+}
+
+function sameKey(a: ConductorBatchKey, b: ConductorBatchKey): boolean { return a.scope === b.scope && a.id === b.id; }
+function batchKey(batch: ConductorInboxBatch): ConductorBatchKey { return { scope: batch.scope, id: batch.id }; }
+export function ledgerGet(ledger: readonly ConductorBudgetEntry[], key: ConductorBatchKey): number {
+  return ledger.find(entry => sameKey(entry.batch, key))?.value ?? 0;
+}
+function ledgerSet(ledger: readonly ConductorBudgetEntry[], key: ConductorBatchKey, value: number): ConductorBudgetEntry[] {
+  return [{ batch: key, value }, ...ledger.filter(entry => !sameKey(entry.batch, key))];
+}
+function chargeAttempt(state: ConductorInboxCoreState, key: ConductorBatchKey, attemptId: string): ConductorInboxCoreTransition {
+  const value = ledgerGet(state.budget, key) + 1;
+  const reached = value >= AUTOMATIC_RETRY_BUDGET_THRESHOLD && !state.stopGates.some(g => g.kind === 'retryExhausted' && g.scope === key.scope && g.batchId === key.id);
+  return { state: { ...state, budget: ledgerSet(state.budget, key, value),
+    charges: [...state.charges, { batch: key, attemptId, generation: ledgerGet(state.generations, key), excluded: false, notified: reached }],
+    stopGates: reached ? addStopGate(state.stopGates, { scope: key.scope, batchId: key.id, kind: 'retryExhausted' }) : state.stopGates },
+    effects: reached ? [inboxAction({ type: 'notifyInboxOperator', reason: 'retryExhausted', batchId: key.id })] : EMPTY_EFFECTS };
 }
 
 function inboxAction(

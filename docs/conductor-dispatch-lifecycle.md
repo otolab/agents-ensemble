@@ -10,11 +10,11 @@
 
 ## 状態の正本
 
-`ConductorDispatchLifecycle.state` は複数の状態を一つにまとめた表示である。send lease、接続可能性、confirmation gate の正本をひとつの `state` 値が持つわけではない。selector、dispatch hold、permission、recovery inbox もそれぞれ別の所有者を持つ。
+`ConductorDispatchLifecycle.state` は複数の状態をまとめた表示である。send lease、接続状態、batch と recovery gate の正本を一つの表示値が持つわけではない。selector、dispatch hold、permission、operator 用 recovery snapshot も別の所有者を持つ。
 
 | 状態 | 正本と更新主体 | 範囲・永続性 |
 |---|---|---|
-| conductor send / reconnect lease、agent availability、failure後の attention | `ConductorDispatchLifecycle` が持つ transition core state の `lease`、`agentAvailable`、`attentionAttemptId`、`lastFailureClass`。send 受理後の core lease は payload-free の attempt 制御で、payload と symbol token は caller の lease が持つ。Driver が `begin*` / `settle*` を呼び、reconnect callback が availability を更新する | 一つの driver 実行中に限る。`state` getter は `in_flight` / `reconnecting` / `unavailable` / `attention` / `ready` の優先順で導出する。`ready` は queue が空、または send 可能であることを意味しない。availability は harness が受け取った結果であり、provider が次の send を受け付ける保証ではない |
+| conductor lease・接続状態・normal batch | `ConductorDispatchLifecycle` が transition core の `lease`、`agentStatus`、batch、budget と stop gate を持つ。Driver が attempt / batch を照合して `begin*` / `settle*` を呼ぶ。通常 batch の選択 member は lifecycle owner に保持する | process 内の状態。`state` は導出表示で、queue が空または項目が eligible であることを意味しない。接続状態は provider の次の send 受理を保証しない |
 | 受理済み SessionEvent | `SessionEventQueue`。producer が enqueue し、Driver が選択済み batch を send lease 取得後に除去する | process 内の queue。一般的な resume / restart 後の再配送は契約しない。legacy waiter API は matching event を直接返すが、本番 Driver は batch selection を使う |
 | dispatch hold と `heldEvents` | `DispatchHoldState`。`set_dispatch_hold` の tool 経路が hold を切り替え、Driver が queue から hold 対象を buffer し、解除後に再選択する | Driver 内のメモリだけにある。SessionResumeStore には保存しない。hold 中も operator message、operator reconnect、permission stall は held buffer を通らない |
 | batch の直前 source と continuation 消費状態 | `runConductorSessionDriver` の `dispatchBatchState`。selector の結果後に Driver が更新する | Driver 実行中だけの選択状態。queue や lifecycle の正本ではない |
@@ -31,7 +31,7 @@
 
 | 見える状態 | 意味 | 意味しないこと |
 |---|---|---|
-| lifecycle `ready` / `canDispatch` | active lease がなく、agent が available で、attention gate がない | queue の項目が eligible、dispatch hold が解除済み、turn 上限内、send が開始可能、とは限らない |
+| lifecycle `ready` / `canDispatch` | active lease、接続状態、batch の停止条件を基に導出する | queue の項目が eligible、dispatch hold が解除済み、turn 上限内、send が開始可能、とは限らない |
 | Driver の batch wait | queue / lifecycle / recovery inbox の変化または shutdown を待ち、再選択する | 恒久的な `idle` 状態ではない。wake 後の選択、send、完了も保証しない |
 | Issue loop stop | `shouldStopIssueLoop` 等が自律処理の停止を判定した | post-loop 待機を含む session や process の終了とは限らない |
 | `conductor.send.started` | `agent.send` の準備中、最終 pre-send 検証前の観測イベント | 実際に `agent.send` が呼ばれたこと、provider が入力を受理したこと、処理が成功したことを示さない |
@@ -46,9 +46,9 @@
 | 待機・保留 | lifecycle が send 不可なら Driver は待ち、明示 reconnect は別経路で扱う。dispatch hold 中は hold 対象 trigger を `heldEvents` に移す。dispatch 前に stale permission を除く | hold / queue / lifecycle が独立している。held buffer と queue は一般に process restart へ引き継がれない |
 | eligible 判定・選択 | `selectDispatchBatch` が dispatch mode、turn policy、idle message gate、source priority、continuation に基づいて純粋に候補 batch を返す | selector 自身は queue / lifecycle を更新せず、選択結果だけを返す。recovery inbox が operator input を保持する場合、Driver は send 前 reservation を試みる。容量不足なら event を queue に残して再選択を待つ |
 | send 開始 | `beginSend` が lease を取得し、Driver は選択 event を provisional に不可視化する。`conductor.send.started` callback の後で最終検証と除去確定を行い、core に `send.started` を伝えて `agent.send` へ進む | `ConductorDispatchLifecycle` が active attempt を所有し、取り出した batch は lease payload / Driver の send 処理にある。selection は send 開始と同義ではない |
-| send 結果 | `settleConductorDispatch` が result と workflow policy を解釈し、reservation を release または recovery snapshot に commit してから lease を settle する。Issue workflow は `finished` / `completed` / `running` を完了扱いにする | 成否・failure class・availability・attention は lifecycle と recovery inbox が持つ。未完了時は通常 attention を立てるが、`cancelled` と明示的 interrupt message が揃う場合はその message を次に処理する。結果を得ず shutdown で Driver が戻る場合、外部 send の完了や副作用の有無は確定しない |
-| reconnect | 明示 `/reconnect` は `beginReconnect` 後に外部 adapter を実行し、結果を `settleReconnect` に渡す。自動 reconnect callback も availability の変化を知らせる | `settleReconnect` は成功時に availability を戻し、失敗時は unavailable のままにする。attention は解除しない。reconnect は失敗 prompt を送らない |
-| 利用者確認 | `/recovery continue` が `confirmRecovery` を呼び、active lease がなければ attention を解除する。attempt ID を渡す呼び出しでは一致も検査する | confirmation は agent availability を変更せず、失敗 input を replay しない。`/reconnect` と別の操作 |
+| send 結果 | `settleConductorDispatch` が result と workflow policy を解釈し、reservation を release または recovery snapshot に commit してから lease を settle する。Issue workflow は `finished` / `completed` / `running` を完了扱いにする | 未完了 normal batch は owner に保持し、照合済み reconnect 後に他の条件を満たせば同じ member を復旧送信する。対象 attempt の `cancelled` は照合済み interrupt として別に扱う。shutdown で結果を得なければ外部 send や副作用は確定しない |
+| reconnect | 明示 `/reconnect` は `beginReconnect` 後に外部 adapter を実行し、結果を `settleReconnect` に渡す。自動 reconnect は対象 batch / attempt と相関する | 成功自体は配送確認ではない。条件を満たす通常 batch は同じ member を復旧送信し、hold と他 gate を維持する |
+| recovery 照会 | `/recovery list` / `show` / `clear` は snapshot や process-local な保持 batch を照会する | 表示・参照の解除は送信、batch の破棄、ack、gate 解除ではない |
 | loop / session 停止 | Issue loop の stop 判定後も TTY post-loop では Driver が待機しうる。shutdown signal は Driver の wait / send wait を中断し、session teardown へ渡す | loop stop、shutdown 要求、provider 側 send の終端、process teardown は別状態。`operator.message` の `interrupt` と session shutdown も別の操作 |
 
 ### 選択から send 開始まで
@@ -63,7 +63,7 @@
 
 この差は「候補が選ばれた」「send を開始する状態を commit した」「外部 agent.send が呼ばれた」「send が完了した」を区別する。`SessionEventQueue` から除いたことだけで provider の受理や完了を推論しない。
 
-選択後、provider 呼出し前に共有値が不正・変更されて安全に準備できない場合は **未送信**として選択済みの同一参照を通常 queue / held から隔離し、予約を解放、lease を終端して attention で停止する。隔離先は上記 registry のみで、通知が失敗しても参照と gate は維持する。`/recovery list` に安全な ID・理由・所在を示し、対話 TTY の `/recovery held-show <id>` で選択時に確保した operator input を確認できる。不正参照そのものを JSON 化・ログ出力せず、表示される本文は変更後の値ではない。worker event は元の通知元を、operator の report は表示された frozen batch を手動照合する。user input には frozen batch がない。確認後の `/recovery continue <attemptId>` は後続 dispatch を解放するが、隔離入力の requeue / 再送はしない。保持は process 終了までで、Issue driver は restart 復元しない。非 TTY では対話確認できず、停止と所在を通知して終了する。lease 取得前の不正は payload を core に渡さず lifecycle の confirmation gate を立てる実行層の処理であり、Lean transition の同値性は主張しない。
+選択後、provider 呼出し前に共有値が不正・変更されて安全に準備できない場合は **未送信**として同一参照を通常 queue / held から隔離し、予約を解放し matching lease を abort する。`/recovery list` と対話 TTY の `/recovery held-show <id>` で所在と選択時の operator input を確認できる。隔離入力は requeue / 自動再送せず、process 終了後には復元しない。非 TTY では対話確認できない。隔離の表示を delivery receipt とせず、未送信の保持を normal batch の結果不明 recovery と混同しない。
 
 ### 停止・割り込み時の項目の所在
 
@@ -72,7 +72,7 @@
 | 選択前、または batch wait 中 | queue / held buffer に残る。shutdown signal は wait を解除する | process が終了すれば、これらの process-local event が resume 後に復元されるとは限らない |
 | 選択・reservation 後、`beginSend` 前 | 通常の shutdown では event は queue / held buffer に残り reservation は release される。不正に変化した選択値は未送信 attention registry に隔離する | 選択されたことは lease 取得や send 開始を意味しない |
 | `beginSend` と queue / held buffer からの除去後 | lease payload と in-flight send 処理が保持する。send 中に到着した別 event は queue に残る | shutdown / cancel が provider の処理を確実に止めたこと、結果や副作用が確定したこと、除去済み event が再送されることは言えない |
-| send result settle 後 | 完了 event は workflow の完了処理へ進む。shutdown 中でなく、保存可能な TTY 実行なら未完了 operator input を recovery inbox に保存する。通常は confirmation gate で後続 dispatch を止めるが、明示 interrupt message がある cancelled result はその入力を次に処理する。watch report retry は別契約 | shutdown 中の failure capture は抑止される。failed batch 自体が通常 queue に戻ること、process teardown 後に inbox が残ることはない |
+| send result settle 後 | 完了 event は workflow の完了処理へ進む。未完了 normal batch は owner に保持し、対話 TTY では operator input の snapshot も保存する。snapshot commit 例外は所在を通知し、owner の照合済み復旧を妨げない | snapshot は別の送信元や delivery ack ではない。shutdown 中の failure capture は抑止され、process teardown 後の保持は保証しない |
 
 `delivery: 'interrupt'` は operator message が進行中 run の cancel を試す指示で、session shutdown signal ではない。cancel 成否は send result として扱い、queued operator message はその後の選択へ回る。`/close`、`/exit`、SIGINT / SIGTERM は session lifecycle の操作であり、operator message の優先度や `set_dispatch_hold` を変更する操作とは別である。
 
@@ -82,9 +82,9 @@ provisional queue removal は開始時に queue listener を通知し、finish �
 
 `selectDispatchBatch` の優先順は、eligible な `operator.message`、`permission.pending`、直前 worker source の一度限りの continuation、その後に静的優先度である（[ADR 0014](adr/0014-conductor-dispatch-batch-coalescing.md)）。`idle` operator message は active worker やほかに送信可能な event がある間は候補にしない。`next` は次の選択で operator message を最優先にし、`interrupt` は進行中 run の cancel を試すが、cancel 成功や即時送信を保証しない。
 
-dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent availability、attention、worker / permission / open question の状態は別々に判定する。
+dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent status、batch の stop gate、worker / permission / open question の状態は別々に判定する。
 
-[#650](https://github.com/otolab/agents-ensemble/issues/650) の reconnect 後に待機が解けない症状について、fake agent と barrier により、resume 失敗・成功、confirmation が残る待機、確認後の後続 queue 再開を検査している。再接続成功だけでは送信を再開できない場合は正当な待機であり、失敗 prompt の自動再送も行わない。これは特定の runtime 経路の非退行確認で、実 provider の全障害、無期限の公平性や再開期限の証明ではない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。
+fake agent と barrier により、再接続と同じ batch の復旧 send、後続 queue、hold と snapshot 所在の一部経路を検査している。接続成功後も他の gate により待つ場合がある。有限テストは実 provider の全障害、無期限の公平性や再開期限を証明しない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。
 
 ## TypeScript の関数対応
 
@@ -94,10 +94,10 @@ C-1 の責務表として、現行の読み書きと外部境界を対応づけ�
 |---|---|---|
 | [`packages/core/src/conductor/conductor-dispatch-lifecycle.ts`](../packages/core/src/conductor/conductor-dispatch-lifecycle.ts) — `ConductorDispatchLifecycle.beginSend` | guard を満たす場合に単一 send lease を作り listener を起こす | reducer が扱う lease 状態の更新 |
 | 同ファイル — `ConductorDispatchLifecycle.beginReconnect` | 他の lease がない場合に reconnect lease を作る。send の dispatch gate は使わない | reducer の reconnect 開始 |
-| 同ファイル — `ConductorDispatchLifecycle.settleSend` | lease を検査して解放し、完了・failure class・availability・attention を更新 | reducer が扱う send result |
+| 同ファイル — `ConductorDispatchLifecycle.settleSend` | lease を検査して解放し、完了・failure class・agent status・batch 状態を更新 | reducer が扱う send result |
 | 同ファイル — `ConductorDispatchLifecycle.settleReconnect` | lease を検査して解放し、availability を成功結果に合わせる | mock reconnect result の reducer 入力 |
-| 同ファイル — `ConductorDispatchLifecycle.setAgentAvailable` | 自動 reconnect 等の結果を availability に反映 | 外部結果 event の適用 |
-| 同ファイル — `ConductorDispatchLifecycle.confirmRecovery` | lease 不在を検査し、指定があれば attempt ID を照合して attention を解除 | 利用者確認 operation |
+| 同ファイル — `ConductorDispatchLifecycle.automaticReconnectSucceeded` | 成功した自動 reconnect を batch / attempt / generation に照合 | 復旧可能性を更新し、無関係な budget reset はしない |
+| 同ファイル — `ConductorDispatchLifecycle.inspectNormalBatch` | owner の batch と attempt に一致する metadata と operator input を取得 | 照会のみ。batch や gate を変更しない |
 | 同ファイル — `ConductorDispatchLifecycle.wake` | 状態変更なしで listener に通知 | 実行層の wake 通知。domain state ではない |
 | 同ファイル — `settleConductorDispatch` | workflow ごとの完了判定、recovery reservation の release / commit、lifecycle settle をまとめる | reducer の result rule と inbox effect を切り分ける |
 | [`packages/core/src/conductor/session/dispatch-hold.ts`](../packages/core/src/conductor/session/dispatch-hold.ts) — `createDispatchHoldState` | driver-local hold state を作る | core state 初期化 |
@@ -125,7 +125,7 @@ C-1 の責務表として、現行の読み書きと外部境界を対応づけ�
 
 marker と agent 本体到達の間には call の throw、callable proxy、process crash 等の隙間がある。marker は provider の受理・処理・完了、SDK 内部の各試行、UDS 受理を意味せず、#855 / ADR の実 send 開始との厳密な対応も未証明。最終検証前の `conductor.send.started` ログや結果後の `batch.sent` と同一視しない。同一 attempt の重複 start は effect を再生成し、既存 `abortUnsent` は開始 field を guard しない。runner の一回の呼出し構造は API 全体の exactly-once / pre-start-only 保証ではない。型と対応の限界は [BRIDGE](../formal/lean/BRIDGE.md#operator-の-send-開始-marker) を参照する。
 
-marker 自体が失敗した場合は agent を呼ばず、finish 済み user を rollback せず参照を未送信 attention に隔離し、予約 release・lease settle / confirmation を既存 `holdUnsent` で各一回試みる。report の durable freeze は巻き戻さない。cleanup は best effort であり、process crash や cleanup failure 時の無条件の保持・解放は保証しない。helper 準備の getter 失敗と send の同期 throw / reject は従来の `send_rejected` unknown として扱う。
+marker 自体が失敗した場合は agent を呼ばず、finish 済み user を rollback せず参照を未送信 registry に隔離し、予約 release・matching lease の `abortUnsent` を既存 `holdUnsent` で試みる。report の durable freeze は巻き戻さない。cleanup は best effort であり、process crash や cleanup failure 時の無条件の保持・解放は保証しない。helper 準備の getter 失敗と send の同期 throw / reject は従来の `send_rejected` unknown として扱う。
 
 ## 入力 EOF と session 停止の現行実装
 
@@ -144,17 +144,17 @@ marker 自体が失敗した場合は agent を呼ばず、finish 済み user �
 | 契約 | 利用者に言えること | 言えないこと・根拠 |
 |---|---|---|
 | operator message の受理 | UDS の `queued: true` は event queue への受理を示す。通常入力は選択されるまで queue に残る | dispatch / conductor の読了 / 完了 receipt ではない。queue と held buffer の一般的な restart durability はない |
-| failure 後の再送 | 失敗した operator input は通常 queue に戻して自動再送しない。watch report は別契約で、失敗を観測した runner と保存期限を引き継いだ再送では、観測から5秒未満は当該 frozen batch を再送しない | hold 等による遅延に上限はない。保存前の crash や期限をまだ引き継いでいない独立 peer はこの下限の対象外。at-least-once であり内容 dedupe や外部副作用の重複防止は保証しない |
-| reconnect と recovery confirmation | reconnect 成功は availability を回復する。confirmation は attention gate を解除する。この二つは独立し、どちらも失敗 prompt を replay しない | reconnect 成功だけで後続 dispatch が可能・成功とは限らない。他の hold、turn policy、attention が残りうる |
+| failure 後の再送 | Issue の未完了 normal batch は通常 queue に戻さず、照合済み reconnect 後に条件を満たせば同じ member を復旧送信する。watch report は別契約で、失敗を観測した runner と保存期限を引き継いだ再送では、観測から5秒未満は当該 frozen batch を再送しない | hold 等による遅延に上限はない。保存前の crash や期限をまだ引き継いでいない独立 peer はこの下限の対象外。at-least-once であり内容 dedupe や外部副作用の重複防止は保証しない |
+| reconnect と recovery | reconnect 成功と復旧 send の結果は別に扱う。確認専用の二重 gate はない | reconnect 成功だけで後続 dispatch が可能・成功とは限らない。他の hold、turn policy、gate が残りうる |
 | 失敗内容の保持 | 対話 TTY の recovery inbox は実際に dispatch した batch の operator-authored input を制限付きで保持する | 非 TTY での本文確認、process 終了後の復元、queue 全体の永続化、任意 event の保持は保証しない |
 | dispatch hold / 待機 | hold と各 gate は独立している。permission stall は hold 中も回復判断の契機になりうる | hold の自動解除、即時 dispatch、固定時間内の解除は保証しない |
 | #855 の回復可能性 | `RecoveryPossible` は回復操作に加えて send / reconnect の環境結果や時刻を含む有限経路の**存在**を述べる | 環境が成功すること、その経路を実行すること、配信または有限時間内の回復を保証しない |
 | #855 の進行性 | `SchedulerFair` は対象が以後ずっと eligible な無限実行を前提に、scheduler がいつか選ぶ条件付き性質。`ReconnectResumes` / `HoldExemptDelivered` にも他の停止要因が介入しない条件がある | 実時間期限、無条件の公平性、有限実行での進行、send 完了や tool effect 成功は保証しない。有限実行だけでは無限実行の性質が空虚になりうる |
 | #855 の重複・保持性 | 再 dispatch は、最新の結果に対応した明示的な経路に限る（`DispatchRecovery/Interface.lean` の `NoUnjustifiedReplay`）。結果不明後の、process 再開時の `restartRecoveryDispatch` と、自動 retry budget が3単位相当の閾値に達したときに TTY operator が選ぶ `operatorResend` は、同じ ID を使う別 event として `Flow/BatchRecovery.lean` の `BatchRecoveryStep` に表す。明示 resend が失敗確定した後、operator が改めて選ぶ場合も同じ tag を使う。両経路とも Issue #909 で承認された To-Be であり、現行 runtime は未実装。失敗確定後の同一 abstract ID の再 dispatch を一律に禁じていた `NoAutomaticInputReplay` は、reconnect 成功時に失敗 batch を再送する ADR 0098 / 0099 と衝突するため、上部から削除した | abstract `EventId` はモデル内の受理項目を追う名前で、現行 `SessionEvent` の永続 ID でも本文 equality でもない。event tag は呼び出し元が与える前提であり、実際の process 再開・budget 閾値への到達・TTY 操作を検証しない。形式性質は batch identity・永続化・実 invocation 数の上限・operator 操作の実装・外部副作用重複防止を証明せず、現行 TypeScript 全体への実行可能性も示さない。`BatchRecovery.lean` と `DispatchRecovery/Interface.lean` の接続は未証明 |
 
-上表の reconnect と confirmation の独立・非再送は**現行 runtime の挙動**であり、有効な判断の全体を示すものではない。[ADR 0098](adr/0098-reconnect-batch-recovery.md) は通常 batch の相関済み reconnect 後の復旧送信を定め、[上部規則](../formal/lean/Ensemble/DispatchRecovery/Interface.lean)はその条件を記す。ADR の Status、判断の効力、実装状況は別である。旧判断との優先関係は [#1117 の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7533661978)、局所的な下部と実装の対応・未接続は [BRIDGE](../formal/lean/BRIDGE.md#reconnect1055) を参照する。上部規則や下部の有限検査は runtime の到達性・一般適合を証明しない。
+上表は現行 runtime の限定的な保証であり、有効な判断の全体を示すものではない。[ADR 0098](adr/0098-reconnect-batch-recovery.md) は通常 batch の相関済み reconnect 後の復旧送信を定め、[上部規則](../formal/lean/Ensemble/DispatchRecovery/Interface.lean)はその条件を記す。ADR の Status、判断の効力、実装状況は別である。旧判断との優先関係は [#1117 の記録](https://github.com/otolab/agents-ensemble/issues/1117#issuecomment-7533661978)、局所的な下部と実装の対応・未接続は [BRIDGE](../formal/lean/BRIDGE.md#reconnect1055) を参照する。上部規則や下部の有限検査は runtime の到達性・一般適合を証明しない。
 
-Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。この性質は ADR 0098 / 0099 と衝突するため、その後 Lean から削除した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Core.lean` の `Event` の docstring にある「3回上限到達後」は、ADR 0091 に沿った3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質が合意済みであることや、現行 runtime が再送を実装していることを意味しない。
+Issue #855 は元の `NoAutomaticInputReplay` を含む性質文面への operator 合意を記録した。この性質は ADR 0098 / 0099 と衝突するため、その後 Lean から削除した。Issue #909 は、process 再開時の delivery-unknown recovery と、retry budget の閾値に達した後に operator が選ぶ明示 resend をそれぞれ承認した。`Flow/Core.lean` の `Event` の docstring にある「3回上限到達後」は、ADR 0091 に沿った3 budget 単位相当の閾値を示す抽象的な説明として読む。Flow の状態は budget や count を持たず、`operatorResend` は呼び出し元が与える event tag なので、遷移や property は閾値に達したことも実 invocation 数も検証しない。明示 resend 後に operator が改めて選ぶ経路も従来どおり含む。この読み替えは文書間の意味をそろえるもので、property の条件や theorem は変更しない。これは他の性質の合意や、現行 runtime での restart recovery・operator 明示 resend の実装を意味しない。
 
 ## Transition core と実行層
 
@@ -164,7 +164,7 @@ Transition core は純粋な一段遷移として、概念上 `step(state, event
 
 | 型 | 含める値 | 役割 |
 |---|---|---|
-| `State` | lifecycle lease / availability / attention、抽象 queue item と status、dispatch hold / held、selector continuation、turn policy、eligible / stop guard に必要な permission・worker・Open Question・bootstrap の投影、時刻サンプルと hold reminder の次回期限 | core が所有する決定的な状態。実際の queue object や service instance ではなく、遷移に必要な値だけを含める。投影の入力源は現行 owner のままとする |
+| `State` | lifecycle lease / agent status / stop gate、抽象 queue item と status、dispatch hold / held、selector continuation、turn policy、eligible / stop guard に必要な permission・worker・Open Question・bootstrap の投影、時刻サンプルと hold reminder の次回期限 | core が所有する決定的な状態。実際の queue object や service instance ではなく、遷移に必要な値だけを含める。投影の入力源は現行 owner のままとする |
 | `Event` | `arrival`、operator operation / shutdown input、scheduler の `schedule(selection)`、実行層から戻る `sendStarted(attempt)` / `sendResult(attempt, outcome)` / `reconnectResult(outcome)`、明示 `tick(time)` | core への一回の入力。`tick(time)` は実行層が取得した時刻を渡し、hold reminder の期限到達を判断する。ID は trace 内の項目 / attempt の対応づけに使い、現行 wire API の安定 ID を意味しない |
 | `Effect.actions` | `startSend(attempt, payload)`、`startReconnect(attempt)`、operator notification、hold reminder 通知 | reducer が実行層に依頼する作用。外部 I/O が実行・成功したこととは区別する |
 | `Effect.observations` | `accepted`、`scheduled`、`dispatched`、`discarded`、recovery 等の状態変化を trace で照合する観測 | action の実行とは別の出力。#855 の `Observation.dispatched` は実 send 開始を指す意味のまま保つ |
@@ -183,7 +183,7 @@ architect との相談を踏まえ、具体実装の複数遷移（選択、rese
 
 | core に属する値 | execution layer に属する値・処理 |
 |---|---|
-| lease / availability / attention、queue 上の抽象項目、hold、turn counter、明示された event と result | Promise、`AbortSignal`、listener、timer、実時間 clock、agent / provider API、reconnect 内部処理、queue / inbox I/O、永続化、TTY / UDS、SessionLogEvent emission |
+| lease / agent status / stop gate、queue 上の抽象項目、hold、turn counter、明示された event と result | Promise、`AbortSignal`、listener、timer、実時間 clock、agent / provider API、reconnect 内部処理、queue / inbox I/O、永続化、TTY / UDS、SessionLogEvent emission |
 | 到着・operator operation・send / reconnect result・明示 tick・選択に関する遷移と guard | 実際の到着順、イベント通知、timer 発火、SDK call の開始・完了、cancel / shutdown race を core の外部入力へ変換する |
 | 遷移で生じる effect の種類と payload の意味 | effect を実行し、得られた結果だけを対応する result event として core に戻す |
 
@@ -202,13 +202,13 @@ reconnect はモックとして開始と成功 / 失敗の結果だけを表す�
 | operator → conductor: message | TTY / operator binding / `operator.message.send` が `operator.message` を生成 | text と `delivery` (`next` / `idle` / `interrupt`) を入力として渡す | 受理後は `SessionEventQueue`。UDS の `queued: true` は queue acceptance のみ |
 | operator → observer: `operator.input` | input binding が受理時に `SessionLogEvent` を記録 | 解決後の delivery と入力を operator-facing log / activity view に示す | observation であり、queue item の ID や dispatch receipt ではない |
 | operator → conductor: reconnect | `/reconnect` command が `operator.reconnect` を生成 | prompt を送らず reconnect 操作を要求する | queued request は event queue、進行中 lease / availability は lifecycle。結果は実行層が返す |
-| operator → conductor: recovery confirmation | operator が `/recovery continue` を実行 | 現在の未確定 attempt を確認し attention gate を解放する | lifecycle の `attentionAttemptId`。agent availability や失敗 input の内容・再送は変更しない |
+| operator → conductor: recovery 照会 | operator が `/recovery list` / `show` / `clear` を実行 | process 内に残る snapshot または保持 batch の内容・所在を確認する | 照会・clear は batch の配送、ack、破棄、gate 解除ではない |
 | conductor tool → conductor core: hold change | conductor の `set_dispatch_hold` tool が driver-local hold を変更する | hold の ON / OFF を通知し、hold 対象 event の buffer / flush を促す | `DispatchHoldState`。SessionLogEvent は観測であり state の正本ではない |
 | operator → session: shutdown | TTY `/close` / `/exit`、または UDS `operator.session.shutdown` | session shutdown mode を要求する | session の shutdown flags / signal。受付応答は shutdown の完了 receipt ではない |
 | conductor → operator: queue / selection observation | session logger が `operator.queue.changed`、`operator.dispatched`、`conductor.inbound` を発行 | UI queue refresh、operator message の dispatch 表示、send 前の trigger/source summary を伝える | いずれも観測。`operator.dispatched` / `conductor.inbound` は provider の受理・完了を示さない |
 | conductor → operator: send lifecycle | session logger が `conductor.send.started` / `conductor.send.progress` / `conductor.send` を発行 | 開始直前、tool progress、send result を観測可能にする | event stream は観測記録。queue / lifecycle state を置き換えず、`started` は成功を意味しない |
-| conductor → operator: reconnect lifecycle | reconnect adapter callback が `conductor.auth.reconnect` / `conductor.transport.reconnect` の attempt / succeeded / failed を発行 | `source` と reconnect 結果を伝える | availability の正本は lifecycle。成功 event は失敗 prompt の再送や attention の解除を意味しない |
-| conductor → operator: recovery attention | send settle 後に `harness.warning` を発行 | attempt / failure class と必要な確認操作を伝える。本文・raw error は通常 warning に含めない | snapshot 本文の正本は TTY の recovery inbox。warning は ack や復旧成功 receipt ではない |
+| conductor → operator: reconnect lifecycle | reconnect adapter callback が `conductor.auth.reconnect` / `conductor.transport.reconnect` の attempt / succeeded / failed を発行 | `source` と reconnect 結果を伝える | 接続状態の正本は lifecycle。成功 event 自体は復旧 send や配送完了を意味しない |
+| conductor → operator: recovery warning | send settle 後に `harness.warning` を発行 | attempt / failure class と復旧・照会情報を伝える。本文・raw error は通常 warning に含めない | snapshot 本文の正本は TTY の recovery inbox。warning は ack や復旧成功 receipt ではない |
 
 Core 間の abstract event identity は trace 上で受理項目を結び付けるために使えるが、現行 SessionEvent / UDS の安定 ID・再起動を跨ぐ ID として公開しない。各主体は自分の state を所有し、相手側の全 state を共有しない。以下の実行層による受け渡しを、両主体の core が直接一つの event stream を交換する実装とは見なさない。
 
@@ -220,14 +220,14 @@ operator-agent 自身の model handle に付く `ConductorDispatchLifecycle` は
 |---|---|---|
 | `stepHold` の2 gate と OR edge | `createOperatorDispatchQueue` が conversation / report hold と pending / held queue の唯一の process-local owner。queue が実 report の移動と同期通知を行う | `/resume-watch` は conversation gate だけを解除。手動 report gate は残る。release は配信完了ではない |
 | `selectPriority` の user / candidate 位置・理由 | `selectOperatorDispatchBatch` / queue が既存の候補構築、分岐別 filter / sort、実参照、ready latch、session FIFO、frozen retry と時計を持つ | runner は選択を受け reservation と `beginSend` を試す。選択は commit / 開始ではない。位置はその選択の配列内だけ |
-| lease と commit | lifecycle が lease / availability / attention、recovery inbox が reservation、watch pool が lock と durable pending / frozen batch / report ID・payload を所有。runner が順序と実行を担う | `retryWatchLock(commitBatch)` の成功を runner が受けた後、実参照・ID・payload を再検証し全 occurrence DTO を用意してから user provisional finish、marker / call へ進む。停止時は provisional rollback / release / `abortUnsent` を試みる。操作後にも `stopped` を返し得て、保存の成否と caller の観測は別 |
-| local marker と send 結果 | `markOperatorSendStarted` は matching non-inbox lease に start field と局所 observation を作り、runner が返却 effect の source を結果処理に使う。実行層が agent / Promise / stop race を所有 | marker は [開始 marker の節](#operator-agent-の開始-marker) のとおり実本体到達と原子的でない。結果が先なら settle、停止が先なら reservation release と confirmation を伴う `settleSend` を試み、遅れた結果で同 lease を再 settle / ack しない。外部効果は unknown |
+| lease と commit | lifecycle が lease / agent status / stop gate、recovery inbox が reservation、watch pool が lock と durable pending / frozen batch / report ID・payload を所有。runner が順序と実行を担う | `retryWatchLock(commitBatch)` の成功を runner が受けた後、実参照・ID・payload を再検証し全 occurrence DTO を用意してから user provisional finish、marker / call へ進む。停止時は provisional rollback / release / `abortUnsent` を試みる。操作後にも `stopped` を返し得て、保存の成否と caller の観測は別 |
+| local marker と send 結果 | `markOperatorSendStarted` は matching non-inbox lease に start field と局所 observation を作り、runner が返却 effect の source を結果処理に使う。実行層が agent / Promise / stop race を所有 | marker は [開始 marker の節](#operator-agent-の開始-marker) のとおり実本体到達と原子的でない。結果が先なら settle、停止が先なら reservation release と unknown 結果の `settleSend` を試み、遅れた結果で同 lease を再 settle / ack しない。外部効果は unknown |
 | send 完了 → ack | `retryOperatorWatchAcknowledgement` が `stepAck` の effect を解釈。watch pool が commit 時に捕捉した report ID で pending を lock 下で削除・保存し、queue の該当 report を discard | 初回を含め最大4回、失敗後5秒待って ack のみ retry。成功済み turn を再 send しない。ack は watch pending の保存処理であり Issue conductor の回答 receipt ではない |
 | report 未完了 → retry | runner は未完了の観測時に共有 clock で `retryReadyAt = now + 5_000` を一度決め、同じ絶対期限を `recordRetry` の保存と queue の `requeue` に渡す。選択・起床・refresh と再起動後も期限を使う | 保存待ちは加算せず、期限後も hold や他 batch で遅れうる。期限をまだ引き継がない独立 peer や保存前 crash は対象外。frozen ID / membership / payload を保持し、user は通常 queue に自動再送しない。保存中の stop の観測は実際の保存成功・未実行を確定しない |
 
 committed batch の DTO は filter / dedup せず、user と report の全 occurrence を 0 始まり position で表す。report は実 `conductorAgentId` と、あれば `reportId`（空文字も保持）を持ち、本文や実参照を DTO に複製しない。attempt はその lifecycle instance 内、position はその invocation 内の値であり、durable batch ID や Flow `EventId` ではない。実 ack は捕捉した有効な report ID を使用するため、DTO に optional / 空値を保持することとは別である。
 
-`requestStop` は signal / interrupt 等で send 抑止と `stopping` を発火する。stdin EOF と `/exit` の入力終了は `inputEnded` / wake の経路であり、stop signal と同一ではない。`/exit` は attention 中には追加で `requestStop` も行う。manual reconnect は `beginReconnect` / `settleReconnect`、automatic auth / transport reconnect は availability callback であり、成功だけでは attention の解除や失敗 prompt の再送にならない。reconnect の内部 close / resume と provider の処理は局所 core の対象外である。
+`requestStop` は signal / interrupt 等で send 抑止と `stopping` を発火する。stdin EOF と `/exit` の入力終了は `inputEnded` / wake の経路であり、stop signal と同一ではない。manual reconnect は `beginReconnect` / `settleReconnect`、automatic auth / transport reconnect は callback を使う。成功 callback 自体は送信や配送完了ではない。reconnect の内部 close / resume と provider の処理は局所 core の対象外である。
 
 ### operator-agent と Issue session の実 handoff
 

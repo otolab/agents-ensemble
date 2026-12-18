@@ -1,6 +1,14 @@
 # conductor 下部契約：有限 trace の再生とズレ
 
-**#1238 下部変更中:** 以下の TS / Lean 比較件数と attention / confirmation の射影は当時の記録で、現在の下部 Oracle と未変更の TS の一致を示さない。現在の Oracle は attention 初期値を写さず、旧 confirmation event を未対応とし、send の非完了を failed / unknown の候補に分ける。adapter / fixture の更新と再実行は TS 段階の課題。
+**#1238 移行中:** 以下の過去の比較件数と attention / confirmation の射影は現行の一致を示さない。固定下部の基点は `d9dd044626654e0b6f85aa8cf69b6c2b8926db7b`。manifest は元の TS 凍結開始 commit を履歴として残し、現作業ツリーの reducer 4ファイルと adapter 3ファイルの hash を別途 pin する。固定下部・ADR の差分はなく、hash の一致は Lean / TS の振る舞いの一致を意味しない。
+
+【#1238 比較の途中結果と限界】正規 runner は21テスト成功。移行済み fixture 106段の局所射影は equal 94 / different 0 / unsupported 4 / unmapped 8。一方、保存された**旧 TS snapshot は106段すべて different** で、期待値の移行・原因分類は未完了。snapshot を取り直して一致を作ってはいない。旧 fixture の confirmation 入力は reconnect 入力へ変更しており、同じ段の旧 snapshot を新しい動作の仕様とは扱えない。equal は確認済みの production 全体の正しさを意味せず、旧 snapshot の差が全て契約移行によるとも断定しない。
+
+比較の入力は同一 fixture の初期状態・イベントで、期待側は固定 Lean 下部を独立に実行し、TS 側は現行 reducer の結果を別に射影する。TS の旧 snapshot は別軸の履歴観測で、期待契約の独立した根拠ではない。fixture の reconnect 変更、結果分類と effect 順序の対応、hold の未対応明示、旧 budget の scoped ledger 初期化を行った。
+
+`budget-multiple-gates-pending-discard` の初期 active attempt は generation を記録していない。固定 Lean の `Attempt.generation` は旧 snapshot で `none`、一方 TS adapter は `generation: 0` を補って空 ledger の既定値 0 と一致させる。これは仮定であり、旧 attempt が現在世代である証拠ではない。製品の `generation` は adapter 専用ではない。空 ledger の未登録値 0 を初期値として使い、normal batch の選択で対象世代を進め、send 開始時の世代を invocation・reconnect・matching interrupt と照合する。`inbox-budget-migration.test.ts` は normal の選択後世代 1、stale 世代拒否、matching の計上除外と保持を検査するが、これらは旧 snapshot の active attempt に 0 を補う根拠ではない。固定 Lean adapter はその attempt の invoked（3段）を unsupported、後続を unmapped とする。`budget-ack-clear-reasons` の5段も同じ制約で unsupported。固定 adapter の初期化で generation を指定できず、元の初期 active attempt → invocation → discard の同一 trace はそのまま比較できない。比較可能な別段へ移した budget 変異検査は、その区別を置き換えた証拠ではない。hold buffer の2箇所も unsupported で、後続は unmapped。
+
+旧 snapshot 差の代表例は、`send-lease-and-rejected-second-send` 1段では `agentAvailable` と confirmation field の除去、`agentStatus` と ledger の追加という shape の差。`failure-and-stale-reconnect` 5段は旧 matching confirmation の snapshot が空 effect だが、変更後の入力は reconnect 要求で `startReconnect` が出るため、異なる操作の比較。`budget-threshold-prefix-and-resend` 3段は旧 snapshot の dispatched のみと異なり、現 TS は threshold 到達時に retryExhausted gate と notify も出す意味差で、固定 Lean `.invoked` の charge / notice と対応する。局所一致を超える影響や他の差の分類は別途確認する。テストの固定 snapshot 検査は行数のみを検査し、意味差は report に出す設計。mutation と protocol の負例は検出感度を検査するが、21 pass は 106段の一致を assert しない。generation の妥当性と失った区別、旧 snapshot との差の分類は残件であり、件数だけで完了としない。
 
 [Issue #899 の方針](https://github.com/otolab/agents-ensemble/issues/899#issuecomment-7332034767)に従い、期待する境界と TS の観測を、既存 `Packages` 下部契約が実際に計算できる射影と分けて記録する。対象契約に記述がないことは、Lean 言語で記述できないことを意味しない。この文書と fixture は契約の変更や新しい裁定ではない。
 

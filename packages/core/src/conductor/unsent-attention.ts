@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 /** Metadata only: the invalid references must never be serialized or logged. */
 export interface UnsentAttentionSummary {
   id: string;
-  attemptId: string;
+  /** Present only if a send lease was actually accepted. */
+  attemptId?: string;
   workflow: 'issue' | 'operator';
   reason: 'invalid-boundary-before-send' | 'pre-send-check-or-callback-failed' | 'watch-commit-uncertain-before-send';
   outcome: 'not-sent';
@@ -17,7 +18,7 @@ export interface UnsentAttentionSummary {
 const retained = new Map<string, { summary: UnsentAttentionSummary; references: readonly unknown[]; inputTexts: readonly string[] }>();
 
 export function retainUnsentAttention(input: {
-  attemptId: string;
+  attemptId?: string;
   workflow: 'issue' | 'operator';
   references: readonly unknown[];
   inputTexts: readonly string[];
@@ -26,7 +27,7 @@ export function retainUnsentAttention(input: {
 }): UnsentAttentionSummary {
   const summary: UnsentAttentionSummary = {
     id: `unsent-${randomUUID()}`,
-    attemptId: input.attemptId,
+    ...(input.attemptId !== undefined ? { attemptId: input.attemptId } : {}),
     workflow: input.workflow,
     reason: input.reason ?? 'pre-send-check-or-callback-failed',
     outcome: 'not-sent',

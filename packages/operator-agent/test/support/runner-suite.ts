@@ -1,6 +1,6 @@
 import { resolveEnsemblePaths } from '@agents-ensemble/core';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { waitForNotification } from './wait.js';
@@ -26,7 +26,9 @@ let repoRoot = '';
   let originalNoColorEnv: string | undefined;
 
   beforeEach(async () => {
-    repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-operator-agent-'));
+    // Keep fixture expectations absolute even when a short relative TMPDIR is
+    // needed for Unix socket paths in the worktree.
+    repoRoot = resolve(await mkdtemp(join(tmpdir(), 'ensemble-operator-agent-')));
     vi.stubEnv('HOME', repoRoot);
     originalUserRootEnv = process.env.ENSEMBLE_USER_ROOT;
     vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, '.ensemble'));
