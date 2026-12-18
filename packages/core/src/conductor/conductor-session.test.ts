@@ -3130,10 +3130,13 @@ describe('runConductorSession resume / shutdown', () => {
             conductorBackend: backend,
             issueUrl: TEST_ISSUE.url,
             repoRoot,
-            profile,
+            profile: { ...profile, workers: [] },
+            cursorBootstrapComplete: true,
+            resumeNotices: [{ source: 'harness', observedAt: 42, message: 'previous difference' }],
             openQuestions: [],
             sequence: 0,
-            workers: {},
+            // Observed after activation, before backend resume fails.
+            workers: { missing: { acpSessionId: 'prior-worker' } },
             mcpConfigDigest: computeMcpConfigDigest({}),
             ensembleConfigDigest:
               computeEnsembleConfigDigest(ensembleConfig),
@@ -3199,6 +3202,13 @@ describe('runConductorSession resume / shutdown', () => {
         expect(restoredResumeStore).toMatchObject({
           lifecycle: 'closed',
           harnessPhase: 'close',
+          profile: { ...profile, workers: [] },
+          resumeNotices: expect.arrayContaining([
+            { source: 'harness', observedAt: 42, message: 'previous difference' },
+            expect.objectContaining({ source: 'harness', message: expect.stringContaining('team profile') }),
+            expect.objectContaining({ source: 'harness', message: expect.stringContaining('worker「missing」') }),
+          ]),
+          workers: { missing: { acpSessionId: 'prior-worker' } },
         });
       }
     },
@@ -3368,11 +3378,12 @@ describe('runConductorSession resume / shutdown', () => {
         profile,
         openQuestions: [],
         sequence: 0,
-        workers: {},
         mcpConfigDigest: computeMcpConfigDigest({}),
         ensembleConfigDigestScheme: 'resume-feasibility',
         ensembleConfigDigest:
           computeResumeFeasibilityConfigDigest(ensembleConfig),
+        resumeNotices: [{ source: 'harness', observedAt: 42, message: 'previous observation' }],
+        workers: { missing: { acpSessionId: 'old-worker' } },
         lifecycle: 'closed',
         harnessPhase: 'close',
         updatedAt: 1,
@@ -3481,11 +3492,44 @@ describe('runConductorSession resume / shutdown', () => {
         ensembleConfigDigestScheme: 'resume-feasibility',
         ensembleConfigDigest:
           computeResumeFeasibilityConfigDigest(ensembleConfig),
+        resumeNotices: expect.arrayContaining([
+          { source: 'harness', observedAt: 42, message: 'previous observation' },
+          expect.objectContaining({ message: expect.stringContaining('worker「missing」') }),
+        ]),
       });
       expect(process.listeners('SIGINT')).toEqual(signalListenersBefore.sigint);
       expect(process.listeners('SIGTERM')).toEqual(signalListenersBefore.sigterm);
     },
   );
+
+  it('keeps the old comparison baseline when the first resume activation save fails', async () => {
+    const agentId = 'resume-activation-write-failure';
+    const path = sessionResumeStorePath({ repoRoot, conductorAgentId: agentId });
+    const savedProfile = { conductor: { backend: 'cursor' as const }, workers: [] };
+    const original = {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      conductorBackend: 'cursor' as const, issueUrl: TEST_ISSUE.url, repoRoot,
+      profile: savedProfile, openQuestions: [], sequence: 0, workers: {},
+      lifecycle: 'closed' as const, harnessPhase: 'close' as const, updatedAt: 1,
+      resumeNotices: [{ source: 'harness' as const, observedAt: 42, message: 'prior observation' }],
+    };
+    await saveSessionResumeStore(path, original);
+    const before = await readFile(path, 'utf8');
+    const actualSave = sessionResumeStoreModule.saveSessionResumeStore;
+    vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore').mockImplementation(async (target, snapshot, owner, lease) => {
+      if (target === path && snapshot.lifecycle === 'unknown') throw new Error('activation save failed');
+      return actualSave(target, snapshot, owner, lease);
+    });
+    await expect(runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, resumeAgentId: agentId,
+      profile: { ...savedProfile, workers: [{ name: 'implementer', kind: 'implementer' }] },
+      conductorAgentFactory: { create: mockCreate, resume: mockResume },
+      permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
+    })).rejects.toThrow('activation save failed');
+    expect(await readFile(path, 'utf8')).toBe(before);
+    expect(mockResume).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])(
     'returns resolved worker and conductor models with lazyWorkers=%s',
@@ -11870,9 +11914,12 @@ process.stdin.on('data', chunk => {
     await runGit(['config', 'user.name', 'test'], repoRoot);
     await runGit(['commit', '--allow-empty', '-m', 'init'], repoRoot);
     const original = await worktreeModule.createWorkerWorktree(repoRoot, TEST_ISSUE);
-    await runGit(['switch', '-c', 'other-session'], original.path);
-    const recovery = await worktreeModule.resolveWorkerWorkspace(repoRoot, TEST_ISSUE, 'isolated', { resume: true });
-    expect(recovery.path).toContain('issue-1-resume-');
+    const recoveryPath = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'other-session', recoveryPath, 'HEAD'], repoRoot);
+    const recovery = await worktreeModule.resolveWorkerWorkspace(repoRoot, TEST_ISSUE, 'isolated', {
+      resume: true, savedWorkerCwds: [recoveryPath],
+    });
+    expect(recovery.path).toBe(recoveryPath);
     mockSend.mockResolvedValue({ runId: 'run-1', status: 'finished', result: 'done' });
     let operatorApi: OperatorInputBindingApi | undefined;
     const onPostLoopWait = vi.fn();

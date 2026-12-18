@@ -148,6 +148,8 @@ TTY + Ink 時は harness / observation イベントを **stderr に書かず**�
 
 resume 用の harness 状態は SessionResumeStore と open question YAML に保存します。open question の正本は canonical slug 配下の YAML で、同じ canonical SessionResumeStore JSON にも `openQuestions` / `sequence` を保存します。YAML がまだない場合は JSON 内の snapshot から復元して YAML を作成します。既存 YAML の読み取り・schema 検証に失敗した場合は resume を止め、JSON 内の古い可能性がある snapshot に切り替えません。operator 向け statusLine は別の session-state YAML に保存します。終了 JSON の `agentId` は参照用コピーです。
 
+resume 時に観測した差異は、出自・観測時刻とともに SessionResumeStore の `resumeNotices` に保存します。同じ内容を別の resume で再観測したときも、それぞれの時刻を残します。最初の activation 保存に到達せず起動が失敗した場合は旧比較基準を変更しませんが、その前の新観測が保存されたとも conductor に届いたとも扱えません。保存の成否が不明な場合も、保存や配送の成功は保証しません。保存した通知は通常選択された次の conductor 入力に添付し、通知だけの turn は作りません。入力には今回の worktree 差異を先に、残りは今回の観測・直近の記録の順で最大50件、約16,000文字まで添付します。省略件数と完全な記録の保存 path を示し、長い個別 record は省略文字数を示して抜粋します。Store の記録自体はこの上限で削除しません。入力機会がなければ通知は待機し、送信結果が不明なら受領とはみなしません。後の resume でも再送されるため重複し得ます。
+
 CLI の JSON 形状は `packages/cli/src/format-session-summary.ts` が定義（e2e 互換）。`--summary-format` / `--include-full-response-text` で終了出力を制御する。
 
 ---
@@ -487,7 +489,7 @@ Store 選択後の関連データは、種類ごとに次の順で読みます�
 
 legacy location に残る session data は読み取り対象にせず、runtime resume 時に copy もしません。既存 source は変更・削除・rename しません。
 
-`<repoRoot>/.ensemble/sessions/` と `<repoRoot>/.ensemble/pi/sessions/` は Issue-session data の runtime read fallback ではありません。列挙 checkout に残る Issue session data / watch state は、利用者が明示的に実行する copy-only migration で調査・保全します。Issue 用 Git worktree は clone ごとの `<repoRoot>/.ensemble/worktrees/issue-N` を使います。現在 clone に resume 対象 worktree がない場合は警告して、安全な branch/base から再生成を試みます。使用中 branch や占有 directory を移動・削除・reset・上書きせず、安全な path / branch を確保できない場合は理由を示して失敗します。配置判断の詳細は [ADR 0044](adr/0044-user-scoped-runtime-storage.md) を参照してください。
+`<repoRoot>/.ensemble/sessions/` と `<repoRoot>/.ensemble/pi/sessions/` は Issue-session data の runtime read fallback ではありません。列挙 checkout に残る Issue session data / watch state は、利用者が明示的に実行する copy-only migration で調査・保全します。Issue 用 Git worktree は clone ごとの `<repoRoot>/.ensemble/worktrees/issue-N` を使います。resume では、元 worktree が利用可能なら branch が想定と異なる場合や detached HEAD でも確認のうえ再利用し、現在の branch・ファイルを戻しません。保存されていた過去の branch は不明なため、想定 branch との差を過去からの変更と断定せず conductor に知らせます。一意の保存済み復旧 cwd が確認できる場合も再利用します。現在 clone に resume 対象 worktree がない場合は警告して、安全な branch/base から従来の再生成を試みます。元 worktree の消失・置換や別 clone への移行について、元の local 変更や履歴の復旧は保証しません。使用中 branch や占有 directory を移動・削除・reset・上書きせず、安全な path / branch を確保できない場合は理由を示して失敗します。配置判断の詳細は [ADR 0044](adr/0044-user-scoped-runtime-storage.md) を参照してください。
 
 新規 Issue session と resume 後の SessionResumeStore / YAML / tool-call history / Pi transcript の flush は slug 側だけに行います。operator-agent の session list も user root の canonical slug Store だけを列挙し、profile include と `--repo-filter` で絞り込みます。session list tool は `limit` / `cursor` / `nextCursor` を返すため、上限で黙って結果を切りません。Pi operator resource は共通 user root と明示 profile root に限り、Pi transcript は conversation ID ごとです。
 

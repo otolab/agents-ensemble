@@ -158,6 +158,181 @@ describe('createWorkerWorktree', () => {
     warnSpy.mockRestore();
   });
 
+  it('reuses a switched or detached worktree repeatedly without creating paths or branches', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/47');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    await writeFile(join(original.path, 'keep.txt'), 'local changes\n');
+    await runGit(['switch', '-c', 'issue-47-followup'], original.path);
+    const worktreesBefore = await listWorktrees(repoRoot);
+    const branchesBefore = await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot);
+    const notices: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+        resume: true, onNotice: (message) => notices.push(message),
+      })).toMatchObject({ path: original.path, branch: 'issue-47-followup' });
+    }
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toContain('branch issue-47-followup');
+    expect(notices[0]).toContain('変わった可能性');
+    expect(await listWorktrees(repoRoot)).toEqual(worktreesBefore);
+    expect(await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot)).toEqual(branchesBefore);
+    expect(await readFile(join(original.path, 'keep.txt'), 'utf8')).toBe('local changes\n');
+
+    await runGit(['switch', '--detach'], original.path);
+    const detachedWorktrees = await listWorktrees(repoRoot);
+    notices.length = 0;
+    for (let i = 0; i < 2; i++) {
+      expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+        resume: true, onNotice: (message) => notices.push(message),
+      })).toMatchObject({ path: original.path, branch: 'detached' });
+    }
+    expect(notices).toHaveLength(2);
+    expect(notices.every((message) => message.includes('detached HEAD'))).toBe(true);
+    expect(await listWorktrees(repoRoot)).toEqual(detachedWorktrees);
+    expect(await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot)).toEqual(branchesBefore);
+    expect(await readFile(join(original.path, 'keep.txt'), 'utf8')).toBe('local changes\n');
+  });
+
+  it('prefers the unique saved recovery cwd over an existing fixed worktree', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/48');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    const recovery = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'recovery-48', recovery, 'HEAD'], repoRoot);
+    const notices: string[] = [];
+    const before = await listWorktrees(repoRoot);
+    const branches = await runGit(['branch', '--list'], repoRoot);
+    for (let i = 0; i < 2; i++) {
+      expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+        resume: true, savedWorkerCwds: [recovery, recovery],
+        onNotice: (message) => notices.push(message),
+      })).toMatchObject({ path: recovery, branch: 'recovery-48' });
+    }
+    expect(notices.every((message) => message.includes('branch recovery-48'))).toBe(true);
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+    expect(await runGit(['branch', '--list'], repoRoot)).toEqual(branches);
+  });
+
+  it('ignores saved paths for other Issues, unregistered or missing directories, and repo root', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/49');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    const other = await createWorkerWorktree(repoRoot, parseIssueUrl('https://github.com/org/repo/issues/50'));
+    const unregistered = `${original.path}-resume-0123abcd`;
+    await mkdir(unregistered);
+    const missing = `${original.path}-resume-deadbeef`;
+    const outside = join(repoRoot, 'issue-49-resume-abcdef12');
+    await runGit(['worktree', 'add', '-b', 'outside-49', outside, 'HEAD'], repoRoot);
+    const before = await listWorktrees(repoRoot);
+    expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true,
+      savedWorkerCwds: [repoRoot, other.path, unregistered, missing, outside, 'relative'],
+    })).toMatchObject({ path: original.path, branch: original.branch });
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+  });
+
+  it('rejects conflicting saved worktree candidates without altering either worktree', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/51');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    const recovery = `${original.path}-resume-deadbeef`;
+    await runGit(['worktree', 'add', '-b', 'recovery-51', recovery, 'HEAD'], repoRoot);
+    const before = await listWorktrees(repoRoot);
+    const branches = await runGit(['branch', '--list'], repoRoot);
+    const notices: string[] = [];
+    await expect(resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [original.path, recovery],
+      onNotice: (message) => notices.push(message),
+    })).rejects.toThrow('保存済み worktree 候補が複数');
+    expect(notices[0]).toContain('候補が複数');
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+    expect(await runGit(['branch', '--list'], repoRoot)).toEqual(branches);
+  });
+
+  it('does not normalize a saved recovery cwd into a different Pi load identity', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/56');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    const recovery = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'recovery-56', recovery, 'HEAD'], repoRoot);
+    const before = await listWorktrees(repoRoot);
+    expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [`${recovery}/`],
+    })).toMatchObject({ path: original.path, branch: workerBranchName(issue) });
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+  });
+
+  it('keeps the legacy fixed-path reuse when a saved recovery candidate fails Git validation', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/52');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    const recovery = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'recovery-52', recovery, 'HEAD'], repoRoot);
+    await writeFile(join(recovery, 'keep.txt'), 'saved data\n');
+    await writeFile(join(recovery, '.git'), 'gitdir: /nonexistent/invalid-git-dir\n');
+    const before = await listWorktrees(repoRoot);
+    const branches = await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot);
+    expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [recovery],
+    })).toMatchObject({ path: original.path, branch: workerBranchName(issue) });
+    expect(await readFile(join(recovery, 'keep.txt'), 'utf8')).toBe('saved data\n');
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+    expect(await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot)).toEqual(branches);
+  });
+
+  it.each([false, true])('preserves the old fixed-path and matching-branch decision even if Git validation fails (saved cwd=%s)', async (saved) => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/53');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    await writeFile(join(original.path, '.git'), 'gitdir: /nonexistent/invalid-git-dir\n');
+    const before = await listWorktrees(repoRoot);
+    const branches = await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot);
+    expect(await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, ...(saved ? { savedWorkerCwds: [original.path] } : {}),
+    })).toMatchObject({ path: original.path, branch: original.branch });
+    expect(await listWorktrees(repoRoot)).toEqual(before);
+    expect(await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot)).toEqual(branches);
+  });
+
+  it('does not newly reuse a switched path whose .git points at another worktree in the same clone', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/54');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    await runGit(['switch', '-c', 'followup-54'], original.path);
+    await writeFile(join(original.path, 'keep.txt'), 'do not modify\n');
+    const other = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'other-54', other, 'HEAD'], repoRoot);
+    await writeFile(join(original.path, '.git'), await readFile(join(other, '.git'), 'utf8'));
+    const notices: string[] = [];
+    const recovered = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [original.path], onNotice: (message) => notices.push(message),
+    });
+    // Before this change, an occupied fixed path on a different branch went to
+    // the existing recovery fallback. That behavior remains intentionally unchanged.
+    expect(recovered.path).not.toBe(original.path);
+    expect(recovered.path).not.toBe(other);
+    expect(recovered.branch).toBe(workerBranchName(issue));
+    expect(await readFile(join(original.path, 'keep.txt'), 'utf8')).toBe('do not modify\n');
+    expect(await readFile(join(original.path, '.git'), 'utf8')).toBe(await readFile(join(other, '.git'), 'utf8'));
+    expect(notices).toEqual(expect.arrayContaining([expect.stringContaining('従来の復旧経路')]));
+  });
+
+  it('does not newly reuse a switched path backed by a different Git common directory', async () => {
+    const issue = parseIssueUrl('https://github.com/org/repo/issues/55');
+    const original = await createWorkerWorktree(repoRoot, issue);
+    await runGit(['switch', '-c', 'followup-55'], original.path);
+    await writeFile(join(original.path, 'keep.txt'), 'local data\n');
+    const foreignRepo = join(repoRoot, 'foreign-repo');
+    const foreignWorktree = join(repoRoot, 'foreign-worktree');
+    await mkdir(foreignRepo);
+    await runGit(['init'], foreignRepo);
+    await runGit(['config', 'user.name', 'test'], foreignRepo);
+    await runGit(['config', 'user.email', 'test@example.com'], foreignRepo);
+    await runGit(['commit', '--allow-empty', '-m', 'foreign'], foreignRepo);
+    await runGit(['worktree', 'add', '-b', 'foreign', foreignWorktree, 'HEAD'], foreignRepo);
+    await writeFile(join(original.path, '.git'), await readFile(join(foreignWorktree, '.git'), 'utf8'));
+    const recovered = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [original.path],
+    });
+    expect(recovered.path).not.toBe(original.path);
+    expect(recovered.branch).toBe(workerBranchName(issue));
+    expect(await readFile(join(original.path, 'keep.txt'), 'utf8')).toBe('local data\n');
+    expect(await readFile(join(original.path, '.git'), 'utf8')).toBe(await readFile(join(foreignWorktree, '.git'), 'utf8'));
+  });
+
   it('warns and recreates a missing resume worktree from the current clone base', async () => {
     const issue = parseIssueUrl('https://github.com/org/repo/issues/43');
     const notices: string[] = [];
@@ -351,9 +526,12 @@ describe('removeWorkerWorktree', () => {
   it('removes the resume worktree while preserving the default worktree', async () => {
     const issue = parseIssueUrl('https://github.com/org/repo/issues/24');
     const original = await createWorkerWorktree(repoRoot, issue);
-    await runGit(['switch', '-c', 'other-session'], original.path);
-    const recovery = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', { resume: true });
-    expect(recovery.path).toContain('issue-24-resume-');
+    const recoveryPath = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'other-session', recoveryPath, 'HEAD'], repoRoot);
+    const recovery = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [recoveryPath],
+    });
+    expect(recovery.path).toBe(recoveryPath);
     expect(await removeWorkerWorktree(repoRoot, recovery.path)).toMatchObject({ status: 'removed' });
     const listed = await listWorktrees(repoRoot);
     expect(await resolveWorkerWorktree(repoRoot, issue)).toBeDefined();
@@ -376,8 +554,11 @@ describe('removeWorkerWorktree', () => {
   it('preserves a dirty resume worktree', async () => {
     const issue = parseIssueUrl('https://github.com/org/repo/issues/26');
     const original = await createWorkerWorktree(repoRoot, issue);
-    await runGit(['switch', '-c', 'other-session'], original.path);
-    const recovery = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', { resume: true });
+    const recoveryPath = `${original.path}-resume-0123abcd`;
+    await runGit(['worktree', 'add', '-b', 'other-session', recoveryPath, 'HEAD'], repoRoot);
+    const recovery = await resolveWorkerWorkspace(repoRoot, issue, 'isolated', {
+      resume: true, savedWorkerCwds: [recoveryPath],
+    });
     await writeFile(join(recovery.path, 'dirty.txt'), 'dirty\n');
     expect(await removeWorkerWorktree(repoRoot, recovery.path)).toMatchObject({ status: 'skipped_dirty', path: recovery.path });
     expect(await readFile(join(recovery.path, 'dirty.txt'), 'utf8')).toBe('dirty\n');

@@ -6,6 +6,8 @@ import type { OpenQuestionRegistry } from '../escalation/open-question.js';
 import type { PermissionPipeline } from '../permission/permission-pipeline.js';
 import type { WorkerFailureRecord } from '../runtime/types.js';
 import type { WorkerSession } from '../runtime/worker-session.js';
+import type { ResumeNotice } from '../session/session-resume-store.js';
+import { formatResumeNoticeInput } from './resume-notice-input.js';
 import type { ConductorSendResult } from './conductor-agent.js';
 import {
   ConductorDispatchLifecycle,
@@ -172,6 +174,11 @@ export interface ConductorSessionDriverOptions {
   continueAfterIssueLoopStop?: boolean;
   /** 自律ループ停止相当の状態へ入ったときに post-loop UX を通知する。 */
   onIssueLoopStop?: () => void;
+  /** Retained harness observations, attached only to selected resume inputs. */
+  resumeNotices?: readonly ResumeNotice[];
+  currentResumeNotices?: ReadonlySet<ResumeNotice>;
+  importantResumeNotices?: ReadonlySet<ResumeNotice>;
+  resumeNoticeStorePath?: string;
   /** 既存の conductor 会話を再開するときは初回 `agent.send`（system + ブリーフィング）を省略する。 */
   skipInitialSend?: boolean;
   /** `skipInitialSend` 時に引き継ぐ Driver 状態。 */
@@ -251,6 +258,9 @@ export async function runConductorSessionDriver(
   };
   // Pending reflection belongs to this driver execution, not the persisted session.
   let reflectionPending = false;
+  // This suppresses repeated attachment in this process after a completed
+  // prompt, not a claim of durable delivery or a change to the stored records.
+  let resumeNoticesPromptCompleted = false;
   const reachedReflectionBoundary = (before: number, after: number): boolean =>
     options.reflection !== undefined && after > before && after % options.reflection.intervalTurns === 0;
   let dispatchBatchState: DispatchBatchState = {};
@@ -922,9 +932,19 @@ export async function runConductorSessionDriver(
     const replayNotice = lease.replayNotice
       ? `\n\n## 再接続後の復旧（harness）\n\n先行 attempt ${lease.replayNotice.previousAttemptId} の送信結果は${lease.replayNotice.reason === 'reconnectFailed' ? '失敗' : '不明'}です。同じ batch を復旧送信しています。`
       : '';
+    const includedResumeNotices = options.skipInitialSend === true &&
+      !resumeNoticesPromptCompleted && (options.resumeNotices?.length ?? 0) > 0;
+    const resumeNoticeText = includedResumeNotices
+      ? formatResumeNoticeInput({
+          notices: options.resumeNotices!,
+          currentNotices: options.currentResumeNotices,
+          importantNotices: options.importantResumeNotices,
+          storePath: options.resumeNoticeStorePath,
+        })
+      : '';
     const inbound = reflectionPending && options.reflection
-      ? `${eventMessage}${replayNotice}\n\n## 振り返り（harness）\n\n${options.reflection.message}`
-      : `${eventMessage}${replayNotice}`;
+      ? `${eventMessage}${replayNotice}${resumeNoticeText}\n\n## 振り返り（harness）\n\n${options.reflection.message}`
+      : `${eventMessage}${replayNotice}${resumeNoticeText}`;
     const restoreCursorBootstrap = isCursorBootstrapPending();
     const message = restoreCursorBootstrap
       ? `${options.initialPrompt}\n\n## 今回のセッションイベント\n\n${inbound}`
@@ -1025,6 +1045,9 @@ export async function runConductorSessionDriver(
         return result;
       }
       lifecycle.markBatchInvoked(lease);
+      if (includedResumeNotices && result.status === 'finished' && result.promptCompleted === true) {
+        resumeNoticesPromptCompleted = true;
+      }
       const matchedInterrupt = result.status === 'cancelled' && await lifecycle.matchesInterrupt(lease);
       if (sendAbandoned) return result;
       let payloadInvalid = false;

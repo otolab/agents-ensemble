@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir } from 'node:fs/promises';
-import { realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { IssueRef } from '../issue/issue-ref.js';
 import { runGit } from '../git/run-git.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
@@ -20,6 +19,8 @@ export interface WorktreeRef {
 export interface ResolveWorkerWorkspaceOptions {
   /** Resume resolves or safely recreates this clone's Issue worktree. */
   resume?: boolean;
+  /** Saved cwd values for workers that used the shared Issue worktree. */
+  savedWorkerCwds?: readonly string[];
   onNotice?: (message: string) => void;
 }
 
@@ -81,18 +82,78 @@ async function resolveWorkerWorktreeForResume(
   options: ResolveWorkerWorkspaceOptions,
 ): Promise<WorktreeRef> {
   const expectedBranch = workerBranchName(issue);
-  const existing = await resolveWorkerWorktree(repoRoot, issue);
-  if (existing?.branch === expectedBranch) return existing;
-
   const expectedPath = resolve(workerWorktreePath(repoRoot, issue));
   const issueWorktreeDir = resolveEnsemblePaths({ repoRoot }).worktreesDir;
+  const listed = await listWorktrees(repoRoot);
+  const candidates = new Map<string, ListedWorktree>();
+  for (const cwd of options.savedWorkerCwds ?? []) {
+    if (!isAbsolute(cwd)) continue;
+    const path = resolve(cwd);
+    // Pi's map uses the saved cwd spelling as identity. Do not normalize it
+    // into a different load cwd when adding a new reuse candidate.
+    if (path !== cwd) continue;
+    const name = basename(path);
+    const expectedName = `issue-${issue.number}`;
+    if (
+      name !== expectedName &&
+      !new RegExp(`^${expectedName}-resume-[0-9a-f]{8}$`, 'u').test(name)
+    ) continue;
+    if (
+      !(await pathsEqual(dirname(path), issueWorktreeDir)) ||
+      await pathsEqual(path, repoRoot)
+    ) continue;
+    for (const entry of listed) {
+      if (await isSameRegisteredPath(entry.path, path) &&
+          await isUsableRegisteredWorktree(repoRoot, path, entry)) {
+        candidates.set(path, entry);
+        break;
+      }
+    }
+  }
+  if (candidates.size > 1) {
+    throw new Error(
+      `Issue #${issue.number} の保存済み worktree 候補が複数あります: ${[...candidates.keys()].join(', ')}。自動選択せず、既存の path・worktree・branch を保持します。`,
+    );
+  }
+  const candidate = candidates.entries().next().value;
+  let legacyExisting: WorktreeRef | undefined;
+  for (const entry of listed) {
+    if (await pathsEqual(entry.path, expectedPath)) {
+      legacyExisting = { path: expectedPath, branch: entry.branch, issue };
+      break;
+    }
+  }
+  // Preserve the old fixed-path + expected-branch selection even if an added
+  // candidate fails the stronger checks. The legacy path is not revalidated.
+  let existing: WorktreeRef | undefined = candidate
+    ? { path: candidate[0], branch: candidate[1].branch, issue }
+    : legacyExisting?.branch === expectedBranch ? legacyExisting : undefined;
+  if (!existing && legacyExisting) {
+    for (const entry of listed) {
+      if (await isSameRegisteredPath(entry.path, expectedPath) &&
+          await isUsableRegisteredWorktree(repoRoot, expectedPath, entry)) {
+        existing = legacyExisting;
+        break;
+      }
+    }
+  }
+  if (existing) {
+    if (existing.branch !== expectedBranch) {
+      const current = existing.branch === 'detached'
+        ? 'detached HEAD'
+        : `branch ${existing.branch}`;
+      options.onNotice?.(
+        `Issue #${issue.number} の worktree ${existing.path} は現在 ${current} です。想定 branch ${expectedBranch} から変わった可能性があります。既存 worktree をそのまま使用します。`,
+      );
+    }
+    return existing;
+  }
+
   options.onNotice?.(
-    existing
-      ? `保存済みの resume path ${expectedPath} は branch ${existing.branch} に接続されており、対象 Issue の branch ${expectedBranch} ではありません。既存 worktree はそのまま残し、別の workspace を探します。`
+    legacyExisting
+      ? `保存済みの resume path ${expectedPath} は branch ${legacyExisting.branch} に接続されていますが、新しい再利用条件を確認できませんでした。従来の復旧経路を使用します。既存 worktree はそのまま残します。`
       : `この clone に Issue #${issue.number} の resume worktree ${expectedPath} がありません。${expectedBranch} または通常の base branch から安全な再生成を試みます。SessionResumeStore に保存時の commit SHA がないため、以前の worktree にだけある local commit / 未コミット変更は照合・復元できません。`,
   );
-
-  const listed = await listWorktrees(repoRoot);
   const expectedBranchAttached = listed.some(
     (worktree) => worktree.branch === expectedBranch,
   );
@@ -168,6 +229,42 @@ async function resolveWorkerWorktreeForResume(
     `Issue #${issue.number} の resume worktree を ${path}、branch ${recoveryBranch} に再生成しました。既存の directory・worktree・branch は変更していません。`,
   );
   return result;
+}
+
+/** Compare the registered leaf without following a replacement symlink. */
+async function isSameRegisteredPath(registered: string, candidate: string): Promise<boolean> {
+  return basename(registered) === basename(candidate) &&
+    await pathsEqual(dirname(registered), dirname(candidate));
+}
+
+/** Stronger checks apply only to newly added resume selections. */
+async function isUsableRegisteredWorktree(
+  repoRoot: string,
+  path: string,
+  entry: ListedWorktree,
+): Promise<boolean> {
+  try {
+    if (!(await isSameRegisteredPath(entry.path, path))) return false;
+    // A linked worktree has a directory and a .git file, not a replacement
+    // symlink or another repository rooted at the registered pathname.
+    if (!(await lstat(path)).isDirectory() || !(await lstat(join(path, '.git'))).isFile()) return false;
+    const [root, common, repoCommon, gitDir] = await Promise.all([
+      runGit(['rev-parse', '--show-toplevel'], path),
+      runGit(['rev-parse', '--git-common-dir'], path),
+      runGit(['rev-parse', '--git-common-dir'], repoRoot),
+      runGit(['rev-parse', '--absolute-git-dir'], path),
+    ]);
+    const output = (value: string) => value.replace(/\r?\n$/u, '');
+    if (!(await pathsEqual(output(root.stdout), path)) ||
+        !(await pathsEqual(resolve(path, output(common.stdout)), resolve(repoRoot, output(repoCommon.stdout))))) return false;
+    // The administrative gitdir must point back to this registered .git file,
+    // not to a different worktree in the same clone.
+    const backLink = (await readFile(join(output(gitDir.stdout), 'gitdir'), 'utf8')).replace(/\r?\n$/u, '');
+    return await pathsEqual(resolve(output(gitDir.stdout), backLink), join(path, '.git'));
+  } catch {
+    // Failed candidate evaluation cannot create a new stop for legacy paths.
+    return false;
+  }
 }
 
 async function resolveAvailableResumePath(input: {

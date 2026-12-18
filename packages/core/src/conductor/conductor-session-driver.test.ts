@@ -160,6 +160,155 @@ describe('runConductorSessionDriver', () => {
     mockCreate.mockReset();
   });
 
+  it('attaches retained resume observations to the first selected input without changing its source', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'continue work', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const onConductorInbound = vi.fn();
+    const notices = [{ source: 'harness' as const, observedAt: 123, message: 'branch may have changed' }];
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: notices, onConductorInbound });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).toContain('continue work');
+    expect(send.mock.calls[0]![0]).toContain('branch may have changed');
+    expect(send.mock.calls[0]![0]).toContain('Unix ms 123');
+    expect(onConductorInbound).toHaveBeenCalledWith(expect.objectContaining({ sources: ['operator'] }));
+    expect(notices).toEqual([{ source: 'harness', observedAt: 123, message: 'branch may have changed' }]);
+  });
+
+  it('bounds observations, prioritizes the current branch, and discloses omitted records and their store', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'continue', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const branch = 'current branch: followup';
+    const notices = [
+      ...Array.from({ length: 100 }, (_, i) => ({ source: 'harness' as const, observedAt: i + 1000, message: `old-${i}` })),
+      { source: 'harness' as const, observedAt: 1, message: branch },
+      { source: 'harness' as const, observedAt: 2, message: 'current configuration' },
+    ];
+    const before = structuredClone(notices);
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: notices, currentResumeNotices: new Set(notices.slice(-2)),
+      importantResumeNotices: new Set([notices[100]!]), resumeNoticeStorePath: '/state/session.json' });
+    const message = String(send.mock.calls[0]![0]);
+    expect(message.indexOf(branch)).toBeLessThan(message.indexOf('current configuration'));
+    expect(message).toContain('old-99');
+    expect(message).not.toContain('old-0"');
+    expect(message).toContain('省略: 52 件');
+    expect(message).toContain('完全な記録: /state/session.json');
+    expect(message.slice(message.indexOf('\n\n## 再開時の観測')).length).toBeLessThanOrEqual(16_000);
+    expect(notices).toEqual(before);
+  });
+
+  it('prioritizes the current branch record rather than identical historical messages', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'continue', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const old = Array.from({ length: 70 }, (_, i) => ({ source: 'harness' as const, observedAt: 1000 + i, message: 'same branch notice' }));
+    const current = { source: 'harness' as const, observedAt: 1, message: 'same branch notice' };
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: [...old, current], currentResumeNotices: new Set([current]),
+      importantResumeNotices: new Set([current]), resumeNoticeStorePath: '/state/session.json' });
+    const input = String(send.mock.calls[0]![0]);
+    const firstRecord = input.indexOf('- 観測時刻 Unix ms');
+    expect(input.slice(firstRecord)).toMatch(/^- 観測時刻 Unix ms 1: "same branch notice"/);
+    expect(input).toContain('省略: 21 件');
+  });
+
+  it('excerpts huge observations with an omitted character count without losing the following branch', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'continue', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const huge = 'x'.repeat(30_000);
+    const notices = [
+      { source: 'harness' as const, observedAt: 10, message: huge },
+      { source: 'harness' as const, observedAt: 1, message: 'current branch' },
+    ];
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: notices, currentResumeNotices: new Set(notices),
+      importantResumeNotices: new Set([notices[1]!]), resumeNoticeStorePath: '/state/session.json' });
+    const message = String(send.mock.calls[0]![0]);
+    expect(message).toContain('current branch');
+    expect(message).toMatch(/\d+ 文字省略/);
+    expect(message).toContain('省略: 0 件');
+    expect(message.length).toBeLessThan(16_000);
+    expect(notices[0]!.message).toBe(huge);
+  });
+
+  it('discloses record omissions caused by the character budget as well as the full store path', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'continue', delivery: 'next' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const notices = Array.from({ length: 49 }, (_, i) => ({ source: 'harness' as const, observedAt: i, message: `record-${i}-${'x'.repeat(2000)}` }));
+    const branch = { source: 'harness' as const, observedAt: 0, message: 'current branch: feature' };
+    notices.unshift(branch);
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: notices, importantResumeNotices: new Set([branch]),
+      resumeNoticeStorePath: '/state/session.json' });
+    const input = String(send.mock.calls[0]![0]);
+    const section = input.slice(input.indexOf('\n\n## 再開時の観測'));
+    const included = (section.match(/- 観測時刻 Unix ms/g) ?? []).length;
+    expect(section.length).toBeLessThanOrEqual(16_000);
+    expect(section).toContain(branch.message);
+    expect(section).toContain(`省略: ${notices.length - included} 件`);
+    expect(notices.length - included).toBeGreaterThan(0);
+    expect(section).toContain('完全な記録: /state/session.json');
+    expect(notices[1]!.message).toHaveLength('record-0-'.length + 2000);
+  });
+
+  it('repeats notices after an unknown result, then suppresses them only in this process', async () => {
+    const eventQueue = new SessionEventQueue();
+    eventQueue.enqueue({ type: 'operator.message', text: 'one', delivery: 'next' });
+    const send = vi.fn().mockResolvedValueOnce({ runId: 'one', status: 'finished' })
+      .mockResolvedValue({ runId: 'later', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    let completed = 0;
+    const driver = runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor }),
+      skipInitialSend: true, continueAfterIssueLoopStop: true, continueOnConductorError: true, shutdownSignal: shutdown.signal,
+      resumeNotices: [{ source: 'harness', observedAt: 123, message: 'branch notice' }],
+      onSendComplete: () => {
+        completed += 1;
+        if (completed === 3) shutdown.abort();
+        else eventQueue.enqueue({ type: 'operator.message', text: `next-${completed}`, delivery: 'next' });
+      },
+    });
+    try {
+      await awaitDriverWithTimeout(driver, shutdown);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[0]![0]).toContain('branch notice');
+      expect(send.mock.calls[1]![0]).toContain('branch notice');
+      expect(send.mock.calls[2]![0]).not.toContain('branch notice');
+    } finally { shutdown.abort(); }
+  });
+
+  it.each(['error', 'rejected'] as const)('retains notices for a later resume after send %s', async (outcome) => {
+    const notices = [{ source: 'harness' as const, observedAt: 123, message: 'branch notice' }];
+    const queue = new SessionEventQueue();
+    queue.enqueue({ type: 'operator.message', text: 'first', delivery: 'next' });
+    const send = vi.fn();
+    if (outcome === 'rejected') send.mockRejectedValueOnce(new Error('outcome unknown'));
+    else send.mockResolvedValueOnce({ runId: 'one', status: 'error', error: { message: 'failed' } });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    await awaitDriverWithTimeout(runConductorSessionDriver({ ...createDriverOptions({ eventQueue: queue, conductor }),
+      skipInitialSend: true, continueOnConductorError: true, shutdownSignal: shutdown.signal,
+      resumeNotices: notices, onDispatchBatchSettled: () => shutdown.abort() }), shutdown);
+    expect(String(send.mock.calls[0]![0])).toContain('branch notice');
+    expect(notices).toEqual([{ source: 'harness', observedAt: 123, message: 'branch notice' }]);
+    const next = new SessionEventQueue();
+    next.enqueue({ type: 'operator.message', text: 'next resume', delivery: 'next' });
+    send.mockResolvedValue({ runId: 'two', status: 'finished', promptCompleted: true });
+    await runConductorSessionDriver({ ...createDriverOptions({ eventQueue: next, conductor, maxTurns: 1 }),
+      skipInitialSend: true, resumeNotices: notices });
+    expect(String(send.mock.calls[1]![0])).toContain('branch notice');
+  });
+
   it('transitions at the completed bootstrap before sending prequeued operator input', async () => {
     const eventQueue = new SessionEventQueue();
     eventQueue.enqueue({ type: 'operator.message', text: 'queued input', delivery: 'next' });
@@ -4071,6 +4220,29 @@ describe('runConductorSessionDriver', () => {
       workerFailures: 1,
     });
     expect(result.autonomousTurns).toBe(1);
+  });
+
+  it('attaches resume notices to an eligible operator input without releasing held worker events', async () => {
+    const holdState = createDispatchHoldState();
+    const eventQueue = new SessionEventQueue();
+    const tool = createSetDispatchHoldTool({ state: holdState,
+      onBeforeRelease: () => bufferDispatchHoldEvents({ state: holdState, eventQueue }) });
+    await tool.set_dispatch_hold!.execute({ hold: true });
+    eventQueue.enqueue({ type: 'worker.completed', result: { name: 'worker', acpSessionId: 's', status: 'finished', result: 'done' } });
+    eventQueue.enqueue({ type: 'operator.message', text: 'operator input', delivery: 'idle' });
+    const send = vi.fn().mockResolvedValue({ runId: 'one', status: 'finished', promptCompleted: true });
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    const inbound = vi.fn();
+    await awaitDriverWithTimeout(runConductorSessionDriver({ ...createDriverOptions({ eventQueue, conductor }),
+      skipInitialSend: true, dispatchHoldState: holdState, shutdownSignal: shutdown.signal,
+      resumeNotices: [{ source: 'harness', observedAt: 123, message: 'branch notice' }],
+      onConductorInbound: inbound, onSendComplete: () => shutdown.abort() }), shutdown);
+    expect(send).toHaveBeenCalledOnce();
+    expect(String(send.mock.calls[0]![0])).toContain('branch notice');
+    expect(inbound).toHaveBeenCalledWith(expect.objectContaining({ sources: ['operator'] }));
+    expect(holdState.dispatchHold).toBe(true);
+    expect(holdState.heldEvents).toHaveLength(1);
   });
 
   it('allows idle operator messages while dispatch hold remains active', async () => {
