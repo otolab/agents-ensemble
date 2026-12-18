@@ -360,6 +360,15 @@ export class ConductorDispatchLifecycle<T extends BoundaryRoot & BoundaryCompati
     return undefined;
   }
 
+  /** Metadata only; the owning batch and its input remain untouched. */
+  normalOwnedBatchSummaries(): Array<{ batchId: string; status: string; operatorInputCount: number }> {
+    return this.coreState.durableInbox.batches.flatMap(batch => {
+      if (batch.scope !== 'normal' || !Array.isArray(batch.selectedMembers)) return [];
+      const members = batch.selectedMembers as unknown as readonly ConductorSessionEvent[];
+      return [{ batchId: batch.id, status: batch.status, operatorInputCount: members.filter(member => member.type === 'operator.message').length }];
+    });
+  }
+
   /** Inspect the owning batch without changing its recovery eligibility or identity. */
   inspectNormalBatch(batchId: string, attemptId: string): RetainedNormalBatch | undefined {
     const batch = this.coreState.durableInbox.batches.find(item =>

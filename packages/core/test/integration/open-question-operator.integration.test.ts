@@ -449,7 +449,8 @@ describe('open question / operator flow integration', () => {
     mockSend
       .mockResolvedValueOnce({
         runId: 'run-1',
-        status: 'running',
+        status: 'finished',
+        promptCompleted: true,
         result: 'still working',
       })
       .mockResolvedValueOnce({

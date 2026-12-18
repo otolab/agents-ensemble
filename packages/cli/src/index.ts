@@ -33,6 +33,7 @@ import { formatModelDetailsJson, formatModelDetailsText } from './format-model-d
 import { isOperatorInputTty } from './prompt-operator-input.js';
 import { resolveIssueSummaryFormat } from './resolve-summary-format.js';
 import { writeIssueSessionSummary } from './write-issue-session-summary.js';
+import { closingFromError, formatClosingSummary } from './closing-summary.js';
 import { formatProfilesListJson, formatProfilesListText } from './format-profiles-list.js';
 import { normalizeInitialOperatorMessage } from './operator-message.js';
 import {
@@ -793,13 +794,20 @@ program
           },
         });
 
+        if (result.closing) console.error(formatClosingSummary(result.closing));
         const exitCode = issueCommandExitCode(result);
-        if (exitCode !== 0) {
-          process.exit(exitCode);
-        }
+        if (result.closing) process.exitCode = exitCode;
+        else if (exitCode !== 0) process.exit(exitCode);
       } catch (error) {
-        console.error(error instanceof Error ? error.message : error);
-        process.exit(1);
+        const closing = closingFromError(error);
+        if (closing) {
+          console.error(formatClosingSummary(closing));
+          console.error('[closing] session teardown または実行は未確認です。');
+          process.exitCode = 2;
+        } else {
+          console.error(error instanceof Error ? error.message : error);
+          process.exit(1);
+        }
       }
     },
   );
@@ -926,13 +934,20 @@ program
             includeFullResponseText: options.includeFullResponseText,
           },
         });
+        if (result.closing) console.error(formatClosingSummary(result.closing));
         const exitCode = runCommandExitCode(result);
-        if (exitCode !== 0) {
-          process.exit(exitCode);
-        }
+        if (result.closing) process.exitCode = exitCode;
+        else if (exitCode !== 0) process.exit(exitCode);
       } catch (error) {
-        console.error(error instanceof Error ? error.message : error);
-        process.exit(1);
+        const closing = closingFromError(error);
+        if (closing) {
+          console.error(formatClosingSummary(closing));
+          console.error('[closing] session teardown または実行は未確認です。');
+          process.exitCode = 2;
+        } else {
+          console.error(error instanceof Error ? error.message : error);
+          process.exit(1);
+        }
       }
     },
   );

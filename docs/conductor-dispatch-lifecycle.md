@@ -84,6 +84,30 @@ provisional queue removal は開始時に queue listener を通知し、finish �
 
 dispatch hold は自動解除しない。`permission.pending` と通常 trigger は hold 対象だが、`permission.stall` は hold を通り抜けて低優先度で選択可能である（[ADR 0056](adr/0056-permission-stall-dispatch-hold.md)）。max-turns は worker / GitHub などの自律 event を抑える一方、operator message、reconnect、permission 回復などの既定例外がある。turn 上限、hold、agent status、batch の stop gate、worker / permission / open question の状態は別々に判定する。
 
+自律ターンは、当該 prompt の正常完了を backend が観測したときだけ加算する。Pi は今回の開始・最終 run の正常 stop・非取消 settle と prompt の resolve を用い、履歴 fallback や `agent_end` 単独から成功を推測しない。Cursor は SDK `run.wait()` の `finished` を用いる。これは既存の lifecycle 完了 status と別の計上用観測であり、provider の副作用や形式的な runtime 適合の証明ではない。結果不明、失敗、取消、未呼出し、shutdown 後の遅着は加算せず、復旧送信も正常完了した場合のみ加算する。reconnect / `conductor.recovery.report` だけの制御通知は従来どおり免除する。
+
+operator 入力を含む batch は、`agent.send` に進んだ場合に結果を問わず reset し、加算しない。明示 `not-invoked` と実 send 前 hook 例外では reset しない。reset は provider による受理・配送成功を示さない。初期入力を含まない bootstrap の正常完了は 1 であり、別 queue の初期入力は次の送信まで未配送のままである。非 TUI の上限後は graceful down に移行する（[ADR 0107](adr/0107-autonomous-turn-limit-graceful-down.md)、[ADR 0108](adr/0108-turn-reset-and-stop-confirmation.md)）。
+
+### 上限到達時の admission と停止境界
+
+`SessionClosingGate` は `running → closing` の一方向状態と monotonic な開始時刻・60秒の期限を所有する。driver は有限上限への到達時、内部計上の反映と同じ同期区間で gate を閉じ、既存の lease settle 後に完了通知を発行する。resume 時点ですでに上限に達していれば bootstrap 判定や queue 選択の前に閉じる。明示的な `useTui: false` にのみ適用し、TUI・無制限・直接呼び出しの未指定は既存動作を維持する。
+
+| 境界 | gate 閉鎖後 |
+|---|---|
+| driver の bootstrap・通常 send・permission 例外・reconnect / recovery | 現在の lease を settle し、次の選択・送信を開始しない |
+| operator binding / UDS の入力・回答 | 明示拒否し、先に受理した queue / held を消費しない |
+| conductor tools / worker start・新規指示 | 新たな呼出しを拒否。開始前に別の await を挟む restart / recreate は再確認する |
+| ACP に上がった permission | inbox waiter を即時 deny（拒否 option がなければ cancelled）、pending を回収し、後着も deny。同期 decision は fulfill 時に確定し、すでに確定した allow は覆さない。async decision は fulfill 前なら未決として deny |
+| 未配送の所在 | session result の `closing` は queue / held の operator 件数、lifecycle 所有 batch の状態・件数、隔離済み未送信 attention の件数、recovery snapshot 数、gate 閉鎖時の resident / attaching の worker 指示件数を本文なしで記録する。所有者間の重複や結果不明を delivery 確認とみなさない |
+
+worker runtime は gate 閉鎖と同じ同期区間で通常業務の再開を禁止し、進行中の業務ラウンドを捕捉する。lease settle 後に対象を並列に cancel し、旧 prompt の終結後に別の停止 prompt を送り、その `end_turn` のみを停止応答の確認とする。idle / sleeping worker に停止 prompt を送らず、新たな attach も起こさない。開始済 attach / init や recovery は通常業務へ進ませず、期限までの収束を待つ。中断された recovery は停止未確認として扱う。
+
+permission の否決対象は、停止 prompt を含め ACP にエスカレーションされた要求である。worker 内で完結する auto allow は変更せず、既決 allow や実行済み副作用を撤回しない。
+
+共通 60 秒は gate 閉鎖から旧 prompt の終結・停止応答・開始済 attach / init の収束を待つ期限であり、全 worker に並列適用する。期限後の応答で判断を成功に変更せず、未確認時は既存の force teardown に進む。接続 close と force teardown に要する時間はこの期限とは別であり、CLI 全体が 60 秒以内に終了する保証はない。
+
+`closing.workerStop` は対象・確認・未確認数、timeout、attach / init 収束を表し、`closing.connectionClose` は接続 close の別結果である。共有 bridge や close 失敗は確認済みとせず、close 失敗で session が例外終了する場合は teardown の AggregateError に `closing` を保持する。`closing.teardownConfirmed` は他の teardown 失敗も区別する。CLI は全停止・収束と接続 close・teardown を確認できた場合に 0、未確認や closing 中の例外では 2 を返す。stderr の `[closing]` は gate 時点と teardown 前の所在・件数を本文なしで示す。closing 中に disposer や observer が失敗しても残りの cleanup を試み、原因を集約する。終了前 snapshot を取得できない場合は件数を推測せず取得不能と表示する。これらは配送保証でも Issue 解決や外部副作用の完了証拠でもない。非 TUI 子 process 検査では config / profile / brief / 一部 GitHub 入力と conductor / ACP が fake であり、実 provider・全子孫 process・TUI PTY の非退行は証明しない。
+
 照合済み reconnect 後の normal recovery も、保持された全 member に既存 turn 条件を適用する。保持順のうち条件を満たす最初の batch を元の ID・member のまま選び、hold / gate / capacity を迂回しない。元 batch が上限で待つ間は通常 selector の既定例外を選べる。復旧も通常候補も選べないときは既存 idle loop policy に従い、継続なら変更通知を待ち、停止なら保持 batch が未配達で process 終了後に復元されないことを警告する。直近 send に由来する loop 結果と、保持 batch の配達は別である。TUI や本文 inspection の有無を turn 条件や停止判定に使わない（既存の capacity 判定は別）。非TUI 全体の終了仕様を新たに定めるものではない。これは Driver の局所実装であり、固定下部が復旧 batch に turn 条件を適用すると証明したものではない。
 
 fake agent と barrier により、再接続と同じ batch の復旧 send、後続 queue、hold と snapshot 所在の一部経路を検査している。接続成功後も他の gate により待つ場合がある。有限テストは実 provider の全障害、無期限の公平性や再開期限を証明しない。[#847](https://github.com/otolab/agents-ensemble/issues/847) の operator watch pool orchestration 境界、[#839](https://github.com/otolab/agents-ensemble/issues/839) の operator clock 注入境界は別の責務であり、conductor の配線で再分解・再実装しない。

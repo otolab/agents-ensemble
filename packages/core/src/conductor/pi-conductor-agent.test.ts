@@ -775,6 +775,7 @@ describe('PiConductorAgent', () => {
     expect(fakeSession.prompt).toHaveBeenCalledWith('kickoff', {
       expandPromptTemplates: false,
       source: 'rpc',
+      preflightResult: expect.any(Function),
     });
     expect(onToolCallStarted).toHaveBeenCalledWith({
       runId: result.runId,
@@ -801,6 +802,47 @@ describe('PiConductorAgent', () => {
     expect(fakeSession.dispose).toHaveBeenCalledOnce();
     expect(fakeSession.reload).toHaveBeenCalledOnce();
     void onStreamText;
+  });
+
+  it.each([
+    ['normal', 'started', 'stop', false, false, true],
+    ['aborted settlement', 'started', 'stop', false, true, false],
+    ['retry pending', 'started', 'stop', true, false, false],
+    ['length', 'started', 'length', false, false, false],
+    ['tool use', 'started', 'toolUse', false, false, false],
+    ['pending', 'started', 'pending', false, false, false],
+    ['deferred', 'started', 'deferred', false, false, false],
+    ['error', 'started', 'error', false, false, false],
+    ['aborted stop', 'started', 'aborted', false, false, false],
+    ['handled before run', 'handled', 'stop', false, false, false],
+    ['missing settlement', 'started', 'stop', false, undefined, false],
+  ] as const)('classifies prompt completion: %s', async (_name, preflight, stopReason, willRetry, aborted, expected) => {
+    const conductor = await createPiAgent({ cwd, pi: { agentDir } });
+    const message = { role: 'assistant', content: [{ type: 'text', text: 'reply' }], model: 'model-1', stopReason, usage: {} };
+    fakeSession.prompt.mockImplementation(async (_prompt: string, options: { preflightResult: (value: string) => void }) => {
+      options.preflightResult(preflight);
+      sessionListener?.({ type: 'agent_end', messages: [message], willRetry });
+      if (aborted !== undefined) sessionListener?.({ type: 'agent_settled', aborted });
+    });
+    expect((await conductor.send('kickoff')).promptCompleted).toBe(expected);
+    await conductor.close();
+  });
+
+  it('uses the final settled run rather than an intermediate retry or history fallback', async () => {
+    const conductor = await createPiAgent({ cwd, pi: { agentDir } });
+    const message = (stopReason: string) => ({ role: 'assistant', content: [{ type: 'text', text: stopReason }], model: 'model-1', stopReason, usage: {} });
+    fakeSession.state.messages = [message('stop')];
+    fakeSession.prompt.mockImplementationOnce(async (_prompt: string, options: { preflightResult: (value: string) => void }) => {
+      options.preflightResult('started');
+      sessionListener?.({ type: 'agent_end', messages: [message('error')], willRetry: true });
+      sessionListener?.({ type: 'agent_end', messages: [message('stop')], willRetry: false });
+      sessionListener?.({ type: 'agent_settled', aborted: false });
+    }).mockImplementationOnce(async () => {});
+    expect((await conductor.send('retry')).promptCompleted).toBe(true);
+    const fallback = await conductor.send('no new run');
+    expect(fallback.status).toBe('finished');
+    expect(fallback.promptCompleted).not.toBe(true);
+    await conductor.close();
   });
 
   it('sums usage across agent_end events and resets it between sends', async () => {
@@ -1525,6 +1567,7 @@ describe('PiConductorAgent', () => {
     expect(fakeSession.prompt).toHaveBeenCalledWith('review template body', {
       expandPromptTemplates: false,
       source: 'rpc',
+      preflightResult: expect.any(Function),
     });
     await conductor.close();
   });
@@ -1659,11 +1702,13 @@ describe('PiConductorAgent', () => {
     expect(fakeSession.prompt).toHaveBeenCalledWith('/private', {
       expandPromptTemplates: false,
       source: 'rpc',
+      preflightResult: expect.any(Function),
     });
     await conductor.send('/skill:private');
     expect(fakeSession.prompt).toHaveBeenLastCalledWith('/skill:private', {
       expandPromptTemplates: false,
       source: 'rpc',
+      preflightResult: expect.any(Function),
     });
     expect(
       JSON.stringify(sessionOptions.resourceLoader),

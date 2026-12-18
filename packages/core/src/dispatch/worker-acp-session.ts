@@ -52,6 +52,8 @@ export interface OpenWorkerAcpSessionOptions {
   permissionHandler?: PermissionHandler;
   /** `connectAcp` 利用時に harness が close するか。integration の共有 bridge は false。 */
   ownsBridge?: boolean;
+  /** Internal admission check before starting a new session. */
+  shouldStop?: () => boolean;
 }
 
 export type WorkerSessionRecoveryReason =
@@ -133,6 +135,7 @@ export async function openWorkerAcpSession(
   let recoveryReason: WorkerSessionRecoveryReason | undefined;
   const previousSessionId = sessionId;
   try {
+    if (options.shouldStop?.()) throw new Error('Worker attach interrupted by shutdown.');
     if (options.requireResume && !sessionId?.trim()) {
       throw new Error('A strict worker session restart requires a known ACP session ID.');
     }
@@ -180,6 +183,7 @@ export async function openWorkerAcpSession(
       }
     }
     if (!sessionId) {
+      if (options.shouldStop?.()) throw new Error('Worker attach interrupted by shutdown.');
       sessionId = await bridge.newSession(acpCwd);
     }
   } catch (error) {

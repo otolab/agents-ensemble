@@ -147,6 +147,8 @@ export interface ConductorAgentUsage {
 export interface ConductorSendResult {
   runId: string;
   status: string;
+  /** This prompt's normal completion was observed by the backend. Absence is unknown. */
+  promptCompleted?: boolean;
   result?: string;
   error?: ConductorSendError;
   /** Backend proves it rejected before invoking its prompt/run API. */

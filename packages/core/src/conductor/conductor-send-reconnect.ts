@@ -106,6 +106,8 @@ export interface ConductorSendReconnectOptions
   onBeforeAutomaticReconnect?: (result: ConductorSendResult) => void;
   /** Internal send-invocation scope, ended before any automatic reconnect. */
   onSendInvocation?: (agent: ConductorAgent) => () => void;
+  /** Called immediately before agent.send, after the invocation scope was acquired. */
+  onAgentSendCall?: () => void;
   /** @deprecated Same-prompt automatic retry is disabled. */
   onAutomaticRetry?: (input: ConductorAutomaticRetryInfo) => void;
 }
@@ -234,8 +236,10 @@ export async function sendConductorWithReconnect(
   const agent = handle.conductor;
   const endInvocation = options.onSendInvocation?.(agent);
   let result: ConductorSendResult;
-  try { result = await agent.send(message, sendCallbacks); }
-  finally { endInvocation?.(); }
+  try {
+    options.onAgentSendCall?.();
+    result = await agent.send(message, sendCallbacks);
+  } finally { endInvocation?.(); }
   if (result.invocation === 'not-invoked') return result;
   const reconnectReason = isConductorSendAuthError(result)
     ? 'auth'

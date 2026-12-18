@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fork } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SDKCustomTool } from '@cursor/sdk';
@@ -120,7 +120,8 @@ describe('session resume integration', () => {
   let repoRoot = '';
 
   beforeEach(async () => {
-    repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-resume-'));
+    // ACP cwd and persisted workspace paths are absolute even if TMPDIR is relative.
+    repoRoot = resolve(await mkdtemp(join(tmpdir(), 'ensemble-resume-')));
     vi.stubEnv('HOME', repoRoot);
     if (process.platform === 'win32') vi.stubEnv('USERPROFILE', repoRoot);
 
@@ -183,7 +184,8 @@ describe('session resume integration', () => {
           }
         }
       }
-      return { runId: 'run', status: 'finished', result: 'ok' };
+      // This fixture models completed prompts, including the two post-resume autonomous turns.
+      return { runId: 'run', status: 'finished', promptCompleted: true, result: 'ok' };
     });
     const common = {
       issueUrl: TEST_ISSUE.url, repoRoot, profile, defaultAcp: IN_PROCESS_DEFAULT_ACP,

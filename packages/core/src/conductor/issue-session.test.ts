@@ -92,8 +92,9 @@ describe('runIssueSession', () => {
     mockSend
       .mockResolvedValueOnce({
         runId: 'run-1',
-        status: 'running',
-        result: 'still working',
+        status: 'finished',
+        promptCompleted: true,
+        result: 'completed autonomous turn',
       })
       .mockResolvedValueOnce({
         runId: 'run-2',
@@ -364,8 +365,9 @@ describe('runIssueSession', () => {
     mockSend
       .mockResolvedValueOnce({
         runId: 'run-1',
-        status: 'running',
-        result: 'still working',
+        status: 'finished',
+        promptCompleted: true,
+        result: 'completed autonomous turn',
       })
       .mockResolvedValueOnce({
         runId: 'run-2',
@@ -385,8 +387,7 @@ describe('runIssueSession', () => {
       },
     });
 
-    await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
-    expect(bindingApi).toBeDefined();
+    await vi.waitFor(() => expect(bindingApi?.getContext().openQuestions.some(q => q.source === 'max_turns')).toBe(true));
     expect(bindingApi!.submit('continue with tests')).toBe(true);
 
     const result = await sessionPromise;

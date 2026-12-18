@@ -3,7 +3,8 @@ import { AcpProcessFailureError } from '../acp/acp-client.js';
 import { AcpBridgeCleanupError } from '../acp/acp-bridge.js';
 import { WorkerAcpCleanupError } from '../dispatch/worker-acp-session.js';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
-import { parsePermissionRequest } from '../permission/permission-request.js';
+import { parsePermissionRequest, type PermissionRequest } from '../permission/permission-request.js';
+import { deny } from '../permission/permission-broker.js';
 import { bindPermissionInputScope, capturePermissionInputScope, clearPermissionInputScope } from '../permission/permission-input-scope.js';
 import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
@@ -15,6 +16,7 @@ import type {
 } from './types.js';
 
 interface PermissionWaiter {
+  request: PermissionRequest;
   resolve: (decision: PermissionDecision) => void;
   reject: (error: unknown) => void;
 }
@@ -37,6 +39,7 @@ export class ConductorInbox {
   private readonly listeners = new Set<InboxListener>();
   private readonly permissionWaiters = new Map<string, PermissionWaiter>();
   private readonly permissionIdleResolvers = new Set<() => void>();
+  private permissionsClosing = false;
   private notifyChain: Promise<void> = Promise.resolve();
 
   /** ACP permission requests that are waiting for a decision or dispatch. */
@@ -74,12 +77,27 @@ export class ConductorInbox {
   ): Promise<PermissionDecision> {
     const id = randomUUID();
     const request = parsePermissionRequest(params);
+    if (this.permissionsClosing) return deny(request);
     bindPermissionInputScope(request, scope);
 
     return new Promise<PermissionDecision>((resolve, reject) => {
-      this.permissionWaiters.set(id, { resolve, reject });
+      this.permissionWaiters.set(id, { request, resolve, reject });
       this.enqueueNotify({ type: 'permission.request', id, workerId, request });
     });
+  }
+
+  /** Close ACP escalation and deny every undecided waiter, including queued notifications. */
+  closePermissionRequests(): void {
+    if (this.permissionsClosing) return;
+    this.permissionsClosing = true;
+    for (const [id, waiter] of this.permissionWaiters) {
+      clearPermissionInputScope(waiter.request);
+      this.fulfillPermission(id, deny(waiter.request));
+    }
+  }
+
+  hasPermissionWaiter(id: string): boolean {
+    return this.permissionWaiters.has(id);
   }
 
   fulfillPermission(id: string, decision: PermissionDecision): void {
