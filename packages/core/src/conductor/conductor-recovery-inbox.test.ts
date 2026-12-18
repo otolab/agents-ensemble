@@ -47,6 +47,29 @@ describe('ConductorRecoveryInbox', () => {
     vi.useRealTimers();
   });
 
+  it('distinguishes an installed snapshot from a post-install observer exception', () => {
+    const inbox = createInbox();
+    const reserved = inbox.reserve(['input']);
+    if (!reserved.ok || !reserved.reservation) throw new Error('reservation missing');
+    const unsubscribe = inbox.subscribe(() => { throw new Error('observer failed'); });
+    expect(() => inbox.commit(reserved.reservation!, metadata(1), ['input'])).toThrow('observer failed');
+    unsubscribe();
+    expect(inbox.list().map(item => item.recoveryId)).toEqual(['conductor-recovery-1']);
+    expect(inbox.getCommittedReservation(reserved.reservation, 'conductor-recovery-1')?.inputTexts).toEqual(['input']);
+    expect(inbox.release(reserved.reservation)).toBe(false);
+  });
+
+  it('deletes a reservation before a release observer exception', () => {
+    const inbox = createInbox();
+    const reserved = inbox.reserve(['input']);
+    if (!reserved.ok || !reserved.reservation) throw new Error('reservation missing');
+    const unsubscribe = inbox.subscribe(() => { throw new Error('observer failed'); });
+    expect(() => inbox.release(reserved.reservation!)).toThrow('reservation was released, but notification failed');
+    unsubscribe();
+    expect(inbox.release(reserved.reservation)).toBe(false);
+    for (let i = 0; i < CONDUCTOR_RECOVERY_SNAPSHOT_LIMIT; i++) expect(inbox.reserve([`next-${i}`]).ok).toBe(true);
+  });
+
   it('reserves before send and commits operator-authored input without copying it into metadata', () => {
     const inbox = createInbox();
     const inputTexts = ['first line', 'second line'];

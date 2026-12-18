@@ -13,7 +13,7 @@ import Ensemble.Vocabulary
 別欄で返し、旧来の action / observation 列には重複して入れない。queue の新規到着は内容を
 保持し、選択確定で workflow 付き batch へ membership を移す。
 
-matching lease の開始・結果・confirmation を扱う。開始通知は実 provider 受理ではなく、
+matching lease の開始・結果を扱う。開始通知は実 provider 受理ではなく、
 result の受理に開始済みを要求しない。失敗と結果不明を区別するが、分類の根拠は
 呼出元から与える。明示 reconnect の受理と相関情報のない availability 更新を区別する。
 旧無相関 callback は状態を変更しない。相関済み availability 報告は後着入力として
@@ -25,8 +25,7 @@ send result の旧 available 引数は状態を上書きせず、結果で記録
 拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
 mode 付き event の現行 session からの接続、開始履歴、判断の根拠、待機終端・遅延観測、
 実行層と provider の振る舞いは未接続である。
-旧 reconnect は attention を維持する。条件を満たす batch 相関付き reconnect 成功は、対象 batch の
-recovery stop だけを解除し、attention は維持する。
+条件を満たす batch 相関付き reconnect 成功は、対象 batch の recovery stop だけを解除する。
 再送は同一 batch を参照する別入力であり、実行層の自動再送は未接続。
 TS の `lastFailureClass` の state は
 未射影で、結果の failure class は observation にのみ残る。
@@ -124,13 +123,12 @@ structure PendingCancel (Id : Type) where
   trigger : Id
   deriving BEq, DecidableEq, Repr
 
-/-- 確認停止は attempt、復旧停止は batch を対象とする。budget 等は inbox gate、hold は別所有。 -/
+/-- 復旧停止は batch を対象とする。budget 等は inbox gate、hold は別所有。 -/
 inductive ConductorStop (Id : Type) where
-  | attention (attempt : Id)
   | batchRecovery (batch : InboxBudget.BatchKey Id)
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
-/-- lease、開始、確認対象と直近結果を独立に保つ局所状態。 -/
+/-- lease、開始、batch 復旧停止と直近結果を独立に保つ局所状態。 -/
 structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop)
     (Id : Type := Nat) where
   /-- 進行中の send または reconnect lease。待機中要求は含まない。 -/
@@ -139,7 +137,7 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
   activeReconnect : Option (ActiveReconnect Id) := none
   /-- 起動・restart では直前結果を推測しない。 -/
   agentStatus : AgentStatus := initialAgentStatus
-  /-- 対象ごとの確認・batch 復旧停止。複数原因を上書きしない。 -/
+  /-- 対象ごとの batch 復旧停止。複数原因を上書きしない。 -/
   stops : List (ConductorStop Id) := []
   /-- 明示された停止要求の最初の mode。現行 session からの入力接続はない。 -/
   shutdownMode : Option ShutdownMode := none
@@ -177,19 +175,6 @@ structure ConductorState (Payload : Type) (isJsonSerializable : Payload → Prop
 /-- 送信資格の Boolean 射影。旧 availability と同一の状態ではない。 -/
 def ConductorState.agentAvailable {Payload : Type} {serializable : Payload → Prop} {Id : Type}
     (s : ConductorState Payload serializable Id) : Bool := agentMaySend s.agentStatus
-
-/-- 旧比較用の一件射影。停止判定は全 stops を参照する。 -/
-def ConductorState.attentionAttempt {Payload : Type} {serializable : Payload → Prop} {Id : Type}
-    (s : ConductorState Payload serializable Id) : Option Id :=
-  (s.stops.filterMap fun
-    | .attention attempt => some attempt
-    | .batchRecovery _ => none).head?
-
-def addAttention {Id : Type} [BEq Id] (stops : List (ConductorStop Id)) (attempt : Id) : List (ConductorStop Id) :=
-  if stops.contains (.attention attempt) then stops else stops ++ [.attention attempt]
-
-def clearAttention {Id : Type} [BEq Id] (stops : List (ConductorStop Id)) (attempt : Id) : List (ConductorStop Id) :=
-  stops.filter (· != .attention attempt)
 
 def addBatchStop {Id : Type} [BEq Id] (stops : List (ConductorStop Id))
     (batch : InboxBudget.BatchKey Id) : List (ConductorStop Id) :=
@@ -243,11 +228,8 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
   | sendStarted (attempt : Id) (data : BoundaryPayload Payload isJsonSerializable)
   | abortUnsent (attempt : Id)
   | sendResult (attempt : Id) (result : SendOutcome)
-      (requiresConfirmation : Bool) (available : Option Bool)
+      (available : Option Bool)
       (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
-  | recoveryConfirm (attempt : Id)
-  /-- attempt の指定を省略した confirmation。 -/
-  | recoveryConfirmUnspecified
   | reconnectRequested (attempt : Id)
   /-- 対象と先行 attempt が確認された reconnect の要求。 -/
   | batchReconnectRequested (operation : Id) (batch : InboxBudget.BatchKey Id)
@@ -277,7 +259,7 @@ inductive ConductorEvent (Payload : Type) (isJsonSerializable : Payload → Prop
       (batches : List (InboxBudget.Restored Id × Option (BoundaryPayload Payload isJsonSerializable)))
       (discarded : List Id) (hold : Bool)
   /-- inbox の入力と、result 時に lifecycle が受け取る分類。 -/
-  | inboxEvent (event : InboxCoreInput Id) (requiresConfirmation : Bool)
+  | inboxEvent (event : InboxCoreInput Id)
       (available : Option Bool)
       (failureClass : Option (BoundaryPayload Payload isJsonSerializable))
   /-- waiter が受け取った場合、queue には格納しない。内容は caller が渡す。 -/
@@ -527,7 +509,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
                 history := { state.history with current := none } }, actions := [] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
-  | .sendResult attempt outcome requiresConfirmation _available failureClass =>
+  | .sendResult attempt outcome _available failureClass =>
       match state.lease with
       | some (.batchSend batch active) =>
           let view := state.inbox.view state.hold.enabled
@@ -563,21 +545,10 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
               agentStatus := agentAfterSend outcome
               lease := none
               unrepresentedStarted := none
-              stops := if outcome == .completed then clearAttention state.stops attempt
-                else if requiresConfirmation then addAttention state.stops attempt else state.stops
               history := History.normalResult state.history attempt outcome }
             { state := next, actions := [], observations := [.result attempt outcome failureClass] }
           else { state := state, actions := [] }
       | _ => { state := state, actions := [] }
-  | .recoveryConfirm attempt =>
-      if state.lease.isNone && state.stops.contains (.attention attempt) then
-        { state := { state with stops := clearAttention state.stops attempt }, actions := [] }
-      else { state := state, actions := [] }
-  | .recoveryConfirmUnspecified =>
-      if state.lease.isNone then match state.stops with
-        | [.attention attempt] => { state := { state with stops := clearAttention state.stops attempt }, actions := [] }
-        | _ => { state := state, actions := [] }
-      else { state := state, actions := [] }
   | .batchSendRequested batch attempt =>
       if state.history.attempts.any (fun fact => fact.id == attempt) then { state := state, actions := [] }
       else
@@ -808,7 +779,7 @@ def stepConductorWithBlocked {Payload : Type} {isJsonSerializable : Payload → 
         inboxDiscarded := discarded
         inboxAnonymousMemberships := [] }
       { state := updated, actions := [], inboxEffects := effects }
-  | .inboxEvent input _requiresConfirmation _available failureClass =>
+  | .inboxEvent input _available failureClass =>
       let view := state.inbox.view state.hold.enabled
       let allowed := match input with
         | .select _ ids => canDispatchWithBlocked state blocked &&

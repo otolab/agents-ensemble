@@ -149,6 +149,10 @@ export interface ConductorSendResult {
   status: string;
   result?: string;
   error?: ConductorSendError;
+  /** Backend proves it rejected before invoking its prompt/run API. */
+  invocation?: 'not-invoked';
+  /** A backend-observed terminal failure; absence does not prove receipt or failure. */
+  failureOutcome?: 'failed';
   usage?: ConductorTokenUsage;
   modelId?: string;
 }

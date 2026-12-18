@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import net from 'node:net';
 import type { Server, Socket } from 'node:net';
 
@@ -379,7 +379,10 @@ export async function startOneTimeSecretControlServer(
     throw new Error('One-time secret IPC requires macOS or Linux.');
   }
 
-  const runtimeDirectory = await mkdtemp(join(tmpdir(), 'ens-secret-'));
+  // Worker processes may run in a different cwd, so a relative TMPDIR must
+  // not produce a relative socket address. Keep the private directory prefix
+  // short to leave room for the Unix-domain socket path limit.
+  const runtimeDirectory = await mkdtemp(join(resolve(tmpdir()), 'e-'));
   const socketPath = join(runtimeDirectory, 's.sock');
   const sockets = new Set<Socket>();
   const activeRequests = new Set<Promise<void>>();

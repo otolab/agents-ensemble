@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelsError } from '@earendil-works/pi-ai/models';
 import { estimateAgentMessageTokens } from '../token-estimation.js';
@@ -208,6 +208,7 @@ describe('PiConductorAgent', () => {
         return vi.fn();
       }),
       prompt: vi.fn(),
+      compact: vi.fn(),
       reload: vi.fn().mockResolvedValue(undefined),
       bindExtensions: vi.fn().mockResolvedValue(undefined),
       abort: vi.fn().mockResolvedValue(undefined),
@@ -513,6 +514,20 @@ describe('PiConductorAgent', () => {
     await throwing.close();
   });
 
+  it('identifies busy rejection before invoking a second Pi prompt', async () => {
+    let release!: () => void;
+    fakeSession.prompt.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const conductor = await createPiAgent({ cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' });
+    try {
+      const first = conductor.send('first');
+      expect(fakeSession.prompt).toHaveBeenCalledOnce();
+      const rejected = await conductor.send('second');
+      expect(rejected).toMatchObject({ status: 'error', invocation: 'not-invoked' });
+      expect(fakeSession.prompt).toHaveBeenCalledOnce();
+      release(); await first;
+    } finally { release?.(); await conductor.close(); }
+  });
+
   it('reports the selected model when a prompt fails before a response', async () => {
     fakeSession.prompt.mockRejectedValueOnce(new Error('fixture failure'));
     const conductor = await createPiAgent({
@@ -522,12 +537,34 @@ describe('PiConductorAgent', () => {
       systemPrompt: 'system',
     });
 
-    await expect(conductor.send('kickoff')).resolves.toMatchObject({
+    const result = await conductor.send('kickoff');
+    expect(result).toMatchObject({
       status: 'error',
       error: { message: 'fixture failure' },
       modelId: 'model-1',
     });
+    expect(result.failureOutcome).toBeUndefined();
     await conductor.close();
+  });
+
+  it('does not infer provider failure from an agent-end error', async () => {
+    const message = {
+      role: 'assistant', content: [], model: 'model-1', stopReason: 'error',
+      errorMessage: 'provider failed',
+      usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const conductor = await createPiAgent({ cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' });
+    try {
+      fakeSession.state.messages = [message];
+      fakeSession.prompt.mockImplementationOnce(async () => {});
+      expect(await conductor.send('no new response')).not.toHaveProperty('failureOutcome');
+      fakeSession.prompt.mockImplementationOnce(async () => {
+        sessionListener?.({ type: 'agent_end', messages: [message], willRetry: false });
+      });
+      const result = await conductor.send('new response');
+      expect(result.status).toBe('error');
+      expect(result.failureOutcome).toBeUndefined();
+    } finally { await conductor.close(); }
   });
 
   it('redacts Pi command resolution details from ModelsError send results', async () => {
@@ -1473,7 +1510,12 @@ describe('PiConductorAgent', () => {
 
     const sessionOptions = mockCreateAgentSession.mock.calls[0]![0];
     expect(sessionOptions.resourceLoader).toBeDefined();
-    expect(sessionOptions.resourceLoader.getSkills().skills).toEqual([
+    // Restrict the fixture assertion to its own projectDir; Pi also discovers
+    // real ancestor .agents skills when this temporary cwd is in the worktree.
+    const fixtureSkills = sessionOptions.resourceLoader.getSkills().skills.filter(
+      (skill: { filePath: string }) => skill.filePath.startsWith(`${projectDir}${sep}`),
+    );
+    expect(fixtureSkills).toEqual([
       expect.objectContaining({
         name: 'review',
         filePath: join(projectDir, 'skills', 'review', 'SKILL.md'),
@@ -1746,6 +1788,7 @@ describe('PiConductorAgent', () => {
       .toMatchObject({
         status: 'error',
         error: { message: 'Pi conductor agent is closed.' },
+        invocation: 'not-invoked',
       });
 
     await expect(conductor.close()).rejects.toBe(abortError);

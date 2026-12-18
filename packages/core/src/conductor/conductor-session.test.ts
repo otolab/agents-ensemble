@@ -5,7 +5,7 @@ import * as usageHistoryModule from '../session/session-usage-history.js';
 import { exportSessionBundle } from '../session/export-session-bundle.js';
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWorkspaceNote, readWorkspaceNote } from '../notes/workspace-notes-store.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,6 +80,8 @@ import * as openQuestionControlModule from '../session/open-question-control.js'
 import { SessionLogger, type SessionLogEvent } from './session/session-logger.js';
 import { formatSessionEventForConductor } from './session/format-session-event.js';
 import { executeRecoveryInboxCommand } from './recovery-inbox-command.js';
+import { ConductorRecoveryInbox } from './conductor-recovery-inbox.js';
+import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
 import { SessionEventQueue } from './session/session-event-queue.js';
 import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
@@ -272,8 +274,8 @@ describe('runConductorSession resume / shutdown', () => {
 
   beforeEach(async () => {
     vi.stubEnv('PI_CODING_AGENT_DIR', undefined);
-    repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-'));
-    userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-conductor-user-'));
+    repoRoot = resolve(await mkdtemp(join(tmpdir(), 'ensemble-conductor-')));
+    userEnsembleRoot = resolve(await mkdtemp(join(tmpdir(), 'ensemble-conductor-user-')));
     vi.stubEnv('HOME', userEnsembleRoot);
     // Keep the normal HOME/.ensemble layout even when the caller sets a user root.
     vi.stubEnv('ENSEMBLE_USER_ROOT', join(userEnsembleRoot, '.ensemble'));
@@ -1765,6 +1767,8 @@ describe('runConductorSession resume / shutdown', () => {
     const secondFailureNotificationGate = createDeferred<void>();
     const failureSendGate = createDeferred<void>();
     const secondFailureSendGate = createDeferred<void>();
+    const thirdFailureSendGate = createDeferred<void>();
+    const cancel = vi.fn().mockResolvedValue(undefined);
     let failureBlocked = false;
     let secondFailureBlocked = false;
     let failureSendStarted = false;
@@ -1782,21 +1786,24 @@ describe('runConductorSession resume / shutdown', () => {
     });
     mockCreate.mockImplementationOnce(async (options) => {
       tools = options.customTools;
-      return { agentId: 'agent-test', send: mockSend, close: mockClose, getUsage: createMockConductorGetUsage() };
+      return { agentId: 'agent-test', send: mockSend, close: mockClose, cancel, getUsage: createMockConductorGetUsage() };
     });
+    mockResume.mockImplementation(async () => ({ agentId: 'agent-test', send: mockSend, close: mockClose, cancel, getUsage: createMockConductorGetUsage() }));
     mockSend.mockImplementation(async (message: string) => {
       if (message.includes('worker.failed') || message.includes('worker.round.failed')) {
         failureSends++;
-        if (failureSends === 1 || failureSends === 3) {
+        if (failureSends === 1) {
           failureSendStarted = true;
           await failureSendGate.promise;
-          return failureSends === 1
-            ? { runId: 'interrupted-send', status: 'cancelled' }
-            : { runId: 'failed-send', status: 'error', error: { message: 'synthetic send failure' } };
+          return { runId: 'failed-send', status: 'error', error: { message: 'synthetic send failure' } };
         }
         if (failureSends === 2) {
           await secondFailureSendGate.promise;
-          return { runId: 'second-interrupted-send', status: 'cancelled' };
+          return { runId: 'recovered-send', status: 'finished', result: 'done' };
+        }
+        if (failureSends === 3) {
+          await thirdFailureSendGate.promise;
+          return { runId: 'interrupted-send', status: 'cancelled' };
         }
       }
       return { runId: 'run', status: 'finished', result: 'done' };
@@ -1882,54 +1889,37 @@ describe('runConductorSession resume / shutdown', () => {
       failureNotificationGate.resolve();
       await vi.waitFor(() => expect(failureSendStarted, JSON.stringify(mockSend.mock.calls.map((call) => call[0]))).toBe(true), { timeout: 5000 });
       expect(await getStatus('unknown')).toHaveLength(1);
+      failureSendGate.resolve();
+      await vi.waitFor(async () => expect(await getStatus('unknown')).toHaveLength(1));
+      expect(api!.submit('after worker failure')).toBe(true);
+      expect(api!.submit('/reconnect')).toBe(true);
+      await vi.waitFor(() => expect(failureSends).toBe(2));
+      expect(await getStatus('unknown')).toHaveLength(1);
+      expect(mockSend.mock.calls.some(([message]) => message.includes('after worker failure'))).toBe(false);
+      const failureMessages = mockSend.mock.calls.map(([message]) => String(message)).filter(message => message.includes('worker.failed') || message.includes('worker.round.failed'));
+      expect(failureMessages).toHaveLength(2);
+      expect(failureMessages[1]).toContain('worker failed');
+      secondFailureSendGate.resolve();
+      await vi.waitFor(() => expect(mockSend.mock.calls.some(([message]) => message.includes('after worker failure'))).toBe(true));
+      await vi.waitFor(async () => expect(await getStatus('waiting')).toHaveLength(1));
       await tools!.prompt_worker!.execute({ worker: 'b', instruction: 'round-fail-2' });
       secondFailingRound.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(secondFailureBlocked).toBe(true));
-      expect(api!.submit('interrupt failure notification', { delivery: 'interrupt' })).toBe(true);
-      failureSendGate.resolve();
-      await vi.waitFor(() => expect(mockSend.mock.calls.some(([message]) => message.includes('interrupt failure notification'))).toBe(true));
-      const interruptedAttempt = api!.recoveryAttentionAttemptId!();
-      expect(interruptedAttempt).toBeDefined();
-      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(`attempt ${interruptedAttempt}`);
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(failureSends).toBe(1);
       secondFailureNotificationGate.resolve();
-      await vi.waitFor(() => expect(failureSends).toBe(2));
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('再確認');
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(api!.submit('interrupt second failure', { delivery: 'interrupt' })).toBe(true);
-      secondFailureSendGate.resolve();
-      await vi.waitFor(() => expect(mockSend.mock.calls.some(([message]) => message.includes('interrupt second failure'))).toBe(true));
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(failureSends).toBe(2);
-      await tools!.prompt_worker!.execute({ worker: 'a', instruction: 'round-fail-3' });
-      thirdFailingRound.resolve({ stopReason: 'end_turn' });
-      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).not.toBe(interruptedAttempt));
-      const laterAttempt = api!.recoveryAttentionAttemptId!();
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('再確認');
-      expect(executeRecoveryInboxCommand(api, `/recovery continue ${interruptedAttempt}`).inspection?.text).toContain('再確認');
-      expect(api!.recoveryAttentionAttemptId!()).toBe(laterAttempt);
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(`attempt ${laterAttempt}`);
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain(`attempt ${laterAttempt} の確認`);
-      expect(api!.recoveryAttentionAttemptId!()).toBe(interruptedAttempt);
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('再確認');
-      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(`attempt ${interruptedAttempt}`);
-      expect(executeRecoveryInboxCommand(api, `/recovery continue ${interruptedAttempt}`).inspection?.text).toContain('確認を受け付けました');
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('再確認');
-      const secondInterruptedAttempt = api!.recoveryAttentionAttemptId!();
-      expect(secondInterruptedAttempt).toBeDefined();
-      expect(secondInterruptedAttempt).not.toBe(interruptedAttempt);
-      expect(await getStatus('unknown')).toHaveLength(1);
-      expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(`attempt ${secondInterruptedAttempt}`);
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('確認を受け付けました');
-      await vi.waitFor(async () => expect(await getStatus('waiting')).toHaveLength(1));
+      await vi.waitFor(() => expect(failureSends).toBe(3));
+      expect(api!.submit('interrupt failure notification', { delivery: 'interrupt' })).toBe(true);
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      thirdFailureSendGate.resolve();
+      await vi.waitFor(() => expect(mockSend.mock.calls.some(([message]) => message.includes('interrupt failure notification'))).toBe(true));
       expect(failureSends).toBe(3);
+      expect(await getStatus('unknown')).toHaveLength(1);
+      api!.submit('/exit');
+      const result = await settleWithin(session, 10_000);
+      expect(result.stopReason).toBe('completed');
+      expect(result.workerFailures).toHaveLength(2);
     } finally {
       failureNotificationGate.resolve(); failureSendGate.resolve();
-      secondFailureSendGate.resolve();
+      secondFailureSendGate.resolve(); thirdFailureSendGate.resolve();
       secondFailureNotificationGate.resolve(); secondFailingRound.resolve({ stopReason: 'end_turn' });
       thirdFailingRound.resolve({ stopReason: 'end_turn' });
       roundA.resolve({ stopReason: 'end_turn' }); roundB.resolve({ stopReason: 'end_turn' });
@@ -1960,26 +1950,126 @@ describe('runConductorSession resume / shutdown', () => {
       await vi.waitFor(() => expect(mockSend).toHaveBeenCalled());
       const calls = mockSend.mock.calls.length;
       expect(api!.submit('unsent vertical input')).toBe(true);
-      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).toBeDefined());
+      await vi.waitFor(() => {
+        expect(rejected).toBeDefined();
+        expect(getUnsentAttentionReferences(listUnsentAttention().at(-1)!.id)?.[0]).toBe(rejected);
+      });
       const retained = listUnsentAttention().at(-1)!;
       expect(retained).toMatchObject({ workflow: 'issue', outcome: 'not-sent', reason: 'invalid-boundary-before-send' });
       expect(getUnsentAttentionReferences(retained.id)?.[0]).toBe(rejected);
       expect(mockSend).toHaveBeenCalledTimes(calls);
       expect(executeRecoveryInboxCommand(api, '/recovery list').inspection?.text).toContain(retained.id);
       expect(executeRecoveryInboxCommand(api, `/recovery held-show ${retained.id}`, { canDisplaySensitiveContent: true }).inspection?.text).toContain('unsent vertical input');
+      expect(api!.submit('later vertical input')).toBe(true);
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(calls + 1));
+      expect(String(mockSend.mock.calls.at(-1)?.[0])).toContain('later vertical input');
+      expect(String(mockSend.mock.calls.at(-1)?.[0])).not.toContain('unsent vertical input');
     } finally {
       api?.submit('/exit');
       await settleWithin(session, 10_000);
     }
   }, 30_000);
 
-  it('requires renewed selection after successive no-list recoveries in an Issue session', async () => {
+  it.each(['not-installed', 'installed', 'indeterminate'] as const)(
+    'inspects the lifecycle-owned batch after a %s snapshot commit exception', async (location) => {
+      let api: OperatorInputBindingApi | undefined;
+      const originalCommit = ConductorRecoveryInbox.prototype.commit;
+      vi.spyOn(ConductorRecoveryInbox.prototype, 'commit').mockImplementation(function (...args) {
+        if (location === 'not-installed') return undefined;
+        originalCommit.apply(this, args);
+        throw new Error('private snapshot failure');
+      });
+      if (location === 'indeterminate') {
+        vi.spyOn(ConductorRecoveryInbox.prototype, 'getCommittedReservation').mockImplementation(() => { throw new Error('private lookup failure'); });
+      }
+      let originalSends = 0;
+      const recoveryResult = createDeferred<{ runId: string; status: 'finished'; result: string }>();
+      mockSend.mockImplementation(async (message: string) => {
+        if (message.includes('private original input')) {
+          if (++originalSends === 1) return { runId: 'failed', status: 'error', error: { message: 'private provider failure' } };
+          return recoveryResult.promise;
+        }
+        return { runId: 'ready', status: 'finished', result: 'ready' };
+      });
+      const begin = vi.spyOn(ConductorDispatchLifecycle.prototype, 'beginNormalSend');
+      const session = runConductorSession({
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+        permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false,
+        disableGitHubMonitor: true, waitForOperatorExit: true, continueOnConductorError: true,
+        operatorCanInspectRecovery: true, bindOperatorInput: binding => { api = binding; },
+      });
+      try {
+        await vi.waitFor(() => { expect(api).toBeDefined(); expect(mockSend).toHaveBeenCalled(); });
+        expect(api!.submit('private original input')).toBe(true);
+        await vi.waitFor(() => expect(api!.listRetainedRecoveryBatches?.()).toHaveLength(1));
+        const summary = api!.listRetainedRecoveryBatches!()[0]!;
+        expect(summary).toMatchObject({ id: expect.stringMatching(/^batch-recovery-\d+$/), batchId: expect.stringMatching(/^normal-/), attemptId: expect.any(String), snapshotLocation: location, itemIds: [expect.any(String)], eventTypes: ['operator.message'] });
+        const lifecycle = begin.mock.instances.at(-1)!;
+        const core = () => (lifecycle as unknown as { coreState: { durableInbox: { batches: Array<{ id: string; selectedMembers?: unknown[] }>; budget: unknown; stopGates: unknown } } }).coreState;
+        const owner = core().durableInbox.batches.find(batch => batch.id === summary.batchId)!;
+        const members = owner.selectedMembers;
+        const beforeInspection = structuredClone(core());
+        const listed = executeRecoveryInboxCommand(api, '/recovery list').inspection!.text;
+        expect(listed).toContain(summary.id);
+        expect(listed).toContain(summary.batchId);
+        expect(listed).toContain(summary.attemptId);
+        expect(listed).toContain(summary.itemIds[0]);
+        expect(listed).toContain(location);
+        expect(listed).not.toContain('private original input');
+        expect(listed).not.toContain('private snapshot failure');
+        const hidden = executeRecoveryInboxCommand(api, `/recovery show ${summary.id}`).inspection!;
+        expect(hidden.text).not.toContain('private original input');
+        const shown = executeRecoveryInboxCommand(api, `/recovery show ${summary.id}`, { canDisplaySensitiveContent: true }).inspection!;
+        expect(shown.sensitive).toBe(true);
+        expect(shown.text).toContain('private original input');
+        expect(shown.text).not.toContain('private provider failure');
+        expect(shown.text).not.toContain('private snapshot failure');
+        expect(core()).toEqual(beforeInspection);
+        expect(core().durableInbox.batches.find(batch => batch.id === summary.batchId)?.selectedMembers).toBe(members);
+        expect(executeRecoveryInboxCommand(api, `/recovery clear ${summary.id}`).inspection!.text).toContain('配送確認や gate の解除も行いません');
+        expect(api!.listRetainedRecoveryBatches!()).toEqual([]);
+        const installed = api!.listRecoverySnapshots!();
+        if (location !== 'not-installed') expect(installed).toHaveLength(1);
+        else expect(installed).toHaveLength(0);
+        expect(core()).toEqual(beforeInspection);
+        expect(core().durableInbox.batches.find(batch => batch.id === summary.batchId)?.selectedMembers).toBe(members);
+        expect(api!.submit('later input')).toBe(true);
+        expect(api!.submit('/reconnect')).toBe(true);
+        await vi.waitFor(() => expect(originalSends).toBe(2));
+        // An installed snapshot is a capacity occupant, not the retry source.
+        // Recovery proceeds while that snapshot is still present.
+        if (installed.length) {
+          expect(api!.listRecoverySnapshots!()).toHaveLength(1);
+          expect(executeRecoveryInboxCommand(api, `/recovery clear ${installed[0]!.recoveryId}`).handled).toBe(true);
+        }
+        expect(begin.mock.calls.at(-1)?.[4]).toBe(summary.batchId);
+        expect(core().durableInbox.batches.find(batch => batch.id === summary.batchId)?.selectedMembers).toBe(members);
+        expect(mockSend.mock.calls.some(([message]) => String(message).includes('later input'))).toBe(false);
+        recoveryResult.resolve({ runId: 'recovered', status: 'finished', result: 'done' });
+        await vi.waitFor(() => expect(mockSend.mock.calls.some(([message]) => String(message).includes('later input'))).toBe(true));
+        const relevant = mockSend.mock.calls.map(([message]) => String(message)).filter(message => message.includes('private original input') || message.includes('later input'));
+        expect(relevant.map(message => message.includes('private original input') ? 'original' : 'later')).toEqual(['original', 'original', 'later']);
+        expect(core().durableInbox.batches.some(batch => batch.id === summary.batchId)).toBe(false);
+      } finally {
+        recoveryResult.resolve({ runId: 'recovered', status: 'finished', result: 'done' });
+        api?.submit('/exit');
+        await settleWithin(session, 10_000);
+      }
+    }, 30_000,
+  );
+
+  it('recovers successive failed batches before later input in an Issue session', async () => {
     let api: OperatorInputBindingApi | undefined;
-    mockSend.mockImplementation(async (message: string) =>
-      message.includes('first failure') || message.includes('second failure')
-        ? { runId: 'failed', status: 'error', error: { message: 'synthetic failure' } }
-        : { runId: 'ready', status: 'finished', result: 'ready' },
-    );
+    const seen = new Map<string, number>();
+    mockSend.mockImplementation(async (message: string) => {
+      const key = ['first failure', 'second failure'].find(text => message.includes(text));
+      if (key) {
+        const count = (seen.get(key) ?? 0) + 1;
+        seen.set(key, count);
+        if (count === 1) return { runId: `failed-${key}`, status: 'error', error: { message: 'synthetic failure' } };
+      }
+      return { runId: 'ready', status: 'finished', result: 'ready' };
+    });
     const session = runConductorSession({
       issueUrl: TEST_ISSUE.url, repoRoot,
       profile: { workers: [] }, permissionPipeline: new PermissionPipeline({}),
@@ -1990,18 +2080,28 @@ describe('runConductorSession resume / shutdown', () => {
     });
     try {
       await vi.waitFor(() => expect(api).toBeDefined());
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalled());
       expect(api!.submit('first failure')).toBe(true);
-      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).toBeDefined());
-      const first = api!.recoveryAttentionAttemptId!();
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain(`attempt ${first} の確認`);
+      await vi.waitFor(() => expect(seen.get('first failure')).toBe(1));
+      await vi.waitFor(() => expect(api!.listRecoverySnapshots!()).toHaveLength(1));
+      const first = api!.listRecoverySnapshots!()[0]!.recoveryId;
       expect(api!.submit('second failure')).toBe(true);
-      await vi.waitFor(() => expect(api!.recoveryAttentionAttemptId!()).toBeDefined());
-      const second = api!.recoveryAttentionAttemptId!();
+      expect(seen.get('second failure')).toBeUndefined();
+      expect(api!.submit('/reconnect')).toBe(true);
+      await vi.waitFor(() => expect(seen.get('first failure')).toBe(2));
+      await vi.waitFor(() => expect(seen.get('second failure')).toBe(1));
+      await vi.waitFor(() => expect(api!.listRecoverySnapshots!()).toHaveLength(2));
+      const second = api!.listRecoverySnapshots!()[1]!.recoveryId;
       expect(second).not.toBe(first);
-      expect(executeRecoveryInboxCommand(api, '/recovery continue').inspection?.text).toContain('再確認');
-      expect(api!.recoveryAttentionAttemptId!()).toBe(second);
-      expect(executeRecoveryInboxCommand(api, `/recovery continue ${second}`).inspection?.text).toContain(`attempt ${second} の確認`);
-      expect(executeRecoveryInboxCommand(api, `/recovery continue ${second}`).inspection?.text).toContain('再確認');
+      const list = executeRecoveryInboxCommand(api, '/recovery list').inspection!.text;
+      expect(list).toContain(first);
+      expect(list).toContain(second);
+      expect(executeRecoveryInboxCommand(api, `/recovery show ${first}`, { canDisplaySensitiveContent: true }).inspection!.text).toContain('first failure');
+      expect(executeRecoveryInboxCommand(api, `/recovery show ${second}`, { canDisplaySensitiveContent: true }).inspection!.text).toContain('second failure');
+      expect(api!.submit('/reconnect')).toBe(true);
+      await vi.waitFor(() => expect(seen.get('second failure')).toBe(2));
+      const relevant = mockSend.mock.calls.map(([message]) => String(message)).filter(message => message.includes('first failure') || message.includes('second failure'));
+      expect(relevant.map(message => message.includes('first failure') ? 'first' : 'second')).toEqual(['first', 'first', 'second', 'second']);
     } finally {
       api?.submit('/exit');
       await settleWithin(session, 10_000);
@@ -3332,7 +3432,7 @@ process.stdin.on('data', chunk => {
     expect(resumeStore).not.toContain(workerToken);
     expect(resumeStore).not.toContain(ONE_TIME_SECRET_ENV.active);
     expect(resumeStore).not.toContain(ONE_TIME_SECRET_ENV.socket);
-    expect(resumeStore).not.toContain('ens-secret-');
+    expect(resumeStore).not.toContain(observedEnvironment![ONE_TIME_SECRET_ENV.socket]);
   });
 
   it.each([undefined, 'reported-on-error'])(
@@ -6614,6 +6714,84 @@ process.stdin.on('data', chunk => {
     });
   });
 
+  it('terminates a matching interrupted normal batch and sends the interrupt without replay', async () => {
+    const agentId = 'resume-matched-interrupt';
+    await saveSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }), {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      openQuestions: [], sequence: 0, workers: {}, updatedAt: 0,
+    });
+    const active = createDeferred<{ runId: string; status: string; result: string }>();
+    const cancel = vi.fn(async () => {
+      active.resolve({ runId: 'target', status: 'cancelled', result: 'partial' });
+    });
+    mockSend.mockReturnValueOnce(active.promise).mockResolvedValue({
+      runId: 'interrupt', status: 'finished', result: 'done',
+    });
+    mockResume.mockResolvedValue({
+      agentId, send: mockSend, cancel, close: mockClose, getUsage: createMockConductorGetUsage(),
+    });
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, resumeAgentId: agentId,
+      maxTurns: 5, permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      expect(api!.submit('original normal batch')).toBe(true);
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
+      expect(api!.submit('stop and handle this', { delivery: 'interrupt' })).toBe(true);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2), { timeout: 1000 });
+      expect(String(mockSend.mock.calls[1]![0])).toContain('stop and handle this');
+      expect(String(mockSend.mock.calls[1]![0])).not.toContain('original normal batch');
+    } finally {
+      active.resolve({ runId: 'target', status: 'cancelled', result: 'partial' });
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
+  it('does not cancel the old or resumed agent while automatic reconnect is in progress', async () => {
+    const agentId = 'resume-interrupt-during-reconnect';
+    await saveSessionResumeStore(sessionResumeStorePath({ repoRoot, conductorAgentId: agentId }), {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: agentId,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+      openQuestions: [], sequence: 0, workers: {}, updatedAt: 0,
+    });
+    const resumeGate = createDeferred<void>();
+    const oldCancel = vi.fn().mockResolvedValue(undefined);
+    const newCancel = vi.fn().mockResolvedValue(undefined);
+    const oldAgent = { agentId, send: mockSend, cancel: oldCancel, close: mockClose, getUsage: createMockConductorGetUsage() };
+    const newAgent = { agentId, send: vi.fn(), cancel: newCancel, close: vi.fn(), getUsage: createMockConductorGetUsage() };
+    mockSend.mockResolvedValueOnce({ runId: 'failed', status: 'error', error: { message: 'network error' } });
+    mockResume.mockResolvedValueOnce(oldAgent).mockImplementationOnce(async () => {
+      await resumeGate.promise;
+      return newAgent;
+    });
+    let api: OperatorInputBindingApi | undefined;
+    const session = runConductorSession({
+      issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] }, resumeAgentId: agentId,
+      maxTurns: 5, permissionPipeline: new PermissionPipeline({}),
+      registerProcessSignalHandlers: false, waitForOperatorExit: true,
+      bindOperatorInput: (binding) => { api = binding; },
+    });
+    try {
+      await vi.waitFor(() => expect(api).toBeDefined());
+      expect(api!.submit('start send')).toBe(true);
+      await vi.waitFor(() => expect(mockResume).toHaveBeenCalledTimes(2));
+      expect(api!.submit('interrupt during reconnect', { delivery: 'interrupt' })).toBe(true);
+      expect(oldCancel).not.toHaveBeenCalled();
+      expect(newCancel).not.toHaveBeenCalled();
+    } finally {
+      resumeGate.resolve();
+      api?.submit('/exit');
+      await session;
+    }
+  });
+
   it('keeps targeted answers at next and preserves general message delivery and interrupt cancellation', async () => {
     const agentId = 'resume-delivery-regression';
     const questions = ['inq-1', 'inq-2'].map((id, index) => ({
@@ -9005,7 +9183,9 @@ process.stdin.on('data', chunk => {
     });
     sessionLogger.subscribe((event) => emitted.push(event));
     const onPostLoopWait = vi.fn();
-    const retrySend = vi.fn();
+    let finishRetry!: (result: { runId: string; status: 'finished'; result: string }) => void;
+    const retryResult = new Promise<{ runId: string; status: 'finished'; result: string }>(resolve => { finishRetry = resolve; });
+    const retrySend = vi.fn().mockReturnValue(retryResult);
     let operatorApi: OperatorInputBindingApi | undefined;
 
     stubUnusedControlServer();
@@ -9065,14 +9245,20 @@ process.stdin.on('data', chunk => {
     expect(retained?.inputTexts).toEqual([privateInstruction]);
     expect(retained?.failureClass).toBe('auth');
     expect(JSON.stringify(retained)).not.toContain('COMMAND_SENTINEL_683');
-    expect(retrySend).not.toHaveBeenCalled();
-    expect(
-      emitted.find(
-        (event) =>
-          event.type === 'harness.warning' &&
-          event.message.includes('/recovery continue'),
-      )?.message,
-    ).not.toContain(privateInstruction);
+    await vi.waitFor(() => expect(retrySend).toHaveBeenCalledOnce());
+    expect(String(retrySend.mock.calls[0]![0])).toContain(privateInstruction);
+    const listed = executeRecoveryInboxCommand(operatorApi, '/recovery list');
+    expect(listed.inspection?.text).toContain(summary!.recoveryId);
+    expect(listed.inspection?.text).not.toContain(privateInstruction);
+    const hidden = executeRecoveryInboxCommand(operatorApi, `/recovery show ${summary!.recoveryId}`);
+    expect(hidden.inspection?.text).not.toContain(privateInstruction);
+    const shown = executeRecoveryInboxCommand(operatorApi, `/recovery show ${summary!.recoveryId}`, { canDisplaySensitiveContent: true });
+    expect(shown.inspection?.text).toContain(privateInstruction);
+    expect(shown.inspection?.sensitive).toBe(true);
+    expect(executeRecoveryInboxCommand(operatorApi, `/recovery clear ${summary!.recoveryId}`).handled).toBe(true);
+    expect(operatorApi!.getRecoverySnapshot?.(summary!.recoveryId)).toBeUndefined();
+    expect(retrySend).toHaveBeenCalledOnce();
+    finishRetry({ runId: 'recovered', status: 'finished', result: 'recovered' });
 
     expect(operatorApi!.submit('/close')).toBe(false);
     const result = await sessionPromise;
@@ -10816,6 +11002,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('persists an attached worker session when /close interrupts its first prompt', async () => {
+    const saveResumeStore = vi.spyOn(sessionResumeStoreModule, 'saveSessionResumeStore');
     mockSend.mockResolvedValue({
       runId: 'run-1',
       status: 'finished',
@@ -10935,13 +11122,19 @@ process.stdin.on('data', chunk => {
       expect(continuedPostLoopWait).toHaveBeenCalledOnce(),
     );
     const resumedStore = await loadSessionResumeStore(resumeStorePath);
+    const oldOwner = saveResumeStore.mock.calls.find(([, store]) => store.harnessPhase === 'close')?.[2];
+    expect(oldOwner).toBeDefined();
+    expect(saveResumeStore.mock.calls.some(([, store, owner]) => store.harnessPhase === 'running' && owner !== oldOwner)).toBe(true);
+    const savesBeforeOldResult = saveResumeStore.mock.calls.length;
     // The old prompt finishes only after a new owner has resumed the session.
     firstPrompt.resolve({ stopReason: 'cancelled', responseText: '' });
     await new Promise<void>((resolve) => setImmediate(resolve));
+    // The new owner may still flush running state, which updates both timestamps.
+    // Check the owner of each write instead of mistaking that flush for a stale write.
+    expect(saveResumeStore.mock.calls.slice(savesBeforeOldResult).filter(([, , owner]) => owner === oldOwner)).toEqual([]);
     await expect(loadSessionResumeStore(resumeStorePath)).resolves.toMatchObject({
       harnessPhase: resumedStore?.harnessPhase,
-      modifiedAt: resumedStore?.modifiedAt,
-      updatedAt: resumedStore?.updatedAt,
+      workers: resumedStore?.workers,
     });
     expect(connectAcp).toHaveBeenCalledTimes(2);
     expect(connectAcp.mock.calls[1]?.[0].cwd).toBe(path);

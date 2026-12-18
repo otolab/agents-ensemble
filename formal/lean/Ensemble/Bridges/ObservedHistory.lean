@@ -50,7 +50,8 @@ structure History where
   concrete : System := {}
   items : List TrackedItem := []
   entries : List Entry := []
-  delayedFailure : Option Nat := none
+  /-- retry 操作まで保留する attempt と、caller が指定した未完了結果。 -/
+  delayedFailure : Option (Nat × SendResult) := none
   completed : List (Actor × Nat) := []
   concreteMarks : List ConcreteMark := []
   operatorNow : Nat := 0
@@ -160,7 +161,11 @@ def sendResult (h : History) (input : SettlementInput) : History :=
   let next := step h.concrete (.operatorSendResult input h.operatorNow)
   match h.concrete.operatorSend, next.operatorSend with
   | some lease, none =>
-    if next.operator.retryPending then { h with concrete := next, delayedFailure := some lease.id }
+    if next.operator.retryPending then
+      let result : SendResult := match input.nonCompletion with
+        | .failed => .failed
+        | .unknown => .unknown
+      { h with concrete := next, delayedFailure := some (lease.id, result) }
     else if next.operator.ack != .idle then
       { h with concrete := next, completed := h.completed ++ [(.operator, lease.id)], entries := h.entries ++ [⟨.operator, .sendResult lease.id .completed, []⟩] }
     else { h with concrete := next, supported := false }
@@ -171,7 +176,7 @@ def retrySaved (h : History) : History :=
   let next := step h.concrete (.operatorRetryResult true)
   match h.delayedFailure with
   | none => { h with concrete := next }
-  | some attempt =>
+  | some (attempt, result) =>
     if next.operator.retryPending || next.operator.stopped then { h with concrete := next } else
     let updates := h.items.filterMap fun item =>
       if item.actor != .operator || item.kind != .watchReport || item.lastAttempt != some attempt then none else
@@ -181,14 +186,14 @@ def retrySaved (h : History) : History :=
     let items := h.items.map fun item => match if item.actor == .operator then updates.find? (fun x => x.1 == item.logicalId) else none with
       | none => item
       | some (_, concreteId) => { item with concreteId, pending := true }
-    { h with concrete := next, items, entries := h.entries ++ [⟨.operator, .sendResult attempt .failed, updates.map (fun x => .requeued x.1)⟩], delayedFailure := none, supported := h.supported && updates.length == expected.length }
+    { h with concrete := next, items, entries := h.entries ++ [⟨.operator, .sendResult attempt result, updates.map (fun x => .requeued x.1)⟩], delayedFailure := none, supported := h.supported && updates.length == expected.length }
 
 /-- retry 保存待ちの停止後、遅延した失敗結果を再投入なしで記録する。 -/
 def retryStopped (h : History) : History :=
   let next := step h.concrete .operatorRetryStopped
   match h.delayedFailure with
-  | some attempt => if next.operator.stopped && !h.concrete.operator.stopped then
-      { h with concrete := next, entries := h.entries ++ [⟨.operator, .sendResult attempt .failed, []⟩], delayedFailure := none }
+  | some (attempt, result) => if next.operator.stopped && !h.concrete.operator.stopped then
+      { h with concrete := next, entries := h.entries ++ [⟨.operator, .sendResult attempt result, []⟩], delayedFailure := none }
     else { h with concrete := next }
   | none => { h with concrete := next }
 
@@ -196,12 +201,12 @@ def retryStopped (h : History) : History :=
 def retryException (h : History) : History :=
   let next := step h.concrete .operatorRetryException
   match h.delayedFailure with
-  | some attempt => if next.operator.stopped && !h.concrete.operator.stopped then
-      { h with concrete := next, entries := h.entries ++ [⟨.operator, .sendResult attempt .failed, []⟩], delayedFailure := none }
+  | some (attempt, result) => if next.operator.stopped && !h.concrete.operator.stopped then
+      { h with concrete := next, entries := h.entries ++ [⟨.operator, .sendResult attempt result, []⟩], delayedFailure := none }
     else { h with concrete := next }
   | none => { h with concrete := next }
 
-/-- send 待機中断は未完了・確認待ちを確定し、停止を記録する。 -/
+/-- send 待機中断による停止を記録する。結果の観測は補わない。 -/
 def interruptSend (h : History) : History :=
   let next := step h.concrete .operatorInterruptSend
   if next.operator.stopped && !h.concrete.operator.stopped then
@@ -236,14 +241,6 @@ def operatorResumeWatch (h : History) : History :=
     { h with concrete := next }
   else
     { h with concrete := next, entries := h.entries ++ [⟨.operator, .operation .resumeWatch, []⟩] }
-
-/-- operator の recovery continue を具体状態と履歴に反映する。 -/
-def operatorRecoveryContinue (h : History) : History :=
-  let next := step h.concrete .operatorRecoveryContinue
-  if h.concrete.operator.stopped || h.concrete.operatorInputEnded then
-    { h with concrete := next }
-  else
-    { h with concrete := next, entries := h.entries ++ [⟨.operator, .operation .recoveryContinue, []⟩] }
 
 /-- operator の report hold 操作を主体別に記録する。 -/
 def operatorReportHold (h : History) (enabled : Bool) : History :=
@@ -340,7 +337,7 @@ def observe (h : History) (actor : Actor) : State :=
   let itemAt := fun id => h.items.find? (fun item => item.actor == actor && item.logicalId == id && !item.missingFromDispatch)
   { lease := lifecycle.activeLease.map (fun lease => if lease.kind == .send then .send lease.id else .reconnect)
     available := lifecycle.available
-    attention := lifecycle.pendingAttemptId.isSome
+    attention := false
     dispatchHold := if actor == .conductor then h.concrete.conductor.hold.active else false
     conversationHold := if actor == .operator then h.concrete.operator.queue.conversationHold else false
     reportHold := if actor == .operator then h.concrete.operator.queue.reportHold else false

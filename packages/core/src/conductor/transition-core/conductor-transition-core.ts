@@ -2,6 +2,7 @@ import type { ConductorRecoveryFailureClass } from '../conductor-recovery-inbox.
 import {
   createConductorInboxCoreState,
   stepConductorInboxCore,
+  ledgerGet,
 } from './conductor-inbox-transition-core.js';
 import type {
   ConductorInboxCoreAction,
@@ -21,8 +22,6 @@ type ConductorCoreInboxSendResult = Extract<
 > & {
   /** Shared lifecycle projection; the inbox reducer itself ignores these. */
   readonly failureClass?: ConductorRecoveryFailureClass;
-  readonly agentAvailable?: boolean;
-  readonly requiresConfirmation?: boolean;
 };
 
 type ConductorCoreInboxEvent =
@@ -35,7 +34,8 @@ export type ConductorCoreLease =
       readonly attemptId: string;
       readonly id?: number;
       /** Durable inbox sends share the same single-send lease. */
-      readonly purpose?: 'durableInbox';
+      readonly purpose?: 'durableInbox' | 'normalBatch';
+      readonly batchId?: string;
       /** Payload kept unchanged by the lease until its matching result. */
       readonly payload: BoundaryValue;
     }
@@ -45,13 +45,15 @@ export type ConductorCoreLease =
       readonly attemptId: string;
       readonly id: number;
       readonly controlOnly: true;
-      readonly purpose?: never;
+      readonly purpose?: 'normalBatch';
+      readonly batchId?: string;
       readonly payload?: never;
     }
   | {
       readonly kind: 'reconnect';
       readonly attemptId: string;
       readonly id: number;
+      readonly target?: { readonly batch: { readonly scope: 'normal' | 'durable'; readonly id: string }; readonly attemptId: string; readonly generation: number };
     };
 
 export interface ConductorCoreDispatchBatchState {
@@ -59,11 +61,16 @@ export interface ConductorCoreDispatchBatchState {
   readonly continuationConsumed?: boolean;
 }
 
+export type ConductorAgentStatus = 'succeeded' | 'failed' | 'unknown';
+export type ConductorSendOutcome = 'completed' | 'failed' | 'unknown';
+
 export interface ConductorCoreState {
   readonly lease?: ConductorCoreLease;
-  readonly agentAvailable: boolean;
-  readonly attentionAttemptId?: string;
+  /** Last accepted send/reconnect result, not proof of provider receipt. */
+  readonly agentStatus: ConductorAgentStatus;
   readonly lastFailureClass?: ConductorRecoveryFailureClass;
+  /** Accepted send results supply reconnect replay reasons; no result is inferred. */
+  readonly sendResults: readonly { readonly attemptId: string; readonly outcome: ConductorSendOutcome }[];
   readonly issueLoop?: IssueLoopStopInput;
   readonly queue: readonly SessionEvent[];
   readonly shutdownMode?: 'close' | 'exit' | 'signal';
@@ -79,8 +86,6 @@ export interface ConductorCoreState {
   readonly heldEvents: readonly SessionEvent[];
   readonly dispatchBatchState: ConductorCoreDispatchBatchState;
   readonly autonomousTurns: number;
-  readonly recoveryConfirmationRequired: boolean;
-  readonly operatorCanInspectRecovery: boolean;
   /** ADR 0088 To-Be projection; the current process-local queue remains separate. */
   readonly durableInbox: ConductorInboxCoreState;
   readonly continueAfterIssueLoopStop: boolean;
@@ -138,6 +143,7 @@ export type ConductorCoreObservation =
       type: 'send.result';
       attemptId: string;
       completed: boolean;
+      outcome: ConductorSendOutcome;
       failureClass?: ConductorRecoveryFailureClass;
     }
   | { type: 'reconnect.result'; attemptId: string; succeeded: boolean };
@@ -163,11 +169,6 @@ export type ConductorCoreAction =
       notifyIssueLoopStop?: boolean;
       idleOperatorMessageReady?: boolean;
       idleStopCheckQueueEmpty?: boolean;
-    }
-  | {
-      type: 'issueLoopConfirmationGate';
-      shouldStop: boolean;
-      stopReason?: IssueLoopStopReason;
     }
   | { type: 'idleOperatorMessageGate'; allowed: boolean }
   | {
@@ -269,15 +270,13 @@ export type ConductorCoreEvent =
   | {
       type: 'send.result';
       attemptId: string;
-      completed: boolean;
+      outcome: ConductorSendOutcome;
       failureClass?: ConductorRecoveryFailureClass;
-      agentAvailable?: boolean;
-      requiresConfirmation?: boolean;
     }
-  | { type: 'reconnect.requested'; attemptId: string; id: number }
+  | { type: 'reconnect.requested'; attemptId: string; id: number;
+      target?: { batch: { scope: 'normal' | 'durable'; id: string }; attemptId: string; generation: number } }
   | { type: 'reconnect.result'; attemptId: string; succeeded: boolean }
   | { type: 'agent.availability'; available: boolean }
-  | { type: 'recovery.confirm'; expectedAttemptId?: string }
   | { type: 'dispatchHold.set'; enabled: boolean }
   | { type: 'dispatchHold.buffer'; queue: readonly SessionEvent[] }
   | { type: 'dispatchHold.remove'; events: readonly SessionEvent[] }
@@ -307,7 +306,6 @@ export type ConductorCoreEvent =
       bootstrapIncluded: boolean;
     }
   | { type: 'issueLoop.stopCheck' }
-  | { type: 'issueLoop.confirmationGate' }
   | {
       type: 'issueLoop.driverStopCheck';
       phase?: 'afterSend' | 'idle';
@@ -332,15 +330,14 @@ export function createConductorCoreState(
   initial: Partial<ConductorCoreState> = {},
 ): ConductorCoreState {
   return {
-    agentAvailable: true,
+    agentStatus: 'unknown',
+    sendResults: [],
     queue: [],
     dispatchHold: false,
     dispatchHoldReminderIntervalMs: DEFAULT_DISPATCH_HOLD_REMINDER_MS,
     heldEvents: [],
     dispatchBatchState: {},
     autonomousTurns: 0,
-    recoveryConfirmationRequired: false,
-    operatorCanInspectRecovery: false,
     durableInbox: createConductorInboxCoreState(),
     continueAfterIssueLoopStop: false,
     workerInboxDrained: false,
@@ -510,7 +507,8 @@ export function stepConductorCore(
         return { state, effects: EMPTY_EFFECTS };
       }
       return {
-        state: { ...state, lease: { kind: 'send', id: lease.id, attemptId: lease.attemptId, controlOnly: true } },
+        state: { ...state, lease: { kind: 'send', id: lease.id, attemptId: lease.attemptId, controlOnly: true,
+          ...(lease.purpose === 'normalBatch' ? { purpose: lease.purpose, batchId: lease.batchId } : {}) } },
         effects: EMPTY_EFFECTS,
       };
     }
@@ -519,7 +517,10 @@ export function stepConductorCore(
           state.lease.attemptId !== event.attemptId) {
         return { state, effects: EMPTY_EFFECTS };
       }
-      return { state: { ...state, lease: undefined, sendStartedAttemptId: undefined }, effects: EMPTY_EFFECTS };
+      const retry = state.lease.purpose === 'normalBatch'
+        ? stepConductorInboxCore(state.durableInbox, { type: 'inbox.send.preInvocationTransientFailure', attemptId: event.attemptId }, state.dispatchHold)
+        : undefined;
+      return { state: { ...state, ...(retry ? { durableInbox: retry.state } : {}), lease: undefined, sendStartedAttemptId: undefined }, effects: retry?.effects ?? EMPTY_EFFECTS };
     }
     case 'send.started': {
       if (
@@ -568,9 +569,16 @@ export function stepConductorCore(
       ) {
         return { state, effects: EMPTY_EFFECTS };
       }
+      const batchResult = state.lease.purpose === 'normalBatch'
+        ? stepConductorInboxCore(state.durableInbox, { type: 'inbox.send.result', attemptId: event.attemptId,
+            outcome: event.outcome === 'completed' ? 'finished' : 'deliveryUnknown' }, state.dispatchHold)
+        : undefined;
+      if (batchResult && batchResult.state === state.durableInbox) return { state, effects: EMPTY_EFFECTS };
       const nextState = applySendResultLifecycle(
         {
           ...state,
+          ...(batchResult ? { durableInbox: batchResult.state } : {}),
+          sendResults: [...state.sendResults, { attemptId: event.attemptId, outcome: event.outcome }],
           lease: undefined,
           sendStartedAttemptId: undefined,
         },
@@ -579,10 +587,12 @@ export function stepConductorCore(
       return {
         state: nextState,
         effects: [
+          ...(batchResult?.effects ?? []),
           observation({
             type: 'send.result',
             attemptId: event.attemptId,
-            completed: event.completed,
+            completed: event.outcome === 'completed',
+            outcome: event.outcome,
             ...(event.failureClass ? { failureClass: event.failureClass } : {}),
           }),
         ],
@@ -592,6 +602,12 @@ export function stepConductorCore(
       if (isConductorShutdown(state) || state.lease !== undefined) {
         return { state, effects: EMPTY_EFFECTS };
       }
+      if (event.target) {
+        const batch = state.durableInbox.batches.find(item => item.scope === event.target!.batch.scope && item.id === event.target!.batch.id);
+        if (!batch || batch.lastAttemptId !== event.target.attemptId ||
+            (batch.status !== 'deliveryUnknown' && batch.status !== 'retryExhausted') ||
+            ledgerGet(state.durableInbox.generations, event.target.batch) !== event.target.generation) return { state, effects: EMPTY_EFFECTS };
+      }
       return {
         state: {
           ...state,
@@ -599,6 +615,7 @@ export function stepConductorCore(
             kind: 'reconnect',
             attemptId: event.attemptId,
             id: event.id,
+            ...(event.target ? { target: event.target } : {}),
           },
         },
         effects: [
@@ -613,11 +630,20 @@ export function stepConductorCore(
       ) {
         return { state, effects: EMPTY_EFFECTS };
       }
+      const target = state.lease.target;
+      let inbox = state.durableInbox;
+      if (target) {
+        const batch = inbox.batches.find(item => item.scope === target.batch.scope && item.id === target.batch.id);
+        if (!batch || batch.lastAttemptId !== target.attemptId || ledgerGet(inbox.generations, target.batch) !== target.generation ||
+            (batch.status !== 'deliveryUnknown' && batch.status !== 'retryExhausted')) return { state, effects: EMPTY_EFFECTS };
+        if (event.succeeded) inbox = stepConductorInboxCore(inbox, { type: 'inbox.explicitReconnect.success', ...target }, state.dispatchHold).state;
+      }
       return {
         state: {
           ...state,
+          durableInbox: inbox,
           lease: undefined,
-          agentAvailable: event.succeeded,
+          agentStatus: event.succeeded ? 'unknown' : 'failed',
         },
         effects: [
           observation({
@@ -629,24 +655,9 @@ export function stepConductorCore(
       };
     }
     case 'agent.availability':
-      return event.available === state.agentAvailable
-        ? { state, effects: EMPTY_EFFECTS }
-        : {
-            state: { ...state, agentAvailable: event.available },
-            effects: EMPTY_EFFECTS,
-          };
-    case 'recovery.confirm': {
-      if (
-        state.lease !== undefined ||
-        state.attentionAttemptId === undefined ||
-        (event.expectedAttemptId !== undefined &&
-          event.expectedAttemptId !== state.attentionAttemptId)
-      ) {
-        return { state, effects: EMPTY_EFFECTS };
-      }
-      const nextState = { ...state, attentionAttemptId: undefined };
-      return { state: nextState, effects: EMPTY_EFFECTS };
-    }
+      // The legacy callback has no attempt/generation correlation. The fixed
+      // lower contract does not accept it as evidence of the agent result.
+      return { state, effects: EMPTY_EFFECTS };
     case 'dispatchHold.set': {
       const status = event.enabled
         ? state.dispatchHold
@@ -877,23 +888,6 @@ export function stepConductorCore(
         ],
       };
     }
-    case 'issueLoop.confirmationGate': {
-      const shouldStop =
-        state.recoveryConfirmationRequired &&
-        !state.operatorCanInspectRecovery;
-      const stopReason =
-        state.issueLoop?.lastStatus === 'cancelled' ? 'cancelled' : 'error';
-      return {
-        state,
-        effects: [
-          action({
-            type: 'issueLoopConfirmationGate',
-            shouldStop,
-            ...(shouldStop ? { stopReason } : {}),
-          }),
-        ],
-      };
-    }
     case 'issueLoop.driverStopCheck': {
       const input = state.issueLoop;
       const phase = event.phase ?? 'afterSend';
@@ -924,23 +918,6 @@ export function stepConductorCore(
           ],
         };
       }
-      if (
-        state.recoveryConfirmationRequired &&
-        !state.operatorCanInspectRecovery
-      ) {
-        stopReason = input.lastStatus === 'cancelled' ? 'cancelled' : 'error';
-        return {
-          state,
-          effects: [
-            action({
-              type: 'issueLoopDecision',
-              decision: 'stop',
-              stopReason,
-            }),
-          ],
-        };
-      }
-
       const idleStopCheckQueueEmpty =
         phase === 'idle'
           ? (state.idleStopCheckQueueEmpty ?? (state.queue.length === 0))
@@ -994,25 +971,6 @@ export function stepConductorCore(
               type: 'issueLoopDecision',
               decision: 'continue',
               stopReason,
-            }),
-          ],
-        };
-      }
-
-      if (
-        state.operatorCanInspectRecovery &&
-        state.recoveryConfirmationRequired
-      ) {
-        return {
-          state: { ...state, postLoopWaiting: true },
-          effects: [
-            action({
-              type: 'issueLoopDecision',
-              decision: 'continue',
-              stopReason,
-              ...(!state.postLoopWaiting
-                ? { notifyIssueLoopStop: true }
-                : {}),
             }),
           ],
         };
@@ -1128,8 +1086,7 @@ export function stepConductorCore(
         event.reason === 'operatorResend'
           ? !isConductorShutdown(state) &&
             state.lease === undefined &&
-            state.agentAvailable &&
-            state.attentionAttemptId === undefined
+            state.agentStatus !== 'failed'
           : canDispatchConductorCore(state);
       if (!canStart) return { state, effects: EMPTY_EFFECTS };
       const transition = stepConductorInboxCore(
@@ -1156,11 +1113,11 @@ export function stepConductorCore(
         state: {
           ...state,
           durableInbox: transition.state,
-          lease: {
-            kind: 'send',
-            purpose: 'durableInbox',
-            attemptId: event.attemptId,
-            payload: startEffect.action,
+          lease: event.scope === 'normal' ? {
+            kind: 'send', purpose: 'normalBatch', attemptId: event.attemptId,
+            id: event.leaseId, batchId: event.batchId, payload: startEffect.action,
+          } : {
+            kind: 'send', purpose: 'durableInbox', attemptId: event.attemptId, payload: startEffect.action,
           },
         },
         effects: transition.effects,
@@ -1169,7 +1126,7 @@ export function stepConductorCore(
     case 'inbox.send.invoked': {
       if (
         state.lease?.kind !== 'send' ||
-        state.lease.purpose !== 'durableInbox' ||
+        (state.lease.purpose !== 'durableInbox' && state.lease.purpose !== 'normalBatch') ||
         state.lease.attemptId !== event.attemptId
       ) {
         return { state, effects: EMPTY_EFFECTS };
@@ -1238,12 +1195,14 @@ export function stepConductorCore(
           {
             ...state,
             durableInbox: transition.state,
+            sendResults: [...state.sendResults, { attemptId: event.attemptId, outcome: (event.outcome === 'finished' ? 'completed' : event.outcome === 'operatorResendFailureConfirmed' ? 'failed' : 'unknown') as ConductorSendOutcome }],
             lease: undefined,
             sendStartedAttemptId: undefined,
           },
           {
-            ...event,
-            completed: event.outcome === 'finished',
+            outcome: event.outcome === 'finished' ? 'completed' :
+              event.outcome === 'operatorResendFailureConfirmed' ? 'failed' : 'unknown',
+            failureClass: event.failureClass,
           },
         ),
         effects: [
@@ -1251,6 +1210,8 @@ export function stepConductorCore(
             type: 'send.result',
             attemptId: event.attemptId,
             completed: event.outcome === 'finished',
+            outcome: event.outcome === 'finished' ? 'completed' :
+              event.outcome === 'operatorResendFailureConfirmed' ? 'failed' : 'unknown',
             ...(event.failureClass
               ? { failureClass: event.failureClass }
               : {}),
@@ -1258,6 +1219,31 @@ export function stepConductorCore(
           ...transition.effects,
         ],
       };
+    }
+    case 'inbox.interrupt.confirmed': {
+      const lease = state.lease;
+      if (lease?.kind !== 'send' || lease.attemptId !== event.attemptId ||
+          (event.batch.scope === 'normal' ? lease.purpose !== 'normalBatch' || lease.batchId !== event.batch.id :
+            lease.purpose !== 'durableInbox')) return { state, effects: EMPTY_EFFECTS };
+      const transition = stepConductorInboxCore(state.durableInbox, event, state.dispatchHold);
+      if (transition.state === state.durableInbox) return { state, effects: EMPTY_EFFECTS };
+      return { state: { ...state, durableInbox: transition.state, lease: undefined, sendStartedAttemptId: undefined }, effects: transition.effects };
+    }
+    case 'inbox.reconnect.success': {
+      if (state.lease) return { state, effects: EMPTY_EFFECTS };
+      const batch = state.durableInbox.batches.find(item => item.scope === event.batch.scope && item.id === event.batch.id);
+      if (!batch || batch.lastAttemptId !== event.attemptId || ledgerGet(state.durableInbox.generations, event.batch) !== event.generation)
+        return { state, effects: EMPTY_EFFECTS };
+      const transition = stepConductorInboxCore(state.durableInbox, event, state.dispatchHold);
+      return { state: { ...state, durableInbox: transition.state, agentStatus: 'unknown' }, effects: transition.effects };
+    }
+    case 'inbox.explicitReconnect.success':
+      // Only a matching reconnect result can reset a batch generation.
+      return { state, effects: EMPTY_EFFECTS };
+    case 'inbox.normal.select': {
+      if (!canDispatchConductorCore(state)) return { state, effects: EMPTY_EFFECTS };
+      const transition = stepConductorInboxCore(state.durableInbox, event, state.dispatchHold);
+      return { state: { ...state, durableInbox: transition.state }, effects: transition.effects };
     }
     case 'inbox.accept':
     case 'inbox.accept.result':
@@ -1279,32 +1265,21 @@ export function stepConductorCore(
 }
 
 interface SendResultLifecycleFields {
-  readonly agentAvailable: boolean;
-  readonly attentionAttemptId?: string;
+  readonly agentStatus: ConductorAgentStatus;
   readonly lastFailureClass?: ConductorRecoveryFailureClass;
 }
 
 export function applySendResultLifecycle<T extends SendResultLifecycleFields>(
   state: T,
   result: {
-    readonly attemptId: string;
-    readonly completed: boolean;
+    readonly outcome: ConductorSendOutcome;
     readonly failureClass?: ConductorRecoveryFailureClass;
-    readonly agentAvailable?: boolean;
-    readonly requiresConfirmation?: boolean;
   },
 ): Omit<T, keyof SendResultLifecycleFields> & SendResultLifecycleFields {
   return {
     ...state,
-    ...(result.agentAvailable !== undefined
-      ? { agentAvailable: result.agentAvailable }
-      : {}),
-    attentionAttemptId: result.completed
-      ? undefined
-      : result.requiresConfirmation === false
-        ? state.attentionAttemptId
-        : result.attemptId,
-    lastFailureClass: result.completed ? undefined : result.failureClass,
+    agentStatus: result.outcome === 'completed' ? 'succeeded' : 'failed',
+    lastFailureClass: result.outcome === 'completed' ? undefined : result.failureClass,
   };
 }
 
@@ -1317,18 +1292,16 @@ export function canDispatchConductorCore(state: ConductorCoreState): boolean {
     !isConductorShutdown(state) &&
     state.durableInbox.stopGates.length === 0 &&
     state.lease === undefined &&
-    state.agentAvailable &&
-    state.attentionAttemptId === undefined
+    state.agentStatus !== 'failed'
   );
 }
 
 export function dispatchStateFromCore(
   state: ConductorCoreState,
-): 'ready' | 'in_flight' | 'reconnecting' | 'unavailable' | 'attention' {
+): 'ready' | 'in_flight' | 'reconnecting' | 'unavailable' {
   if (state.lease?.kind === 'send') return 'in_flight';
   if (state.lease?.kind === 'reconnect') return 'reconnecting';
-  if (!state.agentAvailable) return 'unavailable';
-  if (state.attentionAttemptId !== undefined) return 'attention';
+  if (state.agentStatus === 'failed') return 'unavailable';
   return 'ready';
 }
 

@@ -71,6 +71,7 @@ export type {
   OperatorStartObservation,
   ConductorCoreState,
   ConductorCoreTransition,
+  ConductorSendOutcome,
   CursorBootstrapProjection,
   DispatchBatch,
   DispatchScheduleOptions,

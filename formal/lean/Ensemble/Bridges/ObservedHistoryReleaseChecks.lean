@@ -14,7 +14,6 @@ def releasePrefix (events : List Ensemble.Bridges.Composition.Event) : History :
     | .operatorReport report _ _ _ => accept h report .watchReport
     | .operatorHold enabled => operatorReportHold h enabled
     | .operatorResumeWatch => operatorResumeWatch h
-    | .operatorRecoveryContinue => operatorRecoveryContinue h
     | .operatorRequestReconnect => operatorRequestReconnect h
     | other => internal h other) {}
 
@@ -22,7 +21,6 @@ def releasePrefix (events : List Ensemble.Bridges.Composition.Event) : History :
 def releaseOperation (h : History) (op : Ensemble.Flow.Operation) : History :=
   match op with
   | .resumeWatch => operatorResumeWatch h
-  | .recoveryContinue => operatorRecoveryContinue h
   | .reconnect => operatorRequestReconnect h
   | .setDispatchHold false => conductorDispatchHold h false
   | .setReportHold false => operatorReportHold h false
@@ -55,13 +53,6 @@ def releaseFieldsPreserved (h : History) (op : Ensemble.Flow.Operation) : Bool :
         before.dispatchHold == after.dispatchHold &&
         before.available == after.available &&
         before.attention == after.attention
-  | .recoveryContinue =>
-      before.lease == after.lease &&
-        before.pendingReconnects == after.pendingReconnects &&
-        before.reportHold == after.reportHold &&
-        before.conversationHold == after.conversationHold &&
-        before.dispatchHold == after.dispatchHold &&
-        before.available == after.available
   | .reconnect =>
       before.reportHold == after.reportHold &&
         before.conversationHold == after.conversationHold &&
@@ -81,9 +72,9 @@ def releaseFieldsPreserved (h : History) (op : Ensemble.Flow.Operation) : Bool :
 
 /-- 固定探索で対象にする解除操作。 -/
 def releaseOperations : List Ensemble.Flow.Operation :=
-  [.resumeWatch, .recoveryContinue, .reconnect, .setReportHold false]
+  [.resumeWatch, .reconnect, .setReportHold false]
 
-/- 初期状態・固定7操作の長さ4以下2801 prefix それぞれで、operator 側の4種類を検査する。
+/- 初期状態・固定7操作の長さ4以下2801 prefix それぞれで、operator 側の3種類を検査する。
    operator item の held は候補観測で隠しているため、物理的な held の検査ではない。 -/
 #guard ((tracesUpTo resumeAlphabet 4).length == 2801)
 #guard ((tracesUpTo resumeAlphabet 4).all fun events =>
@@ -270,7 +261,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
   let h := internal h .operatorRequestStop
   let h := interruptSend h
   h.concrete.operator.stopped && h.concrete.operatorSend.isNone &&
-    (observe h .operator).lease.isNone && h.concrete.operator.lifecycle.confirmationRequired &&
+    (observe h .operator).lease.isNone && h.concrete.operator.lifecycle.agentStatus == .failed &&
     h.entries = [
       ⟨.operator, .operation (.input 7), [.accepted 7 .operatorInput]⟩,
       ⟨.operator, .schedule 7, [.dispatched 7 1]⟩,
@@ -338,7 +329,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
-      status := .other, failureClass := .transport }
+      status := .other, failureClass := .transport, nonCompletion := .failed }
   let h := accept {} { id := 7, user := false, session := "s", reportId := some "r" } .watchReport
   let h := internal h (.operatorBeginCommit 10 cfg 0 true false)
   let h := internal h (.operatorCommitApply "batch" "payload" 0)
@@ -359,7 +350,7 @@ theorem dispatchHeld_resume_preserves_reportHold (h : History) :
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let input : SettlementInput :=
     { lease := ⟨0, "", .send, 0⟩, workflow := .operatorAgent,
-      status := .other, failureClass := .transport }
+      status := .other, failureClass := .transport, nonCompletion := .failed }
   let h := accept {} { id := 7, user := true } .operatorInput
   let h := internal h (.operatorBeginCommit 10 cfg 0 true false)
   let h := dispatch h "" ""

@@ -47,7 +47,7 @@ def observeConcrete (s : ConcreteState) : State := Id.run do
   return {
     lease := lifecycle.activeLease.map (fun lease => if lease.kind == .send then .send lease.id else .reconnect)
     available := lifecycle.available
-    attention := lifecycle.pendingAttemptId.isSome
+    attention := false
     dispatchHold := s.system.conductor.hold.active
     conversationHold := false
     reportHold := false

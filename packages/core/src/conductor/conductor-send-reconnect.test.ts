@@ -24,6 +24,7 @@ import {
 } from './conductor-send-reconnect.js';
 
 import { ConductorDispatchLifecycle } from './conductor-dispatch-lifecycle.js';
+import type { ConductorAgent } from './conductor-agent.js';
 
 const PI_API_KEY_RESOLUTION_ERROR =
   'API key auth failed for provider: failed to resolve API key for Pi provider from the configured command.';
@@ -259,6 +260,82 @@ describe('sendConductorWithReconnect', () => {
       success: true,
       source: 'automatic',
     });
+  });
+
+  it('ends the originating invocation before automatic close and resume', async () => {
+    const order: string[] = [];
+    const firstSend = vi.fn().mockImplementation(async () => {
+      order.push('send');
+      return { runId: 'old', status: 'error', error: { message: 'network error' } };
+    });
+    const handle = createHandle(firstSend);
+    mockClose.mockImplementationOnce(async () => { order.push('close'); });
+    mockResume.mockImplementationOnce(async () => {
+      order.push('resume');
+      return { agentId: 'agent-1', send: vi.fn(), close: vi.fn() };
+    });
+    const original = handle.conductor;
+    await sendConductorWithReconnect(handle, 'input', {
+      conductorAgentFactory: createFactory(), conductorOptions: createConductorOptions(),
+      onSendInvocation: (agent) => {
+        expect(agent).toBe(original);
+        order.push('invocation-start');
+        return () => { order.push('invocation-end'); };
+      },
+    });
+    expect(order).toEqual(['invocation-start', 'send', 'invocation-end', 'close', 'resume']);
+  });
+
+  it('does not turn an observer exception into a false reconnect failure', async () => {
+    const firstSend = vi.fn().mockResolvedValue({ runId: 'old', status: 'error', error: { message: 'network error' } });
+    const replacement = { agentId: 'agent-1', send: vi.fn(), close: mockClose } as unknown as ConductorAgent;
+    mockResume.mockResolvedValueOnce(replacement);
+    const observed = vi.fn(() => { throw new Error('observer failed'); });
+    const observerError = vi.fn();
+    const handle = createHandle(firstSend);
+    const result = await sendConductorWithReconnect(handle, 'input', {
+      conductorAgentFactory: createFactory(), conductorOptions: createConductorOptions(),
+      onTransportReconnectComplete: observed, onReconnectNotificationError: observerError,
+    });
+    expect(result.runId).toBe('old');
+    expect(handle.conductor).toBe(replacement);
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(observerError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('preserves the actual reconnect failure when its observer throws', async () => {
+    const operationError = new Error('resume failed');
+    mockResume.mockRejectedValueOnce(operationError);
+    const observed = vi.fn(() => { throw new Error('observer failed'); });
+    const observerError = vi.fn();
+    await expect(reconnectConductorAgent(createHandle(vi.fn()), {
+      conductorAgentFactory: createFactory(), conductorOptions: createConductorOptions(),
+      source: 'automatic', onReconnectComplete: observed, onReconnectNotificationError: observerError,
+    })).rejects.toBe(operationError);
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
+    expect(observerError).toHaveBeenCalledOnce();
+  });
+
+  it('emits the automatic reconnect callback inside its originating send promise', async () => {
+    const trace: string[] = [];
+    let release!: (value: ConductorAgent) => void;
+    const pendingResume = new Promise<ConductorAgent>(resolve => { release = resolve; });
+    const original = vi.fn().mockResolvedValue({
+      runId: 'original', status: 'error', error: { message: 'Connection stalled repeatedly' },
+    });
+    mockResume.mockReturnValueOnce(pendingResume);
+    const sendPromise = sendConductorWithReconnect(createHandle(original), 'input', {
+      conductorAgentFactory: createFactory(), conductorOptions: createConductorOptions(),
+      onTransportReconnectComplete: () => { trace.push('reconnect'); },
+    }).then(result => { trace.push('settled'); return result; });
+    await vi.waitFor(() => expect(mockResume).toHaveBeenCalledOnce());
+    expect(trace).toEqual([]);
+    release({ agentId: 'agent-1', send: vi.fn(), close: mockClose } as unknown as ConductorAgent);
+    expect((await sendPromise).runId).toBe('original');
+    expect(trace).toEqual(['reconnect', 'settled']);
+    expect(original).toHaveBeenCalledOnce();
   });
 
   it('does not retry a transport error after shutdown has aborted the send', async () => {

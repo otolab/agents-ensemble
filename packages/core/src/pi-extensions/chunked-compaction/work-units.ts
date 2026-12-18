@@ -8,16 +8,16 @@ export type WorkReferences =
   | { outcome: 'included'; entries: { startEntryId: string; statusLine: string }[] };
 
 /** Select recorded start markers, never later status updates or unit end details. */
-export function selectWorkReferences(branch: SessionEntry[], firstKeptEntryId: string, limit = DEFAULT_MAX_WORK_REFERENCES): WorkReferences {
+export function selectWorkReferences(branch: SessionEntry[], firstKeptEntryId: string | null, limit = DEFAULT_MAX_WORK_REFERENCES): WorkReferences {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Work reference limit must be a non-negative safe integer.');
   if (limit === 0) return { outcome: 'disabled', entries: [] };
   const projection = buildSessionProjection(branch).entries;
-  if (!projection.some(entry => entry.sourceEntry.id === firstKeptEntryId)) {
+  if (firstKeptEntryId !== null && !projection.some(entry => entry.sourceEntry.id === firstKeptEntryId)) {
     throw new Error('The first retained entry is not in the active session projection.');
   }
   const indices = new Map(branch.map((entry, index) => [entry.id, index]));
   if (indices.size !== branch.length) throw new Error('Duplicate branch entry ID.');
-  const cut = indices.get(firstKeptEntryId);
+  const cut = firstKeptEntryId === null ? branch.length : indices.get(firstKeptEntryId);
   if (cut === undefined) throw new Error('The first retained entry is not in the active branch.');
   let units: PiTranscriptWorkUnit[];
   try {

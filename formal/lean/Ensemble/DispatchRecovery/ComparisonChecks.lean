@@ -50,9 +50,9 @@ private def unchargedRestored := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 10, payload := fixturePayload 10 }, true⟩]
     [(⟨1, [10], 3, .unknown, true⟩, none)] [] false)
 private def unchargedStarted := stepConductor unchargedRestored.state
-  (.inboxEvent (.start 1 20 .explicit) false none none)
+  (.inboxEvent (.start 1 20 .explicit) none none)
 private def unchargedInvoked := stepConductor unchargedStarted.state
-  (.inboxEvent (.invoked 20) false none none)
+  (.inboxEvent (.invoked 20) none none)
 private def unchargedQueued := stepConductor unchargedInvoked.state
   (.queueArrival interruptTrigger (fixturePayload 90) false)
 private def unchargedHeld := stepConductor unchargedQueued.state (.interruptBegin 1 20 1 90)
@@ -77,11 +77,11 @@ private def retainedRestored := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 80, payload := fixturePayload 80 }, true⟩]
     [(⟨8, [80], 3, .unknown, true⟩, none)] [] false)
 private def retainedExplicit := stepConductor retainedRestored.state
-  (.inboxEvent (.start 8 44 .explicit) false none none)
+  (.inboxEvent (.start 8 44 .explicit) none none)
 private def retainedExplicitInvoked := stepConductor retainedExplicit.state
-  (.inboxEvent (.invoked 44) false none none)
+  (.inboxEvent (.invoked 44) none none)
 private def retainedFailed := stepConductor retainedExplicitInvoked.state
-  (.inboxEvent (.result 44 .explicitFailure) false none none)
+  (.inboxEvent (.result 44 .explicitFailure) none none)
 private def retainedReconnect := stepConductor retainedFailed.state
   (.batchReconnectRequested 45 8 44 1 true)
 private def retainedConnected := stepConductor retainedReconnect.state (.reconnectResult 45 true)
@@ -113,8 +113,8 @@ private def retainedConfirmed := stepConductor retainedHeld.state (.interruptCon
 #guard retainedConfirmed.state.pendingCancel.isNone
 #guard !(canDispatch retainedConfirmed.state)
 /- 対象限定復旧停止と ack 待ちは、保存確定まで両方を保つ。 -/
-private def retainedAckFailed := stepConductor retainedConfirmed.state (.inboxEvent (.ackResult 8 false) false none none)
-private def retainedAckSaved := stepConductor retainedAckFailed.state (.inboxEvent (.ackResult 8 true) false none none)
+private def retainedAckFailed := stepConductor retainedConfirmed.state (.inboxEvent (.ackResult 8 false) none none)
+private def retainedAckSaved := stepConductor retainedAckFailed.state (.inboxEvent (.ackResult 8 true) none none)
 #guard retainedAckFailed.state.inbox.gates == [⟨8, .recovery⟩, ⟨8, .ack⟩]
 #guard retainedAckFailed.inboxEffects.map (·.kind) == ["retryAck", "notify"]
 #guard (stepConductor retainedAckFailed.state (.dispatchCommit 40 0 true none)).dispatchSelection.isNone

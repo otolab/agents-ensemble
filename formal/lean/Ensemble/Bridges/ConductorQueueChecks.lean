@@ -29,7 +29,7 @@ open ConductorTransitionContract.Selection
 #guard (decide (
   let r : Event := { id := 1, kind := .reconnect }
   let r2 : Event := { id := 2, kind := .reconnect }
-  let d : Driver := { lifecycle := { available := false }, queue := [r] }
+  let d : Driver := { lifecycle := { agentStatus := .failed }, queue := [r] }
   let (_, picked) := chooseDispatch d 0 0 0 none (some 1048576) true
   let (busy, lease) := beginDispatch d (picked.getD ⟨⟨[], .reconnect⟩, false, false⟩) 1
   let busy := { busy with queue := [r2] }
@@ -80,7 +80,7 @@ open ConductorTransitionContract.Selection
   let r : Event := { id := 1, kind := .reconnect }
   let w : Event := { id := 2, kind := .workerCompleted, name := "w" }
   let p : Event := { id := 3, kind := .permission }
-  let d : Driver := { lifecycle := { available := false }, queue := [r], hold := { held := [w, p] } }
+  let d : Driver := { lifecycle := { agentStatus := .failed }, queue := [r], hold := { held := [w, p] } }
   let (_, selected) := chooseDispatch d 2 2 0 none (some 1048576) true
   let (busy, lease) := beginDispatch d (selected.getD ⟨⟨[], .reconnect⟩, false, false⟩) 1
   let ready := (settleReconnect busy lease.get! true false).toOption.getD busy

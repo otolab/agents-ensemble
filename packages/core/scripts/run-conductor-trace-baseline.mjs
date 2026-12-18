@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,12 +11,16 @@ const files = [
   'packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts',
   'packages/core/src/conductor/transition-core/boundary-value.ts',
   'packages/core/src/conductor/transition-core/index.ts',
+  'packages/core/test/conductor-trace/trace-replay.ts',
+  'packages/core/test/conductor-trace/trace-identities.ts',
+  'packages/core/test/conductor-trace/trace-inbox-budget.ts',
 ];
 
 /** Check before loading any frozen TS, including syntactically broken changes. */
 function checkFrozenSource() {
   const manifest = JSON.parse(readFileSync(join(root, 'formal/lean/fixtures/conductor/manifest.json'), 'utf8'));
   if (manifest.version !== 1 || manifest.sourceCommit !== '266ff40a30b9e667baf3a7c6e3e961ff0050d66f' ||
+      manifest.contractCommit !== 'd9dd044626654e0b6f85aa8cf69b6c2b8926db7b' ||
       !manifest.sha256 || Object.keys(manifest.sha256).length !== files.length) throw new Error('invalid manifest');
   for (const path of files) {
     const hash = createHash('sha256').update(readFileSync(join(root, path))).digest('hex');
@@ -32,7 +36,9 @@ export function runTrace(env = process.env, cwd = process.cwd()) {
   if (!existsSync(lake) || !existsSync(lean)) throw new Error(`Lean / Lake not installed in ${leanBin}`);
   const vitest = join(root, 'packages/core/node_modules/vitest/vitest.mjs');
   if (!existsSync(vitest)) throw new Error('Vitest is not installed in packages/core/node_modules');
-  const scratch = mkdtempSync(join(root, '.conductor-trace-'));
+  const tmpRoot = join(root, '.tmp');
+  mkdirSync(tmpRoot, { recursive: true });
+  const scratch = mkdtempSync(join(tmpRoot, 'conductor-trace-'));
   try {
     const report = join(scratch, 'trace.json');
     const tests = join(scratch, 'tests.json');

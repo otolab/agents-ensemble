@@ -1,7 +1,7 @@
 import «core».src.conductor.«transition-core».formal.Send
 
 /-!
-# 共有 dispatch lifecycle の現行モデル
+# 共有 dispatch lifecycle の部分比較モデル
 
 対応元はいずれも `packages/core/src/conductor/conductor-dispatch-lifecycle.ts`。
 
@@ -9,12 +9,12 @@ import «core».src.conductor.«transition-core».formal.Send
 |---|---|
 | `ConductorDispatchState` | `DispatchState` |
 | `ConductorDispatchLease`, `ConductorReconnectLease` | `Lease` |
-| `state`, `available`, `confirmationRequired`, `pendingAttemptId`, `lastFailure`, `canDispatch` | `Lifecycle.state`, `Lifecycle.available`, `Lifecycle.confirmationRequired`, `Lifecycle.pendingAttemptId`, `Lifecycle.lastFailure`, `Lifecycle.canDispatch` |
+| `state`, `available`, `lastFailure`, `canDispatch` | `Lifecycle.state`, `Lifecycle.available`, `Lifecycle.lastFailure`, `Lifecycle.canDispatch` |
 | `beginSend`, `beginReconnect` | `Lifecycle.beginSend`, `Lifecycle.beginReconnect` |
-| `settleSend`, `settleReconnect`, `setAgentAvailable`, `confirmRecovery`, `wake` | `Lifecycle.settleSend`, `Lifecycle.settleReconnect`, `Lifecycle.setAgentAvailable`, `Lifecycle.confirmRecovery`, `Lifecycle.wake` |
+| `settleSend`, `settleReconnect`, `setAgentAvailable`, `wake` | `Lifecycle.settleSend`, `Lifecycle.settleReconnect`, `Lifecycle.setAgentAvailable`, `Lifecycle.wake` |
 | `settleConductorDispatch` | `settleConductorDispatch` |
 
-lease・attention の同期判断は下部 `ConductorTransitionContract.stepConductor` に委譲する。旧 Boolean availability は互換比較用に別途保持し、三状態の正規契約との同値を意味しない。token、sequence、失敗分類、inbox の副作用は実行層に残す。下部 state は各呼び出しで field から組み立て、停止・durable inbox gate はこの process-local モデルでは対象外とする。
+lease・三状態の判断は下部 `ConductorTransitionContract.stepConductor` に委譲する。旧 TS の確認停止とは一致しない。token、sequence、失敗分類、inbox の副作用は実行層に残す。下部 state は各呼び出しで field から組み立て、batch 復旧停止・durable inbox gate はこの process-local モデルでは対象外とする。
 
 本文と metadata は lifecycle の分岐に影響しないため保持しない。inbox は snapshot の recovery ID を attempt ID で表した一覧として保持する。固定 prefix の付加は単射なので重複判定に必要な区別は失われない。複数件の存在を保持し、期限切れ・明示削除は外部から指定した ID を取り除く。commit は予約の検証成功後に期限切れを削除し、重複を検査する。時刻・容量・本文・予約の詳細は inbox の責務として抽象化する。inbox 失敗は issue として保持し、lease を確定する。通知 listener の例外や snapshot の場所が不確定になる場合はモデル化しない。`wake` は状態を変えない。token は一意な自然数として表し、呼び出し側が新しい token を供給する。TS の symbol の同一性は id と attemptId とは別に照合する。
 -/
@@ -31,7 +31,7 @@ inductive Kind where
 
 /-- 公開される lifecycle 状態。 -/
 inductive DispatchState where
-  | ready | inFlight | reconnecting | unavailable | attention
+  | ready | inFlight | reconnecting | unavailable
   deriving Repr, DecidableEq, BEq
 
 /-- recovery の失敗分類。 -/
@@ -47,12 +47,11 @@ structure Lease where
   token : Nat
   deriving Repr, DecidableEq, BEq, Inhabited
 
-/-- lease と独立した availability、確認対象、直近失敗を持つ状態。 -/
+/-- lease と独立した三状態、直近失敗を持つ状態。 -/
 structure Lifecycle where
   sequence : Nat := 0
   activeLease : Option Lease := none
-  available : Bool := true
-  pendingAttemptId : Option String := none
+  agentStatus : ConductorTransitionContract.AgentStatus := .unknown
   lastFailure : Option FailureClass := none
   deriving Repr, DecidableEq, BEq, Inhabited
 
@@ -63,19 +62,19 @@ def Lifecycle.coreState (s : Lifecycle) : ConductorTransitionContract.ConductorS
       match l.kind with
       | .send => .send l.attemptId ⟨(), trivial⟩
       | .reconnect => .reconnect l.attemptId
-    agentStatus := if s.available then .unknown else .failed
-    stops := s.pendingAttemptId.toList.map ConductorTransitionContract.ConductorStop.attention }
+    agentStatus := s.agentStatus
+    stops := [] }
 
 /-- 公開 state の優先順位を適用する。 -/
 def Lifecycle.state (s : Lifecycle) : DispatchState :=
   match s.activeLease with
   | some l => if l.kind == .send then .inFlight else .reconnecting
-  | none => if !s.available then .unavailable else if s.pendingAttemptId.isSome then .attention else .ready
+  | none => if !ConductorTransitionContract.agentMaySend s.agentStatus then .unavailable else .ready
 
-/-- 確認対象があるかを返す。 -/
-def Lifecycle.confirmationRequired (s : Lifecycle) : Bool := s.pendingAttemptId.isSome
+/-- 三状態から送信資格を読む。 -/
+def Lifecycle.available (s : Lifecycle) : Bool := ConductorTransitionContract.agentMaySend s.agentStatus
 
-/-- lease がなく、利用可能で、確認待ちでない場合に送信できる。 -/
+/-- lease がなく、三状態が許す場合に送信できる。 -/
 def Lifecycle.canDispatch (s : Lifecycle) : Bool :=
   ConductorTransitionContract.canDispatch s.coreState
 
@@ -88,7 +87,7 @@ def Lifecycle.beginSend (s : Lifecycle) (token : Nat) : Lifecycle × Option Leas
   if transition.actions.isEmpty then (s, none)
   else ({ s with sequence := id, activeLease := some lease }, some lease)
 
-/-- lease が空なら availability や確認待ちに関係なく reconnect を開始する。 -/
+/-- lease が空なら三状態に関係なく reconnect を開始する。 -/
 def Lifecycle.beginReconnect (s : Lifecycle) (token : Nat) : Lifecycle × Option Lease :=
   let id := s.sequence + 1
   let lease : Lease := ⟨id, toString id, .reconnect, token⟩
@@ -108,51 +107,36 @@ def Lifecycle.matches (s : Lifecycle) (lease : Lease) (kind : Kind) : Bool :=
   | some active => active.token == lease.token && active.id == lease.id &&
       active.attemptId == lease.attemptId && active.kind == kind && lease.kind == kind
 
-/-- send の最終結果。省略された availability と確認指定を区別する。 -/
+/-- send の三つの終結結果と、caller が与える失敗分類。 -/
 structure SendOutcome where
-  completed : Bool
+  result : ConductorTransitionContract.SendOutcome
   failureClass : Option FailureClass := none
-  agentAvailable : Option Bool := none
-  requiresConfirmation : Option Bool := none
-  deriving Repr, DecidableEq, BEq
+  deriving Repr, DecidableEq
 
-/-- send lease を解放し、結果と確認 gate を反映する。 -/
+/-- matching send lease を解放し、結果に応じた三状態を記録する。 -/
 def Lifecycle.settleSend (s : Lifecycle) (lease : Lease) (outcome : SendOutcome) : Except LeaseError Lifecycle :=
   if !s.matches lease .send then .error .inactiveSend else
-    let result : ConductorTransitionContract.SendOutcome :=
-      if outcome.completed then .completed else .failed
     let next := (ConductorTransitionContract.stepConductor s.coreState
-      (.sendResult lease.attemptId result (outcome.requiresConfirmation != some false)
-        outcome.agentAvailable none)).state
-    .ok { s with activeLease := none, available := outcome.agentAvailable.getD s.available, pendingAttemptId := next.attentionAttempt, lastFailure := if outcome.completed then none else outcome.failureClass }
+      (.sendResult lease.attemptId outcome.result none none)).state
+    .ok { s with activeLease := none, agentStatus := next.agentStatus, lastFailure := if outcome.result == .completed then none else outcome.failureClass }
 
-/-- 未送信の matching lease を解放し、結果・確認・直近失敗は変更しない。 -/
+/-- 未送信の matching lease を解放し、三状態と直近失敗は変更しない。 -/
 def Lifecycle.abortUnsent (s : Lifecycle) (lease : Lease) : Except LeaseError Lifecycle :=
   if !s.matches lease .send then .error .inactiveSend else
     let next := (ConductorTransitionContract.stepConductor s.coreState (.abortUnsent lease.attemptId)).state
     if next.lease.isNone then .ok { s with activeLease := none } else .error .inactiveSend
 
-/-- reconnect の成否を availability に反映し、確認 gate は維持する。 -/
+/-- reconnect の成否を三状態に反映する。成功は unknown であり送信成功ではない。 -/
 def Lifecycle.settleReconnect (s : Lifecycle) (lease : Lease) (succeeded : Bool) : Except LeaseError Lifecycle :=
   if !s.matches lease .reconnect then .error .inactiveReconnect else
     let next := (ConductorTransitionContract.stepConductor s.coreState
       (.reconnectResult lease.attemptId succeeded)).state
-    .ok { s with activeLease := none, available := next.agentAvailable }
+    .ok { s with activeLease := none, agentStatus := next.agentStatus }
 
 /-- availability の外部報告を反映する。 -/
 def Lifecycle.setAgentAvailable (s : Lifecycle) (available : Bool) : Lifecycle :=
   let next := (ConductorTransitionContract.stepConductor s.coreState (.availabilityUpdated available)).state
-  { s with available := next.agentAvailable }
-
-/-- lease がなく、確認対象と任意の期待 ID が一致すれば gate を解除する。 -/
-def Lifecycle.confirmRecovery (s : Lifecycle) (expected : Option String := none) : Lifecycle × Bool :=
-  let attempt := expected.orElse (fun _ => s.pendingAttemptId)
-  match attempt with
-  | none => (s, false)
-  | some id =>
-    let next := (ConductorTransitionContract.stepConductor s.coreState (.recoveryConfirm id)).state
-    ({ s with pendingAttemptId := next.attentionAttempt },
-      s.pendingAttemptId.isSome && next.attentionAttempt.isNone)
+  { s with agentStatus := next.agentStatus }
 
 /-- listener 通知のみの wake は、抽象状態を変更しない。 -/
 def Lifecycle.wake (s : Lifecycle) : Lifecycle := s
@@ -179,6 +163,11 @@ inductive SettlementError where
   | missingReservation | inputTooLarge | commitRejected | duplicateSnapshot | inactiveLease
   deriving Repr, DecidableEq, BEq
 
+/-- 完了していない send の分類。caller の入力であり、このモデルは分類根拠を検証しない。 -/
+inductive NonCompletion where
+  | failed | unknown
+  deriving Repr, DecidableEq, BEq
+
 /-- 外部 inbox の結果を含む共通 settle への入力。 -/
 structure SettlementInput where
   lease : Lease
@@ -192,8 +181,8 @@ structure SettlementInput where
   captureFailure : Bool := true
   commitValid : Bool := true
   expired : List String := []
-  agentAvailable : Option Bool := none
-  requiresConfirmation : Option Bool := none
+  /-- 固定例では省略時を unknown とし、failed と勝手に同一視しない。 -/
+  nonCompletion : NonCompletion := .unknown
   deriving Repr, DecidableEq, BEq
 
 /-- inbox の結果と捕捉された issue、および lifecycle の確定結果。 -/
@@ -231,8 +220,8 @@ def settleConductorDispatch (s : Lifecycle) (i : SettlementInput) (initialInbox 
         inbox := { snapshots := inbox.snapshots ++ [i.lease.attemptId] }
         effect := .committed
   if effect != .committed && i.hasInbox && i.hasReservation then effect := .releaseAttempted
-  let outcome : SendOutcome := if completed then ⟨true, none, none, none⟩ else
-    ⟨false, some i.failureClass, i.agentAvailable, if issue.isSome then some true else i.requiresConfirmation⟩
+  let outcome : SendOutcome := if completed then ⟨.completed, none⟩ else
+    ⟨match i.nonCompletion with | .failed => .failed | .unknown => .unknown, some i.failureClass⟩
   match s.settleSend i.lease outcome with
   | .error _ => return ⟨s, effect, inbox, .error .inactiveLease, none, false, issue⟩
   | .ok next => return ⟨next, effect, inbox, .ok completed,

@@ -97,7 +97,7 @@ it('resolves real create/resume cuts, split turns, work-unit IDs, file details a
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
-  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 } }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 6, reserveTokens: 16_384 } }));
   let topicOutput = 'legacy useful topic, in free prose';
   const bodies: any[] = [];
   const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
@@ -178,12 +178,53 @@ it('resolves real create/resume cuts, split turns, work-unit IDs, file details a
   expect(fetch).toHaveBeenCalledTimes(7);
 });
 
+it.each([0, 20])('persists and resumes an empty tail after a large tool result (keep=%s)', async keep => {
+  root = await mkdtemp(join(tmpdir(), 'pi-empty-retained-tail-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: keep, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(textSse('stub section'), { status: 200, headers: { 'content-type': 'text/event-stream' } })));
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Fixture system.', reasoning: 'low' };
+  const created = await PiConductorAgent.create(options); agents.push(created);
+  expect((await created.send('initial task')).status).toBe('finished');
+  const session = sdk(created); const manager = session.sessionManager;
+  manager.appendMessage({ role: 'user', content: 'work before oversized result', timestamp: 1 });
+  manager.appendMessage({ role: 'assistant', content: [
+    { type: 'toolCall', id: 'mark-empty', name: 'report_session_state', arguments: { statusLine: 'empty tail work', workUnitStart: true } },
+    { type: 'toolCall', id: 'edit-empty', name: 'edit', arguments: { path: 'empty-tail.ts' } },
+  ], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 2, usage });
+  const unit = manager.appendMessage({ role: 'toolResult', toolCallId: 'mark-empty', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 3 });
+  manager.appendMessage({ role: 'toolResult', toolCallId: 'edit-empty', toolName: 'edit', content: [{ type: 'text', text: `LARGE_RESULT_MARKER${'x'.repeat(5000)}` }], isError: false, timestamp: 4 });
+  const requests = capture();
+  const compacted = await session.compact();
+  const saved = manager.getBranch().findLast(entry => entry.type === 'compaction')!;
+  expect(compacted.firstKeptEntryId).toBe(saved.id);
+  expect(saved.firstKeptEntryId).toBe(saved.id);
+  expect(compacted.details).toEqual({ readFiles: [], modifiedFiles: ['empty-tail.ts'] });
+  expect(compacted.summary).toContain(`- ${unit}: empty tail work`);
+  expect(requests).toHaveLength(3);
+  for (const request of requests) expect(JSON.stringify(request.messages.slice(0, -1))).toContain('LARGE_RESULT_MARKER');
+  expect(JSON.stringify(manager.buildSessionProjection().messages)).not.toContain('LARGE_RESULT_MARKER');
+  await created.close();
+  const resumed = await PiConductorAgent.resume(created.agentId, options); agents.push(resumed);
+  const nextSession = sdk(resumed); const nextManager = nextSession.sessionManager;
+  const reopened = nextManager.getBranch().findLast(entry => entry.type === 'compaction')!;
+  expect(reopened.firstKeptEntryId).toBe(reopened.id);
+  expect(JSON.stringify(nextManager.buildSessionProjection().messages)).not.toContain('LARGE_RESULT_MARKER');
+  expect(createPiTranscriptHistorySnapshot(nextManager.getBranch()).listWorkUnits().some(item => item.startEntryId === unit)).toBe(true);
+  appendWork(nextSession, 'after-resume');
+  const next = await nextSession.compact();
+  expect(next.summary).toContain('stub section');
+  expect(nextManager.getBranch().filter(entry => entry.type === 'compaction')).toHaveLength(2);
+});
+
 it('feeds a new-format checkpoint to every stage on a later compaction', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-work-state-repeat-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
-  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 6, reserveTokens: 16384 }, cacheWarming: 'off' }));
   let topics = 'first free-form topic';
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     const prompt = String(init?.body);
@@ -220,7 +261,7 @@ it('excludes a work unit whose start call and result are retained at the real cu
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
-  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1000, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 4000, reserveTokens: 16384 }, cacheWarming: 'off' }));
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     const text = String(init?.body).includes('Summarize the topics') ? 'earlier free-form work' : 'stub section';
     return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -229,6 +270,8 @@ it('excludes a work unit whose start call and result are retained at the real cu
   agents.push(created);
   expect((await created.send('initial task')).status).toBe('finished');
   const session = sdk(created); const manager = session.sessionManager;
+  manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'previous-large', name: 'read', arguments: { path: 'before.ts' } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 1, usage });
+  manager.appendMessage({ role: 'toolResult', toolCallId: 'previous-large', toolName: 'read', content: [{ type: 'text', text: 'x'.repeat(20_000) }], isError: false, timestamp: 2 });
   const cut = manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'retained-start', name: 'report_session_state', arguments: { statusLine: 'future start', workUnitStart: true, padding: 'x'.repeat(12_000) } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 1, usage });
   const resultId = manager.appendMessage({ role: 'toolResult', toolCallId: 'retained-start', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 2 });
   manager.appendMessage({ role: 'user', content: 'retained tail', timestamp: 3 });
@@ -244,7 +287,7 @@ it.each(['included', 'disabled', 'empty', 'unavailable'] as const)('saves work-r
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
-  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1000, reserveTokens: 16384 }, cacheWarming: 'off' }));
+  await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 4000, reserveTokens: 16384 }, cacheWarming: 'off' }));
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     const body = String(init?.body);
     const text = body.includes('Summarize the topics') ? '## model Topics\n[work-unit:unknown]' : '## model heading\n```\nunclosed';
@@ -268,6 +311,8 @@ it.each(['included', 'disabled', 'empty', 'unavailable'] as const)('saves work-r
     ], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 1, usage });
     manager.appendMessage({ role: 'toolResult', toolCallId: 'duplicate', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 2 });
   }
+  manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'previous-large', name: 'read', arguments: { path: 'before.ts' } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 1, usage });
+  manager.appendMessage({ role: 'toolResult', toolCallId: 'previous-large', toolName: 'read', content: [{ type: 'text', text: 'x'.repeat(20_000) }], isError: false, timestamp: 2 });
   const cut = manager.appendMessage({ role: 'user', content: `retained marker ${'x'.repeat(12_000)}`, timestamp: 3 });
   manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'later-update', name: 'report_session_state', arguments: { statusLine: 'future update', workUnitStart: false } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: 4, usage });
   manager.appendMessage({ role: 'toolResult', toolCallId: 'later-update', toolName: 'report_session_state', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 5 });

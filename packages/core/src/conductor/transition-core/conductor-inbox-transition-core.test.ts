@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ledgerGet } from './conductor-inbox-transition-core.js';
 import {
   canDispatchConductorCore,
   createConductorCoreState,
@@ -147,9 +148,7 @@ describe('conductor durable inbox transition projection', () => {
       type: 'inbox.send.invoked',
       attemptId: 'attempt-3',
     });
-    expect(
-      invoked.state.durableInbox.batches[0]?.automaticRetryBudgetUnits,
-    ).toBe(3);
+    expect(ledgerGet(invoked.state.durableInbox.budget, { scope: 'durable', id: 'batch-1' })).toBe(3);
     expect(observations(invoked.effects)).toContainEqual({
       type: 'inbox.dispatched',
       attemptId: 'attempt-3',
@@ -163,7 +162,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(exhausted.state.durableInbox.stopGates).toContainEqual({
       kind: 'retryExhausted',
-      batchId: 'batch-1',
+      batchId: 'batch-1', scope: 'durable',
     });
     expect(
       stepConductorCore(exhausted.state, {
@@ -173,14 +172,16 @@ describe('conductor durable inbox transition projection', () => {
       }).state.durableInbox.batches,
     ).toHaveLength(1);
 
-    const attentionConfirmed = stepConductorCore(exhausted.state, {
-      type: 'recovery.confirm',
-      expectedAttemptId: 'attempt-3',
+    const reconnecting = stepConductorCore(exhausted.state, {
+      type: 'reconnect.requested', attemptId: 'reconnect-1', id: 10,
     });
-    expect(attentionConfirmed.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'batch-1' },
+    const reconnected = stepConductorCore(reconnecting.state, {
+      type: 'reconnect.result', attemptId: 'reconnect-1', succeeded: true,
+    });
+    expect(reconnected.state.durableInbox.stopGates).toEqual([
+      { kind: 'retryExhausted', batchId: 'batch-1', scope: 'durable' },
     ]);
-    const explicitResend = stepConductorCore(attentionConfirmed.state, {
+    const explicitResend = stepConductorCore(reconnected.state, {
       type: 'inbox.batch.start',
       batchId: 'batch-1',
       attemptId: 'operator-resend-1',
@@ -190,10 +191,7 @@ describe('conductor durable inbox transition projection', () => {
       type: 'inbox.send.invoked',
       attemptId: 'operator-resend-1',
     });
-    expect(
-      explicitInvocation.state.durableInbox.batches[0]
-        ?.automaticRetryBudgetUnits,
-    ).toBe(3);
+    expect(ledgerGet(explicitInvocation.state.durableInbox.budget, { scope: 'durable', id: 'batch-1' })).toBe(3);
 
     const finished = stepConductorCore(explicitInvocation.state, {
       type: 'inbox.send.result',
@@ -201,8 +199,8 @@ describe('conductor durable inbox transition projection', () => {
       outcome: 'finished',
     });
     expect(finished.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'batch-1' },
-      { kind: 'ackPending', batchId: 'batch-1' },
+      { kind: 'retryExhausted', batchId: 'batch-1', scope: 'durable' },
+      { kind: 'ackPending', batchId: 'batch-1', scope: 'durable' },
     ]);
     const ackFailed = stepConductorCore(finished.state, {
       type: 'inbox.deliveryAck.result',
@@ -264,7 +262,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(
       restored.state.durableInbox.batches.map((batch) => [
         batch.id,
-        batch.automaticRetryBudgetUnits,
+        ledgerGet(restored.state.durableInbox.budget, { scope: batch.scope, id: batch.id }),
       ]),
     ).toEqual([
       ['batch-a', 2],
@@ -285,7 +283,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(
       invokedA.state.durableInbox.batches.map((batch) => [
         batch.id,
-        batch.automaticRetryBudgetUnits,
+        ledgerGet(invokedA.state.durableInbox.budget, { scope: batch.scope, id: batch.id }),
       ]),
     ).toEqual([
       ['batch-a', 3],
@@ -298,7 +296,7 @@ describe('conductor durable inbox transition projection', () => {
       outcome: 'deliveryUnknown',
     });
     expect(unknownA.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'batch-a' },
+      { kind: 'retryExhausted', batchId: 'batch-a', scope: 'durable' },
     ]);
     const blockedB = stepConductorCore(unknownA.state, {
       type: 'inbox.batch.start',
@@ -312,7 +310,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(
       blockedB.state.durableInbox.batches.map((batch) => [
         batch.id,
-        batch.automaticRetryBudgetUnits,
+        ledgerGet(blockedB.state.durableInbox.budget, { scope: batch.scope, id: batch.id }),
       ]),
     ).toEqual([
       ['batch-a', 3],
@@ -359,22 +357,15 @@ describe('conductor durable inbox transition projection', () => {
       type: 'inbox.send.invoked',
       attemptId: 'recovery-before-limit',
     });
-    expect(
-      beforeLimitInvoked.state.durableInbox.batches[0]
-        ?.automaticRetryBudgetUnits,
-    ).toBe(2);
+    expect(ledgerGet(beforeLimitInvoked.state.durableInbox.budget, { scope: 'durable', id: 'recovery-batch' })).toBe(2);
     const beforeLimitUnknown = stepConductorCore(beforeLimitInvoked.state, {
       type: 'inbox.send.result',
       attemptId: 'recovery-before-limit',
       outcome: 'deliveryUnknown',
       failureClass: 'send_rejected',
-      agentAvailable: false,
     });
     expect(beforeLimitUnknown.state.lease).toBeUndefined();
-    expect(beforeLimitUnknown.state.agentAvailable).toBe(false);
-    expect(beforeLimitUnknown.state.attentionAttemptId).toBe(
-      'recovery-before-limit',
-    );
+    expect(beforeLimitUnknown.state.agentStatus).toBe('failed');
     expect(beforeLimitUnknown.state.lastFailureClass).toBe('send_rejected');
     expect(beforeLimitUnknown.state.durableInbox.stopGates).toEqual([]);
     expect(beforeLimitUnknown.state.dispatchHold).toBe(true);
@@ -383,6 +374,7 @@ describe('conductor durable inbox transition projection', () => {
       type: 'send.result',
       attemptId: 'recovery-before-limit',
       completed: false,
+      outcome: 'unknown',
       failureClass: 'send_rejected',
     });
 
@@ -432,20 +424,16 @@ describe('conductor durable inbox transition projection', () => {
       outcome: 'deliveryUnknown',
       failureClass: 'transport',
     });
-    expect(
-      atLimitUnknown.state.durableInbox.batches[0]
-        ?.automaticRetryBudgetUnits,
-    ).toBe(3);
+    expect(ledgerGet(atLimitUnknown.state.durableInbox.budget, { scope: 'durable', id: 'recovery-batch' })).toBe(3);
     expect(atLimitUnknown.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'recovery-batch' },
+      { kind: 'retryExhausted', batchId: 'recovery-batch', scope: 'durable' },
     ]);
-    expect(atLimitUnknown.state.agentAvailable).toBe(true);
-    expect(atLimitUnknown.state.attentionAttemptId).toBe('recovery-at-limit');
+    expect(atLimitUnknown.state.agentStatus).toBe('failed');
     expect(atLimitUnknown.state.lastFailureClass).toBe('transport');
     expect(atLimitUnknown.state.dispatchHold).toBe(true);
     expect(canDispatchConductorCore(atLimitUnknown.state)).toBe(false);
 
-    const resendBeforeConfirmation = stepConductorCore(
+    const resendBeforeReconnect = stepConductorCore(
       atLimitUnknown.state,
       {
         type: 'inbox.batch.start',
@@ -454,8 +442,8 @@ describe('conductor durable inbox transition projection', () => {
         reason: 'operatorResend',
       },
     );
-    expect(resendBeforeConfirmation.state).toBe(atLimitUnknown.state);
-    expect(actions(resendBeforeConfirmation.effects)).toEqual([]);
+    expect(resendBeforeReconnect.state).toBe(atLimitUnknown.state);
+    expect(actions(resendBeforeReconnect.effects)).toEqual([]);
 
     const reconnecting = stepConductorCore(atLimitUnknown.state, {
       type: 'reconnect.requested',
@@ -467,14 +455,9 @@ describe('conductor durable inbox transition projection', () => {
       attemptId: 'reconnect-after-failure',
       succeeded: true,
     });
-    expect(reconnected.state.agentAvailable).toBe(true);
-    expect(reconnected.state.attentionAttemptId).toBe('recovery-at-limit');
-    const confirmed = stepConductorCore(reconnected.state, {
-      type: 'recovery.confirm',
-      expectedAttemptId: 'recovery-at-limit',
-    });
-    expect(canDispatchConductorCore(confirmed.state)).toBe(false);
-    const explicitResend = stepConductorCore(confirmed.state, {
+    expect(reconnected.state.agentStatus).toBe('unknown');
+    expect(canDispatchConductorCore(reconnected.state)).toBe(false);
+    const explicitResend = stepConductorCore(reconnected.state, {
       type: 'inbox.batch.start',
       batchId: 'recovery-batch',
       attemptId: 'operator-resend-after-confirmation',
@@ -488,10 +471,7 @@ describe('conductor durable inbox transition projection', () => {
       }),
     );
     expect(explicitResend.state.dispatchHold).toBe(true);
-    expect(
-      explicitResend.state.durableInbox.batches[0]
-        ?.automaticRetryBudgetUnits,
-    ).toBe(3);
+    expect(ledgerGet(explicitResend.state.durableInbox.budget, { scope: 'durable', id: 'recovery-batch' })).toBe(3);
   });
 
   it('does not let a delivery-unknown hold bypass cross another inbox stop gate', () => {
@@ -536,7 +516,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(actions(blocked.effects)).toEqual([]);
     expect(blocked.state.dispatchHold).toBe(true);
     expect(blocked.state.durableInbox.stopGates).toEqual([
-      { kind: 'sizeBlocked', batchId: 'size-batch' },
+      { kind: 'sizeBlocked', batchId: 'size-batch', scope: 'durable' },
     ]);
   });
 
@@ -580,7 +560,6 @@ describe('conductor durable inbox transition projection', () => {
       attemptId: 'stale-attempt',
       outcome: 'deliveryUnknown',
       failureClass: 'auth',
-      agentAvailable: false,
     });
     expect(stale.state).toBe(invoked.state);
     expect(stale.effects).toEqual([]);
@@ -589,21 +568,20 @@ describe('conductor durable inbox transition projection', () => {
       type: 'inbox.send.result',
       attemptId: 'finished-attempt',
       outcome: 'finished',
-      agentAvailable: true,
     });
     expect(finished.state.lease).toBeUndefined();
     expect(finished.state.sendStartedAttemptId).toBeUndefined();
-    expect(finished.state.agentAvailable).toBe(true);
-    expect(finished.state.attentionAttemptId).toBeUndefined();
+    expect(finished.state.agentStatus).toBe('succeeded');
     expect(finished.state.lastFailureClass).toBeUndefined();
     expect(finished.state.durableInbox.stopGates).toEqual([
-      { kind: 'ackPending', batchId: 'finished-batch' },
+      { kind: 'ackPending', batchId: 'finished-batch', scope: 'durable' },
     ]);
     expect(canDispatchConductorCore(finished.state)).toBe(false);
     expect(observations(finished.effects)).toContainEqual({
       type: 'send.result',
       attemptId: 'finished-attempt',
       completed: true,
+      outcome: 'completed',
     });
     expect(actions(finished.effects)).toEqual([
       {
@@ -692,9 +670,7 @@ describe('conductor durable inbox transition projection', () => {
       attemptId: 'attempt-1',
     });
     expect(invoked.state.sendStartedAttemptId).toBe('attempt-1');
-    expect(
-      invoked.state.durableInbox.batches[0]?.automaticRetryBudgetUnits,
-    ).toBe(1);
+    expect(ledgerGet(invoked.state.durableInbox.budget, { scope: 'durable', id: 'batch-1' })).toBe(1);
     expect(observations(invoked.effects)).toContainEqual({
       type: 'inbox.dispatched',
       attemptId: 'attempt-1',
@@ -710,7 +686,7 @@ describe('conductor durable inbox transition projection', () => {
     expect(finished.state.lease).toBeUndefined();
     expect(finished.state.sendStartedAttemptId).toBeUndefined();
     expect(finished.state.durableInbox.stopGates).toEqual([
-      { kind: 'ackPending', batchId: 'batch-1' },
+      { kind: 'ackPending', batchId: 'batch-1', scope: 'durable' },
     ]);
     expect(actions(finished.effects)).toEqual([
       {
@@ -755,9 +731,9 @@ describe('conductor durable inbox transition projection', () => {
     expect(notInvoked.state.lease).toBeUndefined();
     expect(notInvoked.state.durableInbox.batches[0]).toMatchObject({
       status: 'ready',
-      automaticRetryBudgetUnits: 0,
       sendAttempt: undefined,
     });
+    expect(ledgerGet(notInvoked.state.durableInbox.budget, { scope: 'durable', id: 'batch-1' })).toBe(0);
     expect(actions(notInvoked.effects)).toEqual([
       {
         type: 'retryInboxSendBeforeInvocation',
@@ -777,9 +753,7 @@ describe('conductor durable inbox transition projection', () => {
       type: 'inbox.send.invoked',
       attemptId: 'attempt-after-call',
     });
-    expect(invoked.state.durableInbox.batches[0]).toMatchObject({
-      automaticRetryBudgetUnits: 1,
-    });
+    expect(ledgerGet(invoked.state.durableInbox.budget, { scope: 'durable', id: 'batch-1' })).toBe(1);
     const misreportedTransient = stepConductorCore(invoked.state, {
       type: 'inbox.send.preInvocationTransientFailure',
       attemptId: 'attempt-after-call',
@@ -822,9 +796,9 @@ describe('conductor durable inbox transition projection', () => {
     );
     expect(started.state.durableInbox.batches[0]).toMatchObject({
       status: 'sending',
-      automaticRetryBudgetUnits: 2,
       sendAttempt: { invoked: false },
     });
+    expect(ledgerGet(started.state.durableInbox.budget, { scope: 'durable', id: 'uncertain-batch' })).toBe(2);
 
     const unknown = stepConductorCore(started.state, {
       type: 'inbox.send.result',
@@ -833,12 +807,12 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(unknown.state.durableInbox.batches[0]).toMatchObject({
       status: 'retryExhausted',
-      automaticRetryBudgetUnits: 3,
       sendAttempt: undefined,
     });
+    expect(ledgerGet(unknown.state.durableInbox.budget, { scope: 'durable', id: 'uncertain-batch' })).toBe(3);
     expect(unknown.state.durableInbox.stopGates).toContainEqual({
       kind: 'retryExhausted',
-      batchId: 'uncertain-batch',
+      batchId: 'uncertain-batch', scope: 'durable',
     });
     expect(actions(unknown.effects)).toContainEqual({
       type: 'notifyInboxOperator',
@@ -952,25 +926,17 @@ describe('conductor durable inbox transition projection', () => {
       outcome: 'deliveryUnknown',
     });
     expect(retryExhausted.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
     ]);
     expect(retryExhausted.state.durableInbox.batches).toContainEqual(
       expect.objectContaining({
         id: 'retry-batch',
         status: 'retryExhausted',
-        automaticRetryBudgetUnits: 3,
       }),
     );
-    const recoveryConfirmed = stepConductorCore(retryExhausted.state, {
-      type: 'recovery.confirm',
-      expectedAttemptId: 'retry-attempt',
-    });
-    expect(recoveryConfirmed.state.attentionAttemptId).toBeUndefined();
-    expect(recoveryConfirmed.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
-    ]);
+    expect(ledgerGet(retryExhausted.state.durableInbox.budget, { scope: 'durable', id: 'retry-batch' })).toBe(3);
 
-    const discardRequested = stepConductorCore(recoveryConfirmed.state, {
+    const discardRequested = stepConductorCore(retryExhausted.state, {
       type: 'inbox.batch.discard',
       batchId: 'retry-batch',
       gateKind: 'retryExhausted',
@@ -986,7 +952,7 @@ describe('conductor durable inbox transition projection', () => {
       gateKind: 'retryExhausted',
     });
     expect(discardRequested.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
     ]);
 
     const discardFailed = stepConductorCore(discardRequested.state, {
@@ -1004,7 +970,7 @@ describe('conductor durable inbox transition projection', () => {
       expect.objectContaining({ id: 'retry-batch', status: 'retryExhausted' }),
     );
     expect(discardFailed.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
     ]);
     expect(actions(discardFailed.effects)).toContainEqual({
       type: 'notifyInboxOperator',
@@ -1026,7 +992,7 @@ describe('conductor durable inbox transition projection', () => {
       gateKind: 'retryExhausted',
     });
     expect(discardRetried.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
     ]);
     const discardCommitted = stepConductorCore(discardRetried.state, {
       type: 'inbox.batch.discard.result',
@@ -1051,7 +1017,10 @@ describe('conductor durable inbox transition projection', () => {
       itemIds: [retryItem.id],
     });
 
-    const resumed = stepConductorCore(discardCommitted.state, {
+    expect(discardCommitted.state.agentStatus).toBe('failed');
+    const reconnecting = stepConductorCore(discardCommitted.state, { type: 'reconnect.requested', attemptId: 'reconnect-after-discard', id: 4 });
+    const reconnected = stepConductorCore(reconnecting.state, { type: 'reconnect.result', attemptId: 'reconnect-after-discard', succeeded: true });
+    const resumed = stepConductorCore(reconnected.state, {
       type: 'inbox.batch.start',
       batchId: 'ordinary-batch',
       attemptId: 'ordinary-attempt-after-commit',
@@ -1099,8 +1068,8 @@ describe('conductor durable inbox transition projection', () => {
       ],
     });
     expect(restored.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
-      { kind: 'sizeBlocked', batchId: 'size-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
+      { kind: 'sizeBlocked', batchId: 'size-batch', scope: 'durable' },
     ]);
     const blocked = stepConductorCore(restored.state, {
       type: 'inbox.batch.start',
@@ -1131,7 +1100,7 @@ describe('conductor durable inbox transition projection', () => {
     });
     expect(committed.state.durableInbox.pendingItems).toEqual([retryItem]);
     expect(committed.state.durableInbox.stopGates).toEqual([
-      { kind: 'retryExhausted', batchId: 'retry-batch' },
+      { kind: 'retryExhausted', batchId: 'retry-batch', scope: 'durable' },
     ]);
     const reimportedDiscard = stepConductorCore(committed.state, {
       type: 'inbox.accept',
