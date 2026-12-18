@@ -20,7 +20,8 @@ import Ensemble.SessionResume.Interface
 import Ensemble.Shutdown.Interface
 import Ensemble.RetryBudget.Interface
 import Ensemble.Bridges.ConductorAvailabilityComparisonChecks
-import Ensemble.Bridges.ConductorAttentionComparisonChecks
+import Ensemble.Bridges.ConductorStopComparisonChecks
+import Ensemble.Bridges.NoBatchReconnectComparison
 import Ensemble.RetryBudget.ComparisonChecks
 import Ensemble.DispatchRecovery.ComparisonChecks
 import «core».src.conductor.«transition-core».formal.TypedRestoreChecks

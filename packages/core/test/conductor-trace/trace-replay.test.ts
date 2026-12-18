@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createConductorCoreState, createConductorInboxCoreState, decodeBoundaryValue, encodeBoundaryValue, stepConductorCore, stepConductorInboxCore, type ConductorInboxCoreEvent } from '../../src/conductor/transition-core/index.js';
+import { ledgerGet } from '../../src/conductor/transition-core/conductor-inbox-transition-core.js';
 import { checkManifest, FIXTURE, MANIFEST, observe, parseLean, project, readFixture, report, LEAN_ROOT } from './trace-replay.js';
 import { IdentityMap, attemptId, itemId, batchId, holdRefId, validateIdentityTable, type HoldRef } from './trace-identities.js';
 
@@ -112,6 +113,7 @@ describe('shared finite trace fixture', () => {
         initial: { durableInbox: { stopGates } },
         steps: [
           { event: { type: 'send.requested', attemptId: 'attempt', payload: {} } },
+          { event: { type: 'session.executionShutdownObserved' } },
           { event: { type: 'agent.availability', available: false } },
         ],
       }));
@@ -119,10 +121,11 @@ describe('shared finite trace fixture', () => {
       writeFileSync(path, JSON.stringify({ version: 1, cases }));
       const output = JSON.parse(run(resolveBinary(), [path]));
       for (const [i, result] of output.cases.entries()) {
-        expect(result.steps.map((step: { status: string }) => step.status)).toEqual(['calculated', 'calculated']);
+        expect(result.steps.map((step: { status: string }) => step.status)).toEqual(['calculated', 'calculated', 'unsupported']);
         expect(result.steps[0].candidates[0].state.inboxBlocked).toBe(i !== 0);
         expect(result.steps[0].candidates[0].effects).toHaveLength(i === 0 ? 1 : 0);
         expect(result.steps[1].candidates[0].state.inboxBlocked).toBe(i !== 0);
+        expect(result.steps[1].candidates[0].state.executionShutdownObserved).toBe(true);
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -142,10 +145,9 @@ describe('shared finite trace fixture', () => {
       return {
         lease: state.lease !== undefined,
         started: state.sendStartedAttemptId !== undefined,
-        attention: state.attentionAttemptId !== undefined,
         blocked: state.durableInbox.stopGates.length > 0,
         hold: state.dispatchHold,
-        units: state.durableInbox.batches.map(batch => batch.automaticRetryBudgetUnits),
+        units: state.durableInbox.batches.map(batch => ledgerGet(state.durableInbox.budget, { scope: batch.scope, id: batch.id })),
         notice: start?.kind === 'action' && start.action.type === 'startInboxBatchSend'
           ? start.action.processResumeNotice ?? null : null,
         normalStart: transition.effects.some(effect => effect.kind === 'action' && effect.action.type === 'startSend'),
@@ -205,8 +207,8 @@ describe('shared finite trace fixture', () => {
     const fake = {
       version: 1,
       cases: [{ id: c.id, steps: [
-        { status: 'calculated', candidates: [{ id: 1, parent: 0, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] }] },
-        { status: 'calculated', candidates: [{ id: 2, parent: 1, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, attentionAttempt: null, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [] }] },
+        { status: 'calculated', candidates: [{ id: 1, parent: 0, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [{ type: 'startSend', attempt: 1, payload: expected.state.lease.payload }] }] },
+        { status: 'calculated', candidates: [{ id: 2, parent: 1, lastResult: null, state: { lease: { attempt: 1, payload: expected.state.lease.payload }, agentAvailable: true, started: null, lastFailureClass: null, shutdown: false, shutdownMode: null, executionShutdownObserved: false, inboxBlocked: false }, effects: [] }] },
       ] }],
     };
     const parsed = parseLean(JSON.stringify(fake), { version: 1, cases: [c] });
@@ -256,7 +258,7 @@ describe('shared finite trace fixture', () => {
     const fixture = readFixture();
     const output = run(resolveBinary(), [FIXTURE]);
     const real = JSON.parse(output);
-    const index = fixture.cases.findIndex(c => c.id === 'failure-and-stale-confirmation');
+    const index = fixture.cases.findIndex(c => c.id === 'failure-and-stale-reconnect');
     expect(index).toBeGreaterThanOrEqual(0);
     const trace = fixture.cases[index]!;
     const attempt = trace.ids['send-a']!;
@@ -325,7 +327,7 @@ describe('shared finite trace fixture', () => {
     for (const [si, change] of [
       [1, (candidate: any) => { candidate.state.started = trace.ids.stale; }],
       [1, (candidate: any) => { candidate.effects[0].data.sourceKey = 'other'; }],
-      [2, (candidate: any) => { candidate.state.attentionAttempt = trace.ids.stale; }],
+      [2, (candidate: any) => { candidate.state.agentAvailable = !candidate.state.agentAvailable; }],
       [2, (candidate: any) => { candidate.state.lastFailureClass = 'auth'; }],
       [2, (candidate: any) => { candidate.effects[0].failureClass = 'auth'; }],
       [2, (candidate: any) => { candidate.lastResult.attempt = trace.ids.stale; }],
@@ -420,31 +422,30 @@ describe('shared finite trace fixture', () => {
         });
         return c;
       };
-      cases.push(create('manual-auto-order-and-stale', [
+      cases.push(create('manual-reconnect-order-and-stale', [
         { type: 'reconnect.requested', attemptId: 'a', id: 1 },
-        { type: 'agent.availability', available: true },
+        { type: 'reconnect.result', attemptId: 'b', succeeded: true },
         { type: 'reconnect.result', attemptId: 'a', succeeded: false },
-        { type: 'agent.availability', available: true },
+        { type: 'reconnect.requested', attemptId: 'b', id: 2 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
+        { type: 'reconnect.result', attemptId: 'b', succeeded: true },
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: false },
+      ]));
+      cases.push(create('reconnect-during-send', [
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
+        { type: 'send.requested', attemptId: 'send', id: 3, payload: { text: 'x' } },
+        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
+        { type: 'send.result', attemptId: 'send', completed: true, outcome: 'completed' },
         { type: 'reconnect.requested', attemptId: 'b', id: 2 },
         { type: 'reconnect.result', attemptId: 'a', succeeded: false },
         { type: 'reconnect.result', attemptId: 'b', succeeded: true },
-        { type: 'agent.availability', available: false },
-      ]));
-      cases.push(create('auto-during-send-and-reconnect', [
-        { type: 'agent.availability', available: true },
-        { type: 'recovery.confirm', expectedAttemptId: 'send-failed' },
-        { type: 'send.requested', attemptId: 'send', id: 3, payload: { text: 'x' } },
-        { type: 'agent.availability', available: false },
-        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
-        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
-        { type: 'send.result', attemptId: 'send', completed: true },
-        { type: 'reconnect.requested', attemptId: 'a', id: 1 },
-        { type: 'agent.availability', available: false },
-        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
       ]));
       cases.push(create('execution-shutdown-initial', [
         { type: 'reconnect.requested', attemptId: 'a', id: 1 },
-        { type: 'agent.availability', available: true },
+        { type: 'reconnect.result', attemptId: 'a', succeeded: true },
       ], true));
       const variant = { version: 1 as const, cases };
       const path = join(dir, 'fixture.json');
@@ -453,29 +454,29 @@ describe('shared finite trace fixture', () => {
       const real = parseLean(JSON.stringify(output), variant);
       expect(real.cases.flatMap(c => c.steps).every(s => s.status === 'calculated')).toBe(true);
       const rows = observe(variant, real);
-      const order = rows.filter(r => r.trace === 'manual-auto-order-and-stale');
+      const order = rows.filter(r => r.trace === 'manual-reconnect-order-and-stale');
       expect(order.map(r => r.reconnectDisposition)).toEqual([
-        '要求受理', '外部更新（値が変化）', 'matching 結果受理', '外部更新（値が変化）',
-        '要求受理', '結果無視（matching reconnect lease なし）', 'matching 結果受理', '外部更新（値が変化）',
+        '要求受理', '結果無視（matching reconnect lease なし）', 'matching 結果受理', '要求受理',
+        '結果無視（matching reconnect lease なし）', 'matching 結果受理', '要求受理', 'matching 結果受理',
       ]);
-      const interference = rows.filter(r => r.trace === 'auto-during-send-and-reconnect');
-      expect(interference[4]?.reconnectDisposition).toBe('要求拒否（shutdown または lease）');
-      expect(interference[5]?.reconnectDisposition).toBe('結果無視（matching reconnect lease なし）');
+      const interference = rows.filter(r => r.trace === 'reconnect-during-send');
+      expect(interference[3]?.reconnectDisposition).toBe('要求拒否（shutdown または lease）');
+      expect(interference[4]?.reconnectDisposition).toBe('結果無視（matching reconnect lease なし）');
       const snapshot = (ci: number, si: number) => decodeBoundaryValue(cases[ci]!.steps[si]!.expected) as {
-        state: { agentAvailable: boolean; attentionAttemptId?: string; lease?: { kind: string; attemptId: string } };
+        state: { agentStatus: string; lease?: { kind: string; attemptId: string } };
         effects: unknown[];
       };
-      expect(snapshot(1, 1).state.agentAvailable).toBe(true);
-      expect(snapshot(1, 2).state.agentAvailable).toBe(false);
-      expect(snapshot(1, 3).state.agentAvailable).toBe(true);
-      expect(snapshot(1, 5).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'b' });
-      expect(snapshot(1, 5).effects).toEqual([]);
-      expect(snapshot(1, 7).state.agentAvailable).toBe(false);
-      expect(snapshot(1, 7).state.attentionAttemptId).toBe('send-failed');
+      expect(snapshot(1, 1).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'a' });
+      expect(snapshot(1, 1).effects).toEqual([]);
+      expect(snapshot(1, 2).state.agentStatus).toBe('failed');
+      expect(snapshot(1, 4).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'b' });
+      expect(snapshot(1, 4).effects).toEqual([]);
+      expect(snapshot(1, 5).state.agentStatus).toBe('unknown');
+      expect(snapshot(1, 7).state.agentStatus).toBe('failed');
       expect(snapshot(2, 3).state.lease).toMatchObject({ kind: 'send', attemptId: 'send' });
       expect(snapshot(2, 4).state.lease).toMatchObject({ kind: 'send', attemptId: 'send' });
       expect(snapshot(2, 4).effects).toEqual([]);
-      expect(snapshot(2, 8).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'a' });
+      expect(snapshot(2, 7).state.lease).toMatchObject({ kind: 'reconnect', attemptId: 'b' });
       const stopped = rows.filter(r => r.trace === 'execution-shutdown-initial');
       expect(stopped[0]?.reconnectDisposition).toBe('要求拒否（shutdown または lease）');
       expect((real.cases[3]!.steps[0]!.candidates![0]!.state as { shutdown: boolean }).shutdown).toBe(true);
@@ -546,6 +547,7 @@ describe('shared finite trace fixture', () => {
       const ci = fixture.cases.findIndex(c => c.id === name);
       const c = fixture.cases[ci]!;
       for (let index = 0; index < c.steps.length; index++) {
+        if (lean.cases[ci]!.steps[index]!.status !== 'calculated') continue;
         const expectedState = lean.cases[ci]!.steps[index]!.candidates![0]!.state as { dispatchHold: boolean };
         const mutated = observe(fixture, lean, (value, trace, step) => {
           if (trace === name && step === index + 1) {
@@ -567,22 +569,63 @@ describe('shared finite trace fixture', () => {
       expect(mutated.find(row => row.trace === fixture.cases[ci]!.id && row.step === step)?.comparison).toBe('different');
     };
     checkField(1, value => { value.state.queue = [2]; });
-    checkField(2, value => { value.state.held = [1]; });
-    checkField(3, value => { value.state.held = []; });
-    checkField(4, value => { value.effects[0].ids = [1]; });
-    checkField(4, value => { value.effects[1].ids = [1]; });
+    // The old buffer supplies an external queue copy; the fixed adapter cannot
+    // establish ownership from it. Do not treat its continuation as compared.
+    expect(lean.cases[ci]!.steps.map(step => step.status))
+      .toEqual(['calculated', 'unsupported', 'unmapped', 'unmapped']);
     const invalid = structuredClone(fixture);
     invalid.cases[ci]!.holdRefs!.eventQueues['2'] = [1];
     expect(() => observe(invalid)).toThrow('not injective');
+  });
+
+  it.skipIf(Boolean(lakeMissing))('compares an owned held batch from initial state and detects a partial-selection mutation', () => {
+    const c = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
+    const buffer = c.steps[1]!.event;
+    if (buffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
+    const first = structuredClone(buffer.queue[0]!);
+    const second = structuredClone(buffer.queue[0]!);
+    c.id = 'owned-held-release-and-selection';
+    c.initial = { dispatchHold: true, queue: [], heldEvents: [first, second] };
+    c.holdRefs = { initialQueue: [], initialHeld: [2, 3], eventQueues: {} };
+    c.steps = [c.steps[2]!, c.steps[3]!];
+    let state = createConductorCoreState(c.initial);
+    for (const step of c.steps) {
+      const transition = stepConductorCore(state, step.event);
+      state = transition.state;
+      step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
+    }
+    const fixture = { version: 1 as const, cases: [c] };
+    const dir = mkdtempSync(join(tmpdir(), 'owned-hold-'));
+    try {
+      const path = join(dir, 'fixture.json');
+      writeFileSync(path, JSON.stringify(fixture));
+      const lean = parseLean(run(resolveBinary(), [path]), fixture);
+      expect(lean.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'calculated']);
+      expect(observe(fixture, lean).map(row => row.comparison)).toEqual(['equal', 'equal']);
+      const changes: Array<[number, (projection: { state: any; effects: any }) => void]> = [
+        [1, value => { value.state.held = []; }],
+        [1, value => { value.state.held = [3, 2]; }],
+        [2, value => { value.effects[0].ids = [2]; }],
+        [2, value => { value.effects[1].ids = [2]; }],
+      ];
+      for (const [target, change] of changes) {
+        const mutated = observe(fixture, lean, (projection, _trace, step) => {
+          if (step === target) change(projection);
+          return projection;
+        });
+        expect(mutated[target - 1]!.comparison).toBe('different');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it.skipIf(Boolean(lakeMissing))('reports a simulated partial selection inside the input domain as different', () => {
     const c = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
     const buffer = c.steps[1]!.event;
     if (buffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
-    const another = structuredClone(buffer.queue[0]!);
-    c.steps[1]!.event = { ...buffer, queue: [...buffer.queue, another] };
-    c.holdRefs!.eventQueues['2'] = [2, 3];
+    const held = [structuredClone(buffer.queue[0]!), structuredClone(buffer.queue[0]!)];
+    c.initial = { dispatchHold: true, queue: [], heldEvents: held };
+    c.holdRefs = { initialQueue: [], initialHeld: [2, 3], eventQueues: {} };
+    c.steps = [c.steps[2]!, c.steps[3]!];
     let state = createConductorCoreState(c.initial);
     for (const step of c.steps) {
       const transition = stepConductorCore(state, step.event); state = transition.state;
@@ -593,18 +636,22 @@ describe('shared finite trace fixture', () => {
     try {
       const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
       const parsed = parseLean(run(resolveBinary(), [path]), fixture);
-      expect(parsed.cases[0]!.steps[3]!.status).toBe('calculated');
+      expect(parsed.cases[0]!.steps[1]!.status).toBe('calculated');
       const rows = observe(fixture, parsed, (value, _trace, step) => {
-        if (step === 4) (value.effects as Array<{ ids: number[] }>)[0]!.ids = [2];
+        if (step === 2) (value.effects as Array<{ ids: number[] }>)[0]!.ids = [2];
         return value;
       });
-      expect(rows[3]!.comparison).toBe('different');
+      expect(rows[1]!.comparison).toBe('different');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it.skipIf(Boolean(lakeMissing))('leaves held partial selection unmapped from the pre-state, not the result', () => {
     const c = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
-    c.initial = { ...c.initial, autonomousTurns: 5 };
+    const initialBuffer = c.steps[1]!.event;
+    if (initialBuffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
+    c.initial = { dispatchHold: true, queue: [], heldEvents: [structuredClone(initialBuffer.queue[0]!)], autonomousTurns: 5 };
+    c.holdRefs = { initialQueue: [], initialHeld: [2], eventQueues: {} };
+    c.steps = [c.steps[2]!, c.steps[3]!];
     let state = createConductorCoreState(c.initial);
     for (const step of c.steps) {
       const transition = stepConductorCore(state, step.event); state = transition.state;
@@ -616,13 +663,13 @@ describe('shared finite trace fixture', () => {
       const path = join(dir, 'fixture.json'); writeFileSync(path, JSON.stringify(fixture));
       const parsed = parseLean(run(resolveBinary(), [path]), fixture);
       const rows = observe(fixture, parsed);
-      expect(parsed.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'calculated', 'calculated', 'unsupported']);
-      expect(rows[3]!.comparison).toBe('unsupported');
-      expect(rows[2]!.candidates![0]!.state).toMatchObject({ dispatchHold: false, held: [2], autonomousTurns: 5 });
+      expect(parsed.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'unsupported']);
+      expect(rows[1]!.comparison).toBe('unsupported');
+      expect(rows[0]!.candidates![0]!.state).toMatchObject({ dispatchHold: false, held: [2], autonomousTurns: 5 });
       c.initial = { ...c.initial, autonomousTurns: 0 };
-      const event = c.steps[3]!.event;
+      const event = c.steps[1]!.event;
       if (event.type !== 'dispatch.schedule') throw new Error('hold fixture changed');
-      c.steps[3]!.event = { ...event, input: { ...event.input, maxTurns: -1 } };
+      c.steps[1]!.event = { ...event, input: { ...event.input, maxTurns: -1 } };
       state = createConductorCoreState(c.initial);
       for (const step of c.steps) {
         const transition = stepConductorCore(state, step.event); state = transition.state;
@@ -630,9 +677,9 @@ describe('shared finite trace fixture', () => {
       }
       writeFileSync(path, JSON.stringify(fixture));
       const unmappable = parseLean(run(resolveBinary(), [path]), fixture);
-      expect(unmappable.cases[0]!.steps[3]!.status).toBe('unsupported');
-      expect(unmappable.cases[0]!.steps[3]!.reason).toContain('非負整数');
-      expect(observe(fixture, unmappable)[3]!.comparison).toBe('unsupported');
+      expect(unmappable.cases[0]!.steps[1]!.status).toBe('unsupported');
+      expect(unmappable.cases[0]!.steps[1]!.reason).toContain('非負整数');
+      expect(observe(fixture, unmappable)[1]!.comparison).toBe('unsupported');
       c.initial = { ...c.initial, autonomousTurns: -1 };
       state = createConductorCoreState(c.initial);
       for (const step of c.steps) {
@@ -641,22 +688,23 @@ describe('shared finite trace fixture', () => {
       }
       writeFileSync(path, JSON.stringify(fixture));
       const badInitial = parseLean(run(resolveBinary(), [path]), fixture);
-      expect(observe(fixture, badInitial).map(row => row.comparison)).toEqual(['unmapped', 'unmapped', 'unmapped', 'unmapped']);
+      expect(observe(fixture, badInitial).map(row => row.comparison)).toEqual(['unmapped', 'unmapped']);
       expect(badInitial.cases[0]!.steps[0]!.reason).toContain('初期 hold');
-      c.initial = { ...c.initial, autonomousTurns: 0 };
-      const buffer = c.steps[1]!.event;
+      const bufferCase = structuredClone(readFixture().cases.find(item => item.id === 'held-item-release-and-reselection')!);
+      const buffer = bufferCase.steps[1]!.event;
       if (buffer.type !== 'dispatchHold.buffer') throw new Error('hold fixture changed');
-      c.steps[1]!.event = { ...buffer, queue: [...buffer.queue, { type: 'permission.pending', permission: {
+      bufferCase.steps[1]!.event = { ...buffer, queue: [...buffer.queue, { type: 'permission.pending', permission: {
         id: 'p', workerId: 'worker', createdAt: 1, request: { toolName: 'shell', sessionId: 's', raw: null },
       } }] };
-      c.holdRefs!.eventQueues['2'] = [2, 3];
-      state = createConductorCoreState(c.initial);
-      for (const step of c.steps) {
+      bufferCase.holdRefs!.eventQueues['2'] = [2, 3];
+      state = createConductorCoreState(bufferCase.initial);
+      for (const step of bufferCase.steps) {
         const transition = stepConductorCore(state, step.event); state = transition.state;
         step.expected = JSON.parse(JSON.stringify(encodeBoundaryValue(transition)));
       }
-      writeFileSync(path, JSON.stringify(fixture));
-      const unknownKind = parseLean(run(resolveBinary(), [path]), fixture);
+      const bufferFixture = { version: 1 as const, cases: [bufferCase] };
+      writeFileSync(path, JSON.stringify(bufferFixture));
+      const unknownKind = parseLean(run(resolveBinary(), [path]), bufferFixture);
       expect(unknownKind.cases[0]!.steps.map(step => step.status)).toEqual(['calculated', 'unsupported', 'unmapped', 'unmapped']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -839,7 +887,7 @@ describe('shared finite trace fixture', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it.skipIf(Boolean(lakeMissing))('detects single-value mutations at every inbox budget stage', () => {
+  it.skipIf(Boolean(lakeMissing))('detects inbox budget mutations where comparable and exposes original trace gaps', () => {
     run('lake', ['build', '--wfail', 'conductorTrace']);
     const fixture = readFixture();
     const parsed = parseLean(run(resolveBinary(), [FIXTURE]), fixture);
@@ -855,25 +903,55 @@ describe('shared finite trace fixture', () => {
     expect(baseline.length).toBeGreaterThan(0);
     expect(mutated).toHaveLength(baseline.length);
     baseline.forEach((row, index) => {
-      expect(['equal', 'different']).toContain(row.comparison);
       if (row.comparison === 'equal') expect(mutated[index]!.comparison).toBe('different');
+      else expect(mutated[index]!.comparison).toBe(row.comparison);
     });
+    // The fixed Lean fixture adapter cannot recover a generation from an old
+    // initial active attempt; retain the unsupported boundary and continuity loss.
+    expect(baseline.filter(row => row.trace === 'budget-multiple-gates-pending-discard').map(row => row.comparison))
+      .toEqual(['equal', 'equal', 'unsupported', 'unmapped', 'unmapped', 'unmapped', 'unmapped', 'unmapped']);
+    expect(baseline.filter(row => row.trace === 'budget-ack-clear-reasons').map(row => row.comparison))
+      .toEqual(['equal', 'equal', 'equal', 'equal', 'unsupported']);
 
     type BudgetProjection = { gates: Array<{ batch: number; reason: string }>;
       batches: Array<{ units: number; attempt: { invoked: boolean }; items: number[] }>;
       items: Array<{ id: number }> };
     type BudgetEffect = { reason: string | null };
+    // Preserve the original same-trace mutation positions as an explicit gap.
+    // The transform cannot run after the initial attempt loses its generation;
+    // these checks do not claim that the mutations are detected.
+    const unavailableMutations: Array<[number, (state: BudgetProjection) => void]> = [
+      [3, state => { state.batches[1].units++; }],
+      [3, state => { state.batches[1].attempt.invoked = false; }],
+      [3, state => { state.batches[1].items[0]++; }],
+      [6, state => { state.gates.pop(); }],
+    ];
+    for (const [stage, mutate] of unavailableMutations) {
+      let reached = false;
+      const rows = observe(fixture, parsed, (value, trace, step) => {
+        if (trace === 'budget-multiple-gates-pending-discard' && step === stage) {
+          reached = true;
+          const copy = structuredClone(value);
+          mutate(copy.state as unknown as BudgetProjection);
+          return copy;
+        }
+        return value;
+      });
+      expect(reached).toBe(false);
+      expect(rows.find(row => row.trace === 'budget-multiple-gates-pending-discard' && row.step === stage)?.comparison)
+        .toBe(stage === 3 ? 'unsupported' : 'unmapped');
+    }
     const mutations: Array<[string, number, (state: BudgetProjection, effects: BudgetEffect[]) => void]> = [
       ['budget-threshold-prefix-and-resend', 3, state => { state.gates.push({ batch: 1, reason: 'retryExhausted' }); }],
       ['budget-threshold-prefix-and-resend', 4, state => { state.batches[0].attempt.invoked = false; }],
       ['budget-threshold-prefix-and-resend', 6, state => { state.batches[0].units++; }],
-      ['budget-threshold-prefix-and-resend', 6, (_state, effects) => { effects[0].reason = 'sizeBlocked'; }],
+      ['budget-threshold-prefix-and-resend', 3, (_state, effects) => { effects[1].reason = 'sizeBlocked'; }],
       ['budget-multiple-gates-pending-discard', 1, state => { state.gates[1].batch = 2; }],
       ['budget-multiple-gates-pending-discard', 1, state => { state.gates[1].reason = 'ackPending'; }],
-      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].units++; }],
-      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].attempt.invoked = false; }],
-      ['budget-multiple-gates-pending-discard', 3, state => { state.batches[1].items[0]++; }],
-      ['budget-multiple-gates-pending-discard', 6, state => { state.gates.pop(); }],
+      ['budget-threshold-prefix-and-resend', 3, state => { state.batches[0].units++; }],
+      ['budget-threshold-prefix-and-resend', 3, state => { state.batches[0].attempt.invoked = false; }],
+      ['budget-threshold-prefix-and-resend', 3, state => { state.batches[0].items[0]++; }],
+      ['budget-multiple-gates-pending-discard', 1, state => { state.gates.pop(); }],
       ['budget-ack-clear-reasons', 3, state => { state.items[0].id++; }],
       ['budget-discard-pending-resend-ack', 5, state => { state.gates[1].reason = 'sizeBlocked'; }],
       ['budget-discard-pending-resend-ack', 6, state => { state.gates.pop(); }],
@@ -889,7 +967,8 @@ describe('shared finite trace fixture', () => {
       const before = baseline.find(row => row.trace === trace && row.step === stage);
       const after = rows.find(row => row.trace === trace && row.step === stage);
       expect(before).toBeDefined(); expect(after).toBeDefined();
-      if (before!.comparison === 'equal') expect(after!.comparison).toBe('different');
+      expect(before!.comparison).toBe('equal');
+      expect(after!.comparison).toBe('different');
     }
   });
 

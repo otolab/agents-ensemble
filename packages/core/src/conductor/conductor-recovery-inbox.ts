@@ -80,12 +80,21 @@ export type ConductorRecoveryReservationResult =
 
 interface StoredSnapshot {
   snapshot: ConductorRecoverySnapshot;
+  reservationToken: symbol;
   expiryTimer: ReturnType<typeof setTimeout>;
 }
 
 interface StoredReservation {
   token: symbol;
   contentBytes: number;
+}
+
+/** The reservation was removed, but notifying a subscriber failed afterwards. */
+export class RecoveryReleaseNotificationError extends Error {
+  constructor(cause: unknown) {
+    super('Recovery reservation was released, but notification failed.', { cause });
+    this.name = 'RecoveryReleaseNotificationError';
+  }
 }
 
 /** Process-local, operator-only store for failed user-authored input. */
@@ -136,7 +145,8 @@ export class ConductorRecoveryInbox {
     const stored = this.reservations.get(reservation.token);
     if (!stored) return false;
     this.reservations.delete(reservation.token);
-    this.notify();
+    try { this.notify(); }
+    catch (error) { throw new RecoveryReleaseNotificationError(error); }
     return true;
   }
 
@@ -176,7 +186,7 @@ export class ConductorRecoveryInbox {
     }, CONDUCTOR_RECOVERY_SNAPSHOT_TTL_MS);
     expiryTimer.unref?.();
     this.reservations.delete(reservation.token);
-    this.snapshots.set(snapshot.recoveryId, { snapshot, expiryTimer });
+    this.snapshots.set(snapshot.recoveryId, { snapshot, reservationToken: stored.token, expiryTimer });
     this.notify();
     return summarizeSnapshot(snapshot);
   }
@@ -195,6 +205,17 @@ export class ConductorRecoveryInbox {
     this.pruneExpired(now);
     const snapshot = this.snapshots.get(recoveryId)?.snapshot;
     return snapshot ? cloneSnapshot(snapshot) : undefined;
+  }
+
+  /** Verify ownership after a commit exception; an ID alone is not a receipt. */
+  getCommittedReservation(
+    reservation: ConductorRecoveryReservation,
+    recoveryId: string,
+    now = Date.now(),
+  ): ConductorRecoverySnapshot | undefined {
+    this.pruneExpired(now);
+    const entry = this.snapshots.get(recoveryId);
+    return entry?.reservationToken === reservation.token ? cloneSnapshot(entry.snapshot) : undefined;
   }
 
   subscribe(listener: () => void): () => void {

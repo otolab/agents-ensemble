@@ -19,9 +19,8 @@ open Ensemble.Bridges.StoppedRecovery
 def readinessEncodedAvailability (s : Ensemble.Bridges.Composition.System) : Bool :=
   s.operator.lifecycle.available && !s.operator.stopped
 
-/- この候補は到達例を区別できるが、停止側の lifecycle の true を false に変える。 -/
-#guard (stoppedExample.operator.lifecycle.available &&
-  !(readinessEncodedAvailability stoppedExample) &&
-  readinessEncodedAvailability liveExample)
+/- 両例が failed のため、この候補では停止の有無を区別できない。 -/
+#guard (!stoppedExample.operator.lifecycle.available && !liveExample.operator.lifecycle.available &&
+  !(readinessEncodedAvailability stoppedExample) && !(readinessEncodedAvailability liveExample))
 
 end Ensemble.Bridges.ObservationAudit

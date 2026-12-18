@@ -405,27 +405,10 @@ structure Runner where
   batch : List Event := []
   selection : SelectionState := {}
   batchUsedContinuation : Bool := false
-  displayedAttempt : Option (Option String) := none
   stopped : Bool := false
   deriving Repr, BEq, Inhabited
 
-/-- `/recovery list` は表示時点の確認対象を記憶する。 -/
-def Runner.recoveryList (r : Runner) : Runner :=
-  if r.stopped then r else { r with displayedAttempt := some r.lifecycle.pendingAttemptId }
-
-/-- `/recovery continue` は指定 ID または直近に表示した ID を原子的に照合する。 -/
-def Runner.recoveryContinue (r : Runner) (explicit : Option String) : Runner × Bool :=
-  if r.stopped then (r, false) else
-  let attempt := match explicit with
-    | some id => some id
-    | none => match r.displayedAttempt with | some shown => shown | none => r.lifecycle.pendingAttemptId
-  match attempt with
-  | none => (r, false)
-  | some id =>
-    let (lifecycle, confirmed) := r.lifecycle.confirmRecovery (some id)
-    ({ r with lifecycle, displayedAttempt := some (some id) }, confirmed)
-
-/-- `/recovery clear` による snapshot 削除は attention を変更しない。 -/
+/-- `/recovery clear` は snapshot を削除する。送信成功や受領を意味しない。 -/
 def clearRecoverySnapshot (inbox : Inbox) (attemptId : String) : Inbox := inbox.remove [attemptId]
 
 /-- 停止後は recovery clear を受け付けず、inbox も変更しない。 -/
@@ -437,20 +420,19 @@ inductive CommitResult where
   | stopped | rejected | error
   deriving Repr, BEq, DecidableEq
 
-/-- 停止済みなら何もせず、それ以外は commit 結果に応じて lease を解放する。 -/
+/-- 停止済みなら何もせず、それ以外の送信前拒否は結果を作らず lease を解放する。
+commit の内容保全・隔離はこの部分モデルでは扱わない。 -/
 def Runner.settleBeforeSend (r : Runner) (lease : Lease) (result : CommitResult) : Except LeaseError Runner := do
   if r.stopped then return r
-  let lifecycle ← if result == .error then
-      r.lifecycle.settleSend lease { completed := false, requiresConfirmation := some true }
-    else r.lifecycle.abortUnsent lease
-  return { r with lifecycle, stopped := r.stopped || result == .stopped || result == .error }
+  let lifecycle ← r.lifecycle.abortUnsent lease
+  return { r with lifecycle, stopped := r.stopped || result == .stopped }
 
-/-- send 待ちの中断は未完了・確認待ちとして lease を確定し、runner を停止する。
-    listener 例外による確定失敗はこの process-local 成功経路に含めない。 -/
+/-- send 待ちの中断は結果不明として lease を確定し、runner を停止する。
+    対応確認済み cancelled の処理や listener 例外はこの部分モデルに含めない。 -/
 def Runner.interruptSend (r : Runner) : Runner :=
   if r.stopped then r else
     let lifecycle := match r.lifecycle.activeLease with
-      | some lease => (r.lifecycle.settleSend lease { completed := false, requiresConfirmation := some true }).toOption.getD r.lifecycle
+      | some lease => (r.lifecycle.settleSend lease { result := .unknown }).toOption.getD r.lifecycle
       | none => r.lifecycle
     { r with lifecycle, stopped := true }
 
@@ -481,7 +463,7 @@ def Runner.settleReconnect (r : Runner) (lease : Lease) (success : Bool) : Excep
 def Runner.settleSend (r : Runner) (input : SettlementInput) (inbox : Inbox) (now : Nat) : Runner × Option SettlementResult :=
   if r.stopped then (r, none) else
   let hasUser := r.batch.any (·.user)
-  let input := { input with workflow := .operatorAgent, hasOperatorInput := hasUser, requiresConfirmation := some hasUser }
+  let input := { input with workflow := .operatorAgent, hasOperatorInput := hasUser }
   let result := settleConductorDispatch r.lifecycle input inbox
   let session := (r.batch.head?).bind (fun e => if e.user then none else some e.session)
   let selection := { r.selection with lastSession := session, continuationConsumed := r.batchUsedContinuation }

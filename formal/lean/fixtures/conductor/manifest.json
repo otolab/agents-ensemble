@@ -1,10 +1,14 @@
 {
   "version": 1,
   "sourceCommit": "266ff40a30b9e667baf3a7c6e3e961ff0050d66f",
+  "contractCommit": "d9dd044626654e0b6f85aa8cf69b6c2b8926db7b",
   "sha256": {
-    "packages/core/src/conductor/transition-core/conductor-transition-core.ts": "b83ad4eeedfbe2e0d33290cfd67ebd51b10796833080c61ddbf7b08958acf618",
-    "packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts": "a574ede619123d8c5018e0c167a0d9a323d80f03e645c73567866941fbd5f959",
+    "packages/core/src/conductor/transition-core/conductor-transition-core.ts": "6d125ba834cab22ffacb7ebeeae5e9e6213bbdc92e58b9c0fc41ae42cefc3892",
+    "packages/core/src/conductor/transition-core/conductor-inbox-transition-core.ts": "b144ab3c67c0d1088649a8729b3d090700748fbf5607903e01e82af924bf12ed",
     "packages/core/src/conductor/transition-core/boundary-value.ts": "9cab94dd36e99b15715bfe159bd4c69f088d3256915d6eec169dbdfd11453b6f",
-    "packages/core/src/conductor/transition-core/index.ts": "720f5c45623654a76c3e7771ba6697816cc1234e8a2ea6c6d0919f4141111432"
+    "packages/core/src/conductor/transition-core/index.ts": "f7fd7d1aa06d156fc496a88c993289061c592944b6f3b3066310a22824a1efb6",
+    "packages/core/test/conductor-trace/trace-replay.ts": "619b0434c6817c72c83cb16e47e9fdade70b5fc220159074b804c9d7d65a98eb",
+    "packages/core/test/conductor-trace/trace-identities.ts": "fa4c3b0641e6b3d76dbe12a455bc692fa6ed3e0cec4ad4c06e2aa847184bd2be",
+    "packages/core/test/conductor-trace/trace-inbox-budget.ts": "14819e605e1edbee9d757698f84466127d7559433e0e6ff557fa1359f92af0ae"
   }
 }

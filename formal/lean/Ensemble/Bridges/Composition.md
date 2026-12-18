@@ -1,5 +1,9 @@
 # 合成モデルの検査状況
 
+**#1238 下部変更中:** 以下の attention / confirmation と旧 TS の対応、旧操作列・検査件数は当時の記録であり、現行 Lean と TS の一致ではない。現行部分 lifecycle は三状態で、失敗後の次の送信には reconnect 成功などが必要。旧 Flow の attention はこの部分射影では false に固定し、TS 到達性や一般 refinement を意味しない。停止例は failed の持続と停止済み runner を用い、候補 reconnect 射影に限る。batch recovery / durable inbox gate はこの部分 lifecycle の対象外。
+
+現行の `ObservedHistoryReplayChecks.lean` は 2 input ID × 6 status / failureClass × 2 未完了分類 × 長さ4以下781列の計18,744ケースを検査する。分類は caller の入力であり、旧 availability や failureClass から推測しない。failed と unknown の send はどちらも agent status を failed にするが、retry 保存・停止・例外後の結果観測は区別する。これは実 TS 到達性や、下部が分けた結果の実行層による分類根拠を示さない。
+
 この文書は作業途中の対応表であり、TS 全体の形式化や #855 の全命題の判定を示すものではない。TS を現状の基準とし、抽象仕様との違いは検査結果として扱う。
 
 **#1129:** 現行 Lean は provisional user commit の rollback、retry 共通 deadline、および refresh 時の期限の最大値を反映し、旧固定列から導いた `ObservedLoss` の限定反例と直接転記を廃止した。一般的な保持性を証明したものではない。過去の調査結果と現行の固定検査を区別する。旧検査の由来と処理は [43 検査の台帳](https://github.com/otolab/agents-ensemble/issues/1129#issuecomment-7534525097) と [旧固定列の整理](https://github.com/otolab/agents-ensemble/issues/1129#issuecomment-7534196169) を参照。

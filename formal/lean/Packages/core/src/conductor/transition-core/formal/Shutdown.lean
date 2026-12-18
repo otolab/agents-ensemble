@@ -53,8 +53,8 @@ theorem shutdown_blocks_new_requests {Payload : Type} {serializable : Payload �
     (hShutdown : isShutdown s = true) :
     (stepConductor s (.sendRequested attempt payload)).state = s ∧
     (stepConductor s (.reconnectRequested attempt)).state = s ∧
-    (stepConductor s (.inboxEvent (.select batch ids) false none none)).state = s ∧
-    (stepConductor s (.inboxEvent (.start batch attempt origin) false none none)).state = s ∧
+    (stepConductor s (.inboxEvent (.select batch ids) none none)).state = s ∧
+    (stepConductor s (.inboxEvent (.start batch attempt origin) none none)).state = s ∧
     (stepConductor s (.holdSelect maxTurns operatorEligible)).actions = [.selectionBlocked] := by
   cases origin <;> simp [stepConductor, stepConductorWithBlocked, canDispatchWithBlocked, hShutdown]
 

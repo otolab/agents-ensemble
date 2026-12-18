@@ -1,5 +1,6 @@
 import type { OpenQuestion } from '../escalation/open-question.js';
 import type { OperatorMessageDelivery } from './session/session-event.js';
+import type { RetainedBatchInspection } from './conductor-dispatch-lifecycle.js';
 import type {
   ConductorRecoverySnapshot,
   ConductorRecoverySnapshotSummary,
@@ -130,10 +131,9 @@ export interface OperatorInputBindingApi {
     recoveryId: string,
   ) => ConductorRecoverySnapshot | undefined;
   clearRecoverySnapshot?: (recoveryId: string) => boolean;
-  continueAfterRecovery?: () => boolean;
-  /** Atomically confirm only the still-current attempt; false leaves it untouched. */
-  continueAfterRecoveryForAttempt?: (expectedAttemptId: string) => boolean;
-  recoveryAttentionAttemptId?: () => string | undefined;
+  listRetainedRecoveryBatches?: () => Omit<RetainedBatchInspection, 'operatorInputTexts'>[];
+  getRetainedRecoveryBatch?: (id: string) => RetainedBatchInspection | undefined;
+  clearRetainedRecoveryBatch?: (id: string) => boolean;
   getCursorBootstrapStatus?: () => CursorBootstrapStatus;
   resolveCursorBootstrapUnknown?: (
     assumption: CursorBootstrapAssumption,

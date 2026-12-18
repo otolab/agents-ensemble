@@ -14,7 +14,6 @@ import {
 import {
   assertBoundaryValue,
   createConductorCoreState,
-  isConductorDispatchCompletedCore,
   stepConductorCore,
 } from './transition-core/index.js';
 import type {
@@ -72,9 +71,9 @@ import {
   autonomousTurnsAfterConductorBatch,
   allowIdleOperatorMessages,
   buildIssueLoopStopInput,
+  canDispatchConductorSend,
   decideIssueLoopDriver,
   isMaxTurnsLimited,
-  recoveryConfirmationStopReason,
   type IssueLoopStopInput,
   type IssueLoopStopReason,
 } from './session-policy.js';
@@ -193,7 +192,7 @@ export interface ConductorSessionDriverOptions {
   /** Process-local, operator-only storage for failed operator-authored input. */
   recoveryInbox?: ConductorRecoveryInbox;
   recoveryBackend?: ConductorRecoveryBackend;
-  /** Shared with the local operator binding so `/recovery continue` releases the same gate. */
+  /** Shared lifecycle for send and reconnect operations. */
   dispatchLifecycle?: ConductorDispatchLifecycle<ConductorDispatchPayload>;
   /** Sensitive recovery inspection is available through an interactive TTY binding. */
   operatorCanInspectRecovery?: boolean;
@@ -202,12 +201,15 @@ export interface ConductorSessionDriverOptions {
     sourceKey: string;
     status: string;
     failureClass: ConductorRecoveryFailureClass;
-    confirmationRequired: boolean;
+    agentStatus: 'succeeded' | 'failed' | 'unknown';
     pendingOperatorMessageCount: number;
     snapshot?: ConductorRecoverySnapshotSummary;
-    agentAvailable: boolean;
   }) => void;
   onRecoveryCapacityBlocked?: () => void;
+  /** Observational only: a retained batch is blocked by the autonomous turn policy. */
+  onRecoveryTurnBlocked?: (input: { batchId: string; stopped: boolean }) => void;
+  /** Observational only: the batch remains owned by the lifecycle. */
+  onRetainedNormalBatch?: (input: { batchId: string; attemptId: string; snapshotLocation: 'not-installed' | 'installed' | 'indeterminate' }) => void;
 }
 
 export interface ConductorDispatchPayload {
@@ -271,6 +273,8 @@ export async function runConductorSessionDriver(
     },
   });
   let inFlightSend: Promise<ConductorSendResult> | undefined;
+  const interruptedResults = new WeakSet<ConductorSendResult>();
+  const recoveredResults = new WeakSet<ConductorSendResult>();
   let inFlightOnShutdown: (() => void) | undefined;
   let postLoopWaiting = false;
   const lifecycle =
@@ -305,16 +309,6 @@ export async function runConductorSessionDriver(
     getCursorBootstrapDecision().needsDecision;
   const isCursorBootstrapPending = (): boolean =>
     getCursorBootstrapDecision().pending;
-  let automaticReconnect: ConductorRecoveryReconnect | undefined;
-  const sendReconnect = withAgentAvailabilityCallbacks(
-    options.sendReconnect,
-    (reason, info) => {
-      lifecycle.setAgentAvailable(info.success);
-      if (info.source === 'automatic') {
-        automaticReconnect = { reason, succeeded: info.success };
-      }
-    },
-  );
   const settleAttempt = (input: {
     lease: IssueDispatchLease;
     eventTypes: string[];
@@ -325,7 +319,9 @@ export async function runConductorSessionDriver(
     result: ConductorSendResult;
     reservation?: ConductorRecoveryReservation;
     toolCallStarted: boolean;
-    requiresConfirmation?: boolean;
+    automaticReconnect?: ConductorRecoveryReconnect;
+    matchedInterrupt?: boolean;
+    workerFailureEvents?: SessionEvent[];
   }) => {
     const outcome = settleConductorDispatch({
       lifecycle,
@@ -339,21 +335,24 @@ export async function runConductorSessionDriver(
       eventTypes: input.eventTypes,
       operatorInputTexts: input.operatorInputTexts,
       result: input.result,
-      ...(automaticReconnect
-        ? { automaticReconnect: { ...automaticReconnect } }
+      ...(input.matchedInterrupt ? { matchedInterrupt: true } : {}),
+      ...(input.automaticReconnect
+        ? { automaticReconnect: { ...input.automaticReconnect } }
         : {}),
       toolCallStarted: input.toolCallStarted,
       captureFailure:
         !options.shutdownSignal.aborted &&
         options.operatorCanInspectRecovery === true,
-      ...(input.requiresConfirmation !== undefined
-        ? { requiresConfirmation: input.requiresConfirmation }
-        : {}),
-      ...(input.result.status === 'send_rejected'
-        ? { agentAvailable: false }
-        : {}),
     });
-    automaticReconnect = undefined;
+    // Worker failure bookkeeping belongs to the settled attempt. A matched
+    // interrupt ends the batch but is not a completed worker notification.
+    // Record uncertainty before publishing the recovery warning that reads it.
+    if (input.workerFailureEvents) {
+      try {
+        if (outcome.completed) options.onWorkerFailuresDelivered?.(input.workerFailureEvents);
+        else options.onWorkerFailuresUnconfirmed?.(input.lease.attemptId, input.workerFailureEvents);
+      } catch (error) { input.onNotificationError(error); }
+    }
     if (
       !outcome.completed &&
       !options.shutdownSignal.aborted &&
@@ -364,12 +363,11 @@ export async function runConductorSessionDriver(
         sourceKey: input.sourceKey,
         status: input.result.status,
         failureClass: outcome.failureClass,
-        confirmationRequired: lifecycle.confirmationRequired,
+        agentStatus: lifecycle.agentStatus,
         pendingOperatorMessageCount: options.eventQueue
           .snapshot()
           .filter((event) => event.type === 'operator.message').length,
         ...(outcome.snapshot ? { snapshot: outcome.snapshot } : {}),
-        agentAvailable: lifecycle.available,
       }); } catch (error) { input.onNotificationError(error); }
     }
     return outcome;
@@ -392,9 +390,6 @@ export async function runConductorSessionDriver(
         dispatchHold: dispatchHoldState.dispatchHold,
         heldEvents: visibleHeldEvents(dispatchHoldState),
         dispatchBatchState,
-        recoveryConfirmationRequired: lifecycle.confirmationRequired,
-        operatorCanInspectRecovery:
-          options.operatorCanInspectRecovery === true,
         continueAfterIssueLoopStop:
           options.continueAfterIssueLoopStop === true,
         workerInboxDrained,
@@ -482,13 +477,31 @@ export async function runConductorSessionDriver(
     if (!initialLease) {
       throw new Error('Could not acquire the initial conductor send lease.');
     }
-    automaticReconnect = undefined;
+    let initialReconnect: ConductorRecoveryReconnect | undefined;
+    let initialReconnectLease: ConductorReconnectLease | undefined;
     let initialToolCallStarted = false;
     let initialNotificationError: unknown;
     let initialTerminal = false;
     let initialAbandoned = false;
     let freezeInitialLateCounts = () => {};
     const noteInitialError = (error: unknown) => { initialNotificationError ??= error; };
+    const settleInitial = (result: ConductorSendResult) => {
+      try {
+        cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
+          type: 'cursorBootstrap.dispatchResult', status: result.status,
+          bootstrapIncluded: options.recoveryBackend === 'cursor',
+        }).state;
+      } catch (error) { noteInitialError(error); }
+      const settled = settleAttempt({
+        lease: initialLease, eventTypes: [], operatorInputTexts: [], onNotificationError: noteInitialError,
+        sourceKey: 'initial', sendCount: Math.max(sendCount, 1), result,
+        toolCallStarted: initialToolCallStarted,
+        ...(initialReconnect ? { automaticReconnect: initialReconnect } : {}),
+      });
+      initialTerminal = true;
+      if (settled.settlementIssue) noteInitialError(settled.settlementIssue);
+      return settled;
+    };
     let initialSend: Promise<ConductorSendResult>;
     try {
     options.onConductorInbound?.({
@@ -500,7 +513,26 @@ export async function runConductorSessionDriver(
       // wait still follows the same shutdown interruption contract as sends.
       message: initialPrompt,
       conductorHandle: options.conductorHandle,
-      sendReconnect,
+      sendReconnect: withAgentAvailabilityCallbacks({
+        ...options.sendReconnect,
+        onBeforeAutomaticReconnect: (result) => {
+          if (initialAbandoned) return;
+          // No synthetic batch: finish the actual send before acquiring the
+          // independent reconnect lease that encloses close/resume.
+          settleInitial(result);
+          initialReconnectLease = lifecycle.beginReconnect();
+          if (!initialReconnectLease) throw new Error('Could not acquire the initial reconnect lease.');
+        },
+      }, (reason, info) => {
+        if (!initialAbandoned && info.source === 'automatic') {
+          initialReconnect = { reason, succeeded: info.success };
+          if (initialReconnectLease) {
+            const lease = initialReconnectLease;
+            initialReconnectLease = undefined;
+            try { lifecycle.settleReconnect(lease, info.success); } catch (error) { noteInitialError(error); }
+          }
+        }
+      }),
       signal: options.shutdownSignal,
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
@@ -533,30 +565,14 @@ export async function runConductorSessionDriver(
       },
     }).then((result) => {
       if (initialAbandoned) return result;
-      let explicitInterruptQueued = false;
-      try {
-        cursorBootstrapCoreState = stepConductorCore(cursorBootstrapCoreState, {
-          type: 'cursorBootstrap.dispatchResult', status: result.status,
-          bootstrapIncluded: options.recoveryBackend === 'cursor',
-        }).state;
-        explicitInterruptQueued = result.status === 'cancelled' && options.eventQueue.snapshot().some(
-          event => event.type === 'operator.message' && event.delivery === 'interrupt',
-        );
-      } catch (error) { noteInitialError(error); }
-      const settled = settleAttempt({
-        lease: initialLease,
-        eventTypes: [],
-        operatorInputTexts: [],
-        onNotificationError: noteInitialError,
-        sourceKey: 'initial',
-        sendCount,
-        result,
-        toolCallStarted: initialToolCallStarted,
-        ...(explicitInterruptQueued ? { requiresConfirmation: false } : {}),
-      });
-      initialTerminal = true;
-      if (initialNotificationError || settled.settlementIssue) {
-        throw postSendNotificationFailure(result, initialNotificationError ?? settled.settlementIssue);
+      if (result.invocation === 'not-invoked') {
+        lifecycle.abortUnsent(initialLease);
+        initialTerminal = true;
+        throw new Error('Initial conductor prompt was rejected before backend invocation; it was not sent.');
+      }
+      const settled = initialTerminal ? undefined : settleInitial(result);
+      if (initialNotificationError || settled?.settlementIssue) {
+        throw postSendNotificationFailure(result, initialNotificationError ?? settled?.settlementIssue, settled?.recoveryLocation);
       }
       return result;
     });
@@ -569,10 +585,10 @@ export async function runConductorSessionDriver(
       options.shutdownSignal,
     );
     if (executionShutdownObserved() || awaitedInitialSend.aborted) {
+      initialAbandoned = true;
+      freezeInitialLateCounts();
       if (!initialTerminal) {
-        initialAbandoned = true;
-        freezeInitialLateCounts();
-        lifecycle.settleSend(initialLease, { completed: false, requiresConfirmation: true });
+        lifecycle.settleSend(initialLease, { outcome: 'unknown' });
       }
       stopReason = 'interrupted';
       return {
@@ -584,6 +600,21 @@ export async function runConductorSessionDriver(
       };
     }
     lastSendResult = awaitedInitialSend.value!;
+    // Apply the same after-send stop policy to bootstrap failures as to later
+    // sends. Otherwise a failed reconnect with queued input waits forever on
+    // the unavailable dispatch gate even when error continuation is disabled.
+    if (lastSendResult.status === 'error' && !options.continueOnConductorError) {
+      const loopState = buildIssueLoopStopInput({
+        autonomousTurns, maxTurns: options.maxTurns, lastSendResult,
+        dispatchesThisTurn: lastDispatchesThisTurn, workerSession: options.workerSession,
+        permissionPipeline: options.permissionPipeline, openQuestions: options.openQuestions,
+        continueOnConductorError: options.continueOnConductorError,
+        stopOnUnansweredInput: options.stopOnUnansweredInput,
+      });
+      if (await shouldBreakAfterLoopState(loopState, 'afterSend')) {
+        return { stopReason, sendCount, lastSendResult, autonomousTurns, lastDispatchesThisTurn };
+      }
+    }
   }
 
   while (true) {
@@ -612,17 +643,6 @@ export async function runConductorSessionDriver(
         stopReason = 'interrupted';
         break;
       }
-    }
-
-    const confirmationStopReason = recoveryConfirmationStopReason({
-      lastStatus: lastSendResult.status,
-      confirmationRequired: lifecycle.confirmationRequired,
-      operatorCanInspectRecovery:
-        options.operatorCanInspectRecovery === true,
-    });
-    if (confirmationStopReason) {
-      stopReason = confirmationStopReason;
-      break;
     }
 
     if (options.isPermissionPending) {
@@ -657,22 +677,15 @@ export async function runConductorSessionDriver(
         stopReason = 'interrupted';
         break;
       }
-      lastSendResult = awaited.value!;
+      const result = awaited.value!;
       inFlightSend = undefined;
       inFlightOnShutdown = undefined;
-
-      if (
-        lastSendResult.status === 'cancelled' &&
-        options.eventQueue.snapshot().some(
-          (event) =>
-            event.type === 'operator.message' &&
-            event.delivery === 'interrupt',
-        )
-      ) {
-        // #525's interrupt cancellation ends only this run. The queued operator
-        // message is the next dispatch; it does not terminate the session.
-        continue;
-      }
+      if (result.invocation === 'not-invoked') continue;
+      lastSendResult = result;
+      if (interruptedResults.has(result)) { interruptedResults.delete(result); continue; }
+      if (recoveredResults.has(result)) { recoveredResults.delete(result); continue; }
+      // A retained recovery must be evaluated before the idle stop policy.
+      if (lifecycle.normalRecovery()) continue;
 
       const loopState = buildIssueLoopStopInput({
         autonomousTurns,
@@ -702,11 +715,11 @@ export async function runConductorSessionDriver(
       continueOnConductorError: options.continueOnConductorError,
       stopOnUnansweredInput: options.stopOnUnansweredInput,
     });
-    if (await shouldBreakAfterLoopState(loopState, 'idle')) {
+    if (!lifecycle.normalRecovery() && await shouldBreakAfterLoopState(loopState, 'idle')) {
       break;
     }
 
-    let dispatchResult: DispatchBatchResult | undefined;
+    let dispatchResult: DispatchBatchResult | 'loop-stopped' | undefined;
     try {
       dispatchResult = await waitForDispatchBatch({
         eventQueue: options.eventQueue,
@@ -722,15 +735,22 @@ export async function runConductorSessionDriver(
         onDispatchHoldChanged: options.onDispatchHoldChanged,
         onOperatorQueueChanged: options.onOperatorQueueChanged,
         onRecoveryCapacityBlocked: options.onRecoveryCapacityBlocked,
+        onRecoveryTurnBlocked: options.onRecoveryTurnBlocked,
+        shouldBreakForTurnBlocked: () => shouldBreakAfterLoopState(buildIssueLoopStopInput({
+          autonomousTurns, maxTurns: options.maxTurns, lastSendResult,
+          dispatchesThisTurn: lastDispatchesThisTurn, workerSession: options.workerSession,
+          permissionPipeline: options.permissionPipeline, openQuestions: options.openQuestions,
+          continueOnConductorError: options.continueOnConductorError,
+          stopOnUnansweredInput: options.stopOnUnansweredInput,
+        }), 'idle'),
         onInvalidReservationSelection: ({ events, inputTexts, fromHeldEvents }) => {
-          const summary = retainUnsentAttention({ attemptId: 'unleased', workflow: 'issue', references: events, inputTexts, reason: 'invalid-boundary-before-send' });
+          const summary = retainUnsentAttention({ workflow: 'issue', references: events, inputTexts, reason: 'invalid-boundary-before-send' });
           const rejection = new Error(`Conductor batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore it.`);
           let cleanupError: unknown;
           try {
             if (fromHeldEvents) detachRejectedHeldSelection(dispatchHoldState, events);
             else options.eventQueue.detachRejectedSelection(events);
           } catch (error) { cleanupError = error; }
-          try { lifecycle.markUnleasedUnsentAttention(); } catch (error) { cleanupError ??= error; }
           try { options.onUnsentDispatchBatch?.({ events, summary, error: rejection }); } catch (error) { cleanupError ??= error; }
           if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
         },
@@ -754,6 +774,7 @@ export async function runConductorSessionDriver(
       throw error;
     }
 
+    if (dispatchResult === 'loop-stopped') break;
     if (!dispatchResult) {
       continue;
     }
@@ -798,10 +819,10 @@ export async function runConductorSessionDriver(
     let lease: ReturnType<typeof lifecycle.beginSend>;
     const selectedEvents = dispatchResult.selectedEvents ?? [];
     const selectedEventTypes = dispatchResult.selectedEventTypes ?? [];
-    const holdUnsent = (attemptId: string, leaseToSettle?: ConductorDispatchLease<ConductorDispatchPayload>): Error => {
+    const holdUnsent = (attemptId?: string, leaseToSettle?: ConductorDispatchLease<ConductorDispatchPayload>): Error => {
       let reason: UnsentAttentionSummary['reason'] = 'pre-send-check-or-callback-failed';
       try { assertBoundaryValue(payload); } catch { reason = 'invalid-boundary-before-send'; }
-      const summary = retainUnsentAttention({ attemptId, workflow: 'issue', references: selectedEvents, inputTexts: dispatchResult.operatorInputTexts, reason });
+      const summary = retainUnsentAttention({ ...(attemptId !== undefined ? { attemptId } : {}), workflow: 'issue', references: selectedEvents, inputTexts: dispatchResult.operatorInputTexts, reason });
       const rejection = new Error(`Conductor batch rejected before send (not sent; ${summary.reason}; ${summary.id}; process-memory until exit). Inspect /recovery list and /recovery held-show ${summary.id}; restart does not restore it.`);
       let cleanupError: unknown;
       try {
@@ -809,10 +830,8 @@ export async function runConductorSessionDriver(
         else options.eventQueue.detachRejectedSelection(selectedEvents);
       } catch (error) { cleanupError = error; }
       try { if (reservation) recoveryInbox.release(reservation); } catch (error) { cleanupError ??= error; }
-      try {
-        if (leaseToSettle) lifecycle.settleSend(leaseToSettle, { completed: false, requiresConfirmation: true });
-        else lifecycle.markUnleasedUnsentAttention();
-      } catch (error) { cleanupError ??= error; }
+      try { if (leaseToSettle) lifecycle.abortUnsent(leaseToSettle); }
+      catch (error) { cleanupError ??= error; }
       try { options.onUnsentDispatchBatch?.({ events: selectedEvents, summary, error: rejection }); }
       catch (error) { cleanupError ??= error; }
       if (cleanupError !== undefined) Object.defineProperty(rejection, 'cleanupError', { value: cleanupError });
@@ -820,11 +839,15 @@ export async function runConductorSessionDriver(
     };
     try {
       assertBoundaryValue(payload);
-      lease = lifecycle.beginSend(payload);
+      const holdExempt = batch.every(event => event.type !== 'harness.connectivity.recovered' &&
+        (!isTriggerSessionEvent(event) || event.type === 'operator.message' ||
+          event.type === 'operator.reconnect' || event.type === 'permission.stall'));
+      lease = lifecycle.beginNormalSend(payload, dispatchResult.sourceKey, selectedEvents,
+        holdExempt ? 'permissionStall' : 'ordinary', dispatchResult.recoveryBatchId);
     } catch (error) {
       try { assertBoundaryValue(payload); }
       catch {
-        const rejection = holdUnsent('unleased');
+        const rejection = holdUnsent();
         if (!options.operatorCanInspectRecovery) throw rejection;
         continue;
       }
@@ -840,6 +863,7 @@ export async function runConductorSessionDriver(
       if (reservation) recoveryInbox.release(reservation);
       continue;
     }
+    const batchCorrelation = lifecycle.normalSendCorrelation(lease);
     let sendNotificationError: unknown;
     let sendTerminal = false;
     let sendAbandoned = false;
@@ -850,7 +874,9 @@ export async function runConductorSessionDriver(
     let provisionalHeldRemoval: ReturnType<typeof beginProvisionalHeldRemoval> | undefined;
     try {
     assertBoundaryValue(lease.payload);
-    if (dispatchResult.fromHeldEvents) {
+    if (dispatchResult.recoveryBatchId) {
+      // The inbox owner already holds these members; they are not queue entries.
+    } else if (dispatchResult.fromHeldEvents) {
       provisionalHeldRemoval = beginProvisionalHeldRemoval(dispatchHoldState, batch);
       notifyHeldDispatchProgress({ dispatchHoldState, onDispatchHoldChanged: options.onDispatchHoldChanged });
     } else {
@@ -869,9 +895,12 @@ export async function runConductorSessionDriver(
       sources: uniqueSources(batch, dispatchResult.sourceKey),
     });
     const eventMessage = formatSessionEventsForConductor(batch);
+    const replayNotice = lease.replayNotice
+      ? `\n\n## 再接続後の復旧（harness）\n\n先行 attempt ${lease.replayNotice.previousAttemptId} の送信結果は${lease.replayNotice.reason === 'reconnectFailed' ? '失敗' : '不明'}です。同じ batch を復旧送信しています。`
+      : '';
     const inbound = reflectionPending && options.reflection
-      ? `${eventMessage}\n\n## 振り返り（harness）\n\n${options.reflection.message}`
-      : eventMessage;
+      ? `${eventMessage}${replayNotice}\n\n## 振り返り（harness）\n\n${options.reflection.message}`
+      : `${eventMessage}${replayNotice}`;
     const restoreCursorBootstrap = isCursorBootstrapPending();
     const message = restoreCursorBootstrap
       ? `${options.initialPrompt}\n\n## 今回のセッションイベント\n\n${inbound}`
@@ -888,7 +917,7 @@ export async function runConductorSessionDriver(
       freezeLateCounts();
       let shutdownError: unknown;
       try { if (reservation) recoveryInbox.release(reservation); } catch (error) { shutdownError = error; }
-      try { lifecycle.settleSend(lease, { completed: false, requiresConfirmation: true }); } catch (error) { shutdownError ??= error; }
+      try { lifecycle.settleSend(lease, { outcome: 'unknown' }); } catch (error) { shutdownError ??= error; }
       try { options.onWorkerFailuresUnconfirmed?.(lease.attemptId, sentEvents); } catch (error) { shutdownError ??= error; }
       if (hadOperatorMessage) {
         try { options.onDispatchBatchSettled?.({ events: sentEvents, error: new Error('Send outcome is unknown after shutdown.') }); }
@@ -896,11 +925,19 @@ export async function runConductorSessionDriver(
       }
       if (shutdownError !== undefined) throw new Error('Send outcome is unknown after shutdown; cleanup or notification failed.', { cause: shutdownError });
     };
+    let attemptReconnect: ConductorRecoveryReconnect | undefined;
     dispatchSend = runEventConductorSend({
       message,
       ...(restoreCursorBootstrap ? { historyInbound: inbound } : {}),
       conductorHandle: options.conductorHandle,
-      sendReconnect,
+      sendReconnect: withAgentAvailabilityCallbacks({
+        ...options.sendReconnect,
+        onSendInvocation: (agent) => lifecycle.trackSendInvocation(lease, agent),
+      }, (reason, info) => {
+        if (!sendAbandoned && info.source === 'automatic') {
+          attemptReconnect = { reason, succeeded: info.success };
+        }
+      }),
       signal: options.shutdownSignal,
       workerDispatches: options.workerDispatches,
       workerFailures: options.workerFailures,
@@ -946,9 +983,17 @@ export async function runConductorSessionDriver(
         autonomousTurns = info.autonomousTurns;
         options.onSendComplete(info);
       },
-    }).then((result) => {
+    }).then(async (result) => {
       if (sendAbandoned) return result;
-      let explicitInterruptQueued = false;
+      if (result.invocation === 'not-invoked') {
+        const rejection = holdUnsent(lease.attemptId, lease);
+        sendTerminal = true;
+        if (!options.operatorCanInspectRecovery) throw rejection;
+        return result;
+      }
+      lifecycle.markBatchInvoked(lease);
+      const matchedInterrupt = result.status === 'cancelled' && await lifecycle.matchesInterrupt(lease);
+      if (sendAbandoned) return result;
       let payloadInvalid = false;
       try { assertBoundaryValue(lease.payload); } catch { payloadInvalid = true; }
       try {
@@ -956,9 +1001,6 @@ export async function runConductorSessionDriver(
           type: 'cursorBootstrap.dispatchResult', status: result.status,
           bootstrapIncluded: restoreCursorBootstrap,
         }).state;
-        explicitInterruptQueued = result.status === 'cancelled' && options.eventQueue.snapshot().some(
-          event => event.type === 'operator.message' && event.delivery === 'interrupt',
-        );
       } catch (error) { noteSendError(error); }
       const settled = settleAttempt({
         lease,
@@ -968,22 +1010,32 @@ export async function runConductorSessionDriver(
         sourceKey: dispatchResult.sourceKey,
         sendCount,
         result,
+        workerFailureEvents: sentEvents,
+        ...(matchedInterrupt ? { matchedInterrupt: true } : {}),
         ...(reservation ? { reservation } : {}),
         toolCallStarted: dispatchHadToolCalls,
-        ...(payloadInvalid && !isIssueDispatchCompleted(result) ? { requiresConfirmation: true } :
-          explicitInterruptQueued ? { requiresConfirmation: false } : {}),
+        ...(attemptReconnect ? { automaticReconnect: attemptReconnect } : {}),
       });
       sendTerminal = true;
-      try {
-        if (isIssueDispatchCompleted(result)) options.onWorkerFailuresDelivered?.(sentEvents);
-        else options.onWorkerFailuresUnconfirmed?.(lease.attemptId, sentEvents);
-      } catch (error) { noteSendError(error); }
+      const ownedCommitFailure = settled.settlementIssue === 'recovery-commit-failed' &&
+        settled.recoveryLocation !== undefined && batchCorrelation !== undefined &&
+        lifecycle.inspectNormalBatch(batchCorrelation.batchId, lease.attemptId) !== undefined;
+      if (ownedCommitFailure) {
+        try { options.onRetainedNormalBatch?.({ batchId: batchCorrelation.batchId, attemptId: lease.attemptId, snapshotLocation: settled.recoveryLocation! }); }
+        catch { /* diagnostic observation cannot change recovery eligibility */ }
+      }
+      if (settled.interrupted) interruptedResults.add(result);
+      if (!settled.interrupted && attemptReconnect?.succeeded && batchCorrelation) {
+        lifecycle.automaticReconnectSucceeded(batchCorrelation);
+        if (lifecycle.normalRecovery()) recoveredResults.add(result);
+      }
       if (options.onDispatchBatchSettled && hadOperatorMessage) {
         try { options.onDispatchBatchSettled({ events: sentEvents, result }); }
         catch (error) { noteSendError(error); }
       }
-      if (payloadInvalid || sendNotificationError || settled.settlementIssue) {
-        throw postSendNotificationFailure(result, sendNotificationError ?? settled.settlementIssue ?? 'payload invalid after send');
+      if (payloadInvalid || sendNotificationError || settled.additionalSettlementIssues?.length ||
+          (settled.settlementIssue && !ownedCommitFailure)) {
+        throw postSendNotificationFailure(result, sendNotificationError ?? settled.additionalSettlementIssues ?? settled.settlementIssue ?? 'payload invalid after send', settled.recoveryLocation);
       }
       return result;
     });
@@ -1115,6 +1167,7 @@ function runEventConductorSend(input: {
       return { runId: '', status: 'send_rejected' } as ConductorSendResult;
     })
     .then((sendResult) => {
+    if (sendResult.invocation === 'not-invoked') return sendResult;
     if (!input.isActive()) {
       // The attempt is already settled unknown. Notify only the observation
       // channel; never call completion/acknowledgement or touch a newer lease.
@@ -1157,15 +1210,13 @@ function runEventConductorSend(input: {
   });
 }
 
-function postSendNotificationFailure(result: ConductorSendResult, cause: unknown): Error {
-  const error = new Error(`Conductor send result was ${result.status}, but payload validation, recovery, or notification failed; stop and inspect before resuming.`, { cause });
+function postSendNotificationFailure(result: ConductorSendResult, cause: unknown, recoveryLocation?: 'not-installed' | 'installed' | 'indeterminate'): Error {
+  const location = recoveryLocation ? ` Recovery snapshot location: ${recoveryLocation}; reconcile the send and any snapshot before resuming.` : '';
+  const error = new Error(`Conductor send result was ${result.status}, but payload validation, recovery, or notification failed; stop and inspect before resuming.${location}`, { cause });
   // Preserve the actual result for local reconciliation without logging its payload.
   Object.defineProperty(error, 'sendResult', { value: result });
+  if (recoveryLocation) Object.defineProperty(error, 'recoveryLocation', { value: recoveryLocation });
   return error;
-}
-
-function isIssueDispatchCompleted(result: ConductorSendResult): boolean {
-  return isConductorDispatchCompletedCore(result.status, 'issue');
 }
 
 interface DispatchBatchResult {
@@ -1177,6 +1228,7 @@ interface DispatchBatchResult {
   selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
   reservation?: ConductorRecoveryReservation;
   fromHeldEvents?: boolean;
+  recoveryBatchId?: string;
 }
 
 async function waitForDispatchBatch(input: {
@@ -1192,11 +1244,14 @@ async function waitForDispatchBatch(input: {
   onDispatchHoldChanged?: (change: DispatchHoldChange) => void;
   onOperatorQueueChanged?: () => void;
   onRecoveryCapacityBlocked?: () => void;
+  onRecoveryTurnBlocked?: (input: { batchId: string; stopped: boolean }) => void;
+  shouldBreakForTurnBlocked: () => Promise<boolean>;
   onInvalidReservationSelection: (input: { events: ConductorSessionEvent[]; inputTexts: string[]; fromHeldEvents: boolean }) => void;
   isPermissionPending?: (requestId: string) => boolean;
   canDispatchIdleOperatorMessage: () => boolean;
-}): Promise<DispatchBatchResult | undefined> {
+}): Promise<DispatchBatchResult | 'loop-stopped' | undefined> {
   let capacityNoticeSent = false;
+  let turnNoticeBatchId: string | undefined;
   for (;;) {
     if (!input.lifecycle.canDispatch) {
       const queuedReconnects = input.eventQueue
@@ -1253,6 +1308,7 @@ async function waitForDispatchBatch(input: {
       sourceKey: string;
       selected?: NonNullable<ReturnType<typeof selectDispatchBatch>>;
       fromHeldEvents?: boolean;
+      recoveryBatchId?: string;
     }): DispatchBatchResult | undefined => {
       assertBoundaryValue(dispatch.events);
       const selectedEvents = [...dispatch.events];
@@ -1295,8 +1351,20 @@ async function waitForDispatchBatch(input: {
         ...(dispatch.selected ? { selected: dispatch.selected } : {}),
         ...(reserved.reservation ? { reservation: reserved.reservation } : {}),
         ...(dispatch.fromHeldEvents ? { fromHeldEvents: true } : {}),
+        ...(dispatch.recoveryBatchId ? { recoveryBatchId: dispatch.recoveryBatchId } : {}),
       };
     };
+
+    const oldestRecovery = input.lifecycle.normalRecovery();
+    const recovery = input.lifecycle.normalRecovery(members => members.every(event =>
+      canDispatchConductorSend(event, input.autonomousTurns, input.maxTurns)));
+    const turnBlocked = oldestRecovery !== undefined && recovery === undefined;
+    if (recovery && (!input.dispatchHoldState.dispatchHold || recovery.holdClass !== 'ordinary')) {
+      const dispatch = prepareDispatch({ events: [...recovery.members], sourceKey: recovery.sourceKey, recoveryBatchId: recovery.batchId });
+      if (dispatch) return dispatch;
+      await waitForDispatchChange(input);
+      continue;
+    }
 
     if (selected && selected.batch.events.length > 0) {
       const dispatch = prepareDispatch({
@@ -1310,6 +1378,38 @@ async function waitForDispatchBatch(input: {
       continue;
     }
 
+    if (turnBlocked) {
+      // Subscribe before the asynchronous stop check so arrivals during an
+      // inbox drain cannot be missed. Re-select if anything changed.
+      const cancelWait = new AbortController();
+      let changed = false;
+      const change = waitForDispatchChange({ ...input, signal: AbortSignal.any([input.signal, cancelWait.signal]) })
+        .then(() => { changed = true; return undefined; }, error =>
+          cancelWait.signal.aborted && !input.signal.aborted ? undefined : error);
+      try {
+        const stopped = await input.shouldBreakForTurnBlocked();
+        if (input.signal.aborted) throw new DOMException('Conductor dispatch wait aborted', 'AbortError');
+        if (changed) continue;
+        if (stopped) {
+          // The loop stop decision is committed before reporting it.
+          input.onRecoveryTurnBlocked?.({ batchId: oldestRecovery.batchId, stopped: true });
+          return 'loop-stopped';
+        }
+        if (turnNoticeBatchId !== oldestRecovery.batchId) {
+          turnNoticeBatchId = oldestRecovery.batchId;
+          input.onRecoveryTurnBlocked?.({ batchId: oldestRecovery.batchId, stopped: false });
+        }
+        // The waiting observer may synchronously enqueue another eligible event.
+        await Promise.resolve();
+        if (changed) continue;
+        const error = await change;
+        if (error !== undefined) throw error;
+      } finally {
+        cancelWait.abort();
+        await change;
+      }
+      continue;
+    }
     await waitForDispatchChange(input);
   }
 }
@@ -1465,6 +1565,7 @@ async function runOperatorReconnect(
       onReconnectComplete:
         options.sendReconnect.onTransportReconnectComplete ??
         options.sendReconnect.onReconnectComplete,
+      onReconnectNotificationError: options.sendReconnect.onReconnectNotificationError,
     });
     return true;
   } catch {

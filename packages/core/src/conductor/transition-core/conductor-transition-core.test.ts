@@ -231,7 +231,7 @@ describe('stepConductorCore', () => {
       type: 'send.started', attemptId: '1', sourceKey: 'initial', events: [],
     });
     expect(observations(started.effects)).toMatchObject([{ type: 'dispatched', attemptId: '1' }]);
-    const completed = stepConductorCore(started.state, { type: 'send.result', attemptId: '1', completed: true });
+    const completed = stepConductorCore(started.state, { type: 'send.result', attemptId: '1', outcome: 'completed' });
     expect(completed.state.lease).toBeUndefined();
     const next = stepConductorCore(completed.state, { type: 'send.requested', attemptId: '2', id: 2, payload });
     expect(actionEffects(next.effects)).toEqual([]);
@@ -251,7 +251,7 @@ describe('stepConductorCore', () => {
     expect(wrongAbort.state).toBe(transferred.state);
     const aborted = stepConductorCore(transferred.state, { type: 'send.abortUnsent', attemptId: '1' });
     expect(aborted.state.lease).toBeUndefined();
-    expect(aborted.state.attentionAttemptId).toBeUndefined();
+    expect(aborted.state.agentStatus).toBe('unknown');
   });
 
   it('uses the supplied snapshot count for reminders without storing it', () => {
@@ -614,12 +614,13 @@ describe('stepConductorCore', () => {
     const settledAfterShutdown = stepConductorCore(startedAfterShutdown.state, {
       type: 'send.result',
       attemptId: 'send-1',
-      completed: true,
+      outcome: 'completed',
     });
     expect(observations(settledAfterShutdown.effects)).toEqual([
       {
         type: 'send.result',
         attemptId: 'send-1',
+        outcome: 'completed',
         completed: true,
       },
     ]);
@@ -687,7 +688,7 @@ describe('stepConductorCore', () => {
     const settled = stepConductorCore(started.state, {
       type: 'send.result',
       attemptId: 'held-send',
-      completed: false,
+      outcome: 'unknown',
       failureClass: 'transport',
     });
     expect(observations(started.effects)).toEqual([
@@ -702,6 +703,7 @@ describe('stepConductorCore', () => {
       {
         type: 'send.result',
         attemptId: 'held-send',
+        outcome: 'unknown',
         completed: false,
         failureClass: 'transport',
       },
@@ -713,8 +715,7 @@ describe('stepConductorCore', () => {
   it('models reconnect as a start effect and result event only', () => {
     const reconnecting = stepConductorCore(
       createConductorCoreState({
-        agentAvailable: false,
-        attentionAttemptId: 'send-1',
+        agentStatus: 'failed',
         lastFailureClass: 'transport',
       }),
       { type: 'reconnect.requested', attemptId: 'reconnect-2', id: 2 },
@@ -728,8 +729,7 @@ describe('stepConductorCore', () => {
       attemptId: 'reconnect-2',
       succeeded: true,
     });
-    expect(recovered.state.agentAvailable).toBe(true);
-    expect(recovered.state.attentionAttemptId).toBe('send-1');
+    expect(recovered.state.agentStatus).toBe('unknown');
     expect(recovered.state.lastFailureClass).toBe('transport');
     expect(observations(recovered.effects)).toEqual([
       {
@@ -740,7 +740,7 @@ describe('stepConductorCore', () => {
     ]);
 
     const failedAttempt = stepConductorCore(
-      createConductorCoreState({ agentAvailable: false }),
+      createConductorCoreState({ agentStatus: 'failed' }),
       { type: 'reconnect.requested', attemptId: 'reconnect-3', id: 3 },
     );
     const unavailable = stepConductorCore(failedAttempt.state, {
@@ -748,11 +748,11 @@ describe('stepConductorCore', () => {
       attemptId: 'reconnect-3',
       succeeded: false,
     });
-    expect(unavailable.state.agentAvailable).toBe(false);
+    expect(unavailable.state.agentStatus).toBe('failed');
     expect(unavailable.state.lease).toBeUndefined();
   });
 
-  it('applies send results only to the active attempt and preserves confirmation rules', () => {
+  it('applies send results only to the active attempt', () => {
     const initial = createConductorCoreState();
     const leased = stepConductorCore(initial, {
       type: 'send.requested',
@@ -763,7 +763,7 @@ describe('stepConductorCore', () => {
     const staleResult = stepConductorCore(leased.state, {
       type: 'send.result',
       attemptId: 'stale',
-      completed: false,
+      outcome: 'failed',
       failureClass: 'transport',
     });
     expect(staleResult.state).toBe(leased.state);
@@ -772,26 +772,12 @@ describe('stepConductorCore', () => {
     const failed = stepConductorCore(leased.state, {
       type: 'send.result',
       attemptId: 'send-1',
-      completed: false,
+      outcome: 'failed',
       failureClass: 'transport',
     });
     expect(failed.state.lease).toBeUndefined();
-    expect(failed.state.attentionAttemptId).toBe('send-1');
+    expect(failed.state.agentStatus).toBe('failed');
     expect(failed.state.lastFailureClass).toBe('transport');
-
-    const staleConfirmation = stepConductorCore(failed.state, {
-      type: 'recovery.confirm',
-      expectedAttemptId: 'stale',
-    });
-    expect(staleConfirmation.state).toBe(failed.state);
-    expect(staleConfirmation.effects).toEqual([]);
-
-    const confirmed = stepConductorCore(failed.state, {
-      type: 'recovery.confirm',
-      expectedAttemptId: 'send-1',
-    });
-    expect(confirmed.state.attentionAttemptId).toBeUndefined();
-    expect(confirmed.state.lastFailureClass).toBe('transport');
   });
 
   it('holds eligible events in arrival order and leaves bypass events queued', () => {
@@ -904,7 +890,7 @@ describe('stepConductorCore', () => {
     ]);
   });
 
-  it('keeps Driver stop priority, hold suppression, recovery confirmation, and inbox drain in the reducer', () => {
+  it('keeps Driver hold suppression and inbox drain in the reducer', () => {
     const heldEvent: SessionEvent = {
       type: 'github.update',
       items: [{ id: 'update-1', kind: 'issue.comment', summary: 'update' }],
@@ -935,89 +921,6 @@ describe('stepConductorCore', () => {
       },
     ]);
     expect(held.state.postLoopWaiting).toBe(false);
-
-    const confirmationOverridesHold = stepConductorCore(
-      createConductorCoreState({
-        issueLoop: { ...stoppedLoop, lastStatus: 'error' },
-        queue: [
-          {
-            type: 'operator.message',
-            text: 'must not override recovery confirmation',
-            delivery: 'idle',
-          },
-        ],
-        heldEvents: [heldEvent],
-        recoveryConfirmationRequired: true,
-      }),
-      { type: 'issueLoop.driverStopCheck', phase: 'idle' },
-    );
-    expect(actionEffects(confirmationOverridesHold.effects)).toEqual([
-      {
-        type: 'issueLoopDecision',
-        decision: 'stop',
-        stopReason: 'error',
-      },
-    ]);
-
-    const cancelledConfirmation = stepConductorCore(
-      createConductorCoreState({
-        issueLoop: { ...stoppedLoop, lastStatus: 'cancelled' },
-        heldEvents: [heldEvent],
-        recoveryConfirmationRequired: true,
-      }),
-      { type: 'issueLoop.driverStopCheck' },
-    );
-    expect(actionEffects(cancelledConfirmation.effects)).toEqual([
-      {
-        type: 'issueLoopDecision',
-        decision: 'stop',
-        stopReason: 'cancelled',
-      },
-    ]);
-    const confirmationGate = stepConductorCore(
-      createConductorCoreState({
-        issueLoop: { ...stoppedLoop, lastStatus: 'cancelled' },
-        recoveryConfirmationRequired: true,
-      }),
-      { type: 'issueLoop.confirmationGate' },
-    );
-    expect(actionEffects(confirmationGate.effects)).toEqual([
-      {
-        type: 'issueLoopConfirmationGate',
-        shouldStop: true,
-        stopReason: 'cancelled',
-      },
-    ]);
-
-    const recoveryWait = stepConductorCore(
-      createConductorCoreState({
-        issueLoop: { ...stoppedLoop, lastStatus: 'error' },
-        recoveryConfirmationRequired: true,
-        operatorCanInspectRecovery: true,
-      }),
-      { type: 'issueLoop.driverStopCheck' },
-    );
-    expect(actionEffects(recoveryWait.effects)).toEqual([
-      {
-        type: 'issueLoopDecision',
-        decision: 'continue',
-        stopReason: 'error',
-        notifyIssueLoopStop: true,
-      },
-    ]);
-    expect(recoveryWait.state.postLoopWaiting).toBe(true);
-
-    const recoveryAlreadyReported = stepConductorCore(
-      recoveryWait.state,
-      { type: 'issueLoop.driverStopCheck' },
-    );
-    expect(actionEffects(recoveryAlreadyReported.effects)).toEqual([
-      {
-        type: 'issueLoopDecision',
-        decision: 'continue',
-        stopReason: 'error',
-      },
-    ]);
 
     const drainRequested = stepConductorCore(
       createConductorCoreState({ issueLoop: stoppedLoop }),

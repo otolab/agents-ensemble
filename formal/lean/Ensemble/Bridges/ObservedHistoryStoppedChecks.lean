@@ -68,24 +68,18 @@ deriving instance DecidableEq for Item
     h.concrete.operatorPreparing.isNone
 ))
 
-/-- 停止済み runner の後続入力を暫定観測が eligible と判定する。 -/
-theorem stopped_report_observed_eligible :
+/-- この失敗例は停止し、三状態の failed により後続入力も送信資格がない。 -/
+theorem stopped_report_observed_unavailable :
     stoppedReportHistory.concrete.operator.stopped = true ∧
-      Eligible (observe stoppedReportHistory .operator) 8 := by
-  constructor
-  · decide +kernel
-  · refine ⟨.operatorInput, ?_, ?_, Or.inl rfl, Or.inl (by decide)⟩
-    · unfold Pending
-      decide +kernel
-    · constructor <;> first | decide +kernel | constructor
-      all_goals decide +kernel
+      (observe stoppedReportHistory .operator).available = false := by
+  decide +kernel
 
 /-- 停止した同じ runner では、どの指定値でも新しい commit は開始できない。 -/
 theorem stopped_report_no_commit (token now : Nat) (cfg : Ensemble.Bridges.OperatorDispatch.Scheduling)
     (reservationOk canInspect : Bool) :
     step stoppedReportHistory.concrete (.operatorBeginCommit token cfg now reservationOk canInspect) =
       stoppedReportHistory.concrete := by
-  simp [step, stopped_report_observed_eligible.1]
+  simp [step, stopped_report_observed_unavailable.1]
 
 /-- 具体 runner の dispatch に必要な条件。availability とは別に停止を保持する。
     これは十分条件ではなく、batch 選択や予約の成功は含まない。 -/
@@ -102,11 +96,11 @@ theorem stopped_report_not_ready_after_recovery
       (Ensemble.Bridges.StoppedRecovery.runActions stoppedReportHistory.concrete events) := by
   intro ready
   have same := Ensemble.Bridges.StoppedRecovery.actions_preserve_stopped_operator
-    stoppedReportHistory.concrete stopped_report_observed_eligible.1 events
+    stoppedReportHistory.concrete stopped_report_observed_unavailable.1 events
   have stopped :
       (Ensemble.Bridges.StoppedRecovery.runActions stoppedReportHistory.concrete events).operator.stopped = true := by
     rw [same]
-    exact stopped_report_observed_eligible.1
+    exact stopped_report_observed_unavailable.1
   have running := ready.1
   rw [stopped] at running
   contradiction
@@ -119,11 +113,11 @@ theorem stopped_report_no_commit_after_recovery
     let s := Ensemble.Bridges.StoppedRecovery.runActions stoppedReportHistory.concrete events
     step s (.operatorBeginCommit token cfg now reservationOk canInspect) = s := by
   have same := Ensemble.Bridges.StoppedRecovery.actions_preserve_stopped_operator
-    stoppedReportHistory.concrete stopped_report_observed_eligible.1 events
+    stoppedReportHistory.concrete stopped_report_observed_unavailable.1 events
   have stopped :
       (Ensemble.Bridges.StoppedRecovery.runActions stoppedReportHistory.concrete events).operator.stopped = true := by
     rw [same]
-    exact stopped_report_observed_eligible.1
+    exact stopped_report_observed_unavailable.1
   simp [step, stopped]
 
 end Ensemble.Bridges.ObservedHistory

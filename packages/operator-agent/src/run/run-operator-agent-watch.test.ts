@@ -945,7 +945,7 @@ describe('runOperatorAgent', () => {
         return { runId: 'retry', status: 'finished' as const, result: 'done' };
       });
       const start = () => runTtyConversation({
-        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn() }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
+        agentHandle: { conductor: createFakeAgent({ send }), factory: { create: vi.fn(), resume: vi.fn(async () => createFakeAgent({ send })) }, agentOptions: { cwd: '/unused', systemPrompt: '' } },
         backend: 'pi', systemPrompt: '', stdin: input, stdout: output, stderr: createOutput(),
         ttyLogRouter: { append: () => {}, attach: () => () => {}, drain: () => [] },
         piActivity: {}, dispatchQueue: queue, clock, watchPool: pool, recoveryInbox: inbox,
@@ -997,6 +997,12 @@ describe('runOperatorAgent', () => {
           output = createOutput(); inbox = new ConductorRecoveryInbox();
           conversation = start();
           await pool.refreshPendingReports!();
+        } else {
+          // An uncertain result leaves the agent unavailable; reconnect the
+          // existing runner before testing its persisted retry deadline.
+          input.write('/reconnect\n');
+          await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('conductor に再接続しました'));
+          expect(send).toHaveBeenCalledOnce();
         }
         queue.setHold(false);
         if (scenario === 'live' || scenario === 'restart-before') {
@@ -1023,7 +1029,7 @@ describe('runOperatorAgent', () => {
     }, 20_000,
   );
 
-  it('uses a fresh marker attempt for a report retry in the same runner', async () => {
+  it('reselects the same report with a fresh attempt after reconnect in the same runner', async () => {
     const setupPool = await createOperatorWatchPool({
       repoRoot: fixture.repoRoot, userEnsembleRoot: join(fixture.repoRoot, '.ensemble'),
       profile: 'smoke', dispatchQueue: createOperatorDispatchQueue(),
@@ -1052,6 +1058,9 @@ describe('runOperatorAgent', () => {
     try {
       await vi.waitFor(() => expect(output.capturedText()).toContain('user>'));
       input.write('request report\n');
+      await vi.waitFor(() => expect(output.capturedText()).toContain('send not completed (status=cancelled)'), { timeout: 8_000 });
+      expect(send).toHaveBeenCalledTimes(2);
+      input.write('/reconnect\n');
       await waitForNotification(acknowledged, 'same-run retry acknowledgement', 15_000);
       expect(send).toHaveBeenCalledTimes(3);
       expect(marker).toHaveBeenCalledTimes(3);
@@ -1619,7 +1628,7 @@ describe('runOperatorAgent', () => {
       stdin: input, stdout: output, autoDiscoverSessions: false,
       agentFactory: {
         create: async () => { await hold(); return createFakeAgent({ send }); },
-        resume: async () => { throw new Error('unused'); },
+        resume: async () => createFakeAgent({ send }),
       },
     });
     try {
@@ -1668,11 +1677,14 @@ describe('runOperatorAgent', () => {
         }
         return;
       }
+      input.write('/reconnect\n');
+      await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('conductor に再接続しました'), { timeout: 8_000 });
       await vi.waitFor(async () => {
         expect(send).toHaveBeenCalledTimes(2);
         const state = JSON.parse(await readFile(statePath, 'utf8')) as { pendingReports: unknown[] };
         expect(state.pendingReports).toEqual([]);
       }, { timeout: 15_000 });
+      expect(send.mock.calls[1]![0]).toBe(send.mock.calls[0]![0]);
       input.write('/exit\n');
       await run;
     } finally {
@@ -1774,10 +1786,11 @@ describe('runOperatorAgent', () => {
       if (phase === 'lock') {
         await vi.waitFor(() => expect(sawContention).toBe(true), { timeout: 8_000, interval: 5 });
         lockSpy?.mockRestore(); lockSpy = undefined;
-        expect(beginSend.mock.contexts[0]?.state).toBe('attention');
-        input.write('/recovery continue\n');
-        await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('対象の attempt は確認できません'));
-        expect(beginSend.mock.contexts[0]?.state).toBe('attention');
+        expect(beginSend.mock.contexts[0]?.state).toBe('unavailable');
+        input.write('/recovery list\n');
+        await vi.waitFor(() => expect(normalizeTtyText(output.capturedText())).toContain('確認できる snapshot はありません'));
+        expect(beginSend.mock.contexts[0]?.state).toBe('unavailable');
+        expect(send).toHaveBeenCalledOnce();
         const report = batch.events[0]!;
         if (report.type !== 'report') throw new Error('expected report');
         report.reportId = changedId();
@@ -1787,7 +1800,7 @@ describe('runOperatorAgent', () => {
       expect(error).toBeInstanceOf(Error);
       expect(error!.sendResult).toBe(result);
       if (scenario !== 'success') expect(error!.message).toContain(batch.batchId);
-      expect(beginSend.mock.contexts[0]?.state).toBe(scenario === 'success' ? 'ready' : 'attention');
+      expect(beginSend.mock.contexts[0]?.state).toBe(scenario === 'success' ? 'ready' : 'unavailable');
       expect(send).toHaveBeenCalledOnce();
       expect(requeue).not.toHaveBeenCalled();
       if (phase === 'lock') expect(retry).toHaveBeenCalled();

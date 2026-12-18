@@ -74,8 +74,6 @@ export interface IssueLoopDriverDecisionInput extends IssueLoopStopInput {
   dispatchHold: boolean;
   heldEvents: readonly SessionEvent[];
   dispatchBatchState: ConductorCoreDispatchBatchState;
-  recoveryConfirmationRequired: boolean;
-  operatorCanInspectRecovery: boolean;
   continueAfterIssueLoopStop: boolean;
   workerInboxDrained?: boolean;
   postLoopWaiting: boolean;
@@ -107,8 +105,6 @@ export function decideIssueLoopDriver(
       heldEvents: [...input.heldEvents],
       dispatchBatchState: input.dispatchBatchState,
       autonomousTurns: input.autonomousTurns,
-      recoveryConfirmationRequired: input.recoveryConfirmationRequired,
-      operatorCanInspectRecovery: input.operatorCanInspectRecovery,
       continueAfterIssueLoopStop: input.continueAfterIssueLoopStop,
       workerInboxDrained: input.workerInboxDrained ?? false,
       postLoopWaiting: input.postLoopWaiting,
@@ -169,36 +165,6 @@ export function decideIssueLoopDriver(
             transition.state.idleStopCheckQueueEmpty,
         }),
   };
-}
-
-export function recoveryConfirmationStopReason(input: {
-  lastStatus: string;
-  confirmationRequired: boolean;
-  operatorCanInspectRecovery: boolean;
-}): IssueLoopStopReason | undefined {
-  const transition = stepConductorCore(
-    createConductorCoreState({
-      issueLoop: {
-        autonomousTurns: 0,
-        maxTurns: 0,
-        lastStatus: input.lastStatus,
-        dispatchesThisTurn: 0,
-      },
-      recoveryConfirmationRequired: input.confirmationRequired,
-      operatorCanInspectRecovery: input.operatorCanInspectRecovery,
-    }),
-    { type: 'issueLoop.confirmationGate' },
-  );
-  const decision = transition.effects.find(
-    (effect) =>
-      effect.kind === 'action' &&
-      effect.action.type === 'issueLoopConfirmationGate',
-  );
-  return decision?.kind === 'action' &&
-    decision.action.type === 'issueLoopConfirmationGate' &&
-    decision.action.shouldStop
-    ? decision.action.stopReason
-    : undefined;
 }
 
 export function allowIdleOperatorMessages(input: {

@@ -1,5 +1,7 @@
 # dispatch モデルの移行記録（#1130）
 
+**#1238:** この文書と台帳は移行時点の履歴。以後、部分 lifecycle の confirmation は除去され、三状態による判定に変更した。旧名称や statement の現存・意味保存、TS との同値を示さない。
+
 基準は `f26304c6`。この記録と [宣言・匿名検査の対応台帳](DeclarationLedger.tsv) は移行対象を追跡するもので、TS と Lean の同値や全定義の意味保存の証明ではない。旧 `AsIs` 入口はなく、既定入口は移行した検査も含む。
 
 **移行後の削除:** ADR 0098 / 0099 と衝突する旧規則 `NoAutomaticInputReplay` / `ObservationConsistent` を上部から削除したのに合わせ、それらを前提または結論に持つ 4 定理（`ConcreteTrace` の `noAutomaticInputReplay_concrete`・`requeueOnTick_inconsistent`・`requeue_requires_incomplete_result`、`DelayedRetry` の `fixture_observation_consistent`）を削除した。台帳の該当 4 行は移行時点の記録であり、移行先の宣言はいまは無い。以下の件数も移行時点のものである。

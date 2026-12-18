@@ -25,17 +25,17 @@ private def firstCommitted := (stepConductor accepted (.inboxAcceptResult 8 true
 private def otherAccepted := (stepConductor firstCommitted (.inboxAccept otherPending)).state
 private def committed := (stepConductor otherAccepted (.inboxAcceptResult 9 true)).state
 private def selected := (stepConductor committed
-  (.inboxEvent (.select 21 [8]) false none none)).state
+  (.inboxEvent (.select 21 [8]) none none)).state
 private def oversized := (stepConductor selected
-  (.inboxEvent (.sizeResult 21 false) false none none)).state
+  (.inboxEvent (.sizeResult 21 false) none none)).state
 private def discard := stepConductor oversized
-  (.inboxEvent (.discard 21 .size) false none none)
+  (.inboxEvent (.discard 21 .size) none none)
 private def failedDiscard := stepConductor discard.state
-  (.inboxEvent (.discardResult 21 .size false) false none none)
+  (.inboxEvent (.discardResult 21 .size false) none none)
 private def retryDiscard := stepConductor failedDiscard.state
-  (.inboxEvent (.discard 21 .size) false none none)
+  (.inboxEvent (.discard 21 .size) none none)
 private def discarded := stepConductor retryDiscard.state
-  (.inboxEvent (.discardResult 21 .size true) false none none)
+  (.inboxEvent (.discardResult 21 .size true) none none)
 
 #guard committed.inbox.items.map (·.id) == [8, 9]
 #guard selected.inbox.batches.map (·.items) == [[8]]
@@ -52,33 +52,33 @@ private def discarded := stepConductor retryDiscard.state
 #guard discarded.state.inbox.batches.isEmpty && discarded.state.inbox.items.map (·.id) == [9]
 #guard discarded.state.inbox.gates.isEmpty && discarded.state.inboxDiscarded == [8]
 #guard (stepConductor selected
-  (.inboxEvent (.sizeResult 99 false) false none none)).state.inbox == selected.inbox
+  (.inboxEvent (.sizeResult 99 false) none none)).state.inbox == selected.inbox
 #guard (stepConductor oversized
-  (.inboxEvent (.discard 99 .size) false none none)).state.inbox.discard.isNone
+  (.inboxEvent (.discard 99 .size) none none)).state.inbox.discard.isNone
 #guard (stepConductor discard.state
-  (.inboxEvent (.discard 21 .size) false none none)).inboxEffects.isEmpty
+  (.inboxEvent (.discard 21 .size) none none)).inboxEffects.isEmpty
 #guard (stepConductor discard.state
-  (.inboxEvent (.discardResult 21 .budget true) false none none)).state.inbox.discard ==
+  (.inboxEvent (.discardResult 21 .budget true) none none)).state.inbox.discard ==
     some ⟨21, .size⟩
 
 /-- 別の正規経路では実際に選択した batch を preflight 成功後に開始する。 -/
 private def ready := (stepConductor selected
-  (.inboxEvent (.sizeResult 21 true) false none none)).state
+  (.inboxEvent (.sizeResult 21 true) none none)).state
 private def leased := (stepConductor ready
-  (.inboxEvent (.start 21 31 .initial) false none none)).state
+  (.inboxEvent (.start 21 31 .initial) none none)).state
 private def invoked := (stepConductor leased
-  (.inboxEvent (.invoked 31) false none none)).state
+  (.inboxEvent (.invoked 31) none none)).state
 private def completed := (stepConductor invoked
-  (.inboxEvent (.result 31 .finished) false none none)).state
+  (.inboxEvent (.result 31 .finished) none none)).state
 private def retryAck := stepConductor completed
-  (.inboxEvent (.ackResult 21 false) false none none)
+  (.inboxEvent (.ackResult 21 false) none none)
 private def committedAck := stepConductor retryAck.state
-  (.inboxEvent (.ackResult 21 true) false none none)
+  (.inboxEvent (.ackResult 21 true) none none)
 
 #guard (stepConductor ready
-  (.inboxEvent (.sizeResult 21 false) false none none)).state.inbox == ready.inbox
+  (.inboxEvent (.sizeResult 21 false) none none)).state.inbox == ready.inbox
 #guard (stepConductor selected
-  (.inboxEvent (.ackResult 21 true) false none none)).state.inbox == selected.inbox
+  (.inboxEvent (.ackResult 21 true) none none)).state.inbox == selected.inbox
 #guard completed.inbox.batches.map (·.phase) == [.acknowledging]
 #guard retryAck.inboxEffects.map (·.kind) == ["retryAck", "notify"]
 #guard retryAck.state.inbox.gates == [⟨21, .ack⟩]

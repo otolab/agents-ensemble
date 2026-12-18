@@ -1,5 +1,7 @@
 # operator-agent の限定実行モデル
 
+**#1238 下部変更中:** 以下の TS の現状記述と旧 confirmation に関する Lean 対応は調査時点の記録。Lean の部分 lifecycle は三状態へ移行し confirmation を持たないが、TS はまだ変更しておらず、両者の一般同値や実行時到達性は未検証。
+
 [`OperatorDispatch.lean`](OperatorDispatch.lean) は、一つの operator-agent process の dispatch 状態と、外部操作の結果を受けた遷移を実行可能にする。共有 lifecycle と recovery inbox は [`ConductorDispatchLifecycle.lean`](ConductorDispatchLifecycle.lean) を使う。hold の gate 更新と OR edge の判定は、下部の `operator-agent/src/dispatch/hold-transition-core/Contract.lean` を使う。report の移動と順序は下部の対象外であり、このモデルに残す。
 
 ## 対応表

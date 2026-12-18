@@ -75,7 +75,6 @@ inductive Event where
   | operatorReport (event : Ensemble.Bridges.OperatorDispatch.Event) (now delay maxWait : Nat)
   | operatorHold (enabled : Bool)
   | operatorResumeWatch
-  | operatorRecoveryContinue
   | operatorRequestReconnect
   | operatorBeginReconnect (token : Nat)
   | operatorReconnectResult (success : Bool)
@@ -185,9 +184,6 @@ def step (s : System) : Event → System
     if s.operator.stopped || s.operatorInputEnded then s else
     let (queue, _) := s.operator.queue.resumeWatch
     { s with operator := { s.operator with queue } }
-  | .operatorRecoveryContinue =>
-    if s.operatorInputEnded then s else
-    { s with operator := (s.operator.recoveryContinue none).1 }
   | .operatorRequestReconnect =>
     if s.operatorInputEnded then s else
     { s with operator := s.operator.requestReconnect }

@@ -39,11 +39,6 @@ interface OperatorInputBindingApi {
   // TTY binding のみ。非 TTY では本文を取得できない
   getRecoverySnapshot?: (recoveryId: string) => ConductorRecoverySnapshot | undefined;
   clearRecoverySnapshot?: (recoveryId: string) => boolean;
-  // 旧 binding 向け。対象 ID の照合は保証しない
-  continueAfterRecovery?: () => boolean;
-  // 対象がまだ現在の attempt と一致するときだけ原子的に確認する
-  continueAfterRecoveryForAttempt?: (attemptId: string) => boolean;
-  recoveryAttentionAttemptId?: () => string | undefined;
   getCursorBootstrapStatus?: () => 'unknown' | 'saving' | 'complete' | 'incomplete';
   resolveCursorBootstrapUnknown?: (
     assumption: 'assume-complete' | 'assume-incomplete',
@@ -357,18 +352,18 @@ CLI の通常 TTY 経路は Ink の Operator input で、そこから送信さ�
 | イベント | ターン残あり | max-turns 到達後 |
 |----------|------------|----------------|
 | `operator.message` | dispatch。オペレータ入力として自律ターン数をリセット | dispatch（`operator.message` は常に許可） |
-| `operator.reconnect` | dispatch 制御。コマンド自体は prompt にせず、直近の send 完了後に conductor を close → `resume(sameId)`。失敗した input は再送しない | `/reconnect` 自体は prompt として送らず、max-turns 到達後も許可。成功しても未確定 send の confirmation gate は残り、状態確認後に `/recovery continue` が必要 |
+| `operator.reconnect` | dispatch 制御。コマンド自体は prompt にせず、直近の send 完了後に conductor を close → `resume(sameId)` | max-turns 到達後も許可。対象が特定された未完了 batch は、既存の hold や gate 等を満たせば同じ member で復旧送信される場合がある |
 | `permission.pending` | dispatch | dispatch（permission 判断を優先） |
 | `permission.stall` | dispatch（低優先度。`operator.message` / `permission.pending` を先に選択） | dispatch（permission 回復用の例外。`operator.message` / `permission.pending` の後） |
 | `github.update` | dispatch。状況把握ターンとして自律ターンを 1 消費 | enqueue のみ。dispatch しない |
 
-自律ループ稼働中（post-loop 前）も同じ経路で処理する。GitHub 更新の種類による `notifyResume` 条件分岐は持たない（#160）。
+自律ループ稼働中（post-loop 前）も同じ経路で処理する。GitHub 更新の種類による `notifyResume` 条件分岐は持たない（#160）。復旧対象の normal batch も既存 turn 条件を満たすまで保持し、通常 selector の例外を先に処理できる。実行可能な候補がないときは既存の loop 停止・継続判定に従う。停止時は、直近 send の loop 結果とは別に、未配達 batch と process 終了後の保持喪失を警告する。この共通経路は非TUI 全体の終了仕様を確定するものではない。
 
 ### `/reconnect` — conductor transport の手動再接続
 
-`/reconnect`（大文字小文字無視・前後空白トリム）は、conductor に送らない control command です。通常は現在の agent を一度 `close` してから、同じ `agentId` で `resume` します。close が reject した場合、自動 reconnect はそこで止まります。手動 `/reconnect` は明示的な置き換え操作として `resume` を試み、close を再実行しません。cleanup の完了が確認できない場合はその旨を知らせます。コマンド自体は prompt を送りません。自動 reconnect または手動 reconnect が成功しても、失敗した prompt の再送や recovery report の conductor 送信は行いません。
+`/reconnect`（大文字小文字無視・前後空白トリム）は、conductor に送らない control command です。通常は現在の agent を一度 `close` してから、同じ `agentId` で `resume` します。close が reject した場合、自動 reconnect はそこで止まります。手動 `/reconnect` は明示的な置き換え操作として `resume` を試み、close を再実行しません。cleanup の完了が確認できない場合はその旨を知らせます。コマンド自体は prompt を送りません。
 
-send の結果が未確定になった後は、agent availability と operator confirmation を別々に扱います。agent が unavailable の場合は `/reconnect` が成功するまで通常 dispatch を止めます。resume に失敗した場合、次の `/reconnect` は旧 agent を再 close せず resume を再試行します。再接続できても後続 dispatch は自動再開せず、operator が現在の状態を確認して `/recovery continue` を実行する必要があります。reconnect 失敗後も既存 queue は保持し、旧 handle へ送信しません。
+agent が unavailable の場合は reconnect 成功まで通常 dispatch を止めます。resume に失敗した場合、次の `/reconnect` は旧 agent を再 close せず resume を再試行します。Issue の通常 batch は reconnect 後、対象を照合し他の条件を満たせば、元の member と復旧通知を含めて送信する場合があります。これは provider 側の先行処理や副作用がなかった証拠ではなく、重複し得ます。別の hold、gate、turn policy は reconnect だけでは解除されません。初回 prompt に対応 batch はありません。
 
 auth / transport の reconnect attempt と成否は、`source=automatic|manual`、failure class とともに operator に表示します。auth failure には既存の backend 固有 hint も表示します。認証を直す方法は [Pi conductor セットアップ](pi-conductor-setup.md) を参照してください。
 
@@ -386,19 +381,15 @@ TTY operator input binding で次を実行します。
 /recovery held-show <unsentId>
 /recovery clear <recoveryId>
 /recovery hide
-/recovery continue
-/recovery continue <attemptId>
 ```
 
-`list` は本文を表示せず、workflow / backend、failure class、send・event metadata、byte 数、reconnect の結果、tool 開始 callback の観測有無、期限を示します。`show` は operator が明示したときだけ本文を表示し、conductor send / replay を起こしません。`clear` は inbox から該当 snapshot の参照を外します。`hide` / TUI の Escape は表示 pane を閉じます。`continue` は表示中の確認待ち attempt を一つだけ確認し、failure の内容を再送しません。通常の確認待ちであれば後続 queue の dispatch も再開します。明示 interrupt で中断された worker failure 通知は interrupt の処理を妨げませんが、配信結果が不明なため別途確認が必要です。後続の send にも確認待ちがある場合はそちらを先に表示し、その確認後に interrupt された attempt を表示します。agent が unavailable の場合は先に `/reconnect` を実行します。
+`list` は本文を表示せず、workflow / backend、failure class、send・event metadata、byte 数、reconnect の結果、tool 開始 callback の観測有無、期限を示します。`show` は operator が明示したときだけ本文を表示し、conductor send / replay を起こしません。`clear` は inbox から該当 snapshot の参照を外します。`hide` / TUI の Escape は表示 pane を閉じます。これらは再接続や send 成功の確認ではありません。明示 interrupt で中断された worker failure 通知は未処理として残り、取消だけから配信成功を推定しません。
 
-送信前検証で拒否された選択値は未送信として通常 queue から隔離し、process 終了まで同一参照を保持して attention で止めます。`list` に `unsent-…` ID・理由・所在・attempt を表示し、対話 TTY の `held-show <unsentId>` は変更前に確保した operator input を表示します。不正な参照そのものは表示・JSON 化・ログ出力しません。operator user input に frozen batch はありません。watch report は表示された frozen batch と照合してください。確認後の `continue` は隔離入力の requeue / 再送を行いません。process 終了時に隔離参照は失われ、Issue driver の restart 復元はありません。非 TTY では本文を表示できません。
+snapshot の commit に失敗した場合、lifecycle が所有する normal batch を `batch-recovery-<attempt>` として `list` に表示します。batch / attempt / item identity、source、snapshot の所在 (`not-installed` / `installed` / `indeterminate`) は本文なしで示します。`show` は operator-authored input のみを機密表示し、worker の本文や raw error は表示しません。`clear` はこの検査表示への参照のみを外し、所有 batch の破棄・配送確認・gate の解除はしません。既に設置された snapshot がある場合、その snapshot は別の recovery ID として残ります。検査は reconnect や復旧の条件ではなく、復旧 send は元 batch owner から行います。結果不明の再送には重複の可能性があります。process 終了後はこの検査を復元できません。
 
-watch report の send 未完了後は、retry 時刻の保存と requeue の準備中も確認待ちを解除できません。commit 時の report ID・参照・frozen batch が変わった場合は、自動 retry を進めず runner を停止します。エラーに示された frozen batch と実際の送信結果・外部副作用を照合してから再開してください。保存済み frozen report は残るため、再起動後の配送は重複する可能性があります。成功済み send の ack は確保済み ID にだけ行い、変更後の ID には適用しません。
+送信前検証で拒否された選択値は未送信として通常 queue から隔離し、process 終了まで同一参照を保持します。`list` に `unsent-…` ID・理由・所在・attempt を表示し、対話 TTY の `held-show <unsentId>` は変更前に確保した operator input を表示します。不正な参照そのものは表示・JSON 化・ログ出力しません。operator user input に frozen batch はありません。watch report は表示された frozen batch と照合してください。隔離入力の requeue / 再送は行いません。process 終了時に隔離参照は失われ、Issue driver の restart 復元はありません。非 TTY では本文を表示できません。
 
-`/recovery list` の後に引数なしの `continue` を実行すると、その list で表示された attempt を確認します。`continue <attemptId>` では対象を明示できます。表示後に確認対象が変わった場合や、既に確認済みの場合は解除せず、再度 `list` での確認を求めます。送信・再接続中も確認できません。list を使わず最初に引数なしで `continue` を実行した場合は、その時点の確認待ち attempt が対象です。その後は同じ ID を保持するため、別の attempt を確認するときは、誤った重複確認を防ぐために `list` を再表示するか ID を明示してください。
-
-attempt ID の取得と原子的な照合は別の capability です。getter と旧 `continueAfterRecovery` だけを持つ binding では、表示後に対象が変わっても callback が別の attempt を解除し得るため、共通コマンドは callback を呼びません。binding は `continueAfterRecoveryForAttempt` を実装し、指定 ID と現在の対象の比較および確認を一体で行う必要があります。ID getter のない旧 callback 専用 binding では、引数なし `continue` は従来どおり callback に委ねます。この場合、共通コマンドは対象 ID を照合できません。ID を明示する操作は利用できません。
+watch report の send 未完了後は、retry 時刻の保存と requeue を行います。agent が unavailable のときは reconnect が必要です。commit 時の report ID・参照・frozen batch が変わった場合は、自動 retry を進めず runner を停止します。エラーに示された frozen batch と実際の送信結果・外部副作用を照合してから再開してください。保存済み frozen report は残るため、再起動後の配送は重複する可能性があります。成功済み send の ack は確保済み ID にだけ行い、変更後の ID には適用しません。
 
 snapshot は stdin / stdout / stderr がすべて TTY の対話実行に限り保存・取得できます。非 TTY では本文を保存・表示せず、この実行環境では同一 process 内でも本文を確認できないことを本文なしで知らせます。非 TTY one-shot は未確定 send の後に error 終了し、inbox 本文をログや summary に退避しません。
 
@@ -440,7 +431,7 @@ SessionResumeStore は、conductor send / worker prompt の in-flight がある�
 
 `modifiedAt` は harness が SessionResumeStore を保存するたび `updatedAt` と同じ時刻へ更新します。operator 向け statusLine の `reportedAt` は別の報告時刻です。`list_operator_sessions` は watch pool の直近10秒の観測を再利用し、それ以外の socket path 記録済み run に `session.observe` を行います。接続可能は作業中を意味しません。時間切れ・未対応の `unknown` は未確認を示し、停止中を意味しません。投影では `live.checkedAt < persisted.modifiedAt` の観測を保存phaseより古いものとして扱い、coherence 判定では `unknown` 相当にします。同じ時刻か新しい観測なら現在のphaseとの整合判定に使います。`running` / `idle` の到達不能がwatch上で30秒続くと `coherence: conflict` にし、それより短い場合やlive未観測・phaseより古い場合は `insufficient_data` とします。`close` / `abort` は `resume`、`exit` は `purge` の候補ですが、自動削除はしません。terminal phaseより新しい（または同時刻の）`reachable` 観測は conflict として扱います。
 
-`workStatus` は live `session.observe` の harness 状態から得た `working` / `waiting` / `unknown` と、出典 `uds` / `unavailable`、観測時刻 `observedAt` を示します。`workStatus` filter で同じ値を指定できます。`working` は permission 待ちとして識別されない worker の処理中 round がある状態です。`waiting` は conductor send がなく、worker が idle / sleeping または識別済み permission 待ちで、処理待ち queue がない状態です。conductor send だけでは処理中か応答待ちか分からないため `unknown` です。attach、失敗、queue は、他に処理中と判定できる worker がない場合は `unknown` とします。permission の dispatch 中と終了処理中は常に `unknown` です。worker round の失敗は通知を conductor に送信成功するまで未処理として保持し、ほかに処理中の worker がいなければ `unknown` とします。送信結果が不確定な場合も未処理のまま保持し、自動再送しません。オペレータが状況を確認して `/recovery continue` を実行すると、その失敗した send に含まれた通知の未確定状態だけを解除します。これは通知が届いたという確認ではありません。別の未処理通知は残ります。旧 harness・接続失敗・未対応・10秒超の古い観測も `unknown` です。古い観測は出典と時刻を残します。観測時刻には UDS 問い合わせ開始時刻を使い、応答やその後の I/O の遅延によって鮮度を過大評価しません。
+`workStatus` は live `session.observe` の harness 状態から得た `working` / `waiting` / `unknown` と、出典 `uds` / `unavailable`、観測時刻 `observedAt` を示します。`workStatus` filter で同じ値を指定できます。`working` は permission 待ちとして識別されない worker の処理中 round がある状態です。`waiting` は conductor send がなく、worker が idle / sleeping または識別済み permission 待ちで、処理待ち queue がない状態です。conductor send だけでは処理中か応答待ちか分からないため `unknown` です。attach、失敗、queue は、他に処理中と判定できる worker がない場合は `unknown` とします。permission の dispatch 中と終了処理中は常に `unknown` です。worker round の失敗は通知を conductor に送信成功するまで未処理として保持し、ほかに処理中の worker がいなければ `unknown` とします。送信結果が不確定な場合や照合済み取消の場合も未処理のまま保持します。復旧送信が同じ通知を含み、完了結果が得られた場合に対象の通知を整理します。別の未処理通知は残り、送信完了だけで外部副作用の一回性は保証されません。旧 harness・接続失敗・未対応・10秒超の古い観測も `unknown` です。古い観測は出典と時刻を残します。観測時刻には UDS 問い合わせ開始時刻を使い、応答やその後の I/O の遅延によって鮮度を過大評価しません。
 
 この判定は harness が把握する round の状態であり、進捗や健全性を保証しません。permission 以外の外部待ちや worker 内部の処理状況は観測できないため、`working` は CPU 実行中や進捗更新を意味しません。#745 の idle / stale-running 候補は別の保存 phase と statusLine の経過時間に基づく確認喚起です。`working` と stale-running 候補が同時に出ても、後者は停止を断定しません。
 

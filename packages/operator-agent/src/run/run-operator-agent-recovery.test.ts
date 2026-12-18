@@ -246,7 +246,7 @@ describe('runOperatorAgent', () => {
     }
   });
 
-  it('keeps only authored input after a failed first Cursor send and waits for confirmation', async () => {
+  it('retries the same Cursor input after automatic reconnect and keeps snapshots inspection-only', async () => {
     await writeOperatorSettings(fixture.repoRoot, 'cursor');
     const input = createInteractiveInput();
     input.isTTY = true;
@@ -331,10 +331,11 @@ describe('runOperatorAgent', () => {
       );
       expect(sentPrompts[0]).toContain('## User message');
       expect(sentPrompts[0]).toContain(authoredInput);
-      expect(automaticResumeSend).not.toHaveBeenCalled();
-      expect(stdout.capturedText()).toContain(
-        'source=automatic',
-      );
+      await vi.waitFor(() => expect(automaticResumeSend).toHaveBeenCalledOnce());
+      expect(sentPrompts[1]).toContain('## 再接続後の復旧（harness）');
+      expect(sentPrompts[1]).toContain('送信結果は不明');
+      expect(sentPrompts[1]).toContain(sentPrompts[0]);
+      expect(stdout.capturedText()).toContain('source=automatic');
 
       input.write('/recovery list\n');
       input.write('/recovery show conductor-recovery-1\n');
@@ -354,25 +355,12 @@ describe('runOperatorAgent', () => {
       expect(recoveryDisplay).not.toContain('Profile operator guidance.');
 
       input.write(`${followupInput}\n`);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(automaticResumeSend).toHaveBeenCalledTimes(2));
+      expect(sentPrompts).toHaveLength(3);
+      expect(sentPrompts[2]).toContain(followupInput);
+      expect(sentPrompts[2]).not.toContain(authoredInput);
+      expect(resume).toHaveBeenCalledOnce();
       expect(manualResumeSend).not.toHaveBeenCalled();
-      input.write('/reconnect\n');
-      await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
-      expect(manualResumeSend).not.toHaveBeenCalled();
-      expect(stdout.capturedText()).toContain(
-        'source=manual failure=auth',
-      );
-
-      input.write('/recovery continue\n');
-      await vi.waitFor(() => expect(manualResumeSend).toHaveBeenCalledOnce());
-      expect(sentPrompts).toHaveLength(2);
-      expect(sentPrompts[1]).toContain(followupInput);
-      expect(sentPrompts[1]).toContain(
-        'agents-ensemble の operator ロール',
-      );
-      expect(sentPrompts[1]).toContain('## User message');
-      expect(sentPrompts[1]).not.toContain(authoredInput);
-      expect(stdout.capturedText()).toContain('Follow-up handled.');
 
       input.write('/exit\n');
       await vi.waitFor(() =>
@@ -604,34 +592,28 @@ describe('runOperatorAgent', () => {
       });
       expect(resumedSend).not.toHaveBeenCalled();
 
-      input.write('/reconnect\n');
-      await vi.waitFor(() => {
-        expect(resume).toHaveBeenCalledTimes(3);
-        expect(stdout.capturedText()).toContain(
-          'conductor に再接続しました。',
-        );
-      });
-      expect(resumedSend).not.toHaveBeenCalled();
-
       const reportAcknowledged = new Promise<void>((resolve) => {
         watchPollHarness.onAcknowledged = resolve;
       });
-      input.write('/recovery continue\n');
+      input.write('/reconnect\n');
+      await vi.waitFor(() => {
+        expect(resume).toHaveBeenCalledTimes(3);
+        expect(stdout.capturedText()).toContain('conductor に再接続しました。');
+      });
       await reportAcknowledged;
-      expect(resumedSend).toHaveBeenCalledTimes(2);
-      expect(sentPrompts).toHaveLength(3);
-      expect(sentPrompts[1]).toContain(
-        'agents-ensemble の operator ロール',
-      );
-      expect(sentPrompts[1]).toContain(followupInput);
-      expect(sentPrompts[1]).not.toContain(failedInput);
-      expect(sentPrompts[1]).not.toContain(reportQuestion);
-
-      expect(sentPrompts[2]).toContain(reportQuestion);
-      expect(sentPrompts[2]).not.toContain(followupInput);
-      expect(sentPrompts[2]).not.toContain(
-        'agents-ensemble の operator ロール',
-      );
+      expect(resumedSend).toHaveBeenCalledTimes(3);
+      expect(sentPrompts).toHaveLength(4);
+      expect(sentPrompts[1]).toContain('## 再接続後の復旧（harness）');
+      expect(sentPrompts[1]).toContain('送信結果は不明');
+      expect(sentPrompts[1]).toContain(sentPrompts[0]);
+      expect(sentPrompts[1]).toContain(failedInput);
+      expect(sentPrompts[1]).not.toContain(followupInput);
+      expect(sentPrompts[2]).toContain(followupInput);
+      expect(sentPrompts[2]).not.toContain(failedInput);
+      expect(sentPrompts[2]).not.toContain(reportQuestion);
+      expect(sentPrompts[3]).toContain(reportQuestion);
+      expect(sentPrompts[3]).not.toContain(followupInput);
+      expect(sentPrompts[3]).not.toContain('agents-ensemble の operator ロール');
       const saved = JSON.parse(
         await readFile(watchStatePath, 'utf8'),
       ) as { pendingReports: Array<{ reportId: string }> };
@@ -861,9 +843,12 @@ describe('runOperatorAgent', () => {
       expect(stdout.capturedText()).toContain('[pi retry] failed attempt=1 error=connection reset by peer');
       expect(stdout.capturedText()).toContain('[transport] conductor reconnect');
       expect(resume).toHaveBeenCalledOnce();
-      stdin.write('followup\n');
-      stdin.write('/recovery continue\n');
       await vi.waitFor(() => expect(recovered.results).toMatchObject([{ status: 'finished', result: 'followup complete' }]));
+      expect(recovered.prompts[0]).toContain('first request');
+      stdin.write('followup\n');
+      await vi.waitFor(() => expect(recovered.results).toHaveLength(2));
+      expect(recovered.prompts[1]).toContain('followup');
+      expect(recovered.prompts[1]).not.toContain('first request');
     } finally {
       stdin.write('/exit\n');
       await run;
@@ -970,7 +955,7 @@ describe('runOperatorAgent', () => {
     expect(stdout.capturedText()).toContain('resume unavailable');
   });
 
-  it('does not replay a failed operator-agent prompt after manual reconnect', async () => {
+  it('retries the original operator-agent prompt after a matching manual reconnect', async () => {
     const stdout = createOutput();
     const stderr = createOutput();
     const stdin = createInteractiveInput();
@@ -997,9 +982,7 @@ describe('runOperatorAgent', () => {
       return authFailure;
     });
     const followup = 'continue only the unfinished work';
-    const manualReconnectSend = vi.fn(async (message: string) => {
-      expect(message).toContain(followup);
-      expect(message).not.toContain(prompt);
+    const manualReconnectSend = vi.fn(async (_message: string) => {
       return {
         runId: 'run-followup',
         status: 'completed',
@@ -1008,7 +991,7 @@ describe('runOperatorAgent', () => {
     });
     const resume = vi
       .fn()
-      .mockResolvedValueOnce(createFakeAgent({ send: automaticRetrySend }))
+      .mockRejectedValueOnce(new Error('automatic reconnect unavailable'))
       .mockResolvedValueOnce(createFakeAgent({ send: manualReconnectSend }));
 
     const run = runOperatorAgent(
@@ -1039,68 +1022,61 @@ describe('runOperatorAgent', () => {
     );
 
     stdin.write('/reconnect\n');
-    await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
-    expect(manualReconnectSend).not.toHaveBeenCalled();
-
-    stdin.write('/recovery continue\n');
-    stdin.write(`${followup}\n`);
     await vi.waitFor(() => expect(manualReconnectSend).toHaveBeenCalledOnce());
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(manualReconnectSend.mock.calls[0]![0]).toContain(prompt);
+    stdin.write(`${followup}\n`);
+    await vi.waitFor(() => expect(manualReconnectSend).toHaveBeenCalledTimes(2));
+    expect(manualReconnectSend.mock.calls[1]![0]).toContain(followup);
+    expect(manualReconnectSend.mock.calls[1]![0]).not.toContain(prompt);
 
     stdin.write('/exit\n');
     await run;
 
     expect(firstSend).toHaveBeenCalledOnce();
     expect(automaticRetrySend).not.toHaveBeenCalled();
-    expect(manualReconnectSend).toHaveBeenCalledOnce();
+    expect(manualReconnectSend).toHaveBeenCalledTimes(2);
     expect(stderr.capturedText()).toContain('ensemble operator-agent');
   });
 
-  it.each([false, true])('requires renewed selection between recoveries in the operator run loop (list=%s)', async (listFirst) => {
+  it.each([false, true])('retries without recovery confirmation after reconnect (list=%s)', async (listFirst) => {
     const stdout = createOutput();
     const stderr = createOutput();
     const stdin = createInteractiveInput();
     stdin.isTTY = true;
-    let releaseSecond!: () => void;
-    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
-    const send = vi.fn(async () => {
-      if (send.mock.calls.length === 2) await secondGate;
-      return {
-        runId: 'failed', status: 'error' as const,
-        error: { message: 'synthetic operator failure' },
-      };
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    const firstSend = vi.fn(async () => ({
+      runId: 'failed', status: 'error' as const,
+      error: { message: 'synthetic operator failure' },
+    }));
+    const retriedSend = vi.fn(async (_message: string) => {
+      await retryGate;
+      return { runId: 'retried', status: 'completed' as const, result: 'done' };
     });
+    const resume = vi.fn(async () => createFakeAgent({ send: retriedSend }));
     const run = runOperatorAgent(
       { repoRoot: fixture.repoRoot },
-      { stdin, stdout, stderr, agentFactory: { create: async () => createFakeAgent({ send }) } },
+      { stdin, stdout, stderr, agentFactory: { create: async () => createFakeAgent({ send: firstSend }), resume } },
     );
     try {
       await vi.waitFor(() => expect(stdout.capturedText()).toContain('user>'));
       stdin.write('first failure\n');
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(normalizeTtyText(stdout.capturedText())).toContain('operator send が未完了'));
-      if (listFirst) {
-        stdin.write('/recovery list\n');
-        await vi.waitFor(() => expect(stdout.capturedText()).toContain('attempt 1 の結果確認後'));
-      }
+      if (listFirst) stdin.write('/recovery list\n');
+      const beforeUsage = stdout.capturedText().length;
       stdin.write('/recovery continue\n');
-      await vi.waitFor(() => expect(stdout.capturedText()).toContain('attempt 1 の確認'));
-      stdin.write('/recovery continue\n');
-      await vi.waitFor(() => expect(stdout.capturedText()).toContain('は確認できません'));
-      stdin.write('second failure\n');
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-      const whileSending = stdout.capturedText().length;
-      stdin.write('/recovery continue 1\n');
-      await vi.waitFor(() => expect(stdout.capturedText().slice(whileSending)).toContain('は確認できません'));
-      releaseSecond();
-      await vi.waitFor(() => expect(normalizeTtyText(stdout.capturedText()).match(/operator send が未完了/g)).toHaveLength(2));
-      const before = stdout.capturedText().length;
-      stdin.write('/recovery continue\n');
-      await vi.waitFor(() => expect(stdout.capturedText().slice(before)).toContain('は確認できません'));
-      stdin.write('/recovery continue 2\n');
-      await vi.waitFor(() => expect(stdout.capturedText()).toContain('attempt 2 の確認'));
-      expect(send).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(stdout.capturedText().slice(beforeUsage)).toContain('使い方:'));
+      expect(retriedSend).not.toHaveBeenCalled();
+      stdin.write('/reconnect\n');
+      await vi.waitFor(() => expect(retriedSend).toHaveBeenCalledOnce());
+      expect(retriedSend.mock.calls[0]![0]).toContain('first failure');
+      releaseRetry();
+      await vi.waitFor(() => expect(stdout.capturedText()).toContain('done'));
+      expect(firstSend).toHaveBeenCalledOnce();
+      expect(resume).toHaveBeenCalledOnce();
     } finally {
-      releaseSecond();
+      releaseRetry();
       stdin.write('/exit\n');
       stdin.end();
       await run;
@@ -1127,7 +1103,10 @@ describe('runOperatorAgent', () => {
       error: { message: 'litellm API error (401): Unauthorized' },
     };
     const agent = createFakeAgent({ send: async () => authFailure });
-    const resume = vi.fn(async () => createFakeAgent({ send: async () => authFailure }));
+    const retrySend = vi.fn(async () => authFailure);
+    const resume = vi.fn()
+      .mockResolvedValueOnce(createFakeAgent({ send: retrySend }))
+      .mockRejectedValueOnce(new Error('reconnect failed'));
 
     await runOperatorAgent(
       { repoRoot: fixture.repoRoot },
@@ -1139,7 +1118,8 @@ describe('runOperatorAgent', () => {
       },
     );
 
-    expect(resume).toHaveBeenCalledOnce();
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(retrySend).toHaveBeenCalledOnce();
     expect(stderr.capturedText()).toContain('provider=litellm');
     expect(stderr.capturedText()).toContain(
       'ensemble auth login --provider litellm',
@@ -1450,6 +1430,7 @@ function createScriptedPiAgent(
   const messages: any[] = [];
   const branch: any[] = [];
   const results: Awaited<ReturnType<ConductorAgent['send']>>[] = [];
+  const prompts: string[] = [];
   const session = {
     state: { messages },
     sessionManager: { getBranch: () => branch, appendCustomEntry: () => {} },
@@ -1475,11 +1456,12 @@ function createScriptedPiAgent(
   );
   const send = agent.send.bind(agent);
   agent.send = async (...args) => {
+    prompts.push(args[0]);
     const result = await send(...args);
     results.push(result);
     return result;
   };
-  return { agent, results, emit: (event: any) => listener(event) };
+  return { agent, results, prompts, emit: (event: any) => listener(event) };
 }
 
 

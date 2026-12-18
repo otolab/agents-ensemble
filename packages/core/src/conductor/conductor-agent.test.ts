@@ -328,6 +328,7 @@ describe('CursorSdkConductorAgent.send', () => {
       const result = await conductor.send('hello');
 
       expect(result.status).toBe('error');
+      expect(result.failureOutcome).toBeUndefined();
       expect(result.error?.message).toBe('not logged in');
     } finally {
       await conductor.close();

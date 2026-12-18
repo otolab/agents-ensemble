@@ -50,18 +50,18 @@ private def budgetSeed := { seed with inbox := { seed.inbox with
 private def budgetAccepted := (ConductorTransitionContract.stepConductor budgetSeed (.inboxAccept markerPending)).state
 private def budgetCommitted := (ConductorTransitionContract.stepConductor budgetAccepted (.inboxAcceptResult 41 true)).state
 private def budgetSelected := (ConductorTransitionContract.stepConductor budgetCommitted
-  (.inboxEvent (.select 7 [41]) false none none)).state
+  (.inboxEvent (.select 7 [41]) none none)).state
 #guard ConductorTransitionContract.InboxBudget.budgetLookup budgetSeed.inbox.budget 7 == 1
 #guard ConductorTransitionContract.InboxBudget.budgetLookup budgetSelected.inbox.budget 7 == 0
 private def budgetRestored := (ConductorTransitionContract.stepConductor seed
   (.inboxRestore [markerPending] [(⟨7, [41], 2, .unknown, true⟩, none)] [] false)).state
 private def budgetStarted := (ConductorTransitionContract.stepConductor budgetRestored
-  (.inboxEvent (.start 7 99 .recovery) false none none)).state
+  (.inboxEvent (.start 7 99 .recovery) none none)).state
 private def budgetInvoked := (ConductorTransitionContract.stepConductor budgetStarted
-  (.inboxEvent (.invoked 99) false none none)).state
+  (.inboxEvent (.invoked 99) none none)).state
 #guard budgetStarted.inbox.batchUnits == [2] && budgetInvoked.inbox.batchUnits == [3]
 #guard (ConductorTransitionContract.stepConductor budgetInvoked
-  (.inboxEvent (.invoked 99) false none none)).state.inbox.batchUnits == [3]
+  (.inboxEvent (.invoked 99) none none)).state.inbox.batchUnits == [3]
 
 /- snapshot count と live count が異なる人工入力でも before-start は key 補正を適用しない。
    純粋候補の 9 は正規 restore 入力ではなく、正規受理を意味しない。 -/

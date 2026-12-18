@@ -1,5 +1,7 @@
 # 下部契約の対応表
 
+**#1238 下部変更中:** 正規 Lean から attempt attention / confirmation を除去し、batch recovery stop・inbox gate・hold は維持する。三状態は send と相関済み reconnect 等で更新し、reconnect 成功は unknown であり send 成功ではない。旧 attention / confirmation を現行 Lean として記述する以下の過去の比較は、その時点の記録であり現行下部には適用しない。TS はこの段階では未変更、Oracle の旧 fixture 射影との一致も未検証。詳細・有限比較は `Ensemble/Bridges/NoBatchReconnectComparison.lean` を参照。
+
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 

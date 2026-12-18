@@ -94,7 +94,7 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
 ))
 
 /- dispatch 不可の待機中に requestStop が届くと runner は return する。
-   confirmation と後続入力はそのまま残る。 -/
+   failed と後続入力はそのまま残る。 -/
 #guard (decide (
   let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
@@ -111,11 +111,11 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
     .operatorRetryResult true
   ]
   let stopped := run waiting [.operatorRequestStop, .operatorWaitStopped]
-  waiting.operator.lifecycle.pendingAttemptId.isSome &&
+  waiting.operator.lifecycle.agentStatus == .failed &&
     waiting.operator.queue.pending.any (fun e => e.user && e.id == 2) &&
     !waiting.operator.lifecycle.canDispatch &&
     stopped.operator.stopped &&
-    stopped.operator.lifecycle.pendingAttemptId.isSome &&
+    stopped.operator.lifecycle.agentStatus == .failed &&
     stopped.operator.queue.pending.any (fun e => e.user && e.id == 2)
 ))
 
@@ -136,9 +136,8 @@ open Ensemble.Bridges.ConductorDispatchLifecycle
     both.operator.lifecycle.activeLease.isSome
 ))
 
-/-- 入力終了後は TTY 由来の recovery、reconnect、resume-watch を受け付けない。 -/
+/-- 入力終了後は TTY 由来の reconnect、resume-watch を受け付けない。 -/
 theorem input_end_rejects_commands (s : System) (ended : s.operatorInputEnded = true) :
-    step s .operatorRecoveryContinue = s ∧
     step s .operatorRequestReconnect = s ∧
     step s .operatorResumeWatch = s := by
   simp [step, ended]
@@ -178,30 +177,14 @@ theorem resumeWatch_preserves_lifecycle_and_waits (s : System) :
   simp only [step]
   split <;> simp
 
-/-- recovery continue は operator の queue、retry、reconnect 要求を変えない。 -/
-theorem recoveryContinue_preserves_queue_and_waits (s : System) :
-    let next := step s .operatorRecoveryContinue
-    next.operator.queue = s.operator.queue ∧
-      next.operator.retryPending = s.operator.retryPending ∧
-      next.operator.pendingReconnects = s.operator.pendingReconnects ∧
-      next.conductor = s.conductor := by
-  simp only [step, Ensemble.Bridges.OperatorDispatch.Runner.recoveryContinue]
-  split
-  · simp
-  · split
-    · simp
-    · split <;> simp
-
 /-- 停止済み operator は回復操作や reconnect の要求・結果を処理しない。 -/
 theorem stopped_operator_recovery_noop (s : System) (stopped : s.operator.stopped = true) :
-    (step s .operatorRecoveryContinue).operator = s.operator ∧
     (step s .operatorResumeWatch).operator = s.operator ∧
     (step s (.operatorHold false)).operator = s.operator ∧
     (step s .operatorRequestReconnect).operator = s.operator ∧
     (step s (.operatorBeginReconnect 1)).operator = s.operator ∧
     (step s (.operatorReconnectResult true)).operator = s.operator := by
-  simp [step, stopped, Ensemble.Bridges.OperatorDispatch.Runner.recoveryContinue,
-    Ensemble.Bridges.OperatorDispatch.Runner.requestReconnect,
+  simp [step, stopped, Ensemble.Bridges.OperatorDispatch.Runner.requestReconnect,
     Ensemble.Bridges.OperatorDispatch.Runner.beginReconnect]
 
 /-- 外側で一致した reconnect lease は下部でも一致する。 -/
@@ -238,7 +221,8 @@ theorem operator_reconnect_success_available (s : System) (lease : Lease)
     (matching : s.operator.lifecycle.matches lease .reconnect = true) :
     (step s (.operatorReconnectResult true)).operator.lifecycle.available = true := by
   simpa [step, running, pending, Ensemble.Bridges.OperatorDispatch.Runner.settleReconnect,
-    Lifecycle.settleReconnect, matching, Functor.map, Except.map] using
+    Lifecycle.settleReconnect, Lifecycle.available, ConductorTransitionContract.ConductorState.agentAvailable,
+    matching, Functor.map, Except.map] using
     reconnect_core_success_available s.operator.lifecycle lease matching
 
 /-- conductor も有効な reconnect 成功で availability を回復する。 -/
@@ -248,12 +232,13 @@ theorem conductor_reconnect_success_available (s : System) (lease : Lease) (abor
     (matching : s.conductor.lifecycle.matches lease .reconnect = true) :
     (step s (.conductorReconnectResult true aborted)).conductor.lifecycle.available = true := by
   simpa [step, running, pending, Ensemble.Bridges.ConductorQueue.settleReconnect,
-    Lifecycle.settleReconnect, matching, Functor.map, Except.map] using
+    Lifecycle.settleReconnect, Lifecycle.available, ConductorTransitionContract.ConductorState.agentAvailable,
+    matching, Functor.map, Except.map] using
     reconnect_core_success_available s.conductor.lifecycle lease matching
 
 /- 有効な lease がない成功結果は no-op。抽象の成功観測として一律には扱えない。 -/
 #guard (decide (
-  let s : System := { operator := { lifecycle := { available := false } }, conductor := { lifecycle := { available := false } } }
+  let s : System := { operator := { lifecycle := { agentStatus := .failed } }, conductor := { lifecycle := { agentStatus := .failed } } }
   !(step s (.operatorReconnectResult true)).operator.lifecycle.available &&
     !(step s (.conductorReconnectResult true false)).conductor.lifecycle.available
 ))
@@ -301,7 +286,6 @@ def limitedRecoveryAlphabet : List Event :=
     .conductorReconnectResult true false,
     .operatorHold false,
     .operatorResumeWatch,
-    .operatorRecoveryContinue,
     .operatorRequestReconnect,
     .operatorBeginReconnect 3,
     .operatorReconnectResult true ]
@@ -379,8 +363,8 @@ def resumePreservesConcrete (events : List Event) : Bool :=
     after.conductorSend.isSome
 ))
 
-/- 上限に達した後、指定した10種類の解除・reconnect 操作の長さ4以下では上限が残る。 -/
-#guard ((tracesUpTo limitedRecoveryAlphabet 4).length == 11111)
+/- 上限に達した後、指定した9種類の解除・reconnect 操作の長さ4以下では上限が残る。 -/
+#guard ((tracesUpTo limitedRecoveryAlphabet 4).length == 7381)
 #guard ((tracesUpTo limitedRecoveryAlphabet 4).all fun trace =>
   let s := run turnLimitBlocked trace
   s.autonomousTurns == 1 && s.conductor.queue.any (fun event => event.id == 2))
@@ -410,14 +394,14 @@ def resumePreservesConcrete (events : List Event) : Bool :=
 
 /- operator の reconnect 成功は conductor の lifecycle を変更しない。 -/
 #guard (decide (
-  let s : System := { operator := { lifecycle := { available := false } }, conductor := { lifecycle := { available := false } } }
+  let s : System := { operator := { lifecycle := { agentStatus := .failed } }, conductor := { lifecycle := { agentStatus := .failed } } }
   let s := run s [.operatorRequestReconnect, .operatorBeginReconnect 1, .operatorReconnectResult true]
   s.operator.lifecycle.available && !s.conductor.lifecycle.available
 ))
 
 /- conductor の reconnect 成功後、残った worker event を選択できる。 -/
 #guard (decide (
-  let initial : System := { conductor := { lifecycle := { available := false } } }
+  let initial : System := { conductor := { lifecycle := { agentStatus := .failed } } }
   let s := run initial [
     .conductorEnqueue { id := 1, kind := .workerCompleted, name := "worker" },
     .conductorEnqueue { id := 2, kind := .reconnect },
@@ -439,14 +423,14 @@ def resumePreservesConcrete (events : List Event) : Bool :=
     s.conductor.lifecycle.activeLease == s.conductorSend
 ))
 
-/- 未完了の入力後、reconnect は確認待ちを解除せず、continue で確認を解く。 -/
+/- 未完了の入力後、reconnect 成功は unknown とし、独立の confirmation を要求しない。 -/
 #guard (decide (
   let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 10, idleAging := 10, maxUserBytes := 100 }
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
     { lease := dummy, workflow := .operatorAgent, status := .other,
-      failureClass := .transport, captureFailure := false, agentAvailable := some false }
+      failureClass := .transport, captureFailure := false, nonCompletion := .failed }
   let failed := run {} [
     .operatorInput { id := 0, user := true } true 100,
     .operatorBeginCommit 1 config 0 true false,
@@ -458,9 +442,8 @@ def resumePreservesConcrete (events : List Event) : Bool :=
     .operatorBeginReconnect 2,
     .operatorReconnectResult true
   ]
-  let resumed := step failed .operatorRecoveryContinue
-  failed.operator.lifecycle.available && failed.operator.lifecycle.confirmationRequired &&
-    failed.operator.queue.pending.isEmpty && resumed.operator.lifecycle.canDispatch
+  failed.operator.lifecycle.agentStatus == .unknown && failed.operator.lifecycle.canDispatch &&
+    failed.operator.queue.pending.isEmpty
 ))
 
 /- 未完了 send と retry 保存は別の操作で、report は保存完了後に再投入される。 -/
@@ -496,12 +479,12 @@ def reportSending : System :=
     .operatorCommitSuccess "batch" "payload"
   ]
 
-/-- report の send が未完了となり、retry 保存を待つ具体状態。 -/
+/-- report send の結果を failed と仮定し、retry 保存を待つ具体状態。 -/
 def reportAwaitingRetry : System :=
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
     { lease := dummy, workflow := .operatorAgent, status := .other,
-      failureClass := .transport, captureFailure := false }
+      failureClass := .transport, captureFailure := false, nonCompletion := .failed }
   step reportSending (.operatorSendResult failure 0)
 
 /- retry 保存は停止契機がない限り停止できず、入力終了後は成功として処理しない。 -/
@@ -527,7 +510,7 @@ def reportAwaitingRetry : System :=
   let dummy : Lease := ⟨0, "", .send, 0⟩
   let failure : SettlementInput :=
     { lease := dummy, workflow := .operatorAgent, status := .other,
-      failureClass := .transport, captureFailure := false, agentAvailable := some false }
+      failureClass := .transport, captureFailure := false, nonCompletion := .failed }
   let after := step reportSending (.operatorSendResult failure 0)
   reportSending.operator.lifecycle.activeLease.isSome &&
     reportSending.operator.lifecycle.available &&
@@ -540,7 +523,7 @@ def reportAwaitingRetry : System :=
   let interrupted := run reportSending [.operatorRequestStop, .operatorInterruptSend]
   let stopped := run reportAwaitingRetry [.operatorInputEnd, .operatorRetryStopped]
   reportSending.operatorSend.isSome && interrupted.operator.stopped &&
-    interrupted.operator.lifecycle.activeLease.isNone && interrupted.operator.lifecycle.confirmationRequired &&
+    interrupted.operator.lifecycle.activeLease.isNone && interrupted.operator.lifecycle.agentStatus == .failed &&
     reportAwaitingRetry.operator.retryPending &&
     reportAwaitingRetry.operator.lifecycle.activeLease.isNone &&
     stopped.operator.stopped && stopped.operator.lifecycle.activeLease.isNone &&
@@ -565,7 +548,7 @@ def reportAwaitingRetry : System :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
   let accepted := step reportAwaitingRetry (.operatorInput { id := 2, user := true } true 100)
   let attempted := run accepted [.operatorBeginCommit 2 config 0 true false, .operatorCommitApply "unused" "unused" 0, .operatorCommitSuccess "unused" "unused"]
-  accepted.operator.retryPending && accepted.operator.lifecycle.canDispatch &&
+  accepted.operator.retryPending && !accepted.operator.lifecycle.canDispatch &&
     accepted.operator.queue.pending.any (fun e => e.user && e.id == 2) &&
     attempted.operatorSend.isNone && attempted.operator.retryPending &&
     attempted.operator.queue.pending.any (fun e => e.user && e.id == 2)
@@ -611,13 +594,13 @@ def reportAwaitingRetry : System :=
   let retried := step stopped (.operatorRetryResult true)
   sending.operatorSend.isSome && sending.operatorReservation.isSome &&
     stopped.operator.stopped && stopped.operator.lifecycle.activeLease.isNone &&
-    stopped.operator.lifecycle.confirmationRequired && !stopped.operator.retryPending &&
+    stopped.operator.lifecycle.agentStatus == .failed && !stopped.operator.retryPending &&
     stopped.operator.retryStoredAt.isNone && stopped.operatorSend.isNone &&
     retried.operator == stopped.operator && retried.operatorInbox == stopped.operatorInbox
 ))
 
 /- 未完了の user send 後、retry 保存待ちに別入力を受けて停止すると、
-   確認待ちと保留入力が残る。停止後の回復操作は上の定理により効かない。 -/
+   failed と保留入力が残る。停止後の回復操作は上の定理により効かない。 -/
 #guard (decide (
   let config : Ensemble.Bridges.OperatorDispatch.Scheduling :=
     { maxWait := 0, idleAging := 10, maxUserBytes := 100 }
@@ -636,7 +619,7 @@ def reportAwaitingRetry : System :=
     .operatorRetryStopped
   ]
   stopped.operator.stopped &&
-    stopped.operator.lifecycle.pendingAttemptId.isSome &&
+    stopped.operator.lifecycle.agentStatus == .failed &&
     stopped.operator.queue.pending.any (fun e => e.user && e.id == 2)
 ))
 

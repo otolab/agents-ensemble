@@ -4,11 +4,11 @@ import { createConductorCoreState, stepConductorCore } from './transition-core/i
 
 describe('payload-independent send control', () => {
   it.each<SendAttemptOutcome>([
-    { completed: true },
-    { completed: false, failureClass: 'transport' },
-    { completed: false, failureClass: 'send_rejected', agentAvailable: false },
-    { completed: false, failureClass: 'cancelled', requiresConfirmation: false },
-  ])('settles transferred control like the original send lease: $completed', (outcome) => {
+    { outcome: 'completed' },
+    { outcome: 'failed', failureClass: 'transport' },
+    { outcome: 'unknown', failureClass: 'send_rejected' },
+    { outcome: 'unknown', failureClass: 'cancelled' },
+  ])('settles transferred control like the original send lease: $outcome', (outcome) => {
     const payload = { value: -0, optional: undefined };
     const requested = stepConductorCore(createConductorCoreState(), {
       type: 'send.requested', attemptId: '1', id: 1, payload,
@@ -30,12 +30,12 @@ describe('payload-independent send control', () => {
   });
 
   it('validates caller outcome without inspecting a payload', () => {
-    expect(() => assertSendAttemptOutcome({ completed: true })).not.toThrow();
+    expect(() => assertSendAttemptOutcome({ outcome: 'completed' })).not.toThrow();
     expect(() => assertSendAttemptOutcome({
-      completed: true, agentAvailable: 'yes',
+      outcome: 'completed', agentAvailable: 'yes',
     } as unknown as SendAttemptOutcome)).toThrow();
     expect(() => assertSendAttemptOutcome({
-      completed: true, extra: 1,
+      outcome: 'completed', extra: 1,
     } as unknown as SendAttemptOutcome)).toThrow();
   });
 });

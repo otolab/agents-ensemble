@@ -11,7 +11,7 @@ import «core».src.conductor.«transition-core».formal.TypedRestore
 詳細な読み方、未接続の境界と TS の対応は `formal/lean/BRIDGE.md` を参照する。
 共通 batch の相関付き取消と reconnect reset を正規遷移に接続する。
 
-send 要求は shutdown・inbox gate・lease・三状態の送信資格・attention のすべてを見る。
+send 要求は shutdown・inbox gate・batch 復旧停止・lease・三状態の送信資格を見る。
 `dispatchSchedule` は shutdown と inbox gate の後、queue / held の選択を行い、send 要求と
 同じ gate ではない。旧 reconnect は availability のみを更新し、batch 相関付き明示成功は
 対象 budget と batch recovery 停止を解除する。再送には別の batch send 要求が必要。
