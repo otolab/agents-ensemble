@@ -17,9 +17,11 @@
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/watch/ack-transition-core/`](../../../packages/operator-agent/src/watch/ack-transition-core/) | [`operator-agent/src/watch/ack-transition-core/`](operator-agent/src/watch/ack-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 
-## 未充填の受け皿
+## package 単位のモデルと受け皿
 
-[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean)、[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean)、[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean)、[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみ。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。これらの受け皿は Lake roots に追加していない。
+[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean) と [ConductorExecutionChecks.lean](core/formal/ConductorExecutionChecks.lean) は lifecycle・決済の限定モデルと有限検査を保持する。旧 `Bridges.ConductorDispatchLifecycle` namespace と旧 module import は互換性のため維持している。queue とその検査は未移設。これら2 module は Lake roots に追加済み。
+
+[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean)、[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean)、[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
 
