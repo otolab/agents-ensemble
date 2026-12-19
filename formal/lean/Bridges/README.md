@@ -8,7 +8,7 @@
 
 ## 関連文書
 
-[Composition](Composition.md) · [OperatorDispatch](OperatorDispatch.md) · [ThreadDialogue](ThreadDialogue.md) · [DispatchMigration](DispatchMigration.md) · [ConductorCore](ConductorCore.md) · [有限 trace 照合](../TRACE-COMPARISON.md)
+[Composition](Composition.md) · [OperatorDispatch](OperatorDispatch.md) · [ThreadDialogue](ThreadDialogue.md) · [DispatchMigration](DispatchMigration.md) · [ConductorCore](ConductorCore.md) · [回答解釈の検討事項](EscalationAnswer.md) · [有限 trace 照合](../TRACE-COMPARISON.md)
 
 ### Bridges の現行資産（中間と混在物）
 
