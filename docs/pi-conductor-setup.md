@@ -363,9 +363,39 @@ request 時の解決は、project `auth.json`、Pi `ModelRuntime`、最後の En
 
 Pi 1.6.1 の根拠は [`AuthStatus.source` の型](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/provider-composer.ts)、[`RuntimeCredentials.read()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/runtime-credentials.ts)、[`ModelRuntime.getProviderAuthStatus()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/model-runtime.ts)、[`resolveProviderAuth()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/ai/src/auth/resolve.ts)、provider 設定と source mapping の [`provider-composer.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/provider-composer.ts) です。Ensemble 側の status、provider 登録と fallback は [`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts) にあります。
 
-古い Pi API の説明で `AuthStorage` と呼ばれている user credential 層は、現在の Pi 1.x 経路では `ModelRuntime` が担います。利用者が意識する保存先と login の挙動は user `auth.json` です。`settings.json.apiKeys[provider]` の runtime override はその保存先に書き込まず、user login で置き換わりません。
+Pi 1.6.1 の `ModelRuntime` は内部の `AuthStorage` を通じて user `auth.json` を読みます。`settings.json.apiKeys[provider]` の runtime override はその保存先に書き込まず、user login で置き換わりません。
 
-`settings.json` / `models.json` の `apiKey` は環境変数参照（`$NAME` / `${NAME}`）や `!command` を含められます。project `auth.json` の API key entry にも command を指定できます。`!command` は Pi runtime が credential を解決するときに conductor process の shell / OS user / 環境で実行します。これは LLM が呼ぶ tool ではなく、worker ACP の permission 処理や harness の追加 sandbox は通りません。したがって project の Pi resource を含む設定ファイル自体が実行可能な入力です。未確認の repository から読み込んだ project resource では command を有効にせず、設定と command の両方を確認してください。
+### conductor と builtin Pi worker の設定・認証経路
+
+実効 user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、既定の `~/.ensemble/pi` の順に決まります。conductor の project root は `conductor.pi.projectDir`、未指定なら `<repoRoot>/.ensemble/pi` です。builtin Pi worker は同じ user root を使いますが、conductor の project root を引き継ぐのではなく、worker の cwd にある `.pi/` を Pi CLI の project resource として扱います。worker cwd が Issue worktree なら、その worktree の `.pi/` です。[resource root の詳細](config.md#pi-resource-root)も参照してください。
+
+| ファイル | Pi conductor | builtin Pi worker |
+|---|---|---|
+| `settings.json` | user と conductor project を Ensemble が読み、user → project の順でマージします。認証に使う項目は上記の解決順に従います | 別 process の Pi CLI が user と worker cwd の `.pi/settings.json` を読みます。project settings は Pi の trust 判定に従います。builtin launcher は `--approve` を渡します |
+| `models.json` | Ensemble が user と conductor project を読み、マージした provider 設定を Pi runtime に登録します | Pi CLI が user root の `models.json` を読みます。通常は conductor project の `models.json` をマージしません |
+| `auth.json` | Ensemble は user / project の内容を読みますが、Pi runtime は元の user `auth.json` を別に読みます。マージ結果を Pi 用の新しい auth file に書き出すわけではありません。root が別なら project entry は Ensemble 側で優先します | Pi CLI が元の user `auth.json` を読みます。conductor のマージ処理や request gate は使いません |
+
+設定ファイルのマージは `!command` を実行せず、文字列として保持します。ただし、conductor の Pi runtime は user `auth.json` を独立に読むため、マージとは別の段階で command が実行されます。worker の Pi CLI は conductor と別 process なので、Pi の process 内 cache も共有しません。次の表は、他の設定に隠れていない command の経路を示します。実際にどれが使われるかは上記の優先順位によります。
+
+| 配置 | 実体化と保持 |
+|---|---|
+| conductor の user `auth.json` | Pi の保存 credential 読取で実行されます。runtime 構築時の availability 検査でも実行され得ます。user auth の command だけが設定されている場合、conductor は構築時に解決できた key を model に適用します。Pi は command の成功値や失敗を process 内にキャッシュします |
+| conductor の project `auth.json` | user より優先し、request 時に別 provider の Pi resolver を通して解決します。Pi の provider 設定の resolver は command 結果をキャッシュせず、解決した値は runtime override に設定されます |
+| conductor の `settings.json` / `models.json` の `apiKey` | 選択された command は request のセットアップ時に Pi の provider 設定へ登録され、Pi の uncached resolver で解決されます。ツール往復などで複数の request が生じれば、その都度実行され得ます |
+| builtin worker の user `auth.json` | Pi CLI が保存 credential の読取時に実行し、その Pi process 内で結果をキャッシュします。起動時の availability 検査でも実行され得ます |
+| builtin worker の user `models.json` | Pi の provider 設定の uncached resolver が解決します。provider request のほか、network model refresh が認証を必要とする場合にも解決され得ます |
+
+Pi 1.6.1 の保存 credential 用 command cache は、`!` を含む command 文字列を key として同じ process の module 内で共有され、成功値も失敗も保持します。Pi にこの cache の TTL / refresh 間隔を設定する機能はありません。Pi が同じ process で command credential を保存し直すと、書き込んだ文字列の cache entry を消します。これは下記の helper が自身で管理する TTL やファイル cache とは別です。Pi が command の結果を保持している間は helper 自体が再起動されず、helper の TTL を過ぎても新しい値を取得できません。
+
+conductor の `/reconnect` は agent と Pi runtime を同じ process 内で再生成しますが、Pi の command cache は clear しません。同じ user auth command が再選択されれば、再接続後も保存された結果を使い得ます。設定の読み直しで別の credential が選ばれた場合は結果が変わり得ます。worker の Pi CLI が別 process として再起動された場合は、その process の cache は別です。
+
+Pi 1.6.1 単体のダミー command を使った確認では、user auth の command は構築時に一度実行され、その後の複数回の認証取得で同じ値が返りました。models 側だけの command は認証取得ごとに実行され、両方がある場合は user auth が選ばれました。この確認は Ensemble の request gate や実環境での 401 の原因を実証するものではありません（[合成実験の記録](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843430900)、[履歴・cache の調査](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843608356)）。
+
+Pi CLI には、user root に `auth.json` が**存在しない**場合の起動時 migration があります。user `settings.json.apiKeys` が object なら、文字列 entry を `auth.json` に移し、settings から `apiKeys` を削除します。`!command` も実行結果ではなく文字列のまま移ります。同時に移行する旧 `oauth.json` と provider が重複する場合は OAuth が優先されます。移行可能な credential がなければ `auth.json` は作られず、非文字列 entry は移行されません。すでに `auth.json` があれば migration は行いません。builtin worker の Pi CLI と conductor が user root を共有するため、この migration が起きると conductor が次に読む設定にも影響します。Pi CLI は通常、conductor の `settings.json.apiKeys` 認証 fallback をそのまま使いません。上記は Pi 1.6.1 のコード経路の説明で、特定の環境で migration が起きたことや、401 の原因を実証したものではありません。
+
+根拠は Ensemble の [`pi-resource-loader.ts`](../packages/core/src/conductor/pi-resource-loader.ts)、[`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts)、[`pi-conductor-agent.ts`](../packages/core/src/conductor/pi-conductor-agent.ts)、[`pi-runtime.ts`](../packages/core/src/acp/pi-runtime.ts) と、Pi 1.6.1 の [`auth-storage.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/auth-storage.ts)、[`resolve-config-value.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/resolve-config-value.ts)、[`agent-session-services.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/agent-session-services.ts)、[`migrations.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/migrations.ts) です。
+
+`settings.json` / `models.json` の `apiKey` は環境変数参照（`$NAME` / `${NAME}`）や `!command` を含められます。user / project `auth.json` の API key entry にも command を指定できます。`!command` は Pi runtime が credential を解決するときに conductor process の shell / OS user / 環境で実行します。これは LLM が呼ぶ tool ではなく、worker ACP の permission 処理や harness の追加 sandbox は通りません。したがって project の Pi resource を含む設定ファイル自体が実行可能な入力です。未確認の repository から読み込んだ project resource では command を有効にせず、設定と command の両方を確認してください。
 
 #### `settings.json.apiKeys[provider]` への `!command` 登録
 
@@ -397,9 +427,9 @@ user `auth.json` の credential は CLI が生成・更新するものを使う�
 
 ### `!command` とトークン取得の連続実行（LiteLLM / gcloud 等）
 
-Pi conductor は **LLM リクエストの直前**で `apiKey` の `!command` を解決します。1 回の `conductor.send` の中でもツール往復により **同じコマンドが短時間に複数回**走ることがあります。`gcloud auth print-identity-token` のように **トークン発行 API に触れるコマンド**を直に `!` すると、OAuth 側のレート制限や一時的な失敗の原因になり得ます（[Issue #432](https://github.com/otolab/agents-ensemble/issues/432)）。
+Pi conductor は `settings.json` / `models.json` の実効 `apiKey` の `!command` を **LLM リクエストのセットアップ時**に解決します。user `auth.json` の command は異なり、上記のとおり構築時に実行され、Pi が結果を保持し得ます。1 回の `conductor.send` の中でもツール往復により **同じコマンドが短時間に複数回**走ることがあります。`gcloud auth print-identity-token` のように **トークン発行 API に触れるコマンド**を直に `!` すると、OAuth 側のレート制限や一時的な失敗の原因になり得ます（[Issue #432](https://github.com/otolab/agents-ensemble/issues/432)）。
 
-**ensemble harness は `!command` の自動ラップや TTL 設定を持ちません**（[ADR 0028](adr/0028-authentication-delegation-and-ensemble-auth.md) の移譲モデルのまま）。代わりに、**キャッシュ付きの認証ヘルパースクリプト**を `models.json` から呼び出してください。Codex worker の `[model_providers.*.auth]` + `refresh_interval_ms` と同型で、**毎 `getAuth` でスクリプトは起動するが、キャッシュ hit 時は内側の gcloud を実行しない**運用です。
+**ensemble harness は `!command` の自動ラップや TTL 設定を持ちません**（[ADR 0028](adr/0028-authentication-delegation-and-ensemble-auth.md) の移譲モデルのまま）。代わりに、**キャッシュ付きの認証ヘルパースクリプト**を `models.json` から呼び出してください。Codex worker の `[model_providers.*.auth]` + `refresh_interval_ms` と同型で、models.json の command が実効 source なら request 時にスクリプトを起動し、キャッシュ hit 時は内側の gcloud を実行しない運用です。
 
 Pi の `!command` は Node.js 実装の [scripts/pi/cached-auth.mjs](../scripts/pi/cached-auth.mjs) を使います。repository clone ではその絶対パスを指定してください。npm 配布版を使う場合、`@agents-ensemble/cli/scripts/pi/cached-auth.mjs` は package 内の相対パスなので、そのまま `!command` には渡せません。npm の install root から実ファイルの絶対パスを取得します。
 
