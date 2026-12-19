@@ -104,7 +104,7 @@
 | `Interface` → 標準ライブラリ | 上部外形。下部を import しない |
 | `Example` → `Interface` | 外形の例と条件付き帰結 |
 | `ComparisonChecks` → `Interface` | 比較する上部の条件 |
-| `ComparisonChecks` → [`Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) | 下部 fixture への層間接続 |
+| `ComparisonChecks` → [`Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean`](Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean) | 下部 fixture への層間接続 |
 
 この表は RetryBudget の直接依存に限る。上部内部の木と層間接続は区別し、Packages への参照自体を上部内部の階層飛び越しとは数えない。全域の import・循環・複数親の検査結果ではない。
 

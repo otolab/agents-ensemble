@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Selection
+import «core».formal.conductor.«transition-core».Selection
 
 /-!
 # inbox の gate と自動 retry budget の局所契約

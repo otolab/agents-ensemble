@@ -1,5 +1,5 @@
 import Lean
-import core.src.conductor.«transition-core».formal.InboxBudget
+import core.formal.conductor.«transition-core».InboxBudget
 import Bridges.Oracle.TraceIdentity
 
 /-! 共有 fixture から inbox gate の入力と局所射影を独立に変換する。TS の状態は受け取らない。 -/

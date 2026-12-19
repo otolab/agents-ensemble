@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Recovery
+import «core».formal.conductor.«transition-core».Recovery
 
 /-! 固定例は caller が与えた ID / 結果を検査し、外部成功を示さない。 -/
 namespace ConductorTransitionContract.RecoveryChecks

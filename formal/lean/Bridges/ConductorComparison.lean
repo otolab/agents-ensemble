@@ -1,7 +1,7 @@
 import Ensemble.Flow.Properties
 import Ensemble.Flow.BatchRecovery
 import Ensemble.Shared.BatchLedger
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-! # conductor の純粋比較語彙と局所候補
 

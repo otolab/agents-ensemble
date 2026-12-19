@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.InboxBudget
+import «core».formal.conductor.«transition-core».InboxBudget
 
 /-! 有限 guard は意図と境界の例であり、凍結 TS や全履歴との同値性を証明しない。 -/
 namespace ConductorTransitionContract.InboxBudgetChecks

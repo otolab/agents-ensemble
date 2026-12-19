@@ -1,7 +1,7 @@
-import «core».src.conductor.«transition-core».formal.Hold
-import «core».src.conductor.«transition-core».formal.InboxBudget
-import «core».src.conductor.«transition-core».formal.History
-import «core».src.conductor.«transition-core».formal.InboxPayload
+import «core».formal.conductor.«transition-core».Hold
+import «core».formal.conductor.«transition-core».InboxBudget
+import «core».formal.conductor.«transition-core».History
+import «core».formal.conductor.«transition-core».InboxPayload
 import Ensemble.Vocabulary
 
 /-!

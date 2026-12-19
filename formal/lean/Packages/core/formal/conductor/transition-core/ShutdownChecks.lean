@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Shutdown
+import «core».formal.conductor.«transition-core».Shutdown
 
 /-! 固定入力の停止境界検査。実 session や provider 停止ではない。 -/
 namespace ConductorTransitionContract.ShutdownChecks

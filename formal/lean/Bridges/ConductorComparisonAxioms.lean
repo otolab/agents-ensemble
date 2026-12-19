@@ -1,10 +1,10 @@
 import Bridges.ConductorAvailabilityComparisonChecks
 import Bridges.ConductorStopComparisonChecks
-import core.src.conductor.«transition-core».formal.InboxBudgetChecks
-import core.src.conductor.«transition-core».formal.AttemptAllocator
-import core.src.conductor.«transition-core».formal.History
-import core.src.conductor.«transition-core».formal.Shutdown
-import core.src.conductor.«transition-core».formal.Recovery
+import core.formal.conductor.«transition-core».InboxBudgetChecks
+import core.formal.conductor.«transition-core».AttemptAllocator
+import core.formal.conductor.«transition-core».History
+import core.formal.conductor.«transition-core».Shutdown
+import core.formal.conductor.«transition-core».Recovery
 
 /-!
 # conductor 比較と正規局所定理の公理監査
