@@ -1,6 +1,6 @@
 # Bridges 資産の責務と整理先（#1277）
 
-これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済みのものを明記し、それ以外は移設前の候補として扱う。受け皿のうち `Bridges/Flow/ObservedHistory.lean` には既存資産を移設済みで、ほかはコメントのみである。
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済みのものを明記し、それ以外は移設前の候補として扱う。受け皿のうち `Bridges/Flow/ObservedHistory.lean` と `Packages/core/formal/ConductorExecution.lean` には既存資産を一部移設済みで、ほかはコメントのみである。
 
 上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
 
@@ -16,10 +16,10 @@
 | `ConductorAvailabilityComparisonChecks.lean` | restore 純粋候補に付随する一般保存定理と正規状態の有限 guards。候補保持先を決めて付随させる。 |
 | `ConductorComparison.lean` | Flow の一般性質は既存 `Ensemble/Flow/Properties.lean`、汎用 filterMap 事実は既存 `Ensemble/Shared/BatchLedger.lean` と比較。StopGate の変換・比較は実依存を確認。scope なしの往復同値ではない。 |
 | `ConductorComparisonAxioms.lean` | 複数対象の公理監査。対象別に付随させるか独立監査にするか後続の依存確認で決める。設計本体ではない。 |
-| `ConductorDispatchLifecycle.lean` | `Packages/core/formal/ConductorExecution.lean`。lease と send / reconnect 決済の限定モデル。durable inbox や全 listener 順序は対象外。 |
-| `ConductorDispatchLifecycleChecks.lean` | 同 ConductorExecution に付随する有限例。全到達性ではない。 |
-| `ConductorQueue.lean` | 同 ConductorExecution。queue、hold、選択・lease のコード対応部分。 |
-| `ConductorQueueChecks.lean` | 同 ConductorExecution に付随する有限例。 |
+| `ConductorDispatchLifecycle.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorExecution.lean`。lease と send / reconnect 決済の限定モデル。durable inbox や全 listener 順序は対象外。旧 module は import shim。 |
+| `ConductorDispatchLifecycleChecks.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorExecutionChecks.lean`。lifecycle に付随する有限例。全到達性ではない。旧 module は import shim。 |
+| `ConductorQueue.lean` | **未移設**: ConductorExecution 付随候補。queue、hold、選択・lease のコード対応部分。具体的な配置は後続で確認する。 |
+| `ConductorQueueChecks.lean` | **未移設**: queue に付随する有限例。具体的な配置は後続で確認する。 |
 | `ConductorRestoreCandidates.lean` | 旧 snapshot 由来 key/count の純粋候補。#1127 inq-12 で正規計数は決定済み、旧 writer は退役。共有道具または候補付随先を、用途と依存を確認して選ぶ。 |
 | `ConductorRestoreComparison.lean` | 純粋候補と正規状態・Flow の比較が混在。既存候補を保持し、比較先と候補自体を後続で依存に沿って整理。runtime 復元失敗の証明ではない。 |
 | `ConductorStopComparisonChecks.lean` | restore 純粋候補に付随する保持定理。候補の保持先に付随。 |
@@ -49,7 +49,7 @@
 | `RetryBudget/ComparisonChecks.lean` | 既存 `Bridges/RetryBudget/`。外部入力つき部分射影、recovery gate は未射影。 |
 | `StoppedRecovery.lean` | 具体状態の保存・固定到達例と Flow 比較が混在。`RuntimeComposition` 付随と `Bridges/Flow/` の接続に整理する案と一体保持の依存を確認。限定 Action は再起動を含まない。 |
 
-移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。その他の群の整理は未実施である。
+移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。ConductorExecution への queue 移設を含め、その他の群の整理は未実施である。
 
 Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External/Runtime/Pi/Observation.lean` が受け皿。採用要求は既存 `External/Runtime/AgentBoundary.lean`。Pi 1.6.1 の直接 probe は限定例で、観測の相関・完全性供給や全 trace の適合を示さない。
 

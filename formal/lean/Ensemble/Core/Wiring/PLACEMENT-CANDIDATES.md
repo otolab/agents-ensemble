@@ -21,7 +21,7 @@
 | `Flow/ItemObservationExamples.lean` | **比較**：項目の受付・破棄・完了の正負例。 |
 | `Flow/ItemObservations.lean` | **比較**：項目観測と報告の根拠を照らす。 |
 | `Flow/Properties.lean` | **比較**：旧 view の条件付き回復・進行と引渡しの安全性を区別する。 |
-| `Flow/README.md` | **分けて保持**：旧スライス全体の説明。 |
+| `Flow/README.md` | **分けて保持**：旧 Flow の説明と他のスライスへの案内。 |
 | `Flow/RecoveryEligibility.lean` | **比較**：旧 eligibility と入力属性・保留条件を照らす。 |
 
 ## Bridges（旧棚卸し時の候補）

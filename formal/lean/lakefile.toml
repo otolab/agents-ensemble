@@ -37,6 +37,8 @@ srcDir = "."
 name = "Packages"
 srcDir = "Packages"
 roots = [
+  "«core».formal.ConductorExecution",
+  "«core».formal.ConductorExecutionChecks",
   "«core».formal.conductor.«transition-core».Wire",
   "«core».formal.conductor.«transition-core».Base",
   "«core».formal.conductor.«transition-core».Send",
