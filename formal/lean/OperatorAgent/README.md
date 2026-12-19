@@ -22,6 +22,8 @@
 
 Harness の草案は [#1312 の構造案](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7864571136) と受付合意を足場に、未引渡しと未終結、前回状態を区別する。内容と受付単位も分け、同内容二件のうち一件に根拠を得ても他方が残る有限例を置く。発行時に未終結 send がなく、前回状態が failed でないことは必要だが、failed からの回復や他の投入条件は未完成である。
 
+発行・根拠観測・未終結・制御返却は論理履歴から導く。新規開始からの `eventOrigin`、`evidenceHasEarlierIssue`、`reportHasEarlierObservation`、`sendReturnHasEarlierIssue`、`controlReturnHasEarlierIssue` は、履歴に現れた事実の生成元と順序を示す。`noRepeatedInput`・`noRepeatedSend`・`noRepeatedControl` は論理 occurrence の再利用を、`serialAcrossRun` は未終結の重複を排除する。`serialAfterRestore` は到達可能な過去との履歴一致を条件とした非重複に限り、復元された全観測の整合や証拠の供給は示さない。論理履歴は実装の台帳、全履歴保持・公開・永続化を要求せず、具体 ID の採番や再利用も定めない。
+
 引渡しの観測・報告には同じ受付単位と発行済み batch の対応を要求する。実際にその send に引き渡されたことを言うには、Agent／runtime と接続からの観測が実際の対象と事実に忠実である必要がある。`EvidenceSoundAt` はその条件の候補を露出するが、外部仮定の採用・充足も実 runtime 適合も示さない。
 
 対象制御は [conductor の採用方針](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7864668901)に従い、送信側意図の受付・保持・公開と、一回の発行済み制御の元意図・対象・返却を分ける。遅い返却の元対象保持と別 send の未終結保持は部分外形の性質である。一方、意図が何を指すかと、実際に発行した対象がその意味に適合することは未接続で、対応関係を置いただけでは示せない。評価時点、参照の公開方法・寿命、受付後の参照再利用、送信可否や回復に関わる他の状態更新も未決・未形式化である。有限例はこれらを決定するものではない。

@@ -1,69 +1,45 @@
 /-! # 共通 Harness：一会話の受付と送信（草案）
 
-この外形は #1312 の構造案（issuecomment-7864571136）と受付合意
-（issuecomment-7863567822）に基づく。operator と assistant は同じ外形の別
-instance を使うが、二会話の実際の独立性や役割別接続との詳細化は未接続である。
-Agent は tool loop を持ち、tool の外部効果と試行相関はここで定めない。
+#1312 の受付合意・構造案と、R1/R2 の整理方針（issuecomment-7864890150）に基づく。
+Agent は tool loop を持ち、tool 効果と外部試行の相関は役割別接続に残す。内部判断部や
+他の具体モデルからこの外形を定義しない。
 
-受付成功は入力と属性を引渡し待ちとして保持したことであり、発行、引渡し、Agent の
-処理完了、永続化ではない。同内容でも別の受付単位は別に追跡する。発行、引渡し根拠の
-観測、報告、対象 send の返却は別の出来事である。未引渡しの受付単位は、その単位に
-対応した引渡し根拠を得るまで追跡できる。これは具体 ID の生成、参照寿命、保持方式や
-crash durability を決めない。
+`Input`・`Send`・`Control` はそれぞれ一回の受付・send 発行・制御発行を表す論理的な
+occurrence である。同じ内容の入力も別々に受け付けられる。具体 ID の発番主体、再利用、
+寿命やこの論理値への対応は未接続であり、具体参照の一意性は仮定しない。
 
-一会話では未終結 send がある間、また Harness の前回状態が failed の間は send を
-発行しない。failed からの回復は未決であり、この発行条件は永久停止を意味しない。
-対象の返却または resume
-による対象ターンの終結と記録有無の判明を、終結の根拠とする。直前の操作について
-Harness が持つ三状態と send の未終結は別であり、unknown として返却された send の
-終結と Harness 状態の failed への更新も別の保証である。resume 判明それ自体は
-三状態を変えず、成功を意味しない。これは #1312・ADR 0105 の記載を根拠とする。
+履歴は一会話の出来事の論理的な対応を表し、実装の journal・内部台帳・永続化・無期限の
+公開を要求しない。発行・引渡し根拠・未終結・制御返却は履歴上の事実から射影する。
+未引渡し・前回状態・状況と意図の保持は別の観測である。空の正当な新規開始点からの
+性質を示す。空から始められない既存ケースを禁止せず、整合する過去を持つ復元について
+履歴から導ける性質のみ条件付きで述べる。復元証拠の供給や実物適合は未接続である。
 
-制御は送信側の意図の受付・保持と、発行済みの一回の制御の元意図・対象を分ける。
-返却はその元対象に関係づけ、制御返却だけで他の send を終結させない。未発行分の
-取り下げと既発行の効果は別である（#1312 issuecomment-7864668901）。ただし意図の
-意味に対象が適合することは未接続であり、意図と対象の単なる対応を適合の証明としない。
-対象集合の評価時点や「いま処理しているすべて」の意味は決めず、空集合への一律の
-取り下げだけで要求を満たすとしない。制御返却時の前回状態も一律には定めない。
-`Control` は制御一回を表すつもりの抽象値だが、返却後に同じ値を再発行しないことや、
-途中から観測し始めた制御が実際に発行済みであることはまだ形式化していない。具体参照の
-寿命を決めずに発行ごとの区別をどう保証するかは未決である。
+受付は引渡し・処理完了・永続化ではない。引渡しの観測は、先に受付された単位を含む
+発行済み batch と対応する。観測と実際の外部事実の忠実性は別問題で、仮定の採否も未決。
+対象 send の返却または対象ターンの終結と記録有無を伴う resume 判明だけが終結根拠。
+unknown 返却で send は終結し Harness 自身の前回状態は failed になる。返却欠落や cancel
+返却は別で、resume 判明だけでは前回状態を変えない。
 
-この草案は一会話の正常経路と一部の安全性に限る。発行後の payload の保存や
-先行記録・属性・failed 以外の三状態に基づく送信可否、返却喪失、自然終了、意図と
-対象の意味の適合、resume 失敗時の通知・人による始め直し、具体的な batch 選択、
-通常入力・Esc・押し出しの全規則は未形式化であり、不要と決めたものではない。
-selector の意味・評価時点・参照の寿命や、inq-6 の未承認の状態更新表をここで決めない。
-`step` と `Guarantees` は関心のある部分だけを制約し、未記述の更新・回復を許可する
-完成済みの遷移表ではない。`other` によって failed を離れる振舞いが書けても、回復の
-正当性を示さない。`Input` は外から区別する受付単位、`Message` は属性を含む
-内容である。待機中の単位と同じ単位を再び受付成功にできないことを要求するが、参照の
-生成法、待機後の再利用、公開方法、retry との関係は決めない。
-
-根拠は Agent／runtime から接続を経て得る観測を想定する。実際の引渡しを報告できる
-ためには、外部が示す観測がその時点より前の同じ send・受付単位の実際の引渡しに
-忠実である必要がある。`EvidenceSoundAt` はその条件を露出する候補であり、関係の真偽、
-供給や実物適合、新しい外部仮定の採用を示さない。根拠欠落時の挙動も未完成である。
-実 runtime の適合、保存、進行と期限は示さない。
+対象意図の意味・評価時点と発行対象の適合、具体参照と occurrence の相関、属性・先行
+記録等の投入条件、failed の回復、通常入力／Esc／押し出し、通知と人の始め直しは未完成
+（R3〜R5）。未記述の更新を許可する完成済み遷移表ではない。送信側の意図を空集合に
+読み替えるだけで機能を満たしたとはしない。実 runtime・保存・進行・期限は示さない。
 -/
 namespace OperatorAgent.Harness
 
-/-- Harness 自身の「前回どうだったか」。個別 send の状態ではない。 -/
 inductive Previous where
   | succeeded | failed | unknown
   deriving DecidableEq, Repr
 
-/-- 対象 send の返却結果。unknown の返却と返却の観測欠落は別。 -/
 inductive SendResult where
   | succeeded | failed | unknown | cancelled
   deriving DecidableEq, Repr
 
-/-- resume により対象ターンの終結とともに判明した記録の有無。 -/
 inductive Recorded where
   | present | absent
   deriving DecidableEq, Repr
 
-/-- 一会話の外から見える出来事。引渡しは内容ではなく受付単位に対応する。 -/
+/-- 対応済みの返却と、対象未判明・重複などの外部観測は別である。 -/
 inductive Event (Input Send Batch Evidence Intent Control : Type) where
   | accepted (input : Input)
   | issued (send : Send) (batch : Batch)
@@ -75,213 +51,402 @@ inductive Event (Input Send Batch Evidence Intent Control : Type) where
   | intentAccepted (intent : Intent)
   | intentWithdrawn (intent : Intent)
   | intentFinished (intent : Intent)
-  | controlIssued (intent : Intent) (control : Control) (target : Send)
+  | controlIssued (control : Control)
   | controlReturned (control : Control) (target : Send)
   | other
 
-/-- 一会話の観測と許される一段。具体的な判断部や他モデルに依存しない。 -/
+/-- 一会話の外形。history は論理的な過去であり、公開可能な記録とは限らない。 -/
 structure Interface where
-  /-- 外部から区別できる観測状態。内部の queue や scheduler ではない。 -/
   State : Type
-  /-- 属性を含む入力内容。同内容の別受付を同一視しない。 -/
   Message : Type
-  /-- 一つの受付単位。具体的な参照や生成方式は定めない。 -/
   Input : Type
-  /-- 受付単位の属性を含む内容。複数の単位が同じ内容を持てる。 -/
   content : Input → Message
-  /-- 一回の send を参照する抽象的な値。表現や寿命は未決。 -/
   Send : Type
-  /-- 一回の send に渡した payload。選択・構築方式は未決。 -/
   Batch : Type
-  /-- 入力と send に対応する引渡し根拠。供給方法は未決。 -/
   Evidence : Type
-  /-- 観測できる、引渡し待ちの受付単位。 -/
-  pending : State → Input → Prop
-  /-- 観測できる、返却等による終結がまだ分からない send。 -/
-  unsettled : State → Send → Prop
-  /-- 以前に発行した send と、そのときの batch の対応。 -/
-  issued : State → Send → Batch → Prop
-  /-- 発行した batch が含む入力。内容の選択方法は定めない。 -/
   member : Batch → Input → Prop
-  /-- 対応する引渡し根拠が観測済みであること。外部事実との対応は未接続。 -/
-  handoffEvidence : State → Send → Input → Evidence → Prop
-  /-- Harness 自身の前回状態。send ごとに付く値ではない。 -/
+  pending : State → Input → Prop
   previous : State → Previous
-  /-- ある時点の公開された状況の型。 -/
   Situation : Type
-  /-- 送信側の対象指定の意味の置き場。具体 ID の列挙に限定しない。 -/
   TargetIntent : Type
-  /-- 一回の操作意図を区別する抽象的な単位。 -/
   Intent : Type
-  /-- 送信側の指定。対象集合への解釈・評価時点は未決。 -/
   intentValue : Intent → TargetIntent
-  /-- 未処理の意図が保持されていること。 -/
   intentPending : State → Intent → Prop
-  /-- ある時点の公開された状況。 -/
   situation : State → Situation
-  /-- 公開状況で意図が保持中と分かること。 -/
   visibleIntent : Situation → Intent → Prop
-  /-- 発行される一回の制御を区別する抽象的な単位。ID 発番や寿命は定めない。 -/
   Control : Type
-  /-- 制御一回の元の意図と対象。発行後に別の send に付け替えられない。
-  発行前に対象を評価・決定する方式や、具体参照の寿命を要求する関数ではない。 -/
+  /-- 制御 occurrence 自体の元意図・対象。評価時点や具体参照の寿命は定めない。 -/
   controlOrigin : Control → Intent × Send
-  /-- 既に発行され、返却の観測を待つ制御。 -/
-  controlInFlight : State → Control → Prop
-  /-- 対象に対応する制御返却が観測されたこと。 -/
-  controlReturnObserved : State → Control → Prop
-  /-- 外から見える出来事と、その前後の観測に対する遷移関係。 -/
+  history : State → List (Event Input Send Batch Evidence Intent Control)
+  initial : State → Prop
   step : State → Event Input Send Batch Evidence Intent Control → State → Prop
-  /-- 外部の観測が対象と根拠に忠実である等、周囲に頼る条件の置き場。
-  内容の採否と仮定が満たされない場合の対応は未決。 -/
+  /-- 外部条件の置き場。内容の採否と不成立時の全挙動は未決。 -/
   assumptions : Prop
 
-/-- 最初の草案で表す、一会話の条件付き保証。 -/
+namespace Interface
+
+/-- 論理履歴上の発行事実。現在公開・検索できることを意味しない。 -/
+def issued (i : Interface) (s : i.State) (send : i.Send) (batch : i.Batch) : Prop :=
+  .issued send batch ∈ i.history s
+
+/-- 論理履歴上の引渡し根拠の観測。物理的な真正性は別条件。 -/
+def handoffEvidence (i : Interface) (s : i.State) (send : i.Send)
+    (input : i.Input) (evidence : i.Evidence) : Prop :=
+  .observedHandoff send input evidence ∈ i.history s
+
+/-- 発行済みで、対象自身の返却も resume 判明もない send。 -/
+def unsettled (i : Interface) (s : i.State) (send : i.Send) : Prop :=
+  (∃ batch, i.issued s send batch) ∧
+    (∀ result, .returned send result ∉ i.history s) ∧
+    (∀ recorded, .resumed send recorded ∉ i.history s)
+
+/-- 発行後にその制御の返却をまだ観測していない。 -/
+def controlInFlight (i : Interface) (s : i.State) (control : i.Control) : Prop :=
+  .controlIssued control ∈ i.history s ∧
+    (∀ target, .controlReturned control target ∉ i.history s)
+
+/-- 過去の返却観測。現在も公開／検索できるという意味ではない。 -/
+def controlReturnObserved (i : Interface) (s : i.State) (control : i.Control) : Prop :=
+  ∃ target, .controlReturned control target ∈ i.history s
+
+end Interface
+
+/-- 独立した観測に対する条件と、出来事が成立する条件。 -/
 structure Guarantees (i : Interface) : Prop where
-  /-- 受付成功は待機中の単位と区別でき、その単位を引渡し待ちとして観測できる。 -/
+  initialEmpty : ∀ s, i.initial s → i.history s = []
+  historyStep : ∀ {s t event}, i.step s event t → i.history t = i.history s ++ [event]
+  inputFresh : ∀ {s t input}, i.step s (.accepted input) t → .accepted input ∉ i.history s
+  sendFresh : ∀ {s t send batch}, i.step s (.issued send batch) t →
+    ∀ previousBatch, .issued send previousBatch ∉ i.history s
+  controlFresh : ∀ {s t control}, i.step s (.controlIssued control) t →
+    .controlIssued control ∉ i.history s
   acceptedPending : ∀ {s t input}, i.step s (.accepted input) t →
     ¬ i.pending s input ∧ i.pending t input
-  /-- 待機単位は、同じ単位・発行済み batch に対応する引渡し根拠の観測まで追跡できる。 -/
+  pendingHasAcceptance : ∀ s input, i.pending s input → .accepted input ∈ i.history s
+  pendingStarts : ∀ {s t event input}, i.step s event t → ¬ i.pending s input → i.pending t input →
+    event = .accepted input
   pendingUntilEvidence : ∀ {s t event input}, i.step s event t → i.pending s input →
-    i.pending t input ∨ ∃ send batch evidence,
-      event = .observedHandoff send input evidence ∧ i.issued s send batch ∧
-        i.member batch input ∧ i.handoffEvidence t send input evidence
-  /-- 未終結 send がある間、または Harness の前回状態が failed の間は発行しない。
-  他の投入条件や failed からの回復規則はここでは定めない。 -/
+    i.pending t input ∨ ∃ send evidence, event = .observedHandoff send input evidence
+  /-- 未終結や failed は発行の禁止条件。その他の必要条件は未完成。 -/
   serialIssue : ∀ {s t send batch}, i.step s (.issued send batch) t →
-    (∀ previousSend, ¬ i.unsettled s previousSend) ∧ i.previous s ≠ .failed ∧
-      i.unsettled t send ∧ i.issued t send batch
-  /-- 引渡し観測は、対象 send の発行済み batch に含まれる同じ受付単位の根拠である。 -/
+    (∀ previousSend, ¬ i.unsettled s previousSend) ∧ i.previous s ≠ .failed
+  issueIncludesAccepted : ∀ {s t send batch}, i.step s (.issued send batch) t →
+    ∀ input, i.member batch input → .accepted input ∈ i.history s
   observedMatchesIssue : ∀ {s t send input evidence},
     i.step s (.observedHandoff send input evidence) t →
-    ∃ batch, i.issued s send batch ∧ i.member batch input ∧
-      i.handoffEvidence t send input evidence
-  /-- 引渡し報告は、対象 send と受付単位に対応した観測済み根拠を持つ。 -/
+    ∃ batch, i.issued s send batch ∧ i.member batch input
   reportSupported : ∀ {s t send input evidence},
-    i.step s (.reportedHandoff send input evidence) t →
-    i.handoffEvidence s send input evidence
-  /-- 対象 send の返却を受理すれば、その send は終結する。 -/
-  returnedSettles : ∀ {s t send result}, i.step s (.returned send result) t →
-    i.unsettled s send → ¬ i.unsettled t send
-  /-- 結果 unknown の返却を受理すると Harness の前回状態は failed になる。 -/
+    i.step s (.reportedHandoff send input evidence) t → i.handoffEvidence s send input evidence
+  returnedWasUnsettled : ∀ {s t send result}, i.step s (.returned send result) t → i.unsettled s send
+  resumedWasUnsettled : ∀ {s t send recorded}, i.step s (.resumed send recorded) t → i.unsettled s send
   unknownUpdatesPrevious : ∀ {s t send}, i.step s (.returned send .unknown) t →
     i.unsettled s send → i.previous t = .failed
-  /-- resume による対象ターンの終結と記録有無の判明は、その send を終結させる。 -/
-  resumeSettles : ∀ {s t send recorded}, i.step s (.resumed send recorded) t →
-    i.unsettled s send → ¬ i.unsettled t send
-  /-- resume 判明そのものは Harness の前回状態を変えない。 -/
   resumeKeepsPrevious : ∀ {s t send recorded}, i.step s (.resumed send recorded) t →
     i.previous t = i.previous s
-  /-- 未終結が消えるのは、その対象の返却か resume 判明を受理したときだけ。 -/
-  settlementHasCause : ∀ {s t event send}, i.step s event t →
-    i.unsettled s send → ¬ i.unsettled t send →
-      (∃ result, event = .returned send result) ∨
-        (∃ recorded, event = .resumed send recorded)
-  /-- 意図の受付後は、その意図を保持する。 -/
   intentAccepted : ∀ {s t intent}, i.step s (.intentAccepted intent) t → i.intentPending t intent
-  /-- 保持中の意図は、取り下げか処理終了まで保持される。発行だけでは消えない。 -/
   intentRetained : ∀ {s t event intent}, i.step s event t → i.intentPending s intent →
     i.intentPending t intent ∨ event = .intentWithdrawn intent ∨ event = .intentFinished intent
-  /-- 未発行分の意図を取り下げたら、その意図は処理待ちではなくなる。 -/
   intentWithdrawn : ∀ {s t intent}, i.step s (.intentWithdrawn intent) t →
     i.intentPending s intent ∧ ¬ i.intentPending t intent
-  /-- 保持中の意図は、その時点の公開状況から分かる。 -/
   intentVisible : ∀ s intent, i.intentPending s intent → i.visibleIntent (i.situation s) intent
-  /-- 発行した制御を元意図・対象に結びつけ、返却待ちとして追跡する。
-  対象が指定の意味に適合するかは別途未接続。 -/
-  controlIssue : ∀ {s t intent control target}, i.step s (.controlIssued intent control target) t →
-    i.intentPending s intent ∧ i.controlOrigin control = (intent, target) ∧
-      ¬ i.controlInFlight s control ∧ i.controlInFlight t control
-  /-- 新しく返却待ちになる制御には、その制御の発行が対応する。
-  途中から観測し始める初期状態の正当性は、この一段の条件だけでは示さない。 -/
-  controlFlightStartsWithIssue : ∀ {s t event control}, i.step s event t →
-    ¬ i.controlInFlight s control → i.controlInFlight t control →
-      ∃ intent target, event = .controlIssued intent control target
-  /-- 発行済み制御は、同じ制御の返却を観測するまで追跡される。
-  意図を取り下げても、発行済みの効果を取り消したことにはならない。 -/
-  controlRetained : ∀ {s t event control}, i.step s event t → i.controlInFlight s control →
-    i.controlInFlight t control ∨ ∃ target, event = .controlReturned control target ∧
-      i.controlReturnObserved t control
-  /-- 制御の返却は、発行済みの同じ制御とその元対象に記録される。 -/
+  /-- 発行時は元意図を保持する。対象が意図の意味に適合するかは未接続。 -/
+  controlIssue : ∀ {s t control}, i.step s (.controlIssued control) t →
+    i.intentPending s (i.controlOrigin control).1
+  /-- 返却は発行済みの同じ occurrence と元対象を伴う。 -/
   controlReturn : ∀ {s t control target}, i.step s (.controlReturned control target) t →
-    i.controlInFlight s control ∧ (i.controlOrigin control).2 = target ∧
-      i.controlReturnObserved t control
+    i.controlInFlight s control ∧ (i.controlOrigin control).2 = target
 
-/-- 外部条件が満たされる限りで、上記の保証を求める。仮定の内容は未決。 -/
+/-- 同じ観測状態をつなぐ有限の論理履歴。 -/
+inductive Run (i : Interface) : i.State → List (Event i.Input i.Send i.Batch i.Evidence i.Intent i.Control) →
+    i.State → Prop where
+  | nil (s : i.State) : Run i s [] s
+  | snoc {s u t events event} : Run i s events u → i.step u event t →
+      Run i s (events ++ [event]) t
+
+def Reachable (i : Interface) (s : i.State) : Prop :=
+  ∃ start events, i.initial start ∧ Run i start events s
+
+/-- 履歴に依存する性質に限った復元時の条件。観測全体の一致や証拠の供給は示さない。 -/
+def ConsistentRestore (i : Interface) (s : i.State) : Prop :=
+  ∃ prior, Reachable i prior ∧ i.history s = i.history prior
+
 def Satisfies (i : Interface) : Prop := i.assumptions → Guarantees i
 
-/-- 外部の引渡し観測の意味について、その時点に必要な条件の候補。
-`actual s send input` はその時点までに実際にその send に引き渡された外部事実であり、
-Harness の任意のフラグではない。外部 Agent／runtime と接続の観測がその事実に忠実で
-あることを要求する。この条件の採用や実物との対応は未決。 -/
+/-- 到達履歴では既存の出来事は残る。実保存の保証ではない。 -/
+theorem runHistory (i : Interface) (g : Guarantees i) {s t events} (run : Run i s events t) :
+    i.history t = i.history s ++ events := by
+  induction run with
+  | nil => simp
+  | snoc run step ih => rw [g.historyStep step, ih, List.append_assoc]
+
+/-- 新規開始の履歴にある出来事には、その出来事を生んだ遷移がある。 -/
+theorem eventOrigin (i : Interface) (g : Guarantees i) {start t events event}
+    (initial : i.initial start) (run : Run i start events t) (present : event ∈ i.history t) :
+    ∃ u v before after, Run i start before u ∧ i.step u event v ∧ Run i v after t := by
+  induction run with
+  | nil =>
+      rw [g.initialEmpty start initial] at present
+      cases present
+  | snoc run step ih =>
+      rw [g.historyStep step] at present
+      simp only [List.mem_append, List.mem_singleton] at present
+      rcases present with old | new
+      · obtain ⟨u, v, before, after, first, occurrence, rest⟩ := ih old
+        exact ⟨u, v, before, after ++ [_], first, occurrence, .snoc rest step⟩
+      · subst event
+        exact ⟨_, _, _, [], run, step, .nil _⟩
+
+/-- 引渡し根拠は先行発行から生じ、その batch の対象は発行前に受付されている。 -/
+theorem evidenceHasEarlierIssue (i : Interface) (g : Guarantees i) {start t events send input evidence}
+    (initial : i.initial start) (run : Run i start events t)
+    (observed : i.handoffEvidence t send input evidence) :
+    ∃ u v w x before middle after batch,
+      Run i start before u ∧ i.step u (.issued send batch) v ∧
+      Run i v middle w ∧ i.step w (.observedHandoff send input evidence) x ∧
+      Run i x after t ∧ .accepted input ∈ i.history u ∧ i.member batch input := by
+  obtain ⟨w, x, pre, after, toObserve, observe, rest⟩ :=
+    eventOrigin i g initial run observed
+  obtain ⟨batch, issued, member⟩ := g.observedMatchesIssue observe
+  obtain ⟨u, v, before, middle, toIssue, issue, between⟩ :=
+    eventOrigin i g initial toObserve issued
+  exact ⟨u, v, w, x, before, middle, after, batch, toIssue, issue, between, observe,
+    rest, g.issueIncludesAccepted issue input member, member⟩
+
+/-- 引渡し報告は同じ send・受付・根拠の先行観測に由来する。 -/
+theorem reportHasEarlierObservation (i : Interface) (g : Guarantees i)
+    {start t events send input evidence} (initial : i.initial start) (run : Run i start events t)
+    (reported : .reportedHandoff send input evidence ∈ i.history t) :
+    ∃ u v w x before middle after,
+      Run i start before u ∧ i.step u (.observedHandoff send input evidence) v ∧
+      Run i v middle w ∧ i.step w (.reportedHandoff send input evidence) x ∧ Run i x after t := by
+  obtain ⟨w, x, pre, after, toReport, report, rest⟩ := eventOrigin i g initial run reported
+  obtain ⟨u, v, before, middle, toObserve, observe, between⟩ :=
+    eventOrigin i g initial toReport (g.reportSupported report)
+  exact ⟨u, v, w, x, before, middle, after, toObserve, observe, between, report, rest⟩
+
+/-- 対応済み send 返却には、同じ occurrence の先行発行がある。 -/
+theorem sendReturnHasEarlierIssue (i : Interface) (g : Guarantees i)
+    {start t events send result} (initial : i.initial start) (run : Run i start events t)
+    (returned : .returned send result ∈ i.history t) :
+    ∃ u v w x before middle after batch,
+      Run i start before u ∧ i.step u (.issued send batch) v ∧
+      Run i v middle w ∧ i.step w (.returned send result) x ∧ Run i x after t := by
+  obtain ⟨w, x, pre, after, toReturn, ret, rest⟩ := eventOrigin i g initial run returned
+  obtain ⟨batch, issued⟩ := (g.returnedWasUnsettled ret).1
+  obtain ⟨u, v, before, middle, toIssue, issue, between⟩ :=
+    eventOrigin i g initial toReturn issued
+  exact ⟨u, v, w, x, before, middle, after, batch, toIssue, issue, between, ret, rest⟩
+
+/-- 対応済み制御返却には同一 occurrence の先行発行があり、対象はその元対象。 -/
+theorem controlReturnHasEarlierIssue (i : Interface) (g : Guarantees i)
+    {start t events control target} (initial : i.initial start) (run : Run i start events t)
+    (returned : .controlReturned control target ∈ i.history t) :
+    (i.controlOrigin control).2 = target ∧
+    ∃ u v w x before middle after,
+      Run i start before u ∧ i.step u (.controlIssued control) v ∧
+      Run i v middle w ∧ i.step w (.controlReturned control target) x ∧ Run i x after t := by
+  obtain ⟨w, x, pre, after, toReturn, ret, rest⟩ := eventOrigin i g initial run returned
+  obtain ⟨u, v, before, middle, toIssue, issue, between⟩ :=
+    eventOrigin i g initial toReturn (g.controlReturn ret).1.1
+  exact ⟨(g.controlReturn ret).2, u, v, w, x, before, middle, after,
+    toIssue, issue, between, ret, rest⟩
+
+/-- 同じ論理 occurrence を二度受付できない。 -/
+theorem noRepeatedInput (i : Interface) (g : Guarantees i) {s t u v input events}
+    (first : i.step s (.accepted input) t) (between : Run i t events u)
+    (again : i.step u (.accepted input) v) : False := by
+  have present : .accepted input ∈ i.history u := by
+    rw [runHistory i g between, g.historyStep first]
+    simp
+  exact g.inputFresh again present
+
+/-- 同じ論理 send occurrence を終結後も再発行できない。 -/
+theorem noRepeatedSend (i : Interface) (g : Guarantees i) {s t u v send batch otherBatch events}
+    (first : i.step s (.issued send batch) t) (between : Run i t events u)
+    (again : i.step u (.issued send otherBatch) v) : False := by
+  have present : .issued send batch ∈ i.history u := by
+    rw [runHistory i g between, g.historyStep first]
+    simp
+  exact g.sendFresh again batch present
+
+/-- 同じ論理制御 occurrence を返却後も再発行できない。 -/
+theorem noRepeatedControl (i : Interface) (g : Guarantees i) {s t u v control events}
+    (first : i.step s (.controlIssued control) t) (between : Run i t events u)
+    (again : i.step u (.controlIssued control) v) : False := by
+  have present : .controlIssued control ∈ i.history u := by
+    rw [runHistory i g between, g.historyStep first]
+    simp
+  exact g.controlFresh again present
+
+/-- 外部観測の忠実性は別の候補条件であり、ここでは採用しない。 -/
 def EvidenceSoundAt (i : Interface) (actual : i.State → i.Send → i.Input → Prop)
     (s : i.State) : Prop :=
   ∀ send input evidence, i.handoffEvidence s send input evidence → actual s send input
 
-/-- 根拠が実際の引渡しに忠実な場合に限り、報告から実際の引渡しを言える。 -/
 theorem reportActual (i : Interface) (g : Guarantees i)
     (actual : i.State → i.Send → i.Input → Prop) {s t send input evidence}
     (sound : EvidenceSoundAt i actual s) (step : i.step s (.reportedHandoff send input evidence) t) :
-    actual s send input :=
-  sound send input evidence (g.reportSupported step)
+    actual s send input := sound send input evidence (g.reportSupported step)
 
-/-- failed の時点では、未終結 send がなくても新たな send は発行できない。 -/
 theorem failedForbidsIssue (i : Interface) (g : Guarantees i) {s t send batch}
     (failed : i.previous s = .failed) : ¬ i.step s (.issued send batch) t := by
   intro issue
-  exact (g.serialIssue issue).2.1 failed
+  exact (g.serialIssue issue).2 failed
 
-/-- unknown という返却の受理は、対象 send の終結と Harness 状態更新の両方を伴う。 -/
-theorem unknownReturn (i : Interface) (g : Guarantees i) {s t send}
-    (step : i.step s (.returned send .unknown) t) (active : i.unsettled s send) :
-    ¬ i.unsettled t send ∧ i.previous t = .failed :=
-  ⟨g.returnedSettles step active, g.unknownUpdatesPrevious step active⟩
-
-/-- cancel の返却だけでは、対象 send を終結させたことにはできない。 -/
-theorem cancelReturnKeepsUnsettled (i : Interface) (g : Guarantees i) {s t send}
-    (step : i.step s (.cancelReturned send) t) (active : i.unsettled s send) :
-    i.unsettled t send := by
+/-- 新たな未終結 send は同じ occurrence の発行によってのみ生じる。 -/
+theorem unsettledStarts (i : Interface) (g : Guarantees i) {s t event send}
+    (step : i.step s event t) (absent : ¬ i.unsettled s send) (active : i.unsettled t send) :
+    ∃ batch, event = .issued send batch := by
   classical
-  by_cases present : i.unsettled t send
-  · exact present
-  · rcases g.settlementHasCause step active present with ⟨result, impossible⟩ | ⟨recorded, impossible⟩
-    · cases impossible
-    · cases impossible
+  rcases active with ⟨⟨batch, issued⟩, noReturn, noResume⟩
+  unfold Interface.issued at issued
+  rw [g.historyStep step] at issued
+  simp only [List.mem_append, List.mem_singleton] at issued
+  rcases issued with oldIssue | newIssue
+  · have old : i.unsettled s send := by
+      refine ⟨⟨batch, oldIssue⟩, ?_, ?_⟩
+      · intro result member
+        apply noReturn result
+        rw [g.historyStep step]
+        exact List.mem_append_left _ member
+      · intro recorded member
+        apply noResume recorded
+        rw [g.historyStep step]
+        exact List.mem_append_left _ member
+    exact False.elim (absent old)
+  · exact ⟨batch, newIssue.symm⟩
 
-/-- 発行時の対象と、同じ制御の返却に記録される対象は一致する。 -/
-theorem controlReturnKeepsTarget (i : Interface) (g : Guarantees i)
-    {s t u v intent control target returnedTarget}
-    (issued : i.step s (.controlIssued intent control target) t)
-    (returned : i.step u (.controlReturned control returnedTarget) v) :
-    target = returnedTarget := by
-  have origin := (g.controlIssue issued).2.1
-  have result := (g.controlReturn returned).2.1
-  rw [origin] at result
-  exact result
+/-- 未終結が消えるのは、その対象の返却か resume 判明の受理だけ。 -/
+theorem settlementHasCause (i : Interface) (g : Guarantees i) {s t event send}
+    (step : i.step s event t) (active : i.unsettled s send) (settled : ¬ i.unsettled t send) :
+    (∃ result, event = .returned send result) ∨ ∃ recorded, event = .resumed send recorded := by
+  classical
+  by_cases returned : ∃ result, event = .returned send result
+  · exact Or.inl returned
+  by_cases resumed : ∃ recorded, event = .resumed send recorded
+  · exact Or.inr resumed
+  exfalso
+  apply settled
+  rcases active with ⟨⟨batch, issued⟩, noReturn, noResume⟩
+  refine ⟨⟨batch, ?_⟩, ?_, ?_⟩
+  · unfold Interface.issued at *
+    rw [g.historyStep step]
+    exact List.mem_append_left _ issued
+  · intro result member
+    rw [g.historyStep step] at member
+    simp only [List.mem_append, List.mem_singleton] at member
+    rcases member with old | new
+    · exact noReturn result old
+    · exact returned ⟨result, new.symm⟩
+  · intro recorded member
+    rw [g.historyStep step] at member
+    simp only [List.mem_append, List.mem_singleton] at member
+    rcases member with old | new
+    · exact noResume recorded old
+    · exact resumed ⟨recorded, new.symm⟩
 
-/-- 未発行分の意図を取り下げても、発行済み制御は返却待ちのまま。 -/
-theorem withdrawalKeepsControl (i : Interface) (g : Guarantees i)
-    {s t intent control} (step : i.step s (.intentWithdrawn intent) t)
-    (active : i.controlInFlight s control) : i.controlInFlight t control := by
-  rcases g.controlRetained step active with kept | ⟨target, impossible, _⟩
-  · exact kept
-  · cases impossible
+/-- 対応済みの返却・resume 判明により、対象 occurrence は終結する。 -/
+theorem returnedSettles (i : Interface) (g : Guarantees i) {s t send result}
+    (step : i.step s (.returned send result) t) : ¬ i.unsettled t send := by
+  intro active
+  apply active.2.1 result
+  rw [g.historyStep step]
+  simp
 
-/-- 遅い制御返却それ自体は、どの send にとっても終結根拠にならない。 -/
+theorem resumeSettles (i : Interface) (g : Guarantees i) {s t send recorded}
+    (step : i.step s (.resumed send recorded) t) : ¬ i.unsettled t send := by
+  intro active
+  apply active.2.2 recorded
+  rw [g.historyStep step]
+  simp
+
+/-- 一会話の未終結 send は高々一つ。 -/
+def Serial (i : Interface) (s : i.State) : Prop :=
+  ∀ a b, i.unsettled s a → i.unsettled s b → a = b
+
+theorem initialSerial (i : Interface) (g : Guarantees i) {s} (initial : i.initial s) : Serial i s := by
+  intro a b active _
+  obtain ⟨batch, issued⟩ := active.1
+  unfold Interface.issued at issued
+  rw [g.initialEmpty s initial] at issued
+  cases issued
+
+theorem serialStep (i : Interface) (g : Guarantees i) {s t event}
+    (step : i.step s event t) (serial : Serial i s) : Serial i t := by
+  classical
+  intro a b activeA activeB
+  by_cases oldA : i.unsettled s a
+  · by_cases oldB : i.unsettled s b
+    · exact serial a b oldA oldB
+    · obtain ⟨batch, eventEq⟩ := unsettledStarts i g step oldB activeB
+      subst event
+      exact False.elim ((g.serialIssue step).1 a oldA)
+  · by_cases oldB : i.unsettled s b
+    · obtain ⟨batch, eventEq⟩ := unsettledStarts i g step oldA activeA
+      subst event
+      exact False.elim ((g.serialIssue step).1 b oldB)
+    · obtain ⟨batchA, eqA⟩ := unsettledStarts i g step oldA activeA
+      obtain ⟨batchB, eqB⟩ := unsettledStarts i g step oldB activeB
+      have equal := eqA.symm.trans eqB
+      cases equal
+      rfl
+
+theorem serialAcrossRun (i : Interface) (g : Guarantees i) {s t events}
+    (initial : i.initial s) (run : Run i s events t) : Serial i t := by
+  induction run with
+  | nil => exact initialSerial i g initial
+  | snoc run step ih => exact serialStep i g step ih
+
+/-- 履歴が正当な過去に一致する復元状態について、非重複だけを引き継ぐ。 -/
+theorem serialAfterRestore (i : Interface) (g : Guarantees i) {s}
+    (restored : ConsistentRestore i s) : Serial i s := by
+  obtain ⟨prior, ⟨start, events, initial, run⟩, same⟩ := restored
+  have priorSerial := serialAcrossRun i g initial run
+  intro a b activeA activeB
+  apply priorSerial a b
+  · simpa [Interface.unsettled, Interface.issued, same] using activeA
+  · simpa [Interface.unsettled, Interface.issued, same] using activeB
+
+/-- 発行や根拠の観測をしていない `other` は、その論理事実を作らない。 -/
+theorem otherNoFabrication (i : Interface) (g : Guarantees i) {s t}
+    (step : i.step s .other t) :
+    (∀ send batch, i.issued t send batch ↔ i.issued s send batch) ∧
+    (∀ send input evidence, i.handoffEvidence t send input evidence ↔
+      i.handoffEvidence s send input evidence) ∧
+    (∀ control, i.controlReturnObserved t control ↔ i.controlReturnObserved s control) := by
+  simp [Interface.issued, Interface.handoffEvidence, Interface.controlReturnObserved, g.historyStep step]
+
+/-- 制御返却は元対象の観測として履歴に残り、別 send の終結根拠にならない。 -/
+theorem controlReturnRecorded (i : Interface) (g : Guarantees i) {s t control target}
+    (step : i.step s (.controlReturned control target) t) :
+    (i.controlOrigin control).2 = target ∧ i.controlReturnObserved t control := by
+  refine ⟨(g.controlReturn step).2, ⟨target, ?_⟩⟩
+  rw [g.historyStep step]
+  simp
+
 theorem controlReturnKeepsUnsettled (i : Interface) (g : Guarantees i) {s t control target send}
     (step : i.step s (.controlReturned control target) t) (active : i.unsettled s send) :
     i.unsettled t send := by
   classical
   by_cases present : i.unsettled t send
   · exact present
-  · rcases g.settlementHasCause step active present with ⟨result, impossible⟩ | ⟨recorded, impossible⟩
+  · rcases settlementHasCause i g step active present with ⟨result, impossible⟩ | ⟨recorded, impossible⟩
     · cases impossible
     · cases impossible
 
-/-- 対象ターンの resume 判明は終結根拠になるが、前回状態はそのまま。 -/
-theorem resumeResolution (i : Interface) (g : Guarantees i) {s t send recorded}
-    (step : i.step s (.resumed send recorded) t) (active : i.unsettled s send) :
-    ¬ i.unsettled t send ∧ i.previous t = i.previous s :=
-  ⟨g.resumeSettles step active, g.resumeKeepsPrevious step⟩
+/-- 意図の取り下げは既発行制御の返却待ちを消さない。 -/
+theorem withdrawalKeepsControl (i : Interface) (g : Guarantees i) {s t intent control}
+    (step : i.step s (.intentWithdrawn intent) t) (active : i.controlInFlight s control) :
+    i.controlInFlight t control := by
+  rcases active with ⟨issued, noReturn⟩
+  refine ⟨?_, ?_⟩
+  · rw [g.historyStep step]
+    exact List.mem_append_left _ issued
+  · intro target member
+    rw [g.historyStep step] at member
+    simp only [List.mem_append, List.mem_singleton] at member
+    rcases member with old | impossible
+    · exact noReturn target old
+    · cases impossible
 
 end OperatorAgent.Harness
