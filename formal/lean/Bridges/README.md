@@ -10,6 +10,10 @@
 
 [Composition](Composition.md) · [OperatorDispatch](OperatorDispatch.md) · [ThreadDialogue](ThreadDialogue.md) · [DispatchMigration](DispatchMigration.md) · [ConductorCore](ConductorCore.md) · [有限 trace 照合](../TRACE-COMPARISON.md)
 
+### Thread 保存の限定接続（#1314）
+
+[`ThreadStorage.lean`](ThreadStorage.lean) / [`ThreadStorageChecks.lean`](ThreadStorageChecks.lean) は、上部・External と保存下部の同期追記の限定観測と連続例を結ぶ。対象・条件、落とす情報、未接続は [ThreadDialogue.md](ThreadDialogue.md#スレッド保存の局所対応1205) を参照。一般置換や実装適合ではない。
+
 ### Bridges の現行資産（中間と混在物）
 
 以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。これらの過去の改名対象には旧名・module の互換 shim はない。

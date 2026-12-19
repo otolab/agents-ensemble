@@ -224,7 +224,7 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 ## スレッドを介した二者の対話（#1188・#1205）
 
-#1303 の個別・全体の Thread 独立外形、基底モデルの時刻なし対象部分の具体充足と前提は [Thread/README.md](OperatorAgent/Thread/README.md) を参照。#1314 の同期書込み・停止・読取り・再開・既読位置と External の限定接点、要求候補と未接続も同文書に記す。親の保存スロットとの構造的一致と履歴射影であり、下部置換や実保存の証明ではない。
+#1303 の個別・全体の Thread 独立外形、基底モデルの時刻なし対象部分の具体充足と前提は [Thread/README.md](OperatorAgent/Thread/README.md) を参照。#1314 の同期書込み・停止・読取り・再開・既読位置と External の限定接点、要求候補と未接続も同文書に記す。親の保存スロットとの構造的一致と履歴射影に加え、[中間](Bridges/ThreadStorage.lean)で追記成功・既知失敗・通常停止再開時の Thread ID・投稿者の履歴射影を下部の保存状態と条件付きで結ぶ。全体の下部置換や実保存の証明ではない。
 
 #1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
