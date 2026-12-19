@@ -27,14 +27,17 @@ unknown 返却で send は終結し Harness 自身の前回状態は failed に�
 -/
 namespace OperatorAgent.Harness
 
+/-- Harness 自身が前回の操作をどう捉えているか。send の未終結とは別。 -/
 inductive Previous where
   | succeeded | failed | unknown
   deriving DecidableEq, Repr
 
+/-- 対応済み send の返却結果。unknown も返却された結果の一つ。 -/
 inductive SendResult where
   | succeeded | failed | unknown | cancelled
   deriving DecidableEq, Repr
 
+/-- resume で対象ターンの終結とともに判明した記録の有無。 -/
 inductive Recorded where
   | present | absent
   deriving DecidableEq, Repr
@@ -47,6 +50,8 @@ inductive Event (Input Send Batch Evidence Intent Control : Type) where
   | reportedHandoff (send : Send) (input : Input) (evidence : Evidence)
   | returned (send : Send) (result : SendResult)
   | resumed (send : Send) (recorded : Recorded)
+  | resumeFailed (send : Send)
+  | humanRestartChosen
   | cancelReturned (send : Send)
   | intentAccepted (intent : Intent)
   | intentWithdrawn (intent : Intent)
@@ -73,7 +78,17 @@ structure Interface where
   intentValue : Intent → TargetIntent
   intentPending : State → Intent → Prop
   situation : State → Situation
+  /-- 時点付き状況で公開する、処理中の対象。未終結と同一とは限らない。 -/
+  processing : State → Send → Prop
+  visibleProcessing : Situation → Send → Prop
+  visiblePending : Situation → Input → Prop
   visibleIntent : Situation → Intent → Prop
+  /-- resume 失敗後、この会話の新規ターンを止めている。 -/
+  resumeStopped : State → Prop
+  /-- 失敗した Agent を呼び出す操作とは別に人へ通知する入口。配送は保証しない。 -/
+  HumanNoticeRoute : Type
+  humanNoticeRoute : HumanNoticeRoute
+  noticeOffered : State → HumanNoticeRoute → Prop
   Control : Type
   /-- 制御 occurrence 自体の元意図・対象。評価時点や具体参照の寿命は定めない。 -/
   controlOrigin : Control → Intent × Send
@@ -115,6 +130,17 @@ end Interface
 structure Guarantees (i : Interface) : Prop where
   initialEmpty : ∀ s, i.initial s → i.history s = []
   historyStep : ∀ {s t event}, i.step s event t → i.history t = i.history s ++ [event]
+  /-- 根拠を表さない other だけでは failed を解除しない。回復条件は未決。 -/
+  otherKeepsFailed : ∀ {s t}, i.step s .other t → i.previous s = .failed → i.previous t = .failed
+  /-- その時点の状況は処理中と未引渡しの観測を伝える。 -/
+  processingVisible : ∀ s send, i.visibleProcessing (i.situation s) send ↔ i.processing s send
+  pendingVisible : ∀ s input, i.visiblePending (i.situation s) input ↔ i.pending s input
+  /-- 通知の入口と停止を示す。通知の到達、復旧、人の選択を仮定しない。 -/
+  resumeFailureStops : ∀ {s t send}, i.step s (.resumeFailed send) t →
+    i.resumeStopped t ∧ i.noticeOffered t i.humanNoticeRoute
+  stoppedForbidsIssue : ∀ {s t send batch}, i.step s (.issued send batch) t → ¬ i.resumeStopped s
+  stoppedRetained : ∀ {s t event}, i.step s event t → i.resumeStopped s →
+    i.resumeStopped t ∨ event = .humanRestartChosen
   inputFresh : ∀ {s t input}, i.step s (.accepted input) t → .accepted input ∉ i.history s
   sendFresh : ∀ {s t send batch}, i.step s (.issued send batch) t →
     ∀ previousBatch, .issued send previousBatch ∉ i.history s
@@ -163,6 +189,7 @@ inductive Run (i : Interface) : i.State → List (Event i.Input i.Send i.Batch i
   | snoc {s u t events event} : Run i s events u → i.step u event t →
       Run i s (events ++ [event]) t
 
+/-- 正当な新規開始から有限遷移で到達できる状態。 -/
 def Reachable (i : Interface) (s : i.State) : Prop :=
   ∃ start events, i.initial start ∧ Run i start events s
 
@@ -170,6 +197,7 @@ def Reachable (i : Interface) (s : i.State) : Prop :=
 def ConsistentRestore (i : Interface) (s : i.State) : Prop :=
   ∃ prior, Reachable i prior ∧ i.history s = i.history prior
 
+/-- 未決の外部条件が成立するときに部分保証を満たす。 -/
 def Satisfies (i : Interface) : Prop := i.assumptions → Guarantees i
 
 /-- 到達履歴では既存の出来事は残る。実保存の保証ではない。 -/
@@ -283,15 +311,55 @@ def EvidenceSoundAt (i : Interface) (actual : i.State → i.Send → i.Input →
     (s : i.State) : Prop :=
   ∀ send input evidence, i.handoffEvidence s send input evidence → actual s send input
 
+/-- 外部観測が忠実だと仮定したときだけ、報告から実際の引渡しを言える。 -/
 theorem reportActual (i : Interface) (g : Guarantees i)
     (actual : i.State → i.Send → i.Input → Prop) {s t send input evidence}
     (sound : EvidenceSoundAt i actual s) (step : i.step s (.reportedHandoff send input evidence) t) :
     actual s send input := sound send input evidence (g.reportSupported step)
 
+/-- failed の時点では新しい send を発行しない。 -/
 theorem failedForbidsIssue (i : Interface) (g : Guarantees i) {s t send batch}
     (failed : i.previous s = .failed) : ¬ i.step s (.issued send batch) t := by
   intro issue
   exact (g.serialIssue issue).2 failed
+
+/-- failed の後に other を一度受けても、次の send を発行できない。 -/
+theorem otherAfterFailedForbidsIssue (i : Interface) (g : Guarantees i)
+    {s t u send batch} (failed : i.previous s = .failed) (other : i.step s .other t) :
+    ¬ i.step t (.issued send batch) u :=
+  failedForbidsIssue i g (g.otherKeepsFailed other failed)
+
+/-- resume 失敗の時点で停止し、失敗 Agent とは別の通知入口が示される。 -/
+theorem resumeFailureBoundary (i : Interface) (g : Guarantees i)
+    {s t u send next batch} (failed : i.step s (.resumeFailed send) t) :
+    i.resumeStopped t ∧ i.noticeOffered t i.humanNoticeRoute ∧
+      ¬ i.step t (.issued next batch) u := by
+  obtain ⟨stopped, notice⟩ := g.resumeFailureStops failed
+  exact ⟨stopped, notice, fun issue => g.stoppedForbidsIssue issue stopped⟩
+
+/-- 人が始め直しを選ぶ出来事のない有限経路では、停止が保たれる。 -/
+theorem stoppedUntilHumanChoice (i : Interface) (g : Guarantees i) {s t events}
+    (run : Run i s events t) (stopped : i.resumeStopped s)
+    (noChoice : .humanRestartChosen ∉ events) : i.resumeStopped t := by
+  induction run with
+  | nil => exact stopped
+  | snoc run step ih =>
+      have prior := ih (by
+        intro member
+        apply noChoice
+        exact List.mem_append_left _ member)
+      rcases g.stoppedRetained step prior with still | choice
+      · exact still
+      · apply False.elim
+        apply noChoice
+        rw [choice]
+        simp
+
+/-- 意図の解釈と評価時点を受け取った場合の対象適合。時点や解釈は採用しない。 -/
+def ControlMatchesAt (i : Interface)
+    (meaning : i.TargetIntent → i.Situation → i.Send → Prop)
+    (situation : i.Situation) (control : i.Control) : Prop :=
+  meaning (i.intentValue (i.controlOrigin control).1) situation (i.controlOrigin control).2
 
 /-- 新たな未終結 send は同じ occurrence の発行によってのみ生じる。 -/
 theorem unsettledStarts (i : Interface) (g : Guarantees i) {s t event send}
@@ -353,6 +421,7 @@ theorem returnedSettles (i : Interface) (g : Guarantees i) {s t send result}
   rw [g.historyStep step]
   simp
 
+/-- 対象ターンの終結と記録有無を伴う resume 判明は対象 send を終結させる。 -/
 theorem resumeSettles (i : Interface) (g : Guarantees i) {s t send recorded}
     (step : i.step s (.resumed send recorded) t) : ¬ i.unsettled t send := by
   intro active
@@ -364,6 +433,7 @@ theorem resumeSettles (i : Interface) (g : Guarantees i) {s t send recorded}
 def Serial (i : Interface) (s : i.State) : Prop :=
   ∀ a b, i.unsettled s a → i.unsettled s b → a = b
 
+/-- 空の開始履歴では未終結の send が重複しない。 -/
 theorem initialSerial (i : Interface) (g : Guarantees i) {s} (initial : i.initial s) : Serial i s := by
   intro a b active _
   obtain ⟨batch, issued⟩ := active.1
@@ -371,6 +441,7 @@ theorem initialSerial (i : Interface) (g : Guarantees i) {s} (initial : i.initia
   rw [g.initialEmpty s initial] at issued
   cases issued
 
+/-- 一遷移で send の非重複が保たれる。 -/
 theorem serialStep (i : Interface) (g : Guarantees i) {s t event}
     (step : i.step s event t) (serial : Serial i s) : Serial i t := by
   classical
@@ -391,6 +462,7 @@ theorem serialStep (i : Interface) (g : Guarantees i) {s t event}
       cases equal
       rfl
 
+/-- 新規開始から有限の経路を通じて send の非重複が保たれる。 -/
 theorem serialAcrossRun (i : Interface) (g : Guarantees i) {s t events}
     (initial : i.initial s) (run : Run i s events t) : Serial i t := by
   induction run with
@@ -424,6 +496,7 @@ theorem controlReturnRecorded (i : Interface) (g : Guarantees i) {s t control ta
   rw [g.historyStep step]
   simp
 
+/-- 制御の返却は send 自体の終結ではない。 -/
 theorem controlReturnKeepsUnsettled (i : Interface) (g : Guarantees i) {s t control target send}
     (step : i.step s (.controlReturned control target) t) (active : i.unsettled s send) :
     i.unsettled t send := by

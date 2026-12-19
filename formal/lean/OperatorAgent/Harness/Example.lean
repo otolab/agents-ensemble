@@ -9,23 +9,32 @@ namespace OperatorAgent.Harness.Example
 attribute [local simp] List.mem_cons List.not_mem_nil List.mem_singleton List.mem_append
   List.cons_append List.nil_append
 
+/-- 同じ内容を持っていても別々の二受付。 -/
 inductive Input where
   | first | second
   deriving DecidableEq, Repr
 
+/-- 正常経路と失敗・観測欠落の分岐を表す例の状態。 -/
 inductive Phase where
   | start | waiting | waitingTwo | sent | observed | reported | done
-  | unknownDone | resumed | cancelled | missing
+  | unknownDone | failedStill | resumed | resumeFailed | cancelled | missing
   deriving DecidableEq, Repr
 
+/-- 正常例で用いる論理イベント。 -/
 abbrev E := Event Input Unit Unit Unit Unit Unit
 
+/-- 一件目までの論理履歴。 -/
 def firstAccepted : List E := [.accepted .first]
+/-- 二件の受付までの論理履歴。 -/
 def bothAccepted : List E := firstAccepted ++ [.accepted .second]
+/-- 初回送信までの論理履歴。 -/
 def sentHistory : List E := bothAccepted ++ [.issued () ()]
+/-- 一件の引渡し根拠を観測した論理履歴。 -/
 def observedHistory : List E := sentHistory ++ [.observedHandoff () .first ()]
+/-- 根拠に基づく報告までの論理履歴。 -/
 def reportedHistory : List E := observedHistory ++ [.reportedHandoff () .first ()]
 
+/-- 例の各状態での論理履歴。 -/
 def history : Phase → List E
   | .start => []
   | .waiting => firstAccepted
@@ -35,10 +44,13 @@ def history : Phase → List E
   | .reported => reportedHistory
   | .done => reportedHistory ++ [.returned () .succeeded]
   | .unknownDone => sentHistory ++ [.returned () .unknown]
+  | .failedStill => sentHistory ++ [.returned () .unknown, .other]
   | .resumed => sentHistory ++ [.resumed () .absent]
+  | .resumeFailed => sentHistory ++ [.resumeFailed ()]
   | .cancelled => sentHistory ++ [.cancelReturned ()]
   | .missing => sentHistory ++ [.other]
 
+/-- 正常道と返却欠落・取消・resume の有限分岐。 -/
 inductive Step : Phase → E → Phase → Prop where
   | accept : Step .start (.accepted .first) .waiting
   | acceptSecond : Step .waiting (.accepted .second) .waitingTwo
@@ -49,7 +61,9 @@ inductive Step : Phase → E → Phase → Prop where
   | cancelReturn : Step .sent (.cancelReturned ()) .cancelled
   | missingReturn : Step .sent .other .missing
   | unknownReturn : Step .sent (.returned () .unknown) .unknownDone
+  | failedOther : Step .unknownDone .other .failedStill
   | resume : Step .sent (.resumed () .absent) .resumed
+  | resumeFailure : Step .sent (.resumeFailed ()) .resumeFailed
 
 /-- 具体的な観測と履歴は例の選択であり、唯一の内部構造ではない。 -/
 abbrev sample : Interface where
@@ -63,17 +77,28 @@ abbrev sample : Interface where
   member := fun _ input => input = .first
   pending := fun s input =>
     (s = .waiting ∧ input = .first) ∨
-    s = .waitingTwo ∨ s = .sent ∨ s = .unknownDone ∨ s = .resumed ∨
-    s = .cancelled ∨ s = .missing ∨
+    s = .waitingTwo ∨ s = .sent ∨ s = .unknownDone ∨ s = .failedStill ∨ s = .resumed ∨
+    s = .resumeFailed ∨ s = .cancelled ∨ s = .missing ∨
     ((s = .observed ∨ s = .reported ∨ s = .done) ∧ input = .second)
-  previous := fun s => if s = .unknownDone then .failed else .succeeded
+  previous := fun s => if s = .unknownDone ∨ s = .failedStill then .failed else .succeeded
   Situation := Phase
   TargetIntent := Unit
   Intent := Unit
   intentValue := id
   intentPending := fun _ _ => False
   situation := id
+  processing := fun s _ => s = .sent ∨ s = .observed ∨ s = .reported
+  visibleProcessing := fun s _ => s = .sent ∨ s = .observed ∨ s = .reported
+  visiblePending := fun s input =>
+    (s = .waiting ∧ input = .first) ∨
+    s = .waitingTwo ∨ s = .sent ∨ s = .unknownDone ∨ s = .failedStill ∨ s = .resumed ∨
+    s = .resumeFailed ∨ s = .cancelled ∨ s = .missing ∨
+    ((s = .observed ∨ s = .reported ∨ s = .done) ∧ input = .second)
   visibleIntent := fun _ _ => False
+  resumeStopped := fun s => s = .resumeFailed
+  HumanNoticeRoute := Unit
+  humanNoticeRoute := ()
+  noticeOffered := fun s _ => s = .resumeFailed
   Control := Unit
   controlOrigin := fun _ => ((), ())
   history := history
@@ -87,6 +112,12 @@ theorem exampleGuarantees : Guarantees sample := by
   · intro s h; cases s <;> simp_all [sample, history]
   · intro s t event h; cases h <;> simp [sample, history, firstAccepted, bothAccepted,
       sentHistory, observedHistory, reportedHistory] <;> rfl
+  · intro s t h failed; cases h <;> simp_all
+  · intro s send; rfl
+  · intro s input; rfl
+  · intro s t send h; cases h <;> simp
+  · intro s t send batch h; cases h <;> simp
+  · intro s t event h stopped; cases h <;> simp_all
   · intro s t input h; cases h <;> simp [sample, history, firstAccepted]
   · intro s t send batch h previous; cases h <;> simp [sample, history, bothAccepted, firstAccepted]
   · intro s t control h; cases h
@@ -132,6 +163,7 @@ theorem normalPath :
     sample.step .reported (.returned () .succeeded) .done :=
   ⟨rfl, .accept, .acceptSecond, .issue, .observe, .report, .returnSend⟩
 
+/-- 同内容二件の一方に根拠を得ても他方の入力は残る。 -/
 theorem sameContentTwoPending :
     sample.content .first = sample.content .second ∧ Input.first ≠ Input.second ∧
     sample.pending .waitingTwo .first ∧ sample.pending .waitingTwo .second ∧
@@ -155,29 +187,58 @@ theorem boundaryPaths :
     .unknownReturn, by intro h; exact h.2.1 .unknown (by simp [history]), rfl, .resume,
     by intro h; exact h.2.2 .absent (by simp [history]), rfl⟩
 
+/-- unknown 返却後の other は failed を解除せず、新 send を許さない。 -/
+theorem failedOtherPath :
+    sample.step .sent (.returned () .unknown) .unknownDone ∧
+    sample.step .unknownDone .other .failedStill ∧ sample.previous .failedStill = .failed ∧
+    ¬ sample.step .failedStill (.issued () ()) .sent := by
+  exact ⟨.unknownReturn, .failedOther, rfl,
+    otherAfterFailedForbidsIssue sample exampleGuarantees rfl .failedOther⟩
+
+/-- resume 失敗は終結根拠ではなく、停止と人への別入口が示される有限例。 -/
+theorem resumeFailurePath :
+    sample.step .sent (.resumeFailed ()) .resumeFailed ∧
+    sample.unsettled .resumeFailed () ∧ sample.resumeStopped .resumeFailed ∧
+    sample.noticeOffered .resumeFailed sample.humanNoticeRoute ∧
+    ¬ sample.step .resumeFailed (.issued () ()) .sent := by
+  have boundary := resumeFailureBoundary sample exampleGuarantees
+    (u := Phase.sent) (next := ()) (batch := ()) Step.resumeFailure
+  refine ⟨.resumeFailure, ?_, boundary.1, boundary.2.1, boundary.2.2⟩
+  simp [sample, Interface.unsettled, Interface.issued, history, sentHistory, bothAccepted, firstAccepted]
+
 /-! ## S1 宛ての遅い制御返却
 
 明示的に S1 を指定する一例。一般 selector の意味や評価時点、押し出しの全条件は未決。 -/
 namespace LateControl
 
+/-- 発行の異なる二つの論理 send。 -/
 inductive Send where
   | first | second
   deriving DecidableEq, Repr
 
+/-- 遅い制御返却と自然終了後の状態を区別する。 -/
 inductive Phase where
   | start | accepted | firstSent | intentReady | controlSent | firstDone
   | secondSent | lateReturn | naturalEnded | withdrawn
   deriving DecidableEq, Repr
 
+/-- 対象制御例で用いる論理イベント。 -/
 abbrev E := Event Unit Send Unit Unit Unit Unit
 
+/-- 入力の受付までの履歴。 -/
 def acceptedHistory : List E := [.accepted ()]
+/-- S1 の発行までの履歴。 -/
 def firstHistory : List E := acceptedHistory ++ [.issued .first ()]
+/-- 対象意図の受付までの履歴。 -/
 def intentHistory : List E := firstHistory ++ [.intentAccepted ()]
+/-- S1 宛て制御の発行までの履歴。 -/
 def controlHistory : List E := intentHistory ++ [.controlIssued ()]
+/-- S1 が終結した履歴。 -/
 def firstDoneHistory : List E := controlHistory ++ [.returned .first .succeeded]
+/-- S2 の発行までの履歴。 -/
 def secondHistory : List E := firstDoneHistory ++ [.issued .second ()]
 
+/-- 対象制御例の各状態での論理履歴。 -/
 def history : Phase → List E
   | .start => []
   | .accepted => acceptedHistory
@@ -190,6 +251,7 @@ def history : Phase → List E
   | .naturalEnded => intentHistory ++ [.returned .first .succeeded]
   | .withdrawn => intentHistory ++ [.returned .first .succeeded, .intentWithdrawn ()]
 
+/-- 発行済み制御の遅延返却と未発行意図の取り下げを分ける。 -/
 inductive Step : Phase → E → Phase → Prop where
   | accept : Step .start (.accepted ()) .accepted
   | firstIssue : Step .accepted (.issued .first ()) .firstSent
@@ -201,10 +263,12 @@ inductive Step : Phase → E → Phase → Prop where
   | naturalReturn : Step .intentReady (.returned .first .succeeded) .naturalEnded
   | withdraw : Step .naturalEnded (.intentWithdrawn ()) .withdrawn
 
+/-- 例の各状態での意図の保持。 -/
 def pendingIntent (s : Phase) : Prop :=
   s = .intentReady ∨ s = .controlSent ∨ s = .firstDone ∨ s = .secondSent ∨
     s = .lateReturn ∨ s = .naturalEnded
 
+/-- S1 と S2 を持つ有限の一会話例。 -/
 abbrev sample : Interface where
   State := Phase
   Message := Unit
@@ -222,7 +286,18 @@ abbrev sample : Interface where
   intentValue := fun _ => .first
   intentPending := fun s _ => pendingIntent s
   situation := id
+  processing := fun s send =>
+    (s = .firstSent ∨ s = .intentReady ∨ s = .controlSent) ∧ send = .first ∨
+    (s = .secondSent ∨ s = .lateReturn) ∧ send = .second
+  visibleProcessing := fun s send =>
+    (s = .firstSent ∨ s = .intentReady ∨ s = .controlSent) ∧ send = .first ∨
+    (s = .secondSent ∨ s = .lateReturn) ∧ send = .second
+  visiblePending := fun s _ => s ≠ .start
   visibleIntent := fun s _ => pendingIntent s
+  resumeStopped := fun _ => False
+  HumanNoticeRoute := Unit
+  humanNoticeRoute := ()
+  noticeOffered := fun _ _ => False
   Control := Unit
   controlOrigin := fun _ => ((), .first)
   history := history
@@ -230,11 +305,18 @@ abbrev sample : Interface where
   step := Step
   assumptions := True
 
+/-- この有限例が部分外形の保証を満たす。 -/
 theorem guarantees : Guarantees sample := by
   constructor
   · intro s h; cases s <;> simp_all [sample, history]
   · intro s t event h; cases h <;> simp [sample, history, acceptedHistory, firstHistory,
       intentHistory, controlHistory, firstDoneHistory, secondHistory]
+  · intro s t h failed; cases h
+  · intro s send; rfl
+  · intro s input; rfl
+  · intro s t send h; cases h
+  · intro s t send batch h; simp
+  · intro s t event h stopped; simp at stopped
   · intro s t input h; cases h <;> simp [sample, history]
   · intro s t send batch h previous
     cases h <;> simp [sample, history, acceptedHistory, firstHistory, intentHistory,
@@ -295,6 +377,42 @@ theorem withdrawPath :
   exact ⟨.accept, .firstIssue, .intentAccept, rfl, .naturalReturn, .withdraw,
     by simp [pendingIntent], by simp,
     by simp [sample, Interface.controlInFlight, history, intentHistory, firstHistory, acceptedHistory]⟩
+
+/-- 検討用の対象指定。一般の selector 設計や評価時点は採用しない。 -/
+inductive Target where
+  | one (send : Send)
+  | allProcessing
+
+/-- 明示対象と、指定された状況で処理中の全対象という解釈例。 -/
+def targetAt (situation : Phase) (intent : Target) (send : Send) : Prop :=
+  match intent with
+  | .one target => send = target
+  | .allProcessing => sample.visibleProcessing situation send
+
+/-- 表示時と発行判断時で解釈例が異なる。どちらの時点を採るかは未決。 -/
+theorem targetRace :
+    targetAt .firstSent (.one .first) .first ∧ targetAt .secondSent (.one .first) .first ∧
+    targetAt .firstSent .allProcessing .first ∧ ¬ targetAt .firstSent .allProcessing .second ∧
+    targetAt .secondSent .allProcessing .second ∧ ¬ targetAt .secondSent .allProcessing .first := by
+  simp [targetAt]
+
+/-- 一つの属性が先行記録を要すると仮定した説明用の観測。実記録との対応は未接続。 -/
+def examplePriorRecord (s : Phase) : Prop := s = .withdrawn
+
+/-- 一例の条件候補。対象返却、保持入力、先行記録に加え他の発行条件も要る。 -/
+def examplePushReady (s : Phase) : Prop :=
+  sample.pending s () ∧ (∃ result, .returned .first result ∈ sample.history s) ∧
+    examplePriorRecord s ∧ sample.previous s ≠ .failed ∧
+    (∀ send, ¬ sample.unsettled s send)
+
+/-- 自然終了と取り下げの後に、この説明用条件を再評価できる。発行義務ではない。 -/
+theorem recheckAfterWithdrawal :
+    ¬ examplePushReady .intentReady ∧ sample.step .intentReady (.returned .first .succeeded) .naturalEnded ∧
+    sample.step .naturalEnded (.intentWithdrawn ()) .withdrawn ∧ examplePushReady .withdrawn := by
+  refine ⟨?_, .naturalReturn, .withdraw, ?_⟩
+  · simp [examplePushReady, examplePriorRecord]
+  · simp [examplePushReady, examplePriorRecord, sample, Interface.unsettled, Interface.issued,
+      history, intentHistory, firstHistory, acceptedHistory]
 
 end LateControl
 end OperatorAgent.Harness.Example
