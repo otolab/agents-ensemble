@@ -4,7 +4,7 @@
 
 中間では、上部のモジュールを下部の実体で置換・接続できる範囲を扱います。[上下・実装の対応表](../BRIDGE.md) は未接続も記録します。ここには歴史的に異なる責務の資産も残り、すべてが中間という意味ではありません。
 
-[#1298 の配置表](PLACEMENT.md) は既存資産と責務別の候補を示します。受け皿はコメントのみで、定義・証明の整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は移動・置換・runtime 適合の完了を示しません。
+[#1298 の配置表](PLACEMENT.md) は既存資産と責務別の候補を示します。受け皿のうち `Bridges/Flow/ObservedHistory.lean` と関連する3本の Checks は定義・証明を一体移設済みで、他の受け皿はコメントのみです。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
 
 ## 関連文書
 
@@ -12,7 +12,9 @@
 
 ### Bridges の現行資産（中間と混在物）
 
-以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。旧名・module の互換 shim はない。
+以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。これらの過去の改名対象には旧名・module の互換 shim はない。
+
+[#1301](https://github.com/otolab/agents-ensemble/pull/1301) で、具体履歴と Flow 観測、Release・Stopped・Replay の限定検査を [`Flow/ObservedHistory.lean`](Flow/ObservedHistory.lean) と同じディレクトリの3本の Checks に一体移設した。公開宣言名を保つため namespace は `Bridges.ObservedHistory` のまま、旧 `Bridges.ObservedHistory*` の4 module は新 module を import する shim として残している。任意 Flow 状態の `frozen_blocks_other_report` と replay の有限検査も一体保持し、一般定理の上部への切り出しは未実施。
 
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 

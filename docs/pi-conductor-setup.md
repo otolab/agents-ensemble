@@ -425,9 +425,20 @@ API key credential を Pi の保存 credential として登録する従来の方
 
 user `auth.json` の credential は CLI が生成・更新するものを使うのが基本です。project resource、`settings.json`、`models.json` に秘密値を置く場合もリポジトリへ commit せず、`.ensemble/` の ignore 方針とアクセス権を確認してください。
 
+### 毎回 command を実行したい場合の置き場所
+
+有効期限付きのトークン（LiteLLM の期限付き key など）を取得する `!command` は、`models.json`（または settings）の `apiKey` に書き、user `auth.json` には書きません。どちらに置いても設定としては同じに見えますが、command を実行するタイミングが違い、それが動作の違いになります。
+
+- `models.json` / settings の `apiKey`: request のセットアップごとに実行されます。Pi の provider 設定の resolver は結果をキャッシュしないため、トークンが失効しても次の request で取り直されます。
+- user `auth.json` の `key`: conductor の構築時に一度実行され、Pi がその結果をプロセス内に保持します。TTL はなく、`/reconnect` でも再実行されません。トークンが失効すると、ensemble を再起動するまで同じ値を送り続け、provider は 401 を返します。
+
+user `auth.json` に同じ provider の credential が残っていると、そちらが `models.json` / settings の `apiKey` より優先されます。このとき `models.json` 側の command は一度も実行されません。`models.json` に移すときは、user `auth.json` から該当 provider の entry を消してください。command が実際に実行されているかは、command 自身にログを出させると確認できます。
+
+project `auth.json` の command は request 時に解決され、キャッシュされません（上の表を参照）。
+
 ### `!command` とトークン取得の連続実行（LiteLLM / gcloud 等）
 
-Pi conductor は `settings.json` / `models.json` の実効 `apiKey` の `!command` を **LLM リクエストのセットアップ時**に解決します。user `auth.json` の command は異なり、上記のとおり構築時に実行され、Pi が結果を保持し得ます。1 回の `conductor.send` の中でもツール往復により **同じコマンドが短時間に複数回**走ることがあります。`gcloud auth print-identity-token` のように **トークン発行 API に触れるコマンド**を直に `!` すると、OAuth 側のレート制限や一時的な失敗の原因になり得ます（[Issue #432](https://github.com/otolab/agents-ensemble/issues/432)）。
+Pi conductor は `settings.json` / `models.json` の実効 `apiKey` の `!command` を **LLM リクエストのセットアップ時**に解決します。user `auth.json` の command は異なり、上記のとおり構築時に実行され、Pi が結果を保持します。1 回の `conductor.send` の中でもツール往復により **同じコマンドが短時間に複数回**走ることがあります。`gcloud auth print-identity-token` のように **トークン発行 API に触れるコマンド**を直に `!` すると、OAuth 側のレート制限や一時的な失敗の原因になり得ます（[Issue #432](https://github.com/otolab/agents-ensemble/issues/432)）。
 
 **ensemble harness は `!command` の自動ラップや TTL 設定を持ちません**（[ADR 0028](adr/0028-authentication-delegation-and-ensemble-auth.md) の移譲モデルのまま）。代わりに、**キャッシュ付きの認証ヘルパースクリプト**を `models.json` から呼び出してください。Codex worker の `[model_providers.*.auth]` + `refresh_interval_ms` と同型で、models.json の command が実効 source なら request 時にスクリプトを起動し、キャッシュ hit 時は内側の gcloud を実行しない運用です。
 
