@@ -211,7 +211,7 @@ Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow �
 
 ### Bridges の現行資産（中間と混在物）
 
-以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](Bridges/PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。これらの旧名・module の互換 shim はない。一方、#1299 の ObservedHistory 4本は旧 `Bridges.ObservedHistory*` module を import shim として残している。
+以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](Bridges/PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。これらの旧名・module の互換 shim はない。一方、#1299 の ObservedHistory 4本と ConductorDispatchLifecycle 2本は旧 `Bridges.*` module を import shim として残している。
 
 | ファイル | 役割 | Issue |
 |---|---|---|
@@ -224,7 +224,8 @@ Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow �
 | `Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | 明示入力による Flow 比較と旧 snapshot 純粋候補。正規実行や外部成功ではない | #1127 |
 | `Bridges/Conductor{Availability,Stop}ComparisonChecks.lean` | 正規値を渡す比較候補の保持と固定例 | #1127 |
 | `Bridges/ConductorComparisonAxioms.lean` | 比較・正規局所定理の公理監査。通常 import はしない | #1127 |
-| `Bridges/{ConductorDispatchLifecycle,ConductorQueue,OperatorDispatch}.lean` と各 `Checks` | 下部の局所判断を使う限定実行モデルと検査 | #1130 |
+| `Packages/core/formal/ConductorExecution.lean` / `ConductorExecutionChecks.lean` | lifecycle・決済の限定モデルと有限検査。公開 namespace は `Bridges.ConductorDispatchLifecycle`、旧2 module は import shim。queue は未移設 | #1130 #1299 |
+| `Bridges/{ConductorQueue,OperatorDispatch}.lean` と各 `Checks` | 下部の局所判断を使う限定実行モデルと検査 | #1130 |
 | `Bridges/{Composition,CompositionChecks,ConcreteTrace,RecoveryProjection}.lean` | 主体の合成・具体実行と射影・限定検査 | #1130 |
 | `Bridges/Flow/ObservedHistory.lean` と `ObservedHistory{Release,Stopped,Replay}Checks.lean` | 具体履歴・Flow 観測と保持・retry の限定検査を一体保持。公開名を守るため namespace は `Bridges.ObservedHistory` のまま。旧 `Bridges/ObservedHistory*.lean` は import shim | #1130 #1299 |
 | `Bridges/ObservedLoss.lean` | 履歴に付随する停止の固定例・有限探索 | #1130 |

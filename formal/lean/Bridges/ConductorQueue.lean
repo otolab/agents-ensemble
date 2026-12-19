@@ -1,4 +1,4 @@
-import Bridges.ConductorDispatchLifecycle
+import core.formal.ConductorExecution
 import «core».formal.conductor.«transition-core».Selection
 
 /-!
