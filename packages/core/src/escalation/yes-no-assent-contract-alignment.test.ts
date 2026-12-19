@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseChoiceSelection, parseYesNoAssent } from './index.js';
 
 // コード読解で版1bの未モデル化から広げた部分。Lean の ContractChecks と並記。
-// 語彙・正規化について残っている不一致の裁定や全域の一致は示さない。
+// 現行挙動を記録するもので、理想の仕様の裁定や全域の一致を示さない。
 describe('choice priority and number', () => {
   it('prefers an id over a conflicting one-based position', () => {
     const result = parseChoiceSelection('2', [
@@ -44,7 +44,7 @@ describe('choice priority and number', () => {
   });
 });
 
-describe('observed disagreements pending adjudication', () => {
+describe('observed behavior requiring design review', () => {
   // TS の現状を記録するだけで、これが正しいという裁定ではない。
   it('observes a denial in a mixed assent phrase', () => {
     expect(parseYesNoAssent('了解ですが拒否します')).toBe('no');

@@ -24,9 +24,25 @@ def choices : List Choice :=
 #guard interpretAssent "YES。" == .known .yes
 #guard interpretAssent "👍" == .unmodeled
 
--- TS の観測と異なる版1bの結果。裁定前に差を消さない。
-#guard interpretAssent "了解ですが拒否します" == .known .yes
-#guard interpretChoice "" [⟨"", "x"⟩] == .known (some "")
+-- 差の記録は 58db1af5 と Issue #1311 に残す。現行挙動であり理想の裁定ではない。
+#guard interpretAssent "了解待ち" == .known .unclear
+#guard interpretAssent "了解ですが拒否します" == .known .no
+#guard interpretAssent "no more" == .known .unclear
+#guard interpretAssent "okay" == .known .yes
+#guard interpretAssent "は。い" == .known .yes
+#guard interpretAssent "は・い" == .known .yes
+#guard interpretAssent "ＹＥＳ" == .known .yes
+#guard interpretChoice "AB" [⟨"A-B", "x"⟩] == .known (some "A-B")
+#guard interpretChoice "" [⟨"", "x"⟩] == .known none
+#guard interpretChoice "A-B" [⟨"AB", "x"⟩] == .known (some "AB")
+#guard interpretChoice "A B" [⟨"AB", "x"⟩] == .known (some "AB")
+#guard interpretChoice "が" [⟨"が", "x"⟩] == .known (some "が")
+#guard interpretChoice "-2" [⟨"A", "x"⟩, ⟨"B", "y"⟩] == .known (some "B")
+#guard interpretChoice "ｶﾞ" [⟨"ガ", "x"⟩] == .known (some "ガ")
+#guard interpretChoice "①" [⟨"1", "x"⟩] == .known (some "1")
+-- その他の半角かな・未対応の結合は非選択や不明ではなく未モデル化。
+#guard interpretChoice "ｻﾞ" [⟨"ザ", "x"⟩] == .unmodeled
+#guard interpretAssent "か゚" == .unmodeled
 
 -- コード読解で広げた優先順位・無効番号。TS 側は
 -- `yes-no-assent-contract-alignment.test.ts / choice priority and number` と並記。

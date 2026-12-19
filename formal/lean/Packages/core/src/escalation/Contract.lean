@@ -1,4 +1,4 @@
-/-! # 回答解釈の下部：テスト由来の版 1b
+/-! # 回答解釈の下部：テスト由来の初版から現行挙動へ
 
 対象は `packages/core/src/escalation/index.ts` が再 export する
 `parseYesNoAssent` と `parseChoiceSelection`。生の回答文字列と選択肢から、
@@ -6,21 +6,20 @@
 配送、環境変数、permission の最終決定、UI、永続化、同じ barrel の他の
 export はモデル化しない。
 
-このモデルはテスト由来の版 1b を出発点とする。有限例は一般化を証明せず、
-テストの期待値も正解とは決めない。版 1a は文字列の解釈を外部 `clues` に
-渡していたため、生入力と結果を直接比べられなかった。版 1b は同じ一本の
-モデルを改め、語彙・正規化・照合を内部で計算した。その後、実装のコード読解を
-根拠に、選択方式の優先順位と番号の部分を未モデル化の範囲から広げた。
+このモデルはテスト由来の版 1b を出発点とする。版 1a は解釈を外部 `clues`
+に渡していたため生入力と結果を比較できず、版 1b で同じ一本を改めた。
+その後コードを読み、未モデル化だった選択方式の優先順位を広げた。
+版 1b の既知の不一致をテストで失敗として示した後、オペレータの指示に従い、
+今回の書き起こしでは現行の TS の振る舞いを記述する。これは理想の仕様としての
+是認や A/B の裁定ではない（Issue #1311 `issuecomment-7863529653`）。
 
-比較可能な入力は、印字可能な ASCII と日本語のひらがな・カタカナ・漢字の
-限定範囲（U+3040–30FF、U+4E00–9FFF）と句点 `。` でできた文字列である。これはモデルの
-明示的な入力制約であって、TS が他の文字を受け付けないという意味ではない。
-空白の除去、ASCII 小文字化、末尾の句点除去、および下記の語彙・照合規則は
-テスト例を超える仮説であり、Unicode の完全な再現を意図しない。
-範囲外の文字は `unmodeled` とし、TS の `unclear` や `undefined` と区別する。
-版 1b の語彙・正規化と実装には未裁定の不一致があるため、静的対応は限定的。
-差と具体例は Issue #1311 の `issuecomment-7863269492` に変更前の記録を置いた。
-その裁定に先立って、語彙や正規化を TS に合わせて差を消してはいない。
+正規化は ASCII、日本語の一部、全角 ASCII、丸数字 1–20、半角カ行と対応する
+濁点・半濁点などに限る。対応していない NFKC、結合文字、Unicode property、
+JS の孤立サロゲートは `unmodeled`。TS の `unclear` や `undefined` と区別する。
+対象範囲の詳しい条件は `compatibilityChars` と `composeKana` に記す。配列は通常の
+密な配列を Lean の `List` で表す。疎配列・prototype・追加プロパティは未モデル化。
+一般の Unicode / JS 数値の全域一致、入力制約の最終的な承認、テストの有効性は
+未確認である。残す設計上の問いは `Bridges/EscalationAnswer.md` に記録する。
 
 上部には permission stall の流れ（`Ensemble/Flow/Properties.lean`）があるが、
 このモデルと回答解釈の対応・置き換えは確認していない。
@@ -36,13 +35,14 @@ export はモデル化しない。
 各分岐への到達・実装全域の一致は未検証である。
 
 - **肯定・否定・不明**: 公開 `parseYesNoAssent` ↔ `interpretAssent`、
-  `normalize`、`positive`、`negative`。`parseYesNoAssent / parses %j as %s` は
+  `normalize`、`affirmativeWords`、`negativeWords`、`affirmativeForm` 等。
+  `parseYesNoAssent / parses %j as %s` は
   肯定 6 件（`y`、`Yes`、`OK.`、`okです。`、`はい`、`了解しました`）、
   否定 5 件（`n`、`Nope`、`no thanks`、`いいえ`、`許可しません`）、不明 3 件
   （`maybe`、`I will think about it`、`どちらとも言えません`）について、
   それぞれ期待結果との `toBe` を行う。入力全般での分類や正規化は検査して
   いない。TS の `normalizeAnswer` と `parseYesNoAssent` の語彙集合・否定句の
-  部分一致・接頭辞・接尾辞が対応先だが、Lean の規則とは異なる。
+  部分一致・接頭辞・接尾辞に対応する。正規化は限定範囲であり全域一致は未検証。
 - **選択 ID の取得**: 公開 `parseChoiceSelection` ↔ `interpretChoice`、
   `matchingPositions`、`numberPosition`、`resolveMatches`。`parseChoiceSelection /
   resolves %j to %s` は、固定の A/Ship now・B/Wait for review・C/Cancel の
@@ -50,25 +50,26 @@ export はモデル化しない。
   `B` を `toBe` で確認する。結果が同じ B なので、実際に通った内部方式や
   異なる選択肢への一般性はそれだけでは分からない。TS は
   `parseChoiceSelection` の ID、ラベル、数字の順で照合する。Lean の
-  `resolveMatches` はその優先順位をモデル化するが、正規化には差が残る。
+  `resolveMatches` はその優先順位をモデル化するが、正規化は部分的である。
 - **不一致**: 公開 `parseChoiceSelection` ↔ `interpretChoice`、`resolveMatches`。
   上記 `resolves %j to %s` は、同じ 3 選択肢と `unknown` に対して `undefined`
   を `toBe` で確認する。この 1 例だけでは任意の不一致に対する性質も、内部で
   不一致として判定されたかも分からない。TS の `parseChoiceSelection` は
-  全方式が不一致なら `undefined` を返すが、Lean の正規化は一致しない。
+  全方式が不一致なら `undefined` を返す。正規化が未対応のとき Lean は
+  選択なしではなく `unmodeled` とする。
 - **曖昧なラベル**: 公開 `parseChoiceSelection` ↔ `matchingPositions` と
   `resolveMatches`。`parseChoiceSelection / does not guess when multiple options
   share a label` は、A と B のラベルがともに `Keep` の選択肢に回答 `Keep` を
   与え、戻り値が `undefined` であることだけを確認する。他の回答・組合せや
   優先順位は検査していない。TS の `parseChoiceSelection` は ID の照合後に
   ラベルを照合し、複数一致なら `undefined`。Lean の `resolveMatches` は
-  これに対応するが、ラベルを比較する正規化には差が残る。
+  これに対応するが、ラベルを比較する正規化は部分的である。
 - **曖昧な ID**: 公開 `parseChoiceSelection` ↔ `normalize`、`matchingPositions`、
   `resolveMatches`。`parseChoiceSelection / does not guess when normalized option
   ids are ambiguous` は、ID が `A` と `a.` の 2 選択肢に回答 `A` を与え、
   `undefined` を確認する。正規化自体は観測しておらず、別の処理による同じ
   結果も排除していない。TS の `parseChoiceSelection` は ID の複数一致で
-  `undefined` を返す。`normalizeAnswer` と Lean の `normalize` は同一ではない。
+  `undefined` を返す。`normalizeAnswer` と Lean の `normalize` の全域一致は未検証。
 
 コード読解で追加した比較例は `packages/core/src/escalation/` の
 `yes-no-assent-contract-alignment.test.ts`（describe `choice priority and number`）
@@ -88,6 +89,14 @@ export はモデル化しない。
 - `does not select an invalid number %s` は選択肢に該当する ID とラベルがない
   `0`、`01`、`4` を `undefined` と assert。TS の番号正規表現と配列参照 ↔
   `numberPosition` / `resolveMatches`。各分岐に実際に到達したかの計測はない。
+
+`yes-no-assent-test-first-differences.test.ts / observed behavior for test-first
+ differences` は、版1bの期待から現行挙動へ更新した12例と、旧版で未モデル化の
+ `ＹＥＳ`・`ｶﾞ`・`①` の3例を assert する。混在回答の否定は TS の否定句
+ 部分一致 ↔ `containsAny` / `interpretAssent`、空回答は TS の空文字拒否 ↔
+ `interpretChoice`、記号・空白と日本語の正規化は TS `normalizeAnswer` ↔
+ `compatibilityChars` / `composeKana` / `normalize` に対応する。実行時に各分岐を
+ 通ったかは計測していない。現行結果は理想の仕様の承認ではない。
 
 `ContractChecks.lean` は生入力によるモデル内の有限例で、対応する例は TS 側にも
 ある。両方の実行は有限例の比較であり、全域の一致やテスト自体の有効性を
@@ -112,59 +121,121 @@ structure Choice where
   label : String
   deriving DecidableEq, BEq, Repr
 
-/-- 限定した文字範囲。変換できない文字を黙って通常の不一致にしない。 -/
-def supportedChar (c : Char) : Bool :=
-  let n := c.toNat
-  (n >= 32 && n <= 126) || c == '。' || (n >= 0x3040 && n <= 0x30ff) ||
-    (n >= 0x4e00 && n <= 0x9fff)
-
 /--
-比較用の仮説的な正規化。印字可能 ASCII と限定した日本語文字・句点だけを受け、
-前後の ASCII 空白、末尾の `.`・`。` を除き、ASCII 英字を小文字にする。
-根拠は `parseYesNoAssent / parses %j as %s` の `Yes`、`OK.`、`okです。` と
-`parseChoiceSelection / resolves %j to %s` のラベル例、曖昧 ID の例である。
-空白除去や複数句点への一般化を含め、正規化規則自体はテストで証明されない。
+部分的な NFKC の文字変換。ASCII 印字文字・ASCII 空白、句点、日本語の
+U+3040–30FF・U+4E00–9FFF のうち単独で NFKC 変換を要しない文字、全角 ASCII、
+丸数字 1–20、半角カ行と半角濁点を扱う。日本語の互換文字 `゛゜ゟヿ` や
+その他の文字は未対応。組み合わせの正規化は `composeKana` が扱う。
+根拠は TS `normalizeAnswer` と今回の現行挙動テストで、全 Unicode の実装ではない。
 -/
-def normalize (s : String) : Option String :=
-  if s.toList.all supportedChar then
-    let trimmed := s.trimAscii.toString
-    let withoutStops := String.ofList <|
-      (trimmed.toList.reverse.dropWhile (fun c => c == '.' || c == '。')).reverse
-    some <| String.ofList <| withoutStops.trimAscii.toString.toList.map
-      (fun c => if c.toNat < 128 then c.toLower else c)
+def compatibilityChars (c : Char) : Option (List Char) :=
+  let n := c.toNat
+  if n >= 0xff01 && n <= 0xff5e then some [Char.ofNat (n - 0xfee0)]
+  else if n >= 0x2460 && n <= 0x2473 then some (toString (n - 0x245f)).toList
+  else if n >= 0xff76 && n <= 0xff7a then some [Char.ofNat (0x30ab + 2 * (n - 0xff76))]
+  else if n == 0xff9e then some ['゙']
+  else if n == 0xff9f then some ['゚']
+  else if (n >= 32 && n <= 126) || (n >= 9 && n <= 13) || c == '。' ||
+      ((n >= 0x3040 && n <= 0x30ff) && !(['゛', '゜', 'ゟ', 'ヿ'].contains c)) ||
+      (n >= 0x4e00 && n <= 0x9fff) then some [c]
   else none
 
-/--
-肯定の語彙と接頭辞の仮説。根拠は `parseYesNoAssent / parses %j as %s` の
-6 肯定例。`了解` で始まる文字列への拡張などは有限例からの一般化である。
--/
-def positive (s : String) : Bool :=
-  s == "y" || s == "yes" || s == "ok" || s == "はい" ||
-    s.startsWith "了解" || s.startsWith "okです"
+/-- 全文字が対応済みの場合だけ、部分的な互換文字変換を連結する。 -/
+def compatibilityString : List Char → Option (List Char)
+  | [] => some []
+  | c :: rest => do
+      let head ← compatibilityChars c
+      let tail ← compatibilityString rest
+      pure (head ++ tail)
 
 /--
-否定の語彙と接頭辞の仮説。根拠は同テストの 5 否定例。`no ` や
-`許可しません` で始まる文字列への拡張は有限例からの一般化である。
+対応するかなと結合濁点・半濁点を合成する。未対応の組合せは推測しない。
+TS の NFKC と、`か` + U+3099 / `ｶﾞ` の今回の現行挙動テストに対応する。
 -/
-def negative (s : String) : Bool :=
-  s == "n" || s == "no" || s == "nope" || s == "いいえ" ||
-    s.startsWith "no " || s.startsWith "許可しません"
+def kanaPair (base mark : Char) : Option Char :=
+  let (bases, composed) :=
+    if mark == '゙' then
+      ("かきくけこさしすせそたちつてとはひふへほうカキクケコサシスセソタチツテトハヒフヘホウ",
+       "がぎぐげござじずぜぞだぢづでどばびぶべぼゔガギグゲゴザジズゼゾダヂヅデドバビブベボヴ")
+    else if mark == '゚' then ("はひふへほハヒフヘホ", "ぱぴぷぺぽパピプペポ")
+    else ("", "")
+  match bases.toList.findIdx? (fun c => c == base) with
+  | none => none
+  | some index => composed.toList[index]?
+
+/-- 結合濁点・半濁点を直前のかなと合成し、対応できない場合は未モデル化とする。 -/
+def composeKana : List Char → Option (List Char)
+  | [] => some []
+  | [c] => if c == '゙' || c == '゚' then none else some [c]
+  | c :: next :: rest =>
+    if c == '゙' || c == '゚' then none
+    else if next == '゙' || next == '゚' then do
+      let combined ← kanaPair c next
+      let tail ← composeKana rest
+      pure (combined :: tail)
+    else do
+      let tail ← composeKana (next :: rest)
+      pure (c :: tail)
 
 /--
-正規化後、肯定または否定の語彙に該当すればその結果を返し、いずれにも
-該当しない文字列を `unclear` とする仮説。根拠は同テストの肯定 6 例、
-否定 5 例、不明 3 例。文字範囲外や両方の語彙に該当する場合は未モデル化。
-未知の語をすべて `unclear` とすることはテストで証明されていない。
+対応範囲の文字列を部分的に NFKC 変換し、ASCII 英字を小文字にする。
+TS が削除する ASCII 空白・記号と `。`・`゠`・`・` は位置を問わず除去する。
+TS `normalizeAnswer` と現行挙動の有限テストが根拠であり、全 Unicode への
+同値は主張しない。対応不能な文字や結合は `none` にする。
+-/
+def normalize (s : String) : Option String := do
+  let chars ← compatibilityString s.toList
+  let composed ← composeKana chars
+  let kept := composed.filter (fun c =>
+    if c.toNat < 128 then c.isAlphanum else c != '。' && c != '゠' && c != '・')
+  pure <| String.ofList <| kept.map (fun c => if c.toNat < 128 then c.toLower else c)
+
+/-- 肯定語彙。テストの肯定例に加え、TS の `AFFIRMATIVE_ANSWERS` を根拠とする。 -/
+def affirmativeWords : List String :=
+  ["y", "yes", "yeah", "yep", "yup", "sure", "certainly", "absolutely", "correct", "true", "1",
+   "ok", "okay", "yesplease", "okplease", "okayplease", "はい", "ええ", "うん", "そう", "そうです",
+   "いいです", "いいですよ", "いいよ", "大丈夫", "大丈夫です", "問題ない", "問題ありません", "了解",
+   "了解です", "了解しました", "承知", "承知しました", "お願いします", "許可", "許可します", "許可して",
+   "進めて", "進めてください", "賛成", "賛成です", "可", "可能", "承認", "承認します", "オーケー"]
+
+/-- 否定語彙。テストの否定例に加え、TS の `NEGATIVE_ANSWERS` を根拠とする。 -/
+def negativeWords : List String :=
+  ["n", "no", "nope", "nah", "negative", "false", "0", "cancel", "deny", "dont", "notokay", "notok",
+   "nothanks", "いいえ", "いや", "いやです", "だめ", "駄目", "ダメ", "だめです", "許可しない",
+   "許可できない", "許可しません", "拒否", "拒否します", "不可", "やめて", "やめます", "中止", "中止します"]
+
+/-- 指定した語のいずれかが文字列のどこかにあるか。TS の否定語句の部分一致に対応。 -/
+def containsAny (s : String) (words : List String) : Bool :=
+  words.any (fun word => (s.splitOn word).length > 1)
+
+/-- 指定した接頭辞のいずれかに当たるか。TS の日本語否定接頭辞に対応。 -/
+def startsAny (s : String) (words : List String) : Bool :=
+  words.any (fun word => s.startsWith word)
+
+/-- 肯定の語と接尾辞の組。TS の日本語・英語の肯定表現に対応する。 -/
+def affirmativeForm (s : String) : Bool :=
+  let japanese := ["はい", "ええ", "うん"]
+  let english := ["yes", "yeah", "yep", "yup", "sure", "certainly", "absolutely", "correct", "true", "ok", "okay"]
+  let jaSuffix := ["", "です", "お願いします", "でお願いします", "進めてください", "許可します"]
+  let enSuffix := ["please", "thanks", "です", "ですよ", "だよ", "お願いします"]
+  japanese.any (fun stem => jaSuffix.any (fun suffix => s == stem ++ suffix)) ||
+    english.any (fun stem => enSuffix.any (fun suffix => s == stem ++ suffix))
+
+/--
+現行の assent を表す。強い否定語句、肯定語彙、否定接頭辞、肯定の語形の順に
+判断し、いずれも該当しなければ `unclear`。TS `parseYesNoAssent` の静的読解と
+既存テスト・今回の現行挙動テストが根拠である。これは運用上の理想の是認ではない。
+正規化できない入力は未モデル化である。
 -/
 def interpretAssent (answer : String) : PartialResult Assent :=
   match normalize answer with
   | none => .unmodeled
   | some text =>
-    match positive text, negative text with
-    | true, false => .known .yes
-    | false, true => .known .no
-    | false, false => .known .unclear
-    | true, true => .unmodeled
+    if negativeWords.contains text || containsAny text ["許可しません", "許可できません", "拒否します", "やめます", "中止します"] then .known .no
+    else if affirmativeWords.contains text then .known .yes
+    else if startsAny text ["いいえ", "いや", "だめ", "駄目", "ダメ", "許可しない", "許可しません", "許可できない", "拒否", "不可", "やめて", "中止"] then .known .no
+    else if affirmativeForm text then .known .yes
+    else .known .unclear
 
 /--
 正規化済みの回答と ID またはラベルが一致する、0 始まりの位置を集める。
@@ -181,7 +252,7 @@ def matchingPositions (answer : String) (choices : List Choice) (byId : Bool) : 
 範囲内なら位置を返し、0・先頭ゼロ・範囲外・数字でない回答は番号として
 一致しない。根拠は `resolves %j to %s` の `2` → `B` と、TS の
 `parseChoiceSelection` の正規表現・配列参照。番号以外の優先方式による
-一致は、この関数が返す前に判定する。正規化や JS 数値表現の全域対応は未検証。
+一致は、結果を選ぶ際に番号より優先する。正規化や JS 数値表現の全域対応は未検証。
 -/
 def numberPosition (answer : String) (count : Nat) : List Nat :=
   match answer.toNat? with
@@ -211,14 +282,15 @@ def resolveMatches (choices : List Choice) (ids numbers labels : List Nat) :
 生の回答と選択肢を正規化し、ID・1 始まり番号・ラベルの一致を解釈する。
 根拠は `parseChoiceSelection / resolves %j to %s` と曖昧ラベル・曖昧 ID の
 各テストと TS の `parseChoiceSelection`。優先順位と番号の規則はコード読解を
-根拠とし、既存テストだけからは言えない。正規化・語彙の食い違いは未裁定。
-対応不能な文字は未モデル化とし、空入力などの既知の差は裁定前に直さない。
+根拠とし、既存テストだけからは言えない。対応不能な文字は未モデル化とする。
+空入力の現行挙動を表すが、それが設計上望ましいという裁定ではない。
 -/
 def interpretChoice (answer : String) (choices : List Choice) : PartialResult (Option String) :=
   match normalize answer with
   | none => .unmodeled
   | some text =>
-    if choices.all (fun c => (normalize c.id).isSome && (normalize c.label).isSome) then
+    if text == "" then .known none
+    else if choices.all (fun c => (normalize c.id).isSome && (normalize c.label).isSome) then
       resolveMatches choices (matchingPositions text choices true)
         (numberPosition text choices.length) (matchingPositions text choices false)
     else .unmodeled
