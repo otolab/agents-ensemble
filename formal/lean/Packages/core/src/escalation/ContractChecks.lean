@@ -20,10 +20,23 @@ def choices : List Choice :=
 #guard interpretChoice "Keep" [⟨"A", "Keep"⟩, ⟨"B", "Keep"⟩] == .known none
 #guard interpretChoice "A" [⟨"A", "Ship now"⟩, ⟨"a.", "Ship later"⟩] == .known none
 
--- モデルの仮説・未モデル化を調べる例。対応する既存 TS テストはない。
+-- 版1bの仮説・未モデル化を調べる例。対応する既存 TS テストはない。
 #guard interpretAssent "YES。" == .known .yes
 #guard interpretAssent "👍" == .unmodeled
-#guard interpretChoice "0" choices == .unmodeled
-#guard interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] == .unmodeled
+
+-- TS の観測と異なる版1bの結果。裁定前に差を消さない。
+#guard interpretAssent "了解ですが拒否します" == .known .yes
+#guard interpretChoice "" [⟨"", "x"⟩] == .known (some "")
+
+-- コード読解で広げた優先順位・無効番号。TS 側は
+-- `yes-no-assent-contract-alignment.test.ts / choice priority and number` と並記。
+#guard interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] == .known (some "2")
+#guard interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] != .known (some "B")
+#guard interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "second"⟩] == .known (some "A")
+#guard interpretChoice "a" [⟨"A", "a"⟩, ⟨"a.", "other"⟩] == .known none
+#guard interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "2"⟩] == .known none
+#guard interpretChoice "0" choices == .known none
+#guard interpretChoice "01" choices == .known none
+#guard interpretChoice "4" choices == .known none
 
 end EscalationAnswerContractChecks
