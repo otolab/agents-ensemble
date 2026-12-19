@@ -1,4 +1,4 @@
-import Bridges.ConductorDispatchLifecycle
+import core.formal.ConductorExecution
 import «operator-agent».src.dispatch.«hold-transition-core».Contract
 import «operator-agent».src.watch.«ack-transition-core».Contract
 import «operator-agent».src.dispatch.«selection-transition-core».Contract

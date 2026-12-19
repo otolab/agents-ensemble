@@ -4,7 +4,7 @@ import Bridges.NoBatchReconnectComparison
 import Bridges.RetryBudget.ComparisonChecks
 import Bridges.DispatchRecovery.ComparisonChecks
 import Bridges.PiAgentChecks
-import Bridges.ConductorDispatchLifecycleChecks
+import core.formal.ConductorExecutionChecks
 import Bridges.ConductorQueueChecks
 import Bridges.OperatorDispatchChecks
 import Bridges.CompositionChecks
