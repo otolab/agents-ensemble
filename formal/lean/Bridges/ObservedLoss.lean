@@ -1,4 +1,4 @@
-import Bridges.ObservedHistory
+import Bridges.Flow.ObservedHistory
 import Bridges.ConcreteTrace
 
 /-! # commit 後停止の観測履歴
