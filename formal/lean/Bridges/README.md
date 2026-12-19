@@ -1,4 +1,4 @@
-# Bridges：置換・接続と現行資産
+# Bridges：上部と下部の置換・接続
 
 [Lean の入口](../README.md) · [三層の方法論](../../../docs/contract-layers.md)
 
