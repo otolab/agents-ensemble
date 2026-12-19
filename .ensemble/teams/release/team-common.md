@@ -13,7 +13,7 @@ conductor は進行と判断を担い、assistant はコマンドの実行と確
 1. 最新の origin/main ブランチから worktree を作成
 2. 次に作る release 番号を決める
   - changeset の上げ幅を確かめ内容をリストアップ
-  - オペレータに提示してと相談して次のバージョンを決定
+  - オペレータに提示して相談し、次のバージョンを決定する
   - 要望があれば調整する（例: changeset 内の minor を patch に下げる）
 3. `release/X.Y.Z` ブランチを作って push する
 4. Version Update ワークフローの完了と、Release PR の作成を確かめる
