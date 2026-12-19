@@ -6,7 +6,7 @@ import Bridges.DispatchRecovery.ComparisonChecks
 import Bridges.PiAgentChecks
 import core.formal.ConductorExecutionChecks
 import core.formal.ConductorQueueChecks
-import Bridges.OperatorDispatchChecks
+import «operator-agent».formal.OperatorDispatchChecks
 import Bridges.CompositionChecks
 import Bridges.RecoveryProjection
 import Bridges.StoppedRecovery

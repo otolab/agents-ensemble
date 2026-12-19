@@ -21,7 +21,9 @@
 
 [core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean) と [ConductorExecutionChecks.lean](core/formal/ConductorExecutionChecks.lean) は lifecycle・決済の限定モデルと有限検査を保持する。旧 `Bridges.ConductorDispatchLifecycle` namespace と旧 module import は互換性のため維持している。queue とその有限検査は、これに依存する別 module [ConductorQueue.lean](core/formal/ConductorQueue.lean) / [ConductorQueueChecks.lean](core/formal/ConductorQueueChecks.lean) にある。公開 namespace `Bridges.ConductorQueue` と旧 module import は維持している。これら4 module は Lake roots に追加済み。
 
-[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean)、[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean)、[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
+[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean) と [OperatorDispatchChecks.lean](operator-agent/formal/OperatorDispatchChecks.lean) は operator-agent の queue・runner の限定モデルと局所有限検査を保持する。公開 namespace `Bridges.OperatorDispatch` と旧 module import shim を維持し、新2 module を Lake roots に追加した。[対応表](../Bridges/OperatorDispatch.md)は時点付きであり、runtime 全域の適合を示さない。Flow と具体履歴に依存する [ObservedLoss](../Bridges/ObservedLoss.lean) は Bridges に一体のまま残る。
+
+[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) と [operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
 

@@ -1,5 +1,5 @@
 import Bridges.ConcreteTrace
-import Bridges.OperatorDispatch
+import «operator-agent».formal.OperatorDispatch
 
 /-! # reconnect 操作の射影と具体状態の区別
 
