@@ -1,5 +1,5 @@
 import Bridges.ConductorRestoreComparison
-import «core».src.conductor.«transition-core».formal.Recovery
+import «core».formal.conductor.«transition-core».Recovery
 
 /-! # 正規 availability / hold と純粋 before-start 候補の局所検査
 実際の外部結果・到達性・永続成功は含まない。 -/

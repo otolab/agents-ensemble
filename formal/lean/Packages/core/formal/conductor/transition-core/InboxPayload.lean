@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Base
+import «core».formal.conductor.«transition-core».Base
 
 /-! # inbox payload の純粋な構築
 

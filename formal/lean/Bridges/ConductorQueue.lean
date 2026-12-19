@@ -1,5 +1,5 @@
 import Bridges.ConductorDispatchLifecycle
-import «core».src.conductor.«transition-core».formal.Selection
+import «core».formal.conductor.«transition-core».Selection
 
 /-!
 # 現行 conductor の hold と queue

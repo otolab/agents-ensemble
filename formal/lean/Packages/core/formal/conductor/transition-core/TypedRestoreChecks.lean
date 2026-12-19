@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.TypedRestore
+import «core».formal.conductor.«transition-core».TypedRestore
 
 /-! 確認済み unknown 部分入力の有限例。runtime の保存・検証・配線ではない。 -/
 namespace ConductorTransitionContract.TypedRestoreChecks

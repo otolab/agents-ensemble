@@ -1,6 +1,6 @@
 # Bridges 資産の責務と整理先（#1277）
 
-これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。今回の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` との差に Lean・配置規約の変更はないが、conductor session / driver の resume notice 処理は変更されており、以前の TS 対応表の全行は最新コードとの同値を示さない。元のファイルは現在もその場所にある。受け皿はコメントのみで、定義・証明はまだ入っていない。
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。元のファイルは現在もその場所にある。受け皿はコメントのみで、定義・証明はまだ入っていない。
 
 上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
 
@@ -64,6 +64,6 @@ Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External
 
 ## 後続作業の境界
 
-補助 Lean の package 単位の配置規約は進行中の [#1296](https://github.com/otolab/agents-ensemble/pull/1296) が担当する。既存の `Packages/core/src/conductor/transition-core/formal/` 18本は現時点では旧位置にあり、意味保持の物理移設は [#1295](https://github.com/otolab/agents-ensemble/issues/1295) の別作業。Bridges 資産を整理するときは、その進捗と移設後の参照・依存に追従するが、18本の移設は重複担当しない。
+[#1297](https://github.com/otolab/agents-ensemble/pull/1297) が package 単位の補助 Lean 配置規約を反映し、[#1295](https://github.com/otolab/agents-ensemble/issues/1295) の18本を旧 `Packages/core/src/conductor/transition-core/formal/` から `Packages/core/formal/conductor/transition-core/` に移設した。移設後の import・roots に追従するが、Bridges の整理で18本を重複移設しない。別途開いていた [#1296](https://github.com/otolab/agents-ensemble/pull/1296) 自体のマージは、この配置規約の前提条件ではない。
 
 受け皿 PR が main に反映された後、別 Issue 一件で責務別 PR に分けて既存定義・証明・付随資料を整理する。公開名、import、Lake roots / executable、利用先、意味と既存の条件・有限 fixture を維持・検証し、必要な独立レビューを受ける。上の未決は依存と用途を示して決める。新しい上部設計や runtime 適合の証明を移設の前提にせず、#1277 自体の設計合意・未達条件も移さない。

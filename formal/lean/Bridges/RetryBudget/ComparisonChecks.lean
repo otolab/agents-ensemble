@@ -1,5 +1,5 @@
 import Ensemble.RetryBudget.Interface
-import core.src.conductor.«transition-core».formal.InboxBudgetChecks
+import core.formal.conductor.«transition-core».InboxBudgetChecks
 
 /-!
 有限の上下比較。下部と上部 event / attempt の対応は fixture の仮定であり、runtime 接続ではない。

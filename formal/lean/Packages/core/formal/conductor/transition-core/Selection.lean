@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Base
+import «core».formal.conductor.«transition-core».Base
 
 /-!
 # conductor dispatch batch 選択の局所契約

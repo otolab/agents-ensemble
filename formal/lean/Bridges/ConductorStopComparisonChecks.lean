@@ -1,5 +1,5 @@
 import Bridges.ConductorRestoreComparison
-import «core».src.conductor.«transition-core».formal.Recovery
+import «core».formal.conductor.«transition-core».Recovery
 
 /-! # 正規 batch 復旧停止と純粋候補の局所性質
 実 session の到達性や保存の真正性は示さない。 -/

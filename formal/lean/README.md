@@ -105,7 +105,7 @@
 | `Interface` → 標準ライブラリ | 上部外形。下部を import しない |
 | `Example` → `Interface` | 外形の例と条件付き帰結 |
 | `ComparisonChecks` → `Interface` | 比較する上部の条件 |
-| `ComparisonChecks` → [`Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) | 下部 fixture への層間接続 |
+| `ComparisonChecks` → [`Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean`](Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean) | 下部 fixture への層間接続 |
 
 この表は RetryBudget の直接依存に限る。上部内部の木と層間接続は区別し、Packages への参照自体を上部内部の階層飛び越しとは数えない。全域の import・循環・複数親の検査結果ではない。
 
@@ -236,7 +236,7 @@ Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow �
 
 | モジュール | 役割 | Issue |
 |---|---|---|
-| `core/src/conductor/transition-core/` | conductor の遷移コア。`formal/TypedRestore.lean` は部分復元の組立候補、`formal/TypedRestoreChecks.lean` は下部局所有限検査。対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks` | #955 #956 #1030 |
+| `core/src/conductor/transition-core/` | conductor の遷移コア。補助の `core/formal/conductor/transition-core/TypedRestore.lean` は部分復元の組立候補、`TypedRestoreChecks.lean` は下部局所有限検査。対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks` | #955 #956 #1030 |
 | `operator-agent/src/thread-storage/` | 実装前のスレッド保存と投稿 ID・ref の仮の責務パス。TS の配置は未決 | #1205 #1220 |
 | `operator-agent/src/watch/ack-transition-core/` | watch ack 1 回分 | #901 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 会話と手動 report の hold gate | #901 |

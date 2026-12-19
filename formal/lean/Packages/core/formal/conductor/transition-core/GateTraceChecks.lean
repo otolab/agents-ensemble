@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-!
 # 正規 inbox gate の固定経路

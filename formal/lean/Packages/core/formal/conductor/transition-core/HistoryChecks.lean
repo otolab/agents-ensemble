@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-! 固定入力の局所検査。runtime 到達性や一般 refinement ではない。 -/
 namespace ConductorTransitionContract.HistoryChecks
