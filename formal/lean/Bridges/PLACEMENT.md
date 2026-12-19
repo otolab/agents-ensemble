@@ -18,8 +18,8 @@
 | `ConductorComparisonAxioms.lean` | 複数対象の公理監査。対象別に付随させるか独立監査にするか後続の依存確認で決める。設計本体ではない。 |
 | `ConductorDispatchLifecycle.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorExecution.lean`。lease と send / reconnect 決済の限定モデル。durable inbox や全 listener 順序は対象外。旧 module は import shim。 |
 | `ConductorDispatchLifecycleChecks.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorExecutionChecks.lean`。lifecycle に付随する有限例。全到達性ではない。旧 module は import shim。 |
-| `ConductorQueue.lean` | **未移設**: ConductorExecution 付随候補。queue、hold、選択・lease のコード対応部分。具体的な配置は後続で確認する。 |
-| `ConductorQueueChecks.lean` | **未移設**: queue に付随する有限例。具体的な配置は後続で確認する。 |
+| `ConductorQueue.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorQueue.lean`。ConductorExecution に依存する queue、hold、選択・lease の限定モデル。旧 module は import shim。 |
+| `ConductorQueueChecks.lean` | **移設済み・一体保持**: `Packages/core/formal/ConductorQueueChecks.lean`。queue に付随する有限例。旧 module は import shim。 |
 | `ConductorRestoreCandidates.lean` | 旧 snapshot 由来 key/count の純粋候補。#1127 inq-12 で正規計数は決定済み、旧 writer は退役。共有道具または候補付随先を、用途と依存を確認して選ぶ。 |
 | `ConductorRestoreComparison.lean` | 純粋候補と正規状態・Flow の比較が混在。既存候補を保持し、比較先と候補自体を後続で依存に沿って整理。runtime 復元失敗の証明ではない。 |
 | `ConductorStopComparisonChecks.lean` | restore 純粋候補に付随する保持定理。候補の保持先に付随。 |
@@ -49,7 +49,7 @@
 | `RetryBudget/ComparisonChecks.lean` | 既存 `Bridges/RetryBudget/`。外部入力つき部分射影、recovery gate は未射影。 |
 | `StoppedRecovery.lean` | 具体状態の保存・固定到達例と Flow 比較が混在。`RuntimeComposition` 付随と `Bridges/Flow/` の接続に整理する案と一体保持の依存を確認。限定 Action は再起動を含まない。 |
 
-移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。ConductorExecution への queue 移設を含め、その他の群の整理は未実施である。
+移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。queue とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorQueue` を維持し、旧 module は import shim とする。queue は ConductorExecution に依存する別 module として付随し、lifecycle に合流していない。その他の群の整理は未実施である。
 
 Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External/Runtime/Pi/Observation.lean` が受け皿。採用要求は既存 `External/Runtime/AgentBoundary.lean`。Pi 1.6.1 の直接 probe は限定例で、観測の相関・完全性供給や全 trace の適合を示さない。
 

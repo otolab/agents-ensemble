@@ -19,7 +19,7 @@
 
 ## package 単位のモデルと受け皿
 
-[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean) と [ConductorExecutionChecks.lean](core/formal/ConductorExecutionChecks.lean) は lifecycle・決済の限定モデルと有限検査を保持する。旧 `Bridges.ConductorDispatchLifecycle` namespace と旧 module import は互換性のため維持している。queue とその検査は未移設。これら2 module は Lake roots に追加済み。
+[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean) と [ConductorExecutionChecks.lean](core/formal/ConductorExecutionChecks.lean) は lifecycle・決済の限定モデルと有限検査を保持する。旧 `Bridges.ConductorDispatchLifecycle` namespace と旧 module import は互換性のため維持している。queue とその有限検査は、これに依存する別 module [ConductorQueue.lean](core/formal/ConductorQueue.lean) / [ConductorQueueChecks.lean](core/formal/ConductorQueueChecks.lean) にある。公開 namespace `Bridges.ConductorQueue` と旧 module import は維持している。これら4 module は Lake roots に追加済み。
 
 [core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean)、[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean)、[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 

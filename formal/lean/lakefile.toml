@@ -39,6 +39,8 @@ srcDir = "Packages"
 roots = [
   "«core».formal.ConductorExecution",
   "«core».formal.ConductorExecutionChecks",
+  "«core».formal.ConductorQueue",
+  "«core».formal.ConductorQueueChecks",
   "«core».formal.conductor.«transition-core».Wire",
   "«core».formal.conductor.«transition-core».Base",
   "«core».formal.conductor.«transition-core».Send",
