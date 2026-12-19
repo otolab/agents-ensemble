@@ -224,6 +224,8 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 ## スレッドを介した二者の対話（#1188・#1205）
 
+#1303 の個別・全体の Thread 独立外形、基底モデルの時刻なし対象部分の具体充足と前提は [Thread/README.md](OperatorAgent/Thread/README.md) を参照。下部置換や実保存の証明ではない。
+
 #1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
 上部 [`ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md) に置く。
