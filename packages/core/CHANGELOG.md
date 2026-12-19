@@ -1,5 +1,13 @@
 # @agents-ensemble/core
 
+## 0.30.1
+
+### Patch Changes
+
+- 9233a3b: Count completed autonomous turns and gracefully close non-TUI sessions at finite limits, reporting unconfirmed stops and retained input locations without their contents.
+- f4aab61: Resume now reuses a verified Issue worktree after a branch switch or detached HEAD, retaining its files and session history. Observed resume differences are retained and attached, within bounded input limits, to a normally selected conductor input. Recovery from missing or replaced worktrees and mismatched cwd identities remains a separate limitation.
+- ad299be: `ensemble run --worktree isolated` で worker を専用 worktree に隔離できるようにします。既定の動作は変わりません。
+
 ## 0.30.0
 
 ### Minor Changes
