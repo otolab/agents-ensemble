@@ -16,7 +16,7 @@
 |---|---|
 | [`Core.lean`](Core.lean) | 旧 view の状態・event・observation と有限 / 無限実行の基盤。`Shared/BatchLedger` を使い、新 view の共通型ではない。 |
 | [`RecoveryEligibility.lean`](RecoveryEligibility.lean) / [`Properties.lean`](Properties.lean) | 回復 event・選択可能性・弱公平性の前提と、任意の遷移 relation に課す条件付き性質の文面。定義だけでは具体モデルの成立証明ではない。 |
-| [`Progress.lean`](Progress.lean) | 旧 Flow の条件付き進行定理と Nat 上の一般時相補題。公開 namespace は `Bridges.ConcreteTrace` を維持する。具体射影は [旧入口](../../Bridges/ConcreteTrace.lean) に残り、[配置表](../../Bridges/PLACEMENT.md)で区別する。 |
+| [`Progress.lean`](Progress.lean) | 旧 Flow の条件付き進行定理と Nat 上の一般時相補題。公開 namespace は `Bridges.ConcreteTrace` を維持する。具体射影は [ConcreteProjection](../../Bridges/Flow/ConcreteProjection.lean) に置き、[旧入口](../../Bridges/ConcreteTrace.lean) は import shim として両群を提供する。[配置表](../../Bridges/PLACEMENT.md)で区別する。 |
 | [`ItemObservations.lean`](ItemObservations.lean) / [`ItemObservationExamples.lean`](ItemObservationExamples.lean) / [`ItemObservationAxioms.lean`](ItemObservationAxioms.lean) | 旧 view 上の項目観測・完了記録の一段条件、例、20定理の公理出力。例は通常入口から読み、公理出力は個別実行する。 |
 | [`BatchRecovery.lean`](BatchRecovery.lean) / [`BatchRecoveryExamples.lean`](BatchRecoveryExamples.lean) / [`BatchRecoveryAxioms.lean`](BatchRecoveryAxioms.lean) | 再起動後の unknown batch の具体 relation・coverage の証明、有限例、公理出力。[BatchRecovery.md](BatchRecovery.md) は同じ ID・member の再送と unknown-only source の範囲を説明する。 |
 

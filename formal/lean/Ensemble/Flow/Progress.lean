@@ -9,7 +9,7 @@ import Ensemble.Flow.Properties
 一般時相補題 `concrete_fair_eventually_dispatched` もここに保持するが、Flow 固有ではない。
 具体モデルの射影、実 scheduler の公平性や runtime の進行保証はここに仮定しない。
 公開名の互換性のため namespace は `Bridges.ConcreteTrace` を維持する。
-具体射影の残作業と配置判断は `Bridges/PLACEMENT.md` に記す。
+具体射影の配置と判断の経緯は `Bridges/PLACEMENT.md` に記す。
 -/
 
 namespace Bridges.ConcreteTrace
