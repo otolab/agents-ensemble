@@ -6,11 +6,15 @@
 
 | 場所 | 内容 |
 |---|---|
-| [DecisionMaker.lean](DecisionMaker.lean) / [Runtime.lean](Runtime.lean) / [TargetAndEnvironment.lean](TargetAndEnvironment.lean) / [Storage.lean](Storage.lean) | 外部相手の mock と仮定の置き場 |
+| [DecisionMaker.lean](DecisionMaker.lean) / [Runtime.lean](Runtime.lean) / [TargetAndEnvironment.lean](TargetAndEnvironment.lean) / [Storage.lean](Storage.lean) | 外部相手の mock と仮定の置き場。Storage は状態型を引数とする同期保存条件の初稿と既存 Mock への変換を含む。採用は別途示す。 |
 | [Runtime/Prompt/](Runtime/Prompt/) | 成功時の記録の外形と充足例 |
 | [Runtime/AgentBoundary.lean](Runtime/AgentBoundary.lean) | 採用する Agent の prompt・abort・注入の契約と旧観測候補 |
 | [Runtime/AgentSession.lean](Runtime/AgentSession.lean) / [Checks](Runtime/AgentSessionChecks.lean) | 履歴と再開の理想モデル、定理・有限例 |
 | [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Bridges/PiAgentChecks.lean](../Bridges/PiAgentChecks.lean) | Pi の外部観測モデルと比較・例。観測モデル本体の最終所属は未決 |
+
+## 保存の外部条件（#1314）
+
+`Storage.IO` / `Laws` は投稿や既読を知らない状態全体の保存条件であり、`toMock` は既存 `Mock` の型を変えない。完了した同期成功は指定状態を確定し、既知失敗は確定状態を変えない。確定状態を返す読取りを関係として提供し、完了した読取りはその状態を返す。他の更新を含まない通常停止は状態を保ち、一回の更新途中の停止は前か指定した後のいずれかとなる。関係の提供は期限内の応答や実媒体の回収必達ではなく、途中停止のどちらかを選ぶ保証でもない。これらは**理想 IO への外部要求候補**で、人の採否・実物の適合は未確認。書込みは法則だけでは空でもよく、Thread 側に非空な有限例を置く。条件の親スロットとの接点、Thread の解釈と既決との差は [Thread/README.md](../OperatorAgent/Thread/README.md#保存既読と-external-の接点1314) を参照する。Ensemble にはこの具体条件を自動的に適用しない。
 
 ## Pi への送信（#1210）
 

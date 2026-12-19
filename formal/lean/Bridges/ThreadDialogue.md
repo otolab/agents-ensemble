@@ -73,6 +73,8 @@ hold・選択・focus・queue/batch・ack は assistant harness の責務。`Ass
 
 [`thread-storage/Contract.lean`](../Packages/operator-agent/src/thread-storage/Contract.lean) は実装前の仮の責務パスであり、対応する TS は存在せず、将来の TS 配置も決めない。下部は上部を import しない。下表は性質の局所対応で、上下の refinement、実保存や runtime の保証ではない。上部の `Content` は request 等の種別を維持し、下部の `Body` は text と不透明な metadata を持つ。下部は投稿 ID と ref を持つが、上部の識別子・各種別・属性をどう対応させるか、情報を失わない変換は未接続。
 
+#1314 の [Thread/Storage.lean](../OperatorAgent/Thread/Storage.lean) は、上部の四種の同期操作・停止・Read と外部条件を限定的に結ぶ。これは下表の下部を置換した証明ではなく、下部の五操作や `RunningRead` の外部への一般的な接続も示さない。更新途中停止・読取り提供などの理想 IO 要求候補と採否未了の境界は [Thread の説明](../OperatorAgent/Thread/README.md#保存既読と-external-の接点1314) を参照する。
+
 | 上部の性質・操作 | 下部の局所対応 | 残る境界 |
 |---|---|---|
 | `AppendOnly` | `stepKeepsPrefix` は五種の同期操作すべての一段で履歴 prefix を維持する | 局所の一段の性質。実行層が適用し、保存することは未接続。 |
