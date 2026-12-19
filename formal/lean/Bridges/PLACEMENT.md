@@ -1,0 +1,69 @@
+# Bridges 資産の責務と整理先（#1277）
+
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。今回の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` との差に Lean・配置規約の変更はないが、conductor session / driver の resume notice 処理は変更されており、以前の TS 対応表の全行は最新コードとの同値を示さない。元のファイルは現在もその場所にある。受け皿はコメントのみで、定義・証明はまだ入っていない。
+
+上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
+
+## Lean 38 本
+
+表中の元は `formal/lean/Bridges/` からの相対パス。矢印先は `formal/lean/` 相対で、既存先またはコメントだけの受け皿。後続で各宣言の依存と利用先を確認する。未決は候補と判断点を示す。
+
+| 元 | 責務・整理先／判断点 |
+|---|---|
+| `Composition.lean` | `Packages/operator-agent/formal/RuntimeComposition.lean`。二主体の `System` / `Event` / `step` は一体保持。配送・watch 到着は外部入力。全 TS 適合は未証明。 |
+| `CompositionChecks.lean` | 同 RuntimeComposition に付随するモデル局所性質・有限例。Flow 観測の応用は依存を確認し接続側に整理。 |
+| `ConcreteTrace.lean` | 一般 Flow 性質は `Ensemble/Flow/Progress.lean` や既存 `Ensemble/Flow/Properties.lean`、`RecoveryEligibility.lean`。汎用射影 `Model` / `Run` / `run_projects` は `Bridges/Flow/ConcreteProjection.lean`。逆の連続実行持上げや特定下部の置換証明ではない。一般時相補題の共有先は利用依存を確認。 |
+| `ConductorAvailabilityComparisonChecks.lean` | restore 純粋候補に付随する一般保存定理と正規状態の有限 guards。候補保持先を決めて付随させる。 |
+| `ConductorComparison.lean` | Flow の一般性質は既存 `Ensemble/Flow/Properties.lean`、汎用 filterMap 事実は既存 `Ensemble/Shared/BatchLedger.lean` と比較。StopGate の変換・比較は実依存を確認。scope なしの往復同値ではない。 |
+| `ConductorComparisonAxioms.lean` | 複数対象の公理監査。対象別に付随させるか独立監査にするか後続の依存確認で決める。設計本体ではない。 |
+| `ConductorDispatchLifecycle.lean` | `Packages/core/formal/ConductorExecution.lean`。lease と send / reconnect 決済の限定モデル。durable inbox や全 listener 順序は対象外。 |
+| `ConductorDispatchLifecycleChecks.lean` | 同 ConductorExecution に付随する有限例。全到達性ではない。 |
+| `ConductorQueue.lean` | 同 ConductorExecution。queue、hold、選択・lease のコード対応部分。 |
+| `ConductorQueueChecks.lean` | 同 ConductorExecution に付随する有限例。 |
+| `ConductorRestoreCandidates.lean` | 旧 snapshot 由来 key/count の純粋候補。#1127 inq-12 で正規計数は決定済み、旧 writer は退役。共有道具または候補付随先を、用途と依存を確認して選ぶ。 |
+| `ConductorRestoreComparison.lean` | 純粋候補と正規状態・Flow の比較が混在。既存候補を保持し、比較先と候補自体を後続で依存に沿って整理。runtime 復元失敗の証明ではない。 |
+| `ConductorStopComparisonChecks.lean` | restore 純粋候補に付随する保持定理。候補の保持先に付随。 |
+| `DelayedRetry.lean` | 限定具体例と Flow 関係の接続。`Bridges/Flow/` に付随する案を依存確認。一つの relation の tick 不変性の不成立は一般保証ではない。 |
+| `DispatchRecovery/ComparisonChecks.lean` | 既存 `Bridges/DispatchRecovery/`。下部 receipt からの durable 根拠と上部条件の部分照合。外側 lease・trigger・因果と全 gate は未接続。 |
+| `FairExecution.lean` | 限定具体モデルと Flow 射影の一体保持を含め `Bridges/Flow/` を候補に依存確認。`scheduled_dispatches` は限定関係全体、`hold_exempt_delivered` は valid 無限実行全体の条件付き性質。一 witness の公平性は前件が偽で成立。実 scheduler の公平性ではない。 |
+| `FairExecutionChecks.lean` | 抽象的対照は上部候補だが現在の具体表現への依存を整理する必要がある。TS 到達反例ではない。 |
+| `HistoryRecovery.lean` | 限定履歴・観測と回復の比較として `Bridges/Flow/` に付随する案。固定観測・限定 Action 下の非対応であり全 runtime の不可能性ではない。 |
+| `NoBatchReconnectComparison.lean` | 既存 `Bridges/DispatchRecovery/` に付随する限定列と上部比較。bootstrap・budget は外部入力。 |
+| `ObservationAudit.lean` | 停止・稼働の有限検査。StoppedRecovery の観測に付随、具体と比較の依存を確認。 |
+| `ObservedHistory.lean` | `Bridges/Flow/ObservedHistory.lean`。具体履歴と Flow 観測の限定対応。`Entry` 自体が Flow 語彙を持ち、具体側をそのまま独立抽出できるとは未確認。一体保持も認める。 |
+| `ObservedHistoryReleaseChecks.lean` | 同 ObservedHistory に付随する一般局所定理・有限探索。依存を確認。 |
+| `ObservedHistoryReplayChecks.lean` | 任意 Flow 状態の `frozen_blocks_other_report` は既存 `Ensemble/Flow/Properties.lean` 候補。具体 replay の 18,744 例は同 ObservedHistory に付随する有限検査。 |
+| `ObservedHistoryStoppedChecks.lean` | 同 ObservedHistory に付随。特定 stopped 履歴と限定 Action の列についての定理・有限例。 |
+| `ObservedLoss.lean` | `Packages/operator-agent/formal/OperatorDispatch.lean` に付随する固定例・有限探索。旧喪失反例は退役済み。 |
+| `OperatorDispatch.lean` | 同 OperatorDispatch。queue・候補・commit・runner の限定コード対応モデル。 |
+| `OperatorDispatchChecks.lean` | 同 OperatorDispatch に付随する固定 guards。 |
+| `Oracle/ComposedInboxExample.lean` | `Packages/core/formal/ConductorTrace.lean` に付随する有限 trace / JSON 道具。 |
+| `Oracle/ConductorTrace.lean` | 同 ConductorTrace に付随する JSON runner と下部・TS 有限照合。 |
+| `Oracle/InboxBudgetTrace.lean` | 同 ConductorTrace に付随する inbox budget の有限照合道具。 |
+| `Oracle/TraceIdentity.lean` | 同 ConductorTrace に付随する fixture ID 道具。injective 前件の一般補題は実テーブルの単射性を示さない。4本を1本に統合する指定ではない。 |
+| `PiAgent.lean` | `External/Runtime/Pi/Projection.lean`。`project` は旧 Q0–Q2 `View` への部分射影で `PromptSpec` そのものではない。`projectAttempt` は Pi の promise と外部入力から試行を構築し、一般適合を証明しない。 |
+| `PiAgentChecks.lean` | 外部 Pi の例は同 Projection / `External/Runtime/Pi/Observation.lean` に付随。採用仕様単独の人工例は既存 `External/Runtime/AgentBoundary.lean` に付随する案。依存を確認し分割を先取りしない。 |
+| `ReconnectExploration.lean` | 具体合成の固定探索・射影に付随。非公平な witness は TS 到達性を示さない。 |
+| `ReconnectRecoveryChecks.lean` | 具体合成の固定列に付随。turn cap / hold と解除の限定例。 |
+| `RecoveryProjection.lean` | `Bridges/Flow/` に付随する限定観測と非持上げ。停止を落とす射影の結果で、実 reconnect 成功は扱わない。 |
+| `RetryBudget/ComparisonChecks.lean` | 既存 `Bridges/RetryBudget/`。外部入力つき部分射影、recovery gate は未射影。 |
+| `StoppedRecovery.lean` | 具体状態の保存・固定到達例と Flow 比較が混在。`RuntimeComposition` 付随と `Bridges/Flow/` の接続に整理する案と一体保持の依存を確認。限定 Action は再起動を含まない。 |
+
+Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External/Runtime/Pi/Observation.lean` が受け皿。採用要求は既存 `External/Runtime/AgentBoundary.lean`。Pi 1.6.1 の直接 probe は限定例で、観測の相関・完全性供給や全 trace の適合を示さない。
+
+## 文書 5 件と歴史台帳
+
+| 元（`Bridges/` 相対） | 整理方針 |
+|---|---|
+| `Composition.md` | RuntimeComposition のモデル付随説明候補。TS 対応の時点と未検証を分ける。最新 TS の全行再検証はしていない。 |
+| `ConductorCore.md` | #1127 の移行と純粋候補の履歴を保持。現行説明に必要な部分を確認し、歴史として `historical/` に置く案。 |
+| `DispatchMigration.md` | #1130 時点の移行・検査の歴史を `historical/` に保持する案。当時の探索件数は現行結果ではない。 |
+| `OperatorDispatch.md` | OperatorDispatch のモデル付随説明候補。コード対応・外部条件を時点付きで扱う。 |
+| `ThreadDialogue.md` | OperatorAgent 上部・局所下部・未接続を説明する横断文書。`OperatorAgent/ThreadDialogue/` への付随か横断文書か、利用先を確認。中間証明を意味しない。 |
+| `DeclarationLedger.tsv` | #1130 移行時の 517 件の歴史台帳。`historical/` への保持を候補とし、現宣言の完全一覧として更新しない。 |
+
+## 後続作業の境界
+
+補助 Lean の package 単位の配置規約は進行中の [#1296](https://github.com/otolab/agents-ensemble/pull/1296) が担当する。既存の `Packages/core/src/conductor/transition-core/formal/` 18本は現時点では旧位置にあり、意味保持の物理移設は [#1295](https://github.com/otolab/agents-ensemble/issues/1295) の別作業。Bridges 資産を整理するときは、その進捗と移設後の参照・依存に追従するが、18本の移設は重複担当しない。
+
+受け皿 PR が main に反映された後、別 Issue 一件で責務別 PR に分けて既存定義・証明・付随資料を整理する。公開名、import、Lake roots / executable、利用先、意味と既存の条件・有限 fixture を維持・検証し、必要な独立レビューを受ける。上の未決は依存と用途を示して決める。新しい上部設計や runtime 適合の証明を移設の前提にせず、#1277 自体の設計合意・未達条件も移さない。

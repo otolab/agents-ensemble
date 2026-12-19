@@ -8,7 +8,8 @@
 |---|---|
 | [CONVENTIONS.md](CONVENTIONS.md) | 作業規約。置き場、命名、記述と検証、ビルド、lean-lsp-mcp |
 | [INVENTORY.md](INVENTORY.md) | 棚卸し。各ファイルを、いつ、どの方針で書いたか |
-| [BRIDGE.md](BRIDGE.md) | 中間。上部・下部・実装の対応表と未接続 |
+| [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 |
+| [Bridges/PLACEMENT.md](Bridges/PLACEMENT.md) | Bridges 全資産の責務・元定義・未充填受け皿と後続整理 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部契約の有限 trace 照合。手順、範囲、ズレ |
 | [Packages/README.md](Packages/README.md) | 下部の索引。ソースモジュールとの対応 |
 | [Ensemble/Core/PLACEMENT-CANDIDATES.md](Ensemble/Core/PLACEMENT-CANDIDATES.md) | 既存断片の席・記録・配線などへの行き先候補と未定 |
@@ -208,14 +209,14 @@ Agent Boundary / Session は旧 dispatch Flow とは別の関心事。旧 Flow �
 |---|---|---|
 | `Ensemble/Agent/Pi/Contract.lean` / `Bridges/PiAgentChecks.lean` | Pi 1.6.1 AgentSession の外部観測モデルと比較・有限例。観測モデル本体の最終所属は未決。adapter は対象外。TS 同期コアの下部ではなく、実装適合を証明しない。根拠と未接続は [BRIDGE](BRIDGE.md#pi-との接続面1210) | #1210 |
 
-### 中間
+### Bridges の現行資産（中間と混在物）
 
-`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。旧名・module の互換 shim はない。
+以下は現在のファイル配置であり、全てが中間という分類ではない。役割別の所属と未充填受け皿は [配置表](Bridges/PLACEMENT.md) を参照。`Bridges.lean` は比較・合成・射影と検査を集約する。Oracle は下部と TS の有限照合であり、実行ファイルは別 target。旧 `Ensemble.Bridges.*` は移動対象に限り `Bridges.*`、旧 `Ensemble.ToBe.ConductorCore` / `ConductorRestore` と比較 Checks は `Bridges` 下へ改名した。Session は旧 `Ensemble.Flow.AgentSession[Checks]` から `External.Runtime.AgentSession[Checks]`、Pi 比較 Checks は旧 `Ensemble.Agent.Pi.Checks` から `Bridges.PiAgentChecks` に移した。Oracle の旧 namespace `ConductorTrace` / `InboxBudgetTrace` / `TraceIdentity` / `ComposedInboxExample` はそれぞれ `Bridges.Oracle` 下に移した。局所検査の旧 `Ensemble.Bridges.TypedRestoreChecks` は `ConductorTransitionContract.TypedRestoreChecks` とした。旧名・module の互換 shim はない。
 
 | ファイル | 役割 | Issue |
 |---|---|---|
 | [BRIDGE.md](BRIDGE.md) | 上部・下部・実装の対応表と未接続 | #955 |
-| `Bridges/PiAgent.lean` | Pi 外部観測から上部 view・採用仕様への部分射影。接続観測と時点付き記録の実供給は未接続 | #1210 |
+| `Bridges/PiAgent.lean` | Pi 外部観測から旧 Q0–Q2 view への部分射影と採用仕様用の試行構築。観測・時点付き記録の実供給は未接続 | #1210 |
 | [TRACE-COMPARISON.md](TRACE-COMPARISON.md) | TS と下部の有限 trace 照合の記録 | #899 #1030 |
 | [Bridges/ConductorCore.md](Bridges/ConductorCore.md) | conductor core の現行構成・承認済み変更 | #897 #1127 |
 | `Bridges/Oracle/ConductorTrace.lean` | trace 照合の executable（`conductorTrace`） | #899 |

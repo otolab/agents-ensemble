@@ -2,7 +2,7 @@
 
 > 契約ベースの三層の**下部**を置く。考え方は [方法論の本体](../../../docs/contract-layers.md)、置き場の判断は [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)、命名とビルドは [作業規約](../CONVENTIONS.md) を正とする。
 
-通常、下部はソースモジュールごとに 1 つある。ここのディレクトリ構造は、リポジトリの `packages/` と同じである。#1207 は人の了承を得た新規設計の例外であり、対応するソース export はまだない。`packages/xxx/src/yyy/index.ts` に対する下部は、`xxx/src/yyy/` の下に置く。
+通常、下部の主モデルはソースモジュールごとに 1 つあり、ソースに対応するディレクトリに置く。補助モデルの置き場は [作業規約](../CONVENTIONS.md) を参照する。#1207 は人の了承を得た新規設計の例外であり、対応するソース export はまだない。`packages/xxx/src/yyy/index.ts` に対する主モデルは、`xxx/src/yyy/` の下に置く。
 
 ソースの側には、下部があることを示す印はない。**下の表にあるソースを変えるときは、対応する下部を確かめる。** 新規設計の仮の責務パスは、対応するソースがまだないことを別途明記する。
 
@@ -16,6 +16,10 @@
 | [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/watch/ack-transition-core/`](../../../packages/operator-agent/src/watch/ack-transition-core/) | [`operator-agent/src/watch/ack-transition-core/`](operator-agent/src/watch/ack-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
+
+## 未充填の受け皿
+
+[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean)、[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean)、[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean)、[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみ。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。これらの受け皿は Lake roots に追加していない。
 
 ## 足すとき
 
