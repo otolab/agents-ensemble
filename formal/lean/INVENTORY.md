@@ -2,13 +2,13 @@
 
 `formal/lean/` にある Lean を、いつ、どの方針で、何のために書いたかで分類する。2026-12-09 時点の調査の記録であり、各ファイルの位置づけを決める文書ではない。位置づけの整理は [#1032](https://github.com/otolab/agents-ensemble/issues/1032) で行う。
 
-ファイルの一覧は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
+現在の構成と各ディレクトリの索引は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
 
 以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Bridges/ConductorCore.md) と [旧 core 宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、旧 restore / gate trace の宣言は [対応表](historical/ConductorRestoreGateTrace1128.md) を参照する。以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 
 ### #1180 における範囲（当時）
 
-`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/formal/conductor/transition-core/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は現在 `ConductorTransitionContract.TypedRestoreChecks`。`Bridges/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
+`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/formal/conductor/transition-core/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は現在 `ConductorTransitionContract.TypedRestoreChecks`。`Bridges/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [DispatchRecovery の説明](Ensemble/DispatchRecovery/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
 
 ## 要点
 

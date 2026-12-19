@@ -46,7 +46,7 @@
 | `Flow/ItemObservationExamples.lean` | 例 | 席・記録・親の配線・未定 | 観測する | 項目観測の例。操作との対応は未定 |
 | `Flow/ItemObservations.lean` | 上部条件 | 席・記録・親の配線・未定 | 観測する | 項目観測・完了記録。外からの場の観測と同一視しない |
 | `Flow/Properties.lean` | 性質 | 席・親の配線・未定 | — | 旧 Flow view の性質。対応する操作は未定 |
-| `Flow/README.md` | 索引・説明 | 未定 | — | 各スライスの読み方を示す文書でありモデルではない |
+| `Flow/README.md` | 索引・説明 | 未定 | — | 旧 Flow の読み方と他のスライスへの案内を示す文書でありモデルではない |
 | `Flow/RecoveryEligibility.lean` | 上部条件 | 席・記録・親の配線・未定 | 再開する | recovery の選択条件。場の再開への接続は未定 |
 
 ## Bridges（旧棚卸し時の候補）
