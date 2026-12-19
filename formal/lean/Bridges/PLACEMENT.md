@@ -1,6 +1,6 @@
 # Bridges 資産の責務と整理先（#1277）
 
-これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済みのものを明記し、それ以外は移設前の候補として扱う。受け皿のうち `Bridges/Flow/ObservedHistory.lean` と `Packages/core/formal/ConductorExecution.lean` には既存資産を一部移設済みで、ほかはコメントのみである。
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済みのものを明記し、それ以外は移設前の候補として扱う。ObservedHistory、conductor lifecycle・queue、operator dispatch と付随検査は一部移設済みで、それ以外の受け皿はコメントのみである。
 
 上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
 
@@ -34,9 +34,9 @@
 | `ObservedHistoryReleaseChecks.lean` | **移設済み・一体保持**: `Bridges/Flow/ObservedHistoryReleaseChecks.lean`。一般局所定理・有限探索を履歴に付随させた。旧 module は import shim。 |
 | `ObservedHistoryReplayChecks.lean` | **移設済み・一体保持**: `Bridges/Flow/ObservedHistoryReplayChecks.lean`。任意 Flow 状態の `frozen_blocks_other_report` と具体 replay の 18,744 例を保持。一般定理の上部への切り出しは未実施。旧 module は import shim。 |
 | `ObservedHistoryStoppedChecks.lean` | **移設済み・一体保持**: `Bridges/Flow/ObservedHistoryStoppedChecks.lean`。特定 stopped 履歴と限定 Action の列についての定理・有限例を保持。旧 module は import shim。 |
-| `ObservedLoss.lean` | `Packages/operator-agent/formal/OperatorDispatch.lean` に付随する固定例・有限探索。旧喪失反例は退役済み。 |
-| `OperatorDispatch.lean` | 同 OperatorDispatch。queue・候補・commit・runner の限定コード対応モデル。 |
-| `OperatorDispatchChecks.lean` | 同 OperatorDispatch に付随する固定 guards。 |
+| `ObservedLoss.lean` | **現位置で一体保持・最終配置未決**。OperatorDispatch に関連する固定例・有限探索だが、ObservedHistory の具体履歴と ConcreteTrace・Flow 観測を直接使う。旧喪失反例は退役済み。判断点は下記。 |
+| `OperatorDispatch.lean` | **移設済み・一体保持**: `Packages/operator-agent/formal/OperatorDispatch.lean`。queue・候補・commit・runner の限定コード対応モデル。旧 module は import shim。 |
+| `OperatorDispatchChecks.lean` | **移設済み・一体保持**: `Packages/operator-agent/formal/OperatorDispatchChecks.lean`。モデル局所の固定 guards。旧 module は import shim。 |
 | `Oracle/ComposedInboxExample.lean` | `Packages/core/formal/ConductorTrace.lean` に付随する有限 trace / JSON 道具。 |
 | `Oracle/ConductorTrace.lean` | 同 ConductorTrace に付随する JSON runner と下部・TS 有限照合。 |
 | `Oracle/InboxBudgetTrace.lean` | 同 ConductorTrace に付随する inbox budget の有限照合道具。 |
@@ -49,7 +49,9 @@
 | `RetryBudget/ComparisonChecks.lean` | 既存 `Bridges/RetryBudget/`。外部入力つき部分射影、recovery gate は未射影。 |
 | `StoppedRecovery.lean` | 具体状態の保存・固定到達例と Flow 比較が混在。`RuntimeComposition` 付随と `Bridges/Flow/` の接続に整理する案と一体保持の依存を確認。限定 Action は再起動を含まない。 |
 
-移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。queue とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorQueue` を維持し、旧 module は import shim とする。queue は ConductorExecution に依存する別 module として付随し、lifecycle に合流していない。その他の群の整理は未実施である。
+移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。queue とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorQueue` を維持し、旧 module は import shim とする。queue は ConductorExecution に依存する別 module として付随し、lifecycle に合流していない。operator dispatch と局所 Checks も公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持する。その他の群の整理は未実施である。
+
+ObservedLoss は Flow の語彙と具体履歴・射影を一体で使うため、今回下部へ移さず現在の `Bridges/ObservedLoss.lean` に残した。候補は現位置の維持、`Bridges/Flow/` への一体移設、根拠を得たうえでの分割であり、いずれも未決。後続で各宣言の責務・依存・利用先、意味保持と公開 import の互換性を調べ、conductor が判断する。規約・公開境界・意味の変更や例外が必要ならオペレータに返す。[判断記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7862585429)を参照。これは #1299 全体の整理完了を意味しない。
 
 Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External/Runtime/Pi/Observation.lean` が受け皿。採用要求は既存 `External/Runtime/AgentBoundary.lean`。Pi 1.6.1 の直接 probe は限定例で、観測の相関・完全性供給や全 trace の適合を示さない。
 

@@ -1,5 +1,5 @@
 import core.formal.ConductorQueue
-import Bridges.OperatorDispatch
+import «operator-agent».formal.OperatorDispatch
 import Ensemble.Flow.Properties
 
 /-! # conductor と operator の具体状態

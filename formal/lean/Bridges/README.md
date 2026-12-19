@@ -4,7 +4,7 @@
 
 中間では、上部のモジュールを下部の実体で置換・接続できる範囲を扱います。[上下・実装の対応表](../BRIDGE.md) は未接続も記録します。ここには歴史的に異なる責務の資産も残り、すべてが中間という意味ではありません。
 
-[#1298 の配置表](PLACEMENT.md) は既存資産と責務別の候補を示します。受け皿のうち `Bridges/Flow/ObservedHistory.lean` と `Packages/core/formal/ConductorExecution.lean` には既存資産を一部移設済みで、他の受け皿はコメントのみです。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
+[#1298 の配置表](PLACEMENT.md) は既存資産と責務別の候補を示します。ObservedHistory、conductor lifecycle・queue、operator dispatch の本体と付随検査は移設済みです。残る受け皿と未決の資産は配置表を参照してください。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
 
 ## 関連文書
 
@@ -19,6 +19,8 @@
 [#1304](https://github.com/otolab/agents-ensemble/pull/1304) で lifecycle・決済の限定モデルと有限検査を [`Packages/core/formal/ConductorExecution.lean`](../Packages/core/formal/ConductorExecution.lean) と `ConductorExecutionChecks.lean` に一体移設した。公開 namespace `Bridges.ConductorDispatchLifecycle` と、旧2 module の import shim を維持する。新2 module は Lake roots に追加済み。
 
 [#1305](https://github.com/otolab/agents-ensemble/pull/1305) では queue・選択の限定モデルと有限検査を、lifecycle に依存する別 module [`Packages/core/formal/ConductorQueue.lean`](../Packages/core/formal/ConductorQueue.lean) と [`ConductorQueueChecks.lean`](../Packages/core/formal/ConductorQueueChecks.lean) に一体移設した。公開 namespace `Bridges.ConductorQueue` と旧2 module の import shim を維持し、新2 module を Lake roots に追加した。
+
+operator dispatch の限定モデルと局所 Checks は [`Packages/operator-agent/formal/OperatorDispatch.lean`](../Packages/operator-agent/formal/OperatorDispatch.lean) と [`OperatorDispatchChecks.lean`](../Packages/operator-agent/formal/OperatorDispatchChecks.lean) に一体移設し、公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持している。Flow・具体履歴を使う [`ObservedLoss.lean`](ObservedLoss.lean) は現位置で一体保持し、最終配置は未決である。
 
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
