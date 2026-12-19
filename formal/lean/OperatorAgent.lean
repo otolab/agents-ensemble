@@ -1,4 +1,5 @@
 import OperatorAgent.Wiring
+import OperatorAgent.Thread.ThreadDialogue
 import OperatorAgent.ThreadDialogue.Examples
 import OperatorAgent.ThreadDialogue.ReadChecks
 import OperatorAgent.ThreadDialogue.Sync

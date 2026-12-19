@@ -71,7 +71,8 @@
 | [`OperatorAgent/Core/Interface.lean`](OperatorAgent/Core/Interface.lean) | 本体の独立した外形の置き場 |
 | [`OperatorAgent/Core/Wiring.lean`](OperatorAgent/Core/Wiring.lean) | 二 instance・役割別接続・共有媒体・外部相手の置き場 |
 | [`OperatorAgent/Harness/Interface.lean`](OperatorAgent/Harness/Interface.lean) | 共通ハーネスの入力・予定操作・観測・対象固定の型と仮定／保証の置き場 |
-| [`OperatorAgent/Thread/Interface.lean`](OperatorAgent/Thread/Interface.lean) | 共有スレッドの外形の置き場 |
+| [`OperatorAgent/Thread/Interface.lean`](OperatorAgent/Thread/Interface.lean) | 個別 Thread と全体の独立外形。三群の時刻なし対象部分と時刻付き理想 |
+| [`OperatorAgent/Thread/ThreadDialogue.lean`](OperatorAgent/Thread/ThreadDialogue.lean) | 基底モデルの時刻なし対象部分の条件付き具体充足・有限例。[対応と未接続](OperatorAgent/Thread/README.md) |
 | [`OperatorAgent/Wiring.lean`](OperatorAgent/Wiring.lean) | 最上部の入口と本体の配線の置き場 |
 
 既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、参照の寿命、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。
@@ -170,7 +171,7 @@ AssistantIO の子ではなく兄弟位置。Model は IO の投稿表現、`res
 
 | ファイル | 役割 |
 |---|---|
-| [`OperatorAgent/ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) | 共有 view の具体 `Enabled` / `next` / `Step` / `Run` と性質。独立外形は未分離 |
+| [`OperatorAgent/ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) | 共有 view の具体 `Enabled` / `next` / `Step` / `Run` と性質。[三群の独立外形との対応](OperatorAgent/Thread/README.md) |
 | [`OperatorAgent/ThreadDialogue/Examples.lean`](OperatorAgent/ThreadDialogue/Examples.lean) | モデル上の一般定理・有限 witness・`Decidable Enabled` instance の混在 |
 | [`OperatorAgent/ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) | 基底を再利用する二者の観測文脈の具体モデルと性質。外部 Agent 側との対応は未決 |
 | [`OperatorAgent/ThreadDialogue/AgentsExamples.lean`](OperatorAgent/ThreadDialogue/AgentsExamples.lean) | 観測モデル上の一般定理・有限 witness・判定 instance の混在 |

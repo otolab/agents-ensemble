@@ -28,7 +28,7 @@ Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `s
 - すべての定義・定理に、意図を説明する日本語の docstring を付ける。
 - 上部の性質の文面は関心事ごとに置き、子の組による詳細化の証明は外形と分ける。外形と任意 relation だけから導く条件付き帰結は外形の性質であり、外形に置いても子による詳細化を意味しない。既存の多くは `Ensemble/Flow/` にあり、切り離した関心事は各ディレクトリに置く。例ファイルにも任意 relation への条件付き帰結がある場合は索引に明記する。文面の変更は人のレビューを受ける。
 - `AssistantIO/Model.lean` と `AssistantIngest/Model.lean` は具体モデルと性質が混在し、各 `Proof.lean` はそのモデルの性質の証明であって子による詳細化ではない。Ingest は IO の投稿表現・`resolve`・derive された `BEq Post` を再利用し、型だけの共有でも遷移の組み立てでもない。両 view の `posts` が同じスレッドである接続は未証明。
-- `ThreadDialogue/Model.lean` は具体 view・操作と性質が混在し、独立外形は未分離。`Examples.lean` は一般定理・有限 witness・判定 instance を含む。`Agents.lean` は基底を再利用する二者の観測モデルと性質、`AgentsExamples.lean` は一般定理・有限 witness・判定 instance を含む。Agents の外部 Agent 側との対応は未決。Agents / Read / Sync は基底を再利用するが親子詳細化ではなく、Examples の fixture や instance に依存する箇所がある。
+- `ThreadDialogue/Model.lean` は具体 view・操作と性質が混在する。共有 Thread の三群の独立外形と基底モデルの時刻なし対象部分の具体充足は `OperatorAgent/Thread/` にあり、範囲は同ディレクトリの README に記す。`Examples.lean` は一般定理・有限 witness・判定 instance を含む。`Agents.lean` は基底を再利用する二者の観測モデルと性質、`AgentsExamples.lean` は一般定理・有限 witness・判定 instance を含む。Agents の外部 Agent 側との対応は未決。Agents / Read / Sync は基底を再利用するが親子詳細化ではなく、Examples の fixture や instance に依存する箇所がある。
 - `sorry`、`native_decide`、標準外の公理を使わない。
 
 [elan の公式手順](https://lean-lang.org/install/)で elan を導入し、`formal/lean/` で次を実行する。`formal/lean/lean-toolchain` に固定した版が使われる。
