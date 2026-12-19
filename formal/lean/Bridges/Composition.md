@@ -12,8 +12,8 @@
 
 ## TS の関数と Lean 定義の対応
 
-パスはリポジトリルートから記す。Lean の名前は `Ensemble.Bridges` を省略する。
-`Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
+パスはリポジトリルートから記す。Lean の名前は `Bridges` を省略する。
+[`RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) の公開 namespace は `Bridges.Composition` で、旧 `Bridges.Composition` module は import shim として残る。`Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
 `ObservedHistory` の列は具体状態を保持する観測接続の試作であり、全遷移の写像ではない。
 
 | TS ファイル | 関数・操作 | Lean 定義 | 接続範囲と未対応 |

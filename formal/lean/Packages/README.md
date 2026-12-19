@@ -23,7 +23,9 @@
 
 [operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean) と [OperatorDispatchChecks.lean](operator-agent/formal/OperatorDispatchChecks.lean) は operator-agent の queue・runner の限定モデルと局所有限検査を保持する。公開 namespace `Bridges.OperatorDispatch` と旧 module import shim を維持し、新2 module を Lake roots に追加した。[対応表](../Bridges/OperatorDispatch.md)は時点付きであり、runtime 全域の適合を示さない。Flow と具体履歴に依存する [ObservedLoss](../Bridges/ObservedLoss.lean) は Bridges に一体のまま残る。
 
-[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) と [operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
+[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) は二主体の限定合成モデルを一体保持する。公開 namespace `Bridges.Composition` と旧 module import shim を維持し、Lake roots に追加した。モデル局所の検査と Flow 観測が混在する [CompositionChecks](../Bridges/CompositionChecks.lean) は Bridges に一体のまま残る。
+
+[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
 

@@ -22,6 +22,8 @@
 
 operator dispatch の限定モデルと局所 Checks は [`Packages/operator-agent/formal/OperatorDispatch.lean`](../Packages/operator-agent/formal/OperatorDispatch.lean) と [`OperatorDispatchChecks.lean`](../Packages/operator-agent/formal/OperatorDispatchChecks.lean) に一体移設し、公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持している。Flow・具体履歴を使う [`ObservedLoss.lean`](ObservedLoss.lean) は現位置で一体保持し、最終配置は未決である。
 
+二主体の限定合成モデル本体は [`Packages/operator-agent/formal/RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) に一体移設し、公開 namespace `Bridges.Composition` と旧 module の import shim を維持している。局所性質と Flow 観測が混在する [`CompositionChecks.lean`](CompositionChecks.lean) は現位置で一体保持し、最終配置は未決である。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
