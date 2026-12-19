@@ -13,13 +13,19 @@ export はモデル化しない。
 今回の書き起こしでは現行の TS の振る舞いを記述する。これは理想の仕様としての
 是認や A/B の裁定ではない（Issue #1311 `issuecomment-7863529653`）。
 
-正規化は ASCII、日本語の一部、全角 ASCII、丸数字 1–20、半角カ行と対応する
-濁点・半濁点などに限る。対応していない NFKC、結合文字、Unicode property、
-JS の孤立サロゲートは `unmodeled`。TS の `unclear` や `undefined` と区別する。
-対象範囲の詳しい条件は `compatibilityChars` と `composeKana` に記す。配列は通常の
-密な配列を Lean の `List` で表す。疎配列・prototype・追加プロパティは未モデル化。
-一般の Unicode / JS 数値の全域一致、入力制約の最終的な承認、テストの有効性は
-未確認である。残す設計上の問いは `Bridges/EscalationAnswer.md` に記録する。
+今回モデル化した正規化は ASCII、日本語の一部、全角 ASCII、丸数字 1–20、
+半角カ行と対応する濁点・半濁点などを扱う。詳しい条件は `compatibilityChars` と
+`composeKana` に記す。配列は通常の密な配列を Lean の `List` で表す。
+それ以外の NFKC・結合文字・Unicode property、JS の孤立サロゲート、疎配列・
+prototype・追加プロパティはまだモデル化・確認していない。`unmodeled` は Lean
+側の未記述であり、TS の入力拒否、`unclear` や `undefined` を意味しない。
+空に正規化された選択回答は選択肢の検査より先に `known none` となる。
+
+[inq-3](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7864590445)
+に従い、製品の受入範囲の上限は今決めない。少なくとも何を受け付けるかを考える
+材料として、下記の有限例を Lean と TS で別々に確認した。モデル化した範囲全体での
+一致や一般の Unicode / JS 数値の全域一致、テスト自体の有効性は未確認である。
+残す設計上の問いは `Bridges/EscalationAnswer.md` に記録する。
 
 上部には permission stall の流れ（`Ensemble/Flow/Properties.lean`）があるが、
 このモデルと回答解釈の対応・置き換えは確認していない。
