@@ -1,7 +1,7 @@
 import «core».formal.conductor.«transition-core».Send
 
-/-! この受け皿には lifecycle と決済の限定モデルを移設した。
-`Bridges/ConductorQueue.lean` の queue・選択とその Checks は未移設である。 -/
+/-! lifecycle と決済の限定モデル。queue・選択とその Checks は、
+この module に依存する `ConductorQueue.lean` / `ConductorQueueChecks.lean` にある。 -/
 
 /-!
 # 共有 dispatch lifecycle の部分比較モデル

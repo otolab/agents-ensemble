@@ -16,7 +16,9 @@
 
 [#1301](https://github.com/otolab/agents-ensemble/pull/1301) で、具体履歴と Flow 観測、Release・Stopped・Replay の限定検査を [`Flow/ObservedHistory.lean`](Flow/ObservedHistory.lean) と同じディレクトリの3本の Checks に一体移設した。公開宣言名を保つため namespace は `Bridges.ObservedHistory` のまま、旧 `Bridges.ObservedHistory*` の4 module は新 module を import する shim として残している。任意 Flow 状態の `frozen_blocks_other_report` と replay の有限検査も一体保持し、一般定理の上部への切り出しは未実施。
 
-[#1304](https://github.com/otolab/agents-ensemble/pull/1304) で lifecycle・決済の限定モデルと有限検査を [`Packages/core/formal/ConductorExecution.lean`](../Packages/core/formal/ConductorExecution.lean) と `ConductorExecutionChecks.lean` に一体移設した。公開 namespace `Bridges.ConductorDispatchLifecycle` と、旧2 module の import shim を維持する。queue とその Checks は未移設。新2 module は Lake roots に追加済み。
+[#1304](https://github.com/otolab/agents-ensemble/pull/1304) で lifecycle・決済の限定モデルと有限検査を [`Packages/core/formal/ConductorExecution.lean`](../Packages/core/formal/ConductorExecution.lean) と `ConductorExecutionChecks.lean` に一体移設した。公開 namespace `Bridges.ConductorDispatchLifecycle` と、旧2 module の import shim を維持する。新2 module は Lake roots に追加済み。
+
+[#1305](https://github.com/otolab/agents-ensemble/pull/1305) では queue・選択の限定モデルと有限検査を、lifecycle に依存する別 module [`Packages/core/formal/ConductorQueue.lean`](../Packages/core/formal/ConductorQueue.lean) と [`ConductorQueueChecks.lean`](../Packages/core/formal/ConductorQueueChecks.lean) に一体移設した。公開 namespace `Bridges.ConductorQueue` と旧2 module の import shim を維持し、新2 module を Lake roots に追加した。
 
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 

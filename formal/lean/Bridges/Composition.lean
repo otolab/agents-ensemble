@@ -1,4 +1,4 @@
-import Bridges.ConductorQueue
+import core.formal.ConductorQueue
 import Bridges.OperatorDispatch
 import Ensemble.Flow.Properties
 
