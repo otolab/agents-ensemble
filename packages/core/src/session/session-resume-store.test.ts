@@ -88,6 +88,19 @@ function baseResumeStore(
 describe('SessionResumeStore', () => {
   let tempDir = '';
 
+  it('round-trips retained harness resume notices and rejects malformed records', async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'resume-notices-'));
+    const path = join(tempDir, 'session.json');
+    const base = baseResumeStore({ conductorAgentId: 'notices' });
+    const notice = { source: 'harness' as const, observedAt: 123, message: 'branch differs' };
+    expect(parseSessionResumeStore(base).resumeNotices).toBeUndefined();
+    await saveSessionResumeStore(path, { ...base, resumeNotices: [notice] });
+    expect((await loadSessionResumeStore(path))?.resumeNotices).toEqual([notice]);
+    for (const invalid of [null, {}, [{ ...notice, source: 'operator' }], [{ ...notice, observedAt: -1 }], [{ ...notice, message: '' }]]) {
+      expect(() => parseSessionResumeStore({ ...base, resumeNotices: invalid })).toThrow(/resumeNotices/);
+    }
+  });
+
   it('retains workspace mode and rejects malformed modes without changing legacy stores', () => {
     const base = baseResumeStore({ conductorAgentId: 'workspace', issueUrl: 'workspace://test' });
     expect(parseSessionResumeStore(base).workspaceWorktreeMode).toBeUndefined();

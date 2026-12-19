@@ -155,6 +155,7 @@ import { parseOperatorMessageDelivery } from './operator-command.js';
 import {
   assertSessionResumeStoreMatches,
   canonicalSessionResumeStorePath,
+  loadSessionResumeStore,
   requireLocatedSessionResumeStoreForResume,
   saveSessionResumeStore,
   SESSION_RESUME_STORE_VERSION,
@@ -163,6 +164,7 @@ import {
   type SessionLifecycle,
   type EnsembleConfigDigestScheme,
   type SessionResumeStore,
+  type ResumeNotice,
   type WorkerSessionFailure,
   type WorkerSessionResumeStore,
   type LocatedSessionResumeStore,
@@ -653,11 +655,17 @@ async function runConductorSessionWithStartupGuard(
   // Capture original identity before send; the shared event may mutate later.
   const dispatchedFailureIds = new WeakMap<SessionEvent, number>();
   const uncertainRecoveryWorkers = new Set<string>();
-  const resumeNoticeDetails = new Set<string>();
-  const reportResumeNotice = (message: string): void => {
-    if (resumeNoticeDetails.has(message)) return;
-    resumeNoticeDetails.add(message);
+  const currentResumeNotices = new Map<string, ResumeNotice>();
+  const importantResumeNotices = new Set<ResumeNotice>();
+  const resumeNotices: ResumeNotice[] = [];
+  const reportResumeNotice = (message: string): ResumeNotice => {
+    const previous = currentResumeNotices.get(message);
+    if (previous) return previous;
+    const notice: ResumeNotice = { source: 'harness', observedAt: Date.now(), message };
+    currentResumeNotices.set(message, notice);
+    resumeNotices.push(notice);
     sessionLogger.emit({ type: 'harness.warning', message });
+    return notice;
   };
   const recoveryInbox = new ConductorRecoveryInbox();
   const dispatchLifecycle =
@@ -729,6 +737,7 @@ async function runConductorSessionWithStartupGuard(
       lease,
     }));
     const loadedResumeStore = locatedResumeStore.resumeStore;
+    resumeNotices.push(...(loadedResumeStore.resumeNotices ?? []));
     if (workspaceSession) {
       const savedMode = loadedResumeStore.workspaceWorktreeMode ?? 'in_repo';
       if (options.workspaceWorktreeOverride !== undefined && options.workspaceWorktreeOverride !== savedMode) {
@@ -875,6 +884,7 @@ async function runConductorSessionWithStartupGuard(
     }
     const resumeStore: SessionResumeStore = {
       ...loadedResumeStore,
+      ...(resumeNotices.length ? { resumeNotices: [...resumeNotices] } : {}),
       lifecycle: 'unknown',
       harnessPhase: 'running',
       modifiedAt: Date.now(),
@@ -884,10 +894,26 @@ async function runConductorSessionWithStartupGuard(
     harnessPhase = 'running';
     harnessModifiedAt = resumeStore.modifiedAt;
     let resumeStoreActivationCommitted = false;
+    const activationNoticeCount = resumeNotices.length;
     startupCleanup.add(async () => {
       if (!resumeStoreActivationCommitted) return;
       await drainStartupResumeStoreWrites();
       if (startupCleanup.hasFailures) {
+        // Preserve the latest unknown/running snapshot, including any notices
+        // already stored by an intervening write, before adding later observations.
+        if (resumeNotices.length > activationNoticeCount) {
+          await owner.runWrite(async (lease) => {
+            const current = await loadSessionResumeStore(locatedResumeStore.path);
+            if (!current) throw new Error('Cannot retain resume notices: session store is missing.');
+            const merged = [...(current.resumeNotices ?? [])];
+            for (const notice of resumeNotices) {
+              if (!merged.some((item) => item.message === notice.message && item.observedAt === notice.observedAt)) merged.push(notice);
+            }
+            await saveSessionResumeStore(locatedResumeStore.path, {
+              ...current, resumeNotices: merged,
+            }, owner, lease);
+          });
+        }
         sessionLogger.emit({
           type: 'harness.warning',
           message:
@@ -895,8 +921,21 @@ async function runConductorSessionWithStartupGuard(
         });
         return;
       }
-      await owner.runWrite((lease) =>
-        saveSessionResumeStore(locatedResumeStore.path, loadedResumeStore, owner, lease));
+      await owner.runWrite(async (lease) => {
+        const current = await loadSessionResumeStore(locatedResumeStore.path);
+        if (!current) throw new Error('Cannot restore resume state: session store is missing.');
+        const merged = [...(current.resumeNotices ?? [])];
+        for (const notice of resumeNotices) {
+          if (!merged.some((item) => item.message === notice.message && item.observedAt === notice.observedAt)) merged.push(notice);
+        }
+        if (merged.length > (current.resumeNotices?.length ?? 0)) {
+          await saveSessionResumeStore(locatedResumeStore.path, { ...current, resumeNotices: merged }, owner, lease);
+        }
+        await saveSessionResumeStore(locatedResumeStore.path, {
+          ...loadedResumeStore,
+          ...(merged.length ? { resumeNotices: merged } : {}),
+        }, owner, lease);
+      });
     });
     await owner.runWrite((lease) =>
       saveSessionResumeStore(activeResumeStorePath!, resumeStore, owner, lease));
@@ -1227,6 +1266,18 @@ async function runConductorSessionWithStartupGuard(
       activeProfile.workers.some((worker) => worker.workspace !== undefined)) {
     throw new Error('Cannot use workers[].workspace with --worktree isolated in a workspace session.');
   }
+  const savedSharedWorkerCwds = activeLocatedResumeStore
+    ? [...workerSessions].flatMap(([name, worker]) => {
+        const savedProfileWorker = activeLocatedResumeStore.resumeStore.profile.workers
+          .find((entry) => entry.name === name);
+        return savedProfileWorker &&
+          savedProfileWorker.workspace === undefined &&
+          savedProfileWorker.resolvedWorkspacePath === undefined &&
+          worker.acpCwd
+          ? [worker.acpCwd]
+          : [];
+      })
+    : [];
   const workerWorktree =
     options.workerWorktree ??
     (workspaceSession && workspaceWorktreeMode === 'isolated'
@@ -1245,7 +1296,10 @@ async function runConductorSessionWithStartupGuard(
               options.workerWorktreeMode ?? 'isolated',
               {
                 resume: Boolean(options.resumeAgentId),
-                onNotice: reportResumeNotice,
+                savedWorkerCwds: savedSharedWorkerCwds,
+                onNotice: (message) => {
+                  importantResumeNotices.add(reportResumeNotice(message));
+                },
               },
             )
         : undefined);
@@ -2332,6 +2386,7 @@ async function runConductorSessionWithStartupGuard(
       issueUrl: options.issueUrl,
       repoRoot: options.repoRoot,
       profile: structuredClone(activeProfile),
+      ...(resumeNotices.length ? { resumeNotices: [...resumeNotices] } : {}),
       ...(options.profilePath ? { profilePath: options.profilePath } : {}),
       ...(harnessPhase ? { harnessPhase } : {}),
       ...(harnessModifiedAt !== undefined
@@ -3394,6 +3449,10 @@ async function runConductorSessionWithStartupGuard(
 
     const driverResult = await runConductorSessionDriver({
       issueUrl: options.issueUrl,
+      resumeNotices: options.resumeAgentId ? resumeNotices : undefined,
+      currentResumeNotices: new Set(currentResumeNotices.values()),
+      importantResumeNotices,
+      resumeNoticeStorePath: activeResumeStorePath,
       initialPrompt:
         conductorBackend === 'pi'
           ? workspaceSession

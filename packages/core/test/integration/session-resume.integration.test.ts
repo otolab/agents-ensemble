@@ -228,6 +228,118 @@ describe('session resume integration', () => {
     }
   });
 
+  it('retains resume observations when closed before an input and replays them on the next resume', async () => {
+    const profile: Profile = { conductor: { backend: 'cursor' }, workers: [] };
+    const path = resumeStorePathForIssue(repoRoot);
+    const notice = { source: 'harness' as const, observedAt: 42, message: 'earlier branch observation' };
+    await saveSessionResumeStore(path, {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: RESUME_AGENT_ID,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile, cursorBootstrapComplete: true,
+      resumeNotices: [notice], openQuestions: [], sequence: 0,
+      workers: { missing: { acpSessionId: 'old-worker' } }, updatedAt: Date.now(),
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', promptCompleted: true });
+    const common = { issueUrl: TEST_ISSUE.url, repoRoot, profile, resumeAgentId: RESUME_AGENT_ID,
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      registerProcessSignalHandlers: false, waitForOperatorExit: true };
+    let firstApi: OperatorInputBindingApi | undefined;
+    const first = runConductorSession({ ...common, bindOperatorInput: (api) => { firstApi = api; },
+      onPostLoopWait: () => { firstApi!.submit('/close'); } });
+    await first;
+    expect(mockSend).not.toHaveBeenCalled();
+    const afterClose = (await loadSessionResumeStore(path))!;
+    expect(afterClose.resumeNotices).toContainEqual(notice);
+    const observedAfterActivation = afterClose.resumeNotices?.find((item) => item.message.includes('worker「missing」'));
+    expect(observedAfterActivation).toMatchObject({ source: 'harness', observedAt: expect.any(Number) });
+
+    let secondApi: OperatorInputBindingApi | undefined;
+    const second = runConductorSession({ ...common,
+      bindOperatorInput: (api) => { secondApi = api; api.submit('continue'); },
+      onPostLoopWait: () => { secondApi!.submit('/close'); } });
+    await second;
+    expect(mockSend).toHaveBeenCalledOnce();
+    expect(String(mockSend.mock.calls[0]![0])).toContain('earlier branch observation');
+    expect(String(mockSend.mock.calls[0]![0])).toContain('worker「missing」');
+    expect(String(mockSend.mock.calls[0]![0])).toContain(`Unix ms ${observedAfterActivation!.observedAt}`);
+    const afterReplay = (await loadSessionResumeStore(path))!;
+    expect(afterReplay.resumeNotices).toContainEqual(notice);
+    expect(afterReplay.resumeNotices).toContainEqual(observedAfterActivation);
+  });
+
+  it.each(['error', 'rejected', 'unknown'] as const)('retains and replays stored observations after a %s send', async (outcome) => {
+    const profile: Profile = { conductor: { backend: 'cursor' }, workers: [] };
+    const path = resumeStorePathForIssue(repoRoot);
+    const notice = { source: 'harness' as const, observedAt: 42, message: 'retained branch observation' };
+    await saveSessionResumeStore(path, {
+      version: SESSION_RESUME_STORE_VERSION, conductorAgentId: RESUME_AGENT_ID,
+      issueUrl: TEST_ISSUE.url, repoRoot, profile, cursorBootstrapComplete: true,
+      resumeNotices: [notice], openQuestions: [], sequence: 0, workers: {}, updatedAt: Date.now(),
+    });
+    if (outcome === 'rejected') mockSend.mockRejectedValueOnce(new Error('unknown send'));
+    else if (outcome === 'error') mockSend.mockResolvedValueOnce({ runId: 'first', status: 'error', error: { message: 'failed' } });
+    else mockSend.mockResolvedValueOnce({ runId: 'first', status: 'finished' });
+    mockSend.mockResolvedValue({ runId: 'next', status: 'finished', promptCompleted: true });
+    const common = { issueUrl: TEST_ISSUE.url, repoRoot, profile, resumeAgentId: RESUME_AGENT_ID,
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      registerProcessSignalHandlers: false, waitForOperatorExit: true, continueOnConductorError: true };
+    for (let i = 0; i < 2; i++) {
+      let api: OperatorInputBindingApi | undefined;
+      const running = runConductorSession({ ...common,
+        bindOperatorInput: (value) => { api = value; value.submit(`input ${i}`); } });
+      try {
+        await vi.waitFor(() => expect(mockSend).toHaveBeenCalledTimes(i + 1));
+      } finally {
+        api?.submit('/close');
+        await running;
+      }
+      expect(String(mockSend.mock.calls[i]![0])).toContain('retained branch observation');
+      expect((await loadSessionResumeStore(path))?.resumeNotices).toContainEqual(notice);
+    }
+  });
+
+  it('reuses a switched dirty issue worktree and reports it on the first input across resumes', async () => {
+    vi.mocked(worktreeModule.resolveWorkerWorkspace).mockRestore();
+    await runGit(['init'], repoRoot);
+    await runGit(['config', 'user.email', 'test@example.com'], repoRoot);
+    await runGit(['config', 'user.name', 'test'], repoRoot);
+    await writeFile(join(repoRoot, 'tracked.txt'), 'original\n');
+    await runGit(['add', 'tracked.txt'], repoRoot);
+    await runGit(['commit', '-m', 'initial'], repoRoot);
+    const bridge = await createInProcessAcpBridge();
+    const loadSession = vi.spyOn(bridge, 'loadSession');
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', promptCompleted: true, result: 'ok' });
+    const common = { issueUrl: TEST_ISSUE.url, repoRoot, profile: PING_PROFILE_BASE,
+      defaultAcp: IN_PROCESS_DEFAULT_ACP, permissionPipeline: new PermissionPipeline({}),
+      connectAcp: async () => bridge, ownsWorkerAcpConnections: false,
+      disableGitHubMonitor: true, registerProcessSignalHandlers: false, waitForOperatorExit: true };
+    let api: OperatorInputBindingApi | undefined;
+    await runConductorSession({ ...common, bindOperatorInput: (value) => { api = value; },
+      onPostLoopWait: () => { api!.submit('/close'); } });
+    const storePath = resumeStorePathForIssue(repoRoot);
+    const first = (await loadSessionResumeStore(storePath))!;
+    const cwd = first.workers['ping-1']!.acpCwd!;
+    const workerId = first.workers['ping-1']!.acpSessionId!;
+    await runGit(['switch', '-c', 'followup'], cwd);
+    await writeFile(join(cwd, 'tracked.txt'), 'dirty change\n');
+    const before = await worktreeModule.listWorktrees(repoRoot);
+    const branches = await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot);
+    for (let i = 0; i < 2; i++) {
+      mockSend.mockClear();
+      loadSession.mockClear();
+      await runConductorSession({ ...common, resumeAgentId: RESUME_AGENT_ID,
+        bindOperatorInput: (value) => { api = value; value.submit(`continue ${i}`); },
+        onPostLoopWait: () => { api!.submit('/close'); } });
+      expect(String(mockSend.mock.calls[0]![0])).toContain('branch followup');
+      expect(loadSession).toHaveBeenCalledWith(workerId, cwd, expect.anything());
+      const saved = (await loadSessionResumeStore(storePath))!;
+      expect(saved.workers['ping-1']).toMatchObject({ acpSessionId: workerId, acpCwd: cwd });
+      expect(saved.resumeNotices?.filter((notice) => notice.message.includes('branch followup'))).toHaveLength(i + 1);
+      expect(await readFile(join(cwd, 'tracked.txt'), 'utf8')).toBe('dirty change\n');
+      expect(await worktreeModule.listWorktrees(repoRoot)).toEqual(before);
+      expect(await runGit(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoRoot)).toEqual(branches);
+    }
+  });
+
   it('continues a workspace through the run command with notes and no GitHub monitor', async () => {
     const cwd = join(repoRoot, 'run-workspace');
     await mkdir(cwd);
@@ -859,6 +971,11 @@ describe('session resume integration', () => {
 
     const savedProfile: Profile = {
       ...PING_PROFILE_BASE,
+      workers: [
+        { name: 'ping-1', kind: 'ping' },
+        { name: 'custom', kind: 'ping', workspace: 'other' },
+        { name: 'resolved-only', kind: 'ping', resolvedWorkspacePath: join(repoRoot, 'other') },
+      ],
       agents: {
         ping: {
           prompt: { instructions: ['stale saved worker instructions'] },
@@ -875,6 +992,7 @@ describe('session resume integration', () => {
         repoRoot,
         cursorBootstrapComplete: true,
         profile: savedProfile,
+        resumeNotices: [{ source: 'harness', observedAt: 42, message: 'previous observed difference' }],
         openQuestions: [
           {
             id: 'inq-resume-1',
@@ -887,7 +1005,14 @@ describe('session resume integration', () => {
         ],
         sequence: 1,
         workers: {
-          'ping-1': { acpSessionId: firstDispatch.acpSessionId },
+          'ping-1': {
+            acpSessionId: firstDispatch.acpSessionId,
+            acpCwd: worktree.path,
+            originAcpCwd: join(repoRoot, 'historical-cwd'),
+          },
+          custom: { acpSessionId: 'custom-id', acpCwd: join(repoRoot, 'other') },
+          'resolved-only': { acpSessionId: 'resolved-id', acpCwd: join(repoRoot, 'other') },
+          missing: { acpSessionId: 'missing-id', acpCwd: join(repoRoot, 'unknown') },
         },
         updatedAt: Date.now(),
       },
@@ -947,6 +1072,11 @@ describe('session resume integration', () => {
     });
 
     expect(mockCreate).toHaveBeenCalledOnce();
+    expect(worktreeModule.resolveWorkerWorkspace).toHaveBeenCalledWith(
+      repoRoot, TEST_ISSUE, 'isolated', expect.objectContaining({
+        resume: true, savedWorkerCwds: [worktree.path],
+      }),
+    );
     expect(loadSessionSpy).toHaveBeenCalledWith(
       firstDispatch.acpSessionId,
       expect.any(String),
@@ -963,7 +1093,15 @@ describe('session resume integration', () => {
     // outcome is queued and delivered after the operator answer.
     expect(messages).toHaveLength(2);
     expect(messages[0]).toContain('yes, continue');
+    expect(messages[0]).toContain('previous observed difference');
+    expect(messages[0]).toContain('保存時の team profile');
     expect(isWorkerCompletedConductorMessage(messages[1]!)).toBe(true);
+    const afterResume = await loadSessionResumeStore(resumeStorePathForIssue(repoRoot));
+    expect(afterResume?.profile).toEqual(PING_PROFILE_BASE);
+    expect(afterResume?.resumeNotices).toEqual(expect.arrayContaining([
+      { source: 'harness', observedAt: 42, message: 'previous observed difference' },
+      expect.objectContaining({ source: 'harness', message: expect.stringContaining('保存時の team profile') }),
+    ]));
     expect(messages.some((message) => message.includes('Issue #1'))).toBe(false);
     expect(openQuestionsAtBinding).toMatchObject({
       version: 1,

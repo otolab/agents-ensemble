@@ -47,6 +47,10 @@ describe('notes CLI', () => {
     await mkdir(join(root, '.ensemble'));
     await writeFile(join(root, '.ensemble', 'workspace.json'), JSON.stringify({ slug: 'anchored' }));
     expect(run(['list']).status).toBe(0);
+  });
+  it('accepts an injected slug and rejects an invalid explicit slug when an anchor exists', async () => {
+    await mkdir(join(root, '.ensemble'));
+    await writeFile(join(root, '.ensemble', 'workspace.json'), JSON.stringify({ slug: 'anchored' }));
     expect(run(['list'], undefined, { ENSEMBLE_WORKSPACE_SLUG: 'injected' }).status).toBe(0);
     expect(run(['list', '--slug', '../bad']).status).toBe(2);
   });
@@ -83,9 +87,11 @@ describe('notes CLI', () => {
       if (userRoot === undefined) delete process.env.ENSEMBLE_USER_ROOT; else process.env.ENSEMBLE_USER_ROOT = userRoot;
     }
   }, 20000);
-  it('returns usage and execution error codes', () => {
+  it('returns usage errors for an empty memo and invalid limit', () => {
     expect(run(['push', '--slug', 'x', '--note', 'bad'], ' ').status).toBe(2);
     expect(run(['list', '--slug', 'x', '--limit', 'NaN']).status).toBe(2);
+  });
+  it('returns execution and usage errors for a missing note and summary', () => {
     expect(run(['show', 'bad', '--slug', 'x']).status).toBe(1);
     expect(run(['create', '--slug', 'x']).status).toBe(2);
   });

@@ -236,7 +236,15 @@ function parseWorkerSessionFailures(value: unknown, name: string): WorkerSession
   });
 }
 
+export interface ResumeNotice {
+  source: 'harness';
+  observedAt: number;
+  message: string;
+}
+
 export interface SessionResumeStore {
+  /** Observed resume differences retained independently of delivery. */
+  resumeNotices?: ResumeNotice[];
   version: typeof SESSION_RESUME_STORE_VERSION | typeof WORKSPACE_RENAME_SESSION_RESUME_STORE_VERSION;
   conductorAgentId: string;
   /** 起動時に選択した conductor backend。旧形式の欠落値は cursor。 */
@@ -1537,7 +1545,23 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
     }));
   }
 
+  let resumeNotices: ResumeNotice[] | undefined;
+  if (record.resumeNotices !== undefined) {
+    if (!Array.isArray(record.resumeNotices)) throw new Error('Invalid session resume store: resumeNotices');
+    resumeNotices = record.resumeNotices.map((value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session resume store: resumeNotices');
+      const notice = value as Record<string, unknown>;
+      if (notice.source !== 'harness' || typeof notice.observedAt !== 'number' ||
+          !Number.isFinite(notice.observedAt) || notice.observedAt < 0 ||
+          typeof notice.message !== 'string' || !notice.message) {
+        throw new Error('Invalid session resume store: resumeNotices');
+      }
+      return { source: 'harness' as const, observedAt: notice.observedAt, message: notice.message };
+    });
+  }
+
   return {
+    ...(resumeNotices !== undefined ? { resumeNotices } : {}),
     version: record.version as SessionResumeStore['version'],
     conductorAgentId: record.conductorAgentId,
     conductorBackend,
