@@ -8,7 +8,7 @@
 
 ### #1180 における範囲（当時）
 
-`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/src/conductor/transition-core/formal/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は現在 `ConductorTransitionContract.TypedRestoreChecks`。`Bridges/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
+`Ensemble/DispatchRecovery/Interface.lean` は書き直し後の ADR 0099 の条件付き上部性質、`Ensemble/DispatchRecovery/Example.lean` はその有限例。interrupt 固有の保留・順序・replay・restart 復元は廃止したが、通常 hold、停止と reconnect は維持する。`Packages/core/formal/conductor/transition-core/TypedRestore.lean` と同じ位置の `TypedRestoreChecks.lean` は unknown batch と owner 別部分入力の組立候補と下部局所有限検査であり、全 phase の復元・保存成功・実行層への接続ではない。対応 TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は現在 `ConductorTransitionContract.TypedRestoreChecks`。`Bridges/DispatchRecovery/ComparisonChecks.lean` は下部局所検査と有限 budget 比較で、上下全体の refinement ではない。最新の対応と未決点は [BRIDGE.md](BRIDGE.md) と [Flow の説明](Ensemble/Flow/README.md) を参照する。以下の #1116 当時の「順番入替」は歴史であって現在の仕様ではない。
 
 ## 要点
 
@@ -39,7 +39,7 @@
 | `Ensemble/Flow/BatchRecovery.lean` | 3,990 | 11-29 | 証明つきのモデル | ADR 0088 の batch 復旧の契約を Flow に書き戻す。全域証明が受け入れ条件（[#918](https://github.com/otolab/agents-ensemble/issues/918)）。ToBe の証明の土台 |
 | `Ensemble/Flow/BatchRecoveryAxioms.lean` | 90 | 11-29 | 道具 | `#print axioms` による公理の監査 |
 | `Ensemble/Bridges/ConductorComparison.lean` / `ConductorRestoreComparison.lean` / `ConductorRestoreCandidates.lean` | — | #1127 | 純粋比較・局所定理 | 旧 State / reducer・仮想 restore は退役。正規 state との一般整合は未証明 |
-| `Packages/core/src/conductor/transition-core/formal/GateTraceChecks.lean` | — | #1127 | 有限検査 | 正規 inbox gate の固定例 |
+| `Packages/core/formal/conductor/transition-core/GateTraceChecks.lean` | — | #1127 | 有限検査 | 正規 inbox gate の固定例 |
 | `Ensemble/Bridges/ConductorComparisonAxioms.lean` | 62 | #1127 | 道具 | 比較・正規局所定理の公理監査 |
 
 ### `Ensemble/AsIs/` の内訳
@@ -88,18 +88,18 @@
 | 置き場（`Packages/` 以下） | 行数 | 初出 | 中身 | 書いた Issue |
 |---|---|---|---|---|
 | `core/src/conductor/transition-core/Contract.lean` | 169 | 12-01 17:21 | inbox の受理（`stepInbox`）と operator の開始 marker。入口でもある | パイロット [#955](https://github.com/otolab/agents-ensemble/issues/955)。tombstone と batch membership は [#1046](https://github.com/otolab/agents-ensemble/issues/1046) |
-| 同 `formal/Wire.lean` | 148 | 12-02 | 境界値の JSON の codec | [#956](https://github.com/otolab/agents-ensemble/issues/956)。reducer の契約とは別の目的 |
-| 同 `formal/Base.lean` | 28 | 12-07 | 境界値の型と attempt ID | [#1047](https://github.com/otolab/agents-ensemble/issues/1047) で `Contract.lean` から分離 |
-| 同 `formal/Selection.lean` | — | #1129 | conductor batch 選択・continuation の値域を絞った射影 | AsIs `ConductorQueue.lean` から移動。queue waiter や driver は対象外 |
-| 同 `formal/Send.lean` | 221 | 12-07 | `stepConductor`。send、reconnect、availability、hold、shutdown | #1047、[#1055](https://github.com/otolab/agents-ensemble/issues/1055)、[#1071](https://github.com/otolab/agents-ensemble/issues/1071)、[#1079](https://github.com/otolab/agents-ensemble/issues/1079) |
-| 同 `formal/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
-| 同 `formal/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
-| 同 `formal/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
-| 同 `formal/History.lean` / `HistoryChecks.lean` | 移行中 | #1127 | 正規受理後の部分履歴 owner と有限 guard。外部永続や全履歴ではない | #1127 |
-| 同 `formal/AttemptAllocator.lean` | 移行中 | #1127 | 渡された bound に対する純粋採番候補。runtime の allocator ではない | #1127 |
-| 同 `formal/Shutdown.lean` / `ShutdownChecks.lean` | 移行中 | #1127 | 正規停止要求 / 観測の gate・既存 lease 等の局所性質と固定検査。実停止ではない | #1127 |
-| 同 `formal/Recovery.lean` / `RecoveryChecks.lean` | 移行中 | #1127 | 正規明示 confirmation / reconnect 結果 / 無相関 availability の一段性質と固定検査 | #1127 |
-| 同 `ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
+| `core/formal/conductor/transition-core/Wire.lean` | 148 | 12-02 | 境界値の JSON の codec | [#956](https://github.com/otolab/agents-ensemble/issues/956)。reducer の契約とは別の目的 |
+| `core/formal/conductor/transition-core/Base.lean` | 28 | 12-07 | 境界値の型と attempt ID | [#1047](https://github.com/otolab/agents-ensemble/issues/1047) で `Contract.lean` から分離 |
+| `core/formal/conductor/transition-core/Selection.lean` | — | #1129 | conductor batch 選択・continuation の値域を絞った射影 | AsIs `ConductorQueue.lean` から移動。queue waiter や driver は対象外 |
+| `core/formal/conductor/transition-core/Send.lean` | 221 | 12-07 | `stepConductor`。send、reconnect、availability、hold、shutdown | #1047、[#1055](https://github.com/otolab/agents-ensemble/issues/1055)、[#1071](https://github.com/otolab/agents-ensemble/issues/1071)、[#1079](https://github.com/otolab/agents-ensemble/issues/1079) |
+| `core/formal/conductor/transition-core/Hold.lean` | 95 | 12-08 | hold の対象の判定と、保留の移動 | #1071 |
+| `core/formal/conductor/transition-core/InboxBudget.lean` | 260 | 12-08 | inbox の gate と自動 retry budget の局所契約 | [#1105](https://github.com/otolab/agents-ensemble/issues/1105) |
+| `core/formal/conductor/transition-core/InboxBudgetChecks.lean` | 89 | 12-08 | 上の有限 guard | #1105 |
+| `core/formal/conductor/transition-core/History.lean` / `HistoryChecks.lean` | 移行中 | #1127 | 正規受理後の部分履歴 owner と有限 guard。外部永続や全履歴ではない | #1127 |
+| `core/formal/conductor/transition-core/AttemptAllocator.lean` | 移行中 | #1127 | 渡された bound に対する純粋採番候補。runtime の allocator ではない | #1127 |
+| `core/formal/conductor/transition-core/Shutdown.lean` / `ShutdownChecks.lean` | 移行中 | #1127 | 正規停止要求 / 観測の gate・既存 lease 等の局所性質と固定検査。実停止ではない | #1127 |
+| `core/formal/conductor/transition-core/Recovery.lean` / `RecoveryChecks.lean` | 移行中 | #1127 | 正規明示 confirmation / reconnect 結果 / 無相関 availability の一段性質と固定検査 | #1127 |
+| `core/src/conductor/transition-core/ContractChecks.lean` | 352 | 12-01 17:21 | `#guard` 101 個と、`rfl` の定理 1 本 | 上の各 Issue で追記 |
 | `operator-agent/src/watch/ack-transition-core/` | 160 | 12-03 | 1 回の ack 処理の状態機械と、`#guard` 10 個 | [#901](https://github.com/otolab/agents-ensemble/issues/901) の子。PR #1015 |
 | `operator-agent/src/dispatch/hold-transition-core/` | 72 | 12-03 | 2 つの hold gate の OR と、16 通りの遷移表 | 同。PR #1016 |
 | `operator-agent/src/dispatch/selection-transition-core/` | 92 | 12-03 | 候補の優先選択と、`#guard` 12 個 | 同。PR #1018 |

@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Selection
+import «core».formal.conductor.«transition-core».Selection
 
 /-!
 # dispatch hold の局所契約

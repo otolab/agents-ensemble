@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Wire
+import «core».formal.conductor.«transition-core».Wire
 
 /-! Test helper: one wire JSON value on stdin, the validated wire on stdout. -/
 

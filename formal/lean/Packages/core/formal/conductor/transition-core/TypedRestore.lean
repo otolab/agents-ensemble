@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-! # 型付き部分復元境界
 

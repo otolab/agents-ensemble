@@ -12,13 +12,13 @@ dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/`
 
 `Bridges/` は独立した中間層として比較・接続・合成・観測と検査を置く。`Bridges/Oracle/` は下部モデルと TS 実装の有限 trace 照合を支える。上部外形は下部に直接依存せず、下部は上部を import しない。下部はソースモジュールごとに実態に合わせた記述を 1 本にする。`BRIDGE.md` は対応表を持つ。
 
-依存を調べるときは、上部内部の親子・共有型の辺と、比較や置き換えから `Packages/` の下部モデルへの層間接続を区別して記録する。後者は上下を対応づけるための参照であり、それだけを上部内部の階層飛び越しとみなさない。比較・射影と置き換えの証明は役割と範囲を区別する。たとえば RetryBudget の外形は下部を import せず、`ComparisonChecks` は外形と `Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean` を直接参照する有限比較である。これは全域の依存検査や置き換え成立を意味しない。
+依存を調べるときは、上部内部の親子・共有型の辺と、比較や置き換えから `Packages/` の下部モデルへの層間接続を区別して記録する。後者は上下を対応づけるための参照であり、それだけを上部内部の階層飛び越しとみなさない。比較・射影と置き換えの証明は役割と範囲を区別する。たとえば RetryBudget の外形は下部を import せず、`ComparisonChecks` は外形と `Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean` を直接参照する有限比較である。これは全域の依存検査や置き換え成立を意味しない。
 
 ## 下部モジュール
 
-Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `srcDir` は `Packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `formal/lean/Packages/` からの相対 path（＝リポジトリの `packages/` からの相対 path と同じ）を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `formal/lean/Packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
+Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `srcDir` は `Packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `formal/lean/Packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `formal/lean/Packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
 
-下部のファイルは、モジュールの `index.ts` があるディレクトリに対応する `formal/lean/Packages/` 配下のディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降は必要に応じてそのディレクトリの直下に `formal/` を設けられる。たとえば conductor transition core の wire は `transition-core/formal/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
+下部のファイルは、モジュールの `index.ts` があるディレクトリに対応する `formal/lean/Packages/` 配下のディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降の補助ファイルは、パッケージ単位の `formal/lean/Packages/xxx/formal/` に置く。たとえば conductor transition core の wire は `core/formal/conductor/transition-core/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
 
 ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
 

@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.InboxBudget
+import «core».formal.conductor.«transition-core».InboxBudget
 import Ensemble.Vocabulary
 
 /-! # 正規受理から得た部分的な履歴

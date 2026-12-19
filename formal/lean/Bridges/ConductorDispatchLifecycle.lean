@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-!
 # 共有 dispatch lifecycle の部分比較モデル

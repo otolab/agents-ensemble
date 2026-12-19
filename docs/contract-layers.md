@@ -446,7 +446,7 @@ Lean では、次のように書きます。
 | `Contract.lean` | モデルの本体。export に対応する型・状態・同期遷移と、境界の外に残した未モデル化範囲（docstring に明示） | 慎重にレビューする |
 | `ContractChecks.lean` | モジュール局所の検証（`#guard`、小さな定理） | 試行錯誤しながら積む |
 
-- 2 本のあいだはサブディレクトリを切りません。3 本目以降が要る場合は、必要に応じてそのモジュールの下部のディレクトリの直下に `formal/` を設けられます。
+- 2 本のあいだはサブディレクトリを切りません。3 本目以降の補助ファイルは、パッケージ単位の `formal/lean/Packages/xxx/formal/` に置きます。
 - ファイル名は PascalCase の単一識別子にします。Lean 4 / Lake はファイル名中のドットを名前空間の区切りと解釈するため、`index.contract.lean` のような TypeScript 流の名前は使えません。
 - 下部の検証ファイルに `Spec` の語は使いません。上部の仕様（`Ensemble/Flow/`。かつての入口は `Flow/Spec.lean`）と意味が衝突するためです。
 - ファイル名の `Contract` は歴史的な名前です。下部の `Contract.lean` は、実装のモデルであり、上部のモジュールの契約とは別物です。
@@ -923,7 +923,7 @@ stopped、入力終了、availability、dispatch 可能性、reconnect 成功は
 | Lean の置き場 | `formal/lean/` に集約 | すべて `formal/lean/` に置く。下部は `formal/lean/Packages/` に、ソースと同じディレクトリ構造で置き、こちらを正本にする。いったん `index.ts` と同居させたが（ADR 0092）、agent が迷うため改めた（ADR 0100） |
 | 旧集約モデル（`Ensemble/AsIs/`） | 中心の成果物 | 移行期の資産。#1130 で責務ごとに中間へ移し、旧入口を除去した。配置だけで中間の接続を証明したことにはならない |
 | 合成の試作（`Composition` など） | 上下をつなぐ本線 | 中間への早い試作。中間の正本とはみなさない |
-| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` を、モジュールの下部のディレクトリに置く。3 本目以降は必要に応じて `formal/` を設けられる |
+| 下部のファイル名 | `formal/Xxx.lean` と `formal/XxxSpec.lean`（#943） | `Contract.lean` と `ContractChecks.lean` を、モジュールの下部のディレクトリに置く。3 本目以降の補助ファイルはパッケージ単位の `formal/` に置く |
 | 設計カタログ | モジュール設計書を先に揃える（#942） | 採らない（トップダウンになるため） |
 | 中間へ寄せる圧力 | 3 点（対応表、ズレの記録、型の共有） | 4 点（実行事実の射影を追加） |
 | 三層の定義 | 上部＝システム契約、下部＝モジュール契約、中間＝両者の接続と責務の引き受け | 上部＝契約の組み立て（理想の契約と、それを詳細化するモジュールの契約）、下部＝実装のモデル、中間＝置き換えの範囲（2026-12-16、[誤解と修正案](contract-layers/revision-notes.md) N-20） |

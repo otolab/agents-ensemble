@@ -8,7 +8,7 @@
 
 | 役割 | 現行の置き場 |
 |---|---|
-| 正規遷移・hold・inbox gate / budget | `Packages/core/src/conductor/transition-core/formal/Send.lean`、`Hold.lean`、`InboxBudget.lean` |
+| 正規遷移・hold・inbox gate / budget | `Packages/core/formal/conductor/transition-core/Send.lean`、`Hold.lean`、`InboxBudget.lean` |
 | 正規受理後の部分 history / seen ID と局所 allocator 候補 | 同 `History.lean`、`AttemptAllocator.lean`。受理は外側 gate 成功後に同じ内側分岐の typed receipt から記録する。ID の再使用を新たに拒否しない |
 | 停止・recovery の局所定理と正規 gate 固定例 | 同 `Shutdown.lean`、`Recovery.lean`、`GateTraceChecks.lean` と各 `Checks` |
 | Flow 比較・古い snapshot の純粋候補 | `Bridges/ConductorComparison.lean`、`ConductorRestoreComparison.lean`、`ConductorRestoreCandidates.lean` と比較用 checks。caller が与える比較値であり正規 state の複製や復元ではない |
