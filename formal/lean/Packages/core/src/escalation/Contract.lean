@@ -19,6 +19,50 @@ export はモデル化しない。
 上部には permission stall の流れ（`Ensemble/Flow/Properties.lean`）があるが、
 この部分モデルと回答解釈の対応・置き換えは確認していない。上部と中間の
 新規整備はこの初版の対象ではない。
+
+## 性質とテスト・実装の対応を辿るための記録
+
+以下のテストは `packages/core/src/escalation/yes-no-assent.test.ts`、参照時点は
+初版コミット `4861afbb`。名前は Vitest の describe / it 名で示す。
+テストは `yes-no-assent.ts` の関数を直接 import し、`index.ts` の再 export
+経由では呼ばない。このファイルに mock はないが、分岐への到達やテストの
+有効性は検証していない。各テストは戻り値のみを assert し、どの内部処理が
+実行されたかを観測しない。公開関数と Lean の対応は以下の**対応候補**であり、
+実装上の分岐・処理との静的対応は後続のコード読解で記入する。
+
+- **肯定・否定・不明**: 公開 `parseYesNoAssent` ↔ `interpretAssent`。
+  `parseYesNoAssent / parses %j as %s` は、肯定 6 件（`y`、`Yes`、`OK.`、
+  `okです。`、`はい`、`了解しました`）、否定 5 件（`n`、`Nope`、`no thanks`、
+  `いいえ`、`許可しません`）、不明 3 件（`maybe`、`I will think about it`、
+  `どちらとも言えません`）について、それぞれ指定された結果との `toBe` を行う。
+  入力全般での分類、正規化、競合する手掛かりは検査していない。実装上の
+  分岐・処理: **未確認**。
+- **選択 ID の取得**: 公開 `parseChoiceSelection` ↔ `interpretChoice` と
+  `selectedId`。`parseChoiceSelection / resolves %j to %s` は、固定の
+  A/Ship now・B/Wait for review・C/Cancel の 3 選択肢について、`B`、`2`、
+  `wait for review`、`Wait for review.` の各回答で `B` を `toBe` で確認する。
+  結果が同じ B なので、どの内部方式で決まったかや異なる選択肢への一般性は
+  それだけでは分からない。実装上の分岐・処理: **未確認**。
+- **不一致**: 公開 `parseChoiceSelection` ↔ `interpretChoice` の `noMatch`。
+  上記 `resolves %j to %s` は、同じ 3 選択肢と `unknown` に対して
+  `undefined` を `toBe` で確認する。この 1 例だけでは任意の不一致に対する
+  性質も、内部で不一致として判定されたかも分からない。実装上の分岐・処理:
+  **未確認**。
+- **曖昧なラベル**: 公開 `parseChoiceSelection` ↔ `interpretChoice` の
+  `ambiguousLabel`。`parseChoiceSelection / does not guess when multiple
+  options share a label` は、A と B のラベルがともに `Keep` の選択肢に対し、
+  回答 `Keep` の戻り値が `undefined` であることだけを確認する。他の回答・
+  組合せや優先順位は検査していない。実装上の分岐・処理: **未確認**。
+- **曖昧な ID**: 公開 `parseChoiceSelection` ↔ `interpretChoice` の
+  `ambiguousId`。`parseChoiceSelection / does not guess when normalized
+  option ids are ambiguous` は、ID が `A` と `a.` の 2 選択肢に回答 `A` を
+  与え、戻り値が `undefined` であることだけを確認する。正規化処理を直接
+  観測しておらず、別の処理による同じ結果も排除していない。実装上の
+  分岐・処理: **未確認**。
+
+各対応候補は、生入力の分類を別途与えるという仮定の下でのみ読める。
+Lean の `ContractChecks.lean` は仮の手掛かりによるモデル内の分岐確認であり、
+上記の TS テストとの直接比較やテスト自体の有効性検証ではない。
 -/
 namespace EscalationAnswerContract
 
