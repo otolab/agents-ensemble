@@ -13,7 +13,7 @@ import Bridges.StoppedRecovery
 import Bridges.HistoryRecovery
 import Bridges.ObservationAudit
 import Bridges.Flow.ObservedHistoryReplayChecks
-import Bridges.ObservedLoss
+import Bridges.Flow.ObservedLoss
 import Bridges.DelayedRetry
 import Bridges.FairExecutionChecks
 import Bridges.ReconnectRecoveryChecks
