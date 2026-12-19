@@ -4,7 +4,7 @@
 
 中間では、上部のモジュールを下部の実体で置換・接続できる範囲を扱います。[上下・実装の対応表](../BRIDGE.md) は未接続も記録します。ここには歴史的に異なる責務の資産も残り、すべてが中間という意味ではありません。
 
-[#1298 の配置表](PLACEMENT.md) は既存資産と責務別の候補を示します。ObservedHistory、conductor lifecycle・queue、operator dispatch の本体と付随検査は移設済みです。残る受け皿と未決の資産は配置表を参照してください。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
+[#1298 の配置表](PLACEMENT.md) は Lean 38本・文書5件・歴史台帳の責務別の対応と候補を示します。ObservedHistory、conductor lifecycle・queue、operator dispatch の本体と付随検査、Composition 本体および ObservedLoss は移設済みです。CompositionChecks は現位置で一体保持する整理判断としました。残る受け皿と後続確認対象は配置表を参照してください。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
 
 ## 関連文書
 
@@ -20,9 +20,9 @@
 
 [#1305](https://github.com/otolab/agents-ensemble/pull/1305) では queue・選択の限定モデルと有限検査を、lifecycle に依存する別 module [`Packages/core/formal/ConductorQueue.lean`](../Packages/core/formal/ConductorQueue.lean) と [`ConductorQueueChecks.lean`](../Packages/core/formal/ConductorQueueChecks.lean) に一体移設した。公開 namespace `Bridges.ConductorQueue` と旧2 module の import shim を維持し、新2 module を Lake roots に追加した。
 
-operator dispatch の限定モデルと局所 Checks は [`Packages/operator-agent/formal/OperatorDispatch.lean`](../Packages/operator-agent/formal/OperatorDispatch.lean) と [`OperatorDispatchChecks.lean`](../Packages/operator-agent/formal/OperatorDispatchChecks.lean) に一体移設し、公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持している。Flow・具体履歴を使う [`ObservedLoss.lean`](ObservedLoss.lean) は現位置で一体保持し、最終配置は未決である。
+operator dispatch の限定モデルと局所 Checks は [`Packages/operator-agent/formal/OperatorDispatch.lean`](../Packages/operator-agent/formal/OperatorDispatch.lean) と [`OperatorDispatchChecks.lean`](../Packages/operator-agent/formal/OperatorDispatchChecks.lean) に一体移設し、公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持している。Flow・具体履歴と ConcreteTrace の射影を使う固定例・有限探索 [`ObservedLoss.lean`](Flow/ObservedLoss.lean) は ObservedHistory と同じ Flow 側に一体移設した。公開 namespace `Bridges.ObservedLoss` と旧 module の import shim を維持し、一般保持性や runtime 全域を証明しない。
 
-二主体の限定合成モデル本体は [`Packages/operator-agent/formal/RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) に一体移設し、公開 namespace `Bridges.Composition` と旧 module の import shim を維持している。局所性質と Flow 観測が混在する [`CompositionChecks.lean`](CompositionChecks.lean) は現位置で一体保持し、最終配置は未決である。
+二主体の限定合成モデル本体は [`Packages/operator-agent/formal/RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) に一体移設し、公開 namespace `Bridges.Composition` と旧 module の import shim を維持している。[`CompositionChecks.lean`](CompositionChecks.lean) は合成モデルの任意状態定理・有限探索・fixture と Flow 観測の比較が混在するため、現位置で一体保持する整理判断とした。`Bridges.Composition` と `Bridges.RecoveryProjection` に依存し、ObservedHistory・StoppedRecovery・DelayedRetry・FairExecution・ReconnectExploration が利用する。Flow のみへの分類や package 下部への移設を避ける理由と過去の未決記録は [配置表](PLACEMENT.md) に残す。将来の分割は根拠を得た際の再判断であり、今回の必須未完作業ではない。
 
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
