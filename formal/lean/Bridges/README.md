@@ -24,7 +24,7 @@ operator dispatch の限定モデルと局所 Checks は [`Packages/operator-age
 
 二主体の限定合成モデル本体は [`Packages/operator-agent/formal/RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) に一体移設し、公開 namespace `Bridges.Composition` と旧 module の import shim を維持している。[`CompositionChecks.lean`](CompositionChecks.lean) は合成モデルの任意状態定理・有限探索・fixture と Flow 観測の比較が混在するため、現位置で一体保持する整理判断とした。`Bridges.Composition` と `Bridges.RecoveryProjection` に依存し、ObservedHistory・StoppedRecovery・DelayedRetry・FairExecution・ReconnectExploration が利用する。Flow のみへの分類や package 下部への移設を避ける理由と過去の未決記録は [配置表](PLACEMENT.md) に残す。将来の分割は根拠を得た際の再判断であり、今回の必須未完作業ではない。
 
-[`ConcreteTrace.lean`](ConcreteTrace.lean) の一般定理6件は [`Ensemble/Flow/Progress.lean`](../Ensemble/Flow/Progress.lean) に分離し、旧入口は射影本体と一般群を提供する。射影の受け皿への移設は後続判断である。[`ConductorComparison.lean`](ConductorComparison.lean) は限定比較として現位置で一体保持する。条件・利用先・判断の経緯は[配置表](PLACEMENT.md)を参照。
+`ConcreteTrace` の一般定理6件は [`Ensemble/Flow/Progress.lean`](../Ensemble/Flow/Progress.lean)、汎用射影は [`Flow/ConcreteProjection.lean`](Flow/ConcreteProjection.lean) に置く。公開 namespace `Bridges.ConcreteTrace` を維持し、[旧入口](ConcreteTrace.lean)は新射影 module の import shim として一般群と射影群を提供する。[`ConductorComparison.lean`](ConductorComparison.lean) は限定比較として現位置で一体保持する。条件・利用先・判断の経緯は[配置表](PLACEMENT.md)を参照。
 
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
