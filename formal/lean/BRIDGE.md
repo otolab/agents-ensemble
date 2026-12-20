@@ -5,6 +5,11 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## 回答解釈の検討事項（#1311）
+
+[回答解釈の対応と検討事項](Bridges/EscalationAnswer.md)は、テスト先行版と
+現行挙動の差、その記録と未裁定の設計上の問いを置く。上部との接続は未確認。
+
 ## 1 report の send 後の ack（#1228）
 
 [理想外形](Ensemble/WatchAck/Interface.lean)は、1 report・1 send の正常成功後、同一 process の ack 処理中に send を再発行しないことを要求する。再起動後の再送を許す [ADR 0082](../../docs/adr/0082-operator-watch-acknowledgement-retry.md) の範囲であり、exactly-once や crash durability は扱わない。これは実 runner の保証の証明ではなく、三層の方法論を試すモデルである。
