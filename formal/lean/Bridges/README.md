@@ -26,6 +26,8 @@ operator dispatch の限定モデルと局所 Checks は [`Packages/operator-age
 
 `ConcreteTrace` の一般定理6件は [`Ensemble/Flow/Progress.lean`](../Ensemble/Flow/Progress.lean)、汎用射影は [`Flow/ConcreteProjection.lean`](Flow/ConcreteProjection.lean) に置く。公開 namespace `Bridges.ConcreteTrace` を維持し、[旧入口](ConcreteTrace.lean)は新射影 module の import shim として一般群と射影群を提供する。[`ConductorComparison.lean`](ConductorComparison.lean) は限定比較として現位置で一体保持する。条件・利用先・判断の経緯は[配置表](PLACEMENT.md)を参照。
 
+Runner の reconnect 要求と Flow 観測を比べる限定射影は [`Flow/RecoveryProjection.lean`](Flow/RecoveryProjection.lean) に一体移設した。公開 namespace `Bridges.RecoveryProjection` と [旧 module](RecoveryProjection.lean) の import shim を維持する。停止を落とす指定観測の非持上げであり、実 reconnect の成功や runtime 全域を示さない。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
