@@ -38,7 +38,7 @@
 
 | スキル | 使う場面 |
 |------|------|
-| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。契約を書く・組み替える、引き上げる、契約を固定して TypeScript の実装やテストの期待値を直す、下部のモデルだけがあるときにコードを書く、契約を移す・整理する、成果をレビューする、それらの Issue を conductor として割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけを読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers.md](docs/contract-layers.md) |
+| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。最上部を決める、上部を書く、既存の実装から下部を書き起こす、中間でつなぐ、照合する、ズレを分類する、境界を切り出す、設計を組み替える、契約を固定してコードを直す、下部のモデルからコードを書く、契約を移す・整理する、成果をレビューする、それらを conductor として組み合わせて割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけと作業の一覧を読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers.md](docs/contract-layers.md) |
 
 ## temporary directory
 
