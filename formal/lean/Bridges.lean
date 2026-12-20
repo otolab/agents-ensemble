@@ -11,6 +11,7 @@ import Bridges.CompositionChecks
 import Bridges.RecoveryProjection
 import Bridges.StoppedRecovery
 import Bridges.HistoryRecovery
+import Bridges.ThreadStorageChecks
 import Bridges.ObservationAudit
 import Bridges.Flow.ConcreteProjection
 import Bridges.Flow.ObservedHistoryReplayChecks

@@ -17,6 +17,7 @@
 | [`OperatorAgent/Harness/Interface.lean`](Harness/Interface.lean) | 共通ハーネスの入力・予定操作・観測・対象固定の型と仮定／保証の置き場 |
 | [`OperatorAgent/Thread/Interface.lean`](Thread/Interface.lean) | 個別 Thread と全体の独立外形。三群の時刻なし対象部分と時刻付き理想 |
 | [`OperatorAgent/Thread/ThreadDialogue.lean`](Thread/ThreadDialogue.lean) | 基底モデルの時刻なし対象部分の条件付き具体充足・有限例。[対応と未接続](Thread/README.md) |
+| [`OperatorAgent/Thread/Storage.lean`](Thread/Storage.lean) / [`StorageChecks.lean`](Thread/StorageChecks.lean) | 保存の外部要求候補と、同期・停止・読取り・再開・既読位置の限定接点・有限例。[仮定と未接続](Thread/README.md#保存既読と-external-の接点1314) |
 | [`OperatorAgent/Wiring.lean`](Wiring.lean) | 最上部の入口と本体の配線の置き場 |
 
 既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、参照の寿命、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。
