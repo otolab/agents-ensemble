@@ -11,6 +11,7 @@
 | ソースモジュール | 下部 | Lean のファイル |
 |---|---|---|
 | 対応 export なし（#1207 の新規設計。TS 配置は未決） | [`core/src/agent-harness/`](core/src/agent-harness/) | `Contract.lean`、`ContractChecks.lean`。`stepHarness` は Agent 進行と別寿命の試行・初回結果をつなぐ。仮の責務 path であり、実装との一致は未検証 |
+| [`packages/operator-agent/src/index.ts`](../../../packages/operator-agent/src/index.ts) の send tool export（listen なし） | [`operator-agent/src/`](operator-agent/src/) | `Contract.lean`、`ContractChecks.lean`。一回送信と core 側の client transport の部分モデル。session/socket 解決規則・提供側処理・src 全体は含めない。有限比較・未裁定の問いは [Issue #1345](https://github.com/otolab/agents-ensemble/issues/1345)を参照。同期純粋コアの切出し済みではない |
 | 実装前の仮の責務パス（ソースなし、将来の TS 配置は未決） | [`operator-agent/src/thread-storage/`](operator-agent/src/thread-storage/) | `Contract.lean`、`RunningRead.lean`、`OrderedWrites.lean`、`ContractChecks.lean` |
 | [`packages/core/src/escalation/`](../../../packages/core/src/escalation/) の回答解釈 2 export | [`core/src/escalation/`](core/src/escalation/) | `Contract.lean`、`ContractChecks.lean`。入力・結果の直接制約と条件付きの約束を記述。直接制約の有限照合と、未記述の意味関係・旧観測・設計上の問いは[対応と検討事項](../Bridges/EscalationAnswer.md)を参照 |
 | [`packages/core/src/session/`](../../../packages/core/src/session/) の公開 UDS server の通常メッセージ部分 | [`core/src/session/`](core/src/session/) | `Contract.lean`、`ContractChecks.lean`。#1344 の同期モデルと公開 UDS/callback 境界の限定比較。対応する同期 TS export はなく、コア切出し・直接照合は未完。実 queue・配送は未検証。入力・差・問いは [初回4例](https://github.com/otolab/agents-ensemble/issues/1344#issuecomment-7906702491)・[結果待ちと切断](https://github.com/otolab/agents-ensemble/issues/1344#issuecomment-7906772929) |

@@ -74,6 +74,8 @@ roots = [
   "«operator-agent».formal.RuntimeComposition",
   "«operator-agent».formal.RuntimeCompositionChecks",
   "«operator-agent».formal.StoppedRecoveryActions",
+  "«operator-agent».src.Contract",
+  "«operator-agent».src.ContractChecks",
   "«operator-agent».src.«thread-storage».Contract",
   "«operator-agent».src.«thread-storage».RunningRead",
   "«operator-agent».src.«thread-storage».OrderedWrites",
