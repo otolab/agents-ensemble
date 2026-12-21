@@ -2,10 +2,12 @@
 
 [Lean の入口](../README.md) · [三層の方法論](../../../docs/contract-layers.md)
 
-Ensemble は作業の場と席の理想設計を扱います。最上部の [Interface.lean](Interface.lean) は独立した外形と仮定・保証の置き場、[Wiring.lean](Wiring.lean) は入口とコアの組・配線・未接続の置き場です。配線の詳細と証明はまだありません。[Commands](Commands/) は4群に分けたサブコマンド外形の仮置き場で群の契約階層は未決、[Communication](Communication/) は場の制御口と secret の受け渡し口の仮置き場で通信口の外形文面は未決です。
+Ensemble は作業の場と席の理想設計を扱います。最上部の [Interface.lean](Interface.lean) は独立した外形と仮定・保証の置き場、[Wiring.lean](Wiring.lean) は入口とコアの組・配線・未接続の置き場です。配線の詳細と証明はまだありません。[Commands](Commands/) は4群に分けたサブコマンド外形の仮置き場で群の契約階層は未決、[Communication](Communication/) は場の制御口と secret の受け渡し口の置き場です。通常メッセージ受付の部分外形があり、ほかの口の文面と親への接続は未記述です。
 
 ## 読み進める
 
+- [Control.lean](Communication/Control.lean)：通常メッセージ受付の部分外形、通信側根拠の解釈条件と条件付き性質。
+- [ControlExample.lean](Communication/ControlExample.lean)：非空な充足関係と無応答・エラー・再接続の有限例。
 - [Core](Core/README.md)：作業の場、席・記録と配線の骨組み、席への入力配送。
 - [Shared](Shared/README.md)：上下で使う語彙と batch 台帳の helper。
 - [旧 Flow と batch recovery](Flow/README.md)：旧 dispatch view、その性質と利用範囲。
