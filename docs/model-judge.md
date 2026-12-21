@@ -115,7 +115,7 @@ live 取得では conductor が runtime の worker / session / bridge と既存 
 
 補助的な `judgeRecordReferences` だけが不正な場合は、その worker の参照集合全体を認可対象から外し、有限の `judgeRecordReferenceDiagnostic: "invalid_references"` を保存する。core の session ID・HOME・cwd・generation と他 worker の正常な参照は維持し、session の新規作成へ置き換えない。診断は読取・列挙の `referenceDiagnostic` と CLI JSON の新記録側 `recordingReferenceDiagnostics` でも確認できる。不正参照を捨てて旧ログを探索する fallback はなく、独立に確認された live 参照やその後の新参照は引き続き利用できる。補助診断の不正も core resume の gate にしない。core 自体の不正は従来どおり拒否する。
 
-workspace rename は追加参照・有限診断を既知項目として扱い、正常な参照の scope / ID / path と原記録を不変で保全する。不正参照は移行後の認可用集合から除き診断を残し、rollback は journal の元 snapshot を復元する。他の未知 core キーや既存の handoff / recreate guard を緩めない。rename をまたぐ参照取得の接続は Issue #1331 で確認中であり、旧 scope の自動 alias や恒久的な取得不可をここで規定しない。
+workspace rename は追加参照・有限診断を既知項目として扱い、正常な参照の scope / ID / path と原記録を不変で保全する。不正参照は移行後の認可用集合から除き診断を残し、rollback は journal の元 snapshot を復元する。他の未知 core キーや既存の handoff / recreate guard を緩めない。**現在の制約:** 共通の保存参照検証は原記録と現在の workspace の一致を要求するため、rename 先から元 workspace の scope は通常の列挙・取得対象にならない。加えて builtin Pi では、保存済み旧 HOME と新 slug の末尾検査が設定生成を拒否する接続課題がある。これは追加 field による rename コマンド停止とは別であり、本変更で既存 guard は緩めていない。rename をまたぐ旧 scope の参照継承・追跡・移行設計、連続 rename と旧 slug 再利用の追加保証は [follow-up #1353](https://github.com/otolab/agents-ensemble/issues/1353) に分離する。旧 scope を自動 alias せず、取得できない場合の所属や当時の理由を推測しない。将来も取得不可とする恒久仕様の決定ではない。
 
 同じ Pi session を別 conductor が再開しても、以前の所属を継承しない。map は Pi session / cwd / transcript の証拠であって、過去の conductor 所属の証拠ではない。旧版で所属参照がない場合や壊れた参照・map / header の不一致では復元を推測せず unavailable にする。live 読取中に session が交代した場合も行を返さない。writer の不足・停止は read-only 取得の lease を要求しない。
 
