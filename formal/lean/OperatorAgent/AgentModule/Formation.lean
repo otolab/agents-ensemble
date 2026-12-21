@@ -51,12 +51,12 @@ theorem nonfresh_start_impossible (notFresh : ¬ Fresh p.initialAgent) : ¬ Star
 /-- 同じ選択に対するread成功を保持したという、Harnessが利用できる根拠。 -/
 def Confirmed (s : State policy rules) : Prop := ∃ values, s.inspected = some (s.chosen.selection, values)
 
-/-- 実選択と同じ列を使うことと、選んだ永続方式を同じ発行useへ渡す内部管理。
-managedExtensions/listenerSafeと同じmanagerへの環境協力は区切り3へ残す。 -/
-def issueUse (s : State policy rules) (used : Resources) (cooperation : AgentUse) : AgentUse :=
-  { cooperation with
-    persistentSession := decide (used.recording = .persistent)
-    sameLog := decide (s.module.runtime.session.selection = used.selection) && cooperation.sameLog }
+/-- 実選択・方式選択と、同じ資源/当該callの供給側条件を合わせる内部管理。
+persistentSessionは供給宣言を残し、タグだけから充足へ昇格させない。 -/
+def issueUse (s : State policy rules) (used : Resources) (call : Ref) (supply : CallSupply) : AgentUse :=
+  { supply.use with
+    persistentSession := supply.persistentFlag used call
+    sameLog := decide (s.module.runtime.session.selection = used.selection) && supply.use.sameLog }
 
 /-- 失敗readで過去の成功snapshotを捏造・上書きしない。snapshotは最新履歴とは限らない。 -/
 def inspect (s : State policy rules) (requested : AgentSession.Selection) (readable : Bool) : State policy rules :=
@@ -75,8 +75,8 @@ inductive Step (p : Provision) : State policy rules → Option Presentation.Outp
       Step p s none { s with module := { s.module with runtime := next } }
   | invoke (s : State policy rules) (used : Resources) (selected : used = s.chosen)
       (checked : Confirmed s) (call) (record) (found) (fresh) (pending)
-      (encode) (cooperation) (running : s.module.runtime.blocked = false) :
-      Step p s none { s with module := { s.module with runtime := Runtime.invoke s.module.runtime call record found fresh pending encode (issueUse s used cooperation) used } }
+      (encode) (supply) (running : s.module.runtime.blocked = false) :
+      Step p s none { s with module := { s.module with runtime := Runtime.invoke s.module.runtime call record found fresh pending encode (issueUse s used call supply) used supply } }
   | present {s : State policy rules} {output next}
       (checked : Confirmed s)
       (showing : Presentation.Step policy rules p.records p.contract s.module (some output) next) :
@@ -85,18 +85,39 @@ inductive Step (p : Provision) : State policy rules → Option Presentation.Outp
 variable {policy : Harness.Queue.Policy} {rules : Interpretation} {p : Provision}
   {s t first : State policy rules} {event : Option Presentation.Output} {c : Conditions}
 
-/-- ここでは従来四条件のうち、三つの実協力をなお条件とする。全runtime管理の完了ではない。 -/
+/-- persistentSession以外の三協力。既存四条件を三つへ減らすものではなく、
+persistentSessionは同じ資源/当該callのCallSupply.PersistentAtとして別に要求する。 -/
 def Cooperation (use : AgentUse) : Prop :=
   use.managedExtensions = true ∧ use.sameLog = true ∧ use.listenerSafe = true
 
-/-- 呼出しと受領に残った実使用資源。永続設定は同じcallの実際のuseにも反映される。 -/
+/-- 実使用資源と、同じInvocationに保持した供給宣言から構成したflagの対応。
+供給側の条件が欠けた場合もfalseを保存し、無条件な利用条件充足とはしない。 -/
 def Bound (s : State policy rules) : Prop :=
   s.module.runtime.session.selection = s.chosen.selection ∧
   s.chosen.recording = .persistent ∧
   (∀ invocation, s.module.runtime.current = some invocation →
-    invocation.resources = s.chosen ∧ invocation.use.persistentSession = true) ∧
+    invocation.resources = s.chosen ∧ invocation.use.persistentSession =
+      invocation.supply.persistentFlag invocation.resources invocation.call) ∧
   (∀ call receipt, s.module.runtime.receipts call = some receipt →
-    receipt.invocation.resources = s.chosen ∧ receipt.invocation.use.persistentSession = true)
+    receipt.invocation.resources = s.chosen ∧ receipt.invocation.use.persistentSession =
+      receipt.invocation.supply.persistentFlag receipt.invocation.resources receipt.invocation.call)
+
+/-- 同じ実発行useのpersistentSession=trueには、保存した同じ資源/当該callの
+供給条件が必要。内部の設定・保存だけではtrueを導けない。 -/
+theorem issued_persistent_requires_supply (bound : Bound s) (known : s.module.runtime.current = some invocation)
+    (persistent : invocation.use.persistentSession = true) :
+    invocation.supply.PersistentAt s.chosen invocation.call := by
+  have used := bound.2.2.1 invocation known
+  have supplied := CallSupply.persistentFlag_requires_supply (used.2.symm.trans persistent)
+  rw [used.1] at supplied
+  exact supplied
+
+/-- 供給側の既存条件が欠ければ、persistent設定を選択・保持していても当該use.validは得られない。
+発行そのものの禁止や、新たな異常処理政策を意味しない。 -/
+theorem missing_supply_not_valid (bound : Bound s) (known : s.module.runtime.current = some invocation)
+    (missing : ¬ invocation.supply.PersistentAt s.chosen invocation.call) : ¬ invocation.use.valid := by
+  intro valid
+  exact missing (issued_persistent_requires_supply bound known valid.2.2.2.2)
 
 /-- read成功の選択は実sessionの選択。空列からidleを知るという命題ではない。 -/
 theorem read_selection (agent : AgentSession.State) (requested) (readable) (values)
@@ -116,21 +137,27 @@ theorem no_issue_current (run : Runtime.Step policy rules records contract befor
   | invoke => cases noIssue
   | prepare | settle | returned | handoff => cases known
 
-/-- 内部の非重複・選択照合・永続方式選択と残る協力から、同じ発行useのvalidを得る。 -/
+/-- 同じ資源/当該callの既存persistentSession供給条件と三協力、内部の非重複・
+選択照合・方式選択を合わせ、同じ発行useのvalidを得る。valid全体は仮定しない。 -/
 theorem controlled_use_valid (s : State policy rules) (bound : Bound s) (selected : used = s.chosen)
     (fresh : s.module.runtime.module.executions call = false)
-    (pending : Active s.module.runtime.module.core call) (cooperation : Cooperation use) :
-    (Runtime.callUse s.module.runtime (issueUse s used use)).valid := by
+    (pending : Active s.module.runtime.module.core call) (cooperation : Cooperation supply.use)
+    (supplied : supply.PersistentAt used call) :
+    (Runtime.callUse s.module.runtime { issueUse s used call supply with
+      persistentSession := (issueUse s used call supply).persistentSession && supply.use.persistentSession }).valid := by
   apply Runtime.callUse_valid s.module.runtime fresh pending
   rcases cooperation with ⟨extensions, log, listener⟩
-  simp [Runtime.UseRemainder, issueUse, selected, bound.1, bound.2.1, extensions, log, listener]
+  rcases supplied with ⟨resource, sameCall, persistent⟩
+  simp [Runtime.UseRemainder, issueUse, CallSupply.persistentFlag, resource, sameCall,
+    selected, bound.1, bound.2.1, extensions, log, listener, persistent]
 
 /-- 発行時に、選択資源・発行先selection・実保存useを結び付ける。 -/
 theorem issued_bound (s : State policy rules) (bound : Bound s) (used : Resources) (selected : used = s.chosen)
-    (call) (record) (found) (fresh) (pending) (encode) (cooperation) :
-    let next := Runtime.invoke s.module.runtime call record found fresh pending encode (issueUse s used cooperation) used
+    (call) (record) (found) (fresh) (pending) (encode) (supply) :
+    let next := Runtime.invoke s.module.runtime call record found fresh pending encode (issueUse s used call supply) used supply
     ∀ invocation, next.current = some invocation →
-      invocation.resources = s.chosen ∧ invocation.use.persistentSession = true := by
+      invocation.resources = s.chosen ∧ invocation.use.persistentSession =
+        invocation.supply.persistentFlag invocation.resources invocation.call := by
   subst used
   dsimp only
   intro invocation known
@@ -138,7 +165,10 @@ theorem issued_bound (s : State policy rules) (bound : Bound s) (used : Resource
   constructor
   · change { s.chosen with selection := s.module.runtime.session.selection } = s.chosen
     rw [bound.1]
-  · simp [Runtime.callUse, issueUse, bound.2.1]
+  · change (supply.persistentFlag s.chosen call && supply.use.persistentSession) = supply.persistentFlag
+      { s.chosen with selection := s.module.runtime.session.selection } call
+    rw [bound.1]
+    simp [CallSupply.persistentFlag, Bool.and_assoc]
 
 /-- 成立後の各遷移が同じ資源・同じcallの実使用を保つ。 -/
 theorem step_bound (step : Step p s event t) (bound : Bound s) : Bound t := by
@@ -233,7 +263,7 @@ theorem step_projection (step : Step p s event t) :
   | inspect => exact Or.inr rfl
   | ordinary run => exact Or.inl (.internal _ _ _ run)
   | invoke used selected checked call record found fresh pending encode cooperation running =>
-    exact Or.inl (.internal _ _ _ (.invoke _ call record found fresh pending encode _ running used))
+    exact Or.inl (.internal _ _ _ (.invoke _ call record found fresh pending encode _ running used cooperation))
   | present checked showing => exact Or.inl showing
 
 /-- 成立・対応維持の外形実装。 -/
@@ -356,25 +386,40 @@ theorem foreign_receipt_impossible (start : Start p c first)
   have initialChosen : first.chosen = p.resources := by rw [initial]; rfl
   exact foreign ((bound.2.2.2 call receipt known).1.trans (chosen.trans initialChosen))
 
-/-- 同じ受領PromptAttemptの永続設定は、同じInvocationに保存した内部選択から来る。 -/
-theorem received_persistent (bound : Bound s) (known : s.module.runtime.receipts call = some receipt) :
+/-- 内部保存の対応と、同じInvocationの資源/当該callの供給側条件を合わせて、
+同じ受領PromptAttemptの既存persistentSession条件を得る。設定だけからは導かない。 -/
+theorem received_persistent (bound : Bound s) (known : s.module.runtime.receipts call = some receipt)
+    (supplied : receipt.invocation.supply.PersistentAt s.chosen receipt.invocation.call) :
     receipt.prompt.use.persistentSession = true := by
-  rw [receipt.use]
-  exact (bound.2.2.2 call receipt known).2
+  have used := bound.2.2.2 call receipt known
+  rw [receipt.use, used.2]
+  rcases supplied with ⟨resource, sameCall, persistent⟩
+  simp [CallSupply.persistentFlag, used.1, resource, sameCall, bound.2.1, persistent]
 
-/-- 同じ実発行から得た永続設定と直列性を用い、残る三協力からpreservesへ渡す。
-実物の永続資源適合やextension/listener実管理を証明したものではない。 -/
+/-- 当該資源/実callに対する供給側の既存persistentSession条件を前提に残し、
+内部の選択/保存/直列性と三協力を合わせて同じuse.validをpreservesへ渡す。 -/
 theorem completion_preserves_managed (start : Start p c first)
     (path : Path (moduleInterface policy rules p) first s)
     (completion : Runtime.CompletionAt s.module.runtime call receipt)
-    (cooperation : Cooperation receipt.invocation.use) (settled : Settled receipt.prompt.promise) :
+    (cooperation : Cooperation receipt.invocation.use)
+    (supplied : receipt.invocation.supply.PersistentAt receipt.invocation.resources receipt.invocation.call)
+    (settled : Settled receipt.prompt.promise) :
     receipt.prompt.use.valid ∧ Preserves receipt.invocation.before receipt.prompt.atSettlement := by
   have bound := path_bound path (start_bound start)
   have source := completion
   obtain ⟨invocation, _, _, _, _, _, known, _, _, _, same, _⟩ := completion
-  have persistent : receipt.invocation.use.persistentSession = true := by
+  have used := bound.2.2.1 invocation known
+  have flag : receipt.invocation.use.persistentSession =
+      receipt.invocation.supply.persistentFlag receipt.invocation.resources receipt.invocation.call := by
     rw [same]
-    exact (bound.2.2.1 invocation known).2
+    exact used.2
+  have mode : receipt.invocation.resources.recording = .persistent := by
+    rw [same, used.1]
+    exact bound.2.1
+  have persistent : receipt.invocation.use.persistentSession = true := by
+    rw [flag]
+    rcases supplied with ⟨resource, sameCall, condition⟩
+    simp [CallSupply.persistentFlag, resource, sameCall, mode, condition]
   have remainder : Runtime.UseRemainder receipt.invocation.use :=
     ⟨cooperation.1, cooperation.2.1, cooperation.2.2, persistent⟩
   have projected := Presentation.runtime_path (presentation_path path)
@@ -391,7 +436,8 @@ theorem shown_correspondence (start : Start p c first)
     (shown : Step p s (some (.agent reply)) t) :
     ∃ call receipt reason before event after,
       s.module.runtime.receipts call = some receipt ∧
-      receipt.invocation.resources = p.resources ∧ receipt.invocation.use.persistentSession = true ∧
+      receipt.invocation.resources = p.resources ∧ receipt.invocation.use.persistentSession =
+        receipt.invocation.supply.persistentFlag receipt.invocation.resources receipt.invocation.call ∧
       receipt.prompt.provided = some (reply, reason) ∧
       receipt.prompt.actualFinal = some (reply, reason) ∧ reply ∈ receipt.prompt.generatedAfterInput ∧
       Runtime.Path policy rules p.records p.contract

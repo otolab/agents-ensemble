@@ -17,6 +17,8 @@ abbrev rules := RuntimeExample.rules
 /-- 非空の既存契約を、選ぶ資源へ束ねる。実create成功の代用ではない。 -/
 def provision : Provision :=
   ⟨Resources.example ⟨0, 0⟩, RuntimeExample.start.session, RuntimeExample.records, RuntimeExample.contract⟩
+/-- 同じ資源・call 0に対する既存の利用宣言。persistentSessionの充足は設定から導かない。 -/
+def supply : CallSupply := ⟨provision.resources, 0, RuntimeExample.use⟩
 /-- previousを勝手に成功へ固定しない、新規成立条件。 -/
 def conditions : Conditions := ⟨provision.resources, .succeeded⟩
 /-- 用意だけの状態。確認根拠はまだない。 -/
@@ -41,16 +43,20 @@ theorem not_yet_checked : ¬ Confirmed first := by
 theorem checked_snapshot : checked = wrap RuntimeExample.start ∧ Confirmed checked :=
   ⟨rfl, [], rfl⟩
 
-/-- 成立、実read、受付、準備、同じ資源での発行、同じcallの保存・実行。 -/
-theorem to_running : Path (moduleInterface policy rules provision) first (wrap RuntimeExample.running) := by
+/-- 成立、実read、受付、準備まで。供給側条件を設定から生成する段階はない。 -/
+theorem to_prepared : Path (moduleInterface policy rules provision) first (wrap RuntimeExample.prepared) := by
   apply Path.cons (i := moduleInterface policy rules provision) (Step.inspect first provision.resources.selection true)
   apply Path.cons (i := moduleInterface policy rules provision) (Step.ordinary
     (.internal RuntimeExample.start AgentModule.Example.accepted { accepted := some Queue.Example.m1 }
       (.queue _ AgentModule.Example.accept_core (by simp) (by intro call; simp)) rfl rfl rfl rfl) rfl)
-  apply Path.cons (Step.ordinary (.prepare RuntimeExample.accepted 0 [Queue.Example.m1] RuntimeExample.ready rfl) rfl)
+  exact .cons (Step.ordinary (.prepare RuntimeExample.accepted 0 [Queue.Example.m1] RuntimeExample.ready rfl) rfl) (.nil _)
+
+/-- 同じ資源/当該callの供給宣言を同じ発行へ保存し、入力確定・実行へ進む。 -/
+theorem to_running : Path (moduleInterface policy rules provision) first (wrap RuntimeExample.running) := by
+  apply Path.append to_prepared
   apply Path.cons (Step.invoke (wrap RuntimeExample.prepared) provision.resources rfl ⟨[], rfl⟩
     0 Queue.Example.firstCall RuntimeExample.found RuntimeExample.fresh RuntimeExample.pending
-    RuntimeExample.encode RuntimeExample.use rfl)
+    RuntimeExample.encode supply rfl)
   apply Path.cons (Step.ordinary (.progress RuntimeExample.issued RuntimeExample.invocation rfl
     .saveInput RuntimeExample.savedSession rfl
     (by intro promise final impossible; cases impossible) (by intro input impossible; cases impossible)) rfl)
@@ -70,7 +76,7 @@ theorem managed_preserves : RuntimeExample.receipt.prompt.use.valid ∧
   completion_preserves_managed start to_running
     ⟨RuntimeExample.invocation, .finish 11, RuntimeExample.endedSession, .resolved,
       some (11, .stop), some (11, .stop), rfl, rfl, .finish 11, rfl, rfl, rfl⟩
-    ⟨rfl, rfl, rfl⟩ (Or.inl rfl)
+    ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ (Or.inl rfl)
 
 /-- 受領後の提示は実際に可能であり、Queue返却やThread投稿を必要としない。 -/
 theorem show_step : Step provision (wrap RuntimeExample.completed) (some (.agent 11)) shown :=
@@ -124,19 +130,80 @@ theorem management_necessary : RuntimeExample.use.valid ∧ ¬ Bound unmanaged :
   have impossible := congrArg Resources.manager resource
   cases impossible
 
-/-- 環境がserial/persistentを供給しなくても、内部根拠を同じ実発行useに使う。 -/
+/-- serialは内部から補うが、persistentSessionは同じ資源/当該callの供給を必要とする。
+元宣言と内部根拠を実際の同じInvocationに保存し、そのuse.validを導く。 -/
 theorem actual_use_managed :
-    let environment : AgentUse := ⟨false, true, true, true, false⟩
-    (Runtime.callUse (wrap RuntimeExample.prepared).module.runtime
-      (issueUse (wrap RuntimeExample.prepared) provision.resources environment)).valid := by
-  apply controlled_use_valid (wrap RuntimeExample.prepared)
-    (path_bound (by
-      apply Path.cons (i := moduleInterface policy rules provision) (Step.inspect first provision.resources.selection true)
-      apply Path.cons (i := moduleInterface policy rules provision) (Step.ordinary (.internal RuntimeExample.start AgentModule.Example.accepted { accepted := some Queue.Example.m1 }
-        (.queue _ AgentModule.Example.accept_core (by simp) (by intro call; simp)) rfl rfl rfl rfl) rfl)
-      exact .cons (Step.ordinary (.prepare RuntimeExample.accepted 0 [Queue.Example.m1] RuntimeExample.ready rfl) rfl) (.nil _))
-      (start_bound start)) rfl RuntimeExample.fresh RuntimeExample.pending
-  exact ⟨rfl, rfl, rfl⟩
+    let supplied : CallSupply := ⟨provision.resources, 0, ⟨false, true, true, true, true⟩⟩
+    let actual := Runtime.invoke RuntimeExample.prepared 0 Queue.Example.firstCall RuntimeExample.found
+      RuntimeExample.fresh RuntimeExample.pending RuntimeExample.encode
+      (issueUse (wrap RuntimeExample.prepared) provision.resources 0 supplied) provision.resources supplied
+    ∀ invocation, actual.current = some invocation → invocation.supply = supplied ∧ invocation.use.valid := by
+  dsimp only
+  intro invocation known
+  cases Option.some.inj known
+  exact ⟨rfl, controlled_use_valid (supply := ⟨provision.resources, 0, ⟨false, true, true, true, true⟩⟩)
+    (wrap RuntimeExample.prepared) (path_bound to_prepared (start_bound start))
+    rfl RuntimeExample.fresh RuntimeExample.pending ⟨rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl⟩⟩
+
+/-- 同じ受領PromptAttemptにも、保存された同じ資源/当該callの供給条件が必要である。 -/
+theorem received_condition : RuntimeExample.receipt.prompt.use.persistentSession = true :=
+  received_persistent (path_bound to_received (start_bound start)) (call := 0) rfl ⟨rfl, rfl, rfl⟩
+
+/-- persistent方式を選んでいても供給宣言がfalseである場合。タグから補わない。 -/
+def missingSupply : CallSupply :=
+  ⟨provision.resources, 0, { RuntimeExample.use with persistentSession := false }⟩
+/-- 供給不足の同じ発行を保持する状態。発行の一律禁止や復旧政策は追加しない。 -/
+def missingIssued : State policy rules :=
+  let before := wrap RuntimeExample.prepared
+  let actual := Runtime.invoke RuntimeExample.prepared 0 Queue.Example.firstCall RuntimeExample.found
+    RuntimeExample.fresh RuntimeExample.pending RuntimeExample.encode
+    (issueUse before provision.resources 0 missingSupply) provision.resources missingSupply
+  { before with module := { before.module with runtime := actual } }
+/-- 同じ到達状態から供給不足でも発行関係自体は存在する。利用条件充足とは別である。 -/
+theorem missing_supply_step : Step provision (wrap RuntimeExample.prepared) none missingIssued :=
+  .invoke _ provision.resources rfl ⟨[], rfl⟩ 0 Queue.Example.firstCall RuntimeExample.found
+    RuntimeExample.fresh RuntimeExample.pending RuntimeExample.encode missingSupply rfl
+/-- 設定がpersistentでも、元の供給falseは保存され、その発行のvalidを導けない。 -/
+theorem setting_not_supply :
+    Path (moduleInterface policy rules provision) first missingIssued ∧ Bound missingIssued ∧
+    missingIssued.chosen.recording = .persistent ∧
+    ∀ invocation, missingIssued.module.runtime.current = some invocation →
+      invocation.supply = missingSupply ∧ invocation.use.persistentSession = false ∧ ¬ invocation.use.valid := by
+  have path := to_prepared.append (.cons missing_supply_step (.nil _))
+  have bound := path_bound path (start_bound start)
+  refine ⟨path, bound, rfl, ?_⟩
+  intro invocation known
+  refine ⟨?_, ?_, missing_supply_not_valid bound known ?_⟩
+  · cases Option.some.inj known
+    rfl
+  · cases Option.some.inj known
+    rfl
+  · cases Option.some.inj known
+    intro supplied
+    cases supplied.2.2
+
+/-- 低水準Runtime入口でも、供給falseを管理済みuse=trueで上書きして保存しない。 -/
+theorem raw_supply_not_overridden :
+    ∀ invocation, (Runtime.invoke RuntimeExample.prepared 0 Queue.Example.firstCall RuntimeExample.found
+      RuntimeExample.fresh RuntimeExample.pending RuntimeExample.encode RuntimeExample.use
+      provision.resources missingSupply).current = some invocation →
+      invocation.supply = missingSupply ∧ invocation.use.persistentSession = false := by
+  intro invocation known
+  cases Option.some.inj known
+  exact ⟨rfl, rfl⟩
+
+/-- 他資源・他callの供給trueでも、当該発行の既存利用条件へ流用しない。 -/
+theorem other_supply_not_valid (other : CallSupply)
+    (wrong : other.resources ≠ provision.resources ∨ other.call ≠ 0) :
+    ¬ (Runtime.callUse RuntimeExample.prepared
+      (issueUse (wrap RuntimeExample.prepared) provision.resources 0 other)).valid := by
+  intro valid
+  have persistent := valid.2.2.2.2
+  change other.persistentFlag provision.resources 0 = true at persistent
+  have supplied := CallSupply.persistentFlag_requires_supply persistent
+  rcases wrong with resource | call
+  · exact resource supplied.1
+  · exact call supplied.2.1
 
 /-- 新規の準備がpreviousの全値を保存することも確認する。 -/
 theorem previous_retained (previous : Previous) :
@@ -146,7 +213,7 @@ theorem previous_retained (previous : Previous) :
 def broken : State policy rules := { wrap RuntimeExample.prepared with chosen := Resources.example ⟨9, 0⟩ }
 /-- 対応崩壊では、確認済み・資源対応・同じ列を使う利用条件を主張できない。 -/
 theorem broken_correspondence : ¬ Bound broken ∧ ¬ Confirmed broken ∧
-    (issueUse broken broken.chosen RuntimeExample.use).sameLog = false := by
+    (issueUse broken broken.chosen 0 supply).sameLog = false := by
   refine ⟨?_, ?_, rfl⟩
   · intro bound
     have impossible := bound.1

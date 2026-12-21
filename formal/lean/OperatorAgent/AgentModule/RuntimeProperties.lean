@@ -13,7 +13,7 @@ theorem step_refines (step : Step policy rules records contract s event t) :
   | internal s target event step => exact Or.inl step
   | prepare s call batch ready running =>
     exact Or.inl (.queue s.module (.send _ _ _ ready) (by simp) (by intro c; simp))
-  | invoke s call record found fresh pending encode use running resources =>
+  | invoke s call record found fresh pending encode use running resources supply =>
     exact Or.inl (.execute s.module call record found fresh pending (.issued _ _ _ found))
   | progress => exact Or.inr ⟨rfl, rfl⟩
   | settle => exact Or.inr ⟨rfl, rfl⟩
@@ -164,7 +164,7 @@ theorem current_source (step : Step policy rules records contract s event t)
   cases step with
   | internal | progress | suspend => exact Or.inl known
   | prepare | settle | returned | handoff => simp_all [prepare, settle, returnToQueue]
-  | invoke s call record found fresh pending encode use running resources =>
+  | invoke s call record found fresh pending encode use running resources supply =>
     cases Option.some.inj known
     exact Or.inr ⟨fresh, pending, record, found, rfl, rfl,
       invoke_session s found fresh pending encode use, rfl, rfl⟩
