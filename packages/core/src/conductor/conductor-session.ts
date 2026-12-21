@@ -54,9 +54,11 @@ import {
   resolvedAcpSpawnToOptions,
 } from '../acp/resolve-acp-spawn.js';
 import { configurePiWorkerRuntime } from '../acp/pi-runtime.js';
-import { JUDGE_RECORD_CONTEXT_ENV, type JudgeRecordLaunchContext } from '../session/judge-record-runtime.js';
+import { bindJudgeRecordWorkerEnv, judgeRecordContext, JUDGE_RECORD_CONTEXT_ENV, type JudgeRecordLaunchContext } from '../session/judge-record-runtime.js';
 import { createReadJudgeRecordsTool } from '../dispatch/read-judge-records-tool.js';
-import { conductorJudgeReadTarget } from '../dispatch/judge-record-target.js';
+import { conductorJudgeReadTarget, savedJudgeReadTarget } from '../dispatch/judge-record-target.js';
+import { createHarnessJudgeRecording } from '../session/judge-record-harness.js';
+import { addJudgeRecordReference, authorizedJudgeRecordReferences, judgeRecordReferenceId, type JudgeRecordReference } from '../session/judge-record-reference.js';
 import {
   finalizeResolvedAcpSpawn,
   validateWorkerAcpPrerequisites,
@@ -1264,6 +1266,11 @@ async function runConductorSessionWithStartupGuard(
         : [];
     }),
   );
+  const judgeReference = (notification: { name: string; workerId: string; acpSessionId: string; acpCwd: string }): JudgeRecordReference | undefined => {
+    const env = workers.find(worker => worker.name === notification.name)?.spawn?.env;
+    const bound = judgeRecordContext(bindJudgeRecordWorkerEnv(env, notification.workerId)?.[JUDGE_RECORD_CONTEXT_ENV], notification.acpSessionId);
+    return bound ? { scope: bound.scope, protectedRoot: bound.context.protectedRoot, acpCwd: notification.acpCwd } : undefined;
+  };
   let teardownStarted = false;
   if (workspaceSession && workspaceWorktreeMode === 'isolated' &&
       activeProfile.workers.some((worker) => worker.workspace !== undefined)) {
@@ -1760,7 +1767,15 @@ async function runConductorSessionWithStartupGuard(
   const closingErrorMetadata = () => !closingSnapshotUnavailable && closingResult ? closingResult : (closingGate?.closing
     ? { state: closingGate.closing, snapshotUnavailable: true as const, ...closingOutcome }
     : undefined);
-  startupCleanup.add(() => workerSession.stop({ force: true }));
+  const harnessJudgeRecording = createHarnessJudgeRecording(workerId => {
+    const worker = workers.find(item => workerSession.runtime.getWorkerStatus(item.name)?.workerId === workerId);
+    return worker?.spawn?.env;
+  });
+  const stopJudgeResponseObservation = workerSession.inbox.observePermissionResponses(harnessJudgeRecording.observe);
+  startupCleanup.add(async () => {
+    try { await workerSession.stop({ force: true }); }
+    finally { stopJudgeResponseObservation(); harnessJudgeRecording.close(); }
+  });
 
   const recordAnsweredQuestion = (answered: OpenQuestion) => {
     const record = openQuestionToEscalationRecord(answered);
@@ -2051,18 +2066,29 @@ async function runConductorSessionWithStartupGuard(
   if (sessionExtraction) startupCleanup.add(() => sessionExtraction.dispose());
 
   const judgeRecordTools = createReadJudgeRecordsTool({
-    workers: workers.filter(worker => workerStorageHomes.has(worker.name)).map(worker => worker.name),
-    resolve: (name) => {
+    workers: [...new Set([...workers.filter(worker => workerStorageHomes.has(worker.name)).map(worker => worker.name),
+      ...[...workerSessions].filter(([, saved]) => saved.judgeRecordReferences?.length).map(([name]) => name)])],
+    list: async name => authorizedJudgeRecordReferences(workerSessions.get(name!), conductorAgent.agentId, { kind: workspaceSession ? 'workspace' : 'issue', id: options.issueUrl })
+      .map(ref => ({ scopeId: judgeRecordReferenceId(ref), scope: ref.scope })),
+    resolve: async (name, scopeId, stream) => {
       const worker = workers.find(worker => worker.name === name);
-      if (!worker) return undefined;
-      return conductorJudgeReadTarget(worker.spawn?.env, () => {
-        const workerId = workerSession.runtime.getWorkerStatus(worker.name)?.workerId;
+      const saved = workerSessions.get(name!);
+      const refs = authorizedJudgeRecordReferences(saved, conductorAgent.agentId, { kind: workspaceSession ? 'workspace' : 'issue', id: options.issueUrl });
+      if (scopeId) {
+        const ref = refs.find(item => judgeRecordReferenceId(item) === scopeId);
+        return ref ? savedJudgeReadTarget(ref, piAgentDir, stream) : undefined;
+      }
+      const current = await conductorJudgeReadTarget(worker?.spawn?.env, () => {
+        const workerId = worker && workerSession.runtime.getWorkerStatus(worker.name)?.workerId;
         return workerId ? workerSession.runtime.getPermissionInputTarget(workerId) : undefined;
-      });
+      }, stream);
+      if (current) return current;
+      const ref = refs.filter(item => item.scope.workerSessionId === saved?.acpSessionId).at(-1);
+      return ref ? savedJudgeReadTarget(ref, piAgentDir, stream) : undefined;
     },
   });
   const conductorToolRegistry = new ConductorToolRegistry();
-  if (workerStorageHomes.size) conductorToolRegistry.registerAll(judgeRecordTools);
+  if (workerStorageHomes.size || [...workerSessions.values()].some(saved => saved.judgeRecordReferences?.length)) conductorToolRegistry.registerAll(judgeRecordTools);
   if (sessionHistory) conductorToolRegistry.registerAll(sessionHistory.tools);
   if (sessionExtraction) conductorToolRegistry.registerAll(sessionExtraction.tools);
   conductorToolRegistry
@@ -2482,6 +2508,8 @@ async function runConductorSessionWithStartupGuard(
         ...previous,
         acpSessionId: notification.acpSessionId,
         acpCwd: notification.acpCwd,
+        ...(workerStorageHomes.get(notification.name) ? { piWorkerHome: workerStorageHomes.get(notification.name) } : {}),
+        judgeRecordReferences: addJudgeRecordReference(previous?.judgeRecordReferences, judgeReference(notification)),
         ...(!previous?.originAcpCwd
           ? { originAcpCwd: notification.acpCwd }
           : {}),
@@ -2539,6 +2567,7 @@ async function runConductorSessionWithStartupGuard(
         ...(workerStorageHomes.get(notification.name)
           ? { piWorkerHome: workerStorageHomes.get(notification.name) }
           : {}),
+        judgeRecordReferences: addJudgeRecordReference(previous.judgeRecordReferences, judgeReference(notification)),
         handoffPending: true,
         ...(workspaceSession ? { workspacePromptVersion: WORKSPACE_WORKER_PROMPT_VERSION } : {}),
         originAcpCwd: notification.acpCwd,
@@ -3248,7 +3277,9 @@ async function runConductorSessionWithStartupGuard(
       if (judgeRoot) {
         const context: JudgeRecordLaunchContext = { protectedRoot: judgeRoot, agentDir: piAgentDir,
           workspace: { kind: workspaceSession ? 'workspace' : 'issue', id: options.issueUrl, repoRoot: resolvePath(options.repoRoot) },
-          conductorSessionId: conductorAgent.agentId };
+          conductorSessionId: conductorAgent.agentId, workerName: worker.name,
+          // This is the existing owned canonical store, not an acp.env or model-provided path.
+          harnessUserRoot: resolveUserEnsembleRoot() };
         env[JUDGE_RECORD_CONTEXT_ENV] = JSON.stringify(context);
       }
       delete env.ENSEMBLE_WORKSPACE_SLUG;
@@ -4075,34 +4106,38 @@ async function runConductorSessionWithStartupGuard(
       const runWorkerStop = async (): Promise<void> => {
         emitTeardownPhase('workers');
         const phaseStart = Date.now();
-        if (closingGate?.closing) {
-          let summary: WorkerClosingSummary | undefined;
-          if (closingWork) {
-            await cleanupAsync(async () => { summary = await closingWork; });
-          }
-          if (summary) {
-            closingOutcome.workerStop = summary;
-            if (closingResult) closingResult.workerStop = summary;
-          }
-          const force = forceShutdown || !summary || summary.timedOut || summary.unconfirmed > 0 || !summary.initializationConfirmed;
-          let closeConfirmable = false;
-          cleanupSync(() => { closeConfirmable = workerSession.runtime.closingConnectionsConfirmable(); });
-          try {
-            await workerSession.stop({ force });
-            if (closeConfirmable) {
-              closingOutcome.connectionClose = 'confirmed';
-              if (closingResult) closingResult.connectionClose = 'confirmed';
+        try {
+          if (closingGate?.closing) {
+            let summary: WorkerClosingSummary | undefined;
+            if (closingWork) {
+              await cleanupAsync(async () => { summary = await closingWork; });
             }
-          } catch (error) {
-            cleanupFailed = true;
-            if (!force) await cleanupAsync(() => workerSession.stop({ force: true }));
-            cleanupSync(() => sessionLogger.emit({ type: 'harness.warning', message: 'Worker ACP close could not be confirmed during closing.' }));
-            throw error;
+            if (summary) {
+              closingOutcome.workerStop = summary;
+              if (closingResult) closingResult.workerStop = summary;
+            }
+            const force = forceShutdown || !summary || summary.timedOut || summary.unconfirmed > 0 || !summary.initializationConfirmed;
+            let closeConfirmable = false;
+            cleanupSync(() => { closeConfirmable = workerSession.runtime.closingConnectionsConfirmable(); });
+            try {
+              await workerSession.stop({ force });
+              if (closeConfirmable) {
+                closingOutcome.connectionClose = 'confirmed';
+                if (closingResult) closingResult.connectionClose = 'confirmed';
+              }
+            } catch (error) {
+              cleanupFailed = true;
+              if (!force) await cleanupAsync(() => workerSession.stop({ force: true }));
+              cleanupSync(() => sessionLogger.emit({ type: 'harness.warning', message: 'Worker ACP close could not be confirmed during closing.' }));
+              throw error;
+            }
+          } else {
+            await workerSession.stop({ force: forceShutdown });
           }
-        } else {
-          await workerSession.stop({ force: forceShutdown });
+        } finally {
+          stopJudgeResponseObservation(); harnessJudgeRecording.close();
+          teardownPhases.workers = Date.now() - phaseStart;
         }
-        teardownPhases.workers = Date.now() - phaseStart;
       };
 
       const runConductorClose = async (): Promise<void> => {

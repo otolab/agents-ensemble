@@ -10,6 +10,11 @@ export interface JudgeRecordLaunchContext {
   agentDir: string;
   workspace: JudgeRecordScope['workspace'];
   conductorSessionId: string;
+  /** Harness profile key used to select this worker in the existing canonical resume store. */
+  workerName?: string;
+  /** Set only by ConductorSession from resolveUserEnsembleRoot(), never copied from profile acp.env.
+   * Readers derive the canonical store with the fixed workspace/conductor identity and verify its contents. */
+  harnessUserRoot?: string;
 }
 export interface BoundJudgeRecordContext extends JudgeRecordLaunchContext { workerId: string }
 
@@ -20,7 +25,10 @@ export function judgeRecordContext(source: string | undefined, workerSessionId: 
     const context = JSON.parse(source) as BoundJudgeRecordContext;
     if (!context || typeof context !== 'object' || typeof context.protectedRoot !== 'string'
       || !isAbsolute(context.protectedRoot) || resolve(context.protectedRoot) !== context.protectedRoot
-      || typeof context.agentDir !== 'string' || !isAbsolute(context.agentDir)) return;
+      || typeof context.agentDir !== 'string' || !isAbsolute(context.agentDir)
+      || (context.workerName !== undefined && (typeof context.workerName !== 'string' || !context.workerName.trim() || Buffer.byteLength(context.workerName) > 512))
+      || (context.harnessUserRoot !== undefined && (typeof context.harnessUserRoot !== 'string' || !isAbsolute(context.harnessUserRoot)
+        || resolve(context.harnessUserRoot) !== context.harnessUserRoot))) return;
     const scope = { workspace: context.workspace, conductorSessionId: context.conductorSessionId,
       workerId: context.workerId, workerSessionId };
     if (!isJudgeRecordScope(scope)) return;

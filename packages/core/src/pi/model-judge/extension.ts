@@ -135,7 +135,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       const dispose = service.registerAuthorizer(NAME, async (details, _query, log) => {
         const requestId = details.requestId;
         const session = sessions.get(binding.sessionId);
-        const save = recording.capture(session?.ctx);
+        const save = recording.capture(session?.ctx, details);
         const startedAt = new Date().toISOString();
         let resultForRecord: Extract<JudgeRecordFact, { kind: 'evaluation' }>['result'] =
           { kind: 'system_defer', reason: 'unknown', modelCall: 'not_started' };
@@ -212,6 +212,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     }
   });
   pi.on('session_start', (_event, ctx) => {
+    recording.startSession(ctx);
     const sessionId = ctx.sessionManager.getSessionId();
     if (sessionId) memoryFor(sessionId, ctx).reset();
   });
@@ -270,7 +271,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
   pi.on('tool_execution_end', (event, ctx) => { boundSession(ctx)?.cache.end(event.toolCallId); });
   pi.on('agent_end', (_event, ctx) => { boundSession(ctx)?.cache.clear(); });
   pi.on('agent_settled', (_event, ctx) => { boundSession(ctx)?.memory.settle(); });
-  pi.on('session_shutdown', async () => {
+  pi.on('session_shutdown', () => {
     for (const session of sessions.values()) session.cache.clear();
     sessions.clear();
     for (const entry of memories.values()) entry.memory.reset();
@@ -280,6 +281,6 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     failedSessions.clear();
     failedServices.clear();
     promptUIs.clear();
-    await recording.shutdown();
+    recording.shutdown();
   });
 }

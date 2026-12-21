@@ -5,6 +5,7 @@ import { WorkerAcpCleanupError } from '../dispatch/worker-acp-session.js';
 import type { PermissionDecision, PermissionHandler } from '../acp/types.js';
 import { parsePermissionRequest, type PermissionRequest } from '../permission/permission-request.js';
 import { deny } from '../permission/permission-broker.js';
+import { decodePermissionInputMetadata, type PermissionParent } from '../permission/permission-input-frame.js';
 import { bindPermissionInputScope, capturePermissionInputScope, clearPermissionInputScope } from '../permission/permission-input-scope.js';
 import type { WorkerAcpSession } from '../dispatch/worker-acp-session.js';
 import type { WorkerDispatchResult } from '../dispatch/worker-dispatch.js';
@@ -15,8 +16,19 @@ import type {
   WorkerStartedInfo,
 } from './types.js';
 
+export interface PermissionResponseObservation {
+  pendingId: string;
+  workerId: string;
+  sessionId?: string;
+  /** Identifiers projected before pending cleanup; never retain raw operation input. */
+  permissionInput?: { gateRequestId: string; executionId: string; toolName: string; parent: PermissionParent };
+  scope: ReturnType<typeof capturePermissionInputScope>;
+}
+export type PermissionResponseObserver = (input: PermissionResponseObservation, decision: PermissionDecision) => void | Promise<void>;
+
 interface PermissionWaiter {
   request: PermissionRequest;
+  observation: PermissionResponseObservation;
   resolve: (decision: PermissionDecision) => void;
   reject: (error: unknown) => void;
 }
@@ -38,6 +50,33 @@ function findProcessFailure(error: unknown): AcpProcessFailureError | undefined 
 export class ConductorInbox {
   private readonly listeners = new Set<InboxListener>();
   private readonly permissionWaiters = new Map<string, PermissionWaiter>();
+  private readonly responseObservers = new Set<PermissionResponseObserver>();
+  private queuedResponseObservations = 0;
+  private droppedResponseObservations = 0;
+
+  get permissionResponseObservationDrops(): number { return this.droppedResponseObservations; }
+
+  observePermissionResponses(observer: PermissionResponseObserver): () => void {
+    this.responseObservers.add(observer);
+    return () => { this.responseObservers.delete(observer); };
+  }
+
+  private observeResponse(input: PermissionResponseObservation, decision: PermissionDecision): void {
+    // Return the response without invoking observer code or awaiting any observation IO.
+    if (!this.responseObservers.size) return;
+    if (this.queuedResponseObservations >= 100) { this.droppedResponseObservations++; return; }
+    this.queuedResponseObservations++;
+    const observers = [...this.responseObservers];
+    const response: PermissionDecision = { outcome: { ...decision.outcome } };
+    void Promise.resolve().then(() => {
+      try {
+        for (const observer of observers) {
+          try { void Promise.resolve(observer(input, response)).catch(() => {}); }
+          catch { /* Observation cannot change permission. */ }
+        }
+      } finally { this.queuedResponseObservations--; }
+    });
+  }
   private readonly permissionIdleResolvers = new Set<() => void>();
   private permissionsClosing = false;
   private notifyChain: Promise<void> = Promise.resolve();
@@ -77,11 +116,21 @@ export class ConductorInbox {
   ): Promise<PermissionDecision> {
     const id = randomUUID();
     const request = parsePermissionRequest(params);
-    if (this.permissionsClosing) return deny(request);
+    // Capture the handler's verified runtime reference before pending sidecars can be removed.
+    const verifiedScope = scope && request.sessionId === scope.sessionId
+      && scope.session.sessionId === scope.sessionId && scope.session.bridge === scope.bridge ? { ...scope } : undefined;
+    const frame = decodePermissionInputMetadata(verifiedScope && this.responseObservers.size ? request.raw : undefined);
+    const permissionInput = 'gateRequestId' in frame && frame.gateRequestId && frame.toolName && frame.parent
+      // Strict v2 decoder has already validated parent, including sender-input-unavailable metadata.
+      ? { gateRequestId: frame.gateRequestId, executionId: frame.executionId, toolName: frame.toolName, parent: { ...frame.parent as PermissionParent } } : undefined;
+    const observation = { pendingId: id, workerId, sessionId: request.sessionId, permissionInput, scope: verifiedScope };
+    if (this.permissionsClosing) {
+      const decision = deny(request); this.observeResponse(observation, decision); return decision;
+    }
     bindPermissionInputScope(request, scope);
 
     return new Promise<PermissionDecision>((resolve, reject) => {
-      this.permissionWaiters.set(id, { request, resolve, reject });
+      this.permissionWaiters.set(id, { request, resolve, reject, observation });
       this.enqueueNotify({ type: 'permission.request', id, workerId, request });
     });
   }
@@ -106,6 +155,7 @@ export class ConductorInbox {
     this.permissionWaiters.delete(id);
     this.resolvePermissionIdleWaiters();
     waiter.resolve(decision);
+    this.observeResponse(waiter.observation, decision);
   }
 
   rejectPermission(id: string, error: unknown): void {

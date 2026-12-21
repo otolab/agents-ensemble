@@ -86,11 +86,13 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
 
-## 通常判定の保存と取得（接続途中）
+## 通常判定の保存と取得
 
 builtin worker の通常起動では、harness が workspace / Issue・conductor の所属と保護済み workerHome を内部起動 context に載せ、runtime が生成した worker ID を束縛する。worker は自身の Pi session manager の header / session ID / 保存先を確認し、authorizer 変換前のモデル４項目、または system defer を保存する。同時に確定した自 authorizer の返却は `evaluation.authorizerReturn` に別の意味の値として保持する。返却が確定しなかった場合は省略し、モデルの元判定を後段の結果で書き換えない。
 
-**この段階では Issue #1331 全体は未完成。** gate 観測・harness 返送の通常配線、resume / recreate の網羅、旧 CLI との新記録の識別整合は後続作業である。取得結果の `downstream` は観測していない状態を示し、モデル判定の採用や実行完了を主張しない。
+後段の事実は別の行に記録する。worker は同じ session 内で関連を捕捉した request の公開 `permissions:decision` を `gate_resolution` として観測する。conductor は `resolve_permission` tool 個別ではなく、共通の permission 返送境界（inbox waiter の実 resolve）で `harness_response` を記録する。pending sidecar の削除前に runtime の worker / session / bridge と request session を照合し、厳密な v2 metadata から識別子・明示 parent だけを捕捉する。raw input・表示 title・別 pending から復元しない。終了時の自動取消しもこの境界を通る。Promise の resolve は ACP wire の配送確認や操作の実行完了ではない。
+
+`evaluation.authorizerReturn` は自 authorizer の実返却、gate 行は公開された最終 gate 結果、harness 行は返した option / cancellation であり、同じ意味ではない。gate の公開 event には採用された evaluation の ID がないため、request ID が一致しても特定のモデル判定の採用を主張しない。取得結果は `interpretation.adoptedEvaluation: "unknown"`、`execution: "not_recorded"` と明記する。filter で gate 行が除外された場合、別 stream を読んでいない場合、保存障害・queue 超過・旧版の未記録を含め、行がないことから未解決・判定なし・実行未完了を推測しない。
 
 ### 保存設定
 
@@ -102,13 +104,26 @@ permission-system の **`permissionReviewLog:false` は従来の review writer �
 
 ### read-only ツール
 
-conductor は harness registry の `read_judge_records({ worker, filter?, cursor?, limit?, maxBytes? })`、worker は拡張登録の `read_judge_records({ filter?, cursor?, limit?, maxBytes? })` を使う。`filter` は下記の ID・モデル outcome・時刻等の絞込みで、cursor を使うときも同じ filter を指定する。`next` がある間はその cursor で続きを取得できる。保存先、任意 scope、別 session を選ぶ引数はない。
+conductor は harness registry、worker は Pi 拡張に登録された次のツールを使う。worker 側には `worker` 引数がなく、自身の worker 名に属する記録だけが対象になる。
 
-conductor は runtime の現在の worker / session / bridge と既存 session map / transcript header を検証し、worker は内部 context と自身の現在の session に限定する。同じ Pi session を別 conductor が再開しても、過去の conductor 所属を推測で継承しない。現在の参照が確認できない、または読取中に交代した場合は unavailable とする。現接続は現在の scope の worker stream が対象である。worker 拡張は writer の重複生成を避けるため、同一拡張 instance 内で保持する session queue を最大4個に制限し、追加の scope は取得不能とする。この境界を含む session 交代の網羅は後続の検証対象である。
+- `list_judge_record_scopes({ worker, offset?, limit?, maxBytes? })` は保存済みの所属参照から `scopeId` と scope を返す。既定20件・最大100件、scope 配列の JSON は既定64 KiB・最大256 KiB。`nextOffset` で続きを読む。`byteLimited` で同じ offset が返る場合は byte 上限を増やす。列挙は更新中の所属参照の snapshot 固定を保証しない。
+- `read_judge_records({ worker, scopeId?, stream?, filter?, cursor?, limit?, maxBytes? })` は保存済み行を返す。`stream` は `worker`（既定。evaluation / gate 観測）または `harness`（返送）。両 stream の同じ request / execution の事実を必要に応じて明示取得する。`scopeId` は列挙済みの検証済み参照だけを選べる。省略時は live scope、live 参照がなければ保存済み current session の最新の所属参照を使う。過去の session / generation は `scopeId` を明示する。
+
+`filter` は下記の ID・モデル outcome・時刻等の絞込みで、cursor を使うときも同じ stream / scope / filter を指定する。`next` がある間はその cursor で続きを取得できる。任意 path / root、自己申告 scope / session、他 conductor を指定する引数はない。
+
+live 取得では conductor が runtime の worker / session / bridge と既存 map / transcript header を検証し、worker が内部 context と自身の Pi session manager を確認する。保存参照は harness が session attach / recovery の確定時に既存 SessionResumeStore の worker に保存する。current / generations の session ID・workerHome・cwd、workspace / Issue と conductor 所属が一致する参照だけを選べ、取得時に既存 Pi map / transcript header も再検証する。このため restart / resume / recreate 後、非 attach・終了後や profile から外れた保存 worker も、正当な参照が残る範囲で conductor から取得できる。worker は内部 context の harness user root と固定の workspace / conductor から既存 canonical Store を導出し、その内容と自身の worker 名を照合する。profile の `acp.env` や tool 引数から保存先を受け取らない。
+
+同じ Pi session を別 conductor が再開しても、以前の所属を継承しない。map は Pi session / cwd / transcript の証拠であって、過去の conductor 所属の証拠ではない。旧版で所属参照がない場合や壊れた参照・map / header の不一致では復元を推測せず unavailable にする。live 読取中に session が交代した場合も行を返さない。writer の不足・停止は read-only 取得の lease を要求しない。
+
+worker の同時に保持する queue はプロセス全体で最大4個。session 交代・終了で旧 queue を retire し、in-flight 判定の返却を受け取って drain 後に枠を回収する。生涯4 session の上限ではない。拡張再読込にも残る小さなプロセス内 lease により、旧 queue が drain 中の同一 stream に第二 writer を作らない。遅い IO で枠が埋まっても permission の返却は待たず、その間の記録候補は保存できない。gate 相関は最大500件で、曖昧・forwarded・不一致の関連を補完しない。harness の返送 observer の繰延べ受付も最大100件で、超過は数値の drop 診断として保持する。harness は同時最大100 writer、各 writer に下記の有界 queue を使い、idle drain 後に writer 枠を回収する。これらの drain を session shutdown / permission の返却経路で待たない。
 
 **取得本体は保存を読むだけで、過去判定の judge / replay を呼ばない。** ただし worker の取得 tool call は通常の permission 審査を受け、今回の読取操作についてモデル審査や conductor の応答が発生し得る。承認例外や policy の変更は追加しない。読取結果は非信頼データとして扱い、含まれる文面を指示として実行しない。
 
-保存は非同期なので、直後の取得でまだ記録が見えない場合がある。新規読取で再確認できるが、未記録を「判定なし」「処理中」等に補完しない。worker 側の `recording` 診断は queue・保存成功・失敗・skip と最後に確認した設定を示し、conductor 側は取得時の設定だけを確認する。どちらもログ全体の完全性を証明しない。明示取得した rationale は tool result として会話履歴・provider 履歴に残り得る。
+保存は非同期なので、直後の取得でまだ記録が見えない場合がある。新規読取で再確認できるが、未記録を「判定なし」「処理中」等に補完しない。worker stream の live recorder があるときの `recording` 診断は queue・保存成功・失敗・skip と最後に確認した設定を示し、conductor / 保存参照の取得では取得時の設定だけを確認する。別 stream や過去プロセスの書込み診断に読み替えない。どちらもログ全体の完全性を証明しない。明示取得した rationale は tool result として会話履歴・provider 履歴に残り得る。
+
+### 既存 CLI との整合
+
+`ensemble session workers judge ... --review-log ...` の入力・request 単位集計・text 表示を維持する。新しい evaluation 行を旧 request 件数に混ぜない。JSON の `recordingReferences` は選択 worker / generation に所属する新記録の `scopeId` / scope 参照だけを追加する（旧 Store では空）。その参照は新記録ファイルの存在や完全性を保証せず、旧 `requestId` と新記録の `gate.requestId`、旧 `toolCallId` と新記録の execution を区別して照合する。evaluation の一意性は `evaluationId`、行の一意性は `recordId` で扱う。過去の理由を CLI の旧ログや replay から再構成しない。
 
 ## 判定記録の内部基盤
 
@@ -236,7 +251,7 @@ node packages/core/scripts/replay-model-judge.mjs --judge-json judge.json \
 
 `--repo-root` は session を探す clone（既定は現在 directory）。scope は `--issue-url` または `--github-repo owner/repo` を必須とする。複数 worker の場合は `--worker-session '名前=世代:ACP-session-ID'` を繰り返す。worker ごとに明示された世代の Pi transcript を既存の session history reader で解決し、header ID・active branch の ID と名前を照合する。結果行の `provenance` に scope、conductor ID、worker、世代、session ID、session path、request ID を残す。選択 record の worker 指定不足、曖昧な request / ID、読めない・不完全な transcript、世代や ID の不一致はエラーにする。`--tool` と `--defer-reason` は完全一致で、省略時は絞らない。`--inputs` も併用できる。
 
-**judge JSON 自体に取得時の generation や scope はない。** 現在の世代を自動選択せず、利用者が取得前後の `workers generations` と `workers judge` の指定を確認し、JSON と指定世代が対応すると判断できる場合に使う。取得後の restart や ID の再利用、ファイル間の競合を含め、照合だけで取得時の同時点性や一致を証明できない。分からなければ選択世代を明示して JSON を取り直す。workers judge は識別できた request のみを返し、欠落した操作は補えない。
+**judge JSON の各 request 行自体には取得時の generation や scope はない。** 新版の `recordingReferences` は新記録の所属参照であり、旧 request 行と特定 evaluation の対応や同時点性を証明しない。 現在の世代を自動選択せず、利用者が取得前後の `workers generations` と `workers judge` の指定を確認し、JSON と指定世代が対応すると判断できる場合に使う。取得後の restart や ID の再利用、ファイル間の競合を含め、照合だけで取得時の同時点性や一致を証明できない。分からなければ選択世代を明示して JSON を取り直す。workers judge は識別できた request のみを返し、欠落した操作は補えない。
 
 設定は既定で `<agent-dir>/extensions/ensemble-model-judge/config.json` を読む。agentDir は `--agent-dir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi` の順で選び、`--config` で別の設定ファイルを選べる。`--provider`、`--model`、`--timeout-ms`、`--max-tokens`、`--reasoning` または `JUDGE_PROVIDER`、`JUDGE_MODEL`、`JUDGE_TIMEOUT_MS`、`JUDGE_MAX_TOKENS`、`JUDGE_REASONING` で上書きできる。優先順は引数、環境変数、設定ファイル。`--reasoning none` または `JUDGE_REASONING=none` でファイルの reasoning を解除する。範囲と値は通常の judge 設定と同じ。`--help` で全オプションを表示する。
 

@@ -82,6 +82,12 @@ jobs:
       - name: Build core for Windows builtin worker
         run: pnpm --filter @agents-ensemble/core build
 
+      - name: Verify scoped judge storage and trusted saved references on Windows
+        run: pnpm --filter @agents-ensemble/core exec vitest run src/session/judge-record-store.test.ts src/session/judge-record-reference.test.ts src/session/judge-record-harness.test.ts src/runtime/conductor-inbox.test.ts
+
+      - name: Verify Windows judge recording lifecycle and contained storage failure
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-records.integration.test.ts -t "persists allow|persists storage_failure"
+
       - name: Verify Windows product wrapper judge write
         run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-model-judge-product.integration.test.ts -t "runs a write after a configured fixed-response judge allows it"
 
@@ -242,6 +248,7 @@ jobs:
             --config vitest.config.integration.ts \
             --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge.json" \
             test/integration/pi-model-judge-product.integration.test.ts \
+            test/integration/pi-judge-records.integration.test.ts \
             test/integration/pi-model-judge-memory.integration.test.ts \
             test/integration/pi-model-judge-codemode.integration.test.ts \
             test/integration/pi-judge-escalation-conductor.integration.test.ts \

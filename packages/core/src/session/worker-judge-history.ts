@@ -2,6 +2,8 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { findSessionResumeStoreBySelector } from './session-resume-store.js';
 import { readWorkerSessionHistory } from './worker-session-history.js';
+import { authorizedJudgeRecordReferences, judgeRecordReferenceId } from './judge-record-reference.js';
+import { resolveSessionPersistenceScope } from './session-persistence-scope.js';
 
 const REQUEST_ID = /^perm-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JUDGE = 'ensemble-model-judge';
@@ -175,6 +177,16 @@ export async function readWorkerJudgeHistory(input: {
     if (record.outcomes.includes('defer')) totals.deferredResolutions[record.resolution] = (totals.deferredResolutions[record.resolution] ?? 0) + 1;
   }
   const contradictoryRequests = records.filter((record) => record.decisionConflicts.length > 0).length;
-  return { conductorAgentId: input.conductorAgentId, unit: 'permission-request', coverage: 'identified-records-only',
+  const recordingReferences = names.flatMap(worker => {
+    const saved = located.resumeStore.workers[worker];
+    const generations = saved?.generations ?? [];
+    const selected = input.generation ?? generations.length + 1;
+    const sessionId = selected === generations.length + 1 ? saved?.acpSessionId : generations[selected - 1]?.acpSessionId;
+    return authorizedJudgeRecordReferences(saved, located.resumeStore.conductorAgentId, { kind: resolveSessionPersistenceScope(located.resumeStore.issueUrl).kind, id: located.resumeStore.issueUrl })
+      .filter(ref => ref.scope.workerSessionId === sessionId)
+      .map(ref => ({ worker, scopeId: judgeRecordReferenceId(ref), scope: ref.scope }));
+  });
+  // References are provenance only. Never fold evaluation rows into the legacy request-level counts.
+  return { conductorAgentId: input.conductorAgentId, recordingReferences, unit: 'permission-request', coverage: 'identified-records-only',
     complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, judgeLinesWithoutWaiting, judgeLinesWithoutToolCallId, ambiguousRequests, contradictoryRequests }, totals: logError ? null : totals, records };
 }

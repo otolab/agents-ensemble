@@ -2130,7 +2130,7 @@ describe('ensemble session commands', () => {
     const json = runCli([...args, '--json']);
     expect(json.status).toBe(1);
     const output = JSON.parse(json.stdout);
-    expect(output).toMatchObject({ unit: 'permission-request', coverage: 'identified-records-only', complete: false,
+    expect(output).toMatchObject({ unit: 'permission-request', coverage: 'identified-records-only', complete: false, recordingReferences: [],
       log: { status: 'available', malformedLines: 1, unlinkedJudgeLines: 1, ambiguousRequests: 1 },
       totals: { requests: 5, allow: 1, defer: 4, deny: 1,
         deferredResolutions: { 'user/select:approved': 1, 'user/select:denied': 1, 'authorizer:approved': 1, 'not-recorded': 1 },
