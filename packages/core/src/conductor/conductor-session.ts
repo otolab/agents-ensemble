@@ -58,7 +58,7 @@ import { bindJudgeRecordWorkerEnv, judgeRecordContext, JUDGE_RECORD_CONTEXT_ENV,
 import { createReadJudgeRecordsTool } from '../dispatch/read-judge-records-tool.js';
 import { conductorJudgeReadTarget, savedJudgeReadTarget } from '../dispatch/judge-record-target.js';
 import { createHarnessJudgeRecording } from '../session/judge-record-harness.js';
-import { addJudgeRecordReference, authorizedJudgeRecordReferences, judgeRecordReferenceId, type JudgeRecordReference } from '../session/judge-record-reference.js';
+import { updatedJudgeRecordReferences, authorizedJudgeRecordReferences, judgeRecordReferenceId, type JudgeRecordReference } from '../session/judge-record-reference.js';
 import {
   finalizeResolvedAcpSpawn,
   validateWorkerAcpPrerequisites,
@@ -2067,7 +2067,8 @@ async function runConductorSessionWithStartupGuard(
 
   const judgeRecordTools = createReadJudgeRecordsTool({
     workers: [...new Set([...workers.filter(worker => workerStorageHomes.has(worker.name)).map(worker => worker.name),
-      ...[...workerSessions].filter(([, saved]) => saved.judgeRecordReferences?.length).map(([name]) => name)])],
+      ...[...workerSessions].filter(([, saved]) => saved.judgeRecordReferences?.length || saved.judgeRecordReferenceDiagnostic).map(([name]) => name)])],
+    referenceDiagnostic: name => workerSessions.get(name!)?.judgeRecordReferenceDiagnostic,
     list: async name => authorizedJudgeRecordReferences(workerSessions.get(name!), conductorAgent.agentId, { kind: workspaceSession ? 'workspace' : 'issue', id: options.issueUrl })
       .map(ref => ({ scopeId: judgeRecordReferenceId(ref), scope: ref.scope })),
     resolve: async (name, scopeId, stream) => {
@@ -2088,7 +2089,7 @@ async function runConductorSessionWithStartupGuard(
     },
   });
   const conductorToolRegistry = new ConductorToolRegistry();
-  if (workerStorageHomes.size || [...workerSessions.values()].some(saved => saved.judgeRecordReferences?.length)) conductorToolRegistry.registerAll(judgeRecordTools);
+  if (workerStorageHomes.size || [...workerSessions.values()].some(saved => saved.judgeRecordReferences?.length || saved.judgeRecordReferenceDiagnostic)) conductorToolRegistry.registerAll(judgeRecordTools);
   if (sessionHistory) conductorToolRegistry.registerAll(sessionHistory.tools);
   if (sessionExtraction) conductorToolRegistry.registerAll(sessionExtraction.tools);
   conductorToolRegistry
@@ -2509,7 +2510,7 @@ async function runConductorSessionWithStartupGuard(
         acpSessionId: notification.acpSessionId,
         acpCwd: notification.acpCwd,
         ...(workerStorageHomes.get(notification.name) ? { piWorkerHome: workerStorageHomes.get(notification.name) } : {}),
-        judgeRecordReferences: addJudgeRecordReference(previous?.judgeRecordReferences, judgeReference(notification)),
+        ...updatedJudgeRecordReferences(previous, judgeReference(notification)),
         ...(!previous?.originAcpCwd
           ? { originAcpCwd: notification.acpCwd }
           : {}),
@@ -2567,7 +2568,7 @@ async function runConductorSessionWithStartupGuard(
         ...(workerStorageHomes.get(notification.name)
           ? { piWorkerHome: workerStorageHomes.get(notification.name) }
           : {}),
-        judgeRecordReferences: addJudgeRecordReference(previous.judgeRecordReferences, judgeReference(notification)),
+        ...updatedJudgeRecordReferences(previous, judgeReference(notification)),
         handoffPending: true,
         ...(workspaceSession ? { workspacePromptVersion: WORKSPACE_WORKER_PROMPT_VERSION } : {}),
         originAcpCwd: notification.acpCwd,

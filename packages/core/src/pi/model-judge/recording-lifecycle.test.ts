@@ -1,12 +1,18 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { installJudgeRecording, judgeRecordOperation } from './recording.js';
 import * as configuration from './recording-configuration.js';
 import { JUDGE_RECORD_CONTEXT_ENV } from '../../session/judge-record-runtime.js';
-import { judgeRecordStore, readJudgeRecords } from '../../session/judge-record-store.js';
+import { createJudgeRecordWriter, judgeRecordStore, readJudgeRecords } from '../../session/judge-record-store.js';
 import type { JudgeRecordFact } from '../../session/judge-record.js';
+import { resolveEnsemblePaths } from '../../ensemble-paths.js';
+import { loadSessionResumeStore } from '../../session/session-resume-store.js';
+import { authorizedJudgeRecordReferences, judgeRecordReferenceId } from '../../session/judge-record-reference.js';
+import { resolvePiAcpSessionMapPaths } from '../../acp/pi-session-map.js';
+import { conductorJudgeReadTarget, savedJudgeReadTarget } from '../../dispatch/judge-record-target.js';
+import { createReadJudgeRecordsTool } from '../../dispatch/read-judge-records-tool.js';
 
 const workspace = { kind: 'issue' as const, id: 'https://github.com/org/repo/issues/1331', repoRoot: '/repo' };
 const details = (requestId = 'gate', parent = { status: 'known', executionId: 'parent' }) => ({ requestId,
@@ -41,6 +47,48 @@ describe('Pi judge record ownership and gate observation', () => {
   });
   afterEach(async () => { recording.shutdown(); vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
+  it('does not fall back to existing old files after corrupt references, while both registrations retain verified live reads', async () => {
+    recording.shutdown();
+    const userRoot = join(root, 'user');
+    const env = { HOME: root, ENSEMBLE_PI_BUILTIN_RUNTIME: '1', [JUDGE_RECORD_CONTEXT_ENV]: JSON.stringify({
+      protectedRoot: root, agentDir: root, workspace, conductorSessionId: 'conductor', workerId: 'worker', workerName: 'target', harnessUserRoot: userRoot,
+    }) };
+    vi.stubEnv(JUDGE_RECORD_CONTEXT_ENV, env[JUDGE_RECORD_CONTEXT_ENV]);
+    recording = installJudgeRecording({ events: { on: (name: string, listener: any) => events.set(name, listener) },
+      registerTool: (tool: any) => tools.set(tool.name, tool) } as unknown as ExtensionAPI);
+    const old = { scope: { workspace, conductorSessionId: 'conductor', workerId: 'old-worker', workerSessionId: 'old' }, protectedRoot: root, acpCwd: root };
+    const oldWriter = createJudgeRecordWriter(judgeRecordStore(root, old.scope)); oldWriter.enqueue(evaluation('old')); oldWriter.close(); await oldWriter.drain();
+    await mkdir(join(root, 'sessions'), { recursive: true });
+    const sessions: Record<string, unknown> = {};
+    for (const id of ['old', 'session']) {
+      const file = join(root, 'sessions', `${id}.jsonl`); await writeFile(file, JSON.stringify({ type: 'session', id, cwd: root }) + '\n');
+      sessions[id] = { sessionId: id, cwd: root, sessionFile: file };
+    }
+    const map = resolvePiAcpSessionMapPaths(root).upstreamPath; await mkdir(dirname(map), { recursive: true });
+    await writeFile(map, JSON.stringify({ version: 1, sessions }));
+    const path = resolveEnsemblePaths({ repoRoot: workspace.repoRoot, userEnsembleRoot: userRoot }).canonicalSessionResumeStorePath(workspace.id, 'conductor');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ version: 1, conductorAgentId: 'conductor', issueUrl: workspace.id, repoRoot: workspace.repoRoot,
+      profile: { workers: [] }, openQuestions: [], sequence: 0, updatedAt: 1, workers: { target: {
+        acpSessionId: 'old', acpCwd: root, piWorkerHome: root, judgeRecordReferences: [old, null],
+      } } }));
+    const saved = (await loadSessionResumeStore(path))!.workers.target!;
+    const refs = authorizedJudgeRecordReferences(saved, 'conductor', workspace);
+    const liveTarget = { workerId: 'worker', session: { sessionId: 'session', acpCwd: root, bridge: {} } } as any;
+    const conductorTools = createReadJudgeRecordsTool({ workers: ['target'], list: async () => refs.map(ref => ({ scopeId: judgeRecordReferenceId(ref), scope: ref.scope })),
+      referenceDiagnostic: () => saved.judgeRecordReferenceDiagnostic,
+      resolve: async (_worker, id, stream) => id ? (refs.find(ref => judgeRecordReferenceId(ref) === id)
+        ? savedJudgeReadTarget(old, root, stream) : undefined) : conductorJudgeReadTarget(env,
+        () => liveTarget, stream) });
+    const context = ctx('session'); recording.startSession(context); recording.capture(context, details())(evaluation('live'));
+    await records('session', 1);
+    const readWorker = async (args: any) => JSON.parse((await tools.get('read_judge_records').execute('read', args, undefined, undefined, context)).content[0].text);
+    const readConductor = async (args: any) => JSON.parse((await conductorTools.read_judge_records!.execute({ worker: 'target', ...args })).content[0]!.text!);
+    for (const read of [readWorker, readConductor]) {
+      expect(await read({ scopeId: judgeRecordReferenceId(old) })).toMatchObject({ status: 'unavailable', records: [], referenceDiagnostic: 'invalid_references' });
+      expect(await read({})).toMatchObject({ status: 'available', referenceDiagnostic: 'invalid_references', records: [expect.objectContaining({ evaluationId: 'live' })] });
+    }
+  });
   it('keeps multiple gates and reevaluations separate, links parent identity without claiming adoption', async () => {
     const context = ctx('session'); recording.startSession(context);
     recording.capture(context, details())(evaluation('first', 'gate', 'deny'));

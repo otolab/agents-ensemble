@@ -829,6 +829,7 @@ describe('session resume integration', () => {
     await expect(runConductorSession({ ...common, resumeAgentId: RESUME_AGENT_ID }))
       .rejects.toThrow('backend unavailable');
     expect(await readFile(resumePath, 'utf8')).toBe(beforeFailure);
+    expect(JSON.parse(beforeFailure).workers['ping-1']).not.toHaveProperty('judgeRecordReferences');
     const oldStore = (await loadSessionResumeStore(resumePath))!;
     delete oldStore.workers['ping-1']!.workspacePromptVersion;
     await saveSessionResumeStore(resumePath, oldStore);
@@ -838,8 +839,10 @@ describe('session resume integration', () => {
     expect((await runConductorSession({ ...common, issueUrl: 'workspace://renamed', resumeAgentId: RESUME_AGENT_ID })).stopReason).toBe('completed');
     expect(loadSession).not.toHaveBeenCalled();
     expect(recreated).toBe(true);
-    const migrated = await loadSessionResumeStore(resolveEnsemblePaths({ repoRoot }).workspaceSessionResumeStorePath('renamed', RESUME_AGENT_ID));
+    const migratedPath = resolveEnsemblePaths({ repoRoot }).workspaceSessionResumeStorePath('renamed', RESUME_AGENT_ID);
+    const migrated = await loadSessionResumeStore(migratedPath);
     expect(migrated?.workers['ping-1']?.workspacePromptVersion).toBe(1);
+    expect(JSON.parse(await readFile(migratedPath, 'utf8')).workers['ping-1']).not.toHaveProperty('judgeRecordReferences');
     expect(migrated?.workers['ping-1']?.generations?.at(-1)).toMatchObject({
       acpSessionId: oldStore?.workers['ping-1']?.acpSessionId,
       issueUrl: 'workspace://test-workspace',

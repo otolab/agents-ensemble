@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,12 +30,17 @@ describe('judge recording normal-path vertical', () => {
     const resources = { root, server }; root = ''; server = undefined;
     await cleanupPiPermissionResources(resources);
   });
-  it.each(['allow', 'deny', 'defer', 'system', 'storage_failure'] as const)('persists %s through normal startup and reads it from both registrations without replay', async outcome => {
+  it.each([
+    ['allow', false], ['deny', false], ['defer', false], ['system', false], ['storage_failure', false],
+    ['allow', true], ['defer', true],
+  ] as const)('persists %s through normal startup and reads it from both registrations without replay (alias=%s)', async (outcome, alias) => {
     const modelOutcome = outcome === 'storage_failure' ? 'allow' : outcome;
     const expectsHarness = outcome === 'defer' || outcome === 'system';
-    const base = resolve('../../.tmp/pi-judge-records'); await mkdir(base, { recursive: true }); root = await mkdtemp(join(base, 'case-'));
-    const repo = join(root, 'repo'); const home = join(root, 'home'); const agentDir = join(root, 'agent'); const template = join(root, 'template');
-    await Promise.all([repo, home, agentDir, template].map(path => mkdir(path)));
+    const base = resolve('../../.tmp/pi-judge-records'); await mkdir(base, { recursive: true }); root = await realpath(await mkdtemp(join(base, 'case-')));
+    const repo = join(root, 'repo'); const home = join(root, 'home'); const physicalAgent = join(root, 'agent');
+    const agentDir = alias ? join(root, 'agent-alias') : physicalAgent; const template = join(root, 'template');
+    await Promise.all([repo, home, physicalAgent, template].map(path => mkdir(path)));
+    if (alias) await symlink(physicalAgent, agentDir, process.platform === 'win32' ? 'junction' : 'dir');
     const gitEnv = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
     const git = (...args: string[]) => execFileSync('git', args, { env: gitEnv });
     git('init', `--template=${template}`, repo); git('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'initial');

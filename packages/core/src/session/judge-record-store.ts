@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   encodeJudgeRecord, isJudgeRecord, judgeScopeIdentity, JUDGE_RECORD_MAX_BYTES,
   matchesJudgeRecord, newJudgeRecord, normalizeJudgeRecordFilter,
@@ -33,11 +33,30 @@ export function judgeRecordStore(protectedRoot: string, scope: JudgeRecordScope,
   return Object.freeze({ scope: copied, scopeKey, protectedRoot, directory, path: join(directory, `${stream}.jsonl`) });
 }
 
-/** Check containment without following record-directory symlinks. Root ACL setup belongs to the builtin wrapper. */
-async function checkDirectories(store: JudgeRecordStore, create: boolean): Promise<void> {
-  if (await realpath(store.protectedRoot) !== store.protectedRoot) throw new Error('Unsafe judge storage root.');
-  for (const path of [store.protectedRoot, join(store.protectedRoot, 'judge-records'), store.directory]) {
-    if (create && path !== store.protectedRoot) await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+/** HOME/reference spelling remains provenance. Only IO resolves an accepted ancestor alias.
+ * Pin each capability's physical root; an alias retarget is not a root-migration fallback. */
+const physicalStores = new WeakMap<JudgeRecordStore, Promise<{ root: string; directory: string; path: string }>>();
+async function physicalStore(store: JudgeRecordStore) {
+  const info = await lstat(store.protectedRoot);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe judge storage root.');
+  let pending = physicalStores.get(store);
+  if (!pending) {
+    pending = realpath(store.protectedRoot).then(root => ({ root,
+      directory: join(root, relative(store.protectedRoot, store.directory)),
+      path: join(root, relative(store.protectedRoot, store.path)) }));
+    physicalStores.set(store, pending);
+    void pending.catch(() => { if (physicalStores.get(store) === pending) physicalStores.delete(store); });
+  }
+  const physical = await pending;
+  if (await realpath(store.protectedRoot) !== physical.root) throw new Error('Judge storage root changed.');
+  return physical;
+}
+
+/** Check containment without following root/record-directory symlinks. ACL setup belongs to the builtin wrapper. */
+async function checkDirectories(store: JudgeRecordStore, create: boolean) {
+  const physical = await physicalStore(store);
+  for (const path of [physical.root, join(physical.root, 'judge-records'), physical.directory]) {
+    if (create && path !== physical.root) await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
     const info = await lstat(path);
@@ -45,16 +64,17 @@ async function checkDirectories(store: JudgeRecordStore, create: boolean): Promi
       throw new Error('Unsafe judge storage directory.');
     }
   }
+  return physical;
 }
 
 async function openRecords(store: JudgeRecordStore, append: boolean): Promise<FileHandle> {
-  await checkDirectories(store, append);
+  const physical = await checkDirectories(store, append);
   // O_NOFOLLOW protects the final component on POSIX. Post-open identity checks also reject links/replacements.
   const flags = (append ? constants.O_RDWR | constants.O_CREAT | constants.O_APPEND : constants.O_RDONLY)
     | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW);
-  const file = await open(store.path, flags, 0o600);
+  const file = await open(physical.path, flags, 0o600);
   try {
-    const [actual, named] = await Promise.all([file.stat(), lstat(store.path)]);
+    const [actual, named] = await Promise.all([file.stat(), lstat(physical.path)]);
     if (!actual.isFile() || !named.isFile() || named.isSymbolicLink() || actual.nlink !== 1
       || actual.dev !== named.dev || actual.ino !== named.ino
       || (process.platform !== 'win32' && (actual.mode & 0o077) !== 0)) throw new Error('Unsafe judge record file.');
@@ -134,8 +154,30 @@ export function createJudgeRecordBuffer(options: {
   };
 }
 
+/** Reload-surviving, physical-path lease supplements runtime admission (whose HOME may use an alias).
+ * Readers never acquire it. Acquisition happens inside queued IO, not a permission decision. */
+const sinkOwnersKey = Symbol.for('agents-ensemble.judge-record-physical-writers.v1');
+const sinkGlobals = globalThis as typeof globalThis & { [sinkOwnersKey]?: Map<string, symbol> };
+const sinkOwners = sinkGlobals[sinkOwnersKey] ??= new Map<string, symbol>();
+export function createJudgeRecordSink(store: JudgeRecordStore) {
+  const owner = Symbol();
+  let ownedPath: string | undefined;
+  return {
+    async append(line: string) {
+      const physical = await physicalStore(store);
+      const existing = sinkOwners.get(physical.path);
+      if (existing && existing !== owner) throw new Error('Judge stream already has a writer.');
+      sinkOwners.set(physical.path, owner); ownedPath = physical.path;
+      await appendJudgeRecordLine(store, line);
+    },
+    release() { if (ownedPath && sinkOwners.get(ownedPath) === owner) sinkOwners.delete(ownedPath); },
+  };
+}
+
 export function createJudgeRecordWriter(store: JudgeRecordStore) {
-  return createJudgeRecordBuffer({ scope: store.scope, append: (line) => appendJudgeRecordLine(store, line) });
+  const sink = createJudgeRecordSink(store);
+  const buffer = createJudgeRecordBuffer({ scope: store.scope, append: sink.append });
+  return { ...buffer, close() { buffer.close(); void buffer.drain().finally(sink.release); } };
 }
 
 export interface JudgeRecordCursor {

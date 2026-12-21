@@ -186,7 +186,11 @@ export async function readWorkerJudgeHistory(input: {
       .filter(ref => ref.scope.workerSessionId === sessionId)
       .map(ref => ({ worker, scopeId: judgeRecordReferenceId(ref), scope: ref.scope }));
   });
+  const recordingReferenceDiagnostics = names.flatMap(worker => {
+    const code = located.resumeStore.workers[worker]?.judgeRecordReferenceDiagnostic;
+    return code ? [{ worker, code }] : [];
+  });
   // References are provenance only. Never fold evaluation rows into the legacy request-level counts.
-  return { conductorAgentId: input.conductorAgentId, recordingReferences, unit: 'permission-request', coverage: 'identified-records-only',
+  return { conductorAgentId: input.conductorAgentId, recordingReferences, ...(recordingReferenceDiagnostics.length ? { recordingReferenceDiagnostics } : {}), unit: 'permission-request', coverage: 'identified-records-only',
     complete: false, workers, log: { path: input.reviewLog, status: logError ? 'unavailable' : 'available', error: logError, malformedLines, unlinkedJudgeLines, judgeLinesWithoutWaiting, judgeLinesWithoutToolCallId, ambiguousRequests, contradictoryRequests }, totals: logError ? null : totals, records };
 }

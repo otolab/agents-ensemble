@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from 'node:path';
 import { isJudgeRecordScope, type JudgeRecordScope } from './judge-record.js';
-import { appendJudgeRecordLine, createJudgeRecordBuffer, judgeRecordStore } from './judge-record-store.js';
+import { createJudgeRecordSink, createJudgeRecordBuffer, judgeRecordStore } from './judge-record-store.js';
 import { readJudgeRecordingSetting, type JudgeRecordingSetting } from '../pi/model-judge/recording-configuration.js';
 
 /** Internal launch provenance, not a model-facing argument or an authentication mechanism. */
@@ -53,15 +53,16 @@ export function createConfiguredJudgeRecorder(store: ReturnType<typeof judgeReco
   let setting: JudgeRecordingSetting | { enabled: false; reason: 'not_checked' } = { enabled: false, reason: 'not_checked' };
   let skipped = 0;
   let persisted = 0;
+  const sink = createJudgeRecordSink(store);
   const buffer = createJudgeRecordBuffer({ scope: store.scope, append: async (line) => {
     setting = await readJudgeRecordingSetting(agentDir);
     if (!setting.enabled) { skipped++; return; }
-    await appendJudgeRecordLine(store, line);
+    await sink.append(line);
     persisted++;
   } });
   return {
     enqueue: buffer.enqueue,
-    close: buffer.close,
+    close() { buffer.close(); void buffer.drain().finally(sink.release); },
     drain: buffer.drain,
     diagnostics: () => {
       const { written: processed, ...stats } = buffer.stats();

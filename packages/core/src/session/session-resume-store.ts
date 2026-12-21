@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs';
-import { parseJudgeRecordReferences, type JudgeRecordReference } from './judge-record-reference.js';
+import { judgeRecordReferenceState, type JudgeRecordReference } from './judge-record-reference.js';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import {
@@ -102,6 +102,8 @@ export interface WorkerSessionResumeStore {
   acpSessionId: string;
   /** Explicit recording provenance, never inferred from a shared Pi session ID. */
   judgeRecordReferences?: JudgeRecordReference[];
+  /** Bounded auxiliary-data diagnostic, not a gate on core resume or verified live reads. */
+  judgeRecordReferenceDiagnostic?: 'invalid_references';
   /** ACP `session/new` / `session/load` に渡した cwd（resume 検証用）。 */
   acpCwd?: string;
   /** Builtin Pi の当該 session が使う worker HOME。履歴 root と resume root を固定する。 */
@@ -1501,7 +1503,7 @@ export function parseSessionResumeStore(value: unknown): SessionResumeStore {
       acpSessionId: worker.acpSessionId,
       ...(typeof worker.acpCwd === 'string' ? { acpCwd: worker.acpCwd } : {}),
       ...(piWorkerHome ? { piWorkerHome } : {}),
-      ...(worker.judgeRecordReferences !== undefined ? { judgeRecordReferences: parseJudgeRecordReferences(worker.judgeRecordReferences) } : {}),
+      ...judgeRecordReferenceState(worker.judgeRecordReferences, worker.judgeRecordReferenceDiagnostic),
       ...(typeof worker.repoRoot === 'string' ? { repoRoot: worker.repoRoot } : {}),
       ...(typeof worker.issueUrl === 'string' ? { issueUrl: worker.issueUrl } : {}),
       ...(worker.handoffPending === true ? { handoffPending: true } : {}),

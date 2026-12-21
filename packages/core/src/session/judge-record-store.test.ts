@@ -102,6 +102,29 @@ describe('judge fact schema', () => {
 });
 
 describe('session-bound append store and reader', () => {
+  it('accepts only ancestor aliases, pins IO root, and keeps HOME provenance and physical writer ownership separate', async () => {
+    const physicalParent = resolve(root, 'parent'); const alias = resolve(root, 'alias');
+    const home = resolve(physicalParent, 'home'); await mkdir(home, { recursive: true, mode: 0o700 });
+    await symlink(physicalParent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const logical = judgeRecordStore(resolve(alias, 'home'), scope);
+    const physical = judgeRecordStore(home, scope);
+    expect(logical.protectedRoot).toBe(resolve(alias, 'home'));
+    const first = createJudgeRecordWriter(logical); first.enqueue(evaluation(), time); await first.drain();
+    expect(first.stats().written).toBe(1);
+    const competing = createJudgeRecordWriter(physical); competing.enqueue(gate(), time); await competing.drain();
+    expect(competing.stats().failed).toBe(1);
+    expect((await readJudgeRecords(physical)).records).toHaveLength(1); // Readers need no lease.
+    first.close(); await first.drain();
+    competing.enqueue(gate(), time); await competing.drain(); competing.close(); await competing.drain();
+    expect(competing.stats().written).toBe(1);
+    expect((await readJudgeRecords(logical)).records).toHaveLength(2);
+    await symlink(home, resolve(root, 'home-link'), process.platform === 'win32' ? 'junction' : 'dir');
+    expect((await readJudgeRecords(judgeRecordStore(resolve(root, 'home-link'), scope))).status).toBe('unavailable');
+    const replacement = resolve(root, 'replacement'); await mkdir(resolve(replacement, 'home'), { recursive: true, mode: 0o700 });
+    await rm(alias); await symlink(replacement, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    expect((await readJudgeRecords(logical)).status).toBe('unavailable'); // Not an implicit root migration.
+  });
+
   it('distinguishes reevaluations, codemode parents/children and gates of one execution', async () => {
     const first = evaluation('allow');
     const second = evaluation('defer');

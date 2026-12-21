@@ -43,7 +43,7 @@ async function atomicWrite(path: string, data: string): Promise<void> {
 }
 
 const rootKeys = new Set(['version', 'conductorAgentId', 'conductorBackend', 'createdHarnessCliVersion', 'conductorCwd', 'workspaceWorktreeMode', 'cursorBootstrapRunId', 'cursorBootstrapComplete', 'lazyWorkers', 'harnessSocketPath', 'issueUrl', 'repoRoot', 'profile', 'profilePath', 'openQuestions', 'sequence', 'workers', 'workerFailures', 'workerProcessDiagnostics', 'githubMonitor', 'mcpConfigDigest', 'ensembleConfigDigestScheme', 'ensembleConfigDigest', 'acpModelConfigDigest', 'lifecycle', 'harnessPhase', 'modifiedAt', 'updatedAt']);
-const workerKeys = new Set(['acpSessionId', 'acpCwd', 'piWorkerHome', 'acpSpawn', 'originAcpCwd', 'originAcpSpawn', 'repoRoot', 'issueUrl', 'handoffPending', 'workspacePromptVersion', 'recreateRequired', 'generations']);
+const workerKeys = new Set(['acpSessionId', 'acpCwd', 'piWorkerHome', 'acpSpawn', 'originAcpCwd', 'originAcpSpawn', 'repoRoot', 'issueUrl', 'handoffPending', 'workspacePromptVersion', 'recreateRequired', 'generations', 'judgeRecordReferences', 'judgeRecordReferenceDiagnostic']);
 const generationKeys = new Set(['acpSessionId', 'acpCwd', 'piWorkerHome', 'acpSpawn', 'repoRoot', 'issueUrl', 'replacedAt', 'reason', 'nextSessionId']);
 const spawnKeys = new Set(['preset', 'command', 'args', 'piRuntime', 'envDigest', 'modelTag', 'model', 'reasoning', 'cursorFast', 'modelProviderDigest']);
 function checkKeys(value: Record<string, unknown>, allowed: Set<string>, description: string): void {
@@ -59,8 +59,14 @@ function migratedStore(before: string, name: string, from: string, to: string): 
   const raw = value as Record<string, unknown>;
   checkKeys(raw, rootKeys, 'session store');
   const workers = raw.workers as Record<string, Record<string, unknown>>;
-  for (const worker of Object.values(workers)) {
+  for (const [workerName, worker] of Object.entries(workers)) {
     checkKeys(worker, workerKeys, 'worker');
+    // Normalize only recoverable auxiliary metadata. The raw before snapshot remains untouched.
+    const saved = parsed.workers[workerName]!;
+    delete worker.judgeRecordReferences;
+    delete worker.judgeRecordReferenceDiagnostic;
+    if (saved.judgeRecordReferences) worker.judgeRecordReferences = saved.judgeRecordReferences;
+    if (saved.judgeRecordReferenceDiagnostic) worker.judgeRecordReferenceDiagnostic = saved.judgeRecordReferenceDiagnostic;
     if (typeof worker.acpSessionId !== 'string' || !worker.acpSessionId.trim()) {
       throw new Error(`Session ${name} has an invalid worker session ID.`);
     }

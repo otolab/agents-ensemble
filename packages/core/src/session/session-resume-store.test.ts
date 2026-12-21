@@ -88,6 +88,29 @@ function baseResumeStore(
 describe('SessionResumeStore', () => {
   let tempDir = '';
 
+  it.each([null, [null], {}, [{ future: true }]])('isolates malformed auxiliary references (%j) through load/save without changing core resume', async (bad) => {
+    tempDir = await mkdtemp(join(tmpdir(), 'resume-judge-'));
+    const path = join(tempDir, 'session.json');
+    const reference = { scope: { workspace: { kind: 'issue', id: TEST_ISSUE_URL, repoRoot: tempDir },
+      conductorSessionId: 'owner', workerId: 'good', workerSessionId: 'good-session' }, protectedRoot: tempDir, acpCwd: tempDir };
+    const core = { acpSessionId: 'existing', acpCwd: tempDir, piWorkerHome: tempDir, generations: [
+      { acpSessionId: 'old', repoRoot: tempDir, issueUrl: TEST_ISSUE_URL, replacedAt: 1, reason: 'explicit', nextSessionId: 'existing' },
+    ] };
+    const raw = baseResumeStore({ conductorAgentId: 'owner', workers: {
+      bad: { ...core, judgeRecordReferences: bad as any },
+      good: { acpSessionId: 'good-session', acpCwd: tempDir, piWorkerHome: tempDir, judgeRecordReferences: [reference] as any },
+    } });
+    await writeFile(path, JSON.stringify(raw));
+    const parsed = (await loadSessionResumeStore(path))!;
+    expect(parsed.conductorAgentId).toBe('owner');
+    expect(parsed.workers.bad).toEqual({ ...core, judgeRecordReferenceDiagnostic: 'invalid_references' });
+    expect(parsed.workers.good?.judgeRecordReferences).toEqual([reference]);
+    await saveSessionResumeStore(path, parsed);
+    expect((await loadSessionResumeStore(path))?.workers).toEqual(parsed.workers);
+    expect(JSON.parse(await readFile(path, 'utf8')).workers.bad.judgeRecordReferences).toBeUndefined();
+    expect(() => parseSessionResumeStore({ ...raw, workers: { bad: { ...raw.workers.bad, acpSessionId: null } } })).toThrow('acpSessionId');
+  });
+
   it('round-trips retained harness resume notices and rejects malformed records', async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'resume-notices-'));
     const path = join(tempDir, 'session.json');

@@ -23,6 +23,27 @@ async function fixture() {
 }
 
 describe('workspace rename journal', () => {
+  it.each(['empty', 'valid', 'invalid'] as const)('preserves core rename/apply/rollback with %s judge references', async kind => {
+    const f = await fixture(); const file = join(f.source, 'a.json');
+    const raw = JSON.parse(await readFile(file, 'utf8'));
+    const reference = { scope: { workspace: { kind: 'workspace', id: 'workspace://old', repoRoot: f.root },
+      conductorSessionId: 'a', workerId: 'w', workerSessionId: 'worker-a' }, protectedRoot: join(f.root, 'home'), acpCwd: f.cwd };
+    raw.workers.w.piWorkerHome = reference.protectedRoot; raw.workers.w.acpCwd = f.cwd;
+    raw.workers.w.judgeRecordReferences = kind === 'empty' ? [] : kind === 'valid' ? [reference] : [null];
+    const before = JSON.stringify(raw); await writeFile(file, before);
+    const journal = await prepareRenameJournal(f.input);
+    expect(journal.stores.find(s => s.name === 'a.json')?.before).toBe(before);
+    await publishRenameJournal(f.userRoot, journal); await applyRenameJournal(f.userRoot, journal);
+    const migrated = (await loadSessionResumeStore(join(f.target, 'a.json')))!;
+    expect(migrated.workers.w).toMatchObject({ acpSessionId: 'worker-a', piWorkerHome: reference.protectedRoot, acpCwd: f.cwd, recreateRequired: true });
+    expect(migrated.workers.w?.judgeRecordReferences).toEqual(kind === 'valid' ? [reference] : undefined);
+    expect(migrated.workers.w?.judgeRecordReferenceDiagnostic).toBe(kind === 'invalid' ? 'invalid_references' : undefined);
+    // Simulate a published, interrupted transaction for rollback; successful apply removed the journal.
+    await publishRenameJournal(f.userRoot, journal); await rollbackRenameJournal(f.userRoot);
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect((await loadSessionResumeStore(file))?.workers.w?.acpSessionId).toBe('worker-a');
+  });
+
   it('migrates every store and retains the old worker origin and history', async () => {
     const f = await fixture(); const journal = await prepareRenameJournal(f.input);
     await publishRenameJournal(f.userRoot, journal); await applyRenameJournal(f.userRoot, journal);
@@ -191,7 +212,9 @@ describe('workspace rename journal', () => {
     const store = JSON.parse(await readFile(file, 'utf8'));
     store.futureIdentity = 'unknown'; await writeFile(file, JSON.stringify(store));
     await expect(prepareRenameJournal(f.input)).rejects.toThrow('Unknown session store field');
-    delete store.futureIdentity; store.workers.w.handoffPending = true; await writeFile(file, JSON.stringify(store));
+    delete store.futureIdentity; store.workers.w.futureCore = true; await writeFile(file, JSON.stringify(store));
+    await expect(prepareRenameJournal(f.input)).rejects.toThrow('Unknown worker field');
+    delete store.workers.w.futureCore; store.workers.w.handoffPending = true; await writeFile(file, JSON.stringify(store));
     await expect(prepareRenameJournal(f.input)).rejects.toThrow('pending worker handoff');
     const release = await acquireSessionMigrationReadLock(f.userRoot); release();
   });

@@ -79,10 +79,11 @@ export function installJudgeRecording(pi: ExtensionAPI) {
       return entry;
     } catch { return; }
   };
-  const references = async (ctx: ExtensionContext): Promise<JudgeRecordReference[]> => {
-    const entry = current(ctx); if (!entry) return [];
+  const references = async (ctx: ExtensionContext): Promise<{ refs: JudgeRecordReference[]; diagnostic?: string }> => {
+    const entry = current(ctx); if (!entry) return { refs: [] };
     const { bound } = entry;
     let refs: JudgeRecordReference[] = [];
+    let diagnostic: string | undefined;
     if (bound.context.workerName) {
       try {
         // Derive the existing canonical store from fixed launch provenance; accept no path from callers.
@@ -95,23 +96,27 @@ export function installJudgeRecording(pi: ExtensionAPI) {
           : canonicalSessionResumeStorePath(identity);
         const store = await loadSessionResumeStore(path);
         if (store?.conductorAgentId === bound.scope.conductorSessionId && store.issueUrl === bound.scope.workspace.id) {
+          diagnostic = store.workers[bound.context.workerName]?.judgeRecordReferenceDiagnostic;
           refs = authorizedJudgeRecordReferences(store.workers[bound.context.workerName], bound.scope.conductorSessionId, bound.scope.workspace);
         }
       } catch { /* Legacy/unreadable provenance is not an implicit grant to discover other scopes. */ }
     }
-    return addJudgeRecordReference(refs, { scope: entry.store.scope, protectedRoot: entry.store.protectedRoot, acpCwd: ctx.cwd });
+    return { refs: addJudgeRecordReference(refs, { scope: entry.store.scope, protectedRoot: entry.store.protectedRoot, acpCwd: ctx.cwd }), diagnostic };
   };
   for (const tool of toPiCodingAgentTools(createReadJudgeRecordsTool({ list: async () => [], resolve: () => undefined }))) {
     pi.registerTool({ ...tool, execute: async (_id, args, signal, _update, ctx) => {
       const entry = current(ctx); const sessionId = ctx.sessionManager.getSessionId(); const manager = ctx.sessionManager;
       const isCurrent = () => !closed && ctx.sessionManager === manager && ctx.sessionManager.getSessionId() === sessionId
         && current(ctx)?.store.path === entry?.store.path;
+      let saved: ReturnType<typeof references> | undefined;
+      const savedReferences = () => saved ??= references(ctx);
       const tools = createReadJudgeRecordsTool({
-        list: async () => (await references(ctx)).map(ref => ({ scopeId: judgeRecordReferenceId(ref), scope: ref.scope })),
+        referenceDiagnostic: async () => (await savedReferences()).diagnostic,
+        list: async () => (await savedReferences()).refs.map(ref => ({ scopeId: judgeRecordReferenceId(ref), scope: ref.scope })),
         resolve: async (_worker, scopeId, stream = 'worker') => {
           if (!entry || closed) return;
           if (scopeId && scopeId !== judgeRecordReferenceId({ scope: entry.store.scope, protectedRoot: entry.store.protectedRoot, acpCwd: ctx.cwd })) {
-            const ref = (await references(ctx)).find(ref => judgeRecordReferenceId(ref) === scopeId);
+            const ref = (await savedReferences()).refs.find(ref => judgeRecordReferenceId(ref) === scopeId);
             const bound = judgeRecordContext(source, sessionId)!;
             const archived = ref && await savedJudgeReadTarget(ref, bound.context.agentDir, stream);
             return archived ? { ...archived, isCurrent } : undefined;

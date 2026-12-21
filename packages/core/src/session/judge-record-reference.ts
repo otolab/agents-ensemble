@@ -19,6 +19,25 @@ export function parseJudgeRecordReferences(value: unknown): JudgeRecordReference
     return structuredClone(item) as JudgeRecordReference;
   });
 }
+/** Only this auxiliary field is recoverable. Never catch core resume validation here.
+ * One malformed member invalidates the whole set; no legacy discovery fallback is granted.
+ * The finite marker survives subsequent saves, including newly confirmed live references. */
+export function judgeRecordReferenceState(value: unknown, diagnostic?: unknown): {
+  judgeRecordReferences?: JudgeRecordReference[];
+  judgeRecordReferenceDiagnostic?: 'invalid_references';
+} {
+  try {
+    if (diagnostic !== undefined && diagnostic !== 'invalid_references') throw new Error('Invalid auxiliary diagnostic.');
+    const refs = parseJudgeRecordReferences(value);
+    return { ...(refs.length ? { judgeRecordReferences: refs } : {}),
+      ...(diagnostic ? { judgeRecordReferenceDiagnostic: 'invalid_references' as const } : {}) };
+  } catch {
+    return { judgeRecordReferenceDiagnostic: 'invalid_references' };
+  }
+}
+export function updatedJudgeRecordReferences(previous: WorkerSessionResumeStore | undefined, reference: JudgeRecordReference | undefined) {
+  return judgeRecordReferenceState(addJudgeRecordReference(previous?.judgeRecordReferences, reference), previous?.judgeRecordReferenceDiagnostic);
+}
 export function authorizedJudgeRecordReferences(worker: WorkerSessionResumeStore | undefined, conductorSessionId: string,
   workspace: Pick<JudgeRecordScope['workspace'], 'kind' | 'id'>): JudgeRecordReference[] {
   if (!worker) return [];

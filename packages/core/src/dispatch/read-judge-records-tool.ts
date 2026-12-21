@@ -9,6 +9,7 @@ const filterProperties = Object.fromEntries(['kind', 'evaluationId', 'requestId'
 export function createReadJudgeRecordsTool(options: {
   workers?: string[];
   resolve: (worker?: string, scopeId?: string, stream?: 'worker' | 'harness') => Promise<JudgeReadTarget | undefined> | JudgeReadTarget | undefined;
+  referenceDiagnostic?: (worker?: string) => string | undefined | Promise<string | undefined>;
   list?: (worker?: string) => Promise<Array<{ scopeId: string; scope: JudgeRecordStore['scope'] }>>;
 }): ConductorToolSet {
   const tools: ConductorToolSet = {
@@ -36,6 +37,7 @@ export function createReadJudgeRecordsTool(options: {
         if (args.scopeId !== undefined && (typeof args.scopeId !== 'string' || !/^[a-f0-9]{64}$/.test(args.scopeId))) throw new Error('Invalid scope selector.');
         if (args.stream !== undefined && args.stream !== 'worker' && args.stream !== 'harness') throw new Error('Invalid stream.');
         const stream = args.stream === 'harness' ? 'harness' : 'worker';
+        const referenceDiagnostic = await options.referenceDiagnostic?.(typeof args.worker === 'string' ? args.worker : undefined);
         const target = await options.resolve(typeof args.worker === 'string' ? args.worker : undefined, args.scopeId as string | undefined, stream);
         let result: unknown = { status: 'unavailable', reason: args.scopeId ? 'saved_scope_unavailable' : 'current_scope_unavailable', records: [] };
         if (target && target.isCurrent()) {
@@ -45,7 +47,7 @@ export function createReadJudgeRecordsTool(options: {
             interpretation: { adoptedEvaluation: 'unknown', execution: 'not_recorded', absentFacts: 'not_evidence_of_unresolved_or_no_judgment' } }
             : { status: 'unavailable', reason: 'current_scope_changed', records: [] };
         }
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+        return { content: [{ type: 'text', text: JSON.stringify({ ...(result as object), ...(referenceDiagnostic ? { referenceDiagnostic } : {}) }) }] };
       },
     },
   };
@@ -66,14 +68,15 @@ export function createReadJudgeRecordsTool(options: {
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || typeof maxBytes !== 'number'
         || !Number.isSafeInteger(maxBytes) || maxBytes < 256 || maxBytes > 262144) throw new Error('Invalid scope list bounds.');
       const refs = await options.list!(typeof args.worker === 'string' ? args.worker : undefined);
-      const scopes = []; let bytes = 0; let byteLimited = false;
+      const scopes = []; let bytes = 2; let byteLimited = false;
       for (const ref of refs.slice(offset, offset + limit)) {
-        const size = Buffer.byteLength(JSON.stringify(ref));
+        const size = Buffer.byteLength(JSON.stringify(ref)) + (scopes.length ? 1 : 0);
         if (bytes + size > maxBytes) { byteLimited = true; break; }
         scopes.push(ref); bytes += size;
       }
       const next = offset + scopes.length;
-      const result = { scopes, total: refs.length, byteLimited,
+      const referenceDiagnostic = await options.referenceDiagnostic?.(typeof args.worker === 'string' ? args.worker : undefined);
+      const result = { scopes, total: refs.length, byteLimited, ...(referenceDiagnostic ? { referenceDiagnostic } : {}),
         ...(next < refs.length ? { nextOffset: next } : {}) };
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     },
