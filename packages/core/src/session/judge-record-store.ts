@@ -21,15 +21,16 @@ export interface JudgeRecordStore {
   readonly path: string;
 }
 
-export function judgeRecordStore(protectedRoot: string, scope: JudgeRecordScope): JudgeRecordStore {
+export function judgeRecordStore(protectedRoot: string, scope: JudgeRecordScope, stream: 'worker' | 'harness' = 'worker'): JudgeRecordStore {
   if (!isAbsolute(protectedRoot) || resolve(protectedRoot) !== protectedRoot) throw new Error('A canonical protected storage root is required.');
   const identity = judgeScopeIdentity(scope);
-  const scopeKey = hash(identity);
-  const directory = join(protectedRoot, 'judge-records', scopeKey);
+  if (stream !== 'worker' && stream !== 'harness') throw new Error('Invalid judge record stream.');
+  const scopeKey = hash(`${identity}:${stream}`);
+  const directory = join(protectedRoot, 'judge-records', hash(identity));
   const copied = JSON.parse(JSON.stringify(scope)) as JudgeRecordScope;
   Object.freeze(copied.workspace);
   Object.freeze(copied);
-  return Object.freeze({ scope: copied, scopeKey, protectedRoot, directory, path: join(directory, 'records.jsonl') });
+  return Object.freeze({ scope: copied, scopeKey, protectedRoot, directory, path: join(directory, `${stream}.jsonl`) });
 }
 
 /** Check containment without following record-directory symlinks. Root ACL setup belongs to the builtin wrapper. */
@@ -61,7 +62,7 @@ async function openRecords(store: JudgeRecordStore, append: boolean): Promise<Fi
   } catch (error) { await file.close(); throw error; }
 }
 
-async function appendLine(store: JudgeRecordStore, line: string): Promise<void> {
+export async function appendJudgeRecordLine(store: JudgeRecordStore, line: string): Promise<void> {
   const file = await openRecords(store, true);
   try {
     const size = (await file.stat()).size;
@@ -134,7 +135,7 @@ export function createJudgeRecordBuffer(options: {
 }
 
 export function createJudgeRecordWriter(store: JudgeRecordStore) {
-  return createJudgeRecordBuffer({ scope: store.scope, append: (line) => appendLine(store, line) });
+  return createJudgeRecordBuffer({ scope: store.scope, append: (line) => appendJudgeRecordLine(store, line) });
 }
 
 export interface JudgeRecordCursor {

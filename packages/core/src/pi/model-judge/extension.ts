@@ -1,4 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { installJudgeRecording, judgeRecordOperation } from './recording.js';
+import { JUDGE_SYSTEM_DEFER_REASONS, type JudgeRecordFact, type JudgeAuthorizerReturn } from '../../session/judge-record.js';
 import { join } from 'node:path';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { getPermissionsService } from '@gotgenes/pi-permission-system';
@@ -58,6 +61,7 @@ function configuration(): JudgeConfiguration | undefined {
 
 /** Builtin worker link. Missing operation evidence defers; missing child dispatch is explicit. */
 export default function modelJudgeExtension(pi: ExtensionAPI): void {
+  const recording = installJudgeRecording(pi);
   type Memory = ReturnType<typeof createPermissionMemory>;
   type Snapshot = ReturnType<Memory['snapshot']>;
   const memories = new Map<string, { ctx: ExtensionContext; memory: Memory }>();
@@ -130,46 +134,70 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
       const binding = { sessionId, dispose: () => {} };
       const dispose = service.registerAuthorizer(NAME, async (details, _query, log) => {
         const requestId = details.requestId;
-        if (details.forwarding) return defer(log, 'forwarded', undefined, { requestId });
         const session = sessions.get(binding.sessionId);
-        const snapshot = details.execution;
-        let input: BuiltinJudgeInput | undefined;
-        try {
-          if (!session || session.ctx.sessionManager.getSessionId() !== binding.sessionId
-            || !snapshot || !details.toolCallId || snapshot.executionId !== details.toolCallId
-            || snapshot.toolName !== details.toolName || snapshot.input.status !== 'available'
-            || typeof snapshot.input.payload !== 'string' || Buffer.byteLength(snapshot.input.payload) > JUDGE_INPUT_LIMITS.operationBytes) {
-            return defer(log, 'observation_unavailable', undefined, { requestId });
-          }
-          const rawInput: unknown = JSON.parse(snapshot.input.payload);
-          const branch = session.ctx.sessionManager.getBranch();
-          if (snapshot.parent.status === 'root') {
-            input = projectJudgeContext(branch, session.ctx.cwd, snapshot.executionId, snapshot.toolName, rawInput);
-            const memory = session.memory.snapshot();
-            if (input && memoryMatchesOperation(branch, memory, snapshot.executionId, false)) {
-              const text = session.memory.current(memory);
-              if (text) input = { ...input, permissionMemory: text };
+        const save = recording.capture(session?.ctx);
+        const startedAt = new Date().toISOString();
+        let resultForRecord: Extract<JudgeRecordFact, { kind: 'evaluation' }>['result'] =
+          { kind: 'system_defer', reason: 'unknown', modelCall: 'not_started' };
+        let modelCall: 'not_started' | 'unknown' = 'not_started';
+        let returned: JudgeAuthorizerReturn | undefined;
+        const recordDefer = (reason: string, diagnostic?: InvalidResponseDiagnostic, context: DiagnosticContext = {}) => {
+          if (resultForRecord.kind !== 'model') resultForRecord = { kind: 'system_defer',
+            reason: JUDGE_SYSTEM_DEFER_REASONS.find(value => value === reason) ?? 'unknown', modelCall };
+          return defer(log, reason, diagnostic, context);
+        };
+        const evaluate = async (): Promise<JudgeAuthorizerReturn> => {
+          if (details.forwarding) return recordDefer('forwarded', undefined, { requestId });
+          const snapshot = details.execution;
+          let input: BuiltinJudgeInput | undefined;
+          try {
+            if (!session || session.ctx.sessionManager.getSessionId() !== binding.sessionId
+              || !snapshot || !details.toolCallId || snapshot.executionId !== details.toolCallId
+              || snapshot.toolName !== details.toolName || snapshot.input.status !== 'available'
+              || typeof snapshot.input.payload !== 'string' || Buffer.byteLength(snapshot.input.payload) > JUDGE_INPUT_LIMITS.operationBytes) {
+              return recordDefer('observation_unavailable', undefined, { requestId });
             }
-          } else if (snapshot.parent.status === 'known' && snapshot.parent.executionId !== snapshot.executionId
-            && hasDirectCodemodeParent(branch, snapshot.parent.executionId)) {
-            const operation = projectOperation(session.ctx.cwd, snapshot.toolName, rawInput);
-            const memory = session.cache.getMemory(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName);
-            const text = session.memory.current(memory);
-            if (operation) input = { operation, cwd: session.ctx.cwd, nested: true, dispatch: session.cache.get(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName), ...(text ? { permissionMemory: text } : {}) };
-          }
-        } catch { /* Missing or invalid evidence defers. */ }
-        const config = configuration();
-        if (!input) return defer(log, 'observation_unavailable', undefined, { requestId });
-        if (!config) return defer(log, 'configuration_unavailable', undefined, { requestId });
-        let diagnostic: InvalidResponseDiagnostic | undefined;
-        let usage: JudgeUsage | undefined;
-        const start = performance.now();
-        const result = await judgeBuiltinOperation(input, {
-          ...config, registry: session!.ctx.modelRegistry,
-        }, (value) => { diagnostic = value; }, (value) => { usage = value; });
-        const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
-        if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic, context);
-        return result.outcome === 'deny' ? { kind: 'deny', reason: result.rationale } : { kind: 'allow' };
+            const rawInput: unknown = JSON.parse(snapshot.input.payload);
+            const branch = session.ctx.sessionManager.getBranch();
+            if (snapshot.parent.status === 'root') {
+              input = projectJudgeContext(branch, session.ctx.cwd, snapshot.executionId, snapshot.toolName, rawInput);
+              const memory = session.memory.snapshot();
+              if (input && memoryMatchesOperation(branch, memory, snapshot.executionId, false)) {
+                const text = session.memory.current(memory);
+                if (text) input = { ...input, permissionMemory: text };
+              }
+            } else if (snapshot.parent.status === 'known' && snapshot.parent.executionId !== snapshot.executionId
+              && hasDirectCodemodeParent(branch, snapshot.parent.executionId)) {
+              const operation = projectOperation(session.ctx.cwd, snapshot.toolName, rawInput);
+              const memory = session.cache.getMemory(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName);
+              const text = session.memory.current(memory);
+              if (operation) input = { operation, cwd: session.ctx.cwd, nested: true, dispatch: session.cache.get(snapshot.executionId, snapshot.parent.executionId, snapshot.toolName), ...(text ? { permissionMemory: text } : {}) };
+            }
+          } catch { /* Missing or invalid evidence defers. */ }
+          const config = configuration();
+          if (!input) return recordDefer('observation_unavailable', undefined, { requestId });
+          if (!config) return recordDefer('configuration_unavailable', undefined, { requestId });
+          let diagnostic: InvalidResponseDiagnostic | undefined;
+          let usage: JudgeUsage | undefined;
+          const start = performance.now();
+          modelCall = 'unknown'; // Calling the API does not prove that a provider request started.
+          const result = await judgeBuiltinOperation(input, {
+            ...config, registry: session!.ctx.modelRegistry,
+          }, (value) => { diagnostic = value; }, (value) => { usage = value; });
+          const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
+          if (!('reason' in result)) resultForRecord = { kind: 'model', verdict: result };
+          if (result.outcome === 'defer') return recordDefer('reason' in result ? result.reason : 'model_deferred', diagnostic, context);
+          return result.outcome === 'deny' ? { kind: 'deny', reason: result.rationale } : { kind: 'allow' };
+        };
+        try { returned = await evaluate(); return returned; }
+        finally {
+          // Preserve an obtained verdict even if conversion failed; do not invent a completed return.
+          try {
+            save({ kind: 'evaluation', evaluationId: randomUUID(), startedAt, completedAt: new Date().toISOString(),
+              result: resultForRecord, ...(returned ? { authorizerReturn: returned } : {}),
+              gate: { requestId, surface: details.payload?.request?.surface ?? null }, operation: judgeRecordOperation(details) });
+          } catch { /* Projection/serialization failures cannot replace the original result or error. */ }
+        }
       });
       binding.dispose = dispose;
       registrations.set(service, binding);
@@ -242,7 +270,7 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
   pi.on('tool_execution_end', (event, ctx) => { boundSession(ctx)?.cache.end(event.toolCallId); });
   pi.on('agent_end', (_event, ctx) => { boundSession(ctx)?.cache.clear(); });
   pi.on('agent_settled', (_event, ctx) => { boundSession(ctx)?.memory.settle(); });
-  pi.on('session_shutdown', () => {
+  pi.on('session_shutdown', async () => {
     for (const session of sessions.values()) session.cache.clear();
     sessions.clear();
     for (const entry of memories.values()) entry.memory.reset();
@@ -252,5 +280,6 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
     failedSessions.clear();
     failedServices.clear();
     promptUIs.clear();
+    await recording.shutdown();
   });
 }

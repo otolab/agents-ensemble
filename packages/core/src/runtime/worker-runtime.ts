@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { bindJudgeRecordWorkerEnv } from '../session/judge-record-runtime.js';
 import { setTimeout as scheduleTimeout, clearTimeout as cancelTimeout } from 'node:timers';
 import { extractAcpToolName } from '../acp/extract-acp-tool-name.js';
 import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
@@ -427,7 +428,9 @@ export class WorkerRuntime {
       throw new Error(`Worker "${params.name}" is already registered`);
     }
     const workerId = randomUUID();
-    const started: WorkerStartedInfo = { workerId, ...params };
+    const started: WorkerStartedInfo = { workerId, ...params,
+      ...(params.spawn ? { spawn: { ...params.spawn, env: bindJudgeRecordWorkerEnv(params.spawn.env, workerId) } } : {}),
+    };
     this.configuredWorkers.set(params.name, started);
     if (params.recreateRequired) {
       this.recreationRequired.add(params.name);

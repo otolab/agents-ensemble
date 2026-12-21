@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({ getService: vi.fn(), judge: vi.fn() }));
 vi.mock('@gotgenes/pi-permission-system', () => ({ getPermissionsService: mocks.getService }));
 vi.mock('./judge.js', async (original) => ({ ...(await original<typeof import('./judge.js')>()), judgeBuiltinOperation: mocks.judge }));
 import modelJudgeExtension from './extension.js';
+import * as recordingConfiguration from './recording-configuration.js';
+import { JUDGE_RECORD_CONTEXT_ENV } from '../../session/judge-record-runtime.js';
 
 function fixture() {
   const handlers = new Map<string, (...args: any[]) => unknown>();
@@ -21,7 +23,8 @@ function fixture() {
   let lastCtx: any;
   const branch: any[] = [{ type: 'message', parentId: null, message: { role: 'user', content: 'dispatch-secret' } }];
   const observeCtx = { sessionManager: { getSessionId: () => 'session', getBranch: () => branch }, cwd: '/work', modelRegistry: {}, signal: new AbortController().signal };
-  const pi = { on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, (...args: any[]) => {
+  const tools = vi.fn();
+  const pi = { registerTool: tools, on: (name: string, handler: (...args: any[]) => unknown) => handlers.set(name, (...args: any[]) => {
     if (name === 'tool_call' && args[1]?.sessionManager?.getBranch) {
       const [event, ctx] = args;
       ctx.sessionManager.getSessionId ??= () => 'session';
@@ -35,7 +38,7 @@ function fixture() {
   }), events: { on: (name: string, handler: (...args: any[]) => unknown) => events.set(name, handler) } } as unknown as ExtensionAPI;
   modelJudgeExtension(pi);
   events.get('permissions:ready')!({ sessionId: 'session' });
-  return { handlers, events, service, dispose, review, branch, observeCtx, authorize: (details: any) => authorize!({ toolName: 'write', execution: snapshots.get(details.toolCallId), ...details }, {}, { review }) };
+  return { handlers, events, service, dispose, review, branch, observeCtx, tools, authorize: (details: any) => authorize!({ toolName: 'write', execution: snapshots.get(details.toolCallId), ...details }, {}, { review }) };
 }
 
 function start(f: ReturnType<typeof fixture>, ctx: any) {
@@ -63,6 +66,28 @@ describe('model judge extension input admission', () => {
     mocks.judge.mockResolvedValue({ outcome: 'allow' });
   });
   afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
+
+  it('returns the original verdict while recording configuration IO is unresolved', async () => {
+    vi.stubEnv(JUDGE_RECORD_CONTEXT_ENV, JSON.stringify({ protectedRoot: root, agentDir: root,
+      workspace: { kind: 'issue', id: 'issue', repoRoot: root }, conductorSessionId: 'conductor', workerId: 'worker' }));
+    let release!: (value: recordingConfiguration.JudgeRecordingSetting) => void;
+    const setting = new Promise<recordingConfiguration.JudgeRecordingSetting>(resolve => { release = resolve; });
+    const read = vi.spyOn(recordingConfiguration, 'readJudgeRecordingSetting').mockReturnValue(setting);
+    const f = fixture();
+    Object.assign(f.observeCtx.sessionManager, { getHeader: () => ({ id: 'session', cwd: '/work' }),
+      getSessionFile: () => join(root, 'sessions/session.jsonl') });
+    observe(f);
+    mocks.judge.mockResolvedValue({ outcome: 'allow', rationale: 'Original reason.', risk_level: 'low', user_authorization: 'high' });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([f.authorize({ requestId: 'gate', toolCallId: 'observed' }),
+        new Promise(resolve => { timer = setTimeout(() => resolve('blocked on settings'), 200); })]);
+      expect(result).toEqual({ kind: 'allow' }); expect(read).toHaveBeenCalledOnce();
+    } finally {
+      if (timer) clearTimeout(timer); release({ enabled: false, reason: 'disabled' });
+      await f.handlers.get('session_shutdown')!(); read.mockRestore();
+    }
+  });
 
   it('judges a child after a parent defer and more than 120 seconds of human waiting', async () => {
     vi.useFakeTimers();

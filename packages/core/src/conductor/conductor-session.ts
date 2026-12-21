@@ -54,6 +54,9 @@ import {
   resolvedAcpSpawnToOptions,
 } from '../acp/resolve-acp-spawn.js';
 import { configurePiWorkerRuntime } from '../acp/pi-runtime.js';
+import { JUDGE_RECORD_CONTEXT_ENV, type JudgeRecordLaunchContext } from '../session/judge-record-runtime.js';
+import { createReadJudgeRecordsTool } from '../dispatch/read-judge-records-tool.js';
+import { conductorJudgeReadTarget } from '../dispatch/judge-record-target.js';
 import {
   finalizeResolvedAcpSpawn,
   validateWorkerAcpPrerequisites,
@@ -2047,7 +2050,19 @@ async function runConductorSessionWithStartupGuard(
     : undefined;
   if (sessionExtraction) startupCleanup.add(() => sessionExtraction.dispose());
 
+  const judgeRecordTools = createReadJudgeRecordsTool({
+    workers: workers.filter(worker => workerStorageHomes.has(worker.name)).map(worker => worker.name),
+    resolve: (name) => {
+      const worker = workers.find(worker => worker.name === name);
+      if (!worker) return undefined;
+      return conductorJudgeReadTarget(worker.spawn?.env, () => {
+        const workerId = workerSession.runtime.getWorkerStatus(worker.name)?.workerId;
+        return workerId ? workerSession.runtime.getPermissionInputTarget(workerId) : undefined;
+      });
+    },
+  });
   const conductorToolRegistry = new ConductorToolRegistry();
+  if (workerStorageHomes.size) conductorToolRegistry.registerAll(judgeRecordTools);
   if (sessionHistory) conductorToolRegistry.registerAll(sessionHistory.tools);
   if (sessionExtraction) conductorToolRegistry.registerAll(sessionExtraction.tools);
   conductorToolRegistry
@@ -3228,6 +3243,14 @@ async function runConductorSessionWithStartupGuard(
     });
     for (const worker of workers) {
       const env = worker.spawn!.env!;
+      delete env[JUDGE_RECORD_CONTEXT_ENV];
+      const judgeRoot = workerStorageHomes.get(worker.name);
+      if (judgeRoot) {
+        const context: JudgeRecordLaunchContext = { protectedRoot: judgeRoot, agentDir: piAgentDir,
+          workspace: { kind: workspaceSession ? 'workspace' : 'issue', id: options.issueUrl, repoRoot: resolvePath(options.repoRoot) },
+          conductorSessionId: conductorAgent.agentId };
+        env[JUDGE_RECORD_CONTEXT_ENV] = JSON.stringify(context);
+      }
       delete env.ENSEMBLE_WORKSPACE_SLUG;
       delete env.ENSEMBLE_WORKSPACE_REPO_ROOT;
       delete env.ENSEMBLE_WORKSPACE_CONDUCTOR_CWD;

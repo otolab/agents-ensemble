@@ -39,7 +39,7 @@ describe('permission memory through the authorizer', () => {
     };
     const branch: any[] = [];
     const ctx: any = { sessionManager: { getSessionId: () => 'session', getBranch: () => branch }, cwd: '/work', modelRegistry: registry };
-    const pi = { on: (name: string, fn: Function) => handlers.set(name, fn), events: { on: (name: string, fn: Function) => events.set(name, fn) } } as unknown as ExtensionAPI;
+    const pi = { registerTool: vi.fn(), on: (name: string, fn: Function) => handlers.set(name, fn), events: { on: (name: string, fn: Function) => events.set(name, fn) } } as unknown as ExtensionAPI;
     modelJudgeExtension(pi); events.get('permissions:ready')!({ sessionId: 'session' });
     const dispatch = async (text: string) => {
       await handlers.get('input')!({ text, source: 'rpc' }, ctx);

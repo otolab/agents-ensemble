@@ -25,13 +25,15 @@ export const JUDGE_GATE_RESOLUTIONS = [
   'confirmation_unavailable', 'prompt_unanswered', 'authorizer_allowed', 'authorizer_denied', 'gate_error',
 ] as const;
 
+export type JudgeAuthorizerReturn = { kind: 'allow' | 'defer' } | { kind: 'deny'; reason?: string };
 type Fact =
   | { kind: 'evaluation'; evaluationId: string; startedAt: string; completedAt: string;
+      authorizerReturn?: JudgeAuthorizerReturn;
       result: { kind: 'model'; verdict: JudgeVerdict }
         | { kind: 'system_defer'; reason: typeof JUDGE_SYSTEM_DEFER_REASONS[number];
             modelCall: 'not_started' | 'started' | 'unknown' } }
   | { kind: 'authorizer_return'; evaluationId: string;
-      returned: { kind: 'allow' | 'defer' } | { kind: 'deny'; reason?: string } }
+      returned: JudgeAuthorizerReturn }
   // Gate facts deliberately do not claim which evaluation/authorizer was adopted.
   | { kind: 'gate_resolution'; result: 'allow' | 'deny'; resolution: typeof JUDGE_GATE_RESOLUTIONS[number] }
   // A returned permission response is neither a gate decision nor execution completion.
@@ -73,6 +75,13 @@ export function judgeScopeIdentity(scope: JudgeRecordScope): string {
     scope.conductorSessionId, scope.workerId, scope.workerSessionId]);
 }
 
+function authorizerReturn(v: unknown): boolean {
+  if (!object(v)) return false;
+  return v.kind === 'deny' ? keys(v, ['kind'], ['reason']) && (v.reason === undefined
+    || (typeof v.reason === 'string' && Array.from(v.reason).length <= 512))
+    : oneOf(v.kind, ['allow', 'defer']) && keys(v, ['kind']);
+}
+
 function operation(v: unknown): boolean {
   if (!object(v)) return false;
   if (v.status === 'unavailable') return keys(v, ['status']);
@@ -91,7 +100,8 @@ export function isJudgeRecord(value: unknown): value is JudgeRecord {
   const common = ['version', 'recordId', 'scope', 'recordedAt', 'gate', 'operation', 'kind'];
   switch (value.kind) {
     case 'evaluation': {
-      if (!keys(value, [...common, 'evaluationId', 'startedAt', 'completedAt', 'result']) || !text(value.evaluationId)
+      if (!keys(value, [...common, 'evaluationId', 'startedAt', 'completedAt', 'result'], ['authorizerReturn'])
+        || (value.authorizerReturn !== undefined && !authorizerReturn(value.authorizerReturn)) || !text(value.evaluationId)
         || !date(value.startedAt) || !date(value.completedAt) || value.completedAt < value.startedAt || !object(value.result)) return false;
       const r = value.result;
       if (r.kind === 'model') return keys(r, ['kind', 'verdict']) && object(r.verdict) && !!extractJudgeVerdict(JSON.stringify(r.verdict));
@@ -99,11 +109,7 @@ export function isJudgeRecord(value: unknown): value is JudgeRecord {
         && oneOf(r.reason, JUDGE_SYSTEM_DEFER_REASONS) && oneOf(r.modelCall, ['not_started', 'started', 'unknown']);
     }
     case 'authorizer_return': {
-      if (!keys(value, [...common, 'evaluationId', 'returned']) || !text(value.evaluationId) || !object(value.returned)) return false;
-      const r = value.returned;
-      if (r.kind === 'deny') return keys(r, ['kind'], ['reason']) && (r.reason === undefined
-        || (typeof r.reason === 'string' && Array.from(r.reason).length <= 512));
-      return oneOf(r.kind, ['allow', 'defer']) && keys(r, ['kind']);
+      return keys(value, [...common, 'evaluationId', 'returned']) && text(value.evaluationId) && authorizerReturn(value.returned);
     }
     case 'gate_resolution':
       return keys(value, [...common, 'result', 'resolution']) && oneOf(value.result, ['allow', 'deny']) && oneOf(value.resolution, JUDGE_GATE_RESOLUTIONS);

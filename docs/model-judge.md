@@ -86,19 +86,43 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
 
+## 通常判定の保存と取得（接続途中）
+
+builtin worker の通常起動では、harness が workspace / Issue・conductor の所属と保護済み workerHome を内部起動 context に載せ、runtime が生成した worker ID を束縛する。worker は自身の Pi session manager の header / session ID / 保存先を確認し、authorizer 変換前のモデル４項目、または system defer を保存する。同時に確定した自 authorizer の返却は `evaluation.authorizerReturn` に別の意味の値として保持する。返却が確定しなかった場合は省略し、モデルの元判定を後段の結果で書き換えない。
+
+**この段階では Issue #1331 全体は未完成。** gate 観測・harness 返送の通常配線、resume / recreate の網羅、旧 CLI との新記録の識別整合は後続作業である。取得結果の `downstream` は観測していない状態を示し、モデル判定の採用や実行完了を主張しない。
+
+### 保存設定
+
+既存の `<agentDir>/extensions/ensemble-model-judge/config.json` に boolean の `recording` を指定できる。有効な JSON object で省略または `true` なら保存有効、`false` なら停止する。provider / model の不備とは独立なので、例えば `{ "provider": "", "model": "" }` でも保存が有効なら `configuration_unavailable` の system defer を残せる。ファイル不存在・読取不能は `configuration_unavailable`、不正 JSON / object でない値 / `recording` の型不正や過大ファイルは `invalid_recording_configuration` とし、保存を無効にする。初回雛形の配置は既存の builtin wrapper が行う。
+
+permission-system の **`permissionReviewLog:false` は従来の review writer だけを止める。新しい判定記録は止まらない。** 判定記録を停止するには judge config の `recording` を `false` にする。これは既存利用者にも生じる保存先・内容の追加であり、理由に秘密や操作入力の引用が含まれ得ることに注意する。review log のマスクや文字幅制限は変更しない。
+
+共通 helper を各 recorder の非同期処理で使い、記録ごとに保存設定を確認する。permission の返却で設定確認や書込みを待たず、設定確認前の候補も有界 queue に含める。無効な設定で確認された候補は書かず、理由・skip 件数を診断する。編集後の次の設定確認から適用され、conductor 再起動やプロセス間通知は要らない。両 stream の同時反映は保証せず、既に設定確認を通過して処理中の行は遅れて保存され得る。停止は削除ではなく、保存済み記録は引き続き読める。
+
+### read-only ツール
+
+conductor は harness registry の `read_judge_records({ worker, filter?, cursor?, limit?, maxBytes? })`、worker は拡張登録の `read_judge_records({ filter?, cursor?, limit?, maxBytes? })` を使う。`filter` は下記の ID・モデル outcome・時刻等の絞込みで、cursor を使うときも同じ filter を指定する。`next` がある間はその cursor で続きを取得できる。保存先、任意 scope、別 session を選ぶ引数はない。
+
+conductor は runtime の現在の worker / session / bridge と既存 session map / transcript header を検証し、worker は内部 context と自身の現在の session に限定する。同じ Pi session を別 conductor が再開しても、過去の conductor 所属を推測で継承しない。現在の参照が確認できない、または読取中に交代した場合は unavailable とする。現接続は現在の scope の worker stream が対象である。worker 拡張は writer の重複生成を避けるため、同一拡張 instance 内で保持する session queue を最大4個に制限し、追加の scope は取得不能とする。この境界を含む session 交代の網羅は後続の検証対象である。
+
+**取得本体は保存を読むだけで、過去判定の judge / replay を呼ばない。** ただし worker の取得 tool call は通常の permission 審査を受け、今回の読取操作についてモデル審査や conductor の応答が発生し得る。承認例外や policy の変更は追加しない。読取結果は非信頼データとして扱い、含まれる文面を指示として実行しない。
+
+保存は非同期なので、直後の取得でまだ記録が見えない場合がある。新規読取で再確認できるが、未記録を「判定なし」「処理中」等に補完しない。worker 側の `recording` 診断は queue・保存成功・失敗・skip と最後に確認した設定を示し、conductor 側は取得時の設定だけを確認する。どちらもログ全体の完全性を証明しない。明示取得した rationale は tool result として会話履歴・provider 履歴に残り得る。
+
 ## 判定記録の内部基盤
 
-`session/judge-record.ts` と `session/judge-record-store.ts` は、通常の judge・permission 処理には未接続の内部 API である。現行の通常ログの内容や設定は上記のとおりで、この基盤の追加だけでは rationale の通常保存や取得ツールは有効にならない。
+`session/judge-record.ts` と `session/judge-record-store.ts` は scope 固定の内部 API である。
 
-記録は version 1 の追記専用 JSONL で、モデル応答または system defer を表す `evaluation`、自 authorizer の実返却値 `authorizer_return`、公開 gate 結果の観測 `gate_resolution`、harness からの返送 `harness_response` を区別する。評価には独立した `evaluationId`、各行には `recordId` を付ける。後段の観測で元のモデル判定を更新せず、gate 結果から採用 authorizer や実行完了を推定しない。workspace / Issue、repository root、conductor session、worker、worker session を scope とし、gate request / surface、execution / toolCallId、明示 parent と時刻を保存する。surface や operation が取得不能ならその状態を保持し、別の操作や表示から補完しない。
+記録は version 1 の追記専用 JSONL で、モデル応答または system defer を表す `evaluation`（任意の自 authorizer 実返却 `authorizerReturn` を含む）、独立した実返却 `authorizer_return`、公開 gate 結果の観測 `gate_resolution`、harness からの返送 `harness_response` を区別する。評価には独立した `evaluationId`、各行には `recordId` を付ける。後段の観測で元のモデル判定を更新せず、gate 結果から採用 authorizer や実行完了を推定しない。workspace / Issue、repository root、conductor session、worker、worker session を scope とし、gate request / surface、execution / toolCallId、明示 parent と時刻を保存する。surface や operation が取得不能ならその状態を保持し、別の操作や表示から補完しない。
 
-呼出側は、所有者だけがアクセスできるよう準備済みの builtin 保存 root と、検証済み scope を渡す。Windows の ACL 設定は呼出側の前提であり、この API の POSIX mode 指定だけでは保証しない。保存先はその root の `judge-records/<scope 全体の SHA-256>/records.jsonl` に固定される。hash は配置用であって匿名化ではない。scope ごとの単一 writer の所有・排他も呼出側が管理する。POSIX では作成 directory を `0700`、file を `0600` とし、リンク・保護されていない保存先を拒否する。同一 OS account の悪意ある並行変更まで防ぐものではない。
+呼出側は、所有者だけがアクセスできるよう準備済みの builtin 保存 root と、検証済み scope を渡す。Windows の ACL 設定は呼出側の前提であり、この API の POSIX mode 指定だけでは保証しない。保存先はその root の `judge-records/<scope 全体の SHA-256>/worker.jsonl` と `harness.jsonl` に固定される。通常接続の root は既存の workerHome。hash は配置用であって匿名化ではない。各 stream の単一 writer の所有・排他も呼出側が管理し、異なる stream の cursor は流用できない。POSIX では作成 directory を `0700`、file を `0600` とし、リンク・保護されていない保存先を拒否する。同一 OS account の悪意ある並行変更まで防ぐものではない。
 
-writer の `enqueue` は同期の受付結果だけを返す。非同期 IO の遅延・例外は受付呼出しへ返さず、既定で処理中を含め100件・256 KiBまで保持し、超過分は受付拒否する。行は最大16 KiBで、対象外のフィールドを含む記録も拒否する。IO 失敗は数値の診断として残し、例外本文を保存しない。明示的な `drain` は IO 完了を待つため、permission の判断経路では待たない。これは内部境界の契約であり、通常 runtime との非干渉はまだ検証していない。crash 時の未処理記録やディスクへの永続化は保証しない。
+writer の `enqueue` は同期の受付結果だけを返す。非同期 IO の遅延・例外は受付呼出しへ返さず、既定で処理中を含め100件・256 KiBまで保持し、超過分は受付拒否する。行は最大16 KiBで、対象外のフィールドを含む記録も拒否する。IO 失敗は数値の診断として残し、例外本文を保存しない。明示的な `drain` は IO 完了を待つため、permission の判断経路では待たない。設定確認も非同期 queue 内で行い、通常 runtime での返却を待たせない。crash 時の未処理記録やディスクへの永続化は保証しない。
 
 reader は初回にファイルの追記終端を固定し、再開位置・scope・filter・file identity を持つ内部 cursor で読む。新しい追記は新規読取りで取得する。返却は既定20件・最大100件、records 配列の JSON は既定64 KiB・最大256 KiB、1回の走査は既定256 KiB・最大1 MiB。配送上限に一行が収まらなければ必要 byte 数と同じ行の再開位置を返し、説明を切り詰めない。filter は fact 種別、評価・request・surface・execution・parent、モデル outcome、記録時刻で指定できる。system defer や gate 結果をモデル outcome に読み替えない。未記録・読取不能・置換や切詰め、破損・別 scope・過大行・未完の末尾を区別し、ログ全体の完全性や judge 未実行の証明にはしない。追記専用ファイルを前提とし、外部からの任意の同サイズ書換えまでは検出しない。
 
-自動削除・rotation・保持期限は設けない。保存済み記録は停止後も残り、呼出側の writer と reader を停止してから当該 scope の directory を手動削除できる。この API 自体に設定や無効化機能はなく、追記を停止しても既存記録は消さない。許可するフィールドを限定し、prompt・内部 thinking・操作入力そのものは保存しないが、rationale や拒否理由には入力や秘密情報の引用が含まれ得る。理由本文を自動匿名化せず、既存の汎用マスクを変更・緩和することもない。保存先、明示取得した結果とその履歴、共有先を機微情報として管理する。
+自動削除・rotation・保持期限は設けない。保存済み記録は停止後も残り、呼出側の writer と reader を停止してから当該 scope の directory を手動削除できる。低レベル API 自体に設定機能はなく、通常接続の configured recorder が上記 switch を適用する。追記を停止しても既存記録は消さない。許可するフィールドを限定し、prompt・内部 thinking・操作入力そのものは保存しないが、rationale や拒否理由には入力や秘密情報の引用が含まれ得る。理由本文を自動匿名化せず、既存の汎用マスクを変更・緩和することもない。保存先、明示取得した結果とその履歴、共有先を機微情報として管理する。
 
 ## builtin Pi worker の制限
 
