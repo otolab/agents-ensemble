@@ -2,8 +2,14 @@
 
 [対応表](../BRIDGE.md) · [下部](../Packages/core/src/escalation/Contract.lean) · [局所検査](../Packages/core/src/escalation/ContractChecks.lean) · [Issue #1311](https://github.com/otolab/agents-ensemble/issues/1311)
 
+> **後続見直し中:** 以下は旧下部 `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` に
+> 対する記録であり、Lean の定義名・モデル化範囲・有限照合を現行下部の説明として
+> 読まない。現行下部は入力・結果の制約と条件付きの約束を分け、具体的な意味関係を
+> 未記述とする。旧観測・人の判断・設計上の問いは残す。対応表の更新と新しい
+> TS 照合は後続の別変更で行う。
+
 `packages/core/src/escalation/index.ts` の `parseYesNoAssent` と
-`parseChoiceSelection` を対象とする。下部は今回、テスト先行版を出発点とし、
+`parseChoiceSelection` を対象とする。旧下部は、テスト先行版を出発点とし、
 オペレータの指示により**現行 TS の振る舞いを記述する**。これは振る舞いを
 理想として是認することでも、A/B の裁定でもない
 （[進め方の記録](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863529653)）。

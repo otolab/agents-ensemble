@@ -1,58 +1,77 @@
 import «core».src.escalation.Contract
 
-/-! 生入力によるモデル内の有限例。既存 TS テストと同じ入力の例と、モデルの
-一般化・未モデル化を確かめる例を分ける。TS との全域一致は示さない。 -/
+/-! 下部の直接制約についての最小のモデル内検査。TS との照合ではない。 -/
 namespace EscalationAnswerContractChecks
 open EscalationAnswerContract
 
-/-- 既存 TS テストの 3 選択肢。 -/
-def choices : List Choice :=
-  [⟨"A", "Ship now"⟩, ⟨"B", "Wait for review"⟩, ⟨"C", "Cancel"⟩]
+#guard choiceBoundary [] none
+#guard choiceBoundary [⟨"A", "Keep"⟩] (some "A")
 
--- 既存 `yes-no-assent.test.ts` と同じ生入力・期待値。
-#guard interpretAssent "OK." == .known .yes
-#guard interpretAssent "okです。" == .known .yes
-#guard interpretAssent "no thanks" == .known .no
-#guard interpretAssent "どちらとも言えません" == .known .unclear
-#guard interpretChoice "2" choices == .known (some "B")
-#guard interpretChoice "Wait for review." choices == .known (some "B")
-#guard interpretChoice "unknown" choices == .known none
-#guard interpretChoice "Keep" [⟨"A", "Keep"⟩, ⟨"B", "Keep"⟩] == .known none
-#guard interpretChoice "A" [⟨"A", "Ship now"⟩, ⟨"a.", "Ship later"⟩] == .known none
+/-!
+## 旧検査の移行記録
 
--- 版1bの仮説・未モデル化を調べる例。対応する既存 TS テストはない。
-#guard interpretAssent "YES。" == .known .yes
-#guard interpretAssent "👍" == .unmodeled
+以下は変更直前の `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` の
+`ContractChecks.lean` にあった全 `#guard` を一つずつ記録したもの。旧計算モデルは
+履歴にのみ残し、第二の下部として維持しない。各行は実行する検査ではない。
 
--- 差の記録は 58db1af5 と Issue #1311 に残す。現行挙動であり理想の裁定ではない。
-#guard interpretAssent "了解待ち" == .known .unclear
-#guard interpretAssent "了解ですが拒否します" == .known .no
-#guard interpretAssent "no more" == .known .unclear
-#guard interpretAssent "okay" == .known .yes
-#guard interpretAssent "は。い" == .known .yes
-#guard interpretAssent "は・い" == .known .yes
-#guard interpretAssent "ＹＥＳ" == .known .yes
-#guard interpretChoice "AB" [⟨"A-B", "x"⟩] == .known (some "A-B")
-#guard interpretChoice "" [⟨"", "x"⟩] == .known none
-#guard interpretChoice "A-B" [⟨"AB", "x"⟩] == .known (some "AB")
-#guard interpretChoice "A B" [⟨"AB", "x"⟩] == .known (some "AB")
-#guard interpretChoice "が" [⟨"が", "x"⟩] == .known (some "が")
-#guard interpretChoice "-2" [⟨"A", "x"⟩, ⟨"B", "y"⟩] == .known (some "B")
-#guard interpretChoice "ｶﾞ" [⟨"ガ", "x"⟩] == .known (some "ガ")
-#guard interpretChoice "①" [⟨"1", "x"⟩] == .known (some "1")
--- その他の半角かな・未対応の結合は非選択や不明ではなく未モデル化。
-#guard interpretChoice "ｻﾞ" [⟨"ザ", "x"⟩] == .unmodeled
-#guard interpretAssent "か゚" == .unmodeled
+- `[観測]` は元 TS テストまたは後続の TS 観測テストに同じ入力・結果が残るもの。
+  元テストの具体例はテスト作者の例であり、後続テストの期待は現行観測である。
+  いずれも新しい条件付き約束からその結果が導かれたことは意味しない。
+- `[評価不能]` は旧 Lean 限定の例で、新しい記述には生入力の評価器も
+  `unmodeled` 値もないため、同じ問いを評価できないもの。製品が拒否・非選択・
+  不明とすること、将来の対象外、または無意味な例であることを意味しない。
+- `[観測・直接制約]` は観測に加えて、旧 `some` が候補内 ID かという部分を
+  新しい `selectedIdInChoices` で表現できるもの。ただし具体的な結果の正しさや
+  一意解決を導いたことにはならず、ここで TS との照合をしたわけではない。
+  `none` の例は候補内 ID の検査では意味解釈を区別できないため `[観測]` とする。
 
--- コード読解で広げた優先順位・無効番号。TS 側は
--- `yes-no-assent-contract-alignment.test.ts / choice priority and number` と並記。
-#guard interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] == .known (some "2")
-#guard interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] != .known (some "B")
-#guard interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "second"⟩] == .known (some "A")
-#guard interpretChoice "a" [⟨"A", "a"⟩, ⟨"a.", "other"⟩] == .known none
-#guard interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "2"⟩] == .known none
-#guard interpretChoice "0" choices == .known none
-#guard interpretChoice "01" choices == .known none
-#guard interpretChoice "4" choices == .known none
+元テストと同じ生入力・期待値:
+
+[観測] interpretAssent "OK." == .known .yes
+[観測] interpretAssent "okです。" == .known .yes
+[観測] interpretAssent "no thanks" == .known .no
+[観測] interpretAssent "どちらとも言えません" == .known .unclear
+[観測・直接制約] interpretChoice "2" choices == .known (some "B")
+[観測・直接制約] interpretChoice "Wait for review." choices == .known (some "B")
+[観測] interpretChoice "unknown" choices == .known none
+[観測] interpretChoice "Keep" [⟨"A", "Keep"⟩, ⟨"B", "Keep"⟩] == .known none
+[観測] interpretChoice "A" [⟨"A", "Ship now"⟩, ⟨"a.", "Ship later"⟩] == .known none
+
+版1bの仮説・未モデル化を調べる旧 Lean 例:
+
+[評価不能] interpretAssent "YES。" == .known .yes
+[評価不能] interpretAssent "👍" == .unmodeled
+
+現行挙動の観測。版1bとの差は `58db1af5` と Issue #1311 に残る:
+
+[観測] interpretAssent "了解待ち" == .known .unclear
+[観測] interpretAssent "了解ですが拒否します" == .known .no
+[観測] interpretAssent "no more" == .known .unclear
+[観測] interpretAssent "okay" == .known .yes
+[観測] interpretAssent "は。い" == .known .yes
+[観測] interpretAssent "は・い" == .known .yes
+[観測] interpretAssent "ＹＥＳ" == .known .yes
+[観測・直接制約] interpretChoice "AB" [⟨"A-B", "x"⟩] == .known (some "A-B")
+[観測] interpretChoice "" [⟨"", "x"⟩] == .known none
+[観測・直接制約] interpretChoice "A-B" [⟨"AB", "x"⟩] == .known (some "AB")
+[観測・直接制約] interpretChoice "A B" [⟨"AB", "x"⟩] == .known (some "AB")
+[観測・直接制約] interpretChoice "が" [⟨"が", "x"⟩] == .known (some "が")
+[観測・直接制約] interpretChoice "-2" [⟨"A", "x"⟩, ⟨"B", "y"⟩] == .known (some "B")
+[観測・直接制約] interpretChoice "ｶﾞ" [⟨"ガ", "x"⟩] == .known (some "ガ")
+[観測・直接制約] interpretChoice "①" [⟨"1", "x"⟩] == .known (some "1")
+[評価不能] interpretChoice "ｻﾞ" [⟨"ザ", "x"⟩] == .unmodeled
+[評価不能] interpretAssent "か゚" == .unmodeled
+
+コード読解で広げた優先順位・無効番号。TS 側の観測テストと並ぶ例:
+
+[観測・直接制約] interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] == .known (some "2")
+[観測] interpretChoice "2" [⟨"2", "first"⟩, ⟨"B", "second"⟩] != .known (some "B")
+[観測・直接制約] interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "second"⟩] == .known (some "A")
+[観測] interpretChoice "a" [⟨"A", "a"⟩, ⟨"a.", "other"⟩] == .known none
+[観測] interpretChoice "2" [⟨"A", "2"⟩, ⟨"B", "2"⟩] == .known none
+[観測] interpretChoice "0" choices == .known none
+[観測] interpretChoice "01" choices == .known none
+[観測] interpretChoice "4" choices == .known none
+-/
 
 end EscalationAnswerContractChecks
