@@ -1,5 +1,6 @@
 import OperatorAgent.Wiring
 import OperatorAgent.Harness.Example
+import OperatorAgent.Harness.MachineExample
 import OperatorAgent.Thread.ThreadDialogue
 import OperatorAgent.ThreadDialogue.Examples
 import OperatorAgent.ThreadDialogue.ReadChecks

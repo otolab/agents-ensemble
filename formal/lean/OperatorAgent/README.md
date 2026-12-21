@@ -15,7 +15,11 @@
 | [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 本体の独立した外形の置き場 |
 | [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 二 instance・役割別接続・共有媒体・外部相手の置き場 |
 | [`OperatorAgent/Harness/Interface.lean`](Harness/Interface.lean) | 一会話の受付・送信・引渡し根拠と、意図の保持・制御の対象相関を表す部分外形。対象解釈などは未形式化 |
-| [`OperatorAgent/Harness/Example.lean`](Harness/Example.lean) | 正常経路・同内容二受付・遅い制御返却等の有限例。実物への適合や進行の証明ではない |
+| [`OperatorAgent/Harness/Example.lean`](Harness/Example.lean) | 旧部分外形の有限例を保存。新 Machine の証明ではない |
+| [`OperatorAgent/Harness/Vocabulary.lean`](Harness/Vocabulary.lean) | 内部状態に依存しない境界語彙。旧三状態等もここに抽出 |
+| [`OperatorAgent/Harness/Machine.lean`](Harness/Machine.lean) | 要求列中心の最小状態・共用遷移。単一主体の要求整理と send 直列性 |
+| [`OperatorAgent/Harness/Properties.lean`](Harness/Properties.lean) | 新 Machine の保存証明・一回性・独立外形の初回対象部分への射影と充足 |
+| [`OperatorAgent/Harness/MachineExample.lean`](Harness/MachineExample.lean) | 同じ新 Machine 上の非空な正常／停止・unknown／resume・優先選択等の指定有限例 |
 | [`OperatorAgent/Thread/Interface.lean`](Thread/Interface.lean) | 個別 Thread と全体の独立外形。三群の時刻なし対象部分と時刻付き理想 |
 | [`OperatorAgent/Thread/ThreadDialogue.lean`](Thread/ThreadDialogue.lean) | 基底モデルの時刻なし対象部分の条件付き具体充足・有限例。[対応と未接続](Thread/README.md) |
 | [`OperatorAgent/Wiring.lean`](Wiring.lean) | 最上部の入口と本体の配線の置き場 |
@@ -29,5 +33,32 @@ Harness の草案は [#1312 の構造案](https://github.com/otolab/agents-ensem
 対象制御は [conductor の採用方針](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7864668901)に従い、送信側意図の受付・保持・公開と、一回の発行済み制御の元意図・対象・返却を分ける。遅い返却の元対象保持と別 send の未終結保持は部分外形の性質である。一方、意図が何を指すかと、実際に発行した対象がその意味に適合することは未接続で、対応関係を置いただけでは示せない。評価時点、参照の公開方法・寿命、受付後の参照再利用、送信可否や回復に関わる他の状態更新も未決・未形式化である。有限例はこれらを決定するものではない。
 
 R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しないこと、時点付き状況の処理中・未引渡し、resume 失敗後の停止と人への別の通知入口を追加した。通知入口は失敗 Agent を呼び出す操作と論理的に分けたもので、実際の経路の独立性や配送は未検証。人が始め直しを選ぶまで停止を保つが、選択後の自動復旧や新会話の構造は決めていない。`ControlMatchesAt` は評価時点と解釈を与えた場合の適合で、実際の発行に強制する完成契約ではない。`LateControl.targetRace` は表示時 S1・発行判断時 S2 の解釈例であり、時点の決定ではない。`recheckAfterWithdrawal` の先行記録は説明用の有限例で、実物の記録や全入力に必要な条件ではない。通常入力の最優先化・Esc の操作単位、押し出し入力と send の相関、属性・記録の一般条件と回復根拠は未完成である。
+
+### 要求列中心の Machine：初回の具体化（#1312）
+
+[着手採否](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7898933221)に基づく追加は `OperatorAgent.Harness.Queue` 名前空間に置く。既存の send 直列性を新たな外部仮定にせず、`Step` と到達不変条件で支える。旧 `Interface`・旧 `Example` の証明／例は、共通三状態等の語彙抽出以外は変更せず残した。旧資産の移行と、新機械の成立範囲を混同しない。
+
+- **依存**：`Vocabulary` が根。`Interface` と `Machine` はそれぞれ語彙に依存し、外形は Machine を import しない。`Properties` が両者を参照して対応を示す。今回 `Refinement` 専用ファイルは作らず、空の骨組み・重複モデルを増やしていない。
+- **状態**：受付単位と内容・属性を持つ要求列が保持の正本。呼出しは Batch 包含、作用出力、実発行知識、Batch 全体の引渡し根拠、終結原因を区別する。制御試行は元要求と対象を保持する。priority は要求整理の印で、別メッセージ列ではない。初回の候補は後から優先化された入力を先に扱う。`Selection` は適格な優先入力を除き劣後入力だけを選ぶ道を禁止し、進行や全 selector を決定しない。
+- **局所未決**：`Policy.returned` はモデルごとに固定した正常／取消等だけの更新関係。返却以外から使えず、unknown は直接 `finish ... .failed` で反映する。`Policy.eligible` は属性・先行呼出し記録の条件の置き場で、failed／停止／未終結禁止は `CanSend` に明記する。新 External 仮定ではない。全表・failed／hold 解除・selector 評価時点は未決。回復遷移をまだ置かないことを永久停止の外形契約とはしない。
+- **主要証明**：`reachable_serial`、`unknown_atomic`／`unknown_forbids_send`、`resume_atomic`、`ending_across_path`／`no_second_result`、`previous_preserved`、`request_retained`／`reachable_distinct_requests`、`priority_selection`、`control_return_frame`。`failed_retained` は `Safe` を必要とし、新規開始からの `reachable_safe` でその条件を供給する。局所正常更新表を制限して証明していない。任意初期／復元状態が同じ条件を満たすことは未証明。
+- **非空の経路**：`busy_path` は M1 受付・S1 出力後にも M2／制御要求を受付し優先化・制御・発行／引渡し観測に進む。`busy_boundary` では S2 は出せない。`normal_path` は同じ機械で S1 正常終結後に S2 を出す（C1 は未返却のまま）。`unknown_path` は同じ直前状態から終結＋failed・S2 不可。`resume_path` は元 Promise の直接返却なしで対象終結と記録有無を反映し、他条件下で次 send に進む。
+- **例の範囲**：参照0/1/2、内容7、属性0/1の指定経路・命題であり網羅探索ではない。`conditional_normal` は未決の更新条件を明記し、`Example.policy` はその条件を実際に満たす例専用関係。正常時に previous を保つ例を一般の政策へ昇格させない。`same_content_batch`／`output_is_not_handoff`／`priority_blocks_lower`／`ineligible_priority`／`late_control`／`resume_failure` が正常と境界を照らす。
+
+#### 外形への初回対応と未移行一覧
+
+`Interface.lean` の `Queue.View`／`BoundaryStep` は Machine の State を使わない独立した観測・条件である。`Properties.view` と `boundary_step` が、**send 出力の必要条件、直接 unknown の原子的反映、resume の反映と previous 不変、resume 失敗の停止＋通知作用**の四条件を具体充足する。これは旧 `Guarantees` 全体への充足でも、Harness 全外形の詳細化完了でもない。通知配送、実観測からモデル入力を作ること、一作用の実行・重複実行防止、遅延制御の実対象適合は未検証。生通知の数・物理到着順・不在を仮定せず、ポートによる第二 scheduler・一律異常処理を追加していない。
+
+| 旧資産 | 初回の扱い／新機械での対応 |
+|---|---|
+| `Previous`／`SendResult`／`Recorded` | 意味を変えず Vocabulary に抽出。旧利用者も同じ型を使う |
+| `serialAcrossRun`、`returnedSettles`／`resumeSettles`、failed 禁止 | 旧定理は保存。新 Step については `reachable_serial`／原子的反映等を別に再証明 |
+| occurrence の一回性、保持、古い制御返却 | 旧定理は保存。新受付の参照一意性・終結以後の二重反映禁止・要求保持・制御 frame を別に証明。旧 `noRepeatedControl` 等との全対応は未移行 |
+| `eventOrigin`／各 EarlierIssue・EarlierObservation、報告の実事実対応 | 旧資産を保存。新機械の全生成元・順序・報告イベントへの対応は未移行。`HandoffSupported` と有限包含例はその代わりの全証明ではない |
+| `serialAfterRestore`／`ConsistentRestore` | 旧条件付き定理を保存。新機械への復元・証拠供給の全面移植は次の区切り |
+| `ControlMatchesAt`／`targetRace`／`recheckAfterWithdrawal` | 旧説明用の性質・例を保存。対象意図の一般解釈・評価時点、自然終了後の未出力予定取下げ・押し出し再評価の新機械への移行は未完 |
+| `resumeFailureBoundary`／`stoppedUntilHumanChoice` | 旧性質を保存。新機械は失敗停止＋独立通知作用と停止保存まで。人の始め直し・回復操作は未移行 |
+
+旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
 既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。

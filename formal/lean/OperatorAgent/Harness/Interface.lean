@@ -1,3 +1,5 @@
+import OperatorAgent.Harness.Vocabulary
+
 /-! # 共通 Harness：一会話の受付と送信（草案）
 
 #1312 の受付合意・構造案と、R1/R2 の整理方針（issuecomment-7864890150）に基づく。
@@ -26,21 +28,6 @@ unknown 返却で send は終結し Harness 自身の前回状態は failed に�
 読み替えるだけで機能を満たしたとはしない。実 runtime・保存・進行・期限は示さない。
 -/
 namespace OperatorAgent.Harness
-
-/-- Harness 自身が前回の操作をどう捉えているか。send の未終結とは別。 -/
-inductive Previous where
-  | succeeded | failed | unknown
-  deriving DecidableEq, Repr
-
-/-- 対応済み send の返却結果。unknown も返却された結果の一つ。 -/
-inductive SendResult where
-  | succeeded | failed | unknown | cancelled
-  deriving DecidableEq, Repr
-
-/-- resume で対象ターンの終結とともに判明した記録の有無。 -/
-inductive Recorded where
-  | present | absent
-  deriving DecidableEq, Repr
 
 /-- 対応済みの返却と、対象未判明・重複などの外部観測は別である。 -/
 inductive Event (Input Send Batch Evidence Intent Control : Type) where
@@ -522,4 +509,27 @@ theorem withdrawalKeepsControl (i : Interface) (g : Guarantees i) {s t intent co
     · exact noReturn target old
     · cases impossible
 
+namespace Queue
+
+/-- 新機械と独立した境界の観測。全内部記録や実装台帳の公開を要求しない。 -/
+structure View where
+  previous : Previous
+  unsettled : Ref → Prop
+  ending : Ref → Option Ending
+  stopped : Prop
+
+/-- 初回で具体化する外形上の安全性。全体外形・全詳細化の完成ではない。
+相関済み論理入力について述べ、生通知の個数・真正性・供給を仮定しない。 -/
+def BoundaryStep (before : View) (input : Input) (effects : List Effect) (after : View) : Prop :=
+  (∀ call batch, Effect.send call batch ∈ effects →
+    before.previous ≠ .failed ∧ ¬ before.stopped ∧ ∀ old, ¬ before.unsettled old) ∧
+  (∀ call, input = .returned call .unknown →
+    before.unsettled call ∧ ¬ after.unsettled call ∧
+    after.ending call = some (.returned .unknown) ∧ after.previous = .failed) ∧
+  (∀ call recorded, input = .resumed call recorded →
+    before.unsettled call ∧ ¬ after.unsettled call ∧
+    after.ending call = some (.resumed recorded) ∧ after.previous = before.previous) ∧
+  (input = .resumeFailed → after.stopped ∧ Effect.notifyHuman ∈ effects)
+
+end Queue
 end OperatorAgent.Harness
