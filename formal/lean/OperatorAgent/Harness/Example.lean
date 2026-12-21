@@ -414,5 +414,54 @@ theorem recheckAfterWithdrawal :
   · simp [examplePushReady, examplePriorRecord, sample, Interface.unsettled, Interface.issued,
       history, intentHistory, firstHistory, acceptedHistory]
 
+/-- 既存例の状態/履歴/Step はそのまま、説明用の意図値だけを具体化する。 -/
+abbrev intentSample (intent : Target) : Interface :=
+  { sample with TargetIntent := Target, intentValue := fun _ => intent }
+
+/-- 既存 targetAt の引数順を上部の meaning に合わせた解釈例。一般 selector ではない。 -/
+def intentMeaning (intent : Target) (situation : Phase) (send : Send) : Prop :=
+  targetAt situation intent send
+
+/-- この有限例での対応状況。全意図の評価時点政策として採用しない。 -/
+def intentEvaluation (s : Phase) (_ : Unit) : Phase := s
+
+/-- 明示 S1/処理中指定の二代表は旧保証と発行時適合を共に満たす。 -/
+theorem intent_guarantees (intent : Target)
+    (representative : intent = .one .first ∨ intent = .allProcessing) :
+    IntentGuarantees (intentSample intent) intentMeaning intentEvaluation := by
+  have legacy : Guarantees (intentSample intent) := by
+    cases guarantees
+    constructor <;> assumption
+  refine ⟨legacy, ?_⟩
+  intro s t control step
+  change Step s (.controlIssued control) t at step
+  cases step
+  rcases representative with rfl | rfl <;>
+    simp [ControlMatchesAt, intentMeaning, intentEvaluation, targetAt]
+
+/-- 強化保証そのものと実際の制御発行を持つ非空例。未充足の外部前提には依存しない。 -/
+theorem intent_nonempty :
+    IntentGuarantees (intentSample (.one .first)) intentMeaning intentEvaluation ∧
+    IntentGuarantees (intentSample .allProcessing) intentMeaning intentEvaluation ∧
+    IntentSatisfies (intentSample (.one .first)) intentMeaning intentEvaluation ∧
+    (intentSample (.one .first)).step .intentReady (.controlIssued ()) .controlSent := by
+  exact ⟨intent_guarantees _ (Or.inl rfl), intent_guarantees _ (Or.inr rfl),
+    fun _ => intent_guarantees _ (Or.inl rfl), Step.controlIssue⟩
+
+/-- 同じ意図/意味/対応状況で S1 は適合し、現状処理中の S2 でも代用は不適合。 -/
+theorem intent_fixed_pair :
+    intentMeaning (.one .first) (intentEvaluation .secondSent ()) .first ∧
+    ¬ intentMeaning (.one .first) (intentEvaluation .secondSent ()) .second ∧
+    sample.visibleProcessing .secondSent .second := by
+  simp [intentMeaning, targetAt]
+
+/-- 汎用指定は対応状況で対象が異なる。どの状況を採るべきかの一般政策ではない。 -/
+theorem intent_generic_pair :
+    intentMeaning .allProcessing (intentEvaluation .firstSent ()) .first ∧
+    ¬ intentMeaning .allProcessing (intentEvaluation .firstSent ()) .second ∧
+    intentMeaning .allProcessing (intentEvaluation .secondSent ()) .second ∧
+    ¬ intentMeaning .allProcessing (intentEvaluation .secondSent ()) .first := by
+  exact targetRace.2.2
+
 end LateControl
 end OperatorAgent.Harness.Example
