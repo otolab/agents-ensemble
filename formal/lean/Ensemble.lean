@@ -1,4 +1,5 @@
 import Ensemble.Wiring
+import Ensemble.Communication.ControlExample
 import Ensemble.Core.Wiring
 import Ensemble.Core.Wiring.InputDeliveryChecks
 import Ensemble.Flow.Properties
