@@ -36,6 +36,8 @@ reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean
 
 公平性の共有限定モデルと性質は [`Flow/FairExecutionModel.lean`](Flow/FairExecutionModel.lean)、成功 witness は [`Flow/FairExecution.lean`](Flow/FairExecution.lean)、抽象対照と定理は [`Flow/FairExecutionChecks.lean`](Flow/FairExecutionChecks.lean) に分ける。具体合成 step の hold 定理は [`RuntimeCompositionChecks.lean`](../Packages/operator-agent/formal/RuntimeCompositionChecks.lean) に付随する。旧 namespace と旧2入口を維持し、新 witness と対照は Model のみを import する。成功 witness の公平性は前件が偽で成立し、対照は TS 到達性を示さない。置換充足性は未確認。
 
+停止状態の限定操作と operator 部分の保存は [`StoppedRecoveryActions.lean`](../Packages/operator-agent/formal/StoppedRecoveryActions.lean)、比較用の固定具体例と検査は [`Flow/StoppedRecoveryExamples.lean`](Flow/StoppedRecoveryExamples.lean)、観測と限定射影は [`Flow/StoppedRecovery.lean`](Flow/StoppedRecovery.lean) に分ける。公開 namespace と旧入口を維持し、固定観測による live 側からの射影経路を停止側の実回復や置換充足性とは扱わない。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
