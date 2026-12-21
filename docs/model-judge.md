@@ -86,6 +86,20 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 
 judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
 
+## 判定記録の内部基盤
+
+`session/judge-record.ts` と `session/judge-record-store.ts` は、通常の judge・permission 処理には未接続の内部 API である。現行の通常ログの内容や設定は上記のとおりで、この基盤の追加だけでは rationale の通常保存や取得ツールは有効にならない。
+
+記録は version 1 の追記専用 JSONL で、モデル応答または system defer を表す `evaluation`、自 authorizer の実返却値 `authorizer_return`、公開 gate 結果の観測 `gate_resolution`、harness からの返送 `harness_response` を区別する。評価には独立した `evaluationId`、各行には `recordId` を付ける。後段の観測で元のモデル判定を更新せず、gate 結果から採用 authorizer や実行完了を推定しない。workspace / Issue、repository root、conductor session、worker、worker session を scope とし、gate request / surface、execution / toolCallId、明示 parent と時刻を保存する。surface や operation が取得不能ならその状態を保持し、別の操作や表示から補完しない。
+
+呼出側は、所有者だけがアクセスできるよう準備済みの builtin 保存 root と、検証済み scope を渡す。Windows の ACL 設定は呼出側の前提であり、この API の POSIX mode 指定だけでは保証しない。保存先はその root の `judge-records/<scope 全体の SHA-256>/records.jsonl` に固定される。hash は配置用であって匿名化ではない。scope ごとの単一 writer の所有・排他も呼出側が管理する。POSIX では作成 directory を `0700`、file を `0600` とし、リンク・保護されていない保存先を拒否する。同一 OS account の悪意ある並行変更まで防ぐものではない。
+
+writer の `enqueue` は同期の受付結果だけを返す。非同期 IO の遅延・例外は受付呼出しへ返さず、既定で処理中を含め100件・256 KiBまで保持し、超過分は受付拒否する。行は最大16 KiBで、対象外のフィールドを含む記録も拒否する。IO 失敗は数値の診断として残し、例外本文を保存しない。明示的な `drain` は IO 完了を待つため、permission の判断経路では待たない。これは内部境界の契約であり、通常 runtime との非干渉はまだ検証していない。crash 時の未処理記録やディスクへの永続化は保証しない。
+
+reader は初回にファイルの追記終端を固定し、再開位置・scope・filter・file identity を持つ内部 cursor で読む。新しい追記は新規読取りで取得する。返却は既定20件・最大100件、records 配列の JSON は既定64 KiB・最大256 KiB、1回の走査は既定256 KiB・最大1 MiB。配送上限に一行が収まらなければ必要 byte 数と同じ行の再開位置を返し、説明を切り詰めない。filter は fact 種別、評価・request・surface・execution・parent、モデル outcome、記録時刻で指定できる。system defer や gate 結果をモデル outcome に読み替えない。未記録・読取不能・置換や切詰め、破損・別 scope・過大行・未完の末尾を区別し、ログ全体の完全性や judge 未実行の証明にはしない。追記専用ファイルを前提とし、外部からの任意の同サイズ書換えまでは検出しない。
+
+自動削除・rotation・保持期限は設けない。保存済み記録は停止後も残り、呼出側の writer と reader を停止してから当該 scope の directory を手動削除できる。この API 自体に設定や無効化機能はなく、追記を停止しても既存記録は消さない。許可するフィールドを限定し、prompt・内部 thinking・操作入力そのものは保存しないが、rationale や拒否理由には入力や秘密情報の引用が含まれ得る。理由本文を自動匿名化せず、既存の汎用マスクを変更・緩和することもない。保存先、明示取得した結果とその履歴、共有先を機微情報として管理する。
+
 ## builtin Pi worker の制限
 
 builtin worker は `pi-sandbox`、`ensemble-model-judge`、`pi-permission-system` の順に拡張を読み込む。
