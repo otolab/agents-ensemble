@@ -1,5 +1,12 @@
 # @agents-ensemble/core
 
+## 0.30.2
+
+### Patch Changes
+
+- 522a6b5: conductor の共通プロンプトに、permission の仕組みと自明な許可確認を減らす方針を明記しました。worker への指示で必要な許可の対象・操作・寿命を明示し、継続して必要な外部ディレクトリの読取は、提示範囲全体の影響を判断したうえで必要な範囲の読取 session 許可を選びます。judge と delegation envelope の既存の許可上限は変更していません。
+- 326b32e: Pi の要約入力で、tool result 一件の本文を既定 2,000 推定 tokens に制限する `toolResultTruncateTokens` を追加しました。さらにモデル窓を超える巨大な通常テキストを送信コピーだけで短縮し、省略と原文の回復方法を明示します。構造化引数や固定部分などで収まらない場合は送信前に停止し、候補のない空 checkpoint の採用を避けます。transcript の原文と Pi 標準への委譲は維持します。
+
 ## 0.30.1
 
 ### Patch Changes
