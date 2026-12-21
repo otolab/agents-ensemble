@@ -1,4 +1,5 @@
 import OperatorAgent.AgentModule.Refinement
+import OperatorAgent.AgentModule.Resources
 import External.Runtime.AgentSession
 
 /-! # AgentModule 内部と External Agent の意味的な実行接続
@@ -28,6 +29,7 @@ structure Invocation where
   input : Nat
   before : List Nat
   use : AgentUse
+  resources : Resources
 
 /-- 同じ発行から作る決着記録。call は provider が返す ID ではない。 -/
 structure Receipt where
@@ -141,11 +143,13 @@ theorem callUse_valid (s : State policy rules) (fresh : s.module.executions call
 /-- モデル内の同じ発行で、QueueのissuedとAgentSessionのsendを共に進める。 -/
 def invoke (s : State policy rules) (call : Ref) (record : Call)
     (found : s.module.core.calls call = some record) (_fresh : s.module.executions call = false)
-    (pending : Active s.module.core call) (encode : Batch → Nat) (use : AgentUse) : State policy rules where
+    (pending : Active s.module.core call) (encode : Batch → Nat) (use : AgentUse)
+    (resources : Resources := Resources.example s.session.selection) : State policy rules where
   module := { Flow.advance s.module (Queue.Step.issued s.module.core call record found) with
     executions := fun other => if other = call then true else s.module.executions other }
   session := { s.session with phase := .awaitingInput (encode record.batch) }
-  current := some ⟨call, record.batch, encode record.batch, s.session.messages, callUse s use⟩
+  current := some ⟨call, record.batch, encode record.batch, s.session.messages, callUse s use,
+    { resources with selection := s.session.selection }⟩
   generated := []
   receipts := s.receipts
   blocked := s.blocked
@@ -234,9 +238,10 @@ inductive Step (policy : Policy) (rules : Interpretation) (records : SessionReco
       Step policy rules records contract s { prepared := [(call, batch)] } (prepare s call batch ready)
   | invoke (s call record) (found : s.module.core.calls call = some record)
       (fresh : s.module.executions call = false) (pending : Active s.module.core call)
-      (encode : Batch → Nat) (use : AgentUse) (running : s.blocked = false) :
+      (encode : Batch → Nat) (use : AgentUse) (running : s.blocked = false)
+      (resources : Resources := Resources.example s.session.selection) :
       Step policy rules records contract s { executed := some call }
-        (invoke s call record found fresh pending encode use)
+        (invoke s call record found fresh pending encode use resources)
   | progress (s invocation) (known : s.current = some invocation) (action next)
       (step : AgentSession.step s.session action = some next)
       (nonterminal : ∀ promise final, ¬ Terminal action promise final)

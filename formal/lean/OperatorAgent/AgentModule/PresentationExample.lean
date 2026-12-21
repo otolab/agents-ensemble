@@ -80,7 +80,8 @@ theorem pending : Active prepared.module.core 0 := ⟨call, rfl, rfl⟩
 def issued : Runtime.State policy rules :=
   Runtime.invoke prepared 0 call rfl rfl pending RuntimeExample.encode RuntimeExample.use
 /-- 実際の一発行へ保存された結合。 -/
-def invocation : Runtime.Invocation := ⟨0, [Queue.Example.m1, Queue.Example.m2], 17, [], RuntimeExample.use⟩
+def invocation : Runtime.Invocation :=
+  ⟨0, [Queue.Example.m1, Queue.Example.m2], 17, [], RuntimeExample.use, Resources.example ⟨0, 0⟩⟩
 /-- 同じ入力を確定したsession。 -/
 def savedSession : AgentSession.State := ⟨⟨0, 0⟩, [17], [], .inputSaved 17, []⟩
 /-- 入力確定後。 -/

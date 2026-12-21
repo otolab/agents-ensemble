@@ -8,6 +8,7 @@
 |---|---|
 | [Interface.lean](Interface.lean) | `Conversation.Interface`は内部Flowや具体Threadをimportしない親の対象外形。二会話の分離、共有媒体の追記専用性、観測内容の出所 |
 | [Wiring.lean](Wiring.lean) | `Conversation.State`・`Step`が同じModuleモデルの二instanceと一つの`Thread.Untimed`を具体配線。`step_guarantees`・`satisfies`が独立外形を満たすことを導く |
+| [Formation.lean](Formation.lean) | 成立条件・実read・同じ実使用資源を通る共通Module経路を親の実agent遷移へ投影。他方のAgentとThreadを保持 |
 | [Example.lean](Example.lean) | Operator→Thread→Assistantの非空経路、通知なし観測、通知だけでは内容を得ないこと、提示だけでは受付しないこと、別履歴と会話識別の保存 |
 
 ## 根拠と区別
@@ -30,7 +31,9 @@
 
 `write_is_not_delivery`・`presentation_is_not_acceptance`・`notice_is_not_content`が段階を混ぜない境界例です。`satisfies`は同じ具体配線が独立親外形の対象部分を満たすことを示し、子を並べた型に親外形を呼び換えたものではありません。
 
-これらはモデル内の意味的経路です。実runtime、物理保存、Threadの時刻付き外形、provider全域の履歴非共有、停止／再開越しの復元、AgentUseの四協力条件の実供給・実適合、一般の入力意味変換、通知や応答の配送必達は未検証です。入力別の公開追跡案は取り下げており、内部の相関を公開照会機能に読み替えません。開始／resumeの責任を生成・接続側へ置く案はinq-4で未採用です。
+これらはモデル内の意味的経路です。実runtime、物理保存、Threadの時刻付き外形、provider全域の履歴非共有、停止／再開越しの復元、AgentUseの四協力条件の実供給・実適合、一般の入力意味変換、通知や応答の配送必達は未検証です。入力別の公開追跡案は取り下げており、内部の相関を公開照会機能に読み替えません。旧inq-4の二択は取り下げています。Moduleの外形に成立条件を含め、HarnessがExternalとの対応を成立・維持・再確認する責任を持ちます。新規の意味的成立と通常維持は[Formation](../AgentModule/Formation.lean)、実create成功→成立条件の導出・resumeの一般再照合根拠は未接続です。
+
+この親の`formation_placement`が共通Moduleの実Runtime経路を既存の配線へ通します。[非空例](../AgentModule/FormationExample.lean)の`core_run`は他会話とThreadを変更しません。全旧親遷移への資源対応の無条件な拡張ではなく、今回のHarness管理を通す経路です。これでAgentの投稿選択や親による発言観測までを完了したとはしません。
 
 共通Moduleの[会話提示](../AgentModule/Presentation.lean)は、実応答とHarness状況を由来別に示す責務です。この提示列とCore親観測の全面統合はまだ示しておらず、Assistant応答を自動でThreadへ投稿する政策も追加していません。
 

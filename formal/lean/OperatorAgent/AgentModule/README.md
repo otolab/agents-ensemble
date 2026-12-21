@@ -2,7 +2,7 @@
 
 [OperatorAgent](../README.md) · [Coreの配線](../Core/README.md) · [Issue #1330](https://github.com/otolab/agents-ensemble/issues/1330)
 
-AgentModuleは入力を受けて会話を進め、会話の応答・活動状況を根拠付きで示す相手です。入力ごとのcall／結果／返信を追跡する公開保証は要請しません。Moduleの外形とHarness内部Flowを分けて記述し、二重wrapperにはしません。対象は**局所安全性、意味的実行接続、会話提示、二環境の接続**です。Module全外形・Issue全体の完成ではありません。
+AgentModuleは入力を受けて会話を進め、会話の応答・活動状況を根拠付きで示す相手です。入力ごとのcall／結果／返信を追跡する公開保証は要請しません。Moduleの外形とHarness内部Flowを分けて記述し、二重wrapperにはしません。対象は**局所安全性、新規の意味的成立と対応維持、意味的実行接続、会話提示、二環境の接続**です。Module全外形・Issue全体の完成ではありません。
 
 | ファイル | 内容 |
 |---|---|
@@ -15,6 +15,11 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 | [PresentationInterface.lean](PresentationInterface.lean) | 独立した会話提示外形。Agent発言とHarness状況の根拠、受取応答の提示可能性 |
 | [Presentation.lean](Presentation.lean) | 同じModuleのRuntimeから外向き提示への接続、PromptSpecの適用と同じ会話の終端操作への生成元証明 |
 | [PresentationExample.lean](PresentationExample.lean) | 複数入力を含む一発行・未終結中の追加受付・一応答の実提示、通常応答なしの異常提示 |
+| [Resources.lean](Resources.lean) | Agent handle・session/branch・manager・記録方式の共有語彙。物理保存や実生成の証明ではない |
+| [FormationInterface.lean](FormationInterface.lean) | Flowを参照しない新規成立条件・確認・資源対応維持の外形 |
+| [Formation.lean](Formation.lean) | Harnessの資源選択・実read根拠・実発行use・同じInvocation/Receipt/提示、既存契約の適用 |
+| [FormationPlacements.lean](FormationPlacements.lean) | 二会話それぞれの資源対応とReceipt交差禁止、既存Peer実行配線への投影 |
+| [FormationExample.lean](FormationExample.lean) | 新規成立→確認→実発行→受領→提示の非空経路、資源差替え・対応崩壊・観測知識の限界、二配置 |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -40,6 +45,31 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 Harness状況の根拠は区別します。processingは現在promptが未決着であること（LLM計算中に限らない）、promptRejectedは記録されたpromptのreject事実（会話全体・全入力の失敗ではない）、issuanceBlockedは新発行が止められていることです。最後の値はModule全体の利用可能性や既存promptの終結を意味しません。`Presentation.Example.failure_path`／`failure_without_reply`は通常応答がなくてもrejectを示す別経路です。
 
 提示は同じRuntimeに対するstutterであり、別のAgentを増やしません。全応答の提示必達・提示順・重複除去・一回性・意味上の依頼達成は保証しません。Core／Peerの既存対象配線は維持しており、この提示列と親の観測の全面統合までは示していません。Assistant応答を自動でThreadへ投稿する遷移も追加していません。
+
+## 区切り1：新規の成立と同じ会話・資源への対応維持
+
+[今回の合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7904644307)に従い、Moduleの外形に成立条件と成立後の振る舞いを置き、**HarnessがExternal Agentとの対応を成立させ、維持し、再確認する責任**を持ちます。「生成済みModuleへの通常操作でない」ことを理由に、生成責任をHarnessの外へ移していません。factory・第二wrapper・公開start/resume RPCも追加していません。今回扱うのは新規の意味的成立と通常維持だけで、resumeは後続です。
+
+### 条件・内部管理・観測根拠
+
+- **意味的成立条件**：`Formation.Start`は選ぶ資源の一致、永続方式の選択、内部の空台帳/空current、**供給されたProvision.initialAgent**のFreshとその会話との一致を要求します。内部状態に都合のよいAgentを存在量化して選び直す関係ではありません。`Fresh`は空message・空summary・idle・空contextで、新規状態として必要な理想条件です。`prepare`単独は内部状態の準備であり、実Agentの生成成功ではありません。`prepare_matches`は、別に与えた理想Agentがこれらの条件を満たした場合だけ同じ会話になることを証明します。globalに未使用のIDを確保したことまでは意味しません。
+- **資源の保持と実使用**：`Provision`は供給された初期Agent理想状態、選択資源とその既存`SessionRecords`/`AdoptedAgentContract`を束ねます。Harness状態の`chosen`を保存し、`Step.invoke`は実引数`used`を選択と照合して同じ`Runtime.invoke`へ渡し、**実際のInvocation.resourcesへ保存**します。通常遷移の入口から自由な別発行を紛れ込ませないよう`noIssue`で分離します。終端は同じProvisionの既存記録・契約を使い、Receiptは同じInvocationを保存します。資源名を並べただけで、実発行と切れている構成ではありません。
+- **同じ列と永続設定**：`issueUse`は実selectionとの一致と同一列への環境協力を合わせてsameLogを、同じ実引数の記録方式からpersistentSessionを構成します。serialは従来どおり内部の非重複から作り、**そのuseを同じ発行へ入れます**。`controlled_use_valid`と`completion_preserves_managed`は三協力（managedExtensions・同一列への協力・listenerSafe）と内部根拠から、同じPromptAttempt.use.validを導いて既存preservesへ渡します。設定上persistentを選んだことを、実物の物理永続性・I/O成功・保持期間の証明にはしません。
+- **Harnessが知れること**：`inspect`は既存の`AgentSession.readMessages`成功時の選択・実message列snapshotを保持します。`step_inspection_source`/`inspection_source`が先行する同じ実readへ遡り、`successful_check`が確認の非空な経路を与えます。単なるavailable Boolや、理想phaseの覗き読みで確認済みを作りません。snapshotは最新履歴とは限らず、空列からidle、旧call終結、記録不存在、次send可能を推論しません。意味的な`Fresh`を証明で参照できることも、Harnessがそれを実観測から知ったこととは別です。
+
+### 保証・非空例・対応崩壊
+
+`Formation.satisfies`は独立した成立/維持外形の対象部分を満たします。`step_bound`/`path_bound`は選択、現在Invocation、全受領Receiptの**実使用資源と同じuseの永続設定**を保存します。`received_persistent`はその設定を同じPromptAttemptへ接続します。`shown_correspondence`は既存selection保存・`shown_from_completion`・`completion_has_invocation`・`completion_history`を使い、外向き提示から同じReceipt、同じcallの実発行、終端操作、同じ会話のPromptHistorySpecまで遡ります。`foreign_receipt_impossible`は別資源のReceiptへの交換を禁じます。call等は内部証人のままです。
+
+`Formation.Example.response_path`は新規の意味的成立→実read→受付→同じcallの発行/保存/実行/受領→応答提示の具体的な非空経路です。`managed_preserves`は同じ記録へのvalid→preserves適用、`actual_use_managed`は環境のserial/persistent=falseでも内部選択を同じuseに反映する例です。`foreign_rejected`ではprompt内容が同一でも別sessionのReceiptへ交換できません。`management_necessary`では環境宣言がvalidでも別handle/managerを使えばBoundにならず、内部管理を落として環境条件だけから結論が出ないことを確認します。
+
+`old_session_not_fresh`/`old_provision_not_start`・`not_yet_checked`・`wrong_read_not_establishment`・`confirmation_is_not_idle`はそれぞれ、履歴のある任意Stateを新規と扱わないこと、理想Freshと観測確認の区別、不一致readの拒否、確認からidleを推論できないことを示します。`broken_correspondence`では会話selectionを差し替えるとBound/ConfirmedとsameLog=trueが失われます。崩壊した任意状態に新規成立からの保証を適用せず、失敗・idle・自動復旧を捏造しません。`previous_retained`は全Previousを保持します。
+
+`two_conversations`は二つの同じModuleについて別々の成立・維持経路を取り、資源対応とReceipt交差禁止を示します。`peer_placement`と[Core側のformation_placement](../Core/Formation.lean)は、この具体経路を既存のConductor/kind付きWorker、Operator/Thread/Assistantの**実agent遷移**へ投影します。`Example.peer_run`/`core_run`/`separated_endpoint`は一方の非空経路、他方の独立会話、Thread非変更を示します。旧親の任意のagent遷移を資源管理済みと宣言したものではなく、今回のHarness管理を通す部分経路です。Module提示の親観測(D1)やAgent自身の投稿/宛先選択(D2以降)は別です。
+
+### 今回も具体的には導けない命題
+
+既存Externalには実create操作の契約がありません。したがって **実createの完了 ⇒ 指定handle/manager/session/branchの新規Agentが存在し、Freshと資源対応が成立する**、および **実handle/保存先の操作・記録がProvisionの理想状態/記録集合へ忠実に対応する**、という命題は導いていません。`Start`の意味的関係や有限例を、この命題の代用にしていません。型/設定も物理永続性の証明にはしません。これらを閉じるには実操作との接続根拠を得るか、必要な外部契約を別途採否判断する必要があります。新External仮定は追加しておらず、実create契約採用の裁定とその全面証明へは進んでいません。
 
 ## External契約との対応：どこまで閉じたか
 
@@ -81,11 +111,23 @@ sameLogは既存どおり、同じ列・排他的な外部writer・branch変更�
 - **Conductor↔kind付きWorker**：`Peer.step_guarantees`・`Peer.satisfies`が独立した親外形の接続保証を満たします。依頼観測の元はConductor Moduleが保持した要求、応答観測の元は同じWorker callの完了記録です。`Peer.Example.request_reply_path`は観測→提示→受付→実prompt終結→相手による応答観測を実際につなぎ、`no_fabricated_reply`が未記録の返答を禁止します。返信観測はConductorの履歴や次promptへ自動投入されません。
 - **Operator→Thread→Assistant**：[Core](../Core/README.md)に独立親外形と配線を置きます。同じRuntimeモデルとThreadの既存Untimed契約から、追記・内容観測・提示・受付・実行をつなぎます。通知なしの観測経路もあり、通知先行を唯一の必須順序にしません。
 
+## Dの早期読取確認（実装は未着手）
+
+三つを区別します。**D1**は親がModuleの発言を観測すること、**D2**はその内容から同じ内容・宛先の要求を構成して明示的に伝えること、**Agent自身の行為/宛先選択**はその発言やtool要求が当のAgentの選択から来たことです。保持入力の存在・有効なThread操作だけでは最後の由来は示せません。
+
+- 既存材料には`ThreadDialogue.Agents.Judgment.write id content`/`.send source request`と`ThreadDialogue.Request.target/body`があります。`operationSupported`/`Enabled`はroleの判断と投稿/送信を結びます。ただし旧`context`の判断観測sliceであり、新しいAgentSession/PromptSpecが生成した判断との接続はありません。これを今回のAgent由来の証明と取り違えません。`External.DecisionMaker.Mock`もBehaviorの置き場だけです。
+- 現在の`Peer.Step.dispatch`の根拠は送り手Moduleの**保持入力**です。Conductor Agentが生成した依頼や宛先選択の根拠ではありません。`Core.Conversation.Step.medium`も有効なThread操作までで、Agentがその投稿を選んだ根拠はありません。ここは「一般の意味的妥当性は未検証」という注意だけでは閉じません。
+- 既存PromptSpec/Presentationからは、受取/提示した**同じAgent出力内容**を源にした構造的な変換を記述できます。明示的な内容表現・変換規則を与え、同じ出力→同じ本文/宛先→明示操作の対応を証明する範囲は、実tool観測を主張しない限り新Externalを必須としません。ただし自由なNatの意味解釈で「Agentの依頼」へ昇格させたり、Harnessが内容・宛先の意味判断を代行したりはできません。
+- 既存`AgentSession.Action.callTool`は抽象messageだけで、tool名・引数・宛先の型付き生成事実がありません。実SDKの特定tool呼出しと同じ引数/宛先が当のAgentから来たと主張するには、その観測/生成対応の根拠が別途必要です。既存外形で表せなければ、必要な新External契約の文面と採否を人に返す判断点です。今回追加していません。
+- 読取上の製品材料は`packages/core/src/dispatch/prompt-worker-tool.ts`の`createPromptWorkerTool`（worker/instruction→outboundQueue.enqueue）です。これは経路候補の静的読取であり、上のLean対応やAgent由来を検証した結果ではありません。
+
+全応答自動投稿・入力別公開追跡・通知先行政策を追加せず、D1/D2/Agent由来の実装・外部契約判断は後続へ返します。
+
 ## 残る未接続・未決
 
-- inq-2／3の入力別の公開追跡案は未承認のまま取り下げています。「その回答待ち」ではありません。開始／resumeの操作責任を生成・接続側へ置き、Moduleに利用可能性と変化を置く案はinq-4で確認中で、未採用です。生成・接続側の根拠・責任・Moduleへの受渡しも今後の具体記述対象であり、名前だけの環境条件にはしていません。公開開始／resume RPCは追加していません。
+- inq-2／3の入力別公開追跡案と旧inq-4の二択枠組みは取り下げています。「回答待ち」ではありません。成立と対応維持は上記の責任分担です。実create成功から成立条件を得る根拠と、resumeでの再照合/旧callの終結・記録有無を知る一般根拠は未接続です。公開開始／resume RPCは追加していません。
 - 実呼出し・観測と意味的なAgentSession操作／記録集合への対応、実作用の実行回数、provider適合、一般の入力変換・表示／評価状況の忠実性。
-- Module公開利用条件全体と、四条件を満たす内部管理・環境協力の具体的供給／実適合。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
+- Module公開利用条件全体と、残るextension/listener等の内部管理・環境協力の具体的供給／実適合（区切り3予定）。資源選択に由来する永続設定とselection照合は今回同じuseへ接続しましたが、実物適合は別です。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
 - 新モデルの公開再開・履歴復元、一般selector・参照寿命・全回復政策、通知の配送や提示・受付・応答の必達。旧保証は削除していません。
 
 検証結果・固定head・人の判断はIssueを正本として記録します。既存Harness、下部、中間、Bridges、製品TypeScriptは変更していません。

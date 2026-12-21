@@ -13,7 +13,7 @@ theorem step_refines (step : Step policy rules records contract s event t) :
   | internal s target event step => exact Or.inl step
   | prepare s call batch ready running =>
     exact Or.inl (.queue s.module (.send _ _ _ ready) (by simp) (by intro c; simp))
-  | invoke s call record found fresh pending encode use running =>
+  | invoke s call record found fresh pending encode use running resources =>
     exact Or.inl (.execute s.module call record found fresh pending (.issued _ _ _ found))
   | progress => exact Or.inr ⟨rfl, rfl⟩
   | settle => exact Or.inr ⟨rfl, rfl⟩
@@ -154,7 +154,8 @@ def InvocationAt (s t : State policy rules) (invocation : Invocation) : Prop :=
     ∃ record, s.module.core.calls invocation.call = some record ∧ invocation.batch = record.batch ∧
       invocation.before = s.session.messages ∧
       AgentSession.step s.session (.send invocation.input) = some t.session ∧
-      invocation.use.serialPrompt = s.current.isNone
+      invocation.use.serialPrompt = s.current.isNone ∧
+      invocation.resources.selection = s.session.selection
 
 /-- 実行中の結合は既存のものか、同じcallのsession sendからのみ生まれる。 -/
 theorem current_source (step : Step policy rules records contract s event t)
@@ -163,10 +164,10 @@ theorem current_source (step : Step policy rules records contract s event t)
   cases step with
   | internal | progress | suspend => exact Or.inl known
   | prepare | settle | returned | handoff => simp_all [prepare, settle, returnToQueue]
-  | invoke s call record found fresh pending encode use running =>
+  | invoke s call record found fresh pending encode use running resources =>
     cases Option.some.inj known
     exact Or.inr ⟨fresh, pending, record, found, rfl, rfl,
-      invoke_session s found fresh pending encode use, rfl⟩
+      invoke_session s found fresh pending encode use, rfl, rfl⟩
 
 /-- 実行中の結合の生成元を、有限経路内の同じsession sendまで遡る。 -/
 theorem path_current_source (path : Path policy rules records contract s t)
@@ -222,7 +223,7 @@ theorem completion_use_valid
   obtain ⟨invocation, action, next, promise, final, provided, current, _, _, _, same, _⟩ := completion
   rcases path_current_source path current with impossible | ⟨issuing, event, after, _, _, source⟩
   · simp [initial] at impossible
-  · obtain ⟨record, _, _, _, _, serialAt⟩ := source.2.2
+  · obtain ⟨record, _, _, _, _, serialAt, _⟩ := source.2.2
     have quiet := execute_has_no_prompt issuing source.1 source.2.1
     have serial : receipt.invocation.use.serialPrompt = true := by
       rw [same, serialAt, quiet]; rfl

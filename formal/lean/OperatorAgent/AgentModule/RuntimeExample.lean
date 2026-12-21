@@ -83,7 +83,7 @@ theorem pending : Active prepared.module.core 0 := ⟨_, found, rfl⟩
 def issued : Runtime.State policy rules :=
   Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending encode use
 /-- 発行時に保存した同じcallと入力の結合。 -/
-def invocation : Invocation := ⟨0, [Queue.Example.m1], 10, [], use⟩
+def invocation : Invocation := ⟨0, [Queue.Example.m1], 10, [], use, Resources.example ⟨0, 0⟩⟩
 /-- 入力確定後のsession。 -/
 def savedSession : AgentSession.State := ⟨⟨0, 0⟩, [10], [], .inputSaved 10, []⟩
 /-- 入力確定後も同じ実行中callを保持する。 -/
@@ -236,7 +236,7 @@ def badIssued : Runtime.State policy rules :=
 theorem failure_stop : Runtime.Step policy rules records contract badIssued {}
     { badIssued with blocked := true } ∧ Active badIssued.module.core 0 := by
   refine ⟨.suspend badIssued ?_, ?_⟩
-  · exact ⟨⟨0, [Queue.Example.m1], 10, [], Runtime.callUse prepared badUse⟩, rfl,
+  · exact ⟨⟨0, [Queue.Example.m1], 10, [], Runtime.callUse prepared badUse, Resources.example ⟨0, 0⟩⟩, rfl,
       by simp [UseRemainder, Runtime.callUse, badUse]⟩
   · exact ⟨_, rfl, rfl⟩
 

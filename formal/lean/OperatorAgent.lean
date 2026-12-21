@@ -4,6 +4,7 @@ import OperatorAgent.Harness.MachineExample
 import OperatorAgent.AgentModule.Example
 import OperatorAgent.AgentModule.RuntimeExample
 import OperatorAgent.AgentModule.PresentationExample
+import OperatorAgent.AgentModule.FormationExample
 import OperatorAgent.AgentModule.PeerExample
 import OperatorAgent.Core.Example
 import OperatorAgent.Thread.ThreadDialogue
@@ -16,6 +17,6 @@ import OperatorAgent.ThreadDialogue.AgentsExamples
 import OperatorAgent.AssistantIO.Example
 import OperatorAgent.AssistantIngest.Example
 
-/-! operator-agentの骨組み、Moduleの局所外形・意味的実行接続・会話提示、
+/-! operator-agentの骨組み、Moduleの局所外形・意味的成立/維持・実行接続・会話提示、
 二会話・Threadの稼働中対象配線、および既存モデルの集約入口。
 集約自体は接続証明ではない。各対象部分の保証と未接続はREADMEに記す。 -/
