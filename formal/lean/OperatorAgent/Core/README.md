@@ -30,6 +30,8 @@
 
 `write_is_not_delivery`・`presentation_is_not_acceptance`・`notice_is_not_content`が段階を混ぜない境界例です。`satisfies`は同じ具体配線が独立親外形の対象部分を満たすことを示し、子を並べた型に親外形を呼び換えたものではありません。
 
-これらはモデル内の意味的経路です。実runtime、物理保存、Threadの時刻付き外形、provider全域の履歴非共有、停止／再開越しの復元、AgentUseの四協力条件の実供給・実適合、一般の入力意味変換、通知や応答の配送必達は未検証です。開始／resume外形と公開結果粒度の未採用案を、この配線で決定していません。
+これらはモデル内の意味的経路です。実runtime、物理保存、Threadの時刻付き外形、provider全域の履歴非共有、停止／再開越しの復元、AgentUseの四協力条件の実供給・実適合、一般の入力意味変換、通知や応答の配送必達は未検証です。入力別の公開追跡案は取り下げており、内部の相関を公開照会機能に読み替えません。開始／resumeの責任を生成・接続側へ置く案はinq-4で未採用です。
+
+共通Moduleの[会話提示](../AgentModule/Presentation.lean)は、実応答とHarness状況を由来別に示す責務です。この提示列とCore親観測の全面統合はまだ示しておらず、Assistant応答を自動でThreadへ投稿する政策も追加していません。
 
 Conductor／kind付きWorkerの別接続環境は、製品固有のCore・席を流用せず、同じModuleモデルを使った[Peer配線](../AgentModule/Peer.lean)と[非空例](../AgentModule/PeerExample.lean)に置きます。人の席にHarnessを適用しません。

@@ -4,7 +4,8 @@ import OperatorAgent.Harness.MachineExample
 /-! # 同じ内部 Flow 上の非空な局所経路
 
 受付0、意図2、call0、試行0、内容7の指定例。例専用の正常更新関係を使い、
-一般の評価時点・開始／resume・公開結果粒度は採用しない。実 runtime の再現ではない。
+一般の評価時点・開始／resumeは採用せず、入力ごとの公開追跡も要請しない。
+実runtimeの再現ではない。
 -/
 namespace OperatorAgent.AgentModule.Example
 

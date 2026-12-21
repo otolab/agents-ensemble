@@ -2,7 +2,7 @@
 
 [OperatorAgent](../README.md) · [Coreの配線](../Core/README.md) · [Issue #1330](https://github.com/otolab/agents-ensemble/issues/1330)
 
-AgentModuleの外形と、それを成立させるHarness内部Flowを分ける上部記述です。ModuleとHarnessは二重wrapperではありません。対象は**局所安全性と稼働中の意味的実行接続・二環境の接続**です。開始／resumeと公開結果粒度は未採用であり、Module全外形・Issue全体の完成ではありません。
+AgentModuleは入力を受けて会話を進め、会話の応答・活動状況を根拠付きで示す相手です。入力ごとのcall／結果／返信を追跡する公開保証は要請しません。Moduleの外形とHarness内部Flowを分けて記述し、二重wrapperにはしません。対象は**局所安全性、意味的実行接続、会話提示、二環境の接続**です。Module全外形・Issue全体の完成ではありません。
 
 | ファイル | 内容 |
 |---|---|
@@ -12,6 +12,9 @@ AgentModuleの外形と、それを成立させるHarness内部Flowを分ける�
 | [Runtime.lean](Runtime.lean) | 同じcallのQueue実発行とAgentSession操作、完了記録、返却・handoffの接続 |
 | [RuntimeProperties.lean](RuntimeProperties.lean) | 局所外形へのstep/stutter対応、実prompt非重複、発行・完了・返却の生成元、最終応答の帰属、会話識別の保存 |
 | [RuntimeExample.lean](RuntimeExample.lean) | 受付から入力確定・実prompt・正常終結までの非空経路と、未記録返却の拒否・rejectからunknown返却・利用条件違反による停止経路 |
+| [PresentationInterface.lean](PresentationInterface.lean) | 独立した会話提示外形。Agent発言とHarness状況の根拠、受取応答の提示可能性 |
+| [Presentation.lean](Presentation.lean) | 同じModuleのRuntimeから外向き提示への接続、PromptSpecの適用と同じ会話の終端操作への生成元証明 |
+| [PresentationExample.lean](PresentationExample.lean) | 複数入力を含む一発行・未終結中の追加受付・一応答の実提示、通常応答なしの異常提示 |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -23,6 +26,20 @@ AgentModuleの外形と、それを成立させるHarness内部Flowを分ける�
 元意図を受け、具体化・意味適合を確認した証拠を内部に保持し、発行はその証拠を使います。`control_matches`は保証全体を仮定せず、その確認と同じQueue制御から導きます。固定した`Interpretation.evaluation`だけで実表示・実状況への忠実性や一般の評価時点政策を示したとはしません。
 
 `Example.control_path`・`normal_ending`は非空な同じFlowの経路です。`wrong_target_forbidden`・`stale_after_normal`は別対象への代用と古い終結対象への新たな発行を禁止します。解釈・投入規則は例専用で、網羅探索ではありません。
+
+## 会話の外向き提示：入力別の結果を公開しない
+
+[外形責任の見直し](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7903508089)に従い、入力ごとの外向き追跡案は取り下げています。一入力一call／一返信／個別結果／全入力必送信、受付IDの公開照会は要求しません。内部の受付保持・包含・call相関・直列性・制御適合は削っておらず、局所View／Observationは契約用の論理事象として使います。物理的な入口・観測口の数も定めません。
+
+`PresentationInterface`は同じModuleの会話提示責務だけの独立外形です。`Output.agent`はAgent応答内容、`Output.harness`はHarnessの把握した状況で、入力ID／call／個別結果は含めません。stop分類も内部証明に残し、公開形式へ昇格させません。このsliceはPromptSpec.providedの最終応答を対象とし、streaming等の全発話形式は未モデル化です。
+
+`Presentation.step_guarantees`は、**同じ受取記録**のprovidedを使い、既存PromptSpec.observesFinal／finalGeneratedからAgent発言の根拠を導きます。use.validや正常成功を前提にはしません。`shown_from_completion`は空台帳からの経路を既存Runtime経路へ写し、同じ会話選択の終端操作まで遡ります。call等はこの証明の内部証人であり、公開追跡操作ではありません。
+
+真正性だけで終わらず、`Presentation.satisfies`は実応答を受け取った状態でその内容を示す**遷移が可能**であることも示します。`Presentation.Example.response_path`は二入力を一つのBatchへまとめ、その実行中に第三入力を受付し、一つの実応答を受け取って外向きに示す非空経路です。`Presentation.Example.received_and_grounded`で受取事実も空でないことを確認します。Queueのhandoff／返却を待つ公開結果通知にはしていません。
+
+Harness状況の根拠は区別します。processingは現在promptが未決着であること（LLM計算中に限らない）、promptRejectedは記録されたpromptのreject事実（会話全体・全入力の失敗ではない）、issuanceBlockedは新発行が止められていることです。最後の値はModule全体の利用可能性や既存promptの終結を意味しません。`Presentation.Example.failure_path`／`failure_without_reply`は通常応答がなくてもrejectを示す別経路です。
+
+提示は同じRuntimeに対するstutterであり、別のAgentを増やしません。全応答の提示必達・提示順・重複除去・一回性・意味上の依頼達成は保証しません。Core／Peerの既存対象配線は維持しており、この提示列と親の観測の全面統合までは示していません。Assistant応答を自動でThreadへ投稿する遷移も追加していません。
 
 ## External契約との対応：どこまで閉じたか
 
@@ -38,7 +55,7 @@ AgentModuleの外形と、それを成立させるHarness内部Flowを分ける�
 
 入力は発行時に用いた純粋関数`encode : Batch → Nat`から作り、同じcallへの対応を保持します。一般の符号化が実内容を欠落なく表すこと、自然文の意味や属性の忠実な変換は未証明です。この相関を、全Batchの意味上の処理成功・物理保存・実I/Oのexactly-onceへ拡張しません。
 
-`RuntimeExample.unknown_path`は同じ発行から入力確定後のrejectを経てunknownを返す別経路です。`unknown_is_not_pending`は実prompt決着後にもQueue返却反映前の未終結が残ることと、unknown返却済みでは未終結が消えprevious=failedとなることを区別します。全rejectの公開分類政策ではありません。
+`RuntimeExample.unknown_path`は同じ発行から入力確定後のrejectを経てunknownを返す別経路です。`unknown_is_not_pending`は実prompt決着後にもQueue返却反映前の未終結が残ることと、unknown返却済みでは未終結が消えprevious=failedとなることを区別します。全rejectの内部返却分類政策ではなく、個別入力の公開結果にもしていません。
 
 ## AgentUse：同じPromptAttemptへの条件付き導出と契約適用
 
@@ -66,7 +83,7 @@ sameLogは既存どおり、同じ列・排他的な外部writer・branch変更�
 
 ## 残る未接続・未決
 
-- 開始／resumeの公開要求・結果・拒否、およびModuleの公開結果粒度は未採用です。内部の発行台帳・最終応答の帰属・相手観測は、その政策の採用ではありません。
+- inq-2／3の入力別の公開追跡案は未承認のまま取り下げています。「その回答待ち」ではありません。開始／resumeの操作責任を生成・接続側へ置き、Moduleに利用可能性と変化を置く案はinq-4で確認中で、未採用です。生成・接続側の根拠・責任・Moduleへの受渡しも今後の具体記述対象であり、名前だけの環境条件にはしていません。公開開始／resume RPCは追加していません。
 - 実呼出し・観測と意味的なAgentSession操作／記録集合への対応、実作用の実行回数、provider適合、一般の入力変換・表示／評価状況の忠実性。
 - Module公開利用条件全体と、四条件を満たす内部管理・環境協力の具体的供給／実適合。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
 - 新モデルの公開再開・履歴復元、一般selector・参照寿命・全回復政策、通知の配送や提示・受付・応答の必達。旧保証は削除していません。

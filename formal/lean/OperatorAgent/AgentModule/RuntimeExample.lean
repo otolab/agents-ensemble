@@ -206,7 +206,7 @@ theorem unknown_step : Queue.Step policy rejectedCompleted.module.core (.returne
       (.returned .unknown) .failed) := .unknown _ _ _ rfl rfl
 /-- unknown返却の反映後。 -/
 def unknownClosed : Runtime.State policy rules := Runtime.returnToQueue rejectedCompleted unknown_step rfl
-/-- rejectを根拠にunknownを返す非空な対象経路。全rejectの公開分類政策は決めない。 -/
+/-- rejectを根拠にunknownを返す非空な対象経路。全rejectの内部返却分類は決めない。 -/
 theorem unknown_path : Runtime.Path policy rules records contract start unknownClosed := by
   apply Runtime.Path.cons (Runtime.Step.internal start AgentModule.Example.accepted _
     (.queue _ AgentModule.Example.accept_core (by simp) (by intro c; simp)) rfl rfl rfl rfl)

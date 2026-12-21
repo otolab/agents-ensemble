@@ -3,8 +3,9 @@ import OperatorAgent.Harness.Vocabulary
 /-! # AgentModule の独立外形：局所安全性
 
 要求受付・保持、呼出し準備とモデル内実発行、意図適合と対象保持の対象部分。
-開始／resume の公開要求と、応答・結果提供の粒度は人の判断待ちで、このファイルでは
-採用しない。観測は契約上区別する論理事象で、席向け API や全履歴公開を指定しない。
+入力ごとの公開追跡は要請せず、観測は契約上区別する論理事象として残す。
+会話の根拠付き提示はPresentationInterfaceに分け、席向けの全件照会APIとはしない。
+開始／resumeの操作責任・利用可能性の案（inq-4）は未採用で、公開RPCは置かない。
 内部 Flow、Queue.Input、Queue.State は参照しない。
 -/
 namespace OperatorAgent.AgentModule
@@ -77,7 +78,7 @@ structure LocalGuarantees (rules : Interpretation) (before : View)
   targetRetained : ∀ attempt checked, before.controls attempt = some checked →
     after.controls attempt = some checked
 
-/-- Flow と独立した外形の置き場。開始・結果提供を含む全外形ではない。 -/
+/-- Flowと独立した局所外形。会話提示責務は別に書き、全項目公開APIとはしない。 -/
 structure Interface where
   State : Type
   view : State → View

@@ -4,7 +4,8 @@ import OperatorAgent.Harness.Properties
 /-! # 既存 Queue を使う Module 内部 Flow の局所部分
 
 Queue の作用出力と、モデル内でその作用を実行した事象を分ける。
-生通知からの観測生成、External Agent 契約との対応、公開結果提供は未接続。
+External内部対応はRuntime、会話提示はPresentationで別に接続する。
+生通知からの観測生成・実providerへの対応は未接続。
 意図を受け、固定した解釈で確認し、確認した具体対象でのみ制御を出力する。
 -/
 namespace OperatorAgent.AgentModule.Flow
@@ -31,7 +32,7 @@ structure State (p : Policy) (rules : Interpretation) where
 def initial (p : Policy) (rules : Interpretation) (previous : Previous) : State p rules :=
   { core := Queue.initial previous, reachable := .initial previous }
 
-/-- 公開境界への射影。確認待ちや意図の内部リストは公開しない。 -/
+/-- 契約用の論理射影。受付・包含・callの全件公開追跡APIを要求するものではない。 -/
 def view (s : State p rules) : AgentModule.View where
   held r := r ∈ s.core.requests
   prepared call := (s.core.calls call).isSome = true
