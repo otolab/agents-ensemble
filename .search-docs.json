@@ -6,8 +6,9 @@
   },
   "files": {
     "sources": [
-      "packages/*/*.md",
       "*.md",
+      "packages/*/*.md",
+      "formal/**",
       "docs/**"
     ],
     "exclude": [
