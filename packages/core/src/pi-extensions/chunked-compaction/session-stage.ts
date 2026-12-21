@@ -4,6 +4,7 @@ import { clampEstimatedMaxTokens, estimateContextTokens } from '../../token-esti
 import { getCurrentTools, getToolStateChanges } from '@earendil-works/pi-ai/utils/transcript';
 import { WorkStateScopeError } from './scope.js';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
+import { CompactionInputBudgetError, prepareCompactionInput } from './input-policy.js';
 
 /** Run one stage using the forked session's normal Pi request pipeline. */
 export async function runCompactionSessionStage(input: {
@@ -13,6 +14,8 @@ export async function runCompactionSessionStage(input: {
   onStreamInvoked?: () => void;
   onContextExhausted?: (estimatedInputTokens: number) => void;
   options: SimpleStreamOptions;
+  toolResultTruncateTokens?: number;
+  onInputOmitted?: () => void;
   selection?: { originalPrefix: Context; firstKeptMessageIndex: number; region: 'before-cut' | 'retained' };
 }): Promise<{ response: AssistantMessage; estimatedInputTokens?: number }> {
   if (input.options.signal?.aborted) throw new Error('Compaction aborted.');
@@ -23,6 +26,7 @@ export async function runCompactionSessionStage(input: {
   const abort = () => { void session.abort().catch(() => {}); };
   input.options.signal?.addEventListener('abort', abort, { once: true });
   let selectionError: WorkStateScopeError | undefined;
+  let inputBudgetError: CompactionInputBudgetError | undefined;
   try {
     if (input.options.signal?.aborted) throw new Error('Compaction aborted.');
     session.setAutoRetryEnabled(false);
@@ -81,6 +85,26 @@ export async function runCompactionSessionStage(input: {
           : message);
         context = normalizeContext({ ...context, messages: [...context.messages, ...followUps] });
       }
+      try {
+        const prepared = prepareCompactionInput({
+          context, model, options: { ...options, ...input.options },
+          sourceEnd: context.messages.length - 1 - (input.followUps?.length ?? 0),
+          toolResultTruncateTokens: input.toolResultTruncateTokens,
+        });
+        context = normalizeContext(prepared.context);
+        if (prepared.omitted) input.onInputOmitted?.();
+      } catch (error) {
+        // Keep the existing retry-exhaustion diagnostic when only accumulated
+        // drafts/instructions exhausted the window. Other budget failures are
+        // preparation failures, never user aborts.
+        if (error instanceof CompactionInputBudgetError && input.followUps?.length &&
+            estimateContextTokens({ messages: input.followUps }) >= model.contextWindow) {
+          input.onContextExhausted?.(estimateContextTokens(context));
+          throw new Error('Compaction retry context is exhausted.');
+        }
+        if (error instanceof CompactionInputBudgetError) inputBudgetError = error;
+        throw error;
+      }
       // Estimate the complete selected context, then retain Pi's margin and clamp.
       // The adapter may further adjust the cap for thinking.
       estimatedInputTokens = estimateContextTokens(context);
@@ -112,11 +136,13 @@ export async function runCompactionSessionStage(input: {
     };
     await session.prompt(input.prompt);
     if (selectionError) throw selectionError;
+    if (inputBudgetError) throw inputBudgetError;
     if (!responsePromise) throw new Error('Compaction did not issue a request.');
     const response = await responsePromise;
     return { response, ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}) };
   } catch (error) {
     if (selectionError) throw selectionError;
+    if (inputBudgetError) throw inputBudgetError;
     throw error;
   } finally {
     input.options.signal?.removeEventListener('abort', abort);

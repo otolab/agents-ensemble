@@ -36,6 +36,7 @@ export type {
   McpServerConfigMap,
 } from './mcp/load-mcp-config.js';
 export type { EnsembleConfig, EnsembleConfigControlConfig } from './config/types.js';
+export { MIN_TOOL_RESULT_TRUNCATE_TOKENS } from './config/types.js';
 export {
   resolveConductorBackendSetting,
   resolveConductorPiResourcePaths,

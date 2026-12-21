@@ -92,6 +92,7 @@ import {
 } from '../mcp/load-mcp-config.js';
 import { createPiMcpAgentRootOptions } from './pi-mcp-agent-roots.js';
 import { normalizeEmptyCompactionResult } from './pi-empty-compaction-result.js';
+import { MIN_TOOL_RESULT_TRUNCATE_TOKENS } from '../config/types.js';
 import {
   createForkedWorkStateCompactionExtension,
   type ChunkedCompactionFailureState,
@@ -1140,6 +1141,10 @@ async function createPiConductorSessionLocked(
     loadPromptResources: piPromptResources,
     loadSkillContents: !piSkills,
   });
+  const toolResultCap = options.piCompaction?.toolResultTruncateTokens;
+  if (toolResultCap !== undefined && (!Number.isSafeInteger(toolResultCap) || toolResultCap < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
+    throw new Error(`pi.compaction.toolResultTruncateTokens must be a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}`);
+  }
   const thresholds = options.piCompaction?.thresholds;
   if (thresholds?.lowMark !== undefined && thresholds.highMark !== undefined && thresholds.lowMark >= thresholds.highMark) {
     throw new Error('pi.compaction.thresholds.lowMark must be less than highMark');
@@ -1369,6 +1374,7 @@ async function createPiConductorSessionLocked(
               historyToolsAvailable: Boolean(options.customTools?.list_work_units && options.customTools?.read_session_range),
               stageMaxTokens: options.piCompaction?.stageMaxTokens,
               maxWorkReferences: options.piCompaction?.maxWorkReferences,
+              toolResultTruncateTokens: options.piCompaction?.toolResultTruncateTokens,
             }),
           ]),
       createPiSystemPromptExtension(systemPromptRef),

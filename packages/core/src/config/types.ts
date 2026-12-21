@@ -26,6 +26,10 @@ export interface EnsembleAcpPiConfig {
   runtime?: AcpPiRuntime;
 }
 
+export const DEFAULT_TOOL_RESULT_TRUNCATE_TOKENS = 2_000;
+/** Enough room for the omission marker, including conservative framing. */
+export const MIN_TOOL_RESULT_TRUNCATE_TOKENS = 32;
+
 export interface CompactionStageMaxTokens {
   topics?: number;
   continuation?: number;
@@ -46,6 +50,8 @@ export interface EnsemblePiCompactionConfig {
   stageMaxTokens?: CompactionStageMaxTokens;
   /** Maximum recent work-unit references; zero disables them. */
   maxWorkReferences?: number;
+  /** Per-result body estimate, including omission marker; defaults to 2,000. */
+  toolResultTruncateTokens?: number;
   thresholds?: CompactionThresholds;
 }
 
