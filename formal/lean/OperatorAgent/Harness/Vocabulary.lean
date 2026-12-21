@@ -56,6 +56,7 @@ inductive Effect where
   | accepted (request : Ref)
   | send (call : Ref) (batch : Batch)
   | control (attempt request target : Ref) (kind : ControlKind)
+  | report (call request : Ref)
   | notifyHuman
   deriving DecidableEq, Repr
 
@@ -67,6 +68,7 @@ inductive Input where
   | send (call : Ref) (batch : Batch)
   | issued (call : Ref)
   | handoff (call : Ref)
+  | report (call request : Ref)
   | returned (call : Ref) (result : SendResult)
   | resumed (call : Ref) (recorded : Recorded)
   | control (attempt request : Ref)

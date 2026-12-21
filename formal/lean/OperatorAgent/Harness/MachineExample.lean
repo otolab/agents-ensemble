@@ -61,8 +61,8 @@ theorem second_selection : Selection policy handed [m2] := by
   simp [Selection, Eligible, IsMessage, Ahead, policy, handed, issued, busy, prioritized,
     controlled, waiting, updateCall, m1, m2, cancel]
 
-/-- 空の開始から受付・S1・後続受付・優先化・制御・発行・引渡しへ進む非空経路。 -/
-theorem busy_path : Reachable policy handed := by
+/-- 発行通知がなくても受付・整理・制御作用まで進む非空経路。 -/
+theorem pending_path : Reachable policy busy := by
   have a : Step policy start (.accept m1) [.accepted 0] accepted :=
     .accept start m1 (by simp [start, initial])
   have b : Step policy accepted (.send 0 [m1]) [.send 0 [m1]] sent :=
@@ -76,12 +76,15 @@ theorem busy_path : Reachable policy handed := by
   have f : Step policy prioritized (.control 0 2) [.control 0 2 0 .cancel] busy :=
     .control prioritized 0 cancel 0 .cancel (by simp [prioritized, controlled]) rfl rfl
       ⟨firstCall, by simp [prioritized, controlled, waiting, sent, updateCall, put], rfl⟩
+  exact .next (.next (.next (.next (.next (.next (.initial .succeeded) a) b) c) d) e) f
+
+/-- 空の開始から受付・S1・後続受付・優先化・制御・発行・引渡しへ進む非空経路。 -/
+theorem busy_path : Reachable policy handed := by
   have g : Step policy busy (.issued 0) [] issued :=
     .issued busy 0 firstCall (by simp [busy, prioritized, controlled, waiting, sent, updateCall, put])
   have h : Step policy issued (.handoff 0) [] handed :=
-    .handoff issued 0 { firstCall with issued := true } (by simp [issued, updateCall, put]) rfl
-  exact .next (.next (.next (.next (.next (.next (.next (.next
-    (.initial .succeeded) a) b) c) d) e) f) g) h
+    .handoff issued 0 { firstCall with issued := true } (by simp [issued, updateCall, put])
+  exact .next (.next pending_path g) h
 
 /-- S1 未終結中でも後続要求と制御を保持し、制御返却を処理できるが S2 は出せない。 -/
 theorem busy_boundary :
@@ -191,5 +194,39 @@ theorem resume_failure : ∃ t, Step policy handed .resumeFailed [.notifyHuman] 
     Active t 0 ∧ t.stopped = true ∧ ¬ CanSend policy t 1 [m2] := by
   refine ⟨_, .resumeFailed handed, busy_boundary.2.2.1, rfl, ?_⟩
   intro ready; exact Bool.noConfusion ready.2.2.1
+
+/-- 対応する根拠観測の後で、同じ Batch の受付について報告できる非空経路。 -/
+theorem report_path : Step policy handed (.report 0 0) [.report 0 0] handed ∧
+    Reachable policy handed ∧ ProvenanceGuarantees (view handed) (view handed) (.report 0 0) [.report 0 0] := by
+  have report : Step policy handed (.report 0 0) [.report 0 0] handed :=
+    .report handed 0 observedCall m1 (by simp [handed, updateCall, put, observedCall]) rfl rfl (by simp [observedCall, firstCall])
+  exact ⟨report, .next busy_path report, boundary_provenance busy_path report⟩
+
+/-- 独立 issued 通知より先に根拠が得られても、同じ call の発行知識と報告を支えられる。 -/
+theorem handoff_before_issue_notice : ∃ t, Reachable policy t ∧
+    Step policy busy (.handoff 0) [] t ∧ Step policy t (.report 0 0) [.report 0 0] t ∧
+    busy.calls 0 = some firstCall ∧ firstCall.issued = false := by
+  let c : Call := { firstCall with issued := true, handed := true }
+  let t := updateCall busy 0 c
+  have handoff : Step policy busy (.handoff 0) [] t :=
+    .handoff busy 0 firstCall (by simp [busy, prioritized, controlled, waiting, sent, updateCall, put])
+  exact ⟨t, .next pending_path handoff, handoff,
+    .report t 0 c m1 (by simp [t, updateCall, put]) rfl rfl (by simp [c, firstCall]),
+    by simp [busy, prioritized, controlled, waiting, sent, updateCall, put], rfl⟩
+
+/-- 同内容の別受付、根拠のない別call、根拠欠落の各状態は報告を支えない。 -/
+theorem unsupported_reports :
+    (¬ ∃ r, r.ref = 1 ∧ HandoffSupported handed 0 r) ∧
+    (¬ ∃ r, r.ref = 1 ∧ HandoffSupported second 1 r) ∧
+    (¬ ∃ r, r.ref = 0 ∧ HandoffSupported busy 0 r) := by
+  simp [HandoffSupported, handed, second, busy, prioritized, controlled, waiting,
+    sent, updateCall, put, firstCall, m1]
+
+/-- 同じ意図の別試行は排除していない。同じ試行の再出力とは区別する。 -/
+theorem distinct_control_attempt : ∃ t,
+    Step policy busy (.control 1 2) [.control 1 2 0 .cancel] t := by
+  exact ⟨_, .control busy 1 cancel 0 .cancel
+    (by simp [busy, prioritized, controlled]) rfl (by simp [busy, put, prioritized, controlled, waiting, sent, updateCall, accepted, start, initial])
+    ⟨firstCall, by simp [busy, prioritized, controlled, waiting, sent, updateCall, put], rfl⟩⟩
 
 end OperatorAgent.Harness.Queue.Example

@@ -517,6 +517,10 @@ structure View where
   unsettled : Ref → Prop
   ending : Ref → Option Ending
   stopped : Prop
+  held : Request → Prop
+  included : Ref → Request → Prop
+  handoffKnown : Ref → Prop
+  controlOrigin : Ref → Option (Ref × Ref × ControlKind)
 
 /-- 初回で具体化する外形上の安全性。全体外形・全詳細化の完成ではない。
 相関済み論理入力について述べ、生通知の個数・真正性・供給を仮定しない。 -/
@@ -530,6 +534,25 @@ def BoundaryStep (before : View) (input : Input) (effects : List Effect) (after 
     before.unsettled call ∧ ¬ after.unsettled call ∧
     after.ending call = some (.resumed recorded) ∧ after.previous = before.previous) ∧
   (input = .resumeFailed → after.stopped ∧ Effect.notifyHuman ∈ effects)
+
+/-- 受付・包含・根拠に基づく報告と制御の境界保証。内部の状態/経路を複製しない。
+生成元の時間順は具体充足側の共通経路で証明する。観測の真正性は別の接続条件。 -/
+structure ProvenanceGuarantees (before after : View) (input : Input) (effects : List Effect) : Prop where
+  accepted : ∀ request, input = .accept request → after.held request
+  retained : ∀ request, before.held request → after.held request ∨
+    ∃ ref, after.included ref request ∧ after.handoffKnown ref
+  sendIncludesHeld : ∀ ref batch, Effect.send ref batch ∈ effects →
+    ∀ request ∈ batch, before.held request ∧ after.included ref request
+  reportSupported : ∀ ref requestRef, Effect.report ref requestRef ∈ effects →
+    ∃ request, request.ref = requestRef ∧ before.held request ∧
+      before.included ref request ∧ before.handoffKnown ref
+  controlSupported : ∀ ref requestRef target kind, Effect.control ref requestRef target kind ∈ effects →
+    ∃ request, before.held request ∧ request.ref = requestRef ∧ request.body = .control target kind ∧
+      before.controlOrigin ref = none ∧ after.controlOrigin ref = some (requestRef, target, kind)
+  controlRetained : ∀ ref origin, before.controlOrigin ref = some origin →
+    after.controlOrigin ref = some origin
+  controlReturnSupported : ∀ ref, input = .controlReturned ref → before.controlOrigin ref ≠ none ∧
+    after.controlOrigin ref = before.controlOrigin ref
 
 end Queue
 end OperatorAgent.Harness

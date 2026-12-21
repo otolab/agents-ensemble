@@ -99,8 +99,13 @@ inductive Step (p : Policy) : State → Input → List Effect → State → Prop
   | issued (s : State) (ref : Ref) (call : Call) (found : s.calls ref = some call) :
       Step p s (.issued ref) [] (updateCall s ref { call with issued := true })
   | handoff (s : State) (ref : Ref) (call : Call)
-      (found : s.calls ref = some call) (issued : call.issued = true) :
-      Step p s (.handoff ref) [] (updateCall s ref { call with handed := true })
+      (found : s.calls ref = some call) :
+      Step p s (.handoff ref) []
+        (updateCall s ref { call with issued := true, handed := true })
+  | report (s : State) (ref : Ref) (call : Call) (request : Request)
+      (found : s.calls ref = some call) (issued : call.issued = true)
+      (handed : call.handed = true) (member : request ∈ call.batch) :
+      Step p s (.report ref request.ref) [.report ref request.ref] s
   | unknown (s : State) (ref : Ref) (call : Call)
       (found : s.calls ref = some call) (unsettled : call.ending = none) :
       Step p s (.returned ref .unknown) [] (finish s ref call (.returned .unknown) .failed)

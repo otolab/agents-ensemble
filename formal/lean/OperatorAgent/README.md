@@ -53,11 +53,24 @@ R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しな�
 |---|---|
 | `Previous`／`SendResult`／`Recorded` | 意味を変えず Vocabulary に抽出。旧利用者も同じ型を使う |
 | `serialAcrossRun`、`returnedSettles`／`resumeSettles`、failed 禁止 | 旧定理は保存。新 Step については `reachable_serial`／原子的反映等を別に再証明 |
-| occurrence の一回性、保持、古い制御返却 | 旧定理は保存。新受付の参照一意性・終結以後の二重反映禁止・要求保持・制御 frame を別に証明。旧 `noRepeatedControl` 等との全対応は未移行 |
-| `eventOrigin`／各 EarlierIssue・EarlierObservation、報告の実事実対応 | 旧資産を保存。新機械の全生成元・順序・報告イベントへの対応は未移行。`HandoffSupported` と有限包含例はその代わりの全証明ではない |
+| occurrence の一回性、保持、古い制御返却 | 旧定理は保存。新受付の参照一意性・終結以後の二重反映禁止・要求保持・制御 frame を別に証明。Aでは個別試行の一回性・生成元と順序・元対象保持を追加証明。全旧定理の移設はしない |
+| `eventOrigin`／各 EarlierIssue・EarlierObservation、報告の実事実対応 | 旧資産を保存。Aの `report_lineage`／`control_lineage` は必要な新経路の生成元と順序を別に証明。`HandoffSupported` だけの主張から報告作用まで接続。旧全定理・実事実対応の全面移植ではない |
 | `serialAfterRestore`／`ConsistentRestore` | 旧条件付き定理を保存。新機械への復元・証拠供給の全面移植は次の区切り |
 | `ControlMatchesAt`／`targetRace`／`recheckAfterWithdrawal` | 旧説明用の性質・例を保存。対象意図の一般解釈・評価時点、自然終了後の未出力予定取下げ・押し出し再評価の新機械への移行は未完 |
 | `resumeFailureBoundary`／`stoppedUntilHumanChoice` | 旧性質を保存。新機械は失敗停止＋独立通知作用と停止保存まで。人の始め直し・回復操作は未移行 |
+
+#### A：根拠と報告・制御の生成元（#1312）
+
+[採否](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7899227243)に基づき、同じ Queue に報告入力/作用を追加した。call の `handed` は**同じ call の Batch 全体の根拠知識の要約**として維持し、根拠ID・証拠台帳・別履歴は作っていない。handoff 観測は既存 call の発行知識と引渡し知識を同時に更新できる。したがって独立した `issued` 通知の先着は要求せず、作用出力・実発行・引渡しという意味上の区別は維持する。
+
+- `Path` 自体に含まれる Step の入力/作用を `path_origin` で分解する。`report_lineage` は、同じ受付の accept → その受付を含む同じ call/Batch の send 出力 → 対応する handoff 観測 → report 作用の順序を示す。`call_members_held` は報告時にも元受付の内容・属性が保持されることを示す。これは永続 journal や全履歴公開の要求ではない。
+- `control_lineage` は元要求の先行受付と、保持された意図からの fresh な個別試行の出力を示す。`control_origin_retained` と既存の `control_return_frame` は遅い返却でも元対象を保つ。`no_repeated_control` は同一 occurrence の再出力だけを禁止し、同意図の別試行を禁止する政策にはしない。
+- `Interface.Queue.ProvenanceGuarantees` と `Properties.boundary_provenance` は、既存四条件とは別に、受付成功・保持、send の包含/先行保持、根拠付き報告、制御出力の元要求/freshness、元対象保持、返却根拠を独立外形へ接続する。外形の保持保証は対応する引渡し根拠がなければ失わないという範囲で、内部の単調な要求記録をそのまま永久保持要求にしない。報告の先行受付は到達性を前提に証明し、不整合な任意復元状態に自動適用しない。外形は引き続き Machine を import せず、内部の Path/状態構造を複製しない。
+- 追加例は `report_path`、`handoff_before_issue_notice`、`unsupported_reports`、`distinct_control_attempt`。`report_forbidden` により同内容の別受付・別call・根拠欠落を理由とする誤報告は禁止される。先行通知なしの根拠/報告経路も非空である。初回の42定理・例の意味は保ち、共通接頭経路だけを `pending_path` に切り出して再利用した。
+
+モデル内で根拠が記録されたことと、**実際に引き渡されたこと**は別である。後者には実観測が同じ call/Batch の実事実に忠実である等の接続条件が必要で、この段階では採用も充足も証明していない。報告作用も配送・意味理解・処理完了を保証しない。
+
+Bに残すのは通常入力/Esc/押し出しの操作由来、対象messageとoperation Messageの対応、自然終了時の未出力予定取下げ/保持/再評価、人の始め直し選択の入口である。Aで「一要求一作用」「send由来はBatch内messageだけ」「全制御要求に必ず外部試行」等を仮定していない。全復元・一般selector・failed/hold回復・物理接続は未接続/未決のまま。
 
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
