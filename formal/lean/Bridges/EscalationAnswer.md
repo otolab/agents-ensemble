@@ -1,8 +1,184 @@
-# 回答解釈：現行挙動と今後の検討（#1311）
+# 回答解釈：印つきの仮置きによる最初の照合（#1327）
 
-[対応表](../BRIDGE.md) · [下部](../Packages/core/src/escalation/Contract.lean) · [局所検査](../Packages/core/src/escalation/ContractChecks.lean) · [Issue #1311](https://github.com/otolab/agents-ensemble/issues/1311)
+[対応表](../BRIDGE.md) · [下部](../Packages/core/src/escalation/Contract.lean) · [局所検査](../Packages/core/src/escalation/ContractChecks.lean) · [Issue #1327](https://github.com/otolab/agents-ensemble/issues/1327) · [前2回の Issue #1311](https://github.com/otolab/agents-ensemble/issues/1311)
 
-## 現行下部と照合の範囲
+## #1327 の最初の小循環
+
+前提の #1326 は `e29f61b2` でマージされ、clean な Issue ブランチを同コミットへ
+fast-forward した。改訂済み `describe-lower.md` と Issue #1327 の合意に従う。
+本文に残る旧記述との差は認識したうえで、今回は明示された試行指示で進めた。
+試行当初は本文・Skill を改訂していない。その後のオペレータ指示による Skill への
+局所的な追記は、下記の改善候補の項に履歴を記す。本文は変更していない。
+
+### 印と呼び出しのつながり
+
+- **[設計]** #1324 の `choiceBoundary`、`uniquelyResolves`、`ambiguousLabel`、
+  `ambiguousIds`、`choiceMeaning`、`assentMeaning` を維持した。根拠は
+  `docs/operator-input.md:68–69`、二関数の docstring、元の曖昧 label / normalized ID
+  の description。既存定義の本体は変更せず、出典の印を付けた。
+- **[仮置き]** `trialNormalize` は前後の ASCII 空白のみ除去。
+  `trialMatches` と `trialNumber` → `trialPositions` → `trialChoice` の順に、
+  ID・label・番号の三方式を位置で合併し、唯一の位置なら元の ID を返す。
+  `trialResolves` はこの位置集合の所属を意味関係として表す。
+  三方式と1始まりは設計に由来するが、文字列の同一視・番号の字句規則・競合時の
+  非選択は仮置きである。計算全体に設計の印は付けない。
+- **[仮置き]** `trialAssent` は `はい` / `yes`、`いいえ` / `no` の完全一致だけを
+  分類し、他を暫定的に `unclear` とする。`trialUnrecognized` は同じ語彙の外という
+  前提を `assentMeaning` に渡せる形にしたもの。これらの語彙と判定法は設計ではない。
+- **[観測]** 以下の TS 結果は公開 barrel から今回実行したもの。旧テストの期待値や
+  旧12件は正解表にせず、`は・い` 等の論点を選ぶ材料にした。旧12件を全面再実行して
+  おらず、履歴の差も消していない。
+
+今回の意味比較は、仮置きが計算した選択結果・assent分類と TS の結果の直接比較である。
+`choiceMeaning` / `assentMeaning` に具体関係を渡した充足検査は、8例についても
+行っていない。したがって設計側の約束の充足を照合したものではない。上部・中間は未接続。
+
+### 仮置きごとの由来
+
+設計文が形を決める範囲と、資料を読んだうえで比較のために選んだ部分を分けて記す。
+計画前に `packages/core/src/escalation/yes-no-assent.ts` の `normalizeAnswer`、
+`parseChoiceSelection`、`parseYesNoAssent` と語彙集合、同 `yes-no-assent.test.ts` の
+二関数の例と曖昧さの description を実際に読んでいる。旧モデル `4efffc1b` の
+`normalize`、`matchingPositions`、`numberPosition`、`resolveMatches`、`interpretAssent`
+等と旧観測も読んだため、実装から独立に導出したものではない。
+
+| 仮置き | 設計から決まる部分／実際の読み取りと選択 |
+|---|---|
+| `trialNormalize` | `docs/operator-input.md:68–69` は空白等の同一視を定めない。実装 `normalizeAnswer` と旧 `normalize` の広い処理を読んだが写さず、改訂手順の例と合意した計画に沿って前後空白だけに縮め、LeanではASCII空白とした。 |
+| `trialMatches` | 同文書の ID / label での解決は一致規則まで決めない。実装 `parseChoiceSelection` の正規化後の等値比較、元テストの曖昧さの例、旧 `matchingPositions` を読み、一致判定を `trialNormalize` 後の完全一致として具体化した。 |
+| `trialNumber` | 同文書が1始まり番号を定めるが字句規則は決めない。実装 `parseChoiceSelection` の正の十進表記の正規表現と旧 `numberPosition` を読み、正規の十進表記だけを `index + 1` の文字列との等値で表す仮置きにした。 |
+| `trialPositions` | 同文書が三方式を挙げるが合成順序は決めない。実装 `parseChoiceSelection` と旧 `resolveMatches` の ID→label→番号という優先順位・旧競合例を読んだうえで、それを採らず、計画時に最小の代案として位置の合併を選んだ。 |
+| `trialResolves` | #1324 の `uniquelyResolves` / `choiceMeaning` が取る関係の型に合わせ、`trialPositions` の所属を関係にする記述上の選択。解決規則の由来は同じ合併方式であり、別の設計文から導いたものではない。 |
+| `trialChoice` | 同文書の一意解決時の選択／それ以外の非選択を形の材料とした。一意性の判定は実装の優先順位ではなく計画上の `trialPositions` の単一性で具体化したので、設計の充足が確認された評価器ではない。 |
+| `trialAssent` | 同文書と関数docstringが三分類・判定不能時の `unclear` を述べるが語彙は定めない。実装の `AFFIRMATIVE_ANSWERS` / `NEGATIVE_ANSWERS` と元テスト、旧 `interpretAssent` を読んだうえで計画で4語に絞った。各語をどの資料から個別に採ったかは当時記録しておらず、それ以上の由来は確定できない。 |
+| `trialUnrecognized` | `assentMeaning` の前提の型を材料に、`trialAssent` で選んだ4語の外を暫定的な前提とする記述上の選択。語彙の由来と限界も `trialAssent` を引き継ぎ、設計文が語彙外すべてを判定不能と決めたものではない。 |
+
+これらの由来は印を設計へ変更する根拠ではない。実装やテストを読んだことと、
+その処理をそのまま写したことも区別する。
+
+### 生入力8例の独立実行結果
+
+通常候補は `[(A, Keep), (B, Wait)]`。空白は入力の一部である。
+
+| 入力と候補 | Lean の仮置き | 今回の TS 観測 | 内訳 |
+|---|---|---|---|
+| choice ` B `、通常候補 | `some B` | `B` | 一致 |
+| choice `Keep`、通常候補 | `some A` | `A` | 一致 |
+| choice `2`、通常候補 | `some B` | `B` | 一致 |
+| choice `Keep`、`[(A, Keep), (B, Keep)]` | `none` | `undefined` | 一致 |
+| choice `2`、`[(2, 2), (B, 2)]` | `none` | `2` | 不一致 |
+| assent ` はい ` | `yes` | `yes` | 一致 |
+| assent `no` | `no` | `no` | 一致 |
+| assent `は・い` | `unclear` | `yes` | 不一致 |
+
+候補内 ID の所属だけでなく、どの候補を選ぶか・非選択か、assent の三分類を区別した。
+Lean の `none` と TS の `undefined`（JSON 出力では `null`）だけを同じ非選択と表記した。
+これらは未モデル化を表さない。内部のどの分岐を通ったかや、運用上の正しさは
+比較していない。8例の範囲外の一致・不一致、受入上限は示さない。
+
+### 食い違いから返す問い（未裁定）
+
+1. **方式競合と曖昧 label。** 回答 `2`、候補 `[(2, 2), (B, 2)]` では、
+   `trialMatches` は ID の位置0だけに一致し、label は位置0・1に一致、
+   番号は位置1に一致する。仮置きの `trialResolves` は位置0・1に成立するので
+   `uniquelyResolves` は成立せず、非選択になる。TS は ID `2` を返した。
+   さらに、`labelMatches` に `trialMatches` が真という関係を仮に与えると、
+   `ambiguousLabel` は i=0、j=1、first=(2,2)、second=(B,2) を witness に成立すると
+   式から読める。その読みでは非選択が要求され、TS 観測と食い違うが、具体関係を
+   渡した充足検査を行った結果ではない。
+   ID が一意なら重複 label を無視してよいのか、それとも推測しない約束を優先するのか。
+   `resolves` を「ID優先で解決」と読む場合は位置0が一意となり、同じ入力で
+   `choiceMeaning` の一意解決方向は `some 2`、曖昧 label 方向は `none` を要求して
+   競合する。これは別の解釈の帰結であり、今回の仮置きの一意解決とは混同しない。
+   既存の条件式はどちらも変更していない。
+2. **内部記号を無視する範囲。** `は・い` は少数語・前後空白のみの仮置きでは
+   `unclear`、TS では `yes`。明示語の途中の記号まで消して肯定と読むべきか。
+   この差は粗い正規化・語彙の選び方からも生じる。設計に不足があると断定せず、
+   現段階ではどちらが設計か、A/B かは裁定しない。
+
+二つの問いは設計上の未決事項の候補である一方、仮置きの粗さに由来し得る。
+仮置きによる非選択・`unclear` は製品の受入上限ではなく、比較を始めるための
+暫定値である。少なくともこれらの入力を比較した、という範囲の記録にとどめる。
+
+### 再現と検証
+
+```sh
+cd formal/lean && lake build --wfail
+# 同じ8入力の Lean 出力だけを再表示する場合:
+lake env lean Packages/core/src/escalation/ContractChecks.lean
+# リポジトリルートから:
+pnpm --filter @agents-ensemble/core exec vitest run src/escalation/answer-interpretation-trial.test.ts --configLoader runner
+```
+
+Lean は `#guard` と `#eval`、TS は入力と結果の JSON 出力を用い、別々に実行して
+上表で突き合わせた。自動差分基盤ではない。追加TSテスト3件の成功は、観測出力・
+型域・比較器の局所検査の成功であり、仮置きと製品の一致を合格条件にしていない。
+既存の製品テスト・期待値は不変。感度確認は実際の通常候補の結果を別の候補内 ID
+`A` に、`yes` を `no` に差し替えると区別できることを両側で確認する。
+
+依存は `pnpm install --frozen-lockfile --ignore-scripts` で準備した。
+初回の Lean コマンドは誤って root で実行し toolchain 未設定で失敗したが、
+規約どおり `formal/lean/` から実行し直し、338 jobs の build が成功した。
+Lean LSP の両ファイルの診断は完了し、エラー・警告なし（検査側の `#eval` の情報のみ）。
+最終 Vitest は追加3件と元の `yes-no-assent.test.ts` 21件の計24件が成功。
+旧12差分の全面再実行はしていない。`git diff --check` も成功した。
+一般定理は追加しておらず、全域同値や条件付き約束の一般充足は検証していない。
+
+### 3回を並べた最終評価
+
+| 観点 | #1315：テスト先行から計算を広げた試行 | #1324：約束中心に見直した試行 | #1327：今回の印つき仮置き |
+|---|---|---|---|
+| 初めの比較範囲の見通し | 初版は解釈を外部 clues に委ね、生入力では比較できなかった。版1bで語彙・正規化を具体化して生入力の有限比較が成立した | 約束と未記述の前提は見通せたが、生入力の意味関係は未確立。照合は候補内ID等の直接制約にとどまった | 最小の正規化・三方式の合併・少数語を先に仮置きし、予定した8例で選択ID・非選択・assentを比較できた。8例以外の見通しは未検証 |
+| 設計・仮置き・観測の区別 | テストやコードから組み立てた規則と設計との区別が曖昧になった。現行観測は得たが、それは設計の確定ではなかった | 出典つき約束、未記述の意味関係、旧観測を明確に分離した。一方、具体化の仮置きは置かず、比較する中身が不足した | 既存約束は設計、新規の計算全体は仮置き、TS出力は観測と明記。設計の定義から仮置きへの依存は追加していない。印と説明の十分性は独立レビュー未実施 |
+| 穴や差を出せた時点 | 生入力で比較できる版1bを作った後、コード読解で語彙・正規化・競合の差を発見した。初版の外部化を見直す工程が必要だった | 書き起こしで意味関係・方式間競合等の穴は示せたが、新しい記述で意味の食い違いを実行して出す段階には届かなかった | 最初の計算と8入力の独立実行で、競合と内部記号の2件の差を出した。広い正規化や一般runner、旧12件の全面再実行は必要なかった |
+
+**評価の限界：** 差が出たことから言えるのは、最小の仮置きで比較を始められたところまでであり、
+結果は仮置きの選び方に左右される。方法の有効性の評価には、別対象・別の書き手での再現が必要である。
+
+前2回の経緯の根拠は [#1311 の初版報告](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863209933)、
+[版1b報告](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863259143)、
+[初回の差](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863269492)、
+[#1324 の試行報告](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7899051515)。
+今回は過去の資料と差を知った状態で同じ対象を扱っており、独立した初見の比較実験ではない。
+
+最初の比較までに要したのは、前提と履歴・出典の確認、既存定義への印の追加、
+仮置きの計算8定義、8入力の guard / 出力、TS観測用テスト、依存の準備だった。
+初回実行で差が出た後はモデルを拡張せず、説明とセルフチェックを整えて終えた。
+8例は有限の試行・報告として区切った範囲であって、製品受入範囲を狭める判断ではない。
+
+書きにくかったのは、設計に由来する三方式と、方式をどう合成するかの仮置きが
+同じ計算に現れる点だった。`describe-lower.md` の改善候補は次の三つ。
+
+- 仮置きの由来が設計の文か、実装・テストの読み取りかを書く。当初は改善候補のみとしたが、
+  そのうち実装から書き起こした仮置きのファイル・関数などを記録する指示は、
+  [オペレータの追加指示](https://github.com/otolab/agents-ensemble/issues/1327#issuecomment-7902880911)で
+  [`describe-lower.md` の「2. 置く」](../../../.agents/skills/contract-layers/describe-lower.md#2-置く)に追記した。
+- 混在した計算全体には仮置きの印を付け、呼び出す定義と、具体化した約束の出典も辿れるようにする。
+- 返す差を「仮置きと観測の差」「既存の条件付き約束と観測の差」に分け、条件が競合するなら同じ入力で各前提を列挙する。
+
+今回の記述ではこれらを試した。上記の局所的な手順追記を除き、他の改善候補の採用や
+方法論全体の正式採用、別対象でも同じ効果があるという一般化は行わない。
+一致率の向上ではなく、由来を区別した最小の仮置きで比較を始め、
+問いの候補を出せたことが成果である。設計側の約束の充足を確認したという結論ではない。
+
+### 受け入れ条件と検査資産のセルフチェック
+
+- `Contract.lean` の全18宣言（型2、既存定義8、仮置き8）に印と出典／目的を付けた。
+  設計の定義の本体は #1324 から不変であり、仮置きへの呼び出しを追加していない。
+  観測は別表と実行出力に置き、観測から設計を確定する定義は置いていない。
+- 生文字列8例を別々に実行して具体結果を比較し、2件の差を上の具体的な問いとして
+  Issueにも返した。一般充足・全域同値・A/B裁定・上部の置き換えは主張しない。
+- #1324 の直接制約の guard 6件、旧36 guard の移行記録、既存TS観測テストは
+  削除・置換していない。移行記録の「新しい記述」は #1324 時点を指す旨だけ補った。
+  今回の追加は既存の観測保持や退行検出を置き換えるものではない。
+- 新規TSの最初の2テストは観測出力と型域の確認、3番目は比較の感度の局所検査。
+  意味比較そのものは独立実行の表の突き合わせであり、出力テストの成功だけで
+  意味の一致や製品の正しさを判定していない。Lean guard は仮置き内の退行を検出する。
+- 追加指示前の成果物は下部・検査・試行用TS・この記録の4ファイルで、方法論も凍結していた。
+  その後、上記の指示で `describe-lower.md` の局所的な追記だけを追加した。
+  製品・既存TSテスト・上部・中間は引き続き不変であり、設計の確定ではない。
+
+## #1324 時点の下部と照合の範囲（履歴）
 
 対象は `packages/core/src/escalation/index.ts` が再 export する二関数。Lean は
 回答・選択肢と戻り値に課す関係を記述し、回答から戻り値を計算する評価器ではない。
