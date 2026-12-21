@@ -521,6 +521,9 @@ structure View where
   included : Ref → Request → Prop
   handoffKnown : Ref → Prop
   controlOrigin : Ref → Option (Ref × Ref × ControlKind)
+  operationOrigins : Ref → Option (List Ref)
+  planned : Ref → Prop
+  firstPriority : Ref → Prop
 
 /-- 初回で具体化する外形上の安全性。全体外形・全詳細化の完成ではない。
 相関済み論理入力について述べ、生通知の個数・真正性・供給を仮定しない。 -/
@@ -553,6 +556,34 @@ structure ProvenanceGuarantees (before after : View) (input : Input) (effects : 
     after.controlOrigin ref = some origin
   controlReturnSupported : ∀ ref, input = .controlReturned ref → before.controlOrigin ref ≠ none ∧
     after.controlOrigin ref = before.controlOrigin ref
+
+/-- Batch 包含とは別の、判断に選んだ代表操作の必要条件。全原因は列挙しない。 -/
+def OperationPermits (before : View) (r : Request) (batch : Batch) : Prop :=
+  before.held r ∧ match r.operation with
+  | .ordinary => r ∈ batch
+  | .push input => ∃ target ending message,
+      r.body = .control target .interrupt ∧ before.ending target = some ending ∧
+      before.held message ∧ message.ref = input ∧ (∃ value, message.body = .message value) ∧ message ∈ batch
+  | _ => False
+
+/-- 代表操作の判断と作用の接続。外部の実判断/実対象/配送の適合は別。 -/
+structure OperationGuarantees (before after : View) (input : Input) (effects : List Effect) : Prop where
+  ordinaryAccepted : ∀ r, input = .accept r → r.operation = .ordinary → after.firstPriority r.ref
+  chosen : ∀ op ref batch, input = .sendFor op ref batch →
+    (∃ r, r.ref = op ∧ OperationPermits before r batch) ∧
+    after.operationOrigins ref = some [op] ∧ Effect.send ref batch ∈ effects
+  independent : ∀ ref batch, input = .send ref batch → after.operationOrigins ref = some []
+  scheduled : ∀ op, input = .planControl op → after.planned op ∧
+    ∃ r target kind, before.held r ∧ r.ref = op ∧ r.body = .control target kind ∧ before.unsettled target
+  control : ∀ attempt op target kind, Effect.control attempt op target kind ∈ effects →
+    before.unsettled target ∧ ¬ after.planned op ∧
+    ∃ r, before.held r ∧ r.ref = op ∧ (r.operation = .unclassified ∨ before.planned op)
+  withdrawn : ∀ op, input = .withdraw op → before.planned op ∧ ¬ after.planned op ∧
+    ∃ r target kind ending, before.held r ∧ r.ref = op ∧ r.body = .control target kind ∧
+      before.ending target = some ending
+  choice : ∀ r, input = .accept r → r.body = .restartChoice →
+    after.previous = before.previous ∧ after.stopped = before.stopped ∧
+    after.unsettled = before.unsettled ∧ after.ending = before.ending
 
 end Queue
 end OperatorAgent.Harness

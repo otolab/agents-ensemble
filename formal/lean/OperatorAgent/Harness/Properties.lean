@@ -64,32 +64,29 @@ theorem observation_safe {s : State} (safe : Safe s) {ref old new}
   exact ⟨fun a b ha hb => safe.1 a b ((same a).mp ha) ((same b).mp hb),
     fun failed ref active => safe.2 failed ref ((same ref).mp active)⟩
 
+/-- fresh な send 記録の作成は、操作由来の有無によらず Safe を保存する。 -/
+theorem new_call_safe {p s ref batch} (ready : CanSend p s ref batch) (origins : List Ref) :
+    Safe (updateCall s ref ⟨batch, false, false, none, origins⟩) := by
+  refine ⟨?_, fun failed => False.elim (ready.2.1 failed)⟩
+  have only : ∀ x, Active (updateCall s ref ⟨batch, false, false, none, origins⟩) x → x = ref := by
+    intro x hx
+    rcases (active_update s ref _ x).mp hx with h | h
+    · exact h.1
+    · exact False.elim (ready.2.2.2.1 x h.2)
+  exact fun a b ha hb => (only a ha).trans (only b hb).symm
+
 /-- 各 Step は主要不変条件を保存する。非正常結果の局所更新に新しい政策を足さない。 -/
 theorem step_safe {p s input effects t} (safe : Safe s) (step : Step p s input effects t) :
     Safe t := by
   cases step with
-  | accept => exact safe
-  | prioritize => exact safe
-  | send ref batch ready =>
-      constructor
-      · intro a b ha hb
-        have only : ∀ x, Active (updateCall s ref ⟨batch, false, false, none⟩) x → x = ref := by
-          intro x hx
-          rcases (active_update s ref _ x).mp hx with h | h
-          · exact h.1
-          · exact False.elim (ready.2.2.2.1 x h.2)
-        exact (only a ha).trans (only b hb).symm
-      · intro failed
-        exact False.elim (ready.2.1 failed)
+  | send _ _ ready => exact new_call_safe ready []
+  | sendFor _ _ _ ready _ => exact new_call_safe ready _
   | issued _ _ found => exact observation_safe safe found rfl
   | handoff _ _ found => exact observation_safe safe found rfl
-  | report => exact safe
   | unknown _ _ found unsettled => exact finish_safe safe found unsettled _ _
   | returned _ _ _ _ found unsettled _ _ => exact finish_safe safe found unsettled _ _
   | resumed _ _ _ found unsettled => exact finish_safe safe found unsettled _ _
-  | control => exact safe
-  | controlReturned => exact safe
-  | resumeFailed => exact safe
+  | _ => exact safe
 
 /-- 空からの到達状態は直列性と補助不変条件を満たす。復元状態の証明ではない。 -/
 theorem reachable_safe {p s} (reachable : Reachable p s) : Safe s := by
@@ -106,8 +103,14 @@ theorem send_guard {p s input effects t ref batch} (step : Step p s input effect
     (output : Effect.send ref batch ∈ effects) :
     s.previous ≠ .failed ∧ s.stopped = false ∧ ∀ old, ¬ Active s old := by
   cases step <;> simp_all
-  rename_i ready
-  exact ⟨ready.2.1, ready.2.2.1, ready.2.2.2.1⟩
+  all_goals exact ⟨(by assumption : CanSend p s _ _).2.1,
+    (by assumption : CanSend p s _ _).2.2.1, (by assumption : CanSend p s _ _).2.2.2.1⟩
+
+/-- どちらの send 入口でも保持/優先/局所投入条件を通る。 -/
+theorem send_selection {p s input effects t ref batch} (step : Step p s input effects t)
+    (output : Effect.send ref batch ∈ effects) : Selection p s batch := by
+  cases step <;> simp_all
+  all_goals exact (by assumption : CanSend p s _ _).2.2.2.2
 
 /-- 直接 unknown は終結・結果記録・failed を同じ遷移で反映する。 -/
 theorem unknown_atomic {p s effects t ref} (step : Step p s (.returned ref .unknown) effects t) :
@@ -159,6 +162,11 @@ theorem ending_retained {p s input effects t ref call}
   | accept => exact ⟨call, found, rfl⟩
   | prioritize => exact ⟨call, found, rfl⟩
   | report => exact ⟨call, found, rfl⟩
+  | sendFor _ target batch ready _ =>
+      have ne : ref ≠ target := by intro h; subst target; simp_all [CanSend]
+      exact ⟨call, by simpa [updateCall, put, ne] using found, rfl⟩
+  | planControl => exact ⟨call, found, rfl⟩
+  | withdraw => exact ⟨call, found, rfl⟩
   | send target batch ready =>
       have ne : ref ≠ target := by intro h; subst target; simp_all [CanSend]
       exact ⟨call, by simpa [updateCall, put, ne] using found, rfl⟩
@@ -249,6 +257,9 @@ theorem request_retained {p s input effects t request}
   cases step with
   | accept => exact List.mem_append_left _ held
   | prioritize => exact held
+  | sendFor => exact held
+  | planControl => exact held
+  | withdraw => exact held
   | send => exact held
   | issued => exact held
   | handoff => exact held
@@ -267,7 +278,7 @@ def DistinctRequests (s : State) : Prop := (s.requests.map Request.ref).Nodup
 theorem distinct_requests_step {p s input effects t} (distinct : DistinctRequests s)
     (step : Step p s input effects t) : DistinctRequests t := by
   cases step with
-  | accept r fresh =>
+  | accept r fresh _ =>
       simp only [DistinctRequests, List.map_append, List.map_cons, List.map_nil,
         List.nodup_append, List.nodup_cons, List.not_mem_nil, not_false_eq_true, List.nodup_nil,
         and_self]
@@ -277,6 +288,9 @@ theorem distinct_requests_step {p s input effects t} (distinct : DistinctRequest
       have target : other = r.ref := by simpa using singleton
       exact fresh request held (eq.trans (same.trans target))
   | prioritize => exact distinct
+  | sendFor => exact distinct
+  | planControl => exact distinct
+  | withdraw => exact distinct
   | send => exact distinct
   | issued => exact distinct
   | handoff => exact distinct
@@ -305,7 +319,7 @@ theorem control_return_frame {p s effects t ref}
   | controlReturned ref c found _ =>
       exact ⟨rfl, rfl, c, { c with returned := true }, found, by simp [put], rfl, rfl, rfl, rfl⟩
 
-/-- 停止理由は初回のどの遷移でも勝手に解除しない。人の回復操作は次の区切り。 -/
+/-- 選択受付を含む現在の遷移は停止を解除しない。回復未記述は永久停止の外形契約ではない。 -/
 theorem stopped_retained {p s input effects t} (step : Step p s input effects t)
     (stopped : s.stopped = true) : t.stopped = true := by
   cases step <;> first | exact stopped | rfl
@@ -320,6 +334,9 @@ def view (s : State) : View where
   included := fun ref request => ∃ call, s.calls ref = some call ∧ request ∈ call.batch
   handoffKnown := fun ref => ∃ call, s.calls ref = some call ∧ call.issued = true ∧ call.handed = true
   controlOrigin := fun ref => (s.controls ref).map (fun c => (c.request, c.target, c.kind))
+  operationOrigins := fun ref => (s.calls ref).map Call.operationOrigins
+  planned := fun ref => ref ∈ s.planned
+  firstPriority := fun ref => s.priority.head? = some ref
 
 /-- 初回の四つの境界条件の具体充足。全外形への詳細化ではない。 -/
 theorem boundary_step {p s input effects t} (step : Step p s input effects t) :
@@ -381,14 +398,22 @@ theorem put_fact_back {f : Ref → Option α} {target ref : Ref} {old new : α} 
 theorem batch_birth {p s input effects t ref batch} (step : Step p s input effects t)
     (absent : ¬ ∃ c, s.calls ref = some c ∧ c.batch = batch)
     (present : ∃ c, t.calls ref = some c ∧ c.batch = batch) :
-    input = .send ref batch ∧ Effect.send ref batch ∈ effects := by
+    IsSendInput input ref batch ∧ Effect.send ref batch ∈ effects := by
   cases step with
   | send target chosen ready =>
       by_cases same : ref = target
       · subst target
         have eq : chosen = batch := by simpa [updateCall, put] using present
-        subst chosen; exact ⟨rfl, by simp⟩
+        subst chosen; exact ⟨Or.inl rfl, by simp⟩
       · exact False.elim (absent (by simpa [updateCall, put, same] using present))
+  | sendFor operation target chosen ready _ =>
+      by_cases same : ref = target
+      · subst target
+        have eq : chosen = batch := by simpa [updateCall, put] using present
+        subst chosen; exact ⟨Or.inr ⟨operation.ref, rfl⟩, by simp⟩
+      · exact False.elim (absent (by simpa [updateCall, put, same] using present))
+  | planControl => exact False.elim (absent present)
+  | withdraw => exact False.elim (absent present)
   | issued _ _ found => exact False.elim (absent (put_fact_back found present id))
   | handoff _ _ found => exact False.elim (absent (put_fact_back found present id))
   | unknown _ _ found _ => exact False.elim (absent (put_fact_back found present id))
@@ -418,6 +443,12 @@ theorem handoff_birth {p s input effects t ref batch} (step : Step p s input eff
       by_cases same : ref = target
       · subst target; simp [updateCall, put] at present
       · exact False.elim (absent (by simpa [updateCall, put, same] using present))
+  | sendFor _ target chosen _ _ =>
+      by_cases same : ref = target
+      · subst target; simp [updateCall, put] at present
+      · exact False.elim (absent (by simpa [updateCall, put, same] using present))
+  | planControl => exact False.elim (absent present)
+  | withdraw => exact False.elim (absent present)
   | issued _ _ found => exact False.elim (absent (put_fact_back found present id))
   | unknown _ _ found _ => exact False.elim (absent (put_fact_back found present id))
   | returned _ _ _ _ found _ _ _ => exact False.elim (absent (put_fact_back found present id))
@@ -442,15 +473,14 @@ theorem acceptance_origin {p previous s request} (path : Path p (initial previou
 /-- 最終 call の同じ Batch は、先行する実際の send Step から生じた。 -/
 theorem batch_origin {p previous s ref call} (path : Path p (initial previous) s)
     (found : s.calls ref = some call) :
-    ∃ u v, Path p (initial previous) u ∧
-      Step p u (.send ref call.batch) [.send ref call.batch] v ∧ Path p v s := by
+    ∃ u v input, Path p (initial previous) u ∧
+      Step p u input [.send ref call.batch] v ∧ IsSendInput input ref call.batch ∧ Path p v s := by
   obtain ⟨u, v, input, effects, pre, step, absent, present, post⟩ :=
     path_origin path (fun s => ∃ c, s.calls ref = some c ∧ c.batch = call.batch)
       (by simp [initial]) ⟨call, found, rfl⟩
-  obtain ⟨eq, _⟩ := batch_birth step absent present
-  subst input
-  cases step with
-  | send _ _ ready => exact ⟨_, _, pre, .send _ _ _ ready, post⟩
+  obtain ⟨eq, output⟩ := batch_birth step absent present
+  have outputs : effects = [.send ref call.batch] := by cases step <;> simp_all
+  exact ⟨u, v, input, pre, outputs ▸ step, eq, post⟩
 
 /-- 報告作用が出るなら、同じ call の Batch 包含と根拠が既にある。 -/
 theorem report_supported {p s input effects t ref requestRef}
@@ -470,26 +500,25 @@ theorem report_forbidden {p s input effects t ref requestRef}
 theorem report_lineage {p previous s ref requestRef input effects t}
     (path : Path p (initial previous) s) (step : Step p s input effects t)
     (output : Effect.report ref requestRef ∈ effects) :
-    ∃ request batch a b c d e f acceptEffects,
+    ∃ request batch a b c d e f acceptEffects sendInput,
       request.ref = requestRef ∧ request ∈ batch ∧
       Path p (initial previous) a ∧ Step p a (.accept request) acceptEffects b ∧
-      Path p b c ∧ Step p c (.send ref batch) [.send ref batch] d ∧
+      Path p b c ∧ Step p c sendInput [.send ref batch] d ∧ IsSendInput sendInput ref batch ∧
       Path p d e ∧ Step p e (.handoff ref) [] f ∧ Path p f s := by
   obtain ⟨request, requestEq, call, found, _, handed, member⟩ := report_supported step output
   obtain ⟨e, f, i, outputs, preHandoff, birth, absent, present, post⟩ :=
     path_origin path (fun s => ∃ c, s.calls ref = some c ∧ c.batch = call.batch ∧ c.handed = true)
       (by simp [initial]) ⟨call, found, rfl, handed⟩
   obtain ⟨eq, old, oldFound, sameBatch⟩ := handoff_birth birth absent present
-  obtain ⟨c, d, preSend, sendStep, between⟩ := batch_origin preHandoff oldFound
+  obtain ⟨c, d, sendInput, preSend, sendStep, sendKind, between⟩ := batch_origin preHandoff oldFound
   have held : request ∈ c.requests := by
-    cases sendStep with
-    | send _ _ ready => exact (ready.2.2.2.2.2.2.1 request (sameBatch.symm ▸ member)).1
+    exact ((send_selection (ref := ref) sendStep (by simp)).2.2.1 request (sameBatch.symm ▸ member)).1
   obtain ⟨a, b, acceptEffects, preAccept, acceptStep, acceptedBeforeSend⟩ :=
     acceptance_origin preSend held
   have handoffStep : Step p e (.handoff ref) [] f := by
     subst i; cases birth; exact .handoff _ _ _ (by assumption)
-  exact ⟨request, old.batch, a, b, c, d, e, f, acceptEffects, requestEq,
-    sameBatch.symm ▸ member, preAccept, acceptStep, acceptedBeforeSend, sendStep,
+  exact ⟨request, old.batch, a, b, c, d, e, f, acceptEffects, sendInput, requestEq,
+    sameBatch.symm ▸ member, preAccept, acceptStep, acceptedBeforeSend, sendStep, sendKind,
     between, handoffStep, post⟩
 
 /-- 試行の元意図・対象・種類。内部の returned フラグは外形の起源に含めない。 -/
@@ -503,13 +532,16 @@ theorem control_birth {p s input effects t ref origin} (step : Step p s input ef
       request.body = .control origin.2.1 origin.2.2 ∧ s.controls ref = none ∧
       input = .control ref request.ref ∧ Effect.control ref request.ref origin.2.1 origin.2.2 ∈ effects := by
   cases step with
-  | control attempt request target kind held body fresh _ =>
+  | control attempt request target kind held body fresh _ _ _ =>
       by_cases same : ref = attempt
       · subst attempt
         have eq : (request.ref, target, kind) = origin := by simpa [put, controlOrigin] using present
         subst origin; exact ⟨request, held, rfl, body, fresh, rfl, by simp⟩
       · exact False.elim (absent (by simpa [put, same] using present))
   | controlReturned _ _ found _ => exact False.elim (absent (put_fact_back found present id))
+  | sendFor => exact False.elim (absent present)
+  | planControl => exact False.elim (absent present)
+  | withdraw => exact False.elim (absent present)
   | accept => exact False.elim (absent present)
   | prioritize => exact False.elim (absent present)
   | send => exact False.elim (absent present)
@@ -526,7 +558,7 @@ theorem control_origin_retained {p s input effects t ref c} (step : Step p s inp
     (found : s.controls ref = some c) :
     ∃ next, t.controls ref = some next ∧ controlOrigin next = controlOrigin c := by
   cases step <;> try exact ⟨c, found, rfl⟩
-  case control attempt request target kind held body fresh active =>
+  case control attempt request target kind held body fresh active _ _ =>
     have ne : ref ≠ attempt := by intro eq; subst attempt; simp_all
     exact ⟨c, by simpa [put, ne] using found, rfl⟩
   case controlReturned attempt old oldFound waiting =>
@@ -574,10 +606,9 @@ theorem control_lineage {p previous s ref c} (path : Path p (initial previous) s
 theorem call_members_held {p previous s ref call request}
     (path : Path p (initial previous) s) (found : s.calls ref = some call)
     (member : request ∈ call.batch) : request ∈ s.requests := by
-  obtain ⟨u, v, _, birth, post⟩ := batch_origin path found
+  obtain ⟨u, v, _, _, birth, _, post⟩ := batch_origin path found
   have held : request ∈ u.requests := by
-    cases birth with
-    | send _ _ ready => exact (ready.2.2.2.2.2.2.1 request member).1
+    exact ((send_selection (ref := ref) birth (by simp)).2.2.1 request member).1
   exact path_preserves post (fun s => request ∈ s.requests)
     (fun step held => request_retained step held) (request_retained birth held)
 
@@ -590,10 +621,10 @@ theorem boundary_provenance {p s input effects t} (reachable : Reachable p s)
   · exact fun request held => Or.inl (request_retained step held)
   · intro ref batch output request member
     cases step <;> simp_all
-    rename_i call chosen ready
-    rcases output with ⟨rfl, rfl⟩
-    exact ⟨(ready.2.2.2.2.2.2.1 request member).1,
-      ⟨⟨batch, false, false, none⟩, by simp [updateCall, put], member⟩⟩
+    all_goals
+      rcases output with ⟨rfl, rfl⟩
+      exact ⟨((by assumption : CanSend p s _ _).2.2.2.2.2.2.1 request member).1,
+        by simpa [view, updateCall, put] using member⟩
   · intro ref requestRef output
     obtain ⟨request, eq, call, found, issued, handed, member⟩ := report_supported step output
     obtain ⟨previous, path⟩ := reachable_path reachable
@@ -601,7 +632,7 @@ theorem boundary_provenance {p s input effects t} (reachable : Reachable p s)
       ⟨call, found, member⟩, ⟨call, found, issued, handed⟩⟩
   · intro ref requestRef target kind output
     cases step <;> simp_all
-    rename_i attempt original target' kind' held body fresh active
+    rename_i attempt original target' kind' held body fresh active valid planned
     rcases output with ⟨rfl, rfl, rfl, rfl⟩
     exact ⟨original, held, rfl, body, by simp [view, fresh], by simp [view, put]⟩
   · intro ref origin known
@@ -611,5 +642,172 @@ theorem boundary_provenance {p s input effects t} (reachable : Reachable p s)
   · intro ref eq; subst input
     cases step with
     | controlReturned ref c found _ => simp [view, found, put]
+
+/-- 操作指定入口は判断に用いた操作と全ガードを同じ call/作用へ固定する。 -/
+theorem sendFor_atomic {p s effects t op ref batch}
+    (step : Step p s (.sendFor op ref batch) effects t) :
+    ∃ r, r.ref = op ∧ OperationReady s r batch ∧ CanSend p s ref batch ∧
+      t = updateCall s ref ⟨batch, false, false, none, [op]⟩ ∧ effects = [.send ref batch] := by
+  cases step; exact ⟨_, rfl, by assumption, by assumption, rfl, rfl⟩
+
+/-- push の対象終結と元入力包含は、局所投入政策と独立な明示必要条件。 -/
+theorem push_guard {s r batch input} (ready : OperationReady s r batch)
+    (push : r.operation = .push input) :
+    ∃ target call message, r.body = .control target .interrupt ∧
+      s.calls target = some call ∧ call.ending ≠ none ∧ message ∈ s.requests ∧
+      message.ref = input ∧ IsMessage message ∧ message ∈ batch := by
+  simpa [OperationReady, push] using ready.2.2
+
+/-- Esc は操作指定 send の選択原因にならない。別要求の独立 send は禁止しない。 -/
+theorem escape_not_send {s r batch} (escape : r.operation = .escape) : ¬ OperationReady s r batch := by
+  simp [OperationReady, escape]
+
+/-- 制御出力の生成元は通常入力ではない。保持された元要求の型付き印から示す。 -/
+theorem control_not_ordinary {p s input effects t attempt op target kind}
+    (step : Step p s input effects t) (output : Effect.control attempt op target kind ∈ effects) :
+    ∃ r, r ∈ s.requests ∧ r.ref = op ∧ r.operation ≠ .ordinary := by
+  cases step <;> simp_all
+  rename_i attempt r target kind held body fresh active valid planned
+  rcases output with ⟨rfl, rfl, rfl, rfl⟩
+  refine ⟨r, held, rfl, ?_⟩
+  intro ordinary
+  simp [WellFormed, ordinary, IsMessage, body] at valid
+
+/-- 通常受付直後には優先化の空隙がない。 -/
+theorem ordinary_accept {p s effects t r} (step : Step p s (.accept r) effects t)
+    (ordinary : r.operation = .ordinary) : t.priority = r.ref :: s.priority := by
+  cases step; simp [acceptPriority, ordinary]
+
+/-- send は優先印を消費しない。次 Batch だけの印にはしない。 -/
+theorem send_keeps_priority {p s input effects t ref batch} (step : Step p s input effects t)
+    (output : Effect.send ref batch ∈ effects) : t.priority = s.priority := by
+  cases step <;> simp_all <;> rfl
+
+/-- 予定化は対象の存在/未終結を確認する。取下げ後も終結対象には再予定化できない。 -/
+theorem plan_requires_active {p s effects t op} (step : Step p s (.planControl op) effects t) :
+    ∃ r target kind, r ∈ s.requests ∧ r.ref = op ∧ r.body = .control target kind ∧ Active s target := by
+  cases step; exact ⟨_, _, _, by assumption, rfl, by assumption, by assumption⟩
+
+/-- 終結対象の要求を残しても、その要求の予定化は成立しない。 -/
+theorem ended_no_replan {p s effects t op call target}
+    (ended : s.calls target = some call) (closed : call.ending ≠ none)
+    (sameTarget : ∀ r ∈ s.requests, r.ref = op → ∀ other kind, r.body = .control other kind → other = target) :
+    ¬ Step p s (.planControl op) effects t := by
+  intro step
+  obtain ⟨r, other, kind, held, eq, body, c, found, active⟩ := plan_requires_active step
+  have eqTarget := sameTarget r held eq other kind body
+  subst other
+  have eqCall := Option.some.inj (found.symm.trans ended)
+  subst c; exact closed active
+
+/-- 取下げるのは未出力予定だけ。要求/入力/由来/call/試行を一切消さない。 -/
+theorem withdraw_frame {p s effects t op} (step : Step p s (.withdraw op) effects t) :
+    op ∈ s.planned ∧ op ∉ t.planned ∧ t.requests = s.requests ∧ t.calls = s.calls ∧
+      t.controls = s.controls ∧ t.priority = s.priority ∧ t.previous = s.previous ∧
+      t.stopped = s.stopped ∧ effects = [] := by
+  cases step; exact ⟨by assumption, by simp, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- call に一度記録した Batch と操作由来は以後同じ。全原因の網羅ではない。 -/
+theorem call_origin_retained {p s input effects t ref call}
+    (step : Step p s input effects t) (found : s.calls ref = some call) :
+    ∃ next, t.calls ref = some next ∧ next.batch = call.batch ∧ next.operationOrigins = call.operationOrigins := by
+  have update {target old new} (oldFound : s.calls target = some old)
+      (batch : new.batch = old.batch) (origins : new.operationOrigins = old.operationOrigins) :
+      ∃ next, (updateCall s target new).calls ref = some next ∧
+        next.batch = call.batch ∧ next.operationOrigins = call.operationOrigins := by
+    by_cases same : ref = target
+    · subst target
+      have eq := Option.some.inj (found.symm.trans oldFound); subst old
+      exact ⟨new, by simp [updateCall, put], batch, origins⟩
+    · exact ⟨call, by simpa [updateCall, put, same] using found, rfl, rfl⟩
+  cases step <;> try exact ⟨call, found, rfl, rfl⟩
+  case send target batch ready =>
+    have ne : ref ≠ target := by intro h; subst target; simp_all [CanSend]
+    exact ⟨call, by simpa [updateCall, put, ne] using found, rfl, rfl⟩
+  case sendFor r target batch ready operation =>
+    have ne : ref ≠ target := by intro h; subst target; simp_all [CanSend]
+    exact ⟨call, by simpa [updateCall, put, ne] using found, rfl, rfl⟩
+  case issued target old oldFound => exact update (old := old) oldFound rfl rfl
+  case handoff target old oldFound => exact update (old := old) oldFound rfl rfl
+  case unknown target old oldFound unsettled => exact update (old := old) oldFound rfl rfl
+  case returned target old result previous oldFound unsettled known localUpdate =>
+    exact update (old := old) oldFound rfl rfl
+  case resumed target old recorded oldFound unsettled => exact update (old := old) oldFound rfl rfl
+
+/-- 任意の共通 Path でも Batch/操作由来の相関は保存される。 -/
+theorem call_origin_across_path {p s t ref call} (path : Path p s t)
+    (found : s.calls ref = some call) :
+    ∃ next, t.calls ref = some next ∧ next.batch = call.batch ∧ next.operationOrigins = call.operationOrigins := by
+  induction path with
+  | nil => exact ⟨call, found, rfl, rfl⟩
+  | next _ step ih =>
+      obtain ⟨mid, midFound, batch, origin⟩ := ih
+      obtain ⟨last, lastFound, lastBatch, lastOrigin⟩ := call_origin_retained step midFound
+      exact ⟨last, lastFound, lastBatch.trans batch, lastOrigin.trans origin⟩
+
+/-- 残存する操作由来は実際の先行 sendFor 判断から生じ、その時のガードを満たす。 -/
+theorem operation_lineage {p previous s ref call op}
+    (path : Path p (initial previous) s) (found : s.calls ref = some call)
+    (origin : call.operationOrigins = [op]) :
+    ∃ r u v, Path p (initial previous) u ∧ r.ref = op ∧ OperationReady u r call.batch ∧
+      Step p u (.sendFor op ref call.batch) [.send ref call.batch] v ∧ Path p v s := by
+  obtain ⟨u, v, input, pre, step, kind, post⟩ := batch_origin path found
+  cases step with
+  | send _ _ ready =>
+      obtain ⟨last, lastFound, _, lastOrigin⟩ := call_origin_across_path post
+        (show (updateCall u ref ⟨call.batch, false, false, none, []⟩).calls ref =
+          some ⟨call.batch, false, false, none, []⟩ by simp [updateCall, put])
+      have eq := Option.some.inj (found.symm.trans lastFound)
+      simp [← eq, origin] at lastOrigin
+  | sendFor r _ _ ready operation =>
+      obtain ⟨last, lastFound, _, lastOrigin⟩ := call_origin_across_path post
+        (show (updateCall u ref ⟨call.batch, false, false, none, [r.ref]⟩).calls ref =
+          some ⟨call.batch, false, false, none, [r.ref]⟩ by simp [updateCall, put])
+      have eq := Option.some.inj (found.symm.trans lastFound)
+      have refEq : r.ref = op := by simpa [← eq, origin] using lastOrigin.symm
+      exact ⟨r, u, _, pre, refEq, operation, refEq ▸ Step.sendFor u r ref call.batch ready operation, post⟩
+
+/-- 内部条件を外形の選択操作の必要条件へ移す。実観測/実対象の忠実性は別。 -/
+theorem operation_ready_view {s r batch} (ready : OperationReady s r batch) :
+    OperationPermits (view s) r batch := by
+  refine ⟨ready.1, ?_⟩
+  cases mark : r.operation with
+  | ordinary => simpa [mark] using ready.2.2
+  | unclassified => simp [OperationReady, mark] at ready
+  | escape => simp [OperationReady, mark] at ready
+  | push input =>
+      obtain ⟨target, call, message, body, found, ended, held, eq, msg, member⟩ := push_guard ready mark
+      cases ending : call.ending with
+      | none => exact False.elim (ended ending)
+      | some value => exact ⟨target, value, message, body, by simp [view, found, ending], held, eq, msg, member⟩
+
+/-- 操作判断/予定/取下げ/人選択を、内部の機械と独立した外形に接続する。 -/
+theorem boundary_operations {p s input effects t} (step : Step p s input effects t) :
+    OperationGuarantees (view s) (view t) input effects := by
+  constructor
+  · intro r eq ordinary; subst input
+    simp [view, ordinary_accept step ordinary]
+  · intro op ref batch eq; subst input
+    obtain ⟨r, req, ready, _, state, outputs⟩ := sendFor_atomic step
+    subst t; subst effects
+    exact ⟨⟨r, req, operation_ready_view ready⟩, by simp [view, updateCall, put], by simp⟩
+  · intro ref batch eq; subst input; cases step; simp [view, updateCall, put]
+  · intro op eq; subst input
+    cases step with
+    | planControl r target kind held valid body classified absent active =>
+        exact ⟨by simp [view], r, target, kind, held, rfl, body, active⟩
+  · intro attempt op target kind output
+    cases step <;> simp_all
+    rename_i attempt r target kind held body fresh active valid planned
+    rcases output with ⟨rfl, rfl, rfl, rfl⟩
+    exact ⟨active, by simp [view], r, held, rfl, planned⟩
+  · intro op eq; subst input
+    cases step with
+    | withdraw r target kind call held body planned found ended =>
+        refine ⟨planned, by simp [view], ?_⟩
+        cases ending : call.ending with
+        | none => exact False.elim (ended ending)
+        | some value => exact ⟨r, target, kind, value, held, rfl, body, by simp [view, found, ending]⟩
+  · intro r eq choice; subst input; cases step; exact ⟨rfl, rfl, rfl, rfl⟩
 
 end OperatorAgent.Harness.Queue

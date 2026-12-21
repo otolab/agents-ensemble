@@ -40,12 +40,20 @@ inductive ControlKind where
 inductive RequestBody where
   | message (value : Message)
   | control (target : Ref) (kind : ControlKind)
+  | restartChoice
   deriving DecidableEq, Repr
 
-/-- 内容とは独立した受付単位。 -/
+/-- 代表操作だけの不変な印。対象 send は既存 control body に置く。 -/
+inductive OperationMark where
+  | unclassified | ordinary | escape
+  | push (input : Ref)
+  deriving DecidableEq, Repr
+
+/-- 内容とは独立した受付単位。操作印は Agent コンテンツ/属性ではない。 -/
 structure Request where
   ref : Ref
   body : RequestBody
+  operation : OperationMark := .unclassified
   deriving DecidableEq, Repr
 
 /-- 元受付単位を伴う、一つの Agent 側 Message の構成材料。個別 ack ではない。 -/
@@ -66,6 +74,9 @@ inductive Input where
   | accept (request : Request)
   | prioritize (request : Ref)
   | send (call : Ref) (batch : Batch)
+  | sendFor (operation call : Ref) (batch : Batch)
+  | planControl (request : Ref)
+  | withdraw (request : Ref)
   | issued (call : Ref)
   | handoff (call : Ref)
   | report (call request : Ref)
@@ -75,6 +86,10 @@ inductive Input where
   | controlReturned (attempt : Ref)
   | resumeFailed
   deriving DecidableEq, Repr
+
+/-- 独立判断と操作指定判断を区別したまま send 入力を共用する。 -/
+def IsSendInput (input : Input) (call : Ref) (batch : Batch) : Prop :=
+  input = .send call batch ∨ ∃ operation, input = .sendFor operation call batch
 
 /-- 境界から区別する対象終結の原因。resume は直接返却結果を捏造しない。 -/
 inductive Ending where

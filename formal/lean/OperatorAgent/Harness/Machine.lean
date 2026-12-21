@@ -7,8 +7,8 @@ import OperatorAgent.Harness.Vocabulary
 要求整理と Agent への send 直列実行を同じ遷移主体が管理する。ポートに選択者を置かない。
 
 正常／取消等の previous 更新と属性・先行記録の投入条件は、モデルごとに固定する局所関係。
-unknown はこの関係に委ねない。failed／hold 解除・selector・進行中 Batch の変更・
-押し出しの全操作・復元は初回未記述。回復未記述は外形上の永久停止ではない。
+unknown はこの関係に委ねない。failed／hold 解除・進行中 Batch の変更・
+一般 selector・複数押出し合成・復元は未記述。回復未記述は外形上の永久停止ではない。
 -/
 namespace OperatorAgent.Harness.Queue
 
@@ -18,6 +18,7 @@ structure Call where
   issued : Bool := false
   handed : Bool := false
   ending : Option Ending := none
+  operationOrigins : List Ref := []
   deriving DecidableEq, Repr
 
 /-- 制御試行。元要求と対象は返却時にも変えない。 -/
@@ -36,6 +37,8 @@ structure State where
   controls : Ref → Option ControlAttempt := fun _ => none
   previous : Previous := .unknown
   stopped : Bool := false
+  /-- 要求に従属する未出力予定印。対象/種類は要求が正本。 -/
+  planned : List Ref := []
 
 /-- 指定参照だけを更新する。論理 occurrence の対応を保存するための内部操作。 -/
 def put (f : Ref → Option α) (ref : Ref) (value : α) : Ref → Option α :=
@@ -47,6 +50,19 @@ def Active (s : State) (ref : Ref) : Prop :=
 
 /-- 内容を持つ受付であること。control 要求を Batch に混ぜない。 -/
 def IsMessage (r : Request) : Prop := ∃ message, r.body = .message message
+
+/-- 受付の操作印と body/対象入力の整合。一般の意図解釈ではない。 -/
+def WellFormed (s : State) (r : Request) : Prop :=
+  match r.operation with
+  | .unclassified => True
+  | .ordinary => IsMessage r
+  | .escape => ∃ target, r.body = .control target .cancel
+  | .push input => (∃ target, r.body = .control target .interrupt) ∧
+      ∃ message ∈ s.requests, message.ref = input ∧ IsMessage message
+
+/-- 通常入力は受付と同時に有効な最優先印を付ける。消費される次 Batch 専用印ではない。 -/
+def acceptPriority (s : State) (r : Request) : List Ref :=
+  if r.operation = .ordinary then r.ref :: s.priority else s.priority
 
 /-- 機械の固定パラメータ。実行途中に差し替えず、previous 全体の任意更新口にしない。 -/
 structure Policy where
@@ -75,6 +91,20 @@ def CanSend (p : Policy) (s : State) (ref : Ref) (batch : Batch) : Prop :=
   s.calls ref = none ∧ s.previous ≠ .failed ∧ s.stopped = false ∧
   (∀ old, ¬ Active s old) ∧ Selection p s batch
 
+/-- 発行判断に使う一操作の条件。対象終結を Policy.eligible に隠さない。 -/
+def OperationReady (s : State) (r : Request) (batch : Batch) : Prop :=
+  r ∈ s.requests ∧ WellFormed s r ∧
+  match r.operation with
+  | .ordinary => r ∈ batch
+  | .push input => ∃ target call message,
+      r.body = .control target .interrupt ∧ s.calls target = some call ∧ call.ending ≠ none ∧
+      message ∈ s.requests ∧ message.ref = input ∧ IsMessage message ∧ message ∈ batch
+  | _ => False
+
+/-- 個別操作の制御だけが予定印を要する。未分類の既存制御は分類し直さない。 -/
+def ControlPlanned (s : State) (r : Request) : Prop :=
+  r.operation = .unclassified ∨ r.ref ∈ s.planned
+
 /-- 対象呼出しの一更新。同じ対象の Batch を再構成しない。 -/
 def updateCall (s : State) (ref : Ref) (call : Call) : State :=
   { s with calls := put s.calls ref call }
@@ -88,14 +118,28 @@ def finish (s : State) (ref : Ref) (call : Call) (ending : Ending)
 観測は相関済み論理入力であり、生通知の異常分類・廃棄規則ではない。 -/
 inductive Step (p : Policy) : State → Input → List Effect → State → Prop where
   | accept (s : State) (r : Request)
-      (fresh : ∀ old ∈ s.requests, old.ref ≠ r.ref) :
-      Step p s (.accept r) [.accepted r.ref] { s with requests := s.requests ++ [r] }
+      (fresh : ∀ old ∈ s.requests, old.ref ≠ r.ref) (valid : WellFormed s r) :
+      Step p s (.accept r) [.accepted r.ref]
+        { s with requests := s.requests ++ [r], priority := acceptPriority s r }
   | prioritize (s : State) (r : Request) (held : r ∈ s.requests) (message : IsMessage r) :
       Step p s (.prioritize r.ref) []
         { s with priority := r.ref :: s.priority }
   | send (s : State) (ref : Ref) (batch : Batch) (ready : CanSend p s ref batch) :
       Step p s (.send ref batch) [.send ref batch]
-        (updateCall s ref ⟨batch, false, false, none⟩)
+        (updateCall s ref ⟨batch, false, false, none, []⟩)
+  | sendFor (s : State) (r : Request) (ref : Ref) (batch : Batch)
+      (ready : CanSend p s ref batch) (operation : OperationReady s r batch) :
+      Step p s (.sendFor r.ref ref batch) [.send ref batch]
+        (updateCall s ref ⟨batch, false, false, none, [r.ref]⟩)
+  | planControl (s : State) (r : Request) (target : Ref) (kind : ControlKind)
+      (held : r ∈ s.requests) (valid : WellFormed s r)
+      (body : r.body = .control target kind) (classified : r.operation ≠ .unclassified)
+      (absent : r.ref ∉ s.planned) (active : Active s target) :
+      Step p s (.planControl r.ref) [] { s with planned := r.ref :: s.planned }
+  | withdraw (s : State) (r : Request) (target : Ref) (kind : ControlKind) (call : Call)
+      (held : r ∈ s.requests) (body : r.body = .control target kind)
+      (planned : r.ref ∈ s.planned) (found : s.calls target = some call) (ended : call.ending ≠ none) :
+      Step p s (.withdraw r.ref) [] { s with planned := s.planned.filter (· != r.ref) }
   | issued (s : State) (ref : Ref) (call : Call) (found : s.calls ref = some call) :
       Step p s (.issued ref) [] (updateCall s ref { call with issued := true })
   | handoff (s : State) (ref : Ref) (call : Call)
@@ -118,9 +162,12 @@ inductive Step (p : Policy) : State → Input → List Effect → State → Prop
       Step p s (.resumed ref recorded) [] (finish s ref call (.resumed recorded) s.previous)
   | control (s : State) (attempt : Ref) (r : Request) (target : Ref) (kind : ControlKind)
       (held : r ∈ s.requests) (body : r.body = .control target kind)
-      (fresh : s.controls attempt = none) (unsettled : Active s target) :
+      (fresh : s.controls attempt = none) (unsettled : Active s target)
+      (valid : WellFormed s r) (planned : ControlPlanned s r) :
       Step p s (.control attempt r.ref) [.control attempt r.ref target kind]
-        { s with controls := put s.controls attempt ⟨r.ref, target, kind, false⟩ }
+        { s with
+          controls := put s.controls attempt ⟨r.ref, target, kind, false⟩
+          planned := s.planned.filter (· != r.ref) }
   | controlReturned (s : State) (attempt : Ref) (c : ControlAttempt)
       (found : s.controls attempt = some c) (waiting : c.returned = false) :
       Step p s (.controlReturned attempt) []

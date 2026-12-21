@@ -9,11 +9,11 @@ import OperatorAgent.Harness.Properties
 namespace OperatorAgent.Harness.Queue.Example
 
 /-- 同内容二受付の先行受付。 -/
-def m1 : Request := ⟨0, .message ⟨7, 0⟩⟩
+def m1 : Request := ⟨0, .message ⟨7, 0⟩, .unclassified⟩
 /-- 内容・属性は同じでも別受付。 -/
-def m2 : Request := ⟨1, .message ⟨7, 0⟩⟩
+def m2 : Request := ⟨1, .message ⟨7, 0⟩, .unclassified⟩
 /-- 未終結 S1 に対する Esc 相当の対象固定要求。 -/
-def cancel : Request := ⟨2, .control 0 .cancel⟩
+def cancel : Request := ⟨2, .control 0 .cancel, .unclassified⟩
 
 /-- 非正常更新は未使用。正常時だけ previous を保つ、この例専用の固定関係。 -/
 def policy : Policy where
@@ -25,7 +25,7 @@ def start : State := initial .succeeded
 /-- M1 受付後。 -/
 def accepted : State := { start with requests := [m1] }
 /-- S1 作用出力時の呼出し。実発行・引渡しはまだ不明。 -/
-def firstCall : Call := ⟨[m1], false, false, none⟩
+def firstCall : Call := ⟨[m1], false, false, none, []⟩
 /-- S1 作用出力後。 -/
 def sent : State := updateCall accepted 0 firstCall
 /-- S1 未終結中の後続 M2 受付。 -/
@@ -50,7 +50,7 @@ def failed : State := finish handed 0 observedCall (.returned .unknown) .failed
 /-- 直接返却なしで resume により対象終結・記録有無が判明した場合。 -/
 def resumed : State := finish handed 0 observedCall (.resumed .present) handed.previous
 /-- S2 を出した状態。C1 の返却はまだ不要。 -/
-def second : State := updateCall normal 1 ⟨[m2], false, false, none⟩
+def second : State := updateCall normal 1 ⟨[m2], false, false, none, []⟩
 
 /-- 指定した非空 Batch は、M1 しかない最初の状態で選択できる。 -/
 theorem first_ready : CanSend policy accepted 0 [m1] := by
@@ -64,18 +64,19 @@ theorem second_selection : Selection policy handed [m2] := by
 /-- 発行通知がなくても受付・整理・制御作用まで進む非空経路。 -/
 theorem pending_path : Reachable policy busy := by
   have a : Step policy start (.accept m1) [.accepted 0] accepted :=
-    .accept start m1 (by simp [start, initial])
+    .accept start m1 (by simp [start, initial]) trivial
   have b : Step policy accepted (.send 0 [m1]) [.send 0 [m1]] sent :=
     .send accepted 0 [m1] first_ready
   have c : Step policy sent (.accept m2) [.accepted 1] waiting :=
-    .accept sent m2 (by simp [sent, updateCall, accepted, m1, m2])
+    .accept sent m2 (by simp [sent, updateCall, accepted, m1, m2]) trivial
   have d : Step policy waiting (.accept cancel) [.accepted 2] controlled :=
-    .accept waiting cancel (by simp [waiting, m1, m2, cancel])
+    .accept waiting cancel (by simp [waiting, m1, m2, cancel]) trivial
   have e : Step policy controlled (.prioritize 1) [] prioritized :=
     .prioritize controlled m2 (by simp [controlled, m1, m2, cancel]) ⟨⟨7, 0⟩, rfl⟩
   have f : Step policy prioritized (.control 0 2) [.control 0 2 0 .cancel] busy :=
     .control prioritized 0 cancel 0 .cancel (by simp [prioritized, controlled]) rfl rfl
       ⟨firstCall, by simp [prioritized, controlled, waiting, sent, updateCall, put], rfl⟩
+      trivial (Or.inl rfl)
   exact .next (.next (.next (.next (.next (.next (.initial .succeeded) a) b) c) d) e) f
 
 /-- 空の開始から受付・S1・後続受付・優先化・制御・発行・引渡しへ進む非空経路。 -/
@@ -175,7 +176,7 @@ theorem priority_blocks_lower : ¬ CanSend policy normal 1 [m1] := by
 theorem ineligible_priority :
     ∃ (s : State) (r : Request), r ∈ s.requests ∧ r.ref ∈ s.priority ∧
       ¬ Eligible policy s r ∧ Selection policy s [m1] := by
-  let r : Request := ⟨1, .message ⟨7, 1⟩⟩
+  let r : Request := ⟨1, .message ⟨7, 1⟩, .unclassified⟩
   let s : State := { accepted with requests := [m1, r], priority := [1] }
   refine ⟨s, r, by simp [s], by simp [s, r], ?_, ?_⟩
   · simp [Eligible, policy, r]
@@ -187,7 +188,7 @@ theorem late_control : ∃ t, Step policy second (.controlReturned 0) [] t ∧
   let t : State := { second with controls := put second.controls 0 ⟨2, 0, .cancel, true⟩ }
   refine ⟨t, .controlReturned second 0 ⟨2, 0, .cancel, false⟩ normal_path.2.2 rfl, ?_, ?_, rfl⟩
   · simp [t, put]
-  · exact ⟨⟨[m2], false, false, none⟩, by simp [t, second, updateCall, put], rfl⟩
+  · exact ⟨⟨[m2], false, false, none, []⟩, by simp [t, second, updateCall, put], rfl⟩
 
 /-- resume 失敗は未終結のまま停止し、send ガードと独立に通知作用を出す。 -/
 theorem resume_failure : ∃ t, Step policy handed .resumeFailed [.notifyHuman] t ∧
@@ -227,6 +228,250 @@ theorem distinct_control_attempt : ∃ t,
     Step policy busy (.control 1 2) [.control 1 2 0 .cancel] t := by
   exact ⟨_, .control busy 1 cancel 0 .cancel
     (by simp [busy, prioritized, controlled]) rfl (by simp [busy, put, prioritized, controlled, waiting, sent, updateCall, accepted, start, initial])
-    ⟨firstCall, by simp [busy, prioritized, controlled, waiting, sent, updateCall, put], rfl⟩⟩
+    ⟨firstCall, by simp [busy, prioritized, controlled, waiting, sent, updateCall, put], rfl⟩
+    trivial (Or.inl rfl)⟩
+
+/-- B の通常入力・対象固定 push/Esc。同じ Message を使い、操作情報は内容に混ぜない。 -/
+def ordinary : Request := ⟨3, .message ⟨7, 0⟩, .ordinary⟩
+def push : Request := ⟨4, .control 0 .interrupt, .push 3⟩
+def escape : Request := ⟨5, .control 0 .cancel, .escape⟩
+def choice : Request := ⟨6, .restartChoice, .unclassified⟩
+def entered : State := { handed with requests := handed.requests ++ [ordinary], priority := 3 :: handed.priority }
+def pushWaiting : State := { entered with requests := entered.requests ++ [push] }
+def pushPlanned : State := { pushWaiting with planned := [4] }
+def pushFired : State := { pushWaiting with controls := put pushWaiting.controls 1 ⟨4, 0, .interrupt, false⟩ }
+def natural : State := finish pushPlanned 0 observedCall (.returned .succeeded) .succeeded
+def withdrawn : State := { natural with planned := [] }
+def operationCall : Call := ⟨[ordinary], false, false, none, [4]⟩
+def operationNext : State := updateCall withdrawn 1 operationCall
+def escapeWaiting : State := { entered with requests := entered.requests ++ [escape] }
+def escapePlanned : State := { escapeWaiting with planned := [5] }
+def escapeFired : State := { escapeWaiting with controls := put escapeWaiting.controls 2 ⟨5, 0, .cancel, false⟩ }
+
+/-- 通常受付と同時に有効な優先印が入り、適格な劣後入力だけの選択を排除する。 -/
+theorem ordinary_path : Reachable policy entered ∧
+    Step policy handed (.accept ordinary) [.accepted 3] entered ∧
+    entered.priority = 3 :: handed.priority ∧ ¬ Selection policy entered [m1] := by
+  have step : Step policy handed (.accept ordinary) [.accepted 3] entered :=
+    .accept handed ordinary (by simp [handed, issued, busy, prioritized, controlled, waiting,
+      updateCall, ordinary, m1, m2, cancel]) ⟨⟨7, 0⟩, rfl⟩
+  refine ⟨.next busy_path step, step, rfl, ?_⟩
+  simp [Selection, Eligible, IsMessage, Ahead, policy, entered, handed, issued, busy,
+    prioritized, controlled, waiting, updateCall, ordinary, m1, m2, cancel]
+
+/-- 同じ通常受付を元入力として保持した push 要求を受け付ける。 -/
+theorem push_accept : Reachable policy pushWaiting := by
+  apply Reachable.next ordinary_path.1
+  exact .accept entered push
+    (by simp [entered, handed, issued, busy, prioritized, controlled, waiting, updateCall,
+      push, ordinary, m1, m2, cancel])
+    ⟨⟨0, rfl⟩, ordinary, by simp [entered], rfl, ⟨⟨7, 0⟩, rfl⟩⟩
+
+/-- 存在する未終結対象に限り interrupt を予定する。 -/
+theorem push_plan : Step policy pushWaiting (.planControl 4) [] pushPlanned := by
+  exact .planControl pushWaiting push 0 .interrupt (by simp [pushWaiting])
+    ⟨⟨0, rfl⟩, ordinary, by simp [pushWaiting, entered], rfl, ⟨⟨7, 0⟩, rfl⟩⟩ rfl (by decide) (by simp [pushWaiting, entered, handed, issued, busy, prioritized, controlled, waiting, sent, accepted, start, initial, updateCall])
+    ⟨observedCall, by simp [pushWaiting, entered, handed, updateCall, put, observedCall], rfl⟩
+
+/-- 予定印を同時に消して試行と作用を作る。既存 C0 はそのまま。 -/
+theorem push_fire : Step policy pushPlanned (.control 1 4) [.control 1 4 0 .interrupt] pushFired := by
+  exact .control pushPlanned 1 push 0 .interrupt (by simp [pushPlanned, pushWaiting]) rfl
+    (by simp [pushPlanned, pushWaiting, entered, handed, issued, busy, updateCall, put, prioritized, controlled, waiting, sent, accepted, start, initial])
+    ⟨observedCall, by simp [pushPlanned, pushWaiting, entered, handed, updateCall, put, observedCall], rfl⟩
+    ⟨⟨0, rfl⟩, ordinary, by simp [pushPlanned, pushWaiting, entered], rfl, ⟨⟨7, 0⟩, rfl⟩⟩
+    (Or.inr (by simp [pushPlanned, push]))
+
+/-- 同意図でも対象未終結なら再予定化と別fresh試行の道は残る。 -/
+theorem push_distinct_attempt : ∃ s t,
+    Step policy pushFired (.planControl 4) [] s ∧
+    Step policy s (.control 2 4) [.control 2 4 0 .interrupt] t := by
+  let s := { pushFired with planned := [4] }
+  have valid : WellFormed pushFired push :=
+    ⟨⟨0, rfl⟩, ordinary, by simp [pushFired, pushWaiting, entered], rfl, ⟨⟨7, 0⟩, rfl⟩⟩
+  have active : Active pushFired 0 :=
+    ⟨observedCall, by simp [pushFired, pushWaiting, entered, handed, updateCall, put, observedCall], rfl⟩
+  have plan : Step policy pushFired (.planControl 4) [] s :=
+    .planControl pushFired push 0 .interrupt (by simp [pushFired, pushWaiting]) valid rfl (by decide)
+      (by simp [pushFired, pushWaiting, entered, handed, issued, busy, prioritized, controlled,
+        waiting, sent, accepted, start, initial, updateCall]) active
+  let t := { pushFired with controls := put pushFired.controls 2 ⟨4, 0, .interrupt, false⟩ }
+  have fire : Step policy s (.control 2 4) [.control 2 4 0 .interrupt] t :=
+    .control s 2 push 0 .interrupt (by simp [s, pushFired, pushWaiting]) rfl
+      (by simp [s, pushFired, pushWaiting, entered, handed, issued, busy, prioritized, controlled,
+        waiting, sent, accepted, start, initial, updateCall, put]) active valid (Or.inr (by simp [s, push]))
+  exact ⟨s, t, plan, fire⟩
+
+/-- 制御返却があっても対象 send 未終結なら操作 Message は送れない。 -/
+theorem interrupt_return_not_enough : ∃ t, Reachable policy t ∧
+    Step policy pushFired (.controlReturned 1) [] t ∧ ¬ OperationReady t push [ordinary] := by
+  let t := { pushFired with controls := put pushFired.controls 1 ⟨4, 0, .interrupt, true⟩ }
+  have ret : Step policy pushFired (.controlReturned 1) [] t :=
+    .controlReturned pushFired 1 ⟨4, 0, .interrupt, false⟩ (by simp [pushFired, put]) rfl
+  refine ⟨t, .next (.next (.next push_accept push_plan) push_fire) ret, ret, ?_⟩
+  simp [OperationReady, push, t, pushFired, pushWaiting, entered, handed, updateCall, put, firstCall]
+
+/-- 予定中に対象自然終了。返却と対象終結を混同しない。 -/
+theorem natural_step : Step policy pushPlanned (.returned 0 .succeeded) [] natural :=
+  .returned pushPlanned 0 observedCall .succeeded .succeeded
+    (by simp [pushPlanned, pushWaiting, entered, handed, updateCall, put, observedCall]) rfl (by decide) ⟨rfl, rfl⟩
+
+/-- 未出力予定だけを取下げ、元入力/操作/既存制御試行を保持する。 -/
+theorem withdrawal_step : Step policy natural (.withdraw 4) [] withdrawn := by
+  exact .withdraw natural push 0 .interrupt { observedCall with ending := some (.returned .succeeded) }
+    (by simp [natural, finish, updateCall, pushPlanned, pushWaiting]) rfl (by simp [natural, finish, updateCall, pushPlanned, push])
+    (by simp [natural, finish, updateCall, put]) (by decide)
+
+/-- 取下げ後も既存条件で再評価できる。対象終結だけで送信義務にはしない。 -/
+theorem withdrawn_ready : CanSend policy withdrawn 1 [ordinary] ∧ OperationReady withdrawn push [ordinary] := by
+  have reachable := Reachable.next push_accept push_plan
+  refine ⟨⟨?_, by decide, rfl, ?_, ?_⟩, ?_⟩
+  · simp [withdrawn, natural, finish, pushPlanned, pushWaiting, entered, handed, issued,
+      busy, prioritized, controlled, waiting, sent, accepted, start, initial, updateCall, put]
+  · exact finish_no_active (reachable_serial reachable)
+      (show pushPlanned.calls 0 = some observedCall by simp [pushPlanned, pushWaiting, entered, handed, updateCall, put, observedCall]) rfl (.returned .succeeded) .succeeded
+  · simp [Selection, Eligible, IsMessage, Ahead, policy, withdrawn, natural, finish, updateCall,
+      pushPlanned, pushWaiting, entered, handed, issued, busy, prioritized, controlled,
+      waiting, ordinary, push, m1, m2, cancel]
+  · refine ⟨by simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting],
+      ⟨⟨0, rfl⟩, ordinary, by simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting, entered], rfl, ⟨⟨7, 0⟩, rfl⟩⟩, ?_⟩
+    exact ⟨0, { observedCall with ending := some (.returned .succeeded) }, ordinary, rfl,
+      by simp [withdrawn, natural, finish, updateCall, put], by decide,
+      by simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting, entered], rfl, ⟨⟨7, 0⟩, rfl⟩, by simp⟩
+
+/-- 非空の自然終了/取下げ/操作 send 経路。空由来や別入力への差替えはできない。 -/
+theorem natural_push_path : Reachable policy operationNext ∧
+    Step policy withdrawn (.sendFor 4 1 [ordinary]) [.send 1 [ordinary]] operationNext ∧
+    operationNext.calls 1 = some operationCall ∧ ordinary ∈ withdrawn.requests ∧
+    4 ∉ withdrawn.planned ∧ push ∈ withdrawn.requests := by
+  have send : Step policy withdrawn (.sendFor 4 1 [ordinary]) [.send 1 [ordinary]] operationNext :=
+    .sendFor withdrawn push 1 [ordinary] withdrawn_ready.1 withdrawn_ready.2
+  exact ⟨.next (.next (.next (.next push_accept push_plan) natural_step) withdrawal_step) send,
+    send, by simp [operationNext, updateCall, put],
+    by simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting, entered], by simp [withdrawn],
+    by simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting]⟩
+
+/-- 対象が終結した取下げ後には同じ要求の予定は復活しない。 -/
+theorem no_revival : ¬ ∃ t, Step policy withdrawn (.planControl 4) [] t := by
+  rintro ⟨t, step⟩
+  apply ended_no_replan (target := 0) (call := { observedCall with ending := some (.returned .succeeded) })
+    (by simp [withdrawn, natural, finish, updateCall, put]) (by decide) ?_ step
+  intro r held ref other kind body
+  simp [withdrawn, natural, finish, updateCall, pushPlanned, pushWaiting, entered, handed,
+    issued, busy, prioritized, controlled, waiting] at held
+  rcases held with rfl | rfl | rfl | rfl | rfl <;> simp_all [m1, m2, cancel, ordinary, push]
+
+/-- 操作 Message の handoff/報告にも A の保証をそのまま接続できる。 -/
+theorem operation_report : ∃ t, Reachable policy t ∧
+    Step policy t (.report 1 3) [.report 1 3] t ∧
+    ProvenanceGuarantees (view t) (view t) (.report 1 3) [.report 1 3] := by
+  let t := updateCall operationNext 1 { operationCall with issued := true, handed := true }
+  have handoff : Step policy operationNext (.handoff 1) [] t :=
+    .handoff operationNext 1 operationCall natural_push_path.2.2.1
+  have report : Step policy t (.report 1 3) [.report 1 3] t :=
+    .report t 1 { operationCall with issued := true, handed := true } ordinary
+      (by simp [t, updateCall, put]) rfl rfl (by simp [operationCall])
+  have reachable := Reachable.next natural_push_path.1 handoff
+  exact ⟨t, reachable, report, boundary_provenance reachable report⟩
+
+/-- interrupt 出力済みの場合は未返却のまま S2 へ進め、古い返却は S1 に残る。 -/
+theorem issued_push_late_return : ∃ s t, Reachable policy s ∧
+    Step policy s (.controlReturned 1) [] t ∧ Active t 1 ∧
+    t.controls 1 = some ⟨4, 0, .interrupt, true⟩ := by
+  let ended := finish pushFired 0 observedCall (.returned .succeeded) .succeeded
+  have finishStep : Step policy pushFired (.returned 0 .succeeded) [] ended :=
+    .returned pushFired 0 observedCall .succeeded .succeeded
+      (by simp [pushFired, pushWaiting, entered, handed, updateCall, put, observedCall]) rfl (by decide) ⟨rfl, rfl⟩
+  let s := updateCall ended 1 operationCall
+  have send : Step policy ended (.sendFor 4 1 [ordinary]) [.send 1 [ordinary]] s :=
+    .sendFor ended push 1 [ordinary] withdrawn_ready.1 withdrawn_ready.2
+  let t := { s with controls := put s.controls 1 ⟨4, 0, .interrupt, true⟩ }
+  exact ⟨s, t, .next (.next (.next (.next push_accept push_plan) push_fire) finishStep) send,
+    .controlReturned s 1 ⟨4, 0, .interrupt, false⟩ (by simp [s, ended, finish, updateCall, pushFired, put]) rfl,
+    ⟨operationCall, by simp [t, s, updateCall, put], rfl⟩, by simp [t, put]⟩
+
+/-- Esc には cancel の非空経路があるが、操作 send の原因にはならない。 -/
+theorem escape_path : Reachable policy escapeFired ∧
+    Step policy escapeWaiting (.planControl 5) [] escapePlanned ∧
+    Step policy escapePlanned (.control 2 5) [.control 2 5 0 .cancel] escapeFired ∧
+    (∀ batch, ¬ OperationReady escapeWaiting escape batch) := by
+  let s := { entered with requests := entered.requests ++ [escape] }
+  have accept : Step policy entered (.accept escape) [.accepted 5] s :=
+    .accept entered escape (by simp [entered, handed, issued, busy, prioritized, controlled,
+      waiting, updateCall, escape, ordinary, m1, m2, cancel]) ⟨0, rfl⟩
+  let t := { s with planned := [5] }
+  have plan : Step policy s (.planControl 5) [] t :=
+    .planControl s escape 0 .cancel (by simp [s]) ⟨0, rfl⟩ rfl (by decide)
+      (by simp [s, entered, handed, issued, busy, prioritized, controlled, waiting, sent, accepted, start, initial, updateCall])
+      ⟨observedCall, by simp [s, entered, handed, updateCall, put, observedCall], rfl⟩
+  let u := { s with controls := put s.controls 2 ⟨5, 0, .cancel, false⟩ }
+  have fire : Step policy t (.control 2 5) [.control 2 5 0 .cancel] u :=
+    .control t 2 escape 0 .cancel (by simp [t, s]) rfl
+      (by simp [t, s, entered, handed, issued, busy, updateCall, put, prioritized, controlled,
+        waiting, sent, accepted, start, initial])
+      ⟨observedCall, by simp [t, s, entered, handed, updateCall, put, observedCall], rfl⟩
+      ⟨0, rfl⟩ (Or.inr (by simp [t, escape]))
+  exact ⟨.next (.next (.next ordinary_path.1 accept) plan) fire, plan, fire, fun _ => escape_not_send rfl⟩
+
+/-- Esc 後も対象終結と他条件がそろえば、別要求から独立 send を出せる。 -/
+theorem escape_allows_independent : ∃ s t, Reachable policy t ∧
+    Step policy escapeFired (.returned 0 .succeeded) [] s ∧
+    Step policy s (.send 1 [ordinary]) [.send 1 [ordinary]] t := by
+  let s := finish escapeFired 0 observedCall (.returned .succeeded) .succeeded
+  have ended : Step policy escapeFired (.returned 0 .succeeded) [] s :=
+    .returned escapeFired 0 observedCall .succeeded .succeeded
+      (by simp [escapeFired, escapeWaiting, entered, handed, updateCall, put, observedCall]) rfl (by decide) ⟨rfl, rfl⟩
+  have ready : CanSend policy s 1 [ordinary] := by
+    refine ⟨?_, by decide, rfl, ?_, ?_⟩
+    · simp [s, finish, updateCall, put, escapeFired, escapeWaiting, entered, handed, issued,
+        busy, prioritized, controlled, waiting, sent, accepted, start, initial]
+    · exact finish_no_active (reachable_serial escape_path.1)
+        (show escapeFired.calls 0 = some observedCall by simp [escapeFired, escapeWaiting, entered, handed, updateCall, put, observedCall])
+        rfl (.returned .succeeded) .succeeded
+    · simp [Selection, Eligible, IsMessage, Ahead, policy, s, finish, updateCall, escapeFired,
+        escapeWaiting, entered, handed, issued, busy, prioritized, controlled, waiting,
+        escape, ordinary, m1, m2, cancel]
+  exact ⟨s, _, .next (.next escape_path.1 ended) (.send s 1 [ordinary] ready), ended, .send s 1 [ordinary] ready⟩
+
+/-- 通常入力由来の send も同じ入力を含み、選んだ操作を記録する。 -/
+theorem ordinary_send : ∃ t, Reachable policy t ∧
+    Step policy withdrawn (.sendFor 3 1 [ordinary]) [.send 1 [ordinary]] t ∧
+    (view t).operationOrigins 1 = some [3] := by
+  have ready : OperationReady withdrawn ordinary [ordinary] :=
+    ⟨natural_push_path.2.2.2.1, ⟨⟨7, 0⟩, rfl⟩, by simp [ordinary]⟩
+  have reach : Reachable policy withdrawn :=
+    .next (.next (.next push_accept push_plan) natural_step) withdrawal_step
+  exact ⟨_, .next reach (.sendFor withdrawn ordinary 1 [ordinary] withdrawn_ready.1 ready),
+    .sendFor withdrawn ordinary 1 [ordinary] withdrawn_ready.1 ready, by simp [view, updateCall, put, ordinary]⟩
+
+/-- push 対象入力の代わりに別受付だけを入れる operation Message は作れない。 -/
+theorem push_input_required : ¬ OperationReady withdrawn push [m1] := by
+  intro ready
+  obtain ⟨target, call, message, body, found, ended, held, ref, msg, member⟩ := push_guard ready rfl
+  have eq : message = m1 := by simpa using member
+  subst message; simp [m1] at ref
+
+/-- 独立 send は同じ入力でも空由来の別判断。push の由来消去 Step ではない。 -/
+theorem independent_same_input : ∃ t,
+    Step policy withdrawn (.send 1 [ordinary]) [.send 1 [ordinary]] t ∧
+    (view t).operationOrigins 1 = some [] := by
+  exact ⟨_, .send withdrawn 1 [ordinary] withdrawn_ready.1, by simp [view, updateCall, put]⟩
+
+/-- 人の選択は要求に記録するだけ。failed/停止は解除せず、新会話を作らない。 -/
+theorem human_choice : ∃ s t, Reachable policy s ∧ Step policy s (.accept choice) [.accepted 6] t ∧
+    choice ∈ t.requests ∧ t.previous = .failed ∧ t.stopped = true := by
+  let s := { initial .failed with stopped := true }
+  let t := { s with requests := [choice] }
+  exact ⟨s, t, .next (.initial .failed) (.resumeFailed (initial .failed)),
+    .accept s choice (by simp [s, initial]) trivial, by simp [t], rfl, rfl⟩
+
+/-- 同じ選択受付は未終結も勝手に閉じない。独立通知は send ガードを通らない。 -/
+theorem human_choice_active : ∃ s t, Reachable policy s ∧
+    Step policy handed .resumeFailed [.notifyHuman] s ∧
+    Step policy s (.accept choice) [.accepted 6] t ∧ Active t 0 ∧ t.stopped = true := by
+  let s := { handed with stopped := true }
+  let t := { s with requests := s.requests ++ [choice] }
+  exact ⟨s, t, .next busy_path (.resumeFailed handed), .resumeFailed handed,
+    .accept s choice (by simp [s, handed, issued, busy, prioritized, controlled, waiting,
+      updateCall, choice, m1, m2, cancel]) trivial, busy_boundary.2.2.1, rfl⟩
 
 end OperatorAgent.Harness.Queue.Example

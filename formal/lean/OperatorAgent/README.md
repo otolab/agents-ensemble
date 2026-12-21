@@ -56,8 +56,8 @@ R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しな�
 | occurrence の一回性、保持、古い制御返却 | 旧定理は保存。新受付の参照一意性・終結以後の二重反映禁止・要求保持・制御 frame を別に証明。Aでは個別試行の一回性・生成元と順序・元対象保持を追加証明。全旧定理の移設はしない |
 | `eventOrigin`／各 EarlierIssue・EarlierObservation、報告の実事実対応 | 旧資産を保存。Aの `report_lineage`／`control_lineage` は必要な新経路の生成元と順序を別に証明。`HandoffSupported` だけの主張から報告作用まで接続。旧全定理・実事実対応の全面移植ではない |
 | `serialAfterRestore`／`ConsistentRestore` | 旧条件付き定理を保存。新機械への復元・証拠供給の全面移植は次の区切り |
-| `ControlMatchesAt`／`targetRace`／`recheckAfterWithdrawal` | 旧説明用の性質・例を保存。対象意図の一般解釈・評価時点、自然終了後の未出力予定取下げ・押し出し再評価の新機械への移行は未完 |
-| `resumeFailureBoundary`／`stoppedUntilHumanChoice` | 旧性質を保存。新機械は失敗停止＋独立通知作用と停止保存まで。人の始め直し・回復操作は未移行 |
+| `ControlMatchesAt`／`targetRace`／`recheckAfterWithdrawal` | 旧説明用の性質・例を保存。Bで具体対象の未出力予定取下げ・保持・条件付き再評価を新機械に接続。一般意図/評価時点・実対象適合は未決/未検証 |
+| `resumeFailureBoundary`／`stoppedUntilHumanChoice` | 旧性質を保存。新機械で失敗停止＋独立通知、Bで人の選択受付/記録と旧状態非回復を接続。実新会話生成・回復は未接続 |
 
 #### A：根拠と報告・制御の生成元（#1312）
 
@@ -70,7 +70,20 @@ R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しな�
 
 モデル内で根拠が記録されたことと、**実際に引き渡されたこと**は別である。後者には実観測が同じ call/Batch の実事実に忠実である等の接続条件が必要で、この段階では採用も充足も証明していない。報告作用も配送・意味理解・処理完了を保証しない。
 
-Bに残すのは通常入力/Esc/押し出しの操作由来、対象messageとoperation Messageの対応、自然終了時の未出力予定取下げ/保持/再評価、人の始め直し選択の入口である。Aで「一要求一作用」「send由来はBatch内messageだけ」「全制御要求に必ず外部試行」等を仮定していない。全復元・一般selector・failed/hold回復・物理接続は未接続/未決のまま。
+#### B：代表操作の判断・作用・由来を同じ Step に接続（#1312）
+
+[着手合意](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7899601931)に基づく最小追加。`Request.operation` は不変な型付き印で、通常入力は既存 message、Esc/push は既存 control body を使う。push の印は対象入力の受付refだけを持ち、対象send/制御種別は body が正本。`WellFormed` が印/body/参照先入力の整合を確認する。未分類要求は全制御分類や固定 lifecycle に閉じ込めない。
+
+- **判断と由来**：独立 `send` と操作指定 `sendFor` を別の内部判断入力にした。両方が `CanSend` を通り、後者だけが選んだ要求の `OperationReady` も通る。成功した一つの Step が同じ Batch の send 作用と call を作り、`operationOrigins` を独立なら空、操作指定ならその操作の singleton に固定する（順序に意味なし）。任意由来列を渡す入口はない。`sendFor_atomic` と `operation_lineage` が判断/ガード/記録の生成元を結ぶ。`call_origin_retained`／`call_origin_across_path` は Batch/由来を保存する。入力包含だけで全独立sendをpush由来にせず、全原因の網羅・複数push合成は主張しない。
+- **通常入力**：`accept` が受付と有効な最優先印を同時に反映する（`ordinary_accept`）。別 `prioritize` 前の空隙はない。要求整理用の印は send でも消費しない（`send_keeps_priority`）。`Selection` の適格優先入力を落とさない制約と併用し、次 Batch だけに限定しない。全scheduler/進行中Batchの変更政策は未決。`control_not_ordinary` は通常入力を制御の生成元にしない。
+- **Esc/push**：`escape_not_send` はEscを操作sendの原因にしないが、別要求の独立sendは禁止しない。pushは対象callの存在/終結、保持された対象入力のBatch包含を明示条件にし、previous/停止/全未終結不在/優先/属性等も既存ガードで検査する。対象終結を `Policy.eligible` に隠さず、interrupt返却だけで送らない。
+- **予定と取下げ**：`State.planned` は未出力予定の要求refだけ。予定化も出力も同じ対象の `Active` が必要。出力時に予定印を消してfresh試行を記録する。終結後の `withdraw` は印だけを取り除き、`withdraw_frame` が入力/要求/call/由来/既出力試行の保存を示す。`ended_no_replan` と終結保存により同じ終結対象への再予定化を防ぐ。未終結対象への別fresh試行は一律永久禁止しない。送信条件の再評価可能性は送信義務ではない。
+- **人の選択と外形**：`restartChoice` の受付を同じ要求列に記録するだけで、previous/停止/未終結を解除しない。`OperationPermits`／`OperationGuarantees` と `boundary_operations` が選択操作・対象終結/入力包含・同一Step由来・受付優先・予定/取下げ・選択の非回復を独立外形へ接続する。独立通知は既存 `resumeFailed` のsendガード外作用を維持し、別物理経路/配送必達は示さない。
+- **指定例**：`ordinary_path`／`ordinary_send`、`escape_path`／`escape_allows_independent`、`interrupt_return_not_enough`、`natural_push_path`／`no_revival`、`push_input_required`、`operation_report`、`issued_push_late_return`、`independent_same_input`、`human_choice`／`human_choice_active`。追加受付ref3〜6、制御試行1/2で代表一操作の経路と禁止の対を照らす。網羅探索/実runtime再現ではない。
+
+Aの64定理名と旧経路を維持した。`batch_birth`／`batch_origin`／`report_lineage` の命題は、先行判断入力を `.send` だけから `.send` または `.sendFor` の `IsSendInput` へ拡張した。新しい作用出力入口を扱うための変更であり、同一受付→同一call/Batchのsend作用→同じhandoff→報告という順序は変えない。`operation_report` でもAの `boundary_provenance` を充足する。旧モデル資産は変更していない。
+
+一要求一作用、全send原因はBatch内messageだけ、全制御要求に必ず外部試行、全制御返却待ち、万能安全確認は追加しない。全復元・一般selector/評価時点・全更新表・failed/hold回復・実新会話生成は未接続/未決。モデル入力と実判断の一致、実作用の対象適合・観測相関・通知配送は別の未検証接続で、新External仮定は採用していない。
 
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
