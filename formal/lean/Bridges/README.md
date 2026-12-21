@@ -38,6 +38,8 @@ reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean
 
 停止状態の限定操作と operator 部分の保存は [`StoppedRecoveryActions.lean`](../Packages/operator-agent/formal/StoppedRecoveryActions.lean)、比較用の固定具体例と検査は [`Flow/StoppedRecoveryExamples.lean`](Flow/StoppedRecoveryExamples.lean)、観測と限定射影は [`Flow/StoppedRecovery.lean`](Flow/StoppedRecovery.lean) に分ける。公開 namespace と旧入口を維持し、固定観測による live 側からの射影経路を停止側の実回復や置換充足性とは扱わない。
 
+限定履歴と回復の比較は [`Flow/HistoryRecovery.lean`](Flow/HistoryRecovery.lean) に一体移設し、公開 namespace と[旧入口](HistoryRecovery.lean)を維持する。具体履歴・上部 Flow 語彙による抽象側の項・同一観測と対応否定は一つの比較として読む。固定 Transition での全履歴同値の否定は、別観測や runtime 全域の不可能性ではない。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。

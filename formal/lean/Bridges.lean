@@ -14,6 +14,7 @@ import «operator-agent».formal.StoppedRecoveryActions
 import Bridges.Flow.StoppedRecoveryExamples
 import Bridges.Flow.StoppedRecovery
 import Bridges.HistoryRecovery
+import Bridges.Flow.HistoryRecovery
 import Bridges.ThreadStorageChecks
 import Bridges.ObservationAudit
 import Bridges.Flow.ConcreteProjection
