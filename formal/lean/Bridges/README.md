@@ -32,6 +32,8 @@ operator dispatch の限定モデルと局所 Checks は [`Packages/operator-age
 
 Runner の reconnect 要求と Flow 観測を比べる限定射影は [`Flow/RecoveryProjection.lean`](Flow/RecoveryProjection.lean) に一体移設した。公開 namespace `Bridges.RecoveryProjection` と [旧 module](RecoveryProjection.lean) の import shim を維持する。停止を落とす指定観測の非持上げであり、実 reconnect の成功や runtime 全域を示さない。
 
+reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean`](Flow/ReconnectExploration.lean)、operator input の再開と別の hold 固定例は [`Flow/ReconnectRecoveryChecks.lean`](Flow/ReconnectRecoveryChecks.lean) に置く。公開 namespace `Bridges.ReconnectExploration` と旧2 module の import shim を維持する。固定列と非公平な witness は一般進行性や runtime 到達性を示さない。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
