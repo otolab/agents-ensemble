@@ -1,30 +1,68 @@
-# AgentModule：独立外形と内部Flowの局所対応
+# AgentModule：独立外形・内部実行接続・二環境の配線
 
-[OperatorAgent](../README.md) · [Issue #1330](https://github.com/otolab/agents-ensemble/issues/1330)
+[OperatorAgent](../README.md) · [Coreの配線](../Core/README.md) · [Issue #1330](https://github.com/otolab/agents-ensemble/issues/1330)
 
-Module外形と、それを成立させるHarness内部Flowを分ける上部記述です。AgentModuleとAgentHarnessを二重wrapperにはしません。この記述は、Module全外形や二環境の接続の完成ではなく、受付・保持・非重複・意図適合の対象部分です。
+AgentModuleの外形と、それを成立させるHarness内部Flowを分ける上部記述です。ModuleとHarnessは二重wrapperではありません。対象は**局所安全性と稼働中の意味的実行接続・二環境の接続**です。開始／resumeと公開結果粒度は未採用であり、Module全外形・Issue全体の完成ではありません。
 
 | ファイル | 内容 |
 |---|---|
-| [Interface.lean](Interface.lean) | Flowに依存しない観測・局所保証・未終結の不変条件。既存の共有語彙だけをimport |
-| [Flow.lean](Flow.lean) | 既存Queueと到達性、モデル内実行記録、元意図の受付・確認・具体対象での制御発行 |
-| [Refinement.lean](Refinement.lean) | Queueの既存証明と内部記録から局所保証を導く。実行の知識保存・再実行禁止 |
-| [Example.lean](Example.lean) | 同じFlow上の受付・準備・実行・意図受付・確認・制御・正常終結。異なる対象の代用禁止、終結後の古い対象の発行禁止 |
+| [Interface.lean](Interface.lean) | Flowに依存しない局所外形。受付・保持・非重複・意図適合 |
+| [Flow.lean](Flow.lean) / [Refinement.lean](Refinement.lean) | 既存Queueと意図の確認・発行・実行記録、その局所外形への具体充足 |
+| [Example.lean](Example.lean) | 制御まで含む非空経路。不適合対象・終結済み対象の発行禁止 |
+| [Runtime.lean](Runtime.lean) | 同じcallのQueue実発行とAgentSession操作、完了記録、返却・handoffの接続 |
+| [RuntimeProperties.lean](RuntimeProperties.lean) | 局所外形へのstep/stutter対応、実prompt非重複、発行・完了・返却の生成元、最終応答の帰属、会話識別の保存 |
+| [RuntimeExample.lean](RuntimeExample.lean) | 受付から入力確定・実prompt・正常終結までの非空経路と、未記録返却の拒否・rejectからunknown返却・利用条件違反による停止経路 |
+| [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
+| [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
+| [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
 
-## 示した保証と根拠
+## 局所外形の保証
 
-- `Flow.satisfies`は、`Interface.Invariant`と`LocalGuarantees`への具体充足です。Queueの到達性から未終結の非重複・failed時の未終結不在を、既存の`boundary_step`・`boundary_provenance`等から受付保持・send出力条件・包含・unknown反映を導きます。外形にQueue.Inputや内部Stateを埋め込んでいません。
-- `prepared`は作用出力の相関であり、モデル内実発行・引渡しとは別です。実行遷移は既知の未終結callを指定し、`executions`を更新します。`execution_correlated`と`no_reexecution`はこのモデル内事象の相関と同じcallの再実行禁止を示します。実I/Oのexactly-once保証ではありません。
-- 意図を受付した後、具体的な意味適合を確認した証拠を内部に保持し、その証拠を制御発行に使います。一般の`LocalGuarantees`全体を前提にするのではなく、`control_matches`は確認で得た適合と同じQueue制御遷移から導きます。固定した`Interpretation.evaluation`は各意図受付に対応する状況を表し、一般の評価時点政策や実状況への忠実性を証明するものではありません。
-- 保持の外形保証は、後続でも保持するか、引渡し根拠を持つcallとの包含があることです。内部の要求列が単調であることを、公開APIの無期限の全履歴保持要求にはしていません。
+`Flow.satisfies`は未終結不変条件と`LocalGuarantees`への具体充足です。Queueの到達性・`boundary_step`・`boundary_provenance`等から受付保持・send条件・包含・unknown反映を導きます。外形にQueue.Inputや内部Stateは埋め込んでいません。保持は「保持継続、または引渡し根拠を持つcallへの包含」であり、内部要求列の単調性を公開APIの無期限の全履歴保持要求にはしません。
 
-`Example.control_path`と`normal_ending`は、同じ内部Flow上の非空な有限経路です。例専用の既存Policyと、明示対象0・評価状況7という具体的な解釈を使います。`wrong_target_forbidden`は同じ元意図をcall1で代用できないこと、`stale_after_normal`は正常終結後の古いcall0へ新たな制御を発行できないことを示します。網羅探索・実runtime再現ではありません。
+元意図を受け、具体化・意味適合を確認した証拠を内部に保持し、発行はその証拠を使います。`control_matches`は保証全体を仮定せず、その確認と同じQueue制御から導きます。固定した`Interpretation.evaluation`だけで実表示・実状況への忠実性や一般の評価時点政策を示したとはしません。
 
-## 対象外・未接続
+`Example.control_path`・`normal_ending`は非空な同じFlowの経路です。`wrong_target_forbidden`・`stale_after_normal`は別対象への代用と古い終結対象への新たな発行を禁止します。解釈・投入規則は例専用で、網羅探索ではありません。
 
-- 開始／resumeの公開要求と、call単位の本文応答・包含要求への結果提供は、この局所外形に含めていません。未採用案を完成仕様にするものではありません。
-- External Agentの`PromptSpec`等と、内部の実行・返却・応答事象の対応は未接続です。現在のQueue由来の返却・handoffは相関済み論理入力であり、生観測の忠実性や実行事象からの生成まで示していません。Module利用条件とAgentUseの導出も対象外です。
-- 元意図と実際の表示・評価状況の忠実対応、一般selector・参照寿命・回復政策、実Agentの適合は未検証です。
-- 二会話履歴とThreadによる明示伝達、Conductor／kind付きWorkerとOperator／Assistantの親配線は、この局所充足からは導けません。
+## External契約との対応：どこまで閉じたか
 
-検証結果・対象head・人の判断はIssueに記録します。既存Harness、下部、中間、製品TypeScriptは変更していません。
+`Runtime`は、既存Flowをそのまま生観測の入口にはせず、意味的実行を接続した対象モデルです。
+
+1. `invoke`が同じQueue callのBatch・入力・前列・利用宣言を保持し、Queueのissuedと同じinstanceのAgentSession.sendを共に進めます。`invoke_session`はそのsendが有効であることを導きます。
+2. `progress`が同じsessionの非終端操作を通し、`settle`だけがfinish／reject／abortの後状態からPromptAttemptを作ります。終端後のidleは`terminal_idle`で既存AgentSession.stepから導き、環境に再要求しません。
+3. その**同じ記録**の所属に既存`AdoptedAgentContract.prompt`を適用します。`provided`は独立に受けた値のままで、actualFinalと同じ値に定義して逃げません。`receipt_response`は`observesFinal`と`finalGenerated`から応答の帰属を導きます。
+4. 返却は同じcallの完了台帳を、handoffはその台帳の正常成功と同じBatchを必要とします。`returned_from_completion`・`completion_has_invocation`は空台帳から、経路中の同じcall／Batchのsession sendと終端操作へ生成元を遡ります。`completion_history`は発行前・終端後の同じ列と選択を既存`PromptHistorySpec`へ接続します。無関係なraw通知を直接returned/handoffへ渡す構成子はありません。
+5. `step_refines`と`step_guarantees`は、意味的接続の一段が局所Flowの一段かstutterへ写り、局所保証を保つことを示します。
+
+**前提の種類**：AgentSessionの既存の理想操作と、指定記録集合に対する既存の採用Agent契約を使います。実providerやログreducerの適合は使っていません。`SessionRecords`自体が実記録の所属・フィールドの忠実性を未接続としているため、実観測からこの意味的操作への一般的対応は未証明です。名前だけのFaithful述語や新しいExternal公理では埋めていません。
+
+入力は発行時に用いた純粋関数`encode : Batch → Nat`から作り、同じcallへの対応を保持します。一般の符号化が実内容を欠落なく表すこと、自然文の意味や属性の忠実な変換は未証明です。この相関を、全Batchの意味上の処理成功・物理保存・実I/Oのexactly-onceへ拡張しません。
+
+`RuntimeExample.unknown_path`は同じ発行から入力確定後のrejectを経てunknownを返す別経路です。`unknown_is_not_pending`は実prompt決着後にもQueue返却反映前の未終結が残ることと、unknown返却済みでは未終結が消えprevious=failedとなることを区別します。全rejectの公開分類政策ではありません。
+
+## AgentUse：内部で導いたことと未接続
+
+- `send_has_no_prompt`：Queueが新たなsendを許すなら、このinstanceの実行中promptはありません。
+- `execute_has_no_prompt`・`issued_serial`：Queue未終結の直列性と、同じcallの実行記録・再実行禁止から、新たな実prompt発行前に他の実promptがないことを導きます。`AgentUse.valid`やserialPrompt=trueを前提にはしません。Optionを一個置いただけでなく、Queueのガードとの対応を示しています。
+- `UseRemainder`は、managedExtensions・sameLog・listenerSafe・persistentSessionの**まだ内部確保を示していない四宣言**です。全てをModule利用者へ渡す公開条件でも、全てが本質的に外部責務という裁定でもありません。extension／listenerの内部管理、session manager・writer・branchへの環境協力、永続session選択の分担は未接続です。
+- `valid_requires_annotation`は既存Bool宣言の境界を露出するだけです。既存AgentUseにはBoolと実行履歴の意味的な橋がありません。行動上の非重複を導いたことと、実利用宣言の供給が正しいことを合わせた**完全なAgentUse.validの導出はまだ主張しません**。
+
+`RuntimeExample.normal_path`はvalidな宣言を持つ正常例です。ただし、そのBool値を一般の内部確保の根拠にはしません。別の`annotation_gap`はserialPromptの宣言がfalseでも行動上の直列性が成立する対を示し、この橋が未接続であることを明示します。不正宣言のまま実providerを利用してよいという意味ではありません。`failure_path`・`stopped_no_issue`は残り条件の破れを検出して新発行を止める別経路です。停止しても既存promptや履歴は消さず、終結を捏造しません。違反時の必ずの停止、自動検出の実装や一般の回復政策は保証しません。
+
+## 二環境と履歴非共有
+
+`Connection.State.agents`は同じRuntimeモデルの二つの別instanceです。`Connection.step_guarantees`は、局所操作が他方の履歴・Moduleを変えず、媒体操作・通知・内容観測・提示がprompt実行や受付を暗黙に起こさないことを示します。`acceptance_is_not_prompt`は明示提示した同じ要求の受付も、まだprompt実行ではないことを示します。
+
+`selection_preserved`・`distinct_selections`は、初期に別のsession／branch選択を持つ二会話が、稼働中の有限経路でも別のままであることを示します。履歴の値が一致しないという要求ではありません。明示提示によって同じ情報を渡すことは許し、provider全域の物理的非共有や停止／resume越しの独立性は示しません。
+
+- **Conductor↔kind付きWorker**：`Peer.step_guarantees`・`Peer.satisfies`が独立した親外形の接続保証を満たします。依頼観測の元はConductor Moduleが保持した要求、応答観測の元は同じWorker callの完了記録です。`Peer.Example.request_reply_path`は観測→提示→受付→実prompt終結→相手による応答観測を実際につなぎ、`no_fabricated_reply`が未記録の返答を禁止します。返信観測はConductorの履歴や次promptへ自動投入されません。
+- **Operator→Thread→Assistant**：[Core](../Core/README.md)に独立親外形と配線を置きます。同じRuntimeモデルとThreadの既存Untimed契約から、追記・内容観測・提示・受付・実行をつなぎます。通知なしの観測経路もあり、通知先行を唯一の必須順序にしません。
+
+## 残る未接続・未決
+
+- 開始／resumeの公開要求・結果・拒否、およびModuleの公開結果粒度は未採用です。内部の発行台帳・最終応答の帰属・相手観測は、その政策の採用ではありません。
+- 実呼出し・観測と意味的なAgentSession操作／記録集合への対応、実作用の実行回数、provider適合、一般の入力変換・表示／評価状況の忠実性。
+- Module公開利用条件と内部／環境の責任分担の完成、AgentUse宣言の正当な供給。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
+- 新モデルの公開再開・履歴復元、一般selector・参照寿命・全回復政策、通知の配送や提示・受付・応答の必達。旧保証は削除していません。
+
+検証結果・固定head・人の判断はIssueを正本として記録します。既存Harness、下部、中間、Bridges、製品TypeScriptは変更していません。

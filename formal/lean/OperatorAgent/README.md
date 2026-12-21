@@ -4,9 +4,11 @@
 
 人の入口と、二つの独立会話・共有スレッドを持つ本体を扱います。共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。
 
-### AgentModuleの局所外形と内部Flow（#1330）
+### AgentModuleの独立外形・意味的実行接続・二会話（#1330）
 
-[AgentModule](AgentModule/README.md)に、Flowから独立した受付・保持・非重複・意図適合の局所外形、既存Queueを使う内部Flow、その具体充足と正常／境界例があります。開始／resumeの公開要求、本文応答の結果粒度、External Agent契約との対応、二環境の親配線はこの局所充足の対象外です。
+[AgentModule](AgentModule/README.md)に、Flowから独立した受付・保持・非重複・意図適合の局所外形と具体充足、同じcallのAgentSession操作・既存PromptSpecへ結ぶ内部接続、Conductor／kind付きWorkerの配線・非空例があります。[Core](Core/README.md)には独立した親の対象外形と、同じModuleモデルの別instanceを共有Threadへつなぐ具体配線・非空例があります。局所操作による他会話の非変更、明示的な内容観測・提示・受付、初期の別会話識別の保持をモデル内で証明しています。
+
+開始／resumeの公開要求と結果粒度は未採用です。実観測と意味的操作への対応、Module公開利用条件とAgentUse全条件の内部／環境分担、実providerの履歴非共有・実装適合は未接続であり、Issue全体の完成ではありません。従来の骨組みや集約import自体を、これらの接続証明にはしていません。
 
 ### operator-agent の最上部：構造の骨組み（#1277）
 
@@ -16,8 +18,8 @@
 |---|---|
 | [`OperatorAgent/Interface.lean`](Interface.lean) | システムの独立した最上部外形の置き場 |
 | [`OperatorAgent/Entry/Human.lean`](Entry/Human.lean) | 人の起動・対話・明示操作の入口の置き場 |
-| [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 本体の独立した外形の置き場 |
-| [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 二 instance・役割別接続・共有媒体・外部相手の置き場 |
+| [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 旧骨組みと、二会話・共有媒体の独立した稼働中対象外形 |
+| [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 旧Componentsの保存と、Module二instance・Threadの対象配線・充足証明。[範囲](Core/README.md) |
 | [`OperatorAgent/Harness/Interface.lean`](Harness/Interface.lean) | 一会話の受付・送信・引渡し根拠と、意図の保持・制御の対象相関を表す部分外形。対象解釈などは未形式化 |
 | [`OperatorAgent/Harness/Example.lean`](Harness/Example.lean) | 旧部分外形の有限例を保存。新 Machine の証明ではない |
 | [`OperatorAgent/Harness/Vocabulary.lean`](Harness/Vocabulary.lean) | 内部状態に依存しない境界語彙。旧三状態等もここに抽出 |
@@ -131,4 +133,4 @@ Queue は具体 ref 以後の局所外形・機械であり、これを最上部
 
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
-既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。
+従来の骨組みにあるExternalのimport自体は仮定の参照であり、実物との接続を意味しない。#1330の意味的実行接続・二会話配線の対象証明は[AgentModule](AgentModule/README.md)と[Core](Core/README.md)で区別する。外部からの実観測供給と実providerでの二会話の独立性は、引き続き未検証である。
