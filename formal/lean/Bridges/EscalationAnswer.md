@@ -2,11 +2,55 @@
 
 [対応表](../BRIDGE.md) · [下部](../Packages/core/src/escalation/Contract.lean) · [局所検査](../Packages/core/src/escalation/ContractChecks.lean) · [Issue #1311](https://github.com/otolab/agents-ensemble/issues/1311)
 
-> **後続見直し中:** 以下は旧下部 `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` に
-> 対する記録であり、Lean の定義名・モデル化範囲・有限照合を現行下部の説明として
-> 読まない。現行下部は入力・結果の制約と条件付きの約束を分け、具体的な意味関係を
-> 未記述とする。旧観測・人の判断・設計上の問いは残す。対応表の更新と新しい
-> TS 照合は後続の別変更で行う。
+## 現行下部と照合の範囲
+
+対象は `packages/core/src/escalation/index.ts` が再 export する二関数。Lean は
+回答・選択肢と戻り値に課す関係を記述し、回答から戻り値を計算する評価器ではない。
+製品コードと元 TS テストは変更していない。
+
+| TS のファイル | 関数 | Lean の定義 | 根拠と未記述 |
+|---|---|---|---|
+| `packages/core/src/escalation/yes-no-assent.ts` | `parseChoiceSelection` | `selectedIdInChoices`、`noSelectionForEmptyChoices`、`choiceBoundary` | `docs/operator-input.md` の候補への一意解決に基づく直接制約。ID 所属は位置の一意性ではなく、空候補は意味解釈の検証ではない |
+| 同上 | `parseChoiceSelection` | `uniquelyResolves`、`ambiguousLabel`、`ambiguousIds`、`choiceMeaning` | 同文書の選択・非選択と元テストの曖昧 label / normalized ID の description。具体入力と未記述の解決・一致関係の対応、方式間競合は未確立 |
+| 同上 | `parseYesNoAssent` | `Assent`、`assentMeaning` | 同文書と docstring の判定不能を否定にしない約束。何が判定不能か、具体的な語彙・語形は未記述 |
+
+`choiceMeaning` は一意解決なら選択、一意解決がなければ非選択、曖昧 label / ID
+なら非選択を条件付きで述べる。解決・一致・判定不能は結果から推測せず、前提の
+整合性も仮定しない。条件が重なって結論が競合する場合は未裁定である。
+条件付きの式が書けることと具体入力で前提を確認できることは別である。
+
+### 直接制約の有限照合
+
+`packages/core/src/escalation/choice-boundary-relation.test.ts` は、公開 export の
+`parseChoiceSelection` について、密な配列を使う **12 入力**（空候補3件を含む）で
+実際の結果が候補 ID 内または非選択か、空候補なら非選択かをそれぞれ検査し、
+12件とも成功した。結果の具体値を契約の期待表としては使わない。別の **1 テスト**は
+仮の候補外 ID と空候補での選択を局所 TS 関係が拒否すること等を確かめる。
+これらの仮の結果は製品の観測ではない。
+
+`ContractChecks.lean` の `#guard` はモデル内で、仮の候補外 ID と空候補での選択を
+各関係および合成関係が拒否することを確かめる。TS 側の二関係との対応はコードの
+**静的な並記とレビュー**であり、Lean を呼ぶ自動差分ではない。選択 ID が候補内という
+制約から、空候補なら非選択は定義上従うので、二つを独立の保証として数えない
+（この含意の一般定理は証明していない）。候補内 ID であれば誤った候補でもこの制約を
+通りうる。重複 label、語彙、方式間競合や yes/no の意味を照合したことにはならない。
+
+具体入力で `resolves` 等の前提が成り立つかは今回確立していないため、Keep、A/a、
+番号等の元テスト例を新しい意味上の約束との一致として数えない。元作者の具体例や
+旧 TS 観測はそのまま有意な記録として残る。これは一般に意図の照合が不可能という
+結論ではなく、今回の根拠と表現で確認できた範囲の限界である。
+
+旧 `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` の **36 guard** は
+[局所検査の移行表](../Packages/core/src/escalation/ContractChecks.lean) に個別記録。
+21件は TS 観測、11件は TS 観測かつ新しい所属制約に対応しうる部分、4件は新記述で
+旧 Lean の問いを評価できない例。11件も具体的選択の正当性の照合ではない。
+旧計算モデルは履歴に残し、第二の下部としては残していない。
+
+## 旧モデルの有限観測と設計上の問い
+
+以下は旧下部 `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` に対する記録であり、
+Lean の定義名・モデル化範囲・有限照合を現行下部の説明として読まない。
+旧観測、人の判断、未裁定の設計上の問いは履歴として保持する。
 
 `packages/core/src/escalation/index.ts` の `parseYesNoAssent` と
 `parseChoiceSelection` を対象とする。旧下部は、テスト先行版を出発点とし、
@@ -15,7 +59,7 @@
 （[進め方の記録](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863529653)）。
 上部外形への対応・置き換えは未接続であり、ここに中間の結論や証明はない。
 
-## 検討すべき事柄
+### 検討すべき事柄（旧モデルの観測）
 
 | 論点 | 今回の現行観測と下部 | 設計上の問い（未裁定） |
 |---|---|---|
@@ -28,14 +72,14 @@
 根拠テストは `packages/core/src/escalation/yes-no-assent-test-first-differences.test.ts`
 の `observed behavior for test-first differences` と、
 `yes-no-assent-contract-alignment.test.ts` の `choice priority and number` /
-`observed behavior requiring design review`。対応する有限例を `ContractChecks.lean`
-に並べる。版1bの期待を付けた12例が TS 上で意図的に失敗した段階は
+`observed behavior requiring design review`。旧版の `ContractChecks.lean` に対応する
+有限例を並べた。現行の同ファイルはその個別移行記録である。版1bの期待を付けた12例が TS 上で意図的に失敗した段階は
 `58db1af5`、現行挙動に期待を更新した段階は `c0ffb7fc`。
 [入力・旧期待・実際の結果](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7863544954)
 を参照。テストは戻り値を確認するもので、分岐到達やテストの有効性全般、
 実装とモデルの全域一致を示さない。
 
-## 範囲と未接続
+### 旧モデルの範囲と未接続
 
 [inq-3 の方針](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7864590445)
 は、今は受入範囲を厳密に閉じず「少なくともこれは受け付ける」とするもの。以下は
