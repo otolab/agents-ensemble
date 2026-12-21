@@ -8,7 +8,7 @@
 
 | 役割 | 現行の置き場 |
 |---|---|
-| 正規遷移・hold・inbox gate / budget | `Packages/core/src/conductor/transition-core/formal/Send.lean`、`Hold.lean`、`InboxBudget.lean` |
+| 正規遷移・hold・inbox gate / budget | `Packages/core/formal/conductor/transition-core/Send.lean`、`Hold.lean`、`InboxBudget.lean` |
 | 正規受理後の部分 history / seen ID と局所 allocator 候補 | 同 `History.lean`、`AttemptAllocator.lean`。受理は外側 gate 成功後に同じ内側分岐の typed receipt から記録する。ID の再使用を新たに拒否しない |
 | 停止・recovery の局所定理と正規 gate 固定例 | 同 `Shutdown.lean`、`Recovery.lean`、`GateTraceChecks.lean` と各 `Checks` |
 | Flow 比較・古い snapshot の純粋候補 | `Bridges/ConductorComparison.lean`、`ConductorRestoreComparison.lean`、`ConductorRestoreCandidates.lean` と比較用 checks。caller が与える比較値であり正規 state の複製や復元ではない |
@@ -32,7 +32,7 @@
 | shutdown / clock（inq17） | mode 付き要求と停止観測を別入力とし、mode なし旧 shutdown / clock を退役。action は停止完了ではない |
 | discard / 残存 recovery | 正規 discard 要求と matching 結果を分け、旧 item 直接変更・最後の旧 confirmation / reconnect / availability writer を退役。省略 ID から実 ID を作らない |
 
-旧名・各保証の喪失、限定された代替と隔離再現は [旧宣言索引](../historical/ConductorCoreOriginal1127.md) と [歴史資料一覧](../README.md#歴史資料historical) を参照。詳細な進行順・当時の公理差・旧案は [段階別の歴史記録](../historical/ConductorCoreStages1127.md) に置く。そこにある過去時点の「保持」「現行」は今の保証ではない。
+旧名・各保証の喪失、限定された代替と隔離再現は [旧宣言索引](../historical/ConductorCoreOriginal1127.md) と [歴史資料一覧](../historical/README.md) を参照。詳細な進行順・当時の公理差・旧案は [段階別の歴史記録](../historical/ConductorCoreStages1127.md) に置く。そこにある過去時点の「保持」「現行」は今の保証ではない。
 
 ## 未代替と未接続
 

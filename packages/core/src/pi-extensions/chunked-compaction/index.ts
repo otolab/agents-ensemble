@@ -6,7 +6,7 @@ import {
   type SessionBeforeCompactEvent,
 } from '@earendil-works/pi-coding-agent';
 import { estimateTextTokens } from '../../token-estimation.js';
-import type { CompactionStageMaxTokens } from '../../config/types.js';
+import { MIN_TOOL_RESULT_TRUNCATE_TOKENS, type CompactionStageMaxTokens } from '../../config/types.js';
 import type { ConductorCompactionEvent } from '../../conductor/conductor-agent.js';
 import { buildCompactionForkContext } from './fork-context.js';
 import { assertCompactionBranch, buildWorkStateScope, WorkStateScopeError } from './scope.js';
@@ -15,6 +15,7 @@ import { CompactionStageError, runCompactionStateUpdate } from './state-update.j
 import { runCompactionSessionStage } from './session-stage.js';
 import { disposeCompactionBranchSession } from './branch-session.js';
 import { selectWorkReferences, formatWorkReferences } from './work-units.js';
+import { CompactionInputBudgetError, INPUT_OMISSION_NOTICE } from './input-policy.js';
 
 export interface ChunkedCompactionFailureState {
   errorMessage?: string;
@@ -35,8 +36,12 @@ export function createForkedWorkStateCompactionExtension(options: {
   failureState?: ChunkedCompactionFailureState;
   stageMaxTokens?: CompactionStageMaxTokens;
   maxWorkReferences?: number;
+  toolResultTruncateTokens?: number;
   historyToolsAvailable?: boolean;
 }): ExtensionFactory {
+  if (options.toolResultTruncateTokens !== undefined && (!Number.isSafeInteger(options.toolResultTruncateTokens) || options.toolResultTruncateTokens < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
+    throw new Error(`toolResultTruncateTokens must be a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}`);
+  }
   const stageMaxTokens = {
     topics: options.stageMaxTokens?.topics ?? WORK_STATE_STAGE_MAX_TOKENS.topics,
     continuation: options.stageMaxTokens?.continuation ?? WORK_STATE_STAGE_MAX_TOKENS.continuation,
@@ -66,6 +71,7 @@ export function createForkedWorkStateCompactionExtension(options: {
         assertCompactionBranch(session, branch);
         const branchSession = await options.createSession(branch, leafId);
         let result: Awaited<ReturnType<typeof runCompactionStateUpdate>>;
+        let inputOmitted = false;
         try {
           result = await runCompactionStateUpdate({
             prefix: fork.prefix, model: fork.model, stream: session.agent.streamFunction,
@@ -81,6 +87,8 @@ export function createForkedWorkStateCompactionExtension(options: {
             },
             runStage: ({ prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions }) => runCompactionSessionStage({
               session: branchSession, prompt, followUps, onStreamInvoked, onContextExhausted, options: stageOptions,
+              toolResultTruncateTokens: options.toolResultTruncateTokens,
+              onInputOmitted: () => { inputOmitted = true; },
               selection: { originalPrefix: fork.prefix, firstKeptMessageIndex: scope.firstKeptMessageIndex, region: 'before-cut' },
             }),
             onStage: diagnostic => {
@@ -105,7 +113,7 @@ export function createForkedWorkStateCompactionExtension(options: {
               ? ` Call list_work_units, then selectively read relevant work with read_session_range using the snapshotId and workUnitStartEntryId. Follow the returned cursors as needed.${latestUserBeforeCut ? ` For unindexed history, the latest visible user entry before the cut is ${latestUserBeforeCut}; it may not be the current request. To inspect it, use read_session_range with both startEntryId and endEntryId set to that ID.` : ''}`
               : ' Ask the operator to help recover the relevant original session records before proceeding.')
           : '';
-        const summary = result.summary + recovery + '\n\n### Files' + formatFileOperationDetails(readFiles, modifiedFiles);
+        const summary = result.summary + (inputOmitted ? `\n\n${INPUT_OMISSION_NOTICE}` : '') + recovery + '\n\n### Files' + formatFileOperationDetails(readFiles, modifiedFiles);
         const usage = result.usages.reduce<Usage | undefined>((total, item) => combineUsage(total, item), undefined);
         pending = { summary, workReferences: { outcome: references.outcome, count: references.entries.length } };
         if (options.failureState) delete options.failureState.errorMessage;
@@ -115,7 +123,7 @@ export function createForkedWorkStateCompactionExtension(options: {
         return { compaction: { summary, firstKeptEntryId, tokensBefore: preparation.tokensBefore, ...(usage ? { usage } : {}), details: { readFiles, modifiedFiles } } };
       } catch (error) {
         if (!event.signal.aborted && options.failureState) {
-          options.failureState.errorMessage = error instanceof CompactionStageError || error instanceof WorkStateScopeError ? error.message : 'Work-state compaction preparation failed.';
+          options.failureState.errorMessage = error instanceof CompactionStageError || error instanceof WorkStateScopeError || error instanceof CompactionInputBudgetError ? error.message : 'Work-state compaction preparation failed.';
         }
         return { cancel: true };
       }

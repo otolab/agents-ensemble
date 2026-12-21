@@ -10,7 +10,7 @@ agents:
 workers:
   - name: assistant
     kind: assistant
-    modelTag: default
+    modelTag: low
 
 materials:
   - id: team-common

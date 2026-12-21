@@ -3,6 +3,7 @@ import {
   type BuiltinAcpPresetId,
 } from '../acp/resolve-acp-spawn.js';
 import type { WorkerWorktreeMode } from '../worktree/worktree.js';
+import { MIN_TOOL_RESULT_TRUNCATE_TOKENS } from './types.js';
 import type {
   ConductorBackend,
   AcpModelCatalogLayerEntry,
@@ -162,11 +163,16 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
     const rawCompaction = readObject(obj.compaction);
     if (!rawCompaction) throw new Error('conductor.pi.compaction must be an object');
     if (rawCompaction.chunkTokens !== undefined) throw new Error('conductor.pi.compaction.chunkTokens was removed');
+    if (rawCompaction.mode !== undefined) throw new Error('conductor.pi.compaction.mode is not supported; no public mode switch is available.');
     const enabled = readBoolean(rawCompaction.enabled);
     if (rawCompaction.enabled !== undefined && enabled === undefined) {
       throw new Error('conductor.pi.compaction.enabled must be a boolean');
     }
     const model = parseModel(rawCompaction.model, 'conductor.pi.compaction.model');
+    const toolResultTruncateTokens = rawCompaction.toolResultTruncateTokens;
+    if (toolResultTruncateTokens !== undefined && (typeof toolResultTruncateTokens !== 'number' || !Number.isSafeInteger(toolResultTruncateTokens) || toolResultTruncateTokens < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
+      throw new Error(`conductor.pi.compaction.toolResultTruncateTokens must be a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}`);
+    }
     const maxWorkReferences = rawCompaction.maxWorkReferences;
     if (maxWorkReferences !== undefined && (typeof maxWorkReferences !== 'number' || !Number.isSafeInteger(maxWorkReferences) || maxWorkReferences < 0)) {
       throw new Error('conductor.pi.compaction.maxWorkReferences must be a non-negative safe integer');
@@ -201,7 +207,7 @@ function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undef
         thresholds[key] = value;
       }
     }
-    compaction = { ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}), ...(thresholds !== undefined ? { thresholds } : {}) };
+    compaction = { ...(toolResultTruncateTokens !== undefined ? { toolResultTruncateTokens } : {}), ...(enabled !== undefined ? { enabled } : {}), ...(model !== undefined ? { model } : {}), ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}), ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}), ...(thresholds !== undefined ? { thresholds } : {}) };
   }
   if (agentDir === undefined && projectDir === undefined && extraction === undefined && compaction === undefined) return undefined;
   return {

@@ -2,7 +2,7 @@
 
 > 契約ベースの三層の**下部**を置く。考え方は [方法論の本体](../../../docs/contract-layers.md)、置き場の判断は [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)、命名とビルドは [作業規約](../CONVENTIONS.md) を正とする。
 
-通常、下部はソースモジュールごとに 1 つある。ここのディレクトリ構造は、リポジトリの `packages/` と同じである。#1207 は人の了承を得た新規設計の例外であり、対応するソース export はまだない。`packages/xxx/src/yyy/index.ts` に対する下部は、`xxx/src/yyy/` の下に置く。
+通常、下部の主モデルはソースモジュールごとに 1 つあり、本体のディレクトリ構造はリポジトリの `packages/` に対応する。補助ファイルは各パッケージの `formal/` に置く（[作業規約](../CONVENTIONS.md)）。#1207 は人の了承を得た新規設計の例外であり、対応するソース export はまだない。`packages/xxx/src/yyy/index.ts` に対する主モデルは、`xxx/src/yyy/` の下に置く。
 
 ソースの側には、下部があることを示す印はない。**下の表にあるソースを変えるときは、対応する下部を確かめる。** 新規設計の仮の責務パスは、対応するソースがまだないことを別途明記する。
 
@@ -12,10 +12,24 @@
 |---|---|---|
 | 対応 export なし（#1207 の新規設計。TS 配置は未決） | [`core/src/agent-harness/`](core/src/agent-harness/) | `Contract.lean`、`ContractChecks.lean`。`stepHarness` は Agent 進行と別寿命の試行・初回結果をつなぐ。仮の責務 path であり、実装との一致は未検証 |
 | 実装前の仮の責務パス（ソースなし、将来の TS 配置は未決） | [`operator-agent/src/thread-storage/`](operator-agent/src/thread-storage/) | `Contract.lean`、`RunningRead.lean`、`OrderedWrites.lean`、`ContractChecks.lean` |
-| [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`、`formal/Base.lean`、`formal/Hold.lean`、`formal/InboxBudget.lean`、`formal/InboxBudgetChecks.lean`、`formal/History.lean`、`formal/HistoryChecks.lean`、`formal/TypedRestore.lean`、`formal/TypedRestoreChecks.lean`、`formal/GateTraceChecks.lean`、`formal/AttemptAllocator.lean`、`formal/Shutdown.lean`、`formal/ShutdownChecks.lean`、`formal/Recovery.lean`、`formal/RecoveryChecks.lean`、`formal/Send.lean`、`formal/Selection.lean`、`formal/Wire.lean`。TypedRestore は部分復元の組立候補、Checks は下部局所有限検査で、対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks` |
+| [`packages/core/src/escalation/`](../../../packages/core/src/escalation/) の回答解釈 2 export | [`core/src/escalation/`](core/src/escalation/) | `Contract.lean`、`ContractChecks.lean`。入力・結果の直接制約と条件付きの約束を記述。直接制約の有限照合と、未記述の意味関係・旧観測・設計上の問いは[対応と検討事項](../Bridges/EscalationAnswer.md)を参照 |
+| [`packages/core/src/permission/`](../../../packages/core/src/permission/) の policy 判定 export | [`core/src/permission/`](core/src/permission/) | `Contract.lean`、`ContractChecks.lean`。#1333 の印つき仮置きと13入力の有限検査。parse・pipeline・実操作は対象外。経過と問いは [Issue #1333](https://github.com/otolab/agents-ensemble/issues/1333)を参照 |
+| [`packages/core/src/conductor/transition-core/`](../../../packages/core/src/conductor/transition-core/) | [`core/src/conductor/transition-core/`](core/src/conductor/transition-core/) | `Contract.lean`、`ContractChecks.lean`。補助ファイルは [`core/formal/conductor/transition-core/`](core/formal/conductor/transition-core/)。TypedRestore は部分復元の組立候補、Checks は下部局所有限検査で、対応 TS export・実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks` |
 | [`packages/operator-agent/src/dispatch/hold-transition-core/`](../../../packages/operator-agent/src/dispatch/hold-transition-core/) | [`operator-agent/src/dispatch/hold-transition-core/`](operator-agent/src/dispatch/hold-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/dispatch/selection-transition-core/`](../../../packages/operator-agent/src/dispatch/selection-transition-core/) | [`operator-agent/src/dispatch/selection-transition-core/`](operator-agent/src/dispatch/selection-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
 | [`packages/operator-agent/src/watch/ack-transition-core/`](../../../packages/operator-agent/src/watch/ack-transition-core/) | [`operator-agent/src/watch/ack-transition-core/`](operator-agent/src/watch/ack-transition-core/) | `Contract.lean`、`ContractChecks.lean` |
+
+## package 単位のモデルと受け皿
+
+[core/formal/ConductorExecution.lean](core/formal/ConductorExecution.lean) と [ConductorExecutionChecks.lean](core/formal/ConductorExecutionChecks.lean) は lifecycle・決済の限定モデルと有限検査を保持する。旧 `Bridges.ConductorDispatchLifecycle` namespace と旧 module import は互換性のため維持している。queue とその有限検査は、これに依存する別 module [ConductorQueue.lean](core/formal/ConductorQueue.lean) / [ConductorQueueChecks.lean](core/formal/ConductorQueueChecks.lean) にある。公開 namespace `Bridges.ConductorQueue` と旧 module import は維持している。これら4 module は Lake roots に追加済み。
+
+[operator-agent/formal/OperatorDispatch.lean](operator-agent/formal/OperatorDispatch.lean) と [OperatorDispatchChecks.lean](operator-agent/formal/OperatorDispatchChecks.lean) は operator-agent の queue・runner の限定モデルと局所有限検査を保持する。公開 namespace `Bridges.OperatorDispatch` と旧 module import shim を維持し、新2 module を Lake roots に追加した。[対応表](../Bridges/OperatorDispatch.md)は時点付きであり、runtime 全域の適合を示さない。Flow・具体履歴・具体射影に依存する固定例と有限探索 [ObservedLoss](../Bridges/Flow/ObservedLoss.lean) は、ObservedHistory と同じ Bridges/Flow に一体移設し、公開 namespace と旧 module import shim を維持する。
+
+[operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) は二主体の限定合成モデルを一体保持し、公開 namespace `Bridges.Composition` と旧 module import shim を維持する。[RuntimeCompositionChecks.lean](operator-agent/formal/RuntimeCompositionChecks.lean) は任意の合成状態における hold step の局所定理を置き、公開 namespace `Bridges.FairExecution` を維持する。両 module は Lake roots にあり、実装全域の適合や Flow 置換の充足性は示さない。[CompositionChecks](../Bridges/CompositionChecks.lean) は `Bridges.Composition` と `Bridges.RecoveryProjection` に依存し、モデルの任意状態定理・有限探索・fixture と Flow 観測の比較が混在する。ObservedHistory・StoppedRecovery・DelayedRetry・FairExecution・ReconnectExploration が利用するため、Flow のみや package 下部ではなく Bridges の現位置で一体保持する整理判断とした。[判断の経緯](../Bridges/PLACEMENT.md)を参照。将来の分割は新たな必要性と根拠を得た際の再判断である。
+
+[operator-agent/formal/StoppedRecoveryActions.lean](operator-agent/formal/StoppedRecoveryActions.lean) は合成状態に適用する9種類の限定操作と、停止した operator 部分の保存を持つ。公開 namespace `Bridges.StoppedRecovery` を維持し、Lake roots に追加した。conductor 全体の不変や実装全操作への保証ではない。比較用の固定状態と限定観測は [Bridges の配置表](../Bridges/PLACEMENT.md) を参照。
+
+[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
 

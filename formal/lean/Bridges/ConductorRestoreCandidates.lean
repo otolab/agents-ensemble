@@ -1,4 +1,4 @@
-import «core».src.conductor.«transition-core».formal.Send
+import «core».formal.conductor.«transition-core».Send
 
 /-! # 旧 restore の純粋な候補情報
 

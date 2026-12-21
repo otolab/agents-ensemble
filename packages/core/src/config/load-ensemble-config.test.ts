@@ -223,6 +223,21 @@ describe('parseEnsembleConfig', () => {
     }
   });
 
+  it('does not accept a public compaction mode before one is implemented', () => {
+    for (const mode of ['chunked', 'truncate']) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { mode } } } })).toThrow(/compaction.mode/);
+    }
+  });
+
+  it('validates the per-tool-result compaction cap', () => {
+    for (const value of [null, 0, -1, 31, 32.5, Number.MAX_SAFE_INTEGER + 1, '2000', NaN, Infinity]) {
+      expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { toolResultTruncateTokens: value } } } })).toThrow(/toolResultTruncateTokens/);
+    }
+    for (const value of [32, 2000, Number.MAX_SAFE_INTEGER]) {
+      expect(parseEnsembleConfig({ conductor: { pi: { compaction: { toolResultTruncateTokens: value } } } })).toMatchObject({ conductor: { pi: { compaction: { toolResultTruncateTokens: value } } } });
+    }
+  });
+
   it('validates the conductor work reference limit', () => {
     for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
       expect(() => parseEnsembleConfig({ conductor: { pi: { compaction: { maxWorkReferences: value } } } })).toThrow(/maxWorkReferences/);
@@ -480,6 +495,13 @@ describe('loadEnsembleConfig', () => {
     const config = await loadConfig();
 
     expect(config.github.auth.allowGhAuthTokenFallback).toBe(true);
+  });
+
+  it('overrides the tool-result cap per project while preserving other compaction fields', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    compaction:\n      toolResultTruncateTokens: 2000\n      maxWorkReferences: 3\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    compaction:\n      toolResultTruncateTokens: 64\n');
+    const config = await loadConfig();
+    expect(config.conductor.pi?.compaction).toMatchObject({ toolResultTruncateTokens: 64, maxWorkReferences: 3 });
   });
 
   it('deep merges conductor backend across user and project config', async () => {

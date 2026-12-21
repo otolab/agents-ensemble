@@ -12,8 +12,8 @@
 
 ## TS の関数と Lean 定義の対応
 
-パスはリポジトリルートから記す。Lean の名前は `Ensemble.Bridges` を省略する。
-`Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
+パスはリポジトリルートから記す。Lean の名前は `Bridges` を省略する。
+[`RuntimeComposition.lean`](../Packages/operator-agent/formal/RuntimeComposition.lean) の公開 namespace は `Bridges.Composition` で、旧 `Bridges.Composition` module は import shim として残る。`Composition.step` は主体別の既存モデルを合成する部分モデルで、TS の driver 全体との等価性は未証明である。
 `ObservedHistory` の列は具体状態を保持する観測接続の試作であり、全遷移の写像ではない。
 
 | TS ファイル | 関数・操作 | Lean 定義 | 接続範囲と未対応 |
@@ -292,7 +292,7 @@ resume-watch の具体列は `ObservedHistory.resumeHeldExample` とその直後
 
 conductor 側では、初期状態から worker 受理・hold 設定・選択試行・hold 解除・dispatch の固定5操作を検査した。選択試行で worker が held に移り、解除後も選択まで held に残り、選択時に取り出されて dispatch 観測を生じる。主体別履歴の `conductorDispatch` は従来、通常 queue からの除去しか見ず held からの dispatch を未対応としていたため、両方の所在からの取り出しを記録するよう修正した。複数項目や permission を含む全遷移の対応ではない。TS 対応は `dispatch-hold.ts` の `bufferDispatchHoldEvents`、`conductor-session-driver.ts` の `waitForDispatchBatch`、`select-dispatch-batch.ts` の選択。固定列の最小性は未検査。
 
-`ObservedHistory.lean` は主体付きの具体履歴を保持し、operator の user・report の受理、batch の dispatch、完了、report 再投入・retry 停止、完了後 ack の試行・待機・終了、reconnect 要求・開始・結果、resume-watch・recovery continue・report hold、conductor の worker 完了・permission stall の受理、追跡済み batch の dispatch・完了と dispatch hold を記録する部分実装である。再投入では report ID を用い、queue の物理 ID と論理 ID を分ける。両主体で同じ数字の ID を使用する例と、初期状態からの reconnect 成功列、主体別の hold 操作列を検査する。完了後に ack が失敗してから待機し、再試行に成功する限定列では send を繰り返さず、観測に ack の期限と operator の時刻を保持する。ack 操作が具体 dispatch 記録を追加しないことも証明した。
+`Flow/ObservedHistory.lean` は主体付きの具体履歴を保持し、operator の user・report の受理、batch の dispatch、完了、report 再投入・retry 停止、完了後 ack の試行・待機・終了、reconnect 要求・開始・結果、resume-watch・recovery continue・report hold、conductor の worker 完了・permission stall の受理、追跡済み batch の dispatch・完了と dispatch hold を記録する部分実装である。再投入では report ID を用い、queue の物理 ID と論理 ID を分ける。両主体で同じ数字の ID を使用する例と、初期状態からの reconnect 成功列、主体別の hold 操作列を検査する。完了後に ack が失敗してから待機し、再試行に成功する限定列では send を繰り返さず、観測に ack の期限と operator の時刻を保持する。ack 操作が具体 dispatch 記録を追加しないことも証明した。
 
 入力終了後の loop return は、具体側で停止に移る場合に内部遷移の tick として履歴へ記録する。未処理 user が残る場合には、この限定モデルの return は成立しない。これは `runTtyConversation` の loop 冒頭の終了判定に対応するが、戻った runner が抽象状態で識別できることや、全経路の観測整合性を示すものではない。`internal` に未対応イベントを与えた場合は具体 `step` を適用したうえで `supported := false` とし、観測の欠落を明示する。`supported` が true の全履歴について忠実性を証明したわけではない。
 
@@ -314,7 +314,7 @@ operator の具体履歴は batch の選択と send 開始を別々に保持す�
 
 `ConcreteTrace.concrete_fair_eventually_dispatched` は、具体実行において対象が dispatch まで可能であり続け、具体選択が弱公平で、可能な状態での選択が後の dispatch に至るなら、最終的に dispatch されることを直接証明する。最後の進行条件は公平性とは独立の仮定であり、合成モデルで成立することは未証明である。上記の停止例は選択から send への無条件の進行を否定するが、dispatch まで可能であり続けるという命題の前提まで満たす反例ではない。`ReconnectExploration` の上限待機を繰り返す到達済み無限実行は、限定観測では連続 eligible にもかかわらず対象選択がなく、#855 の弱公平性を満たさない。全体モデルの具体公平性と抽象公平性との対応は未構成である。
 
-限定範囲の反例は `StoppedRecovery.lean`、`HistoryRecovery.lean` と `ReconnectRecoveryChecks.lean` に記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
+限定範囲の反例は [`Flow/StoppedRecovery.lean`](Flow/StoppedRecovery.lean)、[`Flow/HistoryRecovery.lean`](Flow/HistoryRecovery.lean) と [`Flow/ReconnectRecoveryChecks.lean`](Flow/ReconnectRecoveryChecks.lean) に記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
 
 ## 全体判定までの未解決点
 

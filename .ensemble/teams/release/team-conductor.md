@@ -4,7 +4,7 @@
 
 オペレータに確認を取る場面（`ask_human`）:
 
-- release 番号と、changeset の上げ幅の調整。決めた番号と根拠（各 changeset の上げ幅、fixed グループ）を示して確認を取る
+- release 番号と、changeset の上げ幅の調整。assistant がまとめた報告（パッケージごとの次の版、changeset ごとの上げ幅と内容、既存の release ブランチ）を受け取り、`@agents-ensemble/core` の次の版を番号の案にする。案と、その根拠になる changeset の一覧を示して確認を取る
 - Release PR のマージ。CI の結果、バージョン、CHANGELOG の要点を示して確認を取る。**回答があるまでマージを依頼しない**
 - イレギュラーが起きたとき。状況、確かめた事実、取れる選択肢を示す
 

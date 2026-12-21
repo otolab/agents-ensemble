@@ -1,8 +1,8 @@
-import «core».src.conductor.«transition-core».formal.Send
-import «core».src.conductor.«transition-core».formal.Hold
-import «core».src.conductor.«transition-core».formal.Selection
-import «core».src.conductor.«transition-core».formal.InboxBudget
-import «core».src.conductor.«transition-core».formal.TypedRestore
+import «core».formal.conductor.«transition-core».Send
+import «core».formal.conductor.«transition-core».Hold
+import «core».formal.conductor.«transition-core».Selection
+import «core».formal.conductor.«transition-core».InboxBudget
+import «core».formal.conductor.«transition-core».TypedRestore
 
 /-!
 # conductor transition core の下部契約

@@ -1,5 +1,26 @@
 # @agents-ensemble/cli
 
+## 0.30.2
+
+### Patch Changes
+
+- Updated dependencies [522a6b5]
+- Updated dependencies [326b32e]
+  - @agents-ensemble/core@0.30.2
+  - @agents-ensemble/operator-agent@0.9.15
+
+## 0.30.1
+
+### Patch Changes
+
+- 9233a3b: Count completed autonomous turns and gracefully close non-TUI sessions at finite limits, reporting unconfirmed stops and retained input locations without their contents.
+- ad299be: `ensemble run --worktree isolated` で worker を専用 worktree に隔離できるようにします。既定の動作は変わりません。
+- Updated dependencies [9233a3b]
+- Updated dependencies [f4aab61]
+- Updated dependencies [ad299be]
+  - @agents-ensemble/core@0.30.1
+  - @agents-ensemble/operator-agent@0.9.14
+
 ## 0.30.0
 
 ### Minor Changes

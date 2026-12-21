@@ -1,0 +1,33 @@
+# External：外部の仮定・要求・観測
+
+[Lean の入口](../README.md) · [方法論の外部モジュール](../../../docs/contract-layers.md#外部モジュール)
+
+自前の独立システムが依存する意思決定者、runtime、対象と環境、保存を扱います。mock や採用する要求を置いたことは、実物が満たす証明ではありません。
+
+| 場所 | 内容 |
+|---|---|
+| [DecisionMaker.lean](DecisionMaker.lean) / [Runtime.lean](Runtime.lean) / [TargetAndEnvironment.lean](TargetAndEnvironment.lean) / [Storage.lean](Storage.lean) | 外部相手の mock と仮定の置き場。Storage は状態型を引数とする同期保存条件の初稿と既存 Mock への変換を含む。採用は別途示す。 |
+| [Runtime/Prompt/](Runtime/Prompt/) | 成功時の記録の外形と充足例 |
+| [Runtime/AgentBoundary.lean](Runtime/AgentBoundary.lean) | 採用する Agent の prompt・abort・注入の契約と旧観測候補 |
+| [Runtime/AgentSession.lean](Runtime/AgentSession.lean) / [Checks](Runtime/AgentSessionChecks.lean) | 履歴と再開の理想モデル、定理・有限例 |
+| [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Bridges/PiAgentChecks.lean](../Bridges/PiAgentChecks.lean) | Pi の外部観測モデルと比較・例。観測モデル本体の最終所属は未決 |
+
+## 保存の外部条件（#1314）
+
+`Storage.IO` / `Laws` は投稿や既読を知らない状態全体の保存条件であり、`toMock` は既存 `Mock` の型を変えない。完了した同期成功は指定状態を確定し、既知失敗は確定状態を変えない。確定状態を返す読取りを関係として提供し、完了した読取りはその状態を返す。他の更新を含まない通常停止は状態を保ち、一回の更新途中の停止は前か指定した後のいずれかとなる。関係の提供は期限内の応答や実媒体の回収必達ではなく、途中停止のどちらかを選ぶ保証でもない。これらは**理想 IO への外部要求候補**で、人の採否・実物の適合は未確認。書込みは法則だけでは空でもよく、Thread 側に非空な有限例を置く。条件の親スロットとの接点、Thread の解釈と既決との差は [Thread/README.md](../OperatorAgent/Thread/README.md#保存既読と-external-の接点1314) を参照する。Ensemble にはこの具体条件を自動的に適用しない。
+
+## Pi への送信（#1210）
+
+[`AgentBoundary.lean`](Runtime/AgentBoundary.lean) は ensemble が採用する `PromptSpec` / `AbortSpec`、論理永続列と注入の契約を、Pi の観測モデルと独立に宣言する。成功は prompt resolve と接続面に提供された今回最終応答の正常 stop であり、成功時の旧列保持・今回入力と応答の追記、応答提供の正確さは Agent の義務。注入でも免責せず、run 全体の最後の assistant を今回応答と無条件に同一視しない。abort の両決着後 idle と処理された注入の報告・保存を別に扱う。旧 Q0–Q2 の観測候補も残す。Pi の一般適合や観測供給は未接続。列の取得・再開・context は、下記の #1213 の理想モデルに重ねる。部分射影と限界は [BRIDGE](../BRIDGE.md#pi-との接続面1210) を参照する。
+
+## Agent session の履歴（#1213）
+
+[`AgentSession.lean`](Runtime/AgentSession.lean) は、`ensemble session` 等で履歴を読める理由を Agent に求める理想の流れとして記述する。送信された入力を同じ session の選択 branch に確定し、その入力を含む context で LLM のターンを開始する。assistant の tool 呼出し、tool 結果と応答を順に確定列へ追加し、利用側がその列を取得できる。介在変更がなく、対象を完全に読める条件では、同じ選択を再開して同じ履歴を読める。選択違いや読取不能は空の履歴とは区別する。対象は確定 message で、管理 entry や compaction 要約は通常 message と混ぜない。
+
+理想モデルでは、入力確定前の abort / reject は今回の入力を追加せず、確定後は入力と途中の確定済み message を保持する。`abort` は要求ではなく対象 prompt の終了時点であり、中断応答があれば終了前に追加する。#1210 の `AbortSpec` は対象の最終 aborted 応答の保存を別に要求する。注入・extension の独立操作はこの局所モデルに含めず、#1210 の注入契約を変更・禁止しない。既存の `PromptSpec` と同じ前後の列を `PromptHistorySpec` で参照するが、上下の一般的な一致や実記録の供給は証明しない。
+
+retry と compaction は確定列を消さずに model context を変えられる。保存要約は message 列とは別に保持する。理想モデルでは、列からの項目・編集・要約はそれぞれ確定記録を参照し、system prompt 等の外部項目は区別する。context の各項目の取得 API や、全 message を model に必ず渡す規則は定めない。[有限例](Runtime/AgentSessionChecks.lean)は通常の送信から取得・再開までを一続きで示し、停止と context の差も検査する。`abortKeepsMessages` / `rejectKeepsMessages` は理想の一段での保持、`readAfterResume` は同じ選択を完全に読める場合の帰結である。
+
+この具体モデルと Checks は外部 Agent/runtime の内部として `External/Runtime/` に置く。Checks には一般定理と有限例が混在する。
+
+これは実装全経路や物理的な durability の証明ではない。理想モデルの段階を現実に常に識別できること、未保存なら未処理であること、厳密な重複排除や再送方法は要求しない。現実の障害と Pi の限定的な根拠は [対応表](../BRIDGE.md#agent-session-の履歴1213) に分ける。

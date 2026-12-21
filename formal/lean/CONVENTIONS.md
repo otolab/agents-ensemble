@@ -10,15 +10,15 @@ dispatch フローの形式モデルを置く。Lean はすべて `formal/lean/`
 
 `Ensemble/Vocabulary.lean` は上下に依存しない共有の型だけを置く。batch 台帳の純粋な更新・述語・局所補題は `Ensemble/Shared/BatchLedger.lean` に置き、上部と下部の状態や規則を import しない。既存の ID は抽象的な別名であり、別の ID 名前空間や runtime の永続 ID との同一性は仮定しない。
 
-`Bridges/` は独立した中間層として比較・接続・合成・観測と検査を置く。`Bridges/Oracle/` は下部モデルと TS 実装の有限 trace 照合を支える。上部外形は下部に直接依存せず、下部は上部を import しない。下部はソースモジュールごとに実態に合わせた記述を 1 本にする。`BRIDGE.md` は対応表を持つ。
+上部は独立完結した理想システムとその内部の設計・合成・証明を持つ。下部はコードに対応する意図された設計であり、中間は上部を下部の実体で置換・接続する。上部外形は下部に直接依存せず、下部は上部を import しない。比較・合成・観測・検査という形式やモジュール数だけで層を決めない。`Bridges/` には接続以外の歴史的な混在資産もある。その責務と整理先は [配置表](Bridges/PLACEMENT.md) を参照する。`Bridges/Oracle/` は下部モデルと TS 実装の有限 trace 照合を支え、置換証明ではない。`BRIDGE.md` は対応表を持つ。
 
-依存を調べるときは、上部内部の親子・共有型の辺と、比較や置き換えから `Packages/` の下部モデルへの層間接続を区別して記録する。後者は上下を対応づけるための参照であり、それだけを上部内部の階層飛び越しとみなさない。比較・射影と置き換えの証明は役割と範囲を区別する。たとえば RetryBudget の外形は下部を import せず、`ComparisonChecks` は外形と `Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean` を直接参照する有限比較である。これは全域の依存検査や置き換え成立を意味しない。
+依存を調べるときは、上部内部の親子・共有型の辺と、比較や置き換えから `Packages/` の下部モデルへの層間接続を区別して記録する。後者は上下を対応づけるための参照であり、それだけを上部内部の階層飛び越しとみなさない。比較・射影と置き換えの証明は役割と範囲を区別する。たとえば RetryBudget の外形は下部を import せず、`ComparisonChecks` は外形と `Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean` を直接参照する有限比較である。これは全域の依存検査や置き換え成立を意味しない。
 
 ## 下部モジュール
 
-Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `srcDir` は `Packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `formal/lean/Packages/` からの相対 path（＝リポジトリの `packages/` からの相対 path と同じ）を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `formal/lean/Packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
+Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `srcDir` は `Packages` で、`roots` に下部の module を列挙する。下部に Lean file を追加したら、拡張子を除いた `formal/lean/Packages/` からの相対 path を Lean module 名にし、`Packages.roots` に明示して列挙する。たとえば `formal/lean/Packages/operator-agent/src/Contract.lean` は `«operator-agent».src.Contract` となる。
 
-下部のファイルは、モジュールの `index.ts` があるディレクトリに対応する `formal/lean/Packages/` 配下のディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降の補助ファイルを置くときは、パッケージ単位の `formal/lean/Packages/xxx/formal/` に置く（TS 側の `packages/xxx/` に作るディレクトリではない）。モジュールの下部のディレクトリの直下には `formal/` を設けない。conductor transition core の `formal/lean/Packages/core/src/conductor/transition-core/formal/`（wire の `Wire.lean` など）は以前の規約による置き場で、移すまで残っている（#1295）。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
+下部のファイルは、モジュールの `index.ts` があるディレクトリに対応する `formal/lean/Packages/` 配下のディレクトリに `Contract.lean`（外部契約）と `ContractChecks.lean`（局所の検証）の 2 本を置く。3 本目以降の補助ファイルは、パッケージ単位の `formal/lean/Packages/xxx/formal/` に置く（TS 側の `packages/xxx/` に作るディレクトリではない）。モジュールの下部のディレクトリの直下には `formal/` を設けない。たとえば conductor transition core の wire は `core/formal/conductor/transition-core/Wire.lean` にある。名前は PascalCase の単一識別子で、検証ファイルに `Spec` の語は使わない（詳細は ADR 0092 §4）。
 
 ディレクトリ名にハイフンがある場合、その module name の component は `«operator-agent»` のように guillemets で囲む。`roots` に guillemets を含む module 名を指定できる一方、`globs` ではこの表記を扱えない。また、広い glob は `dist/` や `node_modules/` の Lean file まで拾うおそれがあるため、`globs` による自動探索は使わず `roots` を更新する。空の `roots` でも `Packages` target は build できる。`Packages` は `defaultTargets` に含まれており、今後列挙した module はルートの通常 build で検査される。
 
@@ -28,7 +28,7 @@ Lake 設定は `formal/lean/lakefile.toml` にある。`Packages` library の `s
 - すべての定義・定理に、意図を説明する日本語の docstring を付ける。
 - 上部の性質の文面は関心事ごとに置き、子の組による詳細化の証明は外形と分ける。外形と任意 relation だけから導く条件付き帰結は外形の性質であり、外形に置いても子による詳細化を意味しない。既存の多くは `Ensemble/Flow/` にあり、切り離した関心事は各ディレクトリに置く。例ファイルにも任意 relation への条件付き帰結がある場合は索引に明記する。文面の変更は人のレビューを受ける。
 - `AssistantIO/Model.lean` と `AssistantIngest/Model.lean` は具体モデルと性質が混在し、各 `Proof.lean` はそのモデルの性質の証明であって子による詳細化ではない。Ingest は IO の投稿表現・`resolve`・derive された `BEq Post` を再利用し、型だけの共有でも遷移の組み立てでもない。両 view の `posts` が同じスレッドである接続は未証明。
-- `ThreadDialogue/Model.lean` は具体 view・操作と性質が混在し、独立外形は未分離。`Examples.lean` は一般定理・有限 witness・判定 instance を含む。`Agents.lean` は基底を再利用する二者の観測モデルと性質、`AgentsExamples.lean` は一般定理・有限 witness・判定 instance を含む。Agents の外部 Agent 側との対応は未決。Agents / Read / Sync は基底を再利用するが親子詳細化ではなく、Examples の fixture や instance に依存する箇所がある。
+- `ThreadDialogue/Model.lean` は具体 view・操作と性質が混在する。共有 Thread の三群の独立外形と基底モデルの時刻なし対象部分の具体充足は `OperatorAgent/Thread/` にあり、範囲は同ディレクトリの README に記す。`Examples.lean` は一般定理・有限 witness・判定 instance を含む。`Agents.lean` は基底を再利用する二者の観測モデルと性質、`AgentsExamples.lean` は一般定理・有限 witness・判定 instance を含む。Agents の外部 Agent 側との対応は未決。Agents / Read / Sync は基底を再利用するが親子詳細化ではなく、Examples の fixture や instance に依存する箇所がある。
 - `sorry`、`native_decide`、標準外の公理を使わない。
 
 [elan の公式手順](https://lean-lang.org/install/)で elan を導入し、`formal/lean/` で次を実行する。`formal/lean/lean-toolchain` に固定した版が使われる。
@@ -52,7 +52,7 @@ ENSEMBLE_LEAN_WIRE_LAKE="$(command -v lake)" \
 
 ## TypeScript との対応
 
-実装との対応は、利用する下部契約、モデルが補う順序や状態、未接続・抽象化を区別する。複数モジュールや上部の性質に関わる合成・観測・検査は中間に、単一モジュールの局所検査は対応する下部に置く。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Bridges/Composition.md) に記録する。
+実装との対応は、利用する下部契約、モデルが補う順序や状態、未接続・抽象化を区別する。合成・観測・検査は内容と責務によって上部・下部・中間、または外部に置く。複数モジュールを扱うだけで中間とはしない。TS 関数との対応・抽象化・未判定の性質は [`Composition.md`](Bridges/Composition.md) に記録する。
 
 実装対応の変更には、対象モデルの文書または Issue に次の形式で対応表を残す。パスはリポジトリルートから記し、関数と定義を個別に対応させる。対応しない部分や抽象化も表の近くに説明する。
 

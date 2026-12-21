@@ -18,6 +18,8 @@ export interface ConductorPiCompactionOptions {
   stageMaxTokens?: CompactionStageMaxTokens;
   /** Maximum recent work-unit references; zero disables them. */
   maxWorkReferences?: number;
+  /** Per-result body estimate including omission marker; defaults to 2,000. */
+  toolResultTruncateTokens?: number;
   thresholds?: CompactionThresholds;
 }
 

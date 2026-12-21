@@ -5,6 +5,11 @@
 上部 `Ensemble/Flow/`、下部 module、実装の対応を記録する。
 本表は上下の同値や実行 trace の refinement を主張しない。
 
+## 回答解釈の検討事項（#1311）
+
+[回答解釈の対応と検討事項](Bridges/EscalationAnswer.md)は、現行下部の条件付き約束、
+直接制約の有限照合、旧モデルの観測と未裁定の設計上の問いを区別する。上部との接続は未確認。
+
 ## 1 report の send 後の ack（#1228）
 
 [理想外形](Ensemble/WatchAck/Interface.lean)は、1 report・1 send の正常成功後、同一 process の ack 処理中に send を再発行しないことを要求する。再起動後の再送を許す [ADR 0082](../../docs/adr/0082-operator-watch-acknowledgement-retry.md) の範囲であり、exactly-once や crash durability は扱わない。これは実 runner の保証の証明ではなく、三層の方法論を試すモデルである。
@@ -224,6 +229,8 @@ Agent の観測供給・対象相関、owner / store / producer の実行経路�
 
 ## スレッドを介した二者の対話（#1188・#1205）
 
+#1303 の個別・全体の Thread 独立外形、基底モデルの時刻なし対象部分の具体充足と前提は [Thread/README.md](OperatorAgent/Thread/README.md) を参照。#1314 の同期書込み・停止・読取り・再開・既読位置と External の限定接点、要求候補と未接続も同文書に記す。親の保存スロットとの構造的一致と履歴射影に加え、[中間](Bridges/ThreadStorage.lean)で追記成功・既知失敗・通常停止再開時の Thread ID・投稿者の履歴射影を下部の保存状態と条件付きで結ぶ。全体の下部置換や実保存の証明ではない。
+
 #1220 の assistant I/O・取込み計画・投稿 ref の責務と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照。既存下部の局所対応と実装への未接続は引き続き区別する。
 
 上部 [`ThreadDialogue/Model.lean`](OperatorAgent/ThreadDialogue/Model.lean) と [`ThreadDialogue/Agents.lean`](OperatorAgent/ThreadDialogue/Agents.lean) は operator-agent の構造の性質文面であり、#1188 の inq-14 で人の合意を得た。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは共通 LLM 履歴ではなくそれぞれの外部媒体。operator はユーザー対話とスレッド操作、assistant は外部イベント・スレッド内容の整理と記録、および conductor への送信を担う。通知、内容観測、LLM 入力・判断、harness の操作は区別する。conductor 内部は対象外。別 OS process や session 復元方式は決めず、実装の構成・接続も保証しない。共通 factory は共有履歴や同じ dispatch policy の根拠ではない。詳細な再利用済み・候補・政策差分と未接続は [ThreadDialogue.md](Bridges/ThreadDialogue.md) に置く。
@@ -272,7 +279,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 残る49規則の静的対応
 
-【分類方法】「支えている」は必ず各行に書いた条件・入力範囲に限る静的支持であり、行全体・runtime への適合を意味しない。「支えていない」は明記した直接対応の下の具体的不一致、「判定できない」は必要な状態・観測・入口の対応が欠ける場合。「下部の範囲外」は実行層の引受先と前提を記載する。一般証明がないことだけは判定不能の理由にしない。下部の `Send` / `InboxBudget` / `History` / `Hold` は `Packages/core/src/conductor/transition-core/formal/` 配下。共通の未接続は caller の入力妥当性、非同期順序、初期状態と実行層への配線であり、右欄に行固有の不足を記す。
+【分類方法】「支えている」は必ず各行に書いた条件・入力範囲に限る静的支持であり、行全体・runtime への適合を意味しない。「支えていない」は明記した直接対応の下の具体的不一致、「判定できない」は必要な状態・観測・入口の対応が欠ける場合。「下部の範囲外」は実行層の引受先と前提を記載する。一般証明がないことだけは判定不能の理由にしない。下部の `Send` / `InboxBudget` / `History` / `Hold` は `Packages/core/formal/conductor/transition-core/` 配下。共通の未接続は caller の入力妥当性、非同期順序、初期状態と実行層への配線であり、右欄に行固有の不足を記す。
 
 | 上部規則 | 暫定分類 | 対象範囲・静的根拠 | 未接続・前提 |
 |---|---|---|---|
@@ -349,7 +356,7 @@ ADR 0099 の書き直し後の静的照合。次の表は旧 #1172 の各規則�
 
 ### 旧 #1172 inq-5：interrupt 復元は廃止、部分入力の組立境界は維持
 
-[`TypedRestore.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/src/conductor/transition-core/formal/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks`。
+[`TypedRestore.lean`](Packages/core/formal/conductor/transition-core/TypedRestore.lean) は unknown batch と history / content / hold の owner 別部分入力の組立候補。`none` と `some []`、budget / generation / gate、内容・履歴の局所整合と freshness を区別し、不足・不一致・stale・再適用を拒否する。`lastAttempt` の参照先について inbox と history の member を照合するが、過去の全 attempt の一致は要求しない。全必要 owner の外部 commit 確認前には `mayResume` を許さない。[`TypedRestoreChecks.lean`](Packages/core/formal/conductor/transition-core/TypedRestoreChecks.lean) は下部局所有限例であり、保存済みであること、全 phase の復元、atomic commit、既存 reducer や runtime dispatch 抑止への接続は証明しない。対応する TS export と実装との一致、上部比較・置換・runtime 適合は未確認。Checks の namespace は `ConductorTransitionContract.TypedRestoreChecks`。
 
 interrupt の held / ready・順序台帳・trigger 先行・interrupt 由来 restart 復元は対象外。#1174 で必要な保存元・freshness・各 owner の実 commit と部分失敗の設計を別途確認する。
 
@@ -493,7 +500,7 @@ schedule は send 要求と違い、lease・availability・attention を直接�
 
 ## retry budget と inbox gate（#1105）
 
-【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`formal/InboxBudget.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
+【上部仕様と局所契約】対象は accepted ADR 0088 / 0091 に基づく [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) と、凍結 `conductor-inbox-transition-core.ts`。下部 [`InboxBudget.lean`](Packages/core/formal/conductor/transition-core/InboxBudget.lean) は10入力の gate / budget に必要な射影であり、TS の全機能や上部 relation の全履歴を保証しない。`step` の閾値は正の引数、TS との有限照合は3を使う。runtime での設定可能性を意味しない。`stepConductor` はこの helper を呼び、inbox の gate・batch と外側 lease / hold / lifecycle を一つの state で受け渡す。旧 `stepInbox` の独立状態は除き、受理・完全 restore を `stepConductor` に統合した。notice の純粋構築は `recoveryStartCandidate` として残し、正規 step が受理後に同じ helper を呼ぶ。TS / Lean の全入力についての同値性は示さない。
 
 `ContractChecks.lean` は正規の accept → commit → select → 外部 preflight → start → invoked → result と、復元 recovery / resend の有限経路を検査する。正規 state は完全な logical batch の attempt 履歴を持たず、Flow state との対応や旧草案の定理は未移行。検査は runtime 到達性や全域的な同値を意味しない。
 
@@ -545,7 +552,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 ### 上部6規則への支援と差
 
-【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Bridges/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
+【対応仮定つき有限検査】[`RetryBudget/ComparisonChecks.lean`](Bridges/RetryBudget/ComparisonChecks.lean) は下部 [`InboxBudgetChecks.lean`](Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean) の fixture を部分射影し、上部 [`RetryBudget/Interface.lean`](Ensemble/RetryBudget/Interface.lean) の述語を評価する。event・attempt、通知や選択 ID には比較仮定がある。規則が event に適用されないため自明に true になる場合は、検査を通過した保証として数えない。未観測の値は埋めず、置き換えや runtime 接続を証明しない。
 
 | 上部規則 | 検査した局所部分 / 状態 | 未接続・適用外 |
 |---|---|---|
@@ -560,7 +567,7 @@ TS が実際に解除する gate と上部 `mayClear` の**許可集合**は別�
 
 【A 候補・人の裁定前】discard pending 中に同じ batch の明示 resend を開始し、finished result が ack gate を追加した後、元の discard committed result を渡すと、TS と下部は batch / item と budget gate を除去し、ack gate を残す。後続 ack result は batch 不在のため無操作。上部の `ResolutionIsolation` は ack gate がある batch の `discardCommitted` を禁止する。`discardCommittedWhileAckPending` はこの局所段が通知一覧・retry flag に依存せず false になることを検査する。ただし TS の result が保存上の確定と再取込防止を含む上部 event に対応すること、実行層でこの順序が到達することは未接続で、runtime 欠陥と断定しない。
 
-【指定範囲の有限 guard と既存 TS test】[`InboxBudgetChecks.lean`](Packages/core/src/conductor/transition-core/formal/InboxBudgetChecks.lean) の restore / budget / ack は `restores the same unknown batch, tracks retry budget units, and keeps ack retry separate`、複数 batch と gate は `keeps retry budgets batch-local while retry exhaustion stops shared dispatch`、pre-call と未確認 unknown は `retries only a confirmed pre-invocation transient without counting a send` / `charges an uncertain automatic send even when invocation was not confirmed`、hold と混合 batch は `does not let an exempt item make a mixed batch bypass a later hold`、discard は `keeps a retry-exhausted stop until discard commits, then resumes other batches` / `blocks hold bypass under a size stop and clears only the committed discard gate` にそれぞれ部分対応する。既存テストは意図の証拠であって上部仕様の正本ではない。同一 trace や一般同値を示さない。
+【指定範囲の有限 guard と既存 TS test】[`InboxBudgetChecks.lean`](Packages/core/formal/conductor/transition-core/InboxBudgetChecks.lean) の restore / budget / ack は `restores the same unknown batch, tracks retry budget units, and keeps ack retry separate`、複数 batch と gate は `keeps retry budgets batch-local while retry exhaustion stops shared dispatch`、pre-call と未確認 unknown は `retries only a confirmed pre-invocation transient without counting a send` / `charges an uncertain automatic send even when invocation was not confirmed`、hold と混合 batch は `does not let an exempt item make a mixed batch bypass a later hold`、discard は `keeps a retry-exhausted stop until discard commits, then resumes other batches` / `blocks hold bypass under a size stop and clears only the committed discard gate` にそれぞれ部分対応する。既存テストは意図の証拠であって上部仕様の正本ではない。同一 trace や一般同値を示さない。
 
 TS↔下部の段ごとの観測、元33段と追加分の別集計、単一値変異、射影外の詳細は [TRACE-COMPARISON.md](TRACE-COMPARISON.md#1105inbox-gate--budget-の独立再生) を参照。
 
@@ -581,7 +588,7 @@ Issue [#955](https://github.com/otolab/agents-ensemble/issues/955) のパイロ�
 | dispatch 観測・結果と状態の対応（旧 `ObservationConsistent` は削除。reconnect / interrupt は `DispatchRecovery.lean` の `StartCorrelation` / `ResultCorrelation` が候補） | `stepConductorCore`、Lean `stepConductor` | 【静的対応】lease を取る要求と開始を分け、matching start で渡された data を observation に返す。結果は completed / failed / unknown を区別する。上部の view との射影、実 send 開始との厳密な対応、全 trace は `unmapped`。 |
 | `BatchRecoveryObservationConsistent` の batch recovery と全 member coverage | `conductor-inbox-transition-core.ts` の `stepConductorInboxCore`、Lean `ConductorTransitionContract.stepConductor` | `batches` の member ID は accept 時の重複拒否に使えるが、完全な recovery ledger・全 member の Flow observation coverage・状態と attempt の対応はない。通知・membership・budget は同じ state で扱うが、上部との整合、永続化、実行層との接続は **unmapped**。 |
 | `RecoveryPossible`、再送の根拠（`DispatchRecovery.lean` の `NoUnjustifiedReplay`。旧 `NoAutomaticInputReplay` は削除） | conductor / inbox の複数 event と外側の lifecycle | 【静的対応】下部は失敗確定と結果不明を分け、confirmation は再送 action を返さず attention のみを解除する。ただし完全な attempt 履歴を持たず、再送の根拠の全 trace は `unmapped`。確認と matching result の lease 解放は回復の局所材料だが、全 reachable pending の有限回復経路、他 gate・外部結果は `unmapped`。環境成功・配信を約束しない。上部の定義・性質は変更しない。 |
-| 境界値と JSON wire | `boundary-value.ts`、`formal/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。上部には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
+| 境界値と JSON wire | `boundary-value.ts`、`core/formal/conductor/transition-core/Wire.lean`、`WirePayload` | TS の公開入出力を runtime 検証し、専用 codec と Lean wire parser を例で往復検証する。上部には wire の性質がなく、TS/Lean の全入力同値や JS 値から Lean 値への証明はない。一般化された `BoundaryPayload` の述語は依然として呼び出し側が与える。 |
 
 ### 公開境界の棚卸し（#956）
 

@@ -1,6 +1,6 @@
 # スレッドを介した対話と下部の接点（#1188・#1205）
 
-上部 [`ThreadDialogue/Model.lean`](../OperatorAgent/ThreadDialogue/Model.lean) は共有スレッドの具体 view と性質を含み独立外形は未分離、[`ThreadDialogue/Agents.lean`](../OperatorAgent/ThreadDialogue/Agents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
+上部 [`ThreadDialogue/Model.lean`](../OperatorAgent/ThreadDialogue/Model.lean) は共有スレッドの具体 view と性質を含み、[`ThreadDialogue/Agents.lean`](../OperatorAgent/ThreadDialogue/Agents.lean) はその上に二つの Agent の観測文脈を重ねる slice である。共有 Thread の三群については[個別・全体の独立外形と基底モデルの時刻なし対象部分の具体充足](../OperatorAgent/Thread/README.md)を別に示す。operator と assistant は独立した会話履歴を持つ LLM Agent(+harness) で、共有スレッドは各 Agent の外部媒体であり、共通 LLM 履歴ではない。
 
 ```text
 user ⇄ [operator: LLM + harness] ⇄ 共有スレッド ⇄ [assistant: LLM + harness]
@@ -30,7 +30,7 @@ inq-11/12 を踏まえ、元書き込み単位を含む同一依頼の規則は�
 | 保留と通知 | `OperatorHoldContract.step` は会話と手動 report の二つの process-local gate および OR edge を返す。現行 queue が report の移動・通知を担う | **unmapped**: assistant harness への hold の実接続、operator の書き込みから assistant への通知・回復の実装。下部は履歴や通知の配送を保証しない。 |
 | watch report の ack | `OperatorAckContract.step` は一回の ack の段階・retry と実行層への effect を返す。現行 runner / watch pool が effect と保存を扱う | **unmapped**: 新しいスレッドへの記録と ack の順序・同一性、失敗・再開時の責務。ack はスレッド記録の証拠でも、conductor への依頼の receipt でもない。 |
 | 依頼と conductor 送信 | 既存 `send_operator_message` → UDS `operator.message.send` は相手 queue への受理を返す。`answer_live_open_question` は回答 API を使い、回答保存と dispatch receipt の条件は ADR 0036 にある | 新規下部の `stepHarness` は抽象的な試行と初回結果の取込みをつなぐが、UDS 実行を記述しない。実 ID・結果・自動操作の対応、新しい assistant による実行、不明の記録・異常結果返却と再送禁止の実行層接続は **unmapped**。一般 message の queue 受理と回答 API の success は同じではない。 |
-| スレッド・既読の保存と停止 | `ThreadStorageContract` は保存確定済み抽象状態を、`RunningRead` は稼働中の既読と best effort の保存・復元を扱う。既存 watch state は別機能 | **unmapped**: 実保存・回収、実行層と上下の接続。inq-1 の確定済み状態引継ぎを維持し、inq-4 により保存の遅れた相手投稿は再開後に未読が再出現しうる。 |
+| スレッド・既読の保存と停止 | `ThreadStorageContract` は保存確定済み抽象状態を、`RunningRead` は稼働中の既読と best effort の保存・復元を扱う。既存 watch state は別機能 | 追記履歴と通常停止・再開の限定射影は下記に示す。**unmapped**: 実保存・回収、実行層、既読位置等の上下の接続。inq-1 の確定済み状態引継ぎを維持し、inq-4 により保存の遅れた相手投稿は再開後に未読が再出現しうる。 |
 | アーカイブと追記拒否 | `ThreadStorageContract` は general を常設し、archive 禁止、一覧除外と追記時の状態に基づく手動・自動の理由付き拒否を記述する | **unmapped（対応不明）**: 選択時の除外と、選択・archive・追記の実行層の接続。元の #1205 slice は拒否後の再処理を扱わない。#1220 の取込み再計画は下記の別 slice であり、配送を保証しない。 |
 
 ## assistant の入出力（#1220）
@@ -73,14 +73,20 @@ hold・選択・focus・queue/batch・ack は assistant harness の責務。`Ass
 
 [`thread-storage/Contract.lean`](../Packages/operator-agent/src/thread-storage/Contract.lean) は実装前の仮の責務パスであり、対応する TS は存在せず、将来の TS 配置も決めない。下部は上部を import しない。下表は性質の局所対応で、上下の refinement、実保存や runtime の保証ではない。上部の `Content` は request 等の種別を維持し、下部の `Body` は text と不透明な metadata を持つ。下部は投稿 ID と ref を持つが、上部の識別子・各種別・属性をどう対応させるか、情報を失わない変換は未接続。
 
+#1314 の [Thread/Storage.lean](../OperatorAgent/Thread/Storage.lean) は上部の四種の同期操作・停止・Read と外部条件を限定的に結ぶ。さらに [ThreadStorage.lean](ThreadStorage.lean) は、**外部の確定状態と下部の単一保存状態**の投稿を、順序付き `(Thread ID, assistant か否か)` に射影する `Related` を置く。同じ対象・投稿者・成功を指す上部・下部の追記と開始時の対応から、`appendSuccess` が終了時の対応と双方の直後の pull を導く。上部の `WriteStep` は実行・対象存在・非 archive 等の有効条件、下部の成功は稼働・対象存在・非 archive・投稿 ID 重複なし等の検証成功を含む。`appendFailure` は同じ対象・投稿者の対応と双方の既知失敗を条件に終了時の対応と上部不変を示す。拒否・停止を保存失敗と混ぜない。外部の観測と下部結果が同じ操作を表すこと自体は接続条件である。
+
+`stopReadRestart` は、開始時の `Related` と上部の通常停止、下部の稼働条件から、提供される外部読取りの値を実際に導入した上部再開と、下部 `RunningRead.stopRestartPreserves` の再開後について同じ履歴観測を導く。[ThreadStorageChecks.lean](ThreadStorageChecks.lean) は非空追記成功→別の追記の既知失敗→停止→外部読取り・再開→双方の pull を一つの値列で示す。投稿者を変えた下部は関係を満たさない反例も置く。これはモデル内の証明・有限例であり実行層の相関や到達性の証明ではない。
+
+この射影は本文・内容種別・下部の投稿 ID・ref・metadata・時刻、Thread の定義・archive と既読位置を落とす。本文が異なっても対応すると判定される例もある。従って、これらの一致、位置や未読の上下対応、一般的な置換、五操作／reopen の全域対応は示さない。`Laws` は親の `Connection.valid` から与えられるが、この中間関係そのものは親操作の詳細化ではなく、親の観測には引き続き ID 一意性の条件が必要である。下部の純粋 `pull` は対象存在を検査しないが、上部 `WriteStep` と稼働中の `RunningRead.pull` は存在を要求する。更新途中停止・読取り提供などの理想 IO 要求候補と採否未了の境界は [Thread の説明](../OperatorAgent/Thread/README.md#保存既読と-external-の接点1314) を参照する。
+
 | 上部の性質・操作 | 下部の局所対応 | 残る境界 |
 |---|---|---|
 | `AppendOnly` | `stepKeepsPrefix` は五種の同期操作すべての一段で履歴 prefix を維持する | 局所の一段の性質。実行層が適用し、保存することは未接続。 |
 | `ArchiveHidden` / `ArchivedRejects` | `listedNotArchived` / `archivedRejects` と `archiveBeforePost`。手動・自動を区別せず理由を返す | 選択と archive の実行層での競合、拒否後の処理は扱わない。 |
 | `PermanentGeneral` / `GeneralArchiveForbidden` | `generalPermanent` / `generalArchiveForbidden` | 常設から追記成功や配送を導かない。 |
 | `Read.ReadOnPull` | `RunningRead` は operator の自己投稿を未読から除外し、pull で相手の投稿を既読にする。保存あり・なしと自己投稿後の過去の相手未読を有限例で示す | 上下の既読 slice の射影・合成、初期位置の妥当性、実際の pull と occurrence の対応は未証明。上部 `Read.Step` は基底の pull に位置保存成功の観測を重ねられ、基底の一段そのものではない。物理保存は未接続。 |
-| 同期保存 success / 受付順 | `step` は五種の操作・共通結果を扱い、`successApplied` と各 `*ImmediatelyReadable` は成功後の単一状態の読取りを示す。`OrderedWrites.run` は `RunningRead.write` を受付順に fold し、`runAppend` / `failureThenContinues` は失敗も消費し後続を処理する。`postBeforeArchive` / `archiveBeforePost` は両順序を示す | 上部 `Sync.Step` は基底の成功遷移を再利用し、保存失敗・停止を別に表す。上部の拒否は基底で扱う。上部 Sync・Read と下部の合成、route / recordUnknown、実受付順・保存完了観測は **unmapped**。モデルは物理 I/O や journal を定めない。 |
-| `RestartPreserves` | `RunningRead.stopRestartPreserves` は保存済み抽象状態の引継ぎと保存位置からの復元を示す。保存が遅れれば未読が再出現する例を含む | 上下・実行層への接続、物理 I/O・媒体回収は未証明。 |
+| 同期保存 success / 受付順 | `step` は五種の操作・共通結果を扱い、`successApplied` と各 `*ImmediatelyReadable` は成功後の単一状態の読取りを示す。`OrderedWrites.run` は `RunningRead.write` を受付順に fold し、`runAppend` / `failureThenContinues` は失敗も消費し後続を処理する。`postBeforeArchive` / `archiveBeforePost` は両順序を示す | 上部 `Sync.Step` は基底の成功遷移を再利用し、保存失敗・停止を別に表す。上部の拒否は基底で扱う。上記の追記履歴射影を除き、上部 Sync・Read と下部の合成、route / recordUnknown、実受付順・保存完了観測は **unmapped**。モデルは物理 I/O や journal を定めない。 |
+| `RestartPreserves` | `RunningRead.stopRestartPreserves` は保存済み抽象状態の引継ぎと保存位置からの復元を示す。保存が遅れれば未読が再出現する例を含む | 上記の通常停止後の履歴射影を除く上下・実行層への接続、既読位置の上下対応、物理 I/O・媒体回収は未証明。 |
 
 同期 success は保存完了の外部観測を要し、更新済みの唯一の抽象状態を次の読取りが参照する。保存失敗・停止・理由付き拒否では状態を変更しない。これは物理 I/O、回収、観測の真正性や実際の進行の証明ではない。全五種を同じ抽象受付順に適用するが、実装キューを仮定しない。下部の純粋な `pull` は存在確認を要求せず、上部の pull と `RunningRead.pull` は存在を要求するため無条件の操作対応ではない。
 

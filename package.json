@@ -1,6 +1,6 @@
 {
   "name": "agents-ensemble",
-  "version": "0.30.0",
+  "version": "0.30.2",
   "private": true,
   "type": "module",
   "description": "Issue-based agent orchestration (ensemble)",

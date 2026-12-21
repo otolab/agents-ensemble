@@ -151,6 +151,18 @@ describe('operator-agent config', () => {
     expect(() => resolveOperatorAgentPiCompaction({ thresholds: { highMark: 100 } }, { thresholds: { lowMark: 100 } })).toThrow(/lowMark.*less than highMark/);
   });
 
+  it('validates and merges per-tool-result caps in common and profiles', () => {
+    for (const value of [null, 0, -1, 31, 32.5, Number.MAX_SAFE_INTEGER + 1, '2000', NaN, Infinity]) {
+      for (const config of [
+        { common: { pi: { compaction: { toolResultTruncateTokens: value } } }, profiles: {} },
+        { profiles: { work: { pi: { compaction: { toolResultTruncateTokens: value } } } } },
+      ]) expect(() => parseOperatorAgentConfiguration({ version: 1, ...config })).toThrow(/toolResultTruncateTokens/);
+    }
+    expect(resolveOperatorAgentPiCompaction({ toolResultTruncateTokens: 2000 }, { toolResultTruncateTokens: 32 })).toEqual({ enabled: true, toolResultTruncateTokens: 32 });
+    expect(resolveOperatorAgentPiCompaction({ toolResultTruncateTokens: 100 }, {})).toEqual({ enabled: true, toolResultTruncateTokens: 100 });
+    expect(parseOperatorAgentConfiguration({ version: 1, common: { pi: { compaction: { toolResultTruncateTokens: 32 } } }, profiles: {} }).common.pi?.compaction?.toolResultTruncateTokens).toBe(32);
+  });
+
   it('validates and merges operator work reference limits, including zero', () => {
     for (const value of [null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '5', NaN, Infinity]) {
       for (const config of [
