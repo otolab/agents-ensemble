@@ -27,6 +27,8 @@
 
 [operator-agent/formal/RuntimeComposition.lean](operator-agent/formal/RuntimeComposition.lean) は二主体の限定合成モデルを一体保持し、公開 namespace `Bridges.Composition` と旧 module import shim を維持する。[RuntimeCompositionChecks.lean](operator-agent/formal/RuntimeCompositionChecks.lean) は任意の合成状態における hold step の局所定理を置き、公開 namespace `Bridges.FairExecution` を維持する。両 module は Lake roots にあり、実装全域の適合や Flow 置換の充足性は示さない。[CompositionChecks](../Bridges/CompositionChecks.lean) は `Bridges.Composition` と `Bridges.RecoveryProjection` に依存し、モデルの任意状態定理・有限探索・fixture と Flow 観測の比較が混在する。ObservedHistory・StoppedRecovery・DelayedRetry・FairExecution・ReconnectExploration が利用するため、Flow のみや package 下部ではなく Bridges の現位置で一体保持する整理判断とした。[判断の経緯](../Bridges/PLACEMENT.md)を参照。将来の分割は新たな必要性と根拠を得た際の再判断である。
 
+[operator-agent/formal/StoppedRecoveryActions.lean](operator-agent/formal/StoppedRecoveryActions.lean) は合成状態に適用する9種類の限定操作と、停止した operator 部分の保存を持つ。公開 namespace `Bridges.StoppedRecovery` を維持し、Lake roots に追加した。conductor 全体の不変や実装全操作への保証ではない。比較用の固定状態と限定観測は [Bridges の配置表](../Bridges/PLACEMENT.md) を参照。
+
 [core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
