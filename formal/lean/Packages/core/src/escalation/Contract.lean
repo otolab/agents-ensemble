@@ -23,9 +23,10 @@ normalized option ids are ambiguous` も根拠である。
 
 各意味関係の間の整合性も仮定しない。特に、ある入力について一意解決と曖昧な
 label / ID の前提が同時に成り立つと、条件付き約束が競合する場合がある。
-一方を優先する規則や、前提が重ならないという仮定は置かない。また、文書の
-「それ以外は ... selectedChoice を付けない」と `resolves` の間の対応は未確立で、
-一意解決がないすべての場合の非選択はこの記述に含めていない。
+一方を優先する規則や、前提が重ならないという仮定は置かない。文書の
+「一意に解決できる入力には `selectedChoice` を記録し、それ以外は回答全文を
+保存して `selectedChoice` を付けない」を、この二関数の境界では一意解決の
+有無に応じた選択・非選択として条件付きで記す。具体入力への前提の対応は未確立。
 
 以前のテスト先行版とコード読解による現行挙動の記述・有限例は履歴として残る。
 以前の進め方や [inq-3](https://github.com/otolab/agents-ensemble/issues/1311#issuecomment-7864590445)
@@ -96,8 +97,10 @@ def ambiguousIds (idMatches : String → String → Prop)
       idMatches answer first.id ∧ idMatches answer second.id
 
 /--
-条件付きの選択の約束。一意な解決先があればその ID を返し、曖昧な label または
-ID からは推測しない。三つの意味関係は未記述で、関係間の整合・方式の優先順位も
+条件付きの選択の約束。一意な解決先があればその ID を返し、一意解決がなければ
+非選択とし、曖昧な label または ID からは推測しない。根拠は上記の
+`docs/operator-input.md` の約束と元テスト description である。三つの意味関係は
+未記述で、関係間の整合・方式の優先順位も
 仮定しない。前提が重なり結論が競合する場合の扱いは未裁定である。
 この関係の型が通ることは、具体的な TS 入力に前提が成り立つ証拠ではない。
 -/
@@ -106,6 +109,7 @@ def choiceMeaning (resolves : String → List Choice → Nat → Prop)
     (answer : String) (choices : List Choice) (result : Option String) : Prop :=
   (∀ index choice, choices[index]? = some choice →
     uniquelyResolves resolves answer choices index → result = some choice.id) ∧
+  (¬ (∃ index, uniquelyResolves resolves answer choices index) → result = none) ∧
   (ambiguousLabel labelMatches answer choices → result = none) ∧
   (ambiguousIds idMatches answer choices → result = none)
 
