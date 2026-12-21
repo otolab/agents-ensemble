@@ -133,7 +133,8 @@ def assentMeaning (unrecognized : String → Prop) (answer : String) (result : A
 
 /--
 [仮置き] 前後の ASCII 空白だけを除く。内部記号・大文字小文字・NFKC は変えない。
-同じ文字列とみなす範囲の不足を TS と比べるために置く。
+同じ文字列とみなす範囲の不足を TS と比べるために置く。由来は下記の記録を参照。
+仮置き8定義の読み取り元・計画上の選択は `Bridges/EscalationAnswer.md` の「仮置きごとの由来」に記す。
 -/
 def trialNormalize (text : String) : String := text.trimAscii.toString
 
@@ -157,13 +158,16 @@ def trialPositions (answer : String) (choices : List Choice) : List Nat :=
     trialMatches answer choice.id || trialMatches answer choice.label ||
       trialNumber answer index)).map Prod.snd
 
-/-- [仮置き] `uniquelyResolves` / `choiceMeaning` に渡す具体的な解決関係。 -/
+/--
+[仮置き] `trialPositions` の所属を関係にしたもの。由来は同じ合併方式の選択にある。
+`uniquelyResolves` / `choiceMeaning` に渡せる形だが、具体関係を渡した充足検査は未実施。
+-/
 def trialResolves (answer : String) (choices : List Choice) (index : Nat) : Prop :=
   index ∈ trialPositions answer choices
 
 /--
 [仮置き] 三方式全体で候補位置が一つだけなら元の ID、それ以外は非選択。
-方式ごとの優先順位を持つ TS と比べ、競合時の設計の穴を問いにする。
+方式ごとの優先順位を持つ TS と比べ、設計で未決の可能性と仮置きの粗さを問いにする。
 -/
 def trialChoice (answer : String) (choices : List Choice) : Option String :=
   match trialPositions answer choices with
@@ -183,6 +187,7 @@ def trialAssent (answer : String) : Assent :=
 /--
 [仮置き] `assentMeaning` へ渡す未知語の前提。明示語以外という暫定的な判定であり、
 TS の結果から選ぶ前提ではない。`trialAssent` と同じ仮置きに依存する。
+その語彙の外を前提にする記述上の選択であり、具体関係を渡した充足検査は未実施。
 -/
 def trialUnrecognized (answer : String) : Prop :=
   !["はい", "yes", "いいえ", "no"].contains (trialNormalize answer)
