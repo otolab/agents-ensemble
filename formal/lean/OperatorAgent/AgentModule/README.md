@@ -2,7 +2,7 @@
 
 [OperatorAgent](../README.md) · [Coreの配線](../Core/README.md) · [Issue #1330](https://github.com/otolab/agents-ensemble/issues/1330)
 
-AgentModuleは入力を受けて会話を進め、会話の応答・活動状況を根拠付きで示す相手です。入力ごとのcall／結果／返信を追跡する公開保証は要請しません。Moduleの外形とHarness内部Flowを分けて記述し、二重wrapperにはしません。対象は**局所安全性、新規の意味的成立と対応維持、意味的実行接続、会話提示、二環境の接続**です。Module全外形・Issue全体の完成ではありません。
+AgentModuleは入力を受けて会話を進め、会話の応答・活動状況を根拠付きで示す相手です。入力ごとのcall／結果／返信を追跡する公開保証は要請しません。Moduleの外形とHarness内部Flowを分けて記述し、二重wrapperにはしません。対象は**局所安全性、新規の意味的成立と対応維持、既知成功記録の限定した理想再開、意味的実行接続、会話提示、二環境の接続**です。Module全外形・Issue全体の完成ではありません。
 
 | ファイル | 内容 |
 |---|---|
@@ -20,6 +20,9 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 | [Formation.lean](Formation.lean) | Harnessの資源選択・実read根拠・実発行use・同じInvocation/Receipt/提示、既存契約の適用 |
 | [FormationPlacements.lean](FormationPlacements.lean) | 二会話それぞれの資源対応とReceipt交差禁止、既存Peer実行配線への投影 |
 | [FormationExample.lean](FormationExample.lean) | 新規成立→確認→実発行→受領→提示の非空経路、資源差替え・対応崩壊・観測知識の限界、二配置 |
+| [ResumptionInterface.lean](ResumptionInterface.lean) | Flowを参照しない既知記録の保持・理想再開後の読取の限定外形 |
+| [Resumption.lean](Resumption.lean) | 元の実発行/settle所属から同じ資源・Receiptを保持する理想resumeへの接続 |
+| [ResumptionExample.lean](ResumptionExample.lean) | C1の新read/提示、C2-Aの既受領結果反映、比較対象を限定した部分観測の境界 |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -48,7 +51,7 @@ Harness状況の根拠は区別します。processingは現在promptが未決着
 
 ## 区切り1：新規の成立と同じ会話・資源への対応維持
 
-[今回の合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7904644307)に従い、Moduleの外形に成立条件と成立後の振る舞いを置き、**HarnessがExternal Agentとの対応を成立させ、維持し、再確認する責任**を持ちます。「生成済みModuleへの通常操作でない」ことを理由に、生成責任をHarnessの外へ移していません。factory・第二wrapper・公開start/resume RPCも追加していません。今回扱うのは新規の意味的成立と通常維持だけで、resumeは後続です。
+[今回の合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7904644307)に従い、Moduleの外形に成立条件と成立後の振る舞いを置き、**HarnessがExternal Agentとの対応を成立させ、維持し、再確認する責任**を持ちます。「生成済みModuleへの通常操作でない」ことを理由に、生成責任をHarnessの外へ移していません。factory・第二wrapper・公開start/resume RPCも追加していません。`Formation`は新規の意味的成立と通常維持を扱い、限定した理想resumeは下記の`Resumption`で同じ状態へ接続します。
 
 ### 条件・内部管理・観測根拠
 
@@ -77,6 +80,22 @@ Harness状況の根拠は区別します。processingは現在promptが未決着
 ### 今回も具体的には導けない命題
 
 既存Externalには実create操作の契約がありません。したがって **実createの完了 ⇒ 指定handle/manager/session/branchの新規Agentが存在し、Freshと資源対応が成立する**、および **実handle/保存先の操作・記録がProvisionの理想状態/記録集合へ忠実に対応する**、という命題は導いていません。`Start`の意味的関係や有限例を、この命題の代用にしていません。型/設定も物理永続性の証明にはしません。これらを閉じるには実操作との接続根拠を得るか、必要な外部契約を別途採否判断する必要があります。新External仮定は追加しておらず、実create契約採用の裁定とその全面証明へは進んでいません。
+
+## 区切り2a：既知成功の保持と既受領結果の反映
+
+[2aの合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7906262936)に基づく限定接続です。`ResumptionInterface`は同じ資源・selection・確定message/summary・既受領記録・提示列の保持と、完全に読める条件下の新readを独立に記述します。公開resume RPC・受付票・call検索は追加していません。
+
+**C1の由来**：`Settlement`は既存`Runtime.Step.settle`の同じ引数・同じcurrent Invocation・実終端操作・同じattemptの`member`です。`commit_step`はそのまま既存Formation遷移になり、`settlement_origin`は元の`Start`/管理prefixから実発行、同じ資源、実settleの所属、`PromptHistorySpec`を一緒に保持します。任意のPromptSpecと保存列の一致で所属を代用しません。`known_success_read`はそこから既知成功の同じReceiptを保ち、理想resume後の新readにも順序付き入力/応答追加が残ることを示します。成功/応答由来へvalidを後付けせず、`managed_preserves`ではR1後の同じ資源/実callの供給側persistentSessionと三協力を残し、元発行のserialから同じuse.valid→既存preservesを適用します。
+
+**再開段の範囲**：既存Externalの介在変更のない理想`resume`だけを使います。初版の`Reopened`は受領後のquiet境界であり、実settle後には`committed_reopens`がquietを導きます。AgentUse全体へ新しいidle条件を課しません。`reopen_frame`は元call/Batch/use/supply/Receipt、実行印、未反映Queue、生成列、停止印、提示、過去snapshotを保存し、`reopen_local`はFlowへのstutterと局所保証を示します。旧Runtime.Step/Pathにresumeを紛れ込ませず、元prefixの由来を残して同じFormation状態へつなぎ、新initial/Startを作り直しません。保持したReceiptでの提示は履歴からの再構築ではありません。
+
+**非空な接続**：`Resumption.Example.established_prefix`→`c1`→`fresh_read`→`present_kept`は既存成立経路のcall0/入力10/応答11から理想resume、新read `[10,11]`、同じReceiptの提示へ進みます。`fresh_read`は残っている空snapshotと新readを区別します。`managed_kept`は同じ供給前提を残した契約適用です。
+
+**C2-A**：`Example.c2_a`はReceipt受領済みでもQueue.Activeが残る状態から、同じReceiptのcall/ReturnEvidenceを使う既存returnedへ反映する限定例です。read/resumeで未知結果を再発見したのではありません。`idle_not_next_send`はidle/read後も元callのActiveにより次CanSendが成立しないことを示します。`control_return_not_end`も制御返却を対象promptの終結根拠にしません。
+
+**比較対象を限定した否定境界**：`compared_reachable`は同じ発行からsaved/rejectedCompletedへ至る既存経路、`partial_observations`はread列と理想resume後Stateの一致、対してphase/Receipt有無の違いを示します。Receiptを含むHarness全知識の非識別とは主張しません。`observed_unknown`は既存unknown返却観測済みと未反映を区別し、読取列だけでは返却反映を判別しない例です。`failed_read`/`empty_not_failure`はnoneとsome[]、旧snapshotと新readを区別し、`foreign_not_reopened`は外国資源への置換を拒みます。
+
+**未接続**：理想resumeは全関数であり、実resumeの成功/失敗/拒否を観測・分類する操作ではありません。読取失敗や別selectionから新しい確認/不在証拠やHarness.resumeFailedを生成しません。実create/資源適合、crash復元、一般resume越しの相関存続、配送必達は示しません。2bは計画のみで、B1（発行時相関が生きた遅延受領）とB2（相関を失った旧call帰結の再発見）を分けます。現在の原子的Runtimeに未受領中間段がないことは、Externalの不可能性ではありません。C1/C2-AはB1/B2や区切り2全体の完成根拠にはしません。
 
 ## External契約との対応：どこまで閉じたか
 
