@@ -67,6 +67,8 @@ roots = [
   "«core».src.escalation.ContractChecks",
   "«core».src.permission.Contract",
   "«core».src.permission.ContractChecks",
+  "«core».src.profile.Contract",
+  "«core».src.profile.ContractChecks",
   "«core».src.session.Contract",
   "«core».src.session.ContractChecks",
   "«operator-agent».formal.OperatorDispatch",
