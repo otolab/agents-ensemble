@@ -1,4 +1,6 @@
 import OperatorAgent.Wiring
+import OperatorAgent.Harness.Example
+import OperatorAgent.Harness.MachineExample
 import OperatorAgent.Thread.ThreadDialogue
 import OperatorAgent.Thread.Storage
 import OperatorAgent.Thread.StorageChecks
