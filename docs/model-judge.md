@@ -270,4 +270,6 @@ pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integ
 
 結合テストは Pi registry と `127.0.0.1` 上の固定応答 provider を使う。外部モデルを呼ばない。固定応答で検証できるのは配線・形式検証・エラー処理であり、モデルの判定品質ではない。
 
+`pi-judge-records.integration.test.ts` は、この fixture が利用しない Open Question / operator 制御サーバーだけを既存の未使用サーバー stub に置き換える。実 builtin ACP、通常の permission 審査と harness 返送、判定保存、conductor / worker の取得、workerHome の保護処理は置き換えない。Windows CI は allow の session lifecycle、defer 後の両 stream 取得、保存先障害を実行対象にする。この検証は Open Question の POSIX UDS transport、operator IPC や Windows での ConductorSession 製品全体の動作保証ではない。
+
 `packages/core/test/fixtures/model-judge-cases.json` に、同じ API に入力できる代表ケースと期待 outcome を置く。モデル別評価では `input` を `judgeModelOperation` に渡し `expectedOutcome` と実応答を比較できる。期待値は評価用の仮説であり、判定品質の実測や安全性の証明ではない。テスト用データだけを使用し、実モデルの料金・送信先・認証は実行前に確認する。

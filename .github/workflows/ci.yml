@@ -85,8 +85,8 @@ jobs:
       - name: Verify scoped judge storage and trusted saved references on Windows
         run: pnpm --filter @agents-ensemble/core exec vitest run src/session/judge-record-store.test.ts src/session/judge-record-reference.test.ts src/session/judge-record-harness.test.ts src/runtime/conductor-inbox.test.ts
 
-      - name: Verify Windows judge recording lifecycle and contained storage failure
-        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-records.integration.test.ts -t "persists allow|persists storage_failure"
+      - name: Verify Windows judge recording lifecycle, harness response and contained storage failure
+        run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-judge-records.integration.test.ts -t "persists allow|persists defer|persists storage_failure"
 
       - name: Verify Windows product wrapper judge write
         run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/pi-model-judge-product.integration.test.ts -t "runs a write after a configured fixed-response judge allows it"

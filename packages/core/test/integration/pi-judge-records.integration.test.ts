@@ -12,6 +12,7 @@ import type { EnsembleConfig } from '../../src/config/types.js';
 import type { Profile } from '../../src/profile/types.js';
 import * as issueContext from '../../src/github/issue-context.js';
 import * as githubAuth from '../../src/github/resolve-github-auth-token.js';
+import * as openQuestionControl from '../../src/session/open-question-control.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 import { extractYamlScalar } from './helpers/conductor-session-assertions.js';
 import { canonicalSessionResumeStorePath, loadSessionResumeStore } from '../../src/session/session-resume-store.js';
@@ -21,7 +22,7 @@ const issue = { owner: 'org', repo: 'repo', number: 1331, url: 'https://github.c
 const profile: Profile = { conductor: { backend: 'cursor' }, agents: { fixture: { prompt: { instructions: ['Run fixture tools.'] } } },
   workers: [{ name: 'target', kind: 'fixture', modelTag: 'default' }] };
 
-/** Real builtin startup/ACP/worker/judge and registry tools; conductor and provider responses are deterministic fixtures. */
+/** Real builtin startup/ACP/worker/judge and registry tools; conductor/provider and unused OQ transport are fixtures. */
 describe('judge recording normal-path vertical', () => {
   let root = ''; let server: Server | undefined; let shutdown: AbortController | undefined;
   afterEach(async () => {
@@ -104,6 +105,16 @@ describe('judge recording normal-path vertical', () => {
     };
     vi.spyOn(issueContext, 'fetchIssueContext').mockResolvedValue({ issue, title: 'Fixture', body: 'fixture', state: 'OPEN', labels: [], comments: [] });
     vi.spyOn(githubAuth, 'resolveGitHubAuthToken').mockResolvedValue({});
+    // Same unused-control-server seam as conductor-session.test.ts: this suite never
+    // sends OQ/operator IPC. Do not require POSIX UDS support for Windows judge storage.
+    // ACP escalation/resolve_permission, workerHome ACL preparation, recording and both
+    // read registrations remain real; this does NOT verify Windows OQ transport support.
+    const unusedControlServer = vi.spyOn(openQuestionControl, 'startOpenQuestionControlServer').mockResolvedValue({
+      socketPath: join(root, 'unused-control.sock'),
+      hasInFlightRequests: () => false,
+      quiesce: async () => {},
+      close: async () => {},
+    });
     const logger = new SessionLogger({ issueUrl: issue.url, repoRoot: repo });
     const pending = new Map<string, any>(); let complete = false;
     logger.subscribe(event => {
@@ -160,6 +171,7 @@ describe('judge recording normal-path vertical', () => {
     shutdown = new AbortController(); const timer = setTimeout(() => shutdown?.abort(), 30000);
     try { expect((await run()).workerFailures).toEqual([]); } finally { clearTimeout(timer); }
     expect(errors).toEqual([]); expect(complete).toBe(true);
+    expect(unusedControlServer).toHaveBeenCalledTimes(1);
     if (outcome === 'storage_failure') {
       expect(conductorPage.status).toBe('unavailable'); expect(conductorPage.records).toEqual([]);
       expect(workerResults[0].status).toBe('unavailable');
@@ -201,6 +213,7 @@ describe('judge recording normal-path vertical', () => {
       shutdown = new AbortController(); const resumedTimer = setTimeout(() => shutdown?.abort(), 30000);
       try { expect((await run()).workerFailures).toEqual([]); } finally { clearTimeout(resumedTimer); }
       expect(errors).toEqual([]); expect(lifecycleDone).toBe(true); expect(phase).toBe('recreated');
+      expect(unusedControlServer).toHaveBeenCalledTimes(2);
       expect(workerResults).toHaveLength(3); // Initial, strict resumed, and recreated worker read the same immutable old rows.
       expect(workerResults.slice(1).every(page => page.records.some((row: any) => row.recordId === record.recordId))).toBe(true);
       expect(conductorPage.records.some((row: any) => row.recordId === record.recordId)).toBe(true);
