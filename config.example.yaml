@@ -40,6 +40,7 @@ conductor:
     # compaction:
     #   enabled: true
     #   model: provider/summary-model
+    #   toolResultTruncateTokens: 2000 # 各 tool result の本文合計。省略マーカー込み、32以上の整数。
     #   stageMaxTokens:
     #     continuation: 6144  # 段ごとの設定と制約は docs/config.md を参照
     #   thresholds:

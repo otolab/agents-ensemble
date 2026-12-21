@@ -3,6 +3,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it, vi } from 'vitest';
 import { runCompactionStateUpdate, type CompactionStageDiagnostic } from './state-update.js';
 import { WorkStateScopeError } from './scope.js';
+import { CompactionInputBudgetError } from './input-policy.js';
 
 const model = { api: 'openai-responses', provider: 'fixture', id: 'fixture' } as Model<any>;
 const prefix = normalizeContext({ messages: [{ role: 'system', content: 'private-prefix', timestamp: 0 }, { role: 'user', content: 'private-history', timestamp: 1 }] });
@@ -26,6 +27,32 @@ function setup(results: Array<AssistantMessage | Error>, signal = new AbortContr
 }
 
 describe('three-stage compaction state update', () => {
+  it('propagates a budget failure with no usable candidate instead of saving an empty checkpoint', async () => {
+    const f = setup([new CompactionInputBudgetError('insufficient-room')]);
+    await expect(runCompactionStateUpdate(f.input)).rejects.toThrow(CompactionInputBudgetError);
+    expect(f.diagnostics[0]).toMatchObject({ outcome: 'input-budget' });
+    expect(f.requests).toHaveLength(1);
+  });
+
+  it('retains earlier stages on a later input-budget failure', async () => {
+    const f = setup([response('real topic'), new CompactionInputBudgetError('insufficient-room')]);
+    const result = await runCompactionStateUpdate(f.input);
+    expect(result.summary).toContain('real topic');
+    expect(result.failure).toMatchObject({ stage: 'continuation', outcome: 'input-budget' });
+    expect(f.requests).toHaveLength(2);
+  });
+
+  it('retains a usable current candidate on a retry input-budget failure', async () => {
+    const f = setup([]);
+    let attempt = 0;
+    const result = await runCompactionStateUpdate({ ...f.input, runStage: async () => {
+      if (++attempt === 1) return { response: response('word '.repeat(1000)) };
+      throw new CompactionInputBudgetError('insufficient-room');
+    } });
+    expect(result.failure).toMatchObject({ stage: 'topics', outcome: 'input-budget', candidate: { attempt: 1, state: 'complete' } });
+    expect(result.summary).toContain('word');
+    expect(attempt).toBe(2);
+  });
   it('returns a single checkpoint only after all stages and reports raw provider usage without text', async () => {
     const f = setup([response('topic [work-unit:abc]'), response('continuation-result-UNIQUE'), response('instruction')]);
     const result = await runCompactionStateUpdate(f.input);

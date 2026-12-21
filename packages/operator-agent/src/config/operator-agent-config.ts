@@ -4,6 +4,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { MIN_TOOL_RESULT_TRUNCATE_TOKENS } from '@agents-ensemble/core/operator-runtime';
 import type {
   ConductorBackend,
   ConductorPiCompactionOptions,
@@ -379,6 +380,7 @@ export function resolveOperatorAgentPiCompaction(
   profile?: ConductorPiCompactionOptions,
 ): ConductorPiCompactionOptions {
   const model = profile?.model ?? common?.model;
+  const toolResultTruncateTokens = profile?.toolResultTruncateTokens ?? common?.toolResultTruncateTokens;
   const maxWorkReferences = profile?.maxWorkReferences ?? common?.maxWorkReferences;
   const stageMaxTokens = common?.stageMaxTokens !== undefined || profile?.stageMaxTokens !== undefined
     ? { ...common?.stageMaxTokens, ...profile?.stageMaxTokens }
@@ -391,6 +393,7 @@ export function resolveOperatorAgentPiCompaction(
   }
   return {
     enabled: profile?.enabled ?? common?.enabled ?? true,
+    ...(toolResultTruncateTokens !== undefined ? { toolResultTruncateTokens } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),
@@ -511,13 +514,17 @@ function parseProfilePi(
 
 function parsePiCompaction(value: unknown, source: string): ConductorPiCompactionOptions {
   const record = asRecord(value, source);
-  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens', 'maxWorkReferences', 'thresholds'], source);
+  assertOnlyKeys(record, ['enabled', 'model', 'stageMaxTokens', 'maxWorkReferences', 'thresholds', 'toolResultTruncateTokens'], source);
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
     throw new Error(`Invalid ${source}.enabled: expected a boolean.`);
   }
   const model = optionalString(record.model, 'model', source);
   if (model !== undefined && !/^[^/\s]+\/[^\s]+$/.test(model)) {
     throw new Error(`Invalid ${source}.model: expected a physical provider/model.`);
+  }
+  const toolResultTruncateTokens = record.toolResultTruncateTokens;
+  if (toolResultTruncateTokens !== undefined && (typeof toolResultTruncateTokens !== 'number' || !Number.isSafeInteger(toolResultTruncateTokens) || toolResultTruncateTokens < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
+    throw new Error(`Invalid ${source}.toolResultTruncateTokens: expected a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}.`);
   }
   const maxWorkReferences = record.maxWorkReferences;
   if (maxWorkReferences !== undefined && (typeof maxWorkReferences !== 'number' || !Number.isSafeInteger(maxWorkReferences) || maxWorkReferences < 0)) {
@@ -555,6 +562,7 @@ function parsePiCompaction(value: unknown, source: string): ConductorPiCompactio
   }
   return {
     ...(record.enabled !== undefined ? { enabled: record.enabled } : {}),
+    ...(toolResultTruncateTokens !== undefined ? { toolResultTruncateTokens } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(maxWorkReferences !== undefined ? { maxWorkReferences } : {}),
     ...(stageMaxTokens !== undefined ? { stageMaxTokens } : {}),

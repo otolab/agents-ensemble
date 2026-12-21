@@ -3,6 +3,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { estimateContextTokens } from '../../token-estimation.js';
 import { createCompactionProviderUsageObserver, type CompactionProviderUsage } from './provider-usage.js';
 import { WorkStateScopeError } from './scope.js';
+import { CompactionInputBudgetError } from './input-policy.js';
 
 export type CompactionStage = 'topics' | 'continuation' | 'instructions';
 export interface CompactionCandidateDiagnostic {
@@ -14,7 +15,7 @@ export interface CompactionCandidateDiagnostic {
 export interface CompactionStageDiagnostic {
   stage: CompactionStage;
   elapsedMs: number;
-  outcome: 'success' | 'retry' | 'oversize' | 'context-exhausted' | 'aborted' | 'error' | 'non-stop' | 'tool-call' | 'empty' | 'request-constraint';
+  outcome: 'success' | 'retry' | 'oversize' | 'context-exhausted' | 'input-budget' | 'aborted' | 'error' | 'non-stop' | 'tool-call' | 'empty' | 'request-constraint';
   attempt?: number;
   /** Whether the provider stream function was invoked, not proof of a network request. */
   streamInvoked?: boolean;
@@ -222,7 +223,8 @@ export async function runCompactionStateUpdate(input: {
         }
       } catch (error) {
         if (error instanceof WorkStateScopeError) { integrityError = true; throw error; }
-        outcome = input.options.signal?.aborted ? 'aborted' : contextExhausted ? 'context-exhausted' : requestConstraint ? 'request-constraint' : 'error';
+        outcome = input.options.signal?.aborted ? 'aborted' : error instanceof CompactionInputBudgetError ? 'input-budget' : contextExhausted ? 'context-exhausted' : requestConstraint ? 'request-constraint' : 'error';
+        if (outcome === 'input-budget' && !candidate && !Object.keys(outputs).length) throw error;
       } finally {
         const usage = observer.get();
         try { input.onStage?.({ stage, attempt, streamInvoked, targetTokens: sectionTarget, outcome, elapsedMs: Math.max(0, Date.now() - started), ...(outputTokens !== undefined ? { outputTokens, outputTokensSource } : {}), ...(!integrityError && outcome !== 'aborted' && outcome !== 'retry' && candidate ? { candidate: candidate.diagnostic } : {}), ...(stopReason ? { stopReason } : {}), ...(usage ? { usage } : {}), ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}), ...(request ? { request } : {}) }); } catch { /* observational only */ }

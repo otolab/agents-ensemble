@@ -362,14 +362,14 @@ it('uses the configured fork model after closing and resuming the main session',
   expect(main.model?.provider).toBe('anthropic');
 });
 
-it('saves an incomplete checkpoint without retrying on the main model when an auxiliary model rejects the input', async () => {
+it.each([5000, 16000])('does not fall back after auxiliary input preparation/provider failure (window=%s)', async contextWindow => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-small-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
     api: 'anthropic-messages', baseUrl: 'https://aux.example.invalid', apiKey: 'aux-key',
-    models: [{ id: 'small', contextWindow: 5000, maxTokens: 200 }],
+    models: [{ id: 'small', contextWindow, maxTokens: 200 }],
   } } }));
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 1, reserveTokens: 16384 }, cacheWarming: 'off' }));
   const urls: string[] = []; const events: any[] = [];
@@ -385,6 +385,17 @@ it('saves an incomplete checkpoint without retrying on the main model when an au
   main.sessionManager.appendMessage({ role: 'user', content: 'large input '.repeat(3000), timestamp: Date.now() });
   main.refreshContext();
   const before = structuredClone(main.sessionManager.getBranch());
+  if (contextWindow === 5000) {
+    // The original large fixture is unchanged. Fixed context plus SDK margin
+    // cannot fit this model; stop before invoking the provider.
+    await expect(main.compact()).rejects.toThrow('cancelled');
+    expect(main.sessionManager.getBranch()).toEqual(before);
+    expect(urls).toHaveLength(1);
+    expect(events.some(event => event.type === 'end' && event.outcome === 'failed' && event.errorMessage?.includes('input budget exceeded'))).toBe(true);
+    return;
+  }
+  // The larger-window control reaches the provider rejection and preserves
+  // generation-failure behavior without changing the source data.
   const result = await main.compact();
   expect(result.summary).toContain('Incomplete checkpoint');
   expect(main.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
@@ -804,13 +815,18 @@ it('delegates to Pi without work-state stages when disabled', async () => {
     bodies.push(JSON.parse(String(init?.body)));
     return new Response(textSse('Synthetic Pi summary.'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piCompaction: { enabled: false, model: 'missing/model' }, onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'low', piCompaction: { enabled: false, model: 'missing/model', toolResultTruncateTokens: 32 }, onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic task.')).status).toBe('finished');
+  const untouched = 'NATIVE_ORIGINAL ' + 'real result '.repeat(100);
+  main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'native-call', name: 'fixture', arguments: {} }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  main.sessionManager.appendMessage({ role: 'toolResult', toolCallId: 'native-call', toolName: 'fixture', content: [{ type: 'text', text: untouched }], isError: false, timestamp: Date.now() });
   main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp: Date.now() }); main.refreshContext();
   const result = await main.compact();
   expect(result.summary).toContain('Synthetic Pi summary.');
   expect(bodies).toHaveLength(2);
+  expect(JSON.stringify(bodies[1])).toContain(untouched);
+  expect(JSON.stringify(bodies[1])).not.toContain('Content truncated for compaction');
   expect(events.some(event => event.type === 'stage' || event.type === 'state')).toBe(false);
 });
 
