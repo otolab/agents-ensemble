@@ -7,6 +7,13 @@ open EscalationAnswerContract
 #guard choiceBoundary [] none
 #guard choiceBoundary [⟨"A", "Keep"⟩] (some "A")
 
+-- 照合の道具側で、関係が仮の候補外 ID と空候補での選択を拒むことを確認。
+-- TS の局所関係チェックとの静的な並記であり、TS との自動差分ではない。
+#guard !selectedIdInChoices [⟨"A", "Keep"⟩] (some "outside")
+#guard !noSelectionForEmptyChoices [] (some "A")
+#guard !choiceBoundary [⟨"A", "Keep"⟩] (some "outside")
+#guard !choiceBoundary [] (some "A")
+
 /-!
 ## 旧検査の移行記録
 
