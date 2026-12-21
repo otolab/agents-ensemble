@@ -1,6 +1,6 @@
 # Bridges 資産の責務と整理先（#1277）
 
-これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済み・部分実施のものを明記し、それ以外は候補として扱う。ObservedHistory と付随検査、conductor lifecycle・queue、operator dispatch と付随検査、Composition 本体および ObservedLoss は移設済みである。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般定理の分離と汎用射影の移設を実施し、RecoveryProjection も移設済みである。それ以外の候補は後続の確認を要する。
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済み・部分実施のものを明記し、それ以外は候補として扱う。ObservedHistory と付随検査、conductor lifecycle・queue、operator dispatch と付随検査、Composition 本体および ObservedLoss は移設済みである。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般定理の分離と汎用射影の移設を実施し、RecoveryProjection と reconnect の限定探索・付随検査も移設済みである。それ以外の候補は後続の確認を要する。
 
 上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
 
@@ -43,8 +43,8 @@
 | `Oracle/TraceIdentity.lean` | 同 ConductorTrace に付随する fixture ID 道具。injective 前件の一般補題は実テーブルの単射性を示さない。4本を1本に統合する指定ではない。 |
 | `PiAgent.lean` | `External/Runtime/Pi/Projection.lean`。`project` は旧 Q0–Q2 `View` への部分射影で `PromptSpec` そのものではない。`projectAttempt` は Pi の promise と外部入力から試行を構築し、一般適合を証明しない。 |
 | `PiAgentChecks.lean` | 外部 Pi の例は同 Projection / `External/Runtime/Pi/Observation.lean` に付随。採用仕様単独の人工例は既存 `External/Runtime/AgentBoundary.lean` に付随する案。依存を確認し分割を先取りしない。 |
-| `ReconnectExploration.lean` | 具体合成の固定探索・射影に付随。非公平な witness は TS 到達性を示さない。 |
-| `ReconnectRecoveryChecks.lean` | 具体合成の固定列に付随。turn cap / hold と解除の限定例。 |
+| `ReconnectExploration.lean` | **移設済み・一体保持**: `Bridges/Flow/ReconnectExploration.lean`。具体合成の固定探索と Flow 射影の witness。非公平な witness は TS 到達性を示さない。旧 module は import shim。 |
+| `ReconnectRecoveryChecks.lean` | **移設済み・一体保持**: `Bridges/Flow/ReconnectRecoveryChecks.lean`。探索に付随する固定列と、別の hold 例。旧 module は import shim。 |
 | `RecoveryProjection.lean` | **移設済み・一体保持**: `Bridges/Flow/RecoveryProjection.lean`。限定観測と非持上げ。停止を落とす射影の結果で、実 reconnect 成功は扱わない。公開 namespace は `Bridges.RecoveryProjection`、旧 module は import shim。 |
 | `RetryBudget/ComparisonChecks.lean` | 既存 `Bridges/RetryBudget/`。外部入力つき部分射影、recovery gate は未射影。 |
 | `StoppedRecovery.lean` | 具体状態の保存・固定到達例と Flow 比較が混在。`RuntimeComposition` 付随と `Bridges/Flow/` の接続に整理する案と一体保持の依存を確認。限定 Action は再起動を含まない。 |
@@ -54,6 +54,8 @@
 #1316 時点で汎用射影 `Model` / `Run` / `run_projects` 等は旧 module に残り、当初からの受け皿 `Bridges/Flow/ConcreteProjection.lean` への移設は後続判断だった。[依存調査と計画](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7864592002)と [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7864595588)を受け、汎用射影を受け皿に一体移設した。新 module は Progress を import し、旧 `Bridges.ConcreteTrace` module は新 module の宣言なし import shim として両群を提供する。公開 namespace は引き続き `Bridges.ConcreteTrace`。逆の連続実行持上げや特定下部の置換証明ではない。`RecoveryProjection`・`FairExecution`・`ReconnectExploration`・`Flow.ObservedLoss` が射影群を利用し、`FairExecution` と `ReconnectExploration` は一般群も直接利用する。`RecoveryProjection` と `Flow.ObservedLoss` には指定した一般定理名の直接利用はない。一般群と射影群を合わせて ConcreteTrace の配置整理は完了したが、他の候補や runtime 適合は未完である。
 
 **RecoveryProjection の配置判断:** `Runner` の reconnect 要求と旧 Flow の観測・汎用射影をつなぐ限定比較として、[計画](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7878545810)と [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7878548660)に基づき `Bridges/Flow/RecoveryProjection.lean` に一体移設した。公開 namespace は `Bridges.RecoveryProjection`、旧 module は宣言なし import shim。`CompositionChecks` が直接 import して `observe` を拡張し、`StoppedRecovery` もその推移 import を通じて利用する。`no_lift` は停止を落とす特定観測・要求操作・状態についての非持上げで、実 reconnect 成功や runtime 全域の保証ではない。
+
+**Reconnect 探索と付随検査の配置判断:** 具体合成状態での cap と reconnect の固定探索、およびその `blocked` 状態を用いた限定 Flow 射影・非公平 witness は `Bridges/Flow/ReconnectExploration.lean` に一体移設した。付随検査は同じ `blocked` からの operator input 再開と、blocked から作らない別の hold 固定例を対照するため `Bridges/Flow/ReconnectRecoveryChecks.lean` に一体保持した。いずれも一般 Flow 定理や runtime 全域の保証ではない。両 module の公開 namespace `Bridges.ReconnectExploration` は旧公開名との互換性のため配置と異なるまま維持し、旧 module は宣言なし import shim とする。新 Checks は旧 model shim を import する。詳細は [計画](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7898641251)と [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7898647263)を参照。
 
 **ConductorComparison の配置判断:** 旧 Flow・共有台帳・下部 `Send` / `InboxBudget` の比較が本業であり、`Bridges/ConductorComparison.lean` に一体保持する。公開 namespace は `Bridges.ConductorCore`。caller の `FlowComparison` は明示された item 等を部分射影し、正規 inbox との一致や実受理を主張しない。旧 `StopGate` から正規 gate を経由する往復は成立するが、正規 gate からの逆往復は durable scope に限られる。`batchMembers_map_ids_of_present` は共有 `BatchLedger.membersFromKnownKinds_ids` に類似するが Flow `Item` を使う別公開定理であり、`batchSourceEligible_operatorResend_sourceAllowed` は共有定理への旧名での参照。今回置換・再証明しない。`ConductorRestoreComparison`、Availability / Stop Checks と公理監査が利用する。元の候補は Flow 一般性質・共有 filterMap 事実の比較と StopGate の実依存確認であり、上記の調査を経て今回の保持を決めた。
 

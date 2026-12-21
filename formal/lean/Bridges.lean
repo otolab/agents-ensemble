@@ -15,6 +15,8 @@ import Bridges.ThreadStorageChecks
 import Bridges.ObservationAudit
 import Bridges.Flow.ConcreteProjection
 import Bridges.Flow.RecoveryProjection
+import Bridges.Flow.ReconnectExploration
+import Bridges.Flow.ReconnectRecoveryChecks
 import Bridges.Flow.ObservedHistoryReplayChecks
 import Bridges.Flow.ObservedLoss
 import Bridges.DelayedRetry

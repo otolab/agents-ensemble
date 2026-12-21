@@ -314,7 +314,7 @@ operator の具体履歴は batch の選択と send 開始を別々に保持す�
 
 `ConcreteTrace.concrete_fair_eventually_dispatched` は、具体実行において対象が dispatch まで可能であり続け、具体選択が弱公平で、可能な状態での選択が後の dispatch に至るなら、最終的に dispatch されることを直接証明する。最後の進行条件は公平性とは独立の仮定であり、合成モデルで成立することは未証明である。上記の停止例は選択から send への無条件の進行を否定するが、dispatch まで可能であり続けるという命題の前提まで満たす反例ではない。`ReconnectExploration` の上限待機を繰り返す到達済み無限実行は、限定観測では連続 eligible にもかかわらず対象選択がなく、#855 の弱公平性を満たさない。全体モデルの具体公平性と抽象公平性との対応は未構成である。
 
-限定範囲の反例は `StoppedRecovery.lean`、`HistoryRecovery.lean` と `ReconnectRecoveryChecks.lean` に記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
+限定範囲の反例は `StoppedRecovery.lean`、`HistoryRecovery.lean` と [`Flow/ReconnectRecoveryChecks.lean`](Flow/ReconnectRecoveryChecks.lean) に記載する。停止例の最小性は未検査。reconnect 例の最小性は、固定した開始状態と4種類の固定操作についてのみ長さ3以下を全探索した結果である。いずれも #855 の元命題自体の反例とは主張しない。
 
 ## 全体判定までの未解決点
 
