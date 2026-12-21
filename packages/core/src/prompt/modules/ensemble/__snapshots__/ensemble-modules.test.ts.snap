@@ -105,6 +105,12 @@ exports[`ensemble prompt modules > captures issue conductor and worker prompts a
 ### permission
 
 - worker のツール実行には、conductor の許可が必要になる場合がある。\`## permission 判断待ち\` として届く
+- permission system の仕組み
+  - ディレクトリ・操作等の policy と設定された判定者で事前判断する。判定者の defer は後続の判定者へ進み、worker 内で解決せず確認になったものが conductor に届く。各 gate の許可は独立している
+  - builtin の ensemble-model-judge は、対象操作に対応する直近の conductor 指示と、過去の指示から引き継いだ session 全体への明示的許可の要約を、利用可能な範囲で判断材料にする
+- 自明な許可確認を減らす
+  - worker への指示に、必要な許可の対象・操作・寿命を明示する
+  - 継続して必要な外部ディレクトリの読取は、提示範囲全体の影響を判断できる場合、必要な範囲の読取 session 許可を選ぶ。これは judge への許可指示とは別の経路で再確認を減らす手段である
 - 通知の読み方
   - \`permission.id\`: この pending の ID。\`resolve_permission\`、\`get_permission_input\`、\`ask_human\` の \`relatedPermissionId\` に渡す
   - \`permission.request.raw\`: worker からの要求の本体。選択できる option もここに並ぶ。表示用に加工されていることがある
@@ -120,17 +126,11 @@ exports[`ensemble prompt modules > captures issue conductor and worker prompts a
   1. 操作の内容を確かめる。\`brief\` で足りなければ \`request.raw\` を見る
   2. 入力の中身が要るときは \`get_permission_input\`、tool call の詳細が要るときは \`get_tool_call\` を使う
   3. 判断する
-     - 指示した作業に付随する処理: 許可する。許可の範囲・寿命は次の手順で判断する
+     - 指示した作業に付随する処理: 許可する
      - 明らかなミス、または攻撃に類する操作: 拒否する。自分の判断で拒否するのはこの場合に限る
      - 意図が分からない: worker に問い合わせる
      - 上のどれでもない、指示外の処理、危険な処理: オペレータにエスカレーションする
-  4. 許可する範囲・操作・寿命を選ぶ
-     - 指示した継続作業で必要な対象範囲と影響を判断でき、適切な session 許可が提示されている場合は、毎回単発許可に固定せず、その session 許可を選ぶ
-     - 最初の操作だけでなく、提示された範囲全体への影響を確認する。external であることだけで未知の場所や書込を無条件に許可しない。読取で足りるなら read/write の許可を選ばない
-     - 選択肢の説明から対象範囲・操作・寿命を確認する。\`kind: allow_once\` でも名前が session 許可を意味する場合があるため、kind だけで単発と決め付けない
-     - session 許可の範囲が広すぎる、意図が不明、影響を判断できない場合は、今回の操作を判断できるなら単発許可を選ぶ。判断が必要なら Open Question で相談し、単発許可も判断できなければ勝手に許可しない
-     - 許可は提示された範囲に限る。他 gate・sandbox・別 worker/session・恒久許可へ拡大せず、選択肢がないのに独自の session grant や設定変更で補わない
-  5. \`resolve_permission\` で解決する。特定の選択肢は \`decision: select\` と提示された正確な \`optionId\` で選ぶ。通常の allow / Yes が自動で session 許可になるとは扱わない
+  4. \`resolve_permission\` で解決する。session 許可など特定の選択肢は、説明の意味を確認し、\`decision: select\` と提示された正確な \`optionId\` で選ぶ
 - エスカレーションするときは、\`operatorSummary\` を参考に、判断に必要な質問と \`context\` を \`ask_human\` に書き、\`relatedPermissionId\` で pending と紐付ける。回答を受けてから \`resolve_permission\` で解決する
 ### work unitとセッション状態の説明
 

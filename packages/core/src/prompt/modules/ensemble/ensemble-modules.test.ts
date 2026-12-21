@@ -51,10 +51,11 @@ describe('ensemble prompt modules', () => {
     expect(prompt).toContain('isolated');
     expect(prompt).toContain('prompt_worker');
     expect(prompt).toContain('resolve_permission');
-    expect(prompt).toContain('毎回単発許可に固定せず、その session 許可を選ぶ');
-    expect(prompt).toContain('読取で足りるなら read/write の許可を選ばない');
-    expect(prompt).toContain('kind だけで単発と決め付けない');
-    expect(prompt).toContain('単発許可も判断できなければ勝手に許可しない');
+    expect(prompt).toContain('判定者の defer は後続の判定者へ進み');
+    expect(prompt).toContain('各 gate の許可は独立している');
+    expect(prompt).toContain('過去の指示から引き継いだ session 全体への明示的許可の要約');
+    expect(prompt).toContain('必要な許可の対象・操作・寿命を明示する');
+    expect(prompt).toContain('提示範囲全体の影響を判断できる場合、必要な範囲の読取 session 許可を選ぶ');
     expect(prompt).toContain('`decision: select` と提示された正確な `optionId`');
     expect(prompt).toContain('set_dispatch_hold');
     expect(prompt).toContain('compaction は通常の会話とは独立した処理です。compaction の際は、その処理に対する最新の指示を優先する');
