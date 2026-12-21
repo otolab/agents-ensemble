@@ -4,6 +4,10 @@
 
 人の入口と、二つの独立会話・共有スレッドを持つ本体を扱います。共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。
 
+### AgentModuleの局所外形と内部Flow（#1330）
+
+[AgentModule](AgentModule/README.md)に、Flowから独立した受付・保持・非重複・意図適合の局所外形、既存Queueを使う内部Flow、その具体充足と正常／境界例があります。開始／resumeの公開要求、本文応答の結果粒度、External Agent契約との対応、二環境の親配線はこの局所充足の対象外です。
+
 ### operator-agent の最上部：構造の骨組み（#1277）
 
 `OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、および既存モデルの例を集約 import する。集約は本体への接続ではない。既存 ThreadDialogue・AssistantIO・AssistantIngest は具体設計と性質を持つ。骨組みとの実配線・関係の証明、実 runtime 適合は示していない。
