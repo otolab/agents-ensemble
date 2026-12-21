@@ -65,6 +65,8 @@ roots = [
   "«core».src.«agent-harness».ContractChecks",
   "«core».src.escalation.Contract",
   "«core».src.escalation.ContractChecks",
+  "«core».src.permission.Contract",
+  "«core».src.permission.ContractChecks",
   "«operator-agent».formal.OperatorDispatch",
   "«operator-agent».formal.OperatorDispatchChecks",
   "«operator-agent».formal.RuntimeComposition",
