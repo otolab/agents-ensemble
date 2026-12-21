@@ -42,6 +42,8 @@ reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean
 
 [`Flow/ObservationReadiness.lean`](Flow/ObservationReadiness.lean) は任意 System の lifecycle availability に停止を畳む、旧 Flow 観測の availability 欄の別候補を定義する。既存射影には組み込んでおらず、完全性・TS 適合は未確認。固定 stopped / live 状態の5 guards は [`Flow/ObservationAudit.lean`](Flow/ObservationAudit.lean) に置き、[旧入口](ObservationAudit.lean)と公開 namespace・推移公開を維持する。両固定例では元 availability と候補値はいずれも false で、歴史文書 [DispatchMigration](DispatchMigration.md) の「値を変えることを guard で区別」という記述とは異なり、guard は値が異なる例を検査しない。
 
+[`DelayedRetry.lean`](DelayedRetry.lean) は、具体10例と有限 guard、任意 `System` と引数からの Flow `State` 観測 `view`、9枝の限定 `relation` とその定理を、一つの比較として現位置に保持する。`fixture_tick_changes_lease` は第一枝の `.tick 0`・空出力で lease が変わる固定 witness を使う。`view` の型に異なる ID の前提はない。runtime 全域や上部の全 relation の否定でも、元仕様が tick の追加条件を課すという主張でもない。独立 import 入口は新設せず、未確認事項は [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7907101353)を参照。
+
 各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
