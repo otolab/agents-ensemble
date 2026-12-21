@@ -23,6 +23,7 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 | [ResumptionInterface.lean](ResumptionInterface.lean) | Flowを参照しない既知記録の保持・理想再開後の読取の限定外形 |
 | [Resumption.lean](Resumption.lean) | 元の実発行/settle所属から同じ資源・Receiptを保持する理想resumeへの接続 |
 | [ResumptionExample.lean](ResumptionExample.lean) | C1の新read/提示、C2-Aの既受領結果反映、比較対象を限定した部分観測の境界 |
+| [Reception.lean](Reception.lean) | B1の実発行由来・未受領局所tuple・同じ送出元/payloadの受領と旧settle後への合流 |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -95,7 +96,20 @@ Harness状況の根拠は区別します。processingは現在promptが未決着
 
 **比較対象を限定した否定境界**：`compared_reachable`は同じ発行からsaved/rejectedCompletedへ至る既存経路、`partial_observations`はread列と理想resume後Stateの一致、対してphase/Receipt有無の違いを示します。Receiptを含むHarness全知識の非識別とは主張しません。`observed_unknown`は既存unknown返却観測済みと未反映を区別し、読取列だけでは返却反映を判別しない例です。`failed_read`/`empty_not_failure`はnoneとsome[]、旧snapshotと新readを区別し、`foreign_not_reopened`は外国資源への置換を拒みます。
 
-**未接続**：理想resumeは全関数であり、実resumeの成功/失敗/拒否を観測・分類する操作ではありません。読取失敗や別selectionから新しい確認/不在証拠やHarness.resumeFailedを生成しません。実create/資源適合、crash復元、一般resume越しの相関存続、配送必達は示しません。2bは計画のみで、B1（発行時相関が生きた遅延受領）とB2（相関を失った旧call帰結の再発見）を分けます。現在の原子的Runtimeに未受領中間段がないことは、Externalの不可能性ではありません。C1/C2-AはB1/B2や区切り2全体の完成根拠にはしません。
+**未接続**：理想resumeは全関数であり、実resumeの成功/失敗/拒否を観測・分類する操作ではありません。読取失敗や別selectionから新しい確認/不在証拠やHarness.resumeFailedを生成しません。実create/資源適合、crash復元、一般resume越しの相関存続、配送必達は示しません。B1（発行時相関が生きた遅延受領）は下記の別接続、B2（相関を失った旧call帰結の再発見）は未接続です。現在の原子的Runtimeに未受領中間段がないことは、Externalの不可能性ではありません。C1/C2-AはB1/B2や区切り2全体の完成根拠にはしません。
+
+## 区切り2b/B1：元の経路で相関した結果の局所遅延受領
+
+[局所接続の合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7906624341)に従い、`Reception`だけで一つの同一呼出しの終端→未受領→受領を分けます。汎用非同期runtimeではなく、既存Runtime.Step/Flow/Formation/Presentation/親配線は変更していません。
+
+- **発行時**：`Example.channel`は実invokeが作るcurrentからInvocationを固定し、未来のpromise/provided/終端状態を参照しません。`issued_prefix`/`carried`が元の成立→実発行→入力保存/開始と同じ経路を示します。
+- **終端時**：`Middle`は凍結Harness snapshotと終端後Externalのagent/finalを分ける小さい局所tupleです。待受currentは元Invocationのまま保持しますが、旧Runtime.currentの一般意味は変えず、Middleを旧State/Pathで到達したとは扱いません。`Ended`のstep/member/terminalは同じ実行の意味的由来証人で、Harnessが結果を検索するAPIではありません。
+- **未受領**：`middle_frame`は受領台帳・Queue終結・提示・停止印と既受領応答の提示根拠を変えません。`middle_no_issue`/`middle_no_send`/`middle_no_return_handoff`はその待受/Activeを使い、新発行・再実行・返却/引渡しが成立しない局所ガードを示します。これらは凍結snapshotに対する前提検査であり、任意の旧Stepを中間へ混入させて安全という主張ではありません。blockedを一時操作する政策や、他の既受領結果の提示禁止は加えていません。
+- **受領時**：`Payload`はpromise/providedだけで、call/Batch/resourcesを持ちません。`Delivered`は同じ実終端から元経路へ受け取った場合の局所辺です。送出元添字はモデルの由来であり、Harnessへ与えるID/相関oracleではありません。`payload_source`/`wrong_payload`/`foreign_source`は登録内容と送出元を別々に検査し、値が同じでも別送出元を当該受領にしません。`receive`は登録先を元Invocation、promise/providedをpayloadから構成し、member/PromptSpec/idleは証明にだけ使います。actualFinalと保存列は意味的記録部分であり、取得した値や受領検知値に読み替えません。
+- **合流**：`registered`が元Invocationとpayloadの登録を示し、`joins`で受領後だけが旧settle後と一致します。その後に`joined_bound`/`joined_obligations`が旧prefixのBound・R1の同じuseの四条件→preservesを再利用します。旧履歴/実発行/memberの由来も`Ended.atomic`の同じ旧settle証人へ接続できます。中間へ旧path_bound等を直接適用しません。
+- **具体例**：`Example.unreceived`は実finish後のExternal idleと、Harnessのcurrent保持/Receiptなし/Queue.Active/結果未提示を分けます。`reject_wrong`/`reject_foreign`は誤promise/提供値・同内容別call送出元を拒否し、`merged`→`returned`は同じcallの旧settle後から既存handoff/returnedへ進みます。
+
+これは同じ結果を受領した場合の条件付き局所経路であって、Deliveredが必ず起きる・実callbackがこの辺へ忠実に対応するというExternal仮定ではありません。C1は既知記録保持、C2-Aは既受領結果反映、B1は相関が生きた遅延受領です。B1はresumeを挟まず、resume後のPromise/callback/経路存続、相関喪失後の検索/B2、配送必達、新復旧政策は未接続のままです。これらを一括受容・完成とはしていません。
 
 ## External契約との対応：どこまで閉じたか
 

@@ -6,6 +6,7 @@ import OperatorAgent.AgentModule.RuntimeExample
 import OperatorAgent.AgentModule.PresentationExample
 import OperatorAgent.AgentModule.FormationExample
 import OperatorAgent.AgentModule.ResumptionExample
+import OperatorAgent.AgentModule.Reception
 import OperatorAgent.AgentModule.PeerExample
 import OperatorAgent.Core.Example
 import OperatorAgent.Thread.ThreadDialogue
