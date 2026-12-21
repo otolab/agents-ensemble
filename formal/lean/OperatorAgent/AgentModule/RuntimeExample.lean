@@ -3,8 +3,8 @@ import OperatorAgent.AgentModule.Example
 
 /-! # 意味的実行接続の非空な正常経路と停止境界
 
-正常例とは別に、AgentUseのserialPrompt宣言がfalseでも行動上の非重複を導ける例を置く。
-Boolの代入を一般の内部確保の証明にはせず、不正宣言での実利用も正当化しない。
+同じ発行から作る利用宣言を内部証明と四条件の協力から導き、reject時のpreservesにも使う。
+例の入力構成はBatch内容から計算するが、一般の伝達政策や通信形式にはしない。
 -/
 namespace OperatorAgent.AgentModule.RuntimeExample
 
@@ -18,6 +18,11 @@ abbrev policy := Queue.Example.policy
 abbrev rules := AgentModule.Example.rules
 /-- 正常な具体例の利用宣言。一般の内部確保はこのBoolの値からは導かない。 -/
 def use : AgentUse := ⟨true, true, true, true, true⟩
+/-- この例だけの入力構成。メッセージ内容を集計した値に3を添え、定数入力にはしない。 -/
+def encode (batch : Batch) : Nat :=
+  3 + (batch.map (fun request => match request.body with
+    | .message message => message.content
+    | _ => 0)).sum
 /-- 同じ意味的操作が生成する正常prompt記録。 -/
 def good : PromptAttempt := ⟨use, .resolved, [], [10, 11], 10,
   some (11, .stop), some (11, .stop), [11]⟩
@@ -76,7 +81,7 @@ theorem fresh : prepared.module.executions 0 = false := rfl
 theorem pending : Active prepared.module.core 0 := ⟨_, found, rfl⟩
 /-- 同じQueue発行とsession sendの後状態。 -/
 def issued : Runtime.State policy rules :=
-  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending (fun _ => 10) use
+  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending encode use
 /-- 発行時に保存した同じcallと入力の結合。 -/
 def invocation : Invocation := ⟨0, [Queue.Example.m1], 10, [], use⟩
 /-- 入力確定後のsession。 -/
@@ -113,7 +118,7 @@ def closed : Runtime.State policy rules := Runtime.returnToQueue handed returned
 theorem execution_path : Runtime.Path policy rules records contract accepted closed := by
   apply Runtime.Path.cons (Runtime.Step.prepare accepted 0 [Queue.Example.m1] ready rfl)
   apply Runtime.Path.cons (Runtime.Step.invoke prepared 0 Queue.Example.firstCall found fresh pending
-    (fun _ => 10) use rfl)
+    encode use rfl)
   apply Runtime.Path.cons (Runtime.Step.progress issued invocation rfl .saveInput savedSession rfl
     (by intro promise final impossible; cases impossible) (by intro input impossible; cases impossible))
   apply Runtime.Path.cons (Runtime.Step.progress saved invocation rfl (.start [.message 10]) runningSession
@@ -130,6 +135,25 @@ theorem normal_path : Runtime.Path policy rules records contract start closed :=
   .cons (.internal start AgentModule.Example.accepted _
     (.queue _ AgentModule.Example.accept_core (by simp) (by intro c; simp)) rfl rfl rfl rfl) execution_path
 
+/-- 受付済みの同じ要求から入力確定まで。 -/
+theorem accepted_to_saved : Runtime.Path policy rules records contract accepted saved := by
+  apply Runtime.Path.cons (Runtime.Step.prepare accepted 0 [Queue.Example.m1] ready rfl)
+  apply Runtime.Path.cons (Runtime.Step.invoke prepared 0 Queue.Example.firstCall found fresh pending encode use rfl)
+  apply Runtime.Path.cons (Runtime.Step.progress issued invocation rfl .saveInput savedSession rfl
+    (by intro promise final impossible; cases impossible) (by intro input impossible; cases impossible))
+  exact .nil _
+
+/-- 同じcallの入力確定までの接続経路。伝達元の内容と実入力を照合する際にも使う。 -/
+theorem to_saved : Runtime.Path policy rules records contract start saved :=
+  .cons (.internal start AgentModule.Example.accepted _
+    (.queue _ AgentModule.Example.accept_core (by simp) (by intro c; simp)) rfl rfl rfl rfl) accepted_to_saved
+
+/-- 受付済みの同じ入力を含むcontextでLLMターンを開始するまで。 -/
+theorem accepted_to_running : Runtime.Path policy rules records contract accepted running :=
+  accepted_to_saved.append (.cons (.progress saved invocation rfl (.start [.message 10]) runningSession
+    (by decide) (by intro promise final impossible; cases impossible)
+    (by intro input impossible; cases impossible)) (.nil _))
+
 /-- 正常例の到達点。この例のvalidは、実providerや一般の利用宣言供給の証明ではない。 -/
 theorem normal_endpoint : closed.session.messages = [10, 11] ∧
     ¬ Active closed.module.core 0 ∧ use.valid := by
@@ -143,13 +167,16 @@ theorem premature_return (step : Runtime.Step policy rules records contract issu
 
 /-- 行動上の直列性と違う宣言値を与える例。 -/
 def misannotatedUse : AgentUse := ⟨false, true, true, true, true⟩
-/-- 不正宣言を持つ発行も、行動上の非重複とは別に表現できてしまう。 -/
+/-- 受取宣言のserial値はコピーせず、同じ発行前状態から供給し直す。 -/
 def misannotated : Runtime.State policy rules :=
-  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending (fun _ => 10) misannotatedUse
-/-- 既存AgentUseのBoolと行動の橋がないことを、具体的な対で露出する。 -/
-theorem annotation_gap : ¬ misannotatedUse.valid ∧ prepared.current = none ∧
-    misannotated.current.isSome = true :=
-  ⟨by simp [AgentUse.valid, misannotatedUse], Runtime.execute_has_no_prompt prepared fresh pending, rfl⟩
+  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending encode misannotatedUse
+/-- 別のvalid useを作るのでなく、実際に同じ発行へ入れたuseがvalidになる。 -/
+theorem annotation_supplied : ¬ misannotatedUse.valid ∧
+    ∀ current, misannotated.current = some current → current.use.valid := by
+  refine ⟨by simp [AgentUse.valid, misannotatedUse], ?_⟩
+  intro current known
+  cases Option.some.inj known
+  exact Runtime.callUse_valid prepared fresh pending (by simp [UseRemainder, misannotatedUse])
 
 /-- 入力確定後に同じsessionがrejectした後状態。 -/
 def rejectedSession : AgentSession.State := ⟨⟨0, 0⟩, [10], [], .idle, []⟩
@@ -160,6 +187,19 @@ def rejectedCompleted : Runtime.State policy rules := Runtime.settle saved invoc
   .rejected none none rfl (contract.prompt _ rejected_member)
 /-- 同じcallのreject記録。 -/
 def rejectedReceipt : Receipt := ⟨invocation, rejected, rfl, rfl, rfl, rejected_spec⟩
+/-- 同じ発行から作ったreject記録の生成元。 -/
+theorem rejected_completion : Runtime.CompletionAt saved 0 rejectedReceipt :=
+  ⟨invocation, .reject, rejectedSession, .rejected, none, none, rfl, rfl, .reject, rfl, rfl, rfl⟩
+
+/-- 応答も正常成功もない同じPromptAttemptに、内部導出したvalidをpreservesへ適用する。 -/
+theorem rejected_use_and_preserves : rejectedReceipt.prompt.use.valid ∧
+    Preserves rejectedReceipt.invocation.before rejectedReceipt.prompt.atSettlement ∧
+    rejectedReceipt.prompt.provided = none := by
+  have cooperation : UseRemainder rejectedReceipt.invocation.use := by
+    simp [UseRemainder, rejectedReceipt, invocation, use]
+  exact ⟨Runtime.completion_use_valid to_saved rejected_completion cooperation,
+    Runtime.completion_preserves to_saved rejected_completion cooperation (Or.inr rfl), rfl⟩
+
 /-- unknown返却をQueueへ反映する同じcallの遷移。 -/
 theorem unknown_step : Queue.Step policy rejectedCompleted.module.core (.returned 0 .unknown) []
     (Queue.finish rejectedCompleted.module.core 0 { Queue.Example.firstCall with issued := true }
@@ -172,7 +212,7 @@ theorem unknown_path : Runtime.Path policy rules records contract start unknownC
     (.queue _ AgentModule.Example.accept_core (by simp) (by intro c; simp)) rfl rfl rfl rfl)
   apply Runtime.Path.cons (Runtime.Step.prepare accepted 0 [Queue.Example.m1] ready rfl)
   apply Runtime.Path.cons (Runtime.Step.invoke prepared 0 Queue.Example.firstCall found fresh pending
-    (fun _ => 10) use rfl)
+    encode use rfl)
   apply Runtime.Path.cons (Runtime.Step.progress issued invocation rfl .saveInput savedSession rfl
     (by intro promise final impossible; cases impossible) (by intro input impossible; cases impossible))
   apply Runtime.Path.cons (Runtime.Step.settle saved invocation rfl .reject rejectedSession .rejected none none
@@ -191,12 +231,13 @@ theorem unknown_is_not_pending : Active rejectedCompleted.module.core 0 ∧
 def badUse : AgentUse := ⟨false, false, false, false, false⟩
 /-- 同じ非空な準備から、条件違反の発行を記録した場合。 -/
 def badIssued : Runtime.State policy rules :=
-  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending (fun _ => 10) badUse
+  Runtime.invoke prepared 0 Queue.Example.firstCall found fresh pending encode badUse
 /-- 環境条件の破れを検出して停止する経路。未終結callは残る。 -/
 theorem failure_stop : Runtime.Step policy rules records contract badIssued {}
     { badIssued with blocked := true } ∧ Active badIssued.module.core 0 := by
   refine ⟨.suspend badIssued ?_, ?_⟩
-  · exact ⟨⟨0, [Queue.Example.m1], 10, [], badUse⟩, rfl, by simp [UseRemainder, badUse]⟩
+  · exact ⟨⟨0, [Queue.Example.m1], 10, [], Runtime.callUse prepared badUse⟩, rfl,
+      by simp [UseRemainder, Runtime.callUse, badUse]⟩
   · exact ⟨_, rfl, rfl⟩
 
 /-- 条件違反と停止も、空初期点から同じ内部接続上で到達する。 -/
@@ -205,7 +246,7 @@ theorem failure_path : Runtime.Path policy rules records contract start { badIss
     (.queue _ AgentModule.Example.accept_core (by simp) (by intro c; simp)) rfl rfl rfl rfl)
   apply Runtime.Path.cons (Runtime.Step.prepare accepted 0 [Queue.Example.m1] ready rfl)
   apply Runtime.Path.cons (Runtime.Step.invoke prepared 0 Queue.Example.firstCall found fresh pending
-    (fun _ => 10) badUse rfl)
+    encode badUse rfl)
   exact .cons failure_stop.1 (.nil _)
 
 /-- 停止後に新たなpromptを発行する経路を正常例と区別する。 -/

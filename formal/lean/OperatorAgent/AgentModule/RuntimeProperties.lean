@@ -53,6 +53,13 @@ theorem path_selection_preserved (path : Path policy rules records contract s t)
   | nil => rfl
   | cons first rest ih => exact ih.trans (selection_preserved first)
 
+/-- 同じ内部接続上の連続した経路をつなぐ。 -/
+theorem Path.append (first : Path policy rules records contract s middle)
+    (second : Path policy rules records contract middle last) : Path policy rules records contract s last := by
+  induction first with
+  | nil => exact second
+  | cons step rest ih => exact .cons step (ih second)
+
 /-- 新たな実prompt発行の直前には、このinstanceの他の実promptはない。
 AgentUseの5つのBoolをtrueとする仮定は使わない。 -/
 theorem issued_serial (step : Step policy rules records contract s event t)
@@ -146,7 +153,8 @@ def InvocationAt (s t : State policy rules) (invocation : Invocation) : Prop :=
   s.module.executions invocation.call = false ∧ Active s.module.core invocation.call ∧
     ∃ record, s.module.core.calls invocation.call = some record ∧ invocation.batch = record.batch ∧
       invocation.before = s.session.messages ∧
-      AgentSession.step s.session (.send invocation.input) = some t.session
+      AgentSession.step s.session (.send invocation.input) = some t.session ∧
+      invocation.use.serialPrompt = s.current.isNone
 
 /-- 実行中の結合は既存のものか、同じcallのsession sendからのみ生まれる。 -/
 theorem current_source (step : Step policy rules records contract s event t)
@@ -158,7 +166,7 @@ theorem current_source (step : Step policy rules records contract s event t)
   | invoke s call record found fresh pending encode use running =>
     cases Option.some.inj known
     exact Or.inr ⟨fresh, pending, record, found, rfl, rfl,
-      invoke_session s found fresh pending encode use⟩
+      invoke_session s found fresh pending encode use, rfl⟩
 
 /-- 実行中の結合の生成元を、有限経路内の同じsession sendまで遡る。 -/
 theorem path_current_source (path : Path policy rules records contract s t)
@@ -204,6 +212,32 @@ theorem completion_history
         ((session_step_selection terminalStep).trans (path_selection_preserved path)).symm
     · exact receipt.before.trans ((congrArg Invocation.before same).trans before)
     · rw [promptEq]; rfl
+
+/-- 完了記録と同じ発行を遡り、そのPromptAttempt.useのvalidを内部根拠と四条件から導く。
+応答の有無・成功・observesFinalは根拠に使わない。 -/
+theorem completion_use_valid
+    (path : Path policy rules records contract (initial policy rules previous selection history) s)
+    (completion : CompletionAt s call receipt) (cooperation : UseRemainder receipt.invocation.use) :
+    receipt.prompt.use.valid := by
+  obtain ⟨invocation, action, next, promise, final, provided, current, _, _, _, same, _⟩ := completion
+  rcases path_current_source path current with impossible | ⟨issuing, event, after, _, _, source⟩
+  · simp [initial] at impossible
+  · obtain ⟨record, _, _, _, _, serialAt⟩ := source.2.2
+    have quiet := execute_has_no_prompt issuing source.1 source.2.1
+    have serial : receipt.invocation.use.serialPrompt = true := by
+      rw [same, serialAt, quiet]; rfl
+    rw [receipt.use]
+    exact ⟨serial, cooperation⟩
+
+/-- 導いた同じPromptAttempt.use.validをpreservesへ実際に渡す。rejectも対象であり、
+successAddsや応答帰属から利用条件を逆算しない。 -/
+theorem completion_preserves
+    (path : Path policy rules records contract (initial policy rules previous selection history) s)
+    (completion : CompletionAt s call receipt) (cooperation : UseRemainder receipt.invocation.use)
+    (settled : Settled receipt.prompt.promise) :
+    Preserves receipt.invocation.before receipt.prompt.atSettlement := by
+  have valid := completion_use_valid path completion cooperation
+  simpa only [receipt.before] using receipt.spec.preserves valid settled
 
 /-- 利用条件の破れによる内部停止は、実promptを消したりAgent終結を捏造したりしない。 -/
 theorem suspend_keeps_prompt (s : State policy rules) :

@@ -14,8 +14,9 @@ open OperatorAgent.Harness OperatorAgent.Harness.Queue
 open External.Runtime.AgentBoundary
 open External.Runtime
 
-/-- まだ内部確保を示していない四条件。Module利用者へ丸ごと課す公開条件ではない。
-内部管理・環境協力の分担は未接続であり、Bool宣言と実挙動の対応もこれだけでは示せない。 -/
+/-- このsliceで協力に残す既存の四条件。serialは内部から導き、ここへ要求しない。
+sameLogは同一managerで直列化された注入・extension追記を許す既存の意味のままである。
+Module利用者へ新たなwriter禁止を課す公開条件ではなく、実環境適合は別である。 -/
 def UseRemainder (u : AgentUse) : Prop :=
   u.managedExtensions = true ∧ u.sameLog = true ∧
     u.listenerSafe = true ∧ u.persistentSession = true
@@ -125,6 +126,18 @@ def prepare (s : State policy rules) (call : Ref) (batch : Batch)
   marked := by simp
   idle := by intro _; exact s.idle (send_has_no_prompt s ready)
 
+/-- 同じ発行へ供給する利用宣言。serialを受取宣言からコピーせず、発行前の実行状態から作る。
+このBoolがtrueである根拠には、execute_has_no_promptで内部不変条件を使う。 -/
+def callUse (s : State policy rules) (cooperation : AgentUse) : AgentUse :=
+  { cooperation with serialPrompt := s.current.isNone }
+
+/-- 当該発行の内部非重複と既存四条件の協力から、同じcallUseのvalidを導く。 -/
+theorem callUse_valid (s : State policy rules) (fresh : s.module.executions call = false)
+    (pending : Active s.module.core call) (cooperation : UseRemainder environment) :
+    (callUse s environment).valid := by
+  have quiet := execute_has_no_prompt s fresh pending
+  simpa [AgentUse.valid, callUse, quiet, UseRemainder] using cooperation
+
 /-- モデル内の同じ発行で、QueueのissuedとAgentSessionのsendを共に進める。 -/
 def invoke (s : State policy rules) (call : Ref) (record : Call)
     (found : s.module.core.calls call = some record) (_fresh : s.module.executions call = false)
@@ -132,7 +145,7 @@ def invoke (s : State policy rules) (call : Ref) (record : Call)
   module := { Flow.advance s.module (Queue.Step.issued s.module.core call record found) with
     executions := fun other => if other = call then true else s.module.executions other }
   session := { s.session with phase := .awaitingInput (encode record.batch) }
-  current := some ⟨call, record.batch, encode record.batch, s.session.messages, use⟩
+  current := some ⟨call, record.batch, encode record.batch, s.session.messages, callUse s use⟩
   generated := []
   receipts := s.receipts
   blocked := s.blocked

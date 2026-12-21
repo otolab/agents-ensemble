@@ -40,18 +40,24 @@ AgentModuleの外形と、それを成立させるHarness内部Flowを分ける�
 
 `RuntimeExample.unknown_path`は同じ発行から入力確定後のrejectを経てunknownを返す別経路です。`unknown_is_not_pending`は実prompt決着後にもQueue返却反映前の未終結が残ることと、unknown返却済みでは未終結が消えprevious=failedとなることを区別します。全rejectの公開分類政策ではありません。
 
-## AgentUse：内部で導いたことと未接続
+## AgentUse：同じPromptAttemptへの条件付き導出と契約適用
 
-- `send_has_no_prompt`：Queueが新たなsendを許すなら、このinstanceの実行中promptはありません。
-- `execute_has_no_prompt`・`issued_serial`：Queue未終結の直列性と、同じcallの実行記録・再実行禁止から、新たな実prompt発行前に他の実promptがないことを導きます。`AgentUse.valid`やserialPrompt=trueを前提にはしません。Optionを一個置いただけでなく、Queueのガードとの対応を示しています。
-- `UseRemainder`は、managedExtensions・sameLog・listenerSafe・persistentSessionの**まだ内部確保を示していない四宣言**です。全てをModule利用者へ渡す公開条件でも、全てが本質的に外部責務という裁定でもありません。extension／listenerの内部管理、session manager・writer・branchへの環境協力、永続session選択の分担は未接続です。
-- `valid_requires_annotation`は既存Bool宣言の境界を露出するだけです。既存AgentUseにはBoolと実行履歴の意味的な橋がありません。行動上の非重複を導いたことと、実利用宣言の供給が正しいことを合わせた**完全なAgentUse.validの導出はまだ主張しません**。
+- `execute_has_no_prompt`・`issued_serial`は、Queueの未終結直列性と、同じcallの実行印・再実行禁止から実prompt発行前の非重複を導きます。AgentUse.validやserialPrompt=trueを前提にしません。
+- `invoke`は受取宣言のserial値をコピーせず、発行前の`current.isNone`から`callUse`を構成して**同じInvocation.useへ保存**します。`callUse_valid`が、内部の非重複証明と残る四条件の協力からそのvalidを導きます。単に定数trueを置くのではなく、内部不変条件を外すと発行前のisNone=trueを導けません。
+- `InvocationAt`に発行前状態と同じuseの対応を保持し、`completion_use_valid`が経路を遡って**当該Receipt.prompt.use.valid**を導きます。`completion_preserves`は、この結果と決着を`receipt.spec.preserves`に実際に渡します。別のvalid useや、応答の存在を使う証明ではありません。
+- `UseRemainder`はmanagedExtensions・sameLog・listenerSafe・persistentSessionという既存四条件の協力です。当該callの適用区間に必要な条件であり、開始時の設定確認だけで全区間を検証したことにはしません。serial条件をここへ渡しておらず、5条件を丸ごとModule利用者に課すものでもありません。内部extension／listener管理とsession manager・writer・branch等の具体的な協力の実供給・実適合は未検証です。
 
-`RuntimeExample.normal_path`はvalidな宣言を持つ正常例です。ただし、そのBool値を一般の内部確保の根拠にはしません。別の`annotation_gap`はserialPromptの宣言がfalseでも行動上の直列性が成立する対を示し、この橋が未接続であることを明示します。不正宣言のまま実providerを利用してよいという意味ではありません。`failure_path`・`stopped_no_issue`は残り条件の破れを検出して新発行を止める別経路です。停止しても既存promptや履歴は消さず、終結を捏造しません。違反時の必ずの停止、自動検出の実装や一般の回復政策は保証しません。
+sameLogは既存どおり、同じ列・排他的な外部writer・branch変更や旧記録の破壊的変更がないことを意味します。**同一managerに直列化された注入／extension追記を許します。Module以外の追記禁止・queue空・注入禁止は追加していません。** AgentSessionのこのsliceが全ての注入操作を列挙しないことを、実Agentにそれらを禁じる条件へ読み替えません。
+
+既存PromptSpecの前提は分けて使います。preservesは同じuse.valid＋決着を、observesFinal／finalGeneratedはvalidなしで応答帰属を、successAddsはresolve＋提供正常stopから順序付き追加を導きます。`receipt_response`と`receipt_success`は後二者の経路のままで、利用条件と応答帰属を相互に導きません。
+
+`RuntimeExample.rejected_use_and_preserves`は正常応答がない同じreject記録でvalid導出→preserves適用を実行します。`annotation_supplied`は受取宣言のserial=falseを信用せず、同じ実発行へ入れたuseが内部根拠からvalidになる例です。`failure_path`・`stopped_no_issue`は残る協力条件が破れた際の別の停止経路を示します。停止は既存promptや履歴を消さず、違反時の必ずの停止・自動検出実装・一般回復政策を保証しません。
 
 ## 二環境と履歴非共有
 
 `Connection.State.agents`は同じRuntimeモデルの二つの別instanceです。`Connection.step_guarantees`は、局所操作が他方の履歴・Moduleを変えず、媒体操作・通知・内容観測・提示がprompt実行や受付を暗黙に起こさないことを示します。`acceptance_is_not_prompt`は明示提示した同じ要求の受付も、まだprompt実行ではないことを示します。
+
+履歴は各instanceの`AgentSession.State.messages`で、既存`ThreadDialogue.Agents.context`の入力／判断の観測リストの別名ではありません。新しい`observed`／`presented`も履歴とは別であり、旧観測sliceとの等値・一般的な対応は主張しません。`Core.Conversation.Example.thread_to_input`は特定note本文→観測材料→同じ本文の要求→Module受付→Batchから計算した入力の確定→その入力を含むmodel contextでの実行までを追います。一般の自然文意味変換の正しさは別です。
 
 `selection_preserved`・`distinct_selections`は、初期に別のsession／branch選択を持つ二会話が、稼働中の有限経路でも別のままであることを示します。履歴の値が一致しないという要求ではありません。明示提示によって同じ情報を渡すことは許し、provider全域の物理的非共有や停止／resume越しの独立性は示しません。
 
@@ -62,7 +68,7 @@ AgentModuleの外形と、それを成立させるHarness内部Flowを分ける�
 
 - 開始／resumeの公開要求・結果・拒否、およびModuleの公開結果粒度は未採用です。内部の発行台帳・最終応答の帰属・相手観測は、その政策の採用ではありません。
 - 実呼出し・観測と意味的なAgentSession操作／記録集合への対応、実作用の実行回数、provider適合、一般の入力変換・表示／評価状況の忠実性。
-- Module公開利用条件と内部／環境の責任分担の完成、AgentUse宣言の正当な供給。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
+- Module公開利用条件全体と、四条件を満たす内部管理・環境協力の具体的供給／実適合。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
 - 新モデルの公開再開・履歴復元、一般selector・参照寿命・全回復政策、通知の配送や提示・受付・応答の必達。旧保証は削除していません。
 
 検証結果・固定head・人の判断はIssueを正本として記録します。既存Harness、下部、中間、Bridges、製品TypeScriptは変更していません。

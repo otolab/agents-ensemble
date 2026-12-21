@@ -62,6 +62,14 @@ theorem reply_step : Peer.Step policy rules roles records contracts closed
 theorem request_reply_path : Peer.Path policy rules roles records contracts start replied :=
   request_path.append (.cons reply_step (.nil _))
 
+/-- 観測した依頼を同じ要求として受付し、そのBatchから作った実入力まで追う。 -/
+theorem request_to_input : Peer.Path policy rules roles records contracts start closed ∧
+    item.source = .request item.request ∧
+    (closed.agents .right).receipts 0 = some RuntimeExample.receipt ∧
+    RuntimeExample.receipt.invocation.batch = [item.request] ∧
+    RuntimeExample.receipt.prompt.input = RuntimeExample.encode [item.request] :=
+  ⟨request_path, rfl, rfl, rfl, rfl⟩
+
 /-- 相手応答の観測はConductorの履歴やprompt実行に自動反映しない。 -/
 theorem endpoint : (replied.agents .left).session.messages = [50] ∧
     (replied.agents .right).session.messages = [10, 11] ∧

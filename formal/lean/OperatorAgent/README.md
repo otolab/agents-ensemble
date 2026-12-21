@@ -8,7 +8,7 @@
 
 [AgentModule](AgentModule/README.md)に、Flowから独立した受付・保持・非重複・意図適合の局所外形と具体充足、同じcallのAgentSession操作・既存PromptSpecへ結ぶ内部接続、Conductor／kind付きWorkerの配線・非空例があります。[Core](Core/README.md)には独立した親の対象外形と、同じModuleモデルの別instanceを共有Threadへつなぐ具体配線・非空例があります。局所操作による他会話の非変更、明示的な内容観測・提示・受付、初期の別会話識別の保持をモデル内で証明しています。
 
-開始／resumeの公開要求と結果粒度は未採用です。実観測と意味的操作への対応、Module公開利用条件とAgentUse全条件の内部／環境分担、実providerの履歴非共有・実装適合は未接続であり、Issue全体の完成ではありません。従来の骨組みや集約import自体を、これらの接続証明にはしていません。
+同じPromptAttempt.use.validを内部の非重複証明と既存四条件の協力から導き、preservesへ適用しています。特定Thread情報から提示要求・実行入力への相関も有限経路で示しています。開始／resumeの公開要求と結果粒度は未採用です。実観測と意味的操作への対応、四協力条件の具体的供給、実providerの履歴非共有・実装適合は未接続であり、Issue全体の完成ではありません。従来の骨組みや集約import自体を、これらの接続証明にはしていません。
 
 ### operator-agent の最上部：構造の骨組み（#1277）
 

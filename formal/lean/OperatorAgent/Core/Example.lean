@@ -54,8 +54,11 @@ def threadView : OperatorAgent.Thread.ThreadView OperatorAgent.ThreadDialogue.En
 theorem found : thread.lookup written.shared (0 : Nat) = some threadView := rfl
 /-- 通知を経ずにAssistantが内容を観測した状態。 -/
 def observed : State thread policy rules := withPair written (Connection.observe written.pair .right ((0 : Nat), [entry]))
-/-- 観測済みの同じ材料を明示的に提示する。意味上の変換の一般保証は置かない。 -/
-def item : Presentation (Nat × List OperatorAgent.ThreadDialogue.Entry) := ⟨((0 : Nat), [entry]), Queue.Example.m1⟩
+/-- note本文を同じ要求本文へ構成する、この例の提示方法。唯一の伝達政策ではない。 -/
+def notePresentation (id body occurrence : Nat) : Presentation (Nat × List OperatorAgent.ThreadDialogue.Entry) :=
+  ⟨(id, [⟨id, .operator, .note body⟩]), ⟨occurrence, .message ⟨body, 0⟩, .unclassified⟩⟩
+/-- Threadの同じnote本文7から作った提示要求。 -/
+def item : Presentation (Nat × List OperatorAgent.ThreadDialogue.Entry) := notePresentation 0 7 0
 /-- 提示のみで受付はまだ行わない。 -/
 def presented : State thread policy rules := withPair observed (Connection.present observed.pair .right item)
 /-- Assistant側の初回受付の参照はfreshである。 -/
@@ -75,6 +78,26 @@ theorem normal_path : Path thread policy rules records contracts start closed :=
   apply Path.cons (Step.present observed .right item rfl)
   apply Path.cons (Step.accept presented .right item (List.mem_append_right _ (List.Mem.head _)) fresh trivial)
   exact lift_runtime .right RuntimeExample.execution_path accepted accepted_agent
+
+/-- 同じ要求から構成した入力を含むcontextでAssistantが実行中となった状態。 -/
+def running : State thread policy rules :=
+  withPair accepted (Connection.atAgent accepted.pair .right RuntimeExample.running)
+
+/-- 特定のThread情報の観測・提示・受付から、同じ情報に由来する入力・contextまで。
+例専用の構成関数を使い、一般の全件配送や唯一のpipelineは要求しない。 -/
+theorem thread_to_input : Path thread policy rules records contracts start running ∧
+    observed.pair.observed .right = some item.source ∧
+    item.source.2 = [entry] ∧ item.request.body = .message ⟨7, 0⟩ ∧
+    (accepted.pair.agents .right).module.core.requests = [item.request] ∧
+    RuntimeExample.invocation.batch = [item.request] ∧
+    (running.pair.agents .right).session.messages = [RuntimeExample.encode [item.request]] ∧
+    (running.pair.agents .right).session.context = [.message (RuntimeExample.encode [item.request])] := by
+  refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  apply Path.cons write_step
+  apply Path.cons (Step.observe written .right (0 : Nat) threadView found)
+  apply Path.cons (Step.present observed .right item rfl)
+  apply Path.cons (Step.accept presented .right item (List.mem_append_right _ (List.Mem.head _)) fresh trivial)
+  exact lift_runtime .right RuntimeExample.accepted_to_running accepted accepted_agent
 
 /-- 書込み直後は相手の履歴・提示・受付をどれも変えていない。 -/
 theorem write_is_not_delivery : written.pair = start.pair ∧
