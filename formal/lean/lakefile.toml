@@ -68,6 +68,7 @@ roots = [
   "«operator-agent».formal.OperatorDispatch",
   "«operator-agent».formal.OperatorDispatchChecks",
   "«operator-agent».formal.RuntimeComposition",
+  "«operator-agent».formal.RuntimeCompositionChecks",
   "«operator-agent».src.«thread-storage».Contract",
   "«operator-agent».src.«thread-storage».RunningRead",
   "«operator-agent».src.«thread-storage».OrderedWrites",
