@@ -525,8 +525,10 @@ structure View where
   planned : Ref → Prop
   firstPriority : Ref → Prop
 
-/-- 初回で具体化する外形上の安全性。全体外形・全詳細化の完成ではない。
-相関済み論理入力について述べ、生通知の個数・真正性・供給を仮定しない。 -/
+/-- 相関済み論理入力に対する局所安全性。send 出力後の未終結と消去原因も制約する。
+同じ作用列の send 出現回数は高々一件とし、同値な作用の重複も数える。
+生通知の個数・真正性・供給は仮定しない。新 Active の生成原因限定、
+全記録の frame、全経路の詳細化はこの条件に含めない。 -/
 def BoundaryStep (before : View) (input : Input) (effects : List Effect) (after : View) : Prop :=
   (∀ call batch, Effect.send call batch ∈ effects →
     before.previous ≠ .failed ∧ ¬ before.stopped ∧ ∀ old, ¬ before.unsettled old) ∧
@@ -536,7 +538,24 @@ def BoundaryStep (before : View) (input : Input) (effects : List Effect) (after 
   (∀ call recorded, input = .resumed call recorded →
     before.unsettled call ∧ ¬ after.unsettled call ∧
     after.ending call = some (.resumed recorded) ∧ after.previous = before.previous) ∧
-  (input = .resumeFailed → after.stopped ∧ Effect.notifyHuman ∈ effects)
+  (input = .resumeFailed → after.stopped ∧ Effect.notifyHuman ∈ effects) ∧
+  (∀ call batch, Effect.send call batch ∈ effects → after.unsettled call) ∧
+  (∀ call, before.unsettled call → ¬ after.unsettled call →
+    (∃ result, input = .returned call result ∧ after.ending call = some (.returned result)) ∨
+    ∃ recorded, input = .resumed call recorded ∧ after.ending call = some (.resumed recorded)) ∧
+  effects.countP (fun effect => match effect with | .send _ _ => true | _ => false) ≤ 1
+
+/-- 制御返却では旧未終結を解けない。消去原因限定から導き、全 View の等値は主張しない。 -/
+theorem boundary_control_keeps_unsettled {before after : View} {attempt effects call}
+    (boundary : BoundaryStep before (.controlReturned attempt) effects after)
+    (active : before.unsettled call) : after.unsettled call := by
+  classical
+  by_cases present : after.unsettled call
+  · exact present
+  · rcases boundary.2.2.2.2.2.1 call active present with
+      ⟨result, impossible, _⟩ | ⟨recorded, impossible, _⟩
+    · cases impossible
+    · cases impossible
 
 /-- 受付・包含・根拠に基づく報告と制御の境界保証。内部の状態/経路を複製しない。
 生成元の時間順は具体充足側の共通経路で証明する。観測の真正性は別の接続条件。 -/
@@ -566,6 +585,16 @@ def OperationPermits (before : View) (r : Request) (batch : Batch) : Prop :=
       before.held message ∧ message.ref = input ∧ (∃ value, message.body = .message value) ∧ message ∈ batch
   | _ => False
 
+/-- 成功受付に求める操作印と body/保持入力の整合。内部状態や到達性を使わない。
+対象 call の存在/未終結、意図の意味解釈、参照の寿命は受付の新条件にしない。 -/
+def ReceptionConsistent (before : View) (r : Request) : Prop :=
+  match r.operation with
+  | .unclassified => True
+  | .ordinary => ∃ value, r.body = .message value
+  | .escape => ∃ target, r.body = .control target .cancel
+  | .push input => (∃ target, r.body = .control target .interrupt) ∧
+      ∃ message, before.held message ∧ message.ref = input ∧ ∃ value, message.body = .message value
+
 /-- 代表操作の判断と作用の接続。外部の実判断/実対象/配送の適合は別。 -/
 structure OperationGuarantees (before after : View) (input : Input) (effects : List Effect) : Prop where
   ordinaryAccepted : ∀ r, input = .accept r → r.operation = .ordinary → after.firstPriority r.ref
@@ -584,6 +613,8 @@ structure OperationGuarantees (before after : View) (input : Input) (effects : L
   choice : ∀ r, input = .accept r → r.body = .restartChoice →
     after.previous = before.previous ∧ after.stopped = before.stopped ∧
     after.unsettled = before.unsettled ∧ after.ending = before.ending
+  /-- 成功した accept の保証。不正入力の不存在を周囲に仮定するものではない。 -/
+  acceptedConsistent : ∀ r, input = .accept r → ReceptionConsistent before r
 
 end Queue
 end OperatorAgent.Harness

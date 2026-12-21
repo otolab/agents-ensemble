@@ -47,7 +47,7 @@ R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しな�
 
 #### 外形への初回対応と未移行一覧
 
-`Interface.lean` の `Queue.View`／`BoundaryStep` は Machine の State を使わない独立した観測・条件である。`Properties.view` と `boundary_step` が、**send 出力の必要条件、直接 unknown の原子的反映、resume の反映と previous 不変、resume 失敗の停止＋通知作用**の四条件を具体充足する。これは旧 `Guarantees` 全体への充足でも、Harness 全外形の詳細化完了でもない。通知配送、実観測からモデル入力を作ること、一作用の実行・重複実行防止、遅延制御の実対象適合は未検証。生通知の数・物理到着順・不在を仮定せず、ポートによる第二 scheduler・一律異常処理を追加していない。
+`Interface.lean` の `Queue.View`／`BoundaryStep` は Machine の State を使わない独立した観測・条件である。`Properties.view` と `boundary_step` が、初回の **send 出力の必要条件、直接 unknown の原子的反映、resume の反映と previous 不変、resume 失敗の停止＋通知作用**の四条件に加え、下記の局所補完も具体充足する。これは旧 `Guarantees` 全体への充足でも、Harness 全外形の詳細化完了でもない。通知配送、実観測からモデル入力を作ること、一作用の実行・重複実行防止、遅延制御の実対象適合は未検証。生通知の数・物理到着順・不在を仮定せず、ポートによる第二 scheduler・一律異常処理を追加していない。
 
 | 旧資産 | 初回の扱い／新機械での対応 |
 |---|---|
@@ -84,6 +84,37 @@ R3〜R5 の読み合わせ用に、failed は `other` だけでは解除しな�
 Aの64定理名と旧経路を維持した。`batch_birth`／`batch_origin`／`report_lineage` の命題は、先行判断入力を `.send` だけから `.send` または `.sendFor` の `IsSendInput` へ拡張した。新しい作用出力入口を扱うための変更であり、同一受付→同一call/Batchのsend作用→同じhandoff→報告という順序は変えない。`operation_report` でもAの `boundary_provenance` を充足する。旧モデル資産は変更していない。
 
 一要求一作用、全send原因はBatch内messageだけ、全制御要求に必ず外部試行、全制御返却待ち、万能安全確認は追加しない。全復元・一般selector/評価時点・全更新表・failed/hold回復・実新会話生成は未接続/未決。モデル入力と実判断の一致、実作用の対象適合・観測相関・通知配送は別の未検証接続で、新External仮定は採用していない。
+
+#### 局所補完：未終結管理・成功受付の整合と保証水準（#1312）
+
+[着手合意](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7900089072)に沿って、独立外形と既存機械の間に残っていた局所的な約束を補った。新状態・履歴・External 仮定・全復元条件は追加していない。
+
+- **未終結**：`BoundaryStep` は send 作用出力後の同じ call の未終結を要求する。既に未終結の call が解けるのは同じ call に相関した直接返却又は対象ターン終結＋記録有無の `resumed` だけで、`ending` の内容もその入力に一致する。`send_active`／`settlement_has_cause` と強化した `boundary_step` が、任意の既存 Step についてこれを示す。Safe や到達性を新前提にしていない。
+- **制御返却**：独立外形の `boundary_control_keeps_unsettled` は消去原因限定から旧未終結の保存を導く。全 View・全記録の等値 frame は導かない。機械の `control_return_frame` が示す calls 全体・previous・制御元対象等の保存とは保証水準が異なる。
+- **成功受付**：`ReceptionConsistent`／`OperationGuarantees.acceptedConsistent` は、ordinary の message、escape の cancel、push の interrupt と受付前に保持された対象 input ref の message を要求する。unclassified は追加分類しない。`well_formed_view` が既存 WellFormed の全分岐との対応を示し、`boundary_operations` が成功 accept の保証として充足する。不正入力の不存在を周囲へ仮定せず、受付時の対象 call の存在/Active も要求しない。要求全体の WellFormed 不変条件を新たに全経路証明したものではない。
+
+**作用列と非重複の照合**：機械の Step 定義では send/sendFor の作用は send 一件の singleton、他の構成子は send を出さない。この構造と CanSend、`reachable_serial` が機械の既決の非重複を支える。独立外形の「出力前に未終結なし」だけでは、列内の各 send が同じ before を見るため、同じ effects 列の複数 send を排除できない。
+[件数補完の採否](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7900182642)に沿い、BoundaryStep に `effects.countP (fun effect => match effect with | .send _ _ => true | _ => false) ≤ 1` を追加した。集合や ref の異なりではなく列の出現回数であり、同値な send 二重出現も二件として排除する。`send_count` が既存 Step の singleton/非 send 出力から充足を示し、`boundary_step` が接続する。新 scheduler・外部仮定・履歴は不要である。
+これは既決の非重複の記述漏れを埋める局所条件で、新 Active の生成原因限定・任意外形者の全経路非重複・全記録の frame まで示すものではない。未終結を真偽任意にはできず、出力後条件と消去原因限定も守る必要がある。
+
+**根拠の種類と時間順**：外形の reportSupported/controlSupported 等は各時点の保持・包含・根拠・元対象を要求する。新規開始からの機械では、既存の共通 Path と `acceptance_origin`／`report_lineage`／`control_lineage`／`operation_lineage` が生成元と先行順序を示す。独立外形者の全 Path 性質まで移したわけではなく、第二の履歴も作らない。実事実への忠実相関や任意復元の整合は別の未検証事項である。
+名前付き定理と Step 定義/ガードの制約は分ける。列内 send 一件は既存 Step 構成子が制約しており、今回 `send_count` で明示証明して独立外形にも接続した。未終結消去原因も以前の Step の制約から今回 `settlement_has_cause` として明示証明した。旧 `settlementHasCause` を新外形へそのまま適用したのではない。
+
+**局所 Policy の引数と限界**：固定パラメータであることは、具体的な意味や全更新表が採用済みという意味ではない。
+
+| 実型 | 参照できるもの／できないもの |
+|---|---|
+| `returned : SendResult → Previous → Previous → Prop` | unknown 以外の返却結果と更新前後 previous の局所関係。対象 ref・属性・call 表・時刻等を動的に検査する引数はない |
+| `eligible : (Ref → Option Call) → Request → Prop` | Request の内容/属性/操作印と call 表の Batch・issued・handed・ending・操作由来を参照できる。要求列全体・priority・previous・stopped・制御試行・汎用意図/状況・時刻・実外部記録は引数にない |
+
+属性 Nat の意味や実保存を評価済みとはしない。call の `ending.resumed .present` は記録有りという論理入力の反映で、実記録の忠実性を検証したものではない。unknown の同遷移 failed 反映、resume の対象終結＋記録有無/previous 不変は Policy.returned に委ねない。eligible は CanSend の failed/停止/全未終結不在/選択条件や push の対象終結・入力包含を免除できない。全政策・failed/hold 回復は決めていない。
+`Safe` は Serial と failed 時の未終結不在であり、`failed_retained` の前提である。`reachable_safe` は新規開始からその前提を供給するが、不整合な任意復元に同じ性質を供給しない。今回の局所外形充足はその前提と分けている。
+
+**汎用意図から具体 ref へ**：旧 `ControlMatchesAt meaning situation control` は解釈・時点付き状況を与えた適合命題で、旧 Guarantees や新 Step の発行に強制されていない。`LateControl.targetRace` は明示対象/allProcessing の時点差の例で、評価時点の採用ではない。`visibleProcessing` と Queue の Active も自動的に一致しない。
+上部で必要な約束は「採用した意図解釈と評価状況への適合根拠なしに、古い表示/未判明対象を現在の別 call で代用しない。具体化済み要求・試行の対象を別 call へすり替えない」である。Queue は後半を、保持された body.target の Active 照合と試行の元対象保存で支える。受付前に正しい ref を選んだことと前半の責務対応は未接続で、説明追加を形式充足とは数えない。
+解釈/時点の採用根拠が既にあるなら確認して対応を記述し、未決ならその採否を conductor 経由で人へ返す。汎用意図からの適合まで今形式化する必要がある場合は別の接続計画が必要で、一般 selector・変換主体をここで確定しない。未接続の受容や受入条件の緩和を意味しない。
+
+**通知の論理作用と接続経路**：Step.resumeFailed と BoundaryStep は停止＋send ガード外の notifyHuman 出力を保証する。旧 HumanNoticeRoute も失敗 Agent 呼出しと別の論理入口である。実際の通知出口まで失敗 Agent 呼出しに依存しない接続経路をつなぐ責務は別であり、具体的な経路条件の外部仮定としての採用も、その充足も示していない。配送成功・必達・物理経路の独立性まで保証せず、新 transport・再試行機構も作らない。
 
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 

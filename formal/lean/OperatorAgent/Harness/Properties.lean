@@ -338,10 +338,61 @@ def view (s : State) : View where
   planned := fun ref => ref ∈ s.planned
   firstPriority := fun ref => s.priority.head? = some ref
 
-/-- 初回の四つの境界条件の具体充足。全外形への詳細化ではない。 -/
+/-- send 作用出力で同じ call が直ちに未終結になる。実発行通知の先着は要らない。 -/
+theorem send_active {p s input effects t ref batch} (step : Step p s input effects t)
+    (output : Effect.send ref batch ∈ effects) : Active t ref := by
+  cases step <;> simp_all [Active, updateCall, put]
+
+/-- 旧未終結を解くのは同じ call の返却/resume だけで、終結内容もその入力と一致する。
+任意の Step に成り立ち、Safe/到達性を新前提にしない。全記録の frame ではない。 -/
+theorem settlement_has_cause {p s input effects t ref} (step : Step p s input effects t)
+    (active : Active s ref) (closed : ¬ Active t ref) :
+    (∃ result, input = .returned ref result ∧ (view t).ending ref = some (.returned result)) ∨
+    ∃ recorded, input = .resumed ref recorded ∧ (view t).ending ref = some (.resumed recorded) := by
+  have target {target : Ref} {call : Call} {ending : Ending} {previous : Previous}
+      (closed : ¬ Active (finish s target call ending previous) ref) : ref = target := by
+    by_cases same : ref = target
+    · exact same
+    · exact False.elim (closed ((active_finish s target call ending previous ref).mpr ⟨same, active⟩))
+  cases step with
+  | send _ _ ready => exact False.elim (ready.2.2.2.1 ref active)
+  | sendFor _ _ _ ready _ => exact False.elim (ready.2.2.2.1 ref active)
+  | issued callRef call found =>
+      exact False.elim (closed ((active_observation s callRef call
+        { call with issued := true } found rfl ref).mpr active))
+  | handoff callRef call found =>
+      exact False.elim (closed ((active_observation s callRef call
+        { call with issued := true, handed := true } found rfl ref).mpr active))
+  | unknown callRef call found _ =>
+      have same := target closed
+      subst callRef
+      exact Or.inl ⟨.unknown, rfl, by simp [view, finish, updateCall, put]⟩
+  | returned callRef call result previous found _ _ _ =>
+      have same := target closed
+      subst callRef
+      exact Or.inl ⟨result, rfl, by simp [view, finish, updateCall, put]⟩
+  | resumed callRef call recorded found _ =>
+      have same := target closed
+      subst callRef
+      exact Or.inr ⟨recorded, rfl, by simp [view, finish, updateCall, put]⟩
+  | accept => exact False.elim (closed active)
+  | prioritize => exact False.elim (closed active)
+  | planControl => exact False.elim (closed active)
+  | withdraw => exact False.elim (closed active)
+  | report => exact False.elim (closed active)
+  | control => exact False.elim (closed active)
+  | controlReturned => exact False.elim (closed active)
+  | resumeFailed => exact False.elim (closed active)
+
+/-- 各 Step の singleton/非 send 出力から、同値な重複も数えて send は高々一件。 -/
+theorem send_count {p s input effects t} (step : Step p s input effects t) :
+    effects.countP (fun effect => match effect with | .send _ _ => true | _ => false) ≤ 1 := by
+  cases step <;> simp
+
+/-- 既存四条件と、未終結/消去原因・列内 send 件数の具体充足。全外形の詳細化ではない。 -/
 theorem boundary_step {p s input effects t} (step : Step p s input effects t) :
     BoundaryStep (view s) input effects (view t) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro ref batch output
     obtain ⟨failed, stopped, serial⟩ := send_guard step output
     exact ⟨failed, by simp [view, stopped], serial⟩
@@ -352,6 +403,9 @@ theorem boundary_step {p s input effects t} (step : Step p s input effects t) :
     obtain ⟨active, closed, ⟨call, found, ending⟩, previous⟩ := resume_atomic step
     exact ⟨active, closed, by simp [view, found, ending], previous⟩
   · intro eq; subst input; cases step; exact ⟨rfl, by simp⟩
+  · intro ref batch output; exact send_active step output
+  · intro ref active closed; exact settlement_has_cause step active closed
+  · exact send_count step
 
 /-- 共通 Path は各 Step の入力/作用を含む。状態内の journal は増やさない。 -/
 theorem path_origin {p s t} (path : Path p s t) (P : State → Prop)
@@ -781,7 +835,12 @@ theorem operation_ready_view {s r batch} (ready : OperationReady s r batch) :
       | none => exact False.elim (ended ending)
       | some value => exact ⟨target, value, message, body, by simp [view, found, ending], held, eq, msg, member⟩
 
-/-- 操作判断/予定/取下げ/人選択を、内部の機械と独立した外形に接続する。 -/
+/-- 内部の受付ガードの全分岐が、独立した公開整合条件に一致する。 -/
+theorem well_formed_view (s : State) (r : Request) :
+    WellFormed s r ↔ ReceptionConsistent (view s) r := by
+  cases mark : r.operation <;> simp [WellFormed, ReceptionConsistent, mark, IsMessage, view]
+
+/-- 操作判断/予定/取下げ/人選択と成功受付の整合を、独立外形に接続する。 -/
 theorem boundary_operations {p s input effects t} (step : Step p s input effects t) :
     OperationGuarantees (view s) (view t) input effects := by
   constructor
@@ -809,5 +868,8 @@ theorem boundary_operations {p s input effects t} (step : Step p s input effects
         | none => exact False.elim (ended ending)
         | some value => exact ⟨r, target, kind, value, held, rfl, body, by simp [view, found, ending]⟩
   · intro r eq choice; subst input; cases step; exact ⟨rfl, rfl, rfl, rfl⟩
+  · intro r eq; subst input
+    cases step with
+    | accept r fresh valid => exact (well_formed_view s r).mp valid
 
 end OperatorAgent.Harness.Queue
