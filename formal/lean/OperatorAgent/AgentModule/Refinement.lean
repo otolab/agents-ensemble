@@ -101,7 +101,7 @@ theorem step_guarantees {s : State p rules} {event t}
 def moduleInterface (p : Policy) (rules : Interpretation) : AgentModule.Interface where
   State := State p rules
   view := view
-  initial s := s = initial p rules .succeeded
+  initial s := ∃ previous, s = initial p rules previous
   step := Step p rules
 
 /-- 具体 Flow による局所外形の充足。外形全体・実物適合の証明ではない。 -/
