@@ -2,7 +2,7 @@ import OperatorAgent.Harness.Properties
 
 /-! # 新機械の非空な正常・境界経路
 
-受付参照0/1/2、send参照0/1、制御参照0、内容7、属性0/1の指定有限例。
+受付参照0〜6、send参照0/1、制御試行参照0〜2、内容7、属性0/1の指定有限例。
 手書き Phase ではなく同じ Step を使う。探索網羅・runtime の再現ではない。
 正常更新の具体関係はこの例専用であり、一般の更新政策にはしない。
 -/
@@ -233,19 +233,33 @@ theorem distinct_control_attempt : ∃ t,
 
 /-- B の通常入力・対象固定 push/Esc。同じ Message を使い、操作情報は内容に混ぜない。 -/
 def ordinary : Request := ⟨3, .message ⟨7, 0⟩, .ordinary⟩
+/-- 受付4の押出し操作。send 0をinterrupt対象、受付3を後続Messageの対象入力とする。 -/
 def push : Request := ⟨4, .control 0 .interrupt, .push 3⟩
+/-- 受付5のEsc操作。send 0へのcancelを意図し、新sendの原因にはしない。 -/
 def escape : Request := ⟨5, .control 0 .cancel, .escape⟩
+/-- 受付6の始め直し選択。記録だけで旧会話の停止や未終結を解除しない。 -/
 def choice : Request := ⟨6, .restartChoice, .unclassified⟩
+/-- send 0中に通常入力3を受け付け、同時に有効な最優先印を付けた状態。 -/
 def entered : State := { handed with requests := handed.requests ++ [ordinary], priority := 3 :: handed.priority }
+/-- 対象入力3を保持したまま押出し操作4を受け付け、制御はまだ予定していない状態。 -/
 def pushWaiting : State := { entered with requests := entered.requests ++ [push] }
+/-- 押出し操作4の未出力interrupt予定を保持し、send 0の終結は未判明の状態。 -/
 def pushPlanned : State := { pushWaiting with planned := [4] }
+/-- 操作4からsend 0宛ての試行1を出力し、その予定印だけを外した状態。 -/
 def pushFired : State := { pushWaiting with controls := put pushWaiting.controls 1 ⟨4, 0, .interrupt, false⟩ }
+/-- interrupt予定が未出力の間にsend 0が正常終結し、予定印4はまだ残る状態。 -/
 def natural : State := finish pushPlanned 0 observedCall (.returned .succeeded) .succeeded
+/-- 終結後に未出力予定4だけを取り下げ、対象入力3と要求・呼出し・既存試行を保持した状態。 -/
 def withdrawn : State := { natural with planned := [] }
+/-- 対象入力3を含む後続呼出し。操作由来は押出し受付4で、発行・引渡しは未観測。 -/
 def operationCall : Call := ⟨[ordinary], false, false, none, [4]⟩
+/-- 取下げ後の条件再評価を経て、入力3入り・操作由来4のsend 1を出力した状態。 -/
 def operationNext : State := updateCall withdrawn 1 operationCall
+/-- 通常入力3を保持してEsc操作5を受け付け、cancelはまだ予定していない状態。 -/
 def escapeWaiting : State := { entered with requests := entered.requests ++ [escape] }
+/-- Esc操作5のsend 0宛て未出力cancel予定を保持した状態。 -/
 def escapePlanned : State := { escapeWaiting with planned := [5] }
+/-- Esc操作5からsend 0宛ての試行2を出力し、その予定印だけを外した状態。 -/
 def escapeFired : State := { escapeWaiting with controls := put escapeWaiting.controls 2 ⟨5, 0, .cancel, false⟩ }
 
 /-- 通常受付と同時に有効な優先印が入り、適格な劣後入力だけの選択を排除する。 -/
