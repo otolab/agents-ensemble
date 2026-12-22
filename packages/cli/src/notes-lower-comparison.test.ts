@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWorkspaceNotesTools } from '@agents-ensemble/core';
 import { afterEach, expect, it, vi } from 'vitest';
 
-// #1350: Lean と別に観測する。比較・対象外・実行方法は Issue に記録する。
+// #1350: 明示実行: ENSEMBLE_NOTES_LOWER_PROBE=1 pnpm --filter @agents-ensemble/cli exec vitest run src/notes-lower-comparison.test.ts
+// Lean との比較・対象外・再現手順は Issue に記録する。通常の Vitest だけでは照合しない。
 const cli = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const scratch = fileURLToPath(new URL('../../../.tmp/', import.meta.url));
 
@@ -20,7 +20,8 @@ afterEach(async () => {
   root = '';
 });
 
-it('observes a shared notes history through CLI and conductor tools for lower comparison', async () => {
+it.skipIf(process.env.ENSEMBLE_NOTES_LOWER_PROBE !== '1')('observes a shared notes history through CLI and conductor tools for lower comparison', async () => {
+  const { createWorkspaceNotesTools } = await import('@agents-ensemble/core');
   await mkdir(scratch, { recursive: true });
   root = await mkdtemp(join(scratch, 'notes-lower-'));
   vi.stubEnv('HOME', root);
