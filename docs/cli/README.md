@@ -430,13 +430,13 @@ text・JSON とも本文、thinking、tool 引数・結果、画像や metadata 
 
 `workers judge` は保存済み Pi worker transcript と、`--review-log` で指定した permission-system review log を読みます。worker の起動やモデル呼出しはしません。省略時は保存済み profile と worker 情報にある worker 群の current 世代を対象とし、`--worker <name>` で絞れます。`--generation <番号>` は `--worker` と併用します。log は通常 `<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` にありますが、resume 時に agentDir が変わっていても worker HOME は引き継がれるため、保存済み HOME からログの実際の場所は確定できません。対象の記録があるファイルを指定してください。指定外のログは読みません。
 
-集計は **permission request 単位の識別できた記録**であり、実際の judge 呼出し総数ではありません。同じ request で defer と allow が観測されれば両方に数えます。defer 分類と不正応答の内訳は request ごとに集計し、決着経路は judge outcome と分けます。judge 決定行の event と verdict が矛盾する場合は、矛盾の内容を一覧と診断に表示し、その行を allow / deny として数えず、決着も `contradictory` とします。他に確実な defer 等がない request は実績件数に含めません。矛盾行以外の defer 等は保持し、その request は実績件数に含めます。対象に結びついた矛盾は終了コード 1 になります。`user/select` は確認経路であり、conductor 本人の判断とは限りません。判定理由の本文は記録されません。所要時間・出力トークン等の欠落は text の `not-recorded` / JSON の `null` とし、0 と区別します。reasoning は output の内数で、加算しません。
+集計は **permission request 単位の識別できた記録**であり、実際の judge 呼出し総数ではありません。同じ request で defer と allow が観測されれば両方に数えます。defer 分類と不正応答の内訳は request ごとに集計し、決着経路は judge outcome と分けます。judge 決定行の event と verdict が矛盾する場合は、矛盾の内容を一覧と診断に表示し、その行を allow / deny として数えず、決着も `contradictory` とします。他に確実な defer 等がない request は実績件数に含めません。矛盾行以外の defer 等は保持し、その request は実績件数に含めます。対象に結びついた矛盾は終了コード 1 になります。`user/select` は確認経路であり、conductor 本人の判断とは限りません。モデル自身の defer で保存された理由は、JSON・text の各 `history` 行の `rationale` に表示します。複数回の defer は単一の理由へまとめません。旧ログ・システム defer・未記録の理由は `null` です。既存 review の有効／無効・マスク・幅 cap・書込失敗を継承するため、理由全文や記録の存在は保証しません。所要時間・出力トークン等の欠落は text の `not-recorded` / JSON の `null` とし、0 と区別します。reasoning は output の内数で、加算しません。
 
 対象は active branch に残った tool call と `nestedCalls` の子です。record の上限や未完了の親、ログの無効化・書込失敗、異なるログへの保存、切詰めや旧形式の ID によって記録が欠け得ます。ID は複数 session で再利用されないという保証もなく、完全な実績や監査証跡ではありません。曖昧な一致は時刻や行順で補わず、診断します。読めない log は集計 `null`、読めない worker や不完全な transcript は個別状態を示します。一部のみ読めた場合も集計はその部分の識別済み記録に限られます。
 
 共有ログの診断は、不正行、requestId 不正・欠落の judge 行、完全な requestId があるものの waiting がない judge 行、waiting の toolCallId が欠落・切詰められた judge 行を区別します。これらの行は対象 session に属すると推測せず、集計にも加えません。toolCallId が記録されていて選択した transcript に一致しない場合は、証拠不足の件数には加えません。別 session の記録か、選択 transcript の欠落かは断定できません。共有ログ全体の診断だけでは対象 session への影響を特定できないため、それ自体では終了コードを変えません。読取不能・不完全な対象 worker や log、選択対象に関わる曖昧な一致・request 内の曖昧さがあれば終了コード 1 を返します。稼働中のファイル間の同時点性は保証しません。
 
-入力要約や ID は機密情報を含み得ます。text と `--json` は自動 redaction せず、共有前に利用者が確認・サニタイズしてください。詳細は [モデル判定](../model-judge.md#動作確認と-defer-の調査)を参照してください。
+入力要約・ID・モデル理由は機密情報を含み得ます。text と `--json` は自動 redaction せず、共有前に利用者が確認・サニタイズしてください。詳細は [モデル判定](../model-judge.md#動作確認と-defer-の調査)を参照してください。
 
 `workers messages` は保存済み ACP session を `--worker <name>` で指定します。現在オフラインで読めるのは Pi ACP（`pi`）、Codex ACP（`codex`）、Cursor Agent CLI（`cursor`）です。Pi は保存 session ID に対応する JSONL transcript を runtime に応じた session map から解決し、active branch の user / assistant 本文を出します。
 

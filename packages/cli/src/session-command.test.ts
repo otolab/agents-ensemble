@@ -2120,8 +2120,8 @@ describe('ensemble session commands', () => {
       { event: 'permission_request.waiting', requestId: request(6), toolCallId: 'fixture-tool-call/4', toolName: 'bash' },
       { event: 'permission_request.denied', requestId: request(6), decidedBy: { kind: 'authorizer', name: 'ensemble-model-judge', verdict: 'deny' } },
       { event: 'permission_request.waiting', requestId: request(7), toolCallId: 'fixture-tool-call/5', toolName: 'bash' },
-      { event: 'ensemble_model_judge.defer.timeout', requestId: request(7), elapsedMs: 2 },
-      { event: 'ensemble_model_judge.defer.timeout', requestId: request(7), elapsedMs: 3 },
+      { event: 'ensemble_model_judge.defer.model_deferred', requestId: request(7), elapsedMs: 2, rationale: 'Needs destination approval.' },
+      { event: 'ensemble_model_judge.defer.model_deferred', requestId: request(7), elapsedMs: 3, rationale: 'Needs scope approval.\nQuoted \u001b[31mtext.' },
       { event: 'ensemble_model_judge.defer.timeout', requestId: 'p…' },
     ];
     const log = join(tempRoot, 'fixture-review.jsonl');
@@ -2142,15 +2142,22 @@ describe('ensemble session commands', () => {
       { outcomes: ['deny'], resolution: 'authorizer:denied', elapsedMs: null },
       { outcomes: ['defer'], resolution: 'not-recorded', elapsedMs: null, ambiguous: true },
     ]);
-    expect(output.records[4].history).toMatchObject([{ elapsedMs: 2 }, { elapsedMs: 3 }]);
+    expect(output.records[4].history).toMatchObject([
+      { elapsedMs: 2, rationale: 'Needs destination approval.' },
+      { elapsedMs: 3, rationale: 'Needs scope approval.\nQuoted \u001b[31mtext.' },
+    ]);
+    expect(output.records[1].history.map((row: { rationale: unknown }) => row.rationale)).toEqual([null, null]);
     expect(output.records[2].history).toMatchObject([
-      { event: 'ensemble_model_judge.defer.timeout', elapsedMs: 10 },
-      { event: 'permission_request.approved', decidedBy: 'authorizer/ensemble-model-judge' },
+      { event: 'ensemble_model_judge.defer.timeout', elapsedMs: 10, rationale: null },
+      { event: 'permission_request.approved', decidedBy: 'authorizer/ensemble-model-judge', rationale: null },
     ]);
     const text = runCli(args);
     expect(text.status).toBe(1);
     expect(text.stdout).toContain('usageOutput=0');
     expect(text.stdout).toContain('usageReasoning=not-recorded');
+    expect(text.stdout).toContain(JSON.stringify('Needs destination approval.'));
+    expect(text.stdout).toContain(JSON.stringify('Needs scope approval.\nQuoted \u001b[31mtext.'));
+    expect(text.stdout).not.toContain('\u001b[31m');
     expect(text.stdout).toContain('user/select:denied');
     expect(text.stdout).not.toContain('other-session');
     const absent = runCli([...args.slice(0, -1), join(tempRoot, 'absent'), '--json']);

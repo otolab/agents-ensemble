@@ -674,6 +674,31 @@ describe('worker session history', () => {
     expect(await readFile(log, 'utf8')).toBe(review);
   });
 
+  it('keeps model defer rationales on each history row without changing request totals', async () => {
+    await writePiAcpSessionMap();
+    const requestId = 'perm-00000000-0000-0000-0000-000000000001';
+    const event = 'ensemble_model_judge.defer.model_deferred';
+    const rows = [
+      { event: 'permission_request.waiting', requestId, toolCallId: 'fixture-tool-call', toolName: 'read' },
+      { event, requestId, rationale: 'Needs destination approval.' },
+      { event: 'ensemble_model_judge.defer.timeout', requestId, rationale: 'Not a model rationale.' },
+      { event, requestId, rationale: 'Needs scope clarification.' },
+      { event, requestId }, // Old model-defer log with no saved rationale.
+      { event, requestId, rationale: 17 },
+    ];
+    const reviewLog = join(tempRoot, 'defer-rationales.jsonl');
+    await writeFile(reviewLog, rows.map(row => JSON.stringify(row)).join('\n'));
+    const result = await readWorkerJudgeHistory({ repoRoot, conductorAgentId: CONDUCTOR_AGENT_ID, githubRepo: 'otolab/agents-ensemble', reviewLog });
+    expect(result.totals).toMatchObject({ requests: 1, defer: 1, allow: 0, deny: 0,
+      deferReasons: { model_deferred: 1, timeout: 1 } });
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0]).toMatchObject({ outcomes: ['defer'], deferReasons: ['model_deferred', 'timeout'], ambiguous: true });
+    expect(result.records[0]!.history.map(row => row.rationale)).toEqual([
+      'Needs destination approval.', null, 'Needs scope clarification.', null, null,
+    ]);
+    expect(JSON.stringify(result)).not.toContain('Not a model rationale.');
+  });
+
   it('reads builtin Pi transcripts from the repo and worker scoped user path', async () => {
     const transcriptPath = await writePiAcpSessionMap({ runtime: 'builtin' });
 

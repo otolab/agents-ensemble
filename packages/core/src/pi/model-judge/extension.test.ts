@@ -444,12 +444,14 @@ describe('model judge extension input admission', () => {
 
   it('logs model defer and replaces unknown API reasons', async () => {
     const f = fixture(); observe(f);
-    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', risk_level: 'high', user_authorization: 'low' })
+    const requestId = 'perm-12345678-1234-1234-1234-123456789abc';
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', risk_level: 'high', user_authorization: 'low', rationale: 'Needs destination approval.' })
       .mockResolvedValueOnce({ outcome: 'defer', reason: 'untrusted-secret' });
-    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(await f.authorize({ toolCallId: 'observed', requestId })).toEqual({ kind: 'defer' });
     expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
     expect(f.review.mock.calls).toEqual([
-      ['ensemble_model_judge.defer.model_deferred', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }], ['ensemble_model_judge.defer.unknown', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }],
+      ['ensemble_model_judge.defer.model_deferred', { requestId, requestedOutputLimit: 1024, elapsedMs: expect.any(Number), rationale: 'Needs destination approval.' }],
+      ['ensemble_model_judge.defer.unknown', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) }],
     ]);
   });
 
@@ -475,6 +477,9 @@ describe('model judge extension input admission', () => {
     });
     expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
     expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.invalid_response.non_stop.length', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number) });
+    mocks.judge.mockResolvedValueOnce({ outcome: 'defer', risk_level: 'high', user_authorization: 'low', rationale: 'Needs destination approval.' });
+    expect(await f.authorize({ toolCallId: 'observed' })).toEqual({ kind: 'defer' });
+    expect(f.review).toHaveBeenCalledWith('ensemble_model_judge.defer.model_deferred', { requestedOutputLimit: 1024, elapsedMs: expect.any(Number), rationale: 'Needs destination approval.' });
   });
 
   it.each(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])('passes configured reasoning %s to the builtin judge', async (reasoning) => {
