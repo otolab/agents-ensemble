@@ -24,6 +24,7 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 | [Resumption.lean](Resumption.lean) | 元の実発行/settle所属から同じ資源・Receiptを保持する理想resumeへの接続 |
 | [ResumptionExample.lean](ResumptionExample.lean) | C1の新read/提示、C2-Aの既受領結果反映、比較対象を限定した部分観測の境界 |
 | [Reception.lean](Reception.lean) | B1の実発行由来・未受領局所tuple・同じ送出元/payloadの受領と旧settle後への合流 |
+| [Usage.lean](Usage.lean) | 元実発行/元供給から同じ入力・応答・Receipt・提示前後の返却を接続する3a |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -111,6 +112,19 @@ Harness状況の根拠は区別します。processingは現在promptが未決着
 
 これは同じ結果を受領した場合の条件付き局所経路であって、Deliveredが必ず起きる・実callbackがこの辺へ忠実に対応するというExternal仮定ではありません。C1は既知記録保持、C2-Aは既受領結果反映、B1は相関が生きた遅延受領です。B1はresumeを挟まず、resume後のPromise/callback/経路存続、相関喪失後の検索/B2、配送必達、新復旧政策は未接続のままです。これらを一括受容・完成とはしていません。
 
+## 区切り3a：既存経路による責任分担の接続
+
+[判断](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7907463315)に従い、`Usage`は新Program/構成台帳やlistener実行系を加えず、同じ実発行・受領・提示・返却をつなぎます。`IssueAt`は元currentなしから当該currentを作った既存Formation段という命題で、保存する新台帳ではありません。
+
+- **元由来と五条件**：`issuing_origin`/`issue_facts`は元Start/prefixから実invokeを遡り、元受付→同じBatch→実入力、非重複由来のserial、同じInvocation内の元CallSupplyの三条件の保存を示します。`obligations`は元supplyのmanagedExtensions/sameLog/listenerSafeとR1の同資源/実callのPersistentAtから、同じReceipt.prompt.use.validを導き既存preservesへ適用します。valid自体は前提にせず、serial以外を設定からtrueへ変えません。同じ資源にはAgent/manager/selectionも含みますが、実managerのwriter排他等を識別子一致から証明したものではありません。
+- **入力・応答の帰属**：`origin`は同じ実終端memberとPromptSpecから、入力/Batch/受付保持、提供応答のactualFinal一致と当該実行での生成、同じReceiptの登録を結びます。この帰属にvalidや成功は要求しません。encoderはextensionではなく、providerのhandled/変換/replacement管理をModuleが実行したことにもなりません。Agent応答とHarness状況は引き続き別の提示です。
+- **一本の条件付き接続**：`connected`は元発行/入力の証人・元供給条件→同じpromptのvalid/preserves・member/応答由来→同じReceiptのAgent提示と、その後の必要な非発行段の可能性を一緒に示します。`presentation_frame`は付随提示が全Runtime/選択資源/確認根拠を保存すること、`after_presentation`は原状態で可能だったreturned/handoff等を同じ前提で提示後も実行できることです。対象付き制御やhandoffの根拠、返却時のquiet等は省いていません。
+- **非空例と境界**：`Example.both_paths`は同じ成立点から、提示なし/ありの両方が同じ正常returned後Runtimeへ至り、同Receipt/実行印を保つ経路です。`handoff_after_presentation`は必要前提付きの引渡しも示します。`original_false`/`foreign_supply`/`false_still_issued`/`presentation_boundary`は元false・別call/資源供給の流用、提示による別slot/資源への付替え・再実行を防ぐ境界です。valid不成立を事前の発行拒否政策にはしていません。「提示未実行」は「listener例外発生」ではありません。
+
+**責任の境界**：通常のModule利用者は意図・入力・会話を利用する相手で、Conductor/Operatorへ毎回低レベルcall判定を要求しません。資源/実行環境の供給側には、当該callでのmanagedExtensions（handled/変換/replacementの管理と帰属/役割維持）、listenerSafe（例外/再入で必要処理を妨げない）、sameLogのwriter/branch/非破壊条件、persistentSessionの実供給が残ります。同一managerに直列化された注入/extension追記は許します。Module側の既存の責任は同じ資源で発行し、元条件を保持し同じ実行/提示/返却へ適用することです。
+
+3aは実providerでどのhook構成が選択/登録され実際に適用されたかや、実listenerの例外/再入安全性を導きません。現Externalにはその操作/効果との対応がなく、構成選択で残供給条件を内部導出するなら必要な個別境界・政策の判断が別途必要です。新Programがないこと自体を不足とせず、3aだけで区切り3全体/四成果の完成や残責任の受容ともしていません。4/Dは未着手です。
+
 ## External契約との対応：どこまで閉じたか
 
 `Runtime`は、既存Flowをそのまま生観測の入口にはせず、意味的実行を接続した対象モデルです。
@@ -167,7 +181,7 @@ sameLogは既存どおり、同じ列・排他的な外部writer・branch変更�
 
 - inq-2／3の入力別公開追跡案と旧inq-4の二択枠組みは取り下げています。「回答待ち」ではありません。成立と対応維持は上記の責任分担です。実create成功から成立条件を得る根拠と、resumeでの再照合/旧callの終結・記録有無を知る一般根拠は未接続です。公開開始／resume RPCは追加していません。
 - 実呼出し・観測と意味的なAgentSession操作／記録集合への対応、実作用の実行回数、provider適合、一般の入力変換・表示／評価状況の忠実性。
-- Module公開利用条件全体と、残るextension/listener等の内部管理・環境協力の具体的供給／実適合（区切り3予定）。資源選択・selection照合・同じ資源/当該callの供給側persistentSession条件を同じuseへ接続していますが、既存条件を実供給する根拠は前提に残り、実物適合も別です。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
+- Module公開利用条件全体と、残るextension/listener等の内部管理・環境協力の具体的供給／実適合（3aでは既存経路への条件付き接続まで）。資源選択・selection照合・同じ資源/当該callの供給側persistentSession条件を同じuseへ接続していますが、既存条件を実供給する根拠は前提に残り、実物適合も別です。同じPromptAttempt.use.validの条件付き導出とpreserves適用は上記の範囲で証明しています。制御作用とExternal AbortSpec／InjectionSpecの実行対応も未接続です。
 - 新モデルの公開再開・履歴復元、一般selector・参照寿命・全回復政策、通知の配送や提示・受付・応答の必達。旧保証は削除していません。
 
 検証結果・固定head・人の判断はIssueを正本として記録します。既存Harness、下部、中間、Bridges、製品TypeScriptは変更していません。

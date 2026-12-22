@@ -14,6 +14,8 @@
 
 区切り2b/B1の[Reception](AgentModule/README.md#区切り2bb1元の経路で相関した結果の局所遅延受領)は、実invokeで固定し引き継いだ経路と、同じ実行から提供されたpayloadの由来を分けます。未受領の局所tupleは凍結Harnessのcurrent/台帳と終端後Externalを分離し、旧State/Pathの意味を変更しません。新発行/再実行・返却/引渡しを局所に防ぎ、同内容の別送出元や誤payloadを当該受領にしません。payloadを使った登録後が旧settle後と一致したところで旧Bound/四条件/履歴由来と既存returnedへ合流します。これは受領が起きた場合の経路であり、実配送/実callback適合/必達・resume越しの経路存続/B2の証明ではありません。既存External/Harness/Runtime.Stepと親配線は変更していません。
 
+区切り3aの[Usage](AgentModule/README.md#区切り3a既存経路による責任分担の接続)は、元Start/管理prefix/実invokeから入力・Batch・元CallSupplyと同じReceiptを結び、内部serial/資源対応と既存供給条件を分けて同じprompt.use.valid→preservesへ適用します。応答由来は同じmember/PromptSpecから別に導き、validを後付けしません。既存提示をしなくてもreturnedへ進め、提示後も同Receipt/対象/実行印/必要返却の根拠を保つ非空経路を示します。Program/台帳/新観測核は追加せず、encoderをextension管理とは扱いません。通常の利用者に毎回低レベルcall判定を求めず、資源/実行環境供給側のmanagedExtensions/listenerSafe/writer等の既存協力と、実provider構成の選択/適用・例外/再入の適合は残します。3aで区切り3全体や四成果が完成したとはせず、4/Dは未着手です。
+
 ### operator-agent の最上部：構造の骨組み（#1277）
 
 `OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、および既存モデルの例を集約 import する。集約は本体への接続ではない。既存 ThreadDialogue・AssistantIO・AssistantIngest は具体設計と性質を持つ。骨組みとの実配線・関係の証明、実 runtime 適合は示していない。
