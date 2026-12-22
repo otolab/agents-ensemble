@@ -7,6 +7,7 @@
 | 場所 | 内容 |
 |---|---|
 | [DecisionMaker.lean](DecisionMaker.lean) / [Runtime.lean](Runtime.lean) / [TargetAndEnvironment.lean](TargetAndEnvironment.lean) / [Storage.lean](Storage.lean) | 外部相手の mock と仮定の置き場。Storage は状態型を引数とする同期保存条件の初稿と既存 Mock への変換を含む。採用は別途示す。 |
+| [Ensemble/](Ensemble/) | Operator-Agent が稼働中 Ensemble に要求・観測できる七操作の外部契約と非空例（#1338）。実装適合と親への接続は未検証。 |
 | [Runtime/Prompt/](Runtime/Prompt/) | 成功時の記録の外形と充足例 |
 | [Runtime/AgentBoundary.lean](Runtime/AgentBoundary.lean) | 採用する Agent の prompt・abort・注入の契約と旧観測候補 |
 | [Runtime/AgentSession.lean](Runtime/AgentSession.lean) / [Checks](Runtime/AgentSessionChecks.lean) | 履歴と再開の理想モデル、定理・有限例 |
