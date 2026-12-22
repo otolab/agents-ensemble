@@ -21,6 +21,8 @@ roots = [
   "External.Runtime.AgentSessionChecks",
   "External.Runtime.Prompt.Interface",
   "External.Runtime.Prompt.Example",
+  "External.Ensemble.Interface",
+  "External.Ensemble.Example",
   "External.TargetAndEnvironment",
   "External.Storage",
 ]
