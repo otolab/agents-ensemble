@@ -464,6 +464,7 @@ tui:
 | `conductor.reasoning` | conductor reasoning / thinking level | `ensemble issue --reasoning` | `CONDUCTOR_REASONING` |
 | `conductor.verbose` | harness 詳細 telemetry の表示 | `--verbose` | `CONDUCTOR_VERBOSE` |
 | `conductor.backend` | conductor LLM backend（`cursor` / `pi`） | — | — |
+| `conductor.connection.headers` | Pi conductor の provider リクエストに追加するヘッダー | — | — |
 | `conductor.pi.agentDir` | Pi user resource root のパス上書き | `PI_CODING_AGENT_DIR`（config 未指定時） | — |
 | `conductor.pi.projectDir` | Pi project resource root のパス上書き | — | — |
 | `acp.defaultPreset` | worker ACP built-in preset | `--default-acp-cli` 等 | `ENSEMBLE_DEFAULT_ACP_CLI` |
@@ -483,6 +484,24 @@ tui:
 | `github.monitor.pollIntervalMs` 他 | poll 間隔（コード内既定のみ） | — | — |
 
 `config.loadProjectConfig` は config の merge 対象を決めるメタ設定です。project YAML の値は、設定結果にも project config の読み込み判断にも使われません。`--config` 指定時は、その明示ファイルが選択された user config なので、このキーもそこから解決します。
+
+### Conductor connection headers
+
+Pi conductor の provider 通信を識別するには、例えば次のように指定します。
+
+```yaml
+conductor:
+  connection:
+    headers:
+      User-Agent: "my-ensemble/1.0"
+      originator: "my-ensemble"
+```
+
+値は文字列 map です。HTTP ヘッダーとして不正な名前・値や、同一ファイル内の大小文字違いの重複は設定エラーです。名前を小文字として扱い、user → project で項目ごとにマージします。project の空 map は user の値を消しません。Cursor では設定を検証した上で無視します。
+
+Pi の通常推論・compaction・履歴抽出でリクエストに指定します。operator-agent、worker、MCP、OAuth ログインには適用しません。未指定なら SDK や `models.json` の既定動作を変えません。Codex の SSE と WebSocket handshake では指定した `User-Agent` / `originator` が Pi の既定値や `models.json` の同名値より優先されます。provider や transport が最終的に管理するヘッダーは上書きされることがあります。Codex は認証用 `Authorization` / `chatgpt-account-id` と transport 用の `OpenAI-Beta` 等を設定し、WebSocket では `accept` / `content-type` を削除します。Codex 以外の adapter や拡張での全ヘッダーの優先順位は保証しません。
+
+設定値を Ensemble が意図的に診断へ出すことはありませんが、provider がエラーなどに反射する場合は保護を保証できません。秘密情報はこのファイルではなく provider の認証ストアなどで管理してください。
 
 ### Conductor reasoning
 

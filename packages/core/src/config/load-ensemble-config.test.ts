@@ -66,6 +66,20 @@ describe('deepMerge with arbitrary keys', () => {
 });
 
 describe('parseEnsembleConfig', () => {
+  it('normalizes and validates conductor connection headers even for Cursor', () => {
+    expect(parseEnsembleConfig({ conductor: { backend: 'cursor', connection: { headers: { 'User-Agent': 'fixture', ORIGINATOR: '' } } } }).conductor?.connection)
+      .toEqual({ headers: { 'user-agent': 'fixture', originator: '' } });
+    for (const connection of [null, [], { headers: null }, { headers: [] }, { headers: { Test: 123 } }, { headers: { 'bad name': 'value' } }, { headers: { Test: 'secret\r\nvalue' } }, { headers: { 'User-Agent': 'a', 'user-agent': 'b' } }]) {
+      try {
+        parseEnsembleConfig({ conductor: { backend: 'cursor', connection } });
+        throw new Error('invalid connection was accepted');
+      } catch (error) {
+        expect(String(error)).toMatch(/conductor.connection/);
+        expect(String(error)).not.toContain('secret');
+      }
+    }
+  });
+
   it('validates conductor MCP server names', () => {
     expect(parseEnsembleConfig({ conductor: { mcp: { servers: [] } } }).conductor?.mcp).toEqual({ servers: [] });
     for (const servers of [null, 'server', [''], [1]]) {
@@ -393,6 +407,23 @@ describe('loadEnsembleConfig', () => {
     await mkdir(root, { recursive: true });
     await writeFile(join(root, ENSEMBLE_CONFIG_FILE), body);
   }
+
+  it('merges headers case-insensitively and preserves lower-layer entries for an empty map', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  connection:\n    headers:\n      User-Agent: user\n      X-Keep: retained\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  connection:\n    headers:\n      USER-AGENT: project\n      originator: project-app\n');
+    const options = { userEnsembleRoot, writeStderr: () => {} };
+    expect((await loadEnsembleConfig(repoRoot, options)).conductor.connection?.headers)
+      .toEqual({ 'user-agent': 'project', 'x-keep': 'retained', originator: 'project-app' });
+    await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  connection:\n    headers: {}\n');
+    expect((await loadEnsembleConfig(repoRoot, options)).conductor.connection?.headers)
+      .toEqual({ 'user-agent': 'user', 'x-keep': 'retained' });
+  });
+
+  it('does not include YAML source in syntax errors', async () => {
+    await writeConfig(userEnsembleRoot, 'conductor:\n  connection:\n    headers:\n      X-Test: secret-value\n      X-Test: other\n');
+    await expect(loadEnsembleConfig(repoRoot, { userEnsembleRoot })).rejects.toThrow(/Invalid YAML in ensemble config.*:[0-9]+:[0-9]+/);
+    await expect(loadEnsembleConfig(repoRoot, { userEnsembleRoot })).rejects.not.toThrow(/secret-value/);
+  });
 
   it('merges auxiliary model settings across user and project layers', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    extraction:\n      model: user/extract\n    compaction:\n      enabled: false\n      model: user/compact\n');

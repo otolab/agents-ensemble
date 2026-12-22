@@ -1,3 +1,4 @@
+import { validateHeaderName, validateHeaderValue } from 'node:http';
 import {
   isBuiltinAcpPresetId,
   type BuiltinAcpPresetId,
@@ -105,6 +106,7 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
   const backend = parseConductorBackend(obj.backend);
   const verbose = readBoolean(obj.verbose);
   const pi = parseConductorPiConfig(obj.pi);
+  const connection = parseConductorConnection(obj.connection);
   let mcp: { servers: string[] } | undefined;
   if (obj.mcp !== undefined) {
     const rawMcp = readObject(obj.mcp);
@@ -119,6 +121,7 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
     backend === undefined &&
     verbose === undefined &&
     pi === undefined &&
+    connection === undefined &&
     mcp === undefined
   ) {
     return undefined;
@@ -129,8 +132,32 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
     ...(backend !== undefined ? { backend } : {}),
     ...(verbose !== undefined ? { verbose } : {}),
     ...(pi !== undefined ? { pi } : {}),
+    ...(connection !== undefined ? { connection } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
   } as EnsembleConductorConfig;
+}
+
+function parseConductorConnection(raw: unknown): EnsembleConductorConfig['connection'] {
+  if (raw === undefined) return undefined;
+  const connection = readObject(raw);
+  if (!connection) throw new Error('conductor.connection must be an object');
+  if (connection.headers === undefined) return {};
+  const source = readObject(connection.headers);
+  if (!source) throw new Error('conductor.connection.headers must be a string map');
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (typeof value !== 'string') throw new Error('conductor.connection.headers values must be strings');
+    try {
+      validateHeaderName(name);
+      validateHeaderValue(name, value);
+    } catch {
+      throw new Error('conductor.connection.headers contains an invalid HTTP header');
+    }
+    const normalized = name.toLowerCase();
+    if (Object.hasOwn(headers, normalized)) throw new Error('conductor.connection.headers contains duplicate header names');
+    setRecordEntry(headers, normalized, value);
+  }
+  return { headers };
 }
 
 function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undefined {

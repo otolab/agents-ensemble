@@ -144,6 +144,7 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 | conductor reasoning | `conductor.reasoning` | `CONDUCTOR_REASONING` | `ensemble issue --reasoning` | backend 既定（明示値なし） | A |
 | conductor 詳細 telemetry | `conductor.verbose` | `CONDUCTOR_VERBOSE` | `--verbose` | `false` | A |
 | conductor backend | `conductor.backend` | — | — | `pi` | profile > config > default |
+| Pi conductor 接続ヘッダー | `conductor.connection.headers` | — | — | SDK の既定 | user → project で名前を大小文字区別せず項目別にマージ。Cursor は検証後に無視（[詳細](config.md#conductor-connection-headers)） |
 | Pi user resource root | `conductor.pi.agentDir` | `PI_CODING_AGENT_DIR` | — | `HOME/.ensemble/pi` | config > environment > default。`ENSEMBLE_USER_ROOT` は既定 Pi root を変えない。builtin worker の新規 storage はこの root 配下。resume は保存済み worker HOME を使い、認証・resource は現在の Pi root を使う |
 | Pi project resource root | `conductor.pi.projectDir` | — | — | `<repoRoot>/.ensemble/pi` | config |
 | worker ACP preset（全 worker 共通） | `acp.defaultPreset` | `ENSEMBLE_DEFAULT_ACP_CLI` | `--default-acp-cli` 等 | `cursor` | C |

@@ -27,6 +27,11 @@ conductor:
   # reasoning: high
   # harness の詳細 telemetry（CLI --verbose / CONDUCTOR_VERBOSE より優先度低）
   verbose: false
+  # Pi conductor の provider 通信を識別する例（未指定なら Pi の既定）。
+  # connection:
+  #   headers:
+  #     User-Agent: "my-ensemble/1.0"
+  #     originator: "my-ensemble"
   # Pi backend の resource root（任意。パスだけを上書きする）
   # 相対パスは repoRoot 基準、~ はユーザ home 基準
   pi:

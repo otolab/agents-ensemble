@@ -34,6 +34,7 @@ export const RESUME_FEASIBILITY_CONFIG_CLASSIFICATION = {
   'conductor.backend': 'neutral',
   'conductor.mcp.servers': 'neutral',
   'conductor.verbose': 'neutral',
+  'conductor.connection.headers': 'neutral',
   'conductor.pi.agentDir': 'neutral',
   'conductor.pi.projectDir': 'neutral',
   'conductor.pi.extraction.model': 'neutral',

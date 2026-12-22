@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai';
 import { createPiConductorAuthContext } from './conductor-pi-auth.js';
+import { mergePiConnectionHeaders } from './pi-connection-headers.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel } from './pi-auxiliary-model.js';
 import { resolvePiModelConfigFromResources, sanitizePiAssistantMessage } from './pi-conductor-agent.js';
 import { loadPiResources, type PiResourceLoaderOptions, type PiResources } from './pi-resource-loader.js';
@@ -32,7 +33,7 @@ export async function resolvePiRangeExtractionModel(
 
 /** One fresh runtime and registry for all chunks of one extraction. */
 export async function createPiRangeExtractionContext(
-  options: PiResourceLoaderOptions & { modelId: string },
+  options: PiResourceLoaderOptions & { modelId: string; connectionHeaders?: Record<string, string> },
   signal?: AbortSignal,
 ) {
   if (!/^[^/]+\/.+/.test(options.modelId)) {
@@ -54,6 +55,7 @@ export async function createPiRangeExtractionContext(
         stream: (context: Context, requestSignal?: AbortSignal) => {
           const response = authContext.modelRegistry.streamSimple(resolved.model, context, {
             signal: requestSignal, maxTokens: resolved.model.maxTokens, cacheRetention: 'none',
+            ...(options.connectionHeaders ? { transformHeaders: (headers) => mergePiConnectionHeaders(headers, options.connectionHeaders!) } : {}),
           });
           return { result: async () => sanitizePiAssistantMessage(await response.result()) };
         },

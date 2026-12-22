@@ -90,6 +90,8 @@ export interface EnsembleConductorConfig {
   verbose?: boolean;
   /** conductor が使用する MCP server 名。 */
   mcp?: { servers: string[] };
+  /** Pi provider requests の追加ヘッダー。Cursor は検証後に無視する。 */
+  connection?: { headers?: Record<string, string> };
   /** Pi resource root のパス上書き（Pi の設定スキーマではない）。 */
   pi?: EnsembleConductorPiConfig;
 }
