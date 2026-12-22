@@ -9,6 +9,7 @@ import OperatorAgent.AgentModule.ResumptionExample
 import OperatorAgent.AgentModule.Reception
 import OperatorAgent.AgentModule.Usage
 import OperatorAgent.AgentModule.Tools
+import OperatorAgent.AgentModule.PeerTools
 import OperatorAgent.AgentModule.PeerExample
 import OperatorAgent.Core.Example
 import OperatorAgent.Thread.ThreadDialogue
