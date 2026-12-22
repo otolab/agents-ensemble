@@ -6,7 +6,7 @@
 
 ## Lean 38 本
 
-表中の元は #1298 時点の `formal/lean/Bridges/` からの相対パス、整理先は `formal/lean/` 相対。元38行と各判断・旧入口の履歴はここに残し、[元行の照合と当時の判断記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7935727525)および [Oracle の受領・merge 記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937118124)と、下記の残 Pi 2本の判断を併せて辿る。Pi 実装開始時点では36本が受領済み、残2本と文書・台帳の合同変更は独立レビュー待ち。後発の整理先や #1297 の18本を38本に加算しない。
+表中の元は #1298 時点の `formal/lean/Bridges/` からの相対パス、整理先は `formal/lean/` 相対。元38行と各判断・旧入口の履歴はここに残し、[元行の照合と当時の判断記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7935727525)および [Oracle の受領・merge 記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937118124)と、下記の残 Pi 2本の判断を併せて辿る。Pi 実装開始時点では36本の配置が受領済み（#1358 は macOS 未検証の部分受領）、残2本と文書・台帳の合同変更は独立レビュー待ち。後発の整理先や #1297 の18本を38本に加算しない。
 
 | 元 | 責務・整理先／判断点 |
 |---|---|
