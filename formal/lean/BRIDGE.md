@@ -49,7 +49,7 @@
 
 ## Pi との接続面（#1210）
 
-境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](External/Runtime/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](Bridges/PiAgent.lean) を分ける。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
+境界は ensemble と Pi SDK **AgentSession** の間。[採用する上部契約](External/Runtime/AgentBoundary.lean)、Pi 1.6.1 の[外部観測モデル](Ensemble/Agent/Pi/Contract.lean)、[部分射影](External/Runtime/Pi/Projection.lean) を分ける。旧 [Bridges/PiAgent.lean](Bridges/PiAgent.lean) は import shim として残す。adapter は ensemble 側であり、この契約の材料・反例にしない（[境界訂正](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7723259533)、[修正後の採用判断](https://github.com/otolab/agents-ensemble/issues/1210#issuecomment-7727876291)）。Pi 本体の変更や harness コア・他 backend・#1193 / #1209 の判断は対象外。
 
 この下部は **外部の非同期モデルであり、既存 TS 同期コアの下部ではない**。`observe` は観測を外から与える reducer で、整合しない列も受け付ける。イベント到着、帰属根拠、選択 chain の正しさ、全 trace の Pi 適合や実行時到達性は証明しない。Lean の有限例は probe に対応づけた抽象観測であり、probe と一般の実装適合を証明したものではない。
 

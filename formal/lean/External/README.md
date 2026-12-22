@@ -11,7 +11,7 @@
 | [Runtime/Prompt/](Runtime/Prompt/) | 成功時の記録の外形と充足例 |
 | [Runtime/AgentBoundary.lean](Runtime/AgentBoundary.lean) | 採用する Agent の prompt・abort・注入の契約と旧観測候補 |
 | [Runtime/AgentSession.lean](Runtime/AgentSession.lean) / [Checks](Runtime/AgentSessionChecks.lean) | 履歴と再開の理想モデル、定理・有限例 |
-| [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Bridges/PiAgentChecks.lean](../Bridges/PiAgentChecks.lean) | Pi の外部観測モデルと比較・例。観測モデル本体の最終所属は未決 |
+| [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Pi/Projection.lean](Runtime/Pi/Projection.lean) / [ProjectionChecks.lean](Runtime/Pi/ProjectionChecks.lean) | Pi 1.6.1 の外部観測、旧 View への部分射影・採用仕様用試行と有限例。観測モデル本体の最終所属は未決。旧 Bridges 2入口・namespace は維持 |
 
 ## 保存の外部条件（#1314）
 
@@ -19,7 +19,7 @@
 
 ## Pi への送信（#1210）
 
-[`AgentBoundary.lean`](Runtime/AgentBoundary.lean) は ensemble が採用する `PromptSpec` / `AbortSpec`、論理永続列と注入の契約を、Pi の観測モデルと独立に宣言する。成功は prompt resolve と接続面に提供された今回最終応答の正常 stop であり、成功時の旧列保持・今回入力と応答の追記、応答提供の正確さは Agent の義務。注入でも免責せず、run 全体の最後の assistant を今回応答と無条件に同一視しない。abort の両決着後 idle と処理された注入の報告・保存を別に扱う。旧 Q0–Q2 の観測候補も残す。Pi の一般適合や観測供給は未接続。列の取得・再開・context は、下記の #1213 の理想モデルに重ねる。部分射影と限界は [BRIDGE](../BRIDGE.md#pi-との接続面1210) を参照する。
+[`AgentBoundary.lean`](Runtime/AgentBoundary.lean) は ensemble が採用する `PromptSpec` / `AbortSpec`、論理永続列と注入の契約を、Pi の観測モデルと独立に宣言する。成功は prompt resolve と接続面に提供された今回最終応答の正常 stop であり、成功時の旧列保持・今回入力と応答の追記、応答提供の正確さは Agent の義務。注入でも免責せず、run 全体の最後の assistant を今回応答と無条件に同一視しない。abort の両決着後 idle と処理された注入の報告・保存を別に扱う。旧 Q0–Q2 の観測候補も残す。Pi の一般適合や観測供給は未接続。旧 Q0–Q2 View と採用仕様用 PromptAttempt は [Projection](Runtime/Pi/Projection.lean) で別々に構築し、[Checks](Runtime/Pi/ProjectionChecks.lean) は Pi の有限観測と採用仕様・queue の人工例を一体保持する。外部から与える chain・帰属・完全性・usage は実供給の証明ではない。旧 `Bridges.PiAgent` / `Bridges.PiAgentChecks` module は import shim、同名 namespace を保持する。観測本体の候補・必要根拠・決定者は [配置表](../Bridges/PLACEMENT.md) を参照。列の取得・再開・context は、下記の #1213 の理想モデルに重ねる。部分射影と限界は [BRIDGE](../BRIDGE.md#pi-との接続面1210) を参照する。
 
 ## Agent session の履歴（#1213）
 
