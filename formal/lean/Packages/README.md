@@ -36,7 +36,7 @@
 
 [core/formal/conductor/transition-core/InterruptBudgetChecks.lean](core/formal/conductor/transition-core/InterruptBudgetChecks.lean) は既存 `interruptHeld` に人工入力を注入した14 guards と計上値 `chargedUnits` を保持し、Lake roots にある。これは下部モデルの有限検査であり、runtime 到達性や下部契約の一般保証ではない。旧公開名を保つため namespace `Bridges.DispatchRecoveryBudgetChecks` を維持する個別互換措置であり、新しい一般規約ではない。[旧比較](../Bridges/DispatchRecovery/ComparisonChecks.lean)から import して辿れるが、上部 view は別構成で、private 値の直接共有や上下対応証明はない。
 
-[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
+[core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) は下部と TS の有限 fixture を照合する JSON runner。[TraceIdentity](core/formal/ConductorTrace/TraceIdentity.lean)、[InboxBudgetTrace](core/formal/ConductorTrace/InboxBudgetTrace.lean)、[ComposedInboxExample](core/formal/ConductorTrace/ComposedInboxExample.lean) は別の補助 module で、4本とも Lake roots にある。旧 `Bridges.Oracle` namespace、旧4入口、`conductorTrace` executable を維持し、旧 Composed source の `#eval` も残す。照合は全 runtime 同値ではない。[配置判断](../Bridges/PLACEMENT.md)を参照。
 
 ## 足すとき
 
