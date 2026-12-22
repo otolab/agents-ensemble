@@ -77,6 +77,33 @@ describe('Pi ACP session map paths', () => {
     expect(migrateLegacyPiAcpSessionMap(paths)).toBe(false);
   });
 
+  it('does not migrate a shared or old workspace map for a fresh workspace session', async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-map-fresh-'));
+    const workerStorageParent = join(tempRoot, 'worker');
+    const workerStorageRoot = join(workerStorageParent, 'repo-key');
+    const oldHome = join(workerStorageRoot, 'workspace', 'old', 'implementer');
+    const newHome = join(workerStorageRoot, 'workspace', 'new', 'implementer');
+    const legacyWorkerHome = join(workerStorageRoot, 'implementer');
+    const oldMap = resolvePiAcpSessionMapPaths(oldHome).upstreamPath;
+    const legacyMap = resolvePiAcpSessionMapPaths(legacyWorkerHome).upstreamPath;
+    const paths = resolvePiAcpSessionMapPaths(newHome, legacyWorkerHome);
+    await Promise.all([mkdir(dirname(oldMap), { recursive: true }), mkdir(dirname(legacyMap), { recursive: true })]);
+    await writeFile(oldMap, 'old workspace map');
+    await writeFile(legacyMap, 'shared legacy map');
+
+    const release = await preparePiAcpSessionStorage({
+      workerStorageParent, workerStorageRoot, workerHome: newHome,
+      sessionsDir: join(newHome, 'sessions'), legacyWorkerHome, mapPaths: paths,
+    });
+    try {
+      await expect(readFile(paths.upstreamPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(oldMap, 'utf8')).resolves.toBe('old workspace map');
+      await expect(readFile(legacyMap, 'utf8')).resolves.toBe('shared legacy map');
+    } finally {
+      await release();
+    }
+  });
+
   // Windows applies owner ACLs through multiple PowerShell processes.
   it('copies only each requested Issue session from a shared map in parallel', async () => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin-pi-map-'));

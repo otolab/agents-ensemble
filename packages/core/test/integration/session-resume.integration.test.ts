@@ -65,6 +65,9 @@ import { executeRunCommand } from '../../../cli/src/run-command.js';
 import { renameWorkspaceSlug, writeWorkspaceAnchor } from '../../src/workspace-run/slug-key.js';
 import { runGit } from '../../src/git/run-git.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../../src/config/defaults.js';
+import { configurePiWorkerRuntime } from '../../src/acp/pi-runtime.js';
+import { acpSpawnFingerprint, resolveWorkerAcpSpawn } from '../../src/acp/resolve-acp-spawn.js';
+import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prerequisites.js';
 
 import { SessionOwnership } from '../../src/session/session-ownership.js';
 
@@ -746,6 +749,244 @@ describe('session resume integration', () => {
     expect((await runConductorSession({ ...common, resumeAgentId: RESUME_AGENT_ID })).stopReason).toBe('completed');
     expect(loadSession).toHaveBeenCalledWith(migrated.acpSessionId, cwd, expect.anything());
     expect((await loadSessionResumeStore(resumePath))!.workers['ping-1']?.handoffPending).toBe(true);
+  });
+
+  it.each([
+    { finalSlug: 'renamed', savedHome: true },
+    { finalSlug: 'renamed-again', savedHome: false },
+  ])('recreates a builtin Pi worker after rename to $finalSlug (saved HOME: $savedHome)', async ({ finalSlug, savedHome }) => {
+    const fixtureHome = join(repoRoot, 'fixture-home');
+    await mkdir(fixtureHome);
+    vi.stubEnv('HOME', fixtureHome);
+    vi.stubEnv('USERPROFILE', fixtureHome);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'user'));
+    vi.stubEnv('ENSEMBLE_PI_RESUME_SESSION_ID', 'inherited-session');
+    vi.stubEnv('ENSEMBLE_PI_RESUME_CWD', join(repoRoot, 'inherited-cwd'));
+    vi.stubEnv('ENSEMBLE_PI_LEGACY_WORKER_HOME', join(repoRoot, 'inherited-legacy-home'));
+    const agentDir = join(repoRoot, 'user', 'pi');
+    vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
+    const cwd = join(repoRoot, 'workspace');
+    await mkdir(cwd);
+    const unrelatedEnv = { ISSUE_1353_UNRELATED_ENV: 'kept' };
+    const config: EnsembleConfig = {
+      ...DEFAULT_ENSEMBLE_CONFIG,
+      conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, pi: { agentDir } },
+      acp: {
+        ...DEFAULT_ENSEMBLE_CONFIG.acp,
+        defaultPreset: 'pi', pi: { runtime: 'builtin' },
+        env: {
+          ...unrelatedEnv,
+          ENSEMBLE_PI_RESUME_SESSION_ID: 'configured-session',
+          ENSEMBLE_PI_RESUME_CWD: join(repoRoot, 'configured-cwd'),
+          ENSEMBLE_PI_LEGACY_WORKER_HOME: join(repoRoot, 'configured-legacy-home'),
+        },
+      },
+    };
+    const paths = resolveEnsemblePaths({ repoRoot, piAgentDir: agentDir });
+    const oldHome = paths.piWorkspaceWorkerDir('ping-1', 'test-workspace');
+    const currentAgentDir = savedHome ? join(repoRoot, 'current-pi-user') : agentDir;
+    const newHome = resolveEnsemblePaths({ repoRoot, piAgentDir: currentAgentDir })
+      .piWorkspaceWorkerDir('ping-1', finalSlug);
+    const bridge = await createInProcessAcpBridge();
+    const newSession = vi.spyOn(bridge, 'newSession');
+    const loadSession = vi.spyOn(bridge, 'loadSession');
+    const promptSession = vi.spyOn(bridge, 'promptSession');
+    const spawnEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    let phase = 'initial';
+    let recreated = false;
+    mockCreate.mockImplementation(async (options, resumeOptions) => {
+      conductorTools = (resumeOptions ?? options).customTools ?? {};
+      return {
+        agentId: RESUME_AGENT_ID, send: mockSend, close: mockClose,
+        closeForResume: mockClose, getUsage: createMockConductorGetUsage(),
+      };
+    });
+    mockSend.mockImplementation(async () => {
+      if (phase === 'rename-resume' && !recreated) {
+        recreated = true;
+        const status = await conductorTools.get_worker_status!.execute({ worker: 'ping-1' });
+        expect(status.content[0]!.text).toContain('state: sleeping');
+        await expect(conductorTools.prompt_worker!.execute({ worker: 'ping-1', instruction: 'work' }))
+          .rejects.toThrow('must be recreated');
+        expect(loadSession).not.toHaveBeenCalled();
+        await expect(conductorTools.restart_worker!.execute({ worker: 'ping-1' }))
+          .rejects.toThrow('not attached');
+        newSession.mockRejectedValueOnce(new Error('fixture recreation failure'));
+        await expect(conductorTools.recreate_worker!.execute({ worker: 'ping-1' }))
+          .rejects.toThrow('fixture recreation failure');
+        const afterFailure = (await loadSessionResumeStore(paths.workspaceSessionResumeStorePath(finalSlug, RESUME_AGENT_ID)))!.workers['ping-1']!;
+        expect(afterFailure).toMatchObject({
+          acpSessionId: oldWorkerId, piWorkerHome: oldHome,
+          issueUrl: 'workspace://test-workspace', recreateRequired: true,
+        });
+        expect(afterFailure.generations ?? []).toHaveLength(0);
+        await conductorTools.recreate_worker!.execute({ worker: 'ping-1' });
+        await expect(conductorTools.prompt_worker!.execute({ worker: 'ping-1', instruction: 'work' }))
+          .rejects.toThrow('handoff confirmation');
+        const handoff = await conductorTools.inspect_worker_handoff!.execute({ worker: 'ping-1' });
+        const token = /Confirmation token: (.+)/u.exec(handoff.content[0]!.text)?.[1];
+        expect(token).toBeTruthy();
+        await conductorTools.confirm_worker_handoff!.execute({ worker: 'ping-1', token });
+        await conductorTools.prompt_worker!.execute({ worker: 'ping-1', instruction: 'work after handoff' });
+        await vi.waitFor(() => expect(promptSession).toHaveBeenCalledWith(
+          expect.any(String), expect.stringContaining('work after handoff'), expect.anything(),
+        ));
+      }
+      return { runId: phase, status: 'finished', result: 'ok' };
+    });
+    let oldWorkerId = '';
+    const common = {
+      issueUrl: 'workspace://test-workspace', repoRoot, conductorCwd: cwd,
+      profile: PING_PROFILE_BASE, ensembleConfig: config,
+      defaultAcp: { config, env: {} }, maxTurns: 3,
+      connectAcp: async (options: { spawn?: { env?: NodeJS.ProcessEnv } }) => {
+        spawnEnvs.push(options.spawn?.env);
+        return bridge;
+      },
+      ownsWorkerAcpConnections: false,
+    };
+    let operatorApi: OperatorInputBindingApi | undefined;
+    const postLoop = vi.fn();
+    const first = runConductorSession({
+      ...common, briefText: 'Investigate', waitForOperatorExit: true,
+      onPostLoopWait: postLoop, bindOperatorInput: (api) => { operatorApi = api; },
+    });
+    await vi.waitFor(() => expect(postLoop).toHaveBeenCalledOnce());
+    expect(operatorApi!.submit('/close')).toBe(false);
+    expect((await first).stopReason).toBe('completed');
+    const oldPath = paths.workspaceSessionResumeStorePath('test-workspace', RESUME_AGENT_ID);
+    const oldStore = (await loadSessionResumeStore(oldPath))!;
+    const oldWorker = oldStore.workers['ping-1']!;
+    oldWorkerId = oldWorker.acpSessionId;
+    expect(oldWorker.piWorkerHome).toBe(oldHome);
+    expect(spawnEnvs[0]?.HOME === oldHome).toBe(true);
+    phase = 'normal-resume';
+    expect((await runConductorSession({ ...common, resumeAgentId: RESUME_AGENT_ID })).stopReason).toBe('completed');
+    expect(loadSession).toHaveBeenCalledWith(oldWorkerId, cwd, expect.anything());
+    expect(spawnEnvs.at(-1)?.HOME === oldHome).toBe(true);
+    expect(spawnEnvs.at(-1)?.ENSEMBLE_PI_RESUME_SESSION_ID === oldWorkerId).toBe(true);
+    expect(spawnEnvs.at(-1)?.ENSEMBLE_PI_RESUME_CWD === cwd).toBe(true);
+    loadSession.mockClear();
+    if (!savedHome) {
+      delete oldWorker.piWorkerHome;
+      await saveSessionResumeStore(oldPath, oldStore);
+    }
+    await writeWorkspaceAnchor(cwd, 'test-workspace');
+    await renameWorkspaceSlug({ repoRoot, cwd, fromSlug: 'test-workspace', toSlug: 'renamed' });
+    if (finalSlug !== 'renamed') {
+      await renameWorkspaceSlug({ repoRoot, cwd, fromSlug: 'renamed', toSlug: finalSlug });
+    }
+    const newPath = paths.workspaceSessionResumeStorePath(finalSlug, RESUME_AGENT_ID);
+    const renamedWorker = (await loadSessionResumeStore(newPath))!.workers['ping-1']!;
+    expect(renamedWorker).toMatchObject({
+      acpSessionId: oldWorkerId, issueUrl: 'workspace://test-workspace', recreateRequired: true,
+    });
+    expect(renamedWorker.piWorkerHome).toBe(savedHome ? oldHome : undefined);
+    config.conductor.pi = { agentDir: currentAgentDir };
+    phase = 'rename-resume';
+    expect((await runConductorSession({ ...common, issueUrl: `workspace://${finalSlug}`, resumeAgentId: RESUME_AGENT_ID })).stopReason).toBe('completed');
+    expect(recreated).toBe(true);
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(newSession).toHaveBeenCalledTimes(3);
+    const freshEnv = spawnEnvs.at(-1)!;
+    expect(freshEnv.HOME === newHome).toBe(true);
+    expect(freshEnv.USERPROFILE === newHome).toBe(true);
+    expect(freshEnv.PI_CODING_AGENT_SESSION_DIR === join(newHome, 'sessions')).toBe(true);
+    expect(freshEnv.ENSEMBLE_PI_LEGACY_WORKER_HOME ===
+      (savedHome ? undefined : paths.legacyPiWorkerDir('ping-1'))).toBe(true);
+    expect(Object.hasOwn(freshEnv, 'ENSEMBLE_PI_LEGACY_WORKER_HOME')).toBe(!savedHome);
+    expect(Object.hasOwn(freshEnv, 'ENSEMBLE_PI_RESUME_SESSION_ID')).toBe(false);
+    expect(Object.hasOwn(freshEnv, 'ENSEMBLE_PI_RESUME_CWD')).toBe(false);
+    expect(freshEnv.ISSUE_1353_UNRELATED_ENV === unrelatedEnv.ISSUE_1353_UNRELATED_ENV).toBe(true);
+    expect(Object.hasOwn(config.acp.env!, 'ENSEMBLE_PI_LEGACY_WORKER_HOME')).toBe(true);
+    expect(Object.hasOwn(config.acp.env!, 'ENSEMBLE_PI_RESUME_SESSION_ID')).toBe(true);
+    expect(Object.hasOwn(config.acp.env!, 'ENSEMBLE_PI_RESUME_CWD')).toBe(true);
+    const current = (await loadSessionResumeStore(newPath))!.workers['ping-1']!;
+    const cleanConfig: EnsembleConfig = { ...config, acp: { ...config.acp, env: unrelatedEnv } };
+    const expectedSpawn = configurePiWorkerRuntime(
+      resolveWorkerAcpSpawn({ defaultOptions: { config: cleanConfig, env: {} } }),
+      { repoRoot, workspaceSlugKey: finalSlug, workerName: 'ping-1', agentDir: currentAgentDir },
+    );
+    const expectedDigest = acpSpawnFingerprint(finalizeResolvedAcpSpawn(expectedSpawn)).envDigest;
+    expect(current.acpSpawn?.envDigest === expectedDigest).toBe(true);
+    expect(current).toMatchObject({ piWorkerHome: newHome, issueUrl: `workspace://${finalSlug}` });
+    expect(current.acpSessionId).not.toBe(oldWorkerId);
+    expect(current.generations?.at(-1)).toMatchObject({
+      acpSessionId: oldWorkerId, piWorkerHome: oldHome,
+      acpCwd: cwd, issueUrl: 'workspace://test-workspace', repoRoot,
+      nextSessionId: current.acpSessionId,
+    });
+    phase = 'resume-again';
+    expect((await runConductorSession({ ...common, issueUrl: `workspace://${finalSlug}`, resumeAgentId: RESUME_AGENT_ID })).stopReason).toBe('completed');
+    expect(loadSession).toHaveBeenCalledWith(current.acpSessionId, cwd, expect.anything());
+    expect(spawnEnvs.at(-1)?.ENSEMBLE_PI_RESUME_SESSION_ID === current.acpSessionId).toBe(true);
+    expect(spawnEnvs.at(-1)?.ENSEMBLE_PI_RESUME_CWD === cwd).toBe(true);
+  });
+
+  it('rejects invalid saved builtin Pi identity and cwd after a workspace rename', async () => {
+    const fixtureHome = join(repoRoot, 'fixture-home');
+    await mkdir(fixtureHome);
+    vi.stubEnv('HOME', fixtureHome);
+    vi.stubEnv('USERPROFILE', fixtureHome);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'user'));
+    const agentDir = join(repoRoot, 'user', 'pi');
+    vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
+    const cwd = join(repoRoot, 'workspace');
+    await mkdir(cwd);
+    const config: EnsembleConfig = {
+      ...DEFAULT_ENSEMBLE_CONFIG,
+      conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, pi: { agentDir } },
+      acp: { ...DEFAULT_ENSEMBLE_CONFIG.acp, defaultPreset: 'pi', pi: { runtime: 'builtin' } },
+    };
+    const paths = resolveEnsemblePaths({ repoRoot, piAgentDir: agentDir });
+    const bridge = await createInProcessAcpBridge();
+    const connectAcp = vi.fn(async () => bridge);
+    const common = {
+      issueUrl: 'workspace://test-workspace', repoRoot, conductorCwd: cwd,
+      profile: PING_PROFILE_BASE, ensembleConfig: config,
+      defaultAcp: { config, env: {} }, maxTurns: 3, connectAcp,
+      ownsWorkerAcpConnections: false,
+    };
+    mockCreate.mockImplementation(async (options, resumeOptions) => {
+      conductorTools = (resumeOptions ?? options).customTools ?? {};
+      return {
+        agentId: RESUME_AGENT_ID, send: mockSend, close: mockClose,
+        closeForResume: mockClose, getUsage: createMockConductorGetUsage(),
+      };
+    });
+    mockSend.mockResolvedValue({ runId: 'run', status: 'finished', result: 'ok' });
+    let operatorApi: OperatorInputBindingApi | undefined;
+    const postLoop = vi.fn();
+    const first = runConductorSession({
+      ...common, briefText: 'Investigate', waitForOperatorExit: true,
+      onPostLoopWait: postLoop, bindOperatorInput: (api) => { operatorApi = api; },
+    });
+    await vi.waitFor(() => expect(postLoop).toHaveBeenCalledOnce());
+    expect(operatorApi!.submit('/close')).toBe(false);
+    await first;
+    await writeWorkspaceAnchor(cwd, 'test-workspace');
+    await renameWorkspaceSlug({ repoRoot, cwd, fromSlug: 'test-workspace', toSlug: 'renamed' });
+    const path = paths.workspaceSessionResumeStorePath('renamed', RESUME_AGENT_ID);
+    const original = (await loadSessionResumeStore(path))!;
+    const cases = [
+      { home: paths.piWorkspaceWorkerDir('ping-1', 'unrelated'), error: /home does not match worker identity/u },
+      { home: paths.piWorkspaceWorkerDir('other-worker', 'test-workspace'), error: /home does not match worker identity/u },
+      { missingCwd: true, error: /saved ACP cwd is missing/u },
+      { issueUrl: 'workspace://invalid/path', error: /saved workspace identity is missing or invalid/u },
+    ];
+    for (const item of cases) {
+      const damaged = structuredClone(original);
+      const worker = damaged.workers['ping-1']!;
+      if (item.home) worker.piWorkerHome = item.home;
+      if (item.missingCwd) delete worker.acpCwd;
+      if (item.issueUrl) worker.issueUrl = item.issueUrl;
+      await saveSessionResumeStore(path, damaged);
+      await expect(runConductorSession({ ...common, issueUrl: 'workspace://renamed', resumeAgentId: RESUME_AGENT_ID }))
+        .rejects.toThrow(item.error);
+      expect((await loadSessionResumeStore(path))!.workers['ping-1']?.acpSessionId)
+        .toBe(original.workers['ping-1']!.acpSessionId);
+      expect(connectAcp).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('renames and resumes a non-Pi workspace with its notes and a new worker generation', async () => {

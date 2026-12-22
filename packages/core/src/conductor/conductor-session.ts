@@ -53,7 +53,7 @@ import {
   resolveWorkerAcpSpawn,
   resolvedAcpSpawnToOptions,
 } from '../acp/resolve-acp-spawn.js';
-import { configurePiWorkerRuntime } from '../acp/pi-runtime.js';
+import { assertBuiltinPiWorkerHome, configurePiWorkerRuntime } from '../acp/pi-runtime.js';
 import {
   finalizeResolvedAcpSpawn,
   validateWorkerAcpPrerequisites,
@@ -1224,6 +1224,8 @@ async function runConductorSessionWithStartupGuard(
     onWarning: (message) =>
       sessionLogger.emit({ type: 'harness.warning', message }),
   });
+  // Keep only the legacy HOME calculated for each renamed worker's new generation.
+  const renamedPiLegacyHomes = new Map<string, string | undefined>();
   if (workers.length > 0) {
     validateWorkerAcpPrerequisites(
       workers.map((worker) =>
@@ -1242,6 +1244,7 @@ async function runConductorSessionWithStartupGuard(
       workspaceSession?.slugKey,
       workerSessions,
       activeLocatedResumeStore?.resumeStore.repoRoot,
+      renamedPiLegacyHomes,
     );
   }
   const workerAcpFingerprints = new Map(
@@ -3227,7 +3230,16 @@ async function runConductorSessionWithStartupGuard(
       cliEntrypoint: options.secretCliEntrypoint,
     });
     for (const worker of workers) {
-      const env = worker.spawn!.env!;
+      // Secret setup merges process.env again. Reapply the new generation's
+      // Pi storage values afterwards, without changing other workers' env.
+      const env = renamedPiLegacyHomes.has(worker.name)
+        ? withoutPiGenerationEnv(worker.spawn!.env!)
+        : worker.spawn!.env!;
+      if (renamedPiLegacyHomes.has(worker.name)) {
+        const legacyHome = renamedPiLegacyHomes.get(worker.name);
+        if (legacyHome) env.ENSEMBLE_PI_LEGACY_WORKER_HOME = legacyHome;
+        worker.spawn = { ...worker.spawn, env };
+      }
       delete env.ENSEMBLE_WORKSPACE_SLUG;
       delete env.ENSEMBLE_WORKSPACE_REPO_ROOT;
       delete env.ENSEMBLE_WORKSPACE_CONDUCTOR_CWD;
@@ -4335,11 +4347,12 @@ function finalizeSessionWorkerSpecs(
   workers: SessionWorkerSpec[],
   repoRoot: string,
   issueNumber: number,
-  defaultAcp?: DefaultAcpResolutionOptions,
-  piAgentDir?: string,
-  workspaceSlugKey?: string,
-  savedWorkers?: ReadonlyMap<string, WorkerSessionResumeStore>,
-  savedRepoRoot?: string,
+  defaultAcp: DefaultAcpResolutionOptions | undefined,
+  piAgentDir: string | undefined,
+  workspaceSlugKey: string | undefined,
+  savedWorkers: ReadonlyMap<string, WorkerSessionResumeStore> | undefined,
+  savedRepoRoot: string | undefined,
+  renamedPiLegacyHomes: Map<string, string | undefined>,
 ): void {
   const resolvedPiAgentDir =
     piAgentDir ??
@@ -4365,11 +4378,40 @@ function finalizeSessionWorkerSpecs(
         `Cannot safely resume builtin Pi worker "${worker.name}" because its saved ACP cwd is missing.`,
       );
     }
+    let renamedBuiltinPi = false;
+    if (resumeBuiltinPi && savedWorker.recreateRequired && workspaceSlugKey) {
+      const origin = savedWorker.issueUrl && parseWorkspaceSessionUrl(savedWorker.issueUrl);
+      if (!origin) {
+        throw new Error(`Cannot safely recreate builtin Pi worker "${worker.name}" because its saved workspace identity is missing or invalid.`);
+      }
+      if (origin.slugKey !== workspaceSlugKey) {
+        if (!savedWorker.piWorkerHome) {
+          throw new Error(`Cannot safely recreate builtin Pi worker "${worker.name}" because its saved HOME is missing.`);
+        }
+        const originPaths = resolveEnsemblePaths({
+          repoRoot: savedWorker.repoRoot ?? savedRepoRoot ?? repoRoot,
+        });
+        assertBuiltinPiWorkerHome(
+          { workerName: worker.name, workspaceSlugKey: origin.slugKey },
+          savedWorker.piWorkerHome,
+          originPaths.piWorkspaceWorkerDir(worker.name, origin.slugKey),
+        );
+        renamedBuiltinPi = true;
+      }
+    }
+    // Both sources can contain inherited or configured values from an old
+    // generation. The Pi runtime must calculate new-generation values itself.
+    const resolvedForSession = renamedBuiltinPi && resolved.env
+      ? { ...resolved, env: withoutPiGenerationEnv(resolved.env) }
+      : resolved;
+    const spawnBase = renamedBuiltinPi
+      ? { ...worker.spawn, env: withoutPiGenerationEnv(worker.spawn?.env ?? process.env) }
+      : worker.spawn;
     const sessionSpawn =
       resolved.piRuntime === 'builtin'
-        ? configurePiWorkerRuntime(resolved, {
+        ? configurePiWorkerRuntime(resolvedForSession, {
             repoRoot,
-            ...(resumeBuiltinPi
+            ...(resumeBuiltinPi && !renamedBuiltinPi
               ? {
                   storageRepoRoot:
                     savedWorker.repoRoot ?? savedRepoRoot ?? repoRoot,
@@ -4390,11 +4432,24 @@ function finalizeSessionWorkerSpecs(
               ? { agentDir: resolvedPiAgentDir }
               : {}),
           })
-        : resolved;
+        : resolvedForSession;
+    if (renamedBuiltinPi) {
+      // This value came directly from configurePiWorkerRuntime after removing
+      // the inherited/configured keys, not from the merged spawn environment.
+      renamedPiLegacyHomes.set(worker.name, sessionSpawn.env?.ENSEMBLE_PI_LEGACY_WORKER_HOME);
+    }
     const finalized = finalizeResolvedAcpSpawn(sessionSpawn);
-    worker.spawn = resolvedAcpSpawnToOptions(finalized, worker.spawn);
+    worker.spawn = resolvedAcpSpawnToOptions(finalized, spawnBase);
     worker.acpFingerprint = acpSpawnFingerprint(finalized);
   }
+}
+
+function withoutPiGenerationEnv<T extends NodeJS.ProcessEnv>(env: T): T {
+  const copy = { ...env };
+  delete copy.ENSEMBLE_PI_LEGACY_WORKER_HOME;
+  delete copy.ENSEMBLE_PI_RESUME_SESSION_ID;
+  delete copy.ENSEMBLE_PI_RESUME_CWD;
+  return copy;
 }
 
 function resolveLegacyBuiltinPiWorkerHome(input: {
