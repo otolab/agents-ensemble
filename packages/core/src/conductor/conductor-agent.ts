@@ -77,6 +77,8 @@ export interface ConductorAgentCreateOptions {
    * extensions; omitted means enabled.
    */
   piInternalExtensions?: boolean;
+  /** Pi backend only: additional provider request headers. */
+  connectionHeaders?: Record<string, string>;
   /** Pi backend only: configure work-state compaction or delegate to Pi. */
   piCompaction?: ConductorPiCompactionOptions;
   /** Pi backend only: report its startup model selection for auxiliary calls. */

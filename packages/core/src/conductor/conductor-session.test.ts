@@ -4548,6 +4548,14 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
+  it.each(['pi', 'cursor'] as const)('passes connection headers only to the %s backend', async backend => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'headers-run', status: 'finished', result: 'done' });
+    const ensembleConfig = { ...DEFAULT_ENSEMBLE_CONFIG, conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, backend, connection: { headers: { 'user-agent': 'fixture-value' } } } };
+    await runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { conductor: { backend }, workers: [] }, ensembleConfig, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false });
+    expect(mockCreate.mock.calls[0]![0].connectionHeaders).toEqual(backend === 'pi' ? { 'user-agent': 'fixture-value' } : undefined);
+  });
+
   it.each([
     [TEST_ISSUE.url, 'conductor'],
     [TEST_ISSUE.url, 'configured'],
@@ -4555,10 +4563,8 @@ process.stdin.on('data', chunk => {
     ['workspace://history-test', 'configured'],
   ] as const)('extracts through the Pi adapter for %s using the %s model', async (historyUrl, selection) => {
     let tools: ConductorAgentCreateOptions['customTools'];
-    if (selection === 'configured') {
-      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
-      await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'conductor:\n  pi:\n    extraction:\n      model: fixture/chosen\n');
-    }
+    await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), `conductor:\n  connection:\n    headers:\n      User-Agent: extraction-fixture\n${selection === 'configured' ? '  pi:\n    extraction:\n      model: fixture/chosen\n' : ''}`);
     mockCreatePiRangeExtractionContext.mockImplementationOnce(async (options, signal) => {
       const { projectDir } = resolvePiResourceRoots(options);
       await mkdir(projectDir, { recursive: true });
@@ -4664,6 +4670,8 @@ process.stdin.on('data', chunk => {
       expect(fetchMock).toHaveBeenCalledTimes(requestCount);
       expect(mockCreatePiRangeExtractionContext).toHaveBeenCalledOnce();
       expect(mockCreatePiRangeExtractionContext.mock.calls[0]![0].modelId).toBe(selection === 'configured' ? 'fixture/chosen' : 'fixture/model');
+      expect(mockCreatePiRangeExtractionContext.mock.calls[0]![0].connectionHeaders).toEqual({ 'user-agent': 'extraction-fixture' });
+      expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get('user-agent')).toBe('extraction-fixture');
       expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).model).toBe(selection === 'configured' ? 'chosen' : 'model');
       return { runId: 'history', status: 'finished', result: 'done' };
     });

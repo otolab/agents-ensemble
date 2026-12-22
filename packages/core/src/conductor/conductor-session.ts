@@ -2041,7 +2041,7 @@ async function runConductorSessionWithStartupGuard(
           const modelId = ensembleConfig.conductor.pi?.extraction?.model ?? startupPiModelId;
           if (!modelId) throw new Error('The conductor Pi model selection is unavailable for extraction.');
           const { createPiRangeExtractionContext } = await import('./pi-range-extraction-model.js');
-          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, modelId }, signal);
+          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, connectionHeaders: conductorOptions.connectionHeaders, modelId }, signal);
         },
       })
     : undefined;
@@ -2095,6 +2095,9 @@ async function runConductorSessionWithStartupGuard(
       ? {
           issueUrl: options.issueUrl,
           pi: conductorPiPaths,
+          ...(ensembleConfig.conductor.connection?.headers
+            ? { connectionHeaders: ensembleConfig.conductor.connection.headers }
+            : {}),
           onPiModelResolved: (modelId: string) => { startupPiModelId = modelId; },
           ...(ensembleConfig.conductor.pi?.compaction
             ? { piCompaction: ensembleConfig.conductor.pi.compaction }

@@ -52,7 +52,13 @@ async function readConfigYaml(path: string): Promise<unknown | undefined> {
     return undefined;
   }
   const raw = await readFile(path, 'utf8');
-  return yaml.load(raw);
+  try {
+    return yaml.load(raw);
+  } catch (error) {
+    if (!(error instanceof yaml.YAMLException)) throw error;
+    const location = error.mark ? `:${error.mark.line + 1}:${error.mark.column + 1}` : '';
+    throw new Error(`Invalid YAML in ensemble config ${path}${location}`);
+  }
 }
 
 type MergedConfig = Omit<EnsembleConfig, 'acp'> & {

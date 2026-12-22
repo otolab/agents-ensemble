@@ -45,6 +45,7 @@ import { escapeTerminalControlCharacters } from '../representation/escape-termin
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { createPiHighMark } from './pi-high-mark.js';
+import { mergePiConnectionHeaders } from './pi-connection-headers.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
 import { withPiTranscriptPointerLock, type LockedPiTranscriptPointer } from './pi-transcript-lock.js';
@@ -1305,6 +1306,13 @@ async function createPiConductorSessionLocked(
     noContextFiles: true,
     systemPrompt: systemPromptRef.value,
     extensionFactories: [
+      ...(options.connectionHeaders && Object.keys(options.connectionHeaders).length > 0
+        ? [((pi) => {
+            pi.on('before_provider_headers', (event) => {
+              mergePiConnectionHeaders(event.headers, options.connectionHeaders!);
+            });
+          }) satisfies ExtensionFactory]
+        : []),
       ...(piInternalExtensions
         ? [
             createMcpExtension({
