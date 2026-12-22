@@ -19,6 +19,8 @@ roots = [
   "External.Runtime.AgentBoundary",
   "External.Runtime.AgentSession",
   "External.Runtime.AgentSessionChecks",
+  "External.Runtime.Pi.Projection",
+  "External.Runtime.Pi.ProjectionChecks",
   "External.Runtime.Prompt.Interface",
   "External.Runtime.Prompt.Example",
   "External.TargetAndEnvironment",

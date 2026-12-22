@@ -1,12 +1,12 @@
 # Bridges 資産の責務と整理先（#1277）
 
-これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済み・部分実施のものを明記し、それ以外は候補として扱う。ObservedHistory と付随検査、conductor lifecycle・queue、operator dispatch と付随検査、Composition 本体および ObservedLoss は移設済みである。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般定理の分離と汎用射影の移設を実施し、RecoveryProjection と reconnect の限定探索・付随検査も移設済みである。FairExecution は具体 step 補題、共有限定モデル、witness と対照を責務別に分離した。StoppedRecovery は限定操作と保存、比較用具体例、限定観測と射影を分離した。HistoryRecovery は限定比較を一体で Flow に移設した。ObservationAudit は観測候補と固定2状態の監査を分離した。restore・budget の比較では4つの独立入口を分け、候補・Stop・公理監査は保持した。それ以外の候補は後続の確認を要する。
+これは既存資産の整理計画であり、移動・置換・実装適合の完了を示さない。調査は旧 HEAD `31c69197bb8a9bbcd24bc82d9e569d29425574ac` に基づく。当初の基点 `d7d29d4e7d3be69e068fd09dc67fd9ddeb101f91` までは Lean・配置規約に変更がない一方、conductor session / driver の resume notice 処理は変更されている。その後 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) で補助 Lean の移設・import と配置規約が変わった。以前の TS 対応表の全行を最新コードとの同値として検証したものではない。下表では整理済み・部分実施のものを明記し、それ以外は候補として扱う。ObservedHistory と付随検査、conductor lifecycle・queue、operator dispatch と付随検査、Composition 本体および ObservedLoss は移設済みである。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般定理の分離と汎用射影の移設を実施し、RecoveryProjection と reconnect の限定探索・付随検査も移設済みである。FairExecution は具体 step 補題、共有限定モデル、witness と対照を責務別に分離した。StoppedRecovery は限定操作と保存、比較用具体例、限定観測と射影を分離した。HistoryRecovery は限定比較を一体で Flow に移設した。ObservationAudit は観測候補と固定2状態の監査を分離した。restore・budget の比較では4つの独立入口を分け、候補・Stop・公理監査は保持した。Oracle 4本と Pi 2本も下記の判断に沿って移設した。元38本の配置判断と移設状況は表に記録し、この記録自体は独立レビュー・受領や runtime 適合の完了を示さない。
 
 上部は独立完結する理想設計とその内部の設計・合成・証明、下部はコードに対応する意図された設計、中間は上部を下部の実体で置換・接続するもの。形式や import 数だけで層を決めない。`External` は外部の観測・仮定・採用要求を扱い、自前の上下置換と区別する。受け皿は責務別の行き先を示すが、混在物を機械的に分割する指示ではない。後続の整理では依存と一体保持を確認する。
 
 ## Lean 38 本
 
-表中の元は `formal/lean/Bridges/` からの相対パス。整理先は `formal/lean/` 相対で、実施済みのものを除き既存先またはコメントだけの受け皿を示す。後続で各宣言の依存と利用先を確認する。未決は候補と判断点を示す。
+表中の元は #1298 時点の `formal/lean/Bridges/` からの相対パス、整理先は `formal/lean/` 相対。元38行と各判断・旧入口の履歴はここに残し、[元行の照合と当時の判断記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7935727525)および [Oracle の受領・merge 記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937118124)と、下記の残 Pi 2本の判断を併せて辿る。Pi 実装開始時点では36本が受領済み、残2本と文書・台帳の合同変更は独立レビュー待ち。後発の整理先や #1297 の18本を38本に加算しない。
 
 | 元 | 責務・整理先／判断点 |
 |---|---|
@@ -41,8 +41,8 @@
 | `Oracle/ConductorTrace.lean` | **移設**: `Packages/core/formal/ConductorTrace.lean` の JSON runner と下部・TS 有限照合。旧入口は import shim、旧 executable target は維持。 |
 | `Oracle/InboxBudgetTrace.lean` | **移設**: `Packages/core/formal/ConductorTrace/InboxBudgetTrace.lean` の inbox budget 有限照合道具。旧入口は import shim。 |
 | `Oracle/TraceIdentity.lean` | **移設**: `Packages/core/formal/ConductorTrace/TraceIdentity.lean` の fixture ID 道具。旧入口は import shim。injective 前件の一般補題は実テーブルの単射性を示さない。 |
-| `PiAgent.lean` | `External/Runtime/Pi/Projection.lean`。`project` は旧 Q0–Q2 `View` への部分射影で `PromptSpec` そのものではない。`projectAttempt` は Pi の promise と外部入力から試行を構築し、一般適合を証明しない。 |
-| `PiAgentChecks.lean` | 外部 Pi の例は同 Projection / `External/Runtime/Pi/Observation.lean` に付随。採用仕様単独の人工例は既存 `External/Runtime/AgentBoundary.lean` に付随する案。依存を確認し分割を先取りしない。 |
+| `PiAgent.lean` | **移設・一体保持**: [`External/Runtime/Pi/Projection.lean`](../External/Runtime/Pi/Projection.lean)。`project` は旧 Q0–Q2 `View` への部分射影で `PromptSpec` そのものではない。`projectAttempt` は Pi の promise と外部入力から試行を構築し、一般適合を証明しない。旧 module は import shim。 |
+| `PiAgentChecks.lean` | **移設・一体保持**: [`External/Runtime/Pi/ProjectionChecks.lean`](../External/Runtime/Pi/ProjectionChecks.lean)。Pi の有限観測と採用仕様・queue の人工例を分けずに保持。旧 module は import shim。有限例は実観測供給や一般適合を示さない。 |
 | `ReconnectExploration.lean` | **移設済み・一体保持**: `Bridges/Flow/ReconnectExploration.lean`。具体合成の固定探索と Flow 射影の witness。非公平な witness は TS 到達性を示さない。旧 module は import shim。 |
 | `ReconnectRecoveryChecks.lean` | **移設済み・一体保持**: `Bridges/Flow/ReconnectRecoveryChecks.lean`。探索に付随する固定列と、別の hold 例。旧 module は import shim。 |
 | `RecoveryProjection.lean` | **移設済み・一体保持**: `Bridges/Flow/RecoveryProjection.lean`。限定観測と非持上げ。停止を落とす射影の結果で、実 reconnect 成功は扱わない。公開 namespace は `Bridges.RecoveryProjection`、旧 module は import shim。 |
@@ -77,7 +77,7 @@ Dispatch の下部人工例は共有 `interruptHeld` から注入した値の有
 
 **ConductorComparison の配置判断:** 旧 Flow・共有台帳・下部 `Send` / `InboxBudget` の比較が本業であり、`Bridges/ConductorComparison.lean` に一体保持する。公開 namespace は `Bridges.ConductorCore`。caller の `FlowComparison` は明示された item 等を部分射影し、正規 inbox との一致や実受理を主張しない。旧 `StopGate` から正規 gate を経由する往復は成立するが、正規 gate からの逆往復は durable scope に限られる。`batchMembers_map_ids_of_present` は共有 `BatchLedger.membersFromKnownKinds_ids` に類似するが Flow `Item` を使う別公開定理であり、`batchSourceEligible_operatorResend_sourceAllowed` は共有定理への旧名での参照。今回置換・再証明しない。`ConductorRestoreComparison`、Availability / Stop Checks と公理監査が利用する。元の候補は Flow 一般性質・共有 filterMap 事実の比較と StopGate の実依存確認であり、上記の調査を経て今回の保持を決めた。
 
-移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。queue とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorQueue` を維持し、旧 module は import shim とする。queue は ConductorExecution に依存する別 module として付随し、lifecycle に合流していない。operator dispatch と局所 Checks も公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持する。Composition 本体も公開 namespace `Bridges.Composition` を維持し、旧 module は新本体と従来の Flow Properties を import する shim とする。ObservedLoss も公開 namespace `Bridges.ObservedLoss` と旧 module の import shim を維持する。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般群と射影群の配置を整理済みで、残る候補の整理は未実施である。`DispatchRecovery/ComparisonChecks.lean` と `RetryBudget/ComparisonChecks.lean` は依存と責務を確認して上記の通り分離した。
+移設済みの ObservedHistory 4本は、公開宣言名を保つため `Bridges/Flow/` の配置と異なる従来の namespace `Bridges.ObservedHistory` を意図的に維持する。旧 `Bridges.ObservedHistory*` module は新 module を import するだけで、定義を二重に持たない。lifecycle とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorDispatchLifecycle` を維持し、旧 module は import shim とする。queue とその Checks も、公開名を保つため配置と異なる namespace `Bridges.ConductorQueue` を維持し、旧 module は import shim とする。queue は ConductorExecution に依存する別 module として付随し、lifecycle に合流していない。operator dispatch と局所 Checks も公開 namespace `Bridges.OperatorDispatch` と旧 module の import shim を維持する。Composition 本体も公開 namespace `Bridges.Composition` を維持し、旧 module は新本体と従来の Flow Properties を import する shim とする。ObservedLoss も公開 namespace `Bridges.ObservedLoss` と旧 module の import shim を維持する。CompositionChecks と ConductorComparison は現位置での一体保持を整理判断とした。ConcreteTrace は一般群と射影群の配置を整理済みである。残る Pi 2本の配置判断は下記を参照。`DispatchRecovery/ComparisonChecks.lean` と `RetryBudget/ComparisonChecks.lean` は依存と責務を確認して上記の通り分離した。
 
 **#1310 時点の未決記録（当時）:** CompositionChecks は具体モデル局所の定理・有限例と `resumeModel` などの Flow 観測・比較が混在するため、今回分割せず `Bridges/CompositionChecks.lean` に残した。候補は現位置での一体保持、Flow 接続側への一体移設、根拠を得たうえでの局所検査と比較の分割であり、未決。後続で公開宣言・利用先と依存、意味保持・旧 import 互換性を調べ、conductor が判断する。規約・公開境界・意味の変更や例外が必要ならオペレータに返す。[判断記録](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7862921682)を参照。
 
@@ -85,21 +85,25 @@ Dispatch の下部人工例は共有 `interruptHeld` から注入した値の有
 
 **今回の配置判断:** [計画と依存調査](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7863423054)・[conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7863426196)に基づき、ObservedLoss は具体履歴と Flow 観測を一体で扱う固定例として ObservedHistory と同じ `Bridges/Flow/` へ移設した。CompositionChecks は `Bridges.Composition` と `Bridges.RecoveryProjection` に依存し、合成モデルの任意状態定理・有限探索・fixture と Flow 観測・比較を併せ持つ。`Bridges.Flow.ObservedHistory`、`StoppedRecovery`、`DelayedRetry`、`FairExecution`、`ReconnectExploration` が利用する。全体を Flow のみに分類する根拠は弱く、上部依存を package の下部へ移すことも避け、`Bridges/CompositionChecks.lean` に一体保持する。これは未決の先送りではなく今回の整理判断である。将来の分割は新たな必要性と宣言依存・公開 import の根拠が得られた場合の再判断であり、今回の必須未完作業ではない。いずれも一般保持性や runtime 全域への適合を示さない。
 
-Pi 観測本体は現在 `Ensemble/Agent/Pi/Contract.lean` にあり、`External/Runtime/Pi/Observation.lean` が受け皿。採用要求は既存 `External/Runtime/AgentBoundary.lean`。Pi 1.6.1 の直接 probe は限定例で、観測の相関・完全性供給や全 trace の適合を示さない。
+**Pi 2本の配置判断:** [調査](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937357905)と [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937365989)に基づき、射影と検査を External の Pi 下に各一体で置く。Checks は観測例と採用仕様・queue の人工例を併せて使い、分割して新たな入口を作らない。`Bridges.PiAgent` / `Bridges.PiAgentChecks` namespace と旧2 module の import shim を維持し、`Bridges.lean` は旧 Checks 入口を集約する。[対応表](../BRIDGE.md#pi-との接続面1210)と既存 [Pi probe](../../../packages/core/src/conductor/pi-boundary-probe.test.ts) は用途と有限観測の根拠。外から与える chain・帰属・完全性や usage と promise state を使う部分射影は `PromptSpec` の充足、観測供給、Pi runtime 全 trace の適合や自前上部の置換ではない。受け皿の過去形でない依存確認の文は当時の説明として残す。
+
+元38本の外にある Pi 観測本体は現在 [`Ensemble/Agent/Pi/Contract.lean`](../Ensemble/Agent/Pi/Contract.lean)、候補は現位置保持または既存受け皿 [`External/Runtime/Pi/Observation.lean`](../External/Runtime/Pi/Observation.lean) への移設で、最終所属は既存未決。Pi 1.6.1 の外部観測 reducer であり名前だけで上部とは判定しない。後続判断には実責務・依存・利用先と公開 import/namespace 互換の根拠が必要で、conductor が判断し規約・意味・公開境界変更は operator に返す。今回は移設も38本への加算もしない。採用要求は [`External/Runtime/AgentBoundary.lean`](../External/Runtime/AgentBoundary.lean)。直接 probe は限定例で、相関・完全性供給や全 trace の適合を示さない。
 
 ## 文書 5 件と歴史台帳
 
-| 元（`Bridges/` 相対） | 整理方針 |
+[conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7937365989)により5文書と台帳は各現位置に byte 同一で保持する。複数の層・時点にまたがる文書は package への単純な付随物とせず、歴史ペアは古い TSV 直接 path を維持する。本文・ADR は書き直さず、索引は直接 anchor から入る読者への注意喚起や本文の最新性を保証しない。
+
+| 元・現位置（`Bridges/` 相対） | 所属・時点・利用先・保持理由と限界 |
 |---|---|
-| `Composition.md` | RuntimeComposition のモデル付随説明候補。TS 対応の時点と未検証を分ける。最新 TS の全行再検証はしていない。 |
-| `ConductorCore.md` | #1127 の移行と純粋候補の履歴を保持。現行説明に必要な部分を確認し、歴史として `historical/` に置く案。 |
-| `DispatchMigration.md` | #1130 時点の移行・検査の歴史を `historical/` に保持する案。当時の探索件数は現行結果ではない。 |
-| `OperatorDispatch.md` | OperatorDispatch のモデル付随説明候補。コード対応・外部条件を時点付きで扱う。 |
-| `ThreadDialogue.md` | OperatorAgent 上部・局所下部・未接続を説明する横断文書。`OperatorAgent/ThreadDialogue/` への付随か横断文書か、利用先を確認。中間証明を意味しない。 |
-| `DeclarationLedger.tsv` | #1130 移行時の 517 件の歴史台帳。`historical/` への保持を候補とし、現宣言の完全一覧として更新しない。 |
+| [`Composition.md`](Composition.md) | conductor・operator・Flow 横断のモデルと限定比較。#881 基点 `8657a347`、#1129・#1238 等の追補を含む時点混在文書として、RuntimeComposition や比較の読者向けに一体保持。最新 TS 全行・全 runtime の適合は再検証していない。 |
+| [`ConductorCore.md`](ConductorCore.md) | ConductorCore の構成と #1127 時点の移行記録、#1238 追補を併せた横断入口。純粋候補や比較の読者向けに一体保持し、旧下部との新接続・全 TS 同値を主張しない。 |
+| [`DispatchMigration.md`](DispatchMigration.md) | #1130 時点の移行・検査の**歴史資料**。台帳を参照する当時の記録を旧 path で保持。当時の探索件数は現行結果でない。 |
+| [`OperatorDispatch.md`](OperatorDispatch.md) | operator dispatch の限定モデル・時点付き TS 対応と外部条件。#1238 の注記を持つモデル読者向け文書として保持し、全経路の一致・到達性を示さない。 |
+| [`ThreadDialogue.md`](ThreadDialogue.md) | #1188/#1205 や #1220/#1207/#1314 の上部・局所下部・未接続を扱う横断入口。一つの module に狭めず保持し、全 refinement・配送/保存保証を示さない。各 slice の時点は一律ではない。 |
+| [`DeclarationLedger.tsv`](DeclarationLedger.tsv) | #1130 時点の517件の旧/移設先 file・line・kind・name・baseline hash の**歴史台帳**。DispatchMigration と当時の移管追跡に使い、現宣言の完全一覧や意味保存の一般証明として更新しない。古い path を保つため移動・複製・redirect はしない。外部利用の不在は未確認。 |
 
 ## 後続作業の境界
 
 [#1297](https://github.com/otolab/agents-ensemble/pull/1297) が package 単位の補助 Lean 配置規約を反映し、[#1295](https://github.com/otolab/agents-ensemble/issues/1295) の18本を旧 `Packages/core/src/conductor/transition-core/formal/` から `Packages/core/formal/conductor/transition-core/` に移設した。移設後の import・roots に追従するが、Bridges の整理で18本を重複移設しない。別途開いていた [#1296](https://github.com/otolab/agents-ensemble/pull/1296) 自体のマージは、この配置規約の前提条件ではない。
 
-受け皿 PR が main に反映された後、別 Issue 一件で責務別 PR に分けて既存定義・証明・付随資料を整理する。公開名、import、Lake roots / executable、利用先、意味と既存の条件・有限 fixture を維持・検証し、必要な独立レビューを受ける。上の未決は依存と用途を示して決める。新しい上部設計や runtime 適合の証明を移設の前提にせず、#1277 自体の設計合意・未達条件も移さない。
+受け皿 PR の後、#1299 で責務別 PR を重ねて既存定義・証明・付随資料を整理した。公開名、import、Lake roots / executable、利用先、意味と既存の条件・有限 fixture の検証・未実施範囲は各 PR に記録し、独立レビューを受ける。残る Pi・文書・台帳の合同変更も独立レビューを要する。上の未決は依存と用途を示して判断する。新しい上部設計や runtime 適合の証明を移設の前提にせず、#1277 自体の設計合意・未達条件も移さない。

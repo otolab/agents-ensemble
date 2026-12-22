@@ -4,11 +4,18 @@
 
 中間では、上部のモジュールを下部の実体で置換・接続できる範囲を扱います。[上下・実装の対応表](../BRIDGE.md) は未接続も記録します。ここには歴史的に異なる責務の資産も残り、すべてが中間という意味ではありません。
 
-[#1298 の配置表](PLACEMENT.md) は Lean 38本・文書5件・歴史台帳の責務別の対応と候補を示します。ObservedHistory、conductor lifecycle・queue、operator dispatch の本体と付随検査、Composition 本体および ObservedLoss は移設済みです。CompositionChecks は現位置で一体保持する整理判断としました。残る受け皿と後続確認対象は配置表を参照してください。その他の資産整理は [#1299](https://github.com/otolab/agents-ensemble/issues/1299) に残っています。配置表は上下の置換や runtime 適合の完了を示しません。
+[#1298 の配置表](PLACEMENT.md) は元 Lean 38本・文書5件・歴史台帳の責務別の対応と判断を示します。[#1299](https://github.com/otolab/agents-ensemble/issues/1299) の各群の整理・判断履歴、未決と独立レビューの状況を併せて参照してください。配置表は上下の置換や runtime 適合の完了を示しません。
 
 ## 関連文書
 
-[Composition](Composition.md) · [OperatorDispatch](OperatorDispatch.md) · [ThreadDialogue](ThreadDialogue.md) · [DispatchMigration](DispatchMigration.md) · [ConductorCore](ConductorCore.md) · [回答解釈の検討事項](EscalationAnswer.md) · [有限 trace 照合](../TRACE-COMPARISON.md)
+- [Composition](Composition.md)：conductor・operator・Flow 横断のモデル比較。#881 基点と後年追補が混在し、最新 TS 全行の確認ではない。
+- [ConductorCore](ConductorCore.md)：構成入口と #1127 時点の移行記録、#1238 追補。旧下部との新接続や一般同値ではない。
+- [OperatorDispatch](OperatorDispatch.md)：operator の限定モデルと時点付き TS 対応。全経路の一致・到達性ではない。
+- [ThreadDialogue](ThreadDialogue.md)：上部・局所下部・未接続を横断する、slice ごとに時点の異なる説明。全 refinement・配送/保存保証ではない。
+- [DispatchMigration](DispatchMigration.md) と [DeclarationLedger.tsv](DeclarationLedger.tsv)：#1130 時点の歴史資料と517件の移管台帳。旧 path を保持し、現行の全宣言一覧や現行の探索結果としない。
+- [回答解釈の検討事項](EscalationAnswer.md) · [有限 trace 照合](../TRACE-COMPARISON.md)
+
+5文書と台帳を現位置に保つ理由・利用先は [配置表](PLACEMENT.md#文書-5-件と歴史台帳) を参照。索引を通らず本文へ直接入る場合の時点誤読防止や、本文の最新性を保証するものではない。
 
 ### Thread 保存の限定接続（#1314）
 
@@ -49,6 +56,8 @@ reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean
 [`DispatchRecovery/ComparisonChecks.lean`](DispatchRecovery/ComparisonChecks.lean) に関連する [`NoBatchReconnectComparison.lean`](NoBatchReconnectComparison.lean) は、旧固定観測と現行の下部固定列を同じ上部 no-batch reconnect 条件で対照し、現位置に一体保持する。旧値は commit `690754bb` で検査した有限観測の記録で、今回の旧状態機械の再実行ではない。旧値は条件に反し、confirmation だけを false にすると成立する一方、現行固定例も成立する。現行射影は bootstrap を incomplete、confirmation を false、上部 budget・gates を空に固定し、`fixtureAssumption` の `True` は JSON 互換性を示さない。11 guards と3定理は runtime 全域・実 provider の効果・上下置換充足性を示さない。独立入口や物理配置の統一は行わず、未確認事項は [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7907669690)を参照。
 
 [`DelayedRetry.lean`](DelayedRetry.lean) は、具体10例と有限 guard、任意 `System` と引数からの Flow `State` 観測 `view`、9枝の限定 `relation` とその定理を、一つの比較として現位置に保持する。`fixture_tick_changes_lease` は第一枝の `.tick 0`・空出力で lease が変わる固定 witness を使う。`view` の型に異なる ID の前提はない。runtime 全域や上部の全 relation の否定でも、元仕様が tick の追加条件を課すという主張でもない。独立 import 入口は新設せず、未確認事項は [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7907101353)を参照。
+
+Pi の部分射影と付随検査は [External の Projection](../External/Runtime/Pi/Projection.lean) / [ProjectionChecks](../External/Runtime/Pi/ProjectionChecks.lean) に一体ずつ置く。旧 [PiAgent](PiAgent.lean) / [PiAgentChecks](PiAgentChecks.lean) は import shim、旧公開 namespace を維持する。旧 View と採用仕様用の試行は異なり、有限観測・人工例は Pi 全般の適合や観測根拠の供給を示さない。観測本体の既存未決は [配置表](PLACEMENT.md) を参照。
 
 Oracle の有限 trace 照合は [package 側](../Packages/core/formal/ConductorTrace.lean)に runner、[補助 directory](../Packages/core/formal/ConductorTrace/) に3 module を置く。旧 `Bridges.Oracle` namespace・4入口・`conductorTrace` executable を維持し、旧 Composed source は元の `#eval` も保持する。照合は全 runtime 同値ではない。各資産の責務・利用範囲は配置表を参照。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 

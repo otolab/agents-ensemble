@@ -18,3 +18,7 @@
 | `historical/ShutdownInvariant1127.md` | 退役した旧 shutdown / tick の保証・正規部分代替と隔離再現 | 後 | #1127 |
 | `historical/DiscardInvariant1127.md` | 旧 item discard と items の退役・比較入力 | 後 | #1127 |
 | `historical/LegacyReducerInvariant1127.md` | 最後の旧 reducer・入力・writer と依存定理の退役・正規部分代替 | 後 | #1127 |
+
+### 別の現位置に保持する歴史資料
+
+[Bridges/DispatchMigration.md](../Bridges/DispatchMigration.md) と [DeclarationLedger.tsv](../Bridges/DeclarationLedger.tsv) は #1130 時点の移行記録と517件の台帳。古い TSV への直接 path を保つため `Bridges/` に byte 同一で残す。当時の宣言・探索結果の追跡用で、現行の全宣言一覧や意味保存の一般証明ではない。現在の用途・文書判断は [配置表](../Bridges/PLACEMENT.md#文書-5-件と歴史台帳) を参照。
