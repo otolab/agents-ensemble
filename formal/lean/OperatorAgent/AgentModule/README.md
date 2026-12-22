@@ -25,6 +25,7 @@ AgentModuleは入力を受けて会話を進め、会話の応答・活動状況
 | [ResumptionExample.lean](ResumptionExample.lean) | C1の新read/提示、C2-Aの既受領結果反映、比較対象を限定した部分観測の境界 |
 | [Reception.lean](Reception.lean) | B1の実発行由来・未受領局所tuple・同じ送出元/payloadの受領と旧settle後への合流 |
 | [Usage.lean](Usage.lean) | 元実発行/元供給から同じ入力・応答・Receipt・提示前後の返却を接続する3a |
+| [ToolInterface.lean](ToolInterface.lean) / [Tools.lean](Tools.lean) | 4.1：独立Tool外形、Agentへの提供、実call→要求→環境mock→対応結果のAgent返却と旧段への投影・非空例 |
 | [ConnectionInterface.lean](ConnectionInterface.lean) | 子に依存しない二会話の分離・提示／受付・通知の対象外形。Peerの依頼元・応答元保証 |
 | [Connections.lean](Connections.lean) | 同じModuleモデルの別instance。内容観測・提示・受付・局所実行を分けた具体充足 |
 | [Peer.lean](Peer.lean) / [PeerExample.lean](PeerExample.lean) | Conductor↔kind付きWorkerの親配線・生成元保証・依頼／返答の非空経路 |
@@ -123,7 +124,22 @@ Harness状況の根拠は区別します。processingは現在promptが未決着
 
 **責任の境界**：通常のModule利用者は意図・入力・会話を利用する相手で、Conductor/Operatorへ毎回低レベルcall判定を要求しません。資源/実行環境の供給側には、当該callでのmanagedExtensions（handled/変換/replacementの管理と帰属/役割維持）、listenerSafe（例外/再入で必要処理を妨げない）、sameLogのwriter/branch/非破壊条件、persistentSessionの実供給が残ります。同一managerに直列化された注入/extension追記は許します。Module側の既存の責任は同じ資源で発行し、元条件を保持し同じ実行/提示/返却へ適用することです。
 
-3aは実providerでどのhook構成が選択/登録され実際に適用されたかや、実listenerの例外/再入安全性を導きません。現Externalにはその操作/効果との対応がなく、構成選択で残供給条件を内部導出するなら必要な個別境界・政策の判断が別途必要です。新Programがないこと自体を不足とせず、3aだけで区切り3全体/四成果の完成や残責任の受容ともしていません。4/Dは未着手です。
+3aは実providerでどのhook構成が選択/登録され実際に適用されたかや、実listenerの例外/再入安全性を導きません。現Externalにはその操作/効果との対応がなく、構成選択で残供給条件を内部導出するなら必要な個別境界・政策の判断が別途必要です。新Programがないこと自体を不足とせず、3aだけで区切り3全体/四成果の完成や残責任の受容ともしていません。4.1のTool一往復は下記の対象部分です。二環境接続/D1は未接続です。
+
+## 区切り4.1：Tool提供から同じAgentへの対応結果返却
+
+[計画合意](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7934505651)・[開始判断](https://github.com/otolab/agents-ensemble/issues/1330#issuecomment-7934557201)に基づく上部だけの追加です。既存External.AgentSession/AgentBoundary、Runtime.Step/Formation.Step、製品TS・下部・Bridges・Peer/Coreは変更していません。
+
+- **提供とAgent行為**：`External.Runtime.ToolProtocol`は識別/引数・提供設定の語彙と、既存AgentSessionへの条件付き対応です。`Tools.Step.provide`/`provide_agent`は一覧をHarness外のdecoderに置くだけでなく、同じ理想AgentのTool側設定へ渡します。`Calling.agent_step`はそのAgentに提供した同じ一覧、固定decoder、**同Invocationの有効な実callToolラベル**を必要とします。設定と部分解釈は経路のパラメータとして実行前に固定し、結果から存在量化して選びません。引数は抽象的なNat列で、実SDKのtool schemaやAgentの意味判断の忠実性ではありません。
+- **独立境界**：`ToolInterface`はRuntime状態を使わず、提供、Agentの要求、引渡し、環境の結果生成、受領、Agent返却、通常提示を区別します。`Tools.satisfies`がこの局所安全性を満たします。環境は元の受取経路を保って返す必要があり、不一致を成功や架空エラーへ変換しません。常時進行・必達・全要求成功は約束しません。
+- **実発生と相関**：`call_origin`/`issued_call`は同じ経路のprefix/実call段/suffixを保持して元成立と実invokeまで遡ります。生成列所属や別経路の等値を代用しません。私的`Route`は同じ資源のAgent/selection、元Invocation参照、単調な局所発行位置から作り、値の一意性・公開correlation ID APIを要求しません。`returning_source`は返却値を**同じ経路上の実call→引渡し→固定bodyでの環境生成→受領**へ順に戻します。要求をPacketに併記しただけの由来主張ではありません。
+- **今回の結果源**：`ToolProtocol.Environment`は単一slotの部分Tool mockです。`handoff_environment`/`produce_environment`は対応段を与え、`At`/`stage_source`はそのslotの実段・前後状態を保持します。bodyの計算結果は操作成功を意味しません。実Worker応答/Thread append成功をこの結果源へ接続する責任は4.2/4.3に残り、今回完了とはしません。
+- **迂回と制御**：`Safe`は通常入口の同じ後sessionに有効なcallTool/toolResultが対応する場合を検査します。管理中のraw toolResultも、解釈可能なcallの通常入口への隠蔽も通りません。`safe_same_phase`/`safe_idle`は既存の制御・提示・終端を一律禁止せず通せることを示し、元の段の前提は残します。旧終端後もslotは旧由来のまま、`ended_not_returning`が旧Agent返却を防ぎます。次のcallで局所slotを更新しても、旧外部操作の終了/取消/復旧を証明したことにはしません。遅延callbackや一般回復の政策は未決です。
+- **既存保証への接続**：`step_projection`/`path_projection`は同じFormation段またはstutter、`bound`は元Startから同じ資源対応へ写します。既存受付・包含・直列性・対象付き制御、R1の同資源/当該callの供給前提を消しません。供給条件をTool設定からtrueへ昇格させず、既存PromptSpec/AgentUseの意味も変えません。
+
+**非空例**：`Example.round_trip`は元成立→Tool提供→read/受付/実発行/入力保存/開始→raw40のtool3/引数7→境界要求→環境受領→結果11生成→受領→同AgentのtoolResultまで一つの経路です。`causal_source`は一般の由来定理を実適用します。`ordinary_output`は同じ40が生成列にあっても通常assistant生成は要求でないこと、`unprovided_raw`は未提供Toolの有効raw呼出しをtoolPendingのまま保持し、応答/成功にしないことを示します。`unsupported`は未対応/未提供/提供前、`guarded`はraw結果迂回、`foreign_prompt`は別Invocation経路、`repeated`/`repeated_return`は同raw・同引数・同結果の反復でも古い経路を使えず新経路で往復できる境界です。`not_final`では結果返却後もpromptは実行中、Receiptと会話提示はありません。
+
+**仮定と未接続**：設定された理想モデル・既存採用契約下の条件付き接続と有限例です。任意の既存External/providerが新規約に従う証明、新External振る舞い仮定、実SDKのTool提供/生成/結果対応、物理配送、Tool本体実装、必達・必終結、未決失敗政策は追加していません。D1の実提示→親観測、Conductor生成依頼往路＋Worker応答復路、具体Thread投稿→Assistant独立入力は後段です。今回の検査は新規3モジュール＋集約`OperatorAgent`の`lake build --wfail`（128 jobs）、変更Lean/影響先10ファイルの絶対パスLSP診断0、新規42＋接続依存16定理の公理検査、専用scratchの意味的境界10定理まで成功しました。公理は標準3種のみです。全libraryの最終全体buildは今回未実施です。固定headと詳細ログはIssue報告を正本とします。
 
 ## External契約との対応：どこまで閉じたか
 
@@ -165,7 +181,7 @@ sameLogは既存どおり、同じ列・排他的な外部writer・branch変更�
 - **Conductor↔kind付きWorker**：`Peer.step_guarantees`・`Peer.satisfies`が独立した親外形の接続保証を満たします。依頼観測の元はConductor Moduleが保持した要求、応答観測の元は同じWorker callの完了記録です。`Peer.Example.request_reply_path`は観測→提示→受付→実prompt終結→相手による応答観測を実際につなぎ、`no_fabricated_reply`が未記録の返答を禁止します。返信観測はConductorの履歴や次promptへ自動投入されません。
 - **Operator→Thread→Assistant**：[Core](../Core/README.md)に独立親外形と配線を置きます。同じRuntimeモデルとThreadの既存Untimed契約から、追記・内容観測・提示・受付・実行をつなぎます。通知なしの観測経路もあり、通知先行を唯一の必須順序にしません。
 
-## Dの早期読取確認（実装は未着手）
+## Dの早期読取確認（4.1着手前の調査記録）
 
 三つを区別します。**D1**は親がModuleの発言を観測すること、**D2**はその内容から同じ内容・宛先の要求を構成して明示的に伝えること、**Agent自身の行為/宛先選択**はその発言やtool要求が当のAgentの選択から来たことです。保持入力の存在・有効なThread操作だけでは最後の由来は示せません。
 
@@ -175,7 +191,7 @@ sameLogは既存どおり、同じ列・排他的な外部writer・branch変更�
 - 既存`AgentSession.Action.callTool`は抽象messageだけで、tool名・引数・宛先の型付き生成事実がありません。実SDKの特定tool呼出しと同じ引数/宛先が当のAgentから来たと主張するには、その観測/生成対応の根拠が別途必要です。既存外形で表せなければ、必要な新External契約の文面と採否を人に返す判断点です。今回追加していません。
 - 読取上の製品材料は`packages/core/src/dispatch/prompt-worker-tool.ts`の`createPromptWorkerTool`（worker/instruction→outboundQueue.enqueue）です。これは経路候補の静的読取であり、上のLean対応やAgent由来を検証した結果ではありません。
 
-全応答自動投稿・入力別公開追跡・通知先行政策を追加せず、D1/D2/Agent由来の実装・外部契約判断は後続へ返します。
+この調査後にTool機構の位置づけが人判断で採用され、4.1の上部接続は上記へ進みました。全応答自動投稿・入力別公開追跡・通知先行政策は追加せず、D1/二環境の実操作との接続は後続です。
 
 ## 残る未接続・未決
 
