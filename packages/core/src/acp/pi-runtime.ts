@@ -436,7 +436,8 @@ function workerHomeStorageRoot(input: {
     : dirname(dirname(input.workerHome));
 }
 
-function assertBuiltinPiWorkerHome(
+/** Validate a saved HOME against the identity that created its session. */
+export function assertBuiltinPiWorkerHome(
   input: {
     workerName: string;
     issueNumber?: number;
