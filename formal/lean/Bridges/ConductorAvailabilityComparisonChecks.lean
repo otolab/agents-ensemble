@@ -1,4 +1,5 @@
 import Bridges.ConductorRestoreComparison
+import Bridges.ConductorRestoreAvailabilityPreservation
 import «core».formal.conductor.«transition-core».Recovery
 
 /-! # 正規 availability / hold と純粋 before-start 候補の局所検査
@@ -6,37 +7,6 @@ import «core».formal.conductor.«transition-core».Recovery
 namespace Bridges.ConductorAvailabilityChecks
 open Bridges.ConductorCore
 open Bridges.ConductorRestore
-
-/-- before-start 試作は snapshot の availability を保つ。 -/
-theorem beforeStartPreservesAvailability (snapshot : DurableSnapshot)
-    (hClass : snapshot.classification = .selectedUnknown)
-    (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.agentAvailable =
-      snapshot.canonical.agentAvailable := by
-  rfl
-
-/-- before-start 試作は live budget を更新せず、正規 restore とは別。 -/
-theorem beforeStartPreservesBudget (snapshot : DurableSnapshot)
-    (hClass : snapshot.classification = .selectedUnknown)
-    (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.inbox.budget =
-      snapshot.canonical.inbox.budget := by
-  rfl
-
-/-- before-start 試作は正規 hold を保持する。 -/
-theorem beforeStartPreservesHold (snapshot : DurableSnapshot)
-    (hClass : snapshot.classification = .selectedUnknown)
-    (hMembers : snapshot.selection.ids = snapshot.members.map (·.id)) :
-    (restoreSelectedUnknownBeforeStart snapshot hClass hMembers).canonical.hold =
-      snapshot.canonical.hold := by
-  rfl
-
-/-- 開始未観測の再 restore でも、同じ正規 hold を保持する。 -/
-theorem restoreBeforeStartAgainPreservesHold (bridge : SelectedUnknownBeforeStartBridge) :
-    (restoreSelectedUnknownBeforeStartAgain bridge).canonical.hold =
-      bridge.canonical.hold := by
-  simp [restoreSelectedUnknownBeforeStartAgain, snapshotSelectedUnknownBeforeStartBridge,
-    restoreSelectedUnknownBeforeStart]
 
 private def seed : ConductorTransitionContract.ConductorState Unit (fun _ => True) Nat :=
   { lease := none, agentStatus := .unknown, stops := [] }

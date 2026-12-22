@@ -33,6 +33,8 @@
 
 [operator-agent/formal/StoppedRecoveryActions.lean](operator-agent/formal/StoppedRecoveryActions.lean) は合成状態に適用する9種類の限定操作と、停止した operator 部分の保存を持つ。公開 namespace `Bridges.StoppedRecovery` を維持し、Lake roots に追加した。conductor 全体の不変や実装全操作への保証ではない。比較用の固定状態と限定観測は [Bridges の配置表](../Bridges/PLACEMENT.md) を参照。
 
+[core/formal/conductor/transition-core/InterruptBudgetChecks.lean](core/formal/conductor/transition-core/InterruptBudgetChecks.lean) は既存 `interruptHeld` に人工入力を注入した14 guards と計上値 `chargedUnits` を保持し、Lake roots にある。これは下部モデルの有限検査であり、runtime 到達性や下部契約の一般保証ではない。旧公開名を保つため namespace `Bridges.DispatchRecoveryBudgetChecks` を維持する個別互換措置であり、新しい一般規約ではない。[旧比較](../Bridges/DispatchRecovery/ComparisonChecks.lean)から import して辿れるが、上部 view は別構成で、private 値の直接共有や上下対応証明はない。
+
 [core/formal/ConductorTrace.lean](core/formal/ConductorTrace.lean) はコメントのみで、Lake roots に追加していない。[元定義と整理先の対応](../Bridges/PLACEMENT.md) を参照。
 
 ## 足すとき
