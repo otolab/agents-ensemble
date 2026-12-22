@@ -46,6 +46,7 @@ Codex preset が使う codex-acp 2.12.0 は、wire の `cachedReadTokens` を内
 
 - usage の最小単位は `SessionUsageRound`（conductor の LLM 実行、または worker の prompt 応答）です。`get_usage` は直近 1 ラウンド、`get_session_usage` と終了 JSON の `sessionUsage` は記録されたラウンドのセッション集計です。
 - SDK usage、ACP usage、worker テキストからの `estimated` usage が同じセッション集計に含まれる場合があります。usage を残さず終了した失敗ラウンドの消費分は含まれません。
+- builtin Pi worker の失敗ラウンドは、既存の prompt 例外経路により使用量が未記録になり得ます。未記録は使用量ゼロを意味しません。この制約は [#1362](https://github.com/otolab/agents-ensemble/issues/1362) で追跡しています。
 
 ### 3.2 集計値の読み方
 
