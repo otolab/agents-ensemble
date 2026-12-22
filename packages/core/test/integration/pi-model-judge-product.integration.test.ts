@@ -167,7 +167,7 @@ export default function(pi) {
     { name: 'invalid verdict diagnostic', tool: 'write', mode: 'invalid-verdict', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'length diagnostic at minimum review width', tool: 'write', mode: 'invalid-length-min-width', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'disabled review log suppresses diagnostics', tool: 'write', mode: 'invalid-length-disabled', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
-    { name: 'model defer logs no contents', tool: 'write', mode: 'model-defer', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
+    { name: 'model defer logs its rationale', tool: 'write', mode: 'model-defer', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'disabled review log is respected', tool: 'write', mode: 'review-disabled', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'minimum review width preserves the reason', tool: 'write', mode: 'review-min-width', expectedJudge: 1, expectedPermissions: 1, expected: undefined },
     { name: 'initial low-risk operation can still be allowed', tool: 'write', mode: 'unrelated', expectedJudge: 1, expectedPermissions: 0, expected: 'changed' },
@@ -311,6 +311,7 @@ export default function(pi) {
       const reason = diagnostic ? 'invalid_response' : mode === 'failure' ? 'model_failure' : mode === 'timeout' ? 'timeout' : mode === 'missing' || mode === 'invalid' || mode === 'invalid-max' ? 'configuration_unavailable' : 'model_deferred';
       const isMinWidth = mode === 'review-min-width' || mode === 'invalid-length-min-width';
       const fields = { requestId: isMinWidth ? 'p…' : expect.stringMatching(/^perm-[0-9a-f-]{36}$/),
+        ...(reason === 'model_deferred' ? { rationale: isMinWidth ? 'F…' : 'Fixture reason.' } : {}),
         ...(['missing', 'invalid', 'invalid-max'].includes(mode) ? {} : { requestedOutputLimit: mode === 'invalid-length' ? 2048 : 1024, elapsedMs: expect.any(Number) }),
         ...(mode === 'failure' ? { usageOutput: 0 } : {}),
         ...(['model-defer', 'review-min-width', 'invalid-length', 'invalid-length-min-width', 'invalid-tool', 'invalid-verdict'].includes(mode) ? { usageOutput: 17, usageReasoning: 5 } : {}),

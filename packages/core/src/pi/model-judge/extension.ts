@@ -13,7 +13,8 @@ const CONNECTION_FAILURE = 'Model judge connection failed: authorizer ensemble-m
 const ACKNOWLEDGE = 'Acknowledge receipt';
 
 // Classifications are event names so the review detail-width cap cannot
-// truncate them. Only a validated permission ID and safe numeric details follow.
+// truncate them. Details contain a validated permission ID, safe numbers, and
+// for model defer only, its rationale under the normal review-log limits.
 const DEFER_REASONS = new Set([
   'forwarded', 'observation_unavailable', 'configuration_unavailable',
   'model_deferred', 'incomplete_input', 'input_too_large', 'model_unconfigured', 'model_unavailable',
@@ -24,7 +25,7 @@ const INVALID_RESPONSE_DIAGNOSTICS = new Set([
   'tool_call.stop', 'invalid_verdict.stop',
 ]);
 const VERDICT_FAILURES = new Set(['too_large', 'extraction', 'json_or_duplicate', 'schema']);
-type DiagnosticContext = { requestId?: unknown; maxTokens?: unknown; elapsedMs?: unknown; usage?: JudgeUsage };
+type DiagnosticContext = { requestId?: unknown; maxTokens?: unknown; elapsedMs?: unknown; usage?: JudgeUsage; rationale?: string };
 function defer(log: { review(event: string, details?: Record<string, unknown>): void }, reason: string, diagnostic?: InvalidResponseDiagnostic, context: DiagnosticContext = {}): { kind: 'defer' } {
   const safeReason = DEFER_REASONS.has(reason) ? reason : 'unknown';
   const details: Record<string, unknown> = {};
@@ -33,6 +34,7 @@ function defer(log: { review(event: string, details?: Record<string, unknown>): 
   for (const [key, value] of Object.entries({ requestedOutputLimit: context.maxTokens, elapsedMs: context.elapsedMs, usageOutput: context.usage?.output, usageReasoning: context.usage?.reasoning })) {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) details[key] = value;
   }
+  if (safeReason === 'model_deferred' && typeof context.rationale === 'string') details.rationale = context.rationale;
   const review = (event: string) => { try { log.review(event, details); } catch { /* Logging must not change the permission decision. */ } };
   review(`ensemble_model_judge.defer.${safeReason}`);
   if (safeReason === 'invalid_response' && diagnostic) {
@@ -167,7 +169,8 @@ export default function modelJudgeExtension(pi: ExtensionAPI): void {
         const result = await judgeBuiltinOperation(input, {
           ...config, registry: session!.ctx.modelRegistry,
         }, (value) => { diagnostic = value; }, (value) => { usage = value; });
-        const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage };
+        const context = { requestId, maxTokens: config.maxTokens, elapsedMs: Math.floor(performance.now() - start), usage,
+          ...('rationale' in result ? { rationale: result.rationale } : {}) };
         if (result.outcome === 'defer') return defer(log, 'reason' in result ? result.reason : 'model_deferred', diagnostic, context);
         return result.outcome === 'deny' ? { kind: 'deny', reason: result.rationale } : { kind: 'allow' };
       });
