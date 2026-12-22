@@ -162,7 +162,7 @@ jobs:
             for (const alias of ["pi-acp", "pi-acp-builtin"]) {
               const manifestPath = require.resolve(`${alias}/package.json`);
               const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.3" || typeof manifest.bin?.["pi-acp"] !== "string") {
+              if (manifest.name !== "@otolab/pi-acp" || manifest.version !== "0.0.35-otolab.4" || typeof manifest.bin?.["pi-acp"] !== "string") {
                 throw new Error(`Unexpected ${alias} package or pi-acp bin`);
               }
               accessSync(resolve(dirname(manifestPath), manifest.bin["pi-acp"]), constants.X_OK);
@@ -170,7 +170,8 @@ jobs:
           '
           pnpm --filter @agents-ensemble/core exec vitest run \
             --config vitest.config.integration.ts \
-            test/integration/worker-model-reasoning-adapters.integration.test.ts
+            test/integration/worker-model-reasoning-adapters.integration.test.ts \
+            test/integration/pi-acp-prompt-failure.integration.test.ts
 
       - name: Operator usage integration test
         run: pnpm --filter @agents-ensemble/core exec vitest run --config vitest.config.integration.ts test/integration/usage-operator.integration.test.ts

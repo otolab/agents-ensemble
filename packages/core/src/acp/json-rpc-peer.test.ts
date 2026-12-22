@@ -1,9 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { JsonRpcPeer } from './json-rpc-peer.js';
+import { JsonRpcPeer, JsonRpcResponseError } from './json-rpc-peer.js';
 import { serializeMessage } from './json-rpc.js';
 
 describe('JsonRpcPeer', () => {
+  it('preserves an agent error message, code and data', async () => {
+    const readable = new PassThrough();
+    const writable = new PassThrough();
+    const peer = new JsonRpcPeer({ readable, writable });
+    const pending = peer.request('session/prompt', {});
+    const data = { piAcp: { kind: 'prompt_failure' } };
+    readable.write(serializeMessage({
+      jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'fixture diagnostic', data },
+    }));
+    await expect(pending).rejects.toMatchObject({
+      message: 'fixture diagnostic', code: -32603, data,
+    });
+    await expect(pending).rejects.toBeInstanceOf(JsonRpcResponseError);
+    peer.close();
+  });
+
   it('rejects pending requests but keeps the response path after readable end', async () => {
     const readable = new PassThrough();
     const writable = new PassThrough();

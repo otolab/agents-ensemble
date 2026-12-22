@@ -114,11 +114,11 @@ importers:
         specifier: 4.1.0
         version: 4.1.0
       pi-acp:
-        specifier: npm:@otolab/pi-acp@0.0.35-otolab.3
-        version: '@otolab/pi-acp@0.0.35-otolab.3'
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.4
+        version: '@otolab/pi-acp@0.0.35-otolab.4'
       pi-acp-builtin:
-        specifier: npm:@otolab/pi-acp@0.0.35-otolab.3
-        version: '@otolab/pi-acp@0.0.35-otolab.3'
+        specifier: npm:@otolab/pi-acp@0.0.35-otolab.4
+        version: '@otolab/pi-acp@0.0.35-otolab.4'
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -905,8 +905,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@otolab/pi-acp@0.0.35-otolab.3':
-    resolution: {integrity: sha512-rYzhuzRI5IrchtSvwrT2iCaQtI2EjmPdZ8ikQXNjFjWgH9vPhtmEgq83Jpi0/JNeQXhzEMvR1hxwpBeeXP89SA==}
+  '@otolab/pi-acp@0.0.35-otolab.4':
+    resolution: {integrity: sha512-mW8mHgIPb19QMJMI7WNtqNRzCrsBQ1NDtQreRl2inuAQWKRryrUCPA6wTGv6pATX8qNsAUMrAsfpOjMOAntFmw==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -3433,7 +3433,7 @@ snapshots:
   '@openai/codex@0.171.0-win32-x64':
     optional: true
 
-  '@otolab/pi-acp@0.0.35-otolab.3':
+  '@otolab/pi-acp@0.0.35-otolab.4':
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
       cross-spawn: 7.0.6
