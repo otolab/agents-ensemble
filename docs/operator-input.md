@@ -119,6 +119,8 @@ ensemble issue https://github.com/org/repo/issues/42 "まずテストから始�
 
 非 TTY の単発注入は追加入力を提供しないため、終了契約も通常の TTY 入力と異なります。初回メッセージを処理した conductor の `error` は再入力を待たずにエラー終了し、SDK の `cancelled` も terminal status（`stopReason: cancelled`）として終了します。`ask_human` による未回答 open question、または未解決の permission が残った場合も、回答を待つ post-loop へは移らず、その時点でセッションを終了します。dispatch hold 中にこれらの停止条件へ到達した場合も release を待ちません。未回答 question は終了結果と canonical slug 配下の Open Question YAML / SessionResumeStore に保存します。未解決 permission は終了処理で拒否されます。TTY の初回メッセージはこの単発終了契約を使わず、post-loop 待機中に追加入力で処理できます。
 
+`ensemble run` では `ensemble run brief.md 指示` のほか、brief を省略して `ensemble run --message "指示"` と指定できます。`--message` は brief と併用できますが、非空の位置 message と同時には指定できません。brief を省略した新規 run は `(empty)` を placeholder とし、作業を推測せずオペレータの指示を待ちます。通常の TTY は入力を待ちますが、非 TTY や `--no-wait` の終了条件は変わりません。
+
 CLI メッセージと `ENSEMBLE_OPERATOR_MESSAGE` は同時に指定できません。両方が trim 後に空でない場合は、セッション開始前にエラーになります。これは優先順位ではなく併用禁止です。`--continue` または `--resume` で CLI メッセージを指定した場合は注入せず、stderr に 1 行の警告を出します。`ENSEMBLE_OPERATOR_MESSAGE` は従来どおりそのセッションの binding で解決されます。
 
 `--continue` / `--resume` では、Issue URL と canonical GitHub slug を使って SessionResumeStore を選び、保存時の `repoRoot` と現在 clone が違っても現在 clone の backend・config・workspace で復元を試みます。root / config digest の差だけでは拒否せず、保存時の cwd や状態を現在の環境で再現できない場合は具体的な警告を出します。Store に commit SHA は記録されないため、保存時 clone / worktree にだけある commit や未コミット変更は照合・復元できません。現在 clone に Issue worktree がなければ警告して安全な branch/base から再生成を試みます。既存 directory・worktree・branch は変更せず、安全な復旧先がなければ理由を示して失敗します。conductor backend の resume が失敗した場合は session 起動も失敗します。worker の ACP restore failure も通知し、古い prompt や tool call を自動再送しません。

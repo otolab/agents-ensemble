@@ -14,6 +14,8 @@ config:
 profile:
   # --profile 未指定時の team profile（名前またはパス）
   default: implementer-and-reviewer-v2
+  # run 専用の既定（省略時は default）
+  # runDefault: workspace-research
 
 conductor:
   # conductor backend（profile で指定した場合は profile が優先。cursor | pi）

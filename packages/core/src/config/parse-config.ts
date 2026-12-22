@@ -79,7 +79,11 @@ function parseProfileConfig(raw: unknown): EnsembleProfileConfig | undefined {
     return undefined;
   }
   const defaultProfile = readString(obj.default);
-  return defaultProfile ? { default: defaultProfile } : {};
+  const runDefault = readString(obj.runDefault);
+  return {
+    ...(defaultProfile ? { default: defaultProfile } : {}),
+    ...(runDefault ? { runDefault } : {}),
+  };
 }
 
 function parseConfigControlConfig(
