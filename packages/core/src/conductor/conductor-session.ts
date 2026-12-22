@@ -268,6 +268,8 @@ export interface RunConductorSessionOptions {
   repoRoot: string;
   /** `ensemble run` brief ファイル本文（workspace セッション用）。 */
   briefText?: string;
+  /** brief を省略した新規 run ではオペレータの指示を待つ。 */
+  waitForOperatorInstruction?: boolean;
   conductorCwd?: string;
   /** 呼び出し元で解決済みの config。未指定時は loadEnsembleConfig(repoRoot) で解決する。 */
   ensembleConfig?: EnsembleConfig;
@@ -1045,6 +1047,7 @@ async function runConductorSessionWithStartupGuard(
       agentModule: resolveAgentPromptModule('conductor', activeProfile.agents),
       userInstructions,
       briefText: options.briefText,
+      waitForOperatorInstruction: options.waitForOperatorInstruction,
     });
   } else {
     try {
@@ -3474,6 +3477,7 @@ async function runConductorSessionWithStartupGuard(
             ? createWorkspacePiKickoffPrompt(
                 workspaceSession.slugKey,
                 options.briefText,
+                options.waitForOperatorInstruction,
               )
             : createPiKickoffPrompt(options.issueUrl)
           : systemPrompt,

@@ -849,7 +849,7 @@ program
 program
   .command('run [command-or-brief]')
   .description(
-    'Start conductor orchestration from a brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces; read their sessions with `ensemble session list --issue-url workspace://<slug>`.',
+    'Start conductor orchestration with an optional brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces; read their sessions with `ensemble session list --issue-url workspace://<slug>`.',
   )
   .argument('[message...]', 'Initial operator message words')
   .option('--repo-root <path>', 'Path to the local git clone', process.cwd())
@@ -863,7 +863,8 @@ program
   .option('--continue', 'Resume the latest session for this workspace slug')
   .option('--name <slug>', 'Explicit workspace slug-key (default: cwd hash or anchor file)')
   .option('--worktree <mode>', 'Worker workspace: isolated or in-repo (default for new runs)')
-  .option('--profile <name>', 'Team profile name or path')
+  .option('--profile <name>', 'Team profile name or path (default: ENSEMBLE_DEFAULT_PROFILE, profile.runDefault, profile.default, then bundled default)')
+  .option('--message <text>', 'Initial operator message (also usable without a brief)')
   .option('--model <id>', 'Conductor model id')
   .option('--reasoning <level>', 'Conductor reasoning level')
   .option('--verbose', 'Show detailed harness telemetry')
@@ -900,6 +901,7 @@ program
         name?: string;
         worktree?: string;
         profile?: string;
+        message?: string;
         model?: string;
         reasoning?: string;
         verbose?: boolean;
@@ -919,11 +921,16 @@ program
           console.log(formatRunWorkspaceListText(result));
           return;
         }
+        const positionalMessage = normalizeInitialOperatorMessage(messageParts);
+        const optionMessage = normalizeInitialOperatorMessage(options.message);
+        if (positionalMessage && optionMessage) {
+          throw new Error('Cannot use --message together with a positional operator message; provide only one.');
+        }
         const result = await executeRunCommand({
           ...options,
           configPath: options.config,
           briefPath: commandOrBrief,
-          initialOperatorMessage: normalizeInitialOperatorMessage(messageParts),
+          initialOperatorMessage: optionMessage ?? positionalMessage,
           defaultAcpArgs: options.defaultAcpArg,
           secretCliEntrypoint: cliEntrypoint,
         });

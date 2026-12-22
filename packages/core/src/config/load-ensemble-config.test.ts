@@ -506,6 +506,14 @@ describe('loadEnsembleConfig', () => {
     ]);
   });
 
+  it('merges runDefault independently from the general profile default', async () => {
+    await writeConfig(userEnsembleRoot, 'profile:\n  default: user-team\n  runDefault: user-run\n');
+    await writeConfig(join(repoRoot, '.ensemble'), 'profile:\n  default: project-team\n');
+    expect((await loadConfig()).profile).toEqual({ default: 'project-team', runDefault: 'user-run' });
+    await writeConfig(join(repoRoot, '.ensemble'), 'profile:\n  runDefault: project-run\n');
+    expect((await loadConfig()).profile).toEqual({ default: 'user-team', runDefault: 'project-run' });
+  });
+
   it('deep merges lazy worker attach setting and defaults to eager', async () => {
     await writeConfig(userEnsembleRoot, `session:\n  lazyWorkers: true\n`);
     await writeConfig(

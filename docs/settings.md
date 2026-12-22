@@ -140,6 +140,7 @@ Pi の `!command` は conductor process の shell / OS 権限で実行され、w
 | 設定 | config キー | 環境変数 | CLI | コード default | 解決 |
 |------|-------------|----------|-----|----------------|------|
 | 既定 team profile | `profile.default` | `ENSEMBLE_DEFAULT_PROFILE` | `--profile` | 同梱 `implementer-and-reviewer-v2` | A |
+| run 専用の既定 team profile | `profile.runDefault` | `ENSEMBLE_DEFAULT_PROFILE` | `--profile` | `profile.default`、なければ同梱 default | CLI > env > runDefault > default |
 | conductor モデル | `conductor.model` | `CONDUCTOR_MODEL_ID` | `ensemble issue --model` | `default` | A |
 | conductor reasoning | `conductor.reasoning` | `CONDUCTOR_REASONING` | `ensemble issue --reasoning` | backend 既定（明示値なし） | A |
 | conductor 詳細 telemetry | `conductor.verbose` | `CONDUCTOR_VERBOSE` | `--verbose` | `false` | A |

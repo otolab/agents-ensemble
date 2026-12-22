@@ -4,6 +4,8 @@ import type { BuiltinAcpPresetId } from '../acp/resolve-acp-spawn.js';
 export interface EnsembleProfileConfig {
   /** `--profile` 未指定時の team profile 参照（名前またはパス）。 */
   default?: string;
+  /** `ensemble run` 用の既定 team profile 参照。 */
+  runDefault?: string;
 }
 
 export interface EnsembleConfigControlConfig {

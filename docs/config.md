@@ -385,6 +385,7 @@ cp config.example.yaml ~/.ensemble/config.yaml
 ```yaml
 profile:
   default: implementer-and-reviewer-v2 # ENSEMBLE_DEFAULT_PROFILE 相当
+  # runDefault: workspace-research     # run 専用。省略時は default
 
 config:
   loadProjectConfig: true              # 選択された user config で制御。false で project config を無視
@@ -454,12 +455,15 @@ tui:
   forceHyperlink: auto                # FORCE_HYPERLINK 相当（auto | on | off）
 ```
 
+`ensemble run` の profile は `--profile` > `ENSEMBLE_DEFAULT_PROFILE` > `profile.runDefault` > `profile.default` > 同梱 default の順で選びます。user / project の config は先にキーごとに merge します。run 以外は `profile.runDefault` を使いません。
+
 ### キー一覧
 
 | キー | 意味 | CLI 上書き | env 上書き |
 |------|------|-----------|-----------|
 | `config.loadProjectConfig` | project `.ensemble/config.yaml` を読み込むか（既定: `true`、選択された user config のみ有効） | — | — |
 | `profile.default` | 既定 team profile（名前またはパス） | `--profile` | `ENSEMBLE_DEFAULT_PROFILE` |
+| `profile.runDefault` | `ensemble run` 専用の既定 team profile（省略時は `profile.default`） | `--profile` | `ENSEMBLE_DEFAULT_PROFILE` |
 | `conductor.model` | conductor モデル id | `ensemble issue --model` | `CONDUCTOR_MODEL_ID` |
 | `conductor.reasoning` | conductor reasoning / thinking level | `ensemble issue --reasoning` | `CONDUCTOR_REASONING` |
 | `conductor.verbose` | harness 詳細 telemetry の表示 | `--verbose` | `CONDUCTOR_VERBOSE` |

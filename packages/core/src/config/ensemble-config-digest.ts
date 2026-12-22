@@ -29,6 +29,7 @@ type EnsembleConfigLeafPath<T, Prefix extends string = ''> =
 export const RESUME_FEASIBILITY_CONFIG_CLASSIFICATION = {
   'config.loadProjectConfig': 'neutral',
   'profile.default': 'neutral',
+  'profile.runDefault': 'neutral',
   'conductor.model': 'neutral',
   'conductor.reasoning': 'neutral',
   'conductor.backend': 'neutral',

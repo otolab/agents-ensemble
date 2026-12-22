@@ -4,7 +4,9 @@
 
 `@agents-ensemble/cli` は、GitHub Issue を起点に conductor が worker を起動・制御する CLI です。conductor は Pi（既定）または Cursor SDK を使います。worker は ACP preset に従って、それぞれの CLI / runtime と認証を使います。
 
-GitHub を正本にしない作業には **`ensemble run <brief>`** を使います。brief はプロンプト用ファイルのパス、`--conductor-cwd` で slug をアンカーする cwd、状態は `~/.ensemble/workspaces/<slug-key>/` に保存します。`ensemble run list` で workspace 一覧、`--continue` で同一 slug の最新 run を再開します。詳細は [ADR 0085](../adr/0085-ensemble-run-workspaces-and-notes.md)。
+GitHub を正本にしない作業には **`ensemble run [brief]`** を使います。brief はプロンプト用ファイルのパスです。省略すると `(empty)` を placeholder とし、TTY ではオペレータの指示を待ちます。`ensemble run --message "指示"` で初期メッセージを渡すこともできます。従来の `ensemble run brief.md 指示` と `ENSEMBLE_OPERATOR_MESSAGE` も使えます。初期メッセージの併用制限や非 TTY の終了条件は [オペレータ入力](../operator-input.md#cli-からの初回オペレータメッセージ)を参照してください。
+
+`--conductor-cwd` で slug をアンカーする cwd を指定し、状態は `~/.ensemble/workspaces/<slug-key>/` に保存します。`ensemble run list` で workspace 一覧、`--continue` で同一 slug の最新 run を再開します。詳細は [ADR 0085](../adr/0085-ensemble-run-workspaces-and-notes.md)。
 
 `run` の conductor は Pi が既定で、Cursor SDK は **experimental** です。Cursor は Notes tools と選択した MCP 設定を SDK に渡しますが、実 Cursor を使う Notes・MCP・resume の一連の動作は通常 CI で検証していません。MCP は SDK と接続先に依存し、resume は現在の設定で backend 側の復元を試みるため、設定変更や保存 session の状態によって失敗し得ます。Notes は会話の復元とは別に workspace に残ります。詳細は [architecture の run backend](../architecture.md#ensemble-run-の-conductor-backend) を参照してください。
 
@@ -59,7 +61,7 @@ ensemble notes archive-memo --note "$NOTE_ID" --memo "$MEMO_ID" --archived false
 
 本文は前後の空白を除いて非空、UTF-8 で最大 512 KiB です。終了コードは成功 0、実行エラー 1、引数やコンテキストのエラー 2 です。`--json` 指定時、stdout には JSON のみを出力します。store は同じ note の更新をファイルロックで直列化し、一時ファイルから rename して保存します。ロックに参加しない外部の直接編集や、ファイルシステムのロック・rename の信頼性は保証しません。更新途中のプロセス終了では、完了前の更新は失われる場合があります。電源断やストレージ障害後の保存も保証されません。同じ slug を使う人は誰でも読み書きできます。
 
-`ensemble run` の共通プロンプトには Issue / PR を正本とする既定は含まれません。ただし、既定の team profile は Issue / PR を前提とする materials を含むため、run では上記の `workspace-research` など、run に適した materials を持つ profile を指定してください。
+`ensemble run` の共通プロンプトには Issue / PR を正本とする既定は含まれません。ただし、同梱の既定 team profile は Issue / PR を前提とする materials を含むため、run では上記の `workspace-research` など、run に適した profile を指定してください。`config.yaml` の `profile.runDefault` に設定すれば run 専用の既定にできます。優先順は `--profile` > `ENSEMBLE_DEFAULT_PROFILE` > `profile.runDefault` > `profile.default` > 同梱 default です。
 
 ## インストール
 

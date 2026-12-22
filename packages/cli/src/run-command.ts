@@ -198,18 +198,16 @@ async function executeRunCommandWithGate(
   const { profile, profilePath } = await loadProfileFn({
     profile: options.profile,
     cwd: repoRoot,
-    config: ensembleConfig,
+    config: ensembleConfig.profile.runDefault
+      ? { ...ensembleConfig, profile: { ...ensembleConfig.profile, default: ensembleConfig.profile.runDefault } }
+      : ensembleConfig,
   });
   const { resumeAgentId, continuedFromResumeStore } =
     await resolveRunResumeAgentId(options, { slugKey, repoRoot }, deps);
+  const waitForOperatorInstruction = !options.briefPath && !resumeAgentId;
   const briefText = options.briefPath
     ? await readBrief(options.briefPath)
-    : undefined;
-  if (!briefText && !resumeAgentId) {
-    throw new Error(
-      'Brief file path is required when starting a new workspace session.',
-    );
-  }
+    : waitForOperatorInstruction ? '(empty)' : undefined;
   if (initialOperatorMessage && resumeAgentId) {
     writeStderr(
       'Warning: the initial CLI operator message is ignored with --continue or --resume.',
@@ -285,6 +283,7 @@ async function executeRunCommandWithGate(
       repoRoot,
       conductorCwd,
       briefText,
+      ...(waitForOperatorInstruction ? { waitForOperatorInstruction: true } : {}),
       cliPackageVersion: readCliPackageVersion(),
       resumeAgentId,
       ensembleConfig,
