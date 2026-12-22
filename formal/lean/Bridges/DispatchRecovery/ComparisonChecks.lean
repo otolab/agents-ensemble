@@ -1,5 +1,6 @@
 import Ensemble.DispatchRecovery.Interface
 import «core».src.conductor.«transition-core».ContractChecks
+import «core».formal.conductor.«transition-core».InterruptBudgetChecks
 
 /-!
 # 中断時の budget の局所比較
@@ -13,11 +14,6 @@ namespace Bridges.DispatchRecoveryBudgetChecks
 open ConductorTransitionContract
 open ConductorTransitionContractChecks
 
-/-- 指定された下部 batch key の現在の計上単位。 -/
-def chargedUnits (state : ConductorState Nat fixtureAssumption)
-    (batch : InboxBudget.BatchKey Nat) : Nat :=
-  InboxBudget.budgetLookup state.inbox.budget batch
-
 /- 既存の縦断例: 以前の count 2 に attempt 20 の計上が加わり、対応確認で 1 単位だけ除外される。 -/
 #guard chargedUnits interruptHeld.state 1 == 3
 #guard chargedUnits interruptCorrected.state 1 == 2
@@ -29,20 +25,6 @@ def chargedUnits (state : ConductorState Nat fixtureAssumption)
 #guard (stepConductor interruptCorrected.state (.interruptConfirmed 1 20 1 90)).state.inbox ==
   interruptCorrected.state.inbox
 #guard interruptCorrected.inboxEffects.any (fun effect => effect.kind == "correctRetryExhausted")
-
-/- count 4 を注入した人工状態では、１単位訂正後も閾値 3 なので対象 gate を保つ。
-   この注入状態が runtime で到達することを意味しない。 -/
-private def aboveHeld := { interruptHeld.state with inbox := { interruptHeld.state.inbox with
-  budget := InboxBudget.budgetSet interruptHeld.state.inbox.budget 1 4
-  gates := interruptHeld.state.inbox.gates ++ [(⟨4, .ack⟩ : InboxBudget.Gate Nat)] } }
-private def aboveCorrected := stepConductor aboveHeld (.interruptConfirmed 1 20 1 90)
-#guard chargedUnits aboveHeld 1 == 4 && chargedUnits aboveCorrected.state 1 == 3
-#guard aboveCorrected.state.inbox.gates.contains ⟨1, .budget⟩
-#guard aboveCorrected.state.inbox.gates.contains ⟨2, .size⟩
-#guard aboveCorrected.state.inbox.gates.contains ⟨4, .ack⟩
-#guard chargedUnits aboveCorrected.state 3 == chargedUnits aboveHeld 3
-#guard !aboveCorrected.state.hold.enabled
-#guard aboveCorrected.inboxEffects.map (·.kind) == ["interrupted", "persistAck"]
 
 /- 同じ count 3 でも、明示 resend は新たに計上しない。上部の attempt は ID と結果しか持たず、
    どちらのケースか count だけでは判別できない。これは下部の有限例であり View 全体の射影ではない。 -/
@@ -122,20 +104,6 @@ private def retainedAckSaved := stepConductor retainedAckFailed.state (.inboxEve
 #guard retainedAckSaved.state.inbox.gates.isEmpty
 #guard retainedAckSaved.state.inbox.items.isEmpty
 #guard retainedAckSaved.state.history.interruptions == [(8, 46, 2)]
-
-/- 閾値跨ぎの訂正は予算停止だけを解除し、同対象 recovery と他の停止を保つ。
-   ここは条件を切り分けるための注入状態であり、runtime 到達性を示さない。 -/
-private def bothHeld := { interruptHeld.state with inbox := { interruptHeld.state.inbox with
-  gates := interruptHeld.state.inbox.gates ++
-    [(⟨1, .recovery⟩ : InboxBudget.Gate Nat), (⟨4, .ack⟩ : InboxBudget.Gate Nat)] } }
-private def bothConfirmed := stepConductor bothHeld (.interruptConfirmed 1 20 1 90)
-#guard chargedUnits bothConfirmed.state 1 == 2
-#guard !(bothConfirmed.state.inbox.gates.contains ⟨1, .budget⟩)
-#guard bothConfirmed.state.inbox.gates.contains ⟨1, .recovery⟩
-#guard bothConfirmed.state.inbox.gates.contains ⟨2, .size⟩
-#guard bothConfirmed.state.inbox.gates.contains ⟨4, .ack⟩
-#guard !bothConfirmed.state.hold.enabled && bothConfirmed.state.pendingCancel.isNone
-#guard bothConfirmed.inboxEffects.any (fun e => e.kind == "correctRetryExhausted")
 
 /- 閾値未満の人工的な stale budget gate も 1→0 という訂正だけでは解除しない。
    正規 reset が作る停止は recovery であり、この人工 gate を正当化しない。 -/

@@ -59,6 +59,7 @@ roots = [
   "«core».formal.conductor.«transition-core».RecoveryChecks",
   "«core».formal.conductor.«transition-core».InboxPayload",
   "«core».formal.conductor.«transition-core».InboxBudgetChecks",
+  "«core».formal.conductor.«transition-core».InterruptBudgetChecks",
   "«core».src.conductor.«transition-core».Contract",
   "«core».src.conductor.«transition-core».ContractChecks",
   "«core».src.«agent-harness».Contract",
