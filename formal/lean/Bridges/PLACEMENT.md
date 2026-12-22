@@ -37,10 +37,10 @@
 | `ObservedLoss.lean` | **移設済み・一体保持**: `Bridges/Flow/ObservedLoss.lean`。ObservedHistory の具体履歴と ConcreteTrace・Flow 観測を使う固定例・有限探索。公開 namespace は `Bridges.ObservedLoss`、旧 module は import shim。旧喪失反例は退役済み。 |
 | `OperatorDispatch.lean` | **移設済み・一体保持**: `Packages/operator-agent/formal/OperatorDispatch.lean`。queue・候補・commit・runner の限定コード対応モデル。旧 module は import shim。 |
 | `OperatorDispatchChecks.lean` | **移設済み・一体保持**: `Packages/operator-agent/formal/OperatorDispatchChecks.lean`。モデル局所の固定 guards。旧 module は import shim。 |
-| `Oracle/ComposedInboxExample.lean` | `Packages/core/formal/ConductorTrace.lean` に付随する有限 trace / JSON 道具。 |
-| `Oracle/ConductorTrace.lean` | 同 ConductorTrace に付随する JSON runner と下部・TS 有限照合。 |
-| `Oracle/InboxBudgetTrace.lean` | 同 ConductorTrace に付随する inbox budget の有限照合道具。 |
-| `Oracle/TraceIdentity.lean` | 同 ConductorTrace に付随する fixture ID 道具。injective 前件の一般補題は実テーブルの単射性を示さない。4本を1本に統合する指定ではない。 |
+| `Oracle/ComposedInboxExample.lean` | **移設**: `Packages/core/formal/ConductorTrace/ComposedInboxExample.lean` の有限 trace / JSON 定義。旧 source 入口は import と元の `#eval` を保持する。 |
+| `Oracle/ConductorTrace.lean` | **移設**: `Packages/core/formal/ConductorTrace.lean` の JSON runner と下部・TS 有限照合。旧入口は import shim、旧 executable target は維持。 |
+| `Oracle/InboxBudgetTrace.lean` | **移設**: `Packages/core/formal/ConductorTrace/InboxBudgetTrace.lean` の inbox budget 有限照合道具。旧入口は import shim。 |
+| `Oracle/TraceIdentity.lean` | **移設**: `Packages/core/formal/ConductorTrace/TraceIdentity.lean` の fixture ID 道具。旧入口は import shim。injective 前件の一般補題は実テーブルの単射性を示さない。 |
 | `PiAgent.lean` | `External/Runtime/Pi/Projection.lean`。`project` は旧 Q0–Q2 `View` への部分射影で `PromptSpec` そのものではない。`projectAttempt` は Pi の promise と外部入力から試行を構築し、一般適合を証明しない。 |
 | `PiAgentChecks.lean` | 外部 Pi の例は同 Projection / `External/Runtime/Pi/Observation.lean` に付随。採用仕様単独の人工例は既存 `External/Runtime/AgentBoundary.lean` に付随する案。依存を確認し分割を先取りしない。 |
 | `ReconnectExploration.lean` | **移設済み・一体保持**: `Bridges/Flow/ReconnectExploration.lean`。具体合成の固定探索と Flow 射影の witness。非公平な witness は TS 到達性を示さない。旧 module は import shim。 |
@@ -48,6 +48,8 @@
 | `RecoveryProjection.lean` | **移設済み・一体保持**: `Bridges/Flow/RecoveryProjection.lean`。限定観測と非持上げ。停止を落とす射影の結果で、実 reconnect 成功は扱わない。公開 namespace は `Bridges.RecoveryProjection`、旧 module は import shim。 |
 | `RetryBudget/ComparisonChecks.lean` | **部分射影を分離**: [`RetryBudget/Projection.lean`](RetryBudget/Projection.lean) は固定 fixture なしの独立入口。旧比較は fixture・8 guards と定理を保持し新入口を import。外部入力つき、recovery gate は未射影。 |
 | `StoppedRecovery.lean` | **責務別に分離**: 限定操作と operator 部分の保存は `Packages/operator-agent/formal/StoppedRecoveryActions.lean`、比較用固定状態と検査は `Bridges/Flow/StoppedRecoveryExamples.lean`、限定観測と射影は `Bridges/Flow/StoppedRecovery.lean`。旧 module は shim。限定 Action は再起動を含まない。 |
+
+**Oracle 4本の配置:** [限定調査](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7935979494)と [conductor の B 案判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7935987050)に基づき、runner と3補助を `core/formal/ConductorTrace` に別 module として置く。公開 `Bridges.Oracle` namespace と旧4入口を維持し、旧 Composed source には実行時出力のため元の `#eval` を残す。新 module は旧 shim を経由しない。TS との限定 fixture 照合は runtime 全域の同値ではなく、`different`・`unsupported`・`unmapped` の可能性を残す。
 
 **restore・budget 7本の配置判断:** [計画](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7934435959)・[限定補足](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7934546760)・[conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7934558312)に基づく。履歴定理は `ConductorCore` の `FlowComparison` / `projectBatchLedgerState` に限定された比較であり、上部 Flow 一般定理ではない。Availability の4保存定理は有限例なしで使え、Stop の2定理は元から有限例を含まない独立入口なので分割しない。純粋候補と横断公理監査も独立保持する。
 

@@ -50,6 +50,6 @@ reconnect 後の cap と限定 Flow witness は [`Flow/ReconnectExploration.lean
 
 [`DelayedRetry.lean`](DelayedRetry.lean) は、具体10例と有限 guard、任意 `System` と引数からの Flow `State` 観測 `view`、9枝の限定 `relation` とその定理を、一つの比較として現位置に保持する。`fixture_tick_changes_lease` は第一枝の `.tick 0`・空出力で lease が変わる固定 witness を使う。`view` の型に異なる ID の前提はない。runtime 全域や上部の全 relation の否定でも、元仕様が tick の追加条件を課すという主張でもない。独立 import 入口は新設せず、未確認事項は [conductor 判断](https://github.com/otolab/agents-ensemble/issues/1299#issuecomment-7907101353)を参照。
 
-各資産の責務・利用範囲は上記の配置表を参照。`Oracle/ConductorTrace.lean` は有限 trace 照合の executable（`conductorTrace`）で、`Oracle/InboxBudgetTrace.lean` が inbox gate・budget の fixture を変換する。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
+Oracle の有限 trace 照合は [package 側](../Packages/core/formal/ConductorTrace.lean)に runner、[補助 directory](../Packages/core/formal/ConductorTrace/) に3 module を置く。旧 `Bridges.Oracle` namespace・4入口・`conductorTrace` executable を維持し、旧 Composed source は元の `#eval` も保持する。照合は全 runtime 同値ではない。各資産の責務・利用範囲は配置表を参照。`ConductorComparisonAxioms.lean` は公理監査で、通常 import はしない。Pi の観測・時点付き記録の実供給は未接続。
 
 [BoundaryWireRoundTrip.lean](../BoundaryWireRoundTrip.lean) は wire 往復の fixture test、[fixtures/](../fixtures/) は照合の共有 fixture。
