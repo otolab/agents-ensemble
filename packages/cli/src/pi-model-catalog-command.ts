@@ -318,18 +318,8 @@ async function runPiModelsCatalog(
     targetPath,
   );
 
-  const projectLayerConfig = resources.modelsLayers.at(-1)?.providers[provider];
-  if (
-    target === 'user' &&
-    resources.roots.agentDir !== resources.roots.projectDir &&
-    projectLayerConfig?.models !== undefined &&
-    requestedIds.some((id) => !jsonIds.has(id))
-  ) {
-    throw new Error(
-      `Project models.json replaces the user model list for provider "${provider}". Use --target project so the added IDs appear in the Pi registry.`,
-    );
-  }
-
+  // Models merge by id across store/user/project layers, so a user-side
+  // addition stays visible even when project defines the same provider.
   const effectiveIds = new Set(jsonIds);
   const modelsForWrite =
     target === 'project'

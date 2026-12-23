@@ -33,6 +33,8 @@ import {
 } from './conductor-path-safety.js';
 import {
   loadPiResources,
+  mergePiModelLayers,
+  normalizePiModelsStore,
   readPiSettingsFile,
   resolvePiResourceRoots,
   type PiModelDefinition,
@@ -890,15 +892,25 @@ function readPiSettingsSync(
 function readPiModelsSync(
   roots: ReturnType<typeof resolvePiResourceRoots>,
 ): PiModelsFile {
-  const merged = mergePiRecords(
-    readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {},
-    readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {},
-  );
-  return {
-    providers: isRecord(merged.providers)
-      ? (merged.providers as Record<string, PiProviderConfig>)
-      : {},
-  };
+  const asModelsFile = (value: Record<string, any>): PiModelsFile => ({
+    providers: isRecord(value.providers) ? (value.providers as Record<string, PiProviderConfig>) : {},
+  });
+  let store: PiModelsFile = { providers: {} };
+  try {
+    const raw = readPiJsonSync(join(roots.agentDir, 'models-store.json'));
+    if (raw !== undefined) store = normalizePiModelsStore(raw);
+  } catch { /* a broken store never blocks the synchronous guard */ }
+  try {
+    return mergePiModelLayers([
+      store,
+      asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
+      asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
+    ]).models;
+  } catch {
+    // The synchronous guard must answer boolean even for malformed
+    // handwritten models.json; fall back to an empty catalog.
+    return { providers: {} };
+  }
 }
 
 async function resolveConductorProviderOrThrow(
@@ -1624,13 +1636,14 @@ function toPiRuntimeProviderConfig(
       ? { baseUrl: model.baseUrl ?? config.baseUrl }
       : {}),
     input: model.input ?? ['text'],
+    ...(model.inputLimits ? { inputLimits: model.inputLimits } : {}),
     reasoning: model.reasoning ?? false,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
     cost: model.cost ?? emptyPiModelCost(),
     contextWindow: model.contextWindow ?? 128000,
     maxTokens: model.maxTokens ?? 16384,
     ...(model.headers ? { headers: model.headers } : {}),
-    ...(model.compat ? { compat: model.compat } : {}),
+    ...(config.compat || model.compat ? { compat: { ...(config.compat ?? {}), ...(model.compat ?? {}) } } : {}),
   }));
 
   return {

@@ -1660,6 +1660,27 @@ describe('Pi conductor authentication', () => {
     expect(hasPiConductorAuth(options)).toBe(true);
   });
 
+  it('answers boolean from the synchronous guard even when handwritten models.json is malformed', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(projectDir, 'settings.json'),
+      JSON.stringify({ defaultProvider: 'anthropic', defaultModel: 'claude-test' }),
+    );
+    // baseUrl must be a string and models must carry an id: both malformed.
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      join(agentDir, 'models.json'),
+      JSON.stringify({ providers: { anthropic: { baseUrl: 42, models: [{ name: 'no-id' }] } } }),
+    );
+    const options = { cwd, pi: { agentDir, projectDir } };
+    expect(() => hasPiConductorAuth(options)).not.toThrow();
+    expect(typeof hasPiConductorAuth(options)).toBe('boolean');
+    expect(hasPiConductorAuth(options)).toBe(false);
+  });
+
   it('lists authenticated custom project models and gives a Pi-specific empty hint', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
