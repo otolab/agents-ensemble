@@ -120,6 +120,7 @@ interface PiSendState {
   completionSettled?: boolean;
   completionExtraRun?: boolean;
   usage?: ConductorTokenUsage;
+  estimatedCostUsd?: number;
   history?: ConductorSendCallbacks['history'];
 }
 
@@ -518,6 +519,15 @@ export class PiConductorAgent implements ConductorAgent {
         : {}),
       usage: state.usage ?? toConductorTokenUsage(finalMessage.usage),
       modelId: finalMessage.model || this.modelId,
+      ...((state.estimatedCostUsd ??
+        (Number.isFinite(finalMessage.usage.cost?.total) && finalMessage.usage.cost.total >= 0
+          ? finalMessage.usage.cost.total
+          : undefined)) != null
+        ? {
+            estimatedCostUsd:
+              state.estimatedCostUsd ?? finalMessage.usage.cost.total,
+          }
+        : {}),
     };
   }
 
@@ -792,6 +802,14 @@ export class PiConductorAgent implements ConductorAgent {
             activeSend.usage,
             message.usage,
           );
+          // Pi computes usage.cost per message with the model's rates,
+          // including tier and 1h cache-write handling. Fix it at round time.
+          const total = message.usage.cost?.total;
+          if (total != null && Number.isFinite(total) && total >= 0) {
+            activeSend.estimatedCostUsd = (activeSend.estimatedCostUsd ?? 0) + total;
+          } else {
+            activeSend.estimatedCostUsd = undefined;
+          }
         }
       }
     }

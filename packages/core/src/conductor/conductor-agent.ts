@@ -161,6 +161,8 @@ export interface ConductorSendResult {
   failureOutcome?: 'failed';
   usage?: ConductorTokenUsage;
   modelId?: string;
+  /** Display-only estimate fixed by the backend at round time (USD). Never billing. */
+  estimatedCostUsd?: number;
 }
 
 export interface ConductorToolCallStartedInfo {

@@ -267,13 +267,15 @@ sum(cacheReadTokens) / sum(inputTokens + cacheReadTokens)
 
 Pi の `AssistantMessage.usage.cost` には `calculateCost` が `model.cost` の token 単価と usage から算出した推定値が含まれる場合がある。Pi 1.6.1 は provider が報告した合計を区別する `totalFromProvider` も持つが、ensemble は Pi の cost を `ConductorAgent.getUsage()` / `enrichSessionUsageWithCost` に渡さず、`sessionUsage.cost`・`get_session_usage`・TTY に載せない（[Pi v1.6.1 `calculateCost`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/ai/src/models.ts)）。コスト欄は実課金を報告する backend 値がある場合だけ表示する。
 
-worker cost は **表示しない（Issue #469 の方針 A）**。ACP の `PromptResult.usage` は token counts のみで、現行の worker usage record に model ID が無い。Pi の `models.json` にモデル単価を設定できる場合も、それを任意の ACP worker の provider / model に安全に対応付けられないため、単価を当てはめた推定は行わない。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
+worker cost は **表示しない（Issue #469 の方針 A）**。ACP の `PromptResult.usage` は token counts のみで、現行の worker usage record に model ID が無い。Pi の `models.json` にモデル単価を設定できる場合も、それを任意の ACP worker の provider / model に安全に対応付けられないため、単価を当てはめた推定は行わない。
+
+補足（#1374）: TUI の `in … / out …` 行だけは、この方針の例外として表示用の推定コストを別概念で出す場合がある（仕様は [token-usage-semantics.md §4](token-usage-semantics.md#4-token-数と-provider-課金は別の情報) と [operator-input.md](operator-input.md)）。これは `sessionUsage.cost` には含まれず、終了サマリの課金行の意味も変えません。実使用モデルが確実に言える場合（builtin Pi worker、conductor）に限り、内訳と単価が全区分そろえば round 時点の推定額を固定して表示します。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
 
 **注意**
 
 - `RunResult.usage` / per-round tracker は **トークンのみ**。実課金 cost は backend が請求記録として報告する場合に限り `getUsage()` から取得する。モデル料金率による計算値は実課金 cost に含めない。
 - billing 反映 lag のため **run 終了直後は cost が無い**ことがある（SDK 型コメント）。
-- worker ACP は現状 cost 無し。
+- worker ACP は現状 cost 無し（TUI 行の表示用推定は上記補足のとおり別概念）。
 
 ### 3.4 Context compaction 回数
 

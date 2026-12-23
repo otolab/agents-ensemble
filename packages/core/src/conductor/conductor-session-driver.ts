@@ -115,6 +115,7 @@ export interface ConductorSendCompleteInfo {
   error?: ConductorSendResult['error'];
   usage?: ConductorSendResult['usage'];
   modelId?: string;
+  estimatedCostUsd?: ConductorSendResult['estimatedCostUsd'];
   /** 束内の worker 完了 / 失敗件数（harness 向け）。 */
   workerDispatches: number;
   workerFailures: number;
@@ -1259,6 +1260,9 @@ function runEventConductorSend(input: {
       error: sendResult.error,
       usage: sendResult.usage,
       modelId: sendResult.modelId,
+      ...(sendResult.estimatedCostUsd != null
+        ? { estimatedCostUsd: sendResult.estimatedCostUsd }
+        : {}),
       workerDispatches: input.workerOutcomeDispatches ?? conductorDispatches,
       workerFailures: input.workerOutcomeFailures ?? conductorFailures,
       conductorDispatchesThisTurn: conductorDispatches + conductorFailures,
