@@ -900,11 +900,17 @@ function readPiModelsSync(
     const raw = readPiJsonSync(join(roots.agentDir, 'models-store.json'));
     if (raw !== undefined) store = normalizePiModelsStore(raw);
   } catch { /* a broken store never blocks the synchronous guard */ }
-  return mergePiModelLayers([
-    store,
-    asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
-    asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
-  ]).models;
+  try {
+    return mergePiModelLayers([
+      store,
+      asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
+      asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
+    ]).models;
+  } catch {
+    // The synchronous guard must answer boolean even for malformed
+    // handwritten models.json; fall back to an empty catalog.
+    return { providers: {} };
+  }
 }
 
 async function resolveConductorProviderOrThrow(

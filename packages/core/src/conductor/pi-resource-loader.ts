@@ -69,11 +69,70 @@ export interface PiModelOverride {
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
   input?: Array<'text' | 'image'>;
+  inputLimits?: Record<string, unknown>;
   cost?: Partial<PiModelCost>;
+  promptCache?: Record<string, unknown>;
   contextWindow?: number;
   maxTokens?: number;
+  samplingParams?: Record<string, unknown>;
+  samplingParamsByThinkingLevel?: Record<string, Record<string, unknown>>;
   headers?: Record<string, string>;
   compat?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Fields Pi's applyModelOverride applies; anything else in an override is ignored. */
+const MODEL_OVERRIDE_KEYS = new Set([
+  'name', 'reasoning', 'thinkingLevelMap', 'input', 'inputLimits', 'cost',
+  'promptCache', 'contextWindow', 'maxTokens', 'samplingParams',
+  'samplingParamsByThinkingLevel', 'headers', 'compat',
+]);
+
+function applyPiModelOverride(
+  model: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const applied: Record<string, unknown> = { ...model };
+  for (const [field, value] of Object.entries(override)) {
+    if (!MODEL_OVERRIDE_KEYS.has(field) || value === undefined) continue;
+    switch (field) {
+      case 'thinkingLevelMap':
+      case 'promptCache':
+      case 'compat':
+      case 'headers':
+        applied[field] = isRecord(applied[field]) && isRecord(value)
+          ? { ...(applied[field] as Record<string, unknown>), ...value }
+          : value;
+        break;
+      case 'cost':
+        applied.cost = isRecord(applied.cost) && isRecord(value)
+          ? { ...(applied.cost as Record<string, unknown>), ...value }
+          : value;
+        break;
+      case 'inputLimits':
+        applied.inputLimits = isRecord(applied.inputLimits) && isRecord(value)
+          ? mergeRecords(applied.inputLimits as Record<string, unknown>, value)
+          : value;
+        break;
+      case 'samplingParamsByThinkingLevel': {
+        if (isRecord(applied[field]) && isRecord(value)) {
+          const mergedLevels: Record<string, unknown> = { ...(applied[field] as Record<string, unknown>) };
+          for (const [level, params] of Object.entries(value)) {
+            mergedLevels[level] = isRecord(mergedLevels[level]) && isRecord(params)
+              ? { ...(mergedLevels[level] as Record<string, unknown>), ...params }
+              : params;
+          }
+          applied[field] = mergedLevels;
+        } else {
+          applied[field] = value;
+        }
+        break;
+      }
+      default:
+        applied[field] = value;
+    }
+  }
+  return applied;
 }
 
 export interface PiModelCost {
@@ -615,9 +674,13 @@ export function mergePiModelLayers(layers: PiModelsFile[]): { models: PiModelsFi
       if (config.modelOverrides && Object.keys(config.modelOverrides).length > 0) {
         const current = overridesByProvider.get(provider) ?? {};
         for (const [modelId, override] of Object.entries(config.modelOverrides)) {
+          const filtered = Object.fromEntries(
+            Object.entries(override).filter(([field]) => MODEL_OVERRIDE_KEYS.has(field)),
+          ) as PiModelOverride;
+          if (Object.keys(filtered).length === 0) continue;
           current[modelId] = isRecord(current[modelId])
-            ? (mergeRecords(current[modelId] as Record<string, unknown>, override as Record<string, unknown>) as PiModelOverride)
-            : override;
+            ? (mergeRecords(current[modelId] as Record<string, unknown>, filtered as Record<string, unknown>) as PiModelOverride)
+            : filtered;
         }
         overridesByProvider.set(provider, current);
       }
@@ -627,16 +690,18 @@ export function mergePiModelLayers(layers: PiModelsFile[]): { models: PiModelsFi
     const overrides = overridesByProvider.get(provider);
     if (overrides && Array.isArray(merged.models)) {
       const models = merged.models as Record<string, unknown>[];
-      for (const model of models) {
+      for (let i = 0; i < models.length; i += 1) {
+        const model = models[i]!;
         const override = overrides[String(model.id)];
         if (!override) continue;
-        for (const [field, value] of Object.entries(override)) {
-          if (value === undefined) continue;
-          if (model[field] !== undefined && !deepEqual(model[field], value)) {
+        const applied = applyPiModelOverride(model, override as Record<string, unknown>);
+        for (const field of Object.keys(override)) {
+          if (!MODEL_OVERRIDE_KEYS.has(field)) continue;
+          if (model[field] !== undefined && !deepEqual(model[field], applied[field])) {
             addWarning(provider, String(model.id), field);
           }
         }
-        Object.assign(model, mergeRecords(model, override as Record<string, unknown>));
+        models[i] = applied;
       }
     }
     if (overrides) merged.modelOverrides = overrides;

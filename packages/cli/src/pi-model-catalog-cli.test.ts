@@ -573,28 +573,26 @@ describe('ensemble models catalog CLI', () => {
       .toEqual([{ id: 'first' }, { id: 'second' }]);
   });
 
-  it('rejects a hidden user addition before writing and permits an explicit project addition', async () => {
+  it('keeps a user addition visible beside the project list and permits an explicit project addition', async () => {
     await setRemoteModels([{ id: 'local-model' }, { id: 'remote-model', max_input_tokens: 64000 }]);
     const projectPath = join(repoRoot, 'project-pi', 'models.json');
     const project = JSON.parse(await readFile(projectPath, 'utf8'));
     project.providers.litellm.models = [{ id: 'local-model' }];
     await writeFile(projectPath, JSON.stringify(project));
-    const rejected = run('add', 'local-model', 'remote-model', '--provider', 'litellm');
-    expect(rejected.status).toBe(1);
-    expect(rejected.stderr).toContain('Project models.json replaces the user model list');
-    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8'))
-      .rejects.toMatchObject({ code: 'ENOENT' });
+    const userAdded = run('add', 'remote-model', '--provider', 'litellm');
+    expect(userAdded.status).toBe(0);
+    expect(JSON.parse(await readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8')).providers.litellm.models)
+      .toEqual([{ id: 'remote-model', contextWindow: 64000 }]);
     const added = run('add', 'local-model', 'remote-model', '--provider', 'litellm', '--target', 'project', '--json');
     expect(added.status).toBe(0);
+    // remote-model is already effective via the user layer, so the explicit
+    // project addition is a no-op and the project file is unchanged.
     expect(JSON.parse(added.stdout)).toMatchObject({
-      added: ['remote-model'],
-      skipped: ['local-model'],
+      added: [],
+      skipped: ['local-model', 'remote-model'],
     });
     const saved = JSON.parse(await readFile(projectPath, 'utf8'));
-    expect(saved.providers.litellm.models).toEqual([
-      { id: 'local-model' },
-      { id: 'remote-model', contextWindow: 64000 },
-    ]);
+    expect(saved.providers.litellm.models).toEqual([{ id: 'local-model' }]);
   });
 
   it('rejects Pi-only commands on the Cursor backend', async () => {

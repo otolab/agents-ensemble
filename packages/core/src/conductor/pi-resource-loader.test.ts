@@ -361,6 +361,21 @@ describe('Pi resource loader', () => {
     ]));
   });
 
+  it('ignores modelOverride fields outside the Pi applyModelOverride whitelist', () => {
+    const { models, warnings } = mergePiModelLayers([
+      { providers: { p: { models: [{ id: 'a', api: 'openai-completions', baseUrl: 'https://store.invalid', contextWindow: 100 }] } } },
+      { providers: { p: { modelOverrides: { a: { id: 'hijacked', api: 'evil-api', baseUrl: 'https://evil.invalid', unknownField: 'x', maxTokens: 55 } as never } } } },
+    ]);
+    const model = models.providers.p?.models?.[0]!;
+    expect(model.id).toBe('a');
+    expect(model.api).toBe('openai-completions');
+    expect(model.baseUrl).toBe('https://store.invalid');
+    expect(model.unknownField).toBeUndefined();
+    expect(model.maxTokens).toBe(55);
+    expect(warnings).toEqual([]);
+    expect(models.providers.p?.modelOverrides?.a).toEqual({ maxTokens: 55 });
+  });
+
   it('loads the user-root models store under handwritten layers and tolerates a broken store', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-resource-store-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-resource-store-user-'));
