@@ -157,8 +157,19 @@ export async function writeConductorSetupFiles(
         await assertPiAgentDirSafe(userPiFiles.agentDir, projectPiDirs);
         await assertPiSettingsPathSafe(userPiFiles.settingsPath, projectPiDirs);
         const settingsDocument = await readJsonDocument(userPiFiles.settingsPath);
+        const previousProvider = settingsDocument.defaultProvider;
         settingsDocument.defaultProvider = userPiFiles.provider;
-        if (userPiFiles.modelId) settingsDocument.defaultModel = userPiFiles.modelId;
+        if (userPiFiles.modelId) {
+          settingsDocument.defaultModel = userPiFiles.modelId;
+        } else if (
+          typeof previousProvider === 'string' &&
+          previousProvider !== '' &&
+          previousProvider !== userPiFiles.provider
+        ) {
+          // Switching providers without a model: the previous provider's
+          // defaultModel would point at a model of the old provider.
+          delete settingsDocument.defaultModel;
+        }
         const settingsContents = `${JSON.stringify(settingsDocument, null, 2)}\n`;
         await atomicWriteFile(userPiFiles.settingsPath, settingsContents, async () => {
           await assertPiAgentDirSafe(userPiFiles.agentDir, projectPiDirs);

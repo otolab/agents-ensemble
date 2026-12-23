@@ -166,7 +166,9 @@ export async function runSetupCommand(
     throw new Error(
       `設定は保存しましたが、認証に失敗しました。設定を残したまま再試行できます: ${errorMessage(error)}\n` +
         (backend === 'pi'
-          ? '`ensemble setup` を再実行して認証方法を選ぶか、`ensemble auth login --provider openai` を実行してください。'
+          ? files.pi?.modelId
+            ? '`ensemble setup` を再実行して認証方法を選ぶか、`ensemble auth login --provider openai` を実行してください。'
+            : '`ensemble setup` を再実行するか、`ensemble auth login --provider <独自 provider の ID>` を実行してください。'
           : '`ensemble setup` を再実行して Cursor login を行ってください。'),
     );
   }

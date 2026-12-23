@@ -1019,3 +1019,53 @@ async function hasCaseInsensitiveDirectoryNames(
     return false;
   }
 }
+
+describe('writeConductorSetupFiles without a model', () => {
+  it('creates new user settings with only defaultProvider', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-nomodel-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-nomodel-user-'));
+    const result = await writeConductorSetupFiles({
+      repoRoot,
+      userEnsembleRoot: userRoot,
+      backend: 'pi',
+      pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultProvider).toBe('myprov');
+    expect(settings).not.toHaveProperty('defaultModel');
+    expect(result.pi!.modelId).toBeUndefined();
+  });
+
+  it('removes the previous provider defaultModel when switching providers without a model', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-switch-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-switch-user-'));
+    const home = userRoot;
+    const agentDir = join(home, '.ensemble', 'pi');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'openai', defaultModel: 'gpt-6.1-sol', other: true,
+    }));
+    const result = await writeConductorSetupFiles({
+      repoRoot, userEnsembleRoot: userRoot, backend: 'pi', pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultProvider).toBe('myprov');
+    expect(settings).not.toHaveProperty('defaultModel');
+    expect(settings.other).toBe(true);
+  });
+
+  it('keeps defaultModel when re-declaring the same provider without a model', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-same-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-same-user-'));
+    const agentDir = join(userRoot, '.ensemble', 'pi');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'myprov', defaultModel: 'my-model',
+    }));
+    const result = await writeConductorSetupFiles({
+      repoRoot, userEnsembleRoot: userRoot, backend: 'pi', pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultModel).toBe('my-model');
+  });
+});
