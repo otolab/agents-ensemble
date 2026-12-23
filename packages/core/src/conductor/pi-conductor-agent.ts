@@ -77,6 +77,7 @@ import {
 } from './pi-headless-settings.js';
 import {
   expandPiResourcePrompt,
+  formatPiModelConflictWarnings,
   loadPiResources,
   type PiModelDefinition,
   type PiModelCost,
@@ -1142,6 +1143,12 @@ async function createPiConductorSessionLocked(
     loadPromptResources: piPromptResources,
     loadSkillContents: !piSkills,
   });
+  for (const warning of formatPiModelConflictWarnings(resources.modelsWarnings ?? [])) {
+    try {
+      if (options.onWarning) options.onWarning(warning);
+      else console.warn(warning);
+    } catch { /* observational */ }
+  }
   const toolResultCap = options.piCompaction?.toolResultTruncateTokens;
   if (toolResultCap !== undefined && (!Number.isSafeInteger(toolResultCap) || toolResultCap < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
     throw new Error(`pi.compaction.toolResultTruncateTokens must be a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}`);

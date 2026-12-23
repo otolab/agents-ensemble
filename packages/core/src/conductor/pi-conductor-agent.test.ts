@@ -2369,11 +2369,9 @@ describe('PiConductorAgent', () => {
       onWarning,
     });
 
-    expect(onWarning).toHaveBeenCalledOnce();
-    expect(onWarning.mock.calls[0]?.[0]).toContain(
-      '["model-1","missing/provider-model"]',
-    );
-    expect(onWarning.mock.calls[0]?.[0]).toContain('provider/id');
+    const warningMessages = onWarning.mock.calls.map((call) => String(call[0]));
+    const modelWarning = warningMessages.find((message) => message.includes('provider/id'));
+    expect(modelWarning).toContain('["model-1","missing/provider-model"]');
     await conductor.close();
   });
 

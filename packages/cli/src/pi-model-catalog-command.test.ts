@@ -750,27 +750,35 @@ describe('Pi model catalog sync command', () => {
     expect(authorization).toBeNull();
   });
 
-  it('rejects user imports hidden by the project provider model list before writing', async () => {
+  it('keeps user imports visible alongside the project provider model list', async () => {
     const fixture = await createFixture({
       projectModels: [{ id: 'existing-model' }],
       apiKey: 'catalog-secret',
     });
     const userModelsPath = join(fixture.agentDir, 'models.json');
 
+    const result = await runPiModelsAdd({
+      repoRoot: fixture.repoRoot,
+      provider: 'litellm',
+      fetchImpl: (async () =>
+        Response.json({ data: [{ id: 'existing-model' }, { id: 'new-model' }] })) as typeof fetch,
+    }, ['new-model']);
+    expect(result.added).toEqual(['new-model']);
+    const saved = JSON.parse(await readFile(userModelsPath, 'utf8'));
+    expect(saved.providers.litellm.models).toEqual([{ id: 'new-model' }]);
     await expect(
-      runPiModelsAdd({
-        repoRoot: fixture.repoRoot,
+      listPiConductorModels({
+        cwd: fixture.repoRoot,
+        pi: { agentDir: fixture.agentDir, projectDir: fixture.projectDir },
         provider: 'litellm',
-        fetchImpl: (async () =>
-          Response.json({ data: [{ id: 'existing-model' }, { id: 'new-model' }] })) as typeof fetch,
-      }, ['new-model']),
-    ).rejects.toThrow(/Project models\.json replaces the user model list/);
-    await expect(readFile(userModelsPath, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+      }),
+    ).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'litellm/new-model' }),
+      expect.objectContaining({ id: 'litellm/existing-model' }),
+    ]));
   });
 
-  it('can add a model to the user file when the project layer does not replace its list', async () => {
+  it('can add a model to the user file', async () => {
     const fixture = await createFixture({
       apiKey: 'catalog-secret',
     });
@@ -803,7 +811,7 @@ describe('Pi model catalog sync command', () => {
     );
   });
 
-  it('preserves existing selections and guards default user sync imports', async () => {
+  it('preserves existing selections and defaults sync imports to the user file', async () => {
     const fixture = await createFixture({
       projectModels: [{ id: 'existing-model' }],
       apiKey: 'catalog-secret',
@@ -813,14 +821,13 @@ describe('Pi model catalog sync command', () => {
         data: [{ id: 'existing-model' }, { id: 'new-model' }],
       })) as typeof fetch;
 
-    await expect(
-      runPiModelsSync({
-        repoRoot: fixture.repoRoot,
-        provider: 'litellm',
-        add: ['new-model'],
-        fetchImpl,
-      }),
-    ).rejects.toThrow(/Project models\.json replaces the user model list/);
+    const defaultResult = await runPiModelsSync({
+      repoRoot: fixture.repoRoot,
+      provider: 'litellm',
+      add: ['new-model'],
+      fetchImpl,
+    });
+    expect(defaultResult.added).toEqual(['new-model']);
 
     const result = await runPiModelsSync({
       repoRoot: fixture.repoRoot,

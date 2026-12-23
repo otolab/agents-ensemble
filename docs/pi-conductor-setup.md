@@ -94,6 +94,14 @@ conductor:
 
 Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`extensions/`、`skills/`、`prompts/`、`themes/` を user → project の順で読みます。project の設定が同じ provider/resource を上書きします。headless conductor の対応範囲は [config.md の Pi resource root](config.md#pi-resource-root) を参照してください。
 
+モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。Ensembleはstoreの鮮度確認も更新も行わず、置かれているものを読むだけです。ファイルが無い、または壊れている場合も、読み込みは止まりません。
+
+同じ provider・モデルIDが複数層にある場合は項目単位でマージします。上の層に書かれた項目だけが上書きされ、書かれていない項目は下の層から引き継がれます。ある層にだけあるモデルも残るため、実効カタログは各層の和集合です。store側のモデルを手書きで消す（非表示にする）手段はありません。以前の設定では、project の `models` 配列があるとuser側のモデル一覧が丸ごと隠れていましたが、この挙動は変わります。一覧を絞りたい場合は、上の層でモデルを消すのではなく、使わないモデルを選ばない設定にしてください。
+
+provider設定（`baseUrl`、`api`、認証、`headers`、`compat` など接続先の意図）もモデル定義とは分けたまま、手書き側が優先されます。provider設定はprovider設定同士で、モデル定義はモデル同士でマージします。storeにはproviderレベルの接続設定や認証情報が含まれていないため、storeから認証情報が作られることはありません。手書き側のprovider設定は `modelOverrides` とあわせて、同一モデルの項目を上書きするために使えます。`modelOverrides` は従来、検証まではされていても実行時には反映されませんでしたが、現在はマージ済みモデルへ項目単位で適用されます。存在しないモデルへのoverrideは無視されます。
+
+上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。
+
 ### Skills（Pi 標準）
 
 profile の `conductor.piSkills`（省略時は有効）が `true` のとき、conductor は Pi の `DefaultResourceLoader` で skill を索引します。system prompt には skill 名・説明・ファイルパスのカタログが載り、本文は built-in の `read` または `/skill:<name>` で読みます。`conductor.builtinTools: false` のときは `read` が無く、カタログが載らない場合があるため、skill を使う Pi conductor では built-in tools を有効にするか、別途 skill 索引手段を用意してください。
@@ -256,7 +264,7 @@ ensemble models diff --provider litellm --json
 
 `add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は省略時 user で、project へ書く場合は `--target project` を指定します。project は `conductor.pi.projectDir`（既定 `<repoRoot>/.ensemble/pi`）、user は `conductor.pi.agentDir`（既定 `~/.ensemble/pi`）にある `models.json` です。
 
-既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。保存先のモデルが別の層に隠れていても、その明示値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
+既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。別の層に同じモデルがあり、そちらに明示値があっても、その値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
 
 LiteLLM の `supported_reasoning_efforts: null` または省略は不明として map を作らず、既存の手編集値も残します。`[]` は既知の空集合なので `thinkingLevelMap` の全 level を `null` にしますが、それだけでは `reasoning: false` を設定しません。`supports_reasoning: false` は schema default と明示値を response 上で区別できないため、否定の根拠に使いません。`supports_reasoning: true` は `reasoning: true` に反映し、effort list が不明なら既存の level map は保持します。
 
@@ -329,7 +337,7 @@ Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https:
 
 ただし `diff` と `add` は別々に catalog を取得するため、間に catalog や models.json が変わることがあります。旧 `sync` の一度の取得・比較・追加と同じ snapshot になる保証はありません。旧 JSON をそのまま必要とする場合は、非推奨期間中の `sync --add ... --json` を使ってください。
 
-user の `models.json` に追加しても、project の同じ provider に `models` 配列がある場合は Pi の project 優先により user 配列が隠れます。その場合はコマンドが書込前に停止するので、`--target project` を選んでください。
+user の `models.json` に追加したモデルは、project の同じ provider に `models` 配列があっても隠れません。モデルはID単位でマージされるため、user側の追加はそのまま実効カタログに残ります。逆に、project側でuserのモデルを一覧から外すこともできなくなります。以前はprojectの `models` 配列がuserの一覧を置き換えていましたが、現在は和集合として残ります。
 
 これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / 旧 `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
 
