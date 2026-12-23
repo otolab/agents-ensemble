@@ -121,6 +121,8 @@ interface PiSendState {
   completionExtraRun?: boolean;
   usage?: ConductorTokenUsage;
   estimatedCostUsd?: number;
+  /** False once any assistant message in this round lacks a usable cost. */
+  estimatedCostComplete?: boolean;
   history?: ConductorSendCallbacks['history'];
 }
 
@@ -519,15 +521,17 @@ export class PiConductorAgent implements ConductorAgent {
         : {}),
       usage: state.usage ?? toConductorTokenUsage(finalMessage.usage),
       modelId: finalMessage.model || this.modelId,
-      ...((state.estimatedCostUsd ??
-        (Number.isFinite(finalMessage.usage.cost?.total) && finalMessage.usage.cost.total >= 0
-          ? finalMessage.usage.cost.total
-          : undefined)) != null
-        ? {
-            estimatedCostUsd:
-              state.estimatedCostUsd ?? finalMessage.usage.cost.total,
-          }
-        : {}),
+      ...(state.estimatedCostComplete === false
+        ? {}
+        : (() => {
+            const total =
+              state.estimatedCostUsd ??
+              (Number.isFinite(finalMessage.usage.cost?.total) &&
+              finalMessage.usage.cost.total >= 0
+                ? finalMessage.usage.cost.total
+                : undefined);
+            return total != null ? { estimatedCostUsd: total } : {};
+          })()),
     };
   }
 
@@ -806,8 +810,13 @@ export class PiConductorAgent implements ConductorAgent {
           // including tier and 1h cache-write handling. Fix it at round time.
           const total = message.usage.cost?.total;
           if (total != null && Number.isFinite(total) && total >= 0) {
-            activeSend.estimatedCostUsd = (activeSend.estimatedCostUsd ?? 0) + total;
+            if (activeSend.estimatedCostComplete !== false) {
+              activeSend.estimatedCostUsd = (activeSend.estimatedCostUsd ?? 0) + total;
+            }
           } else {
+            // Never restart the sum at zero: a partial total would be shown
+            // as if it covered the whole round.
+            activeSend.estimatedCostComplete = false;
             activeSend.estimatedCostUsd = undefined;
           }
         }

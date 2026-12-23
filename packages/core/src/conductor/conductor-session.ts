@@ -212,6 +212,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
+import { parsePiWorkerModelCostRates } from './pi-worker-model-cost.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
@@ -1394,8 +1395,6 @@ async function runConductorSessionWithStartupGuard(
     let rates: import('../usage/types.js').ModelTokenRates | undefined;
     const slash = modelId.indexOf('/');
     if (slash > 0) {
-      const provider = modelId.slice(0, slash);
-      const id = modelId.slice(slash + 1);
       const candidates = [
         ...(piAgentDir ? [resolvePath(piAgentDir, 'models.json')] : []),
         ...[...workerStorageHomes.values()].map((home) =>
@@ -1410,21 +1409,10 @@ async function runConductorSessionWithStartupGuard(
               modelOverrides?: Record<string, { cost?: Record<string, unknown> }>;
             }>;
           };
-          const providerConfig = parsed.providers?.[provider];
-          const definition = providerConfig?.models?.find((m) => m.id === id);
-          const merged: Record<string, unknown> = {
-            ...(definition?.cost ?? {}),
-            ...(providerConfig?.modelOverrides?.[id]?.cost ?? {}),
-          };
-          const numeric = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-          const input = numeric(merged.input);
-          const output = numeric(merged.output);
-          const cacheRead = numeric(merged.cacheRead);
-          const cacheWrite = numeric(merged.cacheWrite);
-          if (input != null && output != null && cacheRead != null && cacheWrite != null) {
-            rates = { input, output, cacheRead, cacheWrite };
-            break;
-          }
+          // tiers is preserved by the parser; the tracker refuses flat-rate
+          // estimation for tiered models rather than guessing.
+          rates = parsePiWorkerModelCostRates(parsed, modelId);
+          if (rates) break;
         } catch {
           // Missing/unreadable models.json: no estimate for this model.
         }
