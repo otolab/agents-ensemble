@@ -129,6 +129,10 @@ ensemble auth login --provider <provider-id>
 
 `--provider` を省略した場合は、Pi の `defaultProvider`、選択された model、または `--model-id` から provider を解決します。`auth login` / `logout` / `status` の provider 解決は同じです。
 
+#### 独自 provider を `ensemble setup` で宣言する
+
+Pi 標準の provider 一覧に無い provider は、`ensemble setup` で Pi backend を選んだ際に「独自 provider を宣言してログイン」を選ぶことで宣言できます。provider ID と通信プロトコルタイプ（`api`。Pi の既知の protocol 一覧から選ぶか、自由入力できます）を聞かれ、宣言は user 層の `models.json`（既定は `~/.ensemble/pi/models.json`）の `providers.<id>` に `api` と任意の `baseUrl` / `name` として追記されます。既存の手書き entry は上書きされません（欠けている項目だけが埋められます）。宣言後、続けて API key login が行われ、credential は user `auth.json` の provider entry に保存されます。model 定義は宣言しません。model がある provider は手書きの `models.json` で定義してください。宣言した provider は Pi runtime の provider 一覧にも現れますが、`api` の候補は model の無い宣言からは導出されません。
+
 ### 3. 認証を取得する
 
 Pi のログインは Cursor のような全体ログインではなく **provider 単位**です。

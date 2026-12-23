@@ -3,6 +3,8 @@ import { createInterface } from 'node:readline/promises';
 import { resolve, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
+  declarePiConductorProvider,
+  PI_KNOWN_APIS,
   resolveConductorPiResourcePaths,
   resolvePiResourceRoots,
   writeConductorSetupFiles,
@@ -32,6 +34,7 @@ export interface SetupCommandOptions {
   ) => Promise<ResolvedConductorCommandContext>;
   writeFiles?: typeof writeConductorSetupFiles;
   login?: typeof runConductorLogin;
+  declareProvider?: typeof declarePiConductorProvider;
 }
 
 export interface SetupCommandResult {
@@ -74,10 +77,45 @@ export async function runSetupCommand(
   );
   const backend: ConductorBackend = backendChoice === 0 ? 'pi' : 'cursor';
 
+  const declareProvider = options.declareProvider ?? declarePiConductorProvider;
   let authMethod: SetupAuthMethod | undefined;
-  let pi: { provider: string; modelId: string } | undefined;
+  let pi: { provider: string; modelId?: string } | undefined;
   let protectedProjectPiDir: string | undefined;
   if (backend === 'pi') {
+    const flowChoice = await promptChoice(
+      'Pi のログイン方法を選んでください。',
+      ['Pi 標準 provider（OpenAI）でログイン', '独自 provider を宣言してログイン'],
+      input,
+      promptOutput,
+    );
+    if (flowChoice === 1) {
+      const providerId = await promptText('独自 provider の ID を入力してください: ', input, promptOutput, true);
+      if (/[\s/]/.test(providerId)) throw new Error('provider ID に空白や "/" は使えません。');
+      const apiChoice = await promptChoice(
+        '通信プロトコルタイプ（api）を選んでください。',
+        [...PI_KNOWN_APIS, '自由入力'],
+        input,
+        promptOutput,
+      );
+      const api = apiChoice < PI_KNOWN_APIS.length
+        ? PI_KNOWN_APIS[apiChoice]!
+        : await promptText('プロトコルタイプ（api）を入力してください: ', input, promptOutput, true);
+      const baseUrl = await promptText('baseUrl を入力してください（任意・空欄可）: ', input, promptOutput, false);
+      const name = await promptText('表示名を入力してください（任意・空欄可）: ', input, promptOutput, false);
+      const currentPiContext = await resolveContext({ repoRoot, backend: 'pi' });
+      protectedProjectPiDir = currentPiContext.auth.pi?.pi?.projectDir;
+      const declared = await declareProvider({
+        cwd: repoRoot,
+        pi: currentPiContext.auth.pi?.pi,
+        providerId,
+        api,
+        ...(baseUrl ? { baseUrl } : {}),
+        ...(name ? { name } : {}),
+      });
+      promptOutput.write(`独自 provider を宣言しました: ${declared.modelsPath}\n`);
+      authMethod = 'api_key';
+      pi = { provider: providerId };
+    } else {
     authMethod =
       (await promptChoice(
         'OpenAI の認証方法を選んでください。',
@@ -91,6 +129,7 @@ export async function runSetupCommand(
       provider: SETUP_OPENAI_PROVIDER,
       modelId: SETUP_OPENAI_MODEL_ID,
     };
+    }
 
     const currentPiContext = await resolveContext({
       repoRoot,
@@ -186,6 +225,24 @@ async function promptChoice(
         return selected;
       }
       output.write(`1 から ${choices.length} の番号を入力してください。\n`);
+    }
+  } finally {
+    readline.close();
+  }
+}
+
+async function promptText(
+  question: string,
+  input: Readable,
+  output: Writable,
+  required: boolean,
+): Promise<string> {
+  const readline = createInterface({ input, output });
+  try {
+    while (true) {
+      const answer = (await readline.question(question)).trim();
+      if (!required || answer) return answer;
+      output.write('空欄は使えません。値を入力してください。\n');
     }
   } finally {
     readline.close();
