@@ -1939,12 +1939,31 @@ async function createPiModelRuntime(
   // project layer on top. Project definitions upsert whole
   // definitions over the user resolution; see pi-model-resolution.ts
   // for the documented deviation from pure Pi session semantics.
-  const runtime = await createPiModelResolutionRuntime({
+  let runtime = await createPiModelResolutionRuntime({
     authPath,
     agentDir: resources.roots.agentDir,
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
+  // Pi's own composition rejects definitions whose api/baseUrl can only
+  // be supplied by another Ensemble layer (e.g. a user-layer model
+  // relying on the project provider's api). Such errors also poison
+  // later registerProvider calls for that provider, because Pi
+  // re-validates the models.json layer first. In that case only, fall
+  // back to registering the already-merged resource view on a
+  // modelsPath-less runtime (the pre-unification path), which supplies
+  // api per model during conversion.
+  const useMergedViewFallback = Boolean(runtime.getError());
+  if (useMergedViewFallback) {
+    await runtime.settleCredentialWrites();
+    runtime = await createPiModelResolutionRuntime({
+      authPath,
+      modelsPath: null,
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+      restoreStoredCatalog: false,
+    });
+  }
 
   try {
     const env = options.env ?? process.env;
@@ -1955,12 +1974,18 @@ async function createPiModelRuntime(
     // only in the hand-normalized store) are not produced by Pi
     // resolution; register those merged definitions as a fallback so
     // they remain available. Providers Pi resolved are left alone.
+    // On the composition-error fallback above, register the whole
+    // merged view instead (project layer still applied last below).
     for (const [provider, config] of Object.entries(resources.models.providers)) {
-      if (runtime.getProvider(provider) || provider in projectModels) continue;
+      if (!useMergedViewFallback && (runtime.getProvider(provider) || provider in projectModels)) continue;
       registerPiProviderConfig(runtime, provider, config, env);
     }
-    for (const [provider, config] of Object.entries(projectModels)) {
-      registerPiProviderConfig(runtime, provider, config, env);
+    // On the merged-view fallback the project layer is already merged
+    // into resources.models, so registering it again is unnecessary.
+    if (!useMergedViewFallback) {
+      for (const [provider, config] of Object.entries(projectModels)) {
+        registerPiProviderConfig(runtime, provider, config, env);
+      }
     }
 
     await applyPiRuntimeAuthOverrides(runtime, resources, env);
