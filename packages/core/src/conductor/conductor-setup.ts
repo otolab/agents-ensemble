@@ -27,7 +27,8 @@ export interface WriteConductorSetupOptions {
   backend: ConductorBackend;
   pi?: {
     provider: string;
-    modelId: string;
+    /** Optional for custom providers declared without a model. */
+    modelId?: string;
   };
   userEnsembleRoot?: string;
   home?: string;
@@ -43,7 +44,7 @@ export interface ConductorSetupFiles {
     agentDir: string;
     settingsPath: string;
     provider: string;
-    modelId: string;
+    modelId?: string;
   };
 }
 
@@ -58,11 +59,11 @@ export async function writeConductorSetupFiles(
     options.backend === 'pi'
       ? {
           provider: options.pi?.provider.trim() ?? '',
-          modelId: options.pi?.modelId.trim() ?? '',
+          modelId: options.pi?.modelId?.trim() ?? '',
         }
       : undefined;
-  if (options.backend === 'pi' && (!pi?.provider || !pi.modelId)) {
-    throw new Error('Pi setup requires a provider and model ID.');
+  if (options.backend === 'pi' && !pi?.provider) {
+    throw new Error('Pi setup requires a provider.');
   }
 
   const repoRoot = resolve(options.repoRoot);
@@ -134,7 +135,7 @@ export async function writeConductorSetupFiles(
       agentDir: roots.agentDir,
       settingsPath,
       provider: pi.provider,
-      modelId: pi.modelId,
+      ...(pi.modelId ? { modelId: pi.modelId } : {}),
     };
   }
 
@@ -156,8 +157,19 @@ export async function writeConductorSetupFiles(
         await assertPiAgentDirSafe(userPiFiles.agentDir, projectPiDirs);
         await assertPiSettingsPathSafe(userPiFiles.settingsPath, projectPiDirs);
         const settingsDocument = await readJsonDocument(userPiFiles.settingsPath);
+        const previousProvider = settingsDocument.defaultProvider;
         settingsDocument.defaultProvider = userPiFiles.provider;
-        settingsDocument.defaultModel = userPiFiles.modelId;
+        if (userPiFiles.modelId) {
+          settingsDocument.defaultModel = userPiFiles.modelId;
+        } else if (
+          typeof previousProvider === 'string' &&
+          previousProvider !== '' &&
+          previousProvider !== userPiFiles.provider
+        ) {
+          // Switching providers without a model: the previous provider's
+          // defaultModel would point at a model of the old provider.
+          delete settingsDocument.defaultModel;
+        }
         const settingsContents = `${JSON.stringify(settingsDocument, null, 2)}\n`;
         await atomicWriteFile(userPiFiles.settingsPath, settingsContents, async () => {
           await assertPiAgentDirSafe(userPiFiles.agentDir, projectPiDirs);

@@ -95,6 +95,9 @@ export type {
 export {
   createPiConductorAuthContext,
   clearPiConductorCommandAuth,
+  declarePiConductorProvider,
+  listPiConductorProviders,
+  PI_KNOWN_APIS,
   getPiConductorAuthStatus,
   hasPiConductorAuth,
   hasPiProviderAuth,
@@ -115,6 +118,9 @@ export type {
   PiConductorLoginResult,
   PiConductorLogoutResult,
   PiConductorModelListEntry,
+  PiConductorProviderDeclaration,
+  PiConductorProviderDeclarationResult,
+  PiConductorProviderListEntry,
   PiConductorOAuthLoginCallbacks,
   PiProviderAuthStatus,
 } from './conductor-pi-auth.js';

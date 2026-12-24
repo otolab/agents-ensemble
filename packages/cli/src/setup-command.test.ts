@@ -23,7 +23,7 @@ function createInput(answers: string[]) {
     write(chunk, _encoding, callback) {
       const text = String(chunk);
       promptOutputText += text;
-      if (text.includes('選択 [')) {
+      if (text.includes('選択 [') || text.includes('独自 provider の ID') || text.includes('baseUrl を入力') || text.includes('表示名を入力') || text.includes('プロトコルタイプ（api）を入力')) {
         const answer = answers[nextAnswer++];
         if (answer !== undefined) {
           setImmediate(() => input.write(`${answer}\n`));
@@ -182,7 +182,7 @@ describe('runSetupCommand', () => {
     await writeFile(projectSettingsPath, projectSettings);
     await writeFile(projectAuthPath, projectAuth);
 
-    const terminal = createInput(['1', '2']);
+    const terminal = createInput(['1', '1', '2']);
     const processTerminal = createProcessTerminal(secret);
     try {
       const result = await runSetupCommand({
@@ -243,7 +243,7 @@ describe('runSetupCommand', () => {
       `conductor:\n  pi:\n    agentDir: ${agentDir}\n`,
     );
 
-    const terminal = createInput(['1', '1']);
+    const terminal = createInput(['1', '1', '1']);
     const processTerminal = createProcessTerminal();
     const loginResult: ConductorLoginResult = {
       backend: 'pi',
@@ -320,7 +320,7 @@ describe('runSetupCommand', () => {
 
   it('writes Pi/OpenAI user settings and delegates the chosen auth method', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-cli-'));
-    const terminal = createInput(['1', '2']);
+    const terminal = createInput(['1', '1', '2']);
     const files: ConductorSetupFiles = {
       configPath: '/tmp/ensemble-user/config.yaml',
       backend: 'pi',
@@ -383,7 +383,7 @@ describe('runSetupCommand', () => {
 
   it('delegates an OAuth selection to the existing login flow', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-oauth-cli-'));
-    const terminal = createInput(['1', '1']);
+    const terminal = createInput(['1', '1', '1']);
     const files: ConductorSetupFiles = {
       configPath: '/tmp/ensemble-user/config.yaml',
       backend: 'pi',
@@ -463,7 +463,7 @@ describe('runSetupCommand', () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-project-override-'));
     const agentDir = join(repoRoot, 'user-pi');
     const projectDir = join(repoRoot, '.ensemble', 'pi');
-    const terminal = createInput(['1', '1']);
+    const terminal = createInput(['1', '1', '1']);
     await mkdir(projectDir, { recursive: true });
     await writeFile(
       join(projectDir, 'settings.json'),
@@ -532,7 +532,7 @@ describe('runSetupCommand', () => {
   it('warns when CONDUCTOR_MODEL_ID overrides the Pi setup model', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-model-env-'));
     vi.stubEnv('CONDUCTOR_MODEL_ID', 'openai/other-model');
-    const terminal = createInput(['1', '1']);
+    const terminal = createInput(['1', '1', '1']);
     const files: ConductorSetupFiles = {
       configPath: '/tmp/ensemble-user/config.yaml',
       backend: 'pi',
@@ -604,5 +604,57 @@ describe('runSetupCommand', () => {
     expect(writeFiles).not.toHaveBeenCalled();
     expect(login).not.toHaveBeenCalled();
     input.destroy();
+  });
+
+  it('declares a custom provider and logs in by API key through setup', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-custom-'));
+    const terminal = createInput(['1', '2', 'myprov', '1', 'https://example.invalid/v1', '']);
+    const files: ConductorSetupFiles = {
+      configPath: '/tmp/ensemble-user/config.yaml',
+      backend: 'pi',
+      pi: {
+        agentDir: '/tmp/ensemble-user/pi',
+        settingsPath: '/tmp/ensemble-user/pi/settings.json',
+        provider: 'myprov',
+      },
+    };
+    const declareProvider = vi.fn(async () => ({
+      backend: 'pi' as const,
+      provider: 'myprov',
+      modelsPath: '/tmp/ensemble-user/pi/models.json',
+    }));
+    const login = vi.fn(async () => ({
+      backend: 'pi' as const,
+      provider: 'myprov',
+      method: 'api_key' as const,
+      authPath: '/tmp/ensemble-user/pi/auth.json',
+    }));
+    const writeFiles = vi.fn(async () => files);
+    const result = await runSetupCommand({
+      repoRoot,
+      input: terminal.input,
+      promptOutput: terminal.promptOutput,
+      stdout: terminal.stdout,
+      writeFiles,
+      login,
+      declareProvider,
+      resolveContext: async (options) =>
+        createContext(repoRoot, options?.backend ?? 'pi', files.pi?.agentDir),
+    });
+    expect(declareProvider).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'myprov',
+      api: 'openai-completions',
+      baseUrl: 'https://example.invalid/v1',
+    }));
+    expect(writeFiles).toHaveBeenCalledWith(expect.objectContaining({
+      pi: { provider: 'myprov' },
+    }));
+    expect(login).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'myprov',
+      authMethod: 'api_key',
+    }));
+    expect(result.files.pi?.provider).toBe('myprov');
+    expect(result.files.pi?.modelId).toBeUndefined();
+    terminal.input.destroy();
   });
 });

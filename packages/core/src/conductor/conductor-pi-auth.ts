@@ -312,6 +312,125 @@ export async function isPiConductorOAuthProvider(
   return Boolean(context.modelRuntime.getProvider(provider)?.auth.oauth);
 }
 
+/** Pi's known chat protocol types (`KnownApi` in `@earendil-works/pi-ai`). */
+export const PI_KNOWN_APIS = [
+  'openai-completions',
+  'mistral-conversations',
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-codex-responses',
+  'anthropic-messages',
+  'bedrock-converse-stream',
+  'google-generative-ai',
+  'google-vertex',
+  'pi-messages',
+] as const;
+
+export interface PiConductorProviderListEntry {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  auth: { apiKey: boolean; oauth: boolean };
+  /** Protocol types (`api`) derived from this provider's models. */
+  apis: string[];
+}
+
+/** List Pi providers from the internal runtime API (no store scanning). */
+export async function listPiConductorProviders(
+  options: PiConductorAuthOptions,
+): Promise<PiConductorProviderListEntry[]> {
+  const resources = await loadPiResources(options);
+  const context = await createPiConductorAuthContext(options, resources);
+  const providers = context.modelRuntime.getProviders();
+  return providers
+    .map((provider) => {
+      const apis = new Set<string>();
+      for (const model of provider.getModels()) {
+        if (typeof model.api === 'string' && model.api.trim() !== '') apis.add(model.api);
+      }
+      return {
+        id: provider.id,
+        name: provider.name,
+        ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+        auth: {
+          apiKey: Boolean(provider.auth.apiKey),
+          oauth: Boolean(provider.auth.oauth),
+        },
+        apis: [...apis].sort(),
+      };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export interface PiConductorProviderDeclaration {
+  providerId: string;
+  api: string;
+  baseUrl?: string;
+  name?: string;
+}
+
+export interface PiConductorProviderDeclarationResult {
+  backend: 'pi';
+  provider: string;
+  modelsPath: string;
+}
+
+/**
+ * Declare a custom provider in the user-layer `models.json`.
+ * Existing handwritten entries are preserved; only missing fields are filled.
+ */
+export async function declarePiConductorProvider(
+  options: PiConductorAuthOptions & PiConductorProviderDeclaration,
+): Promise<PiConductorProviderDeclarationResult> {
+  const providerId = options.providerId?.trim();
+  if (!providerId || /[\s/]/.test(providerId)) {
+    throw new Error('Custom Pi provider ID must be a single non-empty token without spaces or "/".');
+  }
+  const api = options.api?.trim();
+  if (!api) throw new Error('Custom Pi provider protocol type (api) must not be empty.');
+  const baseUrl = options.baseUrl?.trim() || undefined;
+  const name = options.name?.trim() || undefined;
+
+  const roots = resolvePiResourceRoots(options);
+  const modelsPath = join(roots.agentDir, 'models.json');
+  const protectedRoots = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+  if (roots.agentDir !== roots.projectDir && (await isPathWithinAnyRoot(modelsPath, protectedRoots))) {
+    throw new Error(`Refusing to write user Pi models.json at ${modelsPath} inside a project-owned resource.`);
+  }
+  await mkdir(roots.agentDir, { recursive: true, mode: 0o700 });
+  await withPiUserRootLock(roots.agentDir, options.cwd, [roots.projectDir], async () => {
+    const currentProtected = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+    if (await isPathWithinAnyRoot(modelsPath, currentProtected)) {
+      throw new Error(`Refusing to write user Pi models.json at ${modelsPath} inside a project-owned resource.`);
+    }
+    const targetPath = await canonicalPath(modelsPath);
+    let models: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(await readFile(targetPath, 'utf8'));
+      if (!isRecord(parsed)) throw new Error(`Pi models.json at ${modelsPath} must be an object; the file was left unchanged.`);
+      models = parsed;
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    const existingProviders = models.providers;
+    if (existingProviders !== undefined && !isRecord(existingProviders)) {
+      throw new Error('Pi models.json providers must be an object; the file was left unchanged.');
+    }
+    const providers: Record<string, unknown> = { ...(existingProviders as Record<string, unknown> | undefined) };
+    const existingEntry = providers[providerId];
+    if (existingEntry !== undefined && !isRecord(existingEntry)) {
+      throw new Error(`Pi models.json provider "${providerId}" must be an object; the file was left unchanged.`);
+    }
+    const entry: Record<string, unknown> = { ...(existingEntry as Record<string, unknown> | undefined) };
+    if (entry.api === undefined) entry.api = api;
+    if (entry.baseUrl === undefined && baseUrl) entry.baseUrl = baseUrl;
+    if (entry.name === undefined && name) entry.name = name;
+    Object.defineProperty(providers, providerId, { configurable: true, enumerable: true, writable: true, value: entry });
+    await atomicWritePrivatePiUserFile(targetPath, `${JSON.stringify({ ...models, providers }, null, 2)}\n`);
+  });
+  return { backend: 'pi', provider: providerId, modelsPath };
+}
+
 /** Remove a Pi provider's user-layer credential. */
 export async function logoutPiConductor(
   options: PiConductorAuthOptions,
