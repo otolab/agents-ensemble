@@ -6,7 +6,6 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { acquireSessionMigrationReadLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { readWorkspaceAnchor } from '../workspace-run/slug-key.js';
 import { resolveWorkspaceWorktree } from '../workspace-run/workspace-worktree.js';
-import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
@@ -212,7 +211,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
-import { parsePiWorkerModelCostRates } from './pi-worker-model-cost.js';
+import { collectPiWorkerModelCostRates } from './pi-model-resolution.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
@@ -1388,41 +1387,26 @@ async function runConductorSessionWithStartupGuard(
     });
   }
 
-  // Unit rates for builtin Pi workers, resolved from their Pi models.json.
-  // Only a worker whose applied model the ACP agent acknowledged (builtin Pi
-  // preset) is passed a modelId at record time; other workers get no amount.
-  const piWorkerModelCostCache = new Map<string, import('../usage/types.js').ModelTokenRates | undefined>();
-  const resolvePiWorkerModelCostRates = (modelId: string) => {
-    if (piWorkerModelCostCache.has(modelId)) return piWorkerModelCostCache.get(modelId);
-    let rates: import('../usage/types.js').ModelTokenRates | undefined;
-    const slash = modelId.indexOf('/');
-    if (slash > 0) {
-      const candidates = [
-        ...(piAgentDir ? [resolvePath(piAgentDir, 'models.json')] : []),
-        ...[...workerStorageHomes.values()].map((home) =>
-          resolvePath(home, '.pi', 'agent', 'models.json'),
-        ),
-      ];
-      for (const path of candidates) {
-        try {
-          const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
-            providers?: Record<string, {
-              models?: Array<{ id?: unknown; cost?: Record<string, unknown> }>;
-              modelOverrides?: Record<string, { cost?: Record<string, unknown> }>;
-            }>;
-          };
-          // tiers is preserved by the parser; the tracker refuses flat-rate
-          // estimation for tiered models rather than guessing.
-          rates = parsePiWorkerModelCostRates(parsed, modelId);
-          if (rates) break;
-        } catch {
-          // Missing/unreadable models.json: no estimate for this model.
-        }
-      }
-    }
-    piWorkerModelCostCache.set(modelId, rates);
-    return rates;
-  };
+  // Unit rates for builtin Pi workers, resolved once at session setup
+  // through the unified resolution module (collectPiWorkerModelCostRates
+  // documents the candidate priority and the builtin fallback when no
+  // candidate has files). The tracker's cost callback is synchronous,
+  // so resolution (async ModelRuntime.create) happens here at the async
+  // boundary and is snapshotted; file changes during the session are
+  // intentionally not picked up. Candidate agentDirs in priority
+  // order: the session piAgentDir (what builtin workers actually run
+  // with as PI_CODING_AGENT_DIR), then each worker storage HOME's
+  // `.pi/agent` as a legacy fallback. Only a worker whose applied
+  // model the ACP agent acknowledged (builtin Pi preset) is passed a
+  // modelId at record time; other workers get no amount.
+  const piWorkerCostAgentDirs = [
+    ...(piAgentDir ? [piAgentDir] : []),
+    ...[...workerStorageHomes.values()].map((home) => resolvePath(home, '.pi', 'agent')),
+  ].filter((dir, index, all) => all.indexOf(dir) === index);
+  const piWorkerModelCostRates = await collectPiWorkerModelCostRates(piWorkerCostAgentDirs, {
+    onStructuralError: (message) => sessionLogger.emit({ type: 'harness.warning', message }),
+  });
+  const resolvePiWorkerModelCostRates = (modelId: string) => piWorkerModelCostRates.get(modelId);
   const usageRunId = randomUUID();
   let recordedUsageRun: RecordedUsageRun | undefined;
   const sessionUsageTracker = new SessionUsageTracker({

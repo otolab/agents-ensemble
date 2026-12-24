@@ -630,6 +630,13 @@ export async function readPiModelsStoreFile(path: string): Promise<PiModelsFile>
  * a higher layer overwrites only the fields it specifies and inherits the
  * rest. `modelOverrides` apply last, to existing models only, mirroring
  * Pi's applyModelOverride. Overwritten fields are reported by name only.
+ *
+ * Retention note (Issue #1384): runtime model resolution no longer goes
+ * through this field-wise merge (it uses pi-model-resolution.ts, which
+ * follows Pi's definition-unit upsert). This function intentionally
+ * remains for the synchronous auth guard (readPiModelsSync), for the
+ * merged resource view used by model selection / conflict warnings,
+ * and for the composition-error fallback in createPiModelRuntime.
  */
 export function mergePiModelLayers(layers: PiModelsFile[]): { models: PiModelsFile; warnings: PiModelConflictWarning[] } {
   const warnings = new Map<string, PiModelConflictWarning>();
