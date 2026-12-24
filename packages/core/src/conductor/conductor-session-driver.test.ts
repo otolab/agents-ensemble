@@ -2624,7 +2624,9 @@ describe('runConductorSessionDriver', () => {
       status: 'error',
       error: { code: 'auth', message: PI_API_KEY_RESOLUTION_ERROR },
     };
-    const compiledPrompt = 'compiled Cursor role prompt with private config';
+    const rolePrompt = 'compiled Cursor role prompt with private config';
+    const issueMaterial = '# Issue 資料（起動時）\nISSUE_MATERIAL_SENTINEL';
+    const compiledPrompt = `${rolePrompt}\n\n---\n\n${issueMaterial}`;
     const initialSend = vi.fn().mockResolvedValue(authError);
     const resumedSend = vi.fn().mockResolvedValue({
       runId: 'run-after-bootstrap',
@@ -2677,6 +2679,9 @@ describe('runConductorSessionDriver', () => {
       await vi.waitFor(() => expect(resumedSend).toHaveBeenCalledOnce());
       const sentMessage = resumedSend.mock.calls[0]![0] as string;
       expect(sentMessage).toContain(compiledPrompt);
+      expect(sentMessage.indexOf(rolePrompt)).toBeLessThan(sentMessage.indexOf(issueMaterial));
+      expect(sentMessage.match(/ISSUE_MATERIAL_SENTINEL/g)).toHaveLength(1);
+      expect(sentMessage.indexOf(issueMaterial)).toBeLessThan(sentMessage.indexOf('## 今回のセッションイベント'));
       expect(sentMessage).toContain('## 今回のセッションイベント');
       expect(sentMessage).toContain(operatorInput.text);
       expect(eventQueue.isEmpty()).toBe(true);

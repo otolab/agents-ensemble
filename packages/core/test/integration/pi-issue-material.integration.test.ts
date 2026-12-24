@@ -31,6 +31,21 @@ function response(text: string): Response {
   return new Response(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+it('does not create a resumable transcript when a new Pi session has no conversation', async () => {
+  root = await mkdtemp(join(tmpdir(), 'pi-issue-material-unsent-'));
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  const agentDir = join(root, 'agent');
+  const projectDir = join(root, 'project');
+  const sessionDir = join(root, 'sessions');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'role instructions', reasoning: 'off' as const };
+  conductor = await PiConductorAgent.create(options);
+  const id = conductor.agentId;
+  await conductor.close();
+  conductor = undefined;
+  await expect(PiConductorAgent.resume(id, options)).rejects.toThrow();
+});
+
 it('retains a started initial input after provider failure without reinjecting it on resume', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-issue-material-failure-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
