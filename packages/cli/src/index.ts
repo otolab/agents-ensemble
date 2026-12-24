@@ -83,6 +83,11 @@ import { readSchedulingStats } from './session-scheduling-stats.js';
 const program = new Command();
 const cliEntrypoint = fileURLToPath(import.meta.url);
 
+// トップレベルとサブコマンドで同名の `--config` が競合しないよう、
+// オプションは現れる階層で解釈させる（位置依存）。これによりサブコマンド位置の
+// `--config`（operator-agent 系では別意味）は子の options に入り、親に寄せられない。
+program.enablePositionalOptions();
+
 program
   .name('ensemble')
   .description('Issue-based agent orchestration')
@@ -678,7 +683,7 @@ program
   )
   .option(
     '--config <path>',
-    'Use this file instead of ~/.ensemble/config.yaml instead of the standard user config; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
+    'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
   )
   .option(
     '--conductor-cwd <path>',
@@ -874,7 +879,7 @@ program
   )
   .option(
     '--config <path>',
-    'Use this file instead of ~/.ensemble/config.yaml instead of the standard user config; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
+    'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
   )
   .option('--resume <agentId>', 'Resume a previous conductor agent in this workspace')
   .option('--continue', 'Resume the latest session for this workspace slug')
@@ -1001,7 +1006,7 @@ function addConductorCommandOptions(
   return configured
     .option(
       '--config <path>',
-      'Use this file instead of ~/.ensemble/config.yaml instead of the standard user config; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
+      'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
     )
     .option(
       '--model-id <id>',
@@ -1322,7 +1327,7 @@ models
   .option('--profile <name>', 'Team profile used to resolve conductor.backend')
   .option(
     '--config <path>',
-    'Use this file instead of ~/.ensemble/config.yaml instead of the standard user config. Takes precedence over the top-level --config',
+    'Use this file instead of the standard ~/.ensemble/config.yaml. Takes precedence over the top-level --config',
   )
   .option('--provider <id>', 'Pi provider ID to use for an unqualified model ID')
   .option('--json', 'Output JSON')
@@ -1501,7 +1506,7 @@ models.command('sync')
   .option('--profile <name>', 'Team profile used to resolve conductor.backend')
   .option(
     '--config <path>',
-    'Use this file instead of ~/.ensemble/config.yaml instead of the standard user config. Takes precedence over the top-level --config',
+    'Use this file instead of the standard ~/.ensemble/config.yaml. Takes precedence over the top-level --config',
   )
   .option('--provider <id>', 'Refresh only this provider (default: all providers)')
   .option('--json', 'Output JSON')
