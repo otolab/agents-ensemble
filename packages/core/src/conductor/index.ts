@@ -59,6 +59,7 @@ export type {
 } from './pi-conductor-agent.js';
 export { resolveConductorSetupRoots, writeConductorSetupFiles } from './conductor-setup.js';
 export {
+  collectPiWorkerModelCostRates,
   createPiModelResolutionRuntime,
   extractPiModelCostRates,
   piModelCostRatesByModelId,

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { InMemoryCredentialStore, type CredentialStore } from '@earendil-works/pi-ai';
@@ -136,6 +137,52 @@ export function extractPiModelCostRates(model: {
  * reported as absent here. {@link extractPiModelCostRates} itself
  * keeps the pure four-bucket semantics.
  */
+/**
+ * Resolve worker-cost rates across candidate agentDirs, in priority
+ * order (first complete rates win per `provider/modelId`).
+ *
+ * Candidate selection: dirs that contain `models.json` or
+ * `models-store.json` are resolved in the given order. If no
+ * candidate has either file, resolution falls back to the first
+ * candidate alone, so builtin-only premises still resolve builtin
+ * rates instead of silently producing no estimates. Note the
+ * fallback does not shadow file-bearing fallbacks: when any
+ * candidate has files, only file-bearing candidates are resolved.
+ *
+ * Structural resolution failures (runtime error or exception) are
+ * reported via `onStructuralError` and skipped, never silently
+ * treated as "no such model".
+ */
+export async function collectPiWorkerModelCostRates(
+  agentDirs: readonly string[],
+  options: { onStructuralError?: (message: string) => void } = {},
+): Promise<Map<string, ModelTokenRates>> {
+  const rates = new Map<string, ModelTokenRates>();
+  const withFiles = agentDirs.filter((dir) =>
+    existsSync(join(dir, 'models.json')) || existsSync(join(dir, 'models-store.json')));
+  const candidates = withFiles.length > 0 ? withFiles : agentDirs.slice(0, 1);
+  for (const agentDir of candidates) {
+    try {
+      const runtime = await createPiModelResolutionRuntime({ agentDir });
+      const resolutionError = runtime.getError();
+      if (resolutionError) {
+        options.onStructuralError?.(
+          `Pi model resolution failed for worker cost estimation (${agentDir}): ${resolutionError}`,
+        );
+        continue;
+      }
+      for (const [modelId, modelRates] of piModelCostRatesByModelId(runtime)) {
+        if (modelRates && !rates.has(modelId)) rates.set(modelId, modelRates);
+      }
+    } catch (error) {
+      options.onStructuralError?.(
+        `Pi model resolution failed for worker cost estimation (${agentDir}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return rates;
+}
+
 export function piModelCostRatesByModelId(
   runtime: ModelRuntime,
 ): Map<string, ModelTokenRates | undefined> {
