@@ -593,11 +593,11 @@ describe.skipIf(process.platform === 'win32')(
           ),
           writeFile(
             join(probeBin, 'pi'),
-            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+            '#!/bin/sh\nprintf "1.11.0\\n"\n',
           ),
           writeFile(
             join(probeBin, 'npm'),
-            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+            '#!/bin/sh\nprintf "1.11.0\\n"\n',
           ),
         ]);
         await Promise.all([
