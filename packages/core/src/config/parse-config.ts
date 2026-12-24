@@ -10,6 +10,7 @@ import type {
   AcpModelCatalogLayerEntry,
   AcpModelTag,
   EnsembleAcpPiConfig,
+  EnsembleAcpPiAutoReviewConfig,
   EnsembleConfigControlConfig,
   EnsembleConductorConfig,
   EnsembleConfig,
@@ -329,6 +330,28 @@ function parseAcpTags(
   return Object.keys(tags).length > 0 ? tags : undefined;
 }
 
+function parseAutoReview(raw: unknown): EnsembleAcpPiAutoReviewConfig | undefined {
+  const obj = readObject(raw);
+  // オブジェクトでない autoReview も「存在するが不正」として空オブジェクトで残す。
+  if (!obj) return {};
+  // 不正値は throw しない。警告＋defer は load / judge 側で扱うため、
+  // 型の取れる項目だけを素通しで残す（検証は pi judge の規則で後段に行う）。
+  const provider = readString(obj.provider);
+  const model = readString(obj.model);
+  const timeoutMs = readNumber(obj.timeoutMs);
+  const maxTokens = readNumber(obj.maxTokens);
+  const reasoning = readString(obj.reasoning);
+  return {
+    // 型が合わない項目も「存在するが不正」として残す。落とすと未設定と区別できず、
+    // 既存 config.json へフォールバックしてしまうため、生値をそのまま保持する。
+    ...(obj.provider !== undefined ? { provider: (provider ?? obj.provider) as never } : {}),
+    ...(obj.model !== undefined ? { model: (model ?? obj.model) as never } : {}),
+    ...(obj.timeoutMs !== undefined ? { timeoutMs: (timeoutMs ?? obj.timeoutMs) as never } : {}),
+    ...(obj.maxTokens !== undefined ? { maxTokens: (maxTokens ?? obj.maxTokens) as never } : {}),
+    ...(obj.reasoning !== undefined ? { reasoning: (reasoning ?? obj.reasoning) as never } : {}),
+  };
+}
+
 function parseAcpPiConfig(raw: unknown): EnsembleAcpPiConfig | undefined {
   const obj = readObject(raw);
   if (!obj) return undefined;
@@ -341,10 +364,16 @@ function parseAcpPiConfig(raw: unknown): EnsembleAcpPiConfig | undefined {
   ) {
     throw new Error('acp.pi.runtime must be "byo" or "builtin"');
   }
+  const autoReview =
+    obj.autoReview !== undefined ? parseAutoReview(obj.autoReview) : undefined;
 
   // Keep an explicit `byo` while merging layers so it can override a lower
   // layer's `builtin`. loadEnsembleConfig removes the default after merging.
-  return runtime === 'byo' || runtime === 'builtin' ? { runtime } : undefined;
+  if (runtime !== 'byo' && runtime !== 'builtin' && autoReview === undefined) return undefined;
+  return {
+    ...(runtime === 'byo' || runtime === 'builtin' ? { runtime } : {}),
+    ...(autoReview !== undefined ? { autoReview } : {}),
+  };
 }
 
 function parseAcpConfig(raw: unknown): EnsembleConfigLayer['acp'] {

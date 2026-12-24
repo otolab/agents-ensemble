@@ -473,6 +473,7 @@ tui:
 | `conductor.pi.projectDir` | Pi project resource root のパス上書き | — | — |
 | `acp.defaultPreset` | worker ACP built-in preset | `--default-acp-cli` 等 | `ENSEMBLE_DEFAULT_ACP_CLI` |
 | `acp.pi.runtime` | Pi worker の runtime（`byo` / `builtin`、既定 `byo`） | — | — |
+| `acp.pi.autoReview` | builtin Pi worker の model judge 設定（`provider`／`model`／`timeoutMs`／`maxTokens`／`reasoning`）。**user層固定**でproject層は無視。builtin時のみ有効 | — | — |
 | `acp.env` | codex-acp 等 spawn 時の env（string map） | — | — |
 | `acp.models` | model key → model ID または `{ model, reasoning?, cursorFast? }` | — | — |
 | `acp.tags` | model tag → `acp.models` key（全 worker 共通） | — | — |
@@ -519,6 +520,8 @@ Pi の通常推論・compaction・履歴抽出でリクエストに指定しま�
 ### Pi worker runtime
 
 `claude` / `codex` / `pi` preset は core 同梱の adapter を使います。欠落時はエラーになり、PATH 上の同名コマンドには切り替わりません。別の adapter を使うには `--default-acp-command codex-acp` のように明示します。これは custom preset となり、built-in 固有のモデル注入や認証設定は適用されません。詳細は [ACP preset の解決](settings.md#パターン-c--acp-preset-解決)を参照してください。
+
+builtin Pi worker の model judge は、user の ensemble config の `acp.pi.autoReview` が最優先です。解決済み設定は worker 起動時に env 注入され、extension の `config.json` より優先されます。`acp.pi.autoReview` は user層固定で、project の `.ensemble/config.yaml` に書いても無視されます（警告が出ます）。未設定時は従来どおり `<agentDir>/extensions/ensemble-model-judge/config.json` を使います。`acp.pi.autoReview` が存在するが不正な場合（provider／model の片方だけ、型誤り、未知の reasoning 等）は警告が出て、judge は `config.json` へフォールバックせず defer します。本体の起動は止まりません。詳細は [モデル判定](model-judge.md) を参照してください。
 
 Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は core 同梱の `@otolab/pi-acp@0.0.35-otolab.4` と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
 

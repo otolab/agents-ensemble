@@ -58,6 +58,8 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
 3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。`reasoning` は Pi に渡す thinking level で、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか。省略時は指定しない。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
 
+   推奨される設定方法は user の ensemble config の `acp.pi.autoReview` です。builtin worker 起動時に解決済み設定が env 注入され、この `config.json` より優先されます。`acp.pi.autoReview` は user層固定で、project の `.ensemble/config.yaml` に書いても無視されます。未設定時は従来どおりこのファイルを読みます。`acp.pi.autoReview` が存在するが不正な場合は、ファイルへフォールバックせず defer します。詳細は [設定](config.md#pi-worker-runtime) を参照してください。
+
    ```json
    {
      "provider": "my-provider",
