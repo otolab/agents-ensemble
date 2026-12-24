@@ -137,7 +137,7 @@ TTY では各 `agent.send` の開始時に `[harness] operator: 処理中` を�
 
 Pi backend では operator-agent 自身の compaction の開始理由と、成功・失敗・中断を活動ログに表示します。要約の準備段階では理由・対象メッセージ数・`estimateTokens` による入力 token 数の推定合計・`tokensBefore`・`isSplitTurn` を表示します。成功時はこのプロセスでの成功回数と圧縮前 token 数に加え、Pi が公開する usage（input / output / total、および取得できる reasoning / cache 項目）と `estimatedTokensAfter`（圧縮後の推定 token 数）を表示します。resume 時も成功回数は 0 から数えます。
 
-失敗時は、先行する入力診断に加えて compaction の理由と既存の `errorMessage` を確認できます。ただし Pi 1.6.1 の共通 API は失敗した要約の usage と `stopReason` を公開しないため、これらは記録・表示されません。provider 固有の応答解析も行いません。ログは観測専用で、compaction の判断や処理は変えません。表示は入力や report の保留・配送を止めません。
+失敗時は、先行する入力診断に加えて compaction の理由と既存の `errorMessage` を確認できます。ただし Pi 1.11.0 の共通 API は失敗した要約の usage と `stopReason` を公開しないため、これらは記録・表示されません。provider 固有の応答解析も行いません。ログは観測専用で、compaction の判断や処理は変えません。表示は入力や report の保留・配送を止めません。
 
 Cursor backend は compaction を観測できないため表示しません。表示がないことは compaction が起きていないことを意味しません。watch 対象の Issue session の compaction は表示対象外です。
 

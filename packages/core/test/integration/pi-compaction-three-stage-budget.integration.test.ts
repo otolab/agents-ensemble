@@ -10,7 +10,7 @@ import { runCompactionStateUpdate, type CompactionStageDiagnostic } from '../../
 import { estimateContextTokens as estimateSharedContextTokens } from '../../src/token-estimation.js';
 
 afterEach(() => vi.unstubAllGlobals());
-const model = getBuiltinModel('anthropic', 'claude-sonnet-4-5');
+const model = getBuiltinModel('anthropic', 'claude-sonnet-4-6');
 function fixtureSse(text: string, reportedOutput: number) {
   const events = [
     { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: model.id, stop_reason: null, usage: { input_tokens: 100, output_tokens: 0 } } },

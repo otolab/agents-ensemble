@@ -156,7 +156,7 @@ dispatch hold が続く間、harness は既定 **30 分ごと**に、held buffer
 |------|------|
 | conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`、続けて `ensemble models select <provider>/<model>` |
 | worker（既定の Cursor ACP） | `agent login` |
-| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.6.1 |
+| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.11.0 |
 | worker（Pi builtin） | `acp.defaultPreset: pi` と `acp.pi.runtime: builtin` を設定。Pi CLI の追加 install は不要。provider credential は Pi user config または provider 環境変数で用意。`ensemble auth login --provider <id>` を使う場合は、選択中の conductor backend / profile も Pi にする |
 | conductor（Cursor SDK、明示選択） | `ensemble auth login` |
 | conductor（Pi、OpenAI API key） | TTY: `ensemble auth login --provider openai --api-key-prompt`、非 TTY: `ensemble auth login --provider openai --api-key-stdin`。user `auth.json` に保存し、`ensemble setup` でも選択可能 |

@@ -286,7 +286,7 @@ profiles:
 
 Cursor SDK backend は SDK が受け付ける stdio / HTTP / SSE を使います。Cursor には `local.settingSources: []` を渡すため、SDK は明示した inline MCP server のみを読み込みます（[Cursor SDK の設定 source](https://cursor.com/docs/sdk/typescript#what-gets-loaded)）。Pi backend は stdio と Streamable HTTP を使い、Pi 公式 MCP extension が未対応の SSE は server 名を含むエラーにします。`${env:NAME}` は operator process の環境変数、`${workspaceFolder}` と `${workspaceFolderBasename}` は選択 profile の workspace（既定 config では `~/.ensemble/operator-agents/<profile>/`）へ展開します。未定義の環境変数は、値をそのまま渡さず server 名・項目名とともにエラーにします。トークンなどの値は config に直接書かず、権限を絞った環境変数で渡してください。
 
-Pi backend の operator-agent は、選択した各 server の MCP tool を [Pi 1.6.1 の MCP extension](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/mcp.md) の `direct` exposure で公開します。server が提示する tool は `mcp__<server>__<tool>` 名（名前の変換後に衝突または長さ制限がある場合は hash suffix 付き）でモデル向け tool declaration に載り、Pi の通常の tool call 経路で実行されます。server が提示する全 tool が対象なので、read-only が必要なら server 側の read-only mode と認証権限を設定してください。operator-agent の Pi 経路では Codemode extension を登録しないため、JavaScript 実行 tool と `models.*` API は利用できません。Pi の MCP `resources` は server が提供していれば `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` で公開されます。Pi 1.6.1 の MCP extension は MCP `prompts` を公開しません。Pi 1.6.0 では resume / reload 後に MCP extension の tool が失われる問題も修正されています。
+Pi backend の operator-agent は、選択した各 server の MCP tool を [Pi 1.11.0 の MCP extension](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/mcp.md) の `direct` exposure で公開します。server が提示する tool は `mcp__<server>__<tool>` 名（名前の変換後に衝突または長さ制限がある場合は hash suffix 付き）でモデル向け tool declaration に載り、Pi の通常の tool call 経路で実行されます。server が提示する全 tool が対象なので、read-only が必要なら server 側の read-only mode と認証権限を設定してください。operator-agent の Pi 経路では Codemode extension を登録しないため、JavaScript 実行 tool と `models.*` API は利用できません。Pi の MCP `resources` は server が提供していれば `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` で公開されます。Pi 1.11.0 の MCP extension は MCP `prompts` を公開しません。Pi 1.6.0 では resume / reload 後に MCP extension の tool が失われる問題も修正されています。
 
 Pi backend は接続できない server があっても warning を出して起動・send を続けます。その server の tool は接続できるまで利用できません。未定義の選択名、未定義の環境変数、未対応の SSE などの設定エラーは起動を止めます。warning は Pi が接続試行の結果を通知した時点で記録されます。
 
@@ -525,12 +525,17 @@ builtin Pi worker の model judge は、user の ensemble config の `acp.pi.aut
 
 Pi worker は `acp.pi.runtime` で実行環境を選びます。省略時と `byo` は core 同梱の `@otolab/pi-acp@0.0.35-otolab.4` と PATH 上の `pi` CLI を使い、Pi の `~/.pi` 設定・認証・session map・transcript を読み書きします。既存の SessionResumeStore に runtime marker がない Pi session も BYO として読み、BYO の既定値や保存済み fingerprint は変えません。
 
-> **BYO CLI 更新:** この adapter は旧 Pi CLI 0.80.6 にない RPC を要求します。BYO 利用者は Pi CLI を更新してください。Pi CLI 1.6.1 は実 adapter で検証した推奨版です。0.81.0 は RPC の存在のみ確認しており、最低対応版とは断定していません（[ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md)）。usage の既知制約は [token usage semantics](token-usage-semantics.md) を参照してください。
+> **BYO CLI 更新:** この adapter は旧 Pi CLI 0.80.6 にない RPC を要求します。BYO 利用者は Pi CLI を更新してください。Pi CLI 1.11.0 は実 adapter で検証した推奨版です。0.81.0 は RPC の存在のみ確認しており、最低対応版とは断定していません（[ADR 0093](adr/0093-pi-acp-usage-and-byo-cli-upgrade.md)）。usage の既知制約は [token usage semantics](token-usage-semantics.md) を参照してください。
 
 npm の global install で Pi を管理している場合は次のように更新し、PATH 上で実際に選ばれる版を確認します。別の package manager や Node version manager で管理している場合は、その環境の手順で更新してください。
 
 ```sh
-npm install --global @earendil-works/pi-coding-agent@1.6.1
+npm install --global @earendil-works/pi-coding-agent@1.11.0
+```
+
+Pi 1.7.0 で install telemetry（`enableInstallTelemetry` 設定など）は削除されました。`settings.json` に残っていても読まれなくなるだけなので、削除の必要はありません。`models.json` で OpenRouter の chat-completions 用 image API に旧名 `openrouter-images` を使っている場合は、Pi 1.8.0 で `openrouter-chat-images` へ改名されたため、こちらへの書き換えが必要です（`openrouter-images` は `POST /images` 用の意味に変わりました）。
+
+```sh
 command -v pi  # Windows PowerShell: where.exe pi
 pi --version
 ```
@@ -800,7 +805,7 @@ builtin Pi worker は conductor と同じ実効 user resource / auth root を使
 - `themes/`: Pi 標準 JSON として読み込み、project 同名を優先します。conductor は headless `AgentSession` のため TUI renderer がなく、theme の色・表示設定はモデル入出力には適用しません。
 - MCP の `mcp.log`、OAuth credential の `mcp-auth.json`、OAuth refresh lock は user resource root（`conductor.pi.agentDir`）の配下に置きます。Pi SDK の標準 `getAgentDir()` が参照する `PI_CODING_AGENT_DIR` / `~/.pi/agent/` の既定先には依存しません。Ensemble が設定・認証情報の read-modify-write を直列化する lock は `${agentDir}.lock` として sibling に置きます。これは Pi/MCP の保存データではなく、旧版・新版 Ensemble 間でも同じ lock を使い続けるための意図的な例外です。
 
-Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.4` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.4` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.11.0 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
 Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。`.pi/settings.json`、`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` は **Pi CLI がその project を trust した場合に限り**読み込まれます。builtin worker の launcher は Pi CLI に `--approve` を渡すため、その実行では project を trust として扱います。project settings や extension なども信頼できる内容にしてください。明示的な trust override がない Pi CLI では、`project_trust` handler や Pi の trust store、次に `defaultProjectTrust`（`always` / `never` / `ask`）で判断します。対話 UI のない RPC mode で `ask` まで進んだ場合は未 trust です。未 trust の project extension は実行されず、project settings / skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
 
@@ -863,7 +868,7 @@ Pi の `settings.md` にあるが headless conductor / operator-agent が適用�
 | `sessionDir` | Pi の settings にある session 保存先は conductor では変更できません。Issue transcript は `~/.ensemble/sessions/github.com/<owner>/<repo>/pi/`、workspace transcript は `~/.ensemble/workspaces/<slug>/pi/` に保存し、再開・履歴・export はそれぞれの保存先を参照します。未移行の path-hash / project-local transcript は [一括 inventory / copy tool](session-logging.md#legacy-data-の一括-inventory-copy) で明示的に移行します。 |
 | `theme` / `quietStartup` / `tuiMode` / `fullscreen*` / `terminal.*` / `images.*` / `markdown.*` | headless conductor の TUI・terminal 表示 |
 | `transport` / `httpProxy` / `httpIdleTimeoutMs` / `websocketConnectTimeoutMs` / `retry.*` / `shellPath` / `shellCommandPrefix` / `npmCommand` | Pi coding-agent の network、shell、package runtime |
-| `collapseChangelog` / `enableInstallTelemetry` / `enableAnalytics` / `warnings.*` | coding-agent の update、telemetry、UI warning |
+| `collapseChangelog` / `enableAnalytics` / `warnings.*` | coding-agent の update、UI warning |
 
 表にない未対応キーも同じく無視します。`models.json`、`auth.json`、`extensions/`、`skills/`、`prompts/`、`themes/` の対応範囲は上記 resource の説明どおりです。
 
@@ -952,7 +957,7 @@ conductor:
 
 `command` / `args` / `env` / `cwd` / `url` / `headers` / `auth` は harness 境界で Cursor 形式の placeholder を解決してから Pi 公式 extension に渡す。`${env:VAR}` は現在の process environment の値、`${workspaceFolder}` / `${workspaceFolderBasename}` は conductor の cwd へ変換し、値が見つからない placeholder は literal のまま渡さず明確なエラーにする。Pi 標準の `$VAR` / `${VAR}` は公式 resolver に委ねる。Pi は `stdio` と Streamable HTTP (`http`) をサポートするが、shared `mcp.json` の `sse` 定義は Pi 1.x ではサポートしないため、Pi conductor の起動時に明確なエラーにする。HTTP の `auth` (`CLIENT_ID` / `CLIENT_SECRET` / `scopes`) は Pi の MCP OAuth 設定へ渡され、認可フローと credential 保存は公式 extension が管理する。`.cursor/mcp.json` や `.pi/mcp.json` へのコピー・symlink、`settings.json` の書き換えは行わず、ACP worker にはこの設定を渡さない。MCP server tool は公式名 `mcp__<server>__<tool>`（長すぎる・衝突する場合は Pi の hash suffix）で公開される。resources がある場合は公式の `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` が提供される。`codemode` / `tool_search` の exposure は公式 extension の設定に従う。
 
-Pi backend は `@earendil-works/pi-coding-agent@1.6.1` の公式 MCP extension を使う。接続できない server があっても、server 名と理由を含む warning を出して起動・send を続ける。接続できない server の tool は利用できない。warning は Pi が接続試行の結果を通知した時点で記録される。一方、未定義の選択名、未定義の環境変数、未対応の SSE など、Pi に渡す前の設定エラーは起動を止める。セッション生成時には、初回 prompt に tool を揃えるため最大2秒登録を観測する。MCP 未設定時は extension に空の解決結果を渡し、conductor は harness tools と local extension tools だけで起動する。
+Pi backend は `@earendil-works/pi-coding-agent@1.11.0` の公式 MCP extension を使う。接続できない server があっても、server 名と理由を含む warning を出して起動・send を続ける。接続できない server の tool は利用できない。warning は Pi が接続試行の結果を通知した時点で記録される。一方、未定義の選択名、未定義の環境変数、未対応の SSE など、Pi に渡す前の設定エラーは起動を止める。セッション生成時には、初回 prompt に tool を揃えるため最大2秒登録を観測する。MCP 未設定時は extension に空の解決結果を渡し、conductor は harness tools と local extension tools だけで起動する。
 
 JSON が不正、または `mcpServers` / サーバー定義の形式が不正な場合は、そのファイルを `[mcp]` 警告とともにスキップする。もう一方の層が有効ならそちらは引き続き読み込み、両方をスキップした場合は MCP なしで起動する。MCP のホットリロードは行いません。実行中の session の設定を変更した場合、再開時は現在 clone の MCP config で復元を試み、backend が復元できない場合はその失敗を通知します。
 

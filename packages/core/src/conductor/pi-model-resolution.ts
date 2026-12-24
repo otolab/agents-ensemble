@@ -7,7 +7,7 @@ import type { ModelTokenRates } from '../usage/types.js';
 /**
  * Unified Pi model / model-store resolution for Ensemble.
  *
- * The resolution core is Pi 1.6.1's own `ModelRuntime.create`, so the
+ * The resolution core is Pi 1.11.0's own `ModelRuntime.create`, so the
  * precedence below is Pi's behavior rather than a re-implementation.
  * When upgrading the Pi version, re-verify these spec points against the
  * new Pi internals (provider-composer / remote catalog provider):
