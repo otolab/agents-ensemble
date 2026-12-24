@@ -60,6 +60,9 @@ describe('ensemble --config の位置解釈（CLI パース層）', () => {
     expect(result.stdout).toContain('profiles: []');
   });
 
+  // クリーン環境では代替 config に認証・モデル情報が無いため doctor check 自体は
+  // exitCode 1（fail チェックあり）になりうる。ここで固定するのは終了コードではなく
+  // 「代替 config が解決されたこと」なので、出力内容で判定し、終了コードは 0/1 の範囲で受ける。
   it('ensemble 側ではトップレベル形と従来形の両方で代替 config が解決される', () => {
     for (const args of [
       ['--config', altConfig, 'doctor', 'check', '--json'],
@@ -67,7 +70,8 @@ describe('ensemble --config の位置解釈（CLI パース層）', () => {
       ['doctor', '--config', altConfig, 'check', '--json'],
     ]) {
       const result = run(...args);
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("unknown option '--config'");
+      expect([0, 1]).toContain(result.status);
       expect(result.stdout).toContain('"projectConfigEnabled": false');
     }
   });
@@ -88,7 +92,8 @@ describe('ensemble --config の位置解釈（CLI パース層）', () => {
         otherAlt,
         '--json',
       );
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("unknown option '--config'");
+      expect([0, 1]).toContain(result.status);
       expect(result.stdout).toContain('"projectConfigEnabled": true');
     });
   });
