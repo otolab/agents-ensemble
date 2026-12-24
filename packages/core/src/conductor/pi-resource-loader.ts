@@ -961,7 +961,7 @@ function substitutePromptArguments(content: string, args: string[]): string {
   );
 }
 
-function stripJsonComments(source: string): string {
+export function stripJsonComments(source: string): string {
   let output = '';
   let inString = false;
   let escaped = false;

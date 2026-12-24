@@ -16,11 +16,13 @@ TTY で初回設定するときは、まず次を実行します。
 ensemble setup
 ```
 
-backend は Pi（OpenAI）または Cursor から選びます。Pi を選ぶと `openai` / `gpt-6.1-sol` を user Pi settings に保存し、OpenAI の OAuth または API key を選べます。Cursor を選ぶと既存の Cursor SDK login に進みます。認証は既存の `ensemble auth login` と同じ core login に委譲します。API key は入力中に表示されず、POSIX では Pi の user `auth.json` を mode `0600` で保存します。Windows の ACL については[保存先の保護](#保存先の保護)を確認してください。OAuth の URL や device code は stderr に表示します。
+backend は Pi または Cursor から選びます。Pi の候補は store の provider と、足りない Pi 組み込み provider の和集合です。OAuth 対応に限りません。独自 provider も宣言できます。API key は入力中に表示されず user `auth.json` に保存されます。OAuth は既存の `ensemble auth login --provider <id>` を案内します。command は user `settings.json` に登録し、登録時には実行しません。Cursor は既存の Cursor SDK login に進みます。Windows の ACL については[保存先の保護](#保存先の保護)を確認してください。
 
-設定の書き込み先は user 層だけです。`~/.ensemble/config.yaml` の `conductor.backend` と、Pi を選んだ場合の user `pi/settings.json` に provider / model を保存します。project config、project Pi resource、既存の `conductor.model` は変更しません。project config や選択中 profile が backend を指定している場合はその値が優先されます。Pi の project `settings.json` に provider / model がある場合も user settings より優先されます。setup は検出した競合を表示します。
+設定の書き込み先は user 層だけです。setup は `~/.ensemble/config.yaml` の `conductor.backend` を更新し、既定モデルを選択しません。`ensemble models select <provider>/<model>` で選択してください。project config、project Pi resource、既存の `conductor.model` は変更しません。project config や選択中 profile が backend を指定している場合はその値が優先されます。Pi の project `settings.json` に provider / model がある場合も user settings より優先されます。
 
-config や profile に明示的な指定がなければ、Pi conductor が使われます。Pi の `settings.json` に既定 provider / model が必要です。clone 後は `ensemble setup` を実行すると backend、Pi model、認証をまとめて用意できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile に `conductor.backend: cursor` を設定してください。
+setup と models の保存先は user config に基づく Pi root です。一方、通常の実行と既存の `auth login` は project config や profile を含む実効 `conductor.pi.agentDir` を使います。異なる場合、setup は警告します。特に OAuth の案内に従う際は `auth login` の保存先が setup の Pi root と同じか確認してください。
+
+config や profile に明示的な指定がなければ、Pi conductor が使われます。clone 後は `ensemble setup` で backend と認証を用意し、`ensemble models select <provider>/<model>` で既定モデルを設定します。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile に `conductor.backend: cursor` を設定してください。
 
 `ensemble setup` は TTY 専用です。CI / headless 環境では対話 login を実行せず、user 設定と認証情報を手動で用意してください。Pi OAuth はサーバー上でブラウザを自動起動しなくても進められます。SSH / tmux では、表示された URL を手元のブラウザで開くか、device code を別端末で入力してください。
 
@@ -94,7 +96,7 @@ conductor:
 
 Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`extensions/`、`skills/`、`prompts/`、`themes/` を user → project の順で読みます。project の設定が同じ provider/resource を上書きします。headless conductor の対応範囲は [config.md の Pi resource root](config.md#pi-resource-root) を参照してください。
 
-モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。Ensembleはstoreの鮮度確認も更新も行わず、置かれているものを読むだけです。ファイルが無い、または壊れている場合も、読み込みは止まりません。
+モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。store は通常の Pi refresh（`models sync` を含む）で自動更新され得ます。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。setup での command 登録時と provider 候補表示時も command は実行されません。
 
 同じ provider・モデルIDが複数層にある場合は項目単位でマージします。上の層に書かれた項目だけが上書きされ、書かれていない項目は下の層から引き継がれます。ある層にだけあるモデルも残るため、実効カタログは各層の和集合です。store側のモデルを手書きで消す（非表示にする）手段はありません。以前の設定では、project の `models` 配列があるとuser側のモデル一覧が丸ごと隠れていましたが、この挙動は変わります。一覧を絞りたい場合は、上の層でモデルを消すのではなく、使わないモデルを選ばない設定にしてください。
 
@@ -110,7 +112,15 @@ profile の `conductor.piSkills`（省略時は有効）が `true` のとき、c
 
 ### 2. provider と model を選ぶ
 
-通常は Pi の resource root のどちらかに `settings.json` を置き、provider と model を指定します。`conductor.model` または `ensemble issue --model` で provider/model を明示する場合は、model 選択だけのために `settings.json` を置く必要はありません。
+```bash
+ensemble models select <provider>/<model>
+ensemble models remove <model-id> --provider <provider>
+ensemble models sync --provider <provider>
+```
+
+`select` は user settings に既定を保存し、model ID 内の `/` も保持します。project の既定値は消さず、優先される場合があります。`remove` は user `models.json` の個別モデル定義のみを削除し、provider 宣言や store、project の定義は削除しません。
+
+手動の場合は Pi の resource root のどちらかに `settings.json` を置き、provider と model を指定します。`conductor.model` または `ensemble issue --model` で provider/model を明示する場合は、model 選択だけのために `settings.json` を置く必要はありません。
 
 ```json
 {
@@ -131,7 +141,7 @@ ensemble auth login --provider <provider-id>
 
 #### 独自 provider を `ensemble setup` で宣言する
 
-Pi 標準の provider 一覧に無い provider は、`ensemble setup` で Pi backend を選んだ際に「独自 provider を宣言してログイン」を選ぶことで宣言できます。provider ID と通信プロトコルタイプ（`api`。Pi の既知の protocol 一覧から選ぶか、自由入力できます）を聞かれ、宣言は user 層の `models.json`（既定は `~/.ensemble/pi/models.json`）の `providers.<id>` に `api` と任意の `baseUrl` / `name` として追記されます。既存の手書き entry は上書きされません（欠けている項目だけが埋められます）。宣言後、続けて API key login が行われ、credential は user `auth.json` の provider entry に保存されます。model 定義は宣言しません。model がある provider は手書きの `models.json` で定義してください。宣言した provider は Pi runtime の provider 一覧にも現れますが、`api` の候補は model の無い宣言からは導出されません。
+`ensemble setup` の「独自 provider を宣言」では、ID、通信プロトコル `api`、任意の `baseUrl` / `name` を user `models.json` に保存します。store に同名がある場合は宣言できません。既存の手書き entry は上書きせず欠けた項目だけを補います。API 候補は Pi の登録済み API から提案しますが完全な一覧ではなく、自由入力もできます。model は宣言しません。
 
 ### 3. 認証を取得する
 
@@ -259,20 +269,17 @@ ensemble models diff --provider litellm
 # API にある ID を明示して user models.json に追加
 ensemble models add gpt-6-luna gpt-6-sol --provider litellm
 
-# project models.json に追加
-ensemble models add gpt-6-luna --provider litellm --target project
-
 # 同じ比較結果を機械処理する
 ensemble models diff --provider litellm --json
 ```
 
-`add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は省略時 user で、project へ書く場合は `--target project` を指定します。project は `conductor.pi.projectDir`（既定 `<repoRoot>/.ensemble/pi`）、user は `conductor.pi.agentDir`（既定 `~/.ensemble/pi`）にある `models.json` です。
+`add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は user の `models.json` だけです。既存 project `models.json` は引き続き読み込みますが、models コマンドは書き換えません。
 
 既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。別の層に同じモデルがあり、そちらに明示値があっても、その値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
 
 LiteLLM の `supported_reasoning_efforts: null` または省略は不明として map を作らず、既存の手編集値も残します。`[]` は既知の空集合なので `thinkingLevelMap` の全 level を `null` にしますが、それだけでは `reasoning: false` を設定しません。`supports_reasoning: false` は schema default と明示値を response 上で区別できないため、否定の根拠に使いません。`supports_reasoning: true` は `reasoning: true` に反映し、effort list が不明なら既存の level map は保持します。
 
-`models add` と非推奨の `models sync` が同期する field は次のとおりです。実装では endpoint と provider ごとに source を登録し、Pi field・追加時の扱い・refresh 対象を一つの field registry で管理します。
+`models add` が同期する field は次のとおりです。実装では endpoint と provider ごとに source を登録し、Pi field・追加時の扱い・refresh 対象を一つの field registry で管理します。
 
 | provider / source | API field | Pi `models.json` | 扱い |
 |---|---|---|---|
@@ -304,7 +311,7 @@ LiteLLM v1.108.3 では、`/v1/models` は caller の key/team alias に応じ�
 
 `model_group` と `/v1/models` の `id` を結合しても、`/v1/models` にないgroupは追加しません。必要なreasoning fieldが `/model_group/info` にあるため、Codex 専用catalogを読む必要はありません。
 
-`models add` / `models sync` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。追加 endpoint の取得失敗・不正な response は warning に記録し、`/v1/models` の有効な出力上限を含む追加処理を続けます。この場合 group 由来の metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
+`models add` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。追加 endpoint の取得失敗・不正な response は warning に記録し、`/v1/models` の有効な出力上限を含む追加処理を続けます。この場合 group 由来の metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
 
 `litellm-local` など別名の provider でも `/v1/models` に出力上限があれば取り込みます。ただし provider 名や URL から LiteLLM と推定して補助 endpoint を呼ぶことはありません。別名で `/model_group/info` にしか値がない場合は自動取得できないため、必要なら `models.json` に手動で設定してください。
 
@@ -321,29 +328,11 @@ LiteLLM の `supported_reasoning_efforts` は Pi の `thinkingLevelMap` に同�
 
 Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https://github.com/yetone/magpie/blob/main/docs/integrating.md)、[`GET /v1/models` route](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L914-L916)、[row の metadata fields](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1263-L1284)、[response envelope](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1645-L1649)、[reasoning catalog test](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway_test.go#L987-L1065)で確認できます。reasoning field を返さない provider でも、ID と、取得できた token 上限は同期します。
 
-従来の `models sync` は非推奨ですが、互換性のため少なくとも 1 リリースは利用できます。比較には `models diff`、追加には `models add` を使ってください。複数 ID を追加する `sync --add first --add second` は `add first second` に移行できます。どちらも全 ID を検証してから書き込み、書込先の省略時は user です。
-
-機械処理で `sync --json` から `diff --json` に移行する場合は、コマンドだけでなく出力の読み取り方も変更してください。
-
-| フィールド | `sync --json` | `diff --json` |
-|---|---|---|
-| `provider` | provider ID の文字列 | 同じ |
-| `apiOnly` | `{ id, maxInputTokens?, maxOutputTokens?, reasoning?, thinkingLevelMap? }` の配列 | ID の文字列配列 |
-| `jsonOnly` / `shared` | ID の文字列配列 | 同じ |
-| `added` / `skipped` | 追加・スキップした ID の文字列配列 | なし |
-| `refreshed` | metadata を更新した ID の文字列配列 | なし |
-| `metadataWarnings` | 補助 metadata endpoint が使えなかった場合のみ | なし |
-| `targetPath` | 追加して書き込んだ場合のみ、書込先の文字列 | なし |
-
-例えば `sync` の `.apiOnly[].id` は、`diff` では `.apiOnly[]` です。`maxInputTokens` は API の `max_input_tokens` が正の安全な整数の場合に `sync` の `apiOnly` に含まれますが、`diff` には含まれません。互換形やこの値が必要なスクリプトは、非推奨期間中は引き続き `sync --json` を使えます。非推奨警告は stderr に出力されます。追加結果を取得する場合は `add --json` の `added` / `skipped`、`--refresh-metadata` による更新結果がある場合は `refreshed`、書込み時のみ含まれる `targetPath` を利用してください。
-
-`sync --add ... --json` の `apiOnly` / `jsonOnly` / `shared` は、**追加前**の models.json と API を比較した結果です。`added` / `skipped` はその比較後に行う追加の結果です。新コマンドで追加前の差分が必要な場合は、`diff --json` を `add` より先に実行してください。追加後に `diff` を実行すると、追加された ID は通常 `apiOnly` から `shared` に移るため、旧 `sync` が返した比較結果とは異なります。
-
-ただし `diff` と `add` は別々に catalog を取得するため、間に catalog や models.json が変わることがあります。旧 `sync` の一度の取得・比較・追加と同じ snapshot になる保証はありません。旧 JSON をそのまま必要とする場合は、非推奨期間中の `sync --add ... --json` を使ってください。
+`models sync` は Pi の user store の手動 refresh トリガーです。従来の比較・追加操作とは意味が変わり、旧 `--add` / `--target` と旧 JSON 形式は使えません。比較には `models diff`、追加には `models add` を使ってください。sync は通常の Pi refresh 経路を使うため、settings の API key / command 認証を含め、Pi による通信・認証確認・OAuth 更新や command 実行を伴う場合があり、部分失敗と空 store を表示します。背景 refresh との競合を排除せず、その場合は次回以降の refresh で更新され得ます。したがって sync は即時完了や対象 provider への限定完了を保証しません。store は取得済み情報の cache であり、完全な provider カタログではありません。
 
 user の `models.json` に追加したモデルは、project の同じ provider に `models` 配列があっても隠れません。モデルはID単位でマージされるため、user側の追加はそのまま実効カタログに残ります。逆に、project側でuserのモデルを一覧から外すこともできなくなります。以前はprojectの `models` 配列がuserの一覧を置き換えていましたが、現在は和集合として残ります。
 
-これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / 旧 `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
+これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
 
 API が正の安全な整数の `max_input_tokens` / `max_output_tokens` を返す場合は、それぞれ新規 Pi model の `contextWindow` / `maxTokens` に設定します。小数表記でも整数値であれば受け入れます。不正または欠落した値は省略され、Pi の既定値が使われます。ただし custom model のセッション範囲抽出では、既定値ではなく両上限の明示設定が必要です。
 

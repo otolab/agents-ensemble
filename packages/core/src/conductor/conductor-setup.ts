@@ -35,6 +35,10 @@ export interface WriteConductorSetupOptions {
   env?: NodeJS.ProcessEnv;
   /** Effective project Pi root; setup also protects the project .ensemble directory. */
   readonlyProjectPiDir?: string;
+  /** Setup delegates model defaults to `models select`. */
+  savePiDefaults?: boolean;
+  /** Reject a changed user root after setup has already prepared it. */
+  expectedPiAgentDir?: string;
 }
 
 export interface ConductorSetupFiles {
@@ -46,6 +50,33 @@ export interface ConductorSetupFiles {
     provider: string;
     modelId?: string;
   };
+}
+
+/** Resolve setup's user config and Pi roots without writing any files. */
+type ResolveSetupRootsOptions = Pick<WriteConductorSetupOptions, 'repoRoot' | 'userEnsembleRoot' | 'home' | 'env' | 'readonlyProjectPiDir'>;
+
+export async function resolveConductorSetupRoots(options: ResolveSetupRootsOptions) {
+  const { configPath, roots } = await readConductorSetupRoots(options);
+  const projectRoots = await getProjectWriteBoundaryPaths(resolve(options.repoRoot), [roots.projectDir, ...(options.readonlyProjectPiDir ? [options.readonlyProjectPiDir] : [])]);
+  for (const path of [roots.agentDir, ...['models.json', 'models-store.json', 'auth.json', 'settings.json'].map((file) => join(roots.agentDir, file))]) {
+    if (await isPathWithinAnyRoot(path, projectRoots)) throw new Error('User Pi resource resolves inside a project-owned resource.');
+  }
+  return { configPath, roots };
+}
+
+async function readConductorSetupRoots(options: ResolveSetupRootsOptions) {
+  const repoRoot = resolve(options.repoRoot);
+  const userRoot = resolveUserEnsembleRoot({ userEnsembleRoot: options.userEnsembleRoot, home: options.home });
+  const configPath = join(userRoot, ENSEMBLE_CONFIG_FILE);
+  const defaultProject = resolvePiResourceRoots({ cwd: repoRoot, env: options.env, home: options.home }).projectDir;
+  const initialBoundaries = await getProjectWriteBoundaryPaths(repoRoot, [defaultProject, ...(options.readonlyProjectPiDir ? [options.readonlyProjectPiDir] : [])]);
+  if (await isPathWithinAnyRoot(configPath, [repoRoot, ...initialBoundaries])) {
+    throw new Error('User config resolves inside the project repository or aliases a project-owned symlink target; setup did not write project config.');
+  }
+  const { document, value } = await readYamlDocument(configPath);
+  const userConfig = parseEnsembleConfig(value);
+  const roots = resolvePiResourceRoots({ cwd: repoRoot, pi: userConfig.conductor?.pi, env: options.env, home: options.home });
+  return { configPath, document, roots };
 }
 
 /**
@@ -110,15 +141,10 @@ export async function writeConductorSetupFiles(
   };
   await assertConfigPathSafe(initialProjectPiDirs);
 
-  const { document: configDocument, value: userConfigValue } =
-    await readYamlDocument(configPath);
-  const userConfig = parseEnsembleConfig(userConfigValue);
-  const roots = resolvePiResourceRoots({
-    cwd: repoRoot,
-    pi: userConfig.conductor?.pi,
-    ...(options.env ? { env: options.env } : {}),
-    ...(options.home ? { home: options.home } : {}),
-  });
+  const { document: configDocument, roots } = await readConductorSetupRoots(options);
+  if (options.expectedPiAgentDir && resolve(options.expectedPiAgentDir) !== resolve(roots.agentDir)) {
+    throw new Error('User Pi root changed during setup; retry without changing the configuration.');
+  }
   const readonlyProjectPiDir = options.readonlyProjectPiDir ?? roots.projectDir;
   const projectPiDirs = [
     roots.projectDir,
@@ -145,7 +171,7 @@ export async function writeConductorSetupFiles(
   // file is then replaced atomically with private permissions.
   const configContents = ensureTrailingNewline(configDocument.toString());
 
-  if (piFiles) {
+  if (piFiles && options.savePiDefaults !== false) {
     const userPiFiles = piFiles;
     await assertPiAgentDirSafe(userPiFiles.agentDir, projectPiDirs);
     await mkdir(userPiFiles.agentDir, { recursive: true, mode: 0o700 });

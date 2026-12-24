@@ -77,16 +77,16 @@ ensemble --help
 
 ## Conductor backend の選択
 
-既定の backend は Pi です。clone 後、TTY で `ensemble setup` を実行すると conductor の backend、Pi の既定 model、認証をまとめて設定できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
+既定の backend は Pi です。TTY の `ensemble setup` で backend と認証を用意し、`ensemble models select <provider>/<model>` で既定モデルを選択できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
 
 ```yaml
 conductor:
   backend: cursor
 ```
 
-Pi backend の初回セットアップ、resource root、provider 認証、`ensemble auth` / `ensemble models list` / `ensemble models show`、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。Pi の model catalog を扱う `models remote` / `diff` / `add` と旧 `sync` からの移行も同ガイドを参照してください。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
+Pi backend の初回セットアップ、resource root、provider 認証、モデル管理、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。`models sync` は Pi store の明示更新で、以前の比較・追加操作ではありません。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
 
-clone したら、推奨初回導線として TTY で `ensemble setup` を実行します。Pi（OpenAI）または Cursor を選び、Pi では OAuth / API key も選べます。Pi 標準 provider ではなく独自 provider を宣言して API key でログインする流れも `ensemble setup` から選べます（宣言は user `models.json` へ追記され、既存の手書き entry は上書きされません）。Pi を選んだ場合、`conductor.model: default` は user Pi settings に保存した provider / model を使います。設定と認証は user 層に保存し、既存 project config・project Pi resource・profile の値は変更しません。user の保存先が project `.ensemble` / Pi resource と重なる場合や、project の symlink から path として辿れる保存先と重なる場合は書き込みを中止します。project/profile が backend を指定している場合は user 設定より優先されます。setup を使わず Pi settings に model がなく、明示 model もない場合は起動前に設定エラーになります。CI / headless では user config・Pi settings・認証情報を手動で用意できます。API key は `ensemble auth login --api-key-stdin` から user 層に保存できます。OAuth と TTY prompt には TTY が必要です。手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
+clone 後、TTY で `ensemble setup` を実行します。Pi では store と組み込み候補から provider を選ぶか、独自 provider を宣言できます。API key は user `auth.json`、command は user `settings.json` に登録し、OAuth は既存 `auth login --provider` を案内します。setup は既定モデルを選びません。`ensemble models select <provider>/<model>` を使ってください。設定と認証は user 層に保存し、既存 project 設定は変更しません。project/profile 設定は user 設定より優先される場合があります。CI / headless では設定と認証を手動で用意できます。
 
 Pi の認証 CLI は backend に分岐します。Cursor は Cursor SDK のログイン、Pi は provider 単位のログインです。Pi OAuth は SSH / tmux の TTY から進められ、URL は OSC 8 非対応端末でもコピーできる形で表示します。貼り付ける authorization code は入力中に表示しません。TTY の動作、OAuth の stderr 出力、project OAuth の制約、認証優先順、復旧手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
 
@@ -154,7 +154,7 @@ dispatch hold が続く間、harness は既定 **30 分ごと**に、held buffer
 
 | 対象 | 準備 |
 |------|------|
-| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`（TTY で Pi/OpenAI または Cursor を選択。Pi では OAuth / API key も選択） |
+| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`、続けて `ensemble models select <provider>/<model>` |
 | worker（既定の Cursor ACP） | `agent login` |
 | worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.6.1 |
 | worker（Pi builtin） | `acp.defaultPreset: pi` と `acp.pi.runtime: builtin` を設定。Pi CLI の追加 install は不要。provider credential は Pi user config または provider 環境変数で用意。`ensemble auth login --provider <id>` を使う場合は、選択中の conductor backend / profile も Pi にする |
