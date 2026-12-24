@@ -565,9 +565,25 @@ export async function syncPiModelsStore(options: PiResourceLoaderOptions & { pro
     const runtime = await ModelRuntime.create({ authPath, modelsPath, modelsStorePath: storePath, allowModelNetwork: true, refreshOnCreate: false });
     if (runtime.getError()) throw new Error('Could not load Pi models.json for store refresh.');
     if (options.provider && !runtime.getProvider(options.provider)) throw new Error(`Unknown Pi provider: ${options.provider}`);
+    const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
     const network = process.env.PI_OFFLINE === undefined;
-    const result = await runtime.refresh({ ...(options.provider ? { providers: [options.provider] } : {}), allowNetwork: network, force: true });
-    await runtime.settleCredentialWrites();
+    let result;
+    try {
+      await applyPiRuntimeAuthOverrides(runtime, resources, options.env ?? process.env);
+      for (const provider of options.provider ? [options.provider] : runtime.getProviders().map((entry) => entry.id)) {
+        await preparePiConductorCommandAuthForRequest({ modelRuntime: runtime, resources, provider, env: options.env });
+        if (hasPiConductorCommandCredential(resources, provider, options.env ?? process.env)) {
+          try {
+            if (!await runtime.getAuth(provider)) throw formatPiCommandResolutionError();
+          } catch {
+            throw formatPiCommandResolutionError();
+          }
+        }
+      }
+      result = await runtime.refresh({ ...(options.provider ? { providers: [options.provider] } : {}), allowNetwork: network, force: true });
+    } finally {
+      await runtime.settleCredentialWrites();
+    }
     const raw = await readFile(storePath, 'utf8');
     validatePiModelsStore(raw, storePath);
     const after = JSON.parse(raw) as Record<string, { models: unknown[] }>;
@@ -1913,7 +1929,6 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  const roots = resolvePiResourceRoots(options);
   const runtime = await ModelRuntime.create({
     authPath,
     // The ensemble resource loader has already merged user and project models.
@@ -1938,34 +1953,41 @@ async function createPiModelRuntime(
       }
     }
 
-    const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
-    if (isRecord(apiKeys)) {
-      for (const [provider, value] of Object.entries(apiKeys)) {
-        if (typeof value !== 'string') continue;
-        const key = expandEnvReference(value, env);
-        if (key !== undefined && !isPiCommandConfigValue(key)) {
-          await runtime.setRuntimeApiKey(provider, key);
-        }
-      }
-    }
-
-    // Runtime overrides have the same project-over-settings precedence as
-    // resolvePiConductorApiKey, including when authHeader is not enabled.
-    if (roots.agentDir !== roots.projectDir) {
-      for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
-        if (isPiOAuthAuthEntry(entry)) continue;
-        const key = resolvePiAuthEntry(entry, env);
-        if (key !== undefined && !isPiCommandConfigValue(key)) {
-          await runtime.setRuntimeApiKey(provider, key);
-        }
-      }
-    }
+    await applyPiRuntimeAuthOverrides(runtime, resources, env);
 
     await runtime.refresh({ allowNetwork: false });
     return runtime;
   } catch (error) {
     await runtime.settleCredentialWrites();
     throw error;
+  }
+}
+
+/** Apply the same non-command settings and project-auth overrides to either runtime. */
+async function applyPiRuntimeAuthOverrides(
+  runtime: ModelRuntime,
+  resources: Pick<PiResources, 'roots' | 'settings' | 'authLayers'>,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
+  if (isRecord(apiKeys)) {
+    for (const [provider, value] of Object.entries(apiKeys)) {
+      if (typeof value !== 'string') continue;
+      const key = expandEnvReference(value, env);
+      if (key !== undefined && !isPiCommandConfigValue(key)) {
+        await runtime.setRuntimeApiKey(provider, key);
+      }
+    }
+  }
+  // Project auth overrides settings, as in normal conductor execution.
+  if (resources.roots.agentDir !== resources.roots.projectDir) {
+    for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
+      if (isPiOAuthAuthEntry(entry)) continue;
+      const key = resolvePiAuthEntry(entry, env);
+      if (key !== undefined && !isPiCommandConfigValue(key)) {
+        await runtime.setRuntimeApiKey(provider, key);
+      }
+    }
   }
 }
 

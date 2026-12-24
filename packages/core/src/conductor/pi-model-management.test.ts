@@ -2,7 +2,7 @@ import { link, mkdir, mkdtemp, readFile, symlink, unlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPiConductorAuthContext, ensurePiModelsStore, removePiUserModel, selectPiUserModel, syncPiModelsStore, updatePiUserModelDocument } from './conductor-pi-auth.js';
+import { createPiConductorAuthContext, ensurePiModelsStore, listPiSetupProviders, removePiUserModel, selectPiUserModel, setPiConductorCommandAuth, syncPiModelsStore, updatePiUserModelDocument } from './conductor-pi-auth.js';
 import { loadPiModelResources, loadPiResources } from './pi-resource-loader.js';
 import { resolvePiModelConfigFromResources, resolvePiModelSelection } from './pi-conductor-agent.js';
 import { resolveConductorModelId } from './resolve-conductor-model-id.js';
@@ -88,6 +88,45 @@ describe('Pi user model management', () => {
     expect(error.message).toContain('Could not load Pi models.json');
     expect(error.message).not.toContain('fake-secret');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('runs a settings command only for explicit sync and refreshes the store', async () => {
+    const f = await fixture();
+    const marker = join(f.root, 'command-ran');
+    const command = `!printf x >> '${marker}'; printf synthetic-key`;
+    const fetch = vi.fn(async () => Response.json([{ id: 'synthetic-model', api: 'openai-responses' }], { headers: { 'last-modified': 'Wed, 01 Jan 2099 00:00:00 GMT' } }));
+    vi.stubGlobal('fetch', fetch);
+    await setPiConductorCommandAuth({ ...f, provider: 'openai', command });
+    await ensurePiModelsStore(f);
+    await listPiSetupProviders(f);
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fetch).not.toHaveBeenCalled();
+    const result = await syncPiModelsStore({ ...f, provider: 'openai' });
+    expect(result.errors).toEqual([]);
+    expect(await readFile(marker, 'utf8')).not.toHaveLength(0);
+    expect(fetch).toHaveBeenCalled();
+    const store = JSON.parse(await readFile(join(f.pi.agentDir, 'models-store.json'), 'utf8'));
+    expect(store.openai.models.some((model: { id: string }) => model.id === 'synthetic-model')).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('synthetic-key');
+  });
+
+  it('uses a static settings key during a mocked sync', async () => {
+    const f = await fixture();
+    await writeFile(join(f.pi.agentDir, 'settings.json'), JSON.stringify({ apiKeys: { openai: 'synthetic-key' } }));
+    const fetch = vi.fn(async () => Response.json([{ id: 'synthetic-model', api: 'openai-responses' }]));
+    vi.stubGlobal('fetch', fetch);
+    const result = await syncPiModelsStore({ ...f, provider: 'openai' });
+    expect(result.errors).toEqual([]);
+    expect(fetch).toHaveBeenCalled();
+    expect(JSON.parse(await readFile(join(f.pi.agentDir, 'models-store.json'), 'utf8')).openai.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'synthetic-model' })]));
+    expect(JSON.stringify(result)).not.toContain('synthetic-key');
+  });
+
+  it('does not report a failed settings command as successful', async () => {
+    const f = await fixture();
+    await setPiConductorCommandAuth({ ...f, provider: 'openai', command: '!exit 1' });
+    vi.stubGlobal('fetch', vi.fn(() => { throw new Error('network forbidden'); }));
+    await expect(syncPiModelsStore({ ...f, provider: 'openai' })).rejects.toThrow('failed to resolve API key');
   });
 
   it('syncs only through mocked network and reports errors and empty cache', async () => {

@@ -96,7 +96,7 @@ conductor:
 
 Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`extensions/`、`skills/`、`prompts/`、`themes/` を user → project の順で読みます。project の設定が同じ provider/resource を上書きします。headless conductor の対応範囲は [config.md の Pi resource root](config.md#pi-resource-root) を参照してください。
 
-モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。
+モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。store は通常の Pi refresh（`models sync` を含む）で自動更新され得ます。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。setup での command 登録時と provider 候補表示時も command は実行されません。
 
 同じ provider・モデルIDが複数層にある場合は項目単位でマージします。上の層に書かれた項目だけが上書きされ、書かれていない項目は下の層から引き継がれます。ある層にだけあるモデルも残るため、実効カタログは各層の和集合です。store側のモデルを手書きで消す（非表示にする）手段はありません。以前の設定では、project の `models` 配列があるとuser側のモデル一覧が丸ごと隠れていましたが、この挙動は変わります。一覧を絞りたい場合は、上の層でモデルを消すのではなく、使わないモデルを選ばない設定にしてください。
 
@@ -328,7 +328,7 @@ LiteLLM の `supported_reasoning_efforts` は Pi の `thinkingLevelMap` に同�
 
 Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https://github.com/yetone/magpie/blob/main/docs/integrating.md)、[`GET /v1/models` route](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L914-L916)、[row の metadata fields](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1263-L1284)、[response envelope](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1645-L1649)、[reasoning catalog test](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway_test.go#L987-L1065)で確認できます。reasoning field を返さない provider でも、ID と、取得できた token 上限は同期します。
 
-`models sync` は Pi の user store を明示的に更新します。従来の比較・追加操作とは意味が変わり、旧 `--add` / `--target` と旧 JSON 形式は使えません。比較には `models diff`、追加には `models add` を使ってください。sync は Pi による通信・認証確認や OAuth 更新を伴う場合があり、部分失敗と空 store を表示します。store は取得済み情報の cache であり、完全な provider カタログではありません。
+`models sync` は Pi の user store の手動 refresh トリガーです。従来の比較・追加操作とは意味が変わり、旧 `--add` / `--target` と旧 JSON 形式は使えません。比較には `models diff`、追加には `models add` を使ってください。sync は通常の Pi refresh 経路を使うため、settings の API key / command 認証を含め、Pi による通信・認証確認・OAuth 更新や command 実行を伴う場合があり、部分失敗と空 store を表示します。背景 refresh との競合を排除せず、その場合は次回以降の refresh で更新され得ます。したがって sync は即時完了や対象 provider への限定完了を保証しません。store は取得済み情報の cache であり、完全な provider カタログではありません。
 
 user の `models.json` に追加したモデルは、project の同じ provider に `models` 配列があっても隠れません。モデルはID単位でマージされるため、user側の追加はそのまま実効カタログに残ります。逆に、project側でuserのモデルを一覧から外すこともできなくなります。以前はprojectの `models` 配列がuserの一覧を置き換えていましたが、現在は和集合として残ります。
 
