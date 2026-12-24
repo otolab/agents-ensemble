@@ -37,7 +37,8 @@ function projectConfigPath(repoRoot: string): string {
   return resolve(repoRoot, ENSEMBLE_DIR, ENSEMBLE_CONFIG_FILE);
 }
 
-function resolveConfigPath(path: string): string {
+/** `--config` のパスを `~` 展開と絶対パス解決して返す。 */
+export function resolveEnsembleConfigPath(path: string): string {
   const expanded =
     path === '~'
       ? homedir()
@@ -131,7 +132,7 @@ export async function loadEnsembleConfig(
 
   const explicitPath =
     options.configPath !== undefined
-      ? resolveConfigPath(options.configPath)
+      ? resolveEnsembleConfigPath(options.configPath)
       : undefined;
   const selectedUserPath = explicitPath ?? userConfigPath(options);
   const userRaw = await readConfigYaml(selectedUserPath);

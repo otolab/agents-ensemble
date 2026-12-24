@@ -29,6 +29,11 @@ type SetupAuthMethod = 'api_key' | 'oauth' | 'command';
 
 export interface SetupCommandOptions {
   repoRoot?: string;
+  /**
+   * 読取専用の代替 ensemble config パス。backend 等の読取・解決文脈にだけ効き、
+   * setup の書込先は標準 user config のまま。
+   */
+  configPath?: string;
   input?: Readable & { isTTY?: boolean };
   promptOutput?: Writable;
   stdout?: Writable;
@@ -87,9 +92,21 @@ export async function runSetupCommand(
   let userAgentDir: string | undefined;
   let command: string | undefined;
   if (backend === 'pi') {
-    const context = await resolveContext({ repoRoot, backend: 'pi' });
+    const context = await resolveContext({
+      repoRoot,
+      backend: 'pi',
+      ...(options.configPath !== undefined
+        ? { configPath: options.configPath }
+        : {}),
+    });
     protectedProjectPiDir = context.auth.pi?.pi?.projectDir;
-    const { roots } = await resolveConductorSetupRoots({ repoRoot, readonlyProjectPiDir: protectedProjectPiDir });
+    const { roots } = await resolveConductorSetupRoots({
+      repoRoot,
+      readonlyProjectPiDir: protectedProjectPiDir,
+      ...(options.configPath !== undefined
+        ? { configPath: options.configPath }
+        : {}),
+    });
     userAgentDir = roots.agentDir;
     const piOptions = { cwd: repoRoot, pi: { agentDir: userAgentDir, projectDir: protectedProjectPiDir ?? roots.projectDir } };
     const providers = await listPiSetupProviders(piOptions);
@@ -131,7 +148,7 @@ export async function runSetupCommand(
   let loginResult: ConductorLoginResult | undefined;
   if (backend === 'cursor' || authMethod === 'api_key') {
     try {
-      loginResult = await login({ repoRoot, backend, ...(files.pi ? { piAgentDir: files.pi.agentDir, provider: files.pi.provider, authMethod: 'api_key' as const } : {}) });
+      loginResult = await login({ repoRoot, backend, ...(options.configPath !== undefined ? { configPath: options.configPath } : {}), ...(files.pi ? { piAgentDir: files.pi.agentDir, provider: files.pi.provider, authMethod: 'api_key' as const } : {}) });
     } catch (error) {
       throw new Error(`設定は保存しましたが、認証に失敗しました。再試行してください: ${errorMessage(error)}`);
     }
@@ -142,7 +159,12 @@ export async function runSetupCommand(
   if (authMethod === 'command') stdout.write('認証 command を登録しました（登録時には実行しません）。\n');
   if (pi) stdout.write('既定モデルは ensemble models select で選択してください。\n');
 
-  const effectiveContext = await resolveContext({ repoRoot });
+  const effectiveContext = await resolveContext({
+    repoRoot,
+    ...(options.configPath !== undefined
+      ? { configPath: options.configPath }
+      : {}),
+  });
   const warnings = await collectSetupWarnings({
     repoRoot,
     backend,

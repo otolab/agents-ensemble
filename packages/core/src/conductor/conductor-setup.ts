@@ -12,7 +12,10 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { isMap, parseDocument } from 'yaml';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
-import { ENSEMBLE_CONFIG_FILE } from '../config/load-ensemble-config.js';
+import {
+  ENSEMBLE_CONFIG_FILE,
+  resolveEnsembleConfigPath,
+} from '../config/load-ensemble-config.js';
 import { parseEnsembleConfig } from '../config/parse-config.js';
 import type { ConductorBackend } from '../config/types.js';
 import {
@@ -53,7 +56,14 @@ export interface ConductorSetupFiles {
 }
 
 /** Resolve setup's user config and Pi roots without writing any files. */
-type ResolveSetupRootsOptions = Pick<WriteConductorSetupOptions, 'repoRoot' | 'userEnsembleRoot' | 'home' | 'env' | 'readonlyProjectPiDir'>;
+type ResolveSetupRootsOptions = Pick<WriteConductorSetupOptions, 'repoRoot' | 'userEnsembleRoot' | 'home' | 'env' | 'readonlyProjectPiDir'> & {
+  /**
+   * 読取専用の代替 ensemble config パス。Pi roots の解決に使う設定の読取先だけを
+   * 変え、書込先（標準 user config）は変えない。`writeConductorSetupFiles` の
+   * 書込先解決には使わない。
+   */
+  configPath?: string;
+};
 
 export async function resolveConductorSetupRoots(options: ResolveSetupRootsOptions) {
   const { configPath, roots } = await readConductorSetupRoots(options);
@@ -73,7 +83,11 @@ async function readConductorSetupRoots(options: ResolveSetupRootsOptions) {
   if (await isPathWithinAnyRoot(configPath, [repoRoot, ...initialBoundaries])) {
     throw new Error('User config resolves inside the project repository or aliases a project-owned symlink target; setup did not write project config.');
   }
-  const { document, value } = await readYamlDocument(configPath);
+  const readPath =
+    options.configPath !== undefined
+      ? resolveEnsembleConfigPath(options.configPath)
+      : configPath;
+  const { document, value } = await readYamlDocument(readPath);
   const userConfig = parseEnsembleConfig(value);
   const roots = resolvePiResourceRoots({ cwd: repoRoot, pi: userConfig.conductor?.pi, env: options.env, home: options.home });
   return { configPath, document, roots };

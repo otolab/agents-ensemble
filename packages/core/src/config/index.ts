@@ -7,6 +7,7 @@ export { deepMerge } from './deep-merge.js';
 export {
   ENSEMBLE_CONFIG_FILE,
   loadEnsembleConfig,
+  resolveEnsembleConfigPath,
 } from './load-ensemble-config.js';
 export type { LoadEnsembleConfigOptions } from './load-ensemble-config.js';
 export {

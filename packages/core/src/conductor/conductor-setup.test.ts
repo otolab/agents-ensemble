@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import {
+  resolveConductorSetupRoots as resolveConductorSetupRootsImpl,
   writeConductorSetupFiles as writeConductorSetupFilesImpl,
   type WriteConductorSetupOptions,
 } from './conductor-setup.js';
@@ -1066,5 +1067,32 @@ describe('writeConductorSetupFiles without a model', () => {
     });
     const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
     expect(settings.defaultModel).toBe('my-model');
+  });
+
+  it('resolves Pi roots from an alternative read-only config without changing the standard write path', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-user-'));
+    const home = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-home-'));
+    const altAgentDir = join(home, 'alt-pi');
+    await writeFile(
+      join(userRoot, 'config.yaml'),
+      `conductor:\n  backend: cursor\n`,
+    );
+    const altConfigPath = join(repoRoot, 'config.personal.yaml');
+    await writeFile(
+      altConfigPath,
+      `conductor:\n  backend: pi\n  pi:\n    agentDir: ${altAgentDir}\n`,
+    );
+
+    const result = await resolveConductorSetupRootsImpl({
+      repoRoot,
+      userEnsembleRoot: userRoot,
+      home,
+      env: { HOME: home, PI_CODING_AGENT_DIR: join(home, '.ensemble', 'pi') },
+      configPath: altConfigPath,
+    });
+
+    expect(result.roots.agentDir).toBe(altAgentDir);
+    expect(result.configPath).toBe(join(userRoot, 'config.yaml'));
   });
 });
