@@ -6,6 +6,7 @@ import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { acquireSessionMigrationReadLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { readWorkspaceAnchor } from '../workspace-run/slug-key.js';
 import { resolveWorkspaceWorktree } from '../workspace-run/workspace-worktree.js';
+import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
@@ -211,6 +212,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
+import { parsePiWorkerModelCostRates } from './pi-worker-model-cost.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
@@ -1384,9 +1386,45 @@ async function runConductorSessionWithStartupGuard(
     });
   }
 
+  // Unit rates for builtin Pi workers, resolved from their Pi models.json.
+  // Only a worker whose applied model the ACP agent acknowledged (builtin Pi
+  // preset) is passed a modelId at record time; other workers get no amount.
+  const piWorkerModelCostCache = new Map<string, import('../usage/types.js').ModelTokenRates | undefined>();
+  const resolvePiWorkerModelCostRates = (modelId: string) => {
+    if (piWorkerModelCostCache.has(modelId)) return piWorkerModelCostCache.get(modelId);
+    let rates: import('../usage/types.js').ModelTokenRates | undefined;
+    const slash = modelId.indexOf('/');
+    if (slash > 0) {
+      const candidates = [
+        ...(piAgentDir ? [resolvePath(piAgentDir, 'models.json')] : []),
+        ...[...workerStorageHomes.values()].map((home) =>
+          resolvePath(home, '.pi', 'agent', 'models.json'),
+        ),
+      ];
+      for (const path of candidates) {
+        try {
+          const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+            providers?: Record<string, {
+              models?: Array<{ id?: unknown; cost?: Record<string, unknown> }>;
+              modelOverrides?: Record<string, { cost?: Record<string, unknown> }>;
+            }>;
+          };
+          // tiers is preserved by the parser; the tracker refuses flat-rate
+          // estimation for tiered models rather than guessing.
+          rates = parsePiWorkerModelCostRates(parsed, modelId);
+          if (rates) break;
+        } catch {
+          // Missing/unreadable models.json: no estimate for this model.
+        }
+      }
+    }
+    piWorkerModelCostCache.set(modelId, rates);
+    return rates;
+  };
   const usageRunId = randomUUID();
   let recordedUsageRun: RecordedUsageRun | undefined;
   const sessionUsageTracker = new SessionUsageTracker({
+    modelCostRates: resolvePiWorkerModelCostRates,
     contextLimitTokens: options.contextLimitTokens,
     trackCompactions:
       conductorBackend === 'pi' && options.conductorAgentFactory == null,
@@ -1512,6 +1550,10 @@ async function runConductorSessionWithStartupGuard(
         source: result.source,
         prompt: result.prompt,
         promptResult: result.promptResult,
+        // Only builtin Pi workers have a reliably-known applied model.
+        ...(workerStorageHomes.has(result.name) && workerAcpFingerprints.get(result.name)?.model
+          ? { modelId: workerAcpFingerprints.get(result.name)!.model }
+          : {}),
       });
       const acpTokenTotals = sessionUsageTracker.getWorkerAcpTokenTotals(result.name);
       sessionLogger.emit({
@@ -3710,6 +3752,7 @@ async function runConductorSessionWithStartupGuard(
       error?: ConductorSendResult['error'];
       usage?: ConductorSendResult['usage'];
       modelId?: string;
+      estimatedCostUsd?: ConductorSendResult['estimatedCostUsd'];
       workerDispatches: number;
       workerFailures: number;
       autonomousTurns: number;
@@ -3776,7 +3819,43 @@ async function runConductorSessionWithStartupGuard(
         status: info.status,
         usage: info.usage,
         modelId: info.modelId,
+        ...(info.estimatedCostUsd != null
+          ? { estimatedCostUsd: info.estimatedCostUsd }
+          : {}),
       });
+      if (
+        conductorBackend === 'cursor' &&
+        !operatorRequestedClose &&
+        !operatorRequestedExit &&
+        !shutdownSignal.aborted
+      ) {
+        // One charged-cost snapshot per round; failures never block the round.
+        // Skipped once close/exit is requested so teardown never waits on it.
+        // getUsage() returns a session cumulative, so replace, never add.
+        void conductorAgent
+          .getUsage()
+          .then((usage) => {
+            if (!usage.cost) return;
+            sessionUsageTracker.setConductorChargedCostSnapshot(
+              usage.cost.chargedCents / 100,
+            );
+            const refreshed = sessionUsageTracker.getConductorSdkTokenTotals();
+            if (refreshed) {
+              sessionLogger.emit({
+                type: 'conductor.send',
+                sdkTokenTotals: refreshed,
+                sendCount: info.sendCount,
+                runId: info.runId,
+                status: info.status,
+                ...(info.result ? { result: info.result } : {}),
+                ...(info.error ? { error: info.error } : {}),
+                workerDispatches: info.workerDispatches,
+                workerFailures: info.workerFailures,
+              });
+            }
+          })
+          .catch(() => {});
+      }
       if (outboundWorkersThisSend.size > 0) {
         sessionLogger.emit({
           type: 'conductor.outbound',

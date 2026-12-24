@@ -324,9 +324,20 @@ function formatWorkerTokenCount(value: number): string {
   return unit === 0 ? String(scaled) : `${scaled.toFixed(1).replace(/\.0$/, '')}${units[unit]}`;
 }
 
+function formatDisplayCost(amountUsd: number): string {
+  return amountUsd < 10 ? amountUsd.toFixed(2) : amountUsd.toFixed(1).replace(/\.0$/, '');
+}
+
 function fitWorkerLineWithUsage(worker: WorkerDisplayState, width: number, fitStatus: (width: number) => string): string {
   if (!worker.tokenTotals || worker.tokenTotals.inputTokens === null || worker.tokenTotals.outputTokens === null) return fitStatus(width);
-  const usage = `in ${formatWorkerTokenCount(worker.tokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.tokenTotals.outputTokens)}`;
+  const baseUsage = `in ${formatWorkerTokenCount(worker.tokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.tokenTotals.outputTokens)}`;
+  // Cost is the first segment dropped when the terminal is narrow.
+  const costSuffix = worker.tokenTotals.cost
+    ? ` / ${worker.tokenTotals.cost.kind === 'estimated' ? '~' : ''}$${formatDisplayCost(worker.tokenTotals.cost.amountUsd)}`
+    : '';
+  const usage = stringWidth(baseUsage) + stringWidth(costSuffix) <= width
+    ? `${baseUsage}${costSuffix}`
+    : baseUsage;
   if (stringWidth(usage) > width) {
     return width <= 1 ? '…' : `…${usage.slice(-(width - 1))}`;
   }

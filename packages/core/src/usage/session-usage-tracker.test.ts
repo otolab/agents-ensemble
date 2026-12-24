@@ -343,3 +343,90 @@ describe('SessionUsageTracker', () => {
     expect(piTracker.getSessionSummary().compactionCount).toBe(1);
   });
 });
+
+describe('display cost estimation', () => {
+  const rates = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+
+  it('fixes a backend-provided conductor estimate at round time', () => {
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({
+      runId: '1', status: 'finished', modelId: 'provider/model',
+      usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      estimatedCostUsd: 0.42,
+    });
+    expect(tracker.getConductorSdkTokenTotals()?.cost).toEqual({ kind: 'estimated', amountUsd: 0.42 });
+  });
+
+  it('does not surface a conductor estimate without a model id', () => {
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({
+      runId: '1', status: 'finished',
+      usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      estimatedCostUsd: 0.42,
+    });
+    expect(tracker.getConductorSdkTokenTotals()?.cost).toBeUndefined();
+  });
+
+  it('replaces (never adds) charged snapshots and prefers charged over estimated', () => {
+    const tracker = new SessionUsageTracker();
+    tracker.recordConductorRound({
+      runId: '1', status: 'finished', modelId: 'm',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      estimatedCostUsd: 0.1,
+    });
+    tracker.setConductorChargedCostSnapshot(1.5);
+    tracker.setConductorChargedCostSnapshot(2.5);
+    expect(tracker.getConductorSdkTokenTotals()?.cost).toEqual({ kind: 'charged', amountUsd: 2.5 });
+  });
+
+  it('estimates a worker round only with a known model, full breakdown, and zero cache writes', () => {
+    const tracker = new SessionUsageTracker({
+      modelCostRates: (modelId) => (modelId === 'provider/model' ? rates : undefined),
+    });
+    tracker.recordWorkerRound({
+      name: 'a', kind: 'worker', prompt: '', modelId: 'provider/model',
+      promptResult: { stopReason: 'end_turn', usage: { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 500_000, cacheWriteTokens: 0 } },
+    });
+    // 1M*3 + 0.1M*15 + 0.5M*0.3 = 4.65 USD
+    expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toEqual({ kind: 'estimated', amountUsd: 4.65 });
+  });
+
+  it('does not estimate worker rounds with missing breakdown, positive cache writes, tiers, or unknown model', () => {
+    const make = (modelCostRates?: (id: string) => typeof rates | undefined) =>
+      new SessionUsageTracker({ modelCostRates });
+    const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 };
+
+    const noModel = make(() => rates);
+    noModel.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', promptResult: { stopReason: 'end_turn', usage } });
+    expect(noModel.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+
+    const partial = make(() => rates);
+    partial.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2 } } });
+    expect(partial.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+
+    const cacheWrite = make(() => rates);
+    cacheWrite.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage: { ...usage, cacheWriteTokens: 3 } } });
+    expect(cacheWrite.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+
+    const tiered = make(() => ({ ...rates, tiers: [{ inputTokensAbove: 200_000 }] }) as typeof rates);
+    tiered.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage } });
+    expect(tiered.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+
+    const unknown = make(() => undefined);
+    unknown.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage } });
+    expect(unknown.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+  });
+
+  it('omits the worker total cost when any included round lacks an estimate', () => {
+    const tracker = new SessionUsageTracker({ modelCostRates: () => rates });
+    tracker.recordWorkerRound({
+      name: 'a', kind: 'worker', prompt: '', modelId: 'm',
+      promptResult: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 } },
+    });
+    tracker.recordWorkerRound({
+      name: 'a', kind: 'worker', prompt: '',
+      promptResult: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 } },
+    });
+    expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+  });
+});

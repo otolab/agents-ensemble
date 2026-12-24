@@ -11119,7 +11119,10 @@ process.stdin.on('data', chunk => {
     const result = await sessionPromise;
 
     expect(result.stopReason).toBe('completed');
-    expect(getUsage).not.toHaveBeenCalled();
+    // Per-round charged-cost snapshot (#1374): fetched once at round
+    // completion, but teardown must not wait for it to resolve, and the
+    // /close path itself must not fetch it again.
+    expect(getUsage).toHaveBeenCalledTimes(1);
     expect(mockClose).toHaveBeenCalledOnce();
     expect(emitted).toContainEqual({
       type: 'harness.teardown.phase',

@@ -3,6 +3,7 @@ import type { EscalationRecord } from '../../../escalation/human-inquiry.js';
 import type { OpenQuestion } from '../../../escalation/open-question.js';
 import type { WorkerHarnessState } from '../../../runtime/worker-status.js';
 import type { WorkerWorktreeMode } from '../../../worktree/worktree.js';
+import type { DisplayTokenTotals } from '../../../usage/index.js';
 import type { IssueLoopStopReason } from '../../session-policy.js';
 import type { PermissionPendingHarnessPayload } from './shared/permission-pending.js';
 import type { WorkerPromptLifecycleSource } from './shared/worker-prompt-source.js';
@@ -156,7 +157,7 @@ export interface ConductorSendEvent {
   workerDispatches: number;
   workerFailures: number;
   /** Recorded SDK-only conductor totals for this run; null counters are unknown. */
-  sdkTokenTotals?: { inputTokens: number | null; outputTokens: number | null };
+  sdkTokenTotals?: DisplayTokenTotals;
 }
 
 /** conductor から worker へ prompt_worker で送った prompt の要約。 */
@@ -196,7 +197,7 @@ export interface WorkerRoundLogEvent {
   type: 'worker.round';
   dispatch: WorkerRoundOutcome;
   /** Recorded ACP-only worker totals for this run; null counters are unknown. */
-  acpTokenTotals?: { inputTokens: number | null; outputTokens: number | null };
+  acpTokenTotals?: DisplayTokenTotals;
 }
 
 export interface WorkerFailedLogEvent {

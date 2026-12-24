@@ -70,7 +70,12 @@ worker の `estimated` usage は応答テキストからの参考値であり、
 
 `sessionUsage.cost` がある場合、その値は Cursor SDK から取得した conductor の課金記録です。`chargedCents` は割引などを反映した額、`rawCostCents` は割引前の額です。課金記録は遅れて反映される場合があり、セッション全体の確定額を表すものではありません。worker cost は取得・算出しないため、scope は `conductor-only` です。
 
-Pi の `AssistantMessage.usage.cost` は Pi に設定されたモデル単価と token usage から計算されます。provider の請求記録ではないため、harness の `sessionUsage.cost` には含めません。worker は usage に model ID がなく、単価を安全に対応づけられないため、cost を表示しません。
+Pi の `AssistantMessage.usage.cost` は Pi に設定されたモデル単価と token usage から計算されます。provider の請求記録ではないため、harness の `sessionUsage.cost` には含めません。
+
+ただし TUI の `in … / out …` 行に限り、表示用の推定コストを別概念として出す場合があります（表示仕様は [operator-input.md](operator-input.md)）。推定は round 確定時点で根拠モデルと金額を固定し、単価が揃わない場合は出しません。worker は実使用モデルが確実に言える場合（builtin Pi worker）だけ推定し、設定上の要求モデルしか分からない場合は金額を出しません。推定値・推定不可・実課金は混ぜて合計しません。算出経路は2つあり、条件は経路ごとに次のとおりです。
+
+- harness が単価表から平坦に計算する経路（builtin Pi worker）: 基本的な token 内訳（input / output / cache read / cache write）が全て取れ、対象モデルの単価が全区分そろっている場合に限ります。欠落した区分を 0 とみなしたり、tier 単価を当てはめたりはしません。ACP 経由では cache write の 1 時間保持分（別単価）を区別できないため、cache write が正の round は推定しません。
+- Pi conductor の経路: Pi が message 単位で算出する `usage.cost` をそのまま積み上げます。この経路では tier と 1 時間保持分の単価も Pi 側の計算で処理されます。round 内のいずれかの message で cost が取れない場合は、その round の推定額は出しません（一部だけの合計を表示しません）。
 
 ### 4.1 `cacheHitRate` はトークン比
 
