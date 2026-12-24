@@ -390,6 +390,8 @@ export function configurePiWorkerRuntime(
   const env = { ...(spawn.env ?? {}) };
   // Upstream pi-acp has no map path override; HOME determines its map location.
   delete env.PI_ACP_SESSION_MAP_PATH;
+  // 継承された旧世代の judge 注入値を残さない。autoReview があるときだけ載せ直す。
+  delete env.ENSEMBLE_PI_JUDGE_CONFIG_JSON;
   return {
     ...spawn,
     env: {

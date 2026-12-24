@@ -426,6 +426,22 @@ describe('configurePiWorkerRuntime', () => {
     expect(invalid.env?.ENSEMBLE_PI_JUDGE_CONFIG_JSON).toBe(JSON.stringify({ provider: 'only' }));
   });
 
+  it('drops inherited judge config env when autoReview is not given, and never injects for non-builtin', async () => {
+    const { repoRoot } = await setupHome();
+    const inherited: ResolvedAcpSpawn = {
+      ...builtinSpawn(),
+      env: { ENSEMBLE_PI_JUDGE_CONFIG_JSON: JSON.stringify({ provider: 'stale', model: 'stale' }) },
+    };
+    const configured = configurePiWorkerRuntime(inherited, { repoRoot, issueNumber: 1, workerName: 'implementer' });
+    expect(configured.env).not.toHaveProperty('ENSEMBLE_PI_JUDGE_CONFIG_JSON');
+    const byo: ResolvedAcpSpawn = { preset: 'pi', command: 'pi-acp', args: [], piRuntime: 'byo' };
+    const byoConfigured = configurePiWorkerRuntime(byo, {
+      repoRoot, issueNumber: 1, workerName: 'implementer',
+      autoReview: { provider: 'p', model: 'm' },
+    });
+    expect(byoConfigured.env?.ENSEMBLE_PI_JUDGE_CONFIG_JSON).toBeUndefined();
+  });
+
   it('keeps adapter map storage isolated and gives Pi the operator home', async () => {
     const { hostHome, hostUserProfile, repoRoot } = await setupHome();
     const configured = configurePiWorkerRuntime(builtinSpawn(), {

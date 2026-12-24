@@ -4542,6 +4542,7 @@ function withoutPiGenerationEnv<T extends NodeJS.ProcessEnv>(env: T): T {
   delete copy.ENSEMBLE_PI_LEGACY_WORKER_HOME;
   delete copy.ENSEMBLE_PI_RESUME_SESSION_ID;
   delete copy.ENSEMBLE_PI_RESUME_CWD;
+  delete copy.ENSEMBLE_PI_JUDGE_CONFIG_JSON;
   return copy;
 }
 
