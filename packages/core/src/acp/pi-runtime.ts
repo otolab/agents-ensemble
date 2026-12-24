@@ -14,6 +14,7 @@ import {
 import { fileURLToPath } from 'node:url';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
+import type { EnsembleAcpPiAutoReviewConfig } from '../config/types.js';
 
 const PI_CODING_AGENT_PACKAGE = '@earendil-works/pi-coding-agent';
 const PI_PERMISSION_PACKAGE = '@gotgenes/pi-permission-system';
@@ -360,6 +361,8 @@ export function configurePiWorkerRuntime(
     workerHome?: string;
     resumeSessionId?: string;
     resumeCwd?: string;
+    /** 解決済み user層の acp.pi.autoReview。builtinのときだけenv注入する。 */
+    autoReview?: EnsembleAcpPiAutoReviewConfig;
   },
 ): ResolvedAcpSpawn {
   if (spawn.preset !== 'pi' || spawn.piRuntime !== 'builtin') return spawn;
@@ -419,6 +422,9 @@ export function configurePiWorkerRuntime(
         : {}),
       ...(input.resumeCwd
         ? { ENSEMBLE_PI_RESUME_CWD: input.resumeCwd }
+        : {}),
+      ...(input.autoReview !== undefined
+        ? { ENSEMBLE_PI_JUDGE_CONFIG_JSON: JSON.stringify(input.autoReview) }
         : {}),
       PI_CODING_AGENT_DIR: input.agentDir ?? paths.piUserDir,
       PI_CODING_AGENT_SESSION_DIR: join(workerHome, 'sessions'),

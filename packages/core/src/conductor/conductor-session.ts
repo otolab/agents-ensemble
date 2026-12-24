@@ -4521,6 +4521,9 @@ function finalizeSessionWorkerSpecs(
             ...(resolvedPiAgentDir
               ? { agentDir: resolvedPiAgentDir }
               : {}),
+            ...(defaultAcp?.config?.acp.pi?.autoReview !== undefined
+              ? { autoReview: defaultAcp.config.acp.pi.autoReview }
+              : {}),
           })
         : resolvedForSession;
     if (renamedBuiltinPi) {

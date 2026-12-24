@@ -413,6 +413,19 @@ describe('configurePiWorkerRuntime', () => {
     piRuntime: 'builtin',
   });
 
+  it('injects autoReview as env only for builtin runtime', async () => {
+    const { repoRoot } = await setupHome();
+    const configured = configurePiWorkerRuntime(builtinSpawn(), {
+      repoRoot, issueNumber: 1, workerName: 'implementer',
+      autoReview: { provider: 'p', model: 'm', reasoning: 'low' },
+    });
+    expect(configured.env?.ENSEMBLE_PI_JUDGE_CONFIG_JSON).toBe(JSON.stringify({ provider: 'p', model: 'm', reasoning: 'low' }));
+    const without = configurePiWorkerRuntime(builtinSpawn(), { repoRoot, issueNumber: 1, workerName: 'implementer' });
+    expect(without.env).not.toHaveProperty('ENSEMBLE_PI_JUDGE_CONFIG_JSON');
+    const invalid = configurePiWorkerRuntime(builtinSpawn(), { repoRoot, issueNumber: 1, workerName: 'implementer', autoReview: { provider: 'only' } });
+    expect(invalid.env?.ENSEMBLE_PI_JUDGE_CONFIG_JSON).toBe(JSON.stringify({ provider: 'only' }));
+  });
+
   it('keeps adapter map storage isolated and gives Pi the operator home', async () => {
     const { hostHome, hostUserProfile, repoRoot } = await setupHome();
     const configured = configurePiWorkerRuntime(builtinSpawn(), {
