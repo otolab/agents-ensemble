@@ -38,4 +38,22 @@ describe('model management commands', () => {
     expect(result.errors).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('writes models to the alternative config agentDir, not the standard one', async () => {
+    const f = await fixture();
+    const altAgentDir = join(f.root, 'alt-pi');
+    await mkdir(altAgentDir, { recursive: true });
+    await writeFile(join(altAgentDir, 'models.json'), JSON.stringify({ providers: { local: { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'team/model' }] } } }));
+    const altConfigPath = join(f.root, 'config.personal.yaml');
+    await writeFile(
+      altConfigPath,
+      `config:\n  loadProjectConfig: false\nconductor:\n  backend: pi\n  pi:\n    agentDir: ${altAgentDir}\n    projectDir: ${join(f.root, 'alt-project-pi')}\n`,
+    );
+
+    await runPiModelsSelect({ repoRoot: f.repoRoot, configPath: altConfigPath }, 'local/team/model');
+
+    // 解決済み文脈（代替 config）の agentDir へ書かれ、標準側へは書かれない。
+    expect(JSON.parse(await readFile(join(altAgentDir, 'settings.json'), 'utf8'))).toMatchObject({ defaultProvider: 'local', defaultModel: 'local/team/model' });
+    await expect(readFile(join(f.agentDir, 'settings.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
