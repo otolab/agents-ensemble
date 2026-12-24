@@ -1305,14 +1305,30 @@ describe('runConductorSessionDriver', () => {
     } finally { inbox.dispose(); }
   });
 
+  it('stops before sending the initial Issue material when already interrupted', async () => {
+    const eventQueue = new SessionEventQueue();
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    shutdown.abort();
+    const result = await runConductorSessionDriver({
+      ...createDriverOptions({ eventQueue, conductor, initialPrompt: 'ISSUE_MATERIAL_SENTINEL' }),
+      recoveryBackend: 'pi', shutdownSignal: shutdown.signal,
+    });
+    expect(result.stopReason).toBe('interrupted');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('aborts an initial pre-prompt rejection without recording a send result', async () => {
     const eventQueue = new SessionEventQueue();
     const send = vi.fn().mockResolvedValue({ runId: 'closed', status: 'error', invocation: 'not-invoked' });
     const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
-    const options = createDriverOptions({ eventQueue, conductor });
+    const options = createDriverOptions({ eventQueue, conductor, initialPrompt: 'ISSUE_MATERIAL_SENTINEL' });
     const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
-    await expect(runConductorSessionDriver({ ...options, dispatchLifecycle: lifecycle }))
+    await expect(runConductorSessionDriver({ ...options, recoveryBackend: 'pi', dispatchLifecycle: lifecycle }))
       .rejects.toThrow('rejected before backend invocation');
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).toContain('ISSUE_MATERIAL_SENTINEL');
     expect(lifecycle.agentStatus).toBe('unknown');
     expect(lifecycle.state).toBe('ready');
     expect(options.onSendComplete).not.toHaveBeenCalled();

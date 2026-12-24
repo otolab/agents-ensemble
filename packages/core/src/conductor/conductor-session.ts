@@ -242,6 +242,7 @@ import {
   GITHUB_AUTH_HINT,
 } from '../github/github-auth.js';
 import { fetchIssueContext } from '../github/issue-context.js';
+import { formatIssueContextForPrompt } from '../github/format-issue-context-prompt.js';
 import { resolveGitHubAuthToken } from '../github/resolve-github-auth-token.js';
 import {
   emptyGitHubMonitorCursor,
@@ -1042,6 +1043,7 @@ async function runConductorSessionWithStartupGuard(
   }
 
   let systemPrompt: string;
+  let issueMaterial: string | undefined;
   if (workspaceSession) {
     systemPrompt = compileWorkspaceConductorSystemPrompt({
       workspaceSlugKey: workspaceSession.slugKey,
@@ -1056,11 +1058,11 @@ async function runConductorSessionWithStartupGuard(
       const issueContext = await fetchIssueContext(options.issueUrl, {
         ensembleConfig,
       });
+      issueMaterial = formatIssueContextForPrompt(issueContext);
       systemPrompt = compileConductorSystemPrompt({
         issueUrl: options.issueUrl,
         profile: activeProfile,
         agentModule: resolveAgentPromptModule('conductor', activeProfile.agents),
-        issueContext,
         userInstructions,
       });
     } catch (error) {
@@ -3521,8 +3523,10 @@ async function runConductorSessionWithStartupGuard(
                 options.briefText,
                 options.waitForOperatorInstruction,
               )
-            : createPiKickoffPrompt(options.issueUrl)
-          : systemPrompt,
+            : `${issueMaterial!}\n\n${createPiKickoffPrompt(options.issueUrl)}`
+          : workspaceSession
+            ? systemPrompt
+            : `${systemPrompt}\n\n---\n\n${issueMaterial!}`,
       conductorHandle,
       sendReconnect,
       eventQueue,
@@ -4316,7 +4320,7 @@ async function runConductorSessionWithStartupGuard(
 function createPiKickoffPrompt(issueUrl: string): string {
   return (
     `Start the conductor workflow for ${issueUrl}. ` +
-    'Review the Issue context in your system instructions and dispatch the first required worker with prompt_worker.'
+    'Review the Issue material above and dispatch the first required worker with prompt_worker.'
   );
 }
 

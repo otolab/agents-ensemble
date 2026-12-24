@@ -308,7 +308,7 @@ describe('Pi conductor backend integration', () => {
 
     const [session] = fakeSessions;
     expect(session).toBeDefined();
-    expect(session?.state.systemPrompt).toContain('PI_COMPILED_SYSTEM_MARKER');
+    expect(session?.state.systemPrompt).not.toContain('PI_COMPILED_SYSTEM_MARKER');
     expect(session?.state.model.id).toBe('claude-sonnet-4-5');
     const toolNames = session?.state.tools.map((tool) => tool.name) ?? [];
     expect(toolNames).toContain('prompt_worker');
@@ -317,7 +317,7 @@ describe('Pi conductor backend integration', () => {
     expect(toolNames).not.toContain('edit');
     expect(toolNames).not.toContain('read');
     expect(session?.prompts[0]).toContain(TEST_ISSUE.url);
-    expect(session?.prompts[0]).not.toContain('PI_COMPILED_SYSTEM_MARKER');
+    expect(session?.prompts[0]).toContain('PI_COMPILED_SYSTEM_MARKER');
     expect(session?.prompts.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -367,9 +367,11 @@ describe('Pi conductor backend integration', () => {
     expect(fakeSessions[0]?.initialMessageCount).toBe(0);
     expect(fakeSessions[1]?.initialMessageCount).toBe(2);
     expect(fakeSessions[1]?.state.messages.length).toBeGreaterThan(1);
-    expect(fakeSessions[1]?.state.systemPrompt).toContain(
+    expect(fakeSessions[1]?.state.systemPrompt).not.toContain(
       'PI_COMPILED_SYSTEM_MARKER',
     );
+    expect(fakeSessions[0]?.prompts[0]).toContain('PI_COMPILED_SYSTEM_MARKER');
+    expect(fakeSessions[1]?.prompts[0]).not.toContain('PI_COMPILED_SYSTEM_MARKER');
     expect(fakeSessions[1]?.prompts[0]).toContain('continue');
     expect(fakeSessions[1]?.prompts[0]).not.toContain(
       'Start the conductor workflow',

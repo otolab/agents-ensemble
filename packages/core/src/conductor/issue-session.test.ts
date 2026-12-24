@@ -120,8 +120,12 @@ describe('runIssueSession', () => {
     });
 
     expect(mockSend).toHaveBeenCalledTimes(2);
-    expect(String(mockSend.mock.calls[0]![0])).toContain('作業フローの連鎖');
-    expect(String(mockSend.mock.calls[0]![0])).toContain('Test issue body for conductor.');
+    const initialInput = String(mockSend.mock.calls[0]![0]);
+    const rolePrompt = String(mockCreate.mock.calls[0]![0].systemPrompt);
+    expect(rolePrompt).toContain('作業フローの連鎖');
+    expect(rolePrompt).not.toContain('Test issue body for conductor.');
+    expect(initialInput.startsWith(`${rolePrompt}\n\n---\n\n# Issue 資料（起動時）`)).toBe(true);
+    expect(initialInput).toContain('Test issue body for conductor.');
     expect(String(mockSend.mock.calls[1]![0])).toContain('continue with tests');
     expect(result.sendCount).toBe(2);
     expect(result.stopReason).toBe('completed');
