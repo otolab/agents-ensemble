@@ -184,6 +184,7 @@ jobs:
           pnpm --filter @agents-ensemble/core exec vitest run
           --config vitest.config.integration.ts
           test/integration/pi-conductor.integration.test.ts
+          test/integration/pi-issue-material.integration.test.ts
           test/integration/pi-headless-settings.integration.test.ts
           test/integration/pi-command-auth.integration.test.ts
           test/integration/pi-conductor-agent-registry.integration.test.ts

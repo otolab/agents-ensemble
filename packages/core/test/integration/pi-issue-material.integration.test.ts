@@ -113,7 +113,20 @@ it.each(['standard', 'forked'] as const)('keeps new Issue material in %s compact
   conductor = await PiConductorAgent.resume(agentId, options);
   session = (conductor as unknown as { session: AgentSession }).session;
   expect(JSON.stringify(session.sessionManager.buildSessionProjection().messages.filter(message => message.role === 'system'))).not.toContain('ISSUE_MATERIAL_SENTINEL');
-  expect((await conductor.send('Resume instruction.')).status).toBe('finished');
+  const regenerated = compileConductorSystemPrompt({
+    issueUrl: url, profile: TEST_PROFILE,
+    userInstructions: { id: 'reload-test', title: 'Reload fixture', content: 'REGENERATED_SYSTEM_SENTINEL' },
+  });
+  expect(regenerated).not.toContain('ISSUE_MATERIAL_SENTINEL');
+  await conductor.setSystemPrompt(regenerated);
+  await conductor.reload();
+  expect((await conductor.send('Resume instruction after reload.')).status).toBe('finished');
+  expect(JSON.stringify(bodies.at(-1).system)).toContain('REGENERATED_SYSTEM_SENTINEL');
   expect(JSON.stringify(bodies.at(-1).system)).not.toContain('ISSUE_MATERIAL_SENTINEL');
   expect(JSON.stringify(bodies.at(-1).messages)).not.toContain('ISSUE_MATERIAL_SENTINEL');
+  const savedUserMessages = session.sessionManager.getBranch().filter(
+    entry => entry.type === 'message' && entry.message.role === 'user',
+  );
+  expect(JSON.stringify(savedUserMessages).match(/ISSUE_MATERIAL_SENTINEL/g)).toHaveLength(1);
+  expect(JSON.stringify(savedUserMessages)).toContain('Resume instruction after reload.');
 });
