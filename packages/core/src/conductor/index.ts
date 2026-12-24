@@ -58,6 +58,12 @@ export type {
   PiResolvedModelDetails,
 } from './pi-conductor-agent.js';
 export { resolveConductorSetupRoots, writeConductorSetupFiles } from './conductor-setup.js';
+export {
+  createPiModelResolutionRuntime,
+  extractPiModelCostRates,
+  piModelCostRatesByModelId,
+} from './pi-model-resolution.js';
+export type { PiModelResolutionOptions } from './pi-model-resolution.js';
 export type {
   ConductorSetupFiles,
   WriteConductorSetupOptions,

@@ -50,6 +50,7 @@ import {
   type PiSettingsFile,
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
+import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
 export interface PiConductorAuthContext {
@@ -394,12 +395,13 @@ export async function ensurePiModelsStore(options: PiResourceLoaderOptions): Pro
     }
     const scratch = await mkdtemp(join(roots.agentDir, '.models-store-init-'));
     try {
-      const runtime = await ModelRuntime.create({
+      const runtime = await createPiModelResolutionRuntime({
         credentials: new InMemoryCredentialStore(),
         modelsPath: join(scratch, 'models.json'),
         modelsStorePath: join(scratch, 'models-store.json'),
         allowModelNetwork: false,
         refreshOnCreate: false,
+        restoreStoredCatalog: false,
       });
       const result = await runtime.refresh({ providers: ['openai'], allowNetwork: false });
       if (result.aborted || result.errors.size > 0) {
@@ -442,9 +444,12 @@ export async function listPiSetupProviders(
   const raw = await readFile(storePath, 'utf8');
   validatePiModelsStore(raw, storePath);
   const store = JSON.parse(raw) as Record<string, { models: Array<{ api?: unknown }> }>;
-  const runtime = await ModelRuntime.create({
+  // Resolve through the unified module with the real agentDir premises
+  // (models.json + store), so providers defined only in models.json are
+  // listed too. Unauthenticated providers are still enumerated by Pi.
+  const runtime = await createPiModelResolutionRuntime({
     credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
+    agentDir: resolvePiResourceRoots(options).agentDir,
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
@@ -562,7 +567,7 @@ export async function syncPiModelsStore(options: PiResourceLoaderOptions & { pro
     }
     const authPath = await ensurePrivatePiUserAuthFile(join(roots.agentDir, 'auth.json'), protectedRoots);
     const before = JSON.parse(beforeRaw) as Record<string, unknown>;
-    const runtime = await ModelRuntime.create({ authPath, modelsPath, modelsStorePath: storePath, allowModelNetwork: true, refreshOnCreate: false });
+    const runtime = await createPiModelResolutionRuntime({ authPath, modelsPath, modelsStorePath: storePath, allowModelNetwork: true, refreshOnCreate: false, restoreStoredCatalog: false });
     if (runtime.getError()) throw new Error('Could not load Pi models.json for store refresh.');
     if (options.provider && !runtime.getProvider(options.provider)) throw new Error(`Unknown Pi provider: ${options.provider}`);
     const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
@@ -1929,28 +1934,33 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  const runtime = await ModelRuntime.create({
+  // Resolve builtin + store overlay + user models.json through Pi
+  // itself (unified resolution module), then register only the
+  // project layer on top. Project definitions upsert whole
+  // definitions over the user resolution; see pi-model-resolution.ts
+  // for the documented deviation from pure Pi session semantics.
+  const runtime = await createPiModelResolutionRuntime({
     authPath,
-    // The ensemble resource loader has already merged user and project models.
-    // Avoid letting ModelRuntime read an unmerged second view of models.json.
-    modelsPath: null,
+    agentDir: resources.roots.agentDir,
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
 
   try {
     const env = options.env ?? process.env;
+    const projectModels = resources.roots.projectDir !== resources.roots.agentDir
+      ? resources.modelsLayers[1]?.providers ?? {}
+      : {};
+    // Providers visible only in the ensemble merged view (e.g. present
+    // only in the hand-normalized store) are not produced by Pi
+    // resolution; register those merged definitions as a fallback so
+    // they remain available. Providers Pi resolved are left alone.
     for (const [provider, config] of Object.entries(resources.models.providers)) {
-      const runtimeConfig = toPiRuntimeProviderConfig(config, env);
-      const modelApiKey = resolvePiModelsApiKey(config, env);
-      if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
-        // registerProvider() starts a ModelRuntime availability refresh. Keep a
-        // models.json command out of that startup refresh and register it later,
-        // when the selected provider request resolves its auth.
-        runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
-      } else {
-        runtime.registerProvider(provider, runtimeConfig);
-      }
+      if (runtime.getProvider(provider) || provider in projectModels) continue;
+      registerPiProviderConfig(runtime, provider, config, env);
+    }
+    for (const [provider, config] of Object.entries(projectModels)) {
+      registerPiProviderConfig(runtime, provider, config, env);
     }
 
     await applyPiRuntimeAuthOverrides(runtime, resources, env);
@@ -1960,6 +1970,24 @@ async function createPiModelRuntime(
   } catch (error) {
     await runtime.settleCredentialWrites();
     throw error;
+  }
+}
+
+function registerPiProviderConfig(
+  runtime: ModelRuntime,
+  provider: string,
+  config: PiProviderConfig,
+  env: NodeJS.ProcessEnv,
+): void {
+  const runtimeConfig = toPiRuntimeProviderConfig(config, env);
+  const modelApiKey = resolvePiModelsApiKey(config, env);
+  if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
+    // registerProvider() starts a ModelRuntime availability refresh. Keep a
+    // models.json command out of that startup refresh and register it later,
+    // when the selected provider request resolves its auth.
+    runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
+  } else {
+    runtime.registerProvider(provider, runtimeConfig);
   }
 }
 
@@ -2396,6 +2424,13 @@ function knownPiModelsSync(
   return result;
 }
 
+/**
+ * Zero cost used only at the `registerProvider` boundary for merged-view
+ * fallback/project definitions without `cost`. Pi's own composition
+ * zero-fills handwritten definitions the same way, so this does not
+ * create a new conflation; cost *estimation* paths go through
+ * pi-model-resolution.ts, which keeps missing cost distinct from 0 USD.
+ */
 function emptyPiModelCost(): NonNullable<PiModelDefinition['cost']> {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }

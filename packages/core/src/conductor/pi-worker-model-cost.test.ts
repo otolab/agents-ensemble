@@ -1,66 +1,58 @@
 import { describe, expect, it } from 'vitest';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
-import { parsePiWorkerModelCostRates } from './pi-worker-model-cost.js';
+import { extractPiModelCostRates } from './pi-model-resolution.js';
 
-const modelsJson = (cost: Record<string, unknown>) => ({
-  providers: {
-    provider: { models: [{ id: 'model', cost }] },
-  },
-});
+const ratesFor = (cost: Record<string, unknown>) => () => extractPiModelCostRates({ cost });
 
-describe('parsePiWorkerModelCostRates', () => {
-  it('returns flat rates when every bucket is present', () => {
-    expect(
-      parsePiWorkerModelCostRates(
-        modelsJson({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }),
-        'provider/model',
-      ),
-    ).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+function recordWorkerRound(
+  tracker: SessionUsageTracker,
+  usage: Record<string, number>,
+) {
+  tracker.recordWorkerRound({
+    name: 'a', kind: 'worker', prompt: '', modelId: 'provider/model',
+    promptResult: { stopReason: 'end_turn', usage: usage as never },
+  });
+  return tracker.getWorkerAcpTokenTotals('a')?.cost;
+}
+
+describe('worker cost estimation through extracted Pi rates', () => {
+  it('estimates with complete flat rates', () => {
+    const tracker = new SessionUsageTracker({
+      modelCostRates: ratesFor({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }),
+    });
+    const cost = recordWorkerRound(tracker, {
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0,
+    });
+    expect(cost?.kind).toBe('estimated');
   });
 
-  it('preserves tiers so tiered models are not flat-rate estimated', () => {
-    const rates = parsePiWorkerModelCostRates(
-      modelsJson({
-        input: 3,
-        output: 15,
-        cacheRead: 0.3,
-        cacheWrite: 3.75,
+  it('refuses tiered models instead of flat-rate estimating', () => {
+    const tracker = new SessionUsageTracker({
+      modelCostRates: ratesFor({
+        input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75,
         tiers: [{ inputTokensAbove: 200_000, input: 6 }],
       }),
-      'provider/model',
-    );
-    expect(rates?.tiers).toHaveLength(1);
-
-    // Through the resolution layer: a tracker fed by the parser must not
-    // estimate a tiered builtin Pi worker round.
-    const tracker = new SessionUsageTracker({
-      modelCostRates: (modelId) => parsePiWorkerModelCostRates(
-        modelsJson({
-          input: 3,
-          output: 15,
-          cacheRead: 0.3,
-          cacheWrite: 3.75,
-          tiers: [{ inputTokensAbove: 200_000, input: 6 }],
-        }),
-        modelId,
-      ),
     });
-    tracker.recordWorkerRound({
-      name: 'a', kind: 'worker', prompt: '', modelId: 'provider/model',
-      promptResult: {
-        stopReason: 'end_turn',
-        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 },
-      },
-    });
-    expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+    expect(recordWorkerRound(tracker, {
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0,
+    })).toBeUndefined();
   });
 
-  it('returns undefined when a bucket is missing', () => {
-    expect(
-      parsePiWorkerModelCostRates(
-        modelsJson({ input: 3, output: 15, cacheRead: 0.3 }),
-        'provider/model',
-      ),
-    ).toBeUndefined();
+  it('refuses estimation when cacheWriteTokens > 0 (1h split unknown via ACP)', () => {
+    const tracker = new SessionUsageTracker({
+      modelCostRates: ratesFor({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }),
+    });
+    expect(recordWorkerRound(tracker, {
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1,
+    })).toBeUndefined();
+  });
+
+  it('gives no estimate when a price bucket is missing (missing cost is not 0 USD)', () => {
+    const tracker = new SessionUsageTracker({
+      modelCostRates: ratesFor({ input: 3, output: 15, cacheRead: 0.3 }),
+    });
+    expect(recordWorkerRound(tracker, {
+      inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0,
+    })).toBeUndefined();
   });
 });
