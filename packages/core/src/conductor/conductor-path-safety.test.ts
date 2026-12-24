@@ -33,6 +33,8 @@ describe('getProjectWriteBoundaryPaths', () => {
       join(repoRoot, '.ensemble', 'config.yaml'),
       join(repoRoot, '.ensemble', 'pi', 'settings.json'),
       join(repoRoot, '.ensemble', 'pi', 'auth.json'),
+      join(repoRoot, '.ensemble', 'pi', 'models.json'),
+      join(repoRoot, '.ensemble', 'pi', 'models-store.json'),
     ]);
     // A normal user target outside the project is not within the boundary.
     expect(
@@ -63,6 +65,27 @@ describe('getProjectWriteBoundaryPaths', () => {
       await isPathWithinAnyRoot(join(linkedDir, 'auth.json'), boundaries),
     ).toBe(true);
   });
+
+  it.each(['models.json', 'models-store.json'])(
+    'detects a user write matching the external target of a project %s symlink',
+    async (fixedName) => {
+      const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-path-safety-models-'));
+      const externalRoot = await mkdtemp(join(tmpdir(), 'ensemble-path-safety-models-external-'));
+      const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-path-safety-models-user-'));
+      const projectPiDir = join(repoRoot, '.ensemble', 'pi');
+      const externalTarget = join(externalRoot, fixedName);
+      await mkdir(projectPiDir, { recursive: true });
+      await writeFile(externalTarget, '{}\n');
+      // The project-side fixed-name file is a symlink to an external file,
+      // and the user-side write target resolves to that same file.
+      await symlink(externalTarget, join(projectPiDir, fixedName));
+      const userTarget = join(userRoot, fixedName);
+      await symlink(externalTarget, userTarget);
+
+      const boundaries = await getProjectWriteBoundaryPaths(repoRoot, [projectPiDir]);
+      expect(await isPathWithinAnyRoot(userTarget, boundaries)).toBe(true);
+    },
+  );
 
   it('does not follow links stored inside the project tree (documented trade-off, case 2)', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-path-safety-case2-'));

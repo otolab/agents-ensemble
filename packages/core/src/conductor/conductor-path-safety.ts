@@ -90,12 +90,16 @@ export async function isPathWithinAnyRoot(
  * Project-owned roots setup and Pi auth must not write into.
  *
  * Only the project roots themselves and the fixed-name files directly under
- * them are returned. Write targets are checked against these roots by
- * resolving the target's own path (including its symlink hops), which is
- * independent of how large the project tree has grown. Links stored inside
- * a project root that point outside it are deliberately not collected:
- * write targets are fixed names on the user side, so a user path that
- * matches such a link's external target is not treated as project-owned.
+ * them are returned, including every fixed-name file that is a write
+ * target (config.yaml, settings.json, auth.json, models.json,
+ * models-store.json), so a user path matching the external target of a
+ * symlink stored at one of those fixed paths is still rejected. Write
+ * targets are checked against these roots by resolving the target's own
+ * path (including its symlink hops), which is independent of how large
+ * the project tree has grown. Other links stored inside a project root
+ * that point outside it are deliberately not collected: write targets
+ * are fixed names on the user side, so a user path that matches such a
+ * link's external target is not treated as project-owned.
  * A project root that cannot be inspected (other than being absent) fails
  * closed, because the write boundary cannot be confirmed.
  */
@@ -125,6 +129,8 @@ export async function getProjectWriteBoundaryPaths(
     ...projectPiRoots.flatMap((root) => [
       join(root, 'settings.json'),
       join(root, 'auth.json'),
+      join(root, 'models.json'),
+      join(root, 'models-store.json'),
     ]),
   ];
 }
