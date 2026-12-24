@@ -57,7 +57,7 @@ export type {
   PiResolvedModel,
   PiResolvedModelDetails,
 } from './pi-conductor-agent.js';
-export { writeConductorSetupFiles } from './conductor-setup.js';
+export { resolveConductorSetupRoots, writeConductorSetupFiles } from './conductor-setup.js';
 export type {
   ConductorSetupFiles,
   WriteConductorSetupOptions,
@@ -96,7 +96,14 @@ export {
   createPiConductorAuthContext,
   clearPiConductorCommandAuth,
   declarePiConductorProvider,
+  ensurePiModelsStore,
+  updatePiUserModelDocument,
+  selectPiUserModel,
+  removePiUserModel,
+  syncPiModelsStore,
   listPiConductorProviders,
+  listPiSetupProviders,
+  listPiSetupApis,
   PI_KNOWN_APIS,
   getPiConductorAuthStatus,
   hasPiConductorAuth,

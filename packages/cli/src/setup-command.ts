@@ -4,7 +4,10 @@ import { resolve, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
   declarePiConductorProvider,
-  PI_KNOWN_APIS,
+  listPiSetupApis,
+  listPiSetupProviders,
+  resolveConductorSetupRoots,
+  setPiConductorCommandAuth,
   resolveConductorPiResourcePaths,
   resolvePiResourceRoots,
   writeConductorSetupFiles,
@@ -22,7 +25,7 @@ import {
 export const SETUP_OPENAI_PROVIDER = 'openai';
 export const SETUP_OPENAI_MODEL_ID = 'gpt-6.1-sol';
 
-type SetupAuthMethod = 'api_key' | 'oauth';
+type SetupAuthMethod = 'api_key' | 'oauth' | 'command';
 
 export interface SetupCommandOptions {
   repoRoot?: string;
@@ -41,7 +44,7 @@ export interface SetupCommandResult {
   backend: ConductorBackend;
   authMethod?: SetupAuthMethod;
   files: ConductorSetupFiles;
-  login: ConductorLoginResult;
+  login?: ConductorLoginResult;
   warnings: string[];
 }
 
@@ -79,105 +82,65 @@ export async function runSetupCommand(
 
   const declareProvider = options.declareProvider ?? declarePiConductorProvider;
   let authMethod: SetupAuthMethod | undefined;
-  let pi: { provider: string; modelId?: string } | undefined;
+  let pi: { provider: string } | undefined;
   let protectedProjectPiDir: string | undefined;
+  let userAgentDir: string | undefined;
+  let command: string | undefined;
   if (backend === 'pi') {
-    const flowChoice = await promptChoice(
-      'Pi のログイン方法を選んでください。',
-      ['Pi 標準 provider（OpenAI）でログイン', '独自 provider を宣言してログイン'],
-      input,
-      promptOutput,
-    );
+    const context = await resolveContext({ repoRoot, backend: 'pi' });
+    protectedProjectPiDir = context.auth.pi?.pi?.projectDir;
+    const { roots } = await resolveConductorSetupRoots({ repoRoot, readonlyProjectPiDir: protectedProjectPiDir });
+    userAgentDir = roots.agentDir;
+    const piOptions = { cwd: repoRoot, pi: { agentDir: userAgentDir, projectDir: protectedProjectPiDir ?? roots.projectDir } };
+    const providers = await listPiSetupProviders(piOptions);
+    const flowChoice = await promptChoice('Pi provider を選んでください。', ['既存 provider', '独自 provider を宣言'], input, promptOutput);
+    let capabilities = { apiKey: true, oauth: false };
     if (flowChoice === 1) {
       const providerId = await promptText('独自 provider の ID を入力してください: ', input, promptOutput, true);
       if (/[\s/]/.test(providerId)) throw new Error('provider ID に空白や "/" は使えません。');
-      const apiChoice = await promptChoice(
-        '通信プロトコルタイプ（api）を選んでください。',
-        [...PI_KNOWN_APIS, '自由入力'],
-        input,
-        promptOutput,
-      );
-      const api = apiChoice < PI_KNOWN_APIS.length
-        ? PI_KNOWN_APIS[apiChoice]!
-        : await promptText('プロトコルタイプ（api）を入力してください: ', input, promptOutput, true);
+      const apis = listPiSetupApis();
+      const apiChoice = await promptChoice('通信プロトコル（候補は完全な一覧ではありません）', [...apis, '自由入力'], input, promptOutput);
+      const api = apiChoice < apis.length ? apis[apiChoice]! : await promptText('プロトコルタイプ（api）を入力してください: ', input, promptOutput, true);
       const baseUrl = await promptText('baseUrl を入力してください（任意・空欄可）: ', input, promptOutput, false);
       const name = await promptText('表示名を入力してください（任意・空欄可）: ', input, promptOutput, false);
-      const currentPiContext = await resolveContext({ repoRoot, backend: 'pi' });
-      protectedProjectPiDir = currentPiContext.auth.pi?.pi?.projectDir;
-      const declared = await declareProvider({
-        cwd: repoRoot,
-        pi: currentPiContext.auth.pi?.pi,
-        providerId,
-        api,
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(name ? { name } : {}),
-      });
+      const declared = await declareProvider({ ...piOptions, providerId, api, ...(baseUrl ? { baseUrl } : {}), ...(name ? { name } : {}) });
       promptOutput.write(`独自 provider を宣言しました: ${declared.modelsPath}\n`);
-      authMethod = 'api_key';
       pi = { provider: providerId };
     } else {
-    authMethod =
-      (await promptChoice(
-        'OpenAI の認証方法を選んでください。',
-        ['OAuth（ChatGPT アカウント）', 'API key（OpenAI API）'],
-        input,
-        promptOutput,
-      )) === 0
-        ? 'oauth'
-        : 'api_key';
-    pi = {
-      provider: SETUP_OPENAI_PROVIDER,
-      modelId: SETUP_OPENAI_MODEL_ID,
-    };
+      if (!providers.length) throw new Error('利用可能な Pi provider がありません。');
+      const selected = providers[await promptChoice('provider を選んでください。', providers.map((provider) => `${provider.name} (${provider.id})`), input, promptOutput)]!;
+      pi = { provider: selected.id };
+      capabilities = selected.auth;
     }
-
-    const currentPiContext = await resolveContext({
-      repoRoot,
-      backend: 'pi',
-    });
-    protectedProjectPiDir = currentPiContext.auth.pi?.pi?.projectDir;
+    const methods: SetupAuthMethod[] = [];
+    if (capabilities.apiKey || !capabilities.oauth) methods.push('api_key');
+    if (capabilities.oauth) methods.push('oauth');
+    methods.push('command');
+    authMethod = methods[await promptChoice('認証方法を選んでください。', methods.map((method) => method === 'api_key' ? 'API key' : method === 'oauth' ? 'OAuth' : 'command'), input, promptOutput)]!;
+    if (authMethod === 'command') {
+      command = await promptText('認証 command（! から開始）: ', input, promptOutput, true);
+      await setPiConductorCommandAuth({ ...piOptions, provider: pi.provider, command });
+    }
   }
 
   const files = await writeFiles({
-    repoRoot,
-    backend,
-    ...(pi ? { pi } : {}),
-    ...(protectedProjectPiDir
-      ? { readonlyProjectPiDir: protectedProjectPiDir }
-      : {}),
+    repoRoot, backend, ...(pi ? { pi } : {}),
+    ...(protectedProjectPiDir ? { readonlyProjectPiDir: protectedProjectPiDir } : {}),
+    ...(userAgentDir ? { expectedPiAgentDir: userAgentDir, savePiDefaults: false } : {}),
   });
-  const loginOptions: ConductorCommandOptions = {
-    repoRoot,
-    backend,
-    ...(files.pi
-      ? {
-          piAgentDir: files.pi.agentDir,
-          provider: files.pi.provider,
-          modelId: files.pi.modelId,
-          authMethod,
-        }
-      : {}),
-  };
-
-  let loginResult: ConductorLoginResult;
-  try {
-    loginResult = await login(loginOptions);
-  } catch (error) {
-    throw new Error(
-      `設定は保存しましたが、認証に失敗しました。設定を残したまま再試行できます: ${errorMessage(error)}\n` +
-        (backend === 'pi'
-          ? files.pi?.modelId
-            ? '`ensemble setup` を再実行して認証方法を選ぶか、`ensemble auth login --provider openai` を実行してください。'
-            : '`ensemble setup` を再実行するか、`ensemble auth login --provider <独自 provider の ID>` を実行してください。'
-          : '`ensemble setup` を再実行して Cursor login を行ってください。'),
-    );
+  let loginResult: ConductorLoginResult | undefined;
+  if (backend === 'cursor' || authMethod === 'api_key') {
+    try {
+      loginResult = await login({ repoRoot, backend, ...(files.pi ? { piAgentDir: files.pi.agentDir, provider: files.pi.provider, authMethod: 'api_key' as const } : {}) });
+    } catch (error) {
+      throw new Error(`設定は保存しましたが、認証に失敗しました。再試行してください: ${errorMessage(error)}`);
+    }
   }
-
   stdout.write(`初期設定を保存しました: ${files.configPath}\n`);
-  if (files.pi) {
-    stdout.write(`Pi 設定: ${files.pi.settingsPath}\n`);
-  }
-  stdout.write(formatLoginSuccess(loginResult));
+  if (loginResult) stdout.write(formatLoginSuccess(loginResult));
+  if (authMethod === 'oauth' && pi) stdout.write(`OAuth を完了してください: ensemble auth login --provider ${pi.provider}\n`);
+  if (authMethod === 'command') stdout.write('認証 command を登録しました（登録時には実行しません）。\n');
+  if (pi) stdout.write('既定モデルは ensemble models select で選択してください。\n');
 
   const effectiveContext = await resolveContext({ repoRoot });
   const warnings = await collectSetupWarnings({
@@ -194,7 +157,7 @@ export async function runSetupCommand(
     backend,
     ...(authMethod ? { authMethod } : {}),
     files,
-    login: loginResult,
+    ...(loginResult ? { login: loginResult } : {}),
     warnings,
   };
 }

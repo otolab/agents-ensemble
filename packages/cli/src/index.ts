@@ -72,10 +72,9 @@ import {
   runPiModelsAdd,
   runPiModelsDiff,
   runPiModelsRemote,
-  runPiModelsSync,
-  type PiModelsSyncResult,
   type PiModelsSyncTarget,
 } from './pi-model-catalog-command.js';
+import { runPiModelsRemove, runPiModelsSelect, runPiModelsStoreSync } from './pi-model-management-command.js';
 import { runSecretExec, runSecretPush } from './secret-command.js';
 import { registerNotesCommand } from './notes-command.js';
 import { readSchedulingStats } from './session-scheduling-stats.js';
@@ -1371,8 +1370,8 @@ addConductorCommandOptions(models.command('add'), true)
   .description('Add explicitly selected remote Pi model IDs to models.json')
   .argument('<id...>', 'Remote model IDs to add')
   .addOption(
-    new Option('--target <layer>', 'models.json layer to update (default: user)')
-      .choices(['project', 'user']),
+    new Option('--target <layer>', 'models.json layer to update (user only)')
+      .choices(['user']),
   )
   .option(
     '--refresh-metadata',
@@ -1426,87 +1425,50 @@ addConductorCommandOptions(models.command('add'), true)
     },
   );
 
-addConductorCommandOptions(models.command('sync'), true)
-  .description('Deprecated: use models diff and models add instead')
-  .addOption(
-    new Option('--target <layer>', 'models.json layer to update when adding IDs (default: user)')
-      .choices(['project', 'user']),
-  )
-  .option(
-    '--add <id>',
-    'Add an API model ID to the selected models.json (repeatable)',
-    (id: string, previous: string[] = []) => [...previous, id],
-    [],
-  )
-  .option('--json', 'Output JSON')
-  .action(
-    async (
-      options: ConductorCommandOptions & {
-        target?: PiModelsSyncTarget;
-        add?: string[];
-        json?: boolean;
-      },
-    ) => {
-      console.error('Warning: models sync is deprecated; use models diff and models add instead.');
-      try {
-        const result = await runPiModelsSync(options);
-        for (const warning of result.metadataWarnings ?? []) {
-          console.error(`Warning: ${warning}`);
-        }
-        if (options.json) {
-          console.log(formatPiModelsSyncJson(result));
-          return;
-        }
-        console.log(formatPiModelsSyncText(result));
-      } catch (error) {
-        console.error(error instanceof Error ? error.message : error);
-        process.exit(1);
-      }
-    },
-  );
+addConductorCommandOptions(models.command('select'))
+  .description('Select a default Pi model in user settings')
+  .argument('<provider/model>', 'Provider and model ID (model may contain slashes)')
+  .action(async (model: string, options: ConductorCommandOptions) => {
+    try {
+      const result = await runPiModelsSelect(options, model);
+      console.log(`Selected ${model} in ${result.path}. Project settings may take precedence.`);
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
 
-function formatPiModelsSyncText(result: PiModelsSyncResult): string {
-  const lines = [`Pi provider: ${result.provider}`];
-  appendModelGroup(
-    lines,
-    'API only',
-    result.apiOnly.map((model) => model.id),
-  );
-  appendModelGroup(lines, 'JSON only', result.jsonOnly);
-  appendModelGroup(lines, 'Both', result.shared);
-  if (result.added.length > 0) {
-    lines.push(`Added to ${result.targetPath}:`);
-    lines.push(...result.added.map((id) => `  ${id}`));
-  }
-  if (result.skipped.length > 0) {
-    lines.push('Already present; preserved:');
-    lines.push(...result.skipped.map((id) => `  ${id}`));
-  }
-  return lines.join('\n');
-}
+addConductorCommandOptions(models.command('remove'), true, true)
+  .description('Remove an individual model from user models.json')
+  .argument('<model-id>', 'Model ID')
+  .action(async (modelId: string, options: ConductorCommandOptions) => {
+    try {
+      const result = await runPiModelsRemove(options, modelId);
+      console.log(`Removed ${modelId} from ${result.path}.`);
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
+
+models.command('sync')
+  .description('Refresh the user Pi store; may access the network and check or update authentication')
+  .option('--repo-root <path>', 'Repository root used for config and Pi project resources', process.cwd())
+  .option('--profile <name>', 'Team profile used to resolve conductor.backend')
+  .option('--provider <id>', 'Refresh only this provider (default: all providers)')
+  .option('--json', 'Output JSON')
+  .action(async (options: ConductorCommandOptions & { json?: boolean }) => {
+    try {
+      const result = await runPiModelsStoreSync(options);
+      if (options.json) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(`Pi store: ${result.path}; cached providers: ${result.providers.length}, models: ${result.modelCount}${result.modelCount ? '' : ' (empty)'}, changed providers: ${result.refreshed.length}`);
+        if (!result.network) console.log('Network refresh was disabled by Pi offline mode.');
+        if (result.errors.length) console.error(`Failed providers: ${result.errors.join(', ')}`);
+        if (result.runtimeError) console.error('Pi reported a configuration or availability error.');
+        if (result.aborted) console.error('Refresh was aborted.');
+      }
+      if (result.errors.length || result.runtimeError || result.aborted) process.exitCode = 1;
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
 
 function appendModelGroup(lines: string[], label: string, ids: string[]): void {
   lines.push(`${label} (${ids.length}):`);
   lines.push(...(ids.length > 0 ? ids.map((id) => `  ${id}`) : ['  （なし）']));
-}
-
-function formatPiModelsSyncJson(result: PiModelsSyncResult): string {
-  return JSON.stringify(
-    {
-      provider: result.provider,
-      apiOnly: result.apiOnly,
-      jsonOnly: result.jsonOnly,
-      shared: result.shared,
-      added: result.added,
-      skipped: result.skipped,
-      ...(result.metadataWarnings
-        ? { metadataWarnings: result.metadataWarnings }
-        : {}),
-      ...(result.targetPath ? { targetPath: result.targetPath } : {}),
-    },
-    null,
-    2,
-  );
 }
 
 const profiles = program.command('profiles').description('Team profile catalog');
