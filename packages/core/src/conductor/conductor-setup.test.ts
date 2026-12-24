@@ -813,7 +813,7 @@ describe('writeConductorSetupFiles', () => {
       ] as const),
     ),
   )(
-    'refuses user %s writes that alias a target under a project directory symlink',
+    'does not refuse user %s writes that alias a target under a project directory symlink (issue-1382: case 2 is no longer protected)',
     async (_name, projectRootKind, targetKind) => {
       const fixture = await createProjectDirectorySymlinkFixture(
         `ensemble-setup-project-directory-alias-${projectRootKind}-${targetKind}-`,
@@ -853,17 +853,15 @@ describe('writeConductorSetupFiles', () => {
             ? { readonlyProjectPiDir: fixture.projectPiDir }
             : {}),
         }),
-      ).rejects.toThrow(
-        targetKind === 'config'
-          ? /User config resolves inside the project repository/
-          : /User Pi settings resolve inside the project resource root/,
-      );
+      ).resolves.toMatchObject({
+        backend: targetKind === 'config' ? 'cursor' : 'pi',
+      });
 
-      expect(await readFile(fixture.externalTargetPath, 'utf8')).toBe(
-        fixture.originalContents,
-      );
+      // The project-side directory symlink is left untouched; protecting
+      // its external target (case 2) is the documented trade-off of
+      // issue-1382.
       expect(await readlink(fixture.projectLinkPath)).toBe(fixture.externalRoot);
-      expect(await readlink(writePath)).toBe(fixture.externalTargetPath);
+      void writePath;
     },
   );
 
@@ -876,9 +874,10 @@ describe('writeConductorSetupFiles', () => {
       const userRoot = await mkdtemp(
         join(tmpdir(), 'ensemble-setup-unreadable-user-'),
       );
-      const unreadableProjectDir = join(repoRoot, '.ensemble', 'unreadable');
-      await mkdir(unreadableProjectDir, { recursive: true });
-      await chmod(unreadableProjectDir, 0);
+      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+      // Without execute permission on the repo root, lstat of the project
+      // root fails with EACCES, so the boundary cannot be confirmed.
+      await chmod(repoRoot, 0);
 
       try {
         await expect(
@@ -891,7 +890,7 @@ describe('writeConductorSetupFiles', () => {
           /Could not inspect project write boundary .* refusing the write/,
         );
       } finally {
-        await chmod(unreadableProjectDir, 0o700);
+        await chmod(repoRoot, 0o700);
       }
     },
   );
