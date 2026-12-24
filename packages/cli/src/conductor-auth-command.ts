@@ -61,10 +61,9 @@ export async function resolveConductorCommandContext(
   options: ConductorCommandOptions = {},
 ): Promise<ResolvedConductorCommandContext> {
   const repoRoot = resolve(options.repoRoot ?? process.cwd());
+  const configPath = options.configPath ?? options.config;
   const config = await loadEnsembleConfig(repoRoot, {
-    ...(options.configPath !== undefined
-      ? { configPath: options.configPath }
-      : {}),
+    ...(configPath !== undefined ? { configPath } : {}),
   });
   const profile = (
     await loadProfile({
