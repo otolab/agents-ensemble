@@ -177,7 +177,9 @@ secret-manager read <secret-name> | ensemble auth login --provider openai --api-
 
 #### 保存先の保護
 
-setup と login / logout は、project の `.ensemble/` 全体と設定された project Pi root を書き込み保護します。両 root 配下の file / directory symlink も調べ、リンク先が root の外でも、その target を project 層の一部として扱います。user 側の書き込み先が project path、または project symlink から path として辿れる target と重なる場合は処理を拒否します。Pi user-root lock の sibling path `${agentDir}.lock` も同じ境界で検査し、project-owned path を指す symlink や、大文字・小文字だけ異なる別名があれば lock を作成しません。project 層と共有していない外部 user symlink は利用でき、リンクを保ったまま実体を更新します。project root を検査できない場合も、安全を確認できないため書き込みを拒否します。case-insensitive volume では大文字・小文字だけ異なる path も同じ project path として扱い、volume の規則を判定できない場合は書き込みを拒否します。既存の hard link は書き込み前に user 側を独立した file に置き換え、project 側の内容を保ちます。OAuth が device ID を user `settings.json` に保存する場合も、保存前にこの project 境界を確認します。
+setup と login / logout は、書込み先が project 層と重ならないかを、書込みの直前に確認します。具体的には、書込み先（user config、Pi user 側の `settings.json` / `auth.json` / `models.json` / `models-store.json`、user-root lock の `${agentDir}.lock` の sibling）とそのアンセスターを辿りながら symlink を実体解決し、結果が project root（`<repo>/.ensemble/` と設定された project Pi root）の内側にあれば書込みを拒否します。その際、project root 自体を `lstat` できず、存在しないとは言えない理由で検査ができない場合も、安全性を確認できないとして書込みを拒否します（fail-closed）。case-insensitive volume では大文字・小文字だけ異なる別名も同じ path として扱い、volume の規則を判定できない場合は書込みを拒否します。既存の hard link は書き込み前に user 側を独立した file に置き換え、project 側の内容を保ちます。OAuth が device ID を user `settings.json` に保存する場合も、保存前に同じ確認をします。
+
+なお、project root の配下に置かれた symlink のうち、上の固定名ファイル（`config.yaml` / `settings.json` / `auth.json` / `models.json` / `models-store.json`）そのものが symlink になっている場合は、そのリンク先である外部ファイルを user 書込み先にしている構成も従来どおり検出して拒否します。対象外になるのは、それ以外の名前の symlink のリンク先と user 書込み先が重なる構成です。書込み先が固定名に限られる現行の仕組みでは、こうした構成で project 側のファイルを誤って書き換える経路が見当たらないためです。project 側に保存された symlink はそのまま保たれます。project 層と共有していない外部 user symlink は利用でき、リンクを保ったまま実体を更新します。
 
 この境界は path と symlink をたどって照合します。bind mount など別の path 名で同じ file system object を参照する別名や、検査の直後に別 process が symlink を差し替える競合までは保護を保証できません。通常の hard link は setup の atomic replacement、login / logout 前の user file 分離で project 側への変更を防ぎます。
 

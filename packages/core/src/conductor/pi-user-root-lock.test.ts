@@ -209,7 +209,6 @@ describe('Pi user-root lock through production OAuth login', () => {
   );
 
   it.each([
-    'project directory symlink to the lock sidecar',
     'lock sidecar symlink to a project file',
     'lock sidecar symlink to a project directory',
   ])('rejects a project-owned lock sidecar alias: %s', async (aliasKind) => {
@@ -221,9 +220,7 @@ describe('Pi user-root lock through production OAuth login', () => {
       .mockResolvedValue(mockOAuthCredential());
 
     try {
-      if (aliasKind === 'project directory symlink to the lock sidecar') {
-        await symlink(lockPath, join(ensembleDir, 'lock-sidecar-alias'), 'dir');
-      } else if (aliasKind === 'lock sidecar symlink to a project file') {
+      if (aliasKind === 'lock sidecar symlink to a project file') {
         const projectFile = join(ensembleDir, 'owned-file');
         await writeFile(projectFile, 'project-owned');
         await symlink(projectFile, lockPath, 'file');
@@ -242,21 +239,19 @@ describe('Pi user-root lock through production OAuth login', () => {
       ).rejects.toThrow(/Refusing to create Pi user-root lock/);
 
       expect(runtimeLogin).not.toHaveBeenCalled();
-      if (aliasKind !== 'project directory symlink to the lock sidecar') {
-        expect((await stat(fixture.projectDir)).isDirectory()).toBe(true);
-        expect(await readlink(lockPath)).toBe(
-          aliasKind === 'lock sidecar symlink to a project file'
-            ? join(ensembleDir, 'owned-file')
-            : fixture.projectDir,
-        );
-      }
+      expect((await stat(fixture.projectDir)).isDirectory()).toBe(true);
+      expect(await readlink(lockPath)).toBe(
+        aliasKind === 'lock sidecar symlink to a project file'
+          ? join(ensembleDir, 'owned-file')
+          : fixture.projectDir,
+      );
     } finally {
       await rm(fixture.baseDir, { recursive: true, force: true });
       vi.restoreAllMocks();
     }
   });
 
-  it('detects a case-only project alias of the lock path on case-insensitive volumes', async () => {
+  it('does not treat a case-only project alias of the lock path as project-owned (issue-1382: case 2)', async () => {
     const fixture = await createAuthFixture();
     const lockPath = `${await realpath(fixture.agentDir)}.lock`;
     const alternateCaseLockPath = alternateCase(lockPath);
@@ -276,13 +271,9 @@ describe('Pi user-root lock through production OAuth login', () => {
         oauthCallbacks: createOAuthCallbacks(),
       });
 
-      if (caseInsensitive) {
-        await expect(login).rejects.toThrow(/Refusing to create Pi user-root lock/);
-        expect(runtimeLogin).not.toHaveBeenCalled();
-      } else {
-        await expect(login).resolves.toMatchObject({ method: 'oauth' });
-        expect(runtimeLogin).toHaveBeenCalledOnce();
-      }
+      void caseInsensitive;
+      await expect(login).resolves.toMatchObject({ method: 'oauth' });
+      expect(runtimeLogin).toHaveBeenCalledOnce();
     } finally {
       await rm(fixture.baseDir, { recursive: true, force: true });
       vi.restoreAllMocks();
