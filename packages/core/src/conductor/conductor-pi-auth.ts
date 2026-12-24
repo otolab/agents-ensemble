@@ -1818,19 +1818,6 @@ function addPiModelEntry(
   });
 }
 
-function addPiCustomModelEntry(
-  entries: Map<string, PiConductorModelListEntry>,
-  provider: string,
-  model: PiModelDefinition,
-): void {
-  const id = `${provider}/${model.id}`;
-  entries.set(id, {
-    id,
-    displayName: model.name ?? model.id,
-    provider,
-  });
-}
-
 function resolvePiAuthEntry(
   entry: unknown,
   env: NodeJS.ProcessEnv,

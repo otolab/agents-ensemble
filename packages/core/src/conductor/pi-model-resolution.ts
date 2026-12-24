@@ -38,6 +38,13 @@ import type { ModelTokenRates } from '../usage/types.js';
  * crossings. Pi session runtimes do not have this layer; it exists
  * because Ensemble merges user and project resources for the conductor.
  *
+ * One deliberate fallback lives in the caller, not here: when Pi's
+ * composition of the user `models.json` fails outright (e.g. a
+ * definition whose `api`/`baseUrl` only another Ensemble layer
+ * supplies), `createPiModelRuntime` discards this resolution and
+ * registers the legacy merged resource view instead, preserving the
+ * pre-unification behavior for those definitions.
+ *
  * The saved-history aggregation (`session-usage-history.ts`) is
  * intentionally not routed through this module: recorded runs do not
  * store the rates in effect at record time, and resolving cost
