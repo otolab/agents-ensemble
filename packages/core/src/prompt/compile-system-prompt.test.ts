@@ -6,29 +6,9 @@ import {
 } from './testing/test-profile.js';
 import { compileConductorSystemPrompt } from './compile-system-prompt.js';
 
-const TEST_ISSUE_CONTEXT = {
-  issue: {
-    owner: 'org',
-    repo: 'repo',
-    number: 42,
-    url: TEST_ISSUE_URL,
-  },
-  title: 'Test issue title',
-  body: 'Test issue body for conductor.',
-  state: 'OPEN',
-  labels: ['bug'],
-  comments: [
-    {
-      author: 'reviewer',
-      body: 'Please check acceptance criteria.',
-      createdAt: '2026-08-07T12:00:00Z',
-    },
-  ],
-};
-
 describe('compileConductorSystemPrompt', () => {
   it('captures the issue conductor compile output after module separation', () => {
-    expect(compileConductorSystemPrompt({ issueUrl: TEST_ISSUE_URL, profile: TEST_PROFILE, issueContext: TEST_ISSUE_CONTEXT })).toMatchSnapshot();
+    expect(compileConductorSystemPrompt({ issueUrl: TEST_ISSUE_URL, profile: TEST_PROFILE })).toMatchSnapshot();
   });
 
   it('includes ensemble base and conductor instructions', () => {
@@ -113,18 +93,10 @@ describe('compileConductorSystemPrompt', () => {
     expect(prompt).not.toContain('fixture reviewer-only material');
   });
 
-  it('includes issue context in Prepared Materials when provided', () => {
-    const prompt = compileConductorSystemPrompt({
-      issueUrl: TEST_ISSUE_URL,
-      profile: TEST_PROFILE,
-      issueContext: TEST_ISSUE_CONTEXT,
-    });
-
-    expect(prompt).toContain('### Issue context (#42)');
-    expect(prompt).toContain('Test issue title');
-    expect(prompt).toContain('Test issue body for conductor.');
-    expect(prompt).toContain('Please check acceptance criteria.');
-    expect(prompt).toContain('# issue.context');
-    expect(prompt).toContain('Test issue title');
+  it('keeps the Issue reference and role instructions without Issue materials', () => {
+    const prompt = compileConductorSystemPrompt({ issueUrl: TEST_ISSUE_URL, profile: TEST_PROFILE });
+    expect(prompt).toContain('Issue #42');
+    expect(prompt).not.toContain('### Issue context (#42)');
+    expect(prompt).not.toContain('# issue.context');
   });
 });

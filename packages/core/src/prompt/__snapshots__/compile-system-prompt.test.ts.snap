@@ -67,7 +67,6 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 - \`## GitHub 更新\` は Issue や登録した PR の状態更新を示す。dispatch hold 中は通常の GitHub 通知も held buffer に積む
 - 同時に dispatch 可能な \`github.update\` は \`permission.stall\` より先に扱う。同じ復旧 poll の GitHub 更新に同梱された inform は \`github.update\` の優先度に従う
 - 問題が、チームと Issue の枠内で解くものか、枠そのもの（条件・範囲・方針）を見直して解くものかを見分ける。後者はオペレータと相談して決める
-- Prepared Materials の文書は、記載された役割に従って参照し、適用される指示に従う
 ### 自律性とオペレータとのコミュニケーション
 
 この節は基本的な方針について述べる。個別のケースでオペレータからの指示があればそれを優先する。
@@ -152,34 +151,6 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 - implementer から PR 作成の報告を受けたら、GitHub Search の反映を待たず \`register_github_watch\` で監視登録する
 - \`kinds\` を省略すると PR review / review comment / CI 集約状態遷移を監視する。登録済み PR の再登録は不要
 - PR がマージ完了・誤登録・監視不要になったら \`unregister_github_watch\` で明示登録を解除する。Search に残る PR は引き続き監視される
-
-## Prepared Materials
-
-### Issue context (#42)
-
-Issue source of truth（title / body / comments）。objective の Issue 番号と対応する。
-## Description
-
-Test issue body for conductor.
-
-## Comments
-
-### @reviewer (2026-08-07T12:00:00Z)
-
-Please check acceptance criteria.
-
-\`\`\`yaml
-# issue.context
-number: 42
-title: Test issue title
-state: OPEN
-labels:
-  - bug
-comments:
-  - author: reviewer
-    createdAt: '2026-08-07T12:00:00Z'
-    body: Please check acceptance criteria.
-\`\`\`
 
 ## Current State
 

@@ -207,7 +207,7 @@ conductor は **理解と dispatch に専念**し、ファイル編集・テス�
 | **`agent.send(message)`** | 会話への **user ターン 1 本**。オペレータ発話・自律ターンの状態通知 |
 | **SDK 会話** | LLM 会話履歴の正本 |
 
-Conductor backend は、**SDK では compiled prompt を初回 user send に渡し、Pi では native system 受け口へ渡す**。Pi の初回 user send は Issue URL を含む短い kickoff です。
+Issue session の新規起動では、Issue 本文とコメントを初回 user 入力の資料として渡す。資料は最大 60,000 Unicode code point（token 数ではない）で、本文とコメントにそれぞれ 16,000 / 36,000 の枠を設け、先頭から掲載する。コメントは総件数と完全・部分・未掲載の内訳を示し、省略部分は Issue を参照できる。コメント本文は Markdown に一度だけ載せ、YAML は metadata のみとする。Pi では役割・ルールなどの compiled prompt は native system に残し、資料と kickoff を初回 user send に渡す。Cursor SDK には native system 受け口を使わず、従来どおり役割 prompt を初回 user send に置き、その後に区切って資料を続ける。変更後に作成した session の通常 resume では資料を再投入しない。旧 session / snapshot の移行・補正は行わない。
 
 worker（ACP）は `session/prompt` でターン更新全体を渡す。conductor（SDK）は **`send` = user 行の append** であり、毎ターン CompiledPrompt 相当を渡すモデルではない。
 
@@ -225,7 +225,7 @@ await using conductor = await Agent.create({
   },
 });
 
-// 初回: modular-prompt で組み立てた system prompt + Issue 初回ブリーフィング
+// Cursor SDK 初回: modular-prompt の役割 prompt + Issue 初回資料
 await conductor.send(buildConductorSessionStart(context));
 
 // 以降: オペレータ発話は user ターンとして直接送る

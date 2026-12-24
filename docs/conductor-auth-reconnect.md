@@ -18,7 +18,13 @@ reconnect 自体は再送や配送 ack ではありません。復旧送信が�
 
 進行中の send に interrupt した場合、記録した対象 attempt と同じ send の `cancelled` 結果を照合します。`cancel()` の完了・成否だけで terminal result や配送完了としません。未送信の不正な選択参照は通常 batch とは別の process-local registry に隔離し、`/recovery held-show <id>` で照会します。隔離入力の自動再送や restart 復元はありません。
 
-Issue の初回 send に復旧対象 batch はありません。Cursor の bootstrap が `incomplete` なら、次に eligible な新規 event が選ばれたとき compiled prompt を添えます。旧 Store の bootstrap 状態が `unknown` なら、TTY で `/recovery bootstrap assume-complete` または `assume-incomplete` を選び、保存が完了するまで待ちます。`unknown` を run ID から推測しません。判断できる binding がない場合は backend resume 前に停止します。compiled prompt の再送は、先行 send の外部受理が不明なら重複する可能性があります。
+## 初回 prompt と operator input の分離
+
+Issue の初回 send に復旧対象 batch はありません。新規 Pi session では初回 `initialPrompt` は Issue 資料と kickoff です。送信前の中断、または backend 未実行が明確な `not-invoked` では資料は会話に入らず、通常 resume は自動補充しません。一方、送信開始後の provider 失敗では user 入力が transcript に残る場合があります。記録の有無と provider の受理・処理、外部副作用は別々に確認し、失敗だけから未受理と断定しないでください。initialPrompt は operator recovery inbox に保存されず、process 終了後の自動 replay もありません。
+
+Cursor の bootstrap が `incomplete` なら、次に eligible な新規 event が選ばれたとき **initialPrompt 全体**（役割の compiled prompt と Issue 資料）をその event に添えます。これは通常 resume で初回 send を繰り返さない挙動の既存例外です。旧 Store の bootstrap 状態が `unknown` なら、TTY で `/recovery bootstrap assume-complete` または `assume-incomplete` を選び、保存が完了するまで待ちます。`unknown` を run ID から推測しません。判断できる binding がない場合は backend resume 前に停止します。先行 send の外部受理が不明なら initialPrompt は重複する可能性があります。
+
+具体的な履歴確認と不足時の操作、Pi transcript がなく resume できない場合は [operator input の初回資料の復旧](operator-input.md#初回-issue-資料の確認と復旧) を参照してください。
 
 ## operator-agent と watch
 
