@@ -100,12 +100,12 @@ export async function runSetupCommand(
         : {}),
     });
     protectedProjectPiDir = context.auth.pi?.pi?.projectDir;
+    // Pi roots と書込検証の基準は標準 user config に固定する。代替 config は
+    // 読取文脈（backend 等の解決）にだけ効かせ、roots 解決には渡さない。
+    // こうしないと書込時に「User Pi root changed」と誤解を招く不一致になる。
     const { roots } = await resolveConductorSetupRoots({
       repoRoot,
       readonlyProjectPiDir: protectedProjectPiDir,
-      ...(options.configPath !== undefined
-        ? { configPath: options.configPath }
-        : {}),
     });
     userAgentDir = roots.agentDir;
     const piOptions = { cwd: repoRoot, pi: { agentDir: userAgentDir, projectDir: protectedProjectPiDir ?? roots.projectDir } };
