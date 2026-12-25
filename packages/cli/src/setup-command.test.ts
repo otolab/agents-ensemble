@@ -177,4 +177,35 @@ describe('runSetupCommand', () => {
     await expect(runSetupCommand({ repoRoot: f.repoRoot, input: t.input, promptOutput: t.promptOutput, stdout: t.stdout, writeFiles: writer })).rejects.toThrow('TTY');
     expect(writer).not.toHaveBeenCalled();
   });
+
+  it('uses the standard user Pi root even when an alternative config is given for reading', async () => {
+    const f = await fixture();
+    const altAgentDir = join(f.root, 'alt-pi');
+    const altConfigPath = join(f.root, 'config.personal.yaml');
+    await writeFile(
+      altConfigPath,
+      `config:\n  loadProjectConfig: false\nconductor:\n  backend: pi\n  pi:\n    agentDir: ${altAgentDir}\n    projectDir: ${join(f.repoRoot, '.ensemble', 'pi')}\n`,
+    );
+    const t = terminal(['1', '1', '@openai', '1']);
+    const login = vi.fn(async () => ({ backend: 'pi' as const, provider: 'openai', method: 'api_key' as const, authPath: join(f.agentDir, 'auth.json') }));
+    const fetch = vi.fn(() => { throw new Error('network forbidden'); });
+    vi.stubGlobal('fetch', fetch);
+
+    const result = await runSetupCommand({
+      repoRoot: f.repoRoot,
+      configPath: altConfigPath,
+      input: t.input,
+      promptOutput: t.promptOutput,
+      stdout: t.stdout,
+      login,
+    });
+
+    // 書込先も Pi root の基準も標準 user config のまま。代替側の agentDir は使われず、
+    // 「User Pi root changed during setup」のような誤解を招くエラーにもならない。
+    expect(result.files.configPath).toBe(join(f.userRoot, 'config.yaml'));
+    expect(login).toHaveBeenCalledWith(expect.objectContaining({ piAgentDir: f.agentDir }));
+    expect(JSON.parse(await readFile(join(f.agentDir, 'models-store.json'), 'utf8'))).toEqual({});
+    await expect(readFile(join(altAgentDir, 'models-store.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

@@ -297,7 +297,16 @@ async function runPiModelsCatalog(
     );
   }
 
-  const { roots: userRoots } = await resolveConductorSetupRoots({ repoRoot: context.repoRoot, readonlyProjectPiDir: resources.roots.projectDir });
+  // models add の書込先も、解決済み文脈が指す Pi 環境（代替 config の agentDir）を
+  // 尊重する。ensemble config ファイル自体への書込ではないため、setup / doctor の
+  // 標準 user config 固定とは扱いを区別する。
+  const { roots: userRoots } = await resolveConductorSetupRoots({
+    repoRoot: context.repoRoot,
+    readonlyProjectPiDir: resources.roots.projectDir,
+    ...((options.configPath ?? options.config) !== undefined
+      ? { configPath: options.configPath ?? options.config }
+      : {}),
+  });
   const writeOptions = { ...piOptions, pi: { ...piOptions.pi, agentDir: userRoots.agentDir } };
   const targetPath = join(userRoots.agentDir, 'models.json');
   const targetModelsFile = await readModelsFile(targetPath);

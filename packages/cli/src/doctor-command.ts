@@ -32,6 +32,11 @@ import {
 
 export interface DoctorCommandOptions {
   repoRoot?: string;
+  /**
+   * 読取専用の代替 ensemble config パス。読取・解決文脈にだけ効き、
+   * doctor の設定書込先は標準 user config のまま（`--project` 時は project）。
+   */
+  configPath?: string;
   project?: boolean;
   input?: Readable & { isTTY?: boolean };
   promptOutput?: Writable & { isTTY?: boolean };
@@ -65,7 +70,12 @@ export async function runDoctorCommand(
   const promptOutput = options.promptOutput ?? process.stderr;
   const stdout = options.stdout ?? process.stdout;
 
-  const context = await resolveContext({ repoRoot });
+  const context = await resolveContext({
+    repoRoot,
+    ...(options.configPath !== undefined
+      ? { configPath: options.configPath }
+      : {}),
+  });
   if (!authCheck(context.auth)) {
     throw new Error(NO_AUTH_GUIDANCE);
   }
@@ -75,7 +85,12 @@ export async function runDoctorCommand(
     );
   }
 
-  const configSnapshot = await readSettings({ repoRoot });
+  const configSnapshot = await readSettings({
+    repoRoot,
+    ...(options.configPath !== undefined
+      ? { configPath: options.configPath }
+      : {}),
+  });
   const workerStatus = resolveWorkerPreflight(
     context,
     resolveWorkerSpawn,

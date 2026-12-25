@@ -15,7 +15,7 @@ conductor の MCP server はこの config.yaml で選択し、定義は別の JS
 | user config（標準） | `~/.ensemble/config.yaml` | `--config` 未指定時に user 層として読み込む |
 
 - 設定層は **deep merge**（コード内 default → 選択された user config → project config）。project config の読み込みが有効な場合、同一キーは project 側が優先
-- `--config` 指定時は `~/.ensemble/config.yaml` を読み込まず、指定ファイルを user 層の代替として扱う
+- `--config` 指定時は `~/.ensemble/config.yaml` を読み込まず、指定ファイルを user 層の代替として扱う。`--config` は ensemble 本体のトップレベルオプションであり、config を読むコマンドでは `ensemble --config <path> <command>` の形でも指定できる。サブコマンド位置（`ensemble <command> --config <path>`）にも指定でき、両方ある場合はサブコマンド位置が優先される。`doctor` / `doctor check` / `setup` では `--config` は読取・解決文脈にだけ効き、書込先は標準 user config のまま（doctor の `--project` 時は project config）。`operator-agent` / `operator-workspace-maintain` / `session scheduling-stats` ではトップレベルの `--config` は無視され、サブコマンド位置の指定が従来どおり operator-agent 用 config の意味を持つ
 - project config の読み込み可否は選択された user config の `config.loadProjectConfig` で制御する。`--config` は標準 user config の値を引き継がないため、明示ファイルにこのキーがなければ default の `true` が使われる
 - `--config` の相対パスはコマンドを実行したディレクトリを基準に解決し、`~` / `~/...` は home に展開する。指定先が存在しない場合は起動エラー
 - config ファイルが無い場合は **コード内デフォルト**
@@ -52,6 +52,8 @@ acp:
 
 ```sh
 ensemble issue 42 --config ~/.ensemble/litellm.config.yaml
+# トップレベル形でも同じ代替 config を解決できる
+ensemble --config ~/.ensemble/litellm.config.yaml doctor check
 ```
 
 token などの秘密情報はこのファイルへ平文で書かず、provider が参照する環境変数や認証ストアで管理します。
