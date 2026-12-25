@@ -140,3 +140,23 @@ Queue は具体 ref 以後の局所外形・機械であり、これを最上部
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
 従来の骨組みにあるExternalのimport自体は仮定の参照であり、実物との接続を意味しない。#1330の意味的実行接続・二会話配線の対象証明は[AgentModule](AgentModule/README.md)と[Core](Core/README.md)で区別する。外部からの実観測供給と実providerでの二会話の独立性は、引き続き未検証である。
+
+### 独立Toolと共通接続（#1330）
+
+これは既存の #1318 草案説明とは別の、AgentModuleと独立ToolのLeanモデル内の接続である。Tool追加のために共通接続規則を変更せず、AgentがToolと引数を選び、固定設定がinstance・操作の解釈とThread著者を決める。
+
+| 層 | ファイル | 役割 |
+|---|---|---|
+| A1 | [Tool/Interface.lean](Tool/Interface.lean) | 資源・操作・成立・根拠・結果を分けた独立Tool外形 |
+| A1 | [Tool/UseCases.lean](Tool/UseCases.lean) | Worker依頼とThread投稿の論理的な操作・結果の意味 |
+| A1 | [AgentModule/ToolConnection.lean](AgentModule/ToolConnection.lean) | 固定設定のもと、同じModuleとTool instanceの受領・資源進行・結果提供を接続 |
+| B | [Tool/Worker.lean](Tool/Worker.lean) | 実Workerの発行・登録・lookup・同Receipt提示と論理Toolを固定射影で接続 |
+| C | [Tool/Thread.lean](Tool/Thread.lean) | 一つの共有Threadの実appendと論理Tool・成功Ackを接続 |
+| A2 | [AgentModule/ToolConnectionProperties.lean](AgentModule/ToolConnectionProperties.lean) | 共通接続の有限経路で、実返却から実call・同instanceの受領・成立・根拠・offer・ResultInput・receiveまでの由来を証明 |
+| D | [AgentModule/Integration.lean](AgentModule/Integration.lean) | B/Cの具体往復にA2を適用し、同じ共有ThreadからAssistantの観測・提示・Module受付に至る有限例 |
+
+共通接続ではToolの成立、根拠、結果提供、Module受領、元Agentへの返却を別に扱う。A2の返却由来は、固定設定の有限経路上で**実返却が起きた場合**の安全性であり、開始時のcaller `pending = none`を必要とする。Toolの初期currentが空である必要はこの返却由来にはない。固定射影は同じ実資源段を論理操作へ結び、全Toolの必呼出しや必達・必終結を要求しない。
+
+Workerの結果は、依頼を含むBatchの対応する実Invocationについて提供された応答であり、依頼の個別の意味的達成を保証しない。Threadの成功Ackは非archiveの実appendとその新Entryの位置に基づく論理的な投稿成功であり、実保存・配送ではない。Dは実行中caller、整合したWorkerと実登録、既存の非空Thread履歴と非archive対象、Assistantへのfresh受付と既存Provision契約を用いる指定例である。Assistantは内容を明示的に観測・提示してModuleに受付し、同じモデルのOperatorとは別instance・別会話である。観測や提示を受付、受付をAgentへの実入力と混同しない。
+
+未接続・対象外は、DのAssistant受付後のLLM実入力、実SDK/provider/物理資源適合、実保存・配送、resume越し相関、製品TypeScript、人へのHarness適用、Ensemble Core固有配線の流用である。旧未完成 `Core/ThreadAppend.lean` と `Core/ThreadToolsInterface.lean` はこの接続の対象外で保持のみ。Dの親経路接続は指定有限例に限り、任意の共通Tool段の親射影や全配置の一般詳細化ではない。全件必送信・自動投稿・個別必返信も保証しない。
