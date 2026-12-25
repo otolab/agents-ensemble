@@ -1,7 +1,11 @@
 import { Writable } from 'node:stream';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ENSEMBLE_CONFIG,
+  setProjectTrust,
   type ConductorAgent,
   type ConductorAgentCreateOptions,
   type ConductorAgentFactory,
@@ -98,6 +102,44 @@ function createFakeAgent(result = 'no_matching_diagnosis') {
 }
 
 describe('runDoctorCheckCommand', () => {
+  it('shares the startup trust snapshot even if the store changes during diagnosis', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'doctor-trust-snapshot-'));
+    const repoRoot = join(root, 'repo');
+    const userRoot = join(root, 'ensemble');
+    const userPi = join(root, 'user-pi');
+    const projectPi = join(repoRoot, '.ensemble', 'pi');
+    try {
+      await Promise.all([mkdir(userRoot), mkdir(userPi), mkdir(projectPi, { recursive: true })]);
+      await writeFile(join(userPi, 'settings.json'), JSON.stringify({ defaultProvider: 'openai', defaultModel: 'not-a-real-model' }));
+      await writeFile(join(projectPi, 'settings.json'), JSON.stringify({ defaultModel: 'gpt-4o' }));
+      vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+      setProjectTrust(repoRoot, true);
+      const context = createContext(repoRoot);
+      context.config.conductor.model = 'default';
+      context.config.conductor.pi = { agentDir: userPi, projectDir: projectPi };
+      const readSettings = vi.fn(async () => snapshot);
+      const output = createOutput();
+      const report = await runDoctorCheckCommand({
+        repoRoot, stdout: output.stdout, readSettings,
+        resolveContext: async (_root, trusted) => {
+          expect(trusted).toBe(true);
+          setProjectTrust(repoRoot, false);
+          return context;
+        },
+        authCheck: () => true,
+        resolveWorkerSpawn: () => createFakeSpawn(),
+        validateWorkerSpawn: () => {},
+      });
+      expect(readSettings).toHaveBeenCalledWith({ repoRoot, projectTrusted: true });
+      expect(report.checks.find((check) => check.id === 'conductor.model')).toMatchObject({
+        status: 'ok', details: { model: 'gpt-4o' },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('emits a deterministic JSON report without creating or prompting an agent when no request is given', async () => {
     const output = createOutput();
     const agentFactory = {
@@ -108,7 +150,7 @@ describe('runDoctorCheckCommand', () => {
     const validateWorkerSpawn = vi.fn();
 
     const report = await runDoctorCheckCommand({
-      repoRoot: '/tmp/doctor-check-repo',
+      repoRoot: process.cwd(),
       json: true,
       stdout: output.stdout,
       resolveContext: vi.fn(async () => createContext()),

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import yaml from 'js-yaml';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 import {
   bundledProfilePath,
   bundledProfilesRoot,
@@ -59,6 +60,8 @@ export interface TeamProfileResolutionOptions {
   repoRoot: string;
   /** Override for tests. Defaults to `~/.ensemble`. */
   userEnsembleRoot?: string;
+  /** Project trust resolved at session startup. */
+  projectTrusted?: boolean;
 }
 
 function userEnsembleRoot(options: TeamProfileResolutionOptions): string {
@@ -128,8 +131,9 @@ function resolveNamedTeamProfilePath(
   const candidates: Array<{ source: TeamProfileSource; path: string }> = [
   ];
 
+  const projectTrusted = options.projectTrusted ?? getProjectTrust(repoRoot, options).trusted;
   const projectPath = teamProfileFilePath(join(projectTeamsRoot(repoRoot), ref));
-  if (existsSync(projectPath)) {
+  if (projectTrusted && existsSync(projectPath)) {
     candidates.push({ source: 'project', path: projectPath });
   }
 
@@ -144,11 +148,14 @@ function resolveNamedTeamProfilePath(
   }
 
   const legacyPath = profileDirectoryPath(repoRoot, ref);
-  if (existsSync(legacyPath)) {
+  if (projectTrusted && existsSync(legacyPath)) {
     candidates.push({ source: 'legacy', path: legacyPath });
   }
 
   if (candidates.length === 0) {
+    if (!projectTrusted) {
+      throw new Error(`Team profile "${ref}" was not found in user or bundled profiles; project profiles were skipped because the project is not trusted.`);
+    }
     return legacyPath;
   }
 

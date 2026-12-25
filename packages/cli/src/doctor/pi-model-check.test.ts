@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_ENSEMBLE_CONFIG } from '@agents-ensemble/core';
+import { DEFAULT_ENSEMBLE_CONFIG, setProjectTrust } from '@agents-ensemble/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkPiConductorModel } from './pi-model-check.js';
 
@@ -32,6 +32,7 @@ describe('Pi conductor model check', () => {
 
   it('does not confuse user registry defaults with a broken project model definition', async () => {
     root = await mkdtemp(join(tmpdir(), 'doctor-pi-precedence-'));
+    setProjectTrust(root, true);
     const user = join(root, 'user');
     const project = join(root, 'project');
     await Promise.all([mkdir(user), mkdir(project)]);
@@ -48,6 +49,7 @@ describe('Pi conductor model check', () => {
 
   it('fails an unset default and preserves ambiguous ID and unreadable resource distinctions', async () => {
     root = await mkdtemp(join(tmpdir(), 'doctor-pi-model-'));
+    setProjectTrust(root, true);
     const user = join(root, 'user');
     const project = join(root, 'project');
     await Promise.all([mkdir(user), mkdir(project)]);

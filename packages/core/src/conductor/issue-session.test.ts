@@ -39,6 +39,7 @@ const {
 
 let conductorTools: NonNullable<ConductorAgentCreateOptions['customTools']> = {};
 let userEnsembleRoot = '';
+let repoRoot = '';
 
 vi.mock('./cursor-sdk-conductor-agent.js', () => ({
   createCursorSdkConductorAgentFactory: mockCreateCursorSdkConductorAgentFactory,
@@ -46,6 +47,7 @@ vi.mock('./cursor-sdk-conductor-agent.js', () => ({
 
 describe('runIssueSession', () => {
   beforeEach(async () => {
+    repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-issue-session-repo-'));
     userEnsembleRoot = await mkdtemp(
       join(tmpdir(), 'ensemble-issue-session-user-'),
     );
@@ -85,7 +87,9 @@ describe('runIssueSession', () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await rm(userEnsembleRoot, { recursive: true, force: true });
+    await rm(repoRoot, { recursive: true, force: true });
     userEnsembleRoot = '';
+    repoRoot = '';
   });
 
   it('enqueues max-turns open question and resumes after operator input', async () => {
@@ -111,7 +115,7 @@ describe('runIssueSession', () => {
 
     const result = await runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 1,
       permissionPipeline: new PermissionPipeline({}),
@@ -163,7 +167,7 @@ describe('runIssueSession', () => {
 
     const result = await runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
@@ -195,7 +199,7 @@ describe('runIssueSession', () => {
     });
     const result = await runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       permissionPipeline: new PermissionPipeline({}),
     });
@@ -219,7 +223,7 @@ describe('runIssueSession', () => {
     let bindingApi: OperatorInputBindingApi | undefined;
     const sessionPromise = runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       permissionPipeline: new PermissionPipeline({}),
       continueOnConductorError: true,
@@ -268,7 +272,7 @@ describe('runIssueSession', () => {
     const operator = createTestOperatorInputBinding(() => undefined);
     const result = await runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       permissionPipeline: new PermissionPipeline({}),
       bindOperatorInput: operator.bindOperatorInput,
@@ -292,7 +296,7 @@ describe('runIssueSession', () => {
 
     const result = await runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 0,
       permissionPipeline: new PermissionPipeline({}),
@@ -334,7 +338,7 @@ describe('runIssueSession', () => {
     let bindingApi: OperatorInputBindingApi | undefined;
     const sessionPromise = runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
@@ -378,7 +382,7 @@ describe('runIssueSession', () => {
     let bindingApi: OperatorInputBindingApi | undefined;
     const sessionPromise = runIssueSession({
       issueUrl: TEST_ISSUE.url,
-      repoRoot: '/repo',
+      repoRoot,
       profile: { conductor: { backend: 'cursor' }, workers: [] },
       maxTurns: 1,
       permissionPipeline: new PermissionPipeline({}),

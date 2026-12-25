@@ -333,8 +333,8 @@ export async function loadProfileFromFile(
  * - 名前のみ → project `.ensemble/teams/` > user `~/.ensemble/teams/` > bundled > legacy
  * - `profiles/foo/profile.yaml` や絶対パスは repoRoot 基準でそのまま
  */
-export function resolveProfilePath(ref: string, repoRoot: string): string {
-  return resolveTeamProfilePath(ref, { repoRoot });
+export function resolveProfilePath(ref: string, repoRoot: string, projectTrusted?: boolean): string {
+  return resolveTeamProfilePath(ref, { repoRoot, projectTrusted });
 }
 
 /** `--profile` 未指定時のデフォルト team profile（`--profile` と同じ解釈）。 */
@@ -363,6 +363,7 @@ export async function loadProfile(options: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   config?: EnsembleConfig;
+  projectTrusted?: boolean;
 }): Promise<{ profile: ResolvedProfile; profilePath: string }> {
   const cwd = options.cwd ?? process.cwd();
   const ref = resolveProfileRef({
@@ -371,7 +372,7 @@ export async function loadProfile(options: {
     config: options.config,
   });
   const profilePath = ref
-    ? resolveProfilePath(ref, cwd)
+    ? resolveProfilePath(ref, cwd, options.projectTrusted)
     : resolveDefaultProfilePath();
   const profile = await loadProfileFromFile(profilePath, { repoRoot: cwd });
   assertTeamProfileWorkspacesAvailable(

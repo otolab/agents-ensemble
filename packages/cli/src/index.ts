@@ -14,6 +14,8 @@ import {
   escapeTerminalControlCharacters,
   renameWorkspaceSlug,
   recoverWorkspaceRename,
+  getProjectTrust,
+  setProjectTrust,
 } from '@agents-ensemble/core';
 import {
   exportSessionBundle,
@@ -79,6 +81,7 @@ import {
 import { runSecretExec, runSecretPush } from './secret-command.js';
 import { registerNotesCommand } from './notes-command.js';
 import { readSchedulingStats } from './session-scheduling-stats.js';
+import { formatProjectTrust } from './project-trust-command.js';
 
 const program = new Command();
 const cliEntrypoint = fileURLToPath(import.meta.url);
@@ -89,6 +92,18 @@ program
   .version(readCliPackageVersion());
 
 registerNotesCommand(program);
+
+const trust = program.command('trust').description('Inspect or change the Ensemble project trust decision');
+for (const action of ['status', 'allow', 'deny', 'reset'] as const) {
+  trust.command(action)
+    .option('--repo-root <path>', 'Project root', process.cwd())
+    .action((options: { repoRoot: string }) => {
+      const status = action === 'status'
+        ? getProjectTrust(options.repoRoot)
+        : setProjectTrust(options.repoRoot, action === 'reset' ? null : action === 'allow');
+      console.log(formatProjectTrust(status, action !== 'status'));
+    });
+}
 
 const secret = program
   .command('secret')

@@ -2,6 +2,7 @@ import { WORKSPACE_WORKER_PROMPT_VERSION } from '../workspace-run/worker-prompt-
 import { conductorFailureLogPath, createConductorFailureLog } from '../session/conductor-failure-log.js';
 import { SessionOwnership, type SessionWriteLease } from '../session/session-ownership.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 import { resolveEnsemblePaths } from '../ensemble-paths.js';
 import { acquireSessionMigrationReadLock, acquireSessionOwnerLock } from '../session/session-owner-lock.js';
 import { readWorkspaceAnchor } from '../workspace-run/slug-key.js';
@@ -266,6 +267,8 @@ export type {
 export interface RunConductorSessionOptions {
   issueUrl: string;
   repoRoot: string;
+  /** Trust snapshot for this session's source project, including its worktrees. */
+  projectTrusted?: boolean;
   /** `ensemble run` brief ファイル本文（workspace セッション用）。 */
   briefText?: string;
   /** brief を省略した新規 run ではオペレータの指示を待つ。 */
@@ -565,11 +568,12 @@ async function runConductorSessionWithStartupGuard(
   ownershipLifecycle: SessionOwnershipLifecycle,
 ): Promise<ConductorSessionResult> {
   const workspaceSession = parseWorkspaceSessionUrl(options.issueUrl);
+  const projectTrusted = options.projectTrusted ?? getProjectTrust(options.repoRoot).trusted;
   const userInstructions = await loadUserInstructions({
     userEnsembleRoot: options.mcpConfigOptions?.userEnsembleRoot,
   });
   const ensembleConfig =
-    options.ensembleConfig ?? (await loadEnsembleConfig(options.repoRoot));
+    options.ensembleConfig ?? (await loadEnsembleConfig(options.repoRoot, { projectTrusted }));
   let ensembleConfigDigestScheme: EnsembleConfigDigestScheme | undefined =
     'resume-feasibility';
   let ensembleConfigDigest: string | undefined =
@@ -721,7 +725,7 @@ async function runConductorSessionWithStartupGuard(
   const mcpServers = await resolveConductorMcpServers(
     options.repoRoot,
     ensembleConfig.conductor.mcp?.servers ?? [],
-    options.mcpConfigOptions,
+    { ...options.mcpConfigOptions, projectTrusted },
   );
   const mcpConfigDigest = computeMcpConfigDigest(mcpServers);
   const mcpConfigConfigured = Object.keys(mcpServers).length > 0;
@@ -1220,6 +1224,7 @@ async function runConductorSessionWithStartupGuard(
     defaultAcp: options.defaultAcp,
     spawnBase,
     repoRoot: options.repoRoot,
+    projectTrusted,
     ...(workspaceSession
       ? { workspaceSlugKey: workspaceSession.slugKey }
       : { issueNumber: issue.number }),
@@ -1248,6 +1253,7 @@ async function runConductorSessionWithStartupGuard(
       workerSessions,
       activeLocatedResumeStore?.resumeStore.repoRoot,
       renamedPiLegacyHomes,
+      projectTrusted,
     );
   }
   const workerAcpFingerprints = new Map(
@@ -2047,7 +2053,7 @@ async function runConductorSessionWithStartupGuard(
           const modelId = ensembleConfig.conductor.pi?.extraction?.model ?? startupPiModelId;
           if (!modelId) throw new Error('The conductor Pi model selection is unavailable for extraction.');
           const { createPiRangeExtractionContext } = await import('./pi-range-extraction-model.js');
-          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, connectionHeaders: conductorOptions.connectionHeaders, modelId }, signal);
+          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, projectTrusted, connectionHeaders: conductorOptions.connectionHeaders, modelId }, signal);
         },
       })
     : undefined;
@@ -2087,6 +2093,7 @@ async function runConductorSessionWithStartupGuard(
   let compactionFailureWarningEmitted = false;
   const conductorOptions: ConductorAgentCreateOptions = {
     cwd: conductorCwd,
+    projectTrusted,
     systemPrompt,
     builtinTools: activeProfile.conductor?.builtinTools !== false,
     ...(conductorBackend === 'pi'
@@ -2172,6 +2179,7 @@ async function runConductorSessionWithStartupGuard(
           cwd: conductorOptions.cwd,
           modelId: conductorOptions.modelId,
           pi: conductorOptions.pi,
+          projectTrusted,
         })) || undefined
       : undefined;
 
@@ -4360,6 +4368,7 @@ function finalizeSessionWorkerSpecs(
   savedWorkers: ReadonlyMap<string, WorkerSessionResumeStore> | undefined,
   savedRepoRoot: string | undefined,
   renamedPiLegacyHomes: Map<string, string | undefined>,
+  projectTrusted: boolean,
 ): void {
   const resolvedPiAgentDir =
     piAgentDir ??
@@ -4418,6 +4427,7 @@ function finalizeSessionWorkerSpecs(
       resolved.piRuntime === 'builtin'
         ? configurePiWorkerRuntime(resolvedForSession, {
             repoRoot,
+            projectTrusted,
             ...(resumeBuiltinPi && !renamedBuiltinPi
               ? {
                   storageRepoRoot:

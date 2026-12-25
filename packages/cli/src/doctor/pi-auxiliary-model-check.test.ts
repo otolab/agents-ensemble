@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_ENSEMBLE_CONFIG } from '@agents-ensemble/core';
+import { DEFAULT_ENSEMBLE_CONFIG, setProjectTrust } from '@agents-ensemble/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkPiConductorModel } from './pi-model-check.js';
 import { checkPiAuxiliaryModels } from './pi-auxiliary-model-check.js';
@@ -11,6 +11,7 @@ describe('Pi auxiliary model diagnostics', () => {
   afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); });
   async function fixture() {
     root = await mkdtemp(join(tmpdir(), 'doctor-pi-aux-'));
+    setProjectTrust(root, true);
     const user = join(root, 'user'); const project = join(root, 'project');
     await Promise.all([mkdir(user), mkdir(project)]);
     const config = structuredClone(DEFAULT_ENSEMBLE_CONFIG);

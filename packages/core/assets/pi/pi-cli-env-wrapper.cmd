@@ -42,5 +42,8 @@ set "ENSEMBLE_PI_CLI_HOME="
 set "ENSEMBLE_PI_CLI_USERPROFILE="
 set "PI_ACP_PI_COMMAND="
 
-"%piNode%" "%piCli%" -e "%piSandboxExt%" -e "%piJudgeExt%" -e "%piPermissionExt%" --approve %*
+set "piTrust=--no-approve"
+if "%ENSEMBLE_PI_PROJECT_TRUSTED%"=="1" set "piTrust=--approve"
+set "ENSEMBLE_PI_PROJECT_TRUSTED="
+"%piNode%" "%piCli%" -e "%piSandboxExt%" -e "%piJudgeExt%" -e "%piPermissionExt%" %piTrust% %*
 exit /b %ERRORLEVEL%

@@ -16,7 +16,7 @@ conductor の MCP server はこの config.yaml で選択し、定義は別の JS
 
 - 設定層は **deep merge**（コード内 default → 選択された user config → project config）。project config の読み込みが有効な場合、同一キーは project 側が優先
 - `--config` 指定時は `~/.ensemble/config.yaml` を読み込まず、指定ファイルを user 層の代替として扱う
-- project config の読み込み可否は選択された user config の `config.loadProjectConfig` で制御する。`--config` は標準 user config の値を引き継がないため、明示ファイルにこのキーがなければ default の `true` が使われる
+- project config は project が許可済みで、選択された user config の `config.loadProjectConfig` が有効な場合だけ読み込む。`--config` は標準 user config の値を引き継がないため、明示ファイルにこのキーがなければ default の `true` が使われる
 - `--config` の相対パスはコマンドを実行したディレクトリを基準に解決し、`~` / `~/...` は home に展開する。指定先が存在しない場合は起動エラー
 - config ファイルが無い場合は **コード内デフォルト**
 - CLI・環境変数と config の優先順位は項目ごとに異なる。例外を含む一覧は [settings.md](settings.md) を参照
@@ -25,7 +25,7 @@ conductor の MCP server はこの config.yaml で選択し、定義は別の JS
 
 選択された user config の `config.loadProjectConfig: false` を指定すると、project config を読み込まず user 層までで解決します。既定値は `true` です。この制御キーは user 層でのみ有効で、project 側に同じキーを書いても無視されます。`--config` を使う場合は明示ファイル内の値が有効になり、標準 `~/.ensemble/config.yaml` の toggle は読み込まれません。project config を読み込んだ場合は絶対パスを、user 設定でスキップした場合はその旨を起動時に stderr へ表示します。project config が無く、読み込みが有効な場合は表示しません。
 
-`config.loadProjectConfig` は project 層を読むかどうかを選び、`--config <path>` は user 層に使うファイルを選びます。両者は独立しており、明示ファイルを指定しただけでは project config の読み込み可否は変わりません。
+`config.loadProjectConfig` は project 層を読むかどうかを選び、`--config <path>` は user 層に使うファイルを選びます。project が未確認・拒否の場合は toggle にかかわらず project config を読みません。明示ファイル自体は user 層として読みます。root・状態確認・判断の変更方法は [project の信頼判断](settings.md#project-の信頼判断) を参照してください。
 
 ### 設定項目ごとの解決順（Phase 1）
 
@@ -551,7 +551,7 @@ builtin Pi worker は未改変の `@yuru7/pi-sandbox` 0.5.0、同梱の model ju
 
 `ask` は authorizer chain の後、未解決なら ACP の permission 要求として conductor に渡され、ensemble の permission フローで判断されます。自動判断される場合もあり、毎回オペレータに確認するわけではありません。
 
-builtin worker は起動 cwd を Pi の `--approve` で trust し、`<cwd>/.pi/extensions/pi-permission-system/config.json` と、その隣の `config.local.json` を project の許可設定として読みます。project 設定は agentDir の設定より後に、local ファイルは同じ場所の `config.json` より後に評価されます。isolated Issue では通常 worktree が cwd なので、そこに checkout された `.pi/` が対象です。未 commit の `config.local.json` は元の repository から自動では入りません。workspace を指定した場合は実際の起動 cwd を確認してください。
+builtin worker は起動時の Ensemble 判断が許可なら Pi に `--approve`、未確認または拒否なら `--no-approve` を渡します。許可時は `<cwd>/.pi/extensions/pi-permission-system/config.json` と、その隣の `config.local.json` を project の許可設定として読みます。project 設定は agentDir の設定より後に、local ファイルは同じ場所の `config.json` より後に評価されます。isolated Issue では通常 worktree が cwd なので、そこに checkout された `.pi/` が対象です。未 commit の `config.local.json` は元の repository から自動では入りません。workspace を指定した場合は実際の起動 cwd を確認してください。
 
 **trust は許可設定だけに限りません。** project の Pi settings、prompt、skill、extension、`mcp.json`、sandbox の approval などにも影響します。project の設定や拡張を確認し、信頼できる repository で使用してください。project の sandbox approval によっては conductor を通る保証もありません。agentDir や project の任意の拡張は隔離されません。必須拡張を読み込まずに使いたい場合は BYO Pi runtime を選んでください。conductor と BYO にはこの組み込みを適用しません。制限の層全体、承認の流れ、保証しない範囲は [builtin Pi worker の動作制限](builtin-pi-worker-restrictions.md) を参照してください。
 
@@ -776,7 +776,7 @@ config digest と ACP spawn fingerprint の差は、`resume-feasibility` / 旧 `
 
 ### Pi resource root
 
-`conductor.backend: pi` のとき、Pi 1.x の標準ファイル名・ディレクトリを次の 2 層から解決します。プロジェクト層がユーザ層を上書きします。
+`conductor.backend: pi` のとき、Pi 1.x の標準ファイル名・ディレクトリを次の 2 層から解決します。project が許可済みならプロジェクト層がユーザ層を上書きし、未確認・拒否なら user 層のみを使います。
 
 | 層 | 既定パス |
 |----|----------|
@@ -799,7 +799,7 @@ builtin Pi worker は conductor と同じ実効 user resource / auth root を使
 
 Pi builtin worker では、同梱 `@otolab/pi-acp@0.0.35-otolab.3` が Pi CLI child に実効 user resource root を `PI_CODING_AGENT_DIR` として渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP の `available_commands_update` に変換します。`agentDir/extensions/` の extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
-Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。`.pi/settings.json`、`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` は **Pi CLI がその project を trust した場合に限り**読み込まれます。builtin worker の launcher は Pi CLI に `--approve` を渡すため、その実行では project を trust として扱います。project settings や extension なども信頼できる内容にしてください。明示的な trust override がない Pi CLI では、`project_trust` handler や Pi の trust store、次に `defaultProjectTrust`（`always` / `never` / `ask`）で判断します。対話 UI のない RPC mode で `ask` まで進んだ場合は未 trust です。未 trust の project extension は実行されず、project settings / skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
+Pi SDK は user root とは別に、worker cwd の `.pi/` も project resource root として扱います。builtin worker の launcher は Ensemble の起動時判断に応じて `--approve` / `--no-approve` を渡します。未確認・拒否時は Pi SDK の project resource と cwd 祖先の `.agents/skills` の探索が制限されます。許可時は project settings や extension なども信頼できる内容にしてください。Pi 単独の trust store は変更しません。明示的な trust override がない Pi CLI では、`project_trust` handler や Pi の trust store、次に `defaultProjectTrust`（`always` / `never` / `ask`）で判断します。対話 UI のない RPC mode で `ask` まで進んだ場合は未 trust です。未 trust の project extension は実行されず、project settings / skill / prompt も Pi SDK の resource としては読み込まれません。Pi SDK の同名 prompt は project 側が user 側（`agentDir/prompts/`）より優先されます。
 
 同梱 `@otolab/pi-acp@0.0.35-otolab.3` には Pi SDK の resource loader とは別に file-based slash command の経路があります。adapter は adapter 専用 HOME の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` を読み、同名 command は先に走査する adapter HOME 側を優先します。ACP の `session/prompt` で該当 command が呼ばれると、adapter が template と引数を展開してから Pi CLI child へ送ります。そのため、adapter file command は同名の Pi SDK RPC prompt より先に解決されます。worker cwd の `.pi/prompts/` は Pi SDK の project prompt でもありますが、adapter の file command scan 自体は Pi SDK の project-trust 判定とは別に行われます。
 
@@ -807,7 +807,7 @@ HOME 由来の resource も別経路です。Pi CLI child の HOME は通常の 
 
 さらに `pi-acp-builtin` adapter 自身には worker ごとの HOME を設定します。この HOME は session map / transcript の保存に使われ、adapter の `~/.pi/agent/prompts/` と worker cwd の `.pi/prompts/` は上記 file command 経路で参照されます。adapter HOME の `~/.pi/agent/extensions/` と `~/.agents/skills/` は startup info に path が案内されますが、Pi CLI child の extension / skill resource root ではありません。child が実行する extension は `agentDir/extensions/` と、trust 済みの場合の worker cwd `.pi/extensions/` から読み込まれます。`acp.env.HOME` は Pi CLI child の HOME を変えますが、adapter 専用 HOME は変えません（[Pi worker runtime](#pi-worker-runtime)）。
 
-このように `agentDir` は Pi user resources の root であり、builtin worker が参照する全 resource や入力を隔離する設定ではありません。
+このように `agentDir` は Pi user resources の root であり、builtin worker が参照する全 resource や入力を隔離する設定ではありません。`--no-approve` も `.pi` 全体の遮断やファイルアクセスの隔離ではありません。adapter 独自の `.pi/prompts` 等の読込や、明示した設定・symlink 経由のアクセスは残り得ます。
 
 Pi conductor transcript と operator-agent の会話記録・state は Pi resource root とは別の保存先を使います。`agentDir` の切替だけではそれらの path は移動しません。各保存先は [session logging](session-logging.md) と [operator-agent の構成](architecture.md#operator-agent-の設定会話状態)を参照してください。
 

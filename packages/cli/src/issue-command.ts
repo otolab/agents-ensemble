@@ -28,6 +28,7 @@ import { selectSessionDisplayBackend } from './display/select-session-display-ba
 import { createHarnessSink, createObservationSink } from './session-sinks.js';
 import { createIssueSessionTuiHost } from './tui/create-issue-session-tui-host.js';
 import { readCliPackageVersion } from './cli-version.js';
+import { resolveStartupProjectTrust } from './project-trust-command.js';
 import { closingExitCode } from './closing-summary.js';
 import {
   normalizeInitialOperatorMessage,
@@ -162,7 +163,9 @@ export async function executeIssueCommand(
   );
 
   const repoRoot = resolve(options.repoRoot);
+  const projectTrust = await resolveStartupProjectTrust(repoRoot);
   const ensembleConfig = await loadConfig(repoRoot, {
+    projectTrusted: projectTrust.trusted,
     ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
   });
   const conductorReasoning = resolveConductorReasoning(options.reasoning, {
@@ -182,6 +185,7 @@ export async function executeIssueCommand(
     profile: options.profile,
     cwd: repoRoot,
     config: ensembleConfig,
+    projectTrusted: projectTrust.trusted,
   });
   const { resumeAgentId, continuedFromResumeStore } = await resolveResumeAgentIdFromOptions(
     options,
@@ -273,6 +277,7 @@ export async function executeIssueCommand(
       issueUrl,
       repoRoot,
       conductorCwd: resolve(options.conductorCwd),
+      projectTrusted: projectTrust.trusted,
       cliPackageVersion: readCliPackageVersion(),
       resumeAgentId,
       ensembleConfig,

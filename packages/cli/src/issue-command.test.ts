@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionLogEvent } from '@agents-ensemble/core';
 
 const mockTuiHost = vi.hoisted(() => {
@@ -54,8 +57,11 @@ import {
 } from './issue-command.js';
 import { readCliPackageVersion } from './cli-version.js';
 
+const fixtureRepoRoot = mkdtempSync(join(tmpdir(), 'ensemble-issue-command-'));
+afterAll(() => rmSync(fixtureRepoRoot, { recursive: true, force: true }));
+
 const baseOptions = {
-  repoRoot: '/tmp/repo',
+  repoRoot: fixtureRepoRoot,
   conductorCwd: '/tmp/cwd',
   worktree: 'isolated',
 };

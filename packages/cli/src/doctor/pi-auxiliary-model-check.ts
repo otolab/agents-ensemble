@@ -45,6 +45,7 @@ export async function checkPiAuxiliaryModels(input: {
   repoRoot: string;
   config: EnsembleConfig;
   backend: 'pi' | 'cursor';
+  projectTrusted?: boolean;
   conductor: { status: Status; details: PiConductorModelDetails };
   env?: NodeJS.ProcessEnv;
 }): Promise<{ extraction: Result; compaction: Result }> {
@@ -74,7 +75,7 @@ export async function checkPiAuxiliaryModels(input: {
   try {
     const env = input.env ?? process.env;
     const paths = resolveConductorPiResourcePaths({ repoRoot: input.repoRoot, config: input.config, env });
-    resources = await loadPiModelResources({ cwd: input.repoRoot, pi: paths, env });
+    resources = await loadPiModelResources({ cwd: input.repoRoot, pi: paths, env, projectTrusted: input.projectTrusted });
   } catch (error) {
     const failed = error instanceof PiResourceFormatError;
     const unavailable = (details: PiAuxiliaryModelDetails): Result => ({

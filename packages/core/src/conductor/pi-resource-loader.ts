@@ -4,6 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { pathToFileURL } from 'node:url';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
+import { getProjectTrust } from '../project-trust.js';
 
 /** The Pi settings fields used by model/auth resolution and resource loading. */
 export interface PiSettingsFile {
@@ -114,6 +115,10 @@ export interface PiResourceLoaderOptions {
     agentDir?: string;
     projectDir?: string;
   };
+  /** Session's project trust, independent of runtime cwd. */
+  projectTrusted?: boolean;
+  /** The second Pi root is explicitly owned by a user-scoped operator profile. */
+  userScopedPiRoot?: boolean;
   /** Injectable environment/home for tests; production uses process defaults. */
   env?: NodeJS.ProcessEnv;
   home?: string;
@@ -220,10 +225,12 @@ export async function loadPiResources(
       loadExtensions: options.loadExtensions !== false,
       loadPromptResources,
     }),
-    await readResourceLayer(roots.projectDir, {
-      loadExtensions: options.loadExtensions !== false,
-      loadPromptResources,
-    }),
+    (options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted))
+      ? await readResourceLayer(roots.projectDir, {
+          loadExtensions: options.loadExtensions !== false,
+          loadPromptResources,
+        })
+      : emptyResourceLayer(),
   ];
 
   let settings: PiSettingsFile = {};
@@ -297,10 +304,13 @@ export async function loadPiModelResources(options: PiResourceLoaderOptions): Pr
   const roots = resolvePiResourceRoots(options);
   // Inspect every independent file so a definite malformed resource is not
   // masked by an unrelated unreadable file.
-  const results = await Promise.allSettled([roots.agentDir, roots.projectDir].flatMap((root) => [
-    readPiSettingsFile(join(root, 'settings.json')),
-    readPiModelsFile(join(root, 'models.json')),
-  ]));
+  const projectTrusted = options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted);
+  const results = await Promise.allSettled([
+    readPiSettingsFile(join(roots.agentDir, 'settings.json')),
+    readPiModelsFile(join(roots.agentDir, 'models.json')),
+    projectTrusted ? readPiSettingsFile(join(roots.projectDir, 'settings.json')) : Promise.resolve({}),
+    projectTrusted ? readPiModelsFile(join(roots.projectDir, 'models.json')) : Promise.resolve({ providers: {} }),
+  ]);
   const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
   if (errors.length) throw errors.find((error) => error instanceof PiResourceFormatError) ?? errors[0];
   const values = results.map((result) => (result as PromiseFulfilledResult<PiSettingsFile | PiModelsFile>).value);
@@ -328,6 +338,13 @@ interface ResourceLayer {
   skillPaths: string[];
   promptPaths: string[];
   themePaths: string[];
+}
+
+function emptyResourceLayer(): ResourceLayer {
+  return {
+    settings: {}, auth: {}, models: { providers: {} },
+    extensionPaths: [], skillPaths: [], promptPaths: [], themePaths: [],
+  };
 }
 
 async function readResourceLayer(

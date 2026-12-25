@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ describe('ensemble auth login CLI', () => {
   it('stores stdin API keys without exposing them or emitting harness/session artifacts', async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-auth-cli-project-'));
     userRoot = await mkdtemp(join(tmpdir(), 'ensemble-auth-cli-user-'));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const agentDir = join(userRoot, 'pi');
     const projectDir = join(repoRoot, 'project-pi');
     const authPath = join(agentDir, 'auth.json');
@@ -102,6 +104,7 @@ describe('ensemble auth login CLI', () => {
   it('registers, reports, lists, and clears a Pi settings command without exposing or executing it', async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-auth-command-project-'));
     userRoot = await mkdtemp(join(tmpdir(), 'ensemble-auth-command-user-'));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const agentDir = join(userRoot, 'pi');
     const projectDir = join(repoRoot, 'project-pi');
     const settingsPath = join(agentDir, 'settings.json');

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -620,8 +620,12 @@ describe('profileWorkersToSessionSpecs', () => {
 });
 
 describe('resolveProfilePath', () => {
+  let repoRoot: string;
+  beforeEach(async () => { repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-profile-repo-')); });
+  afterEach(async () => { await rm(repoRoot, { recursive: true, force: true }); });
+
   it('resolves default alias to bundled implementer-and-reviewer-v2 profile', () => {
-    expect(resolveProfilePath('default', '/repo')).toBe(
+    expect(resolveProfilePath('default', repoRoot)).toBe(
       bundledProfilePath('implementer-and-reviewer-v2'),
     );
     expect(bundledDefaultProfilePath()).toBe(
@@ -630,24 +634,24 @@ describe('resolveProfilePath', () => {
   });
 
   it('continues to resolve the bundled implementer-and-reviewer v1 profile by name', () => {
-    expect(resolveProfilePath('implementer-and-reviewer', '/repo')).toBe(
+    expect(resolveProfilePath('implementer-and-reviewer', repoRoot)).toBe(
       bundledProfilePath('implementer-and-reviewer'),
     );
   });
 
   it('resolves profile name to bundled profiles/<name>/profile.yaml', () => {
-    expect(resolveProfilePath('default', '/repo')).toBe(bundledProfilePath('default'));
+    expect(resolveProfilePath('default', repoRoot)).toBe(bundledProfilePath('default'));
   });
 
   it('accepts explicit relative path', () => {
-    expect(resolveProfilePath('profiles/custom/profile.yaml', '/repo')).toBe(
-      '/repo/profiles/custom/profile.yaml',
+    expect(resolveProfilePath('profiles/custom/profile.yaml', repoRoot)).toBe(
+      join(repoRoot, 'profiles/custom/profile.yaml'),
     );
   });
 
   it('falls back to cwd profiles/<name> when not bundled', () => {
-    expect(resolveProfilePath('custom-only', '/repo')).toBe(
-      '/repo/profiles/custom-only/profile.yaml',
+    expect(resolveProfilePath('custom-only', repoRoot, true)).toBe(
+      join(repoRoot, 'profiles/custom-only/profile.yaml'),
     );
   });
 });
@@ -760,6 +764,7 @@ describe('loadProfile', () => {
     const { profile, profilePath } = await loadProfile({
       profile: 'custom',
       cwd: dir,
+      projectTrusted: true,
     });
 
     expect(profilePath).toBe(profileDirectoryPath(dir, 'custom'));
@@ -780,6 +785,7 @@ describe('loadProfile', () => {
 
     const { profile, profilePath } = await loadProfile({
       cwd: dir,
+      projectTrusted: true,
       env: { [ENSEMBLE_DEFAULT_PROFILE_ENV]: 'env-team' },
     });
 
@@ -811,6 +817,7 @@ describe('loadProfile', () => {
     const { profile, profilePath } = await loadProfile({
       profile: 'cli-team',
       cwd: dir,
+      projectTrusted: true,
       env: { [ENSEMBLE_DEFAULT_PROFILE_ENV]: 'env-team' },
     });
 
@@ -866,6 +873,7 @@ describe('loadProfile', () => {
       loadProfile({
         profile: 'broken-team',
         cwd: dir,
+        projectTrusted: true,
       }),
     ).rejects.toThrow(/Cannot use team profile "broken-team": worker "librarian" workspace does not exist/);
   });

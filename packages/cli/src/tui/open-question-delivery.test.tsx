@@ -76,6 +76,7 @@ afterEach(async () => {
 it.each(['pane', 'stream'] as const)('delivers TUI answers once through the %s host and core without running commands', async (layout) => {
   tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-answer-'));
   vi.stubEnv('HOME', tempRoot);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
   vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
   const agentId = 'answer-test';

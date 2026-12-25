@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ describe('ensemble models catalog CLI', () => {
 
   beforeEach(async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-cli-'));
+    setProjectTrust(repoRoot, true);
     preload = join(repoRoot, 'fetch.mjs');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
     await mkdir(join(repoRoot, 'project-pi'), { recursive: true });

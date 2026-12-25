@@ -324,6 +324,7 @@ describe('runOperatorAgent', () => {
     );
 
     expect(agentOptions?.modelId).toBe('smoke-model');
+    expect(agentOptions).toMatchObject({ userScopedPiRoot: true, projectTrusted: false });
     expect(agentOptions?.cwd).toBe(
       join(fixture.repoRoot, '.ensemble', 'operator-agents', 'smoke'),
     );

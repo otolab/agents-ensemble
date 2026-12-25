@@ -6,6 +6,7 @@ import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelsError } from '@earendil-works/pi-ai/models';
 import { estimateAgentMessageTokens } from '../token-estimation.js';
+import { setProjectTrust } from '../project-trust.js';
 
 const {
   mockCreateAgentSession,
@@ -1530,7 +1531,48 @@ describe('PiConductorAgent', () => {
     },
   );
 
+  it.each([true, false])('uses one store decision for direct Pi resources and SDK discovery: %s', async (trusted) => {
+    const project = join(cwd, 'source-project');
+    const piProject = join(project, '.ensemble', 'pi');
+    const ambientSkill = join(project, '.agents', 'skills', 'ambient-sentinel');
+    const projectSkill = join(piProject, 'skills', 'project-sentinel');
+    const userSkill = join(agentDir, 'skills', 'user-sentinel');
+    await Promise.all([mkdir(ambientSkill, { recursive: true }), mkdir(projectSkill, { recursive: true }), mkdir(userSkill, { recursive: true })]);
+    await writeFile(join(ambientSkill, 'SKILL.md'), '---\ndescription: ambient fixture\n---\nambient');
+    await writeFile(join(projectSkill, 'SKILL.md'), '---\ndescription: project fixture\n---\nproject');
+    await writeFile(join(userSkill, 'SKILL.md'), '---\ndescription: user fixture\n---\nuser');
+    setProjectTrust(project, trusted);
+    const conductor = await createPiAgent({ cwd: project, pi: { agentDir, projectDir: piProject }, modelId: 'anthropic/model-1', systemPrompt: 'test' });
+    const skills = mockCreateAgentSession.mock.calls[0]![0].resourceLoader.getSkills().skills;
+    const names = skills.map((skill: { name: string }) => skill.name);
+    expect(names).toContain('user-sentinel');
+    expect(names.includes('project-sentinel')).toBe(trusted);
+    expect(names.includes('ambient-sentinel')).toBe(trusted);
+    await conductor.close();
+  });
+
+  it.each([true, false])('keeps operator user-scoped Pi roots without ambient discovery for store decision %s', async (trusted) => {
+    const project = join(cwd, 'operator-workspace');
+    const profileRoot = join(cwd, 'operator-profile-pi');
+    const ambientSkill = join(project, '.agents', 'skills', 'ambient-sentinel');
+    const profileSkill = join(profileRoot, 'skills', 'profile-sentinel');
+    const userSkill = join(agentDir, 'skills', 'user-sentinel');
+    await Promise.all([mkdir(ambientSkill, { recursive: true }), mkdir(profileSkill, { recursive: true }), mkdir(userSkill, { recursive: true })]);
+    await writeFile(join(ambientSkill, 'SKILL.md'), '---\ndescription: ambient fixture\n---\nambient');
+    await writeFile(join(profileSkill, 'SKILL.md'), '---\ndescription: profile fixture\n---\nprofile');
+    await writeFile(join(userSkill, 'SKILL.md'), '---\ndescription: user fixture\n---\nuser');
+    setProjectTrust(project, trusted);
+    const conductor = await createPiAgent({ cwd: project, pi: { agentDir, projectDir: profileRoot }, userScopedPiRoot: true, projectTrusted: false, modelId: 'anthropic/model-1', systemPrompt: 'operator' });
+    const skills = mockCreateAgentSession.mock.calls[0]![0].resourceLoader.getSkills().skills;
+    const names = skills.map((skill: { name: string }) => skill.name);
+    expect(names).toContain('user-sentinel');
+    expect(names).toContain('profile-sentinel');
+    expect(names).not.toContain('ambient-sentinel');
+    await conductor.close();
+  });
+
   it('keeps Pi prompt templates and skills enabled by default', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(join(projectDir, 'prompts'), { recursive: true });
     await mkdir(join(projectDir, 'skills', 'review'), { recursive: true });
@@ -1605,6 +1647,7 @@ describe('PiConductorAgent', () => {
 
     const conductor = await createPiAgent({
       cwd: workerCwd,
+      projectTrusted: true,
       pi: { agentDir: join(cwd, 'separate-agent-dir') },
       modelId: 'anthropic/model-1',
       systemPrompt: 'issue session system',
@@ -1984,6 +2027,7 @@ describe('PiConductorAgent', () => {
   );
 
   it('resumes from the canonical Issue slug by default with the same conductor id', async () => {
+    setProjectTrust(cwd, true);
     mockSessionManagerFindById.mockReturnValue('/tmp/pi-session.jsonl');
     mockGetModel.mockReturnValue({
       id: 'model-1',
@@ -2204,6 +2248,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('creates in canonical Issue storage by default and applies merged compaction settings', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     const piProjectDir = join(cwd, '.pi');
     await mkdir(projectDir, { recursive: true });
@@ -2327,6 +2372,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('warns only for compaction model override keys absent from known Pi models', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2378,6 +2424,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('reapplies the startup settings snapshot after the Pi session reloads settings', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2420,6 +2467,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('restores the snapshot and closes the session when Pi reload fails', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2465,6 +2513,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('reports the reload and cleanup errors together as AggregateError', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2609,6 +2658,7 @@ describe('PiConductorAgent', () => {
         ensembleConfig,
         profile,
         conductorAgentFactory: createPiConductorAgentFactory(),
+        projectTrusted: true,
         ...(mode === 'resume' ? { resumeAgentId: agentId } : {}),
         mcpConfigOptions: { userEnsembleRoot: join(cwd, 'user-ensemble') },
         permissionPipeline: new PermissionPipeline({}),
@@ -2676,6 +2726,7 @@ describe('PiConductorAgent', () => {
   );
 
   it('closes the session and returns a snapshot restore error', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2716,6 +2767,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('keeps custom Pi resource model and auth resolution on the v1 runtime path', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -2789,6 +2841,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('defers a custom models.json !command credential until request auth resolution', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     const markerPath = join(cwd, 'models-command-ran');
@@ -2840,6 +2893,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('resumes after a Pi !command credential 401 without preflighting at startup or replaying the prompt', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     const keyFile = join(cwd, 'dynamic-key.txt');
@@ -2943,6 +2997,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('reports a failed custom models.json !command only when request auth is resolved', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     const markerPath = join(cwd, 'failed-command-ran');
@@ -2995,6 +3050,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('keeps project auth above a lower-precedence settings command during model resolution', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     const markerPath = join(cwd, 'lower-precedence-command-ran');
@@ -3045,6 +3101,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('passes project !command auth over the user credential through create into a Pi request', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(
@@ -3101,6 +3158,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('uses project static auth over settings in an actual conductor runtime request without authHeader', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { local: 'settings-fixture' } }));
@@ -3131,6 +3189,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('resolves built-in details with modelOverrides and records their provenance', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     const commandMarkerPath = join(cwd, 'model-details-command-ran');
     await mkdir(projectDir, { recursive: true });
@@ -3188,6 +3247,7 @@ describe('PiConductorAgent', () => {
   });
 
   it('resolves custom models locally without exposing credentials or headers', async () => {
+    setProjectTrust(cwd, true);
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
     await writeFile(

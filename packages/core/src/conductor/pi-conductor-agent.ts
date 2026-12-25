@@ -40,6 +40,7 @@ import {
   type SessionMessageEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
+import { getProjectTrust } from '../project-trust.js';
 import { estimateAgentMessageTokens } from '../token-estimation.js';
 import { escapeTerminalControlCharacters } from '../representation/escape-terminal-control-characters.js';
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
@@ -1136,8 +1137,14 @@ async function createPiConductorSessionLocked(
   }
   const piSkills = options.piSkills !== false;
   const piPromptResources = options.piPromptResources !== false;
+  // Resolve once: explicit session snapshots are keyed to the source project,
+  // while direct callers use the store for their cwd. A user-scoped operator
+  // root is not a grant for ambient project discovery.
+  const projectTrusted = options.projectTrusted ??
+    (options.userScopedPiRoot === true ? false : getProjectTrust(options.cwd).trusted);
   const resources = await loadPiResources({
     ...options,
+    projectTrusted,
     loadExtensions: options.piExtensions !== false,
     loadPromptResources: piPromptResources,
     loadSkillContents: !piSkills,
@@ -1248,8 +1255,8 @@ async function createPiConductorSessionLocked(
       settingsManager,
       getPiSkillsDiscoverySettingsOverrides(resources.settings),
     );
-    settingsManager.setProjectTrusted(true);
   }
+  settingsManager.setProjectTrusted(projectTrusted);
   // Shared construction inputs; each compaction fork gets its own loader.
   const sessionInputs = {
     cwd: options.cwd,

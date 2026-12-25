@@ -10,6 +10,7 @@ describe('doctor config tools', () => {
     const repoRoot = join(root, 'repo');
     const userRoot = join(root, 'user');
     const secret = 'doctor-tool-secret-sentinel';
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(
       join(userRoot, 'config.yaml'),

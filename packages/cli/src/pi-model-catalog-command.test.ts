@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listPiConductorModels, PiConductorAgent } from '@agents-ensemble/core';
@@ -990,6 +991,7 @@ async function createFixture(options: {
   authHeader?: boolean;
 }) {
   const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-catalog-'));
+  setProjectTrust(repoRoot, true);
   const providerId = options.providerId ?? 'litellm';
   const providerName = providerId === 'litellm'
     ? 'LiteLLM'

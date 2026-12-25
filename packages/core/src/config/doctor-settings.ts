@@ -25,6 +25,7 @@ import {
   isPathWithinAnyRoot,
 } from '../conductor/conductor-path-safety.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 
 export const DOCTOR_CONFIG_SETTING_PATHS = {
   'acp.defaultPreset': ['acp', 'defaultPreset'],
@@ -70,6 +71,7 @@ export interface DoctorConfigSnapshot {
 export interface ReadDoctorConfigOptions {
   repoRoot: string;
   userEnsembleRoot?: string;
+  projectTrusted?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -117,15 +119,17 @@ export async function readDoctorConfigSettings(
     ENSEMBLE_CONFIG_FILE,
   );
 
+  const projectTrusted = options.projectTrusted ?? getProjectTrust(repoRoot, { userEnsembleRoot: userRoot }).trusted;
   await assertReadableConfigPaths({
     userConfigPath,
-    projectConfigPath,
+    projectConfigPath: projectTrusted ? projectConfigPath : undefined,
   });
 
   let config: EnsembleConfig;
   try {
     config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot: userRoot,
+      projectTrusted,
       writeStderr: () => {},
     });
   } catch {
@@ -135,7 +139,7 @@ export async function readDoctorConfigSettings(
   }
 
   const userLayer = await readConfigLayer(userConfigPath);
-  const projectLayer = config.config.loadProjectConfig
+  const projectLayer = config.config.loadProjectConfig && projectTrusted
     ? await readConfigLayer(projectConfigPath)
     : {};
   const env = options.env ?? process.env;
@@ -378,16 +382,18 @@ async function readConfigDocument(path: string) {
 
 async function assertReadableConfigPaths(options: {
   userConfigPath: string;
-  projectConfigPath: string;
+  projectConfigPath?: string;
 }): Promise<void> {
-  const projectDirectory = dirname(options.projectConfigPath);
-  const projectDirectoryDetails = await lstatOrMissing(projectDirectory);
-  if (projectDirectoryDetails?.isSymbolicLink()) {
-    throw new Error(
-      'Project config is inside a symbolic-link directory; doctor will not inspect it.',
-    );
+  if (options.projectConfigPath) {
+    const projectDirectory = dirname(options.projectConfigPath);
+    const projectDirectoryDetails = await lstatOrMissing(projectDirectory);
+    if (projectDirectoryDetails?.isSymbolicLink()) {
+      throw new Error(
+        'Project config is inside a symbolic-link directory; doctor will not inspect it.',
+      );
+    }
   }
-  for (const path of [options.userConfigPath, options.projectConfigPath]) {
+  for (const path of [options.userConfigPath, ...(options.projectConfigPath ? [options.projectConfigPath] : [])]) {
     const details = await lstatOrMissing(path);
     if (details?.isSymbolicLink()) {
       throw new Error(

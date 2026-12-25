@@ -270,6 +270,7 @@ export function profileWorkersToSessionSpecs(
     defaultAcp?: DefaultAcpResolutionOptions;
     spawnBase?: SpawnAcpProcessOptions;
     repoRoot?: string;
+    projectTrusted?: boolean;
     issueNumber?: number;
     workspaceSlugKey?: string;
     piAgentDir?: string;
@@ -305,6 +306,7 @@ export function profileWorkersToSessionSpecs(
         }).agentDir;
       sessionSpawn = configurePiWorkerRuntime(resolved, {
         repoRoot: options.repoRoot,
+        projectTrusted: options.projectTrusted,
         ...(options.workspaceSlugKey
           ? { workspaceSlugKey: options.workspaceSlugKey }
           : { issueNumber: options.issueNumber! }),

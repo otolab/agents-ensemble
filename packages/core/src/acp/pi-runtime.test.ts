@@ -19,7 +19,7 @@ import {
   resolveBundledPiPermissionExtensionPath,
   resolveBundledPiSandboxExtensionPath,
 } from './pi-runtime.js';
-import type { ResolvedAcpSpawn } from './resolve-acp-spawn.js';
+import { acpSpawnFingerprint, assertAcpSpawnMatchesResume, type ResolvedAcpSpawn } from './resolve-acp-spawn.js';
 
 vi.mock('node:module', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:module')>();
@@ -285,7 +285,8 @@ describe('builtin Pi runtime helpers', () => {
     expect(result.stderr).toContain('Failed to load extension');
   });
 
-  it('passes all required extensions in required load order through the platform wrapper', async () => {
+  it.each([[undefined, '--no-approve'], ['0', '--no-approve'], ['1', '--approve']] as const)(
+    'passes required extensions and trust %s through the platform wrapper', async (trusted, trustArg) => {
     tempRoot = await mkdtemp(join(tmpdir(), 'builtin pi launcher '));
     const fakeCli = join(tempRoot, 'fake cli.cjs');
     const extension = join(tempRoot, 'permission extension.ts');
@@ -299,7 +300,7 @@ describe('builtin Pi runtime helpers', () => {
       await copyFile(wrapper, spacedWrapper);
       wrapper = spacedWrapper;
     }
-    const env = { ...process.env, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension, ENSEMBLE_PI_JUDGE_EXTENSION: judgeExtension };
+    const env = { ...process.env, ENSEMBLE_PI_PROJECT_TRUSTED: trusted, ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: fakeCli, ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home, ENSEMBLE_PI_PERMISSION_EXTENSION: extension, ENSEMBLE_PI_SANDBOX_EXTENSION: sandboxExtension, ENSEMBLE_PI_JUDGE_EXTENSION: judgeExtension };
     // cmd.exe /s /c needs its outer quotes passed verbatim; Node's usual
     // Windows argument escaping would add another layer before cmd parses it.
     const result = process.platform === 'win32'
@@ -307,8 +308,62 @@ describe('builtin Pi runtime helpers', () => {
       : spawnSync(wrapper, ['--mode', 'rpc', 'argument with spaces'], { env, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', judgeExtension, '-e', extension, '--approve', '--mode', 'rpc', 'argument with spaces'], home });
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['-e', sandboxExtension, '-e', judgeExtension, '-e', extension, trustArg, '--mode', 'rpc', 'argument with spaces'], home });
   });
+
+  it.each([[true, '--approve'], [false, '--no-approve']] as const)(
+    'preserves user skills and Pi trust store for %s through the real wrapper and CLI', async (trusted) => {
+      tempRoot = await mkdtemp(join(tmpdir(), 'pi-wrapper-trust-'));
+      const cwd = join(tempRoot, 'project');
+      const agentDir = join(tempRoot, 'agent');
+      const home = join(tempRoot, 'home');
+      await mkdir(join(agentDir, 'skills', 'user-sentinel'), { recursive: true });
+      await mkdir(join(cwd, '.agents', 'skills', 'project-sentinel'), { recursive: true });
+      await mkdir(home);
+      await writeFile(join(agentDir, 'skills', 'user-sentinel', 'SKILL.md'), '---\nname: user-sentinel\ndescription: User sentinel\n---\nUser fixture\n');
+      await writeFile(join(cwd, '.agents', 'skills', 'project-sentinel', 'SKILL.md'), '---\nname: project-sentinel\ndescription: Project sentinel\n---\nProject fixture\n');
+      const trustFile = join(agentDir, 'trust.json');
+      const trustContents = JSON.stringify({ [realpathSync(cwd)]: !trusted });
+      await writeFile(trustFile, trustContents);
+      const noopExtension = join(tempRoot, 'noop.mjs');
+      await writeFile(noopExtension, 'export default function () {}\n');
+      const configured = configurePiWorkerRuntime(
+        { preset: 'pi', command: 'pi-acp', args: [], piRuntime: 'builtin' },
+        { repoRoot: cwd, issueNumber: 1, workerName: 'fixture', agentDir, projectTrusted: trusted },
+      );
+      expect(configured.env?.ENSEMBLE_PI_PROJECT_TRUSTED).toBe(trusted ? '1' : '0');
+      const env = {
+        ...configured.env, PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home,
+        PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
+        ENSEMBLE_PI_CLI_NODE: process.execPath, ENSEMBLE_PI_CLI_EXECUTABLE: resolveBundledPiCliPath(),
+        ENSEMBLE_PI_CLI_HOME: home, ENSEMBLE_PI_CLI_USERPROFILE: home,
+        ENSEMBLE_PI_SANDBOX_EXTENSION: noopExtension, ENSEMBLE_PI_JUDGE_EXTENSION: noopExtension,
+        ENSEMBLE_PI_PERMISSION_EXTENSION: noopExtension,
+      };
+      const wrapper = resolveBuiltinPiCliEnvWrapperPath();
+      const child = process.platform === 'win32'
+        ? spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${wrapper}" --mode rpc --no-session"`], { cwd, env, windowsVerbatimArguments: true, stdio: ['pipe', 'pipe', 'pipe'] })
+        : spawn(wrapper, ['--mode', 'rpc', '--no-session'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
+        let stdout = '', stderr = '', timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 15_000);
+        child.stdout.on('data', (data: Buffer) => { stdout += data; if (stdout.includes('"command":"get_commands"')) child.stdin.end(); });
+        child.stderr.on('data', (data: Buffer) => { stderr += data; });
+        child.stdin.on('error', () => {});
+        child.once('error', (error) => { clearTimeout(timer); reject(error); });
+        child.once('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }); });
+        child.stdin.write('{"id":"fixture","type":"get_commands"}\n');
+      });
+      expect(result.timedOut, result.stderr).toBe(false);
+      expect(result.code, result.stderr).toBe(0);
+      const reply = result.stdout.trim().split('\n').map((line) => JSON.parse(line)).find((item) => item.id === 'fixture');
+      expect(reply).toMatchObject({ success: true, command: 'get_commands' });
+      const names = reply.data.commands.map((item: { name: string }) => item.name);
+      expect(names).toContain('skill:user-sentinel');
+      expect(names.includes('skill:project-sentinel')).toBe(trusted);
+      expect(await readFile(trustFile, 'utf8')).toBe(trustContents);
+    }, 20_000,
+  );
 
   it.each(['ENSEMBLE_PI_PERMISSION_EXTENSION', 'ENSEMBLE_PI_SANDBOX_EXTENSION', 'ENSEMBLE_PI_JUDGE_EXTENSION'])(
     'refuses to launch if %s is missing',
@@ -410,6 +465,19 @@ describe('configurePiWorkerRuntime', () => {
     command: 'pi-acp',
     args: [],
     piRuntime: 'builtin',
+  });
+
+  it('uses the latest trust decision in the worker fingerprint without blocking resume', async () => {
+    const { repoRoot } = await setupHome();
+    const input = { repoRoot, issueNumber: 1, workerName: 'implementer' };
+    const allowed = configurePiWorkerRuntime(builtinSpawn(), { ...input, projectTrusted: true });
+    const denied = configurePiWorkerRuntime(builtinSpawn(), { ...input, projectTrusted: false });
+    expect(allowed.env?.ENSEMBLE_PI_PROJECT_TRUSTED).toBe('1');
+    expect(denied.env?.ENSEMBLE_PI_PROJECT_TRUSTED).toBe('0');
+    const saved = acpSpawnFingerprint(allowed);
+    const current = acpSpawnFingerprint(denied);
+    expect(saved.envDigest).not.toBe(current.envDigest);
+    expect(() => assertAcpSpawnMatchesResume({ expected: saved, actual: current })).not.toThrow();
   });
 
   it('keeps adapter map storage isolated and gives Pi the operator home', async () => {
