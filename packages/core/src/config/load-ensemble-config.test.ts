@@ -629,6 +629,25 @@ describe('loadEnsembleConfig', () => {
     expect(warnings.some((w) => w.includes('acp.pi.autoReview'))).toBe(true);
   });
 
+  it('onWarning でも writeStderr と同じ警告を kind 分類付きで渡す（doctor 配線の正本）', async () => {
+    const structured: Array<{ kind: string; message: string }> = [];
+    const stderr: string[] = [];
+    await writeConfig(userEnsembleRoot, `acp:
+  pi:
+    runtime: builtin
+    autoReview:
+      provider: only-provider
+`);
+    await loadEnsembleConfig(repoRoot, {
+      userEnsembleRoot,
+      writeStderr: (m) => stderr.push(m),
+      onWarning: (w) => structured.push(w),
+    });
+    expect(structured.map((w) => w.kind)).toContain('invalid_auto_review');
+    expect(structured.map((w) => w.message)).toEqual(stderr.filter((m) => structured.some((w) => w.message === m)));
+    expect(stderr.some((m) => m.includes('acp.pi.autoReview'))).toBe(true);
+  });
+
   it('keeps autoReview when runtime resolves to BYO omission (non-builtinでは無効)', async () => {
     await writeConfig(userEnsembleRoot, `acp:
   pi:

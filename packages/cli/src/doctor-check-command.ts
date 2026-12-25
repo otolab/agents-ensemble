@@ -27,7 +27,7 @@ import { checkPiAuxiliaryModels, type PiAuxiliaryModelDetails } from './doctor/p
 import { checkJudgeModel, type JudgeModelDetails, type JudgeRuntimeFactory } from './doctor/judge-model-check.js';
 import { checkConfigWarnings, type ConfigWarningsDetails } from './doctor/config-warnings-check.js';
 import { checkAgentDirs, type AgentDirDetails } from './doctor/agent-dir-check.js';
-import { checkEnvironment, type EnvironmentDetails } from './doctor/environment-check.js';
+import { checkEnvironment, resolveEngineRequirements, type EnvironmentDetails } from './doctor/environment-check.js';
 import { checkCachedAuthPermissions, resolveCachedAuthDir, type CachedAuthDetails } from './doctor/cached-auth-check.js';
 import { checkCommandExec, type CommandExecDetails } from './doctor/command-exec-check.js';
 import { execFile } from 'node:child_process';
@@ -284,6 +284,7 @@ export async function runDoctorCheckCommand(
     if (cachedAuth.action) report.nextActions.push(cachedAuth.action);
     const commandExec = await checkCommandExec({
       agentDir: rawConductorAgentDir(repoRoot, context.config),
+      projectDir: rawPiProjectDir(repoRoot, context.config),
       noExec: options.noExec,
       ...(options.resolveCommand ? { resolveCommand: options.resolveCommand } : {}),
     });
@@ -631,20 +632,26 @@ function rawConductorAgentDir(repoRoot: string, config: EnsembleConfig): string 
   return resolvePiResourceRoots({ cwd: repoRoot, pi }).agentDir;
 }
 
+function rawPiProjectDir(repoRoot: string, config: EnsembleConfig): string {
+  const pi = resolveConductorPiResourcePaths({ repoRoot, config });
+  return resolvePiResourceRoots({ cwd: repoRoot, pi }).projectDir;
+}
+
 async function runEnvironmentCheck(
   repoRoot: string,
   context: DoctorCheckContext,
   options: DoctorCheckCommandOptions,
 ) {
+  // 正本は ensemble CLI 自身の package.json。--repo-root 配下の package.json を
+  // 正本にすると他プロジェクトの engines で正常環境が fail になるため使わない。
   let requiredNode = '>=22.19.0';
-  let requiredPnpm = '>=10.12.1';
+  let requiredPnpm: string | null = '>=10.12.1';
   try {
-    const pkg = JSON.parse(await readFileStrict(join(repoRoot, 'package.json'), 'utf8')) as {
-      engines?: { node?: string; pnpm?: string };
-    };
-    if (pkg.engines?.node) requiredNode = pkg.engines.node;
-    if (pkg.engines?.pnpm) requiredPnpm = pkg.engines.pnpm;
-  } catch { /* repoRoot の package.json が読めなければ既定値に留める */ }
+    const pkg = JSON.parse(
+      await readFileStrict(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { engines?: { node?: string; pnpm?: string }; packageManager?: string };
+    ({ requiredNode, requiredPnpm } = resolveEngineRequirements(pkg));
+  } catch { /* CLI の package.json が読めなければ既定値に留める */ }
   const pnpmVersion = options.pnpmVersion
     ? await options.pnpmVersion()
     : await new Promise<string | null>((res) => {
