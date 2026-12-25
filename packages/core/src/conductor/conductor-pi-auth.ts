@@ -51,6 +51,7 @@ import {
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { PiFileModelsStore } from './pi-models-store.js';
 import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
@@ -1930,6 +1931,7 @@ async function createPiModelRuntime(
   let runtime = await createPiModelResolutionRuntime({
     authPath,
     agentDir: resources.roots.agentDir,
+    modelsStore: new PiFileModelsStore(join(resources.roots.agentDir, 'models-store.json')),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });

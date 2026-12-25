@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InMemoryModelsStore, type Model } from '@earendil-works/pi-ai';
-import { afterEach, describe, expect, it } from 'vitest';
-import { listPiSetupProviders } from './conductor-pi-auth.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPiConductorAuthContext, listPiSetupProviders } from './conductor-pi-auth.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import {
   collectPiWorkerModelCostRates,
@@ -75,6 +75,27 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
       expect(runtime.getModel('openai', model.id)?.cost.input).toBe(1);
     } finally {
       await runtime.dispose();
+    }
+  });
+
+  it('uses the file store adapter for the conductor runtime', async () => {
+    const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(root, { recursive: true });
+    const dir = await mkdtemp(join(root, 'conductor-adapter-'));
+    agentDirs.push(dir);
+    const cwd = join(dir, 'project');
+    const agentDir = join(dir, 'user');
+    await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+    const read = vi.spyOn(PiFileModelsStore.prototype, 'read');
+    try {
+      const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir } });
+      try {
+        expect(read).toHaveBeenCalled();
+      } finally {
+        await context.modelRuntime.dispose();
+      }
+    } finally {
+      read.mockRestore();
     }
   });
 
