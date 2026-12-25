@@ -580,6 +580,87 @@ describe('loadEnsembleConfig', () => {
     expect(config.acp.pi).toEqual({ runtime: 'builtin' });
   });
 
+  it('keeps user-layer acp.pi.autoReview fixed against project layer', async () => {
+    await writeConfig(userEnsembleRoot, `acp:
+  pi:
+    runtime: builtin
+    autoReview:
+      provider: user-provider
+      model: user-model
+`);
+    await writeConfig(join(repoRoot, '.ensemble'), `acp:
+  pi:
+    autoReview:
+      provider: project-provider
+      model: project-model
+`);
+    const config = await loadConfig();
+    expect(config.acp.pi).toEqual({
+      runtime: 'builtin',
+      autoReview: { provider: 'user-provider', model: 'user-model' },
+    });
+  });
+
+  it('ignores project-only acp.pi.autoReview (user-layer fixed)', async () => {
+    await writeConfig(join(repoRoot, '.ensemble'), `acp:
+  pi:
+    runtime: builtin
+    autoReview:
+      provider: project-provider
+      model: project-model
+`);
+    const config = await loadConfig();
+    expect(config.acp.pi?.autoReview).toBeUndefined();
+  });
+
+  it('warns and does not throw on invalid acp.pi.autoReview, and keeps it for defer', async () => {
+    const warnings: string[] = [];
+    await writeConfig(userEnsembleRoot, `acp:
+  pi:
+    runtime: builtin
+    autoReview:
+      provider: only-provider
+`);
+    const config = await loadEnsembleConfig(repoRoot, {
+      userEnsembleRoot,
+      writeStderr: (m) => warnings.push(m),
+    });
+    expect(config.acp.pi?.autoReview).toEqual({ provider: 'only-provider' });
+    expect(warnings.some((w) => w.includes('acp.pi.autoReview'))).toBe(true);
+  });
+
+  it('onWarning でも writeStderr と同じ警告を kind 分類付きで渡す（doctor 配線の正本）', async () => {
+    const structured: Array<{ kind: string; message: string }> = [];
+    const stderr: string[] = [];
+    await writeConfig(userEnsembleRoot, `acp:
+  pi:
+    runtime: builtin
+    autoReview:
+      provider: only-provider
+`);
+    await loadEnsembleConfig(repoRoot, {
+      userEnsembleRoot,
+      writeStderr: (m) => stderr.push(m),
+      onWarning: (w) => structured.push(w),
+    });
+    expect(structured.map((w) => w.kind)).toContain('invalid_auto_review');
+    expect(structured.map((w) => w.message)).toEqual(stderr.filter((m) => structured.some((w) => w.message === m)));
+    expect(stderr.some((m) => m.includes('acp.pi.autoReview'))).toBe(true);
+  });
+
+  it('keeps autoReview when runtime resolves to BYO omission (non-builtinでは無効)', async () => {
+    await writeConfig(userEnsembleRoot, `acp:
+  pi:
+    runtime: byo
+    autoReview:
+      provider: p
+      model: m
+`);
+    const config = await loadConfig();
+    // BYO省略表現: runtimeは落とすがautoReviewは残す（digest安定性はruntime不在で維持）
+    expect(config.acp.pi).toEqual({ autoReview: { provider: 'p', model: 'm' } });
+  });
+
   it('deep merges acp env across user and project config', async () => {
     await writeConfig(
       userEnsembleRoot,

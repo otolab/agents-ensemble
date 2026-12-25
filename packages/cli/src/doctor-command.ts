@@ -32,6 +32,11 @@ import {
 
 export interface DoctorCommandOptions {
   repoRoot?: string;
+  /**
+   * 読取専用の代替 ensemble config パス。読取・解決文脈にだけ効き、
+   * doctor の設定書込先は標準 user config のまま（`--project` 時は project）。
+   */
+  configPath?: string;
   project?: boolean;
   input?: Readable & { isTTY?: boolean };
   promptOutput?: Writable & { isTTY?: boolean };
@@ -39,7 +44,7 @@ export interface DoctorCommandOptions {
   resolveContext?: (
     options?: ConductorCommandOptions,
   ) => Promise<ResolvedConductorCommandContext>;
-  authCheck?: typeof hasConductorAuth;
+  authCheck?: (options: Parameters<typeof hasConductorAuth>[0]) => boolean | Promise<boolean>;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
   resolveWorkerSpawn?: typeof resolveWorkerAcpSpawn;
@@ -65,8 +70,13 @@ export async function runDoctorCommand(
   const promptOutput = options.promptOutput ?? process.stderr;
   const stdout = options.stdout ?? process.stdout;
 
-  const context = await resolveContext({ repoRoot });
-  if (!authCheck(context.auth)) {
+  const context = await resolveContext({
+    repoRoot,
+    ...(options.configPath !== undefined
+      ? { configPath: options.configPath }
+      : {}),
+  });
+  if (!await authCheck(context.auth)) {
     throw new Error(NO_AUTH_GUIDANCE);
   }
   if (input.isTTY !== true || promptOutput.isTTY !== true) {
@@ -75,7 +85,12 @@ export async function runDoctorCommand(
     );
   }
 
-  const configSnapshot = await readSettings({ repoRoot });
+  const configSnapshot = await readSettings({
+    repoRoot,
+    ...(options.configPath !== undefined
+      ? { configPath: options.configPath }
+      : {}),
+  });
   const workerStatus = resolveWorkerPreflight(
     context,
     resolveWorkerSpawn,

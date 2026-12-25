@@ -143,7 +143,7 @@ describe('runOperatorAgent', () => {
         'common:',
         '  conductor:',
         '    backend: pi',
-        '    model: anthropic/claude-sonnet-4-5',
+        '    model: anthropic/claude-sonnet-4-6',
         '  pi:',
         '    agentDir: pi-user',
         '  mcp:',

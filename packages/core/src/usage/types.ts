@@ -21,6 +21,20 @@ export interface LlmUsageRecord extends LlmTokenCounts {
 
 export type SessionUsageAgentKind = 'conductor' | 'worker';
 
+export interface ModelTokenRates {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Present when pricing is tiered; flat-rate estimation must not guess. */
+  tiers?: readonly unknown[];
+}
+
+/** Display-only cost for the TUI row. Never part of `sessionUsage.cost`. */
+export type DisplayTokenCost =
+  | { kind: 'estimated'; amountUsd: number }
+  | { kind: 'charged'; amountUsd: number };
+
 export interface SessionUsageRound {
   roundId: string;
   agentKind: SessionUsageAgentKind;
@@ -30,6 +44,8 @@ export interface SessionUsageRound {
   source?: 'harness' | 'conductor';
   runId?: string;
   modelId?: string;
+  /** Round-fixed estimated cost in USD from the model's unit rates, when computable. */
+  estimatedCostUsd?: number;
   stopReason?: string;
   usage: LlmUsageRecord | null;
   recordedAt: number;

@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   chmod,
+  link,
   lstat,
   mkdir,
+  mkdtemp,
   open,
   readFile,
   rename,
+  rm,
   unlink,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -17,13 +20,15 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import {
   findEnvKeys,
+  getApiProviders,
   getEnvApiKey,
   getModels,
   getProviders,
   type Model,
   type OAuthLoginCallbacks,
 } from '@earendil-works/pi-ai/compat';
-import type { AuthInteraction, AuthPrompt, AuthEvent } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent, type ModelsRefreshOptions, type Provider } from '@earendil-works/pi-ai';
+import { radiusProvider } from '@earendil-works/pi-ai/providers/radius';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
 import {
   canonicalPath,
@@ -33,8 +38,12 @@ import {
 } from './conductor-path-safety.js';
 import {
   loadPiResources,
+  normalizePiModelsStore,
   readPiSettingsFile,
+  readPiModelsFile,
+  readPiModelsStoreFile,
   resolvePiResourceRoots,
+  stripJsonComments,
   type PiModelDefinition,
   type PiModelsFile,
   type PiProviderConfig,
@@ -43,6 +52,13 @@ import {
   type PiSettingsFile,
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
+import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { validatePiHandwrittenSources } from './pi-model-validation.js';
+import { composePiModelLayers } from './pi-model-composition.js';
+import { toPiProviderRegistration } from './pi-model-registration.js';
+import { PiFileModelsStore } from './pi-models-store.js';
+import { createPiStoreOnlyProvider, isPiStoreOnlyProvider } from './pi-store-only-provider.js';
+import { activatePiNativeOverlay, createPiNativeOverlay, removePiNativeOverlay, setPiNativeOverlayApiKey } from './pi-native-overlay.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
 export interface PiConductorAuthContext {
@@ -56,6 +72,8 @@ export interface PiConductorAuthContext {
 export interface PiProviderAuthStatus {
   provider: string;
   configured: boolean;
+  /** Whether the local registry contains any model definition for this provider. */
+  modelDefinitionPresent: boolean;
   source?: string;
   mode?: 'oauth' | 'api_key' | 'command';
   scope?: 'user' | 'project';
@@ -310,6 +328,367 @@ export async function isPiConductorOAuthProvider(
   return Boolean(context.modelRuntime.getProvider(provider)?.auth.oauth);
 }
 
+/** Pi's known chat protocol types (`KnownApi` in `@earendil-works/pi-ai`). */
+export const PI_KNOWN_APIS = [
+  'openai-completions',
+  'mistral-conversations',
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-codex-responses',
+  'anthropic-messages',
+  'bedrock-converse-stream',
+  'google-generative-ai',
+  'google-vertex',
+  'pi-messages',
+] as const;
+
+export interface PiConductorProviderListEntry {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  auth: { apiKey: boolean; oauth: boolean };
+  /** Protocol types (`api`) derived from this provider's models. */
+  apis: string[];
+}
+
+/** List Pi providers from the internal runtime API (no store scanning). */
+export async function listPiConductorProviders(
+  options: PiConductorAuthOptions,
+): Promise<PiConductorProviderListEntry[]> {
+  const resources = await loadPiResources(options);
+  const context = await createPiConductorAuthContext(options, resources);
+  const providers = context.modelRuntime.getProviders();
+  return providers
+    .map((provider) => {
+      const apis = new Set<string>();
+      for (const model of provider.getModels()) {
+        if (typeof model.api === 'string' && model.api.trim() !== '') apis.add(model.api);
+      }
+      return {
+        id: provider.id,
+        name: provider.name,
+        ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+        auth: {
+          apiKey: Boolean(provider.auth.apiKey),
+          oauth: Boolean(provider.auth.oauth),
+        },
+        apis: [...apis].sort(),
+      };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Ensure the Pi cache exists without using persistent credentials or network access. */
+export async function ensurePiModelsStore(options: PiResourceLoaderOptions): Promise<string> {
+  const roots = resolvePiResourceRoots(options);
+  const storePath = join(roots.agentDir, 'models-store.json');
+  const assertSafe = async () => {
+    const protectedRoots = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+    if (await isPathWithinAnyRoot(roots.agentDir, protectedRoots) ||
+        await isPathWithinAnyRoot(storePath, protectedRoots)) {
+      throw new Error('Refusing to create Pi user model store inside a project-owned resource.');
+    }
+  };
+  await assertSafe();
+  await mkdir(roots.agentDir, { recursive: true, mode: 0o700 });
+  await withPiUserRootLock(roots.agentDir, options.cwd, [roots.projectDir], async () => {
+    await assertSafe();
+    let raw: string | undefined;
+    try {
+      raw = await readFile(storePath, 'utf8');
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    if (raw !== undefined) {
+      validatePiModelsStore(raw, storePath);
+      return;
+    }
+    const scratch = await mkdtemp(join(roots.agentDir, '.models-store-init-'));
+    try {
+      const runtime = await createPiModelResolutionRuntime({
+        credentials: new InMemoryCredentialStore(),
+        modelsPath: join(scratch, 'models.json'),
+        modelsStorePath: join(scratch, 'models-store.json'),
+        allowModelNetwork: false,
+        refreshOnCreate: false,
+        restoreStoredCatalog: false,
+      });
+      const result = await runtime.refresh({ providers: ['openai'], allowNetwork: false });
+      if (result.aborted || result.errors.size > 0) {
+        throw new Error('Pi could not initialize the model store offline.');
+      }
+      const scratchStore = join(scratch, 'models-store.json');
+      validatePiModelsStore(await readFile(scratchStore, 'utf8'), scratchStore);
+      await assertSafe();
+      try {
+        await link(scratchStore, storePath);
+      } catch (error) {
+        if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST')) throw error;
+      }
+      validatePiModelsStore(await readFile(storePath, 'utf8'), storePath);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+  return storePath;
+}
+
+function validatePiModelsStore(raw: string, path: string): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error(`Pi model store ${path} is invalid JSON; it was left unchanged.`);
+  }
+  if (!isRecord(value) || Object.values(value).some((entry) =>
+    !isRecord(entry) || !Array.isArray(entry.models))) {
+    throw new Error(`Pi model store ${path} has an invalid format; it was left unchanged.`);
+  }
+}
+
+/** Setup candidates are cached providers plus the Pi runtime's built-ins. */
+export async function listPiSetupProviders(
+  options: PiResourceLoaderOptions,
+): Promise<PiConductorProviderListEntry[]> {
+  const storePath = await ensurePiModelsStore(options);
+  const raw = await readFile(storePath, 'utf8');
+  validatePiModelsStore(raw, storePath);
+  const store = JSON.parse(raw) as Record<string, { models: Array<{ api?: unknown }> }>;
+  // Resolve through the unified module with the real agentDir premises
+  // (models.json + store), so providers defined only in models.json are
+  // listed too. Unauthenticated providers are still enumerated by Pi.
+  const runtime = await createPiModelResolutionRuntime({
+    credentials: new InMemoryCredentialStore(),
+    agentDir: resolvePiResourceRoots(options).agentDir,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  const candidates = new Map<string, PiConductorProviderListEntry>();
+  for (const provider of runtime.getProviders()) {
+    const apis = provider.getModels().map((model) => model.api).filter(Boolean);
+    candidates.set(provider.id, {
+      id: provider.id,
+      name: provider.name,
+      ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+      auth: { apiKey: Boolean(provider.auth.apiKey), oauth: Boolean(provider.auth.oauth) },
+      apis: [...new Set(apis)].sort(),
+    });
+  }
+  for (const [id, entry] of Object.entries(store)) {
+    const existing = candidates.get(id);
+    const apis = entry.models.flatMap((model) =>
+      isRecord(model) && typeof model.api === 'string' ? [model.api] : []);
+    if (existing) {
+      existing.apis = [...new Set([...existing.apis, ...apis])].sort();
+    } else {
+      candidates.set(id, { id, name: id, auth: { apiKey: false, oauth: false }, apis: [...new Set(apis)].sort() });
+    }
+  }
+  return [...candidates.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Registry-backed API suggestions, not a complete protocol compatibility list. */
+export function listPiSetupApis(): string[] {
+  const registered = getApiProviders().map((provider) => provider.api).filter(Boolean);
+  return [...new Set(registered.length ? registered : PI_KNOWN_APIS)].sort();
+}
+
+/** Update a user models/settings document under the existing user-root lock. */
+export async function updatePiUserModelDocument<T>(
+  options: PiResourceLoaderOptions & { target?: 'user' | 'project' },
+  file: 'models.json' | 'settings.json',
+  update: (document: Record<string, unknown>) => { result: T; changed: boolean },
+): Promise<{ result: T; path: string }> {
+  if (options.target !== undefined && options.target !== 'user') throw new Error('Models commands may write only user Pi resources.');
+  const roots = resolvePiResourceRoots(options);
+  const path = join(roots.agentDir, file);
+  const assertSafe = async () => {
+    const protectedRoots = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+    if (await isPathWithinAnyRoot(roots.agentDir, protectedRoots) || await isPathWithinAnyRoot(path, protectedRoots)) {
+      throw new Error('Refusing to write Pi user models inside a project-owned resource.');
+    }
+  };
+  await assertSafe();
+  await mkdir(roots.agentDir, { recursive: true, mode: 0o700 });
+  return withPiUserRootLock(roots.agentDir, options.cwd, [roots.projectDir], async () => {
+    await assertSafe();
+    const target = await canonicalPath(path);
+    let document: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(stripJsonComments(await readFile(target, 'utf8')));
+      if (!isRecord(parsed)) throw new Error(`Pi ${file} must be an object.`);
+      document = parsed;
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    const { result, changed } = update(document);
+    if (changed) {
+      await assertSafe();
+      await atomicWritePrivatePiUserFile(target, `${JSON.stringify(document, null, 2)}\n`);
+    }
+    return { result, path };
+  });
+}
+
+/** Persist a fully qualified model so model IDs containing slashes remain intact. */
+export async function selectPiUserModel(options: PiResourceLoaderOptions & { provider: string; modelId: string; target?: 'user' | 'project' }) {
+  const { provider, modelId } = options;
+  if (!provider || /[\s/]/.test(provider) || !modelId.trim()) throw new Error('Specify a non-empty provider/model.');
+  return updatePiUserModelDocument(options, 'settings.json', (settings) => {
+    settings.defaultProvider = provider;
+    settings.defaultModel = `${provider}/${modelId}`;
+    return { result: { provider, modelId }, changed: true };
+  });
+}
+
+/** Remove only an individual model definition from user models.json. */
+export async function removePiUserModel(options: PiResourceLoaderOptions & { provider: string; modelId: string; target?: 'user' | 'project' }) {
+  if (!options.provider?.trim() || !options.modelId?.trim()) throw new Error('Specify a provider and model ID.');
+  return updatePiUserModelDocument(options, 'models.json', (document) => {
+    const providers = document.providers;
+    if (!isRecord(providers) || !isRecord(providers[options.provider])) throw new Error('User model definition not found.');
+    const provider = providers[options.provider];
+    if (!Array.isArray(provider.models)) throw new Error('User model definition not found.');
+    const models = provider.models.filter((model: unknown) => !isRecord(model) || model.id !== options.modelId);
+    if (models.length === provider.models.length) throw new Error('User model definition not found.');
+    provider.models = models;
+    return { result: { provider: options.provider, modelId: options.modelId }, changed: true };
+  });
+}
+
+/** Explicitly refresh Pi's user model cache; provider errors are returned without secret-bearing messages. */
+export async function syncPiModelsStore(options: PiResourceLoaderOptions & { provider?: string }) {
+  const storePath = await ensurePiModelsStore(options);
+  const roots = resolvePiResourceRoots(options);
+  return withPiUserRootLock(roots.agentDir, options.cwd, [roots.projectDir], async () => {
+    const protectedRoots = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+    const modelsPath = join(roots.agentDir, 'models.json');
+    if (await isPathWithinAnyRoot(storePath, protectedRoots) || await isPathWithinAnyRoot(modelsPath, protectedRoots)) {
+      throw new Error('Refusing to refresh Pi user models inside a project-owned resource.');
+    }
+    const beforeRaw = await readFile(storePath, 'utf8');
+    validatePiModelsStore(beforeRaw, storePath);
+    const storeTarget = await canonicalPath(storePath);
+    const storeDetails = await lstat(storeTarget);
+    if (!storeDetails.isFile()) throw new Error('Pi model store must be a regular file.');
+    if (storeDetails.nlink > 1) {
+      if (await isPathWithinAnyRoot(storePath, await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]))) throw new Error('Pi model store entered a project-owned resource.');
+      await atomicWritePrivatePiUserFile(storeTarget, beforeRaw);
+    }
+    const authPath = await ensurePrivatePiUserAuthFile(join(roots.agentDir, 'auth.json'), protectedRoots);
+    const before = JSON.parse(beforeRaw) as Record<string, unknown>;
+    const runtime = await createPiModelResolutionRuntime({ authPath, modelsPath, modelsStorePath: storePath, allowModelNetwork: true, refreshOnCreate: false, restoreStoredCatalog: false });
+    if (runtime.getError()) throw new Error('Could not load Pi models.json for store refresh.');
+    if (options.provider && !runtime.getProvider(options.provider)) throw new Error(`Unknown Pi provider: ${options.provider}`);
+    const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
+    const network = process.env.PI_OFFLINE === undefined;
+    let result;
+    try {
+      await applyPiRuntimeAuthOverrides(runtime, resources, options.env ?? process.env);
+      for (const provider of options.provider ? [options.provider] : runtime.getProviders().map((entry) => entry.id)) {
+        await preparePiConductorCommandAuthForRequest({ modelRuntime: runtime, resources, provider, env: options.env });
+        if (hasPiConductorCommandCredential(resources, provider, options.env ?? process.env)) {
+          try {
+            if (!await runtime.getAuth(provider)) throw formatPiCommandResolutionError();
+          } catch {
+            throw formatPiCommandResolutionError();
+          }
+        }
+      }
+      result = await runtime.refresh({ ...(options.provider ? { providers: [options.provider] } : {}), allowNetwork: network, force: true });
+    } finally {
+      await runtime.settleCredentialWrites();
+    }
+    const raw = await readFile(storePath, 'utf8');
+    validatePiModelsStore(raw, storePath);
+    const after = JSON.parse(raw) as Record<string, { models: unknown[] }>;
+    const providers = Object.keys(after).sort();
+    const refreshed = providers.filter((id) => JSON.stringify(after[id]) !== JSON.stringify(before[id]));
+    const modelCount = Object.values(after).reduce((count, entry) => count + entry.models.length, 0);
+    return { path: storePath, providers, refreshed, modelCount, errors: [...result.errors.keys()].sort(), runtimeError: Boolean(runtime.getError()), aborted: result.aborted, network };
+  });
+}
+
+export interface PiConductorProviderDeclaration {
+  providerId: string;
+  api: string;
+  baseUrl?: string;
+  name?: string;
+}
+
+export interface PiConductorProviderDeclarationResult {
+  backend: 'pi';
+  provider: string;
+  modelsPath: string;
+}
+
+/**
+ * Declare a custom provider in the user-layer `models.json`.
+ * Existing handwritten entries are preserved; only missing fields are filled.
+ */
+export async function declarePiConductorProvider(
+  options: PiConductorAuthOptions & PiConductorProviderDeclaration,
+): Promise<PiConductorProviderDeclarationResult> {
+  const providerId = options.providerId?.trim();
+  if (!providerId || /[\s/]/.test(providerId)) {
+    throw new Error('Custom Pi provider ID must be a single non-empty token without spaces or "/".');
+  }
+  const api = options.api?.trim();
+  if (!api) throw new Error('Custom Pi provider protocol type (api) must not be empty.');
+  const baseUrl = options.baseUrl?.trim() || undefined;
+  const name = options.name?.trim() || undefined;
+
+  const roots = resolvePiResourceRoots(options);
+  const modelsPath = join(roots.agentDir, 'models.json');
+  const protectedRoots = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+  if (roots.agentDir !== roots.projectDir && (await isPathWithinAnyRoot(modelsPath, protectedRoots))) {
+    throw new Error(`Refusing to write user Pi models.json at ${modelsPath} inside a project-owned resource.`);
+  }
+  await mkdir(roots.agentDir, { recursive: true, mode: 0o700 });
+  await withPiUserRootLock(roots.agentDir, options.cwd, [roots.projectDir], async () => {
+    const currentProtected = await getProjectWriteBoundaryPaths(options.cwd, [roots.projectDir]);
+    if (await isPathWithinAnyRoot(modelsPath, currentProtected)) {
+      throw new Error(`Refusing to write user Pi models.json at ${modelsPath} inside a project-owned resource.`);
+    }
+    const targetPath = await canonicalPath(modelsPath);
+    let store: unknown;
+    try {
+      const raw = await readFile(join(roots.agentDir, 'models-store.json'), 'utf8');
+      validatePiModelsStore(raw, join(roots.agentDir, 'models-store.json'));
+      store = JSON.parse(raw);
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    if (isRecord(store) && Object.prototype.hasOwnProperty.call(store, providerId)) {
+      throw new Error(`Pi provider "${providerId}" already exists in the model store.`);
+    }
+    let models: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(await readFile(targetPath, 'utf8'));
+      if (!isRecord(parsed)) throw new Error(`Pi models.json at ${modelsPath} must be an object; the file was left unchanged.`);
+      models = parsed;
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+    }
+    const existingProviders = models.providers;
+    if (existingProviders !== undefined && !isRecord(existingProviders)) {
+      throw new Error('Pi models.json providers must be an object; the file was left unchanged.');
+    }
+    const providers: Record<string, unknown> = { ...(existingProviders as Record<string, unknown> | undefined) };
+    const existingEntry = providers[providerId];
+    if (existingEntry !== undefined && !isRecord(existingEntry)) {
+      throw new Error(`Pi models.json provider "${providerId}" must be an object; the file was left unchanged.`);
+    }
+    const entry: Record<string, unknown> = { ...(existingEntry as Record<string, unknown> | undefined) };
+    if (entry.api === undefined) entry.api = api;
+    if (entry.baseUrl === undefined && baseUrl) entry.baseUrl = baseUrl;
+    if (entry.name === undefined && name) entry.name = name;
+    Object.defineProperty(providers, providerId, { configurable: true, enumerable: true, writable: true, value: entry });
+    await atomicWritePrivatePiUserFile(targetPath, `${JSON.stringify({ ...models, providers }, null, 2)}\n`);
+  });
+  return { backend: 'pi', provider: providerId, modelsPath };
+}
+
 /** Remove a Pi provider's user-layer credential. */
 export async function logoutPiConductor(
   options: PiConductorAuthOptions,
@@ -482,20 +861,20 @@ export async function clearPiConductorCommandAuth(
   return { backend: 'pi', provider, target, settingsPath, cleared };
 }
 
-/** Return non-secret Pi auth metadata for the selected/default provider. */
+/** Return non-secret Pi auth metadata and local model-definition presence. */
 export async function getPiConductorAuthStatus(
   options: PiConductorAuthOptions,
 ): Promise<PiConductorAuthStatus> {
   const resources = await loadPiResources(options);
   const context = await createPiConductorAuthContext(options, resources);
-  const providers = await resolveStatusProviders(options, resources, context);
-  return {
-    backend: 'pi',
-    authPath: context.authPath,
-    providers: providers.map((provider) =>
-      getPiProviderAuthStatus(provider, context, resources, options.env ?? process.env),
-    ),
-  };
+  const modelProviders = new Set(context.modelRegistry.getAll().map((model) => model.provider));
+  const providers = await resolveStatusProviders(options, resources, context, modelProviders);
+  const statuses = providers.map((provider) => ({
+    ...getPiProviderAuthStatus(provider, context, resources, options.env ?? process.env),
+    modelDefinitionPresent: modelProviders.has(provider),
+  }));
+  statuses.sort((a, b) => Number(b.configured) - Number(a.configured) || a.provider.localeCompare(b.provider));
+  return { backend: 'pi', authPath: context.authPath, providers: statuses };
 }
 
 /** List only Pi models whose provider has usable configured auth. */
@@ -512,6 +891,10 @@ export async function listPiConductorModels(
   // project-over-user auth view before listing models.
   for (const model of context.modelRegistry.getAll()) {
     if (requestedProvider && model.provider !== requestedProvider) continue;
+    const native = context.modelRuntime.getRegisteredNativeProvider(model.provider);
+    if (isPiStoreOnlyProvider(native) && !context.modelRuntime.getAvailableSnapshot().some(
+      (available) => available.provider === model.provider && available.id === model.id,
+    )) continue;
     if (!hasPiProviderAuth(model.provider, context, resources, options.env ?? process.env)) {
       continue;
     }
@@ -589,13 +972,9 @@ export async function resolvePiConductorApiKey(options: {
   // before asking the runtime for the request credential. Project auth keeps
   // its higher precedence over settings and models.
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, { apiKey: settingsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    // models.json command providers are deliberately not registered while a
-    // conductor session is being assembled: ModelRuntime.refresh() checks
-    // provider auth and can execute their command. Register the selected value
-    // only when the request path asks for its credential.
-    options.modelRuntime.registerProvider(options.provider, { apiKey: modelsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
   // ModelRuntime owns the Pi 1.x credential store, OAuth refresh, and locking.
   // Resolve it on every request instead of capturing the key at construction.
@@ -662,14 +1041,16 @@ export async function preparePiConductorCommandAuthForRequest(options: {
     env,
   );
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: settingsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: modelsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
+}
+
+function registerPiRuntimeCommandIfChanged(runtime: ModelRuntime, provider: string, apiKey: string): void {
+  if (setPiNativeOverlayApiKey(runtime, provider, apiKey)) return;
+  if (runtime.getRegisteredProviderConfig(provider)?.apiKey === apiKey) return;
+  runtime.registerProvider(provider, { apiKey });
 }
 
 /** Whether resolving this provider's configured Pi credential can run a command. */
@@ -714,14 +1095,14 @@ export function hasPiProviderAuth(
   return status.configured;
 }
 
-/** Synchronous readiness check used by CLI/e2e guards before async loading. */
-export function hasPiConductorAuth(options: PiConductorAuthOptions): boolean {
+/** Readiness check used by CLI/e2e guards without executing configured commands. */
+export async function hasPiConductorAuth(options: PiConductorAuthOptions): Promise<boolean> {
   const env = options.env ?? process.env;
   const roots = resolvePiResourceRoots(options);
   const userAuth = readPiJsonSync(join(roots.agentDir, 'auth.json'));
   const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json'));
   const settings = readPiSettingsSync(roots);
-  const models = readPiModelsSync(roots);
+  const models = readPiModelsForReadiness(roots);
   const selection = resolvePiConductorSelectionSync(options, settings, models, userAuth);
 
   if (selection.provider) {
@@ -887,18 +1268,28 @@ function readPiSettingsSync(
   ) as PiSettingsFile;
 }
 
-function readPiModelsSync(
+function readPiModelsForReadiness(
   roots: ReturnType<typeof resolvePiResourceRoots>,
 ): PiModelsFile {
-  const merged = mergePiRecords(
-    readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {},
-    readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {},
-  );
-  return {
-    providers: isRecord(merged.providers)
-      ? (merged.providers as Record<string, PiProviderConfig>)
-      : {},
-  };
+  const asModelsFile = (value: Record<string, any>): PiModelsFile => ({
+    providers: isRecord(value.providers) ? (value.providers as Record<string, PiProviderConfig>) : {},
+  });
+  let store: PiModelsFile = { providers: {} };
+  try {
+    const raw = readPiJsonSync(join(roots.agentDir, 'models-store.json'));
+    if (raw !== undefined) store = normalizePiModelsStore(raw);
+  } catch { /* a broken store never blocks the synchronous guard */ }
+  try {
+    return composePiModelLayers([
+      store,
+      asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
+      asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
+    ]);
+  } catch {
+    // The synchronous guard must answer boolean even for malformed
+    // handwritten models.json; fall back to an empty catalog.
+    return { providers: {} };
+  }
 }
 
 async function resolveConductorProviderOrThrow(
@@ -959,12 +1350,12 @@ async function resolveStatusProviders(
   options: PiConductorAuthOptions,
   resources: PiResources,
   context: PiConductorAuthContext,
+  modelProviders: Set<string>,
 ): Promise<string[]> {
   const explicit = normalizeProvider(options.provider);
   if (explicit) return [explicit];
 
   const configured = resolvePiConductorProviderFromResources(options, resources, context);
-  if (configured) return [configured];
 
   const settingsApiKeys = getPiHeadlessSetting(
     resources.settings,
@@ -973,7 +1364,8 @@ async function resolveStatusProviders(
   );
   const providers = new Set<string>([
     ...(await context.modelRuntime.listCredentials()).map((entry) => entry.providerId),
-    ...context.modelRegistry.getAll().map((model) => model.provider),
+    ...modelProviders,
+    ...(configured ? [configured] : []),
     ...Object.keys(resources.models.providers),
     ...(isRecord(settingsApiKeys)
       ? Object.entries(settingsApiKeys)
@@ -997,7 +1389,7 @@ function getPiProviderAuthStatus(
     | 'modelsLayers'
   >,
   env: NodeJS.ProcessEnv,
-): PiProviderAuthStatus {
+): Omit<PiProviderAuthStatus, 'modelDefinitionPresent'> {
   const settingsCommand = getPiSettingsCommandSource(resources, provider, env);
   if (resources.roots.agentDir !== resources.roots.projectDir) {
     const projectEntry = resources.authLayers.at(-1)?.[provider];
@@ -1202,7 +1594,7 @@ function normalizePiAuthStatus(
   provider: string,
   status: PiRuntimeAuthStatus,
   configured: boolean,
-): PiProviderAuthStatus {
+): Omit<PiProviderAuthStatus, 'modelDefinitionPresent'> {
   return {
     provider,
     configured,
@@ -1439,19 +1831,6 @@ function addPiModelEntry(
   });
 }
 
-function addPiCustomModelEntry(
-  entries: Map<string, PiConductorModelListEntry>,
-  provider: string,
-  model: PiModelDefinition,
-): void {
-  const id = `${provider}/${model.id}`;
-  entries.set(id, {
-    id,
-    displayName: model.name ?? model.id,
-    provider,
-  });
-}
-
 function resolvePiAuthEntry(
   entry: unknown,
   env: NodeJS.ProcessEnv,
@@ -1555,95 +1934,218 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  const roots = resolvePiResourceRoots(options);
-  const runtime = await ModelRuntime.create({
+  await validatePiHandwrittenSources([...new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])]);
+  const runtime = await createPiModelResolutionRuntime({
     authPath,
-    // The ensemble resource loader has already merged user and project models.
-    // Avoid letting ModelRuntime read an unmerged second view of models.json.
     modelsPath: null,
+    agentDir: resources.roots.agentDir,
+    modelsStore: new PiFileModelsStore(join(resources.roots.agentDir, 'models-store.json')),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
 
+  // Pi registration starts an unawaited full refresh. During construction,
+  // suppress those re-entrant calls and perform one awaited refresh after all
+  // providers are installed; otherwise a later availability pass can race the
+  // pass we await and leave provisional auth visible on return.
+  const baseRefresh = runtime.refresh.bind(runtime);
+  const bases = new Map<string, Provider>(runtime.getProviders().map(provider => [provider.id, provider]));
+  const registered = new Map<string, string>();
+  let registering = true;
+  runtime.refresh = (refreshOptions) => registering
+    ? Promise.resolve({ aborted: false, errors: new Map() })
+    : baseRefresh(refreshOptions);
   try {
     const env = options.env ?? process.env;
-    for (const [provider, config] of Object.entries(resources.models.providers)) {
-      const runtimeConfig = toPiRuntimeProviderConfig(config, env);
-      const modelApiKey = resolvePiModelsApiKey(config, env);
-      if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
-        // registerProvider() starts a ModelRuntime availability refresh. Keep a
-        // models.json command out of that startup refresh and register it later,
-        // when the selected provider request resolves its auth.
-        runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
-      } else {
-        runtime.registerProvider(provider, runtimeConfig);
+    const layers = resources.roots.projectDir === resources.roots.agentDir ? resources.modelsLayers.slice(0, 1) : resources.modelsLayers;
+    const handwritten = composePiModelLayers(layers).providers;
+    const stored = await readPiModelsStoreFile(join(resources.roots.agentDir, 'models-store.json'));
+    for (const provider of new Set([...Object.keys(stored.providers), ...Object.keys(handwritten)])) {
+      const config = handwritten[provider];
+      const raw = config as unknown as Record<string, unknown> | undefined;
+      let native = raw?.oauth === 'radius' && config?.baseUrl
+        ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+        : runtime.getProvider(provider);
+      if (!native && Object.hasOwn(stored.providers, provider) && resources.authLayers.some(layer => Object.hasOwn(layer, provider))) {
+        native = createPiStoreOnlyProvider(provider);
+      }
+      if (native && config) {
+        const overlay = await createPiNativeOverlay(runtime, native, config, env);
+        runtime.registerNativeProvider(overlay);
+        activatePiNativeOverlay(overlay);
+      } else if (native && !runtime.getProvider(provider)) {
+        runtime.registerNativeProvider(native);
+      } else if (config) {
+        registerPiProviderConfig(runtime, provider, config, env);
+      }
+      if (runtime.getRegisteredNativeProvider(provider) || runtime.getRegisteredProviderConfig(provider)) {
+        registered.set(provider, JSON.stringify({ config: config ?? null, store: Boolean(native && Object.hasOwn(stored.providers, provider)) }));
+        if (native && !bases.has(provider)) bases.set(provider, native);
       }
     }
 
-    const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
-    if (isRecord(apiKeys)) {
-      for (const [provider, value] of Object.entries(apiKeys)) {
-        if (typeof value !== 'string') continue;
-        const key = expandEnvReference(value, env);
-        if (key !== undefined && !isPiCommandConfigValue(key)) {
-          await runtime.setRuntimeApiKey(provider, key);
-        }
-      }
-    }
+    await applyPiRuntimeAuthOverrides(runtime, resources, env);
 
-    // Runtime overrides have the same project-over-settings precedence as
-    // resolvePiConductorApiKey, including when authHeader is not enabled.
-    if (roots.agentDir !== roots.projectDir) {
-      for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
-        if (isPiOAuthAuthEntry(entry)) continue;
-        const key = resolvePiAuthEntry(entry, env);
-        if (key !== undefined && !isPiCommandConfigValue(key)) {
-          await runtime.setRuntimeApiKey(provider, key);
-        }
-      }
-    }
-
+    registering = false;
     await runtime.refresh({ allowNetwork: false });
+    runtime.refresh = installPiComposedRefresh(runtime, baseRefresh, options, resources, authPath, bases, registered);
     return runtime;
   } catch (error) {
-    await runtime.settleCredentialWrites();
+    await runtime.dispose().catch(() => {});
+    runtime.refresh = baseRefresh;
     throw error;
   }
 }
 
-function toPiRuntimeProviderConfig(
+function installPiComposedRefresh(
+  runtime: ModelRuntime,
+  baseRefresh: ModelRuntime['refresh'],
+  options: PiResourceLoaderOptions,
+  resources: PiResources,
+  authPath: string,
+  bases: Map<string, Provider>,
+  registered: Map<string, string>,
+): ModelRuntime['refresh'] {
+  let reentering = false;
+  let registeringProvider: string | undefined;
+  let tail: Promise<unknown> = Promise.resolve();
+  const internalRefreshes = new Set<Promise<unknown>>();
+  const registerProvider = runtime.registerProvider.bind(runtime);
+  const registerNative = runtime.registerNativeProvider.bind(runtime);
+  const unregister = runtime.unregisterProvider.bind(runtime);
+  runtime.registerProvider = (provider, config) => {
+    registeringProvider = provider;
+    try { registerProvider(provider, config); } finally { registeringProvider = undefined; }
+  };
+  runtime.registerNativeProvider = provider => {
+    registeringProvider = provider.id;
+    try { registerNative(provider); } finally { registeringProvider = undefined; }
+  };
+  runtime.unregisterProvider = provider => {
+    registeringProvider = provider;
+    try { unregister(provider); } finally { registeringProvider = undefined; }
+  };
+  const dispose = runtime.dispose.bind(runtime);
+  runtime.dispose = async () => { await dispose(); await Promise.allSettled([...internalRefreshes, tail]); };
+  let compositionError: string | undefined;
+  const baseGetError = runtime.getError.bind(runtime);
+  runtime.getError = () => [baseGetError(), compositionError].filter(Boolean).join('\n\n') || undefined;
+  const refresh: ModelRuntime['refresh'] = (refreshOptions: ModelsRefreshOptions = {}) => {
+    if (reentering) return Promise.resolve({ aborted: false, errors: new Map() });
+    if (registeringProvider) {
+      const internal = baseRefresh({ ...refreshOptions, providers: [registeringProvider] });
+      internalRefreshes.add(internal);
+      void internal.then(() => internalRefreshes.delete(internal), () => internalRefreshes.delete(internal));
+      return internal;
+    }
+    const execute = async () => {
+      if (refreshOptions.signal?.aborted) return { aborted: true, errors: new Map<string, Error>() };
+      const first = await baseRefresh(refreshOptions);
+      if (first.aborted || refreshOptions.signal?.aborted) return { ...first, aborted: true };
+      const errors = new Map(first.errors);
+      try {
+        const roots = resources.roots;
+        const paths = [...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])];
+        await validatePiHandwrittenSources(paths);
+        const layers = await Promise.all(paths.map(readPiModelsFile));
+        const configs = composePiModelLayers(layers).providers;
+        compositionError = undefined;
+        const stored = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
+        const userAuth = readPiJsonSync(authPath) ?? {};
+        const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json')) ?? {};
+        const ids = new Set([...registered.keys(), ...Object.keys(configs), ...Object.keys(stored.providers)]);
+        const changed: string[] = [];
+        for (const provider of ids) {
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          if (refreshOptions.providers && !refreshOptions.providers.includes(provider)) continue;
+          const config = configs[provider];
+          const raw = config as unknown as Record<string, unknown> | undefined;
+          const hasStore = Object.hasOwn(stored.providers, provider);
+          const hasCredential = Object.hasOwn(userAuth, provider) || Object.hasOwn(projectAuth, provider);
+          const builtin = getProviders().includes(provider as never);
+          let native = raw?.oauth === 'radius' && config?.baseUrl
+            ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+            : builtin ? bases.get(provider) : hasStore && hasCredential ? bases.get(provider) ?? createPiStoreOnlyProvider(provider) : undefined;
+          const key = config || native ? JSON.stringify({ config: config ?? null, store: Boolean(native && hasStore) }) : undefined;
+          if (registered.get(provider) === key) continue;
+          let overlay: Provider | undefined;
+          if (native && config) overlay = await createPiNativeOverlay(runtime, native, config, options.env ?? process.env);
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          reentering = true;
+          try {
+            if (registered.has(provider)) runtime.unregisterProvider(provider);
+            if (!overlay) removePiNativeOverlay(runtime, provider);
+            if (overlay) { runtime.registerNativeProvider(overlay); activatePiNativeOverlay(overlay); }
+            else if (native && !builtin) runtime.registerNativeProvider(native);
+            else if (config && !native) registerPiProviderConfig(runtime, provider, config, options.env ?? process.env);
+          } finally { reentering = false; }
+          if (key !== undefined) registered.set(provider, key); else registered.delete(provider);
+          if (native && !bases.has(provider)) bases.set(provider, native);
+          changed.push(provider);
+        }
+        if (changed.length) {
+          const targeted = await baseRefresh({ ...refreshOptions, providers: changed });
+          for (const [provider, error] of targeted.errors) errors.set(provider, error);
+          return { aborted: targeted.aborted || Boolean(refreshOptions.signal?.aborted), errors };
+        }
+      } catch (error) {
+        if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+        const failure = error instanceof Error ? error : new Error(String(error));
+        compositionError = failure.message;
+        errors.set('models.json', failure);
+      }
+      return { aborted: false, errors };
+    };
+    const pending = tail.then(execute, execute);
+    tail = pending.catch(() => {});
+    if (!refreshOptions.signal) return pending;
+    const signal = refreshOptions.signal;
+    if (signal.aborted) return Promise.resolve({ aborted: true, errors: new Map() });
+    return new Promise((resolve, reject) => {
+      const abort = () => resolve({ aborted: true, errors: new Map() });
+      signal.addEventListener('abort', abort, { once: true });
+      pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+  };
+  return refresh;
+}
+
+function registerPiProviderConfig(
+  runtime: ModelRuntime,
+  provider: string,
   config: PiProviderConfig,
   env: NodeJS.ProcessEnv,
-): Parameters<ModelRuntime['registerProvider']>[1] {
-  const models = config.models?.map((model) => ({
-    type: 'chat' as const,
-    id: model.id,
-    name: model.name ?? model.id,
-    ...(model.api ?? config.api ? { api: model.api ?? config.api } : {}),
-    ...(model.baseUrl ?? config.baseUrl
-      ? { baseUrl: model.baseUrl ?? config.baseUrl }
-      : {}),
-    input: model.input ?? ['text'],
-    reasoning: model.reasoning ?? false,
-    ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-    cost: model.cost ?? emptyPiModelCost(),
-    contextWindow: model.contextWindow ?? 128000,
-    maxTokens: model.maxTokens ?? 16384,
-    ...(model.headers ? { headers: model.headers } : {}),
-    ...(model.compat ? { compat: model.compat } : {}),
-  }));
+): void {
+  const modelApiKey = resolvePiModelsApiKey(config, env);
+  runtime.registerProvider(provider, { ...toPiProviderRegistration(config, []), apiKey: modelApiKey });
+}
 
-  return {
-    ...(config.name ? { name: config.name } : {}),
-    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-    ...(config.apiKey
-      ? { apiKey: expandEnvReference(config.apiKey, env) ?? undefined }
-      : {}),
-    ...(config.api ? { api: config.api as any } : {}),
-    ...(config.headers ? { headers: config.headers } : {}),
-    ...(config.authHeader !== undefined ? { authHeader: config.authHeader } : {}),
-    ...(models ? { models } : {}),
-  } as Parameters<ModelRuntime['registerProvider']>[1];
+/** Apply the same non-command settings and project-auth overrides to either runtime. */
+async function applyPiRuntimeAuthOverrides(
+  runtime: ModelRuntime,
+  resources: Pick<PiResources, 'roots' | 'settings' | 'authLayers'>,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const apiKeys = getPiHeadlessSetting(resources.settings, 'apiKeys', 'auth-fallback');
+  if (isRecord(apiKeys)) {
+    for (const [provider, value] of Object.entries(apiKeys)) {
+      if (typeof value !== 'string') continue;
+      const key = expandEnvReference(value, env);
+      if (key !== undefined && !isPiCommandConfigValue(key)) {
+        await runtime.setRuntimeApiKey(provider, key);
+      }
+    }
+  }
+  // Project auth overrides settings, as in normal conductor execution.
+  if (resources.roots.agentDir !== resources.roots.projectDir) {
+    for (const [provider, entry] of Object.entries(resources.authLayers.at(-1) ?? {})) {
+      if (isPiOAuthAuthEntry(entry)) continue;
+      const key = resolvePiAuthEntry(entry, env);
+      if (key !== undefined && !isPiCommandConfigValue(key)) {
+        await runtime.setRuntimeApiKey(provider, key);
+      }
+    }
+  }
 }
 
 async function writePiApiKey(
@@ -2013,10 +2515,6 @@ function knownPiModelsSync(
     }
   }
   return result;
-}
-
-function emptyPiModelCost(): NonNullable<PiModelDefinition['cost']> {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 function normalizeProvider(value: unknown): string | undefined {

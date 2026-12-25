@@ -69,6 +69,6 @@ export function loadIssueE2eConfig(): IssueE2eConfig | undefined {
   };
 }
 
-export function hasIssueE2eConfig(): boolean {
-  return loadIssueE2eConfig() != null && hasConductorAuth();
+export async function hasIssueE2eConfig(): Promise<boolean> {
+  return loadIssueE2eConfig() != null && await hasConductorAuth();
 }

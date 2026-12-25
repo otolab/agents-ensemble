@@ -8,6 +8,8 @@ import {
   isConductorAuthError,
   loadEnsembleConfig,
   readDoctorConfigSettings,
+  resolveConductorPiResourcePaths,
+  resolvePiResourceRoots,
   resolveWorkerAcpSpawn,
   validateAcpPresetPrerequisites,
   type ConductorAgentCreateOptions,
@@ -22,7 +24,16 @@ import { createDoctorReadConfigTool } from './doctor/doctor-config-tools.js';
 import { checkAcpModelMappings, type AcpModelMappingDetails } from './doctor/model-mapping-check.js';
 import { checkPiConductorModel, type PiConductorModelDetails } from './doctor/pi-model-check.js';
 import { checkPiAuxiliaryModels, type PiAuxiliaryModelDetails } from './doctor/pi-auxiliary-model-check.js';
-import { checkJudgeModel, type JudgeModelDetails } from './doctor/judge-model-check.js';
+import { checkJudgeModel, type JudgeModelDetails, type JudgeRuntimeFactory } from './doctor/judge-model-check.js';
+import { checkConfigWarnings, type ConfigWarningsDetails } from './doctor/config-warnings-check.js';
+import { checkAgentDirs, type AgentDirDetails } from './doctor/agent-dir-check.js';
+import { checkEnvironment, resolveEngineRequirements, type EnvironmentDetails } from './doctor/environment-check.js';
+import { checkCachedAuthPermissions, resolveCachedAuthDir, type CachedAuthDetails } from './doctor/cached-auth-check.js';
+import { checkCommandExec, type CommandExecDetails } from './doctor/command-exec-check.js';
+import { execFile } from 'node:child_process';
+import { readFile as readFileStrict } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import type { EnsembleConfigWarning } from '@agents-ensemble/core';
 import {
   DOCTOR_CHECK_SYSTEM_PROMPT,
   DOCTOR_DIAGNOSTIC_RESPONSE_CODES,
@@ -33,14 +44,14 @@ export type DoctorCheckMode = 'basic' | 'agent';
 export type DoctorCheckStatus = 'ok' | 'fail' | 'skipped';
 
 export interface DoctorCheck {
-  id: 'conductor.auth' | 'worker.spawn' | 'config.read' | 'worker.models' | 'conductor.model' | 'conductor.extractionModel' | 'conductor.compactionModel' | 'worker.modelJudge';
+  id: 'conductor.auth' | 'worker.spawn' | 'config.read' | 'worker.models' | 'conductor.model' | 'conductor.extractionModel' | 'conductor.compactionModel' | 'worker.modelJudge' | 'config.warnings' | 'config.agentDir' | 'environment.prerequisites' | 'credentials.cachedAuth' | 'credentials.commandExec';
   status: DoctorCheckStatus;
   summary: string;
   action?: string;
   details?: {
     projectConfigEnabled: boolean;
     settings: DoctorConfigSnapshot['settings'];
-  } | AcpModelMappingDetails | PiConductorModelDetails | PiAuxiliaryModelDetails | JudgeModelDetails | { skippedReason: 'insufficient_information' };
+  } | AcpModelMappingDetails | PiConductorModelDetails | PiAuxiliaryModelDetails | JudgeModelDetails | ConfigWarningsDetails | AgentDirDetails | EnvironmentDetails | CachedAuthDetails | CommandExecDetails | { skippedReason: 'insufficient_information' };
 }
 
 export interface DoctorCheckReport {
@@ -68,20 +79,31 @@ export interface DoctorCheckReport {
 export interface DoctorCheckContext {
   repoRoot: string;
   config: EnsembleConfig;
+  configWarnings?: EnsembleConfigWarning[];
   auth: ConductorAuthOptions & { backend: 'cursor' | 'pi' };
 }
 
 export interface DoctorCheckCommandOptions {
   repoRoot?: string;
+  /** 読取専用の代替 ensemble config パス（user 層を置き換える）。 */
+  configPath?: string;
   request?: string | readonly string[];
   json?: boolean;
   stdout?: Writable;
-  resolveContext?: (repoRoot: string) => Promise<DoctorCheckContext>;
-  authCheck?: typeof hasConductorAuth;
+  resolveContext?: (
+    repoRoot: string,
+    configPath?: string,
+  ) => Promise<DoctorCheckContext>;
+  authCheck?: (options: Parameters<typeof hasConductorAuth>[0]) => boolean | Promise<boolean>;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
   resolveWorkerSpawn?: typeof resolveWorkerAcpSpawn;
   validateWorkerSpawn?: typeof validateAcpPresetPrerequisites;
+  /** command 実行チェックを無効化する（--no-exec）。 */
+  noExec?: boolean;
+  createJudgeRuntime?: JudgeRuntimeFactory;
+  resolveCommand?: (command: string) => Promise<string | undefined>;
+  pnpmVersion?: () => Promise<string | null>;
 }
 
 const AUTH_ACTIONS = [
@@ -140,7 +162,7 @@ export async function runDoctorCheckCommand(
   try {
     context = await (
       options.resolveContext ?? resolveDoctorCheckContext
-    )(repoRoot);
+    )(repoRoot, options.configPath);
   } catch {
     report.error = {
       code: 'configuration_unavailable',
@@ -160,7 +182,12 @@ export async function runDoctorCheckCommand(
 
   let snapshot: DoctorConfigSnapshot | undefined;
   try {
-    snapshot = await readSettings({ repoRoot });
+    snapshot = await readSettings({
+      repoRoot,
+      ...(options.configPath !== undefined
+        ? { configPath: options.configPath }
+        : {}),
+    });
     report.checks.push({
       id: 'config.read',
       status: 'ok',
@@ -185,7 +212,7 @@ export async function runDoctorCheckCommand(
   let authReady = false;
   if (context) {
     try {
-      authReady = authCheck(context.auth);
+      authReady = await authCheck(context.auth);
       report.checks.push({
         id: 'conductor.auth',
         status: authReady ? 'ok' : 'fail',
@@ -240,9 +267,29 @@ export async function runDoctorCheckCommand(
     report.checks.push({ id: 'conductor.compactionModel', ...auxiliary.compaction });
     if (auxiliary.extraction.action) report.nextActions.push(auxiliary.extraction.action);
     if (auxiliary.compaction.action) report.nextActions.push(auxiliary.compaction.action);
-    const judge = await checkJudgeModel({ repoRoot, config: context.config });
+    const judge = await checkJudgeModel({ repoRoot, config: context.config, ...(options.createJudgeRuntime ? { createRuntime: options.createJudgeRuntime } : {}) });
     report.checks.push({ id: 'worker.modelJudge', ...judge });
     if (judge.action) report.nextActions.push(judge.action);
+    const warnings = checkConfigWarnings(context.configWarnings ?? []);
+    report.checks.push({ id: 'config.warnings', ...warnings });
+    const agentDirs = checkAgentDirs({ repoRoot, config: context.config });
+    report.checks.push({ id: 'config.agentDir', ...agentDirs });
+    if (agentDirs.action) report.nextActions.push(agentDirs.action);
+    const environment = await runEnvironmentCheck(repoRoot, context, options);
+    report.checks.push({ id: 'environment.prerequisites', ...environment });
+    if (environment.action) report.nextActions.push(environment.action);
+    const home = process.env.HOME || homedir();
+    const cachedAuth = await checkCachedAuthPermissions({ cacheDir: resolveCachedAuthDir(process.env, home) });
+    report.checks.push({ id: 'credentials.cachedAuth', ...cachedAuth });
+    if (cachedAuth.action) report.nextActions.push(cachedAuth.action);
+    const commandExec = await checkCommandExec({
+      agentDir: rawConductorAgentDir(repoRoot, context.config),
+      projectDir: rawPiProjectDir(repoRoot, context.config),
+      noExec: options.noExec,
+      ...(options.resolveCommand ? { resolveCommand: options.resolveCommand } : {}),
+    });
+    report.checks.push({ id: 'credentials.commandExec', ...commandExec });
+    if (commandExec.action) report.nextActions.push(commandExec.action);
   } else {
     report.checks.push({
       id: 'worker.models',
@@ -265,6 +312,14 @@ export async function runDoctorCheckCommand(
       summary: '設定を解決できないため、model judge は未確認です。',
       details: { skippedReason: 'insufficient_information' },
     });
+    for (const id of ['config.warnings', 'config.agentDir', 'environment.prerequisites', 'credentials.cachedAuth', 'credentials.commandExec'] as const) {
+      report.checks.push({
+        id,
+        status: 'skipped',
+        summary: '設定を解決できないため未確認です。',
+        details: { skippedReason: 'insufficient_information' },
+      });
+    }
   }
 
   if (request && context) {
@@ -291,6 +346,11 @@ export async function runDoctorCheckCommand(
     'conductor.extractionModel',
     'conductor.compactionModel',
     'worker.modelJudge',
+    'config.warnings',
+    'config.agentDir',
+    'environment.prerequisites',
+    'credentials.cachedAuth',
+    'credentials.commandExec',
   ];
   report.checks.sort(
     (left, right) => checkOrder.indexOf(left.id) - checkOrder.indexOf(right.id),
@@ -313,15 +373,21 @@ export async function runDoctorCheckCommand(
 
 async function resolveDoctorCheckContext(
   repoRoot: string,
+  configPath?: string,
 ): Promise<DoctorCheckContext> {
   // Do not load a team profile: doctor check is independent of team/session
   // resolution and uses the same backend/auth rules from merged config only.
-  const config = await loadEnsembleConfig(repoRoot, { writeStderr: () => {} });
+  const configWarnings: EnsembleConfigWarning[] = [];
+  const config = await loadEnsembleConfig(repoRoot, {
+    ...(configPath !== undefined ? { configPath } : {}),
+    writeStderr: () => {},
+    onWarning: (warning) => configWarnings.push(warning),
+  });
   const auth = resolveConductorAuthContext({
     repoRoot,
     config,
   });
-  return { repoRoot, config, auth };
+  return { repoRoot, config, configWarnings, auth };
 }
 
 async function runDiagnosticTurn(options: {
@@ -559,6 +625,52 @@ function markAuthFailure(report: DoctorCheckReport): void {
     check.action = AUTH_ACTIONS.join(' / ');
   }
   report.nextActions.push(...AUTH_ACTIONS);
+}
+
+function rawConductorAgentDir(repoRoot: string, config: EnsembleConfig): string {
+  const pi = resolveConductorPiResourcePaths({ repoRoot, config });
+  return resolvePiResourceRoots({ cwd: repoRoot, pi }).agentDir;
+}
+
+function rawPiProjectDir(repoRoot: string, config: EnsembleConfig): string {
+  const pi = resolveConductorPiResourcePaths({ repoRoot, config });
+  return resolvePiResourceRoots({ cwd: repoRoot, pi }).projectDir;
+}
+
+async function runEnvironmentCheck(
+  repoRoot: string,
+  context: DoctorCheckContext,
+  options: DoctorCheckCommandOptions,
+) {
+  // 正本は ensemble CLI 自身の package.json。--repo-root 配下の package.json を
+  // 正本にすると他プロジェクトの engines で正常環境が fail になるため使わない。
+  let requiredNode = '>=22.19.0';
+  let requiredPnpm: string | null = '>=10.12.1';
+  try {
+    const pkg = JSON.parse(
+      await readFileStrict(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { engines?: { node?: string; pnpm?: string }; packageManager?: string };
+    ({ requiredNode, requiredPnpm } = resolveEngineRequirements(pkg));
+  } catch { /* CLI の package.json が読めなければ既定値に留める */ }
+  const pnpmVersion = options.pnpmVersion
+    ? await options.pnpmVersion()
+    : await new Promise<string | null>((res) => {
+        execFile('pnpm', ['--version'], { timeout: 5_000 }, (error, stdout) => {
+          res(!error && stdout.trim() ? stdout.trim() : null);
+        });
+      });
+  const home = process.env.HOME || homedir();
+  return checkEnvironment({
+    nodeVersion: process.version,
+    pnpmVersion,
+    requiredNode,
+    requiredPnpm,
+    directories: [
+      { label: 'userRoot', path: process.env.ENSEMBLE_USER_ROOT?.trim() ? process.env.ENSEMBLE_USER_ROOT : join(home, '.ensemble') },
+      { label: 'agentDir', path: rawConductorAgentDir(repoRoot, context.config) },
+      { label: 'cachedAuthCacheDir', path: resolveCachedAuthDir(process.env, home) },
+    ],
+  });
 }
 
 function normalizeRequest(

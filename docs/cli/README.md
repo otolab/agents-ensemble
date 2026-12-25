@@ -77,16 +77,16 @@ ensemble --help
 
 ## Conductor backend の選択
 
-既定の backend は Pi です。clone 後、TTY で `ensemble setup` を実行すると conductor の backend、Pi の既定 model、認証をまとめて設定できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
+既定の backend は Pi です。TTY の `ensemble setup` で backend と認証を用意し、`ensemble models select <provider>/<model>` で既定モデルを選択できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
 
 ```yaml
 conductor:
   backend: cursor
 ```
 
-Pi backend の初回セットアップ、resource root、provider 認証、`ensemble auth` / `ensemble models list` / `ensemble models show`、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。Pi の model catalog を扱う `models remote` / `diff` / `add` と旧 `sync` からの移行も同ガイドを参照してください。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
+Pi backend の初回セットアップ、resource root、provider 認証、モデル管理、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。`models sync` は Pi store の明示更新で、以前の比較・追加操作ではありません。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
 
-clone したら、推奨初回導線として TTY で `ensemble setup` を実行します。Pi（OpenAI）または Cursor を選び、Pi では OAuth / API key も選べます。Pi を選んだ場合、`conductor.model: default` は user Pi settings に保存した provider / model を使います。設定と認証は user 層に保存し、既存 project config・project Pi resource・profile の値は変更しません。user の保存先が project `.ensemble` / Pi resource と重なる場合や、project の symlink から path として辿れる保存先と重なる場合は書き込みを中止します。project/profile が backend を指定している場合は user 設定より優先されます。setup を使わず Pi settings に model がなく、明示 model もない場合は起動前に設定エラーになります。CI / headless では user config・Pi settings・認証情報を手動で用意できます。API key は `ensemble auth login --api-key-stdin` から user 層に保存できます。OAuth と TTY prompt には TTY が必要です。手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
+clone 後、TTY で `ensemble setup` を実行します。Pi では store と組み込み候補から provider を選ぶか、独自 provider を宣言できます。API key は user `auth.json`、command は user `settings.json` に登録し、OAuth は既存 `auth login --provider` を案内します。setup は既定モデルを選びません。`ensemble models select <provider>/<model>` を使ってください。設定と認証は user 層に保存し、既存 project 設定は変更しません。project/profile 設定は user 設定より優先される場合があります。CI / headless では設定と認証を手動で用意できます。
 
 Pi の認証 CLI は backend に分岐します。Cursor は Cursor SDK のログイン、Pi は provider 単位のログインです。Pi OAuth は SSH / tmux の TTY から進められ、URL は OSC 8 非対応端末でもコピーできる形で表示します。貼り付ける authorization code は入力中に表示しません。TTY の動作、OAuth の stderr 出力、project OAuth の制約、認証優先順、復旧手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
 
@@ -104,23 +104,29 @@ backend を選んだ後の主経路は共通です。リポジトリのディレ
 
 `ensemble setup` は conductor backend の選択と conductor 認証を準備する入口です。認証後の `ensemble doctor` は、同じ conductor backend を使う独立した対話 configurator として、worker preset や Issue 実行時の設定を確認・提案します。Issue session、team profile の実行、worker の起動は行いません。doctor が読める・変更できるのは、secret を含まない許可済み config 項目だけです。Pi backend では Pi user/project の prompt template と skill 本文を読み込まず、`/name`・`/skill:name` の展開も無効にします。doctor 専用の role/materials は引き続き system prompt として使います。書き込み前には変更内容と保存先を TTY に表示して同意を確認します。
 
-`ensemble doctor check` は設定を変更しない非対話診断です。team profile や Issue session を読み込まず、conductor backend / 認証情報の有無、worker adapter / CLI の PATH 前提、secret を含まない許可済み config 項目を確認します。merged config の `acp.tags` と `acp.models` も表示し、参照先が存在しない mapping は失敗として報告します。profile は読まないため、どの worker がその mapping を選ぶかは未確認です。未対応 tag は `default` mapping、なければ preset native default へ委譲されます。ACP model ID の外部 runtime での存在や worker CLI の認証、GitHub のログイン状態は検証しません。
+`ensemble doctor check` は設定ファイルを変更せず、診断でファイルを作成しない非対話診断です。ただし設定された `!command` 参照は実際に実行します（後述の信頼境界を参照）。team profile や Issue session を読み込まず、conductor backend / 認証情報の有無、worker adapter / CLI の PATH 前提、secret を含まない許可済み config 項目を確認します。merged config の `acp.tags` と `acp.models` も表示し、参照先が存在しない mapping は失敗として報告します。profile は読まないため、どの worker がその mapping を選ぶかは未確認です。未対応 tag は `default` mapping、なければ preset native default へ委譲されます。ACP model ID の外部 runtime での存在や worker CLI の認証、GitHub のログイン状態は検証しません。
 
 Pi conductor と extraction / compaction の各モデルは settings / models のローカル選択を検査し、専用設定か継承かを表示します。extraction の未指定時は起動時に解決された conductor model を継承します。compaction の未指定時は直近 assistant 履歴のモデル、なければ live session model に委ねるため、静的に実効モデルは確定しません。`conductor.pi.compaction.enabled: false` は ensemble の専用 compaction を無効にし Pi 標準へ委譲します。専用 auxiliary model の不存在、virtual、custom model の明示上限不足や不正な上限は確定できれば失敗として報告します。extraction では `contextWindow` が `maxTokens` 以下で入力予算がない場合も失敗です。Pi user 定義の一部は実行時 registry の既定値が必要で未確認になります。`skipped` は無効・対象外・実行時依存・情報不足を含み、すべて正常という意味ではありません。
 
-builtin Pi worker の model judge は別設定の形式とローカル catalog の手掛かりを確認しますが、実行時 registry や authorizer の有効化は保証しません。静的な成功は実認証・モデル呼出しや、抽出入力・compaction 履歴が収まることを保証しません。追加のモデル静的調査は credential や theme を読み取らず、extension を実行しません（従来の認証チェックは別です）。
+builtin Pi worker の model judge は別設定の形式とローカル catalog の手掛かりを確認しますが、authorizer の有効化は保証しません。設定ファイルが未作成の場合は skipped、空テンプレート（provider / model が空）のまま作成されている場合は設定されていないものとして失敗と報告します。さらに、judge が指す provider / model が worker の registry（builtin catalog、models-store overlay、models.json 定義）で実際に引けるかを、network も stream も伴わずに確認します。引けない場合は、判断が defer されることと併せて失敗と報告します。静的な成功は実認証・モデル呼出しや、抽出入力・compaction 履歴が収まることを保証しません。追加のモデル静的調査は credential や theme を読み取らず、extension を実行しません（従来の認証チェックは別です）。
+
+あわせて、config 読み込み警告（`config.warnings`、警告分類と件数のみで常時 ok）、agentDir の解決根拠と経路別実効値（`config.agentDir`。builtin worker が引けない解決になっている場合のみ失敗）、実行環境前提（`environment.prerequisites`。Node / pnpm バージョンの照合と、対象ディレクトリの stat による mode / owner 確認。書き込みテストは行いません）、cached auth の権限（`credentials.cachedAuth`。`~/.ensemble/pi/cache/auth` 配下のディレクトリ 700 / ファイル 600 からの逸脱を stat のみで確認し、本文は読みません）を確認します。models-store の鮮度は独立チェックとして出しません。judge の registry 解決に内包されるためです。custom 定義の cost 欠落も検査しません。Pi の合成後は欠落した cost がゼロ埋めされて区別できず、合成前の定義を直接パースすると Pi の設定解決仕様の二重実装になるためです。
+
+`credentials.commandExec` は、設定された Pi の `!command` 参照（settings.json の apiKeys、models.json の apiKey、auth.json の command 型）を既定で実際に起動し、エラーなく応答を返すかだけを検証します。対象は agentDir と projectDir の両方で、projectDir の `!command` も Pi 本体が実行可能な設定として扱うため含めます（参照元識別子で由来を区別します）。実行は Pi 本体の `!command` 経路（隔離 provider ＋ `getAuth`）をそのまま使い、cwd / env も本体と同じです。このため doctor check はユーザーが設定した command を実行します。とくに projectDir の設定はリポジトリ側に置かれるため、信頼できるリポジトリでのみ実行してください。結果は参照元識別子（どの設定ファイルのどのスロット由来か）と成功／失敗の分類のみを示し、コマンド文字列・引数・解決値はレポートに一切含みません。診断でファイルを作成しないよう、runtime 生成時は store を作成しない設定で読み取ります。実行させたくない場合は `--no-exec` を付けてください。その場合このチェックだけが skipped になり、終了コードには影響しません。LLM への実呼出しや judge の推論判定は行いません。worker の起動（spawn スモーク）も行わず、spawn 前提は従来どおり静的に確認します。
 
 ```bash
 # 引数なし: harness が把握できる基本情報のみ。agent / model は起動しない
+# ただし設定された !command 参照は実際に起動する（--no-exec で無効化できる）
 ensemble doctor check
 ensemble doctor check --json
+ensemble doctor check --no-exec
 
 # 自然言語の依頼を指定した場合だけ、read-only diagnostic agent が1 turn動く
 ensemble doctor check "why is the worker preset unavailable?"
 ensemble doctor check --json "review the effective worker and GitHub config"
 ```
 
-自然言語 request は positional arguments を空白で結合して渡します。option のように始まる request は `--` の後ろに置いてください。`--repo-root <path>` で対象 repository を指定できます。request を省略すると、モデル設定の静的な調査のみを行い、agent/model の起動や model catalog を含む追加 network 操作はありません。request がある経路は Pi backend のみで受け付け、既存 conductor auth context を使って read-only 診断 agent を1 turnだけ実行します。Cursor backend では認証の有無にかかわらず agent を起動せず、`backend_unsupported` / exit code 2 を返します。auth がない場合も、report には auth failure と `ensemble auth` / `ensemble setup` の next action を残したうえで exit code 2 を優先します。どちらの backend でも、設定書き込み、TTY prompt、worker 起動は行いません。Pi backend では Pi user/project prompt、skill、extension、internal MCP、Codemode、Tool Search を診断 agent に渡しません。
+自然言語 request は positional arguments を空白で結合して渡します。option のように始まる request は `--` の後ろに置いてください。`--repo-root <path>` で対象 repository を指定できます。request を省略すると、agent/model の起動は行わず、model catalog を含む追加 network 操作も行いません（registry 解決はオフラインのローカル解決のみ）。ただし設定された `!command` 参照は上記のとおり実際に起動します。request がある経路は Pi backend のみで受け付け、既存 conductor auth context を使って read-only 診断 agent を1 turnだけ実行します。Cursor backend では認証の有無にかかわらず agent を起動せず、`backend_unsupported` / exit code 2 を返します。auth がない場合も、report には auth failure と `ensemble auth` / `ensemble setup` の next action を残したうえで exit code 2 を優先します。どちらの backend でも、設定ファイルの書き込み、診断によるファイル作成、TTY prompt、worker 起動は行いません。Pi backend では Pi user/project prompt、skill、extension、internal MCP、Codemode、Tool Search を診断 agent に渡しません。
 
 `--json` は harness が組み立てる固定 schema の report を出力します。`schemaVersion`、`mode`、機械診断の `checks`、agent の `started` / `turns` / `answerCode` / `answer` / `answerStatus`、`nextActions`、`exitCode` を含みます。agent は最終応答として有限な診断コードを1つだけ返します。harness はコードを完全一致で検証し、チェック状態または secret を含まない allowlist 設定値から固定文を生成します。モデル出力を JSON schema や check status として解釈せず、自由文を直接出力することもありません。未知・不正な応答は固定の generic 診断文に置き換えます。`answerStatus` は、request なしなら `not_requested`、request を実行できないか完了できなければ `unavailable`、既知コードから診断文を生成した場合は `mapped`、未知・不正な応答を generic 文に置き換えた場合は `generic` です。自然言語 request 自体は report に含めず、credential、token、`acp.env` などの secret-bearing 値も出力しません。終了コードは `0` が確定した check failure や report error なし（未確認・skipped を含む場合あり）、`1` が check failure（Pi backend の auth 不在を含む）、`2` が CLI usage error、Cursor backend の自然言語 request、または診断を完了できない実行エラーです。`schemaVersion: 1` は維持しますが、`checks` には ID や details が追加されるため、厳格な consumer は未知の項目を許容してください。認証がない場合は非ゼロで終了し、`ensemble auth status` / `ensemble auth login` / `ensemble setup` を次の action として示します。
 
@@ -154,9 +160,9 @@ dispatch hold が続く間、harness は既定 **30 分ごと**に、held buffer
 
 | 対象 | 準備 |
 |------|------|
-| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`（TTY で Pi/OpenAI または Cursor を選択。Pi では OAuth / API key も選択） |
+| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`、続けて `ensemble models select <provider>/<model>` |
 | worker（既定の Cursor ACP） | `agent login` |
-| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.6.1 |
+| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.11.0 |
 | worker（Pi builtin） | `acp.defaultPreset: pi` と `acp.pi.runtime: builtin` を設定。Pi CLI の追加 install は不要。provider credential は Pi user config または provider 環境変数で用意。`ensemble auth login --provider <id>` を使う場合は、選択中の conductor backend / profile も Pi にする |
 | conductor（Cursor SDK、明示選択） | `ensemble auth login` |
 | conductor（Pi、OpenAI API key） | TTY: `ensemble auth login --provider openai --api-key-prompt`、非 TTY: `ensemble auth login --provider openai --api-key-stdin`。user `auth.json` に保存し、`ensemble setup` でも選択可能 |
@@ -196,6 +202,8 @@ ensemble models show
 # GitHub API（gh CLI を使う場合）
 gh auth login
 ```
+
+Pi の `auth status` は provider ごとに認証情報または参照の設定有無（configured）とローカル registry のモデル定義の有無を独立に表示します。無指定では対象を一覧し、`--provider` では指定先に絞ります。認証受付の有効性・到達性は確認せず、終了コード 0 は認証成功を意味しません。configured 判定自体は settings / `models.json` の command 参照を実行せず、設定の存在を確認します。ただし、既存 runtime の初期化では user `auth.json` の保存 command が availability refresh 中に実行される場合があり、user / project の extension も読み込まれ実行される場合があります。そのため status の副作用がないことは保証しません。Cursor backend では従来どおり SDK のログイン状態と環境変数の set/unset を表示します。詳細は [Pi conductor の認証状態](../pi-conductor-setup.md) を参照してください。
 
 GitHub API トークンを直接渡す場合は、`gh auth login` の代わりに `GITHUB_TOKEN` または `GH_TOKEN` を設定してください。
 
@@ -442,7 +450,7 @@ text・JSON とも本文、thinking、tool 引数・結果、画像や metadata 
 
 `workers messages` は保存済み ACP session を `--worker <name>` で指定します。現在オフラインで読めるのは Pi ACP（`pi`）、Codex ACP（`codex`）、Cursor Agent CLI（`cursor`）です。Pi は保存 session ID に対応する JSONL transcript を runtime に応じた session map から解決し、active branch の user / assistant 本文を出します。
 
-Pi worker の runtime は SessionResumeStore の fingerprint から判定します。BYO と runtime marker のない旧 session は従来どおり閲覧 CLI の home にある `~/.pi/pi-acp/session-map.json` を読みます。builtin session の reader は SessionResumeStore に記録された worker HOME の map を使い、履歴は Issue / workspace の session scope を保って読み取ります。旧 Store には worker HOME がないため、従来の user root 配下を使います。旧 shared map からの移行は、resume 対象の session ID / cwd と transcript header が一致する entry だけを新 map に copy し、旧 map と transcript は残します。新 map にすでに対象 entry がある場合は新 map を使い、対象 session がない・identity が一致しない場合は別 map と merge せず `unavailable` / resume failure にします。移行された entry は旧 transcript path を保持するため、既存 session は元 transcript のまま `session/load` と `workers messages` で参照できます。同一 worker HOME の adapter が並行起動した場合は lock 競合として後続を拒否します。BYO と builtin は同じ同梱 `@otolab/pi-acp@0.0.35-otolab.3` を使います。詳細は [Pi worker runtime](../config.md#pi-worker-runtime) と [ADR 0089](../adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。
+Pi worker の runtime は SessionResumeStore の fingerprint から判定します。BYO と runtime marker のない旧 session は従来どおり閲覧 CLI の home にある `~/.pi/pi-acp/session-map.json` を読みます。builtin session の reader は SessionResumeStore に記録された worker HOME の map を使い、履歴は Issue / workspace の session scope を保って読み取ります。旧 Store には worker HOME がないため、従来の user root 配下を使います。旧 shared map からの移行は、resume 対象の session ID / cwd と transcript header が一致する entry だけを新 map に copy し、旧 map と transcript は残します。新 map にすでに対象 entry がある場合は新 map を使い、対象 session がない・identity が一致しない場合は別 map と merge せず `unavailable` / resume failure にします。移行された entry は旧 transcript path を保持するため、既存 session は元 transcript のまま `session/load` と `workers messages` で参照できます。同一 worker HOME の adapter が並行起動した場合は lock 競合として後続を拒否します。BYO と builtin は同じ同梱 `@otolab/pi-acp@0.0.35-otolab.4` を使います。詳細は [Pi worker runtime](../config.md#pi-worker-runtime) と [ADR 0089](../adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。
 
 POSIX では builtin worker の session directory は `0700`、map / transcript file は `0600` で保存し、wrapper が既存データも起動前に同じ mode へ直します。Windows では wrapper が専用 parent と repository storage tree の DACL を現在の account SID のみに設定し、owner と ACL を読み戻して確認します。設定または確認に失敗すると builtin adapter を起動しません。upstream が指定された map / transcript 保存先内に通常の方法で作るデータには、この ACL が継承されます。対象は worker の map / transcript で、共有 Pi settings / auth root には適用しません。同じ OS account の別 process、管理者 / SYSTEM / backup privilege、ACL を無視する storage、指定先外への書込みや upstream の権限拡大までは保護しません（詳細は [Pi worker runtime](../config.md#pi-worker-runtime)）。
 

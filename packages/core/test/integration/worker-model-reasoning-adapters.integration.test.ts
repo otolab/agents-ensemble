@@ -44,8 +44,8 @@ describe('Pi ACP dependency selection', () => {
       readFileSync(piBuiltinAdapterManifest, 'utf8'),
     ) as { name: string; version: string };
 
-    expect(byo).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.3' });
-    expect(builtin).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.3' });
+    expect(byo).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.4' });
+    expect(builtin).toMatchObject({ name: '@otolab/pi-acp', version: '0.0.35-otolab.4' });
   });
 });
 
@@ -593,11 +593,11 @@ describe.skipIf(process.platform === 'win32')(
           ),
           writeFile(
             join(probeBin, 'pi'),
-            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+            '#!/bin/sh\nprintf "1.11.0\\n"\n',
           ),
           writeFile(
             join(probeBin, 'npm'),
-            '#!/bin/sh\nprintf "1.6.1\\n"\n',
+            '#!/bin/sh\nprintf "1.11.0\\n"\n',
           ),
         ]);
         await Promise.all([

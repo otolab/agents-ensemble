@@ -11,7 +11,15 @@
 | [Runtime/Prompt/](Runtime/Prompt/) | 成功時の記録の外形と充足例 |
 | [Runtime/AgentBoundary.lean](Runtime/AgentBoundary.lean) | 採用する Agent の prompt・abort・注入の契約と旧観測候補 |
 | [Runtime/AgentSession.lean](Runtime/AgentSession.lean) / [Checks](Runtime/AgentSessionChecks.lean) | 履歴と再開の理想モデル、定理・有限例 |
+| [Runtime/ToolProtocol.lean](Runtime/ToolProtocol.lean) | #1330：設定された理想AgentのTool提供/識別/引数/対応結果の語彙、旧遷移への条件付き対応、単一slot環境mock |
+| [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Bridges/PiAgentChecks.lean](../Bridges/PiAgentChecks.lean) | Pi の外部観測モデルと比較・例。観測モデル本体の最終所属は未決 |
 | [Ensemble/Agent/Pi/Contract.lean](../Ensemble/Agent/Pi/Contract.lean) / [Pi/Projection.lean](Runtime/Pi/Projection.lean) / [ProjectionChecks.lean](Runtime/Pi/ProjectionChecks.lean) | Pi 1.6.1 の外部観測、旧 View への部分射影・採用仕様用試行と有限例。観測モデル本体の最終所属は未決。旧 Bridges 2入口・namespace は維持 |
+
+## 設定されたTool対象部分（#1330・4.1）
+
+`ToolProtocol.AgentView.tools`は**同じ理想Agentへ提供した一覧**で、Harnessのdecoderだけの設定ではありません。`Calling`は同じ提供一覧・固定部分解釈・有効な既存`callTool`、`Returning`は同じAgentの`toolResult`を述べます。既存AgentSession/AgentBoundaryの意味は変更せず、任意の既存External/providerがこの規約に従うという振る舞い仮定も追加しません。実SDKのTool提供/行為/結果対応は未検証です。
+
+`Environment`は要求を同じ私的routeのslotへ受領してから、事前固定した部分bodyが値を返した場合だけそのslotの結果を生成するmockです。payloadの同値を呼出し相関に使わず、操作成功・必達・必終結や未決失敗政策を規定しません。実送出の前後経路と同Invocationへの返却をつなぐ証明・非空例は[AgentModule/Tools](../OperatorAgent/AgentModule/Tools.lean)に置きます。Worker/Threadの実操作からこの結果源を得る接続は4.2/4.3へ残します。
 
 ## 保存の外部条件（#1314）
 

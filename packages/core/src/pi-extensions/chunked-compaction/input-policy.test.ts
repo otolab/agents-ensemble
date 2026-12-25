@@ -4,7 +4,7 @@ import type { Context, Message } from '@earendil-works/pi-ai';
 import { estimateAgentMessageTokens, estimateContextTokens, estimateTextTokens } from '../../token-estimation.js';
 import { CompactionInputBudgetError, OMISSION_MARKER, prepareCompactionInput, prepareToolResults } from './input-policy.js';
 
-const model = { ...getBuiltinModel('anthropic', 'claude-sonnet-4-5'), contextWindow: 20_000 };
+const model = { ...getBuiltinModel('anthropic', 'claude-haiku-4-5'), contextWindow: 20_000 };
 const user = (content: string): Message => ({ role: 'user', content, timestamp: 1 });
 const result = (text: string): Message => ({ role: 'toolResult', toolCallId: 'real-call', toolName: 'real-tool', content: [{ type: 'text', text }], isError: false, timestamp: 1 });
 function prepare(messages: Message[], sourceEnd = messages.length - 1) {
@@ -73,7 +73,7 @@ describe('compaction input policy', () => {
   });
 
   it('preserves signed text and thinking blocks while shortening ordinary text', () => {
-    const base = getBuiltinModel('anthropic', 'claude-sonnet-4-5');
+    const base = getBuiltinModel('anthropic', 'claude-haiku-4-5');
     const signed = { type: 'text' as const, text: 'signed real text', textSignature: 'real-signature' };
     const thinking = { type: 'thinking' as const, thinking: 'real thought', thinkingSignature: 'real-thinking-signature' };
     const message: Message = { role: 'assistant', content: [signed, thinking, { type: 'text', text: 'a b '.repeat(30_000) }], api: base.api, provider: base.provider, model: base.id, stopReason: 'stop', timestamp: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -130,7 +130,7 @@ describe('compaction input policy', () => {
   });
 
   it('never edits tool arguments, thinking signatures, or the fixed prompt to manufacture room', () => {
-    const base = getBuiltinModel('anthropic', 'claude-sonnet-4-5');
+    const base = getBuiltinModel('anthropic', 'claude-haiku-4-5');
     const call: Message = { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'tool', arguments: { real: 'a b '.repeat(30_000) } }], api: base.api, provider: base.provider, model: base.id, stopReason: 'toolUse', timestamp: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
     const original = structuredClone(call);
     expect(() => prepare([call, user('prompt')])).toThrow(CompactionInputBudgetError);

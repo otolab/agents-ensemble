@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import {
+  resolveConductorSetupRoots as resolveConductorSetupRootsImpl,
   writeConductorSetupFiles as writeConductorSetupFilesImpl,
   type WriteConductorSetupOptions,
 } from './conductor-setup.js';
@@ -813,7 +814,7 @@ describe('writeConductorSetupFiles', () => {
       ] as const),
     ),
   )(
-    'refuses user %s writes that alias a target under a project directory symlink',
+    'does not refuse user %s writes that alias a target under a project directory symlink (issue-1382: case 2 is no longer protected)',
     async (_name, projectRootKind, targetKind) => {
       const fixture = await createProjectDirectorySymlinkFixture(
         `ensemble-setup-project-directory-alias-${projectRootKind}-${targetKind}-`,
@@ -853,17 +854,15 @@ describe('writeConductorSetupFiles', () => {
             ? { readonlyProjectPiDir: fixture.projectPiDir }
             : {}),
         }),
-      ).rejects.toThrow(
-        targetKind === 'config'
-          ? /User config resolves inside the project repository/
-          : /User Pi settings resolve inside the project resource root/,
-      );
+      ).resolves.toMatchObject({
+        backend: targetKind === 'config' ? 'cursor' : 'pi',
+      });
 
-      expect(await readFile(fixture.externalTargetPath, 'utf8')).toBe(
-        fixture.originalContents,
-      );
+      // The project-side directory symlink is left untouched; protecting
+      // its external target (case 2) is the documented trade-off of
+      // issue-1382.
       expect(await readlink(fixture.projectLinkPath)).toBe(fixture.externalRoot);
-      expect(await readlink(writePath)).toBe(fixture.externalTargetPath);
+      void writePath;
     },
   );
 
@@ -876,9 +875,10 @@ describe('writeConductorSetupFiles', () => {
       const userRoot = await mkdtemp(
         join(tmpdir(), 'ensemble-setup-unreadable-user-'),
       );
-      const unreadableProjectDir = join(repoRoot, '.ensemble', 'unreadable');
-      await mkdir(unreadableProjectDir, { recursive: true });
-      await chmod(unreadableProjectDir, 0);
+      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+      // Without execute permission on the repo root, lstat of the project
+      // root fails with EACCES, so the boundary cannot be confirmed.
+      await chmod(repoRoot, 0);
 
       try {
         await expect(
@@ -891,7 +891,7 @@ describe('writeConductorSetupFiles', () => {
           /Could not inspect project write boundary .* refusing the write/,
         );
       } finally {
-        await chmod(unreadableProjectDir, 0o700);
+        await chmod(repoRoot, 0o700);
       }
     },
   );
@@ -1019,3 +1019,80 @@ async function hasCaseInsensitiveDirectoryNames(
     return false;
   }
 }
+
+describe('writeConductorSetupFiles without a model', () => {
+  it('creates new user settings with only defaultProvider', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-nomodel-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-nomodel-user-'));
+    const result = await writeConductorSetupFiles({
+      repoRoot,
+      userEnsembleRoot: userRoot,
+      backend: 'pi',
+      pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultProvider).toBe('myprov');
+    expect(settings).not.toHaveProperty('defaultModel');
+    expect(result.pi!.modelId).toBeUndefined();
+  });
+
+  it('removes the previous provider defaultModel when switching providers without a model', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-switch-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-switch-user-'));
+    const home = userRoot;
+    const agentDir = join(home, '.ensemble', 'pi');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'openai', defaultModel: 'gpt-6.1-sol', other: true,
+    }));
+    const result = await writeConductorSetupFiles({
+      repoRoot, userEnsembleRoot: userRoot, backend: 'pi', pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultProvider).toBe('myprov');
+    expect(settings).not.toHaveProperty('defaultModel');
+    expect(settings.other).toBe(true);
+  });
+
+  it('keeps defaultModel when re-declaring the same provider without a model', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-same-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-same-user-'));
+    const agentDir = join(userRoot, '.ensemble', 'pi');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'myprov', defaultModel: 'my-model',
+    }));
+    const result = await writeConductorSetupFiles({
+      repoRoot, userEnsembleRoot: userRoot, backend: 'pi', pi: { provider: 'myprov' },
+    });
+    const settings = JSON.parse(await readFile(result.pi!.settingsPath, 'utf8'));
+    expect(settings.defaultModel).toBe('my-model');
+  });
+
+  it('resolves Pi roots from an alternative read-only config without changing the standard write path', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-project-'));
+    const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-user-'));
+    const home = await mkdtemp(join(tmpdir(), 'ensemble-setup-alt-home-'));
+    const altAgentDir = join(home, 'alt-pi');
+    await writeFile(
+      join(userRoot, 'config.yaml'),
+      `conductor:\n  backend: cursor\n`,
+    );
+    const altConfigPath = join(repoRoot, 'config.personal.yaml');
+    await writeFile(
+      altConfigPath,
+      `conductor:\n  backend: pi\n  pi:\n    agentDir: ${altAgentDir}\n`,
+    );
+
+    const result = await resolveConductorSetupRootsImpl({
+      repoRoot,
+      userEnsembleRoot: userRoot,
+      home,
+      env: { HOME: home, PI_CODING_AGENT_DIR: join(home, '.ensemble', 'pi') },
+      configPath: altConfigPath,
+    });
+
+    expect(result.roots.agentDir).toBe(altAgentDir);
+    expect(result.configPath).toBe(join(userRoot, 'config.yaml'));
+  });
+});

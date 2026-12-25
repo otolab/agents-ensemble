@@ -314,4 +314,60 @@ describe('doctor config settings', () => {
 
     await rm(root, { recursive: true, force: true });
   });
+
+  it('reads the alternative config as the user layer when configPath is given', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-config-alt-'));
+    const repoRoot = join(root, 'repo');
+    const userRoot = join(root, 'user');
+    const projectConfigDir = join(repoRoot, '.ensemble');
+    const altConfigPath = join(root, 'config.personal.yaml');
+    await mkdir(userRoot, { recursive: true });
+    await mkdir(projectConfigDir, { recursive: true });
+    await writeFile(
+      join(userRoot, 'config.yaml'),
+      ['config:', '  loadProjectConfig: true', 'acp:', '  defaultPreset: pi', ''].join('\n'),
+    );
+    await writeFile(
+      altConfigPath,
+      [
+        'config:',
+        '  loadProjectConfig: false',
+        'acp:',
+        '  defaultPreset: claude',
+        'session:',
+        '  worktree: isolated',
+        '  lazyWorkers: true',
+        'github:',
+        '  auth:',
+        '    allowGhAuthTokenFallback: false',
+        '',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(projectConfigDir, 'config.yaml'),
+      ['acp:', '  defaultPreset: codex', 'session:', '  worktree: in_repo', ''].join('\n'),
+    );
+
+    const snapshot = await readDoctorConfigSettings({
+      repoRoot,
+      userEnsembleRoot: userRoot,
+      configPath: altConfigPath,
+    });
+
+    // 代替ファイルが user 層を置き換え、その loadProjectConfig: false により
+    // project 層は適用されない（核の規則）。
+    expect(snapshot.projectConfigEnabled).toBe(false);
+    expect(snapshot.settings).toEqual([
+      { key: 'acp.defaultPreset', value: 'claude', source: 'user' },
+      { key: 'session.worktree', value: 'isolated', source: 'user' },
+      { key: 'session.lazyWorkers', value: true, source: 'user' },
+      {
+        key: 'github.auth.allowGhAuthTokenFallback',
+        value: false,
+        source: 'user',
+      },
+    ]);
+
+    await rm(root, { recursive: true, force: true });
+  });
 });

@@ -29,7 +29,7 @@ it.each([
   const fetch = vi.fn(async () => new Response(responseEvents({ input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: details, output_tokens_details: { reasoning_tokens: 0 } }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
   vi.stubGlobal('fetch', fetch);
   const observer = createCompactionProviderUsageObserver();
-  const result = await streamSimple(getBuiltinModel('openai', 'gpt-5'), context, {
+  const result = await streamSimple(getBuiltinModel('openai', 'gpt-5.1'), context, {
     apiKey: 'sk-fixture-only', maxTokens: 512, maxRetries: 0,
     onProviderStreamEvent: (event, model) => observer.observe(event, model),
   }).result();

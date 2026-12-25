@@ -77,10 +77,11 @@ export async function checkPiAuxiliaryModels(input: {
     resources = await loadPiModelResources({ cwd: input.repoRoot, pi: paths, env });
   } catch (error) {
     const failed = error instanceof PiResourceFormatError;
+    const invalidSchema = failed && error.message.startsWith('Invalid models.json schema:');
     const unavailable = (details: PiAuxiliaryModelDetails): Result => ({
       status: failed ? 'fail' : 'skipped',
-      summary: `Pi ${details.usage} のモデル設定は${failed ? 'Pi settings.json / models.json の形式が不正' : 'Pi resource の読取不能'}のため解決できません。`,
-      ...(failed ? { action: 'Pi settings.json / models.json の構文と形式を確認してください。' } : {}),
+      summary: `Pi ${details.usage} のモデル設定は${invalidSchema ? 'models.json が Pi の schema に不適合' : failed ? 'Pi settings.json / models.json の形式が不正' : 'Pi resource の読取不能'}のため解決できません。`,
+      ...(failed ? { action: invalidSchema ? 'Pi models.json の schema とモデルの contextWindow / maxTokens を含む各値を確認してください。' : 'Pi settings.json / models.json の構文と形式を確認してください。' } : {}),
       details: { ...details, reason: failed ? 'invalid_resource' : 'insufficient_information' },
     });
     return { extraction: unavailable(extractionDetails), compaction: delegated ?? unavailable(compactionDetails) };

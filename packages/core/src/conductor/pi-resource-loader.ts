@@ -3,7 +3,10 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { builtinProviders, getBuiltinModelDataGeneratedAt } from '@earendil-works/pi-ai/providers/all';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
+import { composePiModelLayers } from './pi-model-composition.js';
+import { validatePiHandwrittenSources } from './pi-model-validation.js';
 
 /** The Pi settings fields used by model/auth resolution and resource loading. */
 export interface PiSettingsFile {
@@ -24,6 +27,8 @@ export type PiAuthFile = Record<string, unknown>;
 
 export interface PiModelsFile {
   providers: Record<string, PiProviderConfig>;
+  /** Builtin catalogs replaced by nonempty personalized store catalogs. */
+  replacedBuiltinProviders?: string[];
 }
 
 export interface PiProviderConfig {
@@ -43,14 +48,25 @@ export interface PiModelDefinition {
   name?: string;
   api?: string;
   baseUrl?: string;
+  provider?: string;
+  type?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
   input?: Array<'text' | 'image'>;
+  inputLimits?: Record<string, unknown>;
   cost?: PiModelCost;
   contextWindow?: number;
   maxTokens?: number;
   headers?: Record<string, string>;
   compat?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** A field overwritten by a higher layer during model merging. Values are never included. */
+export interface PiModelConflictWarning {
+  provider: string;
+  modelId: string;
+  field: string;
 }
 
 export interface PiModelOverride {
@@ -58,11 +74,70 @@ export interface PiModelOverride {
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
   input?: Array<'text' | 'image'>;
+  inputLimits?: Record<string, unknown>;
   cost?: Partial<PiModelCost>;
+  promptCache?: Record<string, unknown>;
   contextWindow?: number;
   maxTokens?: number;
+  samplingParams?: Record<string, unknown>;
+  samplingParamsByThinkingLevel?: Record<string, Record<string, unknown>>;
   headers?: Record<string, string>;
   compat?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Fields Pi's applyModelOverride applies; anything else in an override is ignored. */
+const MODEL_OVERRIDE_KEYS = new Set([
+  'name', 'reasoning', 'thinkingLevelMap', 'input', 'inputLimits', 'cost',
+  'promptCache', 'contextWindow', 'maxTokens', 'samplingParams',
+  'samplingParamsByThinkingLevel', 'headers', 'compat',
+]);
+
+function applyPiModelOverride(
+  model: Record<string, unknown>,
+  override: Record<string, unknown>,
+): Record<string, unknown> {
+  const applied: Record<string, unknown> = { ...model };
+  for (const [field, value] of Object.entries(override)) {
+    if (!MODEL_OVERRIDE_KEYS.has(field) || value === undefined) continue;
+    switch (field) {
+      case 'thinkingLevelMap':
+      case 'promptCache':
+      case 'compat':
+      case 'headers':
+        applied[field] = isRecord(applied[field]) && isRecord(value)
+          ? { ...(applied[field] as Record<string, unknown>), ...value }
+          : value;
+        break;
+      case 'cost':
+        applied.cost = isRecord(applied.cost) && isRecord(value)
+          ? { ...(applied.cost as Record<string, unknown>), ...value }
+          : value;
+        break;
+      case 'inputLimits':
+        applied.inputLimits = isRecord(applied.inputLimits) && isRecord(value)
+          ? mergeRecords(applied.inputLimits as Record<string, unknown>, value)
+          : value;
+        break;
+      case 'samplingParamsByThinkingLevel': {
+        if (isRecord(applied[field]) && isRecord(value)) {
+          const mergedLevels: Record<string, unknown> = { ...(applied[field] as Record<string, unknown>) };
+          for (const [level, params] of Object.entries(value)) {
+            mergedLevels[level] = isRecord(mergedLevels[level]) && isRecord(params)
+              ? { ...(mergedLevels[level] as Record<string, unknown>), ...params }
+              : params;
+          }
+          applied[field] = mergedLevels;
+        } else {
+          applied[field] = value;
+        }
+        break;
+      }
+      default:
+        applied[field] = value;
+    }
+  }
+  return applied;
 }
 
 export interface PiModelCost {
@@ -133,9 +208,12 @@ export interface PiResources {
   auth: PiAuthFile;
   /** Unmerged layers, in user → project order, for provider-level precedence. */
   authLayers: PiAuthFile[];
-  /** Unmerged model layers, in user → project order, for provider-level precedence. */
+  /** Unmerged handwritten model layers, in user → project order, for provider-level precedence. */
   modelsLayers: PiModelsFile[];
+  /** Merged models: store (user root) → user models.json → project models.json. */
   models: PiModelsFile;
+  /** Fields overwritten by a higher layer while merging models. Field names only. */
+  modelsWarnings: PiModelConflictWarning[];
   extensionTools: AgentTool[];
   extensionPaths: string[];
   skillPaths: string[];
@@ -225,6 +303,8 @@ export async function loadPiResources(
       loadPromptResources,
     }),
   ];
+  const modelsStore = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
+  const mergedModels = composePiResourceModels([modelsStore, ...layers.map((layer) => layer.models)]);
 
   let settings: PiSettingsFile = {};
   let auth: PiAuthFile = {};
@@ -253,7 +333,8 @@ export async function loadPiResources(
     auth,
     authLayers: layers.map((layer) => layer.auth),
     modelsLayers: layers.map((layer) => layer.models),
-    models: mergeModels(layers.map((layer) => layer.models)),
+    models: mergedModels.models,
+    modelsWarnings: mergedModels.warnings,
     extensionTools:
       options.loadExtensions === false
         ? []
@@ -290,6 +371,7 @@ export interface PiModelResources {
   settingsLayers: PiSettingsFile[];
   models: PiModelsFile;
   modelsLayers: PiModelsFile[];
+  modelsWarnings: PiModelConflictWarning[];
 }
 
 /** Read only the files used by conductor model selection, without auth or discovery. */
@@ -303,15 +385,18 @@ export async function loadPiModelResources(options: PiResourceLoaderOptions): Pr
   ]));
   const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
   if (errors.length) throw errors.find((error) => error instanceof PiResourceFormatError) ?? errors[0];
+  try { await validatePiHandwrittenSources([...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])]); }
+  catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid Pi models'); }
   const values = results.map((result) => (result as PromiseFulfilledResult<PiSettingsFile | PiModelsFile>).value);
   const settingsLayers = [values[0] as PiSettingsFile, values[2] as PiSettingsFile];
   const modelsLayers = [values[1] as PiModelsFile, values[3] as PiModelsFile];
   let settings: PiSettingsFile = {};
   for (const layer of settingsLayers) settings = mergeRecords(settings, layer) as PiSettingsFile;
-  let models: PiModelsFile;
-  try { models = mergeModels(modelsLayers); }
+  const modelsStore = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
+  let merged: ReturnType<typeof composePiResourceModels>;
+  try { merged = composePiResourceModels([modelsStore, ...modelsLayers]); }
   catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid merged Pi models'); }
-  return { roots, settings, settingsLayers, modelsLayers, models };
+  return { roots, settings, settingsLayers, modelsLayers, models: merged.models, modelsWarnings: merged.warnings };
 }
 
 export async function readPiModelsFile(path: string): Promise<PiModelsFile> {
@@ -513,12 +598,96 @@ function normalizeModelsFile(
   return { providers: providers as Record<string, PiProviderConfig> };
 }
 
-function mergeModels(layers: PiModelsFile[]): PiModelsFile {
-  let merged: Record<string, unknown> = { providers: {} };
-  for (const layer of layers) {
-    merged = mergeRecords(merged, layer as unknown as Record<string, unknown>);
+
+/**
+ * Normalize a Pi `models-store.json` value into handwritten-model shape.
+ * Apply Pi's offline catalog freshness and OpenRouter personalized rules.
+ * The store carries no provider-level connection settings, so none are
+ * synthesized here.
+ */
+export function normalizePiModelsStore(value: unknown): PiModelsFile {
+  if (!isRecord(value)) return { providers: {} };
+  const providers: Record<string, PiProviderConfig> = {};
+  const replacedBuiltinProviders: string[] = [];
+  const builtins = new Set([...builtinProviders().map((provider) => provider.id), 'google-ai-ultra']);
+  const generatedAt = getBuiltinModelDataGeneratedAt();
+  for (const [provider, entry] of Object.entries(value)) {
+    if (!isRecord(entry) || !Array.isArray(entry.models)) continue;
+    if (builtins.has(provider) && provider !== 'openrouter' && provider !== 'radius' &&
+      generatedAt !== undefined && (typeof entry.lastModified !== 'number' || entry.lastModified <= generatedAt)) continue;
+    const models = entry.models.filter(
+      (model): model is Record<string, unknown> => isRecord(model) && typeof model.id === 'string' && model.id.trim() !== '' &&
+        (!builtins.has(provider) || model.provider === provider),
+    );
+    if (provider === 'openrouter' && models.length > 0) replacedBuiltinProviders.push(provider);
+    providers[provider] = { models: models as unknown as PiModelDefinition[] };
   }
-  return normalizeModelsFile(merged, 'merged Pi models');
+  return { providers, ...(replacedBuiltinProviders.length ? { replacedBuiltinProviders } : {}) };
+}
+
+/** Read the user-root models store. Missing or broken store never blocks loading. */
+export async function readPiModelsStoreFile(path: string): Promise<PiModelsFile> {
+  try {
+    const value = await readOptionalJson(path);
+    return value === undefined ? { providers: {} } : normalizePiModelsStore(value);
+  } catch {
+    return { providers: {} };
+  }
+}
+
+/** Build a resource-selection view with whole-definition precedence. */
+export function composePiResourceModels(layers: readonly PiModelsFile[]): { models: PiModelsFile; warnings: PiModelConflictWarning[] } {
+  const warnings = new Map<string, PiModelConflictWarning>();
+  const warn = (provider: string, modelId: string, field: string) => {
+    const key = `${provider}\0${modelId}\0${field}`;
+    if (!warnings.has(key)) warnings.set(key, { provider, modelId, field });
+  };
+  const seen = new Map<string, Record<string, unknown>>();
+  for (const layer of layers) {
+    for (const [provider, config] of Object.entries(layer.providers)) {
+      for (const model of config.models ?? []) {
+        const key = `${provider}\0${model.type ?? 'chat'}\0${model.id}`;
+        const incoming = model as Record<string, unknown>;
+        const previous = seen.get(key);
+        if (previous) for (const [field, value] of Object.entries(incoming)) {
+          if (field !== 'id' && value !== undefined && previous[field] !== undefined && !deepEqual(previous[field], value)) warn(provider, model.id, field);
+        }
+        seen.set(key, incoming);
+      }
+    }
+  }
+  const models = composePiModelLayers(layers);
+  const replacedBuiltinProviders = layers.flatMap((layer) => layer.replacedBuiltinProviders ?? []);
+  if (replacedBuiltinProviders.length) models.replacedBuiltinProviders = [...new Set(replacedBuiltinProviders)];
+  for (const [provider, config] of Object.entries(models.providers)) {
+    const raw = config as unknown as Record<string, unknown>;
+    config.models = config.models?.map((model) => {
+      const overrides = model.type === 'image' ? raw.imageModelOverrides : model.type === 'classifier' ? raw.classifierModelOverrides : raw.modelOverrides;
+      const override = isRecord(overrides) ? overrides[model.id] : undefined;
+      if (!isRecord(override)) return model;
+      const result = applyPiModelOverride(model as Record<string, unknown>, override);
+      for (const field of Object.keys(override)) {
+        if (MODEL_OVERRIDE_KEYS.has(field) && model[field] !== undefined && !deepEqual(model[field], result[field])) warn(provider, model.id, field);
+      }
+      return result as PiModelDefinition;
+    });
+  }
+  return { models, warnings: [...warnings.values()] };
+}
+
+/** Render merge warnings for display. Field names only; never values. */
+export function formatPiModelConflictWarnings(warnings: PiModelConflictWarning[]): string[] {
+  return warnings.map((w) => `[models] ${w.provider}/${w.modelId}: field "${w.field}" overridden by a higher layer`);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+  if (isRecord(a) && isRecord(b)) {
+    const ak = Object.keys(a); const bk = Object.keys(b);
+    return ak.length === bk.length && ak.every((k) => deepEqual(a[k], b[k]));
+  }
+  return false;
 }
 
 async function loadSkills(paths: string[]): Promise<PiSkillResource[]> {
@@ -756,7 +925,7 @@ function substitutePromptArguments(content: string, args: string[]): string {
   );
 }
 
-function stripJsonComments(source: string): string {
+export function stripJsonComments(source: string): string {
   let output = '';
   let inString = false;
   let escaped = false;

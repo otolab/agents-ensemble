@@ -1,5 +1,44 @@
 # @agents-ensemble/cli
 
+## 0.31.0
+
+### Minor Changes
+
+- 8e6ae4f: Pi conductor が user root の `models-store.json` を最下層に読み取り、user / project の `models.json` とモデル ID 単位でマージするようになりました。書かれた項目だけが上書きされ、残りは下位層から引き継がれます。`modelOverrides` も効くようになります。
+- 9d13b66: TUI の worker 行／conductor 行の `in … / out …` 表示にコストを表示する。単価と token 内訳がそろう場合に推定コスト（`~$…`）を round 時点で固定して表示し、Cursor conductor では round 完了時に取得した実課金スナップショットを `$…` として表示する。`sessionUsage.cost` の定義と終了サマリは変更しない。
+- fdb6118: Add a custom Pi provider declaration flow to `ensemble setup`: declare a provider (protocol type `api`, optional `baseUrl`/`name`) in the user `models.json` and log in by API key, without overwriting handwritten entries.
+- 721ae95: Separate Pi setup, authentication, and model management. Setup offers cached and built-in providers, while `models select`, `remove`, and `sync` manage user model settings and the Pi store. `models sync` now manually triggers the usual Pi store refresh instead of comparing or importing model definitions, including settings API key and command credentials; refresh may also happen automatically and is not guaranteed to complete immediately. Models commands no longer write project resources.
+- 8bad66a: models／models-store の解決を Pi 1.6.1 の `ModelRuntime.create` に統一しました。setup 一覧・conductor 実行時・worker cost 推定が同じ前提では同じ定義集合（provider ＋ id）を得るようになり、`models.json` のみの custom provider も一覧に出るようになります。project 層は Pi 解決の上に定義単位で重ねる形に寄せ、上位定義に無い項目が下位層から引き継がれる挙動は無くなります。worker cost 推定はセッション開始時に解決して固定します。`api` などを別レイヤーの設定に依存する定義は、従来どおりマージ済みの定義で解決されます。
+- c5f4314: judge の独自 config を `acp.pi.autoReview`（user 層固定）へ統一し、builtin worker 起動時に env 注入して extension 用 `config.json` より優先する。未設定時は従来の `config.json` フォールバックを維持し、不正な `acp.pi.autoReview` は警告＋ defer（本体起動は止めない）。
+- ccaf055: Pi model の user / project 定義を定義単位で合成し、組み込み・store・手書きモデルを同じ runtime で解決します。store-only custom provider は保存 credential があり、Pi の availability check を通る場合にモデル一覧へ表示します。provider command は readiness では実行せず、保存 credential command は Pi 標準の availability refresh に従います。形式不正な `models.json` は Pi の schema error を返します。
+
+  破壊的変更: `mergePiModelLayers` の公開 API を削除しました。`hasConductorAuth` / `hasPiConductorAuth` は Promise を返します。
+
+- 62c6515: `--config` を ensemble 本体のトップレベルオプションとして新設し、従来のサブコマンド位置とも両対応にした。`doctor` / `doctor check` / `auth` 系 / `models` 系 / `setup` でも代替 config を読取解決できるよう配線を統一し、両位置に指定がある場合はサブコマンド位置を優先する。`doctor` と `setup` の書込先は標準 user config のままで、`operator-agent` 系の `--config` の意味は変えていない。
+
+### Patch Changes
+
+- af1f9ee: Pi dependencies (`pi-agent-core`, `pi-ai`, `pi-codemode`, `pi-coding-agent`) を 1.6.1 から 1.11.0 へ上げました。UA 版ゲート付き catalog で ember-1.1 系が解決できるようになります。Pi 1.7.0 で削除された install telemetry 設定を headless 設定の定義と文書から取り除き、推奨版の表示とドキュメントを 1.11.0 へ追随させています。
+- 15ed87b: `ensemble run` で brief の省略と初期メッセージの直接指定に対応し、run 専用の既定 profile を設定できるようにする。
+- Updated dependencies [bc3b5eb]
+- Updated dependencies [08b87de]
+- Updated dependencies [8e6ae4f]
+- Updated dependencies [9d13b66]
+- Updated dependencies [fdb6118]
+- Updated dependencies [721ae95]
+- Updated dependencies [5a9b75d]
+- Updated dependencies [8bad66a]
+- Updated dependencies [c5f4314]
+- Updated dependencies [ccaf055]
+- Updated dependencies [62c6515]
+- Updated dependencies [af1f9ee]
+- Updated dependencies [83f5a3c]
+- Updated dependencies [8e3ccd3]
+- Updated dependencies [e0c3ac2]
+- Updated dependencies [15ed87b]
+  - @agents-ensemble/core@0.31.0
+  - @agents-ensemble/operator-agent@0.9.16
+
 ## 0.30.2
 
 ### Patch Changes

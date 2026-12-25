@@ -4,6 +4,18 @@
 
 人の入口と、二つの独立会話・共有スレッドを持つ理想本体を扱います。正常停止と次回再開の独立外形・子の限定詳細化は [ShutdownResume](ShutdownResume/README.md)、共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。現行 runner は一会話です。
 
+### AgentModuleの独立外形・意味的実行接続・二会話（#1330）
+
+[AgentModule](AgentModule/README.md)に、Flowから独立した受付・保持・非重複・意図適合の局所外形と具体充足、同じcallのAgentSession操作・既存PromptSpecへ結ぶ内部接続、Conductor／kind付きWorkerの配線・非空例があります。[Core](Core/README.md)には独立した親の対象外形と、同じModuleモデルの別instanceを共有Threadへつなぐ具体配線・非空例があります。局所操作による他会話の非変更、明示的な内容観測・提示・受付、初期の別会話識別の保持をモデル内で証明しています。
+
+同じPromptAttempt.use.validを内部の非重複証明と既存四条件の協力から導き、preservesへ適用しています。特定Thread情報から提示要求・実行入力への相関も有限経路で示しています。会話提示の独立外形ではPromptSpecからAgent実応答の由来を導き、受取から提示への非空経路と、通常応答なしのHarness異常提示を区別します。入力別の公開追跡案は取り下げています。旧inq-4の二択は取り下げ、Moduleの外形に成立条件を含め、HarnessがExternalとの対応を成立・維持・再確認する責任としています。区切り1の`Formation`は与えられた初期Agentの新規条件、実readの確認根拠、同じ資源を用いる実発行/Receipt/提示と二配置の具体経路を接続します。R1是正により、persistent方式の設定だけでは利用条件を満たしたとせず、同じ選択資源/実callの供給側persistentSession条件を前提に残して同じuseへ接続します。三協力だけで既存四条件を確保したという旧位置づけは訂正しています。実create成功からその条件を得る契約・resumeの一般再照合は未接続です。実観測への対応、残るextension/listener等の協力条件の具体的供給、親観測と提示列の全面統合、実providerの履歴非共有・実装適合は未接続であり、Issue全体の完成ではありません。従来の骨組みや集約import自体を接続証明にはしていません。
+
+区切り2aの[Resumption](AgentModule/README.md#区切り2a既知成功の保持と既受領結果の反映)は、元の成立経路に実在する発行・終端・SessionRecords所属から、同じFormation状態の理想resume、新read、既知成功記録の保持・同じReceiptでの提示（C1）を接続します。元call/Batch/use/supply/Receiptと元prefixを保持し、新initialや履歴からのReceipt再構築は行いません。受領済みReceiptのQueue未反映を同じcallの既存returnedへ反映するC2-Aも示します。read/resumeの部分観測が一致する例では、比較するphase/Receipt/返却反映の違いを限定し、Harness全知識の非識別へ一般化しません。R1後の四条件は同じuseへの前提に残し、成功/応答由来へvalidを後付けしていません。実resumeの成否分類、resumeをまたぐ受領相関の存続、相関喪失後の再発見B2は未接続です。既存Runtimeの原子性はExternalの不可能性を意味せず、C1/C2-Aだけで区切り2全体を完成とはしません。
+
+区切り2b/B1の[Reception](AgentModule/README.md#区切り2bb1元の経路で相関した結果の局所遅延受領)は、実invokeで固定し引き継いだ経路と、同じ実行から提供されたpayloadの由来を分けます。未受領の局所tupleは凍結Harnessのcurrent/台帳と終端後Externalを分離し、旧State/Pathの意味を変更しません。新発行/再実行・返却/引渡しを局所に防ぎ、同内容の別送出元や誤payloadを当該受領にしません。payloadを使った登録後が旧settle後と一致したところで旧Bound/四条件/履歴由来と既存returnedへ合流します。これは受領が起きた場合の経路であり、実配送/実callback適合/必達・resume越しの経路存続/B2の証明ではありません。既存External/Harness/Runtime.Stepと親配線は変更していません。
+
+区切り3aの[Usage](AgentModule/README.md#区切り3a既存経路による責任分担の接続)は、元Start/管理prefix/実invokeから入力・Batch・元CallSupplyと同じReceiptを結び、内部serial/資源対応と既存供給条件を分けて同じprompt.use.valid→preservesへ適用します。応答由来は同じmember/PromptSpecから別に導き、validを後付けしません。既存提示をしなくてもreturnedへ進め、提示後も同Receipt/対象/実行印/必要返却の根拠を保つ非空経路を示します。Program/台帳/新観測核は追加せず、encoderをextension管理とは扱いません。通常の利用者に毎回低レベルcall判定を求めず、資源/実行環境供給側のmanagedExtensions/listenerSafe/writer等の既存協力と、実provider構成の選択/適用・例外/再入の適合は残します。3aで区切り3全体や四成果が完成したとはせず、4/Dは未着手です。
+
 ### operator-agent の最上部：構造の骨組み（#1277）
 
 `OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、停止・再開 slice、および既存モデルの例を集約 import する。集約は骨組み全体への接続ではない。停止・再開 slice の独立外形と子の全対象一段の詳細化は [ShutdownResume](ShutdownResume/README.md) を参照。既存 ThreadDialogue・AssistantIO・AssistantIngest は具体設計と性質を持つ。骨組み全体との実配線・関係の証明、実 runtime 適合は示していない。
@@ -13,8 +25,8 @@
 | [`OperatorAgent/Interface.lean`](Interface.lean) | システムの独立した最上部外形の置き場 |
 | [`OperatorAgent/ShutdownResume/`](ShutdownResume/README.md) | 正常停止・次回再開の独立 slice、子からの一段詳細化・外部の限定接点・有限例 |
 | [`OperatorAgent/Entry/Human.lean`](Entry/Human.lean) | 人の起動・対話・明示操作の入口の置き場 |
-| [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 本体の独立した外形の置き場 |
-| [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 二 instance・役割別接続・共有媒体・外部相手の置き場 |
+| [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 旧骨組みと、二会話・共有媒体の独立した稼働中対象外形 |
+| [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 旧Componentsの保存と、Module二instance・Threadの対象配線・充足証明。[範囲](Core/README.md) |
 | [`OperatorAgent/Harness/Interface.lean`](Harness/Interface.lean) | 一会話の受付・送信・引渡し根拠と、意図の保持・制御の対象相関を表す部分外形。対象解釈などは未形式化 |
 | [`OperatorAgent/Harness/Example.lean`](Harness/Example.lean) | 旧部分外形の有限例を保存。新 Machine の証明ではない |
 | [`OperatorAgent/Harness/Vocabulary.lean`](Harness/Vocabulary.lean) | 内部状態に依存しない境界語彙。旧三状態等もここに抽出 |
@@ -128,4 +140,24 @@ Queue は具体 ref 以後の局所外形・機械であり、これを最上部
 
 旧モデル内証明・新モデル内証明・指定有限例・実物適合は別の根拠区分である。受入条件を削減したのではなく初回の作業順序を区切った。TS／Pi、Core の配線、既存 ADR は変更しない。
 
-既存 External の import は仮定の参照であり、既存 Agent 契約・実物との接続を意味しない。仮定の内容、外部からの観測供給、実際の二会話の独立性はこの骨組みでは形式化していない。
+従来の骨組みにあるExternalのimport自体は仮定の参照であり、実物との接続を意味しない。#1330の意味的実行接続・二会話配線の対象証明は[AgentModule](AgentModule/README.md)と[Core](Core/README.md)で区別する。外部からの実観測供給と実providerでの二会話の独立性は、引き続き未検証である。
+
+### 独立Toolと共通接続（#1330）
+
+これは既存の #1318 草案説明とは別の、AgentModuleと独立ToolのLeanモデル内の接続である。Tool追加のために共通接続規則を変更せず、AgentがToolと引数を選び、固定設定がinstance・操作の解釈とThread著者を決める。
+
+| 層 | ファイル | 役割 |
+|---|---|---|
+| A1 | [Tool/Interface.lean](Tool/Interface.lean) | 資源・操作・成立・根拠・結果を分けた独立Tool外形 |
+| A1 | [Tool/UseCases.lean](Tool/UseCases.lean) | Worker依頼とThread投稿の論理的な操作・結果の意味 |
+| A1 | [AgentModule/ToolConnection.lean](AgentModule/ToolConnection.lean) | 固定設定のもと、同じModuleとTool instanceの受領・資源進行・結果提供を接続 |
+| B | [Tool/Worker.lean](Tool/Worker.lean) | 実Workerの発行・登録・lookup・同Receipt提示と論理Toolを固定射影で接続 |
+| C | [Tool/Thread.lean](Tool/Thread.lean) | 一つの共有Threadの実appendと論理Tool・成功Ackを接続 |
+| A2 | [AgentModule/ToolConnectionProperties.lean](AgentModule/ToolConnectionProperties.lean) | 共通接続の有限経路で、実返却から実call・同instanceの受領・成立・根拠・offer・ResultInput・receiveまでの由来を証明 |
+| D | [AgentModule/Integration.lean](AgentModule/Integration.lean) | B/Cの具体往復にA2を適用し、同じ共有ThreadからAssistantの観測・提示・Module受付に至る有限例 |
+
+共通接続ではToolの成立、根拠、結果提供、Module受領、元Agentへの返却を別に扱う。A2の返却由来は、固定設定の有限経路上で**実返却が起きた場合**の安全性であり、開始時のcaller `pending = none`を必要とする。Toolの初期currentが空である必要はこの返却由来にはない。固定射影は同じ実資源段を論理操作へ結び、全Toolの必呼出しや必達・必終結を要求しない。
+
+Workerの結果は、依頼を含むBatchの対応する実Invocationについて提供された応答であり、依頼の個別の意味的達成を保証しない。Threadの成功Ackは非archiveの実appendとその新Entryの位置に基づく論理的な投稿成功であり、実保存・配送ではない。Dは実行中caller、整合したWorkerと実登録、既存の非空Thread履歴と非archive対象、Assistantへのfresh受付と既存Provision契約を用いる指定例である。Assistantは内容を明示的に観測・提示してModuleに受付し、同じモデルのOperatorとは別instance・別会話である。観測や提示を受付、受付をAgentへの実入力と混同しない。
+
+未接続・対象外は、DのAssistant受付後のLLM実入力、実SDK/provider/物理資源適合、実保存・配送、resume越し相関、製品TypeScript、人へのHarness適用、Ensemble Core固有配線の流用である。旧未完成 `Core/ThreadAppend.lean` と `Core/ThreadToolsInterface.lean` はこの接続の対象外で保持のみ。Dの親経路接続は指定有限例に限り、任意の共通Tool段の親射影や全配置の一般詳細化ではない。全件必送信・自動投稿・個別必返信も保証しない。

@@ -50,7 +50,15 @@ function defer(log: { review(event: string, details?: Record<string, unknown>): 
 }
 
 type RegistrationFailure = { acknowledged: boolean; pending?: Promise<void> };
+export const JUDGE_CONFIG_ENV = 'ENSEMBLE_PI_JUDGE_CONFIG_JSON';
+
 function configuration(): JudgeConfiguration | undefined {
+  // 起動時注入が存在すればそれだけを見る。不正でもファイルへフォールバックしない。
+  const injected = process.env[JUDGE_CONFIG_ENV];
+  if (injected !== undefined) {
+    if (Buffer.byteLength(injected, 'utf8') > JUDGE_CONFIG_MAX_BYTES) return undefined;
+    return parseJudgeConfiguration(injected);
+  }
   try {
     const path = join(getAgentDir(), 'extensions', NAME, 'config.json');
     if (statSync(path).size > JUDGE_CONFIG_MAX_BYTES) return undefined;

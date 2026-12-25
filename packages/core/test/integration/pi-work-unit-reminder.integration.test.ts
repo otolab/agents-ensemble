@@ -1,4 +1,4 @@
-// Offline vertical test: real Pi 1.6.1 request pipeline, with a scripted model.
+// Offline vertical test: real Pi 1.11.0 request pipeline, with a scripted model.
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

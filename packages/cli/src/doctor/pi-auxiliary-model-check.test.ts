@@ -67,8 +67,11 @@ describe('Pi auxiliary model diagnostics', () => {
     for (const bad of [0, -1, 1.5, 'invalid', null]) {
       await f.models({ local: { ...base, models: [{ id: 'aux', contextWindow: 8000, maxTokens: 500 }], modelOverrides: { aux: { contextWindow: bad } } } });
       result = await f.check();
-      expect(result.extraction).toMatchObject({ status: 'fail', details: { reason: 'invalid_limits' } });
-      expect(result.compaction).toMatchObject({ status: 'fail', details: { reason: 'invalid_limits' } });
+      // Pi rejects malformed or non-positive schema values before model
+      // selection; accepted fractional values still fail auxiliary limits.
+      const reason = bad === 1.5 ? 'invalid_limits' : 'invalid_resource';
+      expect(result.extraction).toMatchObject({ status: 'fail', details: { reason } });
+      expect(result.compaction).toMatchObject({ status: 'fail', details: { reason } });
     }
     await f.models({ local: { ...base, api: 'pi-virtual', models: [{ id: 'aux', contextWindow: 8000, maxTokens: 500 }] } });
     result = await f.check();
@@ -98,7 +101,7 @@ describe('Pi auxiliary model diagnostics', () => {
     result = await f.check();
     expect(result.extraction).toMatchObject({ status: 'ok', details: { selection: 'inherited_conductor' }, summary: expect.stringContaining('入力依存の成功は未確認') });
     await f.models({ local: { ...provider, modelOverrides: { aux: { maxTokens: 0 } } } });
-    expect((await f.check()).extraction).toMatchObject({ status: 'fail', details: { reason: 'invalid_limits' } });
+    expect((await f.check()).extraction).toMatchObject({ status: 'fail', details: { reason: 'invalid_resource' } });
   });
 
   it('detects a zero budget even when user registry defaults are unavailable', async () => {
@@ -131,8 +134,8 @@ describe('Pi auxiliary model diagnostics', () => {
     f.config.conductor.pi!.compaction = { model: 'openai/gpt-4o' };
     await f.models({ openai: { modelOverrides: { 'gpt-4o': { maxTokens: 0 } } } });
     const result = await f.check();
-    expect(result.extraction).toMatchObject({ status: 'fail', details: { selection: 'inherited_conductor', reason: 'invalid_limits' } });
-    expect(result.compaction).toMatchObject({ status: 'fail', details: { reason: 'invalid_limits' } });
+    expect(result.extraction).toMatchObject({ status: 'fail', details: { selection: 'inherited_conductor', reason: 'invalid_resource' } });
+    expect(result.compaction).toMatchObject({ status: 'fail', details: { reason: 'invalid_resource' } });
   });
 
   it('does not mask known custom limit failures with uncertain user registry defaults', async () => {

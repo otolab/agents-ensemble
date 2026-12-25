@@ -3,6 +3,7 @@ import { setTimeout as scheduleTimeout, clearTimeout as cancelTimeout } from 'no
 import { extractAcpToolName } from '../acp/extract-acp-tool-name.js';
 import { AcpSessionConfigOptionError } from '../acp/acp-client.js';
 import { AcpBridgeCleanupError } from '../acp/acp-bridge.js';
+import { JsonRpcResponseError } from '../acp/json-rpc-peer.js';
 import type { SpawnAcpProcessOptions } from '../acp/acp-process.js';
 import {
   attachWorker,
@@ -1704,7 +1705,10 @@ export class WorkerRuntime {
               resident.attached.session.sessionId,
           },
         );
-      } else if (!this.forceShutdownRequested && !resident.preemptInstruction) {
+      } else if (
+        !this.forceShutdownRequested &&
+        (!resident.preemptInstruction || isBuiltinPiPromptFailure(resident.started, error))
+      ) {
         const message = error instanceof Error ? error.message : String(error);
         this.emitPromptTelemetry({
           phase: 'failed',
@@ -1789,6 +1793,13 @@ export class WorkerRuntime {
       this.resolveIdleWaiters();
     }
   }
+}
+
+function isBuiltinPiPromptFailure(started: WorkerStartedInfo, error: unknown): boolean {
+  if (started.acpFingerprint?.preset !== 'pi' || started.acpFingerprint.piRuntime !== 'builtin') return false;
+  if (!(error instanceof JsonRpcResponseError) || !error.data || typeof error.data !== 'object') return false;
+  const marker = (error.data as { piAcp?: unknown }).piAcp;
+  return Boolean(marker && typeof marker === 'object' && (marker as { kind?: unknown }).kind === 'prompt_failure');
 }
 
 function summarizeInstruction(instruction: string): string {
