@@ -80,6 +80,25 @@ describe('synthetic store-only custom provider', () => {
     } finally { await context.modelRuntime.dispose(); }
   });
 
+  it('retains a stored catalog under a model-less project overlay', async () => {
+    const f = await fixture({ type: 'api_key', key: 'fixture-key' });
+    await writeFile(join(f.options.pi.projectDir, 'models.json'), JSON.stringify({ providers: {
+      'custom-store': { api: 'openai-completions', baseUrl: 'https://configured.invalid', headers: { 'X-Project': '$FIXTURE_HEADER' }, modelOverrides: { old: { contextWindow: 2048 } } },
+    } }));
+    const context = await createPiConductorAuthContext(f.options);
+    try {
+      const runtime = context.modelRuntime;
+      const model = runtime.getModel('custom-store', 'old')!;
+      expect(runtime.getRegisteredNativeProvider('custom-store')).toBeDefined();
+      expect(runtime.getRegisteredProviderConfig('custom-store')).toBeUndefined();
+      expect(model.contextWindow).toBe(2048);
+      expect(await runtime.getAuth(model, { env: { FIXTURE_HEADER: 'value' } })).toMatchObject({
+        source: 'stored credential', auth: { headers: { 'X-Project': 'value', 'X-Store': f.command('header') } },
+      });
+      expect(await f.events()).toEqual([]);
+    } finally { await context.modelRuntime.dispose(); }
+  });
+
   it('does not expose a model-less configured custom catalog without a stored entry', async () => {
     const f = await fixture();
     await writeFile(join(f.options.pi.agentDir, 'models.json'), JSON.stringify({ providers: {

@@ -28,6 +28,7 @@ import {
   type OAuthLoginCallbacks,
 } from '@earendil-works/pi-ai/compat';
 import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent } from '@earendil-works/pi-ai';
+import { radiusProvider } from '@earendil-works/pi-ai/providers/radius';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
 import {
   canonicalPath,
@@ -55,6 +56,7 @@ import { composePiModelLayers } from './pi-model-composition.js';
 import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import { createPiStoreOnlyProvider } from './pi-store-only-provider.js';
+import { createPiNativeOverlay } from './pi-native-overlay.js';
 import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
@@ -1955,6 +1957,15 @@ async function createPiModelRuntime(
     });
   }
 
+  // Pi registration starts an unawaited full refresh. During construction,
+  // suppress those re-entrant calls and perform one awaited refresh after all
+  // providers are installed; otherwise a later availability pass can race the
+  // pass we await and leave provisional auth visible on return.
+  const baseRefresh = runtime.refresh.bind(runtime);
+  let registering = true;
+  runtime.refresh = (refreshOptions) => registering
+    ? Promise.resolve({ aborted: false, errors: new Map() })
+    : baseRefresh(refreshOptions);
   try {
     const env = options.env ?? process.env;
     const projectModels = resources.roots.projectDir !== resources.roots.agentDir
@@ -1968,8 +1979,9 @@ async function createPiModelRuntime(
         const userRaw = userConfig as unknown as Record<string, unknown> | undefined;
         // User-side model-less custom configuration can be composed by Pi over
         // the native catalog. Project overlays and Radius still need wrappers.
-        if (builtins.has(provider) || Object.hasOwn(projectModels, provider) ||
-            userConfig?.models?.length || userRaw?.oauth !== undefined ||
+        const projectRaw = projectModels[provider] as unknown as Record<string, unknown> | undefined;
+        if (builtins.has(provider) || userConfig?.models?.length || userRaw?.oauth !== undefined ||
+            projectRaw?.oauth !== undefined ||
             !resources.authLayers.some((layer) => Object.hasOwn(layer, provider))) continue;
         runtime.registerNativeProvider(createPiStoreOnlyProvider(provider));
       }
@@ -1997,9 +2009,19 @@ async function createPiModelRuntime(
     // into resources.models, so registering it again is unnecessary.
     if (!useMergedViewFallback) {
       for (const [provider, config] of Object.entries(projectModels)) {
+        const userConfig = resources.modelsLayers[0]?.providers[provider];
+        const raw = config as unknown as Record<string, unknown>;
+        const native = raw.oauth === 'radius' && config.baseUrl && !userConfig
+          ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+          : runtime.getProvider(provider);
+        const chatOnly = !config.models?.some(model => model.type && model.type !== 'chat') &&
+          raw.imageModelOverrides === undefined && raw.classifierModelOverrides === undefined;
+        if (native && !userConfig && chatOnly) {
+          runtime.registerNativeProvider(await createPiNativeOverlay(runtime, native, config, env));
+          continue;
+        }
         // Only the handwritten-only chat case is connected here. Providers
         // with a catalog or native OAuth require the provenance-aware wrapper.
-        const raw = config as unknown as Record<string, unknown>;
         const handwrittenOnly = !runtime.getProvider(provider) && raw.oauth === undefined &&
           Array.isArray(config.models) && config.models.every((model) => !model.type || model.type === 'chat');
         const composed = handwrittenOnly
@@ -2011,11 +2033,14 @@ async function createPiModelRuntime(
 
     await applyPiRuntimeAuthOverrides(runtime, resources, env);
 
+    registering = false;
     await runtime.refresh({ allowNetwork: false });
     return runtime;
   } catch (error) {
-    await runtime.settleCredentialWrites();
+    await runtime.dispose().catch(() => {});
     throw error;
+  } finally {
+    runtime.refresh = baseRefresh;
   }
 }
 
