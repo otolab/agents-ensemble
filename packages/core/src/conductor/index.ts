@@ -65,6 +65,7 @@ export {
   piModelCostRatesByModelId,
 } from './pi-model-resolution.js';
 export type { PiModelResolutionOptions } from './pi-model-resolution.js';
+export { PiFileModelsStore } from './pi-models-store.js';
 export type {
   ConductorSetupFiles,
   WriteConductorSetupOptions,
