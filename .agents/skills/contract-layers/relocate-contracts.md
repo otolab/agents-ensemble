@@ -15,7 +15,7 @@
 
 ## 置き場の考え方
 
-置き場の原本は本文 3 章「[木として書く](../../../docs/contract-layers.md#木として書く)」と 4 章「[配置と命名](../../../docs/contract-layers.md#配置と命名)」、このリポジトリの規約は [CONVENTIONS.md](../../../formal/lean/CONVENTIONS.md) と [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) にある。
+置き場の原本は本文 3 章「[木として書く](../../../docs/contract-layers/concepts.md#木として書く)」と 4 章「[配置と命名](../../../docs/contract-layers/concepts.md#配置と命名)」、このリポジトリの規約は [CONVENTIONS.md](../../../formal/lean/CONVENTIONS.md) と [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md) にある。
 
 - 親のディレクトリの下に子のディレクトリを置く。あるディレクトリの下のファイルが import してよいのは、その下のファイル、型の層、外部モジュールの外形だけである。規則に反する import は、本質的な複雑さの候補として一覧に載せる。
 - モジュールごとに、外形のファイル（ほかのモジュールを import しない）と、下側のファイル（自分の外形と子の外形を import する）を分ける。

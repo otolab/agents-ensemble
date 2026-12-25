@@ -2,7 +2,7 @@
 
 `formal/lean/` にある Lean を、いつ、どの方針で、何のために書いたかで分類する。2026-12-09 時点の調査の記録であり、各ファイルの位置づけを決める文書ではない。位置づけの整理は [#1032](https://github.com/otolab/agents-ensemble/issues/1032) で行う。
 
-現在の構成と各ディレクトリの索引は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [契約ベースの三層ガイド](../../docs/contract-layers.md) を参照する。
+現在の構成と各ディレクトリの索引は [README.md](README.md)、作業規約は [CONVENTIONS.md](CONVENTIONS.md)、方法論は [方法論の入口](../../docs/contract-layers/README.md) を参照する。
 
 以下は調査時点の行数と依存関係を残した記録である。#1127 後の配置・履歴は [ConductorCore.md](Bridges/ConductorCore.md) と [旧 core 宣言索引](historical/ConductorCoreOriginal1127.md) を正とし、旧 restore / gate trace の宣言は [対応表](historical/ConductorRestoreGateTrace1128.md) を参照する。以下の過去時点の import や行数は現状ではない。その後 #1125 で batch の型と台帳操作は `Ensemble/Vocabulary.lean`・`Ensemble/Shared/BatchLedger.lean` に分離し、`RetryBudgetBridgeChecks.lean` は `Ensemble/Bridges/` に移した。その後 #1131 で `SessionResumeProof.lean`、`ShutdownExamples.lean`、`RetryBudgetExamples.lean` は `Ensemble/Flow/` に移した。現在の配置は README を参照する。
 

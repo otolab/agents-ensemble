@@ -1,6 +1,6 @@
 # OperatorAgent の設計
 
-[Lean の入口](../README.md) · [方法論](../../../docs/contract-layers.md) · [ADR 0105](../../../docs/adr/0105-operator-agent-uppermost-structure.md)
+[Lean の入口](../README.md) · [方法論](../../../docs/contract-layers/README.md) · [ADR 0105](../../../docs/adr/0105-operator-agent-uppermost-structure.md)
 
 人の入口と、二つの独立会話・共有スレッドを持つ本体を扱います。共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。
 

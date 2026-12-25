@@ -5,7 +5,7 @@ description: 動いているがこんがらがったコードを、Lean の契�
 
 # 契約ベースの三層リファクタリング
 
-方法論の原本は [docs/contract-layers.md](../../../docs/contract-layers.md)（本文）である。このスキルは、本文を作業の手順に落としたものである。食い違うときは本文が正。手順の文面で判断できない場面では、本文へ戻る。
+方法論の正本は [docs/contract-layers/](../../../docs/contract-layers/README.md)（入口README）である。このスキルは、正本を作業の手順に落としたものである。本ファイルの表は作業開始時の早見表であり、正本と食い違ったら正本が正とする。手順の文面で判断できない場面では、正本へ戻る。
 
 この文書には、どの作業でも前提になる三層の概念と位置づけを置く。作業に入るときは、この文書を読んだうえで、[作業ごとのファイル](#作業ごとのファイル)を読む。
 
@@ -157,7 +157,7 @@ description: 動いているがこんがらがったコードを、Lean の契�
 - **この制約は、何を守るためにあるか。** その目的に照らして、いまの行為は妨げになるか。
 - **この検査は、何を見つけるためにあるか。** いまの結果で、それは見つかるようになったか、見えなくなったか。
 
-答えられなければ、本文の「[目的](../../../docs/contract-layers.md#目的)」と「[考え方](../../../docs/contract-layers.md#2-考え方)」を読み直す。他のエージェントへの指示が元の文書より厳しくなったら、どの文書のどの文から来たかを書く。書けなければ、広げすぎである。
+答えられなければ、本文の「[目的](../../../docs/contract-layers/concepts.md#目的)」と「[考え方](../../../docs/contract-layers/concepts.md#2-考え方)」を読み直す。他のエージェントへの指示が元の文書より厳しくなったら、どの文書のどの文から来たかを書く。書けなければ、広げすぎである。
 
 ## どの作業でも立ち止まる合図
 
@@ -179,7 +179,7 @@ Lean の記述（足場）を作る作業:
 | 作業 | 読むもの | 動かすもの | 確かめ方 | ファイル |
 |---|---|---|---|---|
 | 最上部を決める | 運用の要件、人との対話 | 上部の最上部（骨組み） | 人のレビュー | [decide-top.md](decide-top.md) |
-| 上部を書く | 人の意図、最上部 | 上部 | 証明、人のレビュー | [write-upper.md](write-upper.md) |
+| 上部を書く | 人の意図、最上部 | 上部 | 証明、人のレビュー（段ごとの止めどころ報告） | [write-upper.md](write-upper.md) |
 | 下部を書き起こす | すでにある設計（ディレクトリ、ドキュメント、テストの description、コード） | 下部 | 照合（[compare.md](compare.md)） | [describe-lower.md](describe-lower.md) |
 | 中間でつなぐ | 上部、下部 | 中間 | 証明 | [bridge.md](bridge.md) |
 
@@ -205,7 +205,7 @@ Issue を受けて作業を組み合わせ、割り振り、見届けるのは c
 
 三層の方式をまだ使っていないシステムに持ち込むときは、[手順書：導入](../../../docs/contract-layers/adoption.md)に従う。1 回きりの局面なので、作業ファイルは置かない。
 
-どの作業に入るべきか分からないときは、[conduct.md](conduct.md) の組み合わせ方と、本文 6 章「[次の手を決める](../../../docs/contract-layers.md#次の手を決める)」で選ぶ。
+どの作業に入るべきか分からないときは、[conduct.md](conduct.md) の組み合わせ方と、本文 6 章「[次の手を決める](../../../docs/contract-layers/cycle.md#次の手を決める)」で選ぶ。
 
 ## このリポジトリでの参照先
 
@@ -213,6 +213,6 @@ Issue を受けて作業を組み合わせ、割り振り、見届けるのは c
 - 置き場: [ADR 0100](../../../docs/adr/0100-lean-lower-contracts-under-formal-lean.md)。Lean はすべて `formal/lean/` にある。下部は `formal/lean/Packages/` に、ソースと同じディレクトリ構造で置く。どのモジュールに下部があるかは[索引](../../../formal/lean/Packages/README.md)で確かめる
 - Lean の作業規約とコマンド: [formal/lean/CONVENTIONS.md](../../../formal/lean/CONVENTIONS.md)。ファイルの一覧は[索引](../../../formal/lean/README.md)
 - 対応表: [formal/lean/BRIDGE.md](../../../formal/lean/BRIDGE.md)。照合の記録: [formal/lean/TRACE-COMPARISON.md](../../../formal/lean/TRACE-COMPARISON.md)
-- 記録の置き場の考え方: 本文 7 章「[記録の置き場](../../../docs/contract-layers.md#記録の置き場)」
+- 記録の置き場の考え方: 本文 7 章「[記録の置き場](../../../docs/contract-layers/cycle.md#記録の置き場)」
 
 ファイルの置き場、命名、ビルドのコマンドは、導入 ADR と作業規約を正とする。見つからなければ、推測で置かずに人へ確認する。

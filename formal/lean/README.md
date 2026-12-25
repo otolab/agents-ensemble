@@ -31,6 +31,6 @@
 
 ## 読み方と利用
 
-[三層の方法論](../../docs/contract-layers.md) · [作業スキル](../../.agents/skills/contract-layers/SKILL.md) · [作業規約・ビルド](CONVENTIONS.md) · [上下・実装の対応](BRIDGE.md) · [有限 trace 照合](TRACE-COMPARISON.md) · [棚卸し](INVENTORY.md) · [歴史資料](historical/README.md)
+[三層の方法論](../../docs/contract-layers/README.md) · [作業スキル](../../.agents/skills/contract-layers/SKILL.md) · [作業規約・ビルド](CONVENTIONS.md) · [上下・実装の対応](BRIDGE.md) · [有限 trace 照合](TRACE-COMPARISON.md) · [棚卸し](INVENTORY.md) · [歴史資料](historical/README.md)
 
 Lake の設定と版は [`lakefile.toml`](lakefile.toml)・[`lean-toolchain`](lean-toolchain)、共通型は [`ContractTypes.lean`](ContractTypes.lean)。入口や target の詳細は各 README と Lake 設定を参照してください。

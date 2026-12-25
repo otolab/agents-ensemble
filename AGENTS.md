@@ -26,7 +26,7 @@
 | [docs/prompts/issue-workflow.md](docs/prompts/issue-workflow.md) | Issue 作業フローの参考フレーム |
 | [docs/prompts/worker-bootstrap.md](docs/prompts/worker-bootstrap.md) | worker 起動プロンプトのパターン例 |
 | [docs/prompts/release.md](docs/prompts/release.md) | changeset・Release PR・npm 公開 |
-| [docs/contract-layers.md](docs/contract-layers.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする方法論（出発点・目的・考え方・進め方）。局面ごとの手順書は [docs/contract-layers/](docs/contract-layers/README.md) |
+| [docs/contract-layers/](docs/contract-layers/README.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする方法論（出発点・目的・考え方・進め方）。局面ごとの手順書も同じディレクトリに置く |
 | [.agents/skills/contract-layers/SKILL.md](.agents/skills/contract-layers/SKILL.md) | 上記を作業ごとの手順に落としたスキル。三層の概念と位置づけを `SKILL.md` に、作業ごとの進め方を個別のファイルに置く |
 | [docs/development.md](docs/development.md) | 開発環境・テスト・ブランチ運用の注意 |
 
@@ -38,7 +38,7 @@
 
 | スキル | 使う場面 |
 |------|------|
-| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。最上部を決める、上部を書く、既存の実装から下部を書き起こす、中間でつなぐ、照合する、ズレを分類する、境界を切り出す、設計を組み替える、契約を固定してコードを直す、下部のモデルからコードを書く、契約を移す・整理する、成果をレビューする、それらを conductor として組み合わせて割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけと作業の一覧を読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers.md](docs/contract-layers.md) |
+| [contract-layers](.agents/skills/contract-layers/SKILL.md) | 動いているがこんがらがったコードを、Lean の契約（上部・下部・中間）を足場に設計し直し、リファクタリングする作業。最上部を決める、上部を書く、既存の実装から下部を書き起こす、中間でつなぐ、照合する、ズレを分類する、境界を切り出す、設計を組み替える、契約を固定してコードを直す、下部のモデルからコードを書く、契約を移す・整理する、成果をレビューする、それらを conductor として組み合わせて割り振り見届ける、のどれにも使う。`SKILL.md` で三層の位置づけと作業の一覧を読み、作業ごとのファイルへ進む。方法論の原本は [docs/contract-layers/](docs/contract-layers/README.md) |
 
 ## temporary directory
 
