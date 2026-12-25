@@ -27,7 +27,7 @@ import {
   type Model,
   type OAuthLoginCallbacks,
 } from '@earendil-works/pi-ai/compat';
-import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, InMemoryModelsStore, type AuthInteraction, type AuthPrompt, type AuthEvent } from '@earendil-works/pi-ai';
 import { radiusProvider } from '@earendil-works/pi-ai/providers/radius';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
 import {
@@ -1925,37 +1925,25 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  // Resolve builtin + store overlay + user models.json through Pi
-  // itself (unified resolution module), then register only the
-  // project layer on top. Project definitions upsert whole
-  // definitions over the user resolution; see pi-model-resolution.ts
-  // for the documented deviation from pure Pi session semantics.
-  let runtime = await createPiModelResolutionRuntime({
+  // Ask Pi to validate each handwritten source without reading credentials,
+  // creating a models store, or fetching catalogs.
+  for (const path of new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])) {
+    const validation = await ModelRuntime.create({ modelsPath: path, credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), allowModelNetwork: false, refreshOnCreate: false });
+    try {
+      const error = validation.getError();
+      // Provider-level composition may legitimately require fields from the
+      // other handwritten layer; validate that only after layers are combined.
+      if (error && /(?:Invalid models\.json schema|Failed to (?:load|parse) models\.json):/.test(error)) throw new Error(error);
+    } finally { await validation.dispose(); }
+  }
+  const runtime = await createPiModelResolutionRuntime({
     authPath,
+    modelsPath: null,
     agentDir: resources.roots.agentDir,
     modelsStore: new PiFileModelsStore(join(resources.roots.agentDir, 'models-store.json')),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
-  // Pi's own composition rejects definitions whose api/baseUrl can only
-  // be supplied by another Ensemble layer (e.g. a user-layer model
-  // relying on the project provider's api). Such errors also poison
-  // later registerProvider calls for that provider, because Pi
-  // re-validates the models.json layer first. In that case only, fall
-  // back to registering the already-merged resource view on a
-  // modelsPath-less runtime (the pre-unification path), which supplies
-  // api per model during conversion.
-  const useMergedViewFallback = Boolean(runtime.getError());
-  if (useMergedViewFallback) {
-    await runtime.settleCredentialWrites();
-    runtime = await createPiModelResolutionRuntime({
-      authPath,
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
-      restoreStoredCatalog: false,
-    });
-  }
 
   // Pi registration starts an unawaited full refresh. During construction,
   // suppress those re-entrant calls and perform one awaited refresh after all
@@ -1968,66 +1956,24 @@ async function createPiModelRuntime(
     : baseRefresh(refreshOptions);
   try {
     const env = options.env ?? process.env;
-    const projectModels = resources.roots.projectDir !== resources.roots.agentDir
-      ? resources.modelsLayers[1]?.providers ?? {}
-      : {};
-    if (!useMergedViewFallback) {
-      const stored = await readPiModelsStoreFile(join(resources.roots.agentDir, 'models-store.json'));
-      const builtins = new Set<string>(getProviders());
-      for (const provider of Object.keys(stored.providers)) {
-        const userConfig = resources.modelsLayers[0]?.providers[provider];
-        const userRaw = userConfig as unknown as Record<string, unknown> | undefined;
-        // User-side model-less custom configuration can be composed by Pi over
-        // the native catalog. Project overlays and Radius still need wrappers.
-        const projectRaw = projectModels[provider] as unknown as Record<string, unknown> | undefined;
-        if (builtins.has(provider) || userConfig?.models?.length || userRaw?.oauth !== undefined ||
-            projectRaw?.oauth !== undefined ||
-            !resources.authLayers.some((layer) => Object.hasOwn(layer, provider))) continue;
-        runtime.registerNativeProvider(createPiStoreOnlyProvider(provider));
+    const layers = resources.roots.projectDir === resources.roots.agentDir ? resources.modelsLayers.slice(0, 1) : resources.modelsLayers;
+    const handwritten = composePiModelLayers(layers).providers;
+    const stored = await readPiModelsStoreFile(join(resources.roots.agentDir, 'models-store.json'));
+    for (const provider of new Set([...Object.keys(stored.providers), ...Object.keys(handwritten)])) {
+      const config = handwritten[provider];
+      const raw = config as unknown as Record<string, unknown> | undefined;
+      let native = raw?.oauth === 'radius' && config?.baseUrl
+        ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+        : runtime.getProvider(provider);
+      if (!native && Object.hasOwn(stored.providers, provider) && resources.authLayers.some(layer => Object.hasOwn(layer, provider))) {
+        native = createPiStoreOnlyProvider(provider);
       }
-    }
-    // Providers visible only in the ensemble merged view (e.g. present
-    // only in the hand-normalized store) are not produced by Pi
-    // resolution; register those merged definitions as a fallback so
-    // they remain available. Providers Pi resolved are left alone.
-    // On the composition-error fallback above, register the whole
-    // merged view instead (project layer still applied last below).
-    for (const [provider, config] of Object.entries(resources.models.providers)) {
-      if (!useMergedViewFallback && (runtime.getProvider(provider) || provider in projectModels)) continue;
-      const handwritten = resources.modelsLayers.some((layer) => Object.hasOwn(layer.providers, provider));
-      if (!useMergedViewFallback && !handwritten) {
-        // Only stored credential entries can make an orphan catalog eligible.
-        // Availability and command resolution remain Pi's responsibility.
-        if (resources.authLayers.some((layer) => Object.hasOwn(layer, provider))) {
-          runtime.registerNativeProvider(createPiStoreOnlyProvider(provider));
-        }
-        continue;
-      }
-      registerPiProviderConfig(runtime, provider, config, env);
-    }
-    // On the merged-view fallback the project layer is already merged
-    // into resources.models, so registering it again is unnecessary.
-    if (!useMergedViewFallback) {
-      for (const [provider, config] of Object.entries(projectModels)) {
-        const userConfig = resources.modelsLayers[0]?.providers[provider];
-        const raw = config as unknown as Record<string, unknown>;
-        const native = raw.oauth === 'radius' && config.baseUrl && !userConfig
-          ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
-          : runtime.getProvider(provider);
-        const chatOnly = !config.models?.some(model => model.type && model.type !== 'chat') &&
-          raw.imageModelOverrides === undefined && raw.classifierModelOverrides === undefined;
-        if (native && !userConfig && chatOnly) {
-          runtime.registerNativeProvider(await createPiNativeOverlay(runtime, native, config, env));
-          continue;
-        }
-        // Only the handwritten-only chat case is connected here. Providers
-        // with a catalog or native OAuth require the provenance-aware wrapper.
-        const handwrittenOnly = !runtime.getProvider(provider) && raw.oauth === undefined &&
-          Array.isArray(config.models) && config.models.every((model) => !model.type || model.type === 'chat');
-        const composed = handwrittenOnly
-          ? composePiModelLayers([{ providers: { [provider]: config } }]).providers[provider]!
-          : config;
-        registerPiProviderConfig(runtime, provider, composed, env, handwrittenOnly);
+      if (native && config) {
+        runtime.registerNativeProvider(await createPiNativeOverlay(runtime, native, config, env));
+      } else if (native && !runtime.getProvider(provider)) {
+        runtime.registerNativeProvider(native);
+      } else if (config) {
+        registerPiProviderConfig(runtime, provider, config, env, true);
       }
     }
 

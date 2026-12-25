@@ -23,12 +23,15 @@ it('matches standard Pi for builtin, store and project handwritten models after 
   const authPath = join(agentDir, 'auth.json');
   await writeFile(authPath, JSON.stringify({ [provider]: { type: 'api_key', key: 'fixture-key' } }));
   const modelsPath = join(projectDir, 'models.json');
-  await writeFile(modelsPath, JSON.stringify({ providers: { [provider]: {
-    api: 'openai-completions', baseUrl: 'https://configured.invalid', headers: { 'X-Provider': '$FIXTURE_HEADER' },
-    models: [{ id: 'custom-model', headers: { 'X-Model': '$FIXTURE_HEADER' } }],
-    modelOverrides: { 'stored-model': { contextWindow: 2048, headers: { 'X-Override': '$FIXTURE_HEADER' } } },
-  } } }));
-  const standard = await ModelRuntime.create({ authPath, modelsPath, modelsStore: store, allowModelNetwork: false, refreshOnCreate: false });
+  const user = { api: 'openai-completions', baseUrl: 'https://user.invalid', headers: { 'X-User': 'user' }, models: [{ id: 'user-model' }, { id: 'custom-model', contextWindow: 4096 }] };
+  const project = { api: 'openai-completions', baseUrl: 'https://configured.invalid', headers: { 'X-Provider': '$FIXTURE_HEADER' }, models: [{ id: 'custom-model', headers: { 'X-Model': '$FIXTURE_HEADER' } }], modelOverrides: { 'stored-model': { contextWindow: 2048, headers: { 'X-Override': '$FIXTURE_HEADER' } } } };
+  const baselinePath = join(dir, 'baseline-models.json');
+  await Promise.all([
+    writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: user } })),
+    writeFile(modelsPath, JSON.stringify({ providers: { [provider]: project } })),
+    writeFile(baselinePath, JSON.stringify({ providers: { [provider]: { ...user, ...project, headers: { ...user.headers, ...project.headers }, models: [user.models[0], ...project.models] } } })),
+  ]);
+  const standard = await ModelRuntime.create({ authPath, modelsPath: baselinePath, modelsStore: store, allowModelNetwork: false, refreshOnCreate: false });
   const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
   try {
     await standard.refresh({ allowNetwork: false });
@@ -43,14 +46,14 @@ it('matches standard Pi for builtin, store and project handwritten models after 
       mock.mockRestore();
       return { definition: model, source: auth?.source, headers: auth?.auth.headers, stream: seen };
     };
-    for (const id of ['stored-model', 'custom-model', 'gpt-4o']) {
+    for (const id of ['stored-model', 'user-model', 'custom-model', 'gpt-4o']) {
       const expected = await observe(standard, id);
       expect(expected).not.toBeNull();
       expect(await observe(context.modelRuntime, id), id).toEqual(expected);
     }
     await store.write(provider, { models: [{ ...old, id: 'updated-store', name: 'updated-store' }], lastModified: 9_999_999_999_999 });
     await Promise.all([standard.refresh({ allowNetwork: false, providers: [provider] }), context.modelRuntime.refresh({ allowNetwork: false, providers: [provider] })]);
-    for (const id of ['updated-store', 'custom-model', 'gpt-4o']) {
+    for (const id of ['updated-store', 'user-model', 'custom-model', 'gpt-4o']) {
       expect(await observe(context.modelRuntime, id), id).toEqual(await observe(standard, id));
     }
     expect(context.modelRuntime.getModel(provider, 'stored-model')).toBeUndefined();
@@ -110,6 +113,16 @@ it('matches Pi header casing and authHeader precedence', async () => {
     const actual = await context.modelRuntime.getAuth(context.modelRuntime.getModel('openai', 'custom')!);
     expect(actual).toEqual(expected);
   } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
+});
+
+it('propagates a Pi models.json schema error rather than registering a fallback', async () => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'native-invalid-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { openai: { models: [{ id: 'custom', input: ['not-a-modality'] }] } } }));
+  await expect(createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } })).rejects.toThrow('Invalid models.json schema');
 });
 
 it('uses the caller env for a project provider key without modifying process.env', async () => {

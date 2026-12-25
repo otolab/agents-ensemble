@@ -176,7 +176,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.userAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.userAuthPath)]);
     expect(JSON.parse(await readFile(fixture.userAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
@@ -693,7 +693,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.externalAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.externalAuthPath)]);
     expect(JSON.parse(await readFile(fixture.externalAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
