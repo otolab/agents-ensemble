@@ -15,5 +15,6 @@ import Ensemble.RetryBudget.Interface
 import Ensemble.RetryBudget.Example
 import Ensemble.Shutdown.Example
 import Ensemble.SessionResume.Example
+import Ensemble.NormalShutdownResume.Checks
 
 /-! # Ensemble の形式モデル -/
