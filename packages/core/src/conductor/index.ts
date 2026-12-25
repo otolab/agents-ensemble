@@ -73,7 +73,6 @@ export {
   PiResourceFormatError,
   loadPiResources,
   loadPiModelResources,
-  mergePiModelLayers,
   normalizePiModelsStore,
   formatPiModelConflictWarnings,
   readPiModelsStoreFile,

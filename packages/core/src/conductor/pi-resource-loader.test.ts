@@ -7,7 +7,7 @@ import {
   expandPiResourcePrompt,
   formatPiModelConflictWarnings,
   loadPiResources,
-  mergePiModelLayers,
+  composePiResourceModels,
   normalizePiModelsStore,
   resolvePiResourceRoots,
 } from './pi-resource-loader.js';
@@ -295,19 +295,16 @@ describe('Pi resource loader', () => {
     expect(store.providers.openai?.models?.map((m) => m.id)).toEqual(['gpt-x']);
   });
 
-  it('field-merges models by id across store, user, and project layers', () => {
-    const { models, warnings } = mergePiModelLayers([
+  it('replaces whole model definitions across store, user, and project layers', () => {
+    const { models, warnings } = composePiResourceModels([
       { providers: { p: { models: [{ id: 'a', contextWindow: 100, maxTokens: 10, name: 'store-a' }, { id: 'store-only', contextWindow: 5 }] } } },
       { providers: { p: { baseUrl: 'https://user.invalid', apiKey: 'user-secret', models: [{ id: 'a', maxTokens: 20 }] } } },
       { providers: { p: { models: [{ id: 'a', name: 'project-a' }, { id: 'project-only' }] } } },
     ]);
-    expect(warnings).toEqual(expect.arrayContaining([
-      { provider: 'p', modelId: 'a', field: 'maxTokens' },
-      { provider: 'p', modelId: 'a', field: 'name' },
-    ]));
+    expect(warnings).toEqual([{ provider: 'p', modelId: 'a', field: 'maxTokens' }]);
     const provider = models.providers.p!;
     expect(provider.models).toEqual([
-      { id: 'a', contextWindow: 100, maxTokens: 20, name: 'project-a' },
+      { id: 'a', name: 'project-a' },
       { id: 'store-only', contextWindow: 5 },
       { id: 'project-only' },
     ]);
@@ -316,7 +313,7 @@ describe('Pi resource loader', () => {
   });
 
   it('includes store-only providers and never derives credentials from the store', () => {
-    const { models } = mergePiModelLayers([
+    const { models } = composePiResourceModels([
       normalizePiModelsStore({ huggingface: { models: [{ id: 'hf-1', api: 'openai-completions', baseUrl: 'https://hf.invalid' }] } }),
       { providers: { other: { apiKey: 'handwritten-secret' } } },
     ]);
@@ -326,7 +323,7 @@ describe('Pi resource loader', () => {
   });
 
   it('prefers handwritten provider settings field by field', () => {
-    const { models } = mergePiModelLayers([
+    const { models } = composePiResourceModels([
       { providers: { p: { baseUrl: 'https://store.invalid', headers: { a: '1', b: 'store' } } } },
       { providers: { p: { baseUrl: 'https://hand.invalid', headers: { b: 'hand' } } } },
     ]);
@@ -335,7 +332,7 @@ describe('Pi resource loader', () => {
   });
 
   it('reports overwritten fields by name only, deduplicated, without values', () => {
-    const { warnings } = mergePiModelLayers([
+    const { warnings } = composePiResourceModels([
       { providers: { p: { models: [{ id: 'a', maxTokens: 10, apiKey: undefined as never }] } } },
       { providers: { p: { apiKey: 'super-secret-value', models: [{ id: 'a', maxTokens: 10 }], modelOverrides: { a: { maxTokens: 99, contextWindow: 500 }, ghost: { maxTokens: 1 } } } } },
     ]);
@@ -347,7 +344,7 @@ describe('Pi resource loader', () => {
   });
 
   it('connects modelOverrides on top of merged models and ignores unknown models', () => {
-    const { models, warnings } = mergePiModelLayers([
+    const { models, warnings } = composePiResourceModels([
       { providers: { p: { models: [{ id: 'a', contextWindow: 100, cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, thinkingLevelMap: { off: 'off' } }] } } },
       { providers: { p: { modelOverrides: { a: { contextWindow: 200, cost: { input: 9 } as never, thinkingLevelMap: { low: 'low' } }, missing: { name: 'nope' } } } } },
     ]);
@@ -362,7 +359,7 @@ describe('Pi resource loader', () => {
   });
 
   it('ignores modelOverride fields outside the Pi applyModelOverride whitelist', () => {
-    const { models, warnings } = mergePiModelLayers([
+    const { models, warnings } = composePiResourceModels([
       { providers: { p: { models: [{ id: 'a', api: 'openai-completions', baseUrl: 'https://store.invalid', contextWindow: 100 }] } } },
       { providers: { p: { modelOverrides: { a: { id: 'hijacked', api: 'evil-api', baseUrl: 'https://evil.invalid', unknownField: 'x', maxTokens: 55 } as never } } } },
     ]);
@@ -373,7 +370,7 @@ describe('Pi resource loader', () => {
     expect(model.unknownField).toBeUndefined();
     expect(model.maxTokens).toBe(55);
     expect(warnings).toEqual([]);
-    expect(models.providers.p?.modelOverrides?.a).toEqual({ maxTokens: 55 });
+    expect(models.providers.p?.modelOverrides?.a).toEqual({ id: 'hijacked', api: 'evil-api', baseUrl: 'https://evil.invalid', unknownField: 'x', maxTokens: 55 });
   });
 
   it('loads the user-root models store under handwritten layers and tolerates a broken store', async () => {
@@ -389,7 +386,7 @@ describe('Pi resource loader', () => {
     }));
     const resources = await loadPiResources({ cwd, pi: { agentDir, projectDir }, loadExtensions: false, loadPromptResources: false });
     expect(resources.models.providers.storeprov?.models).toEqual([
-      { id: 's1', contextWindow: 42, maxTokens: 7 },
+      { id: 's1', maxTokens: 7 },
     ]);
     await writeFile(join(agentDir, 'models-store.json'), '{broken json');
     const again = await loadPiResources({ cwd, pi: { agentDir, projectDir }, loadExtensions: false, loadPromptResources: false });
