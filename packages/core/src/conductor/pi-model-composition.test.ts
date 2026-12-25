@@ -34,6 +34,15 @@ describe('composePiModelLayers', () => {
     });
   });
 
+  it('preserves special object keys without changing object prototypes', () => {
+    const layer = JSON.parse('{"providers":{"__proto__":{"models":[{"id":"m"}],"future":{"__proto__":{"fixture":true}}}}}') as PiModelsFile;
+    const result = composePiModelLayers([layer]);
+    expect(Object.hasOwn(result.providers, '__proto__')).toBe(true);
+    expect(result.providers['__proto__']?.models).toEqual([{ id: 'm' }]);
+    expect(({} as { fixture?: boolean }).fixture).toBeUndefined();
+    expect(Object.hasOwn((result.providers['__proto__'] as unknown as { future: object }).future, '__proto__')).toBe(true);
+  });
+
   it('keeps same-id models of different types distinct', () => {
     const result = composePiModelLayers([
       { providers: { p: { models: [{ id: 'm' }, { id: 'm', type: 'image' }] } } },

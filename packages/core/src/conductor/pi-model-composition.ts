@@ -6,7 +6,7 @@ import type { PiModelDefinition, PiModelsFile, PiProviderConfig } from './pi-res
  * separately. Unknown fields are retained for Pi and future schema versions.
  */
 export function composePiModelLayers(layers: readonly PiModelsFile[]): PiModelsFile {
-  const providers: Record<string, PiProviderConfig> = {};
+  const providers: Record<string, PiProviderConfig> = Object.create(null);
   for (const layer of layers) {
     validatePiModelLayer(layer);
     for (const [id, config] of Object.entries(layer.providers)) {
@@ -34,9 +34,11 @@ function mergeObjects(base: Record<string, unknown>, incoming: Record<string, un
   const result = { ...base };
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined) continue;
-    result[key] = isRecord(value) && isRecord(result[key])
-      ? mergeObjects(result[key], value)
-      : value;
+    const previous = Object.hasOwn(result, key) ? result[key] : undefined;
+    Object.defineProperty(result, key, {
+      value: isRecord(value) && isRecord(previous) ? mergeObjects(previous, value) : value,
+      enumerable: true, configurable: true, writable: true,
+    });
   }
   return result;
 }

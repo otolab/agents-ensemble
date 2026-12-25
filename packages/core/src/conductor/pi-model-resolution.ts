@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore, type CredentialStore } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type CredentialStore, type ModelsStore } from '@earendil-works/pi-ai';
 import type { ModelTokenRates } from '../usage/types.js';
 
 /**
@@ -57,6 +57,8 @@ export interface PiModelResolutionOptions {
   modelsPath?: string | null;
   /** Explicit models-store.json path. */
   modelsStorePath?: string;
+  /** Inject a store adapter instead of having Pi open a file-backed store. */
+  modelsStore?: ModelsStore;
   /** Credential store. Defaults to in-memory when no `authPath` is given, so resolution never reads auth. */
   credentials?: CredentialStore;
   /** File credential store location; only meaningful without explicit `credentials`. */
@@ -91,7 +93,7 @@ export async function createPiModelResolutionRuntime(
     ...(options.credentials ? { credentials: options.credentials } : options.authPath ? {} : { credentials: new InMemoryCredentialStore() }),
     ...(options.authPath ? { authPath: options.authPath } : {}),
     ...(modelsPath !== undefined ? { modelsPath } : {}),
-    ...(modelsStorePath ? { modelsStorePath } : {}),
+    ...(options.modelsStore ? { modelsStore: options.modelsStore } : modelsStorePath ? { modelsStorePath } : {}),
     allowModelNetwork: options.allowModelNetwork ?? false,
     refreshOnCreate: options.refreshOnCreate ?? false,
   });

@@ -35,7 +35,10 @@ function canonicalStorePath(path: string): string {
  * project-boundary checks or hard-link detachment.
  */
 export class PiFileModelsStore implements ModelsStore {
-  constructor(private readonly path: string) {}
+  constructor(
+    private readonly path: string,
+    private readonly options: { createOnRead?: boolean } = {},
+  ) {}
 
   private getState(): ReadState {
     const key = canonicalStorePath(this.path);
@@ -47,6 +50,16 @@ export class PiFileModelsStore implements ModelsStore {
   async read(providerId: string, options?: ModelsStoreOperationOptions): Promise<ModelsStoreEntry | undefined> {
     const signal = options?.signal;
     signal?.throwIfAborted();
+    if (this.options.createOnRead === false) {
+      try {
+        statSync(this.path);
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+          return undefined;
+        }
+        throw error;
+      }
+    }
     const state = this.getState();
     const revision = this.fileRevision();
     if (revision !== undefined && revision === state.revision) {

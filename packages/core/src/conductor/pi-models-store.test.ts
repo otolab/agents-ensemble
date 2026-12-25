@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { link, lstat, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { lock } from 'proper-lockfile';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,6 +26,19 @@ async function piStore(path: string): Promise<PiFileModelsStore> {
 }
 
 describe('PiFileModelsStore', () => {
+  it('can read a missing store without creating it and later observes writes', async () => {
+    const tempRoot = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(tempRoot, { recursive: true });
+    const root = await mkdtemp(join(tempRoot, 'read-only-store-'));
+    roots.push(root);
+    const path = join(root, 'models-store.json');
+    const store = new PiFileModelsStore(path, { createOnRead: false });
+    await expect(store.read('probe')).resolves.toBeUndefined();
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    await store.write('probe', entry);
+    await expect(store.read('probe')).resolves.toEqual(entry);
+  });
+
   it('shares the cache across instances while the store is locked', async () => {
     const root = await fixture();
     const path = join(root, 'models-store.json');
