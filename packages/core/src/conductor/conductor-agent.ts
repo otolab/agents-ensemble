@@ -59,7 +59,7 @@ export type ConductorCompactionEvent =
 /** Backend-neutral options used when creating or resuming a conductor. */
 export interface ConductorAgentCreateOptions {
   cwd: string;
-  /** Compiled conductor instructions, including the Issue context. */
+  /** Compiled conductor instructions; Issue background is sent separately at startup. */
   systemPrompt: string;
   /** Whether backend built-in coding tools are available; omitted means enabled. */
   builtinTools?: boolean;
@@ -77,6 +77,8 @@ export interface ConductorAgentCreateOptions {
    * extensions; omitted means enabled.
    */
   piInternalExtensions?: boolean;
+  /** Pi backend only: additional provider request headers. */
+  connectionHeaders?: Record<string, string>;
   /** Pi backend only: configure work-state compaction or delegate to Pi. */
   piCompaction?: ConductorPiCompactionOptions;
   /** Pi backend only: report its startup model selection for auxiliary calls. */
@@ -159,6 +161,8 @@ export interface ConductorSendResult {
   failureOutcome?: 'failed';
   usage?: ConductorTokenUsage;
   modelId?: string;
+  /** Display-only estimate fixed by the backend at round time (USD). Never billing. */
+  estimatedCostUsd?: number;
 }
 
 export interface ConductorToolCallStartedInfo {

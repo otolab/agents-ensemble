@@ -347,4 +347,35 @@ describe('conductor auth CLI wiring', () => {
       input.destroy();
     }
   });
+
+  it('resolves the alternative config when configPath is given', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-alt-'));
+    const userRoot = join(repoRoot, 'ensemble-user');
+    await mkdir(userRoot, { recursive: true });
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    vi.stubEnv('ENSEMBLE_DEFAULT_PROFILE', '');
+    const agentDir = join(repoRoot, 'alt-user-pi');
+    const projectDir = join(repoRoot, 'alt-project-pi');
+    await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+    // project 層は代替ファイルの loadProjectConfig: false で無効化される。
+    await writeFile(
+      join(repoRoot, '.ensemble', 'config.yaml'),
+      `conductor:\n  backend: cursor\n`,
+    );
+    const altConfigPath = join(repoRoot, 'config.personal.yaml');
+    await writeFile(
+      altConfigPath,
+      `config:\n  loadProjectConfig: false\nconductor:\n  backend: pi\n  model: anthropic/claude-alt\n  pi:\n    agentDir: ${agentDir}\n    projectDir: ${projectDir}\n`,
+    );
+
+    const context = await resolveConductorCommandContext({
+      repoRoot,
+      configPath: altConfigPath,
+    });
+
+    expect(context.config.conductor.backend).toBe('pi');
+    expect(context.auth.backend).toBe('pi');
+    expect(context.auth.modelId).toBe('anthropic/claude-alt');
+    expect(context.auth.pi?.pi).toMatchObject({ agentDir, projectDir });
+  });
 });

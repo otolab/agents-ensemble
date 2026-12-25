@@ -73,10 +73,15 @@ export interface DoctorCheckContext {
 
 export interface DoctorCheckCommandOptions {
   repoRoot?: string;
+  /** 読取専用の代替 ensemble config パス（user 層を置き換える）。 */
+  configPath?: string;
   request?: string | readonly string[];
   json?: boolean;
   stdout?: Writable;
-  resolveContext?: (repoRoot: string) => Promise<DoctorCheckContext>;
+  resolveContext?: (
+    repoRoot: string,
+    configPath?: string,
+  ) => Promise<DoctorCheckContext>;
   authCheck?: typeof hasConductorAuth;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
@@ -140,7 +145,7 @@ export async function runDoctorCheckCommand(
   try {
     context = await (
       options.resolveContext ?? resolveDoctorCheckContext
-    )(repoRoot);
+    )(repoRoot, options.configPath);
   } catch {
     report.error = {
       code: 'configuration_unavailable',
@@ -160,7 +165,12 @@ export async function runDoctorCheckCommand(
 
   let snapshot: DoctorConfigSnapshot | undefined;
   try {
-    snapshot = await readSettings({ repoRoot });
+    snapshot = await readSettings({
+      repoRoot,
+      ...(options.configPath !== undefined
+        ? { configPath: options.configPath }
+        : {}),
+    });
     report.checks.push({
       id: 'config.read',
       status: 'ok',
@@ -313,10 +323,14 @@ export async function runDoctorCheckCommand(
 
 async function resolveDoctorCheckContext(
   repoRoot: string,
+  configPath?: string,
 ): Promise<DoctorCheckContext> {
   // Do not load a team profile: doctor check is independent of team/session
   // resolution and uses the same backend/auth rules from merged config only.
-  const config = await loadEnsembleConfig(repoRoot, { writeStderr: () => {} });
+  const config = await loadEnsembleConfig(repoRoot, {
+    ...(configPath !== undefined ? { configPath } : {}),
+    writeStderr: () => {},
+  });
   const auth = resolveConductorAuthContext({
     repoRoot,
     config,

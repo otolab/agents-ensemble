@@ -27,7 +27,7 @@ export interface JudgeRecord {
   deferReasons: string[];
   diagnostics: string[];
   /** Review-log order, not a guarantee of causal order across concurrent writers. */
-  history: Array<{ event: string; decidedBy: string | null; judgeVerdict: string | null; elapsedMs: number | null; usageOutput: number | null; usageReasoning: number | null; requestedOutputLimit: number | null }>;
+  history: Array<{ event: string; rationale: string | null; decidedBy: string | null; judgeVerdict: string | null; elapsedMs: number | null; usageOutput: number | null; usageReasoning: number | null; requestedOutputLimit: number | null }>;
   decisionConflicts: Array<{ event: string; verdict: string }>;
   elapsedMs: number | null;
   usageOutput: number | null;
@@ -153,6 +153,7 @@ export async function readWorkerJudgeHistory(input: {
       history: group.filter((r) => defers.includes(r) || diagnosticRows.includes(r) || decisions.includes(r)).map((r) => {
         const source = object(r.decidedBy) ? r.decidedBy : {};
         return { event: r.event as string,
+          rationale: r.event === 'ensemble_model_judge.defer.model_deferred' ? string(r.rationale) : null,
           decidedBy: source.kind ? `${string(source.kind) ?? 'unknown'}${source.name ? `/${string(source.name)}` : ''}${source.via ? `/${string(source.via)}` : ''}` : null,
           judgeVerdict: source.kind === 'authorizer' && source.name === JUDGE ? string(source.verdict) : null,
           elapsedMs: numeric(r.elapsedMs), usageOutput: numeric(r.usageOutput),

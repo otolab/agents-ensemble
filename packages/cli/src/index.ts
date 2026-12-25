@@ -72,21 +72,40 @@ import {
   runPiModelsAdd,
   runPiModelsDiff,
   runPiModelsRemote,
-  runPiModelsSync,
-  type PiModelsSyncResult,
   type PiModelsSyncTarget,
 } from './pi-model-catalog-command.js';
+import { runPiModelsRemove, runPiModelsSelect, runPiModelsStoreSync } from './pi-model-management-command.js';
 import { runSecretExec, runSecretPush } from './secret-command.js';
 import { registerNotesCommand } from './notes-command.js';
+import { withEffectiveConfigPath } from './resolve-config-path.js';
 import { readSchedulingStats } from './session-scheduling-stats.js';
 
 const program = new Command();
 const cliEntrypoint = fileURLToPath(import.meta.url);
 
+// トップレベルとサブコマンドで同名の `--config` が競合しないよう、
+// オプションは現れる階層で解釈させる（位置依存）。これによりサブコマンド位置の
+// `--config`（operator-agent 系では別意味）は子の options に入り、親に寄せられない。
+program.enablePositionalOptions();
+
 program
   .name('ensemble')
   .description('Issue-based agent orchestration')
-  .version(readCliPackageVersion());
+  .version(readCliPackageVersion())
+  .option(
+    '--config <path>',
+    'Use this file instead of ~/.ensemble/config.yaml (applies to commands that read ensemble config; a subcommand --config takes precedence; ignored by operator-agent commands, whose --config has a different meaning)',
+  );
+
+/** サブコマンド位置の `--config` を優先し、なければトップレベルの値を寄せる。 */
+function topLevelConfigPath(): string | undefined {
+  return program.opts<{ config?: string }>().config;
+}
+function withTopLevelConfig<T extends { config?: string; configPath?: string }>(
+  options: T,
+): T & { configPath?: string } {
+  return withEffectiveConfigPath(options, topLevelConfigPath());
+}
 
 registerNotesCommand(program);
 
@@ -128,7 +147,7 @@ secret
 program
   .command('operator-agent')
   .description('Chat with an operator agent using a user-scoped operator profile')
-  .option('--config <path>', 'Select an operator-agent config file')
+  .option('--config <path>', 'Select an operator-agent config file (top-level --config is ignored for this command)')
   .option('--profile <name>', 'Select a profile from the chosen operator-agent config')
   .option(
     '--repo-filter <owner/repo|owner/*>',
@@ -170,7 +189,7 @@ program
   .command('operator-workspace-maintain')
   .description('Hold the workspace lock while inspecting an interrupted move')
   .requiredOption('--profile <name>', 'Operator profile name')
-  .option('--config <path>', 'Select the operator-agent config namespace')
+  .option('--config <path>', 'Select the operator-agent config namespace (top-level --config is ignored for this command)')
   .action(async (options: { profile: string; config?: string }) => {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Workspace maintenance requires an interactive TTY.');
     const { maintainOperatorWorkspace } = await import('@agents-ensemble/operator-agent');
@@ -197,7 +216,7 @@ session
   .command('scheduling-stats')
   .description('Summarize saved operator-agent scheduling events')
   .option('--profile <name>', 'Filter by operator profile')
-  .option('--config <path>', 'Select the operator-agent config namespace')
+  .option('--config <path>', 'Select the operator-agent config namespace (top-level --config is ignored for this command)')
   .option('--since <date>', 'Inclusive start time')
   .option('--until <date>', 'Exclusive end time')
   .option('--json', 'Output JSON')
@@ -664,7 +683,7 @@ program
   )
   .option(
     '--config <path>',
-    'Use this file instead of ~/.ensemble/config.yaml; project config still applies',
+    'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
   )
   .option(
     '--conductor-cwd <path>',
@@ -778,7 +797,7 @@ program
         const issueUrl = await resolveIssueUrl(issueRef, repoRoot);
         const result = await executeIssueCommand(issueUrl, {
           ...options,
-          configPath: options.config,
+          configPath: withEffectiveConfigPath(options, topLevelConfigPath()).configPath,
           initialOperatorMessage: normalizeInitialOperatorMessage(messageParts),
           defaultAcpArgs: options.defaultAcpArg,
           secretCliEntrypoint: cliEntrypoint,
@@ -849,7 +868,7 @@ program
 program
   .command('run [command-or-brief]')
   .description(
-    'Start conductor orchestration from a brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces; read their sessions with `ensemble session list --issue-url workspace://<slug>`.',
+    'Start conductor orchestration with an optional brief file (workspace mode, no GitHub Issue). Use `ensemble run list` to list workspaces; read their sessions with `ensemble session list --issue-url workspace://<slug>`.',
   )
   .argument('[message...]', 'Initial operator message words')
   .option('--repo-root <path>', 'Path to the local git clone', process.cwd())
@@ -858,12 +877,16 @@ program
     'Workspace directory for slug anchor and in-repo workers',
     process.cwd(),
   )
-  .option('--config <path>', 'Use this file instead of ~/.ensemble/config.yaml')
+  .option(
+    '--config <path>',
+    'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
+  )
   .option('--resume <agentId>', 'Resume a previous conductor agent in this workspace')
   .option('--continue', 'Resume the latest session for this workspace slug')
   .option('--name <slug>', 'Explicit workspace slug-key (default: cwd hash or anchor file)')
   .option('--worktree <mode>', 'Worker workspace: isolated or in-repo (default for new runs)')
-  .option('--profile <name>', 'Team profile name or path')
+  .option('--profile <name>', 'Team profile name or path (default: ENSEMBLE_DEFAULT_PROFILE, profile.runDefault, profile.default, then bundled default)')
+  .option('--message <text>', 'Initial operator message (also usable without a brief)')
   .option('--model <id>', 'Conductor model id')
   .option('--reasoning <level>', 'Conductor reasoning level')
   .option('--verbose', 'Show detailed harness telemetry')
@@ -900,6 +923,7 @@ program
         name?: string;
         worktree?: string;
         profile?: string;
+        message?: string;
         model?: string;
         reasoning?: string;
         verbose?: boolean;
@@ -919,11 +943,16 @@ program
           console.log(formatRunWorkspaceListText(result));
           return;
         }
+        const positionalMessage = normalizeInitialOperatorMessage(messageParts);
+        const optionMessage = normalizeInitialOperatorMessage(options.message);
+        if (positionalMessage && optionMessage) {
+          throw new Error('Cannot use --message together with a positional operator message; provide only one.');
+        }
         const result = await executeRunCommand({
           ...options,
-          configPath: options.config,
+          configPath: withEffectiveConfigPath(options, topLevelConfigPath()).configPath,
           briefPath: commandOrBrief,
-          initialOperatorMessage: normalizeInitialOperatorMessage(messageParts),
+          initialOperatorMessage: optionMessage ?? positionalMessage,
           defaultAcpArgs: options.defaultAcpArg,
           secretCliEntrypoint: cliEntrypoint,
         });
@@ -976,6 +1005,10 @@ function addConductorCommandOptions(
   }
   return configured
     .option(
+      '--config <path>',
+      'Use this file instead of the standard ~/.ensemble/config.yaml; project config applies only when this file sets config.loadProjectConfig. Takes precedence over the top-level --config',
+    )
+    .option(
       '--model-id <id>',
       catalog ? 'Pi model id (does not select the catalog provider)' : 'Pi model id used to infer the provider',
     );
@@ -989,9 +1022,16 @@ program
     'Repository root used to resolve project configuration',
     process.cwd(),
   )
-  .action(async (options: { repoRoot: string }) => {
+  .option(
+    '--config <path>',
+    'Read an alternative ensemble config for resolution only; setup still writes to the standard user config. Takes precedence over the top-level --config',
+  )
+  .action(async (options: { repoRoot: string; config?: string }) => {
     try {
-      await runSetupCommand({ repoRoot: resolve(options.repoRoot) });
+      await runSetupCommand({
+        repoRoot: resolve(options.repoRoot),
+        configPath: withTopLevelConfig(options).configPath,
+      });
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
       process.exit(1);
@@ -1012,11 +1052,16 @@ const doctor = program
     '--project',
     'Allow approved changes to be written to this project config',
   )
-  .action(async (options: { repoRoot: string; project?: boolean }) => {
+  .option(
+    '--config <path>',
+    'Read an alternative ensemble config for resolution only; doctor still writes to the standard user config (or the project config with --project). Takes precedence over the top-level --config',
+  )
+  .action(async (options: { repoRoot: string; project?: boolean; config?: string }) => {
     try {
       await runDoctorCommand({
         repoRoot: resolve(options.repoRoot),
         project: options.project,
+        configPath: withTopLevelConfig(options).configPath,
       });
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
@@ -1039,10 +1084,14 @@ const doctorCheck = doctor
     'Repository root used to resolve project configuration',
     process.cwd(),
   )
+  .option(
+    '--config <path>',
+    'Read an alternative ensemble config instead of the standard user config; project config applies only when this file sets config.loadProjectConfig. Takes precedence over `doctor --config` and the top-level --config',
+  )
   .action(
     async (
       request: string[],
-      options: { json?: boolean; repoRoot: string },
+      options: { json?: boolean; repoRoot: string; config?: string },
       command: Command,
     ) => {
       try {
@@ -1052,10 +1101,17 @@ const doctorCheck = doctor
         const repoRoot = parent?.getOptionValueSource('repoRoot') === 'cli'
           ? parent.opts<{ repoRoot: string }>().repoRoot
           : options.repoRoot;
+        const parentConfig =
+          parent?.getOptionValueSource('config') === 'cli'
+            ? parent.opts<{ config?: string }>().config
+            : undefined;
+        const configPath =
+          options.config ?? parentConfig ?? topLevelConfigPath();
         const report = await runDoctorCheckCommand({
           request,
           json: options.json,
           repoRoot: resolve(repoRoot),
+          configPath,
         });
         process.exitCode = report.exitCode;
       } catch {
@@ -1083,7 +1139,7 @@ addConductorCommandOptions(auth.command('login'))
   )
   .action(async (options: ConductorCommandOptions) => {
     try {
-      const result = await runConductorLogin(options);
+      const result = await runConductorLogin(withTopLevelConfig(options));
       if ('method' in result) {
         console.log(
           `Pi: logged in provider ${result.provider} (${result.method}); stored in ${result.authPath}`,
@@ -1103,7 +1159,7 @@ addConductorCommandOptions(auth.command('logout'))
   .description('Clear stored credentials for the configured conductor backend')
   .action(async (options: ConductorCommandOptions) => {
     try {
-      const result = await runConductorLogout(options);
+      const result = await runConductorLogout(withTopLevelConfig(options));
       if (result && 'backend' in result && result.backend === 'pi') {
         console.log(`Pi: provider ${result.provider} logged out`);
         return;
@@ -1141,7 +1197,7 @@ addConductorCommandOptions(auth.command('set-command'), false, true)
           ].join('\n'),
         );
         const result = await runConductorSetCommand({
-          ...options,
+          ...withTopLevelConfig(options),
           command,
         });
         console.log(
@@ -1168,7 +1224,7 @@ addConductorCommandOptions(auth.command('clear-command'), false, true)
       },
     ) => {
       try {
-        const result = await runConductorClearCommand(options);
+        const result = await runConductorClearCommand(withTopLevelConfig(options));
         if (result.cleared) {
           console.log(
             `Pi: command credential cleared for ${result.provider} (${result.target}); settings: ${escapeTerminalControlCharacters(result.settingsPath)}`,
@@ -1189,7 +1245,7 @@ addConductorCommandOptions(auth.command('status'))
   .description('Show non-secret authentication status for the configured backend')
   .action(async (options: ConductorCommandOptions) => {
     try {
-      const status = await runConductorAuthStatus(options);
+      const status = await runConductorAuthStatus(withTopLevelConfig(options));
       if ('providers' in status) {
         console.log(`Pi auth file: ${status.authPath}`);
         if (status.providers.length === 0) {
@@ -1242,7 +1298,7 @@ addConductorCommandOptions(models.command('list'))
   .option('--json', 'Output JSON')
   .action(async (options: ConductorCommandOptions & { json?: boolean }) => {
     try {
-      const context = await resolveConductorCommandContext(options);
+      const context = await resolveConductorCommandContext(withTopLevelConfig(options));
       const catalog = await listConductorModels({
         ...context.auth,
         ...(options.provider ? { provider: options.provider } : {}),
@@ -1269,6 +1325,10 @@ models
     process.cwd(),
   )
   .option('--profile <name>', 'Team profile used to resolve conductor.backend')
+  .option(
+    '--config <path>',
+    'Use this file instead of the standard ~/.ensemble/config.yaml. Takes precedence over the top-level --config',
+  )
   .option('--provider <id>', 'Pi provider ID to use for an unqualified model ID')
   .option('--json', 'Output JSON')
   .action(
@@ -1277,12 +1337,13 @@ models
       options: {
         repoRoot: string;
         profile?: string;
+        config?: string;
         provider?: string;
         json?: boolean;
       },
     ) => {
       try {
-        const context = await resolveConductorCommandContext(options);
+        const context = await resolveConductorCommandContext(withTopLevelConfig(options));
         if (context.auth.backend !== 'pi' || !context.auth.pi) {
           throw new Error(
             '`ensemble models show` requires the Pi backend; the configured backend is ' +
@@ -1331,7 +1392,7 @@ addConductorCommandOptions(models.command('remote'), true)
   .option('--json', 'Output JSON')
   .action(async (options: ConductorCommandOptions & { json?: boolean }) => {
     try {
-      const result = await runPiModelsRemote(options);
+      const result = await runPiModelsRemote(withTopLevelConfig(options));
       console.log(options.json ? JSON.stringify(result, null, 2) : result.ids.join('\n'));
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
@@ -1344,7 +1405,7 @@ addConductorCommandOptions(models.command('diff'), true)
   .option('--json', 'Output JSON')
   .action(async (options: ConductorCommandOptions & { json?: boolean }) => {
     try {
-      const result = await runPiModelsDiff(options);
+      const result = await runPiModelsDiff(withTopLevelConfig(options));
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
         return;
@@ -1364,8 +1425,8 @@ addConductorCommandOptions(models.command('add'), true)
   .description('Add explicitly selected remote Pi model IDs to models.json')
   .argument('<id...>', 'Remote model IDs to add')
   .addOption(
-    new Option('--target <layer>', 'models.json layer to update (default: user)')
-      .choices(['project', 'user']),
+    new Option('--target <layer>', 'models.json layer to update (user only)')
+      .choices(['user']),
   )
   .option(
     '--refresh-metadata',
@@ -1382,7 +1443,7 @@ addConductorCommandOptions(models.command('add'), true)
       },
     ) => {
       try {
-        const result = await runPiModelsAdd(options, ids);
+        const result = await runPiModelsAdd(withTopLevelConfig(options), ids);
         for (const warning of result.metadataWarnings ?? []) {
           console.error(`Warning: ${warning}`);
         }
@@ -1419,87 +1480,54 @@ addConductorCommandOptions(models.command('add'), true)
     },
   );
 
-addConductorCommandOptions(models.command('sync'), true)
-  .description('Deprecated: use models diff and models add instead')
-  .addOption(
-    new Option('--target <layer>', 'models.json layer to update when adding IDs (default: user)')
-      .choices(['project', 'user']),
-  )
-  .option(
-    '--add <id>',
-    'Add an API model ID to the selected models.json (repeatable)',
-    (id: string, previous: string[] = []) => [...previous, id],
-    [],
-  )
-  .option('--json', 'Output JSON')
-  .action(
-    async (
-      options: ConductorCommandOptions & {
-        target?: PiModelsSyncTarget;
-        add?: string[];
-        json?: boolean;
-      },
-    ) => {
-      console.error('Warning: models sync is deprecated; use models diff and models add instead.');
-      try {
-        const result = await runPiModelsSync(options);
-        for (const warning of result.metadataWarnings ?? []) {
-          console.error(`Warning: ${warning}`);
-        }
-        if (options.json) {
-          console.log(formatPiModelsSyncJson(result));
-          return;
-        }
-        console.log(formatPiModelsSyncText(result));
-      } catch (error) {
-        console.error(error instanceof Error ? error.message : error);
-        process.exit(1);
-      }
-    },
-  );
+addConductorCommandOptions(models.command('select'))
+  .description('Select a default Pi model in user settings')
+  .argument('<provider/model>', 'Provider and model ID (model may contain slashes)')
+  .action(async (model: string, options: ConductorCommandOptions) => {
+    try {
+      const result = await runPiModelsSelect(withTopLevelConfig(options), model);
+      console.log(`Selected ${model} in ${result.path}. Project settings may take precedence.`);
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
 
-function formatPiModelsSyncText(result: PiModelsSyncResult): string {
-  const lines = [`Pi provider: ${result.provider}`];
-  appendModelGroup(
-    lines,
-    'API only',
-    result.apiOnly.map((model) => model.id),
-  );
-  appendModelGroup(lines, 'JSON only', result.jsonOnly);
-  appendModelGroup(lines, 'Both', result.shared);
-  if (result.added.length > 0) {
-    lines.push(`Added to ${result.targetPath}:`);
-    lines.push(...result.added.map((id) => `  ${id}`));
-  }
-  if (result.skipped.length > 0) {
-    lines.push('Already present; preserved:');
-    lines.push(...result.skipped.map((id) => `  ${id}`));
-  }
-  return lines.join('\n');
-}
+addConductorCommandOptions(models.command('remove'), true, true)
+  .description('Remove an individual model from user models.json')
+  .argument('<model-id>', 'Model ID')
+  .action(async (modelId: string, options: ConductorCommandOptions) => {
+    try {
+      const result = await runPiModelsRemove(withTopLevelConfig(options), modelId);
+      console.log(`Removed ${modelId} from ${result.path}.`);
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
+
+models.command('sync')
+  .description('Refresh the user Pi store; may access the network and check or update authentication')
+  .option('--repo-root <path>', 'Repository root used for config and Pi project resources', process.cwd())
+  .option('--profile <name>', 'Team profile used to resolve conductor.backend')
+  .option(
+    '--config <path>',
+    'Use this file instead of the standard ~/.ensemble/config.yaml. Takes precedence over the top-level --config',
+  )
+  .option('--provider <id>', 'Refresh only this provider (default: all providers)')
+  .option('--json', 'Output JSON')
+  .action(async (options: ConductorCommandOptions & { json?: boolean }) => {
+    try {
+      const result = await runPiModelsStoreSync(withTopLevelConfig(options));
+      if (options.json) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(`Pi store: ${result.path}; cached providers: ${result.providers.length}, models: ${result.modelCount}${result.modelCount ? '' : ' (empty)'}, changed providers: ${result.refreshed.length}`);
+        if (!result.network) console.log('Network refresh was disabled by Pi offline mode.');
+        if (result.errors.length) console.error(`Failed providers: ${result.errors.join(', ')}`);
+        if (result.runtimeError) console.error('Pi reported a configuration or availability error.');
+        if (result.aborted) console.error('Refresh was aborted.');
+      }
+      if (result.errors.length || result.runtimeError || result.aborted) process.exitCode = 1;
+    } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  });
 
 function appendModelGroup(lines: string[], label: string, ids: string[]): void {
   lines.push(`${label} (${ids.length}):`);
   lines.push(...(ids.length > 0 ? ids.map((id) => `  ${id}`) : ['  （なし）']));
-}
-
-function formatPiModelsSyncJson(result: PiModelsSyncResult): string {
-  return JSON.stringify(
-    {
-      provider: result.provider,
-      apiOnly: result.apiOnly,
-      jsonOnly: result.jsonOnly,
-      shared: result.shared,
-      added: result.added,
-      skipped: result.skipped,
-      ...(result.metadataWarnings
-        ? { metadataWarnings: result.metadataWarnings }
-        : {}),
-      ...(result.targetPath ? { targetPath: result.targetPath } : {}),
-    },
-    null,
-    2,
-  );
 }
 
 const profiles = program.command('profiles').description('Team profile catalog');

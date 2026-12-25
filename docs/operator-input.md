@@ -72,7 +72,7 @@ type OperatorInputBinding = (
 
 `--continue` した SessionResumeStore に `cursorBootstrapComplete` がなければ、状態は `unknown` です。旧版は bootstrap の成否にかかわらず `cursorBootstrapRunId` を記録し得たため、run ID から完了を推定しません。対話 TTY では `/recovery bootstrap` で状況を確認し、`/recovery bootstrap assume-complete` または `/recovery bootstrap assume-incomplete` を選びます。判断が保存されるまでは queue の dispatch を止めます。
 
-`assume-complete` は compiled prompt を追加送信しない選択です。provider session に必要な文脈がない可能性は残ります。`assume-incomplete` は次に選ばれた新しい event に prompt を添える選択です。どちらも失敗した operator input を再送しません。非 TTY では判断できないため、backend resume 前に案内付きで停止します。保存済みの選択と再開時の prompt 挙動は [conductor send の recovery 契約](conductor-auth-reconnect.md#初回-prompt-と-operator-input-の分離) を参照してください。
+`assume-complete` は initialPrompt を追加送信しない選択です。provider session に必要な文脈がない可能性は残ります。`assume-incomplete` は次に選ばれた新しい event に initialPrompt 全体（役割 prompt と Issue 資料）を添える選択です。どちらも失敗した operator input を再送しません。非 TTY では判断できないため、backend resume 前に案内付きで停止します。保存済みの選択と再開時の prompt 挙動は [conductor send の recovery 契約](conductor-auth-reconnect.md#初回-prompt-と-operator-input-の分離) を参照してください。
 
 ### オペレータメッセージの配信モード
 
@@ -119,6 +119,8 @@ ensemble issue https://github.com/org/repo/issues/42 "まずテストから始�
 
 非 TTY の単発注入は追加入力を提供しないため、終了契約も通常の TTY 入力と異なります。初回メッセージを処理した conductor の `error` は再入力を待たずにエラー終了し、SDK の `cancelled` も terminal status（`stopReason: cancelled`）として終了します。`ask_human` による未回答 open question、または未解決の permission が残った場合も、回答を待つ post-loop へは移らず、その時点でセッションを終了します。dispatch hold 中にこれらの停止条件へ到達した場合も release を待ちません。未回答 question は終了結果と canonical slug 配下の Open Question YAML / SessionResumeStore に保存します。未解決 permission は終了処理で拒否されます。TTY の初回メッセージはこの単発終了契約を使わず、post-loop 待機中に追加入力で処理できます。
 
+`ensemble run` では `ensemble run brief.md 指示` のほか、brief を省略して `ensemble run --message "指示"` と指定できます。`--message` は brief と併用できますが、非空の位置 message と同時には指定できません。brief を省略した新規 run は `(empty)` を placeholder とし、作業を推測せずオペレータの指示を待ちます。通常の TTY は入力を待ちますが、非 TTY や `--no-wait` の終了条件は変わりません。
+
 CLI メッセージと `ENSEMBLE_OPERATOR_MESSAGE` は同時に指定できません。両方が trim 後に空でない場合は、セッション開始前にエラーになります。これは優先順位ではなく併用禁止です。`--continue` または `--resume` で CLI メッセージを指定した場合は注入せず、stderr に 1 行の警告を出します。`ENSEMBLE_OPERATOR_MESSAGE` は従来どおりそのセッションの binding で解決されます。
 
 `--continue` / `--resume` では、Issue URL と canonical GitHub slug を使って SessionResumeStore を選び、保存時の `repoRoot` と現在 clone が違っても現在 clone の backend・config・workspace で復元を試みます。root / config digest の差だけでは拒否せず、保存時の cwd や状態を現在の環境で再現できない場合は具体的な警告を出します。Store に commit SHA は記録されないため、保存時 clone / worktree にだけある commit や未コミット変更は照合・復元できません。現在 clone に Issue worktree がなければ警告して安全な branch/base から再生成を試みます。既存 directory・worktree・branch は変更せず、安全な復旧先がなければ理由を示して失敗します。conductor backend の resume が失敗した場合は session 起動も失敗します。worker の ACP restore failure も通知し、古い prompt や tool call を自動再送しません。
@@ -135,7 +137,7 @@ TTY では各 `agent.send` の開始時に `[harness] operator: 処理中` を�
 
 Pi backend では operator-agent 自身の compaction の開始理由と、成功・失敗・中断を活動ログに表示します。要約の準備段階では理由・対象メッセージ数・`estimateTokens` による入力 token 数の推定合計・`tokensBefore`・`isSplitTurn` を表示します。成功時はこのプロセスでの成功回数と圧縮前 token 数に加え、Pi が公開する usage（input / output / total、および取得できる reasoning / cache 項目）と `estimatedTokensAfter`（圧縮後の推定 token 数）を表示します。resume 時も成功回数は 0 から数えます。
 
-失敗時は、先行する入力診断に加えて compaction の理由と既存の `errorMessage` を確認できます。ただし Pi 1.6.1 の共通 API は失敗した要約の usage と `stopReason` を公開しないため、これらは記録・表示されません。provider 固有の応答解析も行いません。ログは観測専用で、compaction の判断や処理は変えません。表示は入力や report の保留・配送を止めません。
+失敗時は、先行する入力診断に加えて compaction の理由と既存の `errorMessage` を確認できます。ただし Pi 1.11.0 の共通 API は失敗した要約の usage と `stopReason` を公開しないため、これらは記録・表示されません。provider 固有の応答解析も行いません。ログは観測専用で、compaction の判断や処理は変えません。表示は入力や report の保留・配送を止めません。
 
 Cursor backend は compaction を観測できないため表示しません。表示がないことは compaction が起きていないことを意味しません。watch 対象の Issue session の compaction は表示対象外です。
 
@@ -199,7 +201,7 @@ question がないときの pane / stream の Operator input は、通常時・p
 
 conductor の状態行は通知を受けて処理中・tool 実行・Pi の compaction / retry と経過秒数を表示します。compaction / retry の失敗は活動ログにも残ります。Pi compaction が3回続けて失敗すると、活動ログに `[harness]` 警告を1度表示します。成功または中断で連続失敗の状態を解除し、その後あらためて3回続けて失敗した場合は再度警告します。状態は通知に基づいて更新します。進行中の provider retry、summarization retry、compaction の順で優先表示し、重なった状態から復帰しても元の開始時刻から経過時間を数えます。失敗後も別の処理が進行中ならその状態を表示し、進行中の処理がなくなると直近の失敗を表示します。send 終了時には待機中に戻ります。
 
-Workers ペインの conductor と各 worker 行の右端には、実測 token の累計を `in 12.3k / out 4.5k` のように表示します。conductor は SDK、worker は ACP が報告した完了ラウンド（init を含む）が対象で、推定値は含めません。`in` は `inputTokens` と、報告された `cacheReadTokens` / `cacheWriteTokens` の和、`out` は `outputTokens` です。reasoning や cache の内訳は表示しません。この和は backend ごとの重複を取り除かないため、常に重複のない読み込み総量とは限りません。実測の報告がなければ欄を出さず、報告されたゼロは `0` と表示します。未報告の cache 項目は和に含めず、必要な値の欠落や不正値などで in / out のいずれかを累計できない場合は、token 欄全体を表示しません。端末幅が足りなければ右側を優先して左側を省略し、さらに狭いときは右側も省略します。行は折り返しません。表示は現在の実行開始後の記録分に限り、resume 前の履歴や失敗などで未記録の消費は含みません。報告が部分的な場合もあり、実際の全消費量は保証されません。値の意味と制約は [token-usage-semantics.md](token-usage-semantics.md) を参照してください。
+Workers ペインの conductor と各 worker 行の右端には、実測 token の累計を `in 12.3k / out 4.5k` のように表示します。conductor は SDK、worker は ACP が報告した完了ラウンド（init を含む）が対象で、推定値は含めません。`in` は `inputTokens` と、報告された `cacheReadTokens` / `cacheWriteTokens` の和、`out` は `outputTokens` です。reasoning や cache の内訳は表示しません。この和は backend ごとの重複を取り除かないため、常に重複のない読み込み総量とは限りません。実測の報告がなければ欄を出さず、報告されたゼロは `0` と表示します。token 内訳と単価がそろう場合は、その末尾にコストも表示します。推定コストは `~$1.23` のように `~` を付け、取得できた実課金は `$1.23` と区別して表示します。推定は round 確定時点で固定され、単価の揃わないモデルや内訳の欠ける round には金額を出しません（0 円とも表示しません）。端末幅が足りない場合は、token 表示より先にコスト表示を落とします。未報告の cache 項目は和に含めず、必要な値の欠落や不正値などで in / out のいずれかを累計できない場合は、token 欄全体を表示しません。端末幅が足りなければ右側を優先して左側を省略し、さらに狭いときは右側も省略します。行は折り返しません。表示は現在の実行開始後の記録分に限り、resume 前の履歴や失敗などで未記録の消費は含みません。報告が部分的な場合もあり、実際の全消費量は保証されません。値の意味と制約は [token-usage-semantics.md](token-usage-semantics.md) を参照してください。
 
 Workers ペインの高さは内容駆動です。conductor と登録 worker の各状態行、または worker 未登録時の待機表示に合わせて高さを取り、端末内では Open questions・Operator input と Orchestration の最低高さを保てる範囲が上限になります。短い端末や worker 数が多い場合、枠に収まらない状態行はクリップされます。Workers ペイン内のスクロールは行いません。
 
@@ -373,7 +375,7 @@ operator-agent の watch report は user input とは別に扱います。send �
 
 ### `/recovery` — 失敗した operator input の確認
 
-send が完了を確認できなかったとき、失敗した batch を通常 dispatch queue に戻しません。対話 TTY の場合は、実際に dispatch された batch に含まれる operator-authored input だけを process-local inbox に保持します。Issue の初回 `initialPrompt`（Cursor の compiled system prompt / Pi の kickoff）、worker result、permission raw payload、GitHub update、raw error、formatted prompt 全体は保存しません。初回 CLI / environment message は独立した `operator.message` なので、dispatch された場合だけ通常入力として対象になります。
+send が完了を確認できなかったとき、失敗した batch を通常 dispatch queue に戻しません。対話 TTY の場合は、実際に dispatch された batch に含まれる operator-authored input だけを process-local inbox に保持します。Issue の初回 `initialPrompt`（Cursor は役割 prompt と Issue 資料、Pi は Issue 資料と kickoff）、worker result、permission raw payload、GitHub update、raw error、formatted prompt 全体は保存しません。初回 CLI / environment message は独立した `operator.message` なので、dispatch された場合だけ通常入力として対象になります。
 
 TTY operator input binding で次を実行します。
 
@@ -402,6 +404,16 @@ inbox は最大4件・failure から30分・合計4 MiB、1 dispatch あたり�
 recovery snapshot 本文を新しい SessionLogEvent、終了 summary、SessionResumeStore、UDS response、conductor-facing report に複製しません。既存の `operator.input` / `operator.dispatched` / `worker.round` の経路は従来契約どおり残ります。ここでいう「新たな複製をしない」は既存の operator 入力記録や worker 結果まで消す意味ではありません。`conductor.recovery.report` の型は互換性のため残しますが、組み込み recovery workflow では生成せず、operator 向け local warning に置き換えます。
 
 `/close`、`/exit`、Ctrl+C、crash で process が終わると snapshot と未送信 queue は失われます。`--continue` / `--resume` で復元・自動 replay しません。operator は worker / worktree の現在状態と実行済み副作用を確認し、必要なら確認できた未完了分だけを新しい入力として渡してください。`toolCallStarted: false` は副作用がなかった証拠ではありません。
+
+### 初回 Issue 資料の確認と復旧
+
+新規 Pi Issue session の初回送信前に中断した場合、または初回 send が backend 未実行 (`not-invoked`) と明示された場合、Issue 資料は会話に入っていません。SessionResumeStore が残っていても通常 resume は初回 send を省略し、自動補充しません。送信開始後の provider 失敗は異なり、資料を含む user 入力が保存されている場合があります。保存の有無は provider の受理・処理や外部副作用の有無の証明ではありません。
+
+1. 停止した session の ID を `ensemble session list --issue-url <Issue URL>` で確認し、`ensemble session messages <conductorAgentId> --issue-url <Issue URL> --order asc` で初回 user 入力の `# Issue 資料（起動時）` を探します。これは完了した応答との組の quick peek なので、送信途中の入力や古い履歴を表示しない場合があります。見つからなくても未送信とは断定できません。Pi の `ensemble session work-units <conductorAgentId> --issue-url <Issue URL>` で範囲を確認し、表示された開始 ID を `ensemble session transcript <conductorAgentId> --issue-url <Issue URL> --work-unit <開始ID> --all-pages --json` に渡すと active branch の原文を確認できます。範囲を特定できない場合は `ensemble session export <conductorAgentId> --issue-url <Issue URL> --output ./recovery-bundle` で保存 transcript を保全し、manifest と branch を確認してください。raw 会話と bundle には秘密情報が含まれ得ます。読取不能・対象不明は「存在しない」証明ではありません。詳細は [保存済み session の閲覧](cli/README.md#保存済み-session-の閲覧) を参照してください。
+2. worker / worktree、Issue / PR と外部副作用を確認します。資料がないと確認でき、同じ session が resume できるなら `ensemble issue <Issue URL> --resume <conductorAgentId>` で再開し、TTY の通常入力で例えば「Issue の本文と全コメントを取得して重要条件と現在の状態を確認してから続けてください。取得できなければ停止して報告してください」と明示します。必要な本文・コメントを operator が確認して入力することもできます。resume 時の CLI メッセージ引数は注入されないため、再開後に入力してください。
+3. transcript が存在せず Pi の resume が失敗する場合があります（新規 session で会話が一度も始まらなかった場合など）。履歴や状態を保全し、実行済み副作用を確認した上で、継続せず `ensemble issue <Issue URL>` で新規 session を始めてください。旧会話は引き継がれません。履歴を確認できないときも無条件に再送せず、状況を調べてから必要な文脈を与えます。
+
+Cursor の `incomplete` bootstrap は次の event に役割と資料を添える既存例外であり、先行 send の受理が不明なら重複し得ます。判断手順は [初回 prompt と operator input の分離](conductor-auth-reconnect.md#初回-prompt-と-operator-input-の分離) を参照してください。
 
 ### `/close` — worktree を残してセッションを閉じる
 

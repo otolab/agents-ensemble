@@ -4,6 +4,8 @@ import type { BuiltinAcpPresetId } from '../acp/resolve-acp-spawn.js';
 export interface EnsembleProfileConfig {
   /** `--profile` 未指定時の team profile 参照（名前またはパス）。 */
   default?: string;
+  /** `ensemble run` 用の既定 team profile 参照。 */
+  runDefault?: string;
 }
 
 export interface EnsembleConfigControlConfig {
@@ -21,9 +23,23 @@ export type AcpModelTag = BuiltinAcpModelTag | (string & {});
 
 export type AcpPiRuntime = 'byo' | 'builtin';
 
+// reasoning の許容値は pi/model-judge/judge.ts の JUDGE_REASONING_LEVELS が正本。
+export type AcpPiAutoReviewReasoning =
+  | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface EnsembleAcpPiAutoReviewConfig {
+  provider?: string;
+  model?: string;
+  timeoutMs?: number;
+  maxTokens?: number;
+  reasoning?: AcpPiAutoReviewReasoning;
+}
+
 export interface EnsembleAcpPiConfig {
   /** `pi` worker の実行・保存先。既定は既存の BYO runtime。 */
   runtime?: AcpPiRuntime;
+  /** builtin Pi worker の model judge 設定。user層固定（project層は無視）。 */
+  autoReview?: EnsembleAcpPiAutoReviewConfig;
 }
 
 export const DEFAULT_TOOL_RESULT_TRUNCATE_TOKENS = 2_000;
@@ -90,6 +106,8 @@ export interface EnsembleConductorConfig {
   verbose?: boolean;
   /** conductor が使用する MCP server 名。 */
   mcp?: { servers: string[] };
+  /** Pi provider requests の追加ヘッダー。Cursor は検証後に無視する。 */
+  connection?: { headers?: Record<string, string> };
   /** Pi resource root のパス上書き（Pi の設定スキーマではない）。 */
   pi?: EnsembleConductorPiConfig;
 }

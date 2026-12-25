@@ -1,3 +1,4 @@
+import { validateHeaderName, validateHeaderValue } from 'node:http';
 import {
   isBuiltinAcpPresetId,
   type BuiltinAcpPresetId,
@@ -9,6 +10,7 @@ import type {
   AcpModelCatalogLayerEntry,
   AcpModelTag,
   EnsembleAcpPiConfig,
+  EnsembleAcpPiAutoReviewConfig,
   EnsembleConfigControlConfig,
   EnsembleConductorConfig,
   EnsembleConfig,
@@ -78,7 +80,11 @@ function parseProfileConfig(raw: unknown): EnsembleProfileConfig | undefined {
     return undefined;
   }
   const defaultProfile = readString(obj.default);
-  return defaultProfile ? { default: defaultProfile } : {};
+  const runDefault = readString(obj.runDefault);
+  return {
+    ...(defaultProfile ? { default: defaultProfile } : {}),
+    ...(runDefault ? { runDefault } : {}),
+  };
 }
 
 function parseConfigControlConfig(
@@ -105,6 +111,7 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
   const backend = parseConductorBackend(obj.backend);
   const verbose = readBoolean(obj.verbose);
   const pi = parseConductorPiConfig(obj.pi);
+  const connection = parseConductorConnection(obj.connection);
   let mcp: { servers: string[] } | undefined;
   if (obj.mcp !== undefined) {
     const rawMcp = readObject(obj.mcp);
@@ -119,6 +126,7 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
     backend === undefined &&
     verbose === undefined &&
     pi === undefined &&
+    connection === undefined &&
     mcp === undefined
   ) {
     return undefined;
@@ -129,8 +137,32 @@ function parseConductorConfig(raw: unknown): EnsembleConductorConfig | undefined
     ...(backend !== undefined ? { backend } : {}),
     ...(verbose !== undefined ? { verbose } : {}),
     ...(pi !== undefined ? { pi } : {}),
+    ...(connection !== undefined ? { connection } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
   } as EnsembleConductorConfig;
+}
+
+function parseConductorConnection(raw: unknown): EnsembleConductorConfig['connection'] {
+  if (raw === undefined) return undefined;
+  const connection = readObject(raw);
+  if (!connection) throw new Error('conductor.connection must be an object');
+  if (connection.headers === undefined) return {};
+  const source = readObject(connection.headers);
+  if (!source) throw new Error('conductor.connection.headers must be a string map');
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (typeof value !== 'string') throw new Error('conductor.connection.headers values must be strings');
+    try {
+      validateHeaderName(name);
+      validateHeaderValue(name, value);
+    } catch {
+      throw new Error('conductor.connection.headers contains an invalid HTTP header');
+    }
+    const normalized = name.toLowerCase();
+    if (Object.hasOwn(headers, normalized)) throw new Error('conductor.connection.headers contains duplicate header names');
+    setRecordEntry(headers, normalized, value);
+  }
+  return { headers };
 }
 
 function parseConductorPiConfig(raw: unknown): EnsembleConductorPiConfig | undefined {
@@ -298,6 +330,28 @@ function parseAcpTags(
   return Object.keys(tags).length > 0 ? tags : undefined;
 }
 
+function parseAutoReview(raw: unknown): EnsembleAcpPiAutoReviewConfig | undefined {
+  const obj = readObject(raw);
+  // オブジェクトでない autoReview も「存在するが不正」として空オブジェクトで残す。
+  if (!obj) return {};
+  // 不正値は throw しない。警告＋defer は load / judge 側で扱うため、
+  // 型の取れる項目だけを素通しで残す（検証は pi judge の規則で後段に行う）。
+  const provider = readString(obj.provider);
+  const model = readString(obj.model);
+  const timeoutMs = readNumber(obj.timeoutMs);
+  const maxTokens = readNumber(obj.maxTokens);
+  const reasoning = readString(obj.reasoning);
+  return {
+    // 型が合わない項目も「存在するが不正」として残す。落とすと未設定と区別できず、
+    // 既存 config.json へフォールバックしてしまうため、生値をそのまま保持する。
+    ...(obj.provider !== undefined ? { provider: (provider ?? obj.provider) as never } : {}),
+    ...(obj.model !== undefined ? { model: (model ?? obj.model) as never } : {}),
+    ...(obj.timeoutMs !== undefined ? { timeoutMs: (timeoutMs ?? obj.timeoutMs) as never } : {}),
+    ...(obj.maxTokens !== undefined ? { maxTokens: (maxTokens ?? obj.maxTokens) as never } : {}),
+    ...(obj.reasoning !== undefined ? { reasoning: (reasoning ?? obj.reasoning) as never } : {}),
+  };
+}
+
 function parseAcpPiConfig(raw: unknown): EnsembleAcpPiConfig | undefined {
   const obj = readObject(raw);
   if (!obj) return undefined;
@@ -310,10 +364,16 @@ function parseAcpPiConfig(raw: unknown): EnsembleAcpPiConfig | undefined {
   ) {
     throw new Error('acp.pi.runtime must be "byo" or "builtin"');
   }
+  const autoReview =
+    obj.autoReview !== undefined ? parseAutoReview(obj.autoReview) : undefined;
 
   // Keep an explicit `byo` while merging layers so it can override a lower
   // layer's `builtin`. loadEnsembleConfig removes the default after merging.
-  return runtime === 'byo' || runtime === 'builtin' ? { runtime } : undefined;
+  if (runtime !== 'byo' && runtime !== 'builtin' && autoReview === undefined) return undefined;
+  return {
+    ...(runtime === 'byo' || runtime === 'builtin' ? { runtime } : {}),
+    ...(autoReview !== undefined ? { autoReview } : {}),
+  };
 }
 
 function parseAcpConfig(raw: unknown): EnsembleConfigLayer['acp'] {

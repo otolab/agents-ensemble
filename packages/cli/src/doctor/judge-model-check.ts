@@ -5,6 +5,7 @@ import {
   PiResourceFormatError,
   hasBuiltinPiChatModel,
   parseJudgeConfiguration,
+  validateJudgeConfigurationValue,
   readPiModelsFile,
   resolveConductorPiResourcePaths,
   resolveDefaultAcpSpawn,
@@ -38,19 +39,34 @@ export async function checkJudgeModel(input: { repoRoot: string; config: Ensembl
   const pi = resolveConductorPiResourcePaths({ repoRoot: input.repoRoot, config: input.config, env });
   const root = resolvePiResourceRoots({ cwd: input.repoRoot, pi, env }).agentDir;
   const details: JudgeModelDetails = { selection, root: displayModelReference(root) };
-  const path = join(root, 'extensions', 'ensemble-model-judge', 'config.json');
-  let source: string;
-  try {
-    const size = (await stat(path)).size;
-    if (size > JUDGE_CONFIG_MAX_BYTES) return invalid(details);
-    source = await readFile(path, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { status: 'skipped', summary: `model judge 設定が未作成です（root: ${details.root}）。起動時に空の bundled 既定が作成されます。使用可否は未確認。`, details: { ...details, reason: 'not_configured' } };
+  const autoReview = input.config.acp.pi?.autoReview;
+  let parsed: ReturnType<typeof parseJudgeConfiguration>;
+  if (autoReview !== undefined) {
+    parsed = validateJudgeConfigurationValue(autoReview);
+    if (!parsed) {
+      return {
+        status: 'fail',
+        summary: `model judge 設定が不正です（acp.pi.autoReview、root: ${details.root}）。使用時は判断が defer されます。authorizer の選択は未確認。`,
+        action: 'user の ensemble config の acp.pi.autoReview の provider、model、timeoutMs、maxTokens、reasoning を確認してください。',
+        details: { ...details, reason: 'invalid_configuration' },
+      };
     }
-    return { status: 'skipped', summary: 'model judge 設定を読み取れないため未確認です。', details: { ...details, reason: 'insufficient_information' } };
+  } else {
+    const path = join(root, 'extensions', 'ensemble-model-judge', 'config.json');
+    let source: string;
+    try {
+      const size = (await stat(path)).size;
+      if (size > JUDGE_CONFIG_MAX_BYTES) return invalid(details);
+      source = await readFile(path, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { status: 'skipped', summary: `model judge 設定が未作成です（root: ${details.root}）。起動時に空の bundled 既定が作成されます。使用可否は未確認。`, details: { ...details, reason: 'not_configured' } };
+      }
+      return { status: 'skipped', summary: 'model judge 設定を読み取れないため未確認です。', details: { ...details, reason: 'insufficient_information' } };
+    }
+    parsed = parseJudgeConfiguration(source);
+    if (!parsed) return invalid(details);
   }
-  const parsed = parseJudgeConfiguration(source);
   if (!parsed) return invalid(details);
   let localCatalog: NonNullable<JudgeModelDetails['localCatalog']> = 'not_found';
   try {

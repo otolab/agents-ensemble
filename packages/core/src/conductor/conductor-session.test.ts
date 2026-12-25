@@ -87,6 +87,7 @@ import { SessionEventQueue } from './session/session-event-queue.js';
 import { getUnsentAttentionReferences, listUnsentAttention } from './unsent-attention.js';
 import { runConductorSession as runConductorSessionImpl } from './conductor-session.js';
 import type { OperatorInputBindingApi } from './operator-input-binding.js';
+import { createTestOperatorInputBinding } from './testing/test-operator-input-binding.js';
 import * as worktreeModule from '../worktree/worktree.js';
 import type {
   GitHubUpdateKind,
@@ -2957,7 +2958,7 @@ describe('runConductorSession resume / shutdown', () => {
     },
   );
 
-  it('selects the default Pi factory and sends a short kickoff instead of the compiled prompt', async () => {
+  it('puts Issue material in the initial Pi user input, not the system prompt', async () => {
     mockSend.mockResolvedValue({
       runId: 'run-pi-kickoff',
       status: 'finished',
@@ -2979,7 +2980,7 @@ describe('runConductorSession resume / shutdown', () => {
     expect(result.sessionUsage?.compactionCount).toBe(0);
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        systemPrompt: expect.stringContaining('body'),
+        systemPrompt: expect.not.stringContaining('## Description\n\nbody'),
         builtinTools: true,
         issueUrl: TEST_ISSUE.url,
       }),
@@ -2990,7 +2991,81 @@ describe('runConductorSession resume / shutdown', () => {
         history: { sendCount: 1, dispatchSource: 'initial' },
       }),
     );
-    expect(mockSend.mock.calls[0]?.[0]).not.toContain('body');
+    expect(mockSend.mock.calls[0]?.[0]).toContain('## Description\n\nbody');
+    expect(mockSend.mock.calls[0]?.[0].match(/## Description/g)).toHaveLength(1);
+  });
+
+  it.each(['interrupted', 'not-invoked'] as const)(
+    'saves and resumes after initial Pi input was %s without silently supplying it',
+    async mode => {
+      const shutdown = new AbortController();
+      const history: string[] = [];
+      const controlServer = {
+        socketPath: join(repoRoot, 'unused-control.sock'),
+        hasInFlightRequests: () => false,
+        quiesce: async () => {}, close: async () => {},
+      };
+      const startControl = vi.spyOn(openQuestionControlModule, 'startOpenQuestionControlServer')
+        .mockResolvedValue(controlServer);
+      if (mode === 'interrupted') {
+        // The final startup shutdown check has passed; interrupt before the driver starts.
+        startControl.mockImplementationOnce(async () => { shutdown.abort(); return controlServer; });
+      }
+      let rejectInitial = mode === 'not-invoked';
+      mockSend.mockImplementation(async (message: string) => {
+        if (rejectInitial) {
+          rejectInitial = false;
+          return { runId: 'rejected', status: 'error', invocation: 'not-invoked' };
+        }
+        history.push(message);
+        return { runId: 'resumed', status: 'finished', promptCompleted: true };
+      });
+      const base = {
+        issueUrl: TEST_ISSUE.url, repoRoot, profile: { workers: [] },
+        ensembleConfig: DEFAULT_ENSEMBLE_CONFIG,
+        permissionPipeline: new PermissionPipeline({}),
+        registerProcessSignalHandlers: false, waitForOperatorExit: false,
+      };
+      if (mode === 'interrupted') {
+        await runConductorSession({ ...base, shutdownSignal: shutdown.signal });
+        expect(mockSend).not.toHaveBeenCalled();
+      } else {
+        await expect(runConductorSession(base)).rejects.toThrow('rejected before backend invocation');
+        expect(mockSend.mock.calls[0]![0]).toContain('## Description\n\nbody');
+      }
+      const path = sessionResumeStorePath({ repoRoot, conductorAgentId: 'agent-test' });
+      await expect(loadSessionResumeStore(path)).resolves.toMatchObject({ conductorAgentId: 'agent-test' });
+      expect(history).toEqual([]); // mock backend records only invoked sends
+      mockSend.mockClear();
+      const operator = createTestOperatorInputBinding(() => 'next operator input');
+      await runConductorSession({ ...base, resumeAgentId: 'agent-test', bindOperatorInput: operator.bindOperatorInput });
+      expect(mockResume).toHaveBeenCalledOnce();
+      expect(mockSend).toHaveBeenCalledOnce();
+      expect(history).toHaveLength(1);
+      expect(history[0]).toContain('next operator input');
+      expect(history[0]).not.toContain('## Description\n\nbody');
+      expect(mockResume.mock.calls[0]![1].systemPrompt).not.toContain('## Description\n\nbody');
+    },
+  );
+
+  it('sends Issue material before an already queued operator input', async () => {
+    mockSend.mockResolvedValue({ runId: 'ordered', status: 'finished', promptCompleted: true, result: 'done' });
+    const operator = createTestOperatorInputBinding(() => 'operator initial instruction');
+    await runConductorSession({
+      issueUrl: TEST_ISSUE.url,
+      repoRoot,
+      profile: { workers: [] },
+      ensembleConfig: DEFAULT_ENSEMBLE_CONFIG,
+      permissionPipeline: new PermissionPipeline({}),
+      bindOperatorInput: operator.bindOperatorInput,
+      registerProcessSignalHandlers: false,
+      waitForOperatorExit: false,
+    });
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(mockSend.mock.calls[0]![0]).toContain('## Description\n\nbody');
+    expect(mockSend.mock.calls[0]![0]).not.toContain('operator initial instruction');
+    expect(mockSend.mock.calls[1]![0]).toContain('operator initial instruction');
+    expect(mockSend.mock.calls[1]![0]).not.toContain('## Description\n\nbody');
   });
 
   it('emits a harness warning for an explicit default worker tag without a mapping', async () => {
@@ -4548,6 +4623,14 @@ process.stdin.on('data', chunk => {
     expect(usageResult.structuredContent).not.toHaveProperty('cost');
   });
 
+  it.each(['pi', 'cursor'] as const)('passes connection headers only to the %s backend', async backend => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'headers-run', status: 'finished', result: 'done' });
+    const ensembleConfig = { ...DEFAULT_ENSEMBLE_CONFIG, conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, backend, connection: { headers: { 'user-agent': 'fixture-value' } } } };
+    await runConductorSession({ issueUrl: TEST_ISSUE.url, repoRoot, profile: { conductor: { backend }, workers: [] }, ensembleConfig, permissionPipeline: new PermissionPipeline({}), registerProcessSignalHandlers: false, waitForOperatorExit: false });
+    expect(mockCreate.mock.calls[0]![0].connectionHeaders).toEqual(backend === 'pi' ? { 'user-agent': 'fixture-value' } : undefined);
+  });
+
   it.each([
     [TEST_ISSUE.url, 'conductor'],
     [TEST_ISSUE.url, 'configured'],
@@ -4555,10 +4638,8 @@ process.stdin.on('data', chunk => {
     ['workspace://history-test', 'configured'],
   ] as const)('extracts through the Pi adapter for %s using the %s model', async (historyUrl, selection) => {
     let tools: ConductorAgentCreateOptions['customTools'];
-    if (selection === 'configured') {
-      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
-      await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'conductor:\n  pi:\n    extraction:\n      model: fixture/chosen\n');
-    }
+    await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), `conductor:\n  connection:\n    headers:\n      User-Agent: extraction-fixture\n${selection === 'configured' ? '  pi:\n    extraction:\n      model: fixture/chosen\n' : ''}`);
     mockCreatePiRangeExtractionContext.mockImplementationOnce(async (options, signal) => {
       const { projectDir } = resolvePiResourceRoots(options);
       await mkdir(projectDir, { recursive: true });
@@ -4664,6 +4745,8 @@ process.stdin.on('data', chunk => {
       expect(fetchMock).toHaveBeenCalledTimes(requestCount);
       expect(mockCreatePiRangeExtractionContext).toHaveBeenCalledOnce();
       expect(mockCreatePiRangeExtractionContext.mock.calls[0]![0].modelId).toBe(selection === 'configured' ? 'fixture/chosen' : 'fixture/model');
+      expect(mockCreatePiRangeExtractionContext.mock.calls[0]![0].connectionHeaders).toEqual({ 'user-agent': 'extraction-fixture' });
+      expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get('user-agent')).toBe('extraction-fixture');
       expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).model).toBe(selection === 'configured' ? 'chosen' : 'model');
       return { runId: 'history', status: 'finished', result: 'done' };
     });
@@ -6960,7 +7043,7 @@ process.stdin.on('data', chunk => {
     expect(mockResume).toHaveBeenCalledWith(
       agentId,
       expect.objectContaining({
-        systemPrompt: expect.stringContaining('body'),
+        systemPrompt: expect.not.stringContaining('## Description\n\nbody'),
         mcpServers: {
           projectDocs: {
             type: 'http',
@@ -7441,7 +7524,7 @@ process.stdin.on('data', chunk => {
 
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        systemPrompt: expect.stringContaining('body'),
+        systemPrompt: expect.not.stringContaining('## Description\n\nbody'),
         mcpServers: expect.objectContaining({
           projectDocs: {
             type: 'http',
@@ -11111,7 +11194,10 @@ process.stdin.on('data', chunk => {
     const result = await sessionPromise;
 
     expect(result.stopReason).toBe('completed');
-    expect(getUsage).not.toHaveBeenCalled();
+    // Per-round charged-cost snapshot (#1374): fetched once at round
+    // completion, but teardown must not wait for it to resolve, and the
+    // /close path itself must not fetch it again.
+    expect(getUsage).toHaveBeenCalledTimes(1);
     expect(mockClose).toHaveBeenCalledOnce();
     expect(emitted).toContainEqual({
       type: 'harness.teardown.phase',

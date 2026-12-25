@@ -100,6 +100,12 @@ exports[`compileWorkspaceConductorSystemPrompt > combines common conductor tools
 ### permission
 
 - worker のツール実行には、conductor の許可が必要になる場合がある。\`## permission 判断待ち\` として届く
+- permission system の仕組み
+  - ディレクトリ・操作等の policy と設定された判定者で事前判断する。判定者の defer は後続の判定者へ進み、worker 内で解決せず確認になったものが conductor に届く。各 gate の許可は独立している
+  - builtin の ensemble-model-judge は、対象操作に対応する直近の conductor 指示と、過去の指示から引き継いだ session 全体への明示的許可の要約を、利用可能な範囲で判断材料にする
+- 自明な許可確認を減らす
+  - worker への指示に、必要な許可の対象・操作・寿命を明示する
+  - 継続して必要な外部ディレクトリの読取は、提示範囲全体の影響を判断できる場合、必要な範囲の読取 session 許可を選ぶ。これは judge への許可指示とは別の経路で再確認を減らす手段である
 - 通知の読み方
   - \`permission.id\`: この pending の ID。\`resolve_permission\`、\`get_permission_input\`、\`ask_human\` の \`relatedPermissionId\` に渡す
   - \`permission.request.raw\`: worker からの要求の本体。選択できる option もここに並ぶ。表示用に加工されていることがある
@@ -119,7 +125,7 @@ exports[`compileWorkspaceConductorSystemPrompt > combines common conductor tools
      - 明らかなミス、または攻撃に類する操作: 拒否する。自分の判断で拒否するのはこの場合に限る
      - 意図が分からない: worker に問い合わせる
      - 上のどれでもない、指示外の処理、危険な処理: オペレータにエスカレーションする
-  4. \`resolve_permission\` で解決する
+  4. \`resolve_permission\` で解決する。session 許可など特定の選択肢は、説明の意味を確認し、\`decision: select\` と提示された正確な \`optionId\` で選ぶ
 - エスカレーションするときは、\`operatorSummary\` を参考に、判断に必要な質問と \`context\` を \`ask_human\` に書き、\`relatedPermissionId\` で pending と紐付ける。回答を受けてから \`resolve_permission\` で解決する
 ### work unitとセッション状態の説明
 

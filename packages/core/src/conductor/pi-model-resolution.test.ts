@@ -1,0 +1,257 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { listPiSetupProviders } from './conductor-pi-auth.js';
+import {
+  collectPiWorkerModelCostRates,
+  createPiModelResolutionRuntime,
+  extractPiModelCostRates,
+  piModelCostRatesByModelId,
+} from './pi-model-resolution.js';
+
+const agentDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(agentDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function makeAgentDir(files: Record<string, unknown>): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-model-resolution-'));
+  agentDirs.push(dir);
+  for (const [name, value] of Object.entries(files)) {
+    await writeFile(join(dir, name), JSON.stringify(value));
+  }
+  return dir;
+}
+
+const probeModel = (cost: Record<string, number>) => ({
+  id: 'probe-1', name: 'Probe', api: 'openai-responses', provider: 'openai',
+  baseUrl: 'https://example.invalid/v1', reasoning: false, input: ['text'],
+  cost, contextWindow: 1000, maxTokens: 100,
+});
+
+describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
+  it('enumerates builtin providers offline without credentials', async () => {
+    const dir = await makeAgentDir({});
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getProviders().map((p) => p.id)).toContain('openai');
+    expect(runtime.getModels('openai').length).toBeGreaterThan(0);
+  });
+
+  it('resolves meta/muse-ember-1.1 from the builtin catalog without network or credentials', async () => {
+    const dir = await makeAgentDir({});
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getModel('openrouter', 'meta/muse-ember-1.1')).toBeDefined();
+  });
+
+  it('reads synthetic pre-1.11 personal files (auth.json, settings.json, models-store.json without source)', async () => {
+    const dir = await makeAgentDir({
+      'auth.json': { openai: { type: 'api_key', key: 'synthetic-key' } },
+      'settings.json': { enableInstallTelemetry: true },
+      'models-store.json': {
+        openai: { models: [probeModel({ input: 7, output: 7, cacheRead: 7, cacheWrite: 7 })], lastModified: 9_999_999_999_999 },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getModel('openai', 'probe-1')?.cost.input).toBe(7);
+  });
+
+  it('adopts a store overlay only when lastModified is newer than the builtin generation', async () => {
+    const fresh = await makeAgentDir({
+      'models-store.json': {
+        openai: { models: [probeModel({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 })], lastModified: 9_999_999_999_999 },
+      },
+    });
+    const freshRuntime = await createPiModelResolutionRuntime({ agentDir: fresh });
+    expect(freshRuntime.getModel('openai', 'probe-1')?.cost.input).toBe(9);
+
+    const stale = await makeAgentDir({
+      'models-store.json': {
+        openai: { models: [probeModel({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 })], lastModified: 0 },
+      },
+    });
+    const staleRuntime = await createPiModelResolutionRuntime({ agentDir: stale });
+    expect(staleRuntime.getModel('openai', 'probe-1')).toBeUndefined();
+  });
+
+  it('lets models.json define a custom provider and modelOverrides.cost win per bucket', async () => {
+    const dir = await makeAgentDir({
+      'models.json': {
+        providers: {
+          probe: {
+            baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+            models: [{ id: 'probe-1', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }],
+            modelOverrides: { 'probe-1': { cost: { input: 10 } } },
+          },
+        },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getProviders().map((p) => p.id)).toContain('probe');
+    expect(runtime.getModel('probe', 'probe-1')?.cost).toMatchObject({ input: 10, output: 2, cacheRead: 3, cacheWrite: 4 });
+  });
+
+  it('upserts same-id handwritten definitions whole: fields do not fall through from the builtin', async () => {
+    const bare = await makeAgentDir({});
+    const builtinId = (await createPiModelResolutionRuntime({ agentDir: bare })).getModels('openai')[0]!.id;
+    const dir = await makeAgentDir({
+      'models.json': {
+        providers: {
+          openai: {
+            models: [{ id: builtinId, api: 'openai-responses', baseUrl: 'https://example.invalid/v1', cost: { input: 5, output: 5, cacheRead: 5, cacheWrite: 5 } }],
+          },
+        },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    const model = runtime.getModel('openai', builtinId);
+    // Definition-unit replacement: name falls back to the id, not the builtin name.
+    expect(model?.name).toBe(builtinId);
+    expect(model?.cost.input).toBe(5);
+  });
+
+  it('project-layer registration replaces definitions whole (no field inheritance from the user layer)', async () => {
+    const dir = await makeAgentDir({
+      'models.json': {
+        providers: {
+          probe: {
+            baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+            models: [{ id: 'probe-1', name: 'User Probe', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }],
+          },
+        },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getModel('probe', 'probe-1')?.cost.input).toBe(1);
+    runtime.registerProvider('probe', {
+      baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+      models: [{
+        type: 'chat' as const, id: 'probe-1', name: 'Project Probe', api: 'openai-completions',
+        baseUrl: 'https://probe.invalid/v1', input: ['text'], reasoning: false,
+        contextWindow: 128000, maxTokens: 16384,
+      }],
+    } as never);
+    await runtime.refresh({ allowNetwork: false });
+    const model = runtime.getModel('probe', 'probe-1');
+    expect(model?.name).toBe('Project Probe');
+    // No cost in the winning definition: the user-layer cost does not
+    // fall through (Pi leaves cost unset on the registerProvider path;
+    // the conductor's registration conversion zero-fills it there).
+    expect(model?.cost).toBeUndefined();
+    expect(extractPiModelCostRates(model ?? {})).toBeUndefined();
+  });
+
+  it('entry points agree on the same definition set under the same premises', async () => {
+    // agentDir, project dir and cwd are kept apart so the user-root
+    // write guard in listPiSetupProviders accepts the fixture.
+    const root = await mkdtemp(join(tmpdir(), 'pi-model-resolution-entry-'));
+    agentDirs.push(root);
+    const dir = join(root, 'user');
+    const repo = join(root, 'repo');
+    const projectDir = join(repo, '.ensemble', 'pi');
+    await mkdir(dir, { recursive: true });
+    await mkdir(join(projectDir), { recursive: true });
+    await writeFile(join(dir, 'models.json'), JSON.stringify({
+      providers: {
+        probe: {
+          baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+          models: [{ id: 'probe-1', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }],
+        },
+      },
+    }));
+    await writeFile(join(dir, 'models-store.json'), JSON.stringify({
+      openai: { models: [probeModel({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 })], lastModified: 9_999_999_999_999 },
+    }));
+    // Entry 1: setup provider listing (user-facing entry point). The
+    // models.json-only custom provider must appear.
+    const listed = await listPiSetupProviders({ cwd: repo, env: {}, pi: { agentDir: dir, projectDir } });
+    expect(listed.map((p) => p.id)).toContain('probe');
+    // Entry 2: the resolution module itself.
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getProviders().map((p) => p.id)).toContain('probe');
+    expect(runtime.getModel('probe', 'probe-1')).toBeDefined();
+    expect(runtime.getModel('openai', 'probe-1')).toBeDefined();
+    // Entry 3: worker cost estimation target set.
+    const workerRates = await collectPiWorkerModelCostRates([dir]);
+    expect(workerRates.get('probe/probe-1')).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
+    expect(workerRates.get('openai/probe-1')).toEqual({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 });
+  });
+
+  it('collectPiWorkerModelCostRates falls back to builtin rates when no candidate has files', async () => {
+    const empty = await makeAgentDir({});
+    const rates = await collectPiWorkerModelCostRates([empty]);
+    expect(rates.size).toBeGreaterThan(0);
+    expect([...rates.keys()].some((id) => id.startsWith('openai/'))).toBe(true);
+  });
+
+  it('collectPiWorkerModelCostRates keeps file-bearing fallback priority over an empty primary', async () => {
+    const primary = await makeAgentDir({});
+    const fallback = await makeAgentDir({
+      'models.json': {
+        providers: {
+          probe: {
+            baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+            models: [{ id: 'probe-1', cost: { input: 7, output: 8, cacheRead: 9, cacheWrite: 10 } }],
+          },
+        },
+      },
+    });
+    const rates = await collectPiWorkerModelCostRates([primary, fallback]);
+    expect(rates.get('probe/probe-1')).toEqual({ input: 7, output: 8, cacheRead: 9, cacheWrite: 10 });
+  });
+
+  it('collectPiWorkerModelCostRates lets the primary win over the fallback for the same model', async () => {
+    const custom = (input: number) => ({
+      'models.json': {
+        providers: {
+          probe: {
+            baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+            models: [{ id: 'probe-1', cost: { input, output: 2, cacheRead: 3, cacheWrite: 4 } }],
+          },
+        },
+      },
+    });
+    const primary = await makeAgentDir(custom(1));
+    const fallback = await makeAgentDir(custom(99));
+    const rates = await collectPiWorkerModelCostRates([primary, fallback]);
+    expect(rates.get('probe/probe-1')?.input).toBe(1);
+  });
+});
+
+describe('extractPiModelCostRates / piModelCostRatesByModelId', () => {
+  it('returns undefined unless all four buckets are finite and non-negative', () => {
+    expect(extractPiModelCostRates({ cost: { input: 1, output: 2, cacheRead: 3 } })).toBeUndefined();
+    expect(extractPiModelCostRates({ cost: { input: -1, output: 2, cacheRead: 3, cacheWrite: 4 } })).toBeUndefined();
+    expect(extractPiModelCostRates({})).toBeUndefined();
+  });
+
+  it('preserves tiers so flat-rate estimation can refuse them', () => {
+    const rates = extractPiModelCostRates({
+      cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, tiers: [{ inputTokensAbove: 200_000 }] },
+    });
+    expect(rates?.tiers).toHaveLength(1);
+  });
+
+  it('distinguishes missing cost from priced models in the runtime snapshot', async () => {
+    const dir = await makeAgentDir({
+      'models.json': {
+        providers: {
+          probe: {
+            baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
+            models: [
+              { id: 'priced', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } },
+              { id: 'unpriced' },
+            ],
+          },
+        },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    const rates = piModelCostRatesByModelId(runtime);
+    expect(rates.get('probe/priced')).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
+    expect(rates.has('probe/unpriced')).toBe(false);
+  });
+});

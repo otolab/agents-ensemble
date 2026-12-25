@@ -58,9 +58,12 @@ describe('additional model diagnostics side effects', () => {
     expect(result.judge).toBe('ok');
     expect(result.extraction).toBe('ok');
     expect(result.forbidden).toEqual([]);
+    // The user-root models-store.json is attempted once per resource load
+    // (conductor check and auxiliary check), hence twice. A missing store is
+    // tolerated and must not block diagnosis.
     expect(result.reads.sort()).toEqual([
-      join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
-      join(user, 'extensions', 'ensemble-model-judge', 'config.json'), join(user, 'models.json'),
+      join(user, 'settings.json'), join(user, 'models.json'), join(user, 'models-store.json'), join(project, 'settings.json'), join(project, 'models.json'),
+      join(user, 'extensions', 'ensemble-model-judge', 'config.json'), join(user, 'models.json'), join(user, 'models-store.json'),
       join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
     ].sort());
   });

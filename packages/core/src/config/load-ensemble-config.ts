@@ -37,7 +37,8 @@ function projectConfigPath(repoRoot: string): string {
   return resolve(repoRoot, ENSEMBLE_DIR, ENSEMBLE_CONFIG_FILE);
 }
 
-function resolveConfigPath(path: string): string {
+/** `--config` のパスを `~` 展開と絶対パス解決して返す。 */
+export function resolveEnsembleConfigPath(path: string): string {
   const expanded =
     path === '~'
       ? homedir()
@@ -52,7 +53,27 @@ async function readConfigYaml(path: string): Promise<unknown | undefined> {
     return undefined;
   }
   const raw = await readFile(path, 'utf8');
-  return yaml.load(raw);
+  try {
+    return yaml.load(raw);
+  } catch (error) {
+    if (!(error instanceof yaml.YAMLException)) throw error;
+    const location = error.mark ? `:${error.mark.line + 1}:${error.mark.column + 1}` : '';
+    throw new Error(`Invalid YAML in ensemble config ${path}${location}`);
+  }
+}
+
+const AUTO_REVIEW_REASONING = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function isValidAutoReview(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const provider = v.provider;
+  const model = v.model;
+  if (typeof provider !== 'string' || !provider.trim() || typeof model !== 'string' || !model.trim()) return false;
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== 'number' || !Number.isSafeInteger(v.timeoutMs) || v.timeoutMs < 1 || v.timeoutMs > 120_000)) return false;
+  if (v.maxTokens !== undefined && (typeof v.maxTokens !== 'number' || !Number.isSafeInteger(v.maxTokens) || v.maxTokens < 1 || v.maxTokens > 32_768)) return false;
+  if (v.reasoning !== undefined && !AUTO_REVIEW_REASONING.has(v.reasoning as string)) return false;
+  return true;
 }
 
 type MergedConfig = Omit<EnsembleConfig, 'acp'> & {
@@ -111,7 +132,7 @@ export async function loadEnsembleConfig(
 
   const explicitPath =
     options.configPath !== undefined
-      ? resolveConfigPath(options.configPath)
+      ? resolveEnsembleConfigPath(options.configPath)
       : undefined;
   const selectedUserPath = explicitPath ?? userConfigPath(options);
   const userRaw = await readConfigYaml(selectedUserPath);
@@ -121,6 +142,10 @@ export async function loadEnsembleConfig(
   if (userRaw !== undefined) {
     merged = mergeConfigLayer(merged, parseEnsembleConfig(userRaw));
   }
+  // autoReview は user層固定。project層mergeに上書きされないよう退避する。
+  const userAutoReview = merged.acp.pi?.autoReview
+    ? structuredClone(merged.acp.pi.autoReview)
+    : undefined;
 
   const projectPath = projectConfigPath(repoRoot);
   if (!merged.config.loadProjectConfig) {
@@ -132,7 +157,16 @@ export async function loadEnsembleConfig(
       // config.loadProjectConfig は user 層だけが決める。project YAML の
       // 同名キーは設定全体へも merge せず、user / default の値を保つ。
       delete projectLayer.config;
+      if (projectLayer.acp?.pi?.autoReview !== undefined) {
+        writeStderr('ensemble: project config の acp.pi.autoReview は無視されます（user層固定）。');
+      }
       merged = mergeConfigLayer(merged, projectLayer);
+      if (userAutoReview !== undefined) {
+        merged.acp.pi = { ...merged.acp.pi, autoReview: userAutoReview };
+      } else if (merged.acp.pi) {
+        const { autoReview: _ignored, ...rest } = merged.acp.pi;
+        merged.acp.pi = Object.keys(rest).length > 0 ? rest : undefined;
+      }
       writeStderr(`ensemble: project config を読み込みました: ${projectPath}`);
     }
   }
@@ -143,11 +177,18 @@ export async function loadEnsembleConfig(
     throw new Error('conductor.pi.compaction.thresholds.lowMark must be less than highMark');
   }
   const resolved = merged as EnsembleConfig;
+  if (resolved.acp.pi?.autoReview !== undefined && !isValidAutoReview(resolved.acp.pi.autoReview)) {
+    writeStderr('ensemble: acp.pi.autoReview の設定が不正なため、model judge は defer されます（provider/model/timeoutMs/maxTokens/reasoning を確認してください）。');
+  }
   // The default BYO runtime is represented by omission so pre-existing
   // resolved-config digests remain stable. Keep explicit BYO values through
   // layer merging above so they can override a lower layer's builtin choice.
+  // autoReview が併存する場合は runtime だけを落とし、autoReview は残す（非builtinでは無効）。
   if (resolved.acp.pi?.runtime === 'byo') {
-    delete resolved.acp.pi;
+    delete resolved.acp.pi.runtime;
+    if (resolved.acp.pi.autoReview === undefined) {
+      delete resolved.acp.pi;
+    }
   }
   return resolved;
 }

@@ -53,7 +53,7 @@ harness は固定版の確認文と選択肢の組から既知の select を判�
 
 conductor は `permission.pending` の短い確認表示を読み、全文が必要なときは **その通知の pending ID** を `get_permission_input({ pendingId })` に渡す。これは同じ pending への直接参照であり、別の通知・`get_tool_call`・表示文・時刻・入力の一致から対象を推測しない。判断・回答には引き続き `resolve_permission` を使う（引数名 `requestId` に同じ pending ID を渡す）。
 
-固定 sender は tool-call handler が受けた入力を同じ確認の frame に載せ、`@otolab/pi-acp@0.0.35-otolab.3` が metadata に変換する。非 lossless JSON、execution ID 不在、未確定 session や対応しない確認では取得できない。実 Pi / conductor の fixture では通常 sender と公開 adapter を使い8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、任意の入力長や sender の認証は保証しない。
+固定 sender は tool-call handler が受けた入力を同じ確認の frame に載せ、`@otolab/pi-acp@0.0.35-otolab.4` が metadata に変換する。非 lossless JSON、execution ID 不在、未確定 session や対応しない確認では取得できない。実 Pi / conductor の fixture では通常 sender と当時の公開 `.3` adapter を使い8 pending の入力・ID・解決後失効と通知の表示分離を確認した（[Issue #1038](https://github.com/otolab/agents-ensemble/issues/1038)）。モデル応答等は fixture であり、任意の入力長や sender の認証は保証しない。
 
 この主結合は、CI で通常 resolver が選ぶ公開 sender と採用依存の adapter を使い、実 Pi / conductor の間で入力の全文取得を検証する。ACP SDK 境界も採用依存の adapter で検証する。
 

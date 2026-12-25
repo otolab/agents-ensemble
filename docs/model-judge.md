@@ -58,6 +58,8 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 2. builtin Pi worker を起動する。`<agentDir>/extensions/ensemble-model-judge/config.json` がなければ、空の `provider` / `model` を持つ雛形が配置される。**空のままでは判定せず defer する**。既存ファイルは上書きしない。
 3. 同じ agentDir の Pi model registry に登録され、Pi 認証で利用できる provider と model を選び、雛形を編集する。認証は既存の [Pi 認証設定](config.md) を使い、このファイルに秘密を記載しない。`timeoutMs` は省略時 15,000 ms、1〜120,000 ms の整数。`maxTokens` は省略時 1024、1〜32768 の安全な整数。`reasoning` は Pi に渡す thinking level で、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか。省略時は指定しない。不正な設定は判定せず defer する。以下は上限を 2048 に調整する例で、既定値の変更ではない。
 
+   推奨される設定方法は user の ensemble config の `acp.pi.autoReview` です。builtin worker 起動時に解決済み設定が env 注入され、この `config.json` より優先されます。`acp.pi.autoReview` は user層固定で、project の `.ensemble/config.yaml` に書いても無視されます。未設定時は従来どおりこのファイルを読みます。`acp.pi.autoReview` が存在するが不正な場合は、ファイルへフォールバックせず defer します。詳細は [設定](config.md#pi-worker-runtime) を参照してください。
+
    ```json
    {
      "provider": "my-provider",
@@ -78,13 +80,14 @@ judge の分類は補助的なモデル判断であり、安全性や指示遵�
 - 設定後、確認用の安全な操作を worker に依頼する。permission-system の policy がその操作を `ask` とし、chain が judge に到達することが必要。明示的な policy allow/deny は chain を通らない。
 - review log が有効で書き込み可能なら、`<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` を確認する。保存 session との照合には [`ensemble session workers judge`](cli/README.md#保存済み-session-の閲覧) を使える。指定ログ内で識別できた permission request のみを集計し、完全な実績とはみなさない。judge が defer すると、`ensemble_model_judge.defer.<理由>` の event が記録され、未解決の操作は後続の確認経路に進む。`invalid_response` では追加の `ensemble_model_judge.invalid_response.<内訳>.<stopReason>` も記録する。judge の allow/deny が採用された場合は permission-system の決定行に `decidedBy` と authorizer 名が現れる。delegation の制限により judge の allow が採用されない場合もある。
 - 理由には `configuration_unavailable`（設定なし・不正）、`observation_unavailable`（観測なし・文脈を作れない等）、`forwarded`、`model_deferred`（モデル自身の defer）のほか、`model_unavailable`、`model_failure`、`invalid_response`、`timeout`、`aborted` 等の API の失敗種別がある。未知の理由は `unknown` とする。設定なし・不正、モデルや認証の不足、provider エラー、timeout、abort も defer する。
+- モデル自身の `model_deferred` の行には、判定応答 JSON の `rationale` も記録する。システム側の defer にモデル理由は作らない。既存の review 有効／無効、マスク、文字列幅 cap、書込み失敗時の扱いを継承し、全文保存は保証しない。幅は JavaScript の文字列長（UTF-16 code unit）で既定1000、最小1。理由は最大512 Unicode code pointでも1024 code unitになり得るため、既定幅でも切り詰められる場合がある。
 - `invalid_response` の内訳は `non_stop`（`stop` 以外で終了）、`tool_call.stop`（正常終了だが tool call が混入）、`invalid_verdict.stop`（正常終了だが判定 JSON を取得・検証できない）。`non_stop` の `stopReason` は `pending` / `length` / `toolUse` / `aborted` / `deferred` / `unknown` の固定値で、`length` は出力上限に達した手がかりになるが、それだけでは推論消費が原因とは分からない。`error` は従来どおり `model_failure`、judge の timeout は `timeout` である。非 `stop` と tool call が重なれば `non_stop` を記録する。
 - `invalid_verdict.stop` には、さらに `ensemble_model_judge.invalid_verdict.stop.<理由>` が追加される。理由は `too_large`、`extraction`（オブジェクトが不完全・0個・複数）、`json_or_duplicate`、`schema`、または `unknown`。既存の検査順で最初に検出された理由であり、後続の不正の有無は分からない。
 - 各 judge 診断行には、利用可能な範囲で数値 `requestedOutputLimit`（Pi に渡す、または判定前に失敗した場合は渡す予定だった `maxTokens`）、`elapsedMs`、`usageOutput`、`usageReasoning` を付ける。`elapsedMs` は builtin 判定関数の呼出し直前から結果取得までの単調時計による整数ミリ秒で、入力準備・モデル検索・待機を含む。未呼出し時は上限・時間を付けない。usage は Pi の provider / adapter が返す output / reasoning で、欠損・不正な数値は省略する。ただし adapter が欠損を 0 にする場合があり、特に reasoning の 0 は推論未使用の証拠ではない。reasoning は Pi の型では output の内数で、加算しない。provider ごとに計上の意味が異なり、課金額や上限到達の証明ではない。
 - 通常形式の `perm-`＋UUID の `requestId` は同じ permission request の決定行と照合できる。これは permission 単位であり judge 呼出し単位ではないため、同じ permission の再評価では呼出しを一意に区別できない。一つの tool call が複数 permission を生むこともある。review log の detail 文字列幅は既定1000文字、最小1文字に設定でき、ID が切り詰められた場合は一意な照合を保証しない。形式外の ID は省略する。event 名と数値は幅で切り詰められず、ID がなくても分類・集計できる。ID は追跡情報なので共有に注意する。
 - review log は既定で有効だが、実効設定の `permissionReviewLog: false` や書き込み失敗では記録されず、判定は変わらない。古いログには内訳や ID がない。ログがないだけでは judge が実行されたかは分からない。chain、実効 policy、ログ設定と書き込み先を確認する。
 
-judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータだけを記録し、dispatch、操作、モデルの応答・エラー・所見は含めない。ただし**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
+judge が追加する診断行には固定の理由・診断種別、上記数値・ID と共通メタデータ、およびモデル defer の `rationale` を記録する。dispatch、操作入力、prompt、thinking、生のモデル応答・例外は追加しない。理由文にも機微な引用が含まれ得るほか、**同じ review log の permission-system 決定行には deny 理由、コマンドや tool 入力などが含まれ得る**。ログの共有前には内容を確認する。
 
 ## builtin Pi worker の制限
 

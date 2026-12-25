@@ -31,4 +31,16 @@ describe('builtin Pi worker judge model check', () => {
     expect(await checkJudgeModel(input)).toMatchObject({ status: 'fail', details: { reason: 'invalid_models_resource', localCatalog: 'unavailable' } });
     expect(await checkJudgeModel({ ...input, env: { ENSEMBLE_DEFAULT_ACP_CLI: 'cursor' } })).toMatchObject({ status: 'skipped', details: { reason: 'not_applicable' } });
   });
+
+  it('prefers acp.pi.autoReview over config.json and fails on invalid autoReview', async () => {
+    root = await mkdtemp(join(tmpdir(), 'doctor-judge-'));
+    const config = structuredClone(DEFAULT_ENSEMBLE_CONFIG);
+    config.acp.defaultPreset = 'pi';
+    config.acp.pi = { runtime: 'builtin', autoReview: { provider: 'openai', model: 'gpt-4o' } };
+    config.conductor.pi = { agentDir: root };
+    const input = { config, repoRoot: root, env: {} };
+    expect(await checkJudgeModel(input)).toMatchObject({ status: 'ok', details: { provider: 'openai', model: 'gpt-4o', localCatalog: 'builtin' } });
+    config.acp.pi.autoReview = { provider: 'only' };
+    expect(await checkJudgeModel(input)).toMatchObject({ status: 'fail', details: { reason: 'invalid_configuration' } });
+  });
 });

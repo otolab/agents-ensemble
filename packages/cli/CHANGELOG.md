@@ -1,5 +1,14 @@
 # @agents-ensemble/cli
 
+## 0.30.2
+
+### Patch Changes
+
+- Updated dependencies [522a6b5]
+- Updated dependencies [326b32e]
+  - @agents-ensemble/core@0.30.2
+  - @agents-ensemble/operator-agent@0.9.15
+
 ## 0.30.1
 
 ### Patch Changes

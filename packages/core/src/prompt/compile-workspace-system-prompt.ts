@@ -1,4 +1,4 @@
-import { compile } from '@modular-prompt/core';
+import { compile, merge } from '@modular-prompt/core';
 import type { PromptModule } from '@modular-prompt/core';
 import type { ResolvedProfile, ResolvedProfileMaterial } from '../profile/types.js';
 import {
@@ -17,6 +17,7 @@ export interface CompileWorkspaceConductorSystemPromptOptions {
   userInstructions?: ResolvedProfileMaterial;
   /** `ensemble run <brief>` の本文。Prepared Materials として載せる。 */
   briefText?: string;
+  waitForOperatorInstruction?: boolean;
 }
 
 export function compileWorkspaceConductorSystemPrompt(
@@ -45,9 +46,14 @@ export function compileWorkspaceConductorSystemPrompt(
     agentModule: options.agentModule,
     materials,
   });
+  const promptModule = mergeRunConductorSystemPrompt(profileModule);
   return renderCompiledPrompt(
     compile(
-      mergeRunConductorSystemPrompt(profileModule),
+      options.waitForOperatorInstruction
+        ? merge(promptModule, {
+            instructions: ['- brief は省略され、`(empty)` は placeholder。作業を推測せず、オペレータの指示が届くまで待つ。'],
+          })
+        : promptModule,
       workspaceEnsembleContext(
         'conductor',
         options.workspaceSlugKey,
@@ -60,7 +66,11 @@ export function compileWorkspaceConductorSystemPrompt(
 export function createWorkspacePiKickoffPrompt(
   workspaceSlugKey: string,
   briefText?: string,
+  waitForOperatorInstruction?: boolean,
 ): string {
+  if (waitForOperatorInstruction) {
+    return `Start the conductor session for workspace ${workspaceSlugKey}. No brief was provided. Wait for the operator's instruction without guessing a task.`;
+  }
   const brief =
     briefText?.trim() ?
       ` Follow the brief in Prepared Materials.`

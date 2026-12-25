@@ -4,7 +4,7 @@
 
 このガイドは `ensemble issue` conductor の既定 backend である Pi の設定を説明します。worker の ACP preset `pi` や、Pi CLI の通常の `<cwd>/.pi/` 設定とは別の経路です。operator-agent は専用 profile と resource root を使い、起動元 repository の Pi project root を読みません。詳しくは下記の [operator-agent の Pi resources](#operator-agent-の-pi-resources) を参照してください。
 
-Pi 1.6.1 は tool 引数を JSON Schema として検証します。conductor や builtin Pi worker で利用する extension が TypeBox 固有の `Type.Refine()`、codec、`Format.Set()` で登録した format に依存している場合、それらの検証や変換は tool 引数には適用されません。必要な検査・変換を tool の `execute()` に移し、extension を確認してください。MCP などの JSON Schema にも引数の型変換が適用される場合があります。詳細は [Pi の tool schema の説明](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/extensions.md#tool-parameter-schemas-and-typebox)を参照してください。
+Pi 1.11.0 は tool 引数を JSON Schema として検証します。conductor や builtin Pi worker で利用する extension が TypeBox 固有の `Type.Refine()`、codec、`Format.Set()` で登録した format に依存している場合、それらの検証や変換は tool 引数には適用されません。必要な検査・変換を tool の `execute()` に移し、extension を確認してください。MCP などの JSON Schema にも引数の型変換が適用される場合があります。詳細は [Pi の tool schema の説明](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/docs/extensions.md#tool-parameter-schemas-and-typebox)を参照してください。
 
 また、tool の履歴があっても現在の tool が無い OpenAI 互換 request では、Pi は空の `tools` を省略します。古い LiteLLM など空配列を要求する proxy では、該当 model の `models.json` に `compat.requiresToolsWithToolHistory: true` を設定してください。
 
@@ -16,11 +16,13 @@ TTY で初回設定するときは、まず次を実行します。
 ensemble setup
 ```
 
-backend は Pi（OpenAI）または Cursor から選びます。Pi を選ぶと `openai` / `gpt-6.1-sol` を user Pi settings に保存し、OpenAI の OAuth または API key を選べます。Cursor を選ぶと既存の Cursor SDK login に進みます。認証は既存の `ensemble auth login` と同じ core login に委譲します。API key は入力中に表示されず、POSIX では Pi の user `auth.json` を mode `0600` で保存します。Windows の ACL については[保存先の保護](#保存先の保護)を確認してください。OAuth の URL や device code は stderr に表示します。
+backend は Pi または Cursor から選びます。Pi の候補は store の provider と、足りない Pi 組み込み provider の和集合です。OAuth 対応に限りません。独自 provider も宣言できます。API key は入力中に表示されず user `auth.json` に保存されます。OAuth は既存の `ensemble auth login --provider <id>` を案内します。command は user `settings.json` に登録し、登録時には実行しません。Cursor は既存の Cursor SDK login に進みます。Windows の ACL については[保存先の保護](#保存先の保護)を確認してください。
 
-設定の書き込み先は user 層だけです。`~/.ensemble/config.yaml` の `conductor.backend` と、Pi を選んだ場合の user `pi/settings.json` に provider / model を保存します。project config、project Pi resource、既存の `conductor.model` は変更しません。project config や選択中 profile が backend を指定している場合はその値が優先されます。Pi の project `settings.json` に provider / model がある場合も user settings より優先されます。setup は検出した競合を表示します。
+設定の書き込み先は user 層だけです。setup は `~/.ensemble/config.yaml` の `conductor.backend` を更新し、既定モデルを選択しません。`ensemble models select <provider>/<model>` で選択してください。project config、project Pi resource、既存の `conductor.model` は変更しません。project config や選択中 profile が backend を指定している場合はその値が優先されます。Pi の project `settings.json` に provider / model がある場合も user settings より優先されます。
 
-config や profile に明示的な指定がなければ、Pi conductor が使われます。Pi の `settings.json` に既定 provider / model が必要です。clone 後は `ensemble setup` を実行すると backend、Pi model、認証をまとめて用意できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile に `conductor.backend: cursor` を設定してください。
+setup と models の保存先は user config に基づく Pi root です。一方、通常の実行と既存の `auth login` は project config や profile を含む実効 `conductor.pi.agentDir` を使います。異なる場合、setup は警告します。特に OAuth の案内に従う際は `auth login` の保存先が setup の Pi root と同じか確認してください。
+
+config や profile に明示的な指定がなければ、Pi conductor が使われます。clone 後は `ensemble setup` で backend と認証を用意し、`ensemble models select <provider>/<model>` で既定モデルを設定します。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile に `conductor.backend: cursor` を設定してください。
 
 `ensemble setup` は TTY 専用です。CI / headless 環境では対話 login を実行せず、user 設定と認証情報を手動で用意してください。Pi OAuth はサーバー上でブラウザを自動起動しなくても進められます。SSH / tmux では、表示された URL を手元のブラウザで開くか、device code を別端末で入力してください。
 
@@ -94,6 +96,14 @@ conductor:
 
 Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`extensions/`、`skills/`、`prompts/`、`themes/` を user → project の順で読みます。project の設定が同じ provider/resource を上書きします。headless conductor の対応範囲は [config.md の Pi resource root](config.md#pi-resource-root) を参照してください。
 
+モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。store は通常の Pi refresh（`models sync` を含む）で自動更新され得ます。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。setup での command 登録時と provider 候補表示時も command は実行されません。
+
+同じ provider・モデルIDが複数層にある場合は項目単位でマージします。上の層に書かれた項目だけが上書きされ、書かれていない項目は下の層から引き継がれます。ある層にだけあるモデルも残るため、実効カタログは各層の和集合です。store側のモデルを手書きで消す（非表示にする）手段はありません。以前の設定では、project の `models` 配列があるとuser側のモデル一覧が丸ごと隠れていましたが、この挙動は変わります。一覧を絞りたい場合は、上の層でモデルを消すのではなく、使わないモデルを選ばない設定にしてください。
+
+provider設定（`baseUrl`、`api`、認証、`headers`、`compat` など接続先の意図）もモデル定義とは分けたまま、手書き側が優先されます。provider設定はprovider設定同士で、モデル定義はモデル同士でマージします。storeにはproviderレベルの接続設定や認証情報が含まれていないため、storeから認証情報が作られることはありません。手書き側のprovider設定は `modelOverrides` とあわせて、同一モデルの項目を上書きするために使えます。`modelOverrides` は従来、検証まではされていても実行時には反映されませんでしたが、現在はマージ済みモデルへ項目単位で適用されます。存在しないモデルへのoverrideは無視されます。
+
+上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。
+
 ### Skills（Pi 標準）
 
 profile の `conductor.piSkills`（省略時は有効）が `true` のとき、conductor は Pi の `DefaultResourceLoader` で skill を索引します。system prompt には skill 名・説明・ファイルパスのカタログが載り、本文は built-in の `read` または `/skill:<name>` で読みます。`conductor.builtinTools: false` のときは `read` が無く、カタログが載らない場合があるため、skill を使う Pi conductor では built-in tools を有効にするか、別途 skill 索引手段を用意してください。
@@ -102,7 +112,15 @@ profile の `conductor.piSkills`（省略時は有効）が `true` のとき、c
 
 ### 2. provider と model を選ぶ
 
-通常は Pi の resource root のどちらかに `settings.json` を置き、provider と model を指定します。`conductor.model` または `ensemble issue --model` で provider/model を明示する場合は、model 選択だけのために `settings.json` を置く必要はありません。
+```bash
+ensemble models select <provider>/<model>
+ensemble models remove <model-id> --provider <provider>
+ensemble models sync --provider <provider>
+```
+
+`select` は user settings に既定を保存し、model ID 内の `/` も保持します。project の既定値は消さず、優先される場合があります。`remove` は user `models.json` の個別モデル定義のみを削除し、provider 宣言や store、project の定義は削除しません。
+
+手動の場合は Pi の resource root のどちらかに `settings.json` を置き、provider と model を指定します。`conductor.model` または `ensemble issue --model` で provider/model を明示する場合は、model 選択だけのために `settings.json` を置く必要はありません。
 
 ```json
 {
@@ -120,6 +138,10 @@ ensemble auth login --provider <provider-id>
 ```
 
 `--provider` を省略した場合は、Pi の `defaultProvider`、選択された model、または `--model-id` から provider を解決します。`auth login` / `logout` / `status` の provider 解決は同じです。
+
+#### 独自 provider を `ensemble setup` で宣言する
+
+`ensemble setup` の「独自 provider を宣言」では、ID、通信プロトコル `api`、任意の `baseUrl` / `name` を user `models.json` に保存します。store に同名がある場合は宣言できません。既存の手書き entry は上書きせず欠けた項目だけを補います。API 候補は Pi の登録済み API から提案しますが完全な一覧ではなく、自由入力もできます。model は宣言しません。
 
 ### 3. 認証を取得する
 
@@ -155,7 +177,9 @@ secret-manager read <secret-name> | ensemble auth login --provider openai --api-
 
 #### 保存先の保護
 
-setup と login / logout は、project の `.ensemble/` 全体と設定された project Pi root を書き込み保護します。両 root 配下の file / directory symlink も調べ、リンク先が root の外でも、その target を project 層の一部として扱います。user 側の書き込み先が project path、または project symlink から path として辿れる target と重なる場合は処理を拒否します。Pi user-root lock の sibling path `${agentDir}.lock` も同じ境界で検査し、project-owned path を指す symlink や、大文字・小文字だけ異なる別名があれば lock を作成しません。project 層と共有していない外部 user symlink は利用でき、リンクを保ったまま実体を更新します。project root を検査できない場合も、安全を確認できないため書き込みを拒否します。case-insensitive volume では大文字・小文字だけ異なる path も同じ project path として扱い、volume の規則を判定できない場合は書き込みを拒否します。既存の hard link は書き込み前に user 側を独立した file に置き換え、project 側の内容を保ちます。OAuth が device ID を user `settings.json` に保存する場合も、保存前にこの project 境界を確認します。
+setup と login / logout は、書込み先が project 層と重ならないかを、書込みの直前に確認します。具体的には、書込み先（user config、Pi user 側の `settings.json` / `auth.json` / `models.json` / `models-store.json`、user-root lock の `${agentDir}.lock` の sibling）とそのアンセスターを辿りながら symlink を実体解決し、結果が project root（`<repo>/.ensemble/` と設定された project Pi root）の内側にあれば書込みを拒否します。その際、project root 自体を `lstat` できず、存在しないとは言えない理由で検査ができない場合も、安全性を確認できないとして書込みを拒否します（fail-closed）。case-insensitive volume では大文字・小文字だけ異なる別名も同じ path として扱い、volume の規則を判定できない場合は書込みを拒否します。既存の hard link は書き込み前に user 側を独立した file に置き換え、project 側の内容を保ちます。OAuth が device ID を user `settings.json` に保存する場合も、保存前に同じ確認をします。
+
+なお、project root の配下に置かれた symlink のうち、上の固定名ファイル（`config.yaml` / `settings.json` / `auth.json` / `models.json` / `models-store.json`）そのものが symlink になっている場合は、そのリンク先である外部ファイルを user 書込み先にしている構成も従来どおり検出して拒否します。対象外になるのは、それ以外の名前の symlink のリンク先と user 書込み先が重なる構成です。書込み先が固定名に限られる現行の仕組みでは、こうした構成で project 側のファイルを誤って書き換える経路が見当たらないためです。project 側に保存された symlink はそのまま保たれます。project 層と共有していない外部 user symlink は利用でき、リンクを保ったまま実体を更新します。
 
 この境界は path と symlink をたどって照合します。bind mount など別の path 名で同じ file system object を参照する別名や、検査の直後に別 process が symlink を差し替える競合までは保護を保証できません。通常の hard link は setup の atomic replacement、login / logout 前の user file 分離で project 側への変更を防ぎます。
 
@@ -207,23 +231,23 @@ ensemble models show <model-id> --provider <provider-id> --json
 
 `auth status` は Pi の auth file の場所、provider ごとの configured 状態、credential の source を表示します。auth entry の型が分かる場合は `mode` も表示し、user `auth.json` の保存 API key は `mode=api_key; source=stored` となります。`settings.json.apiKeys[provider]` の command は `source=settings_json; mode=command` と scope / config path を表示します。別 source に隠れている場合も設定場所と `command-effective=false` を確認できます。`api_key_stored` は認証 taxonomy の識別子で、status の `mode` には使いません。既存 `source` は出所を示す値として維持します。API key、token、環境変数値、command 本文は表示しません。
 
-Pi 1.6.1 の `AuthStatus.source?` は `stored` / `runtime` / `environment` / `fallback` / `models_json_key` / `models_json_command` の union です（[型定義](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/provider-composer.ts)）。Pi 1.6.1 では保存済み `!command` が解決できない場合も `source: stored` を保ちつつ `configured: false` と報告します。status は保存 entry の存在と、利用可能な credential の有無を分けて示します（[Pi 1.6.1 release notes](https://github.com/earendil-works/pi/releases/tag/v1.6.1)）。一方、Ensemble の公開 `PiProviderAuthStatus.source?` は `string` のままで、Pi SDK にない `project_oauth_unsupported` / `project_stored` / `settings_json` などの値も返します（[Ensemble の型定義](../packages/core/src/conductor/conductor-pi-auth.ts#L56-L71)）。次の表は両方の source をまとめたものです。
+Pi 1.11.0 の `AuthStatus.source?` は `stored` / `runtime` / `environment` / `fallback` / `models_json_key` / `models_json_command` の union です（[型定義](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/provider-composer.ts)）。Pi 1.11.0 では保存済み `!command` が解決できない場合も `source: stored` を保ちつつ `configured: false` と報告します。status は保存 entry の存在と、利用可能な credential の有無を分けて示します（[Pi 1.11.0 release notes](https://github.com/earendil-works/pi/releases/tag/v1.11.0)）。一方、Ensemble の公開 `PiProviderAuthStatus.source?` は `string` のままで、Pi SDK にない `project_oauth_unsupported` / `project_stored` / `settings_json` などの値も返します（[Ensemble の型定義](../packages/core/src/conductor/conductor-pi-auth.ts#L56-L71)）。次の表は両方の source をまとめたものです。
 
 | `source` | 出力元 | 現行表示が示すもの |
 |----------|--------|-------------------|
-| `runtime` | Pi 1.6.1 | Pi runtime override の登録を示します。headless path では通常、user → project に merge した `settings.json.apiKeys[provider]` の値です。値が非空なら user `auth.json` より先に使われます。空文字の例外は下記を参照してください |
-| `stored` | Pi 1.6.1 | user `auth.json` に credential entry があることを示します。credential が使えるとは限らず、保存済み `!command` が失敗した場合は `configured=false` になります。既知の API-key / OAuth entry は `mode` でも区別します |
+| `runtime` | Pi 1.11.0 | Pi runtime override の登録を示します。headless path では通常、user → project に merge した `settings.json.apiKeys[provider]` の値です。値が非空なら user `auth.json` より先に使われます。空文字の例外は下記を参照してください |
+| `stored` | Pi 1.11.0 | user `auth.json` に credential entry があることを示します。credential が使えるとは限らず、保存済み `!command` が失敗した場合は `configured=false` になります。既知の API-key / OAuth entry は `mode` でも区別します |
 | `project_oauth_unsupported` | Ensemble | project OAuth entry。`configured=false` となり、実行時に拒否される |
 | `project_stored` | Ensemble | project `auth.json` の API key / `!command` entry。request では user 層より先です。既知の API-key / command entry は `mode` でも区別します |
-| `fallback` | Pi 1.6.1 | Pi status が、現行 headless path で `ModelRuntime.registerProvider` に渡した `models.json` provider の通常の `apiKey` を報告した値。環境変数参照は登録前に展開されます。この SDK source 名は scalar settings fallback を指しません |
-| `models_json_command` | Pi 1.6.1 | Pi status が provider 設定の `apiKey: "!command"` を `ModelRuntime.registerProvider` に渡したことを示す値。現行 headless path では通常 `models.json` の command です |
-| `environment` | Pi 1.6.1 / Ensemble | Pi の provider auth check、または Ensemble の provider-env fallback。Pi の `label` は AWS profile / ADC など ambient auth を示す場合もあり、環境変数名とは限りません |
+| `fallback` | Pi 1.11.0 | Pi status が、現行 headless path で `ModelRuntime.registerProvider` に渡した `models.json` provider の通常の `apiKey` を報告した値。環境変数参照は登録前に展開されます。この SDK source 名は scalar settings fallback を指しません |
+| `models_json_command` | Pi 1.11.0 | Pi status が provider 設定の `apiKey: "!command"` を `ModelRuntime.registerProvider` に渡したことを示す値。現行 headless path では通常 `models.json` の command です |
+| `environment` | Pi 1.11.0 / Ensemble | Pi の provider auth check、または Ensemble の provider-env fallback。Pi の `label` は AWS profile / ADC など ambient auth を示す場合もあり、環境変数名とは限りません |
 | `settings_json` | Ensemble | settings にある credential。`mode=command` の場合は `scope` と `config` path を併記します。別 source が優先される場合は `command-effective=false` も示します |
-| `models_json_key` | Pi 1.6.1 / Ensemble | Pi SDK の union に含まれる値で、Ensemble も `models.json` 候補の直接 fallback に使います。直接 fallback では通常 key と `!command` を区別しません。通常の headless `registerProvider` 経路では、通常 key は `fallback`、command は `models_json_command` と表示されます |
+| `models_json_key` | Pi 1.11.0 / Ensemble | Pi SDK の union に含まれる値で、Ensemble も `models.json` 候補の直接 fallback に使います。直接 fallback では通常 key と `!command` を区別しません。通常の headless `registerProvider` 経路では、通常 key は `fallback`、command は `models_json_command` と表示されます |
 
 現行の status lookup は、project `auth.json` の確認後に Pi `ModelRuntime` の status（runtime > stored > provider 設定 > provider auth check）を見ます。Pi status が configured source を返さなければ、Ensemble が settings (`settings_json`)、models (`models_json_key`)、provider 環境変数 (`environment`) の順に確認します。settings command は登録時・status 時とも実行せず、設定値から `mode=command` と path を判定します。Pi の `source=environment` は process 環境変数だけでなく ambient auth を表す場合があるため、taxonomy の `mode=environment` と同じ意味だとは限りません。
 
-空の `settings.json.apiKeys[provider]` は現行 status と request で扱いが異なります。Ensemble は空文字も `ModelRuntime.setRuntimeApiKey()` に登録し、Pi の status は Map に登録があることを見て `source=runtime` を返します（[登録処理](../packages/core/src/conductor/conductor-pi-auth.ts#L1503-L1510)、[Pi の status lookup](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/model-runtime.ts)）。一方、Pi の `RuntimeCredentials.read()` は override の値を truthy 判定するため、空文字は API key として使わず、保存 credential の読取りへ進みます（[`read()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/runtime-credentials.ts)）。そのため空 entry と user `auth.json` credential が共存すると、status は `runtime` でも、request resolver は保存 credential の読取りへ進みます。Pi がその credential を利用できれば request で使われます。保存 credential がなくても Pi は provider 設定や provider auth / 環境・ambient auth を確認しますが、それらから key を得られず、scalar `apiKey` もない場合は、現行 Ensemble resolver が選択された空の `apiKeys` 値を fallback として返すことがあります。この場合、後続の `models.json` / provider-env fallback まで進むとは限らず、request は失敗し得ます（[Ensemble の request resolver](../packages/core/src/conductor/conductor-pi-auth.ts#L539-L615)）。ここでの `runtime` は request で実際に使われる key の確認ではありません。
+空の `settings.json.apiKeys[provider]` は現行 status と request で扱いが異なります。Ensemble は空文字も `ModelRuntime.setRuntimeApiKey()` に登録し、Pi の status は Map に登録があることを見て `source=runtime` を返します（[登録処理](../packages/core/src/conductor/conductor-pi-auth.ts#L1503-L1510)、[Pi の status lookup](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/model-runtime.ts)）。一方、Pi の `RuntimeCredentials.read()` は override の値を truthy 判定するため、空文字は API key として使わず、保存 credential の読取りへ進みます（[`read()`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/runtime-credentials.ts)）。そのため空 entry と user `auth.json` credential が共存すると、status は `runtime` でも、request resolver は保存 credential の読取りへ進みます。Pi がその credential を利用できれば request で使われます。保存 credential がなくても Pi は provider 設定や provider auth / 環境・ambient auth を確認しますが、それらから key を得られず、scalar `apiKey` もない場合は、現行 Ensemble resolver が選択された空の `apiKeys` 値を fallback として返すことがあります。この場合、後続の `models.json` / provider-env fallback まで進むとは限らず、request は失敗し得ます（[Ensemble の request resolver](../packages/core/src/conductor/conductor-pi-auth.ts#L539-L615)）。ここでの `runtime` は request で実際に使われる key の確認ではありません。
 
 request の解決順は status lookup と同じではありません。非 command の `settings.json.apiKeys[provider]` は runtime override として登録され、値が非空なら user `auth.json` より先に request で使われます。一方、scalar `settings.json.apiKey` の通常 key は runtime override ではなく、Pi が key を返さなかった場合の Ensemble fallback です。scalar `apiKey` が `!command` なら request 時に provider 設定へ登録されます。status は command を実行せず、既知の設定場所を示します。user `auth.json` や有効な非空 runtime override があれば、command が実効 source ではないことも `command-effective=false` で分かります。`configured=true` は request 成功の保証ではありません。
 
@@ -247,20 +271,17 @@ ensemble models diff --provider litellm
 # API にある ID を明示して user models.json に追加
 ensemble models add gpt-6-luna gpt-6-sol --provider litellm
 
-# project models.json に追加
-ensemble models add gpt-6-luna --provider litellm --target project
-
 # 同じ比較結果を機械処理する
 ensemble models diff --provider litellm --json
 ```
 
-`add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は省略時 user で、project へ書く場合は `--target project` を指定します。project は `conductor.pi.projectDir`（既定 `<repoRoot>/.ensemble/pi`）、user は `conductor.pi.agentDir`（既定 `~/.ensemble/pi`）にある `models.json` です。
+`add` は追加したい ID を 1 件以上明示します。複数 ID を指定した場合はすべてが API に存在することを確認してから書き込み、不明な ID があれば何も追加しません。catalog の全件を自動追加する機能ではありません。書込先は user の `models.json` だけです。既存 project `models.json` は引き続き読み込みますが、models コマンドは書き換えません。
 
-既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。保存先のモデルが別の層に隠れていても、その明示値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
+既存 ID は既定で変更せず、`--refresh-metadata` を指定した場合だけ、API から取得できた metadata を field ごとに更新します。`maxTokens` は保存先と有効なモデル定義・`modelOverrides` のいずれにも明示値がない場合だけ補完します。別の層に同じモデルがあり、そちらに明示値があっても、その値は上書きしません。`contextWindow`、model 名、`cost`、header など既存の項目も refresh では保持します。
 
 LiteLLM の `supported_reasoning_efforts: null` または省略は不明として map を作らず、既存の手編集値も残します。`[]` は既知の空集合なので `thinkingLevelMap` の全 level を `null` にしますが、それだけでは `reasoning: false` を設定しません。`supports_reasoning: false` は schema default と明示値を response 上で区別できないため、否定の根拠に使いません。`supports_reasoning: true` は `reasoning: true` に反映し、effort list が不明なら既存の level map は保持します。
 
-`models add` と非推奨の `models sync` が同期する field は次のとおりです。実装では endpoint と provider ごとに source を登録し、Pi field・追加時の扱い・refresh 対象を一つの field registry で管理します。
+`models add` が同期する field は次のとおりです。実装では endpoint と provider ごとに source を登録し、Pi field・追加時の扱い・refresh 対象を一つの field registry で管理します。
 
 | provider / source | API field | Pi `models.json` | 扱い |
 |---|---|---|---|
@@ -292,7 +313,7 @@ LiteLLM v1.108.3 では、`/v1/models` は caller の key/team alias に応じ�
 
 `model_group` と `/v1/models` の `id` を結合しても、`/v1/models` にないgroupは追加しません。必要なreasoning fieldが `/model_group/info` にあるため、Codex 専用catalogを読む必要はありません。
 
-`models add` / `models sync` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。追加 endpoint の取得失敗・不正な response は warning に記録し、`/v1/models` の有効な出力上限を含む追加処理を続けます。この場合 group 由来の metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
+`models add` は provider ID が `litellm` の場合に限り、既存の fetch と認証 header を使って `/model_group/info` も GET します。`baseUrl` が `/v1` で終わる場合は、その suffix を外した host / path prefix に endpoint を付けます。追加 endpoint の取得失敗・不正な response は warning に記録し、`/v1/models` の有効な出力上限を含む追加処理を続けます。この場合 group 由来の metadata は取り込みません。`models remote` と `models diff` は ID 比較だけを行うため、この追加 endpoint は呼びません。
 
 `litellm-local` など別名の provider でも `/v1/models` に出力上限があれば取り込みます。ただし provider 名や URL から LiteLLM と推定して補助 endpoint を呼ぶことはありません。別名で `/model_group/info` にしか値がない場合は自動取得できないため、必要なら `models.json` に手動で設定してください。
 
@@ -309,29 +330,11 @@ LiteLLM の `supported_reasoning_efforts` は Pi の `thinkingLevelMap` に同�
 
 Magpie の `/v1/models` reasoning 拡張の shape は、[統合ガイド](https://github.com/yetone/magpie/blob/main/docs/integrating.md)、[`GET /v1/models` route](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L914-L916)、[row の metadata fields](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1263-L1284)、[response envelope](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway.go#L1645-L1649)、[reasoning catalog test](https://github.com/yetone/magpie/blob/main/internal/gateway/gateway_test.go#L987-L1065)で確認できます。reasoning field を返さない provider でも、ID と、取得できた token 上限は同期します。
 
-従来の `models sync` は非推奨ですが、互換性のため少なくとも 1 リリースは利用できます。比較には `models diff`、追加には `models add` を使ってください。複数 ID を追加する `sync --add first --add second` は `add first second` に移行できます。どちらも全 ID を検証してから書き込み、書込先の省略時は user です。
+`models sync` は Pi の user store の手動 refresh トリガーです。従来の比較・追加操作とは意味が変わり、旧 `--add` / `--target` と旧 JSON 形式は使えません。比較には `models diff`、追加には `models add` を使ってください。sync は通常の Pi refresh 経路を使うため、settings の API key / command 認証を含め、Pi による通信・認証確認・OAuth 更新や command 実行を伴う場合があり、部分失敗と空 store を表示します。背景 refresh との競合を排除せず、その場合は次回以降の refresh で更新され得ます。したがって sync は即時完了や対象 provider への限定完了を保証しません。store は取得済み情報の cache であり、完全な provider カタログではありません。
 
-機械処理で `sync --json` から `diff --json` に移行する場合は、コマンドだけでなく出力の読み取り方も変更してください。
+user の `models.json` に追加したモデルは、project の同じ provider に `models` 配列があっても隠れません。モデルはID単位でマージされるため、user側の追加はそのまま実効カタログに残ります。逆に、project側でuserのモデルを一覧から外すこともできなくなります。以前はprojectの `models` 配列がuserの一覧を置き換えていましたが、現在は和集合として残ります。
 
-| フィールド | `sync --json` | `diff --json` |
-|---|---|---|
-| `provider` | provider ID の文字列 | 同じ |
-| `apiOnly` | `{ id, maxInputTokens?, maxOutputTokens?, reasoning?, thinkingLevelMap? }` の配列 | ID の文字列配列 |
-| `jsonOnly` / `shared` | ID の文字列配列 | 同じ |
-| `added` / `skipped` | 追加・スキップした ID の文字列配列 | なし |
-| `refreshed` | metadata を更新した ID の文字列配列 | なし |
-| `metadataWarnings` | 補助 metadata endpoint が使えなかった場合のみ | なし |
-| `targetPath` | 追加して書き込んだ場合のみ、書込先の文字列 | なし |
-
-例えば `sync` の `.apiOnly[].id` は、`diff` では `.apiOnly[]` です。`maxInputTokens` は API の `max_input_tokens` が正の安全な整数の場合に `sync` の `apiOnly` に含まれますが、`diff` には含まれません。互換形やこの値が必要なスクリプトは、非推奨期間中は引き続き `sync --json` を使えます。非推奨警告は stderr に出力されます。追加結果を取得する場合は `add --json` の `added` / `skipped`、`--refresh-metadata` による更新結果がある場合は `refreshed`、書込み時のみ含まれる `targetPath` を利用してください。
-
-`sync --add ... --json` の `apiOnly` / `jsonOnly` / `shared` は、**追加前**の models.json と API を比較した結果です。`added` / `skipped` はその比較後に行う追加の結果です。新コマンドで追加前の差分が必要な場合は、`diff --json` を `add` より先に実行してください。追加後に `diff` を実行すると、追加された ID は通常 `apiOnly` から `shared` に移るため、旧 `sync` が返した比較結果とは異なります。
-
-ただし `diff` と `add` は別々に catalog を取得するため、間に catalog や models.json が変わることがあります。旧 `sync` の一度の取得・比較・追加と同じ snapshot になる保証はありません。旧 JSON をそのまま必要とする場合は、非推奨期間中の `sync --add ... --json` を使ってください。
-
-user の `models.json` に追加しても、project の同じ provider に `models` 配列がある場合は Pi の project 優先により user 配列が隠れます。その場合はコマンドが書込前に停止するので、`--target project` を選んでください。
-
-これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / 旧 `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
+これらのコマンドは Pi provider の `baseUrl`、`apiKey`（環境変数参照や `!command` を含む）、`authHeader` と既存の Pi credential 解決を使って catalog を取得します。認証情報、header、provider の応答本文は出力しません。ネットワーク接続は `models remote` / `diff` / `add` / `sync` の明示実行時だけで、conductor の通常の `ModelRuntime` は引き続き `allowModelNetwork: false` です。
 
 API が正の安全な整数の `max_input_tokens` / `max_output_tokens` を返す場合は、それぞれ新規 Pi model の `contextWindow` / `maxTokens` に設定します。小数表記でも整数値であれば受け入れます。不正または欠落した値は省略され、Pi の既定値が使われます。ただし custom model のセッション範囲抽出では、既定値ではなく両上限の明示設定が必要です。
 
@@ -354,16 +357,16 @@ request 時の解決は、project `auth.json`、Pi `ModelRuntime`、最後の En
 1. 明示的な内部 API key override があればそれを使います。この引数は利用者向け設定項目ではありません。
 2. user / project resource root が別なら、project `auth.json` の provider entry を先に確認します。API key / command は user 層より先に使います。static key は `settings.json.apiKeys[provider]` より後に runtime へ登録されるため、`authHeader: false` の custom provider でも下位 settings key に上書きされません。`authHeader` の意味は変えず、request の header は Pi provider に従います。project OAuth entry は refresh できないため拒否し、user credential や環境変数へ fallback しません。
 3. project entry がなければ Pi `ModelRuntime.getAuth()` で解決します。
-   - user → project に merge した `settings.json.apiKeys[provider]` の非 command 文字列は runtime API key として登録されます。値が非空なら Pi 1.6.1 の `RuntimeCredentials.read()` が保存 credential より先に返すため、同じ provider の user `auth.json` に別の key / OAuth があっても runtime override が有効です。両 settings root に値がある場合は project 側が merge 結果に残ります。空文字も登録はされますが request 読取りでは使われず、status だけが `runtime` となり得ます（上記参照）。
+   - user → project に merge した `settings.json.apiKeys[provider]` の非 command 文字列は runtime API key として登録されます。値が非空なら Pi 1.11.0 の `RuntimeCredentials.read()` が保存 credential より先に返すため、同じ provider の user `auth.json` に別の key / OAuth があっても runtime override が有効です。両 settings root に値がある場合は project 側が merge 結果に残ります。空文字も登録はされますが request 読取りでは使われず、status だけが `runtime` となり得ます（上記参照）。
    - request に使える runtime override がなければ、Pi は user `auth.json` の保存 credential（API key または OAuth）を provider 設定より先に解決します。
    - 保存 credential がなければ provider 設定を解決します。`settings.json` の候補は scalar `apiKey` が先で、なければ `apiKeys[provider]` です。選ばれた値が `!command` の場合は request 時に provider 設定へ登録され、`models.json` の provider key / command を上書きします。ただし、その command は runtime override と保存済み user credential より後に解決されます。settings command がない場合は、登録済み `models.json` provider の設定が使われます。Pi の provider 固有環境変数や AWS profile / ADC など ambient auth は、provider 設定に key がない場合の runtime resolver 経路です。`models.json` の `$NAME` / `${NAME}` は Ensemble が provider 登録前に展開します。
 4. `ModelRuntime.getAuth()` が API key を返さないか error になった場合、選ばれた settings / models 候補に `!command` があれば command error を返し、下位 key へ進みません。command 候補がなければ Ensemble が追加 fallback を行います。command でない settings 候補（scalar `settings.json.apiKey` が先で、なければ `apiKeys[provider]`）> `models.json` provider `apiKey` > provider 環境変数の順です。非空の非 command `apiKeys[provider]` は通常 runtime override として先に解決されるので、この fallback で選ばれるのは主に scalar key です。空の `apiKeys[provider]` は現行 fallback で定義済み候補として返され、後続候補を妨げることがあります（上記参照）。
 
 したがって scalar `settings.json.apiKey` は最優先の key ではありません。Pi が provider 設定や環境・ambient auth から key を返せば、scalar settings key は使われません。scalar と `apiKeys[provider]` の順序は settings 候補内の選択規則であり、非 command の `apiKeys[provider]` runtime override の優先順位を下げるものではありません。Ensemble は `ModelRuntime.getAuth()` の error を捕捉して追加 fallback へ進む場合もあります。status の source はこの request-time fallback の成否までは示しません。
 
-Pi 1.6.1 の根拠は [`AuthStatus.source` の型](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/provider-composer.ts)、[`RuntimeCredentials.read()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/runtime-credentials.ts)、[`ModelRuntime.getProviderAuthStatus()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/model-runtime.ts)、[`resolveProviderAuth()`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/ai/src/auth/resolve.ts)、provider 設定と source mapping の [`provider-composer.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/provider-composer.ts) です。Ensemble 側の status、provider 登録と fallback は [`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts) にあります。
+Pi 1.11.0 の根拠は [`AuthStatus.source` の型](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/provider-composer.ts)、[`RuntimeCredentials.read()`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/runtime-credentials.ts)、[`ModelRuntime.getProviderAuthStatus()`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/model-runtime.ts)、[`resolveProviderAuth()`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/auth/resolve.ts)、provider 設定と source mapping の [`provider-composer.ts`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/provider-composer.ts) です。Ensemble 側の status、provider 登録と fallback は [`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts) にあります。
 
-Pi 1.6.1 の `ModelRuntime` は内部の `AuthStorage` を通じて user `auth.json` を読みます。`settings.json.apiKeys[provider]` の runtime override はその保存先に書き込まず、user login で置き換わりません。
+Pi 1.11.0 の `ModelRuntime` は内部の `AuthStorage` を通じて user `auth.json` を読みます。`settings.json.apiKeys[provider]` の runtime override はその保存先に書き込まず、user login で置き換わりません。
 
 ### conductor と builtin Pi worker の設定・認証経路
 
@@ -385,15 +388,15 @@ Pi 1.6.1 の `ModelRuntime` は内部の `AuthStorage` を通じて user `auth.j
 | builtin worker の user `auth.json` | Pi CLI が保存 credential の読取時に実行し、その Pi process 内で結果をキャッシュします。起動時の availability 検査でも実行され得ます |
 | builtin worker の user `models.json` | Pi の provider 設定の uncached resolver が解決します。provider request のほか、network model refresh が認証を必要とする場合にも解決され得ます |
 
-Pi 1.6.1 の保存 credential 用 command cache は、`!` を含む command 文字列を key として同じ process の module 内で共有され、成功値も失敗も保持します。Pi にこの cache の TTL / refresh 間隔を設定する機能はありません。Pi が同じ process で command credential を保存し直すと、書き込んだ文字列の cache entry を消します。これは下記の helper が自身で管理する TTL やファイル cache とは別です。Pi が command の結果を保持している間は helper 自体が再起動されず、helper の TTL を過ぎても新しい値を取得できません。
+Pi 1.11.0 の保存 credential 用 command cache は、`!` を含む command 文字列を key として同じ process の module 内で共有され、成功値も失敗も保持します。Pi にこの cache の TTL / refresh 間隔を設定する機能はありません。Pi が同じ process で command credential を保存し直すと、書き込んだ文字列の cache entry を消します。これは下記の helper が自身で管理する TTL やファイル cache とは別です。Pi が command の結果を保持している間は helper 自体が再起動されず、helper の TTL を過ぎても新しい値を取得できません。
 
 conductor の `/reconnect` は agent と Pi runtime を同じ process 内で再生成しますが、Pi の command cache は clear しません。同じ user auth command が再選択されれば、再接続後も保存された結果を使い得ます。設定の読み直しで別の credential が選ばれた場合は結果が変わり得ます。worker の Pi CLI が別 process として再起動された場合は、その process の cache は別です。
 
-Pi 1.6.1 単体のダミー command を使った確認では、user auth の command は構築時に一度実行され、その後の複数回の認証取得で同じ値が返りました。models 側だけの command は認証取得ごとに実行され、両方がある場合は user auth が選ばれました。この確認は Ensemble の request gate や実環境での 401 の原因を実証するものではありません（[合成実験の記録](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843430900)、[履歴・cache の調査](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843608356)）。
+Pi 1.11.0 単体のダミー command を使った確認では、user auth の command は構築時に一度実行され、その後の複数回の認証取得で同じ値が返りました。models 側だけの command は認証取得ごとに実行され、両方がある場合は user auth が選ばれました。この確認は Ensemble の request gate や実環境での 401 の原因を実証するものではありません（[合成実験の記録](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843430900)、[履歴・cache の調査](https://github.com/otolab/agents-ensemble/issues/1288#issuecomment-7843608356)）。
 
-Pi CLI には、user root に `auth.json` が**存在しない**場合の起動時 migration があります。user `settings.json.apiKeys` が object なら、文字列 entry を `auth.json` に移し、settings から `apiKeys` を削除します。`!command` も実行結果ではなく文字列のまま移ります。同時に移行する旧 `oauth.json` と provider が重複する場合は OAuth が優先されます。移行可能な credential がなければ `auth.json` は作られず、非文字列 entry は移行されません。すでに `auth.json` があれば migration は行いません。builtin worker の Pi CLI と conductor が user root を共有するため、この migration が起きると conductor が次に読む設定にも影響します。Pi CLI は通常、conductor の `settings.json.apiKeys` 認証 fallback をそのまま使いません。上記は Pi 1.6.1 のコード経路の説明で、特定の環境で migration が起きたことや、401 の原因を実証したものではありません。
+Pi CLI には、user root に `auth.json` が**存在しない**場合の起動時 migration があります。user `settings.json.apiKeys` が object なら、文字列 entry を `auth.json` に移し、settings から `apiKeys` を削除します。`!command` も実行結果ではなく文字列のまま移ります。同時に移行する旧 `oauth.json` と provider が重複する場合は OAuth が優先されます。移行可能な credential がなければ `auth.json` は作られず、非文字列 entry は移行されません。すでに `auth.json` があれば migration は行いません。builtin worker の Pi CLI と conductor が user root を共有するため、この migration が起きると conductor が次に読む設定にも影響します。Pi CLI は通常、conductor の `settings.json.apiKeys` 認証 fallback をそのまま使いません。上記は Pi 1.11.0 のコード経路の説明で、特定の環境で migration が起きたことや、401 の原因を実証したものではありません。
 
-根拠は Ensemble の [`pi-resource-loader.ts`](../packages/core/src/conductor/pi-resource-loader.ts)、[`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts)、[`pi-conductor-agent.ts`](../packages/core/src/conductor/pi-conductor-agent.ts)、[`pi-runtime.ts`](../packages/core/src/acp/pi-runtime.ts) と、Pi 1.6.1 の [`auth-storage.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/auth-storage.ts)、[`resolve-config-value.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/resolve-config-value.ts)、[`agent-session-services.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/agent-session-services.ts)、[`migrations.ts`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/migrations.ts) です。
+根拠は Ensemble の [`pi-resource-loader.ts`](../packages/core/src/conductor/pi-resource-loader.ts)、[`conductor-pi-auth.ts`](../packages/core/src/conductor/conductor-pi-auth.ts)、[`pi-conductor-agent.ts`](../packages/core/src/conductor/pi-conductor-agent.ts)、[`pi-runtime.ts`](../packages/core/src/acp/pi-runtime.ts) と、Pi 1.11.0 の [`auth-storage.ts`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/auth-storage.ts)、[`resolve-config-value.ts`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/resolve-config-value.ts)、[`agent-session-services.ts`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/agent-session-services.ts)、[`migrations.ts`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/migrations.ts) です。
 
 `settings.json` / `models.json` の `apiKey` は環境変数参照（`$NAME` / `${NAME}`）や `!command` を含められます。user / project `auth.json` の API key entry にも command を指定できます。`!command` は Pi runtime が credential を解決するときに conductor process の shell / OS user / 環境で実行します。これは LLM が呼ぶ tool ではなく、worker ACP の permission 処理や harness の追加 sandbox は通りません。したがって project の Pi resource を含む設定ファイル自体が実行可能な入力です。未確認の repository から読み込んだ project resource では command を有効にせず、設定と command の両方を確認してください。
 
@@ -542,7 +545,7 @@ node scripts/pi/bench-cached-auth.mjs
 
 Pi builtin worker と Pi conductor は同じ Pi user resource root の `auth.json` や provider 設定を使います。新規 worker の HOME・session map・transcript はその実効 root（`conductor.pi.agentDir` > `PI_CODING_AGENT_DIR` > 既定 `HOME/.ensemble/pi/`）配下の `worker/<repoKey>/issue-<issueNumber>/<workerKey>/` に置きます。workspace は `worker/<repoKey>/workspace/<slugKey>/<workerKey>/` を使います。`ENSEMBLE_USER_ROOT` は既定 Pi root を変更しません。以前のバージョンで独自 `ENSEMBLE_USER_ROOT` を使い、Pi root を明示していなかった場合の参照先・保存先変更と対処は [Pi worker runtime](config.md#pi-worker-runtime) を参照してください。
 
-同梱 `@otolab/pi-acp@0.0.35-otolab.3` は Pi CLI child に `PI_CODING_AGENT_DIR=agentDir` を渡します。Pi SDK 1.6.1 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読み込みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP `available_commands_update` に変換します。extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
+同梱 `@otolab/pi-acp@0.0.35-otolab.4` は Pi CLI child に `PI_CODING_AGENT_DIR=agentDir` を渡します。Pi SDK 1.11.0 は user resources として `agentDir/prompts/`、`agentDir/extensions/`、`agentDir/skills/` を読み込みます。prompt は child の `get_commands` RPC で公開され、adapter が ACP `available_commands_update` に変換します。extension code は worker の Pi session 内で実行されるため、信頼できるものだけを置いてください。
 
 Pi SDK は worker cwd の `.pi/` も project resource root として扱い、`.pi/prompts/`、`.pi/extensions/`、`.pi/skills/` を project が trust されたときだけ読み込みます。trust は `project_trust` handler や Pi の trust store による判断を優先し、それがなければ `defaultProjectTrust`（`always` / `never` / `ask`）で決まります。builtin worker の Pi CLI child は RPC mode で対話 UI を持たないため、既定値 `ask` は未 trust として扱われます。Pi SDK の同名 prompt は project `.pi/prompts/` が user `agentDir/prompts/` より優先されます。
 

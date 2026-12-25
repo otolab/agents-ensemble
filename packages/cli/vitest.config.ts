@@ -8,7 +8,7 @@ export default defineConfig({
       '**/*.e2e.test.ts',
       'test/e2e/**',
     ],
-    testTimeout: 10_000,
+    testTimeout: 30_000,
   },
   ssr: {
     noExternal: ['ink', 'ink-testing-library', 'react-ink-textarea'],

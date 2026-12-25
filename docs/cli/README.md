@@ -4,7 +4,9 @@
 
 `@agents-ensemble/cli` は、GitHub Issue を起点に conductor が worker を起動・制御する CLI です。conductor は Pi（既定）または Cursor SDK を使います。worker は ACP preset に従って、それぞれの CLI / runtime と認証を使います。
 
-GitHub を正本にしない作業には **`ensemble run <brief>`** を使います。brief はプロンプト用ファイルのパス、`--conductor-cwd` で slug をアンカーする cwd、状態は `~/.ensemble/workspaces/<slug-key>/` に保存します。`ensemble run list` で workspace 一覧、`--continue` で同一 slug の最新 run を再開します。詳細は [ADR 0085](../adr/0085-ensemble-run-workspaces-and-notes.md)。
+GitHub を正本にしない作業には **`ensemble run [brief]`** を使います。brief はプロンプト用ファイルのパスです。省略すると `(empty)` を placeholder とし、TTY ではオペレータの指示を待ちます。`ensemble run --message "指示"` で初期メッセージを渡すこともできます。従来の `ensemble run brief.md 指示` と `ENSEMBLE_OPERATOR_MESSAGE` も使えます。初期メッセージの併用制限や非 TTY の終了条件は [オペレータ入力](../operator-input.md#cli-からの初回オペレータメッセージ)を参照してください。
+
+`--conductor-cwd` で slug をアンカーする cwd を指定し、状態は `~/.ensemble/workspaces/<slug-key>/` に保存します。`ensemble run list` で workspace 一覧、`--continue` で同一 slug の最新 run を再開します。詳細は [ADR 0085](../adr/0085-ensemble-run-workspaces-and-notes.md)。
 
 `run` の conductor は Pi が既定で、Cursor SDK は **experimental** です。Cursor は Notes tools と選択した MCP 設定を SDK に渡しますが、実 Cursor を使う Notes・MCP・resume の一連の動作は通常 CI で検証していません。MCP は SDK と接続先に依存し、resume は現在の設定で backend 側の復元を試みるため、設定変更や保存 session の状態によって失敗し得ます。Notes は会話の復元とは別に workspace に残ります。詳細は [architecture の run backend](../architecture.md#ensemble-run-の-conductor-backend) を参照してください。
 
@@ -20,7 +22,7 @@ GitHub を正本にしない作業には **`ensemble run <brief>`** を使いま
 
 名前を変更するときは、すべての Ensemble セッションと対象 workspace の Notes などの操作を停止し、その cwd で `ensemble workspace-rename investigation new-name` を実行します。別の cwd を指定する場合は `--conductor-cwd <path>` を使います。保存ディレクトリとセッションの参照先を移行し、アンカーを更新します。移動先が存在する場合は空ディレクトリでも拒否します。未対応の session resume store や引き継ぎ確認待ちの worker がある場合も、変更前に拒否します。外部ツールが独自に保存した slug の参照は移行できません。
 
-変更後の `ensemble run --continue` では保存済み worker を直接読み込まず、新しい worker session を作ります。conductor は引き継ぎ報告を確認してから次の指示を出します。以前の session ID と保存先は世代履歴に残りますが、以前の会話自体が新しい session に復元されるわけではありません。
+変更後の `ensemble run --continue` では保存済み worker を直接読み込まず、再作成待ちにします。conductor が新しい worker session を作り、引き継ぎ報告を確認するまで次の指示は受け付けません。以前の session ID と保存先は世代履歴に残りますが、以前の会話自体が新しい session に復元されるわけではありません。保存元と現在の workspace が異なる builtin Pi worker は、旧 HOME を元の workspace identity で検証し、新 session を現在の workspace 用 HOME で起動します。
 
 rename 中のエラーでは元に戻すことを試みます。強制終了や巻き戻し失敗後は、すべての操作を停止したまま `ensemble workspace-rename-recover` を実行してください。記録された内容と実際のファイルが異なる場合は自動復旧を拒否するため、データを保全してから状況を確認してください。復旧記録が残っている間はセッションの起動も拒否します。
 
@@ -59,7 +61,7 @@ ensemble notes archive-memo --note "$NOTE_ID" --memo "$MEMO_ID" --archived false
 
 本文は前後の空白を除いて非空、UTF-8 で最大 512 KiB です。終了コードは成功 0、実行エラー 1、引数やコンテキストのエラー 2 です。`--json` 指定時、stdout には JSON のみを出力します。store は同じ note の更新をファイルロックで直列化し、一時ファイルから rename して保存します。ロックに参加しない外部の直接編集や、ファイルシステムのロック・rename の信頼性は保証しません。更新途中のプロセス終了では、完了前の更新は失われる場合があります。電源断やストレージ障害後の保存も保証されません。同じ slug を使う人は誰でも読み書きできます。
 
-`ensemble run` の共通プロンプトには Issue / PR を正本とする既定は含まれません。ただし、既定の team profile は Issue / PR を前提とする materials を含むため、run では上記の `workspace-research` など、run に適した materials を持つ profile を指定してください。
+`ensemble run` の共通プロンプトには Issue / PR を正本とする既定は含まれません。ただし、同梱の既定 team profile は Issue / PR を前提とする materials を含むため、run では上記の `workspace-research` など、run に適した profile を指定してください。`config.yaml` の `profile.runDefault` に設定すれば run 専用の既定にできます。優先順は `--profile` > `ENSEMBLE_DEFAULT_PROFILE` > `profile.runDefault` > `profile.default` > 同梱 default です。
 
 ## インストール
 
@@ -75,16 +77,16 @@ ensemble --help
 
 ## Conductor backend の選択
 
-既定の backend は Pi です。clone 後、TTY で `ensemble setup` を実行すると conductor の backend、Pi の既定 model、認証をまとめて設定できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
+既定の backend は Pi です。TTY の `ensemble setup` で backend と認証を用意し、`ensemble models select <provider>/<model>` で既定モデルを選択できます。Cursor SDK を使う場合は setup で Cursor を選ぶか、config / profile で `conductor.backend: cursor` を指定します。
 
 ```yaml
 conductor:
   backend: cursor
 ```
 
-Pi backend の初回セットアップ、resource root、provider 認証、`ensemble auth` / `ensemble models list` / `ensemble models show`、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。Pi の model catalog を扱う `models remote` / `diff` / `add` と旧 `sync` からの移行も同ガイドを参照してください。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
+Pi backend の初回セットアップ、resource root、provider 認証、モデル管理、missing key / 401 からの復旧は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) が正本です。`models sync` は Pi store の明示更新で、以前の比較・追加操作ではありません。Pi の user root は `conductor.pi.agentDir`、`PI_CODING_AGENT_DIR`、`~/.ensemble/pi/` の順、project root は `conductor.pi.projectDir`、`<repoRoot>/.ensemble/pi/` の順で解決します。
 
-clone したら、推奨初回導線として TTY で `ensemble setup` を実行します。Pi（OpenAI）または Cursor を選び、Pi では OAuth / API key も選べます。Pi を選んだ場合、`conductor.model: default` は user Pi settings に保存した provider / model を使います。設定と認証は user 層に保存し、既存 project config・project Pi resource・profile の値は変更しません。user の保存先が project `.ensemble` / Pi resource と重なる場合や、project の symlink から path として辿れる保存先と重なる場合は書き込みを中止します。project/profile が backend を指定している場合は user 設定より優先されます。setup を使わず Pi settings に model がなく、明示 model もない場合は起動前に設定エラーになります。CI / headless では user config・Pi settings・認証情報を手動で用意できます。API key は `ensemble auth login --api-key-stdin` から user 層に保存できます。OAuth と TTY prompt には TTY が必要です。手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
+clone 後、TTY で `ensemble setup` を実行します。Pi では store と組み込み候補から provider を選ぶか、独自 provider を宣言できます。API key は user `auth.json`、command は user `settings.json` に登録し、OAuth は既存 `auth login --provider` を案内します。setup は既定モデルを選びません。`ensemble models select <provider>/<model>` を使ってください。設定と認証は user 層に保存し、既存 project 設定は変更しません。project/profile 設定は user 設定より優先される場合があります。CI / headless では設定と認証を手動で用意できます。
 
 Pi の認証 CLI は backend に分岐します。Cursor は Cursor SDK のログイン、Pi は provider 単位のログインです。Pi OAuth は SSH / tmux の TTY から進められ、URL は OSC 8 非対応端末でもコピーできる形で表示します。貼り付ける authorization code は入力中に表示しません。TTY の動作、OAuth の stderr 出力、project OAuth の制約、認証優先順、復旧手順は [Pi conductor セットアップと認証](https://github.com/otolab/agents-ensemble/blob/main/docs/pi-conductor-setup.md) を参照してください。
 
@@ -152,9 +154,9 @@ dispatch hold が続く間、harness は既定 **30 分ごと**に、held buffer
 
 | 対象 | 準備 |
 |------|------|
-| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`（TTY で Pi/OpenAI または Cursor を選択。Pi では OAuth / API key も選択） |
+| conductor（Pi、既定。clone 後の初期設定） | `ensemble setup`、続けて `ensemble models select <provider>/<model>` |
 | worker（既定の Cursor ACP） | `agent login` |
-| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.6.1 |
+| worker（Pi BYO） | PATH 上の Pi CLI と、その Pi runtime の provider 認証。[CLI 更新手順](../config.md#pi-worker-runtime)を参照。新 adapter 向けの検証・推奨版は 1.11.0 |
 | worker（Pi builtin） | `acp.defaultPreset: pi` と `acp.pi.runtime: builtin` を設定。Pi CLI の追加 install は不要。provider credential は Pi user config または provider 環境変数で用意。`ensemble auth login --provider <id>` を使う場合は、選択中の conductor backend / profile も Pi にする |
 | conductor（Cursor SDK、明示選択） | `ensemble auth login` |
 | conductor（Pi、OpenAI API key） | TTY: `ensemble auth login --provider openai --api-key-prompt`、非 TTY: `ensemble auth login --provider openai --api-key-stdin`。user `auth.json` に保存し、`ensemble setup` でも選択可能 |
@@ -430,17 +432,17 @@ text・JSON とも本文、thinking、tool 引数・結果、画像や metadata 
 
 `workers judge` は保存済み Pi worker transcript と、`--review-log` で指定した permission-system review log を読みます。worker の起動やモデル呼出しはしません。省略時は保存済み profile と worker 情報にある worker 群の current 世代を対象とし、`--worker <name>` で絞れます。`--generation <番号>` は `--worker` と併用します。log は通常 `<agentDir>/extensions/pi-permission-system/logs/pi-permission-system-permission-review.jsonl` にありますが、resume 時に agentDir が変わっていても worker HOME は引き継がれるため、保存済み HOME からログの実際の場所は確定できません。対象の記録があるファイルを指定してください。指定外のログは読みません。
 
-集計は **permission request 単位の識別できた記録**であり、実際の judge 呼出し総数ではありません。同じ request で defer と allow が観測されれば両方に数えます。defer 分類と不正応答の内訳は request ごとに集計し、決着経路は judge outcome と分けます。judge 決定行の event と verdict が矛盾する場合は、矛盾の内容を一覧と診断に表示し、その行を allow / deny として数えず、決着も `contradictory` とします。他に確実な defer 等がない request は実績件数に含めません。矛盾行以外の defer 等は保持し、その request は実績件数に含めます。対象に結びついた矛盾は終了コード 1 になります。`user/select` は確認経路であり、conductor 本人の判断とは限りません。判定理由の本文は記録されません。所要時間・出力トークン等の欠落は text の `not-recorded` / JSON の `null` とし、0 と区別します。reasoning は output の内数で、加算しません。
+集計は **permission request 単位の識別できた記録**であり、実際の judge 呼出し総数ではありません。同じ request で defer と allow が観測されれば両方に数えます。defer 分類と不正応答の内訳は request ごとに集計し、決着経路は judge outcome と分けます。judge 決定行の event と verdict が矛盾する場合は、矛盾の内容を一覧と診断に表示し、その行を allow / deny として数えず、決着も `contradictory` とします。他に確実な defer 等がない request は実績件数に含めません。矛盾行以外の defer 等は保持し、その request は実績件数に含めます。対象に結びついた矛盾は終了コード 1 になります。`user/select` は確認経路であり、conductor 本人の判断とは限りません。モデル自身の defer で保存された理由は、JSON・text の各 `history` 行の `rationale` に表示します。複数回の defer は単一の理由へまとめません。旧ログ・システム defer・未記録の理由は `null` です。既存 review の有効／無効・マスク・幅 cap・書込失敗を継承するため、理由全文や記録の存在は保証しません。所要時間・出力トークン等の欠落は text の `not-recorded` / JSON の `null` とし、0 と区別します。reasoning は output の内数で、加算しません。
 
 対象は active branch に残った tool call と `nestedCalls` の子です。record の上限や未完了の親、ログの無効化・書込失敗、異なるログへの保存、切詰めや旧形式の ID によって記録が欠け得ます。ID は複数 session で再利用されないという保証もなく、完全な実績や監査証跡ではありません。曖昧な一致は時刻や行順で補わず、診断します。読めない log は集計 `null`、読めない worker や不完全な transcript は個別状態を示します。一部のみ読めた場合も集計はその部分の識別済み記録に限られます。
 
 共有ログの診断は、不正行、requestId 不正・欠落の judge 行、完全な requestId があるものの waiting がない judge 行、waiting の toolCallId が欠落・切詰められた judge 行を区別します。これらの行は対象 session に属すると推測せず、集計にも加えません。toolCallId が記録されていて選択した transcript に一致しない場合は、証拠不足の件数には加えません。別 session の記録か、選択 transcript の欠落かは断定できません。共有ログ全体の診断だけでは対象 session への影響を特定できないため、それ自体では終了コードを変えません。読取不能・不完全な対象 worker や log、選択対象に関わる曖昧な一致・request 内の曖昧さがあれば終了コード 1 を返します。稼働中のファイル間の同時点性は保証しません。
 
-入力要約や ID は機密情報を含み得ます。text と `--json` は自動 redaction せず、共有前に利用者が確認・サニタイズしてください。詳細は [モデル判定](../model-judge.md#動作確認と-defer-の調査)を参照してください。
+入力要約・ID・モデル理由は機密情報を含み得ます。text と `--json` は自動 redaction せず、共有前に利用者が確認・サニタイズしてください。詳細は [モデル判定](../model-judge.md#動作確認と-defer-の調査)を参照してください。
 
 `workers messages` は保存済み ACP session を `--worker <name>` で指定します。現在オフラインで読めるのは Pi ACP（`pi`）、Codex ACP（`codex`）、Cursor Agent CLI（`cursor`）です。Pi は保存 session ID に対応する JSONL transcript を runtime に応じた session map から解決し、active branch の user / assistant 本文を出します。
 
-Pi worker の runtime は SessionResumeStore の fingerprint から判定します。BYO と runtime marker のない旧 session は従来どおり閲覧 CLI の home にある `~/.pi/pi-acp/session-map.json` を読みます。builtin session の reader は SessionResumeStore に記録された worker HOME の map を使い、履歴は Issue / workspace の session scope を保って読み取ります。旧 Store には worker HOME がないため、従来の user root 配下を使います。旧 shared map からの移行は、resume 対象の session ID / cwd と transcript header が一致する entry だけを新 map に copy し、旧 map と transcript は残します。新 map にすでに対象 entry がある場合は新 map を使い、対象 session がない・identity が一致しない場合は別 map と merge せず `unavailable` / resume failure にします。移行された entry は旧 transcript path を保持するため、既存 session は元 transcript のまま `session/load` と `workers messages` で参照できます。同一 worker HOME の adapter が並行起動した場合は lock 競合として後続を拒否します。BYO と builtin は同じ同梱 `@otolab/pi-acp@0.0.35-otolab.3` を使います。詳細は [Pi worker runtime](../config.md#pi-worker-runtime) と [ADR 0089](../adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。
+Pi worker の runtime は SessionResumeStore の fingerprint から判定します。BYO と runtime marker のない旧 session は従来どおり閲覧 CLI の home にある `~/.pi/pi-acp/session-map.json` を読みます。builtin session の reader は SessionResumeStore に記録された worker HOME の map を使い、履歴は Issue / workspace の session scope を保って読み取ります。旧 Store には worker HOME がないため、従来の user root 配下を使います。旧 shared map からの移行は、resume 対象の session ID / cwd と transcript header が一致する entry だけを新 map に copy し、旧 map と transcript は残します。新 map にすでに対象 entry がある場合は新 map を使い、対象 session がない・identity が一致しない場合は別 map と merge せず `unavailable` / resume failure にします。移行された entry は旧 transcript path を保持するため、既存 session は元 transcript のまま `session/load` と `workers messages` で参照できます。同一 worker HOME の adapter が並行起動した場合は lock 競合として後続を拒否します。BYO と builtin は同じ同梱 `@otolab/pi-acp@0.0.35-otolab.4` を使います。詳細は [Pi worker runtime](../config.md#pi-worker-runtime) と [ADR 0089](../adr/0089-builtin-pi-worker-storage-root-per-session.md) を参照してください。
 
 POSIX では builtin worker の session directory は `0700`、map / transcript file は `0600` で保存し、wrapper が既存データも起動前に同じ mode へ直します。Windows では wrapper が専用 parent と repository storage tree の DACL を現在の account SID のみに設定し、owner と ACL を読み戻して確認します。設定または確認に失敗すると builtin adapter を起動しません。upstream が指定された map / transcript 保存先内に通常の方法で作るデータには、この ACL が継承されます。対象は worker の map / transcript で、共有 Pi settings / auth root には適用しません。同じ OS account の別 process、管理者 / SYSTEM / backup privilege、ACL を無視する storage、指定先外への書込みや upstream の権限拡大までは保護しません（詳細は [Pi worker runtime](../config.md#pi-worker-runtime)）。
 

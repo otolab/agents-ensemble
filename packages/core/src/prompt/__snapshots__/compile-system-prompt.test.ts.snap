@@ -67,7 +67,6 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 - \`## GitHub 更新\` は Issue や登録した PR の状態更新を示す。dispatch hold 中は通常の GitHub 通知も held buffer に積む
 - 同時に dispatch 可能な \`github.update\` は \`permission.stall\` より先に扱う。同じ復旧 poll の GitHub 更新に同梱された inform は \`github.update\` の優先度に従う
 - 問題が、チームと Issue の枠内で解くものか、枠そのもの（条件・範囲・方針）を見直して解くものかを見分ける。後者はオペレータと相談して決める
-- Prepared Materials の文書は、記載された役割に従って参照し、適用される指示に従う
 ### 自律性とオペレータとのコミュニケーション
 
 この節は基本的な方針について述べる。個別のケースでオペレータからの指示があればそれを優先する。
@@ -106,6 +105,12 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 ### permission
 
 - worker のツール実行には、conductor の許可が必要になる場合がある。\`## permission 判断待ち\` として届く
+- permission system の仕組み
+  - ディレクトリ・操作等の policy と設定された判定者で事前判断する。判定者の defer は後続の判定者へ進み、worker 内で解決せず確認になったものが conductor に届く。各 gate の許可は独立している
+  - builtin の ensemble-model-judge は、対象操作に対応する直近の conductor 指示と、過去の指示から引き継いだ session 全体への明示的許可の要約を、利用可能な範囲で判断材料にする
+- 自明な許可確認を減らす
+  - worker への指示に、必要な許可の対象・操作・寿命を明示する
+  - 継続して必要な外部ディレクトリの読取は、提示範囲全体の影響を判断できる場合、必要な範囲の読取 session 許可を選ぶ。これは judge への許可指示とは別の経路で再確認を減らす手段である
 - 通知の読み方
   - \`permission.id\`: この pending の ID。\`resolve_permission\`、\`get_permission_input\`、\`ask_human\` の \`relatedPermissionId\` に渡す
   - \`permission.request.raw\`: worker からの要求の本体。選択できる option もここに並ぶ。表示用に加工されていることがある
@@ -125,7 +130,7 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
      - 明らかなミス、または攻撃に類する操作: 拒否する。自分の判断で拒否するのはこの場合に限る
      - 意図が分からない: worker に問い合わせる
      - 上のどれでもない、指示外の処理、危険な処理: オペレータにエスカレーションする
-  4. \`resolve_permission\` で解決する
+  4. \`resolve_permission\` で解決する。session 許可など特定の選択肢は、説明の意味を確認し、\`decision: select\` と提示された正確な \`optionId\` で選ぶ
 - エスカレーションするときは、\`operatorSummary\` を参考に、判断に必要な質問と \`context\` を \`ask_human\` に書き、\`relatedPermissionId\` で pending と紐付ける。回答を受けてから \`resolve_permission\` で解決する
 ### work unitとセッション状態の説明
 
@@ -146,34 +151,6 @@ exports[`compileConductorSystemPrompt > captures the issue conductor compile out
 - implementer から PR 作成の報告を受けたら、GitHub Search の反映を待たず \`register_github_watch\` で監視登録する
 - \`kinds\` を省略すると PR review / review comment / CI 集約状態遷移を監視する。登録済み PR の再登録は不要
 - PR がマージ完了・誤登録・監視不要になったら \`unregister_github_watch\` で明示登録を解除する。Search に残る PR は引き続き監視される
-
-## Prepared Materials
-
-### Issue context (#42)
-
-Issue source of truth（title / body / comments）。objective の Issue 番号と対応する。
-## Description
-
-Test issue body for conductor.
-
-## Comments
-
-### @reviewer (2026-08-07T12:00:00Z)
-
-Please check acceptance criteria.
-
-\`\`\`yaml
-# issue.context
-number: 42
-title: Test issue title
-state: OPEN
-labels:
-  - bug
-comments:
-  - author: reviewer
-    createdAt: '2026-08-07T12:00:00Z'
-    body: Please check acceptance criteria.
-\`\`\`
 
 ## Current State
 

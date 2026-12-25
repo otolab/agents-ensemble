@@ -54,7 +54,8 @@ const bridge = {
 let customTools;
 const conductor = {
   agentId: 'fixture-agent',
-  send: async () => {
+  send: async message => {
+    if (mode === 'run-input') process.stdout.write(`FIXTURE_SEND ${JSON.stringify(message)}\n`);
     if (mode === 'ordinary-error') throw new Error('fixture ordinary error');
     if (withWorker) { await customTools.prompt_worker.execute({ worker: 'worker', instruction: 'fixture work' }); await started; }
     if (cleanupFault) process.stdout.write(`FIXTURE_SOCKET ${await socketPath()}\n`);
@@ -83,10 +84,13 @@ config.github.monitor.enabled = false;
 const deps = {
   loadEnsembleConfig: async () => config,
   loadProfile: async () => { if (mode === 'ordinary-error') throw new Error('fixture ordinary error'); return { profile: { workers: withWorker ? [{ name: 'worker', kind: 'implementer' }] : [] } }; },
-  isOperatorInputTty: () => false,
+  isOperatorInputTty: () => mode === 'run-input' && Boolean(process.stdin.isTTY),
   isOperatorRecoveryInspectionTty: () => false,
 };
 function session(options) {
+  if (mode === 'run-input') options.sessionLogger.subscribe(event => {
+    if (event.type === 'session.post_loop_wait') process.stdout.write('FIXTURE_POST_LOOP\n');
+  });
   if (mode.startsWith('phase-')) options.sessionLogger.subscribe(event => {
     if (event.type === 'harness.teardown.phase' && event.phase === mode.slice('phase-'.length)) throw new Error('PRIVATE_PHASE_FAILURE');
   });

@@ -1,9 +1,11 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   createPiConductorAuthContext,
   loadPiResources,
   resolvePiConductorApiKey,
+  resolveConductorSetupRoots,
+  updatePiUserModelDocument,
   type PiModelDefinition,
   type PiProviderConfig,
 } from '@agents-ensemble/core';
@@ -207,12 +209,6 @@ export async function runPiModelsAdd(
   return runPiModelsCatalog({ ...options, add: ids });
 }
 
-export async function runPiModelsSync(
-  options: RunPiModelsSyncOptions,
-): Promise<PiModelsSyncResult> {
-  return runPiModelsCatalog(options);
-}
-
 async function comparePiModels(options: RunPiModelsSyncOptions): Promise<PiModelsSyncResult> {
   return runPiModelsCatalog({ ...options, add: [] }, false);
 }
@@ -230,6 +226,7 @@ async function runPiModelsCatalog(
     throw new Error('Model IDs must not be empty.');
   }
   const target = options.target ?? 'user';
+  if (target !== 'user') throw new Error('Models commands may write only user Pi resources.');
 
   const context = await resolveConductorCommandContext(options);
   if (context.auth.backend !== 'pi' || !context.auth.pi) {
@@ -300,12 +297,20 @@ async function runPiModelsCatalog(
     );
   }
 
-  const targetRoot =
-    target === 'project'
-      ? resources.roots.projectDir
-      : resources.roots.agentDir;
-  const targetPath = join(targetRoot, 'models.json');
+  // models add の書込先も、解決済み文脈が指す Pi 環境（代替 config の agentDir）を
+  // 尊重する。ensemble config ファイル自体への書込ではないため、setup / doctor の
+  // 標準 user config 固定とは扱いを区別する。
+  const { roots: userRoots } = await resolveConductorSetupRoots({
+    repoRoot: context.repoRoot,
+    readonlyProjectPiDir: resources.roots.projectDir,
+    ...((options.configPath ?? options.config) !== undefined
+      ? { configPath: options.configPath ?? options.config }
+      : {}),
+  });
+  const writeOptions = { ...piOptions, pi: { ...piOptions.pi, agentDir: userRoots.agentDir } };
+  const targetPath = join(userRoots.agentDir, 'models.json');
   const targetModelsFile = await readModelsFile(targetPath);
+  const originalModelsFile = JSON.stringify(targetModelsFile);
   const targetProviders = ensureObject(targetModelsFile.providers, 'providers', targetPath);
   const targetProviderConfig = ensureObject(
     targetProviders[provider],
@@ -318,32 +323,17 @@ async function runPiModelsCatalog(
     targetPath,
   );
 
-  const projectLayerConfig = resources.modelsLayers.at(-1)?.providers[provider];
-  if (
-    target === 'user' &&
-    resources.roots.agentDir !== resources.roots.projectDir &&
-    projectLayerConfig?.models !== undefined &&
-    requestedIds.some((id) => !jsonIds.has(id))
-  ) {
-    throw new Error(
-      `Project models.json replaces the user model list for provider "${provider}". Use --target project so the added IDs appear in the Pi registry.`,
-    );
-  }
-
+  // Models merge by id across store/user/project layers, so a user-side
+  // addition stays visible even when project defines the same provider.
   const effectiveIds = new Set(jsonIds);
-  const modelsForWrite =
-    target === 'project'
-      ? [...jsonModels]
-      : [...targetModels];
+  const modelsForWrite = [...targetModels];
   for (const id of requestedIds) {
     const remoteModel = apiModels.find((model) => model.id === id)!;
     if (effectiveIds.has(id)) {
       const existingIndex = modelsForWrite.findIndex((model) => model.id === id);
       const effectiveModel = jsonModels.find((model) => model.id === id);
       const targetModel = targetModels.find((model) => model.id === id);
-      const targetLayerConfig = resources.modelsLayers[
-        target === 'project' ? resources.modelsLayers.length - 1 : 0
-      ]?.providers[provider];
+      const targetLayerConfig = resources.modelsLayers[0]?.providers[provider];
       const hasExplicitMaxTokens = [
         effectiveModel?.maxTokens,
         targetModel?.maxTokens,
@@ -372,7 +362,11 @@ async function runPiModelsCatalog(
     targetProviderConfig.models = modelsForWrite;
     targetProviders[provider] = targetProviderConfig;
     targetModelsFile.providers = targetProviders;
-    await writeModelsFile(targetPath, targetModelsFile);
+    await updatePiUserModelDocument(writeOptions, 'models.json', (document) => {
+      if (JSON.stringify(document) !== originalModelsFile) throw new Error('Pi models.json changed during catalog fetch; retry.');
+      Object.assign(document, targetModelsFile);
+      return { result: undefined, changed: true };
+    });
     result.targetPath = targetPath;
   }
 
@@ -751,7 +745,7 @@ async function readModelsFile(path: string): Promise<Record<string, unknown>> {
   try {
     source = await readFile(path, 'utf8');
   } catch (error) {
-    if (isFileNotFound(error)) return { providers: {} };
+    if (isFileNotFound(error)) return {};
     throw error;
   }
   let parsed: unknown;
@@ -793,13 +787,6 @@ function ensureObject(
   return value;
 }
 
-async function writeModelsFile(
-  path: string,
-  value: Record<string, unknown>,
-): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-}
 
 function stripJsonComments(source: string): string {
   let output = '';

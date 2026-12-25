@@ -31,6 +31,10 @@ type OAuthLoginCallbacks = NonNullable<ConductorAuthOptions['oauthCallbacks']>;
 
 export interface ConductorCommandOptions {
   repoRoot?: string;
+  /** CLI 互換: `--config` オプションの値。解決時は `configPath` へ寄せる。 */
+  config?: string;
+  /** 読取専用の代替 ensemble config パス（user 層を置き換える）。 */
+  configPath?: string;
   profile?: string;
   provider?: string;
   modelId?: string;
@@ -57,7 +61,10 @@ export async function resolveConductorCommandContext(
   options: ConductorCommandOptions = {},
 ): Promise<ResolvedConductorCommandContext> {
   const repoRoot = resolve(options.repoRoot ?? process.cwd());
-  const config = await loadEnsembleConfig(repoRoot);
+  const configPath = options.configPath ?? options.config;
+  const config = await loadEnsembleConfig(repoRoot, {
+    ...(configPath !== undefined ? { configPath } : {}),
+  });
   const profile = (
     await loadProfile({
       profile: options.profile,

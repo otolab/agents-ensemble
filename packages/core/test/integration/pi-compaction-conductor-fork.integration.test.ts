@@ -125,8 +125,9 @@ it.each([
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
-  const bodies: any[] = []; const events: any[] = [];
+  const bodies: any[] = []; const events: any[] = []; const requestHeaders: Headers[] = [];
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+    requestHeaders.push(new Headers(init?.headers));
     if (bodies.length >= 5) throw new Error('Unexpected request');
     const body = JSON.parse(String(init?.body)); bodies.push(body);
     const text = bodies.length === 1 ? 'Synthetic initial answer.'
@@ -143,7 +144,7 @@ it.each([
     await writeFile(join(root, '.ensemble', 'config.yaml'), `conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        continuation: 5000\n${partial ? '' : '        instructions: 3000\n'}`);
     stageMaxTokens = (await loadEnsembleConfig(root, { userEnsembleRoot: userRoot, writeStderr: () => {} })).conductor.pi?.compaction?.stageMaxTokens;
   }
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'off', piCompaction: { ...(stageMaxTokens ? { stageMaxTokens } : {}) }, onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'off', connectionHeaders: { 'user-agent': 'ensemble-compaction-fixture' }, piCompaction: { ...(stageMaxTokens ? { stageMaxTokens } : {}) }, onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic initial task.')).status).toBe('finished');
   const manager = main.sessionManager;
@@ -174,6 +175,7 @@ it.each([
     expect(events.filter(event => event.type === 'stage').map(event => event.diagnostic.outcome)).toEqual(['success', 'success', 'success']);
     expect(events.some(event => event.type === 'state' && event.targetTokens === 10000)).toBe(true);
     expect(bodies).toHaveLength(4);
+    expect(requestHeaders.map(headers => headers.get('user-agent'))).toEqual(Array(4).fill('ensemble-compaction-fixture'));
     const expectedLimits = configured ? [10000, 5000, partial ? 6000 : 3000] : [15000, 9000, 6000];
     const stageEvents = events.filter(event => event.type === 'stage');
     expect(stageEvents.map(event => event.requestedMaxTokens)).toEqual(expectedLimits);
@@ -546,14 +548,14 @@ it.each([
       ? JSON.stringify({ topics: [{ text: 'Synthetic topic.', workUnitStartEntryIds: [], unindexed: true }], cutContinuation: 'Earlier continuation.', activeInstructions: 'Earlier instructions.' }) : 'Synthetic section.';
     return new Response(textSse(text), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('Synthetic task.')).status).toBe('finished');
   const timestamp = Date.now();
   const inputChars = succeeds ? 600_000 : 700_000;
   main.sessionManager.appendMessage({ role: 'user', content: 'x'.repeat(inputChars), timestamp });
   const beforeCompletionUsage = main.getContextUsage();
-  main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(output * 3) }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'stop', timestamp, usage: { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(output * 3) }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'stop', timestamp, usage: { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
   main.sessionManager.appendMessage({ role: 'user', content: 'Synthetic recent work.', timestamp }); main.refreshContext();
   const before = structuredClone(main.sessionManager.getBranch());
   const beforeUsage = main.getContextUsage();
@@ -613,7 +615,7 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
     const output = normalRequests === 2 ? (nearLimit ? 19_000 : trailing ? 2_000 : 12_400) : 2;
     return new Response(textSse(text, 'end_turn', input, output), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Synthetic conductor instruction.', reasoning: 'high', onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect(main.settingsManager.getCompactionSettings(main.model)).toMatchObject({ enabled: true, keepRecentTokens: 20_000, reserveTokens: 16_384 });
   const id = main.sessionId; const file = main.sessionFile; const disposeMain = vi.spyOn(main, 'dispose');

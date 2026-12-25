@@ -53,7 +53,7 @@ import {
   resolveWorkerAcpSpawn,
   resolvedAcpSpawnToOptions,
 } from '../acp/resolve-acp-spawn.js';
-import { configurePiWorkerRuntime } from '../acp/pi-runtime.js';
+import { assertBuiltinPiWorkerHome, configurePiWorkerRuntime } from '../acp/pi-runtime.js';
 import {
   finalizeResolvedAcpSpawn,
   validateWorkerAcpPrerequisites,
@@ -211,6 +211,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
+import { collectPiWorkerModelCostRates } from './pi-model-resolution.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
@@ -240,6 +241,7 @@ import {
   GITHUB_AUTH_HINT,
 } from '../github/github-auth.js';
 import { fetchIssueContext } from '../github/issue-context.js';
+import { formatIssueContextForPrompt } from '../github/format-issue-context-prompt.js';
 import { resolveGitHubAuthToken } from '../github/resolve-github-auth-token.js';
 import {
   emptyGitHubMonitorCursor,
@@ -268,6 +270,8 @@ export interface RunConductorSessionOptions {
   repoRoot: string;
   /** `ensemble run` brief ファイル本文（workspace セッション用）。 */
   briefText?: string;
+  /** brief を省略した新規 run ではオペレータの指示を待つ。 */
+  waitForOperatorInstruction?: boolean;
   conductorCwd?: string;
   /** 呼び出し元で解決済みの config。未指定時は loadEnsembleConfig(repoRoot) で解決する。 */
   ensembleConfig?: EnsembleConfig;
@@ -1038,6 +1042,7 @@ async function runConductorSessionWithStartupGuard(
   }
 
   let systemPrompt: string;
+  let issueMaterial: string | undefined;
   if (workspaceSession) {
     systemPrompt = compileWorkspaceConductorSystemPrompt({
       workspaceSlugKey: workspaceSession.slugKey,
@@ -1045,17 +1050,18 @@ async function runConductorSessionWithStartupGuard(
       agentModule: resolveAgentPromptModule('conductor', activeProfile.agents),
       userInstructions,
       briefText: options.briefText,
+      waitForOperatorInstruction: options.waitForOperatorInstruction,
     });
   } else {
     try {
       const issueContext = await fetchIssueContext(options.issueUrl, {
         ensembleConfig,
       });
+      issueMaterial = formatIssueContextForPrompt(issueContext);
       systemPrompt = compileConductorSystemPrompt({
         issueUrl: options.issueUrl,
         profile: activeProfile,
         agentModule: resolveAgentPromptModule('conductor', activeProfile.agents),
-        issueContext,
         userInstructions,
       });
     } catch (error) {
@@ -1224,6 +1230,8 @@ async function runConductorSessionWithStartupGuard(
     onWarning: (message) =>
       sessionLogger.emit({ type: 'harness.warning', message }),
   });
+  // Keep only the legacy HOME calculated for each renamed worker's new generation.
+  const renamedPiLegacyHomes = new Map<string, string | undefined>();
   if (workers.length > 0) {
     validateWorkerAcpPrerequisites(
       workers.map((worker) =>
@@ -1242,6 +1250,7 @@ async function runConductorSessionWithStartupGuard(
       workspaceSession?.slugKey,
       workerSessions,
       activeLocatedResumeStore?.resumeStore.repoRoot,
+      renamedPiLegacyHomes,
     );
   }
   const workerAcpFingerprints = new Map(
@@ -1378,9 +1387,30 @@ async function runConductorSessionWithStartupGuard(
     });
   }
 
+  // Unit rates for builtin Pi workers, resolved once at session setup
+  // through the unified resolution module (collectPiWorkerModelCostRates
+  // documents the candidate priority and the builtin fallback when no
+  // candidate has files). The tracker's cost callback is synchronous,
+  // so resolution (async ModelRuntime.create) happens here at the async
+  // boundary and is snapshotted; file changes during the session are
+  // intentionally not picked up. Candidate agentDirs in priority
+  // order: the session piAgentDir (what builtin workers actually run
+  // with as PI_CODING_AGENT_DIR), then each worker storage HOME's
+  // `.pi/agent` as a legacy fallback. Only a worker whose applied
+  // model the ACP agent acknowledged (builtin Pi preset) is passed a
+  // modelId at record time; other workers get no amount.
+  const piWorkerCostAgentDirs = [
+    ...(piAgentDir ? [piAgentDir] : []),
+    ...[...workerStorageHomes.values()].map((home) => resolvePath(home, '.pi', 'agent')),
+  ].filter((dir, index, all) => all.indexOf(dir) === index);
+  const piWorkerModelCostRates = await collectPiWorkerModelCostRates(piWorkerCostAgentDirs, {
+    onStructuralError: (message) => sessionLogger.emit({ type: 'harness.warning', message }),
+  });
+  const resolvePiWorkerModelCostRates = (modelId: string) => piWorkerModelCostRates.get(modelId);
   const usageRunId = randomUUID();
   let recordedUsageRun: RecordedUsageRun | undefined;
   const sessionUsageTracker = new SessionUsageTracker({
+    modelCostRates: resolvePiWorkerModelCostRates,
     contextLimitTokens: options.contextLimitTokens,
     trackCompactions:
       conductorBackend === 'pi' && options.conductorAgentFactory == null,
@@ -1506,6 +1536,10 @@ async function runConductorSessionWithStartupGuard(
         source: result.source,
         prompt: result.prompt,
         promptResult: result.promptResult,
+        // Only builtin Pi workers have a reliably-known applied model.
+        ...(workerStorageHomes.has(result.name) && workerAcpFingerprints.get(result.name)?.model
+          ? { modelId: workerAcpFingerprints.get(result.name)!.model }
+          : {}),
       });
       const acpTokenTotals = sessionUsageTracker.getWorkerAcpTokenTotals(result.name);
       sessionLogger.emit({
@@ -2041,7 +2075,7 @@ async function runConductorSessionWithStartupGuard(
           const modelId = ensembleConfig.conductor.pi?.extraction?.model ?? startupPiModelId;
           if (!modelId) throw new Error('The conductor Pi model selection is unavailable for extraction.');
           const { createPiRangeExtractionContext } = await import('./pi-range-extraction-model.js');
-          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, modelId }, signal);
+          return createPiRangeExtractionContext({ cwd: conductorOptions.cwd, pi: conductorOptions.pi, connectionHeaders: conductorOptions.connectionHeaders, modelId }, signal);
         },
       })
     : undefined;
@@ -2095,6 +2129,9 @@ async function runConductorSessionWithStartupGuard(
       ? {
           issueUrl: options.issueUrl,
           pi: conductorPiPaths,
+          ...(ensembleConfig.conductor.connection?.headers
+            ? { connectionHeaders: ensembleConfig.conductor.connection.headers }
+            : {}),
           onPiModelResolved: (modelId: string) => { startupPiModelId = modelId; },
           ...(ensembleConfig.conductor.pi?.compaction
             ? { piCompaction: ensembleConfig.conductor.pi.compaction }
@@ -3227,7 +3264,16 @@ async function runConductorSessionWithStartupGuard(
       cliEntrypoint: options.secretCliEntrypoint,
     });
     for (const worker of workers) {
-      const env = worker.spawn!.env!;
+      // Secret setup merges process.env again. Reapply the new generation's
+      // Pi storage values afterwards, without changing other workers' env.
+      const env = renamedPiLegacyHomes.has(worker.name)
+        ? withoutPiGenerationEnv(worker.spawn!.env!)
+        : worker.spawn!.env!;
+      if (renamedPiLegacyHomes.has(worker.name)) {
+        const legacyHome = renamedPiLegacyHomes.get(worker.name);
+        if (legacyHome) env.ENSEMBLE_PI_LEGACY_WORKER_HOME = legacyHome;
+        worker.spawn = { ...worker.spawn, env };
+      }
       delete env.ENSEMBLE_WORKSPACE_SLUG;
       delete env.ENSEMBLE_WORKSPACE_REPO_ROOT;
       delete env.ENSEMBLE_WORKSPACE_CONDUCTOR_CWD;
@@ -3459,9 +3505,12 @@ async function runConductorSessionWithStartupGuard(
             ? createWorkspacePiKickoffPrompt(
                 workspaceSession.slugKey,
                 options.briefText,
+                options.waitForOperatorInstruction,
               )
-            : createPiKickoffPrompt(options.issueUrl)
-          : systemPrompt,
+            : `${issueMaterial!}\n\n${createPiKickoffPrompt(options.issueUrl)}`
+          : workspaceSession
+            ? systemPrompt
+            : `${systemPrompt}\n\n---\n\n${issueMaterial!}`,
       conductorHandle,
       sendReconnect,
       eventQueue,
@@ -3691,6 +3740,7 @@ async function runConductorSessionWithStartupGuard(
       error?: ConductorSendResult['error'];
       usage?: ConductorSendResult['usage'];
       modelId?: string;
+      estimatedCostUsd?: ConductorSendResult['estimatedCostUsd'];
       workerDispatches: number;
       workerFailures: number;
       autonomousTurns: number;
@@ -3757,7 +3807,43 @@ async function runConductorSessionWithStartupGuard(
         status: info.status,
         usage: info.usage,
         modelId: info.modelId,
+        ...(info.estimatedCostUsd != null
+          ? { estimatedCostUsd: info.estimatedCostUsd }
+          : {}),
       });
+      if (
+        conductorBackend === 'cursor' &&
+        !operatorRequestedClose &&
+        !operatorRequestedExit &&
+        !shutdownSignal.aborted
+      ) {
+        // One charged-cost snapshot per round; failures never block the round.
+        // Skipped once close/exit is requested so teardown never waits on it.
+        // getUsage() returns a session cumulative, so replace, never add.
+        void conductorAgent
+          .getUsage()
+          .then((usage) => {
+            if (!usage.cost) return;
+            sessionUsageTracker.setConductorChargedCostSnapshot(
+              usage.cost.chargedCents / 100,
+            );
+            const refreshed = sessionUsageTracker.getConductorSdkTokenTotals();
+            if (refreshed) {
+              sessionLogger.emit({
+                type: 'conductor.send',
+                sdkTokenTotals: refreshed,
+                sendCount: info.sendCount,
+                runId: info.runId,
+                status: info.status,
+                ...(info.result ? { result: info.result } : {}),
+                ...(info.error ? { error: info.error } : {}),
+                workerDispatches: info.workerDispatches,
+                workerFailures: info.workerFailures,
+              });
+            }
+          })
+          .catch(() => {});
+      }
       if (outboundWorkersThisSend.size > 0) {
         sessionLogger.emit({
           type: 'conductor.outbound',
@@ -4218,7 +4304,7 @@ async function runConductorSessionWithStartupGuard(
 function createPiKickoffPrompt(issueUrl: string): string {
   return (
     `Start the conductor workflow for ${issueUrl}. ` +
-    'Review the Issue context in your system instructions and dispatch the first required worker with prompt_worker.'
+    'Review the Issue material above and dispatch the first required worker with prompt_worker.'
   );
 }
 
@@ -4335,11 +4421,12 @@ function finalizeSessionWorkerSpecs(
   workers: SessionWorkerSpec[],
   repoRoot: string,
   issueNumber: number,
-  defaultAcp?: DefaultAcpResolutionOptions,
-  piAgentDir?: string,
-  workspaceSlugKey?: string,
-  savedWorkers?: ReadonlyMap<string, WorkerSessionResumeStore>,
-  savedRepoRoot?: string,
+  defaultAcp: DefaultAcpResolutionOptions | undefined,
+  piAgentDir: string | undefined,
+  workspaceSlugKey: string | undefined,
+  savedWorkers: ReadonlyMap<string, WorkerSessionResumeStore> | undefined,
+  savedRepoRoot: string | undefined,
+  renamedPiLegacyHomes: Map<string, string | undefined>,
 ): void {
   const resolvedPiAgentDir =
     piAgentDir ??
@@ -4365,11 +4452,40 @@ function finalizeSessionWorkerSpecs(
         `Cannot safely resume builtin Pi worker "${worker.name}" because its saved ACP cwd is missing.`,
       );
     }
+    let renamedBuiltinPi = false;
+    if (resumeBuiltinPi && savedWorker.recreateRequired && workspaceSlugKey) {
+      const origin = savedWorker.issueUrl && parseWorkspaceSessionUrl(savedWorker.issueUrl);
+      if (!origin) {
+        throw new Error(`Cannot safely recreate builtin Pi worker "${worker.name}" because its saved workspace identity is missing or invalid.`);
+      }
+      if (origin.slugKey !== workspaceSlugKey) {
+        if (!savedWorker.piWorkerHome) {
+          throw new Error(`Cannot safely recreate builtin Pi worker "${worker.name}" because its saved HOME is missing.`);
+        }
+        const originPaths = resolveEnsemblePaths({
+          repoRoot: savedWorker.repoRoot ?? savedRepoRoot ?? repoRoot,
+        });
+        assertBuiltinPiWorkerHome(
+          { workerName: worker.name, workspaceSlugKey: origin.slugKey },
+          savedWorker.piWorkerHome,
+          originPaths.piWorkspaceWorkerDir(worker.name, origin.slugKey),
+        );
+        renamedBuiltinPi = true;
+      }
+    }
+    // Both sources can contain inherited or configured values from an old
+    // generation. The Pi runtime must calculate new-generation values itself.
+    const resolvedForSession = renamedBuiltinPi && resolved.env
+      ? { ...resolved, env: withoutPiGenerationEnv(resolved.env) }
+      : resolved;
+    const spawnBase = renamedBuiltinPi
+      ? { ...worker.spawn, env: withoutPiGenerationEnv(worker.spawn?.env ?? process.env) }
+      : worker.spawn;
     const sessionSpawn =
       resolved.piRuntime === 'builtin'
-        ? configurePiWorkerRuntime(resolved, {
+        ? configurePiWorkerRuntime(resolvedForSession, {
             repoRoot,
-            ...(resumeBuiltinPi
+            ...(resumeBuiltinPi && !renamedBuiltinPi
               ? {
                   storageRepoRoot:
                     savedWorker.repoRoot ?? savedRepoRoot ?? repoRoot,
@@ -4389,12 +4505,29 @@ function finalizeSessionWorkerSpecs(
             ...(resolvedPiAgentDir
               ? { agentDir: resolvedPiAgentDir }
               : {}),
+            ...(defaultAcp?.config?.acp.pi?.autoReview !== undefined
+              ? { autoReview: defaultAcp.config.acp.pi.autoReview }
+              : {}),
           })
-        : resolved;
+        : resolvedForSession;
+    if (renamedBuiltinPi) {
+      // This value came directly from configurePiWorkerRuntime after removing
+      // the inherited/configured keys, not from the merged spawn environment.
+      renamedPiLegacyHomes.set(worker.name, sessionSpawn.env?.ENSEMBLE_PI_LEGACY_WORKER_HOME);
+    }
     const finalized = finalizeResolvedAcpSpawn(sessionSpawn);
-    worker.spawn = resolvedAcpSpawnToOptions(finalized, worker.spawn);
+    worker.spawn = resolvedAcpSpawnToOptions(finalized, spawnBase);
     worker.acpFingerprint = acpSpawnFingerprint(finalized);
   }
+}
+
+function withoutPiGenerationEnv<T extends NodeJS.ProcessEnv>(env: T): T {
+  const copy = { ...env };
+  delete copy.ENSEMBLE_PI_LEGACY_WORKER_HOME;
+  delete copy.ENSEMBLE_PI_RESUME_SESSION_ID;
+  delete copy.ENSEMBLE_PI_RESUME_CWD;
+  delete copy.ENSEMBLE_PI_JUDGE_CONFIG_JSON;
+  return copy;
 }
 
 function resolveLegacyBuiltinPiWorkerHome(input: {

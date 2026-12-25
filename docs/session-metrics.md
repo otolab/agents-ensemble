@@ -265,21 +265,23 @@ sum(cacheReadTokens) / sum(inputTokens + cacheReadTokens)
 | `cost.chargedCents` | `number` | Cursor `AgentUsage.cost.chargedCents`（割引・Cursor Token Fee 込み） | 同上 | 同上 |
 | `runs[].cost` | `UsageCost?` | run 単位（`getUsage({ runId })`） | `get_usage` | 省略 |
 
-Pi の `AssistantMessage.usage.cost` には `calculateCost` が `model.cost` の token 単価と usage から算出した推定値が含まれる場合がある。Pi 1.6.1 は provider が報告した合計を区別する `totalFromProvider` も持つが、ensemble は Pi の cost を `ConductorAgent.getUsage()` / `enrichSessionUsageWithCost` に渡さず、`sessionUsage.cost`・`get_session_usage`・TTY に載せない（[Pi v1.6.1 `calculateCost`](https://github.com/earendil-works/pi/blob/v1.6.1/packages/ai/src/models.ts)）。コスト欄は実課金を報告する backend 値がある場合だけ表示する。
+Pi の `AssistantMessage.usage.cost` には `calculateCost` が `model.cost` の token 単価と usage から算出した推定値が含まれる場合がある。Pi 1.11.0 は provider が報告した合計を区別する `totalFromProvider` も持つが、ensemble は Pi の cost を `ConductorAgent.getUsage()` / `enrichSessionUsageWithCost` に渡さず、`sessionUsage.cost`・`get_session_usage`・TTY に載せない（[Pi v1.11.0 `calculateCost`](https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/models.ts)）。コスト欄は実課金を報告する backend 値がある場合だけ表示する。
 
-worker cost は **表示しない（Issue #469 の方針 A）**。ACP の `PromptResult.usage` は token counts のみで、現行の worker usage record に model ID が無い。Pi の `models.json` にモデル単価を設定できる場合も、それを任意の ACP worker の provider / model に安全に対応付けられないため、単価を当てはめた推定は行わない。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
+worker cost は **表示しない（Issue #469 の方針 A）**。ACP の `PromptResult.usage` は token counts のみで、現行の worker usage record に model ID が無い。Pi の `models.json` にモデル単価を設定できる場合も、それを任意の ACP worker の provider / model に安全に対応付けられないため、単価を当てはめた推定は行わない。
+
+補足（#1374）: TUI の `in … / out …` 行だけは、この方針の例外として表示用の推定コストを別概念で出す場合がある（仕様は [token-usage-semantics.md §4](token-usage-semantics.md#4-token-数と-provider-課金は別の情報) と [operator-input.md](operator-input.md)）。これは `sessionUsage.cost` には含まれず、終了サマリの課金行の意味も変えません。実使用モデルが確実に言える場合（builtin Pi worker、conductor）に限り、内訳と単価が全区分そろえば round 時点の推定額を固定して表示します。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
 
 **注意**
 
 - `RunResult.usage` / per-round tracker は **トークンのみ**。実課金 cost は backend が請求記録として報告する場合に限り `getUsage()` から取得する。モデル料金率による計算値は実課金 cost に含めない。
 - billing 反映 lag のため **run 終了直後は cost が無い**ことがある（SDK 型コメント）。
-- worker ACP は現状 cost 無し。
+- worker ACP は現状 cost 無し（TUI 行の表示用推定は上記補足のとおり別概念）。
 
 ### 3.4 Context compaction 回数
 
 TTY の `コンテキスト圧縮: N 回` は、**組み込み Pi conductor で harness が観測した成功 compaction の件数**。`0` は「このカウンターが成功した Pi `compaction_end` を 1 件も受け取らなかった」という意味で、圧縮の試行が無かったことや、失敗・中断を含め圧縮イベントが一切起きなかったことの証明ではない。
 
-Pi v1.6.1 の `AgentSessionEvent.compaction_end` は成功時に `result` を含み、失敗時は `result: undefined`、中断時は `aborted: true` を通知する（[event type](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/agent-session.ts)、[manual compaction](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/agent-session.ts)、[auto compaction](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/agent-session.ts)）。組み込み Pi backend は `result` があり、`aborted` でなく、`errorMessage` も無い `compaction_end` を受け取るたびにカウンターを 1 増やす。
+Pi v1.11.0 の `AgentSessionEvent.compaction_end` は成功時に `result` を含み、失敗時は `result: undefined`、中断時は `aborted: true` を通知する（[event type](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/agent-session.ts)、[manual compaction](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/agent-session.ts)、[auto compaction](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/agent-session.ts)）。組み込み Pi backend は `result` があり、`aborted` でなく、`errorMessage` も無い `compaction_end` を受け取るたびにカウンターを 1 増やす。
 
 **この件数に含めないもの**
 
@@ -297,7 +299,7 @@ Pi v1.6.1 の `AgentSessionEvent.compaction_end` は成功時に `result` を含
 3. `conductor ターン` と `コンテキスト: N%` を併せて見る。後者は記録された各ラウンドの `inputTokens` 累計を指定 context limit と比べた値で、現在の Pi prompt の占有率や圧縮閾値への到達を表さない（[§3.1 context utilization](#31-セッションサマリ-sessionusagesummary)）。ターンが少ない、または累計が低いなら未到達の可能性があるが、これだけで圧縮の有無は断定できない。
 4. 試行の内容は TTY の活動ログで確認する。`conductor.compaction input` 行には `session_before_compact` から得た要約対象メッセージ数、`estimateTokens` による推定合計、`tokensBefore`、`isSplitTurn`、`reason` が出る。終了行には成功／失敗／中断が出て、成功時は Pi の `compaction_end.result` が公開する `usage` と `estimatedTokensAfter` も表示する。失敗時は入力診断の行に続いて Pi の `reason` と `errorMessage` が出る。
 
-   Pi 1.6.1 は要約生成が失敗すると response の usage を共通 compaction event に含めない。また、`compaction_end` / `CompactionResult` に `stopReason` はありません。したがって、失敗時は入力規模とエラー文面までは確認できますが、失敗応答の usage / `stopReason` を使った原因の切り分けはできません。TTY の活動ログは保存されません。非 TTY では harness 行が stderr に出ます。終了 summary と `conductor-failures.jsonl` にこれらの compaction 詳細は含まれないため、必要な行は外部ログなどに残してください。
+   Pi 1.11.0 は要約生成が失敗すると response の usage を共通 compaction event に含めない。また、`compaction_end` / `CompactionResult` に `stopReason` はありません。したがって、失敗時は入力規模とエラー文面までは確認できますが、失敗応答の usage / `stopReason` を使った原因の切り分けはできません。TTY の活動ログは保存されません。非 TTY では harness 行が stderr に出ます。終了 summary と `conductor-failures.jsonl` にこれらの compaction 詳細は含まれないため、必要な行は外部ログなどに残してください。
 
    LiteLLM などの proxy が出力を途中で制限していないか調べる場合は、次の順に確認する。
 

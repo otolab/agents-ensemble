@@ -13,6 +13,7 @@ import { isMap, parseDocument } from 'yaml';
 import {
   ENSEMBLE_CONFIG_FILE,
   loadEnsembleConfig,
+  resolveEnsembleConfigPath,
 } from './load-ensemble-config.js';
 import { parseEnsembleConfig } from './parse-config.js';
 import type { EnsembleConfig } from './types.js';
@@ -70,6 +71,12 @@ export interface DoctorConfigSnapshot {
 export interface ReadDoctorConfigOptions {
   repoRoot: string;
   userEnsembleRoot?: string;
+  /**
+   * 読取専用の代替 ensemble config パス。指定時は標準 user config の代わりに
+   * このファイルを user 層として読む（有効値の解決と出典判定の両方）。
+   * 書込先には影響しない。`writeDoctorConfigSetting` は継承しても無視する。
+   */
+  configPath?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -110,7 +117,10 @@ export async function readDoctorConfigSettings(
   const userRoot = resolveUserEnsembleRoot({
     userEnsembleRoot: options.userEnsembleRoot,
   });
-  const userConfigPath = join(userRoot, ENSEMBLE_CONFIG_FILE);
+  const userConfigPath =
+    options.configPath !== undefined
+      ? resolveEnsembleConfigPath(options.configPath)
+      : join(userRoot, ENSEMBLE_CONFIG_FILE);
   const projectConfigPath = join(
     repoRoot,
     '.ensemble',
@@ -126,6 +136,9 @@ export async function readDoctorConfigSettings(
   try {
     config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot: userRoot,
+      ...(options.configPath !== undefined
+        ? { configPath: options.configPath }
+        : {}),
       writeStderr: () => {},
     });
   } catch {

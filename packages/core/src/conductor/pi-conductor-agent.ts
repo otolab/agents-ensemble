@@ -45,6 +45,7 @@ import { escapeTerminalControlCharacters } from '../representation/escape-termin
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { createPiHighMark } from './pi-high-mark.js';
+import { mergePiConnectionHeaders } from './pi-connection-headers.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
 import { withPiTranscriptPointerLock, type LockedPiTranscriptPointer } from './pi-transcript-lock.js';
@@ -76,6 +77,7 @@ import {
 } from './pi-headless-settings.js';
 import {
   expandPiResourcePrompt,
+  formatPiModelConflictWarnings,
   loadPiResources,
   type PiModelDefinition,
   type PiModelCost,
@@ -118,6 +120,9 @@ interface PiSendState {
   completionSettled?: boolean;
   completionExtraRun?: boolean;
   usage?: ConductorTokenUsage;
+  estimatedCostUsd?: number;
+  /** False once any assistant message in this round lacks a usable cost. */
+  estimatedCostComplete?: boolean;
   history?: ConductorSendCallbacks['history'];
 }
 
@@ -516,6 +521,17 @@ export class PiConductorAgent implements ConductorAgent {
         : {}),
       usage: state.usage ?? toConductorTokenUsage(finalMessage.usage),
       modelId: finalMessage.model || this.modelId,
+      ...(state.estimatedCostComplete === false
+        ? {}
+        : (() => {
+            const total =
+              state.estimatedCostUsd ??
+              (Number.isFinite(finalMessage.usage.cost?.total) &&
+              finalMessage.usage.cost.total >= 0
+                ? finalMessage.usage.cost.total
+                : undefined);
+            return total != null ? { estimatedCostUsd: total } : {};
+          })()),
     };
   }
 
@@ -790,6 +806,19 @@ export class PiConductorAgent implements ConductorAgent {
             activeSend.usage,
             message.usage,
           );
+          // Pi computes usage.cost per message with the model's rates,
+          // including tier and 1h cache-write handling. Fix it at round time.
+          const total = message.usage.cost?.total;
+          if (total != null && Number.isFinite(total) && total >= 0) {
+            if (activeSend.estimatedCostComplete !== false) {
+              activeSend.estimatedCostUsd = (activeSend.estimatedCostUsd ?? 0) + total;
+            }
+          } else {
+            // Never restart the sum at zero: a partial total would be shown
+            // as if it covered the whole round.
+            activeSend.estimatedCostComplete = false;
+            activeSend.estimatedCostUsd = undefined;
+          }
         }
       }
     }
@@ -1141,6 +1170,12 @@ async function createPiConductorSessionLocked(
     loadPromptResources: piPromptResources,
     loadSkillContents: !piSkills,
   });
+  for (const warning of formatPiModelConflictWarnings(resources.modelsWarnings ?? [])) {
+    try {
+      if (options.onWarning) options.onWarning(warning);
+      else console.warn(warning);
+    } catch { /* observational */ }
+  }
   const toolResultCap = options.piCompaction?.toolResultTruncateTokens;
   if (toolResultCap !== undefined && (!Number.isSafeInteger(toolResultCap) || toolResultCap < MIN_TOOL_RESULT_TRUNCATE_TOKENS)) {
     throw new Error(`pi.compaction.toolResultTruncateTokens must be a safe integer >= ${MIN_TOOL_RESULT_TRUNCATE_TOKENS}`);
@@ -1305,6 +1340,13 @@ async function createPiConductorSessionLocked(
     noContextFiles: true,
     systemPrompt: systemPromptRef.value,
     extensionFactories: [
+      ...(options.connectionHeaders && Object.keys(options.connectionHeaders).length > 0
+        ? [((pi) => {
+            pi.on('before_provider_headers', (event) => {
+              mergePiConnectionHeaders(event.headers, options.connectionHeaders!);
+            });
+          }) satisfies ExtensionFactory]
+        : []),
       ...(piInternalExtensions
         ? [
             createMcpExtension({
