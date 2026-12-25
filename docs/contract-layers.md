@@ -10,9 +10,9 @@
 |---|---|
 | 1章 全体像 | [考え方と三層の定義](contract-layers/concepts.md#1-全体像) |
 | 2章 考え方 | [考え方と三層の定義](contract-layers/concepts.md#2-考え方) |
-| 3章 上部（契約の組み立て） | [考え方と三層の定義](contract-layers/concepts.md#3-上部契約の組み立て) |
-| 4章 下部（実装のモデル） | [考え方と三層の定義](contract-layers/concepts.md#4-下部実装のモデル) |
-| 5章 中間（置き換えの範囲） | [考え方と三層の定義](contract-layers/concepts.md#5-中間置き換えの範囲) |
+| 3章 上部（契約の組み立て） | [考え方と三層の定義](contract-layers/concepts.md#3-上層契約の組み立て) |
+| 4章 下部（実装のモデル） | [考え方と三層の定義](contract-layers/concepts.md#4-下層実装のモデル) |
+| 5章 中間（置き換えの範囲） | [考え方と三層の定義](contract-layers/concepts.md#5-中層置き換えの範囲) |
 | 6章 循環で現実を寄せる | [循環と結果の読み方](contract-layers/cycle.md#6-循環で現実を寄せる) |
 | 7章 結果の読み方 | [循環と結果の読み方](contract-layers/cycle.md#7-結果の読み方) |
 | 8章 これまでの部分モデルから得た事例 | [事例・変更履歴・未決事項](contract-layers/appendix.md#8-これまでの部分モデルから得た事例) |
