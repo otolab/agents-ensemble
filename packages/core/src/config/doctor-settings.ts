@@ -210,6 +210,7 @@ export async function writeDoctorConfigSetting(
   const snapshot = await readDoctorConfigSettings({
     repoRoot,
     userEnsembleRoot: userRoot,
+    projectTrusted: options.projectTrusted,
     env: options.env,
   });
   const current = snapshot.settings.find((setting) => setting.key === options.key);
