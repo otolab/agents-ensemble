@@ -57,9 +57,8 @@ import { validatePiHandwrittenSources } from './pi-model-validation.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
-import { createPiStoreOnlyProvider } from './pi-store-only-provider.js';
+import { createPiStoreOnlyProvider, isPiStoreOnlyProvider } from './pi-store-only-provider.js';
 import { activatePiNativeOverlay, createPiNativeOverlay, removePiNativeOverlay, setPiNativeOverlayApiKey } from './pi-native-overlay.js';
-import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
 export interface PiConductorAuthContext {
@@ -890,6 +889,10 @@ export async function listPiConductorModels(
   // project-over-user auth view before listing models.
   for (const model of context.modelRegistry.getAll()) {
     if (requestedProvider && model.provider !== requestedProvider) continue;
+    const native = context.modelRuntime.getRegisteredNativeProvider(model.provider);
+    if (isPiStoreOnlyProvider(native) && !context.modelRuntime.getAvailableSnapshot().some(
+      (available) => available.provider === model.provider && available.id === model.id,
+    )) continue;
     if (!hasPiProviderAuth(model.provider, context, resources, options.env ?? process.env)) {
       continue;
     }
@@ -1970,7 +1973,7 @@ async function createPiModelRuntime(
       } else if (native && !runtime.getProvider(provider)) {
         runtime.registerNativeProvider(native);
       } else if (config) {
-        registerPiProviderConfig(runtime, provider, config, env, true);
+        registerPiProviderConfig(runtime, provider, config, env);
       }
       if (runtime.getRegisteredNativeProvider(provider) || runtime.getRegisteredProviderConfig(provider)) {
         registered.set(provider, JSON.stringify({ config: config ?? null, store: Boolean(native && Object.hasOwn(stored.providers, provider)) }));
@@ -2071,7 +2074,7 @@ function installPiComposedRefresh(
             if (!overlay) removePiNativeOverlay(runtime, provider);
             if (overlay) { runtime.registerNativeProvider(overlay); activatePiNativeOverlay(overlay); }
             else if (native && !builtin) runtime.registerNativeProvider(native);
-            else if (config && !native) registerPiProviderConfig(runtime, provider, config, options.env ?? process.env, true);
+            else if (config && !native) registerPiProviderConfig(runtime, provider, config, options.env ?? process.env);
           } finally { reentering = false; }
           if (key !== undefined) registered.set(provider, key); else registered.delete(provider);
           if (native && !bases.has(provider)) bases.set(provider, native);
@@ -2109,21 +2112,9 @@ function registerPiProviderConfig(
   provider: string,
   config: PiProviderConfig,
   env: NodeJS.ProcessEnv,
-  handwrittenOnly = false,
 ): void {
-  const legacyConfig = toPiRuntimeProviderConfig(config, env);
   const modelApiKey = resolvePiModelsApiKey(config, env);
-  const runtimeConfig = handwrittenOnly
-    ? { ...toPiProviderRegistration(config, []), apiKey: modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey) ? modelApiKey : legacyConfig.apiKey }
-    : legacyConfig;
-  if (!handwrittenOnly && modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
-    // registerProvider() starts a ModelRuntime availability refresh. Keep a
-    // models.json command out of that startup refresh and register it later,
-    // when the selected provider request resolves its auth.
-    runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
-  } else {
-    runtime.registerProvider(provider, runtimeConfig);
-  }
+  runtime.registerProvider(provider, { ...toPiProviderRegistration(config, []), apiKey: modelApiKey });
 }
 
 /** Apply the same non-command settings and project-auth overrides to either runtime. */
@@ -2152,43 +2143,6 @@ async function applyPiRuntimeAuthOverrides(
       }
     }
   }
-}
-
-function toPiRuntimeProviderConfig(
-  config: PiProviderConfig,
-  env: NodeJS.ProcessEnv,
-): Parameters<ModelRuntime['registerProvider']>[1] {
-  const models = config.models?.map((model) => ({
-    type: 'chat' as const,
-    id: model.id,
-    name: model.name ?? model.id,
-    ...(model.api ?? config.api ? { api: model.api ?? config.api } : {}),
-    ...(model.baseUrl ?? config.baseUrl
-      ? { baseUrl: model.baseUrl ?? config.baseUrl }
-      : {}),
-    input: model.input ?? ['text'],
-    ...(model.inputLimits ? { inputLimits: model.inputLimits } : {}),
-    reasoning: model.reasoning ?? false,
-    ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-    // Pi also zero-fills missing handwritten model costs at composition.
-    cost: model.cost ?? emptyPiModelCost(),
-    contextWindow: model.contextWindow ?? 128000,
-    maxTokens: model.maxTokens ?? 16384,
-    ...(model.headers ? { headers: model.headers } : {}),
-    ...(config.compat || model.compat ? { compat: { ...(config.compat ?? {}), ...(model.compat ?? {}) } } : {}),
-  }));
-
-  return {
-    ...(config.name ? { name: config.name } : {}),
-    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-    ...(config.apiKey
-      ? { apiKey: expandEnvReference(config.apiKey, env) ?? undefined }
-      : {}),
-    ...(config.api ? { api: config.api as any } : {}),
-    ...(config.headers ? { headers: config.headers } : {}),
-    ...(config.authHeader !== undefined ? { authHeader: config.authHeader } : {}),
-    ...(models ? { models } : {}),
-  } as Parameters<ModelRuntime['registerProvider']>[1];
 }
 
 async function writePiApiKey(

@@ -253,6 +253,10 @@ request の解決順は status lookup と同じではありません。非 comma
 
 `models list` は Pi の `ModelRegistry` と解決済み resource を使い、認証済み provider の model だけを表示します。対象 provider を `--provider` で絞れます。認証済み model が無い場合は Pi 向けの login / auth file / 環境変数の案内を含むエラーになります。
 
+モデル定義は組み込み catalog、user `models-store.json`、user と project の `models.json` の順に重なります。同じ provider / model ID の手書き定義は後の層で**定義全体**を置き換え、省略したフィールドを前の定義から引き継ぎません。`modelOverrides` はその後に適用します。store だけに存在する custom provider は保存 credential entry がある場合に限り runtime に登録され、Pi の availability check で認証できない場合は `models list` に表示されません。任意の custom provider ID から環境変数名は自動生成されません。store の model header は literal のままで、手書き header の環境変数や command は Pi の request 解決時に扱います。
+
+readiness guard と provider 設定の `apiKey: "!command"` は readiness 判定時に command を実行しません。一方、`auth.json` に保存された credential の `!command` は Pi 標準の availability refresh で実行され、Pi が結果を cache します。失敗または空出力の credential は利用可能な model として表示されません。
+
 `models show [model]` は Pi がローカルの組み込み情報と user → project の `models.json` から解決する provider、model ID、name、`contextWindow`、`maxTokens` を表示します。`--json` は同じ情報を機械処理しやすい形で出力します。model を省略したときは `CONDUCTOR_MODEL_ID` → merged config の `conductor.model` → Pi settings の `defaultModel` / `model` / `modelId` の順で選びます。`default` / `auto` は Pi settings の選択に委ねます。provider は `provider/model`、`--provider`、Pi settings の `defaultProvider`、model ID に一致する provider が一つだけある場合の順で解決します。同じ ID が複数 provider にあるときは推測せず、`provider/model` または `--provider` を指定してください。`provider/model` と異なる `--provider` を同時に指定するとエラーになります。
 
 この表示は Pi の組み込みモデル情報とローカル定義を使い、認証情報を解決せず remote catalog に接続しません。JSON / text の出力に credentials や headers は含めません。`models.json` の custom model に `contextWindow` がない場合、Pi の model resolver が使う既定値 `128000` を表示し、その出所も示します。値は provider の実際の上限を照会・検証したものではありません。Pi 以外の backend、たとえば Cursor SDK からは `contextWindow` を取得できないため、利用できないことを示すエラーになります。

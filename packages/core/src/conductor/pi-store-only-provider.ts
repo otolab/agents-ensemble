@@ -1,6 +1,14 @@
 import { envApiKeyAuth, isModelType, type AnyModel, type Provider } from '@earendil-works/pi-ai';
 import { getApiProvider, getClassifierApiProvider, getImagesApiProvider } from '@earendil-works/pi-ai/compat';
 
+const storeOnlyMarker = Symbol('pi-store-only-provider');
+
+type StoreOnlyProvider = Provider & { [storeOnlyMarker]?: true };
+
+export function isPiStoreOnlyProvider(provider: Provider | undefined): boolean {
+  return (provider as StoreOnlyProvider | undefined)?.[storeOnlyMarker] === true;
+}
+
 /** A custom cached catalog with no handwritten provider definition.
  *
  * Catalog models stay native: in particular, their headers are not copied to
@@ -10,6 +18,7 @@ import { getApiProvider, getClassifierApiProvider, getImagesApiProvider } from '
 export function createPiStoreOnlyProvider(id: string): Provider {
   let models: readonly AnyModel[] = [];
   return {
+    [storeOnlyMarker]: true,
     id,
     name: id,
     auth: { apiKey: envApiKeyAuth('API key', []) },
@@ -38,5 +47,5 @@ export function createPiStoreOnlyProvider(id: string): Provider {
       if (!api) throw new Error(`No Pi classifier API provider registered for ${model.api}`);
       return api.classify(model, context, options);
     },
-  };
+  } as StoreOnlyProvider;
 }

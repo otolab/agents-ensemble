@@ -179,8 +179,13 @@ describe('synthetic store-only custom provider', () => {
       expect(runtime.getRegisteredNativeProvider('custom-store')).toBeDefined();
       expect(runtime.getAvailableSnapshot().some((m) => m.provider === 'custom-store' && m.id === 'old')).toBe(available);
       const auth = await runtime.getAuth('custom-store');
-      if (available) expect(auth).toMatchObject({ source: 'stored credential', auth: { apiKey: 'good-value' } });
-      else expect(auth).toBeUndefined();
+      if (available) {
+        expect(auth).toMatchObject({ source: 'stored credential', auth: { apiKey: 'good-value' } });
+        expect(await listPiConductorModels({ ...f.options, provider: 'custom-store' })).toEqual([expect.objectContaining({ id: 'custom-store/old' })]);
+      } else {
+        expect(auth).toBeUndefined();
+        await expect(listPiConductorModels({ ...f.options, provider: 'custom-store' })).rejects.toThrow('No authenticated Pi models');
+      }
       await runtime.refresh({ allowNetwork: false, providers: ['custom-store'] });
       expect(await f.events()).toEqual([kind]);
     } finally { await context.modelRuntime.dispose(); }
