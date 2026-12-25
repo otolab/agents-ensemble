@@ -60,7 +60,7 @@ export function formatAcpExternalCliInstallHint(
   if (preset === 'pi') {
     return (
       `[acp] pi preset: \`pi\` CLI が PATH にありません（\`${ACP_PRESET_BIN_NAMES.pi}\` は見つかりました）。\n` +
-      '  `@earendil-works/pi-coding-agent` の検証・推奨版 1.6.1 をインストールしてください（ADR 0093 参照）。\n' +
+      '  `@earendil-works/pi-coding-agent` の検証・推奨版 1.11.0 をインストールしてください（ADR 0093 参照）。\n' +
       '  モデル/API key は `pi` 側で別途設定してください。'
     );
   }

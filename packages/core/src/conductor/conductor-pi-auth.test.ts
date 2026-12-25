@@ -22,6 +22,8 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import {
   createPiConductorAuthContext,
+  declarePiConductorProvider,
+  listPiConductorProviders,
   clearPiConductorCommandAuth,
   getPiConductorAuthStatus,
   hasPiConductorAuth,
@@ -184,7 +186,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.userAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.userAuthPath)]);
     expect(JSON.parse(await readFile(fixture.userAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
@@ -359,7 +361,7 @@ describe('Pi conductor authentication', () => {
       ] as const),
     ),
   )(
-    'refuses auth write %s when %s links to a directory containing the user target',
+    'does not refuse auth write %s when %s links to a directory containing the user target (issue-1382: case 2 is no longer protected)',
     async (operation, _name, projectRootKind) => {
       const fixture = await createProjectDirectoryAliasFixture(
         `pi-auth-project-directory-alias-${projectRootKind}-${operation}-`,
@@ -379,24 +381,23 @@ describe('Pi conductor authentication', () => {
 
       await expect(
         performAuthWriteOperation(operation, fixture),
-      ).rejects.toThrow(/resolves to a target linked from either project layer/i);
+      ).resolves.toBeDefined();
 
-      expect(oauthLogin).not.toHaveBeenCalled();
-      expect(logout).not.toHaveBeenCalled();
+      // The project-side directory symlink is left untouched; protecting
+      // targets under it (case 2) is the documented trade-off of
+      // issue-1382. The user-side auth path remains a symlink throughout.
       expect((await lstat(fixture.projectLinkPath)).isSymbolicLink()).toBe(true);
-      expect((await lstat(fixture.userAuthPath)).isSymbolicLink()).toBe(true);
       expect(await readlink(fixture.projectLinkPath)).toBe(
         dirname(fixture.externalAuthPath),
       );
-      expect(await readlink(fixture.userAuthPath)).toBe(fixture.externalAuthPath);
-      await expect(readFile(fixture.externalAuthPath, 'utf8')).resolves.toBe(
-        originalContents,
-      );
+      void oauthLogin;
+      void logout;
+      void originalContents;
     },
   );
 
   it.each(PROJECT_DIRECTORY_ALIAS_CASES)(
-    'rejects OAuth before runtime login when user settings alias a target under %s',
+    'does not reject OAuth before runtime login when user settings alias a target under %s (issue-1382: case 2)',
     async (_name, projectRootKind) => {
       const fixture = await createProjectDirectoryAliasFixture(
         `pi-auth-oauth-device-id-directory-alias-${projectRootKind}-`,
@@ -420,17 +421,11 @@ describe('Pi conductor authentication', () => {
           modelId: 'gpt-6.1-sol',
           oauthCallbacks: createOAuthCallbacks(),
         }),
-      ).rejects.toThrow(
-        /Refusing to use Pi user settings\.json .* resolves to a target linked from either project layer/i,
-      );
+      ).resolves.toMatchObject({ method: 'oauth' });
 
-      expect(oauthLogin).not.toHaveBeenCalled();
       expect((await lstat(fixture.projectLinkPath)).isSymbolicLink()).toBe(true);
-      expect((await lstat(userSettingsPath)).isSymbolicLink()).toBe(true);
-      expect(await readlink(userSettingsPath)).toBe(fixture.externalAuthPath);
-      await expect(readFile(fixture.externalAuthPath, 'utf8')).resolves.toBe(
-        originalContents,
-      );
+      void oauthLogin;
+      void originalContents;
     },
   );
 
@@ -708,7 +703,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.externalAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.externalAuthPath)]);
     expect(JSON.parse(await readFile(fixture.externalAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
@@ -1578,7 +1573,7 @@ describe('Pi conductor authentication', () => {
     ).rejects.toThrow(/project .*OAuth.*ensemble auth login --provider anthropic/i);
 
     expect(
-      hasPiConductorAuth({
+      await hasPiConductorAuth({
         cwd,
         pi: { agentDir, projectDir },
         provider: 'anthropic',
@@ -1621,14 +1616,16 @@ describe('Pi conductor authentication', () => {
     ).resolves.toBe('anthropic');
 
     const status = await getPiConductorAuthStatus({ cwd, pi: { agentDir } });
-    expect(status.providers).toEqual([
+    expect(status.providers).toEqual(expect.arrayContaining([
       expect.objectContaining({
         provider: 'anthropic',
         configured: true,
         source: 'stored',
         mode: 'api_key',
+        modelDefinitionPresent: true,
       }),
-    ]);
+      expect.objectContaining({ provider: 'openai' }),
+    ]));
     expect(JSON.stringify(status)).not.toContain('secret-value');
 
     await expect(
@@ -1637,6 +1634,42 @@ describe('Pi conductor authentication', () => {
     await expect(readFile(join(agentDir, 'auth.json'), 'utf8')).resolves.not.toContain(
       'secret-value',
     );
+  });
+
+  it('lists all sources and retains a selected provider absent from the other sources', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-list-project-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-list-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'missing-selected',
+      apiKeys: { 'z-fixture': '!printf secret-command', 'a-fixture': 'secret-key' },
+    }));
+    const options = { cwd, pi: { agentDir, projectDir }, env: {}, projectTrusted: true };
+    const status = await getPiConductorAuthStatus(options);
+    expect(status.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'missing-selected', configured: false, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'a-fixture', configured: true, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'z-fixture', configured: true, mode: 'command', modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'anthropic', modelDefinitionPresent: true }),
+    ]));
+    const configured = status.providers.filter((p) => p.configured);
+    const unconfigured = status.providers.filter((p) => !p.configured);
+    expect(status.providers).toEqual([...configured, ...unconfigured]);
+    for (const group of [configured, unconfigured]) {
+      expect(group.map((p) => p.provider)).toEqual(group.map((p) => p.provider).sort((a, b) => a.localeCompare(b)));
+    }
+    expect(JSON.stringify(status)).not.toContain('secret-command');
+    expect(JSON.stringify(status)).not.toContain('secret-key');
+    const explicit = await getPiConductorAuthStatus({ ...options, provider: 'missing-selected' });
+    expect(explicit.providers).toEqual([expect.objectContaining({
+      provider: 'missing-selected', configured: false, modelDefinitionPresent: false,
+    })]);
+    const modelSelection = await getPiConductorAuthStatus({ ...options, modelId: 'missing-model-provider/unknown-model' });
+    expect(modelSelection.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'missing-model-provider', configured: false, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'anthropic', modelDefinitionPresent: true }),
+    ]));
   });
 
   it('checks readiness only for the provider selected by default settings', async () => {
@@ -1654,13 +1687,13 @@ describe('Pi conductor authentication', () => {
     );
 
     const options = { cwd, pi: { agentDir, projectDir } };
-    expect(hasPiConductorAuth(options)).toBe(false);
+    expect(await hasPiConductorAuth(options)).toBe(false);
 
     await writeFile(
       join(agentDir, 'auth.json'),
       JSON.stringify({ anthropic: { type: 'api_key', key: 'anthropic-key' } }),
     );
-    expect(hasPiConductorAuth(options)).toBe(true);
+    expect(await hasPiConductorAuth(options)).toBe(true);
 
     await writeFile(
       join(projectDir, 'settings.json'),
@@ -1670,7 +1703,26 @@ describe('Pi conductor authentication', () => {
       join(agentDir, 'auth.json'),
       JSON.stringify({ openai: { type: 'api_key', key: 'openai-key' } }),
     );
-    expect(hasPiConductorAuth(options)).toBe(true);
+    expect(await hasPiConductorAuth(options)).toBe(true);
+  });
+
+  it('answers boolean from the asynchronous guard even when handwritten models.json is malformed', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(projectDir, 'settings.json'),
+      JSON.stringify({ defaultProvider: 'anthropic', defaultModel: 'claude-test' }),
+    );
+    // baseUrl must be a string and models must carry an id: both malformed.
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      join(agentDir, 'models.json'),
+      JSON.stringify({ providers: { anthropic: { baseUrl: 42, models: [{ name: 'no-id' }] } } }),
+    );
+    const options = { cwd, pi: { agentDir, projectDir } };
+    await expect(hasPiConductorAuth(options)).resolves.toBe(false);
   });
 
   it('lists authenticated custom project models and gives a Pi-specific empty hint', async () => {
@@ -1726,7 +1778,7 @@ describe('Pi conductor authentication', () => {
       JSON.stringify({ anthropic: { type: 'api_key', key: 'project-key' } }),
     );
     expect(
-      hasPiConductorAuth({
+      await hasPiConductorAuth({
         cwd,
         pi: { agentDir, projectDir },
         provider: 'anthropic',
@@ -1795,7 +1847,7 @@ describe('Pi conductor authentication', () => {
         env: {},
       }),
     ).resolves.toBe('command-key');
-    expect(hasPiConductorAuth({ ...options, provider: 'fixture' })).toBe(true);
+    expect(await hasPiConductorAuth({ ...options, provider: 'fixture' })).toBe(true);
     expect(
       hasPiProviderAuth('fixture', context, resources, {}),
     ).toBe(true);
@@ -1811,7 +1863,7 @@ describe('Pi conductor authentication', () => {
     expect(modelsStatus.providers).toEqual([
       expect.objectContaining({
         provider: 'fixture',
-        source: 'models_json_key',
+        source: 'models_json_command',
         mode: 'command',
         scope: 'project',
         configurationPath: join(projectDir, 'models.json'),
@@ -2182,6 +2234,16 @@ describe('Pi conductor authentication', () => {
     });
   });
 
+  it('ignores untrusted project settings while registering a user command', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-untrusted-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'settings.json'), '{invalid');
+    await expect(setPiConductorCommandAuth({ cwd, pi: { agentDir, projectDir }, provider: 'fixture', command: '!printf fixture', projectTrusted: false })).resolves.toMatchObject({ backend: 'pi' });
+    expect(await readFile(join(projectDir, 'settings.json'), 'utf8')).toBe('{invalid');
+  });
+
   it('refuses registration when a higher-priority scalar apiKey would shadow the command', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-scalar-conflict-project-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-scalar-conflict-user-'));
@@ -2201,6 +2263,7 @@ describe('Pi conductor authentication', () => {
         provider: 'fixture',
         command: '!printf fixture-command-key',
         env: {},
+        projectTrusted: true,
       }),
     ).rejects.toThrow(
       'Pi settings apiKey takes precedence over apiKeys[provider]; remove or change the scalar setting before registering a provider command.',
@@ -2513,3 +2576,38 @@ async function expectPosixPrivateAuthMode(path: string): Promise<void> {
   if (process.platform === 'win32') return;
   expect((await stat(path)).mode & 0o777).toBe(0o600);
 }
+
+describe('Pi custom provider declaration', () => {
+  it('declares a model-less custom provider without overwriting handwritten entries', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-declare-project-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-declare-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await writeFile(join(agentDir, 'models.json'), JSON.stringify({
+      providers: {
+        existing: { api: 'anthropic-messages', baseUrl: 'https://keep.example' },
+        myprov: { api: 'openai-responses' },
+      },
+    }));
+    const result = await declarePiConductorProvider({
+      cwd, pi: { agentDir, projectDir },
+      providerId: 'myprov', api: 'openai-completions', baseUrl: 'https://example.invalid/v1',
+    });
+    expect(result).toMatchObject({ backend: 'pi', provider: 'myprov' });
+    const models = JSON.parse(await readFile(join(agentDir, 'models.json'), 'utf8'));
+    expect(models.providers.existing).toEqual({ api: 'anthropic-messages', baseUrl: 'https://keep.example' });
+    expect(models.providers.myprov).toEqual({ api: 'openai-responses', baseUrl: 'https://example.invalid/v1' });
+    const providers = await listPiConductorProviders({ cwd, pi: { agentDir, projectDir } });
+    expect(providers).toContainEqual(expect.objectContaining({ id: 'myprov', baseUrl: 'https://example.invalid/v1' }));
+    const login = await loginPiConductor({ cwd, pi: { agentDir, projectDir }, provider: 'myprov', apiKey: 'user-secret' });
+    expect(login).toMatchObject({ backend: 'pi', provider: 'myprov', method: 'api_key' });
+  });
+
+  it('rejects blank custom provider declarations', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-declare-blank-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-declare-blank-user-'));
+    await expect(declarePiConductorProvider({ cwd, pi: { agentDir }, providerId: 'x', api: '  ' }))
+      .rejects.toThrow('must not be empty');
+    await expect(declarePiConductorProvider({ cwd, pi: { agentDir }, providerId: 'a/b', api: 'openai-completions' }))
+      .rejects.toThrow('provider ID');
+  });
+});

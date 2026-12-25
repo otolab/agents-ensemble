@@ -171,8 +171,8 @@ export function resolveConductorApiKey(explicit?: string): string | undefined {
   return undefined;
 }
 
-/** SDK stored login または Pi credential があるか（同期チェック）。 */
-export function hasConductorAuth(options: ConductorAuthOptions = {}): boolean {
+/** SDK stored login または Pi credential があるか。 */
+export async function hasConductorAuth(options: ConductorAuthOptions = {}): Promise<boolean> {
   if (resolveConductorAuthBackend(options) === 'pi') {
     return hasPiConductorAuth({
       ...(options.pi ?? { cwd: process.cwd() }),

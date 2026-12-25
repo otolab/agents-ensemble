@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 function sse(text: string, input = 10, output = 2) {
   return [
-    ['message_start', { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet-4-5', stop_reason: null, usage: { input_tokens: input, output_tokens: 0 } } }],
+    ['message_start', { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet-4-6', stop_reason: null, usage: { input_tokens: input, output_tokens: 0 } } }],
     ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
     ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }],
     ['content_block_stop', { type: 'content_block_stop', index: 0 }],
@@ -69,7 +69,7 @@ it.each([
   }));
   let main!: AgentSession;
   history = createSessionHistoryTools({ openSnapshot: async () => createPiTranscriptHistorySnapshot(structuredClone(main.sessionManager.getBranch())) });
-  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Fixture system.', reasoning: 'off', piCompaction: { toolResultTruncateTokens: 2000 }, customTools: history.tools, onCompactionEvent: (event: any) => events.push(event) };
+  const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Fixture system.', reasoning: 'off', piCompaction: { toolResultTruncateTokens: 2000 }, customTools: history.tools, onCompactionEvent: (event: any) => events.push(event) };
   conductor = await PiConductorAgent.create(options);
   const agentId = conductor.agentId;
   main = (conductor as unknown as { session: AgentSession }).session;
@@ -77,7 +77,7 @@ it.each([
   const original = 'HEAD_SENTINEL ' + 'a b '.repeat(120_000) + ' TAIL_SENTINEL';
   let originalId: string;
   if (kind === 'tool') {
-    main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'real-call', name: 'fixture_tool', arguments: { real: true } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'toolUse', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+    main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'real-call', name: 'fixture_tool', arguments: { real: true } }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
     originalId = main.sessionManager.appendMessage({ role: 'toolResult', toolCallId: 'real-call', toolName: 'fixture_tool', content: [{ type: 'text', text: original }], isError: false, timestamp: Date.now() });
   } else originalId = main.sessionManager.appendMessage({ role: 'user', content: original, timestamp: Date.now() });
   main.refreshContext();

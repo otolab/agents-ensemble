@@ -11,12 +11,15 @@ vi.setConfig({ testTimeout: 30_000 });
 
 describe('ensemble models catalog CLI', () => {
   let repoRoot: string;
+  let userRoot: string;
   let preload: string;
   const cliEntry = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 
   beforeEach(async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-cli-'));
-    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'ensemble-user'));
+    userRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-user-'));
+    await writeFile(join(userRoot, 'config.yaml'), `conductor:\n  pi:\n    agentDir: ${join(repoRoot, 'user-pi')}\n`);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
     setProjectTrust(repoRoot, true);
     preload = join(repoRoot, 'fetch.mjs');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
@@ -49,13 +52,14 @@ describe('ensemble models catalog CLI', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(repoRoot, { recursive: true, force: true });
+    await rm(userRoot, { recursive: true, force: true });
   });
 
   function run(...args: string[]) {
     return spawnSync(process.execPath, [
       '--import', pathToFileURL(preload).href, cliEntry, 'models', ...args,
       '--repo-root', repoRoot,
-    ], { encoding: 'utf8', env: { ...process.env, HOME: repoRoot } });
+    ], { encoding: 'utf8', env: { ...process.env, HOME: userRoot, ENSEMBLE_USER_ROOT: userRoot } });
   }
 
   async function setRemoteModels(
@@ -124,17 +128,18 @@ describe('ensemble models catalog CLI', () => {
       { id: 'missing-limit', max_output_tokens: 4096 },
       { id: 'manual-limit', max_output_tokens: 8192 },
     ]);
-    const modelsPath = join(repoRoot, 'project-pi', 'models.json');
-    const config = JSON.parse(await readFile(modelsPath, 'utf8'));
+    const modelsPath = join(repoRoot, 'user-pi', 'models.json');
+    const config = JSON.parse(await readFile(join(repoRoot, 'project-pi', 'models.json'), 'utf8'));
+    await mkdir(join(repoRoot, 'user-pi'), { recursive: true });
     config.providers.litellm.models = [
       { id: 'missing-limit', contextWindow: 64000 },
       { id: 'manual-limit', contextWindow: 64000, maxTokens: 1024 },
     ];
     await writeFile(modelsPath, JSON.stringify(config));
-    const added = run('add', 'new-model', '--provider', 'litellm', '--target', 'project', '--json');
+    const added = run('add', 'new-model', '--provider', 'litellm', '--target', 'user', '--json');
     expect(added.status).toBe(0);
     expect(JSON.parse(added.stdout).added).toEqual(['new-model']);
-    const refreshed = run('add', 'missing-limit', 'manual-limit', '--provider', 'litellm', '--target', 'project', '--refresh-metadata', '--json');
+    const refreshed = run('add', 'missing-limit', 'manual-limit', '--provider', 'litellm', '--target', 'user', '--refresh-metadata', '--json');
     expect(refreshed.status).toBe(0);
     expect(JSON.parse(refreshed.stdout)).toMatchObject({ refreshed: ['missing-limit'], skipped: ['manual-limit'] });
     expect(JSON.parse(await readFile(modelsPath, 'utf8')).providers.litellm.models).toEqual([
@@ -291,7 +296,7 @@ describe('ensemble models catalog CLI', () => {
       '--provider',
       'litellm',
       '--target',
-      'project',
+      'user',
       '--json',
     );
     expect(result.status).toBe(0);
@@ -301,10 +306,10 @@ describe('ensemble models catalog CLI', () => {
       'gpt-6.1-false-empty-efforts',
     ]);
 
-    const projectModels = JSON.parse(
-      await readFile(join(repoRoot, 'project-pi', 'models.json'), 'utf8'),
+    const userModels = JSON.parse(
+      await readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8'),
     );
-    expect(projectModels.providers.litellm.models).toEqual([
+    expect(userModels.providers.litellm.models).toEqual([
       {
         id: 'gpt-6.1-terra',
         contextWindow: 196608,
@@ -362,7 +367,7 @@ describe('ensemble models catalog CLI', () => {
       '--provider',
       'litellm',
       '--target',
-      'project',
+      'user',
       '--json',
     );
     expect(result.status).toBe(0);
@@ -377,88 +382,52 @@ describe('ensemble models catalog CLI', () => {
     );
     expect(result.stderr).toContain('Warning: LiteLLM GET /model_group/info');
 
-    const projectModels = JSON.parse(
-      await readFile(join(repoRoot, 'project-pi', 'models.json'), 'utf8'),
+    const userModels = JSON.parse(
+      await readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8'),
     );
-    expect(projectModels.providers.litellm.models).toEqual([
+    expect(userModels.providers.litellm.models).toEqual([
       { id: 'team-key-alias', contextWindow: 65536, maxTokens: 8192 },
     ]);
   });
 
-  it('keeps sync JSON usable while warning and defaulting additions to user', async () => {
-    const compare = run('sync', '--provider', 'litellm', '--json');
-    expect(compare.status).toBe(0);
-    expect(compare.stderr).toContain('deprecated');
-    expect(JSON.parse(compare.stdout).apiOnly).toEqual([
-      { id: 'remote-model', maxInputTokens: 64000 },
-    ]);
-    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8'))
-      .rejects.toMatchObject({ code: 'ENOENT' });
-    const sync = run('sync', '--provider', 'litellm', '--add', 'remote-model', '--json');
+  it('syncs the Pi store and reports an empty result without importing models', async () => {
+    const sync = run('sync', '--provider', 'openai', '--json');
     expect(sync.status).toBe(0);
-    expect(sync.stderr).toContain('deprecated');
-    expect(JSON.parse(sync.stdout).added).toEqual(['remote-model']);
-    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8')).resolves.toContain('remote-model');
+    expect(JSON.parse(sync.stdout)).toMatchObject({ path: join(repoRoot, 'user-pi', 'models-store.json'), modelCount: 0, errors: [], aborted: false });
+    expect(JSON.parse(sync.stdout)).not.toHaveProperty('apiOnly');
+    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('preserves the sync JSON shape while diff returns only IDs', async () => {
+  it('reports partial store refresh failure without exposing fake credentials', async () => {
+    await mkdir(join(repoRoot, 'user-pi'), { recursive: true });
+    await writeFile(join(repoRoot, 'user-pi', 'auth.json'), JSON.stringify({
+      openai: { type: 'api_key', key: 'fake-sync-secret' },
+      anthropic: { type: 'api_key', key: 'fake-sync-secret' },
+    }));
+    await writeFile(preload, `globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/openai?')) return Response.json([{ id: 'mock-model', api: 'openai-responses' }]);
+      if (url.includes('/anthropic?')) return new Response('', { status: 400 });
+      throw new Error('Unexpected network request');
+    };`);
+    const sync = run('sync', '--json');
+    expect(sync.status).toBe(1);
+    const output = JSON.parse(sync.stdout);
+    expect(output.errors).toContain('anthropic');
+    expect(output.providers).toContain('openai');
+    expect(output.modelCount).toBeGreaterThan(0);
+    expect(`${sync.stdout}${sync.stderr}`).not.toContain('fake-sync-secret');
+  });
+
+  it('keeps diff as an ID comparison rather than a store sync', async () => {
     const projectPath = join(repoRoot, 'project-pi', 'models.json');
     const project = JSON.parse(await readFile(projectPath, 'utf8'));
     project.providers.litellm.models = [{ id: 'shared' }, { id: 'local-only' }];
     await writeFile(projectPath, JSON.stringify(project));
-    await setRemoteModels([
-      { id: 'shared' },
-      { id: 'remote-with-limit', max_input_tokens: 64000 },
-      { id: 'remote-without-limit' },
-    ]);
+    await setRemoteModels([{ id: 'shared' }, { id: 'remote-with-limit', max_input_tokens: 64000 }]);
     const diff = run('diff', '--provider', 'litellm', '--json');
-    const sync = run('sync', '--provider', 'litellm', '--json');
     expect(diff.status).toBe(0);
-    expect(sync.status).toBe(0);
-    expect(sync.stderr).toContain('deprecated');
-    expect(JSON.parse(diff.stdout)).toEqual({
-      provider: 'litellm',
-      apiOnly: ['remote-with-limit', 'remote-without-limit'],
-      jsonOnly: ['local-only'],
-      shared: ['shared'],
-    });
-    expect(JSON.parse(sync.stdout)).toEqual({
-      provider: 'litellm',
-      apiOnly: [
-        { id: 'remote-with-limit', maxInputTokens: 64000 },
-        { id: 'remote-without-limit' },
-      ],
-      jsonOnly: ['local-only'],
-      shared: ['shared'],
-      added: [],
-      skipped: [],
-    });
-  });
-
-  it('reports the pre-add comparison in sync JSON and the post-add state in diff', () => {
-    const before = run('diff', '--provider', 'litellm', '--json');
-    expect(before.status).toBe(0);
-    expect(JSON.parse(before.stdout)).toEqual({
-      provider: 'litellm', apiOnly: ['remote-model'], jsonOnly: [], shared: [],
-    });
-
-    const sync = run('sync', '--provider', 'litellm', '--add', 'remote-model', '--json');
-    expect(sync.status).toBe(0);
-    expect(JSON.parse(sync.stdout)).toEqual({
-      provider: 'litellm',
-      apiOnly: [{ id: 'remote-model', maxInputTokens: 64000 }],
-      jsonOnly: [],
-      shared: [],
-      added: ['remote-model'],
-      skipped: [],
-      targetPath: join(repoRoot, 'user-pi', 'models.json'),
-    });
-
-    const after = run('diff', '--provider', 'litellm', '--json');
-    expect(after.status).toBe(0);
-    expect(JSON.parse(after.stdout)).toEqual({
-      provider: 'litellm', apiOnly: [], jsonOnly: [], shared: ['remote-model'],
-    });
+    expect(JSON.parse(diff.stdout)).toEqual({ provider: 'litellm', apiOnly: ['remote-with-limit'], jsonOnly: ['local-only'], shared: ['shared'] });
   });
 
   it('compares before add and reports the added ID as shared afterwards', () => {
@@ -488,7 +457,6 @@ describe('ensemble models catalog CLI', () => {
     ['remote', []],
     ['diff', []],
     ['add', ['remote-model']],
-    ['sync', []],
   ])('%s documents and enforces an explicit provider', async (command, args) => {
     await writeFile(join(repoRoot, 'project-pi', 'settings.json'), JSON.stringify({
       defaultProvider: 'litellm',
@@ -507,30 +475,17 @@ describe('ensemble models catalog CLI', () => {
     }
   });
 
-  it('validates every repeated sync ID before writing and preserves repeatable adds', async () => {
-    await setRemoteModels([{ id: 'first' }, { id: 'second', max_input_tokens: 64000 }]);
-    const userPath = join(repoRoot, 'user-pi', 'models.json');
-    const rejected = run('sync', '--provider', 'litellm', '--add', 'first', '--add', 'missing');
-    expect(rejected.status).toBe(1);
-    expect(rejected.stderr).toContain('not in the API catalog: missing');
-    await expect(readFile(userPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-
-    const added = run('sync', '--provider', 'litellm', '--add', 'first', '--add', 'second', '--json');
-    expect(added.status).toBe(0);
-    expect(added.stderr).toContain('deprecated');
-    expect(JSON.parse(added.stdout).added).toEqual(['first', 'second']);
-    const contents = await readFile(userPath, 'utf8');
-    expect(JSON.parse(contents).providers.litellm.models).toEqual([
-      { id: 'first' },
-      { id: 'second', contextWindow: 64000 },
-    ]);
-
-    const rejectedAgain = run('sync', '--provider', 'litellm', '--add', 'second', '--add', 'missing');
-    expect(rejectedAgain.status).toBe(1);
-    expect(await readFile(userPath, 'utf8')).toBe(contents);
+  it('documents store sync and rejects its old add and target options', async () => {
+    const help = run('sync', '--help');
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain('Refresh the user Pi store');
+    expect(help.stdout).toContain('default: all providers');
+    expect(run('sync', '--add', 'first').status).toBe(1);
+    expect(run('sync', '--target', 'project').status).toBe(1);
+    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('adds multiple explicit IDs with the same result as repeated sync options', async () => {
+  it('adds multiple explicit IDs to user models', async () => {
     await setRemoteModels([{ id: 'first' }, { id: 'second', max_input_tokens: 64000 }]);
     const userPath = join(repoRoot, 'user-pi', 'models.json');
     const added = run('add', 'first', 'second', '--provider', 'litellm', '--json');
@@ -544,14 +499,6 @@ describe('ensemble models catalog CLI', () => {
       { id: 'first' },
       { id: 'second', contextWindow: 64000 },
     ]);
-    await rm(userPath);
-    const sync = run('sync', '--provider', 'litellm', '--add', 'first', '--add', 'second', '--json');
-    expect(sync.status).toBe(0);
-    const syncResult = JSON.parse(sync.stdout);
-    expect(syncResult.added).toEqual(result.added);
-    expect(syncResult.skipped).toEqual(result.skipped);
-    expect(syncResult.targetPath).toBe(result.targetPath);
-    expect(await readFile(userPath, 'utf8')).toBe(contents);
   });
 
   it('rejects mixed unknown IDs without writing and reports added and skipped IDs', async () => {
@@ -577,28 +524,20 @@ describe('ensemble models catalog CLI', () => {
       .toEqual([{ id: 'first' }, { id: 'second' }]);
   });
 
-  it('rejects a hidden user addition before writing and permits an explicit project addition', async () => {
+  it('keeps a user addition visible beside the project list and rejects project writes', async () => {
     await setRemoteModels([{ id: 'local-model' }, { id: 'remote-model', max_input_tokens: 64000 }]);
     const projectPath = join(repoRoot, 'project-pi', 'models.json');
     const project = JSON.parse(await readFile(projectPath, 'utf8'));
     project.providers.litellm.models = [{ id: 'local-model' }];
     await writeFile(projectPath, JSON.stringify(project));
-    const rejected = run('add', 'local-model', 'remote-model', '--provider', 'litellm');
-    expect(rejected.status).toBe(1);
-    expect(rejected.stderr).toContain('Project models.json replaces the user model list');
-    await expect(readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8'))
-      .rejects.toMatchObject({ code: 'ENOENT' });
+    const userAdded = run('add', 'remote-model', '--provider', 'litellm');
+    expect(userAdded.status).toBe(0);
+    expect(JSON.parse(await readFile(join(repoRoot, 'user-pi', 'models.json'), 'utf8')).providers.litellm.models)
+      .toEqual([{ id: 'remote-model', contextWindow: 64000 }]);
     const added = run('add', 'local-model', 'remote-model', '--provider', 'litellm', '--target', 'project', '--json');
-    expect(added.status).toBe(0);
-    expect(JSON.parse(added.stdout)).toMatchObject({
-      added: ['remote-model'],
-      skipped: ['local-model'],
-    });
+    expect(added.status).toBe(1);
     const saved = JSON.parse(await readFile(projectPath, 'utf8'));
-    expect(saved.providers.litellm.models).toEqual([
-      { id: 'local-model' },
-      { id: 'remote-model', contextWindow: 64000 },
-    ]);
+    expect(saved.providers.litellm.models).toEqual([{ id: 'local-model' }]);
   });
 
   it('rejects Pi-only commands on the Cursor backend', async () => {

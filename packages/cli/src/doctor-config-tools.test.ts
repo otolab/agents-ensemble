@@ -6,6 +6,25 @@ import { setProjectTrust } from '@agents-ensemble/core';
 import { createDoctorConfigTools } from './doctor/doctor-config-tools.js';
 
 describe('doctor config tools', () => {
+  it('reads an explicit config while writing only the standard user layer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-explicit-'));
+    const repoRoot = join(root, 'repo'), userRoot = join(root, 'user');
+    const explicit = join(root, 'explicit.yaml'), userPath = join(userRoot, 'config.yaml');
+    try {
+      await mkdir(repoRoot); await mkdir(userRoot);
+      await writeFile(explicit, 'acp:\n  defaultPreset: codex\n');
+      await writeFile(userPath, 'acp:\n  defaultPreset: claude\n');
+      const confirm = vi.fn().mockResolvedValue(true);
+      const tools = createDoctorConfigTools({ repoRoot, userEnsembleRoot: userRoot, configPath: explicit, projectTrusted: false, target: 'user', confirm });
+      const result = await tools.doctor_read_config!.execute({});
+      expect(result).toMatchObject({ structuredContent: { settings: expect.arrayContaining([{ key: 'acp.defaultPreset', value: 'codex', source: 'user' }]) } });
+      await tools.doctor_write_config!.execute({ key: 'acp.defaultPreset', value: 'pi' });
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ current: { key: 'acp.defaultPreset', value: 'claude', source: 'user' }, path: userPath }));
+      expect(await readFile(explicit, 'utf8')).toBe('acp:\n  defaultPreset: codex\n');
+      expect(await readFile(userPath, 'utf8')).toContain('defaultPreset: pi');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('uses the startup trust snapshot for the write proposal and user target', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-write-snapshot-'));
     const repoRoot = join(root, 'repo');

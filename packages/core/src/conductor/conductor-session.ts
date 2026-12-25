@@ -212,6 +212,7 @@ import type { PendingPermission } from '../permission/pending-permission.js';
 import { formatPermissionSummaryForOperator } from '../permission/format-permission-summary-for-operator.js';
 import { enrichSessionUsageWithCost } from '../usage/enrich-session-usage-cost.js';
 import { SessionUsageTracker } from '../usage/session-usage-tracker.js';
+import { collectPiWorkerModelCostRates } from './pi-model-resolution.js';
 import { saveSessionUsageRun, sessionUsageHistoryPath, type RecordedUsageRun } from '../session/session-usage-history.js';
 import { hasConflictingOperatorInputSubmitOptions } from './operator-input-binding.js';
 import type { OperatorInputBinding } from './operator-input-binding.js';
@@ -241,6 +242,7 @@ import {
   GITHUB_AUTH_HINT,
 } from '../github/github-auth.js';
 import { fetchIssueContext } from '../github/issue-context.js';
+import { formatIssueContextForPrompt } from '../github/format-issue-context-prompt.js';
 import { resolveGitHubAuthToken } from '../github/resolve-github-auth-token.js';
 import {
   emptyGitHubMonitorCursor,
@@ -1044,6 +1046,7 @@ async function runConductorSessionWithStartupGuard(
   }
 
   let systemPrompt: string;
+  let issueMaterial: string | undefined;
   if (workspaceSession) {
     systemPrompt = compileWorkspaceConductorSystemPrompt({
       workspaceSlugKey: workspaceSession.slugKey,
@@ -1058,11 +1061,11 @@ async function runConductorSessionWithStartupGuard(
       const issueContext = await fetchIssueContext(options.issueUrl, {
         ensembleConfig,
       });
+      issueMaterial = formatIssueContextForPrompt(issueContext);
       systemPrompt = compileConductorSystemPrompt({
         issueUrl: options.issueUrl,
         profile: activeProfile,
         agentModule: resolveAgentPromptModule('conductor', activeProfile.agents),
-        issueContext,
         userInstructions,
       });
     } catch (error) {
@@ -1390,9 +1393,30 @@ async function runConductorSessionWithStartupGuard(
     });
   }
 
+  // Unit rates for builtin Pi workers, resolved once at session setup
+  // through the unified resolution module (collectPiWorkerModelCostRates
+  // documents the candidate priority and the builtin fallback when no
+  // candidate has files). The tracker's cost callback is synchronous,
+  // so resolution (async ModelRuntime.create) happens here at the async
+  // boundary and is snapshotted; file changes during the session are
+  // intentionally not picked up. Candidate agentDirs in priority
+  // order: the session piAgentDir (what builtin workers actually run
+  // with as PI_CODING_AGENT_DIR), then each worker storage HOME's
+  // `.pi/agent` as a legacy fallback. Only a worker whose applied
+  // model the ACP agent acknowledged (builtin Pi preset) is passed a
+  // modelId at record time; other workers get no amount.
+  const piWorkerCostAgentDirs = [
+    ...(piAgentDir ? [piAgentDir] : []),
+    ...[...workerStorageHomes.values()].map((home) => resolvePath(home, '.pi', 'agent')),
+  ].filter((dir, index, all) => all.indexOf(dir) === index);
+  const piWorkerModelCostRates = await collectPiWorkerModelCostRates(piWorkerCostAgentDirs, {
+    onStructuralError: (message) => sessionLogger.emit({ type: 'harness.warning', message }),
+  });
+  const resolvePiWorkerModelCostRates = (modelId: string) => piWorkerModelCostRates.get(modelId);
   const usageRunId = randomUUID();
   let recordedUsageRun: RecordedUsageRun | undefined;
   const sessionUsageTracker = new SessionUsageTracker({
+    modelCostRates: resolvePiWorkerModelCostRates,
     contextLimitTokens: options.contextLimitTokens,
     trackCompactions:
       conductorBackend === 'pi' && options.conductorAgentFactory == null,
@@ -1518,6 +1542,10 @@ async function runConductorSessionWithStartupGuard(
         source: result.source,
         prompt: result.prompt,
         promptResult: result.promptResult,
+        // Only builtin Pi workers have a reliably-known applied model.
+        ...(workerStorageHomes.has(result.name) && workerAcpFingerprints.get(result.name)?.model
+          ? { modelId: workerAcpFingerprints.get(result.name)!.model }
+          : {}),
       });
       const acpTokenTotals = sessionUsageTracker.getWorkerAcpTokenTotals(result.name);
       sessionLogger.emit({
@@ -3487,8 +3515,10 @@ async function runConductorSessionWithStartupGuard(
                 options.briefText,
                 options.waitForOperatorInstruction,
               )
-            : createPiKickoffPrompt(options.issueUrl)
-          : systemPrompt,
+            : `${issueMaterial!}\n\n${createPiKickoffPrompt(options.issueUrl)}`
+          : workspaceSession
+            ? systemPrompt
+            : `${systemPrompt}\n\n---\n\n${issueMaterial!}`,
       conductorHandle,
       sendReconnect,
       eventQueue,
@@ -3718,6 +3748,7 @@ async function runConductorSessionWithStartupGuard(
       error?: ConductorSendResult['error'];
       usage?: ConductorSendResult['usage'];
       modelId?: string;
+      estimatedCostUsd?: ConductorSendResult['estimatedCostUsd'];
       workerDispatches: number;
       workerFailures: number;
       autonomousTurns: number;
@@ -3784,7 +3815,43 @@ async function runConductorSessionWithStartupGuard(
         status: info.status,
         usage: info.usage,
         modelId: info.modelId,
+        ...(info.estimatedCostUsd != null
+          ? { estimatedCostUsd: info.estimatedCostUsd }
+          : {}),
       });
+      if (
+        conductorBackend === 'cursor' &&
+        !operatorRequestedClose &&
+        !operatorRequestedExit &&
+        !shutdownSignal.aborted
+      ) {
+        // One charged-cost snapshot per round; failures never block the round.
+        // Skipped once close/exit is requested so teardown never waits on it.
+        // getUsage() returns a session cumulative, so replace, never add.
+        void conductorAgent
+          .getUsage()
+          .then((usage) => {
+            if (!usage.cost) return;
+            sessionUsageTracker.setConductorChargedCostSnapshot(
+              usage.cost.chargedCents / 100,
+            );
+            const refreshed = sessionUsageTracker.getConductorSdkTokenTotals();
+            if (refreshed) {
+              sessionLogger.emit({
+                type: 'conductor.send',
+                sdkTokenTotals: refreshed,
+                sendCount: info.sendCount,
+                runId: info.runId,
+                status: info.status,
+                ...(info.result ? { result: info.result } : {}),
+                ...(info.error ? { error: info.error } : {}),
+                workerDispatches: info.workerDispatches,
+                workerFailures: info.workerFailures,
+              });
+            }
+          })
+          .catch(() => {});
+      }
       if (outboundWorkersThisSend.size > 0) {
         sessionLogger.emit({
           type: 'conductor.outbound',
@@ -4245,7 +4312,7 @@ async function runConductorSessionWithStartupGuard(
 function createPiKickoffPrompt(issueUrl: string): string {
   return (
     `Start the conductor workflow for ${issueUrl}. ` +
-    'Review the Issue context in your system instructions and dispatch the first required worker with prompt_worker.'
+    'Review the Issue material above and dispatch the first required worker with prompt_worker.'
   );
 }
 
@@ -4448,6 +4515,9 @@ function finalizeSessionWorkerSpecs(
             ...(resolvedPiAgentDir
               ? { agentDir: resolvedPiAgentDir }
               : {}),
+            ...(defaultAcp?.config?.acp.pi?.autoReview !== undefined
+              ? { autoReview: defaultAcp.config.acp.pi.autoReview }
+              : {}),
           })
         : resolvedForSession;
     if (renamedBuiltinPi) {
@@ -4466,6 +4536,7 @@ function withoutPiGenerationEnv<T extends NodeJS.ProcessEnv>(env: T): T {
   delete copy.ENSEMBLE_PI_LEGACY_WORKER_HOME;
   delete copy.ENSEMBLE_PI_RESUME_SESSION_ID;
   delete copy.ENSEMBLE_PI_RESUME_CWD;
+  delete copy.ENSEMBLE_PI_JUDGE_CONFIG_JSON;
   return copy;
 }
 

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnAcpProcess } from '../../src/acp/acp-process.js';
+import { JsonRpcResponseError } from '../../src/acp/json-rpc-peer.js';
 import { configurePiWorkerRuntime, resolveBundledPiCliPath } from '../../src/acp/pi-runtime.js';
 import { resolveEnsemblePaths } from '../../src/ensemble-paths.js';
 import {
@@ -433,9 +434,18 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
     expect(cancelled.stopReason).toBe('cancelled');
     expect(cancelled.usage).toBeUndefined();
 
-    const failed = await workerClient.prompt(sessionId, 'Trigger the local provider error.');
-    expect(failed.usage).toBeUndefined();
+    const failed = workerClient.prompt(sessionId, 'Trigger the local provider error.');
+    await expect(failed).rejects.toBeInstanceOf(JsonRpcResponseError);
+    await expect(failed).rejects.toMatchObject({
+      code: -32603,
+      message: expect.stringContaining('fixture failure'),
+      data: { piAcp: { kind: 'prompt_failure' } },
+    });
+    expect(requestCount).toBe(5);
     const recovered = await workerClient.prompt(sessionId, 'Recover with a new turn.');
+    expect(recovered.stopReason).toBe('end_turn');
+    expect(recovered.responseText).toContain('loopback worker fixture finished');
+    expect(requestCount).toBe(6);
     expect(recovered.usage).toEqual({
       inputTokens: 8, outputTokens: 3, totalTokens: 12,
       cacheReadTokens: 1, cacheWriteTokens: 0, reasoningTokens: 0,

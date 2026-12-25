@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 function sse(input: number) {
   return [
-    { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet-4-5', stop_reason: null, usage: { input_tokens: input, output_tokens: 0 } } },
+    { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet-4-6', stop_reason: null, usage: { input_tokens: input, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
     { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'answer' } },
     { type: 'content_block_stop', index: 0 },
@@ -39,11 +39,11 @@ it.each(['manual', 'threshold', 'overflow'] as const)('stops %s on giant structu
     if (requests === 2 && reason === 'overflow') return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 210000 tokens > 200000 maximum' } }), { status: 400, headers: { 'content-type': 'application/json' } });
     return new Response(sse(requests === 2 && reason === 'threshold' ? 195_000 : 10), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
-  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-5', apiKey: 'fixture-only', systemPrompt: 'Fixture system.', reasoning: 'off', onCompactionEvent: event => events.push(event) });
+  conductor = await PiConductorAgent.create({ cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'fixture-only', systemPrompt: 'Fixture system.', reasoning: 'off', onCompactionEvent: event => events.push(event) });
   const main = (conductor as unknown as { session: AgentSession }).session;
   expect((await conductor.send('start')).status).toBe('finished');
   const argumentsValue = { real: 'a b '.repeat(120_000) };
-  const callId = main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'real-call', name: 'fixture_tool', arguments: argumentsValue }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'toolUse', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  const callId = main.sessionManager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'real-call', name: 'fixture_tool', arguments: argumentsValue }], api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-6', stopReason: 'toolUse', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
   main.sessionManager.appendMessage({ role: 'toolResult', toolCallId: 'real-call', toolName: 'fixture_tool', content: [{ type: 'text', text: 'real result' }], isError: false, timestamp: Date.now() });
   main.refreshContext();
   if (reason === 'manual') await expect(main.compact()).rejects.toThrow('cancelled');

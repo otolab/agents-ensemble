@@ -26,12 +26,15 @@ function createOutput() {
   return { stdout, text: () => value };
 }
 
+let trustUserRoot: string;
+
 function createContext(
   repoRoot = '/tmp/doctor-check-repo',
   backend: 'cursor' | 'pi' = 'pi',
 ): DoctorCheckContext {
   const config = structuredClone(DEFAULT_ENSEMBLE_CONFIG);
   config.conductor.model = 'openai/gpt-4o';
+  config.conductor.pi = { agentDir: join(trustUserRoot, 'pi') };
   return {
     repoRoot,
     config,
@@ -102,7 +105,6 @@ function createFakeAgent(result = 'no_matching_diagnosis') {
 }
 
 describe('runDoctorCheckCommand', () => {
-  let trustUserRoot: string;
   beforeEach(async () => {
     trustUserRoot = await mkdtemp(join(tmpdir(), 'doctor-check-user-'));
     vi.stubEnv('ENSEMBLE_USER_ROOT', trustUserRoot);
@@ -110,6 +112,27 @@ describe('runDoctorCheckCommand', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(trustUserRoot, { recursive: true, force: true });
+  });
+
+  it('does not execute project credential commands without startup trust', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'doctor-command-trust-'));
+    try {
+      const projectPi = join(repoRoot, '.ensemble', 'pi');
+      await mkdir(projectPi, { recursive: true });
+      await writeFile(join(projectPi, 'models.json'), JSON.stringify({ providers: { fixture: { apiKey: '!project-sentinel' } } }));
+      const context = createContext(repoRoot);
+      context.config.conductor.pi = { agentDir: join(trustUserRoot, 'pi'), projectDir: projectPi };
+      const resolveCommand = vi.fn(async () => 'ok');
+      const options = { repoRoot, stdout: createOutput().stdout, resolveContext: async () => context, authCheck: () => true, readSettings: async () => snapshot, resolveWorkerSpawn: () => createFakeSpawn(), validateWorkerSpawn: () => {}, resolveCommand };
+      setProjectTrust(repoRoot, false);
+      await runDoctorCheckCommand(options);
+      expect(resolveCommand).not.toHaveBeenCalled();
+      setProjectTrust(repoRoot, true);
+      await runDoctorCheckCommand(options);
+      expect(resolveCommand).toHaveBeenCalledWith('!project-sentinel');
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
   });
 
   it('keeps doctor_read_config user-only when trust changes after startup', async () => {
@@ -170,7 +193,7 @@ describe('runDoctorCheckCommand', () => {
       const output = createOutput();
       const report = await runDoctorCheckCommand({
         repoRoot, stdout: output.stdout, readSettings,
-        resolveContext: async (_root, trusted) => {
+        resolveContext: async (_root, _configPath, trusted) => {
           expect(trusted).toBe(true);
           setProjectTrust(repoRoot, false);
           return context;
@@ -187,6 +210,29 @@ describe('runDoctorCheckCommand', () => {
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('config.warnings に core から渡された構造化警告の分類を載せる', async () => {
+    const output = createOutput();
+    const context = createContext();
+    context.configWarnings = [
+      { kind: 'invalid_auto_review', message: 'x' },
+      { kind: 'project_auto_review_ignored', message: 'y' },
+    ];
+    const report = await runDoctorCheckCommand({
+      repoRoot: trustUserRoot,
+      json: true,
+      stdout: output.stdout,
+      resolveContext: vi.fn(async () => context),
+      authCheck: vi.fn(() => true),
+      readSettings: vi.fn(async () => snapshot),
+      resolveWorkerSpawn: vi.fn(() => createFakeSpawn()),
+      validateWorkerSpawn: vi.fn(),
+      createJudgeRuntime: (async () => { throw new Error('no runtime in test'); }) as never,
+    });
+    const warnings = report.checks.find((c) => c.id === 'config.warnings');
+    expect(warnings?.status).toBe('ok');
+    expect(warnings?.details).toMatchObject({ total: 2, counts: { invalid_auto_review: 1, project_auto_review_ignored: 1 } });
   });
 
   it('emits a deterministic JSON report without creating or prompting an agent when no request is given', async () => {
@@ -231,6 +277,11 @@ describe('runDoctorCheckCommand', () => {
       'conductor.extractionModel',
       'conductor.compactionModel',
       'worker.modelJudge',
+      'config.warnings',
+      'config.agentDir',
+      'environment.prerequisites',
+      'credentials.cachedAuth',
+      'credentials.commandExec',
     ]);
     expect(JSON.parse(output.text())).toEqual(report);
     expect(resolveFactory).not.toHaveBeenCalled();
@@ -245,7 +296,7 @@ describe('runDoctorCheckCommand', () => {
       request: 'check the worker setup',
       stdout: output.stdout,
       resolveContext: vi.fn(async () => createContext()),
-      authCheck: vi.fn(() => false),
+      authCheck: vi.fn(async () => false),
       createAgentFactory,
       readSettings: vi.fn(async () => snapshot),
       resolveWorkerSpawn: vi.fn(() => createFakeSpawn()),

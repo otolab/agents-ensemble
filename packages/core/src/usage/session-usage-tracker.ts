@@ -8,6 +8,8 @@ import type {
   RecordedUsageGroup,
   SessionContextUtilization,
   SessionUsageAgentTotals,
+  DisplayTokenCost,
+  ModelTokenRates,
   SessionUsageCacheStats,
   SessionUsageCacheSummary,
   SessionUsageRound,
@@ -19,6 +21,14 @@ export interface SessionUsageTrackerOptions {
   contextLimitTokens?: number;
   /** Enable only when the selected backend exposes a reliable compaction counter. */
   trackCompactions?: boolean;
+  /** Unit rates (USD per 1M tokens) for a reliably-known model id, if any. */
+  modelCostRates?: (modelId: string) => ModelTokenRates | undefined;
+}
+
+export interface DisplayTokenTotals {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cost?: DisplayTokenCost;
 }
 
 let roundCounter = 0;
@@ -28,11 +38,22 @@ export class SessionUsageTracker {
   private readonly displayValidity = new WeakMap<SessionUsageRound, DisplayUsageValidity>();
   private readonly contextLimitTokens?: number;
   private readonly trackCompactions: boolean;
+  private readonly modelCostRates?: (modelId: string) => ModelTokenRates | undefined;
+  private conductorChargedCostUsd: number | null = null;
   private compactionCount = 0;
 
   constructor(options: SessionUsageTrackerOptions = {}) {
     this.contextLimitTokens = options.contextLimitTokens;
     this.trackCompactions = options.trackCompactions ?? false;
+    this.modelCostRates = options.modelCostRates;
+  }
+
+  /** Replace (never add to) the conductor charged-cost snapshot. The backend
+   * billing getter returns a session cumulative, so summing snapshots would
+   * double count. */
+  setConductorChargedCostSnapshot(amountUsd: number | null): void {
+    this.conductorChargedCostUsd =
+      amountUsd != null && Number.isFinite(amountUsd) && amountUsd >= 0 ? amountUsd : null;
   }
 
   recordContextCompaction(): void {
@@ -46,6 +67,8 @@ export class SessionUsageTracker {
     status: string;
     usage?: ConductorTokenUsage;
     modelId?: string;
+    /** Backend-computed estimate fixed at round time (e.g. Pi per-message cost). */
+    estimatedCostUsd?: number;
   }): SessionUsageRound {
     const usage = input.usage ? fromConductorTokenUsage(input.usage) : null;
     const round: SessionUsageRound = {
@@ -57,6 +80,14 @@ export class SessionUsageTracker {
       usage,
       recordedAt: Date.now(),
     };
+    if (
+      input.modelId &&
+      input.estimatedCostUsd != null &&
+      Number.isFinite(input.estimatedCostUsd) &&
+      input.estimatedCostUsd >= 0
+    ) {
+      round.estimatedCostUsd = input.estimatedCostUsd;
+    }
     if (input.usage) this.displayValidity.set(round, displayValidityFor(input.usage));
     this.rounds.push(round);
     return round;
@@ -68,6 +99,8 @@ export class SessionUsageTracker {
     source?: 'harness' | 'conductor';
     prompt: string;
     promptResult: PromptResult;
+    /** Actual model only when reliably known (e.g. builtin Pi worker). */
+    modelId?: string;
   }): SessionUsageRound {
     const usage =
       input.promptResult.usage != null
@@ -83,6 +116,7 @@ export class SessionUsageTracker {
       agentName: input.name,
       workerKind: input.kind,
       source: input.source,
+      ...(input.modelId ? { modelId: input.modelId } : {}),
       stopReason: input.promptResult.stopReason,
       usage,
       recordedAt: Date.now(),
@@ -90,6 +124,8 @@ export class SessionUsageTracker {
     if (input.promptResult.usage != null) {
       this.displayValidity.set(round, displayValidityFor(input.promptResult.usage));
     }
+    const estimated = this.estimateWorkerRoundCost(round);
+    if (estimated != null) round.estimatedCostUsd = estimated;
     this.rounds.push(round);
     return round;
   }
@@ -150,17 +186,41 @@ export class SessionUsageTracker {
   }
 
   /** ACP-only worker totals for display in the current run. */
-  getWorkerAcpTokenTotals(name: string): { inputTokens: number | null; outputTokens: number | null } | null {
+  getWorkerAcpTokenTotals(name: string): DisplayTokenTotals | null {
     return this.getDisplayTokenTotals((round) =>
       round.agentKind === 'worker' && round.agentName === name && round.usage?.source === 'acp');
   }
 
   /** SDK-only conductor totals for display in the current run. */
-  getConductorSdkTokenTotals(): { inputTokens: number | null; outputTokens: number | null } | null {
+  getConductorSdkTokenTotals(): DisplayTokenTotals | null {
     return this.getDisplayTokenTotals((round) => round.agentKind === 'conductor' && round.usage?.source === 'sdk');
   }
 
-  private getDisplayTokenTotals(filter: (round: SessionUsageRound) => boolean): { inputTokens: number | null; outputTokens: number | null } | null {
+  private estimateWorkerRoundCost(round: SessionUsageRound): number | null {
+    const usage = round.usage;
+    const modelId = round.modelId;
+    if (!usage || !modelId || usage.source !== 'acp' || !this.modelCostRates) return null;
+    const validity = this.displayValidity.get(round);
+    if (!validity?.input || !validity?.output) return null;
+    // Require the full basic breakdown; a missing bucket is unknown, not zero.
+    if (usage.cacheReadTokens == null || usage.cacheWriteTokens == null) return null;
+    // cacheWrite1h split is not reported through ACP, so a positive cache-write
+    // bucket may be billed at a different (1h) rate. Estimate only when it is 0.
+    if (usage.cacheWriteTokens > 0) return null;
+    const rates = this.modelCostRates(modelId);
+    if (!rates || (rates.tiers?.length ?? 0) > 0) return null;
+    const values = [rates.input, rates.output, rates.cacheRead, rates.cacheWrite];
+    if (!values.every((v) => Number.isFinite(v) && v >= 0)) return null;
+    const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = usage;
+    return (
+      inputTokens * rates.input +
+      outputTokens * rates.output +
+      cacheReadTokens * rates.cacheRead +
+      cacheWriteTokens * rates.cacheWrite
+    ) / 1_000_000;
+  }
+
+  private getDisplayTokenTotals(filter: (round: SessionUsageRound) => boolean): DisplayTokenTotals | null {
     const rounds = this.rounds.filter(filter);
     if (rounds.length === 0) return null;
     let inputTokens = 0;
@@ -175,9 +235,21 @@ export class SessionUsageTracker {
       if (validity.input) inputTokens += usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
       if (validity.output) outputTokens += usage.outputTokens;
     }
+    const estimatedUsd =
+      rounds.length > 0 && rounds.every((round) => round.estimatedCostUsd != null)
+        ? rounds.reduce((sum, round) => sum + round.estimatedCostUsd!, 0)
+        : null;
+    const isConductor = rounds.some((round) => round.agentKind === 'conductor');
+    const cost: DisplayTokenCost | undefined =
+      isConductor && this.conductorChargedCostUsd != null
+        ? { kind: 'charged', amountUsd: this.conductorChargedCostUsd }
+        : estimatedUsd != null
+          ? { kind: 'estimated', amountUsd: estimatedUsd }
+          : undefined;
     return {
       inputTokens: inputValid && Number.isFinite(inputTokens) ? inputTokens : null,
       outputTokens: outputValid && Number.isFinite(outputTokens) ? outputTokens : null,
+      ...(cost ? { cost } : {}),
     };
   }
 

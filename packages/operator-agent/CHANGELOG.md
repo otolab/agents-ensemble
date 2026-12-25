@@ -1,5 +1,27 @@
 # @agents-ensemble/operator-agent
 
+## 0.9.16
+
+### Patch Changes
+
+- Updated dependencies [bc3b5eb]
+- Updated dependencies [08b87de]
+- Updated dependencies [8e6ae4f]
+- Updated dependencies [9d13b66]
+- Updated dependencies [fdb6118]
+- Updated dependencies [721ae95]
+- Updated dependencies [5a9b75d]
+- Updated dependencies [8bad66a]
+- Updated dependencies [c5f4314]
+- Updated dependencies [ccaf055]
+- Updated dependencies [62c6515]
+- Updated dependencies [af1f9ee]
+- Updated dependencies [83f5a3c]
+- Updated dependencies [8e3ccd3]
+- Updated dependencies [e0c3ac2]
+- Updated dependencies [15ed87b]
+  - @agents-ensemble/core@0.31.0
+
 ## 0.9.15
 
 ### Patch Changes

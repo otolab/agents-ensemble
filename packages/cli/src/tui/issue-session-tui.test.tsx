@@ -1711,6 +1711,32 @@ describe('IssueSessionTui', () => {
     unmount();
   });
 
+  it('shows estimated cost with ~ and charged cost without it', () => {
+    const estimated = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
+      implementer: { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7, cost: { kind: 'estimated', amountUsd: 1.234 } } },
+    }} /></Box>);
+    const estimatedRows = extractTuiPaneFrameStats(estimated.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+    expect(estimatedRows[0]).toMatch(/in 12\.3k \/ out 7 \/ ~\$1\.23\s*│$/);
+    estimated.unmount();
+
+    const charged = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
+      conductor: { kind: 'conductor', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7, cost: { kind: 'charged', amountUsd: 2.5 } } },
+    }} /></Box>);
+    const chargedRows = extractTuiPaneFrameStats(charged.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
+    expect(chargedRows[0]).toMatch(/in 12\.3k \/ out 7 \/ \$2\.50\s*│$/);
+    charged.unmount();
+  });
+
+  it('drops cost before tokens when the terminal is narrow', () => {
+    const { lastFrame, unmount } = render(<Box width={24}><WorkerStatusPane now={0} terminalColumns={24} workers={{
+      '長い名前のworker': { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12300, outputTokens: 456, cost: { kind: 'estimated', amountUsd: 1.23 } } },
+    }} /></Box>);
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('in 12.3k / out 456');
+    expect(frame).not.toContain('$');
+    unmount();
+  });
+
   it.each([40, 24, 12, 8, 6, 5])('keeps conductor status with usage within %i columns', (columns) => {
     const { lastFrame, unmount } = render(<Box width={columns}><WorkerStatusPane now={4000} terminalColumns={columns}
       conductorStatus={{ text: 'retrying 日本語の処理', since: 1000 }}

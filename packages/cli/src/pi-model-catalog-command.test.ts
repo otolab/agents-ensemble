@@ -9,19 +9,23 @@ import {
   runPiModelsAdd,
   runPiModelsDiff,
   runPiModelsRemote,
-  runPiModelsSync,
+  type RunPiModelsSyncOptions,
 } from './pi-model-catalog-command.js';
 
 const fixtureRoots: string[] = [];
 
-describe('Pi model catalog sync command', () => {
+// The previous combined comparison/import behavior is tested via add, not a CLI sync alias.
+function runPiModelsSync(options: RunPiModelsSyncOptions) {
+  return runPiModelsAdd(options, options.add ?? []);
+}
+
+describe('Pi remote model catalog commands', () => {
   afterEach(async () => {
     vi.unstubAllEnvs();
     await Promise.all(fixtureRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
-
   it('compares catalogs, imports selected IDs, and exposes them to a fresh registry', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       projectModels: [
         { id: 'existing-model' },
         { id: 'removed-model', name: 'Keep this model' },
@@ -33,7 +37,7 @@ describe('Pi model catalog sync command', () => {
     const result = await runPiModelsSync({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       add: ['new-limited'],
       fetchImpl: (async (input, init) => {
         const url = String(input);
@@ -102,7 +106,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('imports the LiteLLM model-group contract and passes conductor pre-session validation', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       apiKey: 'catalog-test-key',
       providerId: 'litellm',
     });
@@ -128,7 +132,7 @@ describe('Pi model catalog sync command', () => {
     const result = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       fetchImpl: (async (input, init) => {
         const url = String(input);
         requests.push({
@@ -259,7 +263,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('does not treat LiteLLM false as authoritative and refreshes only supplied fields', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       apiKey: 'catalog-test-key',
       providerId: 'litellm',
       projectModels: [
@@ -308,7 +312,7 @@ describe('Pi model catalog sync command', () => {
     const result = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       refreshMetadata: true,
       fetchImpl: (async (input) =>
         Response.json(
@@ -381,7 +385,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('does not treat LiteLLM model groups absent from /v1/models as addable IDs', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       apiKey: 'catalog-test-key',
       providerId: 'litellm',
     });
@@ -402,7 +406,7 @@ describe('Pi model catalog sync command', () => {
       runPiModelsAdd({
         repoRoot: fixture.repoRoot,
         provider: 'litellm',
-        target: 'project',
+        target: 'user',
         fetchImpl: (async (input) =>
           Response.json(
             String(input) === 'https://litellm.example/model_group/info'
@@ -502,7 +506,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('refreshes only API-supplied LiteLLM metadata and keeps existing model settings', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       apiKey: 'catalog-test-key',
       projectModels: [
         {
@@ -546,7 +550,7 @@ describe('Pi model catalog sync command', () => {
     const defaultResult = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       fetchImpl,
     }, ['gpt-6.1-terra', 'gpt-6.1-plain']);
 
@@ -556,7 +560,7 @@ describe('Pi model catalog sync command', () => {
     const refreshResult = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       refreshMetadata: true,
       fetchImpl,
     }, ['gpt-6.1-terra', 'gpt-6.1-plain']);
@@ -594,7 +598,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('continues using /v1/models when LiteLLM model-group metadata is unavailable', async () => {
-    const fixture = await createFixture({ apiKey: 'catalog-test-key' });
+    const fixture = await createFixture({ userLayer: true, apiKey: 'catalog-test-key' });
     const modelsCatalog = JSON.parse(
       await readFile(
         new URL('../test/fixtures/litellm-v1-models.json', import.meta.url),
@@ -605,7 +609,7 @@ describe('Pi model catalog sync command', () => {
     const result = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       fetchImpl: (async (input) => {
         if (String(input) === 'https://litellm.example/model_group/info') {
           return new Response('forbidden', { status: 403 });
@@ -625,7 +629,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('leaves existing models alone by default and refreshes only supplied reasoning metadata', async () => {
-    const fixture = await createFixture({
+    const fixture = await createFixture({ userLayer: true,
       apiKey: 'catalog-test-key',
       providerId: 'magpie',
       projectModels: [
@@ -662,7 +666,7 @@ describe('Pi model catalog sync command', () => {
     const defaultResult = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: fixture.providerId,
-      target: 'project',
+      target: 'user',
       fetchImpl,
     }, ['openai/limited-reasoning', 'openai/plain']);
 
@@ -675,7 +679,7 @@ describe('Pi model catalog sync command', () => {
     const refreshResult = await runPiModelsAdd({
       repoRoot: fixture.repoRoot,
       provider: fixture.providerId,
-      target: 'project',
+      target: 'user',
       refreshMetadata: true,
       fetchImpl,
     }, ['openai/limited-reasoning', 'openai/plain']);
@@ -758,27 +762,35 @@ describe('Pi model catalog sync command', () => {
     expect(authorization).toBeNull();
   });
 
-  it('rejects user imports hidden by the project provider model list before writing', async () => {
+  it('keeps user imports visible alongside the project provider model list', async () => {
     const fixture = await createFixture({
       projectModels: [{ id: 'existing-model' }],
       apiKey: 'catalog-secret',
     });
     const userModelsPath = join(fixture.agentDir, 'models.json');
 
+    const result = await runPiModelsAdd({
+      repoRoot: fixture.repoRoot,
+      provider: 'litellm',
+      fetchImpl: (async () =>
+        Response.json({ data: [{ id: 'existing-model' }, { id: 'new-model' }] })) as typeof fetch,
+    }, ['new-model']);
+    expect(result.added).toEqual(['new-model']);
+    const saved = JSON.parse(await readFile(userModelsPath, 'utf8'));
+    expect(saved.providers.litellm.models).toEqual([{ id: 'new-model' }]);
     await expect(
-      runPiModelsAdd({
-        repoRoot: fixture.repoRoot,
+      listPiConductorModels({
+        cwd: fixture.repoRoot,
+        pi: { agentDir: fixture.agentDir, projectDir: fixture.projectDir },
         provider: 'litellm',
-        fetchImpl: (async () =>
-          Response.json({ data: [{ id: 'existing-model' }, { id: 'new-model' }] })) as typeof fetch,
-      }, ['new-model']),
-    ).rejects.toThrow(/Project models\.json replaces the user model list/);
-    await expect(readFile(userModelsPath, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+      }),
+    ).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'litellm/new-model' }),
+      expect.objectContaining({ id: 'litellm/existing-model' }),
+    ]));
   });
 
-  it('can add a model to the user file when the project layer does not replace its list', async () => {
+  it('can add a model to the user file', async () => {
     const fixture = await createFixture({
       apiKey: 'catalog-secret',
     });
@@ -811,7 +823,7 @@ describe('Pi model catalog sync command', () => {
     );
   });
 
-  it('preserves existing selections and guards default user sync imports', async () => {
+  it('preserves existing selections and defaults sync imports to the user file', async () => {
     const fixture = await createFixture({
       projectModels: [{ id: 'existing-model' }],
       apiKey: 'catalog-secret',
@@ -821,19 +833,18 @@ describe('Pi model catalog sync command', () => {
         data: [{ id: 'existing-model' }, { id: 'new-model' }],
       })) as typeof fetch;
 
-    await expect(
-      runPiModelsSync({
-        repoRoot: fixture.repoRoot,
-        provider: 'litellm',
-        add: ['new-model'],
-        fetchImpl,
-      }),
-    ).rejects.toThrow(/Project models\.json replaces the user model list/);
+    const defaultResult = await runPiModelsSync({
+      repoRoot: fixture.repoRoot,
+      provider: 'litellm',
+      add: ['new-model'],
+      fetchImpl,
+    });
+    expect(defaultResult.added).toEqual(['new-model']);
 
     const result = await runPiModelsSync({
       repoRoot: fixture.repoRoot,
       provider: 'litellm',
-      target: 'project',
+      target: 'user',
       add: ['existing-model'],
       fetchImpl,
     });
@@ -868,7 +879,7 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('prefers valid v1 output limits, falls back to exact LiteLLM groups, and ignores invalid limits', async () => {
-    const fixture = await createFixture({ apiKey: 'catalog-test-key' });
+    const fixture = await createFixture({ userLayer: true, apiKey: 'catalog-test-key' });
     const invalid = [null, 0, -1, 1.5, '1024', Number.MAX_SAFE_INTEGER + 1];
     const rows = [
       { id: 'preferred', max_output_tokens: 128000.0 },
@@ -886,7 +897,7 @@ describe('Pi model catalog sync command', () => {
     ];
     const requests: string[] = [];
     const result = await runPiModelsAdd({
-      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'project',
+      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'user',
       fetchImpl: (async (input) => {
         requests.push(String(input));
         return Response.json({ data: String(input).endsWith('/model_group/info') ? groups : rows });
@@ -905,10 +916,10 @@ describe('Pi model catalog sync command', () => {
   });
 
   it.each(['litellm-local', 'generic'])('imports v1 output limits for %s without a supplementary request', async (provider) => {
-    const fixture = await createFixture({ apiKey: 'catalog-test-key', providerId: provider });
+    const fixture = await createFixture({ userLayer: true, apiKey: 'catalog-test-key', providerId: provider });
     const requests: string[] = [];
     await runPiModelsAdd({
-      repoRoot: fixture.repoRoot, provider, target: 'project',
+      repoRoot: fixture.repoRoot, provider, target: 'user',
       fetchImpl: (async (input) => {
         requests.push(String(input));
         return Response.json({ data: [{ id: 'model', max_input_tokens: 922000, max_output_tokens: 128000 }] });
@@ -929,9 +940,9 @@ describe('Pi model catalog sync command', () => {
   });
 
   it('fills an absent output limit only on refresh and keeps contextWindow unchanged', async () => {
-    const fixture = await createFixture({ apiKey: 'catalog-test-key', projectModels: [{ id: 'model', contextWindow: 7000 }] });
+    const fixture = await createFixture({ userLayer: true, apiKey: 'catalog-test-key', projectModels: [{ id: 'model', contextWindow: 7000 }] });
     const options = {
-      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'project' as const,
+      repoRoot: fixture.repoRoot, provider: 'litellm', target: 'user' as const,
       fetchImpl: (async (input: RequestInfo | URL) => Response.json({ data: String(input).endsWith('/model_group/info')
         ? [] : [{ id: 'model', max_input_tokens: 9000, max_output_tokens: 1200 }] })) as typeof fetch,
     };
@@ -961,10 +972,16 @@ describe('Pi model catalog sync command', () => {
     await writeFile(fixture.projectModelsPath, JSON.stringify(projectFile));
     const targetPath = target === 'project' ? fixture.projectModelsPath : userPath;
     const before = await readFile(targetPath, 'utf8');
-    const result = await runPiModelsAdd({
+    const options = {
       repoRoot: fixture.repoRoot, provider: 'generic', target, refreshMetadata: true,
       fetchImpl: (async () => Response.json({ data: [{ id: 'model', max_output_tokens: 1000 }] })) as typeof fetch,
-    }, ['model']);
+    };
+    if (target === 'project') {
+      await expect(runPiModelsAdd(options, ['model'])).rejects.toThrow('only user');
+      expect(await readFile(targetPath, 'utf8')).toBe(before);
+      return;
+    }
+    const result = await runPiModelsAdd(options, ['model']);
     expect(result.skipped).toEqual(['model']);
     expect(await readFile(targetPath, 'utf8')).toBe(before);
   });
@@ -985,6 +1002,7 @@ describe('Pi model catalog sync command', () => {
 
 async function createFixture(options: {
   providerId?: string;
+  userLayer?: boolean;
   projectModels?: Array<{
     id: string;
     name?: string;
@@ -999,8 +1017,6 @@ async function createFixture(options: {
 }) {
   const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-catalog-'));
   fixtureRoots.push(repoRoot);
-  vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'ensemble-user'));
-  setProjectTrust(repoRoot, true);
   const providerId = options.providerId ?? 'litellm';
   const providerName = providerId === 'litellm'
     ? 'LiteLLM'
@@ -1008,10 +1024,16 @@ async function createFixture(options: {
       ? 'Magpie'
       : providerId;
   const agentDir = join(repoRoot, 'user-pi');
+  const userConfigRoot = await mkdtemp(join(tmpdir(), 'ensemble-catalog-user-'));
+  fixtureRoots.push(userConfigRoot);
+  await writeFile(join(userConfigRoot, 'config.yaml'), `conductor:\n  pi:\n    agentDir: ${agentDir}\n`);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', userConfigRoot);
+  setProjectTrust(repoRoot, true);
   const projectDir = join(repoRoot, 'project-pi');
-  const projectModelsPath = join(projectDir, 'models.json');
+  const projectModelsPath = join(options.userLayer ? agentDir : projectDir, 'models.json');
   await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
   await mkdir(projectDir, { recursive: true });
+  if (options.userLayer) await mkdir(agentDir, { recursive: true });
   await writeFile(
     join(repoRoot, '.ensemble', 'config.yaml'),
     [

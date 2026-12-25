@@ -1305,14 +1305,30 @@ describe('runConductorSessionDriver', () => {
     } finally { inbox.dispose(); }
   });
 
+  it('stops before sending the initial Issue material when already interrupted', async () => {
+    const eventQueue = new SessionEventQueue();
+    const send = vi.fn();
+    const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
+    const shutdown = new AbortController();
+    shutdown.abort();
+    const result = await runConductorSessionDriver({
+      ...createDriverOptions({ eventQueue, conductor, initialPrompt: 'ISSUE_MATERIAL_SENTINEL' }),
+      recoveryBackend: 'pi', shutdownSignal: shutdown.signal,
+    });
+    expect(result.stopReason).toBe('interrupted');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('aborts an initial pre-prompt rejection without recording a send result', async () => {
     const eventQueue = new SessionEventQueue();
     const send = vi.fn().mockResolvedValue({ runId: 'closed', status: 'error', invocation: 'not-invoked' });
     const conductor = { agentId: 'agent-1', send, close: vi.fn() } as unknown as ConductorAgent;
-    const options = createDriverOptions({ eventQueue, conductor });
+    const options = createDriverOptions({ eventQueue, conductor, initialPrompt: 'ISSUE_MATERIAL_SENTINEL' });
     const lifecycle = new ConductorDispatchLifecycle<ConductorDispatchPayload>();
-    await expect(runConductorSessionDriver({ ...options, dispatchLifecycle: lifecycle }))
+    await expect(runConductorSessionDriver({ ...options, recoveryBackend: 'pi', dispatchLifecycle: lifecycle }))
       .rejects.toThrow('rejected before backend invocation');
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).toContain('ISSUE_MATERIAL_SENTINEL');
     expect(lifecycle.agentStatus).toBe('unknown');
     expect(lifecycle.state).toBe('ready');
     expect(options.onSendComplete).not.toHaveBeenCalled();
@@ -2608,7 +2624,9 @@ describe('runConductorSessionDriver', () => {
       status: 'error',
       error: { code: 'auth', message: PI_API_KEY_RESOLUTION_ERROR },
     };
-    const compiledPrompt = 'compiled Cursor role prompt with private config';
+    const rolePrompt = 'compiled Cursor role prompt with private config';
+    const issueMaterial = '# Issue 資料（起動時）\nISSUE_MATERIAL_SENTINEL';
+    const compiledPrompt = `${rolePrompt}\n\n---\n\n${issueMaterial}`;
     const initialSend = vi.fn().mockResolvedValue(authError);
     const resumedSend = vi.fn().mockResolvedValue({
       runId: 'run-after-bootstrap',
@@ -2661,6 +2679,9 @@ describe('runConductorSessionDriver', () => {
       await vi.waitFor(() => expect(resumedSend).toHaveBeenCalledOnce());
       const sentMessage = resumedSend.mock.calls[0]![0] as string;
       expect(sentMessage).toContain(compiledPrompt);
+      expect(sentMessage.indexOf(rolePrompt)).toBeLessThan(sentMessage.indexOf(issueMaterial));
+      expect(sentMessage.match(/ISSUE_MATERIAL_SENTINEL/g)).toHaveLength(1);
+      expect(sentMessage.indexOf(issueMaterial)).toBeLessThan(sentMessage.indexOf('## 今回のセッションイベント'));
       expect(sentMessage).toContain('## 今回のセッションイベント');
       expect(sentMessage).toContain(operatorInput.text);
       expect(eventQueue.isEmpty()).toBe(true);

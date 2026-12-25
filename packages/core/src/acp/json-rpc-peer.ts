@@ -1,9 +1,21 @@
 import type { Readable, Writable } from 'node:stream';
 import { NdJsonLineBuffer, parseMessage, serializeMessage } from './json-rpc.js';
-import type { JsonRpcMessage, JsonRpcNotification, JsonRpcRequest } from './json-rpc.js';
+import type { JsonRpcError, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest } from './json-rpc.js';
 
 export type NotificationHandler = (notification: JsonRpcNotification) => void;
 export type RequestHandler = (request: JsonRpcRequest) => void | Promise<void>;
+
+/** An error returned by the ACP agent, preserving machine-readable details. */
+export class JsonRpcResponseError extends Error {
+  readonly code: number;
+  readonly data: unknown;
+
+  constructor(error: JsonRpcError) {
+    super(error.message);
+    this.code = error.code;
+    this.data = error.data;
+  }
+}
 
 /** A stream failure, distinct from an error returned by the ACP agent. */
 export class JsonRpcTransportError extends Error {
@@ -109,7 +121,7 @@ export class JsonRpcPeer {
       if (!waiter) return;
       this.pending.delete(message.id);
       if (message.error) {
-        waiter.reject(new Error(message.error.message));
+        waiter.reject(new JsonRpcResponseError(message.error));
       } else {
         waiter.resolve(message.result);
       }

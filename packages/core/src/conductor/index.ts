@@ -57,7 +57,15 @@ export type {
   PiResolvedModel,
   PiResolvedModelDetails,
 } from './pi-conductor-agent.js';
-export { writeConductorSetupFiles } from './conductor-setup.js';
+export { resolveConductorSetupRoots, writeConductorSetupFiles } from './conductor-setup.js';
+export {
+  collectPiWorkerModelCostRates,
+  createPiModelResolutionRuntime,
+  extractPiModelCostRates,
+  piModelCostRatesByModelId,
+} from './pi-model-resolution.js';
+export type { PiModelResolutionOptions } from './pi-model-resolution.js';
+export { PiFileModelsStore } from './pi-models-store.js';
 export type {
   ConductorSetupFiles,
   WriteConductorSetupOptions,
@@ -66,6 +74,9 @@ export {
   PiResourceFormatError,
   loadPiResources,
   loadPiModelResources,
+  normalizePiModelsStore,
+  formatPiModelConflictWarnings,
+  readPiModelsStoreFile,
   readPiModelsFile,
   readPiSettingsFile,
   resolvePiResourceRoots,
@@ -75,6 +86,7 @@ export type {
   PiModelCost,
   PiModelCostTier,
   PiModelDefinition,
+  PiModelConflictWarning,
   PiModelOverride,
   PiModelResources,
   PiModelsFile,
@@ -90,6 +102,16 @@ export type {
 export {
   createPiConductorAuthContext,
   clearPiConductorCommandAuth,
+  declarePiConductorProvider,
+  ensurePiModelsStore,
+  updatePiUserModelDocument,
+  selectPiUserModel,
+  removePiUserModel,
+  syncPiModelsStore,
+  listPiConductorProviders,
+  listPiSetupProviders,
+  listPiSetupApis,
+  PI_KNOWN_APIS,
   getPiConductorAuthStatus,
   hasPiConductorAuth,
   hasPiProviderAuth,
@@ -110,6 +132,9 @@ export type {
   PiConductorLoginResult,
   PiConductorLogoutResult,
   PiConductorModelListEntry,
+  PiConductorProviderDeclaration,
+  PiConductorProviderDeclarationResult,
+  PiConductorProviderListEntry,
   PiConductorOAuthLoginCallbacks,
   PiProviderAuthStatus,
 } from './conductor-pi-auth.js';

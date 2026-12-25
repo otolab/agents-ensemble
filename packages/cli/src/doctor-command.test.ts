@@ -262,7 +262,7 @@ describe('runDoctorCommand', () => {
 
     const error = await runDoctorCommand({
       repoRoot,
-      authCheck: () => false,
+      authCheck: async () => false,
       resolveContext,
       createAgentFactory,
     }).catch((caught: unknown) => caught);

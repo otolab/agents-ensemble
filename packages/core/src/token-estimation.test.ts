@@ -39,7 +39,7 @@ describe('shared token estimates', () => {
   });
 
   it('reuses the Pi clamp and its margin with a synthetic usage anchor', () => {
-    const model = { ...getBuiltinModel('anthropic', 'claude-sonnet-4-5'), contextWindow: 10_000 };
+    const model = { ...getBuiltinModel('anthropic', 'claude-sonnet-4-6'), contextWindow: 10_000 };
     const synthetic = normalizeContext({ messages: [{ ...assistant(0), usage: { ...usage, input: 5_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 5_000 } }] });
     expect(clampEstimatedMaxTokens(model, 5_000, 2_048)).toBe(clampMaxTokensToContext(model, synthetic, 2_048));
     expect(clampEstimatedMaxTokens(model, 5_000, 2_048)).toBe(904);

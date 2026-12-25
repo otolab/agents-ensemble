@@ -189,9 +189,26 @@ describe('ensemble auth login CLI', () => {
       repoRoot,
     ]);
     expect(status.status).toBe(0);
+    expect(status.stdout).toContain('Pi: fixture: configured; model-definition=present');
+    expect(status.stdout).toContain('Pi: unrelated: configured; model-definition=absent');
     expect(status.stdout).toContain('source=settings_json; mode=command; scope=user');
     expect(status.stdout).toContain(`config=${settingsPath}`);
+    expect(status.stdout).toContain('authentication acceptance are not checked');
+    expect(status.stdout).toContain('exit 0 does not mean authentication succeeded');
     expect(`${status.stdout}\n${status.stderr}`).not.toContain(command);
+    expect(`${status.stdout}\n${status.stderr}`).not.toContain('plain-key-sentinel');
+    expect(existsSync(markerPath)).toBe(false);
+
+    const selected = runCli(['auth', 'status', '--repo-root', repoRoot, '--provider', 'fixture']);
+    expect(selected.status).toBe(0);
+    expect(selected.stdout).toContain('Pi: fixture: configured; model-definition=present');
+    expect(selected.stdout).not.toContain('Pi: unrelated:');
+    expect(`${selected.stdout}\n${selected.stderr}`).not.toContain(command);
+    expect(existsSync(markerPath)).toBe(false);
+
+    const missing = runCli(['auth', 'status', '--repo-root', repoRoot, '--provider', 'missing-fixture']);
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('Pi: missing-fixture: not configured; model-definition=absent');
     expect(existsSync(markerPath)).toBe(false);
 
     const models = runCli([
@@ -300,9 +317,10 @@ describe('ensemble auth login CLI', () => {
         unrelated: 'keep-this-key',
       },
     });
-    // Seven real CLI subprocesses are needed to cover registration, status,
-    // model listing, user logout/clear, and project registration/clear. CI
-    // measured this full end-to-end case at about 16.5s, over Vitest's 10s
-    // default, so give only this scenario a 30s budget.
-  }, 30_000);
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'conductor: [invalid\n');
+    const invalid = runCli(['auth', 'status', '--repo-root', repoRoot]);
+    expect(invalid.status).toBe(1);
+    expect(existsSync(markerPath)).toBe(false);
+    // The real CLI subprocesses require a larger budget than the default.
+  }, 60_000);
 });

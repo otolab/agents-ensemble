@@ -312,6 +312,9 @@ export function profileWorkersToSessionSpecs(
           : { issueNumber: options.issueNumber! }),
         workerName: worker.name,
         ...(agentDir ? { agentDir } : {}),
+        ...(options.defaultAcp?.config?.acp.pi?.autoReview !== undefined
+          ? { autoReview: options.defaultAcp.config.acp.pi.autoReview }
+          : {}),
       });
     }
     return {

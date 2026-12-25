@@ -968,6 +968,20 @@ describe('PiConductorAgent', () => {
     await conductor.close();
   });
 
+  it('does not report a partial estimated cost when a message lacks cost', async () => {
+    const conductor = await createPiAgent({ cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' });
+    const withCost = (text: string, cost: number) => ({ role: 'assistant', content: [{ type: 'text', text }], model: 'm', stopReason: 'stop', usage: { input: 2, output: 1, totalTokens: 3, cacheRead: 0, cacheWrite: 0, cost: { total: cost } } });
+    const withoutCost = { role: 'assistant', content: [{ type: 'text', text: 'middle' }], model: 'm', stopReason: 'stop', usage: { input: 2, output: 1, totalTokens: 3, cacheRead: 0, cacheWrite: 0 } };
+    const last = withCost('last', 0.3);
+    fakeSession.prompt.mockImplementation(async () => {
+      fakeSession.state.messages = [withCost('first', 0.1), withoutCost, last];
+      sessionListener?.({ type: 'agent_end', messages: [withCost('first', 0.1), withoutCost, last], willRetry: false });
+    });
+    const result = await conductor.send('test');
+    expect(result.estimatedCostUsd).toBeUndefined();
+    await conductor.close();
+  });
+
   it('preserves invalid Pi message validity across arithmetic aggregation', async () => {
     const conductor = await createPiAgent({ cwd, pi: { agentDir }, modelId: 'anthropic/model-1', systemPrompt: 'system' });
     const first = { role: 'assistant', content: [{ type: 'text', text: 'first' }], model: 'm', stopReason: 'stop', usage: { input: 2, output: 1, totalTokens: 3, cacheRead: -1, cacheWrite: 0 } };
@@ -2415,11 +2429,9 @@ describe('PiConductorAgent', () => {
       onWarning,
     });
 
-    expect(onWarning).toHaveBeenCalledOnce();
-    expect(onWarning.mock.calls[0]?.[0]).toContain(
-      '["model-1","missing/provider-model"]',
-    );
-    expect(onWarning.mock.calls[0]?.[0]).toContain('provider/id');
+    const warningMessages = onWarning.mock.calls.map((call) => String(call[0]));
+    const modelWarning = warningMessages.find((message) => message.includes('provider/id'));
+    expect(modelWarning).toContain('["model-1","missing/provider-model"]');
     await conductor.close();
   });
 
