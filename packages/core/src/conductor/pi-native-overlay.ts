@@ -10,7 +10,7 @@ type GetAuth = ModelRuntime['getAuth'];
 type AuthResult = Awaited<ReturnType<GetAuth>>;
 interface OverlayEntry {
   helper: ModelRuntime;
-  providerHelper: ModelRuntime;
+  compatibilityHelper: ModelRuntime;
   headers: Map<string, Record<string, string>>;
   env: NodeJS.ProcessEnv;
   setApiKey(apiKey: string): void;
@@ -43,12 +43,12 @@ function overlayState(runtime: ModelRuntime): OverlayState {
     const entry = state.entries.get(model.provider);
     if (!entry) return base;
     const bare = { ...model, headers: undefined };
-    const provider = entry.providerHelper.getCompatibilityRequestConfig(bare);
-    const key = `${model.type ?? 'chat'}\0${model.id}`;
-    const configuredModel = entry.headers.has(key) ? entry.helper.getCompatibilityRequestConfig(bare) : undefined;
-    const headers = base.headers || provider.headers || configuredModel?.headers
-      ? { ...base.headers, ...provider.headers, ...configuredModel?.headers } : undefined;
-    return { headers, authHeader: provider.authHeader };
+    // Pi merges the raw provider and model/override headers before resolving
+    // them. The separate authenticated helpers must not be used here: they
+    // would execute commands which a later layer replaces.
+    const configured = entry.compatibilityHelper.getCompatibilityRequestConfig(bare);
+    const headers = base.headers || configured.headers ? { ...base.headers, ...configured.headers } : undefined;
+    return { headers, authHeader: configured.authHeader };
   };
   const previousDispose = runtime.dispose.bind(runtime);
   runtime.dispose = async () => { await Promise.all([previousDispose(), ...[...state.helpers].map(helper => helper.dispose())]); };
@@ -126,9 +126,20 @@ export async function createPiNativeOverlay(runtime: ModelRuntime, native: Provi
     await providerHelper.dispose();
     throw error;
   }
+  let compatibilityHelper: ModelRuntime;
+  try {
+    compatibilityHelper = await helper({ ...(api ? { api } : {}), ...(baseUrl ? { baseUrl } : {}),
+      ...(config.headers ? { headers: config.headers } : {}),
+      ...(config.authHeader !== undefined ? { authHeader: config.authHeader } : {}),
+      models: definitions as Registration['models'] });
+  } catch (error) {
+    await Promise.all([providerHelper.dispose(), modelHelper.dispose()]);
+    throw error;
+  }
   const state = overlayState(runtime);
   state.helpers.add(providerHelper);
   state.helpers.add(modelHelper);
+  state.helpers.add(compatibilityHelper);
 
   let configuredKey = config.apiKey;
   const headerValues = Object.values(config.headers ?? {});
@@ -226,7 +237,7 @@ export async function createPiNativeOverlay(runtime: ModelRuntime, native: Provi
     },
   };
   pendingOverlays.set(overlay, { state, id, entry: {
-    helper: modelHelper, providerHelper, headers: modelHeaders, env: envDefaults,
+    helper: modelHelper, compatibilityHelper, headers: modelHeaders, env: envDefaults,
     setApiKey: apiKey => {
       if (configuredKey === apiKey) return;
       providerHelper.registerProvider(id, { apiKey });

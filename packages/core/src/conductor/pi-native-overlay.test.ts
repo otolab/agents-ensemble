@@ -45,6 +45,49 @@ it.each(['openai', 'radius-fixture'])('matches unauthenticated Pi compatibility 
   }
 });
 
+it.each(['openai', 'radius-fixture'])('resolves only winning raw compatibility headers for %s', async (id) => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'compat-collision-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  vi.stubEnv('OPENAI_API_KEY', '');
+  vi.stubEnv('ISSUE_1388_MISSING_HEADER', '');
+  const marker = join(dir, 'commands');
+  const command = (tag: string) => `!node -e 'require("fs").appendFileSync(${JSON.stringify(marker)}, "${tag}"); process.stdout.write("${tag}")'`;
+  const cases = [
+    { provider: command('p'), model: 'literal', expected: '' },
+    { provider: "!node -e 'process.exit(1)'", model: 'literal', expected: '' },
+    { provider: '$ISSUE_1388_MISSING_HEADER', model: 'literal', expected: '' },
+    { provider: command('p'), model: command('m'), expected: 'm' },
+    { provider: command('p'), model: command('m'), override: command('o'), expected: 'o' },
+    // Pi's compatibility object spread is case-sensitive: differently cased
+    // names coexist and both winning values must be resolved.
+    { provider: command('p'), model: command('m'), modelName: 'x-token', expected: 'pm' },
+  ];
+  const path = join(projectDir, 'models.json');
+  for (const item of cases) {
+    const config = { ...(id === 'radius-fixture' ? { oauth: 'radius' } : {}), api: 'openai-completions', baseUrl: 'https://fixture.invalid',
+      headers: { 'X-Token': item.provider }, models: [{ id: 'model', headers: { [item.modelName ?? 'X-Token']: item.model } }],
+      ...(item.override ? { modelOverrides: { model: { headers: { 'X-Token': item.override } } } } : {}) };
+    await writeFile(path, JSON.stringify({ providers: { [id]: config } }));
+    const standard = await ModelRuntime.create({ modelsPath: path, authPath: join(dir, 'empty-auth'), allowModelNetwork: false, refreshOnCreate: false });
+    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    try {
+      const expected = await new ModelRegistry(standard).getApiKeyAndHeaders(standard.getModel(id, 'model')!);
+      const expectedRuns = await readFile(marker, 'utf8').catch(() => '');
+      await rm(marker, { force: true });
+      const actual = await context.modelRegistry.getApiKeyAndHeaders(context.modelRuntime.getModel(id, 'model')!);
+      const actualRuns = await readFile(marker, 'utf8').catch(() => '');
+      expect(expected).toMatchObject({ ok: true });
+      expect(expectedRuns).toBe(item.expected);
+      expect(actual).toEqual(expected);
+      expect(actualRuns).toBe(expectedRuns);
+    } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
+    await rm(marker, { force: true });
+  }
+});
+
 it('matches standard Pi for builtin, store and project handwritten models after refresh', async () => {
   const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
   await mkdir(root, { recursive: true });
