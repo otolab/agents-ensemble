@@ -59,7 +59,6 @@ export const PI_HEADLESS_SETTING_DEFINITIONS = [
   { key: 'shellCommandPrefix', channel: 'ignored', match: 'exact' },
   { key: 'npmCommand', channel: 'ignored', match: 'exact' },
   { key: 'collapseChangelog', channel: 'ignored', match: 'exact' },
-  { key: 'enableInstallTelemetry', channel: 'ignored', match: 'exact' },
   { key: 'enableAnalytics', channel: 'ignored', match: 'exact' },
   { key: 'warnings', channel: 'ignored', match: 'prefix' },
 ] as const;

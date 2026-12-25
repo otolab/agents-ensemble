@@ -8,7 +8,7 @@ type PiMcpExtensionOptions = NonNullable<
 >;
 
 /**
- * Pi 1.6.1 doesn't export its MCP credential store or auth-file backend from
+ * Pi 1.11.0 doesn't export its MCP credential store or auth-file backend from
  * the package root. Resolve those bundled modules relative to the installed
  * package entry so MCP storage follows ensemble's explicit agentDir instead
  * of the SDK's process-global getAgentDir() fallback.

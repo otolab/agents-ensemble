@@ -262,7 +262,7 @@ describe('Pi conductor backend integration', () => {
       join(piAgentDir, 'settings.json'),
       JSON.stringify({
         defaultProvider: 'anthropic',
-        defaultModel: 'claude-sonnet-4-5',
+        defaultModel: 'claude-sonnet-4-6',
       }),
     );
     await mkdir(join(piProjectDir, 'extensions'), { recursive: true });
@@ -309,7 +309,7 @@ describe('Pi conductor backend integration', () => {
     const [session] = fakeSessions;
     expect(session).toBeDefined();
     expect(session?.state.systemPrompt).not.toContain('PI_COMPILED_SYSTEM_MARKER');
-    expect(session?.state.model.id).toBe('claude-sonnet-4-5');
+    expect(session?.state.model.id).toBe('claude-sonnet-4-6');
     const toolNames = session?.state.tools.map((tool) => tool.name) ?? [];
     expect(toolNames).toContain('prompt_worker');
     expect(toolNames).toContain('integration_extension');
@@ -334,7 +334,7 @@ describe('Pi conductor backend integration', () => {
       conductorCwd: repoRoot,
       profile: PI_NO_WORKER_PROFILE,
       ensembleConfig,
-      modelId: 'anthropic/claude-sonnet-4-5',
+      modelId: 'anthropic/claude-sonnet-4-6',
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       disableGitHubMonitor: true,
@@ -349,7 +349,7 @@ describe('Pi conductor backend integration', () => {
       conductorCwd: repoRoot,
       profile: PI_NO_WORKER_PROFILE,
       ensembleConfig,
-      modelId: 'anthropic/claude-sonnet-4-5',
+      modelId: 'anthropic/claude-sonnet-4-6',
       resumeAgentId: first.agentId,
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
@@ -418,7 +418,7 @@ describe('Pi conductor backend integration', () => {
       profile: PI_NO_WORKER_PROFILE,
       ensembleConfig,
       mcpConfigOptions: { userEnsembleRoot },
-      modelId: 'anthropic/claude-sonnet-4-5',
+      modelId: 'anthropic/claude-sonnet-4-6',
       maxTurns: 5,
       permissionPipeline: new PermissionPipeline({}),
       disableGitHubMonitor: true,

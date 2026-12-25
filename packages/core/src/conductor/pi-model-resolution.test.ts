@@ -30,13 +30,33 @@ const probeModel = (cost: Record<string, number>) => ({
   cost, contextWindow: 1000, maxTokens: 100,
 });
 
-describe('createPiModelResolutionRuntime (Pi 1.6.1 precedence)', () => {
+describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
   it('enumerates builtin providers offline without credentials', async () => {
     const dir = await makeAgentDir({});
     const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
     expect(runtime.getError()).toBeUndefined();
     expect(runtime.getProviders().map((p) => p.id)).toContain('openai');
     expect(runtime.getModels('openai').length).toBeGreaterThan(0);
+  });
+
+  it('resolves meta/muse-ember-1.1 from the builtin catalog without network or credentials', async () => {
+    const dir = await makeAgentDir({});
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getModel('openrouter', 'meta/muse-ember-1.1')).toBeDefined();
+  });
+
+  it('reads synthetic pre-1.11 personal files (auth.json, settings.json, models-store.json without source)', async () => {
+    const dir = await makeAgentDir({
+      'auth.json': { openai: { type: 'api_key', key: 'synthetic-key' } },
+      'settings.json': { enableInstallTelemetry: true },
+      'models-store.json': {
+        openai: { models: [probeModel({ input: 7, output: 7, cacheRead: 7, cacheWrite: 7 })], lastModified: 9_999_999_999_999 },
+      },
+    });
+    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getModel('openai', 'probe-1')?.cost.input).toBe(7);
   });
 
   it('adopts a store overlay only when lastModified is newer than the builtin generation', async () => {

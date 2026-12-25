@@ -24,3 +24,7 @@ ADR 0069 は BYO の Pi CLI 0.80.6 互換のため adapter を分けた。実 CL
 - 両 adapter は同じ版を使うが HOME、session map と認証の runtime ごとの境界は維持する。外部 adapter の custom 指定は Pi preset と異なり preset 固有の model 注入などを受けない。
 - `otolab.2` は `otolab.1` と異なり、reasoning のみ非 0 の message を測定済みと判定し `thoughtTokens` に反映する。全 0 の制約や完全性・集計方針は変わらない。registry の tarball / integrity / bin と loopback fixture で検証した。fixture の既知値と実 provider の実測を混同しない。
 - 部分報告と完全性の ensemble 側の集計・表示、および保存履歴・export との関係は [#969](https://github.com/otolab/agents-ensemble/issues/969) で検討する。fork 側の全 0 の識別は operator 管轄である。Pi usage の provenance 契約は provider ごとに異なりうるため、一部の副作用だけを一般化しない。
+
+## 追記（#1391）
+
+検証・推奨版は 1.11.0 へ更新済みである（Issue #1391）。本文の決定履歴は当時のまま残す。
