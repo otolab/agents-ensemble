@@ -1072,7 +1072,7 @@ const doctor = program
 const doctorCheck = doctor
   .command('check')
   .description(
-    'Check local conductor, worker, and config prerequisites without changing settings. Executes configured Pi !command credential references to verify they respond (values are never shown); pass --no-exec to skip that check',
+    'Check local conductor, worker, and config prerequisites without writing settings or creating files. Executes configured Pi !command credential references (agentDir and projectDir) to verify they respond (values are never shown); no LLM calls. Pass --no-exec to skip command execution',
   )
   .argument(
     '[request...]',
