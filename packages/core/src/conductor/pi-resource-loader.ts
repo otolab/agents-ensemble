@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { builtinProviders, getBuiltinModelDataGeneratedAt } from '@earendil-works/pi-ai/providers/all';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
+import { getProjectTrust } from '../project-trust.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { validatePiHandwrittenSources } from './pi-model-validation.js';
 
@@ -189,6 +190,10 @@ export interface PiResourceLoaderOptions {
     agentDir?: string;
     projectDir?: string;
   };
+  /** Session's project trust, independent of runtime cwd. */
+  projectTrusted?: boolean;
+  /** The second Pi root is explicitly owned by a user-scoped operator profile. */
+  userScopedPiRoot?: boolean;
   /** Injectable environment/home for tests; production uses process defaults. */
   env?: NodeJS.ProcessEnv;
   home?: string;
@@ -298,10 +303,12 @@ export async function loadPiResources(
       loadExtensions: options.loadExtensions !== false,
       loadPromptResources,
     }),
-    await readResourceLayer(roots.projectDir, {
-      loadExtensions: options.loadExtensions !== false,
-      loadPromptResources,
-    }),
+    (options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted))
+      ? await readResourceLayer(roots.projectDir, {
+          loadExtensions: options.loadExtensions !== false,
+          loadPromptResources,
+        })
+      : emptyResourceLayer(),
   ];
   const modelsStore = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
   const mergedModels = composePiResourceModels([modelsStore, ...layers.map((layer) => layer.models)]);
@@ -379,13 +386,16 @@ export async function loadPiModelResources(options: PiResourceLoaderOptions): Pr
   const roots = resolvePiResourceRoots(options);
   // Inspect every independent file so a definite malformed resource is not
   // masked by an unrelated unreadable file.
-  const results = await Promise.allSettled([roots.agentDir, roots.projectDir].flatMap((root) => [
-    readPiSettingsFile(join(root, 'settings.json')),
-    readPiModelsFile(join(root, 'models.json')),
-  ]));
+  const projectTrusted = options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted);
+  const results = await Promise.allSettled([
+    readPiSettingsFile(join(roots.agentDir, 'settings.json')),
+    readPiModelsFile(join(roots.agentDir, 'models.json')),
+    projectTrusted ? readPiSettingsFile(join(roots.projectDir, 'settings.json')) : Promise.resolve({}),
+    projectTrusted ? readPiModelsFile(join(roots.projectDir, 'models.json')) : Promise.resolve({ providers: {} }),
+  ]);
   const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
   if (errors.length) throw errors.find((error) => error instanceof PiResourceFormatError) ?? errors[0];
-  try { await validatePiHandwrittenSources([...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])]); }
+  try { await validatePiHandwrittenSources([...new Set([join(roots.agentDir, 'models.json'), ...(projectTrusted ? [join(roots.projectDir, 'models.json')] : [])])]); }
   catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid Pi models'); }
   const values = results.map((result) => (result as PromiseFulfilledResult<PiSettingsFile | PiModelsFile>).value);
   const settingsLayers = [values[0] as PiSettingsFile, values[2] as PiSettingsFile];
@@ -413,6 +423,13 @@ interface ResourceLayer {
   skillPaths: string[];
   promptPaths: string[];
   themePaths: string[];
+}
+
+function emptyResourceLayer(): ResourceLayer {
+  return {
+    settings: {}, auth: {}, models: { providers: {} },
+    extensionPaths: [], skillPaths: [], promptPaths: [], themePaths: [],
+  };
 }
 
 async function readResourceLayer(

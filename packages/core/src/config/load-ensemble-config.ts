@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import yaml from 'js-yaml';
 import { ENSEMBLE_DIR } from '../profile/profile-paths.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 import { deepMerge } from './deep-merge.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from './defaults.js';
 import { parseEnsembleConfig } from './parse-config.js';
@@ -34,6 +35,8 @@ export interface LoadEnsembleConfigOptions {
   userEnsembleRoot?: string;
   /** user config 層の代替ファイル。指定時は標準 user config を読まず、project 層は別途適用する。 */
   configPath?: string;
+  /** Project trust resolved at session startup; omitted reads the user trust store. */
+  projectTrusted?: boolean;
   /** project config の解決状況を出力する。既定は stderr。 */
   writeStderr?: (message: string) => void;
   /** writeStderr と併用できる構造化警告。既定の stderr 出力は変わらない。 */
@@ -168,6 +171,8 @@ export async function loadEnsembleConfig(
   const projectPath = projectConfigPath(repoRoot);
   if (!merged.config.loadProjectConfig) {
     warn('project_config_skipped', 'ensemble: project config をスキップしました（user 設定）');
+  } else if (!(options.projectTrusted ?? getProjectTrust(repoRoot, options).trusted)) {
+    writeStderr('ensemble: project config をスキップしました（project 未信頼）');
   } else {
     const projectRaw = await readConfigYaml(projectPath);
     if (projectRaw !== undefined) {

@@ -33,7 +33,7 @@ describe('independent Pi extraction context', () => {
     const projectDir = join(cwd, 'project');
     await mkdir(agentDir, { recursive: true });
     await mkdir(projectDir, { recursive: true });
-    return { cwd, pi: { agentDir, projectDir }, env: {}, modelId: 'target/fixture' };
+    return { cwd, pi: { agentDir, projectDir }, projectTrusted: true, env: {}, modelId: 'target/fixture' };
   }
   async function conductor(options: Awaited<ReturnType<typeof fixture>>) {
     const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });

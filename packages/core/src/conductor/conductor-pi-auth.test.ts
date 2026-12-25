@@ -8,13 +8,14 @@ import {
   readFile,
   readlink,
   realpath,
+  rm,
   stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelRuntime,
   SettingsManager,
@@ -37,6 +38,7 @@ import {
 } from './conductor-pi-auth.js';
 import type { PiConductorOAuthLoginCallbacks } from './conductor-pi-auth.js';
 import { loadPiResources } from './pi-resource-loader.js';
+import { setProjectTrust } from '../project-trust.js';
 
 const PROJECT_FILE_ALIAS_CASES = [
   ['project .ensemble/config.yaml', 'config'],
@@ -50,12 +52,20 @@ const PROJECT_DIRECTORY_ALIAS_CASES = [
 ] as const;
 
 describe('Pi conductor authentication', () => {
-  afterEach(() => {
+  let trustUserRoot = '';
+  beforeEach(async () => {
+    trustUserRoot = await mkdtemp(join(tmpdir(), 'pi-auth-trust-user-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', trustUserRoot);
+  });
+  afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(trustUserRoot, { recursive: true, force: true });
   });
 
   it('stores API-key login in the configured user auth layer only', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -840,6 +850,7 @@ describe('Pi conductor authentication', () => {
 
   it('keeps project auth above the user Pi runtime while resolving user auth dynamically', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1525,6 +1536,7 @@ describe('Pi conductor authentication', () => {
 
   it('rejects project OAuth credentials instead of sending an unrefreshable access token', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1586,6 +1598,7 @@ describe('Pi conductor authentication', () => {
 
   it('resolves the configured provider and reports non-secret status', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1632,7 +1645,7 @@ describe('Pi conductor authentication', () => {
       defaultProvider: 'missing-selected',
       apiKeys: { 'z-fixture': '!printf secret-command', 'a-fixture': 'secret-key' },
     }));
-    const options = { cwd, pi: { agentDir, projectDir }, env: {} };
+    const options = { cwd, pi: { agentDir, projectDir }, env: {}, projectTrusted: true };
     const status = await getPiConductorAuthStatus(options);
     expect(status.providers).toEqual(expect.arrayContaining([
       expect.objectContaining({ provider: 'missing-selected', configured: false, modelDefinitionPresent: false }),
@@ -1714,6 +1727,7 @@ describe('Pi conductor authentication', () => {
 
   it('lists authenticated custom project models and gives a Pi-specific empty hint', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1795,6 +1809,7 @@ describe('Pi conductor authentication', () => {
 
   it('resolves a custom models.json apiKey command through the Pi runtime', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1880,6 +1895,7 @@ describe('Pi conductor authentication', () => {
 
   it('reports the apiKeys runtime source separately from a scalar command setting', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-runtime-source-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-runtime-source-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1931,6 +1947,7 @@ describe('Pi conductor authentication', () => {
 
   it('resolves a settings.json apiKeys command through the Pi runtime', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -1990,6 +2007,7 @@ describe('Pi conductor authentication', () => {
 
   it('registers a user settings command without executing it or writing auth.json', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-registration-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-registration-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     const command = '!printf fixture-command-key';
@@ -2174,6 +2192,7 @@ describe('Pi conductor authentication', () => {
 
   it('writes command credentials to project settings only when explicitly targeted', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-project-target-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-project-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });
@@ -2215,6 +2234,16 @@ describe('Pi conductor authentication', () => {
     });
   });
 
+  it('ignores untrusted project settings while registering a user command', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-untrusted-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'settings.json'), '{invalid');
+    await expect(setPiConductorCommandAuth({ cwd, pi: { agentDir, projectDir }, provider: 'fixture', command: '!printf fixture', projectTrusted: false })).resolves.toMatchObject({ backend: 'pi' });
+    expect(await readFile(join(projectDir, 'settings.json'), 'utf8')).toBe('{invalid');
+  });
+
   it('refuses registration when a higher-priority scalar apiKey would shadow the command', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-command-scalar-conflict-project-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-command-scalar-conflict-user-'));
@@ -2234,6 +2263,7 @@ describe('Pi conductor authentication', () => {
         provider: 'fixture',
         command: '!printf fixture-command-key',
         env: {},
+        projectTrusted: true,
       }),
     ).rejects.toThrow(
       'Pi settings apiKey takes precedence over apiKeys[provider]; remove or change the scalar setting before registering a provider command.',
@@ -2246,6 +2276,7 @@ describe('Pi conductor authentication', () => {
 
   it('reports a clear error when a Pi apiKey command cannot be resolved', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
+    setProjectTrust(cwd, true);
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
     await mkdir(projectDir, { recursive: true });

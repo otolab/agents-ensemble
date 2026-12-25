@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as core from '@agents-ensemble/core';
 import { runSetupCommand } from './setup-command.js';
+import { resolveConductorCommandContext } from './conductor-auth-command.js';
 import { runPiModelsSelect } from './pi-model-management-command.js';
 
 function terminal(answers: string[]) {
@@ -43,6 +44,24 @@ async function fixture() {
 
 describe('runSetupCommand', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+  it('keeps the startup trust snapshot through setup and login', async () => {
+    const f = await fixture();
+    core.setProjectTrust(f.repoRoot, false);
+    const t = terminal(['1', '1', '@openai', '1']);
+    const resolveContext = vi.fn(async (options?: Parameters<typeof resolveConductorCommandContext>[0]) => {
+      const context = await resolveConductorCommandContext(options);
+      core.setProjectTrust(f.repoRoot, true);
+      return context;
+    });
+    const login = vi.fn(async () => ({ backend: 'pi' as const, provider: 'openai', method: 'api_key' as const, authPath: join(f.agentDir, 'auth.json') }));
+    await runSetupCommand({ repoRoot: f.repoRoot, input: t.input, promptOutput: t.promptOutput, stdout: t.stdout, resolveContext, login });
+    expect(resolveContext).toHaveBeenCalledTimes(2);
+    for (const [options] of resolveContext.mock.calls) expect(options?.projectTrusted).toBe(false);
+    expect(login).toHaveBeenCalledWith(expect.objectContaining({ projectTrusted: false, piAgentDir: f.agentDir }));
+    await expect(readFile(join(f.projectAgent, 'models-store.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(f.repoRoot, '.ensemble', 'config.yaml'), 'utf8')).toBe(f.projectConfig);
+  });
 
   it('sets API key through the existing login path with the user root, not the project override', async () => {
     const f = await fixture();

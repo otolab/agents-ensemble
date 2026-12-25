@@ -5,6 +5,7 @@ import {
   createConductorAgentFactory,
   escapeTerminalControlCharacters,
   hasConductorAuth,
+  getProjectTrust,
   isConductorAuthError,
   loadEnsembleConfig,
   readDoctorConfigSettings,
@@ -90,10 +91,7 @@ export interface DoctorCheckCommandOptions {
   request?: string | readonly string[];
   json?: boolean;
   stdout?: Writable;
-  resolveContext?: (
-    repoRoot: string,
-    configPath?: string,
-  ) => Promise<DoctorCheckContext>;
+  resolveContext?: (repoRoot: string, configPath?: string, projectTrusted?: boolean) => Promise<DoctorCheckContext>;
   authCheck?: (options: Parameters<typeof hasConductorAuth>[0]) => boolean | Promise<boolean>;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
@@ -159,10 +157,12 @@ export async function runDoctorCheckCommand(
     options.validateWorkerSpawn ?? validateAcpPresetPrerequisites;
 
   let context: DoctorCheckContext | undefined;
+  let projectTrusted = false;
   try {
+    projectTrusted = getProjectTrust(repoRoot).trusted;
     context = await (
       options.resolveContext ?? resolveDoctorCheckContext
-    )(repoRoot, options.configPath);
+    )(repoRoot, options.configPath, projectTrusted);
   } catch {
     report.error = {
       code: 'configuration_unavailable',
@@ -184,6 +184,7 @@ export async function runDoctorCheckCommand(
   try {
     snapshot = await readSettings({
       repoRoot,
+      projectTrusted,
       ...(options.configPath !== undefined
         ? { configPath: options.configPath }
         : {}),
@@ -258,11 +259,11 @@ export async function runDoctorCheckCommand(
     report.checks.push({ id: 'worker.models', ...mapping });
     if (mapping.action) report.nextActions.push(mapping.action);
     const conductorModel = await checkPiConductorModel({
-      repoRoot, config: context.config, backend: context.auth.backend,
+      repoRoot, config: context.config, backend: context.auth.backend, projectTrusted,
     });
     report.checks.push({ id: 'conductor.model', ...conductorModel });
     if (conductorModel.action) report.nextActions.push(conductorModel.action);
-    const auxiliary = await checkPiAuxiliaryModels({ repoRoot, config: context.config, backend: context.auth.backend, conductor: conductorModel });
+    const auxiliary = await checkPiAuxiliaryModels({ repoRoot, config: context.config, backend: context.auth.backend, conductor: conductorModel, projectTrusted });
     report.checks.push({ id: 'conductor.extractionModel', ...auxiliary.extraction });
     report.checks.push({ id: 'conductor.compactionModel', ...auxiliary.compaction });
     if (auxiliary.extraction.action) report.nextActions.push(auxiliary.extraction.action);
@@ -284,7 +285,7 @@ export async function runDoctorCheckCommand(
     if (cachedAuth.action) report.nextActions.push(cachedAuth.action);
     const commandExec = await checkCommandExec({
       agentDir: rawConductorAgentDir(repoRoot, context.config),
-      projectDir: rawPiProjectDir(repoRoot, context.config),
+      ...(projectTrusted ? { projectDir: rawPiProjectDir(repoRoot, context.config) } : {}),
       noExec: options.noExec,
       ...(options.resolveCommand ? { resolveCommand: options.resolveCommand } : {}),
     });
@@ -331,6 +332,8 @@ export async function runDoctorCheckCommand(
         request,
         context,
         snapshot,
+        projectTrusted,
+        configPath: options.configPath,
         createAgentFactory:
           options.createAgentFactory ?? createConductorAgentFactory,
       });
@@ -374,11 +377,13 @@ export async function runDoctorCheckCommand(
 async function resolveDoctorCheckContext(
   repoRoot: string,
   configPath?: string,
+  projectTrusted?: boolean,
 ): Promise<DoctorCheckContext> {
   // Do not load a team profile: doctor check is independent of team/session
   // resolution and uses the same backend/auth rules from merged config only.
   const configWarnings: EnsembleConfigWarning[] = [];
   const config = await loadEnsembleConfig(repoRoot, {
+    projectTrusted,
     ...(configPath !== undefined ? { configPath } : {}),
     writeStderr: () => {},
     onWarning: (warning) => configWarnings.push(warning),
@@ -387,6 +392,7 @@ async function resolveDoctorCheckContext(
     repoRoot,
     config,
   });
+  if (auth.pi) auth.pi.projectTrusted = projectTrusted;
   return { repoRoot, config, configWarnings, auth };
 }
 
@@ -395,6 +401,8 @@ async function runDiagnosticTurn(options: {
   request: string;
   context: DoctorCheckContext;
   snapshot?: DoctorConfigSnapshot;
+  projectTrusted: boolean;
+  configPath?: string;
   createAgentFactory: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
 }): Promise<void> {
   const { report, request, context } = options;
@@ -423,10 +431,13 @@ async function runDiagnosticTurn(options: {
     const customTools = {
       doctor_read_config: createDoctorReadConfigTool({
         repoRoot: context.repoRoot,
+        projectTrusted: options.projectTrusted,
+        configPath: options.configPath,
       }),
     };
     const agentOptions: ConductorAgentCreateOptions = {
       cwd: context.repoRoot,
+      projectTrusted: options.projectTrusted,
       systemPrompt: DOCTOR_CHECK_SYSTEM_PROMPT,
       ...(context.auth.modelId ? { modelId: context.auth.modelId } : {}),
       builtinTools: false,

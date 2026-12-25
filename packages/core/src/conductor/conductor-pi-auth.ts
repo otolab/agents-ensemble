@@ -54,6 +54,7 @@ import {
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
 import { validatePiHandwrittenSources } from './pi-model-validation.js';
+import { getProjectTrust } from '../project-trust.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
@@ -170,9 +171,10 @@ async function createPiConductorAuthContextWithAuthPath(
   const roots = resolvePiResourceRoots(options);
   const authPath = join(roots.agentDir, 'auth.json');
   const modelsPath = join(roots.agentDir, 'models.json');
-  const resolvedResources = resources ?? (await loadPiResources(options));
+  const snapshotOptions = { ...options, projectTrusted: options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted) };
+  const resolvedResources = resources ?? (await loadPiResources(snapshotOptions));
   const modelRuntime = await createPiModelRuntime(
-    options,
+    snapshotOptions,
     resolvedResources,
     runtimeAuthPath ?? authPath,
   );
@@ -744,7 +746,7 @@ export async function setPiConductorCommandAuth(
   const projectSettingsPath = join(roots.projectDir, 'settings.json');
   const [userSettings, projectSettings] = await Promise.all([
     readPiSettingsFile(userSettingsPath),
-    roots.agentDir === roots.projectDir
+    roots.agentDir === roots.projectDir || (target !== 'project' && !(options.userScopedPiRoot === true || (options.projectTrusted ?? getProjectTrust(options.cwd).trusted)))
       ? Promise.resolve(undefined)
       : readPiSettingsFile(projectSettingsPath),
   ]);
@@ -1934,7 +1936,8 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  await validatePiHandwrittenSources([...new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])]);
+  const modelPaths = [...new Set([join(resources.roots.agentDir, 'models.json'), ...(options.projectTrusted ? [join(resources.roots.projectDir, 'models.json')] : [])])];
+  await validatePiHandwrittenSources(modelPaths);
   const runtime = await createPiModelResolutionRuntime({
     authPath,
     modelsPath: null,
@@ -2045,14 +2048,14 @@ function installPiComposedRefresh(
       const errors = new Map(first.errors);
       try {
         const roots = resources.roots;
-        const paths = [...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])];
+        const paths = [...new Set([join(roots.agentDir, 'models.json'), ...(options.projectTrusted ? [join(roots.projectDir, 'models.json')] : [])])];
         await validatePiHandwrittenSources(paths);
         const layers = await Promise.all(paths.map(readPiModelsFile));
         const configs = composePiModelLayers(layers).providers;
         compositionError = undefined;
         const stored = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
         const userAuth = readPiJsonSync(authPath) ?? {};
-        const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json')) ?? {};
+        const projectAuth = options.projectTrusted ? (readPiJsonSync(join(roots.projectDir, 'auth.json')) ?? {}) : {};
         const ids = new Set([...registered.keys(), ...Object.keys(configs), ...Object.keys(stored.providers)]);
         const changed: string[] = [];
         for (const provider of ids) {

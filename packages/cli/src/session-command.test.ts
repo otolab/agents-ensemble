@@ -84,6 +84,7 @@ describe('ensemble session commands', () => {
     conductorCwd = '';
   });
 
+  // Eleven CLI processes make this slower on parallel CI runners.
   it('guides workspace discovery in run and session help', () => {
     expect(runCliExact(['run', '--help']).stdout).toContain('workspace://<slug>');
     for (const command of [['list'], ['show'], ['export'], ['messages'], ['work-units'], ['compactions'], ['transcript'], ['workers', 'generations'], ['workers', 'messages'], ['timeline']]) {
@@ -91,7 +92,7 @@ describe('ensemble session commands', () => {
       expect(help.status, command.join(' ')).toBe(0);
       expect(help.stdout, command.join(' ')).toContain('workspace://<slug>');
     }
-  }, 30_000);
+  }, 120_000);
 
   it('registers list, show, and messages as read-only CLI commands', () => {
     const result = runCli(['session', '--help']);

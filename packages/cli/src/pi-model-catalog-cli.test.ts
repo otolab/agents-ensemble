@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +19,8 @@ describe('ensemble models catalog CLI', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-cli-'));
     userRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-user-'));
     await writeFile(join(userRoot, 'config.yaml'), `conductor:\n  pi:\n    agentDir: ${join(repoRoot, 'user-pi')}\n`);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(repoRoot, true);
     preload = join(repoRoot, 'fetch.mjs');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
     await mkdir(join(repoRoot, 'project-pi'), { recursive: true });
@@ -47,6 +50,7 @@ describe('ensemble models catalog CLI', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(repoRoot, { recursive: true, force: true });
     await rm(userRoot, { recursive: true, force: true });
   });

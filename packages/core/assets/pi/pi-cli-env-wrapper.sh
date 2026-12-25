@@ -22,4 +22,10 @@ unset ENSEMBLE_PI_CLI_HOME
 unset ENSEMBLE_PI_CLI_USERPROFILE
 unset PI_ACP_PI_COMMAND
 
-exec "$pi_node" "$pi_cli" -e "$pi_sandbox_ext" -e "$pi_judge_ext" -e "$pi_permission_ext" --approve "$@"
+if [ "${ENSEMBLE_PI_PROJECT_TRUSTED:-0}" = 1 ]; then
+  pi_trust=--approve
+else
+  pi_trust=--no-approve
+fi
+unset ENSEMBLE_PI_PROJECT_TRUSTED
+exec "$pi_node" "$pi_cli" -e "$pi_sandbox_ext" -e "$pi_judge_ext" -e "$pi_permission_ext" "$pi_trust" "$@"

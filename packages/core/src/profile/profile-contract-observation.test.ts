@@ -38,6 +38,7 @@ it('observes profile loading and limited failures for the lower-model fixture', 
       const { profile, profilePath } = await loadProfile({
         profile: 'demo',
         cwd: repoRoot,
+        projectTrusted: true,
         env: { ENSEMBLE_DEFAULT_PROFILE: 'other-team' },
       });
       const localPath = relative(fixture, profilePath);

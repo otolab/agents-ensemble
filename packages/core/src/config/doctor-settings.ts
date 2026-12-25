@@ -26,6 +26,7 @@ import {
   isPathWithinAnyRoot,
 } from '../conductor/conductor-path-safety.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 
 export const DOCTOR_CONFIG_SETTING_PATHS = {
   'acp.defaultPreset': ['acp', 'defaultPreset'],
@@ -71,6 +72,7 @@ export interface DoctorConfigSnapshot {
 export interface ReadDoctorConfigOptions {
   repoRoot: string;
   userEnsembleRoot?: string;
+  projectTrusted?: boolean;
   /**
    * 読取専用の代替 ensemble config パス。指定時は標準 user config の代わりに
    * このファイルを user 層として読む（有効値の解決と出典判定の両方）。
@@ -127,15 +129,17 @@ export async function readDoctorConfigSettings(
     ENSEMBLE_CONFIG_FILE,
   );
 
+  const projectTrusted = options.projectTrusted ?? getProjectTrust(repoRoot, { userEnsembleRoot: userRoot }).trusted;
   await assertReadableConfigPaths({
     userConfigPath,
-    projectConfigPath,
+    projectConfigPath: projectTrusted ? projectConfigPath : undefined,
   });
 
   let config: EnsembleConfig;
   try {
     config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot: userRoot,
+      projectTrusted,
       ...(options.configPath !== undefined
         ? { configPath: options.configPath }
         : {}),
@@ -148,7 +152,7 @@ export async function readDoctorConfigSettings(
   }
 
   const userLayer = await readConfigLayer(userConfigPath);
-  const projectLayer = config.config.loadProjectConfig
+  const projectLayer = config.config.loadProjectConfig && projectTrusted
     ? await readConfigLayer(projectConfigPath)
     : {};
   const env = options.env ?? process.env;
@@ -219,6 +223,7 @@ export async function writeDoctorConfigSetting(
   const snapshot = await readDoctorConfigSettings({
     repoRoot,
     userEnsembleRoot: userRoot,
+    projectTrusted: options.projectTrusted,
     env: options.env,
   });
   const current = snapshot.settings.find((setting) => setting.key === options.key);
@@ -391,16 +396,18 @@ async function readConfigDocument(path: string) {
 
 async function assertReadableConfigPaths(options: {
   userConfigPath: string;
-  projectConfigPath: string;
+  projectConfigPath?: string;
 }): Promise<void> {
-  const projectDirectory = dirname(options.projectConfigPath);
-  const projectDirectoryDetails = await lstatOrMissing(projectDirectory);
-  if (projectDirectoryDetails?.isSymbolicLink()) {
-    throw new Error(
-      'Project config is inside a symbolic-link directory; doctor will not inspect it.',
-    );
+  if (options.projectConfigPath) {
+    const projectDirectory = dirname(options.projectConfigPath);
+    const projectDirectoryDetails = await lstatOrMissing(projectDirectory);
+    if (projectDirectoryDetails?.isSymbolicLink()) {
+      throw new Error(
+        'Project config is inside a symbolic-link directory; doctor will not inspect it.',
+      );
+    }
   }
-  for (const path of [options.userConfigPath, options.projectConfigPath]) {
+  for (const path of [options.userConfigPath, ...(options.projectConfigPath ? [options.projectConfigPath] : [])]) {
     const details = await lstatOrMissing(path);
     if (details?.isSymbolicLink()) {
       throw new Error(

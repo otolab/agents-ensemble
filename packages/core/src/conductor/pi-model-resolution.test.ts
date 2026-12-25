@@ -96,7 +96,7 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
       models: [{ id: 'model', headers: { 'X-Model': '${FIXTURE_VALUE}' }, futureModelField: 'ignored' }],
       modelOverrides: { model: { contextWindow: 2048, headers: { 'X-Override': 'override' } } },
     } } }));
-    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    const context = await createPiConductorAuthContext({ cwd, projectTrusted: true, env: {}, pi: { agentDir, projectDir } });
     try {
       const model = context.modelRuntime.getModel('handwritten', 'model');
       expect(model?.contextWindow).toBe(2048);
@@ -125,12 +125,12 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
     await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { handwritten: {
       api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey, models: [{ id: 'model' }],
     } } }));
-    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    const context = await createPiConductorAuthContext({ cwd, projectTrusted: true, env: {}, pi: { agentDir, projectDir } });
     try {
       expect(context.modelRuntime.getRegisteredProviderConfig('handwritten')?.apiKey).toBe(apiKey);
       expect(context.modelRuntime.getProviderAuthStatus('handwritten')).toMatchObject({ configured: true, source: 'models_json_command' });
       expect(await context.modelRuntime.listCredentials()).toEqual([]);
-      const resources = await loadPiResources({ cwd, env: {}, pi: { agentDir, projectDir } });
+      const resources = await loadPiResources({ cwd, projectTrusted: true, env: {}, pi: { agentDir, projectDir } });
       const register = vi.spyOn(context.modelRuntime, 'registerProvider');
       await preparePiConductorCommandAuthForRequest({ modelRuntime: context.modelRuntime, resources, provider: 'handwritten', env: {} });
       expect(register).not.toHaveBeenCalled();
@@ -157,7 +157,7 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
       api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey: 'fixture-key',
       models: [{ id: 'model', contextWindow: -1 }],
     } } }));
-    await expect(createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } })).rejects.toThrow('contextWindow');
+    await expect(createPiConductorAuthContext({ cwd, projectTrusted: true, env: {}, pi: { agentDir, projectDir } })).rejects.toThrow('contextWindow');
   });
 
   it('uses the file store adapter for the conductor runtime', async () => {

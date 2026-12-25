@@ -351,6 +351,8 @@ export function configurePiWorkerRuntime(
   spawn: ResolvedAcpSpawn,
   input: {
     repoRoot: string;
+    /** Trust snapshot from the source project, not the worker cwd. */
+    projectTrusted?: boolean;
     /** Repository identity that owns an existing saved worker home. */
     storageRepoRoot?: string;
     issueNumber?: number;
@@ -397,6 +399,7 @@ export function configurePiWorkerRuntime(
     env: {
       ...env,
       ENSEMBLE_PI_BUILTIN_RUNTIME: '1',
+      ENSEMBLE_PI_PROJECT_TRUSTED: input.projectTrusted === true ? '1' : '0',
       ENSEMBLE_PI_CLI_HOME: piCliHome.home,
       ENSEMBLE_PI_CLI_USERPROFILE: piCliHome.userProfile,
       ENSEMBLE_PI_CLI_NODE: process.execPath,

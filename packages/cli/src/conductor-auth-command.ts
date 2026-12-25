@@ -31,6 +31,7 @@ type OAuthLoginCallbacks = NonNullable<ConductorAuthOptions['oauthCallbacks']>;
 
 export interface ConductorCommandOptions {
   repoRoot?: string;
+  projectTrusted?: boolean;
   /** CLI 互換: `--config` オプションの値。解決時は `configPath` へ寄せる。 */
   config?: string;
   /** 読取専用の代替 ensemble config パス（user 層を置き換える）。 */
@@ -63,6 +64,7 @@ export async function resolveConductorCommandContext(
   const repoRoot = resolve(options.repoRoot ?? process.cwd());
   const configPath = options.configPath ?? options.config;
   const config = await loadEnsembleConfig(repoRoot, {
+    projectTrusted: options.projectTrusted,
     ...(configPath !== undefined ? { configPath } : {}),
   });
   const profile = (
@@ -70,6 +72,7 @@ export async function resolveConductorCommandContext(
       profile: options.profile,
       cwd: repoRoot,
       config,
+      projectTrusted: options.projectTrusted,
     })
   ).profile;
   const auth = resolveConductorAuthContext({
@@ -82,6 +85,7 @@ export async function resolveConductorCommandContext(
     piAgentDir: options.piAgentDir,
   });
 
+  if (auth.pi) auth.pi.projectTrusted = options.projectTrusted;
   return { repoRoot, config, profile, auth };
 }
 

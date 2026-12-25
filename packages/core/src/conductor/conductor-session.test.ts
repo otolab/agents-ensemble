@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { createWorkspaceNote, readWorkspaceNote } from '../notes/workspace-notes-store.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../config/defaults.js';
-import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { DefaultResourceLoader, ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
 import {
   computeAcpModelConfigDigest,
   computeEnsembleConfigDigest,
   computeResumeFeasibilityConfigDigest,
 } from '../config/ensemble-config-digest.js';
 import { loadEnsembleConfig } from '../config/load-ensemble-config.js';
+import { setProjectTrust } from '../project-trust.js';
 import {
   acpSpawnFingerprint,
   computeAcpSpawnEnvDigest,
@@ -764,6 +765,80 @@ describe('runConductorSession resume / shutdown', () => {
     ).rejects.toThrow(SessionResumeStoreNotFoundError);
 
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([null, false] as const)('uses latest source-project trust for new session and builtin worker worktree: %s', async (initialDecision) => {
+    stubUnusedControlServer();
+    mockSend.mockResolvedValue({ runId: 'trust-session', status: 'finished', result: 'done' });
+    const worktree = join(repoRoot, 'issue-worktree');
+    const userPi = join(userEnsembleRoot, 'pi-user');
+    const projectPi = join(repoRoot, '.ensemble', 'pi');
+    const marker = join(repoRoot, 'project-extension-executed');
+    await mkdir(worktree, { recursive: true });
+    await mkdir(join(repoRoot, '.agents'), { recursive: true });
+    await mkdir(join(projectPi, 'extensions'), { recursive: true });
+    await mkdir(join(repoRoot, '.agents', 'skills', 'project-sentinel'), { recursive: true });
+    await mkdir(join(userPi, 'skills', 'user-sentinel'), { recursive: true });
+    await writeFile(join(repoRoot, '.agents', 'skills', 'project-sentinel', 'SKILL.md'), '---\ndescription: project skill\n---\nproject');
+    await writeFile(join(userPi, 'skills', 'user-sentinel', 'SKILL.md'), '---\ndescription: user skill\n---\nuser');
+    await mkdir(join(worktree, '.ensemble', 'pi'), { recursive: true });
+    await writeFile(join(userPi, 'settings.json'), '{"defaultModel":"user-pi-sentinel"}');
+    await writeFile(join(projectPi, 'settings.json'), '{"defaultModel":"project-pi-sentinel"}');
+    await writeFile(join(worktree, '.ensemble', 'pi', 'settings.json'), '{"defaultModel":"wrong-worktree-sentinel"}');
+    await writeFile(join(projectPi, 'extensions', 'sentinel.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'executed'); export default () => {};`);
+    await writeFile(join(userEnsembleRoot, 'mcp.json'), JSON.stringify({ mcpServers: { selected: { command: 'user-sentinel' } } }));
+    await writeFile(join(repoRoot, '.agents', 'mcp.json'), JSON.stringify({ mcpServers: { selected: { command: 'project-sentinel' } } }));
+    const config = {
+      ...DEFAULT_ENSEMBLE_CONFIG,
+      conductor: { ...DEFAULT_ENSEMBLE_CONFIG.conductor, backend: 'pi' as const, pi: { agentDir: userPi }, mcp: { servers: ['selected'] } },
+      acp: { ...DEFAULT_ENSEMBLE_CONFIG.acp, defaultPreset: 'pi' as const, pi: { runtime: 'builtin' as const } },
+      session: { ...DEFAULT_ENSEMBLE_CONFIG.session, lazyWorkers: true },
+    };
+    const observedWorkerTrust: string[] = [];
+    const startWorkers = WorkerSession.prototype.startWorkers;
+    vi.spyOn(WorkerSession.prototype, 'startWorkers').mockImplementation(function (this: WorkerSession) {
+      const options = (this as unknown as { options: { workers: Array<{ spawn?: { env?: NodeJS.ProcessEnv } }> } }).options;
+      observedWorkerTrust.push(options.workers[0]?.spawn?.env?.ENSEMBLE_PI_PROJECT_TRUSTED ?? 'missing');
+      startWorkers.call(this);
+    });
+    const base = {
+      issueUrl: TEST_ISSUE.url, repoRoot, conductorCwd: worktree,
+      profile: { conductor: { backend: 'pi' as const }, workers: [{ name: 'implementer', kind: 'implementer' }] },
+      ensembleConfig: config, defaultAcp: { config, env: {} },
+      workerWorktree: { path: worktree, branch: 'main', issue: TEST_ISSUE, inRepo: true },
+      permissionPipeline: new PermissionPipeline({}), disableGitHubMonitor: true,
+      registerProcessSignalHandlers: false, waitForOperatorExit: false,
+    };
+    async function assertPiSnapshot(options: ConductorAgentCreateOptions, trusted: boolean) {
+      expect(options.pi).toMatchObject({ agentDir: userPi, projectDir: projectPi });
+      const resources = await loadPiResources({ ...options });
+      expect(resources.settings.defaultModel).toBe(trusted ? 'project-pi-sentinel' : 'user-pi-sentinel');
+      const settingsManager = SettingsManager.inMemory();
+      settingsManager.setProjectTrusted(trusted);
+      const loader = new DefaultResourceLoader({ cwd: options.cwd, agentDir: userPi, settingsManager, noExtensions: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalSkillPaths: resources.skillPaths });
+      await loader.reload();
+      const names = loader.getSkills().skills.map((skill) => skill.name);
+      expect(names).toContain('user-sentinel');
+      expect(names.includes('project-sentinel')).toBe(trusted);
+      if (trusted) await expect(readFile(marker, 'utf8')).resolves.toBe('executed');
+      else await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    if (initialDecision !== null) setProjectTrust(repoRoot, initialDecision);
+    const initial = await runConductorSession(base);
+    const first = mockCreate.mock.calls.at(-1)?.[0] as ConductorAgentCreateOptions;
+    expect(first).toMatchObject({ cwd: worktree, projectTrusted: false, mcpServers: { selected: { command: 'user-sentinel' } } });
+    expect(observedWorkerTrust.at(-1)).toBe('0');
+    await assertPiSnapshot(first, false);
+    for (const decision of [true, false, true, null] as const) {
+      await rm(marker, { force: true });
+      setProjectTrust(repoRoot, decision);
+      await runConductorSession({ ...base, resumeAgentId: initial.agentId });
+      const trusted = decision === true;
+      const resumed = mockResume.mock.calls.at(-1)?.[1] as ConductorAgentCreateOptions;
+      expect(resumed).toMatchObject({ cwd: worktree, projectTrusted: trusted, mcpServers: { selected: { command: trusted ? 'project-sentinel' : 'user-sentinel' } } });
+      expect(observedWorkerTrust.at(-1)).toBe(trusted ? '1' : '0');
+      await assertPiSnapshot(resumed, trusted);
+    }
   });
 
   it('records the creating CLI version and preserves it across resume', async () => {
@@ -6993,6 +7068,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('passes resolved MCP configuration to ConductorAgent.resume for explicit resume', async () => {
+    setProjectTrust(repoRoot, true);
     const agentId = 'resume-agent';
     const projectMcpRoot = join(repoRoot, '.agents');
     await mkdir(projectMcpRoot, { recursive: true });
@@ -7492,6 +7568,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('passes project MCP configuration to the conductor options', async () => {
+    setProjectTrust(repoRoot, true);
     const projectMcpRoot = join(repoRoot, '.agents');
     await mkdir(projectMcpRoot, { recursive: true });
     await writeFile(
@@ -9383,6 +9460,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('resumes after an auth failure without replaying the initial prompt', async () => {
+    setProjectTrust(repoRoot, true);
     const projectMcpRoot = join(repoRoot, '.agents');
     await mkdir(projectMcpRoot, { recursive: true });
     await writeFile(
@@ -9461,6 +9539,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('resumes after a Pi API-key resolution failure without replay and emits a provider-specific hint', async () => {
+    setProjectTrust(repoRoot, true);
     await mkdir(join(repoRoot, '.ensemble', 'pi'), { recursive: true });
     await writeFile(
       join(repoRoot, '.ensemble', 'pi', 'settings.json'),
@@ -9515,6 +9594,7 @@ process.stdin.on('data', chunk => {
   });
 
   it('keeps Pi command failure details out of harness logs, recovery, and the session result', async () => {
+    setProjectTrust(repoRoot, true);
     const agentDir = join(userEnsembleRoot, '.ensemble', 'pi');
     const projectDir = join(repoRoot, '.ensemble', 'pi');
     const commandSentinel = 'SESSION_COMMAND_SENTINEL_683';

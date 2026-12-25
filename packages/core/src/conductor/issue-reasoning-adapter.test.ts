@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { setProjectTrust } from '../project-trust.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -123,6 +124,7 @@ describe('Issue startup conductor reasoning backend wiring', () => {
     await mkdir(join(userEnsembleRoot, 'pi'), { recursive: true });
     await mkdir(join(tempRoot, 'home', '.ensemble', 'pi'), { recursive: true });
     vi.stubEnv('HOME', join(tempRoot, 'home'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userEnsembleRoot);
     vi.stubEnv('CONDUCTOR_MODEL_ID', '');
     vi.stubEnv('CONDUCTOR_REASONING', '');
     vi.stubEnv('CURSOR_API_KEY', undefined);
@@ -249,6 +251,7 @@ describe('Issue startup conductor reasoning backend wiring', () => {
   ])(
     'resolves merged config and passes reasoning through the $backend adapter',
     async ({ backend, modelId, assertAdapterCall }) => {
+      setProjectTrust(repoRoot, true);
       await writeFile(
         join(userEnsembleRoot, 'config.yaml'),
         [
@@ -334,6 +337,7 @@ describe('Issue startup conductor reasoning backend wiring', () => {
   ])(
     'cleans up an eager Issue startup when the $backend adapter rejects its reasoning setting',
     async ({ backend, modelId, reasoning, expectedError }) => {
+      setProjectTrust(repoRoot, true);
       await writeFile(
         join(repoRoot, '.ensemble', 'config.yaml'),
         [

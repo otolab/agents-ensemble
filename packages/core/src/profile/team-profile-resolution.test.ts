@@ -48,7 +48,7 @@ describe('resolveTeamProfilePath', () => {
     );
     await writeTeamProfile(join(repoRoot, 'profiles', 'my-team'), '  - legacy\n');
 
-    const path = resolveTeamProfilePath('my-team', { repoRoot, userEnsembleRoot });
+    const path = resolveTeamProfilePath('my-team', { repoRoot, userEnsembleRoot, projectTrusted: true });
 
     expect(path).toBe(join(repoRoot, '.ensemble', 'teams', 'my-team', 'profile.yaml'));
   });
@@ -89,7 +89,7 @@ describe('resolveTeamProfilePath', () => {
   it('falls back to legacy profiles/<name>/profile.yaml', async () => {
     await writeTeamProfile(join(repoRoot, 'profiles', 'legacy-team'), '  - legacy\n');
 
-    const path = resolveTeamProfilePath('legacy-team', { repoRoot, userEnsembleRoot });
+    const path = resolveTeamProfilePath('legacy-team', { repoRoot, userEnsembleRoot, projectTrusted: true });
 
     expect(path).toBe(join(repoRoot, 'profiles', 'legacy-team', 'profile.yaml'));
   });
@@ -110,7 +110,7 @@ describe('resolveTeamProfilePath', () => {
     );
     await writeTeamProfile(join(repoRoot, 'profiles', 'dup'), '  - legacy\n');
 
-    const path = resolveTeamProfilePath('dup', { repoRoot, userEnsembleRoot });
+    const path = resolveTeamProfilePath('dup', { repoRoot, userEnsembleRoot, projectTrusted: true });
     expect(path).toContain('.ensemble/teams/dup');
   });
 });
@@ -243,10 +243,11 @@ describe('loadProfile integration', () => {
     const { profile, profilePath } = await loadProfile({
       profile: 'cli-team',
       cwd: repoRoot,
+      projectTrusted: true,
     });
 
     expect(profilePath).toBe(join(repoRoot, '.ensemble', 'teams', 'cli-team', 'profile.yaml'));
     expect(profile.workers).toEqual([{ name: 'main', kind: 'worker' }]);
-    expect(resolveProfilePath('cli-team', repoRoot)).toBe(profilePath);
+    expect(resolveProfilePath('cli-team', repoRoot, true)).toBe(profilePath);
   });
 });

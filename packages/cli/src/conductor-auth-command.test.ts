@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -11,12 +12,18 @@ import {
 } from './conductor-auth-command.js';
 
 describe('conductor auth CLI wiring', () => {
-  afterEach(() => {
+  let trustRoot = '';
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    if (trustRoot) await rm(trustRoot, { recursive: true, force: true });
+    trustRoot = '';
   });
 
   it('resolves Pi backend and configured resource roots from the ensemble config', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-'));
+    trustRoot = join(repoRoot, 'trust-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', trustRoot);
+    setProjectTrust(repoRoot, true);
     const agentDir = join(repoRoot, 'user-pi');
     const projectDir = join(repoRoot, 'project-pi');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
@@ -39,6 +46,7 @@ describe('conductor auth CLI wiring', () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-'));
     const userRoot = join(repoRoot, 'ensemble-user');
     await mkdir(userRoot, { recursive: true });
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
     // Keep an inherited default profile from overriding this test's Pi config.
     vi.stubEnv('ENSEMBLE_DEFAULT_PROFILE', '');
@@ -88,6 +96,7 @@ describe('conductor auth CLI wiring', () => {
   it('lets setup log in to its selected backend while preserving project precedence', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-setup-'));
     const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-setup-user-'));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const agentDir = join(userRoot, 'pi');
     vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
@@ -212,6 +221,7 @@ describe('conductor auth CLI wiring', () => {
   it('reads an API key from non-TTY stdin and keeps OpenAI OAuth as the default', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-stdin-project-'));
     const userRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-stdin-user-'));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const agentDir = join(userRoot, 'pi');
     const authPath = join(agentDir, 'auth.json');
     const secret = 'test-stdin-openai-secret';

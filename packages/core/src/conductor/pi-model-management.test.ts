@@ -38,7 +38,7 @@ describe('Pi user model management', () => {
     await writeFile(join(f.pi.projectDir, 'settings.json'), project);
     await selectPiUserModel({ ...f, provider: 'local', modelId: 'team/model' });
     expect(await readFile(join(f.pi.projectDir, 'settings.json'), 'utf8')).toBe(project);
-    resources = await loadPiModelResources(f);
+    resources = await loadPiModelResources({ ...f, projectTrusted: true });
     expect(resolvePiModelSelection(undefined, resources.settings, resources.models)).toMatchObject({ provider: 'other', modelId: 'existing' });
   });
 

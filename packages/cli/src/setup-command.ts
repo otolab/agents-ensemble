@@ -4,6 +4,7 @@ import { resolve, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
   declarePiConductorProvider,
+  getProjectTrust,
   listPiSetupApis,
   listPiSetupProviders,
   resolveConductorSetupRoots,
@@ -74,6 +75,7 @@ export async function runSetupCommand(
     );
   }
 
+  const projectTrusted = getProjectTrust(repoRoot).trusted;
   promptOutput.write(
     '\nConductor の初期設定を行います。設定は user 層に保存します。\n',
   );
@@ -95,6 +97,7 @@ export async function runSetupCommand(
     const context = await resolveContext({
       repoRoot,
       backend: 'pi',
+      projectTrusted,
       ...(options.configPath !== undefined
         ? { configPath: options.configPath }
         : {}),
@@ -108,7 +111,7 @@ export async function runSetupCommand(
       readonlyProjectPiDir: protectedProjectPiDir,
     });
     userAgentDir = roots.agentDir;
-    const piOptions = { cwd: repoRoot, pi: { agentDir: userAgentDir, projectDir: protectedProjectPiDir ?? roots.projectDir } };
+    const piOptions = { cwd: repoRoot, projectTrusted, pi: { agentDir: userAgentDir, projectDir: protectedProjectPiDir ?? roots.projectDir } };
     const providers = await listPiSetupProviders(piOptions);
     const flowChoice = await promptChoice('Pi provider を選んでください。', ['既存 provider', '独自 provider を宣言'], input, promptOutput);
     let capabilities = { apiKey: true, oauth: false };
@@ -148,7 +151,7 @@ export async function runSetupCommand(
   let loginResult: ConductorLoginResult | undefined;
   if (backend === 'cursor' || authMethod === 'api_key') {
     try {
-      loginResult = await login({ repoRoot, backend, ...(options.configPath !== undefined ? { configPath: options.configPath } : {}), ...(files.pi ? { piAgentDir: files.pi.agentDir, provider: files.pi.provider, authMethod: 'api_key' as const } : {}) });
+      loginResult = await login({ repoRoot, backend, projectTrusted, ...(options.configPath !== undefined ? { configPath: options.configPath } : {}), ...(files.pi ? { piAgentDir: files.pi.agentDir, provider: files.pi.provider, authMethod: 'api_key' as const } : {}) });
     } catch (error) {
       throw new Error(`設定は保存しましたが、認証に失敗しました。再試行してください: ${errorMessage(error)}`);
     }
@@ -161,6 +164,7 @@ export async function runSetupCommand(
 
   const effectiveContext = await resolveContext({
     repoRoot,
+    projectTrusted,
     ...(options.configPath !== undefined
       ? { configPath: options.configPath }
       : {}),
