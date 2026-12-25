@@ -63,6 +63,35 @@ describe('synthetic store-only custom provider', () => {
     } finally { await context.modelRuntime.dispose(); }
   });
 
+  it('composes a user-side model-less custom provider over its stored catalog', async () => {
+    const f = await fixture({ type: 'api_key', key: 'fixture-key' });
+    await writeFile(join(f.options.pi.agentDir, 'models.json'), JSON.stringify({ providers: {
+      'custom-store': { api: 'openai-completions', baseUrl: 'https://configured.invalid', headers: { 'X-Provider': 'configured' }, modelOverrides: { old: { contextWindow: 2048 } } },
+    } }));
+    const context = await createPiConductorAuthContext(f.options);
+    try {
+      const runtime = context.modelRuntime;
+      const model = runtime.getModel('custom-store', 'old')!;
+      expect(runtime.getRegisteredNativeProvider('custom-store')).toBeDefined();
+      expect(model.contextWindow).toBe(2048);
+      const auth = await runtime.getAuth(model);
+      expect(auth).toMatchObject({ source: 'stored credential', auth: { headers: { 'X-Provider': 'configured', 'X-Store': f.command('header') } } });
+      expect(await f.events()).toEqual([]);
+    } finally { await context.modelRuntime.dispose(); }
+  });
+
+  it('does not expose a model-less configured custom catalog without a stored entry', async () => {
+    const f = await fixture();
+    await writeFile(join(f.options.pi.agentDir, 'models.json'), JSON.stringify({ providers: {
+      'custom-store': { api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey: 'configured-key' },
+    } }));
+    const context = await createPiConductorAuthContext(f.options);
+    try {
+      expect(context.modelRuntime.getRegisteredNativeProvider('custom-store')).toBeUndefined();
+      expect(context.modelRuntime.getModel('custom-store', 'old')).toBeUndefined();
+    } finally { await context.modelRuntime.dispose(); }
+  });
+
   it('keeps scoped refresh and cancellation isolated across store-only providers', async () => {
     const f = await fixture({ type: 'api_key', key: 'fixture-key' });
     await writeFile(join(f.options.pi.agentDir, 'auth.json'), JSON.stringify({

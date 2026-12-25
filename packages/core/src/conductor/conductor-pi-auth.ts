@@ -39,6 +39,7 @@ import {
   loadPiResources,
   normalizePiModelsStore,
   readPiSettingsFile,
+  readPiModelsStoreFile,
   resolvePiResourceRoots,
   stripJsonComments,
   type PiModelDefinition,
@@ -1959,6 +1960,20 @@ async function createPiModelRuntime(
     const projectModels = resources.roots.projectDir !== resources.roots.agentDir
       ? resources.modelsLayers[1]?.providers ?? {}
       : {};
+    if (!useMergedViewFallback) {
+      const stored = await readPiModelsStoreFile(join(resources.roots.agentDir, 'models-store.json'));
+      const builtins = new Set<string>(getProviders());
+      for (const provider of Object.keys(stored.providers)) {
+        const userConfig = resources.modelsLayers[0]?.providers[provider];
+        const userRaw = userConfig as unknown as Record<string, unknown> | undefined;
+        // User-side model-less custom configuration can be composed by Pi over
+        // the native catalog. Project overlays and Radius still need wrappers.
+        if (builtins.has(provider) || Object.hasOwn(projectModels, provider) ||
+            userConfig?.models?.length || userRaw?.oauth !== undefined ||
+            !resources.authLayers.some((layer) => Object.hasOwn(layer, provider))) continue;
+        runtime.registerNativeProvider(createPiStoreOnlyProvider(provider));
+      }
+    }
     // Providers visible only in the ensemble merged view (e.g. present
     // only in the hand-normalized store) are not produced by Pi
     // resolution; register those merged definitions as a fallback so
