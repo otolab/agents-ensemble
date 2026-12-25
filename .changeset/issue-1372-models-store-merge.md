@@ -1,3 +1,4 @@
+---
 "@agents-ensemble/core": minor
 "@agents-ensemble/cli": minor
 ---
