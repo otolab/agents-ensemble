@@ -244,6 +244,8 @@ describe('extractPiModelCostRates / piModelCostRatesByModelId', () => {
             models: [
               { id: 'priced', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } },
               { id: 'unpriced' },
+              { id: 'free', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+              { id: 'tiered', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, tiers: [{ inputTokensAbove: 1000, input: 5, output: 6, cacheRead: 7, cacheWrite: 8 }] } },
             ],
           },
         },
@@ -253,5 +255,9 @@ describe('extractPiModelCostRates / piModelCostRatesByModelId', () => {
     const rates = piModelCostRatesByModelId(runtime);
     expect(rates.get('probe/priced')).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
     expect(rates.has('probe/unpriced')).toBe(false);
+    // Pi produces the same zero cost for missing and explicitly free definitions.
+    expect(runtime.getModel('probe', 'unpriced')?.cost).toEqual(runtime.getModel('probe', 'free')?.cost);
+    expect(rates.has('probe/free')).toBe(false);
+    expect(rates.get('probe/tiered')?.tiers).toEqual([{ inputTokensAbove: 1000, input: 5, output: 6, cacheRead: 7, cacheWrite: 8 }]);
   });
 });

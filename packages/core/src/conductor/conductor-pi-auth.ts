@@ -51,6 +51,7 @@ import {
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
 export interface PiConductorAuthContext {
@@ -2047,6 +2048,7 @@ function toPiRuntimeProviderConfig(
     ...(model.inputLimits ? { inputLimits: model.inputLimits } : {}),
     reasoning: model.reasoning ?? false,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    // Pi also zero-fills missing handwritten model costs at composition.
     cost: model.cost ?? emptyPiModelCost(),
     contextWindow: model.contextWindow ?? 128000,
     maxTokens: model.maxTokens ?? 16384,
@@ -2434,17 +2436,6 @@ function knownPiModelsSync(
     }
   }
   return result;
-}
-
-/**
- * Zero cost used only at the `registerProvider` boundary for merged-view
- * fallback/project definitions without `cost`. Pi's own composition
- * zero-fills handwritten definitions the same way, so this does not
- * create a new conflation; cost *estimation* paths go through
- * pi-model-resolution.ts, which keeps missing cost distinct from 0 USD.
- */
-function emptyPiModelCost(): NonNullable<PiModelDefinition['cost']> {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 function normalizeProvider(value: unknown): string | undefined {

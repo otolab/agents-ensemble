@@ -45,6 +45,7 @@ import { escapeTerminalControlCharacters } from '../representation/escape-termin
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { createPiHighMark } from './pi-high-mark.js';
+import { emptyPiModelCost } from './pi-model-cost.js';
 import { mergePiConnectionHeaders } from './pi-connection-headers.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
@@ -1897,10 +1898,6 @@ function normalizePiModelCost(cost: Partial<PiModelCost> | undefined) {
     cacheWrite: numberValue(cost?.cacheWrite, defaults.cacheWrite),
     ...(cost?.tiers ? { tiers: cost.tiers } : {}),
   };
-}
-
-function emptyPiModelCost() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 function numberValue(value: unknown, fallback: number): number {
