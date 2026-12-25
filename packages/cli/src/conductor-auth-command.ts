@@ -31,6 +31,7 @@ type OAuthLoginCallbacks = NonNullable<ConductorAuthOptions['oauthCallbacks']>;
 
 export interface ConductorCommandOptions {
   repoRoot?: string;
+  projectTrusted?: boolean;
   profile?: string;
   provider?: string;
   modelId?: string;
@@ -57,12 +58,13 @@ export async function resolveConductorCommandContext(
   options: ConductorCommandOptions = {},
 ): Promise<ResolvedConductorCommandContext> {
   const repoRoot = resolve(options.repoRoot ?? process.cwd());
-  const config = await loadEnsembleConfig(repoRoot);
+  const config = await loadEnsembleConfig(repoRoot, { projectTrusted: options.projectTrusted });
   const profile = (
     await loadProfile({
       profile: options.profile,
       cwd: repoRoot,
       config,
+      projectTrusted: options.projectTrusted,
     })
   ).profile;
   const auth = resolveConductorAuthContext({
@@ -75,6 +77,7 @@ export async function resolveConductorCommandContext(
     piAgentDir: options.piAgentDir,
   });
 
+  if (auth.pi) auth.pi.projectTrusted = options.projectTrusted;
   return { repoRoot, config, profile, auth };
 }
 

@@ -15,12 +15,14 @@ import {
 export interface CreateDoctorConfigToolsOptions {
   repoRoot: string;
   target: DoctorConfigLayer;
+  projectTrusted?: boolean;
   userEnsembleRoot?: string;
   confirm: (proposal: DoctorConfigWriteProposal) => Promise<boolean>;
 }
 
 export interface CreateDoctorReadConfigToolOptions {
   repoRoot: string;
+  projectTrusted?: boolean;
   userEnsembleRoot?: string;
 }
 
@@ -70,6 +72,7 @@ export function createDoctorConfigTools(
           ...(options.userEnsembleRoot
             ? { userEnsembleRoot: options.userEnsembleRoot }
             : {}),
+          projectTrusted: options.projectTrusted,
           key: args.key as DoctorConfigSettingKey,
           value: args.value as DoctorConfigSettingValue,
           target: options.target,
@@ -126,6 +129,7 @@ export function createDoctorReadConfigTool(
       try {
         const snapshot = await readDoctorConfigSettings({
           repoRoot: options.repoRoot,
+          projectTrusted: options.projectTrusted,
           ...(options.userEnsembleRoot
             ? { userEnsembleRoot: options.userEnsembleRoot }
             : {}),

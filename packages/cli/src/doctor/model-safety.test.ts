@@ -3,15 +3,16 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setProjectTrust } from '@agents-ensemble/core';
 
 describe('additional model diagnostics side effects', () => {
   let root: string | undefined;
-  afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
 
   it('reads only model resources without network, subprocesses or filesystem mutations', async () => {
     root = await mkdtemp(join(tmpdir(), 'doctor-model-safety-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'ensemble'));
     setProjectTrust(root, true);
     const user = join(root, 'user');
     const project = join(root, 'project');

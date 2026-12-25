@@ -6,6 +6,7 @@ import type { Readable, Writable } from 'node:stream';
 import {
   createConductorAgentFactory,
   hasConductorAuth,
+  getProjectTrust,
   isConductorAuthError,
   resolveConductorReasoning,
   resolveWorkerAcpSpawn,
@@ -65,7 +66,8 @@ export async function runDoctorCommand(
   const promptOutput = options.promptOutput ?? process.stderr;
   const stdout = options.stdout ?? process.stdout;
 
-  const context = await resolveContext({ repoRoot });
+  const projectTrusted = getProjectTrust(repoRoot).trusted;
+  const context = await resolveContext({ repoRoot, projectTrusted });
   if (!authCheck(context.auth)) {
     throw new Error(NO_AUTH_GUIDANCE);
   }
@@ -75,7 +77,7 @@ export async function runDoctorCommand(
     );
   }
 
-  const configSnapshot = await readSettings({ repoRoot });
+  const configSnapshot = await readSettings({ repoRoot, projectTrusted });
   const workerStatus = resolveWorkerPreflight(
     context,
     resolveWorkerSpawn,
@@ -96,6 +98,7 @@ export async function runDoctorCommand(
     }
     const customTools = createDoctorConfigTools({
       repoRoot,
+      projectTrusted,
       target,
       confirm: (proposal) =>
         confirmDoctorConfigWrite(readline, promptOutput, proposal),
@@ -105,6 +108,7 @@ export async function runDoctorCommand(
     });
     const agentOptions: ConductorAgentCreateOptions = {
       cwd: repoRoot,
+      projectTrusted,
       systemPrompt: DOCTOR_SYSTEM_PROMPT,
       ...(context.auth.modelId ? { modelId: context.auth.modelId } : {}),
       ...(reasoning ? { reasoning } : {}),

@@ -29,6 +29,7 @@ describe('explicit config in the issue startup path', () => {
     }
     originalConductorModelId = undefined;
     originalConductorReasoning = undefined;
+    vi.unstubAllEnvs();
     if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
     repoRoot = '';
   });
@@ -39,6 +40,7 @@ describe('explicit config in the issue startup path', () => {
     delete process.env.CONDUCTOR_MODEL_ID;
     delete process.env.CONDUCTOR_REASONING;
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-issue-config-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'trust-user'));
     setProjectTrust(repoRoot, true);
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
     const userEnsembleRoot = join(repoRoot, '.test-user-ensemble');

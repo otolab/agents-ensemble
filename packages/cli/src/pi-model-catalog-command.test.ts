@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { setProjectTrust } from '@agents-ensemble/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listPiConductorModels, PiConductorAgent } from '@agents-ensemble/core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPiRangeExtractionContext } from '../../core/src/conductor/pi-range-extraction-model.js';
 import {
   runPiModelsAdd,
@@ -12,7 +12,14 @@ import {
   runPiModelsSync,
 } from './pi-model-catalog-command.js';
 
+const fixtureRoots: string[] = [];
+
 describe('Pi model catalog sync command', () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await Promise.all(fixtureRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
+
   it('compares catalogs, imports selected IDs, and exposes them to a fresh registry', async () => {
     const fixture = await createFixture({
       projectModels: [
@@ -991,6 +998,8 @@ async function createFixture(options: {
   authHeader?: boolean;
 }) {
   const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-catalog-'));
+  fixtureRoots.push(repoRoot);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'ensemble-user'));
   setProjectTrust(repoRoot, true);
   const providerId = options.providerId ?? 'litellm';
   const providerName = providerId === 'litellm'

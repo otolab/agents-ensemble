@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { setProjectTrust } from '@agents-ensemble/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,12 +12,17 @@ import {
 } from './conductor-auth-command.js';
 
 describe('conductor auth CLI wiring', () => {
-  afterEach(() => {
+  let trustRoot = '';
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    if (trustRoot) await rm(trustRoot, { recursive: true, force: true });
+    trustRoot = '';
   });
 
   it('resolves Pi backend and configured resource roots from the ensemble config', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-cli-auth-'));
+    trustRoot = join(repoRoot, 'trust-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', trustRoot);
     setProjectTrust(repoRoot, true);
     const agentDir = join(repoRoot, 'user-pi');
     const projectDir = join(repoRoot, 'project-pi');

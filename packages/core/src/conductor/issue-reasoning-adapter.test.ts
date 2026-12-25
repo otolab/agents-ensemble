@@ -124,6 +124,7 @@ describe('Issue startup conductor reasoning backend wiring', () => {
     await mkdir(join(userEnsembleRoot, 'pi'), { recursive: true });
     await mkdir(join(tempRoot, 'home', '.ensemble', 'pi'), { recursive: true });
     vi.stubEnv('HOME', join(tempRoot, 'home'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userEnsembleRoot);
     vi.stubEnv('CONDUCTOR_MODEL_ID', '');
     vi.stubEnv('CONDUCTOR_REASONING', '');
     vi.stubEnv('CURSOR_API_KEY', undefined);

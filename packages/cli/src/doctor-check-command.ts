@@ -364,6 +364,7 @@ async function runDiagnosticTurn(options: {
     const customTools = {
       doctor_read_config: createDoctorReadConfigTool({
         repoRoot: context.repoRoot,
+        projectTrusted: options.projectTrusted,
       }),
     };
     const agentOptions: ConductorAgentCreateOptions = {

@@ -16,6 +16,7 @@ describe('ensemble models catalog CLI', () => {
 
   beforeEach(async () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-cli-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'ensemble-user'));
     setProjectTrust(repoRoot, true);
     preload = join(repoRoot, 'fetch.mjs');
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
@@ -46,6 +47,7 @@ describe('ensemble models catalog CLI', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(repoRoot, { recursive: true, force: true });
   });
 

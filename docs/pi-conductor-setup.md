@@ -371,7 +371,7 @@ Pi 1.6.1 の `ModelRuntime` は内部の `AuthStorage` を通じて user `auth.j
 
 | ファイル | Pi conductor | builtin Pi worker |
 |---|---|---|
-| `settings.json` | user と conductor project を Ensemble が読み、user → project の順でマージします。認証に使う項目は上記の解決順に従います | 別 process の Pi CLI が user と worker cwd の `.pi/settings.json` を読みます。project settings は Pi の trust 判定に従います。builtin launcher は `--approve` を渡します |
+| `settings.json` | user と conductor project を Ensemble が読み、user → project の順でマージします。認証に使う項目は上記の解決順に従います | 別 process の Pi CLI が user と worker cwd の `.pi/settings.json` を読みます。project settings は Pi の trust 判定に従います。builtin launcher は起動元 project の Ensemble 判断に応じて `--approve` / `--no-approve` を渡します。後者も adapter 独自の `.pi` 読込や全ファイルアクセスを遮断するものではありません |
 | `models.json` | Ensemble が user と conductor project を読み、マージした provider 設定を Pi runtime に登録します | Pi CLI が user root の `models.json` を読みます。通常は conductor project の `models.json` をマージしません |
 | `auth.json` | Ensemble は user / project の内容を読みますが、Pi runtime は元の user `auth.json` を別に読みます。マージ結果を Pi 用の新しい auth file に書き出すわけではありません。root が別なら project entry は Ensemble 側で優先します | Pi CLI が元の user `auth.json` を読みます。conductor のマージ処理や request gate は使いません |
 

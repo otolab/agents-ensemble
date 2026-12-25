@@ -8,13 +8,14 @@ import {
   readFile,
   readlink,
   realpath,
+  rm,
   stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelRuntime,
   SettingsManager,
@@ -49,8 +50,15 @@ const PROJECT_DIRECTORY_ALIAS_CASES = [
 ] as const;
 
 describe('Pi conductor authentication', () => {
-  afterEach(() => {
+  let trustUserRoot = '';
+  beforeEach(async () => {
+    trustUserRoot = await mkdtemp(join(tmpdir(), 'pi-auth-trust-user-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', trustUserRoot);
+  });
+  afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(trustUserRoot, { recursive: true, force: true });
   });
 
   it('stores API-key login in the configured user auth layer only', async () => {

@@ -2,7 +2,7 @@ import { Writable } from 'node:stream';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ENSEMBLE_CONFIG,
   setProjectTrust,
@@ -102,6 +102,55 @@ function createFakeAgent(result = 'no_matching_diagnosis') {
 }
 
 describe('runDoctorCheckCommand', () => {
+  let trustUserRoot: string;
+  beforeEach(async () => {
+    trustUserRoot = await mkdtemp(join(tmpdir(), 'doctor-check-user-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', trustUserRoot);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(trustUserRoot, { recursive: true, force: true });
+  });
+
+  it('keeps doctor_read_config user-only when trust changes after startup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'doctor-tool-snapshot-'));
+    const repoRoot = join(root, 'repo');
+    const userRoot = join(root, 'user');
+    try {
+      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+      await mkdir(userRoot);
+      await writeFile(join(userRoot, 'config.yaml'), 'acp:\n  defaultPreset: claude\n');
+      await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'acp:\n  defaultPreset: codex\n');
+      vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+      setProjectTrust(repoRoot, false);
+      let toolResult: unknown;
+      let optionsSeen: ConductorAgentCreateOptions | undefined;
+      const agent = createFakeAgent();
+      agent.send.mockImplementation(async () => {
+        toolResult = await optionsSeen!.customTools!.doctor_read_config!.execute({});
+        return { runId: 'doctor-check-run', status: 'finished', result: 'config.acp.defaultPreset' };
+      });
+      const report = await runDoctorCheckCommand({
+        repoRoot, request: 'check preset', stdout: createOutput().stdout,
+        authCheck: () => true,
+        resolveWorkerSpawn: () => createFakeSpawn(),
+        validateWorkerSpawn: () => {},
+        createAgentFactory: () => ({
+          create: async (options) => { optionsSeen = options; setProjectTrust(repoRoot, true); return agent; },
+          resume: vi.fn(),
+        }),
+      });
+      expect(optionsSeen?.projectTrusted).toBe(false);
+      expect(toolResult).toMatchObject({ structuredContent: { settings: expect.arrayContaining([
+        { key: 'acp.defaultPreset', value: 'claude', source: 'user' },
+      ]) } });
+      expect(report.agent.answer).toContain('claude');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('shares the startup trust snapshot even if the store changes during diagnosis', async () => {
     const root = await mkdtemp(join(tmpdir(), 'doctor-trust-snapshot-'));
     const repoRoot = join(root, 'repo');
