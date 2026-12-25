@@ -53,6 +53,7 @@ import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
+import { createPiStoreOnlyProvider } from './pi-store-only-provider.js';
 import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
@@ -1966,6 +1967,15 @@ async function createPiModelRuntime(
     // merged view instead (project layer still applied last below).
     for (const [provider, config] of Object.entries(resources.models.providers)) {
       if (!useMergedViewFallback && (runtime.getProvider(provider) || provider in projectModels)) continue;
+      const handwritten = resources.modelsLayers.some((layer) => Object.hasOwn(layer.providers, provider));
+      if (!useMergedViewFallback && !handwritten) {
+        // Only stored credential entries can make an orphan catalog eligible.
+        // Availability and command resolution remain Pi's responsibility.
+        if (resources.authLayers.some((layer) => Object.hasOwn(layer, provider))) {
+          runtime.registerNativeProvider(createPiStoreOnlyProvider(provider));
+        }
+        continue;
+      }
       registerPiProviderConfig(runtime, provider, config, env);
     }
     // On the merged-view fallback the project layer is already merged

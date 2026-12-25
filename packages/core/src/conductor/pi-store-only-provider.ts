@@ -1,0 +1,32 @@
+import { envApiKeyAuth, isModelType, type AnyModel, type Provider } from '@earendil-works/pi-ai';
+import { getApiProvider } from '@earendil-works/pi-ai/compat';
+
+/** A custom cached catalog with no handwritten provider definition.
+ *
+ * Catalog models stay native: in particular, their headers are not copied to
+ * extension definitions, where Pi would interpret literal values as commands.
+ * Pi's credential store owns auth resolution and availability checks.
+ */
+export function createPiStoreOnlyProvider(id: string): Provider {
+  let models: readonly AnyModel[] = [];
+  return {
+    id,
+    name: id,
+    auth: { apiKey: envApiKeyAuth('API key', []) },
+    getModels: () => models.filter((model) => isModelType(model, 'chat')),
+    getAllModels: () => models,
+    refreshModels: async (context) => {
+      await context.publish({ update: () => { models = context.stored?.models ?? []; } });
+    },
+    stream: (model, context, options) => {
+      const api = getApiProvider(model.api);
+      if (!api) throw new Error(`No Pi API provider registered for ${model.api}`);
+      return api.stream(model, context, options);
+    },
+    streamSimple: (model, context, options) => {
+      const api = getApiProvider(model.api);
+      if (!api) throw new Error(`No Pi API provider registered for ${model.api}`);
+      return api.streamSimple(model, context, options);
+    },
+  };
+}
