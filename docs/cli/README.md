@@ -108,12 +108,18 @@ backend を選んだ後の主経路は共通です。リポジトリのディレ
 
 Pi conductor と extraction / compaction の各モデルは settings / models のローカル選択を検査し、専用設定か継承かを表示します。extraction の未指定時は起動時に解決された conductor model を継承します。compaction の未指定時は直近 assistant 履歴のモデル、なければ live session model に委ねるため、静的に実効モデルは確定しません。`conductor.pi.compaction.enabled: false` は ensemble の専用 compaction を無効にし Pi 標準へ委譲します。専用 auxiliary model の不存在、virtual、custom model の明示上限不足や不正な上限は確定できれば失敗として報告します。extraction では `contextWindow` が `maxTokens` 以下で入力予算がない場合も失敗です。Pi user 定義の一部は実行時 registry の既定値が必要で未確認になります。`skipped` は無効・対象外・実行時依存・情報不足を含み、すべて正常という意味ではありません。
 
-builtin Pi worker の model judge は別設定の形式とローカル catalog の手掛かりを確認しますが、実行時 registry や authorizer の有効化は保証しません。静的な成功は実認証・モデル呼出しや、抽出入力・compaction 履歴が収まることを保証しません。追加のモデル静的調査は credential や theme を読み取らず、extension を実行しません（従来の認証チェックは別です）。
+builtin Pi worker の model judge は別設定の形式とローカル catalog の手掛かりを確認しますが、authorizer の有効化は保証しません。設定ファイルが未作成の場合は skipped、空テンプレート（provider / model が空）のまま作成されている場合は設定されていないものとして失敗と報告します。さらに、judge が指す provider / model が worker の registry（builtin catalog、models-store overlay、models.json 定義）で実際に引けるかを、network も stream も伴わずに確認します。引けない場合は、判断が defer されることと併せて失敗と報告します。静的な成功は実認証・モデル呼出しや、抽出入力・compaction 履歴が収まることを保証しません。追加のモデル静的調査は credential や theme を読み取らず、extension を実行しません（従来の認証チェックは別です）。
+
+あわせて、config 読み込み警告（`config.warnings`、警告分類と件数のみで常時 ok）、agentDir の解決根拠と経路別実効値（`config.agentDir`。builtin worker が引けない解決になっている場合のみ失敗）、実行環境前提（`environment.prerequisites`。Node / pnpm バージョンの照合と、対象ディレクトリの stat による mode / owner 確認。書き込みテストは行いません）、cached auth の権限（`credentials.cachedAuth`。`~/.ensemble/pi/cache/auth` 配下のディレクトリ 700 / ファイル 600 からの逸脱を stat のみで確認し、本文は読みません）を確認します。models-store の鮮度は独立チェックとして出しません。judge の registry 解決に内包されるためです。custom 定義の cost 欠落も検査しません。Pi の合成後は欠落した cost がゼロ埋めされて区別できず、合成前の定義を直接パースすると Pi の設定解決仕様の二重実装になるためです。
+
+`credentials.commandExec` は、設定された Pi の `!command` 参照（settings.json の apiKeys、models.json の apiKey、auth.json の command 型）を既定で実際に起動し、エラーなく応答を返すかだけを検証します。実行は Pi 本体の `!command` 経路（隔離 provider ＋ `getAuth`）をそのまま使い、cwd / env も本体と同じです。このため doctor check はユーザーが設定した command を実行します。信頼できる設定でのみ実行してください。結果は参照元識別子（どの設定ファイルのどのスロット由来か）と成功／失敗の分類のみを示し、コマンド文字列・引数・解決値はレポートに一切含みません。実行させたくない場合は `--no-exec` を付けてください。その場合このチェックだけが skipped になり、終了コードには影響しません。LLM への実呼出しや judge の推論判定は行いません。worker の起動（spawn スモーク）も行わず、spawn 前提は従来どおり静的に確認します。
 
 ```bash
 # 引数なし: harness が把握できる基本情報のみ。agent / model は起動しない
+# ただし設定された !command 参照は実際に起動する（--no-exec で無効化できる）
 ensemble doctor check
 ensemble doctor check --json
+ensemble doctor check --no-exec
 
 # 自然言語の依頼を指定した場合だけ、read-only diagnostic agent が1 turn動く
 ensemble doctor check "why is the worker preset unavailable?"

@@ -63,7 +63,9 @@ describe('ensemble --config の位置解釈（CLI パース層）', () => {
   // クリーン環境では代替 config に認証・モデル情報が無いため doctor check 自体は
   // exitCode 1（fail チェックあり）になりうる。ここで固定するのは終了コードではなく
   // 「代替 config が解決されたこと」なので、出力内容で判定し、終了コードは 0/1 の範囲で受ける。
-  it('ensemble 側ではトップレベル形と従来形の両方で代替 config が解決される', () => {
+  // doctor check が設定された !command を実際に実行するため（#1390）、
+  // 実 agentDir の command 解決時間分を含めて余裕を持たせる。
+  it('ensemble 側ではトップレベル形と従来形の両方で代替 config が解決される', { timeout: 180_000 }, () => {
     for (const args of [
       ['--config', altConfig, 'doctor', 'check', '--json'],
       ['doctor', 'check', '--config', altConfig, '--json'],
