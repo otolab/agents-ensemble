@@ -1603,14 +1603,16 @@ describe('Pi conductor authentication', () => {
     ).resolves.toBe('anthropic');
 
     const status = await getPiConductorAuthStatus({ cwd, pi: { agentDir } });
-    expect(status.providers).toEqual([
+    expect(status.providers).toEqual(expect.arrayContaining([
       expect.objectContaining({
         provider: 'anthropic',
         configured: true,
         source: 'stored',
         mode: 'api_key',
+        modelDefinitionPresent: true,
       }),
-    ]);
+      expect.objectContaining({ provider: 'openai' }),
+    ]));
     expect(JSON.stringify(status)).not.toContain('secret-value');
 
     await expect(
@@ -1619,6 +1621,42 @@ describe('Pi conductor authentication', () => {
     await expect(readFile(join(agentDir, 'auth.json'), 'utf8')).resolves.not.toContain(
       'secret-value',
     );
+  });
+
+  it('lists all sources and retains a selected provider absent from the other sources', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-list-project-'));
+    const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-list-user-'));
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'settings.json'), JSON.stringify({
+      defaultProvider: 'missing-selected',
+      apiKeys: { 'z-fixture': '!printf secret-command', 'a-fixture': 'secret-key' },
+    }));
+    const options = { cwd, pi: { agentDir, projectDir }, env: {} };
+    const status = await getPiConductorAuthStatus(options);
+    expect(status.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'missing-selected', configured: false, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'a-fixture', configured: true, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'z-fixture', configured: true, mode: 'command', modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'anthropic', modelDefinitionPresent: true }),
+    ]));
+    const configured = status.providers.filter((p) => p.configured);
+    const unconfigured = status.providers.filter((p) => !p.configured);
+    expect(status.providers).toEqual([...configured, ...unconfigured]);
+    for (const group of [configured, unconfigured]) {
+      expect(group.map((p) => p.provider)).toEqual(group.map((p) => p.provider).sort((a, b) => a.localeCompare(b)));
+    }
+    expect(JSON.stringify(status)).not.toContain('secret-command');
+    expect(JSON.stringify(status)).not.toContain('secret-key');
+    const explicit = await getPiConductorAuthStatus({ ...options, provider: 'missing-selected' });
+    expect(explicit.providers).toEqual([expect.objectContaining({
+      provider: 'missing-selected', configured: false, modelDefinitionPresent: false,
+    })]);
+    const modelSelection = await getPiConductorAuthStatus({ ...options, modelId: 'missing-model-provider/unknown-model' });
+    expect(modelSelection.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'missing-model-provider', configured: false, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'anthropic', modelDefinitionPresent: true }),
+    ]));
   });
 
   it('checks readiness only for the provider selected by default settings', async () => {

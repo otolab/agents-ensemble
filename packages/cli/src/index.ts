@@ -1253,6 +1253,8 @@ addConductorCommandOptions(auth.command('status'))
       const status = await runConductorAuthStatus(withTopLevelConfig(options));
       if ('providers' in status) {
         console.log(`Pi auth file: ${status.authPath}`);
+        console.log('Pi: configured means an auth credential or reference is configured; source identifies a found setting.');
+        console.log('Pi: provider reachability and authentication acceptance are not checked; exit 0 does not mean authentication succeeded.');
         if (status.providers.length === 0) {
           console.log('Pi: no provider credentials configured');
         }
@@ -1269,7 +1271,7 @@ addConductorCommandOptions(auth.command('status'))
             : '';
           const label = provider.label ? `; label=${provider.label}` : '';
           console.log(
-            `Pi: ${provider.provider}: ${state}${source}${mode}${scope}${configurationPath}${commandConfiguration}${label}`,
+            `Pi: ${provider.provider}: ${state}; model-definition=${provider.modelDefinitionPresent ? 'present' : 'absent'}${source}${mode}${scope}${configurationPath}${commandConfiguration}${label}`,
           );
         }
         return;

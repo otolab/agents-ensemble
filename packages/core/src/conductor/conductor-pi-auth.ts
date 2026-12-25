@@ -72,6 +72,8 @@ export interface PiConductorAuthContext {
 export interface PiProviderAuthStatus {
   provider: string;
   configured: boolean;
+  /** Whether the local registry contains any model definition for this provider. */
+  modelDefinitionPresent: boolean;
   source?: string;
   mode?: 'oauth' | 'api_key' | 'command';
   scope?: 'user' | 'project';
@@ -859,20 +861,20 @@ export async function clearPiConductorCommandAuth(
   return { backend: 'pi', provider, target, settingsPath, cleared };
 }
 
-/** Return non-secret Pi auth metadata for the selected/default provider. */
+/** Return non-secret Pi auth metadata and local model-definition presence. */
 export async function getPiConductorAuthStatus(
   options: PiConductorAuthOptions,
 ): Promise<PiConductorAuthStatus> {
   const resources = await loadPiResources(options);
   const context = await createPiConductorAuthContext(options, resources);
-  const providers = await resolveStatusProviders(options, resources, context);
-  return {
-    backend: 'pi',
-    authPath: context.authPath,
-    providers: providers.map((provider) =>
-      getPiProviderAuthStatus(provider, context, resources, options.env ?? process.env),
-    ),
-  };
+  const modelProviders = new Set(context.modelRegistry.getAll().map((model) => model.provider));
+  const providers = await resolveStatusProviders(options, resources, context, modelProviders);
+  const statuses = providers.map((provider) => ({
+    ...getPiProviderAuthStatus(provider, context, resources, options.env ?? process.env),
+    modelDefinitionPresent: modelProviders.has(provider),
+  }));
+  statuses.sort((a, b) => Number(b.configured) - Number(a.configured) || a.provider.localeCompare(b.provider));
+  return { backend: 'pi', authPath: context.authPath, providers: statuses };
 }
 
 /** List only Pi models whose provider has usable configured auth. */
@@ -1348,12 +1350,12 @@ async function resolveStatusProviders(
   options: PiConductorAuthOptions,
   resources: PiResources,
   context: PiConductorAuthContext,
+  modelProviders: Set<string>,
 ): Promise<string[]> {
   const explicit = normalizeProvider(options.provider);
   if (explicit) return [explicit];
 
   const configured = resolvePiConductorProviderFromResources(options, resources, context);
-  if (configured) return [configured];
 
   const settingsApiKeys = getPiHeadlessSetting(
     resources.settings,
@@ -1362,7 +1364,8 @@ async function resolveStatusProviders(
   );
   const providers = new Set<string>([
     ...(await context.modelRuntime.listCredentials()).map((entry) => entry.providerId),
-    ...context.modelRegistry.getAll().map((model) => model.provider),
+    ...modelProviders,
+    ...(configured ? [configured] : []),
     ...Object.keys(resources.models.providers),
     ...(isRecord(settingsApiKeys)
       ? Object.entries(settingsApiKeys)
@@ -1386,7 +1389,7 @@ function getPiProviderAuthStatus(
     | 'modelsLayers'
   >,
   env: NodeJS.ProcessEnv,
-): PiProviderAuthStatus {
+): Omit<PiProviderAuthStatus, 'modelDefinitionPresent'> {
   const settingsCommand = getPiSettingsCommandSource(resources, provider, env);
   if (resources.roots.agentDir !== resources.roots.projectDir) {
     const projectEntry = resources.authLayers.at(-1)?.[provider];
@@ -1591,7 +1594,7 @@ function normalizePiAuthStatus(
   provider: string,
   status: PiRuntimeAuthStatus,
   configured: boolean,
-): PiProviderAuthStatus {
+): Omit<PiProviderAuthStatus, 'modelDefinitionPresent'> {
   return {
     provider,
     configured,
