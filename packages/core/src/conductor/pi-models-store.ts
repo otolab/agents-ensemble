@@ -72,7 +72,11 @@ export class PiFileModelsStore implements ModelsStore {
         state.data = data;
         state.revision = this.fileRevision();
         return { result: data };
-      }, { signal: controller.signal }) };
+      }, { signal: controller.signal, createIfMissing: this.options.createOnRead !== false }).catch((error: unknown) => {
+        if (this.options.createOnRead === false && typeof error === 'object' && error !== null &&
+            'code' in error && error.code === 'ENOENT') return {} as StoreData;
+        throw error;
+      }) };
       state.reload = reload;
       void reload.promise.then(() => {
         if (state.reload === reload) state.reload = undefined;
@@ -120,12 +124,14 @@ export class PiFileModelsStore implements ModelsStore {
 
   private async withLock<T>(
     operation: (data: Record<string, ModelsStoreEntry>) => Promise<{ result: T; next?: string }>,
-    options?: ModelsStoreOperationOptions,
+    options?: ModelsStoreOperationOptions & { createIfMissing?: boolean },
   ): Promise<T> {
     const signal = options?.signal;
     signal?.throwIfAborted();
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    if (!existsSync(this.path)) writeFileSync(this.path, '{}', { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    if (options?.createIfMissing !== false) {
+      mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+      if (!existsSync(this.path)) writeFileSync(this.path, '{}', { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    }
 
     let compromised: Error | undefined;
     const deadline = Date.now() + 30_000;

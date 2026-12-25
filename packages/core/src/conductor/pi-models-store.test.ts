@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { lock } from 'proper-lockfile';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelsStoreEntry } from '@earendil-works/pi-ai';
@@ -37,6 +38,25 @@ describe('PiFileModelsStore', () => {
     await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
     await store.write('probe', entry);
     await expect(store.read('probe')).resolves.toEqual(entry);
+  });
+
+  it('does not recreate a store removed while a no-create read waits for the lock', async () => {
+    const tempRoot = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(tempRoot, { recursive: true });
+    const root = await mkdtemp(join(tempRoot, 'disappearing-store-'));
+    roots.push(root);
+    const path = join(root, 'models-store.json');
+    await writeFile(path, JSON.stringify({ probe: entry }));
+    const release = await lock(path);
+    const pending = new PiFileModelsStore(path, { createOnRead: false }).read('probe');
+    try {
+      await sleep(30);
+      await rm(path);
+    } finally {
+      await release();
+    }
+    await expect(pending).resolves.toBeUndefined();
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('shares the cache across instances while the store is locked', async () => {
