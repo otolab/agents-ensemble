@@ -418,7 +418,7 @@ theorem recheckAfterWithdrawal :
 abbrev intentSample (intent : Target) : Interface :=
   { sample with TargetIntent := Target, intentValue := fun _ => intent }
 
-/-- 既存 targetAt の引数順を上部の meaning に合わせた解釈例。一般 selector ではない。 -/
+/-- 既存 targetAt の引数順を上層の meaning に合わせた解釈例。一般 selector ではない。 -/
 def intentMeaning (intent : Target) (situation : Phase) (send : Send) : Prop :=
   targetAt situation intent send
 

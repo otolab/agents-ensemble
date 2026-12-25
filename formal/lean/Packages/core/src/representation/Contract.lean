@@ -13,7 +13,7 @@ formatter の実装は含まず、その応答を外部から与える。
 
 未記述: 他のイベントと renderer、CLI の fallback と sink、SessionLogger の配送、
 permission formatter の文字列生成・ACP 解釈、同ディレクトリの terminal escape。
-全 representation export の保証や上部・中間との接続を表すものではない。
+全 representation export の保証や上層・中層との接続を表すものではない。
 -/
 namespace SessionLogRepresentationContract
 

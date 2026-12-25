@@ -4,7 +4,7 @@ import OperatorAgent.ThreadDialogue.ReadChecks
 /-! # 外部保存・再開の有限経路
 
 既存の基底・Read の具体例と単純な External の充足例をつなぐ。実行時や実媒体の
-到達性ではない。時刻や下部置換、進行中更新の停止後の選択は証明しない。
+到達性ではない。時刻や下層置換、進行中更新の停止後の選択は証明しない。
 -/
 namespace OperatorAgent.Thread.Storage.Checks
 

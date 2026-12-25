@@ -5,9 +5,9 @@ import «core».formal.conductor.«transition-core».InterruptBudgetChecks
 /-!
 # 中断時の budget の局所比較
 
-下部の budget 値だけを読む部分射影であり、上部 View や遷移全体への refinement ではない。
-workflow を含む下部 key をそのまま要求し、上部 BatchId との同一性を推測しない。
-有限例は下部モデルの実行であり、runtime の到達性や cancel の因果を示さない。
+下層の budget 値だけを読む部分射影であり、上層 View や遷移全体への refinement ではない。
+workflow を含む下層 key をそのまま要求し、上層 BatchId との同一性を推測しない。
+有限例は下層モデルの実行であり、runtime の到達性や cancel の因果を示さない。
 -/
 namespace Bridges.DispatchRecoveryBudgetChecks
 
@@ -26,8 +26,8 @@ open ConductorTransitionContractChecks
   interruptCorrected.state.inbox
 #guard interruptCorrected.inboxEffects.any (fun effect => effect.kind == "correctRetryExhausted")
 
-/- 同じ count 3 でも、明示 resend は新たに計上しない。上部の attempt は ID と結果しか持たず、
-   どちらのケースか count だけでは判別できない。これは下部の有限例であり View 全体の射影ではない。 -/
+/- 同じ count 3 でも、明示 resend は新たに計上しない。上層の attempt は ID と結果しか持たず、
+   どちらのケースか count だけでは判別できない。これは下層の有限例であり View 全体の射影ではない。 -/
 private def unchargedRestored := stepConductor readyConductor
   (.inboxRestore [⟨{ id := 10, payload := fixturePayload 10 }, true⟩]
     [(⟨1, [10], 3, .unknown, true⟩, none)] [] false)
@@ -52,7 +52,7 @@ private def unchargedConfirmed := stepConductor unchargedHeld.state (.interruptC
 #guard (stepConductor unchargedConfirmed.state (.interruptConfirmed 1 20 1 90)).state.inbox ==
   unchargedConfirmed.state.inbox
 
-/- 注入 gate ではない下部有限入力列。restore count 3 は budget gate を作り、durable の
+/- 注入 gate ではない下層有限入力列。restore count 3 は budget gate を作り、durable の
    明示 reconnect reset はそれを recovery 停止に分離する。1→0 の訂正では復旧停止を保つ。
    runtime 到達性・因果確認の実供給は別であり、この列だけでは証明しない。 -/
 private def retainedRestored := stepConductor readyConductor
@@ -130,11 +130,11 @@ private def retainedOtherReset := stepConductor retainedOther (.reconnectResult 
 #guard retainedOtherReset.state.hold.enabled
 #guard (stepConductor retainedOtherReset.state (.batchSendRequested 8 46)).actions.isEmpty
 
-/- 以下は既存 owner の受理情報から上部根拠を作る局所的な候補で、実行層の配線ではない。
+/- 以下は既存 owner の受理情報から上層根拠を作る局所的な候補で、実行層の配線ではない。
    durable key に限定する部分射影であり、他 workflow との ID 対応は別途必要。 -/
 open Ensemble.Flow.DispatchRecovery
 
-/-- durable gate の理由だけを上部に写す有限例。全 View の射影ではない。 -/
+/-- durable gate の理由だけを上層に写す有限例。全 View の射影ではない。 -/
 private def projectGate (g : InboxBudget.Gate Nat) : Option Ensemble.Flow.DispatchRecovery.Gate :=
   if g.batch.scope != .durable then none else
   match g.reason with
@@ -221,7 +221,7 @@ private def upperAfter : View := { upperBefore with
 private def upperAbove : View := { upperBefore with budget := [(1, 4), (3, 1)] }
 private def upperAboveAfter : View := { upperAbove with budget := [(1, 3), (3, 1)] }
 
-/- 下部 owner の入力例から生成した根拠を、独立の上部局所条件に渡す。
+/- 下層 owner の入力例から生成した根拠を、独立の上層局所条件に渡す。
    これは同一値に関する有限比較であり、全 View 射影ではない。 -/
 #guard (ownerEvidence interruptHeld.state 1 20 1).map
   (fun ev => decide (InterruptBudgetCorrection upperBefore upperAfter 1 20 ev)) == some true
@@ -240,7 +240,7 @@ private def upperAboveAfter : View := { upperAbove with budget := [(1, 3), (3, 1
 #guard (ownerCorrectedEvidence interruptCorrected.state 1 20 1).map
   (fun ev => decide (InterruptBudgetCorrection upperAfter { upperAfter with budget := [(1, 1), (3, 1)] } 1 20 ev)) == some false
 
-/- この単純 gate 射影では、下部の 1→0 は上部の閾値跨ぎ根拠にならない。
+/- この単純 gate 射影では、下層の 1→0 は上層の閾値跨ぎ根拠にならない。
    durable の復旧停止を別理由としてどう射影するかは未接続。 -/
 private def upperRetainedBefore : View := { upperEmpty with budget := [(8, 1)], gates := [.budget 8] }
 private def upperRetainedAfter : View := { upperRetainedBefore with budget := [(8, 0)] }

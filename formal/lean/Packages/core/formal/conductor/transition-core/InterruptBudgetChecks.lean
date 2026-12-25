@@ -1,8 +1,8 @@
 import «core».src.conductor.«transition-core».ContractChecks
 
-/-! # 中断時 budget の下部局所有限例
+/-! # 中断時 budget の下層局所有限例
 
-人工入力の検査であり、runtime 到達性や下部の一般保証ではない。
+人工入力の検査であり、runtime 到達性や下層の一般保証ではない。
 旧 namespace は公開名の互換のため維持する。
 -/
 namespace Bridges.DispatchRecoveryBudgetChecks
@@ -10,7 +10,7 @@ namespace Bridges.DispatchRecoveryBudgetChecks
 open ConductorTransitionContract
 open ConductorTransitionContractChecks
 
-/-- 指定された下部 batch key の現在の計上単位。 -/
+/-- 指定された下層 batch key の現在の計上単位。 -/
 def chargedUnits (state : ConductorState Nat fixtureAssumption)
     (batch : InboxBudget.BatchKey Nat) : Nat :=
   InboxBudget.budgetLookup state.inbox.budget batch

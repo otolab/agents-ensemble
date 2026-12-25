@@ -1,6 +1,6 @@
 # External：外部の仮定・要求・観測
 
-[Lean の入口](../README.md) · [方法論の外部モジュール](../../../docs/contract-layers.md#外部モジュール)
+[Lean の入口](../README.md) · [方法論の外部モジュール](../../../docs/contract-layers/concepts.md#外部モジュール)
 
 自前の独立システムが依存する意思決定者、runtime、対象と環境、保存を扱います。mock や採用する要求を置いたことは、実物が満たす証明ではありません。
 

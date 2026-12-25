@@ -1,6 +1,6 @@
 import Ensemble.Vocabulary
 
-/-! # reconnect 復旧と照合済み取消の上部規則
+/-! # reconnect 復旧と照合済み取消の上層規則
 
 ADR 0098 / 0099 の将来契約。View は保存形式ではなく結果・batch・lease の観測である。
 取消対象と terminal cancelled の照合、budget の根拠、backend session log、保存の真正性は
@@ -1056,7 +1056,7 @@ theorem oneShotNoStartAfterShutdown {step : OneShotTransition} (h : OneShotSafet
   rw [stopped] at allowed
   contradiction
 
-/-- 有限履歴。各一段は同じ中間状態を共有し、異なる履歴を継ぎ合わせない。 -/
+/-- 有限履歴。各一段は同じ中層状態を共有し、異なる履歴を継ぎ合わせない。 -/
 inductive Run (step : Transition) : View → List Event → View → Prop where
   | nil (s : View) : Run step s [] s
   | cons {s u t e es} : step s e u → Run step u es t → Run step s (e :: es) t

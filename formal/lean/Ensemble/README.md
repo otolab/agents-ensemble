@@ -1,6 +1,6 @@
 # Ensemble の設計
 
-[Lean の入口](../README.md) · [三層の方法論](../../../docs/contract-layers.md)
+[Lean の入口](../README.md) · [三層の方法論](../../../docs/contract-layers/README.md)
 
 Ensemble は作業の場と席の理想設計を扱います。最上部の [Interface.lean](Interface.lean) は独立した外形と仮定・保証の置き場、[Wiring.lean](Wiring.lean) は入口とコアの組・配線・未接続の置き場です。配線の詳細と証明はまだありません。[Commands](Commands/) は4群に分けたサブコマンド外形の仮置き場で群の契約階層は未決、[Communication](Communication/) は場の制御口と secret の受け渡し口の置き場です。通常メッセージ受付の部分外形があり、ほかの口の文面と親への接続は未記述です。
 

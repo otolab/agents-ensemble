@@ -73,7 +73,7 @@ def accept (h : History) (event : Bridges.OperatorDispatch.Event) (kind : ItemKi
     else Ensemble.Flow.Event.arrival kind event.id
   { h with concrete := next, items := h.items ++ [item], entries := h.entries ++ [⟨.operator, abstractEvent, [.accepted event.id kind]⟩] }
 
-/-- commit などの中間具体操作。抽象 dispatch は send 開始まで発行しない。 -/
+/-- commit などの中層具体操作。抽象 dispatch は send 開始まで発行しない。 -/
 def internal (h : History) (event : Bridges.Composition.Event) : History :=
   match event with
   | .operatorBeginCommit _ cfg now _ canInspect =>

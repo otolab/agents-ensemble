@@ -16,7 +16,7 @@ abbrev EventId := Ensemble.Vocabulary.EventId
 abbrev AttemptId := Ensemble.Vocabulary.AttemptId
 abbrev Time := Ensemble.Flow.Time
 
-/-- send の由来は下部の共有する分類を参照する。 -/
+/-- send の由来は下層の共有する分類を参照する。 -/
 abbrev DispatchCause := ConductorTransitionContract.DispatchCause
 
 /-- durable inbox 全体の dispatch を止める gate の理由。 -/
@@ -97,7 +97,7 @@ theorem StopGate.canonicalList_roundtrip
       intro g hg; exact h g (by simp [hg])
     simp [StopGate.toGate_ofGate gate head, ih tail]
 
-/-- scheduler が選んだ一 batch は下部の selection を参照する。 -/
+/-- scheduler が選んだ一 batch は下層の selection を参照する。 -/
 abbrev Selection := ConductorTransitionContract.Selection
 
 /-- caller の明示値による Flow 比較入力。正規 inbox との整合は仮定しない。 -/

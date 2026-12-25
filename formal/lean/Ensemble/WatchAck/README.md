@@ -11,7 +11,7 @@
 | [`Ensemble/WatchAck/Interface.lean`](Interface.lean) | 独立した親の理想外形 |
 | [`Send/Interface.lean`](Send/Interface.lean) / [`Ack/Interface.lean`](Ack/Interface.lean) | 子の外形 |
 | [`Composition.lean`](Composition.lean) | 親の配線と理想への詳細化 |
-| [`Ack/Replacement.lean`](Ack/Replacement.lean) / [`Concrete.lean`](Concrete.lean) | 下部 ack による置き換えと具体的な親の証明 |
+| [`Ack/Replacement.lean`](Ack/Replacement.lean) / [`Concrete.lean`](Concrete.lean) | 下層 ack による置き換えと具体的な親の証明 |
 | [`Checks.lean`](Checks.lean) / [`Axioms.lean`](Axioms.lean) | 有限例と公理確認。後者は通常 import しない |
 
 範囲・条件・実 runner との未接続は [BRIDGE](../../BRIDGE.md#1-report-の-send-後の-ack1228)。既存 `Flow/` 等の分け直しは #1230。

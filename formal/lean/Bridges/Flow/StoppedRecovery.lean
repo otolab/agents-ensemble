@@ -3,7 +3,7 @@ import Bridges.Flow.StoppedRecoveryExamples
 /-! # 停止状態の限定観測と回復経路の比較
 
 固定 stopped / live 状態を同じ候補観測に写し、live 側を用いる射影経路を示す。
-停止側の実回復や上部の下部による置換充足性を証明しない。 -/
+停止側の実回復や上層の下層による置換充足性を証明しない。 -/
 
 namespace Bridges.StoppedRecovery
 
@@ -45,7 +45,7 @@ theorem same_example_observation : observeExample liveExample = observeExample s
     decide +kernel
   simp [livePending, example_pending]
 
-/-- この固定列では reconnect の要求・開始・成功を一つの上部成功観測へ束ねる。
+/-- この固定列では reconnect の要求・開始・成功を一つの上層成功観測へ束ねる。
 成功は caller の入力であり、provider の成功や別の全遷移との対応は示さない。 -/
 def reconnectRun (s : System) : System :=
   run s [.operatorRequestReconnect, .operatorBeginReconnect 7, .operatorReconnectResult true]

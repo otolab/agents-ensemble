@@ -2,7 +2,7 @@ import External.Runtime.Pi.Projection
 
 /-! # AgentSession の有限観測例（#1210）
 
-直接 probe に対応する観測を同じ下部 reducer に与え、部分射影を検査する。ID と帰属は
+直接 probe に対応する観測を同じ下層 reducer に与え、部分射影を検査する。ID と帰属は
 観測者が与える ghost。Lean は Pi がこれらの trace を実行できることや一般適合を証明しない。
 -/
 namespace Bridges.PiAgentChecks
@@ -32,7 +32,7 @@ def normalTrace : List Event := [
   .reopenObserved (.read [5, 10, 11]),
   .publicEvent (.agentSettled false) (some 1), .promptResolved 1, .idleObserved true]
 
-/-- 通常例の下部状態。 -/
+/-- 通常例の下層状態。 -/
 def normal : State := observeTrace {} normalTrace
 
 /-- 通常例の部分射影。 -/
@@ -53,7 +53,7 @@ def beforeUserAppend : State := observeTrace {} (normalTrace.take 5)
 #guard !(beforeUserAppend.raw.map Entry.id).contains 10
 #guard beforeUserAppend.live.contains ⟨10, .user⟩
 
-/-- 通常例を上部条件に渡す view。 -/
+/-- 通常例を上層条件に渡す view。 -/
 def normalUpper : View := normalView.getD
   ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
 
@@ -120,7 +120,7 @@ def handled : State := observeTrace {} [
   .promptCall 1, .disposition 1 .handled, .chainObserved [],
   .assess 1 true true, .promptResolved 1, .idleObserved true]
 
-/-- handled の下部観測を射影した上部 view。 -/
+/-- handled の下層観測を射影した上層 view。 -/
 def handledView : View := (project handled 1 controlled).getD
   ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
 #guard handledView.currentInput == .absentOnChain
@@ -190,7 +190,7 @@ theorem abortMeetsQ2Idle : Q2AwaitedIsIdle abortView := by
 /-- 対象 prompt と abort の両決着前に読んだ idle は Q2 の材料に残らない。 -/
 def staleQ2 : State := observeTrace {} [
   .promptCall 1, .abortCall [1], .idleObserved true, .promptResolved 1, .abortResolved [1]]
-/-- 古い idle を含む例を上部に射影する。 -/
+/-- 古い idle を含む例を上層に射影する。 -/
 def staleQ2View : View := (project staleQ2 1 controlled).getD
   ⟨0, .pending, none, none, false, .unknown, .unknown, none, [], [], {}⟩
 #guard staleQ2View.idle == none

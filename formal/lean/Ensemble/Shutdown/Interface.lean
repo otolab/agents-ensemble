@@ -1,4 +1,4 @@
-/-! # shutdown と dispatch の上部条件
+/-! # shutdown と dispatch の上層条件
 
 一つの send attempt に注目する、通常の session shutdown の抽象 view。選択、実 send の開始、
 shutdown 要求、判断の根拠、遅延結果の観測を区別する。実装の reducer や通信方式の写しではない。
@@ -10,7 +10,7 @@ shutdown 要求、判断の根拠、遅延結果の観測を区別する。実�
 
 既存の旧 Flow の定義を変更せず関心事を分けるため別スライスに置く。#855 の
 `Observation.dispatched` は実 send 開始の意味のままであり、この view と既存 Flow の遷移、
-`RecoveryPossible`、下部契約、runtime の接続は未検証である。
+`RecoveryPossible`、下層契約、runtime の接続は未検証である。
 -/
 namespace Ensemble.Flow.Shutdown
 

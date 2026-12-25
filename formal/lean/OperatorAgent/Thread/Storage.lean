@@ -79,7 +79,7 @@ theorem writePreserves {World : Type} (io : External.Storage.IO Durable World)
 
 /--
 同じ追記の同期成功は指定した確定状態を与え、既存の次の pull と親の履歴観測が
-その状態に一致する。pull は上部 view の抽象操作であり、外部からの回収の必達ではない。
+その状態に一致する。pull は上層 view の抽象操作であり、外部からの回収の必達ではない。
 -/
 theorem appendCommitted (c : OperatorAgent.Core.Components) {World : Type}
     (io : External.Storage.IO Durable World) (connection : Connection c io)

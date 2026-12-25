@@ -2,9 +2,9 @@ import Ensemble.Flow.Core
 
 /-! # 項目の観測と状態の対応
 
-旧 Flow view の一段についての小さな上部条件。観測はその一段の出力であり、
+旧 Flow view の一段についての小さな上層条件。観測はその一段の出力であり、
 物理的な I/O や複数段を一段に写す方法は定めない。新 DispatchRecovery view、
-下部、runtime との接続は未証明。dispatch の経路と包括的な変更枠は扱わない。
+下層、runtime との接続は未証明。dispatch の経路と包括的な変更枠は扱わない。
 -/
 
 namespace Ensemble.Flow

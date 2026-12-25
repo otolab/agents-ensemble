@@ -6,11 +6,11 @@ import External.Runtime.AgentBoundary
 `Bridges/PiAgent.lean` の `project` は旧 Q0–Q2 観測条件用の View への
 部分射影、`projectAttempt` は Pi の promise と外部入力から採用仕様用の
 PromptAttempt を構築する。View は PromptSpec そのものではない。
-観測・相関の供給や Pi の一般適合、自前上部を下部で置換する証明ではない。
+観測・相関の供給や Pi の一般適合、自前上層を下層で置換する証明ではない。
 後続で `PiAgentChecks` の観測例と採用仕様単独例の依存を確認して整理する。
 -/
 
-/-! # AgentSession 観測の上部への部分射影（#1210）
+/-! # AgentSession 観測の上層への部分射影（#1210）
 
 ID・選択 chain・帰属・完全性は観測側の外部根拠。Pi に相関 ID を仮定しない。
 この関数は実装適合、chain の正しさ、観測の完全性を証明しない。
@@ -18,7 +18,7 @@ ID・選択 chain・帰属・完全性は観測側の外部根拠。Pi に相関
 namespace Bridges.PiAgent
 open Ensemble.Agent.Pi
 
-/-- 下部 Promise から上部 Promise への局所的な語彙の対応。 -/
+/-- 下層 Promise から上層 Promise への局所的な語彙の対応。 -/
 def projectPromise : Ensemble.Agent.Pi.PromiseState → External.Runtime.AgentBoundary.PromiseState
   | .pending => .pending
   | .resolved => .resolved
@@ -55,9 +55,9 @@ def evidence (s : State) (call : Call) (wanted : Wanted) (complete : Bool) :
           if complete && !(s.raw.any fun e => eligible call chain wanted e && e.origin == .unknown)
           then .absentOnChain else .unknown
 
-/-- Pi の観測状態から指定 call の上部 view を作る。call がなければ none。
+/-- Pi の観測状態から指定 call の上層 view を作る。call がなければ none。
 abort は当該 call への外部相関根拠のみを移す。reopen は実観測のみを移し、未観測と失敗は
-上部で none にまとめる。利用条件は外から渡す。 -/
+上層で none にまとめる。利用条件は外から渡す。 -/
 def project (s : State) (id : Nat) (use : External.Runtime.AgentBoundary.UseConditions) :
     Option External.Runtime.AgentBoundary.View := do
   let call ← s.calls.find? fun c => c.id == id

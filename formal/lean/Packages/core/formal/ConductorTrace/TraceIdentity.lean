@@ -2,7 +2,7 @@ import Lean
 
 /-! # fixture の ID 境界
 
-種別ごとに名前を分けて表を参照し、Nat は下部モデルへ渡す時だけ取り出す。
+種別ごとに名前を分けて表を参照し、Nat は下層モデルへ渡す時だけ取り出す。
 表の単射性と JSON が TS の文字列を保持することは呼出側の前提である。
 -/
 namespace Bridges.Oracle.TraceIdentity

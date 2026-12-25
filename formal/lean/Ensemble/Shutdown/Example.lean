@@ -29,7 +29,7 @@ instance (s : View) (e : Event) (t : View) : Decidable (ExampleStep s e t) := by
   unfold ExampleStep Valid
   cases e <;> infer_instance
 
-/-- 例示 relation は shutdown の上部条件を満たす。runtime の適合は示さない。 -/
+/-- 例示 relation は shutdown の上層条件を満たす。runtime の適合は示さない。 -/
 theorem exampleSafety : ShutdownSafety ExampleStep := by
   unfold ShutdownSafety StartNeedsStartEvent StartFactPreserved JudgmentNeedsEvidence
     StartExcludesNotInvoked RequestPreservesFacts LateObservationPreservesJudgment
@@ -136,14 +136,14 @@ theorem startedAcrossRun (step : Transition) (safe : ShutdownSafety step)
   | nil _ => exact started
   | cons first _ ih => exact ih (safe.2.1 _ _ _ first started)
 
-/-- 根拠なしの未実行判断を導く遷移は、上部条件に反する。 -/
+/-- 根拠なしの未実行判断を導く遷移は、上層条件に反する。 -/
 theorem unsupportedNotInvokedRejected (step : Transition) (safe : ShutdownSafety step) :
     ¬ step initial .shutdownRequest { initial with judgment := .notInvoked } := by
   intro h
   have evidence := safe.2.2.1 initial .shutdownRequest _ h (by decide) (by decide)
   cases evidence
 
-/-- 根拠を表さない事象だけで unknown から確定判断に変える遷移は、上部条件に反する。 -/
+/-- 根拠を表さない事象だけで unknown から確定判断に変える遷移は、上層条件に反する。 -/
 theorem unsupportedJudgmentRejected (step : Transition) (safe : ShutdownSafety step)
     (s t : View) (e : Event) (j : Judgment)
     (unknown : s.judgment = .unknown) (confirmed : j ≠ .unknown)
@@ -154,21 +154,21 @@ theorem unsupportedJudgmentRejected (step : Transition) (safe : ShutdownSafety s
   have nonunknown : t.judgment ≠ .unknown := by rw [changed]; exact confirmed
   simpa [changed] using safe.2.2.1 s e t h nonunknown different
 
-/-- 実開始の記録を残したまま、未実行と判断する遷移は上部条件に反する。 -/
+/-- 実開始の記録を残したまま、未実行と判断する遷移は上層条件に反する。 -/
 theorem startedNotInvokedRejected (step : Transition) (safe : ShutdownSafety step)
     (s t : View) (e : Event) (started : t.started = true)
     (notInvoked : t.judgment = .notInvoked) : ¬ step s e t := by
   intro h
   exact (safe.2.2.2.1 s e t h started) notInvoked
 
-/-- 終端後の観測だけで判断を変える遷移は、上部条件に反する。 -/
+/-- 終端後の観測だけで判断を変える遷移は、上層条件に反する。 -/
 theorem lateOverwriteRejected (step : Transition) (safe : ShutdownSafety step)
     (s t : View) (result : Judgment) (changed : t.judgment ≠ s.judgment) :
     ¬ step s (.lateObservation result) t := by
   intro h
   exact changed (safe.2.2.2.2.2 s t result h).2.2
 
-/-- 選択だけで実開始に変える遷移は、上部条件に反する。 -/
+/-- 選択だけで実開始に変える遷移は、上層条件に反する。 -/
 theorem selectionAsStartRejected (step : Transition) (safe : ShutdownSafety step) :
     ¬ step initial .select { initial with selected := true, started := true } := by
   intro h

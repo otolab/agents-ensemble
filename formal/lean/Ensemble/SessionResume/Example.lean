@@ -2,7 +2,7 @@ import Ensemble.SessionResume.Interface
 
 /-! # 停止・復元の性質に対する一つの例示モデル
 
-上部条件を満たす抽象 relation と有限実行を示す。実装、保存や環境の成功を証明しない。
+上層条件を満たす抽象 relation と有限実行を示す。実装、保存や環境の成功を証明しない。
 観測しただけの旧 send result はこの例では state を変えない。同じ旧 attempt に関する根拠として
 照合できる場合は別の `sendEvidence` で表し、その入手を保証しない。
 -/
@@ -29,7 +29,7 @@ inductive Step : Transition where
   | start (s) (hr : s.running = true) (ha : s.authorized = true) :
       Step s .start { s with authorized := false }
 
-/-- 例示 relation の全一段について、上部の安全条件が成立する。 -/
+/-- 例示 relation の全一段について、上層の安全条件が成立する。 -/
 theorem exampleSafety : ResumeSafety Step := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e t outcome h old notYet
@@ -76,7 +76,7 @@ theorem exampleSafety : ResumeSafety Step := by
     cases h <;> simp_all
 
 /--
-上部条件を満たす任意 relation では、未許可状態から `.authorize` を含まない有限実行を経ても
+上層条件を満たす任意 relation では、未許可状態から `.authorize` を含まない有限実行を経ても
 権限を得ない。観測欠落、遅延旧応答、再停止を任意回含んでも成立する。
 -/
 theorem unauthorizedAcrossRun {step : Transition} (safety : ResumeSafety step)
@@ -100,7 +100,7 @@ theorem unauthorizedAcrossRun {step : Transition} (safety : ResumeSafety step)
       | true => exact False.elim (noHead (safety.2.2.2.2.2.2 s e u one unauthorized h))
     exact ih next noTail
 
-/-- 未許可から判断なしの有限実行の後には、上部の start 条件も満たせない。 -/
+/-- 未許可から判断なしの有限実行の後には、上層の start 条件も満たせない。 -/
 theorem noStartWithoutDecision {step : Transition} (safety : ResumeSafety step)
     {s t u : View} {events : List Event} (run : Run step s events t)
     (unauthorized : s.authorized = false) (noDecision : Event.authorize ∉ events)
@@ -110,7 +110,7 @@ theorem noStartWithoutDecision {step : Transition} (safety : ResumeSafety step)
   rw [notGranted] at granted
   cases granted
 
-/-- 指摘された観測欠落による権限獲得を含む relation は、上部条件に適合しない。 -/
+/-- 指摘された観測欠落による権限獲得を含む relation は、上層条件に適合しない。 -/
 theorem observationGrantViolatesSafety {step : Transition} {s t : View}
     (missing : step s .observationMissing t) (before : s.authorized = false)
     (after : t.authorized = true) : ¬ ResumeSafety step := by
@@ -118,7 +118,7 @@ theorem observationGrantViolatesSafety {step : Transition} {s t : View}
   have invalid := safety.2.2.2.2.2.2 s .observationMissing t missing before after
   cases invalid
 
-/-- 同様に、遅延旧 send 応答だけによる権限獲得は上部条件に適合しない。 -/
+/-- 同様に、遅延旧 send 応答だけによる権限獲得は上層条件に適合しない。 -/
 theorem lateGrantViolatesSafety {step : Transition} {s t : View} {key : AttemptKey}
     (late : step s (.lateSendResult key) t) (before : s.authorized = false)
     (after : t.authorized = true) : ¬ ResumeSafety step := by

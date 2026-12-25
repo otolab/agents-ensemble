@@ -15,7 +15,7 @@ general は普通の Thread の一つで、指定・常設・archive 禁止は�
 理想の `Interface` は時刻の観測も持つ。時刻を持たないモデルが `Untimed` を満たしても、
 時刻付き外形を満たすことにはならない。実時計、時刻の供給／確定点は未接続である。
 保存成否・停止／再開・既読・通知・reopen 等の既存の約束は別に残る。ここでは実保存、
-配送、他 slice との合成、runtime 適合や下部による置換を保証しない。
+配送、他 slice との合成、runtime 適合や下層による置換を保証しない。
 -/
 namespace OperatorAgent.Thread
 
@@ -126,7 +126,7 @@ structure Interface extends Untimed where
   /-- 履歴に含まれる書込みの時刻。供給と確定の仕組みは未接続。 -/
   writtenAt : Entry → Time
 
-/-- 同じ中間状態をつなぐ、システムの有限履歴。 -/
+/-- 同じ中層状態をつなぐ、システムの有限履歴。 -/
 inductive Run (i : Untimed) : i.State → List (Operation i.ThreadId × Result) → i.State → Prop where
   | nil (s : i.State) : Run i s [] s
   | cons {s u t : i.State} {op : Operation i.ThreadId} {result : Result}

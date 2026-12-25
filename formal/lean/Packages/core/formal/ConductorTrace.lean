@@ -3,17 +3,17 @@ import core.src.conductor.«transition-core».Contract
 import core.formal.ConductorTrace.InboxBudgetTrace
 import core.formal.ConductorTrace.TraceIdentity
 
-/-! # conductor 下部の有限 trace 照合道具
+/-! # conductor 下層の有限 trace 照合道具
 
 `Bridges/Oracle/ConductorTrace.lean`、`InboxBudgetTrace.lean`、
 `ComposedInboxExample.lean`、`TraceIdentity.lean` の付随先を示す受け皿。
-下部モデルと TS の有限 fixture を照合し、未対応と後続 unmapped を区別する。
-上部の置換証明や全 runtime 同値ではない。旧 executable、補助 module、
+下層モデルと TS の有限 fixture を照合し、未対応と後続 unmapped を区別する。
+上層の置換証明や全 runtime 同値ではない。旧 executable、補助 module、
 fixture と出力の互換を維持する。四本を一本に統合しない。
 -/
 
 /-!
-既存下部契約だけを呼ぶ、有限 fixture 用の局所射影。対象外イベント後は
+既存下層契約だけを呼ぶ、有限 fixture 用の局所射影。対象外イベント後は
 連続性を仮定せず、残りを unmapped とする。payload の True は JSON 互換性の証明でない。
 -/
 
@@ -485,7 +485,7 @@ def inboxBudgetStep (ids event : Json) (state : ConductorTransitionContract.Inbo
       let (next, effects) := ConductorTransitionContract.InboxBudget.step ⟨3, by decide⟩ state input
       pure (some (next, calculated (InboxBudgetTrace.stateJson next) (InboxBudgetTrace.effectsJson effects)))
 
-/-- 共有 fixture の一つの trace を下部契約に限定して再生する。 -/
+/-- 共有 fixture の一つの trace を下層契約に限定して再生する。 -/
 def runCase (c : Json) : Except String Json := do
   let id ← c.getObjValAs? String "id"
   let mode ← c.getObjValAs? String "projection"

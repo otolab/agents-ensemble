@@ -22,7 +22,7 @@ send result の旧 available 引数は状態を上書きせず、結果で記録
 相関入力の根拠、待機中の reconnect queue、
 実行層、永続化と control transfer は扱わない。未送信 abort は通常 send lease に限る射影であり、inbox send lease には作用しない。成功直後の状態は後続の維持を意味しない。
 停止要求と実行層の停止観測を分け、現在の lease を保持する。観測後の send / reconnect 要求の
-拒否と再観測時の action は現行の局所決定であり、上部に新規開始禁止を仮定しない。
+拒否と再観測時の action は現行の局所決定であり、上層に新規開始禁止を仮定しない。
 mode 付き event の現行 session からの接続、開始履歴、判断の根拠、待機終端・遅延観測、
 実行層と provider の振る舞いは未接続である。
 条件を満たす batch 相関付き reconnect 成功は、対象 batch の recovery stop だけを解除する。
@@ -46,7 +46,7 @@ inductive SendStatus where
 def isDispatchCompleted (workflow : Workflow) (status : SendStatus) : Bool :=
   status == .finished || status == .completed || (workflow == .issue && status == .running)
 
-/-- batch の開始経路は上部・下部の中立 vocabulary を共有する。 -/
+/-- batch の開始経路は上層・下層の中立 vocabulary を共有する。 -/
 abbrev DispatchCause := Ensemble.Vocabulary.DispatchCause
 
 /-- 同一 batch の ordered item ID と元 attempt を保つ selection。 -/

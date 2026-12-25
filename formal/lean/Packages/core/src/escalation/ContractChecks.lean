@@ -1,6 +1,6 @@
 import «core».src.escalation.Contract
 
-/-! 下部の局所検査と #1327 最初の8例。TS の実行結果は別に記録する。 -/
+/-! 下層の局所検査と #1327 最初の8例。TS の実行結果は別に記録する。 -/
 namespace EscalationAnswerContractChecks
 open EscalationAnswerContract
 
@@ -61,7 +61,7 @@ def trialConflictOptions : List Choice := [⟨"2", "2"⟩, ⟨"B", "2"⟩]
 #1327 ではこの記録も、#1324 の直接制約の実行検査6件も削除・置換していない。
 #1324 の変更直前の `7bfca8e42efb6dffa9ed5abde44d93755eda3d2f` の
 `ContractChecks.lean` にあった全 `#guard` を一つずつ記録したもの。旧計算モデルは
-履歴にのみ残し、第二の下部として維持しない。各行は実行する検査ではない。
+履歴にのみ残し、第二の下層として維持しない。各行は実行する検査ではない。
 
 - `[観測]` は元 TS テストまたは後続の TS 観測テストに同じ入力・結果が残るもの。
   元テストの具体例はテスト作者の例であり、後続テストの期待は現行観測である。

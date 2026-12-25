@@ -1,4 +1,4 @@
-/-! # 自動 send の budget と inbox 停止の上部条件
+/-! # 自動 send の budget と inbox 停止の上層条件
 
 ADR 0088 / 0091 に基づく Issue workflow の**将来契約**であり、現行 runtime の durable inbox や
 実装の適合を示さない。一つの logical batch に注目し、他の batch の停止理由も区別する抽象 view。
@@ -6,7 +6,7 @@ ADR 0088 / 0091 に基づく Issue workflow の**将来契約**であり、現�
 ADR 0098 の reset と ADR 0099 の中断は DispatchRecovery/Interface.lean に分離し、この view との接続は未証明。
 計上済み attempt に後から未呼び出しの根拠が得られる場合は、未決の再分類関係に渡す。
 それを禁止したとも安全な回復を証明したとも扱わない。この境界を含む全履歴の保証には、
-未決の関係について別途前提が要る。既存 Flow / #855、下部、runtime との接続は未検証である。
+未決の関係について別途前提が要る。既存 Flow / #855、下層、runtime との接続は未検証である。
 -/
 namespace Ensemble.Flow.RetryBudget
 
@@ -69,7 +69,7 @@ inductive Event where
   | other
   deriving DecidableEq, Repr
 
-/-- 上部が制約する一段の関係。具体的な実行主体や実装を指定しない。 -/
+/-- 上層が制約する一段の関係。具体的な実行主体や実装を指定しない。 -/
 abbrev Transition := View → Event → View → Prop
 
 /-- 対象 batch の理由を表す。 -/
@@ -247,7 +247,7 @@ def ReclassificationAssumption (reclassification step : Transition) : Prop :=
   ∀ s e t, step s e t → IsReclassification s e = true → reclassification s e t
 
 /--
-通常条件と未決関係を含む条件付きの上部条件。関係の正しさ・実現、実装との対応や根拠ある
+通常条件と未決関係を含む条件付きの上層条件。関係の正しさ・実現、実装との対応や根拠ある
 未呼び出しの全履歴での除外は、関係に必要な前提が別途確立されるまでは保証しない。
 -/
 def Safety (limit : Nat) (reclassification step : Transition) : Prop :=

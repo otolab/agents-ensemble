@@ -1,15 +1,15 @@
 import OperatorAgent.ThreadDialogue.Read
 import OperatorAgent.ThreadDialogue.Examples
 
-/-! # 同期書込みの上部 slice（#1205）
+/-! # 同期書込みの上層 slice（#1205）
 
 既存の成功遷移を再利用し、四種の操作の保存成功／失敗／停止を区別する。保存完了の
 観測は外部前提であり物理 I/O の証明ではない。選択・通知や既読の他 slice との合成、
-route / recordUnknown の実行層対応、下部への refinement は未証明。
+route / recordUnknown の実行層対応、下層への refinement は未証明。
 -/
 namespace OperatorAgent.ThreadDialogue.Sync
 
-/-- 同期保存の上部 slice が扱う四種のスレッド操作。 -/
+/-- 同期保存の上層 slice が扱う四種のスレッド操作。 -/
 inductive Action where
   | create (actor : Actor) (id definition : Nat)
   | redefine (actor : Actor) (id definition : Nat)
@@ -30,7 +30,7 @@ def Eligible (s : View) (a : Action) : Prop :=
   | .append _ id _ => isArchived s id = false
   | _ => True
 
-/-- 有効な保存の成功・失敗と停止中を区別する上部の結果。拒否は基底で扱う。 -/
+/-- 有効な保存の成功・失敗と停止中を区別する上層の結果。拒否は基底で扱う。 -/
 inductive Result where
   | success | persistenceFailed | stopped
   deriving DecidableEq, BEq, Repr
@@ -44,19 +44,19 @@ inductive Step : View → Action → Bool → Result → View → Prop where
   | failure {s a} : Eligible s a → Step s a false .persistenceFailed s
   | stopped {s a persisted} : s.running = false → Step s a persisted .stopped s
 
-/-- 成功した上部遷移は保存完了観測を伴い、対応する基底の成功状態に等しい。 -/
+/-- 成功した上層遷移は保存完了観測を伴い、対応する基底の成功状態に等しい。 -/
 theorem successUsesExisting (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .success t) : persisted = true ∧ t = next s (event a) := by
   cases h
   exact ⟨rfl, rfl⟩
 
-/-- 上部の保存失敗は false の観測に対応し、保存済み・一時 view を変えない。 -/
+/-- 上層の保存失敗は false の観測に対応し、保存済み・一時 view を変えない。 -/
 theorem failureKeepsView (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .persistenceFailed t) : persisted = false ∧ t = s := by
   cases h
   exact ⟨rfl, rfl⟩
 
-/-- 停止中の上部操作は view を変えず、保存失敗とは別の結果を返す。 -/
+/-- 停止中の上層操作は view を変えず、保存失敗とは別の結果を返す。 -/
 theorem stoppedKeepsView (s t : View) (a : Action) (persisted : Bool)
     (h : Step s a persisted .stopped t) : s.running = false ∧ t = s := by
   cases h with
@@ -72,7 +72,7 @@ theorem appendImmediatelyReadable (s t : View) (actor : Actor) (id : Nat) (conte
     have active : isArchived s id = false := eligible.2
     simp [event, next, active, appendEntry]
 
-/-- 有限例は上部成功遷移の再利用と失敗不変を確認する。 -/
+/-- 有限例は上層成功遷移の再利用と失敗不変を確認する。 -/
 def appendAction : Action := .append .assistant general (.note 10)
 example : Step Examples.initial appendAction true .success
     (next Examples.initial (.append .assistant general (.note 10))) := by

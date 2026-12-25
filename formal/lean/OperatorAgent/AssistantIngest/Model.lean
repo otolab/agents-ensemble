@@ -115,7 +115,7 @@ def confirm (s : View) (planId : Nat) (key : PostRef) : View :=
   | none => s
 
 /-- 未保存投稿に限り同期保存を試す。成功観測なし・collision は状態を変えない。
-一致済みは追記せず照合し、下部の重複 ID 拒否を冪等成功へ変更しない。 -/
+一致済みは追記せず照合し、下層の重複 ID 拒否を冪等成功へ変更しない。 -/
 def write (s : View) (planId : Nat) (key : PostRef) (persisted : Bool) : View :=
   if s.failures.any (fun failure => failure.planId == planId) then s else
     match planned s planId key with

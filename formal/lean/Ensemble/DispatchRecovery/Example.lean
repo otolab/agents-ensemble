@@ -89,7 +89,7 @@ theorem cancellationAgentRecord : AgentResultRecord cancellation := by
   subst t
   rfl
 
-/- 上部の一段 relation は全起点の reconnect と相関報告の結果を区別する。
+/- 上層の一段 relation は全起点の reconnect と相関報告の結果を区別する。
    受理の根拠・上下の射影・runtime 到達性は別。 -/
 private def reportBefore : View := { before with agentStatus := .succeeded }
 private def reportAfter : View := { reportBefore with agentStatus := .failed }
@@ -242,7 +242,7 @@ theorem cancelledAckCommit : FinishedAndAck ackStep := by
     rcases h with ⟨_, impossible, _⟩
     cases impossible
 
-/-- 取消観測を持つ状態では、同じ batch の新規開始は上部条件と両立しない。 -/
+/-- 取消観測を持つ状態では、同じ batch の新規開始は上層条件と両立しない。 -/
 example (step : Transition) (h : StartCorrelation step) (t : View) (notice : Notice)
     (source attempt : AttemptId)
     (start : step after (.start ⟨1, "A", [worker], notice, false⟩ source attempt) t) : False := by

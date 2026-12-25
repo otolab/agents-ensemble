@@ -2,7 +2,7 @@
 
 [OperatorAgent の入口](../README.md) · [Lean の入口](../../README.md)
 
-### 上部の具体設計モデル：assistant の入出力（#1220）
+### 上層の具体設計モデル：assistant の入出力（#1220）
 
 | ファイル | 役割 |
 |---|---|
@@ -10,7 +10,7 @@
 | [`OperatorAgent/AssistantIO/Proof.lean`](Proof.lean) | 具体モデル上の性質の証明 |
 | [`OperatorAgent/AssistantIO/Example.lean`](Example.lean) | 同じモデルの有限履歴と公理出力 |
 
-独立した外形は未分離で、Proof は子による詳細化ではない。実保存・通知・実行層との接続も未証明。範囲は [上部スライスの読み方](README.md#assistant-の入出力1220) と [対応表](../../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
+独立した外形は未分離で、Proof は子による詳細化ではない。実保存・通知・実行層との接続も未証明。範囲は [上層スライスの読み方](README.md#assistant-の入出力1220) と [対応表](../../Bridges/ThreadDialogue.md#assistant-の入出力1220) を参照する。
 
 ## assistant の入出力（#1220）
 

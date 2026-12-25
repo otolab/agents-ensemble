@@ -1,5 +1,5 @@
 /-!
-# Notes の下部：単一 workspace の記録状態（#1350）
+# Notes の下層：単一 workspace の記録状態（#1350）
 
 [境界の仮置き] 選択済みの一つの workspace にある note と memo を一つの状態とし、
 fs・lock が成功した逐次操作を扱う。ID は外部から与えられ、初回例では互いに異なる。

@@ -9,8 +9,8 @@ import «operator-agent».src.dispatch.«selection-transition-core».Contract
 対応表と抽象化の境界は `Bridges/OperatorDispatch.md` を参照する。
 -/
 
-/-! 下部の hold・selection・ack 判断を利用し、候補生成と queue / runner 状態は限定モデルが補う。
-ack の phase と回数のみを写し、下部が返す effect は実行しない。clock・lock・永続化・再起動は未接続。 -/
+/-! 下層の hold・selection・ack 判断を利用し、候補生成と queue / runner 状態は限定モデルが補う。
+ack の phase と回数のみを写し、下層が返す effect は実行しない。clock・lock・永続化・再起動は未接続。 -/
 
 namespace Bridges.OperatorDispatch
 
@@ -57,7 +57,7 @@ structure Queue where
 /-- どちらかの hold が有効なら report を保留する。 -/
 def Queue.isHeld (q : Queue) : Bool := q.conversationHold || q.reportHold
 
-/-- 下部が返した hold の変化に従い、実行層が report を移動する。 -/
+/-- 下層が返した hold の変化に従い、実行層が report を移動する。 -/
 def Queue.updateHold (q : Queue) (edge : OperatorHoldContract.Edge) : Queue × Nat :=
   match edge with
   | .unchanged => (q, 0)
@@ -66,7 +66,7 @@ def Queue.updateHold (q : Queue) (edge : OperatorHoldContract.Edge) : Queue × N
   | .released =>
     ({ q with pending := (q.pending ++ q.held).mergeSort (fun a b => a.arrival <= b.arrival), held := [] }, q.held.length)
 
-/-- 二つの gate と変化の判定を下部に委ね、queue の移動は実行層で行う。 -/
+/-- 二つの gate と変化の判定を下層に委ね、queue の移動は実行層で行う。 -/
 def Queue.applyHold (q : Queue) (event : OperatorHoldContract.Event) : Queue × Nat :=
   let transition := OperatorHoldContract.step ⟨q.conversationHold, q.reportHold⟩ event
   let q := { q with conversationHold := transition.state.conversationHold, reportHold := transition.state.reportHold }

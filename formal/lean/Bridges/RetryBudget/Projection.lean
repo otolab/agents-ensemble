@@ -3,7 +3,7 @@ import core.formal.conductor.«transition-core».InboxBudget
 
 /-! # retry budget の限定比較用射影
 
-下部 state と明示された比較入力から旧上部 view を作る。全遷移の接続ではない。
+下層 state と明示された比較入力から旧上層 view を作る。全遷移の接続ではない。
 -/
 namespace Bridges.RetryBudgetBridgeChecks
 open ConductorTransitionContract.InboxBudget
