@@ -62,12 +62,14 @@ describe('additional model diagnostics side effects', () => {
     // parser reads them, then Pi's schema validator independently reads them.
     // The validator needs the original files to propagate Pi schema errors.
     // The store is attempted once per load; missing files remain harmless.
+    // judge の registry 解決（#1390）で user の models.json がさらに2回読まれる。
     expect(result.reads.sort()).toEqual([
       join(user, 'settings.json'), join(user, 'models.json'), join(user, 'models-store.json'), join(project, 'settings.json'), join(project, 'models.json'),
       join(user, 'extensions', 'ensemble-model-judge', 'config.json'), join(user, 'models.json'), join(user, 'models-store.json'),
       join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
       join(user, 'models.json'), join(project, 'models.json'),
       join(user, 'models.json'), join(project, 'models.json'),
+      join(user, 'models.json'), join(user, 'models.json'),
     ].sort());
   });
 });

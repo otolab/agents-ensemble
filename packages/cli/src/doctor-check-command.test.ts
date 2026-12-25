@@ -140,6 +140,11 @@ describe('runDoctorCheckCommand', () => {
       'conductor.extractionModel',
       'conductor.compactionModel',
       'worker.modelJudge',
+      'config.warnings',
+      'config.agentDir',
+      'environment.prerequisites',
+      'credentials.cachedAuth',
+      'credentials.commandExec',
     ]);
     expect(JSON.parse(output.text())).toEqual(report);
     expect(resolveFactory).not.toHaveBeenCalled();
