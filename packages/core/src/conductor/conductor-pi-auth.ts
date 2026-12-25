@@ -27,7 +27,7 @@ import {
   type Model,
   type OAuthLoginCallbacks,
 } from '@earendil-works/pi-ai/compat';
-import { InMemoryCredentialStore, InMemoryModelsStore, type AuthInteraction, type AuthPrompt, type AuthEvent } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent, type ModelsRefreshOptions, type Provider } from '@earendil-works/pi-ai';
 import { radiusProvider } from '@earendil-works/pi-ai/providers/radius';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
 import {
@@ -40,6 +40,7 @@ import {
   loadPiResources,
   normalizePiModelsStore,
   readPiSettingsFile,
+  readPiModelsFile,
   readPiModelsStoreFile,
   resolvePiResourceRoots,
   stripJsonComments,
@@ -52,11 +53,12 @@ import {
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { validatePiHandwrittenSources } from './pi-model-validation.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import { createPiStoreOnlyProvider } from './pi-store-only-provider.js';
-import { createPiNativeOverlay } from './pi-native-overlay.js';
+import { activatePiNativeOverlay, createPiNativeOverlay, removePiNativeOverlay, setPiNativeOverlayApiKey } from './pi-native-overlay.js';
 import { emptyPiModelCost } from './pi-model-cost.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
@@ -1041,6 +1043,7 @@ export async function preparePiConductorCommandAuthForRequest(options: {
 }
 
 function registerPiRuntimeCommandIfChanged(runtime: ModelRuntime, provider: string, apiKey: string): void {
+  if (setPiNativeOverlayApiKey(runtime, provider, apiKey)) return;
   if (runtime.getRegisteredProviderConfig(provider)?.apiKey === apiKey) return;
   runtime.registerProvider(provider, { apiKey });
 }
@@ -1925,17 +1928,7 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  // Ask Pi to validate each handwritten source without reading credentials,
-  // creating a models store, or fetching catalogs.
-  for (const path of new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])) {
-    const validation = await ModelRuntime.create({ modelsPath: path, credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), allowModelNetwork: false, refreshOnCreate: false });
-    try {
-      const error = validation.getError();
-      // Provider-level composition may legitimately require fields from the
-      // other handwritten layer; validate that only after layers are combined.
-      if (error && /(?:Invalid models\.json schema|Failed to (?:load|parse) models\.json):/.test(error)) throw new Error(error);
-    } finally { await validation.dispose(); }
-  }
+  await validatePiHandwrittenSources([...new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])]);
   const runtime = await createPiModelResolutionRuntime({
     authPath,
     modelsPath: null,
@@ -1950,6 +1943,8 @@ async function createPiModelRuntime(
   // providers are installed; otherwise a later availability pass can race the
   // pass we await and leave provisional auth visible on return.
   const baseRefresh = runtime.refresh.bind(runtime);
+  const bases = new Map<string, Provider>(runtime.getProviders().map(provider => [provider.id, provider]));
+  const registered = new Map<string, string>();
   let registering = true;
   runtime.refresh = (refreshOptions) => registering
     ? Promise.resolve({ aborted: false, errors: new Map() })
@@ -1969,11 +1964,17 @@ async function createPiModelRuntime(
         native = createPiStoreOnlyProvider(provider);
       }
       if (native && config) {
-        runtime.registerNativeProvider(await createPiNativeOverlay(runtime, native, config, env));
+        const overlay = await createPiNativeOverlay(runtime, native, config, env);
+        runtime.registerNativeProvider(overlay);
+        activatePiNativeOverlay(overlay);
       } else if (native && !runtime.getProvider(provider)) {
         runtime.registerNativeProvider(native);
       } else if (config) {
         registerPiProviderConfig(runtime, provider, config, env, true);
+      }
+      if (runtime.getRegisteredNativeProvider(provider) || runtime.getRegisteredProviderConfig(provider)) {
+        registered.set(provider, JSON.stringify({ config: config ?? null, store: Boolean(native && Object.hasOwn(stored.providers, provider)) }));
+        if (native && !bases.has(provider)) bases.set(provider, native);
       }
     }
 
@@ -1981,13 +1982,126 @@ async function createPiModelRuntime(
 
     registering = false;
     await runtime.refresh({ allowNetwork: false });
+    runtime.refresh = installPiComposedRefresh(runtime, baseRefresh, options, resources, authPath, bases, registered);
     return runtime;
   } catch (error) {
     await runtime.dispose().catch(() => {});
-    throw error;
-  } finally {
     runtime.refresh = baseRefresh;
+    throw error;
   }
+}
+
+function installPiComposedRefresh(
+  runtime: ModelRuntime,
+  baseRefresh: ModelRuntime['refresh'],
+  options: PiResourceLoaderOptions,
+  resources: PiResources,
+  authPath: string,
+  bases: Map<string, Provider>,
+  registered: Map<string, string>,
+): ModelRuntime['refresh'] {
+  let reentering = false;
+  let registeringProvider: string | undefined;
+  let tail: Promise<unknown> = Promise.resolve();
+  const internalRefreshes = new Set<Promise<unknown>>();
+  const registerProvider = runtime.registerProvider.bind(runtime);
+  const registerNative = runtime.registerNativeProvider.bind(runtime);
+  const unregister = runtime.unregisterProvider.bind(runtime);
+  runtime.registerProvider = (provider, config) => {
+    registeringProvider = provider;
+    try { registerProvider(provider, config); } finally { registeringProvider = undefined; }
+  };
+  runtime.registerNativeProvider = provider => {
+    registeringProvider = provider.id;
+    try { registerNative(provider); } finally { registeringProvider = undefined; }
+  };
+  runtime.unregisterProvider = provider => {
+    registeringProvider = provider;
+    try { unregister(provider); } finally { registeringProvider = undefined; }
+  };
+  const dispose = runtime.dispose.bind(runtime);
+  runtime.dispose = async () => { await dispose(); await Promise.allSettled([...internalRefreshes, tail]); };
+  let compositionError: string | undefined;
+  const baseGetError = runtime.getError.bind(runtime);
+  runtime.getError = () => [baseGetError(), compositionError].filter(Boolean).join('\n\n') || undefined;
+  const refresh: ModelRuntime['refresh'] = (refreshOptions: ModelsRefreshOptions = {}) => {
+    if (reentering) return Promise.resolve({ aborted: false, errors: new Map() });
+    if (registeringProvider) {
+      const internal = baseRefresh({ ...refreshOptions, providers: [registeringProvider] });
+      internalRefreshes.add(internal);
+      void internal.then(() => internalRefreshes.delete(internal), () => internalRefreshes.delete(internal));
+      return internal;
+    }
+    const execute = async () => {
+      if (refreshOptions.signal?.aborted) return { aborted: true, errors: new Map<string, Error>() };
+      const first = await baseRefresh(refreshOptions);
+      if (first.aborted || refreshOptions.signal?.aborted) return { ...first, aborted: true };
+      const errors = new Map(first.errors);
+      try {
+        const roots = resources.roots;
+        const paths = [...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])];
+        await validatePiHandwrittenSources(paths);
+        const layers = await Promise.all(paths.map(readPiModelsFile));
+        const configs = composePiModelLayers(layers).providers;
+        compositionError = undefined;
+        const stored = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
+        const userAuth = readPiJsonSync(authPath) ?? {};
+        const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json')) ?? {};
+        const ids = new Set([...registered.keys(), ...Object.keys(configs), ...Object.keys(stored.providers)]);
+        const changed: string[] = [];
+        for (const provider of ids) {
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          if (refreshOptions.providers && !refreshOptions.providers.includes(provider)) continue;
+          const config = configs[provider];
+          const raw = config as unknown as Record<string, unknown> | undefined;
+          const hasStore = Object.hasOwn(stored.providers, provider);
+          const hasCredential = Object.hasOwn(userAuth, provider) || Object.hasOwn(projectAuth, provider);
+          const builtin = getProviders().includes(provider as never);
+          let native = raw?.oauth === 'radius' && config?.baseUrl
+            ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+            : builtin ? bases.get(provider) : hasStore && hasCredential ? bases.get(provider) ?? createPiStoreOnlyProvider(provider) : undefined;
+          const key = config || native ? JSON.stringify({ config: config ?? null, store: Boolean(native && hasStore) }) : undefined;
+          if (registered.get(provider) === key) continue;
+          let overlay: Provider | undefined;
+          if (native && config) overlay = await createPiNativeOverlay(runtime, native, config, options.env ?? process.env);
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          reentering = true;
+          try {
+            if (registered.has(provider)) runtime.unregisterProvider(provider);
+            if (!overlay) removePiNativeOverlay(runtime, provider);
+            if (overlay) { runtime.registerNativeProvider(overlay); activatePiNativeOverlay(overlay); }
+            else if (native && !builtin) runtime.registerNativeProvider(native);
+            else if (config && !native) registerPiProviderConfig(runtime, provider, config, options.env ?? process.env, true);
+          } finally { reentering = false; }
+          if (key !== undefined) registered.set(provider, key); else registered.delete(provider);
+          if (native && !bases.has(provider)) bases.set(provider, native);
+          changed.push(provider);
+        }
+        if (changed.length) {
+          const targeted = await baseRefresh({ ...refreshOptions, providers: changed });
+          for (const [provider, error] of targeted.errors) errors.set(provider, error);
+          return { aborted: targeted.aborted || Boolean(refreshOptions.signal?.aborted), errors };
+        }
+      } catch (error) {
+        if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+        const failure = error instanceof Error ? error : new Error(String(error));
+        compositionError = failure.message;
+        errors.set('models.json', failure);
+      }
+      return { aborted: false, errors };
+    };
+    const pending = tail.then(execute, execute);
+    tail = pending.catch(() => {});
+    if (!refreshOptions.signal) return pending;
+    const signal = refreshOptions.signal;
+    if (signal.aborted) return Promise.resolve({ aborted: true, errors: new Map() });
+    return new Promise((resolve, reject) => {
+      const abort = () => resolve({ aborted: true, errors: new Map() });
+      signal.addEventListener('abort', abort, { once: true });
+      pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+  };
+  return refresh;
 }
 
 function registerPiProviderConfig(

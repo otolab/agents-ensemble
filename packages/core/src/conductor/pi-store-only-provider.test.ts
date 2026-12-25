@@ -138,6 +138,25 @@ describe('synthetic store-only custom provider', () => {
     } finally { await context.modelRuntime.dispose(); }
   });
 
+  it('reconciles a stored credential added and removed after runtime creation', async () => {
+    const f = await fixture();
+    const context = await createPiConductorAuthContext(f.options);
+    try {
+      const runtime = context.modelRuntime;
+      expect(runtime.getModel('custom-store', 'old')).toBeUndefined();
+      await writeFile(join(f.options.pi.agentDir, 'auth.json'), JSON.stringify({ 'custom-store': { type: 'api_key', key: 'fixture-key' } }));
+      const added = await runtime.refresh({ allowNetwork: false, providers: ['custom-store'] });
+      expect([...added.errors]).toEqual([]);
+      expect(runtime.getModel('custom-store', 'old')).toBeDefined();
+      expect(runtime.getAvailableSnapshot().some(model => model.provider === 'custom-store')).toBe(true);
+      await writeFile(join(f.options.pi.agentDir, 'auth.json'), '{}');
+      const removed = await runtime.refresh({ allowNetwork: false, providers: ['custom-store'] });
+      expect([...removed.errors]).toEqual([]);
+      expect(runtime.getRegisteredNativeProvider('custom-store')).toBeUndefined();
+      expect(runtime.getModel('custom-store', 'old')).toBeUndefined();
+    } finally { await context.modelRuntime.dispose(); }
+  });
+
   it('does not register or display an orphan without any stored credential', async () => {
     const f = await fixture();
     const context = await createPiConductorAuthContext(f.options);

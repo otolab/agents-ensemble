@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { composePiModelLayers } from './pi-model-composition.js';
+import { validatePiHandwrittenSources } from './pi-model-validation.js';
 
 /** The Pi settings fields used by model/auth resolution and resource loading. */
 export interface PiSettingsFile {
@@ -381,6 +382,8 @@ export async function loadPiModelResources(options: PiResourceLoaderOptions): Pr
   ]));
   const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
   if (errors.length) throw errors.find((error) => error instanceof PiResourceFormatError) ?? errors[0];
+  try { await validatePiHandwrittenSources([...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])]); }
+  catch (error) { throw new PiResourceFormatError(error instanceof Error ? error.message : 'Invalid Pi models'); }
   const values = results.map((result) => (result as PromiseFulfilledResult<PiSettingsFile | PiModelsFile>).value);
   const settingsLayers = [values[0] as PiSettingsFile, values[2] as PiSettingsFile];
   const modelsLayers = [values[1] as PiModelsFile, values[3] as PiModelsFile];

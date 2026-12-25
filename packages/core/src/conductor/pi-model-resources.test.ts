@@ -37,6 +37,16 @@ describe('static Pi model resources', () => {
     await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('reports Pi schema errors without consulting auth or creating a store', async () => {
+    root = await mkdtemp(join(tmpdir(), 'pi-model-schema-'));
+    const user = join(root, 'user'), project = join(root, 'project');
+    await Promise.all([mkdir(user), mkdir(project)]);
+    await writeFile(join(user, 'models.json'), JSON.stringify({ providers: { openai: { models: [{ id: 'bad', input: ['unknown'] }] } } }));
+    await writeFile(join(user, 'auth.json'), '{invalid');
+    await expect(loadPiModelResources({ cwd: root, env: {}, pi: { agentDir: user, projectDir: project } })).rejects.toThrow('Invalid models.json schema');
+    await expect(readFile(join(user, 'models-store.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('matches runtime selection and model limits for builtin, user custom and project custom cases', async () => {
     root = await mkdtemp(join(tmpdir(), 'pi-model-runtime-comparison-'));
     const user = join(root, 'user');

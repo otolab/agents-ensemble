@@ -17,7 +17,7 @@ function record(value: unknown): value is ObjectValue {
  */
 const overrideFields = [
   'name', 'reasoning', 'thinkingLevelMap', 'input', 'inputLimits', 'cost', 'promptCache',
-  'contextWindow', 'maxTokens', 'samplingParams', 'samplingParamsByThinkingLevel', 'headers', 'compat',
+  'contextWindow', 'maxTokens', 'samplingParams', 'samplingParamsByThinkingLevel', 'headers', 'compat', 'output',
 ] as const;
 const mergedOverrideFields = new Set(['thinkingLevelMap', 'cost', 'promptCache', 'headers', 'compat']);
 

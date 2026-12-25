@@ -1,5 +1,5 @@
 import { envApiKeyAuth, isModelType, type AnyModel, type Provider } from '@earendil-works/pi-ai';
-import { getApiProvider } from '@earendil-works/pi-ai/compat';
+import { getApiProvider, getClassifierApiProvider, getImagesApiProvider } from '@earendil-works/pi-ai/compat';
 
 /** A custom cached catalog with no handwritten provider definition.
  *
@@ -27,6 +27,16 @@ export function createPiStoreOnlyProvider(id: string): Provider {
       const api = getApiProvider(model.api);
       if (!api) throw new Error(`No Pi API provider registered for ${model.api}`);
       return api.streamSimple(model, context, options);
+    },
+    generateImages: (model, context, options) => {
+      const api = getImagesApiProvider(model.api);
+      if (!api) throw new Error(`No Pi image API provider registered for ${model.api}`);
+      return api.generateImages(model, context, options);
+    },
+    classify: (model, context, options) => {
+      const api = getClassifierApiProvider(model.api);
+      if (!api) throw new Error(`No Pi classifier API provider registered for ${model.api}`);
+      return api.classify(model, context, options);
     },
   };
 }

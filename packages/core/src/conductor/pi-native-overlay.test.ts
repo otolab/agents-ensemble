@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { Model } from '@earendil-works/pi-ai';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createPiConductorAuthContext } from './conductor-pi-auth.js';
+import { createPiConductorAuthContext, preparePiConductorCommandAuthForRequest } from './conductor-pi-auth.js';
+import { loadPiResources } from './pi-resource-loader.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 
 const dirs: string[] = [];
@@ -92,6 +93,37 @@ it('matches Pi Radius OAuth provider and model headers without login or network'
   } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
 });
 
+it('resolves image and classifier headers separately from chat models with the same ID', async () => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'native-types-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  const authPath = join(agentDir, 'auth.json'), modelsPath = join(projectDir, 'models.json');
+  await writeFile(authPath, JSON.stringify({ openai: { type: 'api_key', key: 'fixture-key' } }));
+  await writeFile(modelsPath, JSON.stringify({ providers: { openai: {
+    api: 'openai-completions', baseUrl: 'https://fixture.invalid',
+    models: [
+      { id: 'shared', headers: { 'X-Type': 'chat' } },
+      { id: 'shared', type: 'image', api: 'pi-image', headers: { 'X-Type': 'image' } },
+      { id: 'shared', type: 'classifier', api: 'pi-decision', contextWindow: 300, headers: { 'X-Type': 'classifier' } },
+    ],
+    imageModelOverrides: { shared: { headers: { 'X-Override': 'image' } } },
+    classifierModelOverrides: { shared: { headers: { 'X-Override': 'classifier' } } },
+  } } }));
+  const standard = await ModelRuntime.create({ authPath, modelsPath, allowModelNetwork: false, refreshOnCreate: false });
+  const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+  try {
+    await standard.refresh({ allowNetwork: false });
+    for (const type of ['chat', 'image', 'classifier'] as const) {
+      const expectedModel = standard.getModelOfType(type, 'openai', 'shared')!;
+      const actualModel = context.modelRuntime.getModelOfType(type, 'openai', 'shared')!;
+      expect(actualModel, type).toEqual(expectedModel);
+      expect(await context.modelRuntime.getAuth(actualModel), type).toEqual(await standard.getAuth(expectedModel));
+    }
+  } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
+});
+
 it('matches Pi header casing and authHeader precedence', async () => {
   const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
   await mkdir(root, { recursive: true });
@@ -113,6 +145,85 @@ it('matches Pi header casing and authHeader precedence', async () => {
     const actual = await context.modelRuntime.getAuth(context.modelRuntime.getModel('openai', 'custom')!);
     expect(actual).toEqual(expected);
   } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
+});
+
+it('recomposes only scoped providers after refresh and removes deleted definitions', async () => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'native-refresh-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  const path = join(projectDir, 'models.json');
+  const config = (suffix: string) => ({ providers: {
+    openai: { api: 'openai-completions', baseUrl: 'https://fixture.invalid', headers: { 'X-Version': suffix }, models: [{ id: `openai-${suffix}`, headers: { 'X-Model': suffix } }] },
+    anthropic: { api: 'anthropic-messages', baseUrl: 'https://fixture.invalid', models: [{ id: `anthropic-${suffix}` }] },
+  } });
+  await writeFile(path, JSON.stringify(config('old')));
+  await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'fixture' }, anthropic: { type: 'api_key', key: 'fixture' } }));
+  const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+  try {
+    const runtime = context.modelRuntime;
+    await writeFile(path, JSON.stringify(config('new')));
+    const canceled = new AbortController(); canceled.abort();
+    expect((await runtime.refresh({ allowNetwork: false, providers: ['openai'], signal: canceled.signal })).aborted).toBe(true);
+    expect(runtime.getModel('openai', 'openai-old')).toBeDefined();
+    const result = await runtime.refresh({ allowNetwork: false, providers: ['openai'] });
+    expect([...result.errors]).toEqual([]);
+    expect(runtime.getModel('openai', 'openai-old')).toBeUndefined();
+    const model = runtime.getModel('openai', 'openai-new')!;
+    expect(model).toBeDefined();
+    expect((await runtime.getAuth(model))?.auth.headers).toMatchObject({ 'X-Version': 'new', 'X-Model': 'new' });
+    expect(runtime.getModel('anthropic', 'anthropic-old')).toBeDefined();
+    expect(runtime.getModel('anthropic', 'anthropic-new')).toBeUndefined();
+    const concurrent = await Promise.all([1, 2, 3].map(() => runtime.refresh({ allowNetwork: false })));
+    expect(concurrent.every(item => !item.aborted && item.errors.size === 0)).toBe(true);
+    expect(runtime.getModel('anthropic', 'anthropic-old')).toBeUndefined();
+    expect(runtime.getModel('anthropic', 'anthropic-new')).toBeDefined();
+    await writeFile(path, JSON.stringify({ providers: { openai: { models: [{ id: 'invalid', input: ['bad-modality'] }] } } }));
+    const invalid = await runtime.refresh({ allowNetwork: false, providers: ['openai'] });
+    expect(invalid.errors.get('models.json')?.message).toContain('Invalid models.json schema');
+    expect(runtime.getError()).toContain('Invalid models.json schema');
+    expect(runtime.getModel('openai', 'openai-new')).toBeDefined();
+    await writeFile(path, JSON.stringify({ providers: {} }));
+    await runtime.refresh({ allowNetwork: false, providers: ['openai'] });
+    expect(runtime.getError()).toBeUndefined();
+    expect(runtime.getModel('openai', 'openai-new')).toBeUndefined();
+    expect(runtime.getModel('openai', 'gpt-4o')).toBeDefined();
+    expect(runtime.getModel('anthropic', 'anthropic-new')).toBeDefined();
+  } finally { await context.modelRuntime.dispose(); }
+});
+
+it('returns promptly when an in-flight scoped refresh is canceled', async () => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'native-cancel-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  const path = join(projectDir, 'models.json');
+  const write = (id: string) => writeFile(path, JSON.stringify({ providers: { openai: { api: 'openai-completions', baseUrl: 'https://fixture.invalid', models: [{ id }] } } }));
+  await write('old');
+  const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+  try {
+    const runtime = context.modelRuntime;
+    const native = runtime.getRegisteredNativeProvider('openai')!;
+    const original = native.refreshModels!;
+    let start!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const spy = vi.spyOn(native, 'refreshModels').mockImplementation(async input => { start(); await waiting; await original(input); });
+    await write('new');
+    const controller = new AbortController();
+    const pending = runtime.refresh({ allowNetwork: false, providers: ['openai'], signal: controller.signal });
+    await started;
+    controller.abort();
+    expect((await pending).aborted).toBe(true);
+    release(); spy.mockRestore();
+    const next = await runtime.refresh({ allowNetwork: false, providers: ['openai'] });
+    expect(next.aborted).toBe(false);
+    expect([...next.errors]).toEqual([]);
+    expect(runtime.getModel('openai', 'old')).toBeUndefined();
+    expect(runtime.getModel('openai', 'new')).toBeDefined();
+  } finally { await context.modelRuntime.dispose(); }
 });
 
 it('propagates a Pi models.json schema error rather than registering a fallback', async () => {
@@ -142,6 +253,31 @@ it('uses the caller env for a project provider key without modifying process.env
   } finally { await context.modelRuntime.dispose(); }
 });
 
+it('prepares a settings command without replacing the native provider', async () => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'native-settings-command-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  const marker = join(dir, 'events'), script = join(dir, 'command.cjs');
+  await writeFile(script, "require('node:fs').appendFileSync(process.argv[2],'x');process.stdout.write('fixture-key')");
+  const command = `!${JSON.stringify(process.execPath)} ${JSON.stringify(script)} ${JSON.stringify(marker)}`;
+  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { openai: command } }));
+  await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { openai: { api: 'openai-completions', baseUrl: 'https://fixture.invalid', models: [{ id: 'custom' }] } } }));
+  const options = { cwd, env: {}, pi: { agentDir, projectDir }, loadExtensions: false, loadPromptResources: false };
+  const resources = await loadPiResources(options);
+  const context = await createPiConductorAuthContext(options, resources);
+  try {
+    await preparePiConductorCommandAuthForRequest({ modelRuntime: context.modelRuntime, resources, provider: 'openai', env: {} });
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(context.modelRuntime.getRegisteredNativeProvider('openai')).toBeDefined();
+    expect(context.modelRuntime.getRegisteredProviderConfig('openai')).toBeUndefined();
+    const model = context.modelRuntime.getModel('openai', 'custom')!;
+    expect((await context.modelRuntime.getAuth(model))?.auth.apiKey).toBe('fixture-key');
+    expect(await readFile(marker, 'utf8')).toBe('x');
+  } finally { await context.modelRuntime.dispose(); }
+});
+
 it('does not run a project provider command during readiness and matches Pi request-time source', async () => {
   const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
   await mkdir(root, { recursive: true });
@@ -161,6 +297,11 @@ it('does not run a project provider command during readiness and matches Pi requ
     await standard.refresh({ allowNetwork: false });
     await expect(readFile(projectMarker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(baselineMarker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const resources = await loadPiResources({ cwd, env: {}, pi: { agentDir, projectDir }, loadExtensions: false, loadPromptResources: false });
+    await preparePiConductorCommandAuthForRequest({ modelRuntime: context.modelRuntime, resources, provider: 'openai', env: {} });
+    expect(context.modelRuntime.getRegisteredNativeProvider('openai')).toBeDefined();
+    expect(context.modelRuntime.getRegisteredProviderConfig('openai')).toBeUndefined();
+    await expect(readFile(projectMarker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     for (let n = 0; n < 2; n++) {
       const expected = await standard.getAuth(standard.getModel('openai', 'custom')!);
       const actual = await context.modelRuntime.getAuth(context.modelRuntime.getModel('openai', 'custom')!);
