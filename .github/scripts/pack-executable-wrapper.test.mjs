@@ -64,6 +64,7 @@ test('POSIX launcher restores the Pi home, forwards argv and removes its interna
     const wrapper = path.join(coreDir, 'assets', 'pi', 'pi-cli-env-wrapper.sh');
     const env = {
       ...process.env,
+      ENSEMBLE_PI_PROJECT_TRUSTED: undefined,
       HOME: '/worker home', USERPROFILE: '/worker profile',
       ENSEMBLE_PI_CLI_NODE: process.execPath,
       ENSEMBLE_PI_CLI_EXECUTABLE: fixture,
@@ -77,7 +78,13 @@ test('POSIX launcher restores the Pi home, forwards argv and removes its interna
       ENSEMBLE_PI_RESUME_CWD: '/saved cwd',
     };
     const result = JSON.parse(execFileSync(wrapper, ['--mode', 'rpc', '--session', '/path with spaces'], { env, encoding: 'utf8' }));
-    assert.deepEqual(result.argv, ['-e', path.join(dest, 'sandbox extension.ts'), '-e', path.join(dest, 'judge extension.js'), '-e', path.join(dest, 'permission extension.ts'), '--approve', '--mode', 'rpc', '--session', '/path with spaces']);
+    const prefix = ['-e', path.join(dest, 'sandbox extension.ts'), '-e', path.join(dest, 'judge extension.js'), '-e', path.join(dest, 'permission extension.ts')];
+    const args = ['--mode', 'rpc', '--session', '/path with spaces'];
+    assert.deepEqual(result.argv, [...prefix, '--no-approve', ...args]);
+    for (const [trust, flag] of [['0', '--no-approve'], ['1', '--approve']]) {
+      const trustedResult = JSON.parse(execFileSync(wrapper, args, { env: { ...env, ENSEMBLE_PI_PROJECT_TRUSTED: trust }, encoding: 'utf8' }));
+      assert.deepEqual(trustedResult.argv, [...prefix, flag, ...args]);
+    }
     assert.equal(result.env.HOME, '/operator home');
     assert.equal(result.env.USERPROFILE, '/operator profile');
     assert.equal(result.env.ENSEMBLE_PI_RESUME_SESSION_ID, 'saved-session');
