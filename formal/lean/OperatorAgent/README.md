@@ -2,7 +2,7 @@
 
 [Lean の入口](../README.md) · [方法論](../../../docs/contract-layers.md) · [ADR 0105](../../../docs/adr/0105-operator-agent-uppermost-structure.md)
 
-人の入口と、二つの独立会話・共有スレッドを持つ本体を扱います。共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。
+人の入口と、二つの独立会話・共有スレッドを持つ理想本体を扱います。正常停止と次回再開の独立外形・子の限定詳細化は [ShutdownResume](ShutdownResume/README.md)、共有 Thread の個別・全体の外形と具体対応は [Thread](Thread/README.md)、既存の具体設計は [ThreadDialogue](ThreadDialogue/README.md)、[AssistantIO](AssistantIO/README.md)、[AssistantIngest](AssistantIngest/README.md) にあります。現行 runner は一会話です。
 
 ### AgentModuleの独立外形・意味的実行接続・二会話（#1330）
 
@@ -18,11 +18,12 @@
 
 ### operator-agent の最上部：構造の骨組み（#1277）
 
-`OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、および既存モデルの例を集約 import する。集約は本体への接続ではない。既存 ThreadDialogue・AssistantIO・AssistantIngest は具体設計と性質を持つ。骨組みとの実配線・関係の証明、実 runtime 適合は示していない。
+`OperatorAgent` は Ensemble Core の席・配線を import しない独立 library。`OperatorAgent.lean` が入口と本体の骨組み、停止・再開 slice、および既存モデルの例を集約 import する。集約は骨組み全体への接続ではない。停止・再開 slice の独立外形と子の全対象一段の詳細化は [ShutdownResume](ShutdownResume/README.md) を参照。既存 ThreadDialogue・AssistantIO・AssistantIngest は具体設計と性質を持つ。骨組み全体との実配線・関係の証明、実 runtime 適合は示していない。
 
 | ファイル | 役割 |
 |---|---|
 | [`OperatorAgent/Interface.lean`](Interface.lean) | システムの独立した最上部外形の置き場 |
+| [`OperatorAgent/ShutdownResume/`](ShutdownResume/README.md) | 正常停止・次回再開の独立 slice、子からの一段詳細化・外部の限定接点・有限例 |
 | [`OperatorAgent/Entry/Human.lean`](Entry/Human.lean) | 人の起動・対話・明示操作の入口の置き場 |
 | [`OperatorAgent/Core/Interface.lean`](Core/Interface.lean) | 旧骨組みと、二会話・共有媒体の独立した稼働中対象外形 |
 | [`OperatorAgent/Core/Wiring.lean`](Core/Wiring.lean) | 旧Componentsの保存と、Module二instance・Threadの対象配線・充足証明。[範囲](Core/README.md) |

@@ -1,4 +1,5 @@
 import OperatorAgent.Core.Interface
+import OperatorAgent.Core.ShutdownResume
 import OperatorAgent.AgentModule.Connections
 import OperatorAgent.Harness.Interface
 import OperatorAgent.Thread.Interface
@@ -16,7 +17,9 @@ operator 側は人の対話とスレッド操作、assistant 側は基本的に�
 送信の手段を持つ。両者は一つの共有媒体を使うが LLM の会話履歴は共有しない。
 意思決定者・runtime・保存は外部である。watch／Ensemble の接続先の外形と
 仮定、役割別接続や観測の供給は未形式化。External の import は参考となる仮定の
-置き場を示し、既存 mock・Agent 契約・実物が接続済みという意味ではない。 -/
+置き場を示し、既存 mock・Agent 契約・実物が接続済みという意味ではない。
+`Core.ShutdownResume` は停止・再開 slice に限る子の組であり、この Components
+全体の詳細化や実物との対応を意味しない。 -/
 namespace OperatorAgent.Core
 
 /-- 子と外部相手の置き場。実配線や各参照の対応は未記述。 -/
