@@ -255,10 +255,9 @@ export function resolvePiStaticModelInfoFromResources(
     (candidate) => candidate.id === selection.modelId,
   );
   const override = providerConfig?.modelOverrides?.[selection.modelId];
-  const builtInModel = getModel(
-    selection.provider as never,
-    selection.modelId as never,
-  ) as Model<any> | undefined;
+  const builtInModel = resources.models.replacedBuiltinProviders?.includes(selection.provider)
+    ? undefined
+    : getModel(selection.provider as never, selection.modelId as never) as Model<any> | undefined;
   const model = resolvePiModel(
     selection.provider,
     selection.modelId,
@@ -345,10 +344,9 @@ export async function resolvePiModelConfigFromResources(
         env,
       });
 
-  const builtInModel = getModel(
-    selection.provider as never,
-    selection.modelId as never,
-  ) as Model<any> | undefined;
+  const builtInModel = resources.models.replacedBuiltinProviders?.includes(selection.provider)
+    ? undefined
+    : getModel(selection.provider as never, selection.modelId as never) as Model<any> | undefined;
   const model = resolvePiModel(
     selection.provider,
     selection.modelId,
@@ -2002,7 +2000,7 @@ export function resolvePiModelSelection(
   if (!provider) {
     const candidates = new Set([...getProviders(), ...Object.keys(models.providers)]);
     const matches = [...candidates].flatMap((candidate) => {
-      const builtInModels = getModels(candidate as never) ?? [];
+      const builtInModels = models.replacedBuiltinProviders?.includes(candidate) ? [] : (getModels(candidate as never) ?? []);
       const customModels = models.providers[candidate]?.models ?? [];
       return builtInModels.some((model) => model.id === modelId) ||
         customModels.some((model) => model.id === modelId)

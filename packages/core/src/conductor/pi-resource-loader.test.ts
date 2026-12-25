@@ -283,16 +283,16 @@ describe('Pi resource loader', () => {
 
   it('normalizes the models store: only entries with a models array become providers', () => {
     const store = normalizePiModelsStore({
-      meta: { checkedAt: 'x', etag: 'y', lastModified: 'z', models: [{ id: 'm1', api: 'openai-completions', baseUrl: 'https://example.invalid' }] },
+      'custom-meta': { checkedAt: 'x', etag: 'y', lastModified: 'z', models: [{ id: 'm1', api: 'openai-completions', baseUrl: 'https://example.invalid' }] },
       cacheOnly: { checkedAt: 'x', etag: 'y' },
       broken: { models: 'nope' },
-      openai: { models: [{ id: 'gpt-x' }, { noId: true }] },
+      custom: { models: [{ id: 'gpt-x' }, { noId: true }] },
     });
-    expect(Object.keys(store.providers).sort()).toEqual(['meta', 'openai']);
-    expect(store.providers.meta?.models?.map((m) => m.id)).toEqual(['m1']);
-    expect(store.providers.meta?.apiKey).toBeUndefined();
-    expect(store.providers.meta?.baseUrl).toBeUndefined();
-    expect(store.providers.openai?.models?.map((m) => m.id)).toEqual(['gpt-x']);
+    expect(Object.keys(store.providers).sort()).toEqual(['custom', 'custom-meta']);
+    expect(store.providers['custom-meta']?.models?.map((m) => m.id)).toEqual(['m1']);
+    expect(store.providers['custom-meta']?.apiKey).toBeUndefined();
+    expect(store.providers['custom-meta']?.baseUrl).toBeUndefined();
+    expect(store.providers.custom?.models?.map((m) => m.id)).toEqual(['gpt-x']);
   });
 
   it('replaces whole model definitions across store, user, and project layers', () => {
@@ -314,11 +314,11 @@ describe('Pi resource loader', () => {
 
   it('includes store-only providers and never derives credentials from the store', () => {
     const { models } = composePiResourceModels([
-      normalizePiModelsStore({ huggingface: { models: [{ id: 'hf-1', api: 'openai-completions', baseUrl: 'https://hf.invalid' }] } }),
+      normalizePiModelsStore({ 'custom-store': { models: [{ id: 'hf-1', api: 'openai-completions', baseUrl: 'https://hf.invalid' }] } }),
       { providers: { other: { apiKey: 'handwritten-secret' } } },
     ]);
-    expect(models.providers.huggingface?.models?.map((m) => m.id)).toEqual(['hf-1']);
-    expect(models.providers.huggingface?.apiKey).toBeUndefined();
+    expect(models.providers['custom-store']?.models?.map((m) => m.id)).toEqual(['hf-1']);
+    expect(models.providers['custom-store']?.apiKey).toBeUndefined();
     expect(models.providers.other?.apiKey).toBe('handwritten-secret');
   });
 

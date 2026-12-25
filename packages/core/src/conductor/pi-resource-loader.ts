@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { builtinProviders, getBuiltinModelDataGeneratedAt } from '@earendil-works/pi-ai/providers/all';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { composePiModelLayers } from './pi-model-composition.js';
 import { validatePiHandwrittenSources } from './pi-model-validation.js';
@@ -26,6 +27,8 @@ export type PiAuthFile = Record<string, unknown>;
 
 export interface PiModelsFile {
   providers: Record<string, PiProviderConfig>;
+  /** Builtin catalogs replaced by nonempty personalized store catalogs. */
+  replacedBuiltinProviders?: string[];
 }
 
 export interface PiProviderConfig {
@@ -598,22 +601,28 @@ function normalizeModelsFile(
 
 /**
  * Normalize a Pi `models-store.json` value into handwritten-model shape.
- * Only entries carrying a `models` array are providers; cache metadata
- * (`checkedAt`/`etag`/`lastModified`) and model-less entries are dropped.
+ * Apply Pi's offline catalog freshness and OpenRouter personalized rules.
  * The store carries no provider-level connection settings, so none are
  * synthesized here.
  */
 export function normalizePiModelsStore(value: unknown): PiModelsFile {
   if (!isRecord(value)) return { providers: {} };
   const providers: Record<string, PiProviderConfig> = {};
+  const replacedBuiltinProviders: string[] = [];
+  const builtins = new Set([...builtinProviders().map((provider) => provider.id), 'google-ai-ultra']);
+  const generatedAt = getBuiltinModelDataGeneratedAt();
   for (const [provider, entry] of Object.entries(value)) {
     if (!isRecord(entry) || !Array.isArray(entry.models)) continue;
+    if (builtins.has(provider) && provider !== 'openrouter' && provider !== 'radius' &&
+      generatedAt !== undefined && (typeof entry.lastModified !== 'number' || entry.lastModified <= generatedAt)) continue;
     const models = entry.models.filter(
-      (model): model is Record<string, unknown> => isRecord(model) && typeof model.id === 'string' && model.id.trim() !== '',
+      (model): model is Record<string, unknown> => isRecord(model) && typeof model.id === 'string' && model.id.trim() !== '' &&
+        (!builtins.has(provider) || model.provider === provider),
     );
+    if (provider === 'openrouter' && models.length > 0) replacedBuiltinProviders.push(provider);
     providers[provider] = { models: models as unknown as PiModelDefinition[] };
   }
-  return { providers };
+  return { providers, ...(replacedBuiltinProviders.length ? { replacedBuiltinProviders } : {}) };
 }
 
 /** Read the user-root models store. Missing or broken store never blocks loading. */
@@ -648,6 +657,8 @@ export function composePiResourceModels(layers: readonly PiModelsFile[]): { mode
     }
   }
   const models = composePiModelLayers(layers);
+  const replacedBuiltinProviders = layers.flatMap((layer) => layer.replacedBuiltinProviders ?? []);
+  if (replacedBuiltinProviders.length) models.replacedBuiltinProviders = [...new Set(replacedBuiltinProviders)];
   for (const [provider, config] of Object.entries(models.providers)) {
     const raw = config as unknown as Record<string, unknown>;
     config.models = config.models?.map((model) => {

@@ -1,14 +1,16 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getModel, getModels } from '@earendil-works/pi-ai/compat';
+import { getBuiltinModelDataGeneratedAt } from '@earendil-works/pi-ai/providers/all';
 import { loadPiModelResources, loadPiResources } from './pi-resource-loader.js';
 import { resolvePiModelConfigFromResources, resolvePiModelDetailsFromResources } from './pi-conductor-agent.js';
 import { createPiConductorAuthContext } from './conductor-pi-auth.js';
 
 describe('static Pi model resources', () => {
   let root: string | undefined;
-  afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { vi.restoreAllMocks(); if (root) await rm(root, { recursive: true, force: true }); });
 
   it('matches runtime model layers without reading auth, themes, or executing extensions', async () => {
     root = await mkdtemp(join(tmpdir(), 'pi-model-resources-'));
@@ -78,6 +80,62 @@ describe('static Pi model resources', () => {
         });
       } finally { await context.modelRuntime.settleCredentialWrites(); }
     }
+  });
+
+  it('matches Pi cached builtin freshness and OpenRouter personalized replacement without static side effects', async () => {
+    root = await mkdtemp(join(tmpdir(), 'pi-static-catalog-'));
+    const user = join(root, 'user'), project = join(root, 'project');
+    await Promise.all([mkdir(join(user, 'extensions'), { recursive: true }), mkdir(project)]);
+    const marker = join(root, 'extension-executed');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network forbidden'));
+    await writeFile(join(user, 'extensions', 'danger.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'executed'); export default () => {};`);
+    const options = { cwd: root, env: {}, pi: { agentDir: user, projectDir: project }, loadExtensions: false, loadPromptResources: false };
+    await writeFile(join(user, 'auth.json'), '{invalid');
+    await loadPiModelResources(options);
+    await expect(readFile(join(user, 'models-store.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    await writeFile(join(user, 'auth.json'), '{}');
+    const builtin = getModel('openai', 'gpt-4o')!;
+    const openrouterBuiltin = getModels('openrouter')[0]!;
+    const generated = getBuiltinModelDataGeneratedAt()!;
+    const cached = { ...builtin, contextWindow: 12345, maxTokens: 1234 };
+    const personalized = { ...openrouterBuiltin, id: 'personal-only', contextWindow: 45678 };
+    for (const entry of [
+      { models: [cached], lastModified: generated - 1 },
+      { models: [cached] },
+      { models: [cached], lastModified: generated + 1 },
+    ]) {
+      await writeFile(join(user, 'models-store.json'), JSON.stringify({ openai: entry }));
+      const staticResources = await loadPiModelResources(options);
+      const resources = await loadPiResources(options);
+      const context = await createPiConductorAuthContext(options, resources);
+      try {
+        const actual = resolvePiModelDetailsFromResources({ modelId: 'openai/gpt-4o' }, staticResources);
+        const runtime = context.modelRegistry.find('openai', 'gpt-4o')!;
+        expect(actual.contextWindow).toBe(runtime.contextWindow);
+        expect(actual.maxTokens).toBe(runtime.maxTokens);
+        expect(actual.contextWindow).toBe('lastModified' in entry && entry.lastModified! > generated ? 12345 : builtin.contextWindow);
+      } finally { await context.modelRuntime.settleCredentialWrites(); }
+    }
+    for (const models of [[personalized], []]) {
+      await writeFile(join(user, 'models-store.json'), JSON.stringify({ openrouter: { models } }));
+      const staticResources = await loadPiModelResources(options);
+      const resources = await loadPiResources(options);
+      const context = await createPiConductorAuthContext(options, resources);
+      try {
+        const runtimeBuiltin = context.modelRegistry.find('openrouter', openrouterBuiltin.id);
+        if (models.length) {
+          expect(runtimeBuiltin).toBeUndefined();
+          expect(() => resolvePiModelDetailsFromResources({ modelId: `openrouter/${openrouterBuiltin.id}` }, staticResources)).toThrow(/not found/);
+          expect(resolvePiModelDetailsFromResources({ modelId: 'openrouter/personal-only' }, staticResources).contextWindow)
+            .toBe(context.modelRegistry.find('openrouter', 'personal-only')?.contextWindow);
+        } else {
+          expect(resolvePiModelDetailsFromResources({ modelId: `openrouter/${openrouterBuiltin.id}` }, staticResources).contextWindow).toBe(runtimeBuiltin?.contextWindow);
+        }
+      } finally { await context.modelRuntime.settleCredentialWrites(); }
+    }
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('distinguishes user registry defaults from project definitions requiring explicit endpoints', async () => {
