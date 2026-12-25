@@ -1652,6 +1652,11 @@ describe('Pi conductor authentication', () => {
     expect(explicit.providers).toEqual([expect.objectContaining({
       provider: 'missing-selected', configured: false, modelDefinitionPresent: false,
     })]);
+    const modelSelection = await getPiConductorAuthStatus({ ...options, modelId: 'missing-model-provider/unknown-model' });
+    expect(modelSelection.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'missing-model-provider', configured: false, modelDefinitionPresent: false }),
+      expect.objectContaining({ provider: 'anthropic', modelDefinitionPresent: true }),
+    ]));
   });
 
   it('checks readiness only for the provider selected by default settings', async () => {

@@ -197,7 +197,7 @@ ensemble models show
 gh auth login
 ```
 
-Pi の `auth status` は provider ごとに認証情報または参照の設定有無（configured）とローカル registry のモデル定義の有無を独立に表示します。無指定では対象を一覧し、`--provider` では指定先に絞ります。認証受付の有効性・到達性は確認せず、終了コード 0 は認証成功を意味しません。command は実行しません。Cursor backend では従来どおり SDK のログイン状態と環境変数の set/unset を表示します。詳細は [Pi conductor の認証状態](../pi-conductor-setup.md) を参照してください。
+Pi の `auth status` は provider ごとに認証情報または参照の設定有無（configured）とローカル registry のモデル定義の有無を独立に表示します。無指定では対象を一覧し、`--provider` では指定先に絞ります。認証受付の有効性・到達性は確認せず、終了コード 0 は認証成功を意味しません。configured 判定自体は settings / `models.json` の command 参照を実行せず、設定の存在を確認します。ただし、既存 runtime の初期化では user `auth.json` の保存 command が availability refresh 中に実行される場合があり、user / project の extension も読み込まれ実行される場合があります。そのため status の副作用がないことは保証しません。Cursor backend では従来どおり SDK のログイン状態と環境変数の set/unset を表示します。詳細は [Pi conductor の認証状態](../pi-conductor-setup.md) を参照してください。
 
 GitHub API トークンを直接渡す場合は、`gh auth login` の代わりに `GITHUB_TOKEN` または `GH_TOKEN` を設定してください。
 
