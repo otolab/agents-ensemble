@@ -1085,8 +1085,8 @@ export function hasPiProviderAuth(
   return status.configured;
 }
 
-/** Synchronous readiness check used by CLI/e2e guards before async loading. */
-export function hasPiConductorAuth(options: PiConductorAuthOptions): boolean {
+/** Readiness check used by CLI/e2e guards without executing configured commands. */
+export async function hasPiConductorAuth(options: PiConductorAuthOptions): Promise<boolean> {
   const env = options.env ?? process.env;
   const roots = resolvePiResourceRoots(options);
   const userAuth = readPiJsonSync(join(roots.agentDir, 'auth.json'));

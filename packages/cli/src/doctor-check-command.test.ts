@@ -154,7 +154,7 @@ describe('runDoctorCheckCommand', () => {
       request: 'check the worker setup',
       stdout: output.stdout,
       resolveContext: vi.fn(async () => createContext()),
-      authCheck: vi.fn(() => false),
+      authCheck: vi.fn(async () => false),
       createAgentFactory,
       readSettings: vi.fn(async () => snapshot),
       resolveWorkerSpawn: vi.fn(() => createFakeSpawn()),

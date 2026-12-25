@@ -3,7 +3,7 @@ import { hasIssueE2eConfig, loadIssueE2eConfig, OPERATOR_E2E_PROFILE_PATH, ROUND
 
 import { runEnsembleCli, parseCliJson } from './test-helpers.js';
 
-describe.skipIf(!hasIssueE2eConfig())('ensemble issue e2e', () => {
+describe.skipIf(!await hasIssueE2eConfig())('ensemble issue e2e', () => {
   it('starts workers and verifies conductor sees pong', async () => {
     const config = loadIssueE2eConfig()!;
 
