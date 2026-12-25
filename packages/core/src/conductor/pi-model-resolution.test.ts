@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InMemoryModelsStore, type Model } from '@earendil-works/pi-ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPiConductorAuthContext, listPiSetupProviders } from './conductor-pi-auth.js';
+import { createPiConductorAuthContext, listPiSetupProviders, preparePiConductorCommandAuthForRequest } from './conductor-pi-auth.js';
+import { loadPiResources } from './pi-resource-loader.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import {
   collectPiWorkerModelCostRates,
@@ -76,6 +77,85 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
     } finally {
       await runtime.dispose();
     }
+  });
+
+  it('registers a handwritten-only project provider with effective overrides and headers', async () => {
+    const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(root, { recursive: true });
+    const dir = await mkdtemp(join(root, 'handwritten-conductor-'));
+    agentDirs.push(dir);
+    const cwd = join(dir, 'project');
+    const agentDir = join(dir, 'user');
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+    await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { handwritten: {
+      api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey: 'fixture-key',
+      headers: { 'X-Provider': '$FIXTURE_VALUE' },
+      models: [{ id: 'model', headers: { 'X-Model': '${FIXTURE_VALUE}' }, futureModelField: 'ignored' }],
+      modelOverrides: { model: { contextWindow: 2048, headers: { 'X-Override': 'override' } } },
+    } } }));
+    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    try {
+      const model = context.modelRuntime.getModel('handwritten', 'model');
+      expect(model?.contextWindow).toBe(2048);
+      expect(model).not.toHaveProperty('futureModelField');
+      const auth = await context.modelRuntime.getAuth(model!, { env: { FIXTURE_VALUE: 'fixture-value' } });
+      expect(auth?.source).toBe('configured API key');
+      expect(auth?.auth.headers).toEqual({ 'X-Provider': 'fixture-value', 'X-Model': 'fixture-value', 'X-Override': 'override' });
+    } finally {
+      await context.modelRuntime.dispose();
+    }
+  });
+
+  it('keeps handwritten provider commands in registration without running them at readiness', async () => {
+    const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(root, { recursive: true });
+    const dir = await mkdtemp(join(root, 'handwritten-command-'));
+    agentDirs.push(dir);
+    const cwd = join(dir, 'project');
+    const agentDir = join(dir, 'user');
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+    const marker = join(dir, 'events');
+    const script = join(dir, 'command.cjs');
+    await writeFile(script, `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'x');process.stdout.write('fixture-key')`);
+    const apiKey = `!${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`;
+    await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { handwritten: {
+      api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey, models: [{ id: 'model' }],
+    } } }));
+    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    try {
+      expect(context.modelRuntime.getRegisteredProviderConfig('handwritten')?.apiKey).toBe(apiKey);
+      expect(context.modelRuntime.getProviderAuthStatus('handwritten')).toMatchObject({ configured: true, source: 'models_json_command' });
+      expect(await context.modelRuntime.listCredentials()).toEqual([]);
+      const resources = await loadPiResources({ cwd, env: {}, pi: { agentDir, projectDir } });
+      const register = vi.spyOn(context.modelRuntime, 'registerProvider');
+      await preparePiConductorCommandAuthForRequest({ modelRuntime: context.modelRuntime, resources, provider: 'handwritten', env: {} });
+      expect(register).not.toHaveBeenCalled();
+      register.mockRestore();
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await context.modelRuntime.getAuth('handwritten'))?.auth.apiKey).toBe('fixture-key');
+      expect((await context.modelRuntime.getAuth('handwritten'))?.auth.apiKey).toBe('fixture-key');
+      expect(await readFile(marker, 'utf8')).toBe('xx');
+    } finally {
+      await context.modelRuntime.dispose();
+    }
+  });
+
+  it('rejects an invalid handwritten contextWindow before provider registration', async () => {
+    const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+    await mkdir(root, { recursive: true });
+    const dir = await mkdtemp(join(root, 'handwritten-invalid-'));
+    agentDirs.push(dir);
+    const cwd = join(dir, 'project');
+    const agentDir = join(dir, 'user');
+    const projectDir = join(cwd, '.ensemble', 'pi');
+    await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+    await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { handwritten: {
+      api: 'openai-completions', baseUrl: 'https://fixture.invalid', apiKey: 'fixture-key',
+      models: [{ id: 'model', contextWindow: -1 }],
+    } } }));
+    await expect(createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } })).rejects.toThrow('contextWindow');
   });
 
   it('uses the file store adapter for the conductor runtime', async () => {

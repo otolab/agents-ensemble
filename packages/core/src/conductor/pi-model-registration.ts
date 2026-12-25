@@ -70,8 +70,8 @@ function definitionModel(definition: PiModelDefinition, provider: PiProviderConf
 }
 
 /**
- * Experimental converter; not connected to runtime entrypoints. Do not use for
- * production registration yet: copying catalog model headers into extension
+ * The handwritten-only path may use this with an empty catalog. Do not use it
+ * with a catalog in production: copying catalog model headers into extension
  * definitions makes Pi resolve catalog command strings that the standard
  * models.json route leaves literal (see the regression fixture).
  */

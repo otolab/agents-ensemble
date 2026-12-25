@@ -1810,7 +1810,7 @@ describe('Pi conductor authentication', () => {
     expect(modelsStatus.providers).toEqual([
       expect.objectContaining({
         provider: 'fixture',
-        source: 'models_json_key',
+        source: 'models_json_command',
         mode: 'command',
         scope: 'project',
         configurationPath: join(projectDir, 'models.json'),

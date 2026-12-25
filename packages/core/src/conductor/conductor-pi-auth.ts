@@ -37,7 +37,6 @@ import {
 } from './conductor-path-safety.js';
 import {
   loadPiResources,
-  mergePiModelLayers,
   normalizePiModelsStore,
   readPiSettingsFile,
   resolvePiResourceRoots,
@@ -51,6 +50,8 @@ import {
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { composePiModelLayers } from './pi-model-composition.js';
+import { toPiProviderRegistration } from './pi-model-registration.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import { emptyPiModelCost } from './pi-model-cost.js';
 
@@ -960,13 +961,9 @@ export async function resolvePiConductorApiKey(options: {
   // before asking the runtime for the request credential. Project auth keeps
   // its higher precedence over settings and models.
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, { apiKey: settingsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    // models.json command providers are deliberately not registered while a
-    // conductor session is being assembled: ModelRuntime.refresh() checks
-    // provider auth and can execute their command. Register the selected value
-    // only when the request path asks for its credential.
-    options.modelRuntime.registerProvider(options.provider, { apiKey: modelsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
   // ModelRuntime owns the Pi 1.x credential store, OAuth refresh, and locking.
   // Resolve it on every request instead of capturing the key at construction.
@@ -1033,14 +1030,15 @@ export async function preparePiConductorCommandAuthForRequest(options: {
     env,
   );
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: settingsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: modelsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
+}
+
+function registerPiRuntimeCommandIfChanged(runtime: ModelRuntime, provider: string, apiKey: string): void {
+  if (runtime.getRegisteredProviderConfig(provider)?.apiKey === apiKey) return;
+  runtime.registerProvider(provider, { apiKey });
 }
 
 /** Whether resolving this provider's configured Pi credential can run a command. */
@@ -1092,7 +1090,7 @@ export async function hasPiConductorAuth(options: PiConductorAuthOptions): Promi
   const userAuth = readPiJsonSync(join(roots.agentDir, 'auth.json'));
   const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json'));
   const settings = readPiSettingsSync(roots);
-  const models = readPiModelsSync(roots);
+  const models = readPiModelsForReadiness(roots);
   const selection = resolvePiConductorSelectionSync(options, settings, models, userAuth);
 
   if (selection.provider) {
@@ -1258,7 +1256,7 @@ function readPiSettingsSync(
   ) as PiSettingsFile;
 }
 
-function readPiModelsSync(
+function readPiModelsForReadiness(
   roots: ReturnType<typeof resolvePiResourceRoots>,
 ): PiModelsFile {
   const asModelsFile = (value: Record<string, any>): PiModelsFile => ({
@@ -1270,11 +1268,11 @@ function readPiModelsSync(
     if (raw !== undefined) store = normalizePiModelsStore(raw);
   } catch { /* a broken store never blocks the synchronous guard */ }
   try {
-    return mergePiModelLayers([
+    return composePiModelLayers([
       store,
       asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
       asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
-    ]).models;
+    ]);
   } catch {
     // The synchronous guard must answer boolean even for malformed
     // handwritten models.json; fall back to an empty catalog.
@@ -1974,7 +1972,15 @@ async function createPiModelRuntime(
     // into resources.models, so registering it again is unnecessary.
     if (!useMergedViewFallback) {
       for (const [provider, config] of Object.entries(projectModels)) {
-        registerPiProviderConfig(runtime, provider, config, env);
+        // Only the handwritten-only chat case is connected here. Providers
+        // with a catalog or native OAuth require the provenance-aware wrapper.
+        const raw = config as unknown as Record<string, unknown>;
+        const handwrittenOnly = !runtime.getProvider(provider) && raw.oauth === undefined &&
+          Array.isArray(config.models) && config.models.every((model) => !model.type || model.type === 'chat');
+        const composed = handwrittenOnly
+          ? composePiModelLayers([{ providers: { [provider]: config } }]).providers[provider]!
+          : config;
+        registerPiProviderConfig(runtime, provider, composed, env, handwrittenOnly);
       }
     }
 
@@ -1993,10 +1999,14 @@ function registerPiProviderConfig(
   provider: string,
   config: PiProviderConfig,
   env: NodeJS.ProcessEnv,
+  handwrittenOnly = false,
 ): void {
-  const runtimeConfig = toPiRuntimeProviderConfig(config, env);
+  const legacyConfig = toPiRuntimeProviderConfig(config, env);
   const modelApiKey = resolvePiModelsApiKey(config, env);
-  if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
+  const runtimeConfig = handwrittenOnly
+    ? { ...toPiProviderRegistration(config, []), apiKey: modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey) ? modelApiKey : legacyConfig.apiKey }
+    : legacyConfig;
+  if (!handwrittenOnly && modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
     // registerProvider() starts a ModelRuntime availability refresh. Keep a
     // models.json command out of that startup refresh and register it later,
     // when the selected provider request resolves its auth.
