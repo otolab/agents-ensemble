@@ -63,6 +63,33 @@ describe('synthetic store-only custom provider', () => {
     } finally { await context.modelRuntime.dispose(); }
   });
 
+  it('keeps scoped refresh and cancellation isolated across store-only providers', async () => {
+    const f = await fixture({ type: 'api_key', key: 'fixture-key' });
+    await writeFile(join(f.options.pi.agentDir, 'auth.json'), JSON.stringify({
+      'custom-store': { type: 'api_key', key: 'fixture-key' }, second: { type: 'api_key', key: 'fixture-key' },
+    }));
+    const second = (id: string) => ({ ...f.model(id), provider: 'second' });
+    await f.store.write('second', { models: [second('other-old')], lastModified: 9_999_999_999_999 });
+    const context = await createPiConductorAuthContext(f.options);
+    try {
+      const runtime = context.modelRuntime;
+      expect(runtime.getModel('custom-store', 'old')).toBeDefined();
+      expect(runtime.getModel('second', 'other-old')).toBeDefined();
+      await f.store.write('custom-store', { models: [f.model('new')], lastModified: 9_999_999_999_999 });
+      await f.store.write('second', { models: [second('other-new')], lastModified: 9_999_999_999_999 });
+      const aborted = new AbortController(); aborted.abort();
+      const canceled = await runtime.refresh({ allowNetwork: false, providers: ['custom-store'], signal: aborted.signal });
+      expect(canceled.aborted).toBe(true);
+      expect(runtime.getModel('custom-store', 'old')).toBeDefined();
+      await runtime.refresh({ allowNetwork: false, providers: ['custom-store'] });
+      expect(runtime.getModel('custom-store', 'new')).toBeDefined();
+      expect(runtime.getModel('second', 'other-old')).toBeDefined();
+      expect(runtime.getModel('second', 'other-new')).toBeUndefined();
+      await runtime.refresh({ allowNetwork: false, providers: ['second'] });
+      expect(runtime.getModel('second', 'other-new')).toBeDefined();
+    } finally { await context.modelRuntime.dispose(); }
+  });
+
   it('does not register or display an orphan without any stored credential', async () => {
     const f = await fixture();
     const context = await createPiConductorAuthContext(f.options);
