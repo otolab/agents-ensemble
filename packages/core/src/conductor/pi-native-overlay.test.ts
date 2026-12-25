@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { Model } from '@earendil-works/pi-ai';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPiConductorAuthContext, preparePiConductorCommandAuthForRequest } from './conductor-pi-auth.js';
@@ -9,7 +9,41 @@ import { loadPiResources } from './pi-resource-loader.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 
 const dirs: string[] = [];
-afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+
+it.each(['openai', 'radius-fixture'])('matches unauthenticated Pi compatibility headers for %s', async (id) => {
+  const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, 'compat-')); dirs.push(dir);
+  const cwd = join(dir, 'project'), agentDir = join(dir, 'user'), projectDir = join(cwd, '.ensemble', 'pi');
+  await Promise.all([mkdir(agentDir), mkdir(projectDir, { recursive: true })]);
+  vi.stubEnv('OPENAI_API_KEY', '');
+  vi.stubEnv('COMPAT_FIXTURE', 'fixture-env');
+  const marker = join(dir, 'commands');
+  const command = `!node -e 'require("fs").appendFileSync(${JSON.stringify(marker)}, "x"); process.stdout.write("command-value")'`;
+  const path = join(projectDir, 'models.json');
+  for (const scenario of ['normal', 'authHeader', 'failure'] as const) {
+    const provider = { ...(id === 'radius-fixture' ? { oauth: 'radius' } : {}), api: 'openai-completions', baseUrl: 'https://fixture.invalid',
+      headers: { 'X-Provider': '$COMPAT_FIXTURE' }, authHeader: scenario === 'authHeader',
+      models: [{ id: 'compat-model', headers: { 'X-Model': scenario === 'failure' ? "!node -e 'process.exit(1)'" : command } }],
+      modelOverrides: { 'compat-model': { headers: { 'X-Override': 'override' } } } };
+    await writeFile(path, JSON.stringify({ providers: { [id]: provider } }));
+    const standard = await ModelRuntime.create({ modelsPath: path, authPath: join(dir, 'empty-auth'), allowModelNetwork: false, refreshOnCreate: false });
+    const context = await createPiConductorAuthContext({ cwd, env: {}, pi: { agentDir, projectDir } });
+    try {
+      const expected = await new ModelRegistry(standard).getApiKeyAndHeaders(standard.getModel(id, 'compat-model')!);
+      const actual = await context.modelRegistry.getApiKeyAndHeaders(context.modelRuntime.getModel(id, 'compat-model')!);
+      expect(actual).toEqual(expected);
+      if (scenario === 'normal') {
+        expect(actual).toMatchObject({ ok: true, headers: { 'X-Provider': 'fixture-env', 'X-Model': 'command-value', 'X-Override': 'override' } });
+        expect(await readFile(marker, 'utf8')).toBe('xx');
+      }
+      if (scenario === 'authHeader') expect(actual).toMatchObject({ ok: false, error: `No API key found for "${id}"` });
+      if (scenario === 'failure') expect(actual.ok).toBe(false);
+    } finally { await Promise.all([standard.dispose(), context.modelRuntime.dispose()]); }
+    await rm(marker, { force: true });
+  }
+});
 
 it('matches standard Pi for builtin, store and project handwritten models after refresh', async () => {
   const root = fileURLToPath(new URL('../../../../.tmp/issue-1388/', import.meta.url));

@@ -2,10 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { InMemoryModelsStore, type Model } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, InMemoryModelsStore, type Model } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPiConductorAuthContext, listPiSetupProviders, preparePiConductorCommandAuthForRequest } from './conductor-pi-auth.js';
-import { loadPiResources } from './pi-resource-loader.js';
+import { createPiConductorAuthContext, preparePiConductorCommandAuthForRequest } from './conductor-pi-auth.js';
+import { loadPiModelResources, loadPiResources } from './pi-resource-loader.js';
+import { resolvePiModelConfigFromResources, resolvePiModelDetailsFromResources } from './pi-conductor-agent.js';
 import { PiFileModelsStore } from './pi-models-store.js';
 import {
   collectPiWorkerModelCostRates,
@@ -292,41 +294,39 @@ describe('createPiModelResolutionRuntime (Pi 1.11.0 precedence)', () => {
     expect(extractPiModelCostRates(model ?? {})).toBeUndefined();
   });
 
-  it('entry points agree on the same definition set under the same premises', async () => {
-    // agentDir, project dir and cwd are kept apart so the user-root
-    // write guard in listPiSetupProviders accepts the fixture.
-    const root = await mkdtemp(join(tmpdir(), 'pi-model-resolution-entry-'));
-    agentDirs.push(root);
-    const dir = join(root, 'user');
-    const repo = join(root, 'repo');
-    const projectDir = join(repo, '.ensemble', 'pi');
-    await mkdir(dir, { recursive: true });
-    await mkdir(join(projectDir), { recursive: true });
-    await writeFile(join(dir, 'models.json'), JSON.stringify({
-      providers: {
-        probe: {
-          baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key',
-          models: [{ id: 'probe-1', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }],
-        },
-      },
-    }));
-    await writeFile(join(dir, 'models-store.json'), JSON.stringify({
-      openai: { models: [probeModel({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 })], lastModified: 9_999_999_999_999 },
-    }));
-    // Entry 1: setup provider listing (user-facing entry point). The
-    // models.json-only custom provider must appear.
-    const listed = await listPiSetupProviders({ cwd: repo, env: {}, pi: { agentDir: dir, projectDir } });
-    expect(listed.map((p) => p.id)).toContain('probe');
-    // Entry 2: the resolution module itself.
-    const runtime = await createPiModelResolutionRuntime({ agentDir: dir });
-    expect(runtime.getProviders().map((p) => p.id)).toContain('probe');
-    expect(runtime.getModel('probe', 'probe-1')).toBeDefined();
-    expect(runtime.getModel('openai', 'probe-1')).toBeDefined();
-    // Entry 3: worker cost estimation target set.
-    const workerRates = await collectPiWorkerModelCostRates([dir]);
-    expect(workerRates.get('probe/probe-1')).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
-    expect(workerRates.get('openai/probe-1')).toEqual({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 });
-  });
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'compares user-root model entrypoints with store=%s models.json=%s', async (hasStore, hasModels) => {
+      // Same user agentDir and empty project for every entrypoint. Project-layer
+      // behavior and setup candidate comparisons are follow-up #1397, not
+      // claims of this user-root comparison.
+      const root = await mkdtemp(join(tmpdir(), 'pi-model-resolution-entry-')); agentDirs.push(root);
+      const dir = join(root, 'user'), projectDir = join(root, 'empty-project');
+      await Promise.all([mkdir(dir), mkdir(projectDir)]);
+      if (hasModels) await writeFile(join(dir, 'models.json'), JSON.stringify({ providers: {
+        probe: { baseUrl: 'https://probe.invalid/v1', api: 'openai-completions', apiKey: 'probe-key', models: [{ id: 'probe-1', cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }] },
+      } }));
+      if (hasStore) await writeFile(join(dir, 'models-store.json'), JSON.stringify({
+        openai: { models: [probeModel({ input: 9, output: 9, cacheRead: 9, cacheWrite: 9 })], lastModified: 9_999_999_999_999 },
+      }));
+      const options = { cwd: root, home: root, env: {}, pi: { agentDir: dir, projectDir } };
+      const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
+      const staticResources = await loadPiModelResources(options);
+      const context = await createPiConductorAuthContext(options, resources);
+      const standard = await ModelRuntime.create({ modelsPath: join(dir, 'models.json'), credentials: new InMemoryCredentialStore(), modelsStore: new PiFileModelsStore(join(dir, 'models-store.json')), allowModelNetwork: false });
+      try {
+        const definitions = (runtime: ModelRuntime) => [...runtime.getModels()].sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`));
+        expect(definitions(context.modelRuntime)).toEqual(definitions(standard));
+        for (const modelId of ['openai/gpt-4o', ...(hasModels ? ['probe/probe-1'] : []), ...(hasStore ? ['openai/probe-1'] : [])]) {
+          const details = resolvePiModelDetailsFromResources({ modelId }, staticResources);
+          const selected = await resolvePiModelConfigFromResources({ ...options, modelId, apiKey: 'fixture' }, resources, context);
+          const expected = standard.getModel(selected.provider, selected.modelId)!;
+          expect(selected.model).toEqual(expected);
+          expect(details).toMatchObject({ provider: expected.provider, id: expected.id, contextWindow: expected.contextWindow, maxTokens: expected.maxTokens });
+        }
+        expect(await collectPiWorkerModelCostRates([dir])).toEqual(piModelCostRatesByModelId(standard));
+      } finally { await Promise.all([context.modelRuntime.dispose(), standard.dispose()]); }
+    },
+  );
 
   it('collectPiWorkerModelCostRates falls back to builtin rates when no candidate has files', async () => {
     const empty = await makeAgentDir({});

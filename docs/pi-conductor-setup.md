@@ -102,7 +102,7 @@ Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`ex
 
 provider設定（`baseUrl`、`api`、認証、`headers`、`compat` など接続先の意図）はモデル定義とは分けたまま、手書き側が優先されます。storeにはproviderレベルの接続設定や認証情報が含まれていないため、storeから認証情報が作られることはありません。手書き側のprovider設定は `modelOverrides` とあわせて、同一モデルの項目を上書きするために使えます。`modelOverrides` は従来、検証まではされていても実行時には反映されませんでしたが、現在はマージ済みモデルへ項目単位で適用されます。存在しないモデルへのoverrideは無視されます。
 
-上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。
+上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。doctor は Pi の schema に不適合な `models.json`（上限に 0 や文字列がある場合など）をモデル選択前の `invalid_resource` として報告します。schema を通過しても用途に必要な正の整数を満たさない上限は `invalid_limits` として区別します。
 
 ### Skills（Pi 標準）
 

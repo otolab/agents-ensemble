@@ -10,6 +10,7 @@ type GetAuth = ModelRuntime['getAuth'];
 type AuthResult = Awaited<ReturnType<GetAuth>>;
 interface OverlayEntry {
   helper: ModelRuntime;
+  providerHelper: ModelRuntime;
   headers: Map<string, Record<string, string>>;
   env: NodeJS.ProcessEnv;
   setApiKey(apiKey: string): void;
@@ -36,6 +37,19 @@ function overlayState(runtime: ModelRuntime): OverlayState {
     const extra = await entry.helper.getAuth(target, { apiKey: 'fixture', env: { ...defaults, ...result.env, ...options.env } });
     return { ...result, auth: { ...result.auth, headers: mergeHeaders(result.auth.headers, extra?.auth.headers) } };
   }) as GetAuth;
+  const previousCompatibility = runtime.getCompatibilityRequestConfig.bind(runtime);
+  runtime.getCompatibilityRequestConfig = (model) => {
+    const base = previousCompatibility(model);
+    const entry = state.entries.get(model.provider);
+    if (!entry) return base;
+    const bare = { ...model, headers: undefined };
+    const provider = entry.providerHelper.getCompatibilityRequestConfig(bare);
+    const key = `${model.type ?? 'chat'}\0${model.id}`;
+    const configuredModel = entry.headers.has(key) ? entry.helper.getCompatibilityRequestConfig(bare) : undefined;
+    const headers = base.headers || provider.headers || configuredModel?.headers
+      ? { ...base.headers, ...provider.headers, ...configuredModel?.headers } : undefined;
+    return { headers, authHeader: provider.authHeader };
+  };
   const previousDispose = runtime.dispose.bind(runtime);
   runtime.dispose = async () => { await Promise.all([previousDispose(), ...[...state.helpers].map(helper => helper.dispose())]); };
   overlayStates.set(runtime, state);
@@ -212,7 +226,7 @@ export async function createPiNativeOverlay(runtime: ModelRuntime, native: Provi
     },
   };
   pendingOverlays.set(overlay, { state, id, entry: {
-    helper: modelHelper, headers: modelHeaders, env: envDefaults,
+    helper: modelHelper, providerHelper, headers: modelHeaders, env: envDefaults,
     setApiKey: apiKey => {
       if (configuredKey === apiKey) return;
       providerHelper.registerProvider(id, { apiKey });
