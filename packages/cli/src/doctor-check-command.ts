@@ -82,7 +82,7 @@ export interface DoctorCheckCommandOptions {
     repoRoot: string,
     configPath?: string,
   ) => Promise<DoctorCheckContext>;
-  authCheck?: typeof hasConductorAuth;
+  authCheck?: (options: Parameters<typeof hasConductorAuth>[0]) => boolean | Promise<boolean>;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
   resolveWorkerSpawn?: typeof resolveWorkerAcpSpawn;
@@ -195,7 +195,7 @@ export async function runDoctorCheckCommand(
   let authReady = false;
   if (context) {
     try {
-      authReady = authCheck(context.auth);
+      authReady = await authCheck(context.auth);
       report.checks.push({
         id: 'conductor.auth',
         status: authReady ? 'ok' : 'fail',

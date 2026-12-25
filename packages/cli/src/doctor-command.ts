@@ -44,7 +44,7 @@ export interface DoctorCommandOptions {
   resolveContext?: (
     options?: ConductorCommandOptions,
   ) => Promise<ResolvedConductorCommandContext>;
-  authCheck?: typeof hasConductorAuth;
+  authCheck?: (options: Parameters<typeof hasConductorAuth>[0]) => boolean | Promise<boolean>;
   createAgentFactory?: (backend: 'cursor' | 'pi') => ConductorAgentFactory;
   readSettings?: typeof readDoctorConfigSettings;
   resolveWorkerSpawn?: typeof resolveWorkerAcpSpawn;
@@ -76,7 +76,7 @@ export async function runDoctorCommand(
       ? { configPath: options.configPath }
       : {}),
   });
-  if (!authCheck(context.auth)) {
+  if (!await authCheck(context.auth)) {
     throw new Error(NO_AUTH_GUIDANCE);
   }
   if (input.isTTY !== true || promptOutput.isTTY !== true) {

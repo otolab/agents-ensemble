@@ -58,13 +58,16 @@ describe('additional model diagnostics side effects', () => {
     expect(result.judge).toBe('ok');
     expect(result.extraction).toBe('ok');
     expect(result.forbidden).toEqual([]);
-    // The user-root models-store.json is attempted once per resource load
-    // (conductor check and auxiliary check), hence twice. A missing store is
-    // tolerated and must not block diagnosis.
+    // Each static load checks both models.json files twice: the resource
+    // parser reads them, then Pi's schema validator independently reads them.
+    // The validator needs the original files to propagate Pi schema errors.
+    // The store is attempted once per load; missing files remain harmless.
     expect(result.reads.sort()).toEqual([
       join(user, 'settings.json'), join(user, 'models.json'), join(user, 'models-store.json'), join(project, 'settings.json'), join(project, 'models.json'),
       join(user, 'extensions', 'ensemble-model-judge', 'config.json'), join(user, 'models.json'), join(user, 'models-store.json'),
       join(user, 'settings.json'), join(user, 'models.json'), join(project, 'settings.json'), join(project, 'models.json'),
+      join(user, 'models.json'), join(project, 'models.json'),
+      join(user, 'models.json'), join(project, 'models.json'),
     ].sort());
   });
 });

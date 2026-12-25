@@ -45,6 +45,7 @@ import { escapeTerminalControlCharacters } from '../representation/escape-termin
 import { assertPiAuxiliaryCustomLimits, assertPiAuxiliaryPhysicalModel, assertPiAuxiliaryPositiveLimits } from './pi-auxiliary-model.js';
 import { piConductorSessionDir } from './pi-conductor-session-dir.js';
 import { createPiHighMark } from './pi-high-mark.js';
+import { emptyPiModelCost } from './pi-model-cost.js';
 import { mergePiConnectionHeaders } from './pi-connection-headers.js';
 import { findValidatedPiSessionFile } from './pi-conductor-session-file.js';
 import { createPiResumeWorkCopy, type PiResumeWorkCopy } from './pi-resume-work-copy.js';
@@ -254,10 +255,9 @@ export function resolvePiStaticModelInfoFromResources(
     (candidate) => candidate.id === selection.modelId,
   );
   const override = providerConfig?.modelOverrides?.[selection.modelId];
-  const builtInModel = getModel(
-    selection.provider as never,
-    selection.modelId as never,
-  ) as Model<any> | undefined;
+  const builtInModel = resources.models.replacedBuiltinProviders?.includes(selection.provider)
+    ? undefined
+    : getModel(selection.provider as never, selection.modelId as never) as Model<any> | undefined;
   const model = resolvePiModel(
     selection.provider,
     selection.modelId,
@@ -344,10 +344,9 @@ export async function resolvePiModelConfigFromResources(
         env,
       });
 
-  const builtInModel = getModel(
-    selection.provider as never,
-    selection.modelId as never,
-  ) as Model<any> | undefined;
+  const builtInModel = resources.models.replacedBuiltinProviders?.includes(selection.provider)
+    ? undefined
+    : getModel(selection.provider as never, selection.modelId as never) as Model<any> | undefined;
   const model = resolvePiModel(
     selection.provider,
     selection.modelId,
@@ -1899,10 +1898,6 @@ function normalizePiModelCost(cost: Partial<PiModelCost> | undefined) {
   };
 }
 
-function emptyPiModelCost() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-}
-
 function numberValue(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
@@ -2005,7 +2000,7 @@ export function resolvePiModelSelection(
   if (!provider) {
     const candidates = new Set([...getProviders(), ...Object.keys(models.providers)]);
     const matches = [...candidates].flatMap((candidate) => {
-      const builtInModels = getModels(candidate as never) ?? [];
+      const builtInModels = models.replacedBuiltinProviders?.includes(candidate) ? [] : (getModels(candidate as never) ?? []);
       const customModels = models.providers[candidate]?.models ?? [];
       return builtInModels.some((model) => model.id === modelId) ||
         customModels.some((model) => model.id === modelId)

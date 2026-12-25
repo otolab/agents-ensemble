@@ -27,7 +27,8 @@ import {
   type Model,
   type OAuthLoginCallbacks,
 } from '@earendil-works/pi-ai/compat';
-import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type AuthInteraction, type AuthPrompt, type AuthEvent, type ModelsRefreshOptions, type Provider } from '@earendil-works/pi-ai';
+import { radiusProvider } from '@earendil-works/pi-ai/providers/radius';
 import { withPiUserRootLock } from './pi-user-root-lock.js';
 import {
   canonicalPath,
@@ -37,9 +38,10 @@ import {
 } from './conductor-path-safety.js';
 import {
   loadPiResources,
-  mergePiModelLayers,
   normalizePiModelsStore,
   readPiSettingsFile,
+  readPiModelsFile,
+  readPiModelsStoreFile,
   resolvePiResourceRoots,
   stripJsonComments,
   type PiModelDefinition,
@@ -51,6 +53,12 @@ import {
 } from './pi-resource-loader.js';
 import { getPiHeadlessSetting } from './pi-headless-settings.js';
 import { createPiModelResolutionRuntime } from './pi-model-resolution.js';
+import { validatePiHandwrittenSources } from './pi-model-validation.js';
+import { composePiModelLayers } from './pi-model-composition.js';
+import { toPiProviderRegistration } from './pi-model-registration.js';
+import { PiFileModelsStore } from './pi-models-store.js';
+import { createPiStoreOnlyProvider, isPiStoreOnlyProvider } from './pi-store-only-provider.js';
+import { activatePiNativeOverlay, createPiNativeOverlay, removePiNativeOverlay, setPiNativeOverlayApiKey } from './pi-native-overlay.js';
 
 /** Auth and model services for the Pi conductor's user resource layer. */
 export interface PiConductorAuthContext {
@@ -881,6 +889,10 @@ export async function listPiConductorModels(
   // project-over-user auth view before listing models.
   for (const model of context.modelRegistry.getAll()) {
     if (requestedProvider && model.provider !== requestedProvider) continue;
+    const native = context.modelRuntime.getRegisteredNativeProvider(model.provider);
+    if (isPiStoreOnlyProvider(native) && !context.modelRuntime.getAvailableSnapshot().some(
+      (available) => available.provider === model.provider && available.id === model.id,
+    )) continue;
     if (!hasPiProviderAuth(model.provider, context, resources, options.env ?? process.env)) {
       continue;
     }
@@ -958,13 +970,9 @@ export async function resolvePiConductorApiKey(options: {
   // before asking the runtime for the request credential. Project auth keeps
   // its higher precedence over settings and models.
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, { apiKey: settingsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    // models.json command providers are deliberately not registered while a
-    // conductor session is being assembled: ModelRuntime.refresh() checks
-    // provider auth and can execute their command. Register the selected value
-    // only when the request path asks for its credential.
-    options.modelRuntime.registerProvider(options.provider, { apiKey: modelsKey });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
   // ModelRuntime owns the Pi 1.x credential store, OAuth refresh, and locking.
   // Resolve it on every request instead of capturing the key at construction.
@@ -1031,14 +1039,16 @@ export async function preparePiConductorCommandAuthForRequest(options: {
     env,
   );
   if (settingsKey !== undefined && isPiCommandConfigValue(settingsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: settingsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, settingsKey);
   } else if (modelsKey !== undefined && isPiCommandConfigValue(modelsKey)) {
-    options.modelRuntime.registerProvider(options.provider, {
-      apiKey: modelsKey,
-    });
+    registerPiRuntimeCommandIfChanged(options.modelRuntime, options.provider, modelsKey);
   }
+}
+
+function registerPiRuntimeCommandIfChanged(runtime: ModelRuntime, provider: string, apiKey: string): void {
+  if (setPiNativeOverlayApiKey(runtime, provider, apiKey)) return;
+  if (runtime.getRegisteredProviderConfig(provider)?.apiKey === apiKey) return;
+  runtime.registerProvider(provider, { apiKey });
 }
 
 /** Whether resolving this provider's configured Pi credential can run a command. */
@@ -1083,14 +1093,14 @@ export function hasPiProviderAuth(
   return status.configured;
 }
 
-/** Synchronous readiness check used by CLI/e2e guards before async loading. */
-export function hasPiConductorAuth(options: PiConductorAuthOptions): boolean {
+/** Readiness check used by CLI/e2e guards without executing configured commands. */
+export async function hasPiConductorAuth(options: PiConductorAuthOptions): Promise<boolean> {
   const env = options.env ?? process.env;
   const roots = resolvePiResourceRoots(options);
   const userAuth = readPiJsonSync(join(roots.agentDir, 'auth.json'));
   const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json'));
   const settings = readPiSettingsSync(roots);
-  const models = readPiModelsSync(roots);
+  const models = readPiModelsForReadiness(roots);
   const selection = resolvePiConductorSelectionSync(options, settings, models, userAuth);
 
   if (selection.provider) {
@@ -1256,7 +1266,7 @@ function readPiSettingsSync(
   ) as PiSettingsFile;
 }
 
-function readPiModelsSync(
+function readPiModelsForReadiness(
   roots: ReturnType<typeof resolvePiResourceRoots>,
 ): PiModelsFile {
   const asModelsFile = (value: Record<string, any>): PiModelsFile => ({
@@ -1268,11 +1278,11 @@ function readPiModelsSync(
     if (raw !== undefined) store = normalizePiModelsStore(raw);
   } catch { /* a broken store never blocks the synchronous guard */ }
   try {
-    return mergePiModelLayers([
+    return composePiModelLayers([
       store,
       asModelsFile(readPiJsonSync(join(roots.agentDir, 'models.json')) ?? {}),
       asModelsFile(readPiJsonSync(join(roots.projectDir, 'models.json')) ?? {}),
-    ]).models;
+    ]);
   } catch {
     // The synchronous guard must answer boolean even for malformed
     // handwritten models.json; fall back to an empty catalog.
@@ -1921,68 +1931,180 @@ async function createPiModelRuntime(
   resources: PiResources,
   authPath: string,
 ): Promise<ModelRuntime> {
-  // Resolve builtin + store overlay + user models.json through Pi
-  // itself (unified resolution module), then register only the
-  // project layer on top. Project definitions upsert whole
-  // definitions over the user resolution; see pi-model-resolution.ts
-  // for the documented deviation from pure Pi session semantics.
-  let runtime = await createPiModelResolutionRuntime({
+  await validatePiHandwrittenSources([...new Set([join(resources.roots.agentDir, 'models.json'), join(resources.roots.projectDir, 'models.json')])]);
+  const runtime = await createPiModelResolutionRuntime({
     authPath,
+    modelsPath: null,
     agentDir: resources.roots.agentDir,
+    modelsStore: new PiFileModelsStore(join(resources.roots.agentDir, 'models-store.json')),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
-  // Pi's own composition rejects definitions whose api/baseUrl can only
-  // be supplied by another Ensemble layer (e.g. a user-layer model
-  // relying on the project provider's api). Such errors also poison
-  // later registerProvider calls for that provider, because Pi
-  // re-validates the models.json layer first. In that case only, fall
-  // back to registering the already-merged resource view on a
-  // modelsPath-less runtime (the pre-unification path), which supplies
-  // api per model during conversion.
-  const useMergedViewFallback = Boolean(runtime.getError());
-  if (useMergedViewFallback) {
-    await runtime.settleCredentialWrites();
-    runtime = await createPiModelResolutionRuntime({
-      authPath,
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
-      restoreStoredCatalog: false,
-    });
-  }
 
+  // Pi registration starts an unawaited full refresh. During construction,
+  // suppress those re-entrant calls and perform one awaited refresh after all
+  // providers are installed; otherwise a later availability pass can race the
+  // pass we await and leave provisional auth visible on return.
+  const baseRefresh = runtime.refresh.bind(runtime);
+  const bases = new Map<string, Provider>(runtime.getProviders().map(provider => [provider.id, provider]));
+  const registered = new Map<string, string>();
+  let registering = true;
+  runtime.refresh = (refreshOptions) => registering
+    ? Promise.resolve({ aborted: false, errors: new Map() })
+    : baseRefresh(refreshOptions);
   try {
     const env = options.env ?? process.env;
-    const projectModels = resources.roots.projectDir !== resources.roots.agentDir
-      ? resources.modelsLayers[1]?.providers ?? {}
-      : {};
-    // Providers visible only in the ensemble merged view (e.g. present
-    // only in the hand-normalized store) are not produced by Pi
-    // resolution; register those merged definitions as a fallback so
-    // they remain available. Providers Pi resolved are left alone.
-    // On the composition-error fallback above, register the whole
-    // merged view instead (project layer still applied last below).
-    for (const [provider, config] of Object.entries(resources.models.providers)) {
-      if (!useMergedViewFallback && (runtime.getProvider(provider) || provider in projectModels)) continue;
-      registerPiProviderConfig(runtime, provider, config, env);
-    }
-    // On the merged-view fallback the project layer is already merged
-    // into resources.models, so registering it again is unnecessary.
-    if (!useMergedViewFallback) {
-      for (const [provider, config] of Object.entries(projectModels)) {
+    const layers = resources.roots.projectDir === resources.roots.agentDir ? resources.modelsLayers.slice(0, 1) : resources.modelsLayers;
+    const handwritten = composePiModelLayers(layers).providers;
+    const stored = await readPiModelsStoreFile(join(resources.roots.agentDir, 'models-store.json'));
+    for (const provider of new Set([...Object.keys(stored.providers), ...Object.keys(handwritten)])) {
+      const config = handwritten[provider];
+      const raw = config as unknown as Record<string, unknown> | undefined;
+      let native = raw?.oauth === 'radius' && config?.baseUrl
+        ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+        : runtime.getProvider(provider);
+      if (!native && Object.hasOwn(stored.providers, provider) && resources.authLayers.some(layer => Object.hasOwn(layer, provider))) {
+        native = createPiStoreOnlyProvider(provider);
+      }
+      if (native && config) {
+        const overlay = await createPiNativeOverlay(runtime, native, config, env);
+        runtime.registerNativeProvider(overlay);
+        activatePiNativeOverlay(overlay);
+      } else if (native && !runtime.getProvider(provider)) {
+        runtime.registerNativeProvider(native);
+      } else if (config) {
         registerPiProviderConfig(runtime, provider, config, env);
+      }
+      if (runtime.getRegisteredNativeProvider(provider) || runtime.getRegisteredProviderConfig(provider)) {
+        registered.set(provider, JSON.stringify({ config: config ?? null, store: Boolean(native && Object.hasOwn(stored.providers, provider)) }));
+        if (native && !bases.has(provider)) bases.set(provider, native);
       }
     }
 
     await applyPiRuntimeAuthOverrides(runtime, resources, env);
 
+    registering = false;
     await runtime.refresh({ allowNetwork: false });
+    runtime.refresh = installPiComposedRefresh(runtime, baseRefresh, options, resources, authPath, bases, registered);
     return runtime;
   } catch (error) {
-    await runtime.settleCredentialWrites();
+    await runtime.dispose().catch(() => {});
+    runtime.refresh = baseRefresh;
     throw error;
   }
+}
+
+function installPiComposedRefresh(
+  runtime: ModelRuntime,
+  baseRefresh: ModelRuntime['refresh'],
+  options: PiResourceLoaderOptions,
+  resources: PiResources,
+  authPath: string,
+  bases: Map<string, Provider>,
+  registered: Map<string, string>,
+): ModelRuntime['refresh'] {
+  let reentering = false;
+  let registeringProvider: string | undefined;
+  let tail: Promise<unknown> = Promise.resolve();
+  const internalRefreshes = new Set<Promise<unknown>>();
+  const registerProvider = runtime.registerProvider.bind(runtime);
+  const registerNative = runtime.registerNativeProvider.bind(runtime);
+  const unregister = runtime.unregisterProvider.bind(runtime);
+  runtime.registerProvider = (provider, config) => {
+    registeringProvider = provider;
+    try { registerProvider(provider, config); } finally { registeringProvider = undefined; }
+  };
+  runtime.registerNativeProvider = provider => {
+    registeringProvider = provider.id;
+    try { registerNative(provider); } finally { registeringProvider = undefined; }
+  };
+  runtime.unregisterProvider = provider => {
+    registeringProvider = provider;
+    try { unregister(provider); } finally { registeringProvider = undefined; }
+  };
+  const dispose = runtime.dispose.bind(runtime);
+  runtime.dispose = async () => { await dispose(); await Promise.allSettled([...internalRefreshes, tail]); };
+  let compositionError: string | undefined;
+  const baseGetError = runtime.getError.bind(runtime);
+  runtime.getError = () => [baseGetError(), compositionError].filter(Boolean).join('\n\n') || undefined;
+  const refresh: ModelRuntime['refresh'] = (refreshOptions: ModelsRefreshOptions = {}) => {
+    if (reentering) return Promise.resolve({ aborted: false, errors: new Map() });
+    if (registeringProvider) {
+      const internal = baseRefresh({ ...refreshOptions, providers: [registeringProvider] });
+      internalRefreshes.add(internal);
+      void internal.then(() => internalRefreshes.delete(internal), () => internalRefreshes.delete(internal));
+      return internal;
+    }
+    const execute = async () => {
+      if (refreshOptions.signal?.aborted) return { aborted: true, errors: new Map<string, Error>() };
+      const first = await baseRefresh(refreshOptions);
+      if (first.aborted || refreshOptions.signal?.aborted) return { ...first, aborted: true };
+      const errors = new Map(first.errors);
+      try {
+        const roots = resources.roots;
+        const paths = [...new Set([join(roots.agentDir, 'models.json'), join(roots.projectDir, 'models.json')])];
+        await validatePiHandwrittenSources(paths);
+        const layers = await Promise.all(paths.map(readPiModelsFile));
+        const configs = composePiModelLayers(layers).providers;
+        compositionError = undefined;
+        const stored = await readPiModelsStoreFile(join(roots.agentDir, 'models-store.json'));
+        const userAuth = readPiJsonSync(authPath) ?? {};
+        const projectAuth = readPiJsonSync(join(roots.projectDir, 'auth.json')) ?? {};
+        const ids = new Set([...registered.keys(), ...Object.keys(configs), ...Object.keys(stored.providers)]);
+        const changed: string[] = [];
+        for (const provider of ids) {
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          if (refreshOptions.providers && !refreshOptions.providers.includes(provider)) continue;
+          const config = configs[provider];
+          const raw = config as unknown as Record<string, unknown> | undefined;
+          const hasStore = Object.hasOwn(stored.providers, provider);
+          const hasCredential = Object.hasOwn(userAuth, provider) || Object.hasOwn(projectAuth, provider);
+          const builtin = getProviders().includes(provider as never);
+          let native = raw?.oauth === 'radius' && config?.baseUrl
+            ? radiusProvider({ id: provider, name: config.name ?? provider, gateway: config.baseUrl.replace(/\/v1\/?$/u, '') })
+            : builtin ? bases.get(provider) : hasStore && hasCredential ? bases.get(provider) ?? createPiStoreOnlyProvider(provider) : undefined;
+          const key = config || native ? JSON.stringify({ config: config ?? null, store: Boolean(native && hasStore) }) : undefined;
+          if (registered.get(provider) === key) continue;
+          let overlay: Provider | undefined;
+          if (native && config) overlay = await createPiNativeOverlay(runtime, native, config, options.env ?? process.env);
+          if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+          reentering = true;
+          try {
+            if (registered.has(provider)) runtime.unregisterProvider(provider);
+            if (!overlay) removePiNativeOverlay(runtime, provider);
+            if (overlay) { runtime.registerNativeProvider(overlay); activatePiNativeOverlay(overlay); }
+            else if (native && !builtin) runtime.registerNativeProvider(native);
+            else if (config && !native) registerPiProviderConfig(runtime, provider, config, options.env ?? process.env);
+          } finally { reentering = false; }
+          if (key !== undefined) registered.set(provider, key); else registered.delete(provider);
+          if (native && !bases.has(provider)) bases.set(provider, native);
+          changed.push(provider);
+        }
+        if (changed.length) {
+          const targeted = await baseRefresh({ ...refreshOptions, providers: changed });
+          for (const [provider, error] of targeted.errors) errors.set(provider, error);
+          return { aborted: targeted.aborted || Boolean(refreshOptions.signal?.aborted), errors };
+        }
+      } catch (error) {
+        if (refreshOptions.signal?.aborted) return { aborted: true, errors };
+        const failure = error instanceof Error ? error : new Error(String(error));
+        compositionError = failure.message;
+        errors.set('models.json', failure);
+      }
+      return { aborted: false, errors };
+    };
+    const pending = tail.then(execute, execute);
+    tail = pending.catch(() => {});
+    if (!refreshOptions.signal) return pending;
+    const signal = refreshOptions.signal;
+    if (signal.aborted) return Promise.resolve({ aborted: true, errors: new Map() });
+    return new Promise((resolve, reject) => {
+      const abort = () => resolve({ aborted: true, errors: new Map() });
+      signal.addEventListener('abort', abort, { once: true });
+      pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+  };
+  return refresh;
 }
 
 function registerPiProviderConfig(
@@ -1991,16 +2113,8 @@ function registerPiProviderConfig(
   config: PiProviderConfig,
   env: NodeJS.ProcessEnv,
 ): void {
-  const runtimeConfig = toPiRuntimeProviderConfig(config, env);
   const modelApiKey = resolvePiModelsApiKey(config, env);
-  if (modelApiKey !== undefined && isPiCommandConfigValue(modelApiKey)) {
-    // registerProvider() starts a ModelRuntime availability refresh. Keep a
-    // models.json command out of that startup refresh and register it later,
-    // when the selected provider request resolves its auth.
-    runtime.registerProvider(provider, { ...runtimeConfig, apiKey: undefined });
-  } else {
-    runtime.registerProvider(provider, runtimeConfig);
-  }
+  runtime.registerProvider(provider, { ...toPiProviderRegistration(config, []), apiKey: modelApiKey });
 }
 
 /** Apply the same non-command settings and project-auth overrides to either runtime. */
@@ -2029,42 +2143,6 @@ async function applyPiRuntimeAuthOverrides(
       }
     }
   }
-}
-
-function toPiRuntimeProviderConfig(
-  config: PiProviderConfig,
-  env: NodeJS.ProcessEnv,
-): Parameters<ModelRuntime['registerProvider']>[1] {
-  const models = config.models?.map((model) => ({
-    type: 'chat' as const,
-    id: model.id,
-    name: model.name ?? model.id,
-    ...(model.api ?? config.api ? { api: model.api ?? config.api } : {}),
-    ...(model.baseUrl ?? config.baseUrl
-      ? { baseUrl: model.baseUrl ?? config.baseUrl }
-      : {}),
-    input: model.input ?? ['text'],
-    ...(model.inputLimits ? { inputLimits: model.inputLimits } : {}),
-    reasoning: model.reasoning ?? false,
-    ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-    cost: model.cost ?? emptyPiModelCost(),
-    contextWindow: model.contextWindow ?? 128000,
-    maxTokens: model.maxTokens ?? 16384,
-    ...(model.headers ? { headers: model.headers } : {}),
-    ...(config.compat || model.compat ? { compat: { ...(config.compat ?? {}), ...(model.compat ?? {}) } } : {}),
-  }));
-
-  return {
-    ...(config.name ? { name: config.name } : {}),
-    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-    ...(config.apiKey
-      ? { apiKey: expandEnvReference(config.apiKey, env) ?? undefined }
-      : {}),
-    ...(config.api ? { api: config.api as any } : {}),
-    ...(config.headers ? { headers: config.headers } : {}),
-    ...(config.authHeader !== undefined ? { authHeader: config.authHeader } : {}),
-    ...(models ? { models } : {}),
-  } as Parameters<ModelRuntime['registerProvider']>[1];
 }
 
 async function writePiApiKey(
@@ -2434,17 +2512,6 @@ function knownPiModelsSync(
     }
   }
   return result;
-}
-
-/**
- * Zero cost used only at the `registerProvider` boundary for merged-view
- * fallback/project definitions without `cost`. Pi's own composition
- * zero-fills handwritten definitions the same way, so this does not
- * create a new conflation; cost *estimation* paths go through
- * pi-model-resolution.ts, which keeps missing cost distinct from 0 USD.
- */
-function emptyPiModelCost(): NonNullable<PiModelDefinition['cost']> {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
 function normalizeProvider(value: unknown): string | undefined {

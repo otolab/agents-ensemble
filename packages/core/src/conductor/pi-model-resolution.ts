@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore, type CredentialStore } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type CredentialStore, type ModelsStore } from '@earendil-works/pi-ai';
 import type { ModelTokenRates } from '../usage/types.js';
 
 /**
@@ -29,21 +29,10 @@ import type { ModelTokenRates } from '../usage/types.js';
  *   "missing" from "free" have to check before Pi composition or use
  *   {@link extractPiModelCostRates} semantics documented there.
  *
- * Ensemble-specific deviation, kept deliberately: the conductor's
- * project-layer `models.json` is registered on top of the Pi-resolved
- * runtime via `registerProvider` (performed by the caller, see
- * `createPiModelRuntime`). Project definitions therefore upsert whole
- * definitions over the user resolution, and project `modelOverrides`
- * apply after user-layer overrides, so the project layer wins tier
- * crossings. Pi session runtimes do not have this layer; it exists
- * because Ensemble merges user and project resources for the conductor.
- *
- * One deliberate fallback lives in the caller, not here: when Pi's
- * composition of the user `models.json` fails outright (e.g. a
- * definition whose `api`/`baseUrl` only another Ensemble layer
- * supplies), `createPiModelRuntime` discards this resolution and
- * registers the legacy merged resource view instead, preserving the
- * pre-unification behavior for those definitions.
+ * The conductor combines its user and project handwritten layers before
+ * registration. Providers with a native catalog use a native overlay;
+ * handwritten-only providers use Pi extension registration. Store models
+ * remain native so their headers retain Pi's literal semantics.
  *
  * The saved-history aggregation (`session-usage-history.ts`) is
  * intentionally not routed through this module: recorded runs do not
@@ -57,6 +46,8 @@ export interface PiModelResolutionOptions {
   modelsPath?: string | null;
   /** Explicit models-store.json path. */
   modelsStorePath?: string;
+  /** Inject a store adapter instead of having Pi open a file-backed store. */
+  modelsStore?: ModelsStore;
   /** Credential store. Defaults to in-memory when no `authPath` is given, so resolution never reads auth. */
   credentials?: CredentialStore;
   /** File credential store location; only meaningful without explicit `credentials`. */
@@ -91,7 +82,7 @@ export async function createPiModelResolutionRuntime(
     ...(options.credentials ? { credentials: options.credentials } : options.authPath ? {} : { credentials: new InMemoryCredentialStore() }),
     ...(options.authPath ? { authPath: options.authPath } : {}),
     ...(modelsPath !== undefined ? { modelsPath } : {}),
-    ...(modelsStorePath ? { modelsStorePath } : {}),
+    ...(options.modelsStore ? { modelsStore: options.modelsStore } : modelsStorePath ? { modelsStorePath } : {}),
     allowModelNetwork: options.allowModelNetwork ?? false,
     refreshOnCreate: options.refreshOnCreate ?? false,
   });

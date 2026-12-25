@@ -176,7 +176,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.userAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.userAuthPath)]);
     expect(JSON.parse(await readFile(fixture.userAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
@@ -693,7 +693,7 @@ describe('Pi conductor authentication', () => {
     ).resolves.toMatchObject({ method: 'oauth', authPath: fixture.userAuthPath });
 
     expect(oauthLogin).toHaveBeenCalledOnce();
-    expect(runtimeAuthPaths).toEqual([await realpath(fixture.externalAuthPath)]);
+    expect(runtimeAuthPaths.filter(Boolean)).toEqual([await realpath(fixture.externalAuthPath)]);
     expect(JSON.parse(await readFile(fixture.externalAuthPath, 'utf8'))).toMatchObject({
       openai: { type: 'oauth', access: 'new-access', refresh: 'new-refresh', expires: 123 },
     });
@@ -1561,7 +1561,7 @@ describe('Pi conductor authentication', () => {
     ).rejects.toThrow(/project .*OAuth.*ensemble auth login --provider anthropic/i);
 
     expect(
-      hasPiConductorAuth({
+      await hasPiConductorAuth({
         cwd,
         pi: { agentDir, projectDir },
         provider: 'anthropic',
@@ -1636,13 +1636,13 @@ describe('Pi conductor authentication', () => {
     );
 
     const options = { cwd, pi: { agentDir, projectDir } };
-    expect(hasPiConductorAuth(options)).toBe(false);
+    expect(await hasPiConductorAuth(options)).toBe(false);
 
     await writeFile(
       join(agentDir, 'auth.json'),
       JSON.stringify({ anthropic: { type: 'api_key', key: 'anthropic-key' } }),
     );
-    expect(hasPiConductorAuth(options)).toBe(true);
+    expect(await hasPiConductorAuth(options)).toBe(true);
 
     await writeFile(
       join(projectDir, 'settings.json'),
@@ -1652,10 +1652,10 @@ describe('Pi conductor authentication', () => {
       join(agentDir, 'auth.json'),
       JSON.stringify({ openai: { type: 'api_key', key: 'openai-key' } }),
     );
-    expect(hasPiConductorAuth(options)).toBe(true);
+    expect(await hasPiConductorAuth(options)).toBe(true);
   });
 
-  it('answers boolean from the synchronous guard even when handwritten models.json is malformed', async () => {
+  it('answers boolean from the asynchronous guard even when handwritten models.json is malformed', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auth-project-'));
     const agentDir = await mkdtemp(join(tmpdir(), 'pi-auth-user-'));
     const projectDir = join(cwd, '.ensemble', 'pi');
@@ -1671,9 +1671,7 @@ describe('Pi conductor authentication', () => {
       JSON.stringify({ providers: { anthropic: { baseUrl: 42, models: [{ name: 'no-id' }] } } }),
     );
     const options = { cwd, pi: { agentDir, projectDir } };
-    expect(() => hasPiConductorAuth(options)).not.toThrow();
-    expect(typeof hasPiConductorAuth(options)).toBe('boolean');
-    expect(hasPiConductorAuth(options)).toBe(false);
+    await expect(hasPiConductorAuth(options)).resolves.toBe(false);
   });
 
   it('lists authenticated custom project models and gives a Pi-specific empty hint', async () => {
@@ -1728,7 +1726,7 @@ describe('Pi conductor authentication', () => {
       JSON.stringify({ anthropic: { type: 'api_key', key: 'project-key' } }),
     );
     expect(
-      hasPiConductorAuth({
+      await hasPiConductorAuth({
         cwd,
         pi: { agentDir, projectDir },
         provider: 'anthropic',
@@ -1796,7 +1794,7 @@ describe('Pi conductor authentication', () => {
         env: {},
       }),
     ).resolves.toBe('command-key');
-    expect(hasPiConductorAuth({ ...options, provider: 'fixture' })).toBe(true);
+    expect(await hasPiConductorAuth({ ...options, provider: 'fixture' })).toBe(true);
     expect(
       hasPiProviderAuth('fixture', context, resources, {}),
     ).toBe(true);
@@ -1812,7 +1810,7 @@ describe('Pi conductor authentication', () => {
     expect(modelsStatus.providers).toEqual([
       expect.objectContaining({
         provider: 'fixture',
-        source: 'models_json_key',
+        source: 'models_json_command',
         mode: 'command',
         scope: 'project',
         configurationPath: join(projectDir, 'models.json'),

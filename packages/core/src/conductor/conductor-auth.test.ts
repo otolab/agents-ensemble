@@ -260,7 +260,7 @@ describe('hasConductorAuth', () => {
       backend: 'pi' as const,
       pi: { cwd, pi: { agentDir, projectDir } },
     };
-    expect(hasConductorAuth(options)).toBe(false);
+    expect(await hasConductorAuth(options)).toBe(false);
 
     await writeFile(
       join(agentDir, 'auth.json'),
@@ -269,7 +269,7 @@ describe('hasConductorAuth', () => {
         openai: { type: 'api_key', key: 'openai-key' },
       }),
     );
-    expect(hasConductorAuth(options)).toBe(true);
+    expect(await hasConductorAuth(options)).toBe(true);
 
     await writeFile(
       join(projectDir, 'settings.json'),
@@ -279,7 +279,7 @@ describe('hasConductorAuth', () => {
       join(agentDir, 'auth.json'),
       JSON.stringify({ openai: { type: 'api_key', key: 'openai-key' } }),
     );
-    expect(hasConductorAuth(options)).toBe(true);
+    expect(await hasConductorAuth(options)).toBe(true);
   });
 });
 

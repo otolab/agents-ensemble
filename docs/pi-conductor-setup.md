@@ -96,13 +96,13 @@ conductor:
 
 Pi conductor は各 root の `settings.json`、`auth.json`、`models.json`、`extensions/`、`skills/`、`prompts/`、`themes/` を user → project の順で読みます。project の設定が同じ provider/resource を上書きします。headless conductor の対応範囲は [config.md の Pi resource root](config.md#pi-resource-root) を参照してください。
 
-モデル定義については、読み込みの層がもう一段下にあります。user root に置かれた Pi の自動生成キャッシュ `models-store.json`（`models` 配列を持つエントリだけをproviderとして取り込み、`checkedAt` / `etag` / `lastModified` のようなキャッシュキーは取り込みません）を最下層に、その上にuser の `models.json`、さらに上にproject の `models.json` を重ね、毎回メモリ上でマージします。どちらかのファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。store は通常の Pi refresh（`models sync` を含む）で自動更新され得ます。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。setup での command 登録時と provider 候補表示時も command は実行されません。
+モデル定義については、読み込みの層がもう一段下にあります。user root の自動生成キャッシュ `models-store.json` を最下層に、user、project の `models.json` の順に重ねます。組み込み provider のキャッシュは Pi と同様に `lastModified` が組み込み catalog より新しい場合に採用し、OpenRouter の非空 personalized catalog は組み込み一覧を置き換えます。合成結果をファイルへ書き戻すことはありません。通常の conductor 読み込みは store を更新せず、ファイルが無い、または壊れている場合も止まりません。store は通常の Pi refresh（`models sync` を含む）で自動更新され得ます。setup は未作成時だけ offline で空 store を作り、破損や生成失敗を通知します。初期化は空の in-memory credential を使い、network や保存済み command / OAuth 更新を行いませんが、Pi が process の認証用環境変数を内部参照する場合があります。setup での command 登録時と provider 候補表示時も command は実行されません。
 
-同じ provider・モデルIDが複数層にある場合は項目単位でマージします。上の層に書かれた項目だけが上書きされ、書かれていない項目は下の層から引き継がれます。ある層にだけあるモデルも残るため、実効カタログは各層の和集合です。store側のモデルを手書きで消す（非表示にする）手段はありません。以前の設定では、project の `models` 配列があるとuser側のモデル一覧が丸ごと隠れていましたが、この挙動は変わります。一覧を絞りたい場合は、上の層でモデルを消すのではなく、使わないモデルを選ばない設定にしてください。
+同じ provider・モデル ID が複数層にある場合、上位の手書き定義が下位の定義全体を置き換えます。省略した項目は引き継がれません。別 ID のモデルは残ります。手書き層で store のモデルを消すことはできません。
 
-provider設定（`baseUrl`、`api`、認証、`headers`、`compat` など接続先の意図）もモデル定義とは分けたまま、手書き側が優先されます。provider設定はprovider設定同士で、モデル定義はモデル同士でマージします。storeにはproviderレベルの接続設定や認証情報が含まれていないため、storeから認証情報が作られることはありません。手書き側のprovider設定は `modelOverrides` とあわせて、同一モデルの項目を上書きするために使えます。`modelOverrides` は従来、検証まではされていても実行時には反映されませんでしたが、現在はマージ済みモデルへ項目単位で適用されます。存在しないモデルへのoverrideは無視されます。
+provider設定（`baseUrl`、`api`、認証、`headers`、`compat` など接続先の意図）はモデル定義とは分けたまま、手書き側が優先されます。storeにはproviderレベルの接続設定や認証情報が含まれていないため、storeから認証情報が作られることはありません。手書き側のprovider設定は `modelOverrides` とあわせて、同一モデルの項目を上書きするために使えます。`modelOverrides` は従来、検証まではされていても実行時には反映されませんでしたが、現在はマージ済みモデルへ項目単位で適用されます。存在しないモデルへのoverrideは無視されます。
 
-上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。
+上位層が下位層の項目を上書きしたときは、どのproviderのどのモデルのどの項目かを警告として知らせます。警告に項目の値は含まれません。doctor は Pi の schema に不適合な `models.json`（上限に 0 や文字列がある場合など）をモデル選択前の `invalid_resource` として報告します。schema を通過しても用途に必要な正の整数を満たさない上限は `invalid_limits` として区別します。
 
 ### Skills（Pi 標準）
 
@@ -252,6 +252,10 @@ Pi 1.11.0 の `AuthStatus.source?` は `stored` / `runtime` / `environment` / `f
 request の解決順は status lookup と同じではありません。非 command の `settings.json.apiKeys[provider]` は runtime override として登録され、値が非空なら user `auth.json` より先に request で使われます。一方、scalar `settings.json.apiKey` の通常 key は runtime override ではなく、Pi が key を返さなかった場合の Ensemble fallback です。scalar `apiKey` が `!command` なら request 時に provider 設定へ登録されます。status は command を実行せず、既知の設定場所を示します。user `auth.json` や有効な非空 runtime override があれば、command が実効 source ではないことも `command-effective=false` で分かります。`configured=true` は request 成功の保証ではありません。
 
 `models list` は Pi の `ModelRegistry` と解決済み resource を使い、認証済み provider の model だけを表示します。対象 provider を `--provider` で絞れます。認証済み model が無い場合は Pi 向けの login / auth file / 環境変数の案内を含むエラーになります。
+
+モデル定義は組み込み catalog、user `models-store.json`、user と project の `models.json` の順に重なります。同じ provider / model ID の手書き定義は後の層で**定義全体**を置き換え、省略したフィールドを前の定義から引き継ぎません。`modelOverrides` はその後に適用します。store だけに存在する custom provider は保存 credential entry がある場合に限り runtime に登録され、Pi の availability check で認証できない場合は `models list` に表示されません。任意の custom provider ID から環境変数名は自動生成されません。store の model header は literal のままで、手書き header の環境変数や command は Pi の request 解決時に扱います。
+
+readiness guard と provider 設定の `apiKey: "!command"` は readiness 判定時に command を実行しません。一方、`auth.json` に保存された credential の `!command` は Pi 標準の availability refresh で実行され、Pi が結果を cache します。失敗または空出力の credential は利用可能な model として表示されません。
 
 `models show [model]` は Pi がローカルの組み込み情報と user → project の `models.json` から解決する provider、model ID、name、`contextWindow`、`maxTokens` を表示します。`--json` は同じ情報を機械処理しやすい形で出力します。model を省略したときは `CONDUCTOR_MODEL_ID` → merged config の `conductor.model` → Pi settings の `defaultModel` / `model` / `modelId` の順で選びます。`default` / `auto` は Pi settings の選択に委ねます。provider は `provider/model`、`--provider`、Pi settings の `defaultProvider`、model ID に一致する provider が一つだけある場合の順で解決します。同じ ID が複数 provider にあるときは推測せず、`provider/model` または `--provider` を指定してください。`provider/model` と異なる `--provider` を同時に指定するとエラーになります。
 

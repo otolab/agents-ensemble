@@ -21,10 +21,10 @@ function restoreEnvironment(): void {
 }
 
 /** Set HOME and clear the inherited product root before importing test files. */
-function prepareIsolatedHome(): void {
+async function prepareIsolatedHome(): Promise<void> {
   const skipRequested = Boolean(process.env[SKIP_REASON_ENV]);
   const originalAuthPath = skipRequested ? undefined : getDefaultSdkAuthPath();
-  const hasAuth = !skipRequested && hasConductorAuth();
+  const hasAuth = !skipRequested && await hasConductorAuth();
   try {
     const home = mkdtempSync(join(inject('integrationTempRoot'), 'home-'));
     process.env.HOME = home;
@@ -60,7 +60,7 @@ function prepareIsolatedHome(): void {
   }
 }
 
-prepareIsolatedHome();
+await prepareIsolatedHome();
 
 /** A reason for skipping tests that require the real Cursor SDK, if any. */
 export const cursorSdkIntegrationSkipReason = process.env[SKIP_REASON_ENV];
