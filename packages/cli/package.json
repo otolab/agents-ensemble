@@ -55,6 +55,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "pnpm": ">=10.12.1"
   }
 }

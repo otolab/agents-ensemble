@@ -1072,13 +1072,17 @@ const doctor = program
 const doctorCheck = doctor
   .command('check')
   .description(
-    'Check local conductor, worker, and config prerequisites without changing settings',
+    'Check local conductor, worker, and config prerequisites without writing settings or creating files. Executes configured Pi !command credential references (agentDir and projectDir) to verify they respond (values are never shown); no LLM calls. Pass --no-exec to skip command execution',
   )
   .argument(
     '[request...]',
     'Natural-language request; Pi only (one turn); Cursor is unsupported (exit 2)',
   )
   .option('--json', 'Output the structured diagnostic report as JSON')
+  .option(
+    '--no-exec',
+    'Skip executing configured !command credential references (command execution check becomes skipped)',
+  )
   .option(
     '--repo-root <path>',
     'Repository root used to resolve project configuration',
@@ -1091,7 +1095,7 @@ const doctorCheck = doctor
   .action(
     async (
       request: string[],
-      options: { json?: boolean; repoRoot: string; config?: string },
+      options: { json?: boolean; repoRoot: string; config?: string; exec?: boolean },
       command: Command,
     ) => {
       try {
@@ -1112,6 +1116,7 @@ const doctorCheck = doctor
           json: options.json,
           repoRoot: resolve(repoRoot),
           configPath,
+          noExec: options.exec === false,
         });
         process.exitCode = report.exitCode;
       } catch {

@@ -98,6 +98,29 @@ function createFakeAgent(result = 'no_matching_diagnosis') {
 }
 
 describe('runDoctorCheckCommand', () => {
+  it('config.warnings に core から渡された構造化警告の分類を載せる', async () => {
+    const output = createOutput();
+    const context = createContext();
+    context.configWarnings = [
+      { kind: 'invalid_auto_review', message: 'x' },
+      { kind: 'project_auto_review_ignored', message: 'y' },
+    ];
+    const report = await runDoctorCheckCommand({
+      repoRoot: '/tmp/doctor-check-repo',
+      json: true,
+      stdout: output.stdout,
+      resolveContext: vi.fn(async () => context),
+      authCheck: vi.fn(() => true),
+      readSettings: vi.fn(async () => snapshot),
+      resolveWorkerSpawn: vi.fn(() => createFakeSpawn()),
+      validateWorkerSpawn: vi.fn(),
+      createJudgeRuntime: (async () => { throw new Error('no runtime in test'); }) as never,
+    });
+    const warnings = report.checks.find((c) => c.id === 'config.warnings');
+    expect(warnings?.status).toBe('ok');
+    expect(warnings?.details).toMatchObject({ total: 2, counts: { invalid_auto_review: 1, project_auto_review_ignored: 1 } });
+  });
+
   it('emits a deterministic JSON report without creating or prompting an agent when no request is given', async () => {
     const output = createOutput();
     const agentFactory = {
@@ -140,6 +163,11 @@ describe('runDoctorCheckCommand', () => {
       'conductor.extractionModel',
       'conductor.compactionModel',
       'worker.modelJudge',
+      'config.warnings',
+      'config.agentDir',
+      'environment.prerequisites',
+      'credentials.cachedAuth',
+      'credentials.commandExec',
     ]);
     expect(JSON.parse(output.text())).toEqual(report);
     expect(resolveFactory).not.toHaveBeenCalled();

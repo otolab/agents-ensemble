@@ -17,6 +17,18 @@ import type {
 
 export const ENSEMBLE_CONFIG_FILE = 'config.yaml';
 
+export type EnsembleConfigWarningKind =
+  | 'project_config_skipped'
+  | 'project_auto_review_ignored'
+  | 'project_config_loaded'
+  | 'invalid_auto_review';
+
+export interface EnsembleConfigWarning {
+  kind: EnsembleConfigWarningKind;
+  /** 既存の writeStderr 経路と同一の文言。分類は kind を正本とし、文字列パースは不要。 */
+  message: string;
+}
+
 export interface LoadEnsembleConfigOptions {
   /** テスト用。既定は `~/.ensemble`。 */
   userEnsembleRoot?: string;
@@ -24,6 +36,8 @@ export interface LoadEnsembleConfigOptions {
   configPath?: string;
   /** project config の解決状況を出力する。既定は stderr。 */
   writeStderr?: (message: string) => void;
+  /** writeStderr と併用できる構造化警告。既定の stderr 出力は変わらない。 */
+  onWarning?: (warning: EnsembleConfigWarning) => void;
 }
 
 function userConfigPath(options: LoadEnsembleConfigOptions): string {
@@ -128,6 +142,10 @@ export async function loadEnsembleConfig(
   const writeStderr =
     options.writeStderr ??
     ((message: string) => void process.stderr.write(`${message}\n`));
+  const warn = (kind: EnsembleConfigWarningKind, message: string) => {
+    options.onWarning?.({ kind, message });
+    writeStderr(message);
+  };
   let merged: MergedConfig = structuredClone(DEFAULT_ENSEMBLE_CONFIG);
 
   const explicitPath =
@@ -149,7 +167,7 @@ export async function loadEnsembleConfig(
 
   const projectPath = projectConfigPath(repoRoot);
   if (!merged.config.loadProjectConfig) {
-    writeStderr('ensemble: project config をスキップしました（user 設定）');
+    warn('project_config_skipped', 'ensemble: project config をスキップしました（user 設定）');
   } else {
     const projectRaw = await readConfigYaml(projectPath);
     if (projectRaw !== undefined) {
@@ -158,7 +176,7 @@ export async function loadEnsembleConfig(
       // 同名キーは設定全体へも merge せず、user / default の値を保つ。
       delete projectLayer.config;
       if (projectLayer.acp?.pi?.autoReview !== undefined) {
-        writeStderr('ensemble: project config の acp.pi.autoReview は無視されます（user層固定）。');
+        warn('project_auto_review_ignored', 'ensemble: project config の acp.pi.autoReview は無視されます（user層固定）。');
       }
       merged = mergeConfigLayer(merged, projectLayer);
       if (userAutoReview !== undefined) {
@@ -167,7 +185,7 @@ export async function loadEnsembleConfig(
         const { autoReview: _ignored, ...rest } = merged.acp.pi;
         merged.acp.pi = Object.keys(rest).length > 0 ? rest : undefined;
       }
-      writeStderr(`ensemble: project config を読み込みました: ${projectPath}`);
+      warn('project_config_loaded', `ensemble: project config を読み込みました: ${projectPath}`);
     }
   }
 
@@ -178,7 +196,7 @@ export async function loadEnsembleConfig(
   }
   const resolved = merged as EnsembleConfig;
   if (resolved.acp.pi?.autoReview !== undefined && !isValidAutoReview(resolved.acp.pi.autoReview)) {
-    writeStderr('ensemble: acp.pi.autoReview の設定が不正なため、model judge は defer されます（provider/model/timeoutMs/maxTokens/reasoning を確認してください）。');
+    warn('invalid_auto_review', 'ensemble: acp.pi.autoReview の設定が不正なため、model judge は defer されます（provider/model/timeoutMs/maxTokens/reasoning を確認してください）。');
   }
   // The default BYO runtime is represented by omission so pre-existing
   // resolved-config digests remain stable. Keep explicit BYO values through
