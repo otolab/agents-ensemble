@@ -229,7 +229,11 @@ ensemble models show <provider>/<model-id>
 ensemble models show <model-id> --provider <provider-id> --json
 ```
 
-`auth status` は Pi の auth file の場所、provider ごとの configured 状態、credential の source を表示します。auth entry の型が分かる場合は `mode` も表示し、user `auth.json` の保存 API key は `mode=api_key; source=stored` となります。`settings.json.apiKeys[provider]` の command は `source=settings_json; mode=command` と scope / config path を表示します。別 source に隠れている場合も設定場所と `command-effective=false` を確認できます。`api_key_stored` は認証 taxonomy の識別子で、status の `mode` には使いません。既存 `source` は出所を示す値として維持します。API key、token、環境変数値、command 本文は表示しません。
+Pi の `auth status` は、指定がなければ credential、registry のモデル、`models.json`、settings の `apiKeys` に現れる provider と選択中 provider を一覧します。`--provider` 指定時はその provider のみを表示します。設定済みを先に、各グループ内は provider 名順に並べます。各行の `configured` は認証情報またはその参照が設定されていることを、`model-definition=present/absent` はローカル registry にモデル定義があるかをそれぞれ示します。両者は独立しており、モデル定義がないこと自体は警告ではありません。
+
+認証受付の有効性や provider への到達性は確認しません。終了コード 0 は表示が成功したことを示し、認証成功を意味しません。status は command を実行せず、認証受付のための network 確認を追加しません。Cursor backend は Pi の一覧ではなく、従来どおり SDK のログイン状態と環境変数の set/unset を表示します（SDK 内部の通信は未確認です）。
+
+Pi の表示には auth file の場所と、見つかった設定の source も含まれます。auth entry の型が分かる場合は `mode` も表示し、user `auth.json` の保存 API key は `mode=api_key; source=stored` となります。`settings.json.apiKeys[provider]` の command は `source=settings_json; mode=command` と scope / config path を表示します。別 source に隠れている場合も設定場所と `command-effective=false` を確認できます。`api_key_stored` は認証 taxonomy の識別子で、status の `mode` には使いません。既存 `source` は出所を示す値として維持します。API key、token、環境変数値、command 本文は表示しません。
 
 Pi 1.11.0 の `AuthStatus.source?` は `stored` / `runtime` / `environment` / `fallback` / `models_json_key` / `models_json_command` の union です（[型定義](https://github.com/earendil-works/pi/blob/v1.11.0/packages/coding-agent/src/core/provider-composer.ts)）。Pi 1.11.0 では保存済み `!command` が解決できない場合も `source: stored` を保ちつつ `configured: false` と報告します。status は保存 entry の存在と、利用可能な credential の有無を分けて示します（[Pi 1.11.0 release notes](https://github.com/earendil-works/pi/releases/tag/v1.11.0)）。一方、Ensemble の公開 `PiProviderAuthStatus.source?` は `string` のままで、Pi SDK にない `project_oauth_unsupported` / `project_stored` / `settings_json` などの値も返します（[Ensemble の型定義](../packages/core/src/conductor/conductor-pi-auth.ts#L56-L71)）。次の表は両方の source をまとめたものです。
 

@@ -64,14 +64,15 @@ describe('conductor auth CLI wiring', () => {
     expect(status).toMatchObject({
       backend: 'pi',
       authPath: join(agentDir, 'auth.json'),
-      providers: [
+      providers: expect.arrayContaining([
         expect.objectContaining({
           provider: 'local',
           configured: true,
           source: 'stored',
           mode: 'api_key',
+          modelDefinitionPresent: false,
         }),
-      ],
+      ]),
     });
     expect(JSON.stringify(status)).not.toContain('cli-secret');
 
