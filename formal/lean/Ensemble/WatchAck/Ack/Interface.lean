@@ -16,7 +16,7 @@ inductive Input where
 inductive Effect where
   | none | acknowledge | wait
   deriving DecidableEq, BEq, Repr
-/-- 上部が受け付ける入力。 -/
+/-- 上層が受け付ける入力。 -/
 def Accepts : Phase → Input → Prop
   | .idle, .start | .attempting, .succeeded | .attempting, .failed
   | .waiting, .waited | .waiting, .stop => True

@@ -348,7 +348,7 @@ def ControlMatchesAt (i : Interface)
     (situation : i.Situation) (control : i.Control) : Prop :=
   meaning (i.intentValue (i.controlOrigin control).1) situation (i.controlOrigin control).2
 
-/-- 意図適合まで含む独立上部の保証。旧保証は強化前の材料として包含する。
+/-- 意図適合まで含む独立上層の保証。旧保証は強化前の材料として包含する。
 meaning/evaluation は充足判定前に固定し、適合する状況の事後存在量化をしない。
 評価状況は元意図と解釈規則に従って対応づけ、発行対象の正当化のため選び直さない。
 固定関数であることだけでこの忠実対応を証明したとはしない。 -/
@@ -360,7 +360,7 @@ structure IntentGuarantees (i : Interface)
   controlMatches : ∀ {s t control}, i.step s (.controlIssued control) t →
     ControlMatchesAt i meaning (evaluation s (i.controlOrigin control).1) control
 
-/-- 意図適合を含む上部の充足入口。旧 Satisfies からの逆向きや Queue の充足は与えない。
+/-- 意図適合を含む上層の充足入口。旧 Satisfies からの逆向きや Queue の充足は与えない。
 meaning/evaluation の忠実対応・非空の機能例は、任意述語の名付けだけで代替しない。 -/
 def IntentSatisfies (i : Interface)
     (meaning : i.TargetIntent → i.Situation → i.Send → Prop)

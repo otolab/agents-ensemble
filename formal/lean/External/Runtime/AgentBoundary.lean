@@ -32,7 +32,7 @@ def UseConditions.hold (u : UseConditions) : Bool :=
   u.serialCalls && u.noPromptInListener && u.noConcurrentInjection &&
     u.noBranchChange && u.knownExtensions && u.exclusiveWriter
 
-/-- 一つの prompt の上部 view。ID は観測側の ghost で Pi が返す ID ではない。
+/-- 一つの prompt の上層 view。ID は観測側の ghost で Pi が返す ID ではない。
 abort はこの call への外部相関根拠がある abort の Promise 観測で、停止等を意味しない。
 idle は最後の既知の prompt / abort 呼出し・決着・agentStart より後の観測値であり、
 未観測の変化や現在時刻での状態を保証しない。settledForCall も別途相関した観測である。
@@ -149,7 +149,7 @@ def Settled (p : PromiseState) : Prop := p = .resolved ∨ p = .rejected
 
 def Preserves (before after : List Nat) : Prop := ∃ suffix, after = before ++ suffix
 
-/-- 今回の入力と最終応答は順序付きで追加される。中間・前置・後置は自由。 -/
+/-- 今回の入力と最終応答は順序付きで追加される。最上部中層・前置・後置は自由。 -/
 def AddsPrompt (p : PromptAttempt) (response : Nat) : Prop :=
   ∃ leading middle suffix,
     p.atSettlement = p.before ++ leading ++ [p.input] ++ middle ++ [response] ++ suffix

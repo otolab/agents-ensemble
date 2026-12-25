@@ -1,4 +1,4 @@
-/-! # Issue session の停止から再開までの上部条件
+/-! # Issue session の停止から再開までの上層条件
 
 対象は harness の process crash と再起動。通常 teardown、電源断、operator-agent または
 worker 単独の再起動契約は別に扱う。旧 child / 外部 provider の生死は harness と独立であり、

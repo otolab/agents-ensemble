@@ -43,7 +43,7 @@
 
 - [#1339 の部分契約](../../Ensemble/Communication/Control.lean): `messageAccepted` / `messageAccepted` の事実が受付確認 A、`EvidenceSound` / `TransportAssumption` が通信根拠 B、`acceptanceKnowledge` が知識の読取りに対応する。通常投入の配送意図・session 対象をこちらで区別するが、拒否・エラーから未受付を導く C は未採用。再接続だけで過去の知識と整合条件を狭めない点も同じ。直接の Lean bridge や両モデルの一般的な詳細化は未証明。
 - [#1330](https://github.com/otolab/agents-ensemble/issues/1330) の conversation-oriented `OperatorAgent/AgentModule/PresentationInterface.lean`（調査時点の `5f348fef`）は、会話発言や inbound を利用側に提示する対応先。こちらの `Message` / `MessageFact` は対象 session、成功発言、inbound、bootstrap の範囲を意味上保持する。#1330 の Flow 完成に依存せず、両側の型や実行関係の接続・一致は未証明。
-- 既存の `OperatorAgent/Core/Wiring.lean` への親配線、watch と外部 Ensemble の実接続、下部・中間層との照合、UDS transport の相関、実装の各失敗経路や保存の実物適合は未実施。今回の有限例はそれらの証拠ではない。運用上の retry 判断もこの契約の保証には含めない。
+- 既存の `OperatorAgent/Core/Wiring.lean` への親配線、watch と外部 Ensemble の実接続、下層・中層層との照合、UDS transport の相関、実装の各失敗経路や保存の実物適合は未実施。今回の有限例はそれらの証拠ではない。運用上の retry 判断もこの契約の保証には含めない。
 
 ## 検証
 

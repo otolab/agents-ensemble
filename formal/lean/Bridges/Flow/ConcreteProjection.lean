@@ -2,15 +2,15 @@ import Ensemble.Flow.Progress
 
 /-! # 具体実行から Flow への汎用射影
 
-任意の具体状態・遷移と Flow 観測を用いた枠組み。コード対応下部を Model の値として
-与えて利用できるが、特定下部の置換証明ではない。逆向きに連続した具体実行を
+任意の具体状態・遷移と Flow 観測を用いた枠組み。コード対応下層を Model の値として
+与えて利用できるが、特定下層の置換証明ではない。逆向きに連続した具体実行を
 持ち上げる保証もない。一般 Flow 進行性質は別。公開名と旧 module の互換性、
 移設の経緯は [配置表](../PLACEMENT.md) に記す。
 -/
 
 /-! # 具体状態を保持する実行と抽象仕様への射影
 
-抽象状態が同じでも具体状態が異なる場合がある。有限実行は具体的な中間状態を
+抽象状態が同じでも具体状態が異なる場合がある。有限実行は具体的な中層状態を
 保持し、射影した遷移を逆向きにつないで具体実行とみなさない。
 -/
 namespace Bridges.ConcreteTrace
@@ -23,7 +23,7 @@ structure Model (σ : Type) where
   observe : σ → State
   step : σ → Event → List Observation → σ → Prop
 
-/-- 中間状態を具体状態のままつないだ有限実行。 -/
+/-- 中層状態を具体状態のままつないだ有限実行。 -/
 inductive Run {σ : Type} (model : Model σ) : σ → List (Event × List Observation) → σ → Prop where
   | nil (s : σ) : Run model s [] s
   | cons {s t u : σ} {e : Event} {o : List Observation} {rest : List (Event × List Observation)} :

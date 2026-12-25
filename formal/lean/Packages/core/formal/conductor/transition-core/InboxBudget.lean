@@ -248,7 +248,7 @@ inductive RestoreKind where
   | unknown | size
   deriving Repr, BEq, DecidableEq
 
-/-- restore 入力の値。gate や status は入力の count / kind から下部で決める。 -/
+/-- restore 入力の値。gate や status は入力の count / kind から下層で決める。 -/
 structure Restored (Id : Type := Nat) where
   id : Id
   items : List Id

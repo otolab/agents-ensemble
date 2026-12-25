@@ -2,7 +2,7 @@
 
 場の制御口はサブコマンドと並ぶ Ensemble の入口である。ここでは、今回の投入に
 対応する受付確認の意味だけを記述する。コア、内部 queue、wire、公開 ID、追跡機構を
-定義しない。ほかの操作、親への詳細化、下部との接続、実装適合は扱わない。
+定義しない。ほかの操作、親への詳細化、下層との接続、実装適合は扱わない。
 
 根拠は [#1339 の計画合意](https://github.com/otolab/agents-ensemble/issues/1339#issuecomment-7905341150)
 と [#1338 への共有](https://github.com/otolab/agents-ensemble/issues/1338#issuecomment-7905341588)。

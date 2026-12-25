@@ -1,6 +1,6 @@
 /-! # Agent と harness の共通骨格（#1207）
 
-新規設計の暫定下部であり、対応する TypeScript export はない。実装との一致は
+新規設計の暫定下層であり、対応する TypeScript export はない。実装との一致は
 未検証。配置は今回の責務を示す仮の path で、将来の TS 配置や公開 API を決めない。
 
 `HarnessState` は寿命の異なる Agent 進行と process 内試行記録、抽象 allocator を

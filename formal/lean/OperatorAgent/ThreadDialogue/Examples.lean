@@ -1,8 +1,8 @@
 import OperatorAgent.ThreadDialogue.Model
 
-/-! # 対話の上部契約を確かめる有限履歴
+/-! # 対話の上層契約を確かめる有限履歴
 
-例は上部の `Step` をそのまま使う。例示入力・状態は抽象的なものであり、runtime での
+例は上層の `Step` をそのまま使う。例示入力・状態は抽象的なものであり、runtime での
 到達、分類の妥当性、保存の成功や最終配送を証明しない。
 -/
 namespace OperatorAgent.ThreadDialogue.Examples

@@ -1,9 +1,9 @@
-/-! # 回答解釈の下部：出典つきの約束と最初の仮置き
+/-! # 回答解釈の下層：出典つきの約束と最初の仮置き
 
 対象は `packages/core/src/escalation/index.ts` が再 export する
 `parseYesNoAssent` と `parseChoiceSelection` の戻り値。配送、環境変数、
 permission の最終決定、原文の保存、UI、永続化、同じ barrel の他 export は
-この二関数の境界外である。上部との対応・置き換えは未確認。
+この二関数の境界外である。上層との対応・置き換えは未確認。
 
 `docs/operator-input.md` の `submit(message)` と回答の意味付けは、ID・一意な
 label・1 始まり番号に一意に解決できる回答を選び、それ以外を非選択とすること、

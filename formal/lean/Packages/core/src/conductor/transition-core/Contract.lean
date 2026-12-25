@@ -5,7 +5,7 @@ import «core».formal.conductor.«transition-core».InboxBudget
 import «core».formal.conductor.«transition-core».TypedRestore
 
 /-!
-# conductor transition core の下部契約
+# conductor transition core の下層契約
 
 この入口は、現行 reducer の停止・解除の構造を一つの `ConductorState` / `stepConductor` に置く。
 詳細な読み方、未接続の境界と TS の対応は `formal/lean/BRIDGE.md` を参照する。
@@ -31,7 +31,7 @@ agent 状態は受理された send / reconnect の結果と相関済み availab
 内容 table は共有する。queue / held の一般選択は caller が属性を渡す範囲に限る。
 `TypedRestore` は unknown batch と各 owner の部分入力の組立候補であり、全 phase の復元は扱わない。
 既存 `stepConductor` への commit、保存確認や dispatch 抑止を実装しない。
-実装との機械的な同値性や上部 `Ensemble/Flow/` との trace refinement は示さない。
+実装との機械的な同値性や上層 `Ensemble/Flow/` との trace refinement は示さない。
 
 `Wire.lean` は TypeScript codec に対応する JSON node table をモデル化する。
 この reducer の一般化された `BoundaryPayload` は引き続き呼び出し側の述語と証拠を

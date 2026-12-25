@@ -17,13 +17,13 @@ import «core».formal.conductor.«transition-core».Send
 | `settleSend`, `settleReconnect`, `setAgentAvailable`, `wake` | `Lifecycle.settleSend`, `Lifecycle.settleReconnect`, `Lifecycle.setAgentAvailable`, `Lifecycle.wake` |
 | `settleConductorDispatch` | `settleConductorDispatch` |
 
-lease・三状態の判断は下部 `ConductorTransitionContract.stepConductor` に委譲する。旧 TS の確認停止とは一致しない。token、sequence、失敗分類、inbox の副作用は実行層に残す。下部 state は各呼び出しで field から組み立て、batch 復旧停止・durable inbox gate はこの process-local モデルでは対象外とする。
+lease・三状態の判断は下層 `ConductorTransitionContract.stepConductor` に委譲する。旧 TS の確認停止とは一致しない。token、sequence、失敗分類、inbox の副作用は実行層に残す。下層 state は各呼び出しで field から組み立て、batch 復旧停止・durable inbox gate はこの process-local モデルでは対象外とする。
 
 本文と metadata は lifecycle の分岐に影響しないため保持しない。inbox は snapshot の recovery ID を attempt ID で表した一覧として保持する。固定 prefix の付加は単射なので重複判定に必要な区別は失われない。複数件の存在を保持し、期限切れ・明示削除は外部から指定した ID を取り除く。commit は予約の検証成功後に期限切れを削除し、重複を検査する。時刻・容量・本文・予約の詳細は inbox の責務として抽象化する。inbox 失敗は issue として保持し、lease を確定する。通知 listener の例外や snapshot の場所が不確定になる場合はモデル化しない。`wake` は状態を変えない。token は一意な自然数として表し、呼び出し側が新しい token を供給する。TS の symbol の同一性は id と attemptId とは別に照合する。
 -/
 
 /-! 各操作は coreState を再構成し、inboxBlocked は false、停止関連は既定値とする。
-下部 state の started / lastResult 等は連続保持しない。listener 例外・durable gate・再入は未接続。 -/
+下層 state の started / lastResult 等は連続保持しない。listener 例外・durable gate・再入は未接続。 -/
 
 namespace Bridges.ConductorDispatchLifecycle
 
@@ -58,7 +58,7 @@ structure Lifecycle where
   lastFailure : Option FailureClass := none
   deriving Repr, DecidableEq, BEq, Inhabited
 
-/-- 実行層が保持する token 等を除いた下部の局所状態。
+/-- 実行層が保持する token 等を除いた下層の局所状態。
 停止・durable inbox gate はこの旧 process-local モデルの対象外。 -/
 def Lifecycle.coreState (s : Lifecycle) : ConductorTransitionContract.ConductorState Unit (fun _ => True) String :=
   { lease := s.activeLease.map fun l =>

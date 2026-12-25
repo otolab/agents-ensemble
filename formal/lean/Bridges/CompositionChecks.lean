@@ -187,7 +187,7 @@ theorem stopped_operator_recovery_noop (s : System) (stopped : s.operator.stoppe
   simp [step, stopped, Bridges.OperatorDispatch.Runner.requestReconnect,
     Bridges.OperatorDispatch.Runner.beginReconnect]
 
-/-- 外側で一致した reconnect lease は下部でも一致する。 -/
+/-- 外側で一致した reconnect lease は下層でも一致する。 -/
 theorem reconnect_core_success_available (s : Lifecycle) (lease : Lease)
     (h : s.matches lease .reconnect = true) :
     (ConductorTransitionContract.stepConductor s.coreState (.reconnectResult lease.attemptId true)).state.agentAvailable = true := by

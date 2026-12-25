@@ -2,7 +2,7 @@ import Ensemble.Vocabulary
 
 /-! # batch 台帳の操作と局所的な事実
 
-上部の状態や復旧方針には依存しない。
+上層の状態や復旧方針には依存しない。
 -/
 namespace Ensemble.Shared.BatchLedger
 

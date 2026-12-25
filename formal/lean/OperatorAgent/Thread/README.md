@@ -5,7 +5,7 @@ operator と assistant の独立した会話をつなぐ共有媒体について
 | ファイル | 対象 |
 |---|---|
 | [Interface.lean](Interface.lean) | 独立した個別・全体の外形。`Interface` は書込み時刻の観測を含み、`Untimed` とその保証は時刻を要求しない三群の対象部分。具体 `ThreadDialogue` は import しない。 |
-| [ThreadDialogue.lean](ThreadDialogue.lean) | 既存基底モデルを用いた `Untimed` の具体充足、条件の保存、操作・履歴の射影と有限例。親子詳細化や下部置換ではない。 |
+| [ThreadDialogue.lean](ThreadDialogue.lean) | 既存基底モデルを用いた `Untimed` の具体充足、条件の保存、操作・履歴の射影と有限例。親子詳細化や下層置換ではない。 |
 | [Storage.lean](Storage.lean) / [StorageChecks.lean](StorageChecks.lean) | 既存の親 Thread・保存 Mock と Sync／Read の限定接点・条件付き定理と有限例。実保存・親全体の詳細化ではない。 |
 
 ## 保存・既読と External の接点（#1314）
@@ -24,7 +24,7 @@ operator と assistant の独立した会話をつなぐ共有媒体について
 
 `StorageChecks` は作成→定義変更→追記→archive の成功、停止、外部読取り、読み込んだ状態の再開と pull を一続きの有限例で検査する。同じ外部例は有効操作の既知失敗も許す。既存 `ReadChecks` の相手・自己投稿を使い、位置保存成功／保存せず停止した後の読取りと再開を比較する。後者では相手投稿だけが再び未読になる。これらは理想例であり、実装の到達性ではない。
 
-中間の [ThreadStorage.lean](../../Bridges/ThreadStorage.lean) は、上部・External と保存下部の同期追記について、Thread ID・投稿者の順序付き履歴の開始時対応から成功／既知失敗後・通常停止再開後の対応を導く。対象・結果の相関、落とす情報と非空の連続例は [対応説明](../../Bridges/ThreadDialogue.md#スレッド保存の局所対応1205) を参照。本文・既読位置や全操作の置換は示さない。
+中層の [ThreadStorage.lean](../../Bridges/ThreadStorage.lean) は、上層・External と保存下層の同期追記について、Thread ID・投稿者の順序付き履歴の開始時対応から成功／既知失敗後・通常停止再開後の対応を導く。対象・結果の相関、落とす情報と非空の連続例は [対応説明](../../Bridges/ThreadDialogue.md#スレッド保存の局所対応1205) を参照。本文・既読位置や全操作の置換は示さない。
 
 既決の停止後の可読性、更新前後の方向、同期成功／既知失敗を具体化する案のうち、読取り提供、成功結果と指定状態の対応、読取りの正確さ、および更新途中の停止後に全体が前か後となる要求は、**理想 IO への新しい外部要求候補**として人のレビューを待つ。実際の保存先の適合は未検証。
 

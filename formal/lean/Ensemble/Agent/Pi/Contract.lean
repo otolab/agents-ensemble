@@ -1,6 +1,6 @@
 /-! # Pi 1.6.1 AgentSession の外部観測モデル（#1210）
 
-下部の役割を担うが TS 同期コアではない。AgentSession と SessionManager に限り、adapter、
+下層の役割を担うが TS 同期コアではない。AgentSession と SessionManager に限り、adapter、
 実 provider、物理 I/O、非同期競合と実装適合を証明しない。イベントは外から与える観測で、
 順序や到着を保証しない。Pi が invocation ID や帰属を返すとは仮定しない。
 -/
@@ -115,7 +115,7 @@ structure State where
 def updateCall (calls : List Call) (id : Nat) (f : Call → Call) : List Call :=
   calls.map fun c => if c.id == id then f c else c
 
-/-- 下部の操作・観測。`assess`、public event の call ID と abort の targets は外部の
+/-- 下層の操作・観測。`assess`、public event の call ID と abort の targets は外部の
 対応根拠を表す ghost で、Pi の公開 ID ではない。abort の呼出しと決着の targets の整合や
 重複 abort の識別は検証しない。空の targets は未相関を表す。raw / live / queue /
 reopen は独立に観測する。 -/

@@ -5,7 +5,7 @@ import «core».formal.conductor.«transition-core».Send
 入力として与えられた snapshot の成分だけを読む。ここに live state、lease、gate、
 開始・結果の writer はない。候補は実行受理・永続化・復元成功を意味しない。
 count は旧 key 補正の候補であり、正規 live ledger への適用や inq12 の判断ではない。
-caller が提供する旧比較情報であり下部の現在の実行契約ではない。旧 `Ensemble.ToBe.ConductorRestore` は `Bridges.ConductorRestore` に移した。
+caller が提供する旧比較情報であり下層の現在の実行契約ではない。旧 `Ensemble.ToBe.ConductorRestore` は `Bridges.ConductorRestore` に移した。
 -/
 namespace Bridges.ConductorRestore
 

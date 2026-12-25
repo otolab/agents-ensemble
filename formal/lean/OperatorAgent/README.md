@@ -112,12 +112,12 @@ Aの64定理名と旧経路を維持した。`batch_birth`／`batch_origin`／`r
 `Safe` は Serial と failed 時の未終結不在であり、`failed_retained` の前提である。`reachable_safe` は新規開始からその前提を供給するが、不整合な任意復元に同じ性質を供給しない。今回の局所外形充足はその前提と分けている。
 
 **汎用意図から具体 ref へ**：旧 `ControlMatchesAt meaning situation control` は解釈・時点付き状況を与えた適合命題で、旧 Guarantees や新 Step の発行に強制されていない。`LateControl.targetRace` は明示対象/allProcessing の時点差の例で、評価時点の採用ではない。`visibleProcessing` と Queue の Active も自動的に一致しない。
-上部で必要な約束は「採用した意図解釈と評価状況への適合根拠なしに、古い表示/未判明対象を現在の別 call で代用しない。具体化済み要求・試行の対象を別 call へすり替えない」である。Queue は後半を、保持された body.target の Active 照合と試行の元対象保存で支える。受付前に正しい ref を選んだことと前半への Queue の充足対応は未接続である。次節の強化版は上部の要求であり、Queue の充足証明ではない。
+上層で必要な約束は「採用した意図解釈と評価状況への適合根拠なしに、古い表示/未判明対象を現在の別 call で代用しない。具体化済み要求・試行の対象を別 call へすり替えない」である。Queue は後半を、保持された body.target の Active 照合と試行の元対象保存で支える。受付前に正しい ref を選んだことと前半への Queue の充足対応は未接続である。次節の強化版は上層の要求であり、Queue の充足証明ではない。
 各意図の解釈/時点に採用根拠があれば確認し、未決の具体政策を選ぶ必要がある場合は conductor 経由で人へ返す。一般 selector・変換主体をここで確定せず、未接続の受容や受入条件の緩和も意味しない。
 
-#### 意図適合を含む独立上部の入口（#1312）
+#### 意図適合を含む独立上層の入口（#1312）
 
-[合意](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7900432756)に沿い、`IntentGuarantees`／`IntentSatisfies` を意図適合まで含む上部の入口とする。旧 `Guarantees`／`Satisfies` は強化前の材料で、二つの完成契約から選ぶものではない。`IntentGuarantees.legacy` と `intentSatisfies_legacy` は強化版から旧保証/充足への包含を示すが、逆向きは示さない。
+[合意](https://github.com/otolab/agents-ensemble/issues/1312#issuecomment-7900432756)に沿い、`IntentGuarantees`／`IntentSatisfies` を意図適合まで含む上層の入口とする。旧 `Guarantees`／`Satisfies` は強化前の材料で、二つの完成契約から選ぶものではない。`IntentGuarantees.legacy` と `intentSatisfies_legacy` は強化版から旧保証/充足への包含を示すが、逆向きは示さない。
 `controlMatches` は実際の controlIssued に、元意図に対応する評価状況での `ControlMatchesAt` を要求する。meaning と `evaluation : State → Intent → Situation` は判定前に固定し、対象に合う状況が事後的に存在すればよいとはしない。
 評価状況は元意図と解釈規則に従って対応づけ、発行対象を正当化するため選び直してはならない。固定関数でも都合のよい状況を返せるため、固定性だけでこの忠実対応を証明したとはしない。意味不明の Faithful 述語や新 External 仮定で代替していない。
 `Example.LateControl.intent_nonempty` は明示 S1 と処理中指定の強化保証そのもの、充足条件、実際の制御発行 Step を持つ。既存例の State/履歴/Step は変更せず、未充足の外部前件による空虚な例や常に無発行での機能達成にしていない。`intent_fixed_pair` は同じ意図・意味・対応状況で S1 適合/S2 不適合を示し、S2 が現状処理中でも代用できない。`intent_generic_pair` は汎用指定の状況別対象差だけを示し、一般の単一評価時点政策ではない。

@@ -404,3 +404,10 @@
 - **反映先**: §2の4フェーズ（案出し、外形を薄く置く段、接続と詳細化の構造確認、証明の充填）はスキル `write-upper.md` の「段と止めどころ」へ統合した。段2の期間中は新規の`theorem`を置かない進め方も同ファイルに置き、`CONVENTIONS.md` には参照する一文だけを置いた（条件付き帰結を外形に置いてよい既存規約は変えていない）。§2.3の成果基準の反転は、各段の終わりに報告する項目（書きにくかった箇所、不自然に膨らんだ仮定R、噛み合わなかった語彙・粒度）として `write-upper.md` に置き、割り振り側が尋ねる観点として `conduct.md` の成果の読み方へ最小限足した。§3.1の標準形（素朴な`structure`／`inductive`、外出しの`Prop`、明示的なポート`structure`）は `CONVENTIONS.md` へ明文化し、模範モジュールとして `Ensemble/RetryBudget/Interface.lean`（満たす例等は同`Example.lean`）を指定した。§1の診断と§5の落とし込み順は、上記の反映先とこの記録に要約が残る。
 - **別Issue／ADRへ切り出す項目**: Lakeの`lean_lib`物理分割（§3.2）、Lean `module`システムの`public`／`private`（§3.2）、`Plausible`・`Batteries`・`Veil`・`CSLib`等の依存追加（§4。`CONVENTIONS.md` の既存の依存範囲の明記は変更していない）、ファイル3分割（`Spec`／`Decomposition`／`Proofs`。§3.1。`Spec`命名は既存規約で使えず、再編する場合は別途設計が要る）。§3.3の中間の型紙は、第2段階で `concepts.md` の未決メモ（N-25、N-26）として置いたため、ここでは反映していない。
 - **状態**: 反映済み（スキル `write-upper.md`、`conduct.md`、`SKILL.md`、`formal/lean/CONVENTIONS.md`）。`tmp.lean_4.md` はこの記録を残して削除した。
+
+### N-36 用語を「上層・中層・下層」へ揃えた
+
+- **出どころ**: 方法論再編の用語置換ラウンド（オペレータ決定）。三語の組を「上部・下部・中間」から「上層・中層・下層」へ揃えた。
+- **置換範囲**: `docs/contract-layers/` の現行文書（`README.md`、`concepts.md`、`cycle.md`、`adoption.md` と `appendix.md` の現行説明文部分）、スタブ `docs/contract-layers.md` への読み替え表の追記、`docs/README.md` と `AGENTS.md`、スキル全ファイル、`formal/lean/` 配下のMarkdown入口群（`README.md`、`CONVENTIONS.md`、`INVENTORY.md`、各サブディレクトリの`README.md`）、および `formal/lean/**/*.lean` のコメント・docstring内。置換件数はMarkdown側で上層332件・下層474件・中層143件、Leanコメント側で上層99件・下層118件・中層10件（重複を除く実置換数）。
+- **置換しなかったもの**: 「最上部」（木の根を指す語）、「上位」、「上側／下側」（結合方向）、英語の識別子・型名・ファイル名、一般語としての中間（例: promptの「中間・前置・後置」、中間言語）、ADR本文の旧語、`formal/lean/historical/` 配下、本ファイルの過去項目、`appendix.md` の9章（旧方針との差分の履歴表）と更新履歴の記述。`CONVENTIONS.md` でADR 0092の導入を指す「三層（上部・下部・中間）」という表現も、ADR側の旧称への参照として残した。
+- **状態**: 反映済み（上記の対象範囲）。見出しの語も変わったため、アンカーの張り替えは次段階で行う。

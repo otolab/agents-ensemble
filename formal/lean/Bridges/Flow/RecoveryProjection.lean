@@ -4,7 +4,7 @@ import «operator-agent».formal.OperatorDispatch
 /-! # reconnect 操作の射影と具体状態の区別
 
 これは reconnect 要求の部分比較であり、全 dispatch フローのモデルではない。
-runner の停止を抽象状態に写さない場合の限界を示す。上部の旧 attention 欄は false に射影し、
+runner の停止を抽象状態に写さない場合の限界を示す。上層の旧 attention 欄は false に射影し、
 batch recovery gate はこの process-local 部分モデルに含めない。 -/
 namespace Bridges.RecoveryProjection
 

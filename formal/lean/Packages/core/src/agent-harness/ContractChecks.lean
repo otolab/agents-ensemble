@@ -3,7 +3,7 @@ import «core».src.«agent-harness».Contract
 /-! # 共通骨格の局所検査
 
 固定した入力・ID・順序の例であり、全 trace や runtime、実 ID、外部 effect の実行、
-上部との refinement は検証しない。 -/
+上層との refinement は検証しない。 -/
 
 namespace AgentHarnessContract.Checks
 open AgentHarnessContract

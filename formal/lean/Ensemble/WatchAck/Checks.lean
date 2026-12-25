@@ -121,7 +121,7 @@ theorem blockedReachable : Concrete.Step failed .resendRequest failed := by
 theorem waitBeforeStartOutsideC : ¬ C OperatorAckContract.initialState .waited := by
   simp [C, OperatorAckContract.initialState]
 
--- 条件外の入力は下部では無視され、ack 再試行ではない。
+-- 条件外の入力は下層では無視され、ack 再試行ではない。
 #guard OperatorAckContract.step OperatorAckContract.initialState .waitFinished ==
   ⟨OperatorAckContract.initialState, []⟩
 

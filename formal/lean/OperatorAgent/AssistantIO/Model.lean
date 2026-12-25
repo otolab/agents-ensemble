@@ -197,7 +197,7 @@ def advance (s : View) : Event → Option View
       agentBusy := false, freshAttempts := [], sent := [], observed := [] }
   | .restart => if s.running then none else some { s with running := true }
 
-/-- 一段と同じ中間状態を共有する有限履歴。 -/
+/-- 一段と同じ中層状態を共有する有限履歴。 -/
 def Step (s : View) (e : Event) (t : View) : Prop := advance s e = some t
 
 /-- 一続きの有限履歴。外部の進行や実装の到達性を意味しない。 -/

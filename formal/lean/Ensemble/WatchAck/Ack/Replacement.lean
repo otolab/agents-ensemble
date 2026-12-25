@@ -8,17 +8,17 @@ import «operator-agent».src.watch.«ack-transition-core».Contract
 namespace Ensemble.WatchAck.AckReplacement
 open Ack OperatorAckContract
 
-/-- 下部の段階から上部の段階への対応。 -/
+/-- 下層の段階から上層の段階への対応。 -/
 def project : OperatorAckContract.Phase → Ack.Phase
   | .idle => .idle | .attempting => .attempting | .waiting => .waiting
   | .acknowledged => .acknowledged | .stopped => .stopped | .exhausted => .exhausted
 
-/-- 上部の入力を、同じ意味の下部入力に写す。 -/
+/-- 上層の入力を、同じ意味の下層入力に写す。 -/
 def lowerInput : Ack.Input → OperatorAckContract.Event
   | .start => .start | .succeeded => .ackSucceeded | .failed => .ackFailed
   | .waited => .waitFinished | .stop => .waitStopped
 
-/-- 下部 effect の時刻と retry 番号を落とした対応。 -/
+/-- 下層 effect の時刻と retry 番号を落とした対応。 -/
 def projectEffect : List OperatorAckContract.Effect → Ack.Effect
   | [.acknowledge] => .acknowledge
   | [.notifyAndWait _ _] => .wait
@@ -29,10 +29,10 @@ def Supported : List OperatorAckContract.Effect → Prop
   | [] | [.acknowledge] | [.notifyAndWait _ _] => True
   | _ => False
 
-/-- 上部の環境条件 R: 現在の段階に対して有効な結果を返す。 -/
+/-- 上層の環境条件 R: 現在の段階に対して有効な結果を返す。 -/
 def R (p : Ack.Phase) (i : Ack.Input) : Prop := Ack.Accepts p i
 
-/-- 下部の環境条件 C: 要求された操作に対応する入力だけを返す。 -/
+/-- 下層の環境条件 C: 要求された操作に対応する入力だけを返す。 -/
 def C (s : OperatorAckContract.State) (i : Ack.Input) : Prop :=
   match s.phase, i with
   | .idle, .start | .attempting, .succeeded | .attempting, .failed
@@ -45,13 +45,13 @@ inductive Reachable : OperatorAckContract.State → Prop where
   | next (s i) : Reachable s → C s i →
       Reachable (OperatorAckContract.step s (lowerInput i)).state
 
-/-- 上部が許す環境は下部の条件に収まる（R ⇒ C）。 -/
+/-- 上層が許す環境は下層の条件に収まる（R ⇒ C）。 -/
 theorem r_implies_c (s : OperatorAckContract.State) (i : Ack.Input) : R (project s.phase) i → C s i := by
   cases s with
   | mk phase attempts retries =>
     cases phase <;> cases i <;> simp [R, C, Ack.Accepts, project]
 
-/-- 有効な入力は対応する下部遷移と、その effect を伴う上部の遷移を生む。 -/
+/-- 有効な入力は対応する下層遷移と、その effect を伴う上層の遷移を生む。 -/
 theorem input_step (s : OperatorAckContract.State) (i : Ack.Input) (h : C s i) :
     let t := OperatorAckContract.step s (lowerInput i)
     Supported t.effects ∧ Ack.Step (project s.phase) i (project t.state.phase) (projectEffect t.effects) := by
@@ -63,7 +63,7 @@ theorem input_step (s : OperatorAckContract.State) (i : Ack.Input) (h : C s i) :
       | (by_cases hb : retries >= OperatorAckContract.maxRetries <;>
           simp [OperatorAckContract.step, lowerInput, project, projectEffect, Supported, hb] <;> constructor)
 
-/-- 到達可能な下部状態に対して R の全入力が受理され、対応する効果を伴う。 -/
+/-- 到達可能な下層状態に対して R の全入力が受理され、対応する効果を伴う。 -/
 theorem reachable_input (s : OperatorAckContract.State) (i : Ack.Input)
     (_reachable : Reachable s) (h : R (project s.phase) i) :
     let t := OperatorAckContract.step s (lowerInput i)

@@ -1,4 +1,4 @@
-/-! # 上部・下部で使う共通の型
+/-! # 上層・下層で使う共通の型
 
 ID は元の抽象表現を保ち、別の名前空間との同一性を主張しない。
 -/
@@ -27,7 +27,7 @@ abbrev BatchId := Nat
 inductive DispatchCause where
   | scheduled | restartRecovery | operatorResend
   deriving DecidableEq
-/-- batch member の ID と付帯情報。Flow は ItemKind、種類を知らない下部は Unit を使う。 -/
+/-- batch member の ID と付帯情報。Flow は ItemKind、種類を知らない下層は Unit を使う。 -/
 structure BatchMember (Id : Type := Nat) (Kind : Type := ItemKind) where
   id : Id
   kind : Kind

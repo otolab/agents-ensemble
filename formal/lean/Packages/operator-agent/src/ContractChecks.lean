@@ -36,7 +36,7 @@ def cases : List (String × Input × Endpoint × List Event) := [
 def snapshot (s : State) : Nat × List Json × Option Outcome :=
   (s.clientStarts, s.received, s.result)
 
-/-- [仮置き・検査実行] 各入力を実装とは独立に下部で動かす。 -/
+/-- [仮置き・検査実行] 各入力を実装とは独立に下層で動かす。 -/
 def predictions := cases.map fun (name, input, endpoint, events) =>
   (name, snapshot (run input endpoint events))
 

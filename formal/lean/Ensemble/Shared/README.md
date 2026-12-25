@@ -2,7 +2,7 @@
 
 [Ensemble の入口](../README.md) · [Lean の入口](../../README.md)
 
-上部と草案から共有 vocabulary と台帳 helper を利用します（#1125）。
+上層と草案から共有 vocabulary と台帳 helper を利用します（#1125）。
 
 | ファイル | 役割 |
 |---|---|

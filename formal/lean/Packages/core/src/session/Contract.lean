@@ -19,7 +19,7 @@ https://github.com/otolab/agents-ensemble/issues/1344#issuecomment-7906772929
 
 設計の出典は docs/live-open-question-control-api.md の operator.message.send 節、
 ADR 0037、open-question-control.test.ts の delivery 省略に関する description。
-実装由来の規則は各定義に別記する。上部を import・導出せず、中間も記述しない。
+実装由来の規則は各定義に別記する。上層を import・導出せず、中層も記述しない。
 
 [未記述] JSON の parse/envelope 検査、callback 不在・例外、実 queue・logger・
 配送・割込み・conductor・永続化、通信の実時間・server 側切断認識・byte 分割・サイズ制限、

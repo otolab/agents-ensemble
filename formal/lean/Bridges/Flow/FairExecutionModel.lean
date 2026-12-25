@@ -4,7 +4,7 @@ import Bridges.ConcreteTrace
 /-! # 公平性の限定モデルと観測
 
 具体合成状態を借りた固定例・観測・限定関係と、その射影関係の性質。
-上部を下部で置換できる充足性や runtime 全体の進行性は示さない。 -/
+上層を下層で置換できる充足性や runtime 全体の進行性は示さない。 -/
 
 namespace Bridges.FairExecution
 open Bridges

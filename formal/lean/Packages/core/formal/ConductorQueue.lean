@@ -45,12 +45,12 @@ import «core».formal.conductor.«transition-core».Selection
 queue の要素 ID は TS の object identity に対応する。同じ ID は同じ event object を表す必要がある。operator の入力は UTF-8 byte 数を保持し、表示内容や payload は省略する。pending の生存集合、予約の可否、停止信号、reconnect の成否、実行中 worker 数と lease token は外部から与える。負の max-turns は 0 に正規化し、負の byte 上限は `none` で表す。byte 上限の未指定には既定値 1048576 を使う。通知、timer、非同期 waiter、例外および recovery inbox の内部は扱わない。waiter に配送される到着は呼び出し側が別途表現する。reminder は operator への通知だけで dispatch 状態を変更しないため対象外とする。選択後に queue に追加された event は `removeEvents` で維持する。
 -/
 /-! queue と held の管理、idle 判断と lease 取得後の除去は限定モデル側の操作である。
-予約の内部・非同期 waiter・通知は下部と接続していない。 -/
+予約の内部・非同期 waiter・通知は下層と接続していない。 -/
 
 namespace Bridges.ConductorQueue
 open Bridges.ConductorDispatchLifecycle
 
--- 選択の型と同期判断は conductor transition-core 下部が所有する。
+-- 選択の型と同期判断は conductor transition-core 下層が所有する。
 open ConductorTransitionContract.Selection
 
 /-- queue 末尾に追加する。 -/
@@ -77,7 +77,7 @@ structure Hold where
   active : Bool := false
   held : List Event := []
   deriving Repr, BEq, DecidableEq
-/-- 物理 event を保持したまま、下部の hold 種別へ射影する。
+/-- 物理 event を保持したまま、下層の hold 種別へ射影する。
 connectivity は非 trigger でも保留されるため trigger を有効として渡す。 -/
 def holdItem (e : Event) : ConductorTransitionContract.HoldItem Event :=
   { id := e
@@ -90,7 +90,7 @@ def holdItem (e : Event) : ConductorTransitionContract.HoldItem Event :=
     trigger := isTrigger e || e.kind == .connectivity
     operatorEligible := !e.idle }
 
-/-- 下部の hold 判定。 -/
+/-- 下層の hold 判定。 -/
 def holdable (e : Event) : Bool :=
   ConductorTransitionContract.isHoldable (holdItem e)
 
@@ -140,7 +140,7 @@ def chooseDispatch (d : Driver) (turns maxTurns running : Nat) (pending : Option
   let (h, q) := bufferHold d.hold d.queue
   let (h, q) := match pending with | none => (h, q) | some ps => prunePermissions h q ps
   let d := { d with hold := h, queue := q }
-  -- 下部の狭い選択領域では core の action を利用する。その他は既存 selector に委ねる。
+  -- 下層の狭い選択領域では core の action を利用する。その他は既存 selector に委ねる。
   let holdState : ConductorTransitionContract.HoldState Event :=
     { enabled := h.active, queue := q.map holdItem, held := h.held.map holdItem, autonomousTurns := turns }
   let core : ConductorTransitionContract.ConductorState Unit (fun _ => True) Event :=

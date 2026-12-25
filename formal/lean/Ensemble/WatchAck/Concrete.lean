@@ -1,21 +1,21 @@
 import Ensemble.WatchAck.Composition
 import Ensemble.WatchAck.Ack.Replacement
 
-/-! # ack を下部に差し替えた親
+/-! # ack を下層に差し替えた親
 
 送信口と Agent は外形のまま。実 runner やその effect 実行の適合は未接続。 -/
 namespace Ensemble.WatchAck.Concrete
 open AckReplacement
 
-/-- 親の状態と、差し替えた ack 下部の状態。 -/
+/-- 親の状態と、差し替えた ack 下層の状態。 -/
 structure State where
   parent : Composition.State
   ack : OperatorAckContract.State
 
-/-- 親の ack 外形と下部の段階が一致する。 -/
+/-- 親の ack 外形と下層の段階が一致する。 -/
 def Matches (s : State) : Prop := project s.ack.phase = s.parent.ack
 
-/-- 下部の入力を実際に適用し、その効果を親に渡す。 -/
+/-- 下層の入力を実際に適用し、その効果を親に渡す。 -/
 def ackTransition (s : State) (i : Ack.Input) : OperatorAckContract.Transition :=
   OperatorAckContract.step s.ack (lowerInput i)
 
@@ -26,7 +26,7 @@ def afterAck (s : State) (i : Ack.Input) : State :=
   { parent := { s.parent with ack := p, phase := if Ack.Terminal p then .done else .ack }
     ack := t.state }
 
-/-- 下部の ack を呼び出す具体的な親の遷移。 -/
+/-- 下層の ack を呼び出す具体的な親の遷移。 -/
 inductive Step : State → Composition.Event → State → Prop where
   | send (s t) : Composition.Step s.parent .send t →
       Step s .send { parent := t, ack := s.ack }
@@ -37,7 +37,7 @@ inductive Step : State → Composition.Event → State → Prop where
   | ack (s i) : s.parent.phase = .ack → Matches s → C s.ack i →
       Step s (.ack i (projectEffect (ackTransition s i).effects)) (afterAck s i)
 
-/-- 初期状態で対応があれば、下部の段階と親の ack は各遷移で対応を保つ。 -/
+/-- 初期状態で対応があれば、下層の段階と親の ack は各遷移で対応を保つ。 -/
 theorem matches_preserved (s t : State) (e : Composition.Event) (h : Step s e t)
     (hm : Matches s) : Matches t := by
   cases h with
@@ -59,7 +59,7 @@ theorem ack_enabled (s : State) (i : Ack.Input) (phase : s.parent.phase = .ack)
   apply r_implies_c
   simpa [Matches] using (hm ▸ h)
 
-/-- 下部を差し替えても各遷移は親の外形に従う。 -/
+/-- 下層を差し替えても各遷移は親の外形に従う。 -/
 theorem parent_step (s t : State) (e : Composition.Event) (h : Step s e t) :
     Composition.Step s.parent e t.parent := by
   cases h with
@@ -82,7 +82,7 @@ theorem forward (s t : State) (e : Composition.Event) (h : Step s e t) :
       ∃ ie, Ideal.Step (Composition.abstract s.parent) ie (Composition.abstract t.parent) :=
   Composition.forward s.parent t.parent e (parent_step s t e h)
 
-/-- 下部を差し替えても ack 中の send 開始は親の配線で禁止される。 -/
+/-- 下層を差し替えても ack 中の send 開始は親の配線で禁止される。 -/
 theorem noSendDuringAck (s t : State) (h : Step s .send t) : s.parent.phase ≠ .ack :=
   Composition.noSendDuringAck s.parent t.parent (parent_step s t .send h)
 end Ensemble.WatchAck.Concrete

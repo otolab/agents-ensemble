@@ -8,7 +8,7 @@
 
 実 Error、payload、参照、時計、timer、通知 callback、永続化・lock、
 EOF / signal の解釈、送信と再送、実行層が effect を実行すること、プロセス停止や
-再起動はモデル化しない。停止は待機から返された結果だけを表す。上部 Flow との
+再起動はモデル化しない。停止は待機から返された結果だけを表す。上層 Flow との
 対応と未接続は `formal/lean/BRIDGE.md` に記す。
 -/
 

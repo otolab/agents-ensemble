@@ -1,4 +1,4 @@
-/-! # operator-agent の構造とスレッドを介した対話の上部契約（草案）
+/-! # operator-agent の構造とスレッドを介した対話の上層契約（草案）
 
 #1187 の operator-agent 内の二段構えを、保存形式や通信方式を決めずに表す。operator と
 assistant は各々独立した会話履歴を持つ LLM Agent(+harness) であり、共有スレッドは共通の
@@ -283,7 +283,7 @@ def next (s : View) : Event → View
 /-- 一段の意味上の遷移。実行層や分類器の実装を表さない。 -/
 def Step (s : View) (e : Event) (t : View) : Prop := Enabled s e ∧ t = next s e
 
-/-- 同じ中間状態をつなぐ有限履歴。 -/
+/-- 同じ中層状態をつなぐ有限履歴。 -/
 inductive Run : View → List Event → View → Prop where
   | nil (s : View) : Run s [] s
   | cons {s u t : View} {e : Event} {es : List Event} :
