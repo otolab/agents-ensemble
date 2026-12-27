@@ -5,6 +5,8 @@ description: 動いているがこんがらがったコードを、Lean の契�
 
 # 契約ベースの三層リファクタリング
 
+> 本skillは旧形式です。[新形式の文書群](../../../docs/new-contract-system/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](../../../docs/adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、完了後は旧資料を履歴として扱います。
+
 方法論の原本は [docs/contract-layers.md](../../../docs/contract-layers.md)（本文）である。このスキルは、本文を作業の手順に落としたものである。食い違うときは本文が正。手順の文面で判断できない場面では、本文へ戻る。
 
 この文書には、どの作業でも前提になる三層の概念と位置づけを置く。作業に入るときは、この文書を読んだうえで、[作業ごとのファイル](#作業ごとのファイル)を読む。

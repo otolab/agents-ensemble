@@ -163,7 +163,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0089](0089-builtin-pi-worker-storage-root-per-session.md) | Builtin Pi worker の保存 root を session ごとに固定する | accepted |
 | [0090](0090-operator-agent-config-identity-and-state.md) | operator-agent config identity と state / resume の境界 | accepted |
 | [0091](0091-conductor-uncertain-send-retry-budget.md) | conductor の結果不明 send に対する保守的な retry budget | accepted（ADR 0088 の実 invocation 数・3回 hard cap を部分 supersede。reconnect と interrupt の後続判断は [0098](0098-reconnect-batch-recovery.md) / [0099](0099-interrupt-dispatch-reordering.md) を参照） |
-| [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書きする）。注: 三層の定義（上部・下部・中間の中身）は 2026-12-16 に[方法論の本文](../contract-layers.md)で書き直した。食い違うときは本文が正（後継 ADR の要否は [#1229](https://github.com/otolab/agents-ensemble/issues/1229)） |
+| [0092](0092-contract-based-three-layer-formalization.md) | dispatch フローの形式化に、契約ベースの三層（上部・下部・中間）を導入する | accepted（ADR 0087 を置き換え、ADR 0086 §3・§6 の一部を上書き）。三層の定義は 2026-12-16 に[方法論の本文](../contract-layers.md)で書き直し、食い違うときは本文が正。方法論と証明の進め方は [0109](0109-contract-reconcile-migration.md) で部分的に後継方針を決定し、正本・skill の切替は別途実施する |
 | [0093](0093-pi-acp-usage-and-byo-cli-upgrade.md) | Pi ACP usage と BYO の Pi CLI 更新 | accepted（合意済み、Issue #966 の PR で実装） |
 | [0094](0094-builtin-pi-worker-permission-extension.md) | builtin Pi worker の tool permission | accepted |
 | [0095](0095-builtin-pi-worker-restriction-layers-and-escalation.md) | builtin Pi worker の制限の層と承認エスカレーション | proposed（Issue #997。#978・#994 の実装時に accepted） |
@@ -180,6 +180,7 @@ ADR は**合意された設計判断の履歴**を残すもの。一度 `accepte
 | [0106](0106-run-isolated-worktree.md) | `ensemble run` で worker の worktree 隔離を選べるようにする | accepted（ADR 0085 の worktree 方針を部分 supersede） |
 | [0107](0107-autonomous-turn-limit-graceful-down.md) | 自律ターン上限の計上と非 TUI の graceful down | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275) の設計判断。reset と停止確認は [0108](0108-turn-reset-and-stop-confirmation.md) を参照） |
 | [0108](0108-turn-reset-and-stop-confirmation.md) | 自律ターン reset の制御境界と停止確認 | accepted（[#1275](https://github.com/otolab/agents-ensemble/issues/1275)。実装状況は同 Issue を参照） |
+| [0109](0109-contract-reconcile-migration.md) | 契約照合リファクタリングへ段階的に移行する | accepted（[0092](0092-contract-based-three-layer-formalization.md) の方法論と証明の進め方を部分的に置き換える。正本・skill の切替は別途実施） |
 
 ## 追加するとき
 
