@@ -1,5 +1,7 @@
 # 契約照合リファクタリング
 
+> このリポジトリでは [ADR 0109](../adr/0109-contract-reconcile-migration.md) に基づき新形式へ移行中です。正式切替までは [AGENTS.md](../../AGENTS.md) の現行案内に従い、新形式は指定された試行で使用します。切替作業は [Issue #1410](https://github.com/otolab/agents-ensemble/issues/1410) で管理しています。
+
 ## メイン文書
 
 - [理想と現実のモデル](ideal-and-real-models.md) — 方法論の目的、構造、原理と根拠の読み方。

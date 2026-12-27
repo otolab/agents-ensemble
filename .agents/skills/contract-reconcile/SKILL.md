@@ -5,6 +5,8 @@ description: 契約照合リファクタリングを導入・統括し、作業�
 
 # contract-reconcile（横断・統括）
 
+> このリポジトリでは [ADR 0109](../../../docs/adr/0109-contract-reconcile-migration.md) に基づき新形式へ移行中です。正式切替までは [AGENTS.md](../../../AGENTS.md) の現行案内に従い、新形式は指定された試行で使用します。切替作業は [Issue #1410](https://github.com/otolab/agents-ensemble/issues/1410) で管理しています。
+
 契約照合リファクタリング全体の入口であり、循環の統括・初回導入・ズレの分類・レビュー・モデル配置整理を扱うスキルです。
 
 * **理論と用語の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) ／ [glossary.md](../../../docs/contract-reconcile/glossary.md)
