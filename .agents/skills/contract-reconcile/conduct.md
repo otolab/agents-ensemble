@@ -3,7 +3,7 @@
 Issue を受けて作業単位の組み合わせと順番を決め、作業者へ意図と基準を渡し、要求の相談・変更波及・凍結調整を捌き、レビューを経て人へ引き渡す統括作業です。
 
 * **共通ルール**：[contract-reconcile/SKILL.md](SKILL.md)
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 6 章・8 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 6 章・8 章
 
 ---
 

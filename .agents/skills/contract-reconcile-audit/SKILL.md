@@ -10,7 +10,7 @@ description: 契約照合リファクタリングの現実モデルと裁定を�
 > **ステータス：要検証**
 > この点検用途は実運用での試行途上です。点検結果だけでなく、「どの判定基準が有効だったか／ノイズが多かったか」も成果に含め、手順自体を改善します。
 
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 1 章・4 章・9 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 1 章・4 章・9 章
 * **共通ルール**：[contract-reconcile/SKILL.md](../contract-reconcile/SKILL.md)（作業前に共通の約束と人へ返す判断を必ず読む）
 
 ---

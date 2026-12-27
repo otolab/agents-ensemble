@@ -3,7 +3,7 @@
 各作業単位の成果物（モデル・照合記録・橋渡し・分類案・コード変更・配置整理・点検レポート）が、方法論の目的・変更の分離・誠実な根拠表現を満たしているかを点検する作業です。
 
 * **共通ルール**：[contract-reconcile/SKILL.md](SKILL.md)
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 7 章・9 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 7 章・9 章
 
 ---
 

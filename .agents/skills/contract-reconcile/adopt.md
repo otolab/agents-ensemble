@@ -3,7 +3,7 @@
 契約照合リファクタリングをまだ使っていない既存システムへ初めて持ち込み、ビルド環境・導入 ADR・作業規約・初期の地図を整えたうえで、**パイロット 1 周**（ズレの分類と人の裁定を 1 件以上得るところ）まで通すオンボーディング作業です。
 
 * **共通ルール**：[contract-reconcile/SKILL.md](SKILL.md)
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md)
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md)
 
 ---
 

@@ -3,7 +3,7 @@
 照合（`Compare`）、橋渡し（`Bridge`）、理想モデルの詳細化（`Refinement`）、または現実モデル書き起こし時の情報源読解で露出した食い違いを **A〜E の 5 分類**へ整理し、根拠・具体例・**人が裁定するための選択肢**をまとめる作業です。ズレは消すべき不具合ではなく、直す向きを決める材料です。
 
 * **共通ルール**：[contract-reconcile/SKILL.md](SKILL.md)
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 8 章・9 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 8 章・9 章
 
 ---
 

@@ -7,7 +7,7 @@ description: 契約照合リファクタリングで理想モデルのルート�
 
 実装の都合から切り離された規範側——**システム契約・モジュールの構造と境界契約（外形）・配線・詳細化**——を扱うスキルです。
 
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 3 章・6 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 3 章・6 章
 * **共通ルール**：[contract-reconcile/SKILL.md](../contract-reconcile/SKILL.md)（作業前に共通の約束と人へ返す判断を必ず読む）
 
 ---

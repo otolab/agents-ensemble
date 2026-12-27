@@ -7,7 +7,7 @@ description: 契約照合リファクタリングで現実モデルを書き起�
 
 既存のドキュメント・テスト・実装コードから**現実モデル**を書き起こし、実装と**照合**し、モデルを足場にして**実装コードを直す・新しく書く**スキルです。
 
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 4 章・5 章・7 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 4 章・5 章・7 章
 * **共通ルール**：[contract-reconcile/SKILL.md](../contract-reconcile/SKILL.md)（作業前に共通の約束と人へ返す判断を必ず読む）
 
 ---

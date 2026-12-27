@@ -7,7 +7,7 @@ description: 契約照合リファクタリングで理想モデルと現実モ�
 
 理想モデルのモジュールの下側（子側）を、現実モデル（の組）によって**どの条件 $C$ の範囲なら置き換えられるか**を確かめ、仮定 $R$ との差を直す材料として可視化するスキルです。
 
-* **理論の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) 5 章・6 章・8 章・9 章
+* **理論の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) 5 章・6 章・8 章・9 章
 * **共通ルール**：[contract-reconcile/SKILL.md](../contract-reconcile/SKILL.md)（作業前に共通の約束と人へ返す判断を必ず読む）
 
 ---

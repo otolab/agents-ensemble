@@ -7,7 +7,7 @@ description: 契約照合リファクタリングを導入・統括し、作業�
 
 契約照合リファクタリング全体の入口であり、循環の統括・初回導入・ズレの分類・レビュー・モデル配置整理を扱うスキルです。
 
-* **理論と用語の正本**：[ideal-and-real-models.md](../../../docs/new-contract-system/ideal-and-real-models.md) ／ [glossary.md](../../../docs/new-contract-system/glossary.md)
+* **理論と用語の正本**：[ideal-and-real-models.md](../../../docs/contract-reconcile/ideal-and-real-models.md) ／ [glossary.md](../../../docs/contract-reconcile/glossary.md)
 * **現場の正本**：適用先リポジトリの導入 ADR・作業規約（`CONVENTIONS.md` 等）・対応表（`BRIDGE.md`）・照合記録（`TRACE-COMPARISON.md`）
 * 手引書の文面だけで判断がつかない場合、または手順と理論が食い違う場合は、理論編を正とします。
 
