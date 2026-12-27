@@ -2,6 +2,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { runEnsembleCli } from './test-helpers.js';
 
 describe('ensemble doctor check e2e', () => {
@@ -35,6 +36,8 @@ describe('ensemble doctor check e2e', () => {
       'acp:', '  defaultPreset: cursor', '  models:', '    standard: user-model',
       '  tags:', '    default: standard', '    high: missing', '',
     ].join('\n'));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
+    setProjectTrust(otherRoot, true, { userEnsembleRoot: userRoot });
     await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), [
       'acp:', '  models:', '    standard: project-model', '',
     ].join('\n'));
@@ -135,6 +138,7 @@ describe('ensemble doctor check e2e', () => {
     const repoRoot = join(fixtureRoot, 'repo'); const userRoot = join(fixtureRoot, 'ensemble-user');
     const piRoot = join(fixtureRoot, 'pi-user'); const project = join(fixtureRoot, 'pi-project'); const home = join(fixtureRoot, 'home');
     await Promise.all([repoRoot, userRoot, piRoot, project, home].map((path) => mkdir(path, { recursive: true })));
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const config = (body: string) => ['conductor:', '  backend: pi', '  model: anthropic/claude-sonnet-4-6', '  pi:', `    agentDir: ${piRoot}`, `    projectDir: ${project}`, body, 'acp:', '  defaultPreset: claude', ''].join('\n');
     await writeFile(join(userRoot, 'config.yaml'), config('    compaction:\n      model: openai/does-not-exist'));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, ENSEMBLE_USER_ROOT: userRoot, CONDUCTOR_MODEL_ID: 'openai/gpt-4o', OPENAI_API_KEY: 'e2e-key-secret' };

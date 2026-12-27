@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { CLI_ENTRY } from './test-helpers.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
@@ -166,6 +167,7 @@ async function createLoginFixture(
     mkdir(userRoot, { recursive: true }),
     ...(backend === 'pi' ? [mkdir(agentDir, { recursive: true })] : []),
   ]);
+  setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
   await writeFile(
     join(repoRoot, '.ensemble', 'config.yaml'),
     [
@@ -182,6 +184,7 @@ async function createLoginFixture(
     env: {
       ...process.env,
       HOME: home,
+      USERPROFILE: home,
       ENSEMBLE_USER_ROOT: userRoot,
       ENSEMBLE_AUTH_FIXTURE_RESULT: resultPath,
       FORCE_HYPERLINK: '0',

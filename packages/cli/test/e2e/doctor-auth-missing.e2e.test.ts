@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { runEnsembleCli } from './test-helpers.js';
 
 describe('ensemble doctor auth guard e2e', () => {
@@ -25,6 +26,7 @@ describe('ensemble doctor auth guard e2e', () => {
       mkdir(userRoot, { recursive: true }),
       mkdir(home, { recursive: true }),
     ]);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     await writeFile(
       join(projectConfigDir, 'config.yaml'),
       'conductor:\n  backend: cursor\n',

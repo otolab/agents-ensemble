@@ -2,6 +2,7 @@ import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { runEnsembleCli } from './test-helpers.js';
 
 describe('ensemble models show CLI', () => {
@@ -208,6 +209,7 @@ describe('ensemble models show CLI', () => {
       mkdir(userRoot, { recursive: true }),
       mkdir(agentDir, { recursive: true }),
     ]);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     await writeFile(
       join(repoRoot, '.ensemble', 'config.yaml'),
       [
@@ -227,6 +229,7 @@ describe('ensemble models show CLI', () => {
       env: {
         ...process.env,
         HOME: home,
+        USERPROFILE: home,
         ENSEMBLE_USER_ROOT: userRoot,
         CONDUCTOR_MODEL_ID: '',
         PI_CODING_AGENT_DIR: '',
