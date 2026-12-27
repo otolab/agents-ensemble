@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnAcpProcess } from '../../src/acp/acp-process.js';
 import { loadEnsembleConfig } from '../../src/config/load-ensemble-config.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { profileWorkersToSessionSpecs } from '../../src/profile/types.js';
 
 const require = createRequire(import.meta.url);
@@ -245,6 +246,7 @@ describe.skipIf(!codexAdapter)(suiteName, () => {
     );
     expect(login.status, login.stderr).toBe(0);
 
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot: userRoot,
       writeStderr: () => {},
