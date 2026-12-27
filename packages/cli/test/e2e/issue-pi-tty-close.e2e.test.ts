@@ -540,7 +540,7 @@ globalThis.fetch = async (input, init) => {
         );
         expect(stripTerminalControls(output)).not.toContain('/reconnect · /close');
         if (crashAfterConflict) {
-          const paths = resolveEnsemblePaths({ repoRoot, home: env.HOME });
+          const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
           const stores = (await readdir(paths.canonicalRepoSessionsDir(ISSUE_URL)))
             .filter((name) => name.endsWith('.json'));
           expect(stores).toHaveLength(1);
@@ -591,7 +591,7 @@ globalThis.fetch = async (input, init) => {
 
       const paths = resolveEnsemblePaths({
         repoRoot,
-        home: env.HOME,
+        userEnsembleRoot: userRoot,
       });
       const resumeStoreDir = paths.canonicalRepoSessionsDir(ISSUE_URL);
       const resumeStoreNames = (await readdir(resumeStoreDir)).filter((name) =>
