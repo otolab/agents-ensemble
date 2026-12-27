@@ -1,4 +1,5 @@
 import OperatorAgent.Wiring
+import OperatorAgent.ShutdownResume.Checks
 import OperatorAgent.Harness.Example
 import OperatorAgent.Harness.MachineExample
 import OperatorAgent.AgentModule.Example
@@ -22,6 +23,7 @@ import OperatorAgent.ThreadDialogue.AgentsExamples
 import OperatorAgent.AssistantIO.Example
 import OperatorAgent.AssistantIngest.Example
 
-/-! operator-agentの骨組み、Moduleの局所外形・意味的成立/維持・実行接続・会話提示、
-二会話・Threadの稼働中対象配線、および既存モデルの集約入口。
-集約自体は接続証明ではない。各対象部分の保証と未接続はREADMEに記す。 -/
+/-! operator-agentの独立した骨組み、Moduleの局所外形・意味的成立/維持・実行接続・会話提示、
+二会話・Threadの稼働中対象配線、停止・再開 slice、および既存モデルの集約入口。
+停止・再開 slice には限定した子からの詳細化がある。集約自体は骨組み全体への接続証明ではなく、
+実装適合は未接続。各対象部分の保証と未接続はREADMEに記す。 -/

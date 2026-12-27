@@ -9,6 +9,7 @@ Ensemble は作業の場と席の理想設計を扱います。最上部の [Int
 - [Control.lean](Communication/Control.lean)：通常メッセージ受付の部分外形、通信側根拠の解釈条件と条件付き性質。
 - [ControlExample.lean](Communication/ControlExample.lean)：非空な充足関係と無応答・エラー・再接続の有限例。
 - [Core](Core/README.md)：作業の場、席・記録と配線の骨組み、席への入力配送。
+- [NormalShutdownResume](NormalShutdownResume/README.md)：正常停止・次回再開の独立外形、限定した子と配線、具体経路・未接続。
 - [Shared](Shared/README.md)：上下で使う語彙と batch 台帳の helper。
 - [旧 Flow と batch recovery](Flow/README.md)：旧 dispatch view、その性質と利用範囲。
 - [WatchAck](WatchAck/README.md)：一 report の send と ack の組み立て。
