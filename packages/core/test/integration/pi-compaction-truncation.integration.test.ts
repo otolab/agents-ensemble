@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { createPiTranscriptHistorySnapshot } from '../../src/conductor/pi-transcript-history.js';
 import { createSessionHistoryTools } from '../../src/dispatch/session-history-tools.js';
 import { estimateAgentMessageTokens } from '../../src/token-estimation.js';
@@ -41,6 +42,7 @@ it.each([
 ] as const)('truncates giant %s/%s input, continues and resumes with recoverable original history', async (reason, kind) => {
   root = await mkdtemp(join(tmpdir(), 'pi-truncate-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'), projectDir = join(root, 'project'), sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));

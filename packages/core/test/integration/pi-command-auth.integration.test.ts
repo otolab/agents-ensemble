@@ -26,6 +26,7 @@ import { SessionLogger, type SessionLogEvent } from '../../src/conductor/session
 import * as issueContextModule from '../../src/github/issue-context.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import { ENSEMBLE_USER_ROOT_ENV } from '../../src/resolve-user-ensemble-root.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { exportSessionBundle } from '../../src/session/export-session-bundle.js';
 import {
   getPiConductorAuthStatus,
@@ -220,6 +221,7 @@ describe('Pi command auth through the real conductor session', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-session-'));
     userRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-user-'));
     vi.stubEnv(ENSEMBLE_USER_ROOT_ENV, userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
 
     const agentDir = join(userRoot, 'pi');
     const projectDir = join(repoRoot, '.ensemble', 'pi');
@@ -476,6 +478,7 @@ describe('Pi command auth through the real conductor session', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-request-'));
     userRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-request-user-'));
     vi.stubEnv(ENSEMBLE_USER_ROOT_ENV, userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const credential = `!printf '${CREDENTIAL_SENTINEL}'; touch '${join(userRoot, 'command-ran')}'; # ${COMMAND_SENTINEL}`;
     const fixture = await writePiFixture(repoRoot, userRoot, credential);
     const authStatus = await getPiConductorAuthStatus({
@@ -550,6 +553,7 @@ describe('Pi command auth through the real conductor session', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-project-key-'));
     userRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-project-key-user-'));
     vi.stubEnv(ENSEMBLE_USER_ROOT_ENV, userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const userCommand =
       `!touch '${join(userRoot, 'command-ran')}'; ` +
       `printf '${CREDENTIAL_SENTINEL}'; # ${COMMAND_SENTINEL}`;
@@ -594,6 +598,7 @@ describe('Pi command auth through the real conductor session', () => {
     repoRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-failure-'));
     userRoot = await mkdtemp(join(tmpdir(), 'pi-command-auth-failure-user-'));
     vi.stubEnv(ENSEMBLE_USER_ROOT_ENV, userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const command =
       `!printf '%b' '${shellOctal(CREDENTIAL_SENTINEL)}'; ` +
       `printf '%b' '${shellOctal(STDOUT_SENTINEL)}'; ` +

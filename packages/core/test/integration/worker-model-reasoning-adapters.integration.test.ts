@@ -28,6 +28,7 @@ import { finalizeResolvedAcpSpawn } from '../../src/acp/validate-acp-preset-prer
 import { resolveEnsemblePaths } from '../../src/ensemble-paths.js';
 import { resolvePiAcpSessionMapPaths } from '../../src/acp/pi-session-map.js';
 import { attachWorker } from '../../src/dispatch/attach-worker.js';
+import { getProjectTrust, setProjectTrust } from '../../src/project-trust.js';
 
 const require = createRequire(import.meta.url);
 const piByoAdapterManifest = require.resolve('pi-acp/package.json');
@@ -381,6 +382,8 @@ describe.skipIf(process.platform === 'win32')(
         vi.stubEnv('HOME', hostHome);
         vi.stubEnv('USERPROFILE', hostHome);
         vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+        await mkdir(repoRoot, { recursive: true });
+        setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
         const resolvedRuntime = configurePiWorkerRuntime(
           {
             preset: 'pi',
@@ -391,6 +394,7 @@ describe.skipIf(process.platform === 'win32')(
           },
           {
             repoRoot,
+            projectTrusted: getProjectTrust(repoRoot, { userEnsembleRoot: userRoot }).trusted,
             issueNumber: 921,
             workerName: 'implementer',
             agentDir,

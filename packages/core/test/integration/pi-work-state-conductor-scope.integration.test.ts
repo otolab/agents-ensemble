@@ -25,6 +25,7 @@ import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
 import { createPiTranscriptHistorySnapshot } from '../../src/conductor/pi-transcript-history.js';
 import { createSessionHistoryTools } from '../../src/dispatch/session-history-tools.js';
 import { loadEnsembleConfig } from '../../src/config/load-ensemble-config.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 
 const agents: PiConductorAgent[] = [];
 let root = '';
@@ -95,6 +96,7 @@ async function expectWorkUnitViaTools(branch: SessionEntry[], id: string, suffix
 it('resolves real create/resume cuts, split turns, work-unit IDs, file details and usage using stub requests', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-work-scope-conductor-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 6, reserveTokens: 16_384 } }));
@@ -181,6 +183,7 @@ it('resolves real create/resume cuts, split turns, work-unit IDs, file details a
 it.each([0, 20])('persists and resumes an empty tail after a large tool result (keep=%s)', async keep => {
   root = await mkdtemp(join(tmpdir(), 'pi-empty-retained-tail-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: keep, reserveTokens: 16384 }, cacheWarming: 'off' }));
@@ -222,6 +225,7 @@ it.each([0, 20])('persists and resumes an empty tail after a large tool result (
 it('feeds a new-format checkpoint to every stage on a later compaction', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-work-state-repeat-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 6, reserveTokens: 16384 }, cacheWarming: 'off' }));
@@ -259,6 +263,7 @@ it('feeds a new-format checkpoint to every stage on a later compaction', async (
 it('excludes a work unit whose start call and result are retained at the real cut', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-work-references-boundary-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 4000, reserveTokens: 16384 }, cacheWarming: 'off' }));
@@ -285,6 +290,7 @@ it('excludes a work unit whose start call and result are retained at the real cu
 it.each(['included', 'disabled', 'empty', 'unavailable'] as const)('saves work-reference outcome %s on the real compaction path', async outcome => {
   root = await mkdtemp(join(tmpdir(), 'pi-work-references-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 4000, reserveTokens: 16384 }, cacheWarming: 'off' }));

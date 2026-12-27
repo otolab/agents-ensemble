@@ -21,6 +21,7 @@ import * as issueContext from '../../src/github/issue-context.js';
 import * as githubAuth from '../../src/github/resolve-github-auth-token.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
 import { permissionInputNamespace } from '../../src/permission/permission-input-frame.js';
+import { getProjectTrust, setProjectTrust } from '../../src/project-trust.js';
 
 const issue = { owner: 'org', repo: 'repo', number: 1038, url: 'https://github.com/org/repo/issues/1038' } as const;
 type Message = { role: string; content?: unknown; tool_call_id?: string };
@@ -60,6 +61,9 @@ describe('published sender through the adopted pi-acp, real Pi worker and Pi con
       const conductorProject = join(root, 'conductor-project'); const home = join(root, 'home');
       const permissionDir = join(agentDir, 'extensions/pi-permission-system');
       await Promise.all([cwd, agentDir, conductorAgent, conductorProject, home, permissionDir].map((p) => mkdir(p, { recursive: true })));
+      const userRoot = join(root, 'ensemble-user');
+      vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+      setProjectTrust(root, true, { userEnsembleRoot: userRoot });
       const senderEntry = resolveBundledPiPermissionExtensionPath();
       const senderBytes = await readFile(senderEntry);
       console.log('published sender entrypoint:', senderEntry, 'sha256:', createHash('sha256').update(senderBytes).digest('hex'));
@@ -153,7 +157,7 @@ describe('published sender through the adopted pi-acp, real Pi worker and Pi con
       await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' }, defaultTools: ['+codemode'], extensions: [lifecycle] }));
       const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${workerModel}` } }, tags: { default: 'default' } } } as EnsembleConfig;
       const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }),
-        { repoRoot: cwd, issueNumber: 1038, workerName: 'fixture', agentDir });
+        { repoRoot: cwd, projectTrusted: getProjectTrust(root, { userEnsembleRoot: userRoot }).trusted, issueNumber: 1038, workerName: 'fixture', agentDir });
       expect(resolved.env?.ENSEMBLE_PI_PERMISSION_EXTENSION).toBe(senderEntry);
       const spawn = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd,
         env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', NODE_DISABLE_COMPILE_CACHE: '1' } });
@@ -277,7 +281,7 @@ describe('published sender through the adopted pi-acp, real Pi worker and Pi con
       expect(await readFile(senderEntry)).toEqual(senderBytes);
     } finally {
       if (timer) clearTimeout(timer);
-      shutdown.abort(); vi.restoreAllMocks();
+      shutdown.abort(); vi.restoreAllMocks(); vi.unstubAllEnvs();
       try {
         const pids = (await readFile(pidFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(Number);
         const adapterPids = (await readFile(adapterPidFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(Number);

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 
 let root = '';
 let conductor: PiConductorAgent | undefined;
@@ -27,6 +28,7 @@ function sse(input: number) {
 it.each(['manual', 'threshold', 'overflow'] as const)('stops %s on giant structured arguments without an empty checkpoint or same-turn retry', async reason => {
   root = await mkdtemp(join(tmpdir(), 'pi-input-budget-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'), projectDir = join(root, 'project'), sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));

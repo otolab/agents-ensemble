@@ -18,6 +18,7 @@ import { createPiConductorAgentFactory } from '../../src/conductor/pi-conductor-
 import { SessionUsageTracker } from '../../src/usage/session-usage-tracker.js';
 import { allowOnce } from '../../src/permission/permission-broker.js';
 import { parsePermissionRequest } from '../../src/permission/permission-request.js';
+import { getProjectTrust, setProjectTrust } from '../../src/project-trust.js';
 import type { ConductorAgent } from '../../src/conductor/conductor-agent.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 
@@ -70,6 +71,9 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
 
   it('accepts a model tool call, executes a safe harness tool, and returns the follow-up answer', async () => {
     root = await mkdtemp(join(tmpdir(), 'pi-local-provider-tool-'));
+    const userRoot = join(root, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(root, true, { userEnsembleRoot: userRoot });
     const agentDir = join(root, 'pi-user');
     const projectDir = join(root, 'pi-project');
     await Promise.all([
@@ -228,6 +232,9 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
       mkdir(byoHome, { recursive: true }),
       mkdir(binDir, { recursive: true }),
     ]);
+    const userRoot = join(root, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     await symlink(resolveBundledPiCliPath(), join(binDir, 'pi'));
     vi.stubEnv('PATH', `${binDir}${delimiter}${process.env.PATH ?? ''}`);
 
@@ -375,7 +382,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
         modelTag: 'implementer',
         defaultOptions: { defaultAcpCli: 'pi', env: {}, config },
       }),
-      { repoRoot, issueNumber: 888, workerName: 'implementer', agentDir },
+      { repoRoot, projectTrusted: getProjectTrust(repoRoot, { userEnsembleRoot: userRoot }).trusted, issueNumber: 888, workerName: 'implementer', agentDir },
     );
     const spawnOptions = resolvedAcpSpawnToOptions(
       finalizeResolvedAcpSpawn(resolved),
@@ -386,7 +393,7 @@ describe('Pi runtime with a loopback OpenAI-compatible provider', () => {
           USERPROFILE: resolved.env?.USERPROFILE ?? byoHome,
           PI_CODING_AGENT_DIR: agentDir,
           PI_CODING_AGENT_SESSION_DIR: join(byoHome, 'sessions'),
-          ENSEMBLE_USER_ROOT: join(root, 'ensemble-user'),
+          ENSEMBLE_USER_ROOT: userRoot,
         },
       },
     );

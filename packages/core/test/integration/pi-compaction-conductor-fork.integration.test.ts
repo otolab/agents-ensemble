@@ -37,6 +37,7 @@ vi.mock('@earendil-works/pi-coding-agent', async importOriginal => {
 import { createAgentSession, DefaultResourceLoader, estimateTokens } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
 import { loadEnsembleConfig } from '../../src/config/load-ensemble-config.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { createCompactionBranchSession, disposeCompactionBranchSession } from '../../src/pi-extensions/chunked-compaction/branch-session.js';
 
 let root = '';
@@ -64,6 +65,7 @@ function textSse(text: string, stopReason = 'end_turn', inputTokens = 10, output
 it('keeps the actual conductor usable and compares its request prefix with a fresh loader', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-history-fork-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   const bodies: any[] = [];
@@ -122,6 +124,7 @@ it.each([
 ])('saves history-fork compaction ($configured configured, failed stage: $failedStage, partial: $partial)', async ({ failedStage, configured, partial }) => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-work-state-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
@@ -139,7 +142,7 @@ it.each([
   if (configured) {
     const userRoot = join(root, 'user');
     await mkdir(join(root, '.ensemble'));
-    await mkdir(userRoot);
+    await mkdir(userRoot, { recursive: true });
     await writeFile(join(userRoot, 'config.yaml'), 'conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        topics: 10000\n        continuation: 3000\n');
     await writeFile(join(root, '.ensemble', 'config.yaml'), `conductor:\n  pi:\n    compaction:\n      stageMaxTokens:\n        continuation: 5000\n${partial ? '' : '        instructions: 3000\n'}`);
     stageMaxTokens = (await loadEnsembleConfig(root, { userEnsembleRoot: userRoot, writeStderr: () => {} })).conductor.pi?.compaction?.stageMaxTokens;
@@ -211,6 +214,7 @@ it.each([
 it.each([false, true])('retries oversized output through the real fork and adapter (later length: %s)', async laterLength => {
   root = await mkdtemp(join(tmpdir(), 'pi-compaction-rewrite-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
@@ -271,6 +275,7 @@ it.each([false, true])('retries oversized output through the real fork and adapt
 it('reports the actual default model selection for auxiliary extraction', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-default-selection-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ defaultProvider: 'anthropic', defaultModel: 'claude-sonnet-4-6' }));
@@ -282,6 +287,7 @@ it('reports the actual default model selection for auxiliary extraction', async 
 it.each(['static', 'command'] as const)('uses a separate provider and preserves main %s authentication', async (authMode) => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-model-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   const marker = join(root, 'aux-auth'); const mainMarker = join(root, 'main-auth');
@@ -332,6 +338,7 @@ it.each(['static', 'command'] as const)('uses a separate provider and preserves 
 it('uses the configured fork model after closing and resuming the main session', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-resume-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
@@ -367,6 +374,7 @@ it('uses the configured fork model after closing and resuming the main session',
 it.each([5000, 16000])('does not fall back after auxiliary input preparation/provider failure (window=%s)', async contextWindow => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-small-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
@@ -409,6 +417,7 @@ it.each([5000, 16000])('does not fall back after auxiliary input preparation/pro
 it('keeps a validated draft when retry context is exhausted before invoking the adapter', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-compaction-retry-context-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
@@ -449,6 +458,7 @@ it('keeps a validated draft when retry context is exhausted before invoking the 
 it('does not fall back when an auxiliary credential command fails', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-aux-auth-failure-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'models.json'), JSON.stringify({ providers: { auxiliary: {
@@ -479,6 +489,7 @@ it('does not fall back when an auxiliary credential command fails', async () => 
 it('does not fall back when a configured compaction model is invalid', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-bad-aux-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   const options = { cwd: root, sessionDir, pi: { agentDir, projectDir }, modelId: 'anthropic/claude-sonnet-4-6', apiKey: 'main-key', systemPrompt: 'Synthetic instruction.' };
@@ -497,6 +508,7 @@ it('does not fall back when a configured compaction model is invalid', async () 
 it('aborts a pending fork request without saving an intermediate checkpoint', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-abort-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
@@ -537,6 +549,7 @@ it.each([
 ])('handles a manual high-thinking boundary with keepRecent=1 ($input/$output)', async ({ input, output, succeeds }) => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-budget-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
@@ -594,6 +607,7 @@ it.each(['auto-success', 'auto-limit', 'manual-trailing', 'manual-overflow'] as 
   vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1'); // Capture synthetic fork contexts, not request bodies or headers.
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-auto-budget-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
@@ -696,6 +710,7 @@ it('compacts accumulated ordinary turns while keeping the default recent suffix'
   vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1');
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-many-turns-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
@@ -747,6 +762,7 @@ it('excludes retained completion, cancellation, and policy change from all stage
   vi.stubEnv('ISSUE_992_BUDGET_TRACE', '1');
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-continuation-cut-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ cacheWarming: 'off' }));
@@ -809,6 +825,7 @@ it('excludes retained completion, cancellation, and policy change from all stage
 it('delegates to Pi without work-state stages when disabled', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-compaction-disabled-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));
@@ -835,6 +852,7 @@ it('delegates to Pi without work-state stages when disabled', async () => {
 it('keeps a local MCP tool declared and shuts down only the fork connections', async () => {
   root = await mkdtemp(join(tmpdir(), 'pi-conductor-fork-mcp-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 16_384 }, cacheWarming: 'off' }));

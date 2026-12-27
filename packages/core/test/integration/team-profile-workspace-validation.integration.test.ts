@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachWorker } from '../../src/dispatch/attach-worker.js';
 import { loadProfile } from '../../src/profile/load-profile.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import * as worktreeModule from '../../src/worktree/worktree.js';
 import {
   createInProcessAcpBridge,
@@ -12,8 +13,13 @@ import {
 } from './helpers/in-process-acp-bridge.js';
 
 describe('team profile workspace validation integration', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('rejects unusable profile at loadProfile before attach', async () => {
     const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-profile-load-reject-'));
+    const userRoot = join(repoRoot, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     const profileDir = join(repoRoot, '.ensemble', 'teams', 'broken');
     await mkdir(profileDir, { recursive: true });
     await writeFile(

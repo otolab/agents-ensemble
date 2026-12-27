@@ -14,6 +14,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 
 const FIXTURE_MODEL_ID = 'fixture/fixture-model';
 
@@ -77,11 +78,15 @@ describe('Pi headless settings with the real SDK', () => {
       await agents.pop()?.close();
     }
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
   async function setupFixture(): Promise<void> {
     cwd = await mkdtemp(join(tmpdir(), 'pi-headless-sdk-project-'));
+    const userRoot = join(cwd, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(cwd, true, { userEnsembleRoot: userRoot });
     agentDir = join(cwd, 'agent-dir');
     ensembleProjectDir = join(cwd, '.ensemble', 'pi');
     piProjectDir = join(cwd, '.pi');
