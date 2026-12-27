@@ -8,13 +8,18 @@ import { executeIssueCommand } from '../../dist/issue-command.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../../../core/dist/config/defaults.js';
 import { runConductorSession } from '../../../core/dist/conductor/conductor-session.js';
 import { resolveEnsemblePaths } from '../../../core/dist/ensemble-paths.js';
+import { setProjectTrust } from '../../../core/dist/project-trust.js';
 
 const issueUrl = 'https://github.com/org/repo/issues/1';
 const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-close-process-'));
 const userEnsembleRoot = await mkdtemp(
   join(tmpdir(), 'ensemble-close-process-user-'),
 );
+const userRoot = join(userEnsembleRoot, '.ensemble');
 process.env.HOME = userEnsembleRoot;
+process.env.USERPROFILE = userEnsembleRoot;
+process.env.ENSEMBLE_USER_ROOT = userRoot;
+setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
 execFileSync('git', ['init'], { cwd: repoRoot, stdio: 'ignore' });
 execFileSync('git', ['config', 'user.email', 'tty-close@example.test'], {
   cwd: repoRoot,
@@ -127,7 +132,7 @@ try {
         return runConductorSession({
           ...sessionOptions,
           ensembleConfig: config,
-          mcpConfigOptions: { userEnsembleRoot },
+          mcpConfigOptions: { userEnsembleRoot: userRoot },
           conductorAgentFactory,
           registerProcessSignalHandlers: false,
           bindOperatorInput: (api) => {

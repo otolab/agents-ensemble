@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 
 const loader = fileURLToPath(new URL('../process-fixtures/non-tui-closing-loader.mjs', import.meta.url));
 
@@ -39,13 +40,16 @@ async function runFixture(
 ): Promise<{ code: number | null; output: string }> {
   await mkdir('../../.tmp', { recursive: true });
   const root = resolve(await mkdtemp('../../.tmp/run-optional-brief-'));
+  const userRoot = resolve(root, 'user');
+  setProjectTrust(root, true, { userEnsembleRoot: userRoot });
   const command = [process.execPath, loader, 'run', ...args, '--repo-root', root, '--conductor-cwd', root];
   const env = {
     ...process.env,
     HOME: root,
-    ENSEMBLE_USER_ROOT: resolve(root, 'user'),
+    USERPROFILE: root,
+    ENSEMBLE_USER_ROOT: userRoot,
     ENSEMBLE_OPERATOR_MESSAGE: options.envMessage ?? '',
-    CLOSING_FIXTURE_HOME: root,
+    CLOSING_FIXTURE_HOME: userRoot,
     CLOSING_FIXTURE_MODE: 'run-input',
   };
   const child = options.tty
