@@ -1722,7 +1722,7 @@ describe('IssueSessionTui', () => {
     const base = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
       implementer: { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7, cost: { kind: 'estimated', amountUsd: 1.234, estimatedCostIgnoresTiers: true } } },
     }} /></Box>);
-    expect(extractTuiPaneFrameStats(base.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows[0]).toContain('~$1.23 (base)');
+    expect(extractTuiPaneFrameStats(base.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows[0]).toContain('~$1.23*');
     base.unmount();
 
     const charged = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
@@ -1740,7 +1740,7 @@ describe('IssueSessionTui', () => {
     const frame = lastFrame() ?? '';
     expect(frame).toContain('in 12.3k / out 456');
     expect(frame).not.toContain('$');
-    expect(frame).not.toContain('(base)');
+    expect(frame).not.toContain('*');
     unmount();
   });
 

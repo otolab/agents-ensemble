@@ -333,7 +333,7 @@ function fitWorkerLineWithUsage(worker: WorkerDisplayState, width: number, fitSt
   const baseUsage = `in ${formatWorkerTokenCount(worker.tokenTotals.inputTokens)} / out ${formatWorkerTokenCount(worker.tokenTotals.outputTokens)}`;
   // Cost is the first segment dropped when the terminal is narrow.
   const costSuffix = worker.tokenTotals.cost
-    ? ` / ${worker.tokenTotals.cost.kind === 'estimated' ? '~' : ''}$${formatDisplayCost(worker.tokenTotals.cost.amountUsd)}${worker.tokenTotals.cost.kind === 'estimated' && worker.tokenTotals.cost.estimatedCostIgnoresTiers ? ' (base)' : ''}`
+    ? ` / ${worker.tokenTotals.cost.kind === 'estimated' ? '~' : ''}$${formatDisplayCost(worker.tokenTotals.cost.amountUsd)}${worker.tokenTotals.cost.kind === 'estimated' && worker.tokenTotals.cost.estimatedCostIgnoresTiers ? '*' : ''}`
     : '';
   const usage = stringWidth(baseUsage) + stringWidth(costSuffix) <= width
     ? `${baseUsage}${costSuffix}`
