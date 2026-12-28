@@ -1,5 +1,16 @@
 # @agents-ensemble/cli
 
+## 0.32.1
+
+### Patch Changes
+
+- 5b25918: js-yaml を 4.1.0 から 5.6.1 に更新しました。config・profile の YAML では merge key（`<<`）が展開されなくなるため、使っている場合は必要な値を明示的に書いてください。タグなしのタイムスタンプ形式の値は文字列として読み込まれ、複雑な mapping key や `!!set` などの明示タグは拒否される場合があります。詳しくは [設定の YAML 互換性](https://github.com/otolab/agents-ensemble/blob/main/docs/config.md#yaml-の互換性) を参照してください。
+- 3cdcc54: tier 付きモデルの worker コストをベース単価で推定し、TUI に `*` を付けて表示する。tier 単価は適用せず、cache write があるラウンドは引き続き推定しない。
+- Updated dependencies [5b25918]
+- Updated dependencies [3cdcc54]
+  - @agents-ensemble/core@0.32.1
+  - @agents-ensemble/operator-agent@0.9.18
+
 ## 0.32.0
 
 ### Minor Changes
