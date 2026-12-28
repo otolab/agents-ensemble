@@ -5,7 +5,7 @@ description: 動いているがこんがらがったコードを、Lean の契�
 
 # 契約ベースの三層リファクタリング
 
-> 本skillは旧形式です。[新形式の文書群](../../../docs/contract-reconcile/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](../../../docs/adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、完了後は旧資料を履歴として扱います。
+> 本skillは旧形式です。[新形式の文書群](../../../docs/contract-reconcile/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](../../../docs/adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、切替完了後は廃止・削除予定です（切替作業は [Issue #1410](https://github.com/otolab/agents-ensemble/issues/1410) で管理します）。
 
 方法論の原本は [docs/contract-layers.md](../../../docs/contract-layers.md)（本文）である。このスキルは、本文を作業の手順に落としたものである。食い違うときは本文が正。手順の文面で判断できない場面では、本文へ戻る。
 

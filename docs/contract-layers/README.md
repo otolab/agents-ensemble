@@ -1,6 +1,6 @@
 # 契約ベースの三層：手順書
 
-> 本資料は旧形式です。[新形式の文書群](../contract-reconcile/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](../adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、完了後は旧資料を履歴として扱います。
+> 本資料は旧形式です。[新形式の文書群](../contract-reconcile/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](../adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、切替完了後は廃止・削除予定です（切替作業は [Issue #1410](https://github.com/otolab/agents-ensemble/issues/1410) で管理します）。
 
 > [契約を軸にした三層の形式化とリファクタリング](../contract-layers.md)（本体）の手順書を置く。考え方と用語は本体を正とする。
 
