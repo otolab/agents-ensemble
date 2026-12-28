@@ -1,5 +1,12 @@
 # @agents-ensemble/core
 
+## 0.32.0
+
+### Minor Changes
+
+- fbd5a09: 起動時の project root ごとに信頼判断を保存し、未確認または拒否した project の設定・resource の自動読み込みを抑止する。状態の確認・許可・拒否・リセットと、builtin Pi worker への判断の伝播に対応する。
+- f55ca08: Pi の `ensemble auth status` で provider の設定有無とローカルのモデル定義有無を一覧し、認証受付は未確認であることを明示します。
+
 ## 0.31.0
 
 ### Minor Changes

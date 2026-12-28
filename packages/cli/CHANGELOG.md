@@ -1,5 +1,20 @@
 # @agents-ensemble/cli
 
+## 0.32.0
+
+### Minor Changes
+
+- 51a0805: `ensemble doctor check` の実効確認を拡充しました。judge モデルが worker の registry で実際に引けるかの確認、空テンプレートの judge 設定の検出、config 読み込み警告の分類表示、agentDir の解決根拠と経路別実効値の表示、Node / pnpm バージョンと対象ディレクトリの stat 確認、cached auth の権限確認（stat のみ）を追加します。設定された Pi の `!command` 参照は既定で実際に起動して応答を確認します（値は表示しません）。実行させたくない場合は `--no-exec` でこのチェックだけを無効化できます。spawn スモークと LLM 実行は行いません。
+- fbd5a09: 起動時の project root ごとに信頼判断を保存し、未確認または拒否した project の設定・resource の自動読み込みを抑止する。状態の確認・許可・拒否・リセットと、builtin Pi worker への判断の伝播に対応する。
+- f55ca08: Pi の `ensemble auth status` で provider の設定有無とローカルのモデル定義有無を一覧し、認証受付は未確認であることを明示します。
+
+### Patch Changes
+
+- Updated dependencies [fbd5a09]
+- Updated dependencies [f55ca08]
+  - @agents-ensemble/core@0.32.0
+  - @agents-ensemble/operator-agent@0.9.17
+
 ## 0.31.0
 
 ### Minor Changes
