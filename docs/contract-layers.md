@@ -1,5 +1,7 @@
 # 契約を軸にした三層の形式化とリファクタリング（方法論ガイド）
 
+> 本資料は旧形式です。[新形式の文書群](contract-reconcile/README.md)と `.agents/skills/contract-reconcile*` の5分類へ移行中です（[ADR 0109](adr/0109-contract-reconcile-migration.md)）。切替完了までは現行の案内が有効で、切替完了後は廃止・削除予定です（切替作業は [Issue #1410](https://github.com/otolab/agents-ensemble/issues/1410) で管理します）。
+
 > **正本:** 契約ベースの三層（上部・下部・中間）による形式化とリファクタリングの方法論。導入の判断は [ADR 0092](adr/0092-contract-based-three-layer-formalization.md)。
 
 動いているが、こんがらがっていて直しにくいシステムに Lean 4 の形式化と検証を持ち込み、設計を Lean の上で解きほぐして、実装を直す（リファクタリングする）ための方法をまとめます。
