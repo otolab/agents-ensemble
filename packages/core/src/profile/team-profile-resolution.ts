@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import yaml from 'js-yaml';
+import { loadOptionalYaml } from '../yaml/load-optional-yaml.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
 import { getProjectTrust } from '../project-trust.js';
 import {
@@ -211,7 +211,7 @@ async function readTeamProfileMeta(
   fallbackName: string,
 ): Promise<{ meta?: TeamProfileMeta; workersPreview: string[]; modesStatus: TeamProfileListEntry['modesStatus'] }> {
   try {
-    const raw = yaml.load(await readFile(filePath, 'utf8')) as Profile | undefined;
+    const raw = loadOptionalYaml(await readFile(filePath, 'utf8')) as Profile | undefined;
     const workersPreview = (raw?.workers ?? []).map(workerPreview);
     let modes: ProfileMode[] | undefined;
     let modesStatus: TeamProfileListEntry['modesStatus'] = 'unspecified';
@@ -245,7 +245,7 @@ async function readTeamProfileWorkspaceValidation(
 ): Promise<Pick<TeamProfileListEntry, 'availability' | 'issues'>> {
   try {
     const profileDir = dirname(filePath);
-    const raw = yaml.load(await readFile(filePath, 'utf8')) as Profile | undefined;
+    const raw = loadOptionalYaml(await readFile(filePath, 'utf8')) as Profile | undefined;
     if (!raw || !Array.isArray(raw.workers)) {
       return { availability: 'available' };
     }

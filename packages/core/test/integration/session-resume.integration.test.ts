@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SDKCustomTool } from '@cursor/sdk';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { runConductorSession } from '../../src/conductor/conductor-session.js';
 import * as conductorSessionDriver from '../../src/conductor/conductor-session-driver.js';
 import { WorkerSession } from '../../src/runtime/worker-session.js';

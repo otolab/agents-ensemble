@@ -408,6 +408,17 @@ describe('loadEnsembleConfig', () => {
     await writeFile(join(root, ENSEMBLE_CONFIG_FILE), body);
   }
 
+  it('preserves empty and comment-only config semantics', async () => {
+    const path = join(userEnsembleRoot, ENSEMBLE_CONFIG_FILE);
+    for (const source of ['', '  \n']) {
+      await writeConfig(userEnsembleRoot, source);
+      await expect(loadEnsembleConfig(repoRoot, { userEnsembleRoot, configPath: path })).rejects.toThrow('Explicit ensemble config file not found');
+      await expect(loadEnsembleConfig(repoRoot, { userEnsembleRoot })).resolves.toBeDefined();
+    }
+    await writeConfig(userEnsembleRoot, '# comment\n');
+    await expect(loadEnsembleConfig(repoRoot, { userEnsembleRoot, configPath: path })).resolves.toBeDefined();
+  });
+
   it('merges headers case-insensitively and preserves lower-layer entries for an empty map', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  connection:\n    headers:\n      User-Agent: user\n      X-Keep: retained\n');
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  connection:\n    headers:\n      USER-AGENT: project\n      originator: project-app\n');

@@ -51,6 +51,13 @@ describe('open questions store', () => {
     return directory;
   }
 
+  it('rejects an empty open questions file', async () => {
+    tempDir = await createHome();
+    const path = join(tempDir, 'empty.yaml');
+    await writeFile(path, '');
+    await expect(loadOpenQuestionsStore(path)).rejects.toThrow();
+  });
+
   it('round-trips the registry snapshot and preserves sequence for future IDs', async () => {
     tempDir = await createHome();
     const path = openQuestionsStorePath({

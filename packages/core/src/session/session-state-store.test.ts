@@ -71,6 +71,13 @@ describe('session state store', () => {
     return directory;
   }
 
+  it('rejects an empty session state file', async () => {
+    repoRoot = await createHome('ensemble-session-state-');
+    const path = join(repoRoot, 'empty.yaml');
+    await writeFile(path, '');
+    await expect(loadSessionStateStore(path)).rejects.toThrow();
+  });
+
   it('atomically persists and reads back the latest statusLine for one agent', async () => {
     repoRoot = await createHome('ensemble-session-state-');
     const path = sessionStateStorePath({

@@ -2,7 +2,7 @@
 
 > **正本:** `~/.ensemble/teams/` に置く user team profile の配置・名前解決・利用方法。profile 全体の概念と config の概要は [elements.md](elements.md) を参照します。
 
-複数リポジトリで共通のチーム体制を使うとき、ホームディレクトリ配下に team profile を置けます。
+複数リポジトリで共通のチーム体制を使うとき、ホームディレクトリ配下に team profile を置けます。profile の YAML にも [merge key の互換性注意](config.md#yaml-の互換性) が適用されます。
 
 ## 配置
 

@@ -1,4 +1,4 @@
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import type { IssueContext } from './issue-context.js';
 
 /** Limits are Unicode code points, not UTF-16 code units or model tokens. */
