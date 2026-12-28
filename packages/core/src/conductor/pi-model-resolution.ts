@@ -95,9 +95,8 @@ export async function createPiModelResolutionRuntime(
 /**
  * Extract flat token rates from a resolved Pi model definition.
  * Returns rates only when all four price buckets are finite and
- * non-negative; `tiers` is preserved so callers can refuse to
- * flat-rate-estimate tiered models instead of silently dropping the
- * tier information. A definition whose cost Pi filled with zeros for a
+ * non-negative; `tiers` is preserved so callers can disclose when
+ * a base-rate estimate does not apply tier pricing. A definition whose cost Pi filled with zeros for a
  * handwritten model without `cost` is indistinguishable from a
  * genuinely free model at this layer and is returned as zero rates;
  * the worker-cost path treats only genuinely resolved definitions

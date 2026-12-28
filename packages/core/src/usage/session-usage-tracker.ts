@@ -125,7 +125,7 @@ export class SessionUsageTracker {
       this.displayValidity.set(round, displayValidityFor(input.promptResult.usage));
     }
     const estimated = this.estimateWorkerRoundCost(round);
-    if (estimated != null) round.estimatedCostUsd = estimated;
+    if (estimated != null) Object.assign(round, estimated);
     this.rounds.push(round);
     return round;
   }
@@ -196,7 +196,7 @@ export class SessionUsageTracker {
     return this.getDisplayTokenTotals((round) => round.agentKind === 'conductor' && round.usage?.source === 'sdk');
   }
 
-  private estimateWorkerRoundCost(round: SessionUsageRound): number | null {
+  private estimateWorkerRoundCost(round: SessionUsageRound): { estimatedCostUsd: number; estimatedCostIgnoresTiers?: true } | null {
     const usage = round.usage;
     const modelId = round.modelId;
     if (!usage || !modelId || usage.source !== 'acp' || !this.modelCostRates) return null;
@@ -208,16 +208,19 @@ export class SessionUsageTracker {
     // bucket may be billed at a different (1h) rate. Estimate only when it is 0.
     if (usage.cacheWriteTokens > 0) return null;
     const rates = this.modelCostRates(modelId);
-    if (!rates || (rates.tiers?.length ?? 0) > 0) return null;
+    if (!rates) return null;
     const values = [rates.input, rates.output, rates.cacheRead, rates.cacheWrite];
     if (!values.every((v) => Number.isFinite(v) && v >= 0)) return null;
     const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = usage;
-    return (
-      inputTokens * rates.input +
-      outputTokens * rates.output +
-      cacheReadTokens * rates.cacheRead +
-      cacheWriteTokens * rates.cacheWrite
-    ) / 1_000_000;
+    return {
+      estimatedCostUsd: (
+        inputTokens * rates.input +
+        outputTokens * rates.output +
+        cacheReadTokens * rates.cacheRead +
+        cacheWriteTokens * rates.cacheWrite
+      ) / 1_000_000,
+      ...((rates.tiers?.length ?? 0) > 0 ? { estimatedCostIgnoresTiers: true as const } : {}),
+    };
   }
 
   private getDisplayTokenTotals(filter: (round: SessionUsageRound) => boolean): DisplayTokenTotals | null {
@@ -244,7 +247,7 @@ export class SessionUsageTracker {
       isConductor && this.conductorChargedCostUsd != null
         ? { kind: 'charged', amountUsd: this.conductorChargedCostUsd }
         : estimatedUsd != null
-          ? { kind: 'estimated', amountUsd: estimatedUsd }
+          ? { kind: 'estimated', amountUsd: estimatedUsd, ...(rounds.some((round) => round.estimatedCostIgnoresTiers) ? { estimatedCostIgnoresTiers: true } : {}) }
           : undefined;
     return {
       inputTokens: inputValid && Number.isFinite(inputTokens) ? inputTokens : null,

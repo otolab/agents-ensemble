@@ -26,13 +26,13 @@ export interface ModelTokenRates {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Present when pricing is tiered; flat-rate estimation must not guess. */
+  /** Present when pricing is tiered; base-rate estimates must disclose it. */
   tiers?: readonly unknown[];
 }
 
 /** Display-only cost for the TUI row. Never part of `sessionUsage.cost`. */
 export type DisplayTokenCost =
-  | { kind: 'estimated'; amountUsd: number }
+  | { kind: 'estimated'; amountUsd: number; estimatedCostIgnoresTiers?: true }
   | { kind: 'charged'; amountUsd: number };
 
 export interface SessionUsageRound {
@@ -46,6 +46,8 @@ export interface SessionUsageRound {
   modelId?: string;
   /** Round-fixed estimated cost in USD from the model's unit rates, when computable. */
   estimatedCostUsd?: number;
+  /** The worker estimate uses base rates without applying tier pricing. */
+  estimatedCostIgnoresTiers?: true;
   stopReason?: string;
   usage: LlmUsageRecord | null;
   recordedAt: number;

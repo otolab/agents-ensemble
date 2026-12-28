@@ -376,7 +376,7 @@ describe('extractPiModelCostRates / piModelCostRatesByModelId', () => {
     expect(extractPiModelCostRates({})).toBeUndefined();
   });
 
-  it('preserves tiers so flat-rate estimation can refuse them', () => {
+  it('preserves tiers so base-rate estimation can disclose them', () => {
     const rates = extractPiModelCostRates({
       cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, tiers: [{ inputTokensAbove: 200_000 }] },
     });
