@@ -38,13 +38,13 @@ describe('worker cost estimation through extracted Pi rates', () => {
     })).toEqual({ kind: 'estimated', amountUsd: 105.6 / 1_000_000, estimatedCostIgnoresTiers: true });
   });
 
-  it('refuses estimation when cacheWriteTokens > 0 (1h split unknown via ACP)', () => {
+  it('estimates positive cache writes using the extracted base rate', () => {
     const tracker = new SessionUsageTracker({
       modelCostRates: ratesFor({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }),
     });
     expect(recordWorkerRound(tracker, {
       inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1,
-    })).toBeUndefined();
+    })).toEqual({ kind: 'estimated', amountUsd: (30 + 75 + 0.6 + 3.75) / 1_000_000 });
   });
 
   it('gives no estimate when a price bucket is missing (missing cost is not 0 USD)', () => {
