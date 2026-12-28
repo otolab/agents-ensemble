@@ -6,6 +6,12 @@
 
 conductor の MCP server はこの config.yaml で選択し、定義は別の JSON ファイルで管理する（下記の [Conductor MCP 設定](#conductor-mcp-設定mcpjson) を参照）。
 
+## YAML の互換性
+
+config と team profile の YAML では、merge key（`<<`）は展開されません。既存ファイルで使っている場合は、必要な値を明示的に書いてください。
+
+例えば `conductor: {<<: {backend: cursor}}` はエラーにならず、`backend` が設定されません。ほかの設定層や profile に指定がなければ、`cursor` ではなく既定の `pi` が使われます。`conductor: {backend: cursor}` のように書き換えてください。
+
 ## 配置と解決順
 
 | 層 | パス | 優先度 |
