@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveEnsemblePaths } from '@agents-ensemble/core';
+import { resolveEnsemblePaths, setProjectTrust } from '@agents-ensemble/core';
 import { CLI_ENTRY } from './test-helpers.js';
 
 const ISSUE_URL = 'https://github.com/fixture/fixture/issues/1';
@@ -305,6 +305,7 @@ describe('Pi conductor TTY /close process lifecycle', () => {
       fixtureRoot = await mkdtemp(join(tmpdir(), 'ensemble-pi-tty-close-'));
       const repoRoot = join(fixtureRoot, 'repo');
       const agentDir = join(fixtureRoot, 'isolated-pi-user');
+      const userRoot = join(fixtureRoot, 'ensemble-user');
       const projectDir = join(repoRoot, '.ensemble', 'pi');
       const pidFile = join(fixtureRoot, 'mcp-pids');
       const bootstrapPath = join(fixtureRoot, 'github-api-fixture.mjs');
@@ -315,6 +316,7 @@ describe('Pi conductor TTY /close process lifecycle', () => {
         mkdir(join(repoRoot, '.agents'), { recursive: true }),
         mkdir(agentDir, { recursive: true }),
       ]);
+      setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
       execFileSync('git', ['init'], { cwd: repoRoot, stdio: 'ignore' });
       execFileSync('git', ['config', 'user.email', 'tty-close@example.test'], {
         cwd: repoRoot,
@@ -463,6 +465,7 @@ globalThis.fetch = async (input, init) => {
         PATH: process.env.PATH ?? '/usr/bin:/bin',
         HOME: join(fixtureRoot, 'home'),
         USERPROFILE: join(fixtureRoot, 'home'),
+        ENSEMBLE_USER_ROOT: userRoot,
         TMPDIR: fixtureRoot,
         TMP: fixtureRoot,
         TEMP: fixtureRoot,
@@ -537,7 +540,7 @@ globalThis.fetch = async (input, init) => {
         );
         expect(stripTerminalControls(output)).not.toContain('/reconnect · /close');
         if (crashAfterConflict) {
-          const paths = resolveEnsemblePaths({ repoRoot, home: env.HOME });
+          const paths = resolveEnsemblePaths({ repoRoot, userEnsembleRoot: userRoot });
           const stores = (await readdir(paths.canonicalRepoSessionsDir(ISSUE_URL)))
             .filter((name) => name.endsWith('.json'));
           expect(stores).toHaveLength(1);
@@ -588,7 +591,7 @@ globalThis.fetch = async (input, init) => {
 
       const paths = resolveEnsemblePaths({
         repoRoot,
-        home: env.HOME,
+        userEnsembleRoot: userRoot,
       });
       const resumeStoreDir = paths.canonicalRepoSessionsDir(ISSUE_URL);
       const resumeStoreNames = (await readdir(resumeStoreDir)).filter((name) =>

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
+import { getProjectTrust } from '../project-trust.js';
 
 export const MCP_CONFIG_FILE = 'mcp.json';
 export const PROJECT_MCP_CONFIG_DIR = '.agents';
@@ -39,6 +40,8 @@ export interface McpConfigLogger {
 export interface LoadMcpConfigOptions {
   /** テスト用。既定は `~/.ensemble`。 */
   userEnsembleRoot?: string;
+  /** Project trust resolved at session startup. */
+  projectTrusted?: boolean;
   /** テスト用。既定は `console`。 */
   logger?: McpConfigLogger;
 }
@@ -376,6 +379,7 @@ export async function loadMcpConfig(
   options: LoadMcpConfigOptions = {},
 ): Promise<McpConfig> {
   let merged = await loadUserMcpConfig(options);
+  if (!(options.projectTrusted ?? getProjectTrust(repoRoot, options).trusted)) return merged;
 
   const logger = options.logger ?? console;
   const projectConfig = await readMcpConfigFile(
@@ -413,7 +417,10 @@ export async function resolveConductorMcpServers(
   const definitions = await resolveMcpServers(repoRoot, options);
   return Object.fromEntries(names.map((name) => {
     if (!Object.hasOwn(definitions, name)) {
-      throw new Error(`MCP server "${name}" is not defined in ${userMcpConfigPath(options)} or ${projectMcpConfigPath(repoRoot)}`);
+      const trusted = options.projectTrusted ?? getProjectTrust(repoRoot, options).trusted;
+      throw new Error(trusted
+        ? `MCP server "${name}" is not defined in ${userMcpConfigPath(options)} or ${projectMcpConfigPath(repoRoot)}`
+        : `MCP server "${name}" is not defined in ${userMcpConfigPath(options)}; project MCP was skipped because the project is not trusted.`);
     }
     return [name, definitions[name]];
   }));

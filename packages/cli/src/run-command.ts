@@ -30,6 +30,7 @@ import { selectSessionDisplayBackend } from './display/select-session-display-ba
 import { createHarnessSink, createObservationSink } from './session-sinks.js';
 import { createIssueSessionTuiHost } from './tui/create-issue-session-tui-host.js';
 import { readCliPackageVersion } from './cli-version.js';
+import { resolveStartupProjectTrust } from './project-trust-command.js';
 import { closingExitCode } from './closing-summary.js';
 import {
   normalizeInitialOperatorMessage,
@@ -171,6 +172,7 @@ async function executeRunCommandWithGate(
     deps.writeStderr ?? ((message: string) => void process.stderr.write(`${message}\n`));
 
   const repoRoot = resolve(options.repoRoot);
+  const projectTrust = await resolveStartupProjectTrust(repoRoot);
   const conductorCwd = resolve(options.conductorCwd);
   const slugKey = await resolveSlug({
     cwd: conductorCwd,
@@ -186,6 +188,7 @@ async function executeRunCommandWithGate(
   );
 
   const ensembleConfig = await loadConfig(repoRoot, {
+    projectTrusted: projectTrust.trusted,
     ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
   });
   const conductorReasoning = resolveConductorReasoning(options.reasoning, {
@@ -198,6 +201,7 @@ async function executeRunCommandWithGate(
   const { profile, profilePath } = await loadProfileFn({
     profile: options.profile,
     cwd: repoRoot,
+    projectTrusted: projectTrust.trusted,
     config: ensembleConfig.profile.runDefault
       ? { ...ensembleConfig, profile: { ...ensembleConfig.profile, default: ensembleConfig.profile.runDefault } }
       : ensembleConfig,
@@ -282,6 +286,7 @@ async function executeRunCommandWithGate(
       issueUrl,
       repoRoot,
       conductorCwd,
+      projectTrusted: projectTrust.trusted,
       briefText,
       ...(waitForOperatorInstruction ? { waitForOperatorInstruction: true } : {}),
       cliPackageVersion: readCliPackageVersion(),

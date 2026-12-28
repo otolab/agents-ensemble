@@ -85,7 +85,7 @@ describe('synthetic store-only custom provider', () => {
     await writeFile(join(f.options.pi.projectDir, 'models.json'), JSON.stringify({ providers: {
       'custom-store': { api: 'openai-completions', baseUrl: 'https://configured.invalid', headers: { 'X-Project': '$FIXTURE_HEADER' }, modelOverrides: { old: { contextWindow: 2048 } } },
     } }));
-    const context = await createPiConductorAuthContext(f.options);
+    const context = await createPiConductorAuthContext({ ...f.options, projectTrusted: true });
     try {
       const runtime = context.modelRuntime;
       const model = runtime.getModel('custom-store', 'old')!;

@@ -952,6 +952,8 @@ export async function runTtyConversation(options: {
                 cwd: options.agentHandle.agentOptions.cwd,
                 modelId: options.agentHandle.agentOptions.modelId,
                 pi: options.agentHandle.agentOptions.pi,
+                userScopedPiRoot: options.agentHandle.agentOptions.userScopedPiRoot,
+                projectTrusted: options.agentHandle.agentOptions.projectTrusted,
               }).catch(() => undefined)) || undefined;
             options.stderr.write(
               `${formatConductorAuthRecoveryHint(

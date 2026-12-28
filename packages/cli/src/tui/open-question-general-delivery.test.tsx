@@ -70,6 +70,7 @@ afterEach(async () => {
 it('delivers TUI free input as a normal operator message without resolving the sole open question', async () => {
   tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-general-'));
   vi.stubEnv('HOME', tempRoot);
+  vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
   vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
   const agentId = 'general-test';
@@ -140,6 +141,7 @@ it.each(['pane', 'stream'] as const)(
   async (layout) => {
     tempRoot = await mkdtemp(join(tmpdir(), 'ensemble-tui-arrival-'));
     vi.stubEnv('HOME', tempRoot);
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(tempRoot, '.ensemble'));
     vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
     const agentId = 'arrival-test';

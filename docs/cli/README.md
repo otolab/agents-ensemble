@@ -63,6 +63,10 @@ ensemble notes archive-memo --note "$NOTE_ID" --memo "$MEMO_ID" --archived false
 
 `ensemble run` の共通プロンプトには Issue / PR を正本とする既定は含まれません。ただし、同梱の既定 team profile は Issue / PR を前提とする materials を含むため、run では上記の `workspace-research` など、run に適した profile を指定してください。`config.yaml` の `profile.runDefault` に設定すれば run 専用の既定にできます。優先順は `--profile` > `ENSEMBLE_DEFAULT_PROFILE` > `profile.runDefault` > `profile.default` > 同梱 default です。
 
+## project の信頼判断
+
+`ensemble issue` / `ensemble run` は起動時の project root を確認し、未確認・拒否では project 定義を自動読込せず user / bundled 側で続行します。状態は `ensemble trust status`、変更は `ensemble trust allow` / `deny` / `reset` で行います（各コマンドで `--repo-root` を指定可能）。対話・非対話の動作と保存対象は [project の信頼判断](../settings.md#project-の信頼判断) を参照してください。
+
 ## インストール
 
 Node.js 22.19.0 以上を用意し、npm または pnpm でインストールします。Pi 依存の要件に合わせて最低バージョンを引き上げたため、22.13〜22.18 を使用している場合は Node.js を更新してください。

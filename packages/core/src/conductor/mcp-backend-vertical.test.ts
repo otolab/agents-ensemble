@@ -41,6 +41,7 @@ vi.mock('./configure-cursor-sdk-env.js', () => ({
 }));
 
 import { CursorSdkConductorAgent } from './cursor-sdk-conductor-agent.js';
+import { setProjectTrust } from '../project-trust.js';
 
 const SHARED_RESULT = 'shared-stdio-result';
 
@@ -68,6 +69,7 @@ describe('shared mcp.json backend path', () => {
 
     const mcpServers = await resolveConductorMcpServers(cwd, ['representative'], {
       userEnsembleRoot: join(cwd, 'user-ensemble'),
+      projectTrusted: true,
     });
     const piConfig = loadPiMcpConfig(mcpServers);
 
@@ -429,6 +431,7 @@ describe('shared mcp.json backend path', () => {
     await mkdir(agentDir, { recursive: true });
     vi.stubEnv('HOME', home);
     vi.stubEnv('ENSEMBLE_USER_ROOT', join(cwd, '.ensemble'));
+    setProjectTrust(cwd, true);
     vi.stubEnv('PI_CODING_AGENT_DIR', '');
     await writeFile(
       join(agentDir, 'settings.json'),

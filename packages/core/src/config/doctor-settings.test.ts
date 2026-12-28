@@ -9,6 +9,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setProjectTrust } from '../project-trust.js';
 import {
   readDoctorConfigSettings,
   writeDoctorConfigSetting,
@@ -27,6 +28,7 @@ describe('doctor config settings', () => {
     const secret = 'doctor-config-secret-sentinel';
     await mkdir(userRoot, { recursive: true });
     await mkdir(projectConfigDir, { recursive: true });
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     await writeFile(
       join(userRoot, 'config.yaml'),
       [
@@ -77,10 +79,26 @@ describe('doctor config settings', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it('does not read or attribute skipped project configuration when untrusted', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-untrusted-'));
+    const repoRoot = join(root, 'repo');
+    const userRoot = join(root, 'user');
+    await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+    await mkdir(userRoot, { recursive: true });
+    await writeFile(join(userRoot, 'config.yaml'), 'acp:\n  defaultPreset: claude\n');
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'acp:\n  defaultPreset: codex\n');
+    const snapshot = await readDoctorConfigSettings({ repoRoot, userEnsembleRoot: userRoot });
+    expect(snapshot.settings[0]).toEqual({ key: 'acp.defaultPreset', value: 'claude', source: 'user' });
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'invalid: [');
+    await expect(readDoctorConfigSettings({ repoRoot, userEnsembleRoot: userRoot })).resolves.toEqual(snapshot);
+    await rm(root, { recursive: true, force: true });
+  });
+
   it('reports the worker preset environment override without exposing other env values', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-config-env-'));
     const repoRoot = join(root, 'repo');
     const userRoot = join(root, 'user');
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(
       join(userRoot, 'config.yaml'),
@@ -174,6 +192,7 @@ describe('doctor config settings', () => {
     const repoRoot = join(root, 'repo');
     const userRoot = join(root, 'user');
     const userConfigPath = join(userRoot, 'config.yaml');
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(userConfigPath, 'acp:\n  defaultPreset: cursor\n');
     const confirm = vi.fn().mockResolvedValue(false);
@@ -200,6 +219,7 @@ describe('doctor config settings', () => {
     const repoRoot = join(root, 'repo');
     const userRoot = join(root, 'user');
     const projectConfigPath = join(repoRoot, '.ensemble', 'config.yaml');
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(
       join(userRoot, 'config.yaml'),
@@ -253,6 +273,7 @@ describe('doctor config settings', () => {
     const userRoot = join(root, 'user');
     const targetPath = join(root, 'outside-config.yaml');
     const userConfigPath = join(userRoot, 'config.yaml');
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(targetPath, 'acp:\n  defaultPreset: cursor\n');
     await symlink(targetPath, userConfigPath);
@@ -288,6 +309,7 @@ describe('doctor config settings', () => {
     const targetPath = join(root, 'outside-project-config.yaml');
     await mkdir(userRoot, { recursive: true });
     await mkdir(projectConfigDir, { recursive: true });
+    setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
     await writeFile(
       join(userRoot, 'config.yaml'),
       'config:\n  loadProjectConfig: true\n',

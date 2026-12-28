@@ -1,16 +1,22 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createPiConductorAuthContext,
   resolvePiConductorApiKey,
 } from '../../src/conductor/conductor-pi-auth.js';
 import { loadPiResources } from '../../src/conductor/pi-resource-loader.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 
 describe('Pi conductor model registry integration', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('registers project model metadata and resolves its auth key', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-runtime-project-'));
+    const userRoot = join(cwd, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(cwd, true, { userEnsembleRoot: userRoot });
     const agentDir = join(cwd, 'user-pi');
     const projectDir = join(cwd, 'project-pi');
     await mkdir(agentDir, { recursive: true });

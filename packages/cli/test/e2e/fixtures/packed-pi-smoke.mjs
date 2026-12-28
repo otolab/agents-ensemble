@@ -16,6 +16,7 @@ const install = resolve(process.argv[2]);
 const core = join(install, 'node_modules', '@agents-ensemble', 'core');
 const cli = join(install, 'node_modules', '.bin', 'ensemble');
 const manifest = JSON.parse(await readFile(join(core, 'package.json'), 'utf8'));
+const { setProjectTrust } = await import(pathToFileURL(join(core, manifest.main)).href);
 assert.equal(manifest.bin, undefined, 'core must not expose a bin');
 await access(join(core, 'assets', 'pi', 'pi-cli-env-wrapper.sh'), constants.X_OK);
 await assert.rejects(lstat(join(install, 'node_modules', '.bin', 'agents-ensemble-pi-cli-env-wrapper')),
@@ -26,6 +27,7 @@ const repo = join(root, 'repo');
 const agent = join(root, 'agent');
 const project = join(repo, '.ensemble', 'pi');
 const home = join(root, 'home');
+const userRoot = join(root, 'ensemble-user');
 const profile = join(root, 'profile.yaml');
 const markerPath = join(root, 'marker');
 let requests = 0;
@@ -48,6 +50,7 @@ const server = createServer((req, res) => {
 try {
   await Promise.all([repo, agent, project, home, join(agent, 'extensions')]
     .map((dir) => mkdir(dir, { recursive: true })));
+  setProjectTrust(repo, true, { userEnsembleRoot: userRoot });
   execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo]);
   execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     'commit', '--allow-empty', '--quiet', '-m', 'fixture']);
@@ -101,7 +104,7 @@ globalThis.fetch = async (input, init) => {
 };`);
   const env = {
     PATH: process.env.PATH, HOME: home, USERPROFILE: home,
-    ENSEMBLE_USER_ROOT: join(root, 'ensemble-user'), TMPDIR: root, TMP: root, TEMP: root,
+    ENSEMBLE_USER_ROOT: userRoot, TMPDIR: root, TMP: root, TEMP: root,
     GITHUB_TOKEN: 'fixture-token', NO_COLOR: '1', FIXTURE_MARKER: markerPath,
     NODE_OPTIONS: `--import=${pathToFileURL(bootstrap).href}`,
   };

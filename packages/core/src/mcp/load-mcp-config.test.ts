@@ -49,7 +49,7 @@ describe('loadMcpConfig', () => {
       chosen: { command: 'user' }, unused: { command: 'unused' },
     } }));
     await writeProjectConfig(JSON.stringify({ mcpServers: { chosen: { command: 'project' } } }));
-    const options = { userEnsembleRoot };
+    const options = { userEnsembleRoot, projectTrusted: true };
     await expect(resolveConductorMcpServers(repoRoot, [], options)).resolves.toEqual({});
     const selected = await resolveConductorMcpServers(repoRoot, ['chosen'], options);
     expect(selected).toEqual({ chosen: { command: 'project' } });
@@ -114,7 +114,7 @@ describe('loadMcpConfig', () => {
       }),
     );
 
-    await expect(loadMcpConfig(repoRoot, { userEnsembleRoot })).resolves.toEqual({
+    await expect(loadMcpConfig(repoRoot, { userEnsembleRoot, projectTrusted: true })).resolves.toEqual({
       mcpServers: {
         shared: { type: 'stdio', command: 'project-server' },
         userOnly: { type: 'stdio', command: 'user-only' },
@@ -135,7 +135,7 @@ describe('loadMcpConfig', () => {
     );
 
     await expect(
-      loadMcpConfig(repoRoot, { userEnsembleRoot, logger: { warn } }),
+      loadMcpConfig(repoRoot, { userEnsembleRoot, projectTrusted: true, logger: { warn } }),
     ).resolves.toEqual({
       mcpServers: {
         projectOnly: { type: 'stdio', command: 'project-server' },
@@ -156,7 +156,7 @@ describe('loadMcpConfig', () => {
     );
 
     await expect(
-      loadMcpConfig(repoRoot, { userEnsembleRoot, logger: { warn } }),
+      loadMcpConfig(repoRoot, { userEnsembleRoot, projectTrusted: true, logger: { warn } }),
     ).resolves.toEqual({ mcpServers: {} });
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]?.[0]).toContain('valid server entries');
@@ -172,7 +172,7 @@ describe('loadMcpConfig', () => {
     );
 
     await expect(
-      resolveMcpServers(repoRoot, { userEnsembleRoot }),
+      resolveMcpServers(repoRoot, { userEnsembleRoot, projectTrusted: true }),
     ).resolves.toEqual({
       projectOnly: { type: 'stdio', command: 'project-server' },
     });
@@ -188,7 +188,7 @@ describe('loadMcpConfig', () => {
     );
 
     await expect(
-      resolveMcpServersForSdk(repoRoot, { userEnsembleRoot }),
+      resolveMcpServersForSdk(repoRoot, { userEnsembleRoot, projectTrusted: true }),
     ).resolves.toEqual({
       projectOnly: { type: 'stdio', command: 'project-server' },
     });

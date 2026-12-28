@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { estimateTokens, type AgentSession } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { createPiTranscriptHistorySnapshot } from '../../src/conductor/pi-transcript-history.js';
 import { createSessionHistoryTools } from '../../src/dispatch/session-history-tools.js';
 
@@ -42,6 +43,7 @@ it.each([
 ] as const)('recovers after $scenario ($reason, keep=$keep, long=$long)', async ({ reason, keep, long, scenario }) => {
   root = await mkdtemp(join(tmpdir(), 'pi-compaction-failure-recovery-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent'); const projectDir = join(root, 'project'); const sessionDir = join(root, 'sessions');
   await Promise.all([mkdir(agentDir), mkdir(projectDir), mkdir(sessionDir)]);
   await writeFile(join(projectDir, 'settings.json'), JSON.stringify({ compaction: { enabled: true, keepRecentTokens: keep, reserveTokens: 16_384 }, cacheWarming: 'off' }));

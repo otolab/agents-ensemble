@@ -129,6 +129,7 @@ describe('ACP model tag attach and resume', () => {
     const loadConfig = () =>
       loadEnsembleConfig(repoRoot, {
         userEnsembleRoot: userRoot,
+        projectTrusted: true,
         writeStderr: vi.fn(),
       });
     const config = await loadConfig();
@@ -606,6 +607,7 @@ describe('ACP model tag attach and resume', () => {
     const loadSpecs = async () => {
       const config = await loadEnsembleConfig(repoRoot, {
         userEnsembleRoot: userRoot,
+        projectTrusted: true,
         writeStderr: vi.fn(),
       });
       return profileWorkersToSessionSpecs(profile, { defaultAcp: { config, env: {} } });

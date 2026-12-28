@@ -120,7 +120,7 @@ describe('Pi resource loader', () => {
     );
     await writeFile(join(projectDir, 'SYSTEM.md'), 'not loaded by the conductor');
 
-    const resources = await loadPiResources({ cwd, pi: { agentDir, projectDir } });
+    const resources = await loadPiResources({ cwd, pi: { agentDir, projectDir }, projectTrusted: true });
 
     expect(resources.roots).toEqual({ agentDir, projectDir });
     expect(resources.settings).toMatchObject({

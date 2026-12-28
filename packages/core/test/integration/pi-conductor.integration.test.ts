@@ -8,6 +8,7 @@ import { runConductorSession } from '../../src/conductor/conductor-session.js';
 import { SessionLogger } from '../../src/conductor/session/session-logger.js';
 import * as issueContextModule from '../../src/github/issue-context.js';
 import { PermissionPipeline } from '../../src/permission/permission-pipeline.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { createTestOperatorInputBinding } from '../../src/conductor/testing/test-operator-input-binding.js';
 import type { Profile } from '../../src/profile/types.js';
 import * as worktreeModule from '../../src/worktree/worktree.js';
@@ -255,6 +256,9 @@ describe('Pi conductor backend integration', () => {
   });
 
   it('runs Pi kickoff through the real harness registry and a fake ACP worker', async () => {
+    const userRoot = join(home, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(REPO_ROOT, true, { userEnsembleRoot: userRoot });
     const bridge = await createInProcessAcpBridge();
     const piAgentDir = await mkdtemp(join(tmpdir(), 'ensemble-pi-agent-'));
     const piProjectDir = await mkdtemp(join(tmpdir(), 'ensemble-pi-project-'));
@@ -383,6 +387,8 @@ describe('Pi conductor backend integration', () => {
     const userEnsembleRoot = await mkdtemp(
       join(tmpdir(), 'ensemble-pi-mcp-user-'),
     );
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userEnsembleRoot);
+    setProjectTrust(repoRoot, true, { userEnsembleRoot });
     const projectMcpRoot = join(repoRoot, '.agents');
     const mcpPath = join(projectMcpRoot, 'mcp.json');
     await mkdir(projectMcpRoot, { recursive: true });

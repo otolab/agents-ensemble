@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 import { formatIssueContextForPrompt } from '../../src/github/format-issue-context-prompt.js';
 import { compileConductorSystemPrompt } from '../../src/prompt/compile-system-prompt.js';
 import { TEST_PROFILE } from '../../src/prompt/testing/test-profile.js';
@@ -74,6 +75,7 @@ it('retains a started initial input after provider failure without reinjecting i
 it.each(['standard', 'forked'] as const)('keeps new Issue material in %s compaction conversation and out of restored system', async mode => {
   root = await mkdtemp(join(tmpdir(), 'pi-issue-material-'));
   vi.stubEnv('ENSEMBLE_USER_ROOT', join(root, 'user'));
+  setProjectTrust(root, true, { userEnsembleRoot: join(root, 'user') });
   const agentDir = join(root, 'agent');
   const projectDir = join(root, 'project');
   const sessionDir = join(root, 'sessions');

@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listPiConductorModels, PiConductorAgent } from '@agents-ensemble/core';
@@ -11,13 +12,18 @@ import {
   type RunPiModelsSyncOptions,
 } from './pi-model-catalog-command.js';
 
+const fixtureRoots: string[] = [];
+
 // The previous combined comparison/import behavior is tested via add, not a CLI sync alias.
 function runPiModelsSync(options: RunPiModelsSyncOptions) {
   return runPiModelsAdd(options, options.add ?? []);
 }
 
 describe('Pi remote model catalog commands', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await Promise.all(fixtureRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
   it('compares catalogs, imports selected IDs, and exposes them to a fresh registry', async () => {
     const fixture = await createFixture({ userLayer: true,
       projectModels: [
@@ -1010,6 +1016,7 @@ async function createFixture(options: {
   authHeader?: boolean;
 }) {
   const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-model-catalog-'));
+  fixtureRoots.push(repoRoot);
   const providerId = options.providerId ?? 'litellm';
   const providerName = providerId === 'litellm'
     ? 'LiteLLM'
@@ -1018,8 +1025,10 @@ async function createFixture(options: {
       : providerId;
   const agentDir = join(repoRoot, 'user-pi');
   const userConfigRoot = await mkdtemp(join(tmpdir(), 'ensemble-catalog-user-'));
+  fixtureRoots.push(userConfigRoot);
   await writeFile(join(userConfigRoot, 'config.yaml'), `conductor:\n  pi:\n    agentDir: ${agentDir}\n`);
   vi.stubEnv('ENSEMBLE_USER_ROOT', userConfigRoot);
+  setProjectTrust(repoRoot, true);
   const projectDir = join(repoRoot, 'project-pi');
   const projectModelsPath = join(options.userLayer ? agentDir : projectDir, 'models.json');
   await mkdir(join(repoRoot, '.ensemble'), { recursive: true });

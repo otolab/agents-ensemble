@@ -35,7 +35,7 @@ describe('Pi runtime project static auth precedence', () => {
     } } }));
     if (input.settings) await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: input.settings } }));
     if (input.project) await writeFile(join(projectDir, 'auth.json'), JSON.stringify({ [provider]: input.project }));
-    const options = { cwd, pi: { agentDir, projectDir }, env: {} };
+    const options = { cwd, pi: { agentDir, projectDir }, projectTrusted: true, env: {} };
     const resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
     const context = await createPiConductorAuthContext(options, resources);
     return { options, resources, context, marker: join(cwd, 'lower-command') };

@@ -2,14 +2,69 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { setProjectTrust } from '@agents-ensemble/core';
 import { createDoctorConfigTools } from './doctor/doctor-config-tools.js';
 
 describe('doctor config tools', () => {
+  it('reads an explicit config while writing only the standard user layer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-explicit-'));
+    const repoRoot = join(root, 'repo'), userRoot = join(root, 'user');
+    const explicit = join(root, 'explicit.yaml'), userPath = join(userRoot, 'config.yaml');
+    try {
+      await mkdir(repoRoot); await mkdir(userRoot);
+      await writeFile(explicit, 'acp:\n  defaultPreset: codex\n');
+      await writeFile(userPath, 'acp:\n  defaultPreset: claude\n');
+      const confirm = vi.fn().mockResolvedValue(true);
+      const tools = createDoctorConfigTools({ repoRoot, userEnsembleRoot: userRoot, configPath: explicit, projectTrusted: false, target: 'user', confirm });
+      const result = await tools.doctor_read_config!.execute({});
+      expect(result).toMatchObject({ structuredContent: { settings: expect.arrayContaining([{ key: 'acp.defaultPreset', value: 'codex', source: 'user' }]) } });
+      await tools.doctor_write_config!.execute({ key: 'acp.defaultPreset', value: 'pi' });
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ current: { key: 'acp.defaultPreset', value: 'claude', source: 'user' }, path: userPath }));
+      expect(await readFile(explicit, 'utf8')).toBe('acp:\n  defaultPreset: codex\n');
+      expect(await readFile(userPath, 'utf8')).toContain('defaultPreset: pi');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('uses the startup trust snapshot for the write proposal and user target', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-write-snapshot-'));
+    const repoRoot = join(root, 'repo');
+    const userRoot = join(root, 'user');
+    const userPath = join(userRoot, 'config.yaml');
+    const projectPath = join(repoRoot, '.ensemble', 'config.yaml');
+    try {
+      await mkdir(userRoot, { recursive: true });
+      await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
+      await writeFile(userPath, 'acp:\n  defaultPreset: claude\n');
+      await writeFile(projectPath, 'acp:\n  defaultPreset: codex\n');
+      setProjectTrust(repoRoot, false, { userEnsembleRoot: userRoot });
+      const confirm = vi.fn().mockResolvedValue(true);
+      const tools = createDoctorConfigTools({ repoRoot, userEnsembleRoot: userRoot, projectTrusted: false, target: 'user', confirm });
+      setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
+
+      const read = await tools.doctor_read_config!.execute({});
+      expect(read).toMatchObject({ structuredContent: { settings: expect.arrayContaining([
+        { key: 'acp.defaultPreset', value: 'claude', source: 'user' },
+      ]) } });
+      const result = await tools.doctor_write_config!.execute({ key: 'acp.defaultPreset', value: 'pi' });
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+        current: { key: 'acp.defaultPreset', value: 'claude', source: 'user' },
+        target: 'user', path: userPath, value: 'pi',
+      }));
+      expect(result).toMatchObject({ structuredContent: { written: true, target: 'user', value: 'pi' } });
+      expect(await readFile(userPath, 'utf8')).toContain('defaultPreset: pi');
+      expect(await readFile(projectPath, 'utf8')).toBe('acp:\n  defaultPreset: codex\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('exposes only allowlisted read/write tools and returns no secret config values', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-tools-read-'));
     const repoRoot = join(root, 'repo');
     const userRoot = join(root, 'user');
     const secret = 'doctor-tool-secret-sentinel';
+    await mkdir(repoRoot, { recursive: true });
     await mkdir(userRoot, { recursive: true });
     await writeFile(
       join(userRoot, 'config.yaml'),

@@ -411,7 +411,7 @@ describe('loadEnsembleConfig', () => {
   it('merges headers case-insensitively and preserves lower-layer entries for an empty map', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  connection:\n    headers:\n      User-Agent: user\n      X-Keep: retained\n');
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  connection:\n    headers:\n      USER-AGENT: project\n      originator: project-app\n');
-    const options = { userEnsembleRoot, writeStderr: () => {} };
+    const options = { userEnsembleRoot, projectTrusted: true, writeStderr: () => {} };
     expect((await loadEnsembleConfig(repoRoot, options)).conductor.connection?.headers)
       .toEqual({ 'user-agent': 'project', 'x-keep': 'retained', originator: 'project-app' });
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  connection:\n    headers: {}\n');
@@ -428,22 +428,23 @@ describe('loadEnsembleConfig', () => {
   it('merges auxiliary model settings across user and project layers', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  pi:\n    extraction:\n      model: user/extract\n    compaction:\n      enabled: false\n      model: user/compact\n');
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  pi:\n    extraction:\n      model: project/extract\n    compaction:\n      enabled: true\n');
-    const config = await loadEnsembleConfig(repoRoot, { userEnsembleRoot });
+    const config = await loadEnsembleConfig(repoRoot, { userEnsembleRoot, projectTrusted: true });
     expect(config.conductor.pi).toEqual({ extraction: { model: 'project/extract' }, compaction: { enabled: true, model: 'user/compact' } });
   });
 
   it('replaces conductor MCP selections across user and project layers, including empty arrays', async () => {
     await writeConfig(userEnsembleRoot, 'conductor:\n  mcp:\n    servers: [user, shared]\n');
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  mcp:\n    servers: [project]\n');
-    expect((await loadEnsembleConfig(repoRoot, { userEnsembleRoot })).conductor.mcp?.servers).toEqual(['project']);
+    expect((await loadEnsembleConfig(repoRoot, { userEnsembleRoot, projectTrusted: true })).conductor.mcp?.servers).toEqual(['project']);
     await writeConfig(join(repoRoot, '.ensemble'), 'conductor:\n  mcp:\n    servers: []\n');
-    expect((await loadEnsembleConfig(repoRoot, { userEnsembleRoot })).conductor.mcp?.servers).toEqual([]);
+    expect((await loadEnsembleConfig(repoRoot, { userEnsembleRoot, projectTrusted: true })).conductor.mcp?.servers).toEqual([]);
   });
 
 
   async function loadConfig() {
     return loadEnsembleConfig(repoRoot, {
       userEnsembleRoot,
+      projectTrusted: true,
       writeStderr: (message) => output.push(message),
     });
   }
@@ -824,6 +825,7 @@ describe('loadEnsembleConfig', () => {
 
     const config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot,
+      projectTrusted: true,
       configPath: explicitPath,
     });
 
@@ -848,7 +850,7 @@ describe('loadEnsembleConfig', () => {
       `conductor:\n  model: project-model\n`,
     );
 
-    const config = await loadEnsembleConfig(repoRoot, { userEnsembleRoot });
+    const config = await loadEnsembleConfig(repoRoot, { userEnsembleRoot, projectTrusted: true });
 
     expect(config.conductor.model).toBe('project-model');
   });
@@ -906,6 +908,7 @@ describe('loadEnsembleConfig', () => {
 
     const config = await loadEnsembleConfig(repoRoot, {
       userEnsembleRoot,
+      projectTrusted: true,
       configPath: explicitPath,
       writeStderr: (message) => output.push(message),
     });

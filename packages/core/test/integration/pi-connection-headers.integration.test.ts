@@ -7,6 +7,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { loadEnsembleConfig } from '../../src/config/load-ensemble-config.js';
 import { PiConductorAgent } from '../../src/conductor/pi-conductor-agent.js';
 import { createPiRangeExtractionContext } from '../../src/conductor/pi-range-extraction-model.js';
+import { setProjectTrust } from '../../src/project-trust.js';
 
 let root = '';
 let server: Server | undefined;
@@ -34,6 +35,9 @@ function sseResponse() {
 
 it('sends configured Codex identity headers and preserves the unset SDK/model behavior', async () => {
   root = await mkdtemp(join(tmpdir(), 'ensemble-codex-headers-'));
+  const userRoot = join(root, 'user');
+  vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+  setProjectTrust(root, true, { userEnsembleRoot: userRoot });
   vi.stubEnv('PI_OFFLINE', '1');
   const requests: IncomingHttpHeaders[] = [];
   const upgrades: IncomingHttpHeaders[] = [];
@@ -63,7 +67,7 @@ it('sends configured Codex identity headers and preserves the unset SDK/model be
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ 'openai-codex': { type: 'oauth', access: token, refresh: 'unused', expires: Date.now() + 3_600_000 } }));
   const configPath = join(root, '.ensemble', 'config.yaml');
   await writeFile(configPath, 'conductor:\n  connection:\n    headers:\n      USER-AGENT: ensemble-agent\n      Originator: ensemble-origin\n');
-  const config = await loadEnsembleConfig(root, { userEnsembleRoot: join(root, 'user'), writeStderr: () => {} });
+  const config = await loadEnsembleConfig(root, { userEnsembleRoot: userRoot, writeStderr: () => {} });
   const options = { cwd: root, sessionDir: join(root, 'sessions'), pi: { agentDir, projectDir }, modelId: 'openai-codex/fixture-model', systemPrompt: 'fixture', piSkills: false, piInternalExtensions: false };
   const warnings: string[] = [];
   const configured = await PiConductorAgent.create({ ...options, connectionHeaders: config.conductor.connection?.headers, onWarning: message => warnings.push(message) });

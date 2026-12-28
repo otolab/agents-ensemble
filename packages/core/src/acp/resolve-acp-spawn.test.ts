@@ -902,6 +902,7 @@ describe('profileWorkersToSessionSpecs', () => {
 
     expect(implementer).toMatchObject({
       ENSEMBLE_PI_BUILTIN_RUNTIME: '1',
+      ENSEMBLE_PI_PROJECT_TRUSTED: '0',
       HOME: paths.piWorkerDir('implementer', 1),
       USERPROFILE: paths.piWorkerDir('implementer', 1),
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
@@ -933,6 +934,7 @@ describe('profileWorkersToSessionSpecs', () => {
       computeAcpSpawnEnvDigest({
         ...fingerprintEnv,
         ENSEMBLE_PI_BUILTIN_RUNTIME: '1',
+        ENSEMBLE_PI_PROJECT_TRUSTED: '0',
         ENSEMBLE_PI_CLI_HOME: implementer?.ENSEMBLE_PI_CLI_HOME ?? '',
         ENSEMBLE_PI_CLI_USERPROFILE:
           implementer?.ENSEMBLE_PI_CLI_USERPROFILE ?? '',
@@ -982,6 +984,7 @@ describe('profileWorkersToSessionSpecs', () => {
     delete fingerprintEnv.PI_ACP_SESSION_MAP_PATH;
 
     expect(implementer).toMatchObject({
+      ENSEMBLE_PI_PROJECT_TRUSTED: '0',
       HOME: paths.piWorkerDir('implementer', 1),
       USERPROFILE: paths.piWorkerDir('implementer', 1),
       ENSEMBLE_PI_WORKER_STORAGE_ROOT: paths.piWorkerRoot,
@@ -1006,6 +1009,7 @@ describe('profileWorkersToSessionSpecs', () => {
       computeAcpSpawnEnvDigest({
         ...fingerprintEnv,
         ENSEMBLE_PI_BUILTIN_RUNTIME: '1',
+        ENSEMBLE_PI_PROJECT_TRUSTED: '0',
         ENSEMBLE_PI_CLI_HOME: implementer?.ENSEMBLE_PI_CLI_HOME ?? '',
         ENSEMBLE_PI_CLI_USERPROFILE:
           implementer?.ENSEMBLE_PI_CLI_USERPROFILE ?? '',

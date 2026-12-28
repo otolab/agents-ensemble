@@ -5,12 +5,17 @@ import { join } from 'node:path';
 import { executeIssueCommand } from '../../dist/issue-command.js';
 import { DEFAULT_ENSEMBLE_CONFIG } from '../../../core/dist/config/defaults.js';
 import { runConductorSession } from '../../../core/dist/conductor/conductor-session.js';
+import { setProjectTrust } from '../../../core/dist/project-trust.js';
 
 // A real PTY and Ink host, with EOF injected on Node's actual stdin stream.
 // This is not an OS-level PTY hangup: stdout remains available for observations.
 const repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-tty-eof-'));
 const userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-tty-eof-user-'));
+const userRoot = join(userEnsembleRoot, '.ensemble');
 process.env.HOME = userEnsembleRoot;
+process.env.USERPROFILE = userEnsembleRoot;
+process.env.ENSEMBLE_USER_ROOT = userRoot;
+setProjectTrust(repoRoot, true, { userEnsembleRoot: userRoot });
 process.env.GITHUB_TOKEN = 'process-test-token';
 execFileSync('git', ['init'], { cwd: repoRoot, stdio: 'ignore' });
 execFileSync('git', ['config', 'user.email', 'tty-eof@example.test'], { cwd: repoRoot });
@@ -88,7 +93,7 @@ try {
         return runConductorSession({
           ...sessionOptions,
           ensembleConfig: config,
-          mcpConfigOptions: { userEnsembleRoot },
+          mcpConfigOptions: { userEnsembleRoot: userRoot },
           conductorAgentFactory: { create: async () => conductor, resume: async () => conductor },
           shutdownSignal: shutdown.signal,
           registerProcessSignalHandlers: false,

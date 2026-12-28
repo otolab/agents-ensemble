@@ -40,7 +40,7 @@ export async function createPiRangeExtractionContext(
     throw new Error('Extraction model must be specified as provider/model.');
   }
   signal?.throwIfAborted();
-  const fixedOptions = { cwd: options.cwd, pi: options.pi, home: options.home, env: { ...(options.env ?? process.env) } };
+  const fixedOptions = { cwd: options.cwd, pi: options.pi, home: options.home, projectTrusted: options.projectTrusted, env: { ...(options.env ?? process.env) } };
   const resources = await loadPiResources({ ...fixedOptions, loadExtensions: false, loadPromptResources: false });
   signal?.throwIfAborted();
   const authContext = await createPiConductorAuthContext(fixedOptions, resources);

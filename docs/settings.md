@@ -17,7 +17,24 @@
 | **MCP** | `config.yaml` / `.agents/mcp.json` / `~/.ensemble/mcp.json` | Issue conductor は `conductor.mcp.servers` で選択し、定義を project > user で merge（[config.md § Conductor MCP](config.md#conductor-mcp-設定mcpjson)）。operator-agent は専用 profile から user 定義を明示選択（[config.md](config.md#operator-agent-の-mcp-選択)） |
 | **コード default** | `packages/core/src/config/defaults.ts` 等 | config 未作成時のフォールバック |
 
-config は default → 選択された user config → project config（読み込み有効時）の順に **deep merge** します。`--config <path>` を指定した場合は明示ファイルを user config 層として使い、標準 user config は読み込みません。project config は `config.loadProjectConfig` が有効な場合に適用され、同じキーは project config が優先します。この toggle は選択された user config から解決するため、明示ファイルにも指定できます。秘密情報（token 本体）は **config に平文で書かない**（[config.md](config.md)）。
+config は default → 選択された user config → project config（読み込み有効かつ project を許可した場合）の順に **deep merge** します。`--config <path>` を指定した場合は明示ファイルを user config 層として使い、標準 user config は読み込みません。project config は `config.loadProjectConfig` が有効で project が許可済みの場合に適用され、同じキーは project config が優先します。この toggle は選択された user config から解決するため、明示ファイルにも指定できます。秘密情報（token 本体）は **config に平文で書かない**（[config.md](config.md)）。
+
+### project の信頼判断
+
+`ensemble issue` と `ensemble run` は起動時に project root を決め、その project の設定を自動で読み込む前に確認します。`--repo-root` の指定がなければ起動時の cwd が root です。Git の top-level を自動探索せず、保存キーには root の実体パスを使います。親ディレクトリの許可は継承せず、同じ remote の別 clone も別の project です。session が Issue worktree に移っても、元の起動 root の判断を使います。
+
+未確認の対話起動では `y` で許可、`n` で拒否を保存できます。Enter は保存せず user-only で続行します。非対話の未確認も暗黙に許可・保存しません。未確認または拒否時、session は project の `.ensemble` の config・名前による profile・Pi resource と `.agents/mcp.json` などの自動読み込みを行わず、user / bundled 側で続行します。必須 profile が user / bundled にない場合は、その理由を示して停止します。
+
+```sh
+ensemble trust status --repo-root /path/to/project
+ensemble trust allow  --repo-root /path/to/project
+ensemble trust deny   --repo-root /path/to/project
+ensemble trust reset  --repo-root /path/to/project
+```
+
+`status` は実体パス、直接保存された判断（未確認 / 許可 / 拒否）と実効状態を表示します。`reset` は判断を削除します。保存先は `<Ensemble user root>/project-trust/trust.json` で、Pi 単独の trust store とは別です。変更は次回起動・再開で読み直され、稼働中の process を遡及停止しません。
+
+`--config` などで明示したファイルや user 設定による明示参照は従来の user 層の契約で扱い、自動探索とは区別します。この判断はファイルアクセスの隔離ではありません。Pi builtin worker と adapter の制限は [Pi resource root](config.md#pi-resource-root) を参照してください。
 
 Ensemble の user root は、core API の明示 `userEnsembleRoot` > 明示 `home` の `.ensemble` > 非空の `ENSEMBLE_USER_ROOT` > OS home の `.ensemble` の順です。`HOME` だけを変更しても継承された `ENSEMBLE_USER_ROOT` より優先されません。標準 user config などの配置と merge は [config.md](config.md#配置と解決順)、テストでの注意は [testing-strategy.md](testing-strategy.md#setup-と環境変数) を参照してください。
 
@@ -47,7 +64,7 @@ CLI > 環境変数 > project config（読み込み有効時） > 選択された
 
 conductor model は `ensemble issue --model` / `RunConductorSessionOptions.modelId` > `CONDUCTOR_MODEL_ID` > merged config の `conductor.model` > backend default の順で解決します。`runConductorSession` の直接呼び出しでも同じ選択値を conductor factory の create / resume に渡します。コード既定の `conductor.model: default` は Pi では選択値を上書きせず、Pi resource の `settings.json` にある `defaultProvider` / `defaultModel`（互換 alias の `model` / `modelId` を含む）からモデルを選びます。したがって config がない初回利用では `ensemble setup` で保存した Pi settings が推奨経路です。Pi settings と明示 model のどちらにも選択できるモデルがない場合は、Pi が起動前に設定方法を示すエラーを返します。Cursor では `default` は Auto を表します。custom factory では config またはコード上の既定値だけで `default` になった場合、従来どおり `modelId: undefined` を渡して factory 自身の既定値を使います。API の明示値または環境変数が `default` / `auto` を選んだ場合は `'default'` を渡し、その優先順位を保てるようにします。
 
-`ensemble issue` は `--config <path>` を受け付けます。指定したファイルが user config 層を置き換え、標準 user config は読み込みません。project config の読み込みは独立して `config.loadProjectConfig` で制御し、同一キーでは project config が優先されます。明示ファイルに toggle がなければ default の `true` が使われます。operator-agent にも専用の `--config <path>` があり、環境変数では config を選択しません。path は cwd 基準（`~` は home）で解決され、明示した不存在ファイルはエラーです。既定 config と同じ実ファイルを指す場合は従来の state directory を再利用します。詳細は [operator-agent 専用設定](config.md#operator-agent-専用設定)を参照してください。
+`ensemble issue` は `--config <path>` を受け付けます。指定したファイルが user config 層を置き換え、標準 user config は読み込みません。project config の読み込みは `config.loadProjectConfig` と上記の信頼判断の両方で制御し、読み込む場合は同一キーで project config が優先されます。明示ファイルに toggle がなければ default の `true` が使われます。operator-agent にも専用の `--config <path>` があり、環境変数では config を選択しません。path は cwd 基準（`~` は home）で解決され、明示した不存在ファイルはエラーです。既定 config と同じ実ファイルを指す場合は従来の state directory を再利用します。詳細は [operator-agent 専用設定](config.md#operator-agent-専用設定)を参照してください。
 
 ```sh
 ensemble issue 42 --config ~/.ensemble/litellm.config.yaml

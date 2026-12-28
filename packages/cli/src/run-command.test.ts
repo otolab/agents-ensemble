@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_ENSEMBLE_CONFIG, loadProfile } from '@agents-ensemble/core';
+import { DEFAULT_ENSEMBLE_CONFIG, loadProfile, setProjectTrust } from '@agents-ensemble/core';
 import { executeRunCommand, readBriefFile, resolveRunResumeAgentId, runCommandExitCode } from './run-command.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -160,6 +160,7 @@ describe('run-command', () => {
     vi.stubEnv('ENSEMBLE_DEFAULT_PROFILE', '');
     vi.stubEnv('ENSEMBLE_OPERATOR_MESSAGE', '');
     try {
+      setProjectTrust(root, true);
       await mkdir(join(root, '.ensemble'));
       await writeFile(join(root, '.ensemble', 'config.yaml'),
         'profile:\n  default: with-architect\n  runDefault: workspace-research\n');

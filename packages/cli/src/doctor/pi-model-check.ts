@@ -26,6 +26,7 @@ export async function checkPiConductorModel(input: {
   repoRoot: string;
   config: EnsembleConfig;
   backend: 'pi' | 'cursor';
+  projectTrusted?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ status: 'ok' | 'fail' | 'skipped'; summary: string; action?: string; details: PiConductorModelDetails }> {
   const env = input.env ?? process.env;
@@ -38,7 +39,7 @@ export async function checkPiConductorModel(input: {
   let resources: PiModelResources | undefined;
   try {
     const pi = resolveConductorPiResourcePaths({ repoRoot: input.repoRoot, config: input.config, env });
-    resources = await loadPiModelResources({ cwd: input.repoRoot, pi, env });
+    resources = await loadPiModelResources({ cwd: input.repoRoot, pi, env, projectTrusted: input.projectTrusted });
     const model = resolvePiModelDetailsFromResources({ modelId: requested }, resources);
     const provider = displayModelReference(model.provider);
     const id = displayModelReference(model.id);

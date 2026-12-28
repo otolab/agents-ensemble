@@ -10,7 +10,7 @@ import type {
   ConductorAgentFactory,
   ResolvedAcpSpawn,
 } from '@agents-ensemble/core';
-import { loadEnsembleConfig } from '@agents-ensemble/core';
+import { loadEnsembleConfig, setProjectTrust } from '@agents-ensemble/core';
 import type { ResolvedConductorCommandContext } from './conductor-auth-command.js';
 import { runDoctorCommand } from './doctor-command.js';
 
@@ -87,6 +87,7 @@ async function createContext(
 
 async function runDoctorFixture(options: {
   project?: boolean;
+  flipTrust?: boolean;
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'ensemble-doctor-command-'));
   const repoRoot = join(root, 'repo');
@@ -98,6 +99,11 @@ async function runDoctorFixture(options: {
     'config:\n  loadProjectConfig: true\n',
   );
   vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+  if (options.flipTrust) {
+    await writeFile(join(userRoot, 'config.yaml'), 'acp:\n  defaultPreset: claude\n');
+    await writeFile(join(repoRoot, '.ensemble', 'config.yaml'), 'acp:\n  defaultPreset: codex\n');
+    setProjectTrust(repoRoot, false);
+  }
   const context = await createContext(repoRoot, userRoot);
   const terminal = createTerminal([
     { prompt: 'この変更を保存しますか？ [y/N] ', answer: 'y' },
@@ -139,6 +145,7 @@ async function runDoctorFixture(options: {
   const factory: ConductorAgentFactory = {
     create: vi.fn(async (agentOptions) => {
       agentOptionsList.push(agentOptions);
+      if (options.flipTrust) setProjectTrust(repoRoot, true);
       await mkdir(agentOptions.sessionDir!, { recursive: true });
       await writeFile(
         join(agentOptions.sessionDir!, 'transcript.jsonl'),
@@ -230,6 +237,13 @@ describe('runDoctorCommand', () => {
     expect(result.terminal.promptText).toContain('保存先: user config');
   });
 
+  it('keeps interactive doctor tools on the startup trust snapshot', async () => {
+    const result = await runDoctorFixture({ flipTrust: true });
+    expect(result.optionsUsed.projectTrusted).toBe(false);
+    expect(result.readResults[0]).toContain('acp.defaultPreset: claude (source: user)');
+    expect(result.readResults[0]).not.toContain('acp.defaultPreset: codex');
+  });
+
   it('targets project config only when explicitly opted in', async () => {
     const result = await runDoctorFixture({ project: true });
 
@@ -239,7 +253,8 @@ describe('runDoctorCommand', () => {
   });
 
   it('reports missing conductor auth with setup/auth next actions before starting an agent', async () => {
-    const repoRoot = '/tmp/doctor-no-auth-repo';
+    const repoRoot = await mkdtemp(join(tmpdir(), 'doctor-no-auth-repo-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'user'));
     const createAgentFactory = vi.fn();
     const resolveContext = vi.fn().mockResolvedValue({
       auth: { backend: 'pi' },
@@ -259,9 +274,12 @@ describe('runDoctorCommand', () => {
       message: expect.stringContaining('ensemble auth login'),
     });
     expect(createAgentFactory).not.toHaveBeenCalled();
+    await rm(repoRoot, { recursive: true, force: true });
   });
 
   it('requires a TTY after confirming conductor auth', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'doctor-tty-repo-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'user'));
     const resolveContext = vi.fn().mockResolvedValue({
       auth: { backend: 'pi' },
     });
@@ -269,7 +287,7 @@ describe('runDoctorCommand', () => {
 
     await expect(
       runDoctorCommand({
-        repoRoot: '/tmp/doctor-tty-repo',
+        repoRoot,
         input: Object.assign(new PassThrough(), { isTTY: false }),
         promptOutput: Object.assign(new Writable({ write: (_c, _e, cb) => cb() }), {
           isTTY: false,
@@ -280,5 +298,6 @@ describe('runDoctorCommand', () => {
       }),
     ).rejects.toThrow('requires an interactive TTY');
     expect(createAgentFactory).not.toHaveBeenCalled();
+    await rm(repoRoot, { recursive: true, force: true });
   });
 });

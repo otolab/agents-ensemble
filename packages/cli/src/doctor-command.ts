@@ -6,6 +6,7 @@ import type { Readable, Writable } from 'node:stream';
 import {
   createConductorAgentFactory,
   hasConductorAuth,
+  getProjectTrust,
   isConductorAuthError,
   resolveConductorReasoning,
   resolveWorkerAcpSpawn,
@@ -70,8 +71,10 @@ export async function runDoctorCommand(
   const promptOutput = options.promptOutput ?? process.stderr;
   const stdout = options.stdout ?? process.stdout;
 
+  const projectTrusted = getProjectTrust(repoRoot).trusted;
   const context = await resolveContext({
     repoRoot,
+    projectTrusted,
     ...(options.configPath !== undefined
       ? { configPath: options.configPath }
       : {}),
@@ -87,6 +90,7 @@ export async function runDoctorCommand(
 
   const configSnapshot = await readSettings({
     repoRoot,
+    projectTrusted,
     ...(options.configPath !== undefined
       ? { configPath: options.configPath }
       : {}),
@@ -111,6 +115,8 @@ export async function runDoctorCommand(
     }
     const customTools = createDoctorConfigTools({
       repoRoot,
+      projectTrusted,
+      configPath: options.configPath,
       target,
       confirm: (proposal) =>
         confirmDoctorConfigWrite(readline, promptOutput, proposal),
@@ -120,6 +126,7 @@ export async function runDoctorCommand(
     });
     const agentOptions: ConductorAgentCreateOptions = {
       cwd: repoRoot,
+      projectTrusted,
       systemPrompt: DOCTOR_SYSTEM_PROMPT,
       ...(context.auth.modelId ? { modelId: context.auth.modelId } : {}),
       ...(reasoning ? { reasoning } : {}),

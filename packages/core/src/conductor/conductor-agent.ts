@@ -59,6 +59,10 @@ export type ConductorCompactionEvent =
 /** Backend-neutral options used when creating or resuming a conductor. */
 export interface ConductorAgentCreateOptions {
   cwd: string;
+  /** Project trust snapshot resolved from the session's source project root. */
+  projectTrusted?: boolean;
+  /** Second Pi resource root belongs to an explicitly selected user profile. */
+  userScopedPiRoot?: boolean;
   /** Compiled conductor instructions; Issue background is sent separately at startup. */
   systemPrompt: string;
   /** Whether backend built-in coding tools are available; omitted means enabled. */

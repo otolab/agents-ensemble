@@ -6,7 +6,7 @@ import type {
   ConductorSessionResult,
   RunConductorSessionOptions,
 } from '@agents-ensemble/core';
-import { SessionLogger } from '@agents-ensemble/core';
+import { SessionLogger, setProjectTrust } from '@agents-ensemble/core';
 import { resolveDefaultAcpSpawn } from '../../core/src/acp/resolve-acp-spawn.js';
 import { loadEnsembleConfig } from '../../core/src/config/load-ensemble-config.js';
 import { executeIssueCommand } from './issue-command.js';
@@ -29,6 +29,7 @@ describe('explicit config in the issue startup path', () => {
     }
     originalConductorModelId = undefined;
     originalConductorReasoning = undefined;
+    vi.unstubAllEnvs();
     if (repoRoot) await rm(repoRoot, { recursive: true, force: true });
     repoRoot = '';
   });
@@ -39,6 +40,8 @@ describe('explicit config in the issue startup path', () => {
     delete process.env.CONDUCTOR_MODEL_ID;
     delete process.env.CONDUCTOR_REASONING;
     repoRoot = await mkdtemp(join(tmpdir(), 'ensemble-issue-config-'));
+    vi.stubEnv('ENSEMBLE_USER_ROOT', join(repoRoot, 'trust-user'));
+    setProjectTrust(repoRoot, true);
     await mkdir(join(repoRoot, '.ensemble'), { recursive: true });
     const userEnsembleRoot = join(repoRoot, '.test-user-ensemble');
     await mkdir(userEnsembleRoot, { recursive: true });

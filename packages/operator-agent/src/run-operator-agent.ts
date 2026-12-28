@@ -322,6 +322,9 @@ export async function runOperatorAgent(
             }
           },
           pi: runtime.piResourceRoots,
+          // The operator profile supplies this Pi root; do not grant ambient project discovery.
+          userScopedPiRoot: true,
+          projectTrusted: false,
           piCompaction: resolveOperatorAgentPiCompaction(
             runtime.config.common.pi?.compaction,
             runtime.profile.pi?.compaction,

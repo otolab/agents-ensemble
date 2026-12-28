@@ -89,6 +89,8 @@ core integration の Vitest global setup は実行単位の一時領域を作り
 
 継承環境や書き込み拒否を再現する特殊な検証は使い捨て Docker と専用 fixture を使い、実ユーザーの保存先や credential を持ち込まない。通常のテストと区別する。環境変数だけで子 process の書き込みや通信を制限できるわけではない。
 
+project trust や Pi の保存先を実際に使う検証では、試験 process に限って `ENSEMBLE_USER_ROOT`、`PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`HOME` / `USERPROFILE` と外部ツールの探索先を専用の一時領域に揃える。明示 `userEnsembleRoot` / `home` / `agentDir` が環境変数より優先される fixture も、その領域内または専用の一時ディレクトリを使う。実ユーザーの設定・認証・resource はコピーしない。Unix socket を使う場合はパス長を避けるため短い OS 一時パスを使い、親の harness の保存先は変更しない。
+
 ### builtin Pi user root の process 検証（隔離環境・手動）
 
 `pi-shared-user-root.integration.test.ts` は `ENSEMBLE_PI_ROOT_PROCESS_TEST=1` のときだけ実行する。事前に core を build し、HOME・環境変数・一時領域を開発環境から隔離した container などで実行する。

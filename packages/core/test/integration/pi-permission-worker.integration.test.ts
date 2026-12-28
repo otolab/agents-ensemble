@@ -15,6 +15,7 @@ import { PermissionPipeline } from '../../src/permission/permission-pipeline.js'
 import { decodePermissionInputMetadata } from '../../src/permission/permission-input-frame.js';
 import { createResolvePermissionTool } from '../../src/permission/resolve-permission-tool.js';
 import { ConductorInbox } from '../../src/runtime/conductor-inbox.js';
+import { getProjectTrust, setProjectTrust } from '../../src/project-trust.js';
 import type { EnsembleConfig } from '../../src/config/types.js';
 import { cleanupPiPermissionResources } from './helpers/pi-permission-cleanup.js';
 
@@ -31,6 +32,7 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     server = undefined;
     root = '';
     await cleanupPiPermissionResources(resources);
+    vi.unstubAllEnvs();
   });
 
   it.skipIf(!process.env.ENSEMBLE_TEST_FIXTURE_ROOT || !process.env.ENSEMBLE_TEST_CORE_STAGE)(
@@ -153,6 +155,9 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     const home = join(root, 'home');
     const marker = join(cwd, 'marker.txt');
     await Promise.all([mkdir(cwd, { recursive: true }), mkdir(home, { recursive: true }), mkdir(join(agentDir, 'extensions/pi-permission-system'), { recursive: true })]);
+    const userRoot = join(root, 'ensemble-user');
+    vi.stubEnv('ENSEMBLE_USER_ROOT', userRoot);
+    setProjectTrust(cwd, true, { userEnsembleRoot: userRoot });
     const policyPath = join(agentDir, 'extensions/pi-permission-system/config.json');
     if (policy !== null) {
       await writeFile(policyPath, typeof policy === 'string' ? policy : JSON.stringify({ permission: policy }));
@@ -189,7 +194,7 @@ describe.skipIf(process.platform === 'win32')('builtin Pi permission via real AC
     await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ id: model, name: model, contextWindow: 16000, maxTokens: 1000, reasoning: false }] } } }));
     await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ apiKeys: { [provider]: 'fixture-not-a-credential' } }));
     const config = { acp: { pi: { runtime: 'builtin' }, env: { HOME: home, USERPROFILE: home }, models: { default: { model: `${provider}/${model}` } }, tags: { default: 'default' } } } as EnsembleConfig;
-    const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, issueNumber: 973, workerName: 'fixture', agentDir });
+    const resolved = configurePiWorkerRuntime(resolveWorkerAcpSpawn({ modelTag: 'default', defaultOptions: { defaultAcpCli: 'pi', env: {}, config } }), { repoRoot: cwd, projectTrusted: getProjectTrust(cwd, { userEnsembleRoot: userRoot }).trusted, issueNumber: 973, workerName: 'fixture', agentDir });
     const options = resolvedAcpSpawnToOptions(finalizeResolvedAcpSpawn(resolved), { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, USERPROFILE: home } });
     const inbox = new ConductorInbox();
     const fulfill = vi.spyOn(inbox, 'fulfillPermission');

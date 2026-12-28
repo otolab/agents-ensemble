@@ -22,7 +22,7 @@ describe('static Pi model resources', () => {
     await writeFile(join(project, 'settings.json'), '{"defaultModel":"project"}');
     await writeFile(join(user, 'models.json'), JSON.stringify({ providers: { fixture: { api: 'openai-completions', baseUrl: 'https://example.invalid', models: [{ id: 'user' }] } } }));
     await writeFile(join(project, 'models.json'), JSON.stringify({ providers: { fixture: { models: [{ id: 'project', contextWindow: 5000, maxTokens: 500 }] } } }));
-    const options = { cwd: root, pi: { agentDir: user, projectDir: project } };
+    const options = { cwd: root, pi: { agentDir: user, projectDir: project }, projectTrusted: true };
     const expected = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
     await writeFile(join(user, 'auth.json'), '{invalid');
     await writeFile(join(user, 'themes', 'broken.json'), '{invalid');
@@ -37,6 +37,22 @@ describe('static Pi model resources', () => {
       selection: { model: 'settings.defaultModel', provider: 'settings.defaultProvider' },
     });
     await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not validate or read untrusted project models', async () => {
+    root = await mkdtemp(join(tmpdir(), 'pi-model-untrusted-'));
+    const user = join(root, 'user'), project = join(root, 'project');
+    await Promise.all([mkdir(user), mkdir(project)]);
+    await writeFile(join(project, 'models.json'), '{invalid');
+    const options = { cwd: root, pi: { agentDir: user, projectDir: project } };
+    await expect(loadPiModelResources({ ...options, projectTrusted: false })).resolves.toBeDefined();
+    await expect(loadPiModelResources({ ...options, projectTrusted: true })).rejects.toThrow();
+    const context = await createPiConductorAuthContext({ ...options, projectTrusted: false });
+    try {
+      const refresh = await context.modelRuntime.refresh({ allowNetwork: false });
+      expect([...refresh.errors]).toEqual([]);
+    } finally { await context.modelRuntime.dispose(); }
+    await expect(createPiConductorAuthContext({ ...options, projectTrusted: true })).rejects.toThrow();
   });
 
   it('reports Pi schema errors without consulting auth or creating a store', async () => {
@@ -62,7 +78,7 @@ describe('static Pi model resources', () => {
       local: { models: [{ id: 'project', contextWindow: 8000, maxTokens: 800 }], modelOverrides: { project: { contextWindow: 4000 } } },
       openai: { modelOverrides: { 'gpt-4o': { maxTokens: 1000 } } },
     } }));
-    const options = { cwd: root, pi: { agentDir: user, projectDir: project }, env: {} };
+    const options = { cwd: root, pi: { agentDir: user, projectDir: project }, projectTrusted: true, env: {} };
     for (const [modelId, pi] of [
       ['local/user', { agentDir: user, projectDir: emptyProject }],
       ['local/project', options.pi],
@@ -144,7 +160,7 @@ describe('static Pi model resources', () => {
     const project = join(root, 'project');
     await Promise.all([mkdir(user), mkdir(project)]);
     const source = JSON.stringify({ providers: { openai: { models: [{ id: 'gpt-4o' }] } } });
-    const options = { cwd: root, pi: { agentDir: user, projectDir: project }, env: {}, modelId: 'openai/gpt-4o', apiKey: 'fixture' };
+    const options = { cwd: root, pi: { agentDir: user, projectDir: project }, projectTrusted: true, env: {}, modelId: 'openai/gpt-4o', apiKey: 'fixture' };
     await writeFile(join(user, 'models.json'), source);
     let resources = await loadPiResources({ ...options, loadExtensions: false, loadPromptResources: false });
     let context = await createPiConductorAuthContext(options, resources);
