@@ -283,52 +283,54 @@ jobs:
       - name: Pi TTY close and resume process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/issue-pi-tty-close.e2e.test.ts
 
-  macos-pi-sandbox:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @agents-ensemble/core build
-      - name: Real macOS sandbox and ACP retry
-        env:
-          ENSEMBLE_TEST_FIXTURE_ROOT: ${{ github.workspace }}/.tmp/pi-sandbox-ci
-          ENSEMBLE_TEST_CORE_STAGE: ${{ github.workspace }}/packages/core
-          NODE_DISABLE_COMPILE_CACHE: '1'
-          ENSEMBLE_TEST_REAL_OS: '1'
-        run: |
-          mkdir -p "$ENSEMBLE_TEST_FIXTURE_ROOT"
-          pnpm --filter @agents-ensemble/core exec vitest run \
-            --config vitest.config.integration.ts \
-            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-sandbox-os.json" \
-            test/integration/pi-sandbox-conductor.integration.test.ts
-          node -e '
-            const r = require(process.argv[1]);
-            const a = r.testResults.flatMap(f => f.assertionResults);
-            if (a.length !== 8 || a.some(t => t.status !== "passed")) throw new Error(`Expected 8 executed macOS cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
-          ' "$RUNNER_TEMP/pi-sandbox-os.json"
-          pnpm --filter @agents-ensemble/core exec vitest run \
-            --config vitest.config.integration.ts \
-            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge-os.json" \
-            test/integration/pi-model-judge-product.integration.test.ts -t 'bash allow'
-          node -e '
-            const r = require(process.argv[1]);
-            const a = r.testResults.flatMap(f => f.assertionResults).filter(t => t.fullName.includes("bash allow"));
-            if (a.length !== 1 || a[0].status !== "passed") throw new Error(`Expected executed judge bash case: ${a.map(t => t.status).join(", ")}`);
-          ' "$RUNNER_TEMP/pi-judge-os.json"
-          pnpm --filter @agents-ensemble/core exec vitest run \
-            --config vitest.config.integration.ts \
-            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge-codemode-os.json" \
-            test/integration/pi-model-judge-codemode.integration.test.ts -t 'judges a bash child'
-          node -e '
-            const r = require(process.argv[1]);
-            const a = r.testResults.flatMap(f => f.assertionResults).filter(t => t.fullName.includes("judges a bash child"));
-            if (a.length !== 1 || a[0].status !== "passed") throw new Error(`Expected executed codemode bash case: ${a.map(t => t.status).join(", ")}`);
-          ' "$RUNNER_TEMP/pi-judge-codemode-os.json"
+  # Issue #1267 の方針により停止中。実 macOS の sandbox 検証は CI で行われない。
+  # runner 容量の観測と再有効化の判断は Issue #1418 で追跡する。
+  # macos-pi-sandbox:
+  #   runs-on: macos-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: pnpm/action-setup@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 22.19.0
+  #         cache: pnpm
+  #     - run: pnpm install --frozen-lockfile
+  #     - run: pnpm --filter @agents-ensemble/core build
+  #     - name: Real macOS sandbox and ACP retry
+  #       env:
+  #         ENSEMBLE_TEST_FIXTURE_ROOT: ${{ github.workspace }}/.tmp/pi-sandbox-ci
+  #         ENSEMBLE_TEST_CORE_STAGE: ${{ github.workspace }}/packages/core
+  #         NODE_DISABLE_COMPILE_CACHE: '1'
+  #         ENSEMBLE_TEST_REAL_OS: '1'
+  #       run: |
+  #         mkdir -p "$ENSEMBLE_TEST_FIXTURE_ROOT"
+  #         pnpm --filter @agents-ensemble/core exec vitest run \
+  #           --config vitest.config.integration.ts \
+  #           --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-sandbox-os.json" \
+  #           test/integration/pi-sandbox-conductor.integration.test.ts
+  #         node -e '
+  #           const r = require(process.argv[1]);
+  #           const a = r.testResults.flatMap(f => f.assertionResults);
+  #           if (a.length !== 8 || a.some(t => t.status !== "passed")) throw new Error(`Expected 8 executed macOS cases, got ${a.length}: ${a.map(t => t.status).join(", ")}`);
+  #         ' "$RUNNER_TEMP/pi-sandbox-os.json"
+  #         pnpm --filter @agents-ensemble/core exec vitest run \
+  #           --config vitest.config.integration.ts \
+  #           --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge-os.json" \
+  #           test/integration/pi-model-judge-product.integration.test.ts -t 'bash allow'
+  #         node -e '
+  #           const r = require(process.argv[1]);
+  #           const a = r.testResults.flatMap(f => f.assertionResults).filter(t => t.fullName.includes("bash allow"));
+  #           if (a.length !== 1 || a[0].status !== "passed") throw new Error(`Expected executed judge bash case: ${a.map(t => t.status).join(", ")}`);
+  #         ' "$RUNNER_TEMP/pi-judge-os.json"
+  #         pnpm --filter @agents-ensemble/core exec vitest run \
+  #           --config vitest.config.integration.ts \
+  #           --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/pi-judge-codemode-os.json" \
+  #           test/integration/pi-model-judge-codemode.integration.test.ts -t 'judges a bash child'
+  #         node -e '
+  #           const r = require(process.argv[1]);
+  #           const a = r.testResults.flatMap(f => f.assertionResults).filter(t => t.fullName.includes("judges a bash child"));
+  #           if (a.length !== 1 || a[0].status !== "passed") throw new Error(`Expected executed codemode bash case: ${a.map(t => t.status).join(", ")}`);
+  #         ' "$RUNNER_TEMP/pi-judge-codemode-os.json"
 
   changeset-check:
     if: >-
