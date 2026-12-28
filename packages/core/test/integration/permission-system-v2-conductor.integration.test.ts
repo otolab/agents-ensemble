@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBridge } from '../../src/acp/acp-bridge.js';
 import { configurePiWorkerRuntime, resolveBundledPiPermissionExtensionPath, resolveBuiltinPiAcpEntrypointPath, resolveBuiltinPiAcpWrapperPath } from '../../src/acp/pi-runtime.js';

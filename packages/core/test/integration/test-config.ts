@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
+import { loadOptionalYaml } from '../../src/yaml/load-optional-yaml.js';
 import { resolveConductorModelId } from '../../src/conductor/resolve-conductor-model-id.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -45,7 +45,7 @@ export function loadAcpTestConfig(): AcpTestConfig | undefined {
   }
 
   const content = readFileSync(CONFIG_PATH, 'utf-8');
-  _config = yaml.load(content) as AcpTestConfig;
+  _config = loadOptionalYaml(content) as AcpTestConfig | undefined;
   return _config;
 }
 

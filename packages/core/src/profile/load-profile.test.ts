@@ -113,6 +113,12 @@ describe('loadProfileFromFile', () => {
     dir = '';
   });
 
+  it('rejects an empty profile', async () => {
+    const path = join(dir, 'profile.yaml');
+    await writeFile(path, '');
+    await expect(loadProfileFromFile(path)).rejects.toThrow();
+  });
+
   it('loads workers and agents from profile YAML', async () => {
     const path = join(dir, 'profile.yaml');
     await writeFile(

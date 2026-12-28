@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { hasConductorAuth } from '@agents-ensemble/core';
 
 const CONFIG_PATH = join(
@@ -42,7 +42,9 @@ interface RawE2eConfig {
 
 function loadRawE2eConfig(): RawE2eConfig | undefined {
   if (!existsSync(CONFIG_PATH)) return undefined;
-  return yaml.load(readFileSync(CONFIG_PATH, 'utf-8')) as RawE2eConfig;
+  const source = readFileSync(CONFIG_PATH, 'utf-8');
+  if (yaml.loadAll(source).length === 0) return undefined;
+  return yaml.load(source) as RawE2eConfig;
 }
 
 export interface IssueE2eConfig {

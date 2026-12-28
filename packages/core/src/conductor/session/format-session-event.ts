@@ -1,4 +1,4 @@
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { formatPermissionSummaryForOperator } from '../../permission/format-permission-summary-for-operator.js';
 import { buildPermissionBrief } from '../../permission/permission-brief.js';
 import { classifyExtensionSelect, visiblePermissionOptions, visiblePermissionRaw } from '../../permission/extension-permission.js';

@@ -1,7 +1,7 @@
 import { parseProfileModes } from './profile-modes.js';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { parsePromptModuleFromYaml } from './parse-prompt-module.js';
 import type {
   AgentDefinition,

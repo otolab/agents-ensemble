@@ -1,4 +1,4 @@
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { expect, it } from 'vitest';
 import type { IssueContext } from '../github/issue-context.js';
 import { formatIssueContextForPrompt } from '../github/format-issue-context-prompt.js';

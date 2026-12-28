@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
+import { loadOptionalYaml } from '../yaml/load-optional-yaml.js';
 import { ENSEMBLE_DIR } from '../profile/profile-paths.js';
 import { resolveUserEnsembleRoot } from '../resolve-user-ensemble-root.js';
 import { getProjectTrust } from '../project-trust.js';
@@ -71,7 +72,7 @@ async function readConfigYaml(path: string): Promise<unknown | undefined> {
   }
   const raw = await readFile(path, 'utf8');
   try {
-    return yaml.load(raw);
+    return loadOptionalYaml(raw);
   } catch (error) {
     if (!(error instanceof yaml.YAMLException)) throw error;
     const location = error.mark ? `:${error.mark.line + 1}:${error.mark.column + 1}` : '';

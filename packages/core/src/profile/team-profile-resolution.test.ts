@@ -124,6 +124,21 @@ describe('listTeamProfiles', () => {
     userEnsembleRoot = await mkdtemp(join(tmpdir(), 'ensemble-team-list-user-'));
   });
 
+  it('lists empty and comment-only profiles with fallback metadata', async () => {
+    for (const [name, contents] of [['empty', ''], ['whitespace', '  \n'], ['comment', '# comment\n']]) {
+      const dir = join(repoRoot, '.ensemble', 'teams', name!);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'profile.yaml'), contents!);
+    }
+    const entries = await listTeamProfiles({ repoRoot, userEnsembleRoot });
+    for (const name of ['empty', 'whitespace', 'comment']) {
+      expect(entries.find((entry) => entry.id === `${name}@project`)).toMatchObject({
+        workersPreview: [], availability: 'available', modesStatus: 'unspecified',
+        meta: { id: name, title: name },
+      });
+    }
+  });
+
   it('lists profiles from all layers with source and id', async () => {
     await writeTeamProfile(
       join(repoRoot, '.ensemble', 'teams', 'proj'),

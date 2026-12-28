@@ -38,7 +38,6 @@
     "directory": "packages/core"
   },
   "devDependencies": {
-    "@types/js-yaml": "4.0.9",
     "@types/proper-lockfile": "4.1.4",
     "vitest": "3.2.4"
   },
@@ -52,7 +51,7 @@
     "@modular-prompt/core": "0.3.0",
     "@yuru7/pi-sandbox": "0.5.0",
     "gpt-tokenizer": "4.1.2",
-    "js-yaml": "4.1.0",
+    "js-yaml": "5.6.1",
     "pi-acp": "npm:@otolab/pi-acp@0.0.35-otolab.4",
     "pi-acp-builtin": "npm:@otolab/pi-acp@0.0.35-otolab.4",
     "proper-lockfile": "4.1.2",
