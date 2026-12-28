@@ -1719,6 +1719,12 @@ describe('IssueSessionTui', () => {
     expect(estimatedRows[0]).toMatch(/in 12\.3k \/ out 7 \/ ~\$1\.23\s*│$/);
     estimated.unmount();
 
+    const base = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
+      implementer: { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7, cost: { kind: 'estimated', amountUsd: 1.234, estimatedCostIgnoresTiers: true } } },
+    }} /></Box>);
+    expect(extractTuiPaneFrameStats(base.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows[0]).toContain('~$1.23 (base)');
+    base.unmount();
+
     const charged = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={{
       conductor: { kind: 'conductor', status: 'running', tokenTotals: { inputTokens: 12345, outputTokens: 7, cost: { kind: 'charged', amountUsd: 2.5 } } },
     }} /></Box>);
@@ -1729,11 +1735,12 @@ describe('IssueSessionTui', () => {
 
   it('drops cost before tokens when the terminal is narrow', () => {
     const { lastFrame, unmount } = render(<Box width={24}><WorkerStatusPane now={0} terminalColumns={24} workers={{
-      '長い名前のworker': { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12300, outputTokens: 456, cost: { kind: 'estimated', amountUsd: 1.23 } } },
+      '長い名前のworker': { kind: 'implementer', status: 'running', tokenTotals: { inputTokens: 12300, outputTokens: 456, cost: { kind: 'estimated', amountUsd: 1.23, estimatedCostIgnoresTiers: true } } },
     }} /></Box>);
     const frame = lastFrame() ?? '';
     expect(frame).toContain('in 12.3k / out 456');
     expect(frame).not.toContain('$');
+    expect(frame).not.toContain('(base)');
     unmount();
   });
 

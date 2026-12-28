@@ -269,7 +269,7 @@ Pi の `AssistantMessage.usage.cost` には `calculateCost` が `model.cost` の
 
 worker cost は **表示しない（Issue #469 の方針 A）**。ACP の `PromptResult.usage` は token counts のみで、現行の worker usage record に model ID が無い。Pi の `models.json` にモデル単価を設定できる場合も、それを任意の ACP worker の provider / model に安全に対応付けられないため、単価を当てはめた推定は行わない。
 
-補足（#1374）: TUI の `in … / out …` 行だけは、この方針の例外として表示用の推定コストを別概念で出す場合がある（仕様は [token-usage-semantics.md §4](token-usage-semantics.md#4-token-数と-provider-課金は別の情報) と [operator-input.md](operator-input.md)）。これは `sessionUsage.cost` には含まれず、終了サマリの課金行の意味も変えません。実使用モデルが確実に言える場合（builtin Pi worker、conductor）に限り、内訳と単価が全区分そろえば round 時点の推定額を固定して表示します。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
+補足（#1374）: TUI の `in … / out …` 行だけは、この方針の例外として表示用の推定コストを別概念で出す場合がある（仕様は [token-usage-semantics.md §4](token-usage-semantics.md#4-token-数と-provider-課金は別の情報) と [operator-input.md](operator-input.md)）。worker 推定では tiers は未対応で、tier付き worker は tier 単価を当てはめずベース単価で推定し `~$1.23 (base)` と表示します。実際に高単価 tier が適用されると過少になり得る参考値です。対象 round の推定が全て揃う場合だけ合算し、一つでも tier を無視した推定があれば合計にも `(base)` を付けます。cache write が正の worker round は内訳を判別できず推定しません。該当 round の `estimatedCostIgnoresTiers` は `true` です。これは `sessionUsage.cost` には含まれず、終了サマリの課金行の意味も変えません。実使用モデルが確実に言える場合（builtin Pi worker、conductor）に限り、内訳と単価が全区分そろえば round 時点の推定額を固定して表示します。`sessionUsage.cost.scope` は常に `conductor-only` で、JSON / YAML 利用者にも cost が conductor 分だけであることを伝える。TTY も取得できた conductor 実課金を worker 分未算出と併記し、セッション全体の金額とは呼ばない。worker failure で usage round が残らない場合も同じ scope を保つ。
 
 **注意**
 

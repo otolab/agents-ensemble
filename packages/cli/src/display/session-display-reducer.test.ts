@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SessionUsageTracker } from '@agents-ensemble/core';
 import {
   INITIAL_SESSION_DISPLAY_STATE,
   reduceDisplayState,
@@ -369,6 +370,15 @@ describe('reduceDisplayState', () => {
     expect(state.workers.implementer).toMatchObject({ status: 'idle', tokenTotals: { inputTokens: 15, outputTokens: null } });
     state = reduceDisplayState(state, { type: 'harness.worker.state', name: 'implementer', kind: 'implementer', workerId: 'new', state: 'idle' });
     expect(state.workers.implementer?.tokenTotals).toEqual({ inputTokens: 15, outputTokens: null });
+  });
+
+  it('preserves the tier disclosure from a recorded worker round through the display event', () => {
+    const tracker = new SessionUsageTracker({ modelCostRates: () => ({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{}] }) });
+    tracker.recordWorkerRound({ name: 'implementer', kind: 'implementer', prompt: '', modelId: 'model', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } } });
+    const totals = tracker.getWorkerAcpTokenTotals('implementer')!;
+    let state = reduceDisplayState(INITIAL_SESSION_DISPLAY_STATE, { type: 'harness.session.workers', workers: [{ name: 'implementer', kind: 'implementer' }] });
+    state = reduceDisplayState(state, { type: 'worker.round', dispatch: TEST_DISPATCH, acpTokenTotals: totals });
+    expect(state.workers.implementer?.tokenTotals?.cost).toEqual({ kind: 'estimated', amountUsd: 3, estimatedCostIgnoresTiers: true });
   });
 
   it('updates invalidated conductor and worker totals without losing them on status changes', () => {

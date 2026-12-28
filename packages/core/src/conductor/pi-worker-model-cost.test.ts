@@ -26,7 +26,7 @@ describe('worker cost estimation through extracted Pi rates', () => {
     expect(cost?.kind).toBe('estimated');
   });
 
-  it('refuses tiered models instead of flat-rate estimating', () => {
+  it('marks estimates using base rates for tiered models', () => {
     const tracker = new SessionUsageTracker({
       modelCostRates: ratesFor({
         input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75,
@@ -35,7 +35,7 @@ describe('worker cost estimation through extracted Pi rates', () => {
     });
     expect(recordWorkerRound(tracker, {
       inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0,
-    })).toBeUndefined();
+    })).toEqual({ kind: 'estimated', amountUsd: 105.6 / 1_000_000, estimatedCostIgnoresTiers: true });
   });
 
   it('refuses estimation when cacheWriteTokens > 0 (1h split unknown via ACP)', () => {
