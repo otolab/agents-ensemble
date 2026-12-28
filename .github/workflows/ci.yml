@@ -283,8 +283,8 @@ jobs:
       - name: Pi TTY close and resume process e2e
         run: pnpm --filter @agents-ensemble/cli exec vitest run --config vitest.config.e2e.ts test/e2e/issue-pi-tty-close.e2e.test.ts
 
-  # Issue #1267: macOS hosted runner・コンテナの利用条件を確認するまで、CI での実行を停止する。
-  # 利用条件を確認できたら、再有効化を判断する。
+  # Issue #1267 の方針により停止中。実 macOS の sandbox 検証は CI で行われない。
+  # runner 容量の観測と再有効化の判断は Issue #1418 で追跡する。
   # macos-pi-sandbox:
   #   runs-on: macos-latest
   #   steps:
