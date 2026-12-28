@@ -10,7 +10,8 @@ import stringWidth from 'string-width';
 import { IssueSessionTui, WorkerStatusPane } from './issue-session-tui.js';
 import { createTuiViewModel } from './tui-view-model.js';
 import { createTuiTelemetrySink } from './create-tui-telemetry-sink.js';
-import { SessionLogger } from '@agents-ensemble/core';
+import { SessionLogger, SessionUsageTracker } from '@agents-ensemble/core';
+import { INITIAL_SESSION_DISPLAY_STATE, reduceDisplayState } from '../display/session-display-reducer.js';
 import { buildActivityLogDisplayLines } from './activity-log.js';
 import { resolveOperatorInputDisplayMode } from './format-operator-context.js';
 import { flushInkStdin, INK_TEST_KEYS } from './ink-test-keys.js';
@@ -1731,6 +1732,21 @@ describe('IssueSessionTui', () => {
     const chargedRows = extractTuiPaneFrameStats(charged.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows;
     expect(chargedRows[0]).toMatch(/in 12\.3k \/ out 7 \/ \$2\.50\s*│$/);
     charged.unmount();
+  });
+
+  it('renders a positive cache-write estimate through the worker display event', () => {
+    const tracker = new SessionUsageTracker({ modelCostRates: () => ({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }) });
+    const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 200_000 };
+    const promptResult = { stopReason: 'end_turn', responseText: 'done', usage };
+    tracker.recordWorkerRound({ name: 'implementer', kind: 'implementer', prompt: '', modelId: 'model', promptResult });
+    const issue = { owner: 'o', repo: 'r', number: 1, url: 'https://github.com/o/r/issues/1' };
+    let state = reduceDisplayState(INITIAL_SESSION_DISPLAY_STATE, { type: 'harness.session.workers', workers: [{ name: 'implementer', kind: 'implementer' }] });
+    state = reduceDisplayState(state, { type: 'worker.round', dispatch: { name: 'implementer', kind: 'implementer', issue, worktree: { path: '/wt', branch: 'b', issue }, prompt: '', promptResult, acpSessionId: 's' }, acpTokenTotals: tracker.getWorkerAcpTokenTotals('implementer')! });
+    const view = render(<Box width={80}><WorkerStatusPane now={0} terminalColumns={80} workers={state.workers} /></Box>);
+    const row = extractTuiPaneFrameStats(view.lastFrame() ?? '', WORKER_PANE_TITLE).contentRows[0]!;
+    expect(row).toContain('~$3.75');
+    expect(row).not.toContain('*');
+    view.unmount();
   });
 
   it('drops cost before tokens when the terminal is narrow', () => {

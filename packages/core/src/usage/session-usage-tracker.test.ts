@@ -379,7 +379,7 @@ describe('display cost estimation', () => {
     expect(tracker.getConductorSdkTokenTotals()?.cost).toEqual({ kind: 'charged', amountUsd: 2.5 });
   });
 
-  it('estimates a worker round only with a known model, full breakdown, and zero cache writes', () => {
+  it('estimates a worker round with a known model, full breakdown, and zero cache writes', () => {
     const tracker = new SessionUsageTracker({
       modelCostRates: (modelId) => (modelId === 'provider/model' ? rates : undefined),
     });
@@ -391,7 +391,7 @@ describe('display cost estimation', () => {
     expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toEqual({ kind: 'estimated', amountUsd: 4.65 });
   });
 
-  it('does not estimate worker rounds with missing breakdown, positive cache writes, or unknown model', () => {
+  it('does not estimate worker rounds with missing breakdown or unknown model', () => {
     const make = (modelCostRates?: (id: string) => typeof rates | undefined) =>
       new SessionUsageTracker({ modelCostRates });
     const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 };
@@ -403,10 +403,6 @@ describe('display cost estimation', () => {
     const partial = make(() => rates);
     partial.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2 } } });
     expect(partial.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
-
-    const cacheWrite = make(() => rates);
-    cacheWrite.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage: { ...usage, cacheWriteTokens: 3 } } });
-    expect(cacheWrite.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
 
     const unknown = make(() => undefined);
     unknown.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage } });
@@ -429,11 +425,10 @@ describe('display cost estimation', () => {
     expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
   });
 
-  it('still rejects tiered estimates with incomplete usage, cache writes, unknown rates or invalid rates', () => {
+  it('still rejects tiered estimates with incomplete usage, unknown rates or invalid rates', () => {
     const tiered = { ...rates, tiers: [{ inputTokensAbove: 100 }] };
     const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0 };
     for (const [modelCostRates, currentUsage] of [
-      [() => tiered, { ...usage, cacheWriteTokens: 1 }],
       [() => tiered, { inputTokens: 10, outputTokens: 5, cacheWriteTokens: 0 }],
       [() => undefined, usage],
       [() => ({ ...tiered, input: NaN }), usage],
@@ -443,6 +438,48 @@ describe('display cost estimation', () => {
       expect(round.estimatedCostUsd).toBeUndefined();
       expect(round.estimatedCostIgnoresTiers).toBeUndefined();
       expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+    }
+  });
+
+  it('estimates positive cache writes and combines complete flat and tiered rounds', () => {
+    const tracker = new SessionUsageTracker({ modelCostRates: (id) => id === 'tier' ? { ...rates, tiers: [{}] } : rates });
+    const usage = { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 500_000, cacheWriteTokens: 200_000 };
+    const record = (modelId: string, cacheWriteTokens: number) => tracker.recordWorkerRound({
+      name: 'a', kind: 'worker', prompt: '', modelId,
+      promptResult: { stopReason: 'end_turn', usage: { ...usage, cacheWriteTokens } },
+    });
+    expect(record('flat', 0).estimatedCostUsd).toBe(4.65);
+    const write = record('flat', 200_000);
+    expect(write.estimatedCostUsd).toBe(5.4);
+    expect(write.estimatedCostIgnoresTiers).toBeUndefined();
+    expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toEqual({ kind: 'estimated', amountUsd: 10.05 });
+    const tier = record('tier', 200_000);
+    expect(tier.estimatedCostUsd).toBe(5.4);
+    expect(tier.estimatedCostIgnoresTiers).toBe(true);
+    const total = tracker.getWorkerAcpTokenTotals('a')?.cost;
+    expect(total).toMatchObject({ kind: 'estimated', estimatedCostIgnoresTiers: true });
+    expect(total?.amountUsd).toBeCloseTo(15.45);
+    tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'flat', promptResult: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 1 } } });
+    expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+  });
+
+  it('rejects missing and invalid usage buckets and rates even with positive cache writes', () => {
+    const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 3 };
+    for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const) {
+      for (const value of [undefined, -1, NaN, Infinity]) {
+        const tracker = new SessionUsageTracker({ modelCostRates: () => rates });
+        const round = tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage: { ...usage, [key]: value } as typeof usage } });
+        expect(round.estimatedCostUsd, `${key}=${value}`).toBeUndefined();
+        expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+      }
+    }
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+      for (const value of [undefined, -1, NaN, Infinity]) {
+        const tracker = new SessionUsageTracker({ modelCostRates: () => ({ ...rates, [key]: value } as typeof rates) });
+        const round = tracker.recordWorkerRound({ name: 'a', kind: 'worker', prompt: '', modelId: 'm', promptResult: { stopReason: 'end_turn', usage } });
+        expect(round.estimatedCostUsd, `${key}=${value}`).toBeUndefined();
+        expect(tracker.getWorkerAcpTokenTotals('a')?.cost).toBeUndefined();
+      }
     }
   });
 

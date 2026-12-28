@@ -204,9 +204,7 @@ export class SessionUsageTracker {
     if (!validity?.input || !validity?.output) return null;
     // Require the full basic breakdown; a missing bucket is unknown, not zero.
     if (usage.cacheReadTokens == null || usage.cacheWriteTokens == null) return null;
-    // cacheWrite1h split is not reported through ACP, so a positive cache-write
-    // bucket may be billed at a different (1h) rate. Estimate only when it is 0.
-    if (usage.cacheWriteTokens > 0) return null;
+    // ACP does not report the 1h split; estimate all cache writes at the base rate.
     const rates = this.modelCostRates(modelId);
     if (!rates) return null;
     const values = [rates.input, rates.output, rates.cacheRead, rates.cacheWrite];
